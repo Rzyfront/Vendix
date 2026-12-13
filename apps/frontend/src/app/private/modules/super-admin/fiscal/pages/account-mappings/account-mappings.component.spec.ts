@@ -103,4 +103,43 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     expect(api.resetMappingOverride).not.toHaveBeenCalled();
     expect(api.getAccountMappings).toHaveBeenCalledTimes(1);
   });
+
+  /**
+   * r13 H4/H13 — a member of a CxC/CxP balance group shows a read-only note
+   * and cannot be overridden; the screen speaks plain Spanish.
+   */
+  it('una fila con follows_key explica que usa la cuenta de otro concepto y no se edita', () => {
+    const { component, api } = setup();
+    const follower = {
+      ...list[0],
+      id: '9',
+      mapping_key: 'payment.received.accounts_receivable',
+      follows_key: 'invoice.validated.accounts_receivable',
+      follows_label: 'Factura validada · Cuentas por cobrar',
+    } as AccountMapping;
+    api.getAccountMappings.and.returnValue(of([follower, list[1]]));
+    component['loadMappings']();
+    const rows = component.rows();
+    expect(rows[0].status_text).toBe(
+      'Usa la misma cuenta que «Factura validada · Cuentas por cobrar»; cámbiala allí.',
+    );
+    const show = component.actions[0].show as (i: unknown) => boolean;
+    expect(show(follower)).toBeFalse();
+    expect(show(list[1])).toBeTrue();
+    component.openModal(follower);
+    expect(component.modalOpen()).toBeFalse();
+    component.openModal(list[1]);
+    expect(component.modalOpen()).toBeTrue();
+  });
+
+  it('los textos visibles no usan jerga en inglés', () => {
+    const { component } = setup();
+    const labels = [
+      ...component.prefixOptions.map((o) => o.label),
+      ...component.columns.map((c) => c.label),
+      ...component.actions.map((a) => a.label as string),
+    ].join('|');
+    expect(labels).not.toMatch(/override|llave|invoice|payment|expense|payroll|inventory|\btax\b/i);
+    expect(component.actions[0].label).toBe('Cambiar cuenta');
+  });
 });

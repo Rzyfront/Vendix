@@ -43,12 +43,12 @@ import { mappingStatusLine } from '../../../../store/accounting/components/share
 const PREFIX_OPTIONS: SelectorOption[] = [
   { value: '', label: 'Todos los prefijos' },
   { value: 'saas_', label: 'SaaS' },
-  { value: 'invoice', label: 'Invoice' },
-  { value: 'payment', label: 'Payment' },
-  { value: 'expense', label: 'Expense' },
-  { value: 'payroll', label: 'Payroll' },
-  { value: 'inventory', label: 'Inventory' },
-  { value: 'tax', label: 'Tax' },
+  { value: 'invoice', label: 'Facturas' },
+  { value: 'payment', label: 'Pagos' },
+  { value: 'expense', label: 'Gastos' },
+  { value: 'payroll', label: 'Nómina' },
+  { value: 'inventory', label: 'Inventario' },
+  { value: 'tax', label: 'Impuestos' },
 ];
 
 /**
@@ -65,6 +65,17 @@ const PREFIX_OPTIONS: SelectorOption[] = [
 interface OverrideForm {
   account_id: FormControl<number | null>;
 }
+
+/**
+ * Balance-group members (e.g. the cash receipt of a receivable) use the same
+ * account as their canonical key and are edited there: the backend marks them
+ * with `follows_key` / `follows_label`.
+ */
+type MappingRow = AccountMapping & {
+  follows_key?: string;
+  follows_label?: string;
+  follows_notice?: string;
+};
 
 interface MappingStats {
   total: number;
@@ -157,7 +168,7 @@ const STATUS_TONE_COLORS: Record<string, string> = {
               class="text-[13px] font-bold text-gray-600 tracking-wide
                      md:text-lg md:font-semibold md:text-text-primary"
             >
-              Llaves de Mapeo ({{ mappings().length }})
+              Conceptos contables ({{ mappings().length }})
             </h2>
             <div class="w-full md:w-72">
               <app-selector
@@ -208,7 +219,7 @@ const STATUS_TONE_COLORS: Record<string, string> = {
     <!-- Override modal -->
     <app-modal
       [isOpen]="modalOpen()"
-      title="Override de mapeo"
+      title="Cuenta del concepto"
       [subtitle]="overrideSubtitle()"
       size="md"
       (closed)="closeModal()"
@@ -269,7 +280,7 @@ const STATUS_TONE_COLORS: Record<string, string> = {
         <app-button
           variant="primary"
           size="md"
-          label="Guardar override"
+          label="Guardar cuenta"
           [loading]="saving()"
           [disabled]="formInvalid()"
           (clicked)="onSubmit()"
@@ -301,7 +312,16 @@ export class AccountMappingsComponent {
    * It is never assumed `ok` after saving: the list is reloaded instead.
    */
   readonly rows = computed(() =>
-    this.mappings().map((m) => {
+    (this.mappings() as MappingRow[]).map((m) => {
+      if (m.follows_key) {
+        return {
+          ...m,
+          status_text:
+            m.follows_notice ??
+            `Usa la misma cuenta que «${m.follows_label ?? m.follows_key}»; cámbiala allí.`,
+          status_tone: 'info' as string | null,
+        };
+      }
       const line = mappingStatusLine({ ...m, source: undefined });
       return { ...m, status_text: line?.text ?? '', status_tone: line?.tone ?? null };
     }),
@@ -310,7 +330,7 @@ export class AccountMappingsComponent {
   readonly overrideSubtitle = computed(() => {
     const m = this.selectedMapping();
     if (!m) return '';
-    return `Llave: ${m.mapping_key}`;
+    return `Concepto: ${m.mapping_key}`;
   });
 
   // ─── Stats derivadas de la cascada (default/org/partner) ───────────────
@@ -341,7 +361,7 @@ export class AccountMappingsComponent {
   readonly columns: TableColumn[] = [
     {
       key: 'mapping_key',
-      label: 'Llave',
+      label: 'Concepto',
       sortable: true,
       priority: 1,
     },
@@ -390,9 +410,10 @@ export class AccountMappingsComponent {
 
   readonly actions: TableAction[] = [
     {
-      label: 'Override',
+      label: 'Cambiar cuenta',
       icon: 'edit-2',
       variant: 'primary',
+      show: (item: MappingRow) => !item.follows_key,
       action: (item: AccountMapping) => this.openModal(item),
     },
   ];
@@ -452,6 +473,8 @@ export class AccountMappingsComponent {
 
   // ─── Modal ──────────────────────────────────────────────────────────────
   openModal(item: AccountMapping): void {
+    // A balance-group member is edited in its canonical key.
+    if ((item as MappingRow).follows_key) return;
     this.selectedMapping.set(item);
     // El override vigente si lo hay, si no la cuenta por defecto del mapeo.
     // `app-account-select` hidrata el chip por id contra el backend, así que
@@ -486,7 +509,7 @@ export class AccountMappingsComponent {
       .subscribe({
         next: () => {
           this.saving.set(false);
-          this.toast.success(`Override guardado para ${m.mapping_key}.`);
+          this.toast.success(`Cuenta guardada para ${m.mapping_key}.`);
           this.closeModal();
           this.loadMappings(this.prefixFilter() || undefined);
         },
@@ -524,7 +547,7 @@ export class AccountMappingsComponent {
       .subscribe({
         next: () => {
           this.saving.set(false);
-          this.toast.success(`Override restablecido para ${m.mapping_key}.`);
+          this.toast.success(`Cuenta del sistema restablecida para ${m.mapping_key}.`);
           this.closeModal();
           this.loadMappings(this.prefixFilter() || undefined);
         },
