@@ -1487,6 +1487,7 @@ export class PosComponent {
     });
     this.checkQuotationMode();
     this.checkLayawayMode();
+    this.checkCustomerParam();
     this.validateScheduleOnInit();
     this.loadTaxCategories();
 
@@ -4401,6 +4402,35 @@ export class PosComponent {
           this.isQuotationMode.set(false);
           this.editingQuotationId.set(null);
         }
+      });
+  }
+
+  /**
+   * QUI-1219 · `?customer=<id>` (from the customer profile: «Crear pedido»,
+   * «Crear cotización», «Crear reserva») starts the sale with that customer
+   * selected. Ignored while editing an order or a quotation, which bring their
+   * own customer. The param is dropped afterwards so a reload never re-applies it.
+   */
+  private checkCustomerParam(): void {
+    const params = this.route.snapshot.queryParamMap;
+    const customerId = Number(params.get('customer'));
+    if (!Number.isInteger(customerId) || customerId <= 0) return;
+    if (params.has('editOrder') || params.has('editQuotation')) return;
+    this.customerService
+      .fetchCustomerById(customerId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((customer) => {
+        if (customer) {
+          this.onCustomerSelected(customer);
+        } else {
+          this.toastService.warning('No se encontró el cliente en esta tienda.');
+        }
+        this.router.navigate([], {
+          relativeTo: this.route,
+          queryParams: { customer: null },
+          queryParamsHandling: 'merge',
+          replaceUrl: true,
+        });
       });
   }
 

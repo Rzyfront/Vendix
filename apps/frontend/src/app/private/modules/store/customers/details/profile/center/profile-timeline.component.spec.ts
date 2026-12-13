@@ -1,0 +1,196 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import {
+  CrmNote,
+  CrmPerson,
+  CrmTimelineItem,
+  CrmTimelineType,
+} from '../../../crm/shared/crm.interface';
+import { CustomerProfileStore } from '../customer-profile.store';
+import { CustomerProfileTimelineComponent } from './profile-timeline.component';
+
+const ANA: CrmPerson = { id: 7, first_name: 'Ana', last_name: null };
+
+const item = (overrides: Partial<CrmTimelineItem>): CrmTimelineItem => ({
+  type: 'order',
+  at: '2026-10-30T12:00:00Z',
+  title: 'Pedido',
+  summary: null,
+  status: null,
+  amount: null,
+  currency: null,
+  ref: { kind: 'order', id: 1 },
+  actor: null,
+  ...overrides,
+});
+
+describe('CustomerProfileTimelineComponent', () => {
+  let fixture: ComponentFixture<CustomerProfileTimelineComponent>;
+  let store: ReturnType<typeof buildStore>;
+
+  function buildStore() {
+    return {
+      timeline: signal<CrmTimelineItem[]>([]),
+      timelineLoading: signal(false),
+      timelineError: signal<string | null>(null),
+      nextBefore: signal<string | null>(null),
+      types: signal<CrmTimelineType[]>([]),
+      notes: signal<CrmNote[]>([]),
+      canUpdate: signal(true),
+      setTypes: jasmine.createSpy('setTypes'),
+      toggleType: jasmine.createSpy('toggleType'),
+      togglePin: jasmine.createSpy('togglePin'),
+      loadTimeline: jasmine.createSpy('loadTimeline'),
+    };
+  }
+
+  const host = () => fixture.nativeElement as HTMLElement;
+  const text = () => host().textContent ?? '';
+  const button = (label: string) =>
+    Array.from(host().querySelectorAll('button')).find((b) => b.textContent?.trim().includes(label));
+
+  async function render(): Promise<void> {
+    await TestBed.configureTestingModule({
+      imports: [CustomerProfileTimelineComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideRouter([]),
+        { provide: CustomerProfileStore, useValue: store },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) },
+        },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(CustomerProfileTimelineComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  beforeEach(() => {
+    store = buildStore();
+  });
+
+  it('QUI-1221: shows the completed task with its outcome and the follow-up that came from it', async () => {
+    store.timeline.set([
+      item({
+        type: 'task',
+        at: '2026-10-31T09:00:01Z',
+        title: 'Enviar cotización',
+        summary: 'Viene de «Primera llamada»',
+        status: 'pending',
+        due_at: '2026-11-03T14:00:00Z',
+        ref: { kind: 'task', id: 63 },
+        actor: ANA,
+        event: 'created',
+        previous_task: { id: 62, title: 'Primera llamada' },
+      }),
+      item({
+        type: 'task',
+        at: '2026-10-31T09:00:00Z',
+        title: 'Tarea completada: Primera llamada',
+        summary: 'Resultado: Le interesa el plan anual',
+        status: 'done',
+        ref: { kind: 'task', id: 62 },
+        actor: ANA,
+        event: 'completed',
+        outcome_note: 'Le interesa el plan anual',
+      }),
+      item({
+        type: 'message',
+        at: '2026-10-30T12:00:00Z',
+        title: 'Mensaje recibido por whatsapp',
+        summary: 'Hola, ¿me envían el plan?',
+        status: 'received',
+        ref: { kind: 'message', id: 7 },
+        channel: 'whatsapp',
+      }),
+    ]);
+    await render();
+
+    const content = text();
+    const order = [
+      'Enviar cotización',
+      'Viene de «Primera llamada»',
+      'Tarea completada: Primera llamada',
+      'Resultado: Le interesa el plan anual',
+      'Mensaje recibido por whatsapp',
+    ].map((fragment) => content.indexOf(fragment));
+    expect(order.every((index) => index >= 0)).toBeTrue();
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    const badges = Array.from(host().querySelectorAll('app-badge')).map((b) => b.textContent?.trim());
+    expect(badges).toContain('Pendiente');
+    expect(badges).toContain('Completada');
+    expect(badges).not.toContain('done');
+    expect(content).toContain('Vence 03/11/2026 09:00');
+    expect(content).not.toContain('2026-11-03T14:00');
+  });
+
+  it('labels logged activities by kind', async () => {
+    store.timeline.set([
+      item({ type: 'activity', title: 'Llamada con Carla', ref: { kind: 'activity', id: 1 }, activity_kind: 'call' }),
+      item({ type: 'activity', title: 'Visita a la tienda', ref: { kind: 'activity', id: 2 }, activity_kind: 'visit' }),
+    ]);
+    await render();
+
+    const badges = Array.from(host().querySelectorAll('app-badge')).map((b) => b.textContent?.trim());
+    expect(badges).toContain('Llamada');
+    expect(badges).toContain('Visita');
+  });
+
+  it('offers the filters in order and delegates to the store', async () => {
+    await render();
+
+    const labels = Array.from(host().querySelectorAll('[role="group"] button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(labels).toEqual([
+      'Todo',
+      'Notas',
+      'Correos',
+      'WhatsApp',
+      'Llamadas y actividades',
+      'Tareas',
+      'Pedidos',
+      'Pagos',
+      'Facturas',
+      'Reservas',
+      'Cotizaciones',
+      'Segmentos',
+    ]);
+    button('Correos')!.click();
+    button('Todo')!.click();
+    expect(store.toggleType).toHaveBeenCalledWith('email');
+    expect(store.setTypes).toHaveBeenCalledWith([]);
+  });
+
+  it('shows pinned notes above the list and lets the person unpin them', async () => {
+    store.notes.set([
+      { id: 1, body: 'Prefiere llamadas', is_pinned: true, created_at: '2026-10-30T12:00:00Z', created_by: ANA },
+      { id: 2, body: 'Nota suelta', is_pinned: false, created_at: '2026-10-30T12:00:00Z', created_by: ANA },
+    ]);
+    await render();
+
+    expect(text()).toContain('Fijada');
+    expect(text()).toContain('Prefiere llamadas');
+    expect(text()).not.toContain('Nota suelta');
+    button('Desfijar')!.click();
+    expect(store.togglePin).toHaveBeenCalledWith(store.notes()[0]);
+  });
+
+  it('shows the empty state, the error and «Cargar más»', async () => {
+    store.timelineError.set('No se pudo cargar');
+    store.nextBefore.set('2026-10-01T00:00:00Z');
+    await render();
+
+    expect(text()).toContain('Sin actividad todavía.');
+    expect(text()).toContain('No se pudo cargar');
+    button('Cargar más')!.click();
+    expect(store.loadTimeline).toHaveBeenCalledWith(false);
+  });
+});

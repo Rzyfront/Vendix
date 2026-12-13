@@ -1,0 +1,167 @@
+import { computed, provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { SelectorComponent } from '../../../../../../../shared/components';
+import type { Customer } from '../../../models/customer.model';
+import { CustomerProfileStore } from '../customer-profile.store';
+import { CustomerProfileSidebarComponent } from './profile-sidebar.component';
+
+const CUSTOMER: Customer = {
+  id: 7,
+  email: 'ana@example.com',
+  first_name: 'Ana',
+  last_name: 'Pérez',
+  phone: '3001112233',
+  person_type: 'NATURAL',
+  document_type: 'CC',
+  document_number: '123',
+  created_at: '2024-03-05T00:00:00.000Z',
+  addresses: [{ id: 1, label: 'Casa', address_line1: 'Calle 1', city: 'Bogotá', is_primary: true }],
+};
+
+function createStoreMock() {
+  const customer = signal<Customer | null>(CUSTOMER);
+  return {
+    customerId: signal<number | null>(7),
+    customer,
+    customerLoading: signal(false),
+    customerSaving: signal(false),
+    saving: signal(false),
+    segmentSaving: signal(false),
+    profile: signal<unknown>({
+      source: null,
+      ad_origin: null,
+      owner: null,
+      consents: { whatsapp: 'unknown', sms: 'unknown', email: 'opted_in', updated_at: null },
+    }),
+    memberships: signal<unknown>({ segments: [] }),
+    segmentCatalog: signal([]),
+    canUpdate: signal(true),
+    canAssign: signal(false),
+    canManageSegments: signal(false),
+    displayName: computed(() => 'Ana Pérez'),
+    ownerName: computed(() => ''),
+    updateCustomer: jasmine.createSpy('updateCustomer').and.resolveTo(true),
+    setConsent: jasmine.createSpy('setConsent').and.resolveTo(),
+    setOwner: jasmine.createSpy('setOwner'),
+    patch: jasmine.createSpy('patch').and.resolveTo(),
+    addToSegment: jasmine.createSpy('addToSegment').and.resolveTo(true),
+    removeFromSegment: jasmine.createSpy('removeFromSegment'),
+    createSegment: jasmine.createSpy('createSegment').and.resolveTo(true),
+    loadCustomer: jasmine.createSpy('loadCustomer').and.resolveTo(),
+  };
+}
+
+describe('CustomerProfileSidebarComponent', () => {
+  let store: ReturnType<typeof createStoreMock>;
+  let fixture: ComponentFixture<CustomerProfileSidebarComponent>;
+  let el: HTMLElement;
+
+  async function settle() {
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
+
+  beforeEach(async () => {
+    store = createStoreMock();
+    await TestBed.configureTestingModule({
+      imports: [CustomerProfileSidebarComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CustomerProfileStore, useValue: store },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(CustomerProfileSidebarComponent);
+    el = fixture.nativeElement;
+    await settle();
+  });
+
+  const headers = () => Array.from(el.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'));
+  const button = (label: string) =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.trim() === label)!;
+
+  it('renders the groups in order', () => {
+    expect(headers().map((h) => h.textContent?.trim())).toEqual([
+      'Contacto',
+      'Datos fiscales y facturación',
+      'Direcciones',
+      'Preferencias y permisos de contacto',
+      'Segmentos',
+      'Responsable',
+      'Origen del cliente',
+      'Ficha de datos',
+    ]);
+    expect(el.textContent).toContain('ana@example.com');
+  });
+
+  it('edits the contact inline and sends only the changed fields', async () => {
+    (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
+    await settle();
+
+    const component = fixture.componentInstance as unknown as {
+      firstName: { set(v: string): void };
+      phone: { set(v: string): void };
+    };
+    component.firstName.set('Ana María');
+    component.phone.set('3009998877');
+    await settle();
+
+    button('Guardar').click();
+    await settle();
+
+    expect(store.updateCustomer).toHaveBeenCalledOnceWith({ first_name: 'Ana María', phone: '3009998877' });
+    expect(el.querySelector('[aria-label="Editar contacto"]')).not.toBeNull();
+  });
+
+  it('keeps the form open when the save fails', async () => {
+    store.updateCustomer.and.resolveTo(false);
+    (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
+    await settle();
+    (fixture.componentInstance as unknown as { phone: { set(v: string): void } }).phone.set('300');
+    await settle();
+    button('Guardar').click();
+    await settle();
+    expect(button('Guardar')).toBeDefined();
+  });
+
+  it('does not offer the contact pencil without update permission', async () => {
+    store.canUpdate.set(false);
+    await settle();
+    expect(el.querySelector('[aria-label="Editar contacto"]')).toBeNull();
+  });
+
+  it('changes a consent through the store', async () => {
+    const selectors = fixture.debugElement.queryAll(By.directive(SelectorComponent));
+    selectors[0].triggerEventHandler('valueChange', 'opted_in');
+    expect(store.setConsent).toHaveBeenCalledOnceWith('whatsapp', 'opted_in');
+  });
+
+  it('collapses a group from its header', async () => {
+    const header = headers()[0];
+    expect(header.getAttribute('aria-expanded')).toBe('true');
+    header.click();
+    await settle();
+    expect(header.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('starts collapsed when collapsedByDefault is true', async () => {
+    const collapsed = TestBed.createComponent(CustomerProfileSidebarComponent);
+    collapsed.componentRef.setInput('collapsedByDefault', true);
+    collapsed.detectChanges();
+    await collapsed.whenStable();
+    const opened = Array.from(
+      (collapsed.nativeElement as HTMLElement).querySelectorAll('button[aria-expanded="true"]'),
+    );
+    expect(opened.length).toBe(0);
+  });
+
+  it('shows a spinner while the first load runs', async () => {
+    store.customer.set(null);
+    store.customerLoading.set(true);
+    await settle();
+    expect(el.querySelector('app-spinner')).not.toBeNull();
+    expect(headers().length).toBe(0);
+  });
+});

@@ -1,0 +1,68 @@
+import { Component, input, provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { CarteraService } from '../../../../accounting/services/cartera.service';
+import { CustomerProfileStore } from '../customer-profile.store';
+import { CustomerWalletComponent } from './customer-wallet.component';
+import { ProfileReceivablesTabComponent } from './profile-receivables-tab.component';
+
+@Component({ selector: 'app-customer-wallet', standalone: true, template: '<span>wallet-stub</span>' })
+class WalletStubComponent {
+  readonly customerId = input.required<number>();
+}
+
+describe('ProfileReceivablesTabComponent', () => {
+  let fixture: ComponentFixture<ProfileReceivablesTabComponent>;
+  let getReceivables: jasmine.Spy;
+
+  async function create(allowed: boolean) {
+    getReceivables = jasmine.createSpy('getReceivables').and.returnValue(
+      of({
+        data: [
+          { id: 1, document_number: 'FV-9', status: 'overdue', balance: 700, original_amount: 1000, issue_date: '2026-01-01', due_date: '2026-01-15', days_overdue: 12 },
+        ],
+        meta: { total: 1, page: 1, limit: 10, totalPages: 1 },
+      }),
+    );
+    TestBed.overrideComponent(ProfileReceivablesTabComponent, {
+      remove: { imports: [CustomerWalletComponent] },
+      add: { imports: [WalletStubComponent] },
+    });
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CarteraService, useValue: { getReceivables } },
+        { provide: CustomerProfileStore, useValue: { indicators: signal({ pending_balance: 700 }) } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isOwner: () => false,
+            hasPermission: (p: string) => allowed && p === 'store:accounts_receivable:read',
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(ProfileReceivablesTabComponent);
+    fixture.componentRef.setInput('customerId', 7);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  it('sends the customer filter, renders the rows and the wallet below', async () => {
+    await create(true);
+    expect(getReceivables).toHaveBeenCalledWith({ customer_id: 7, page: 1, limit: 10 });
+    const text = fixture.nativeElement.textContent as string;
+    expect(text).toContain('FV-9');
+    expect(text).toContain('Vencida');
+    expect(text).toContain('12 días de mora');
+    expect(text).toContain('wallet-stub');
+  });
+
+  it('does not query without the receivables permission', async () => {
+    await create(false);
+    expect(getReceivables).not.toHaveBeenCalled();
+    expect(fixture.nativeElement.textContent).toContain('No tienes acceso a la cartera.');
+  });
+});

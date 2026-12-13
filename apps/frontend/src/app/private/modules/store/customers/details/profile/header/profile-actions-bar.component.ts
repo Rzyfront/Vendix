@@ -1,0 +1,200 @@
+import { Component, computed, inject, signal, viewChild } from '@angular/core';
+import { Router } from '@angular/router';
+import { firstValueFrom } from 'rxjs';
+import {
+  DropdownComponent,
+  IconComponent,
+  ToastService,
+} from '../../../../../../../shared/components';
+import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import { CrmService } from '../../../crm/shared/crm.service';
+import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
+import type { CrmConversation } from '../../../crm/inbox/crm-inbox.interface';
+import { PaymentLinkModalComponent } from '../../../crm/inbox/components/payment-link-modal.component';
+import { TaskFormModalComponent } from '../../../crm/shared/task-form-modal.component';
+import { CustomerProfileStore } from '../customer-profile.store';
+import { CustomerProfileEmailModalComponent } from './profile-email-modal.component';
+import { CustomerProfileNoteModalComponent } from './profile-note-modal.component';
+import { CustomerProfileWhatsappModalComponent } from './profile-whatsapp-modal.component';
+import { openCustomerConversation } from './open-customer-conversation';
+
+const ACTION =
+  'inline-flex h-9 shrink-0 items-center gap-2 rounded-xl border border-border bg-surface px-3 text-sm font-semibold text-text-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50';
+const MENU_ITEM =
+  'flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50';
+
+/**
+ * Quick actions of the customer profile (QUI-1219 S2): note, email, WhatsApp,
+ * task, call or activity and «Más» (order, quotation, booking, payment link).
+ * It owns the modals each action opens; everything it does lands in the
+ * timeline through the `CustomerProfileStore`.
+ */
+@Component({
+  selector: 'app-customer-profile-actions',
+  standalone: true,
+  imports: [
+    DropdownComponent,
+    IconComponent,
+    PaymentLinkModalComponent,
+    TaskFormModalComponent,
+    CustomerProfileEmailModalComponent,
+    CustomerProfileNoteModalComponent,
+    CustomerProfileWhatsappModalComponent,
+  ],
+  template: `
+    <div
+      class="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1"
+      role="toolbar"
+      aria-label="Acciones rápidas"
+    >
+      @if (store.canUpdate()) {
+        <button type="button" [class]="action" data-testid="action-note" (click)="openNote('note')">
+          <app-icon name="sticky-note" [size]="16"></app-icon>
+          Nota
+        </button>
+      }
+      @if (store.canMessage()) {
+        <button
+          type="button"
+          [class]="action"
+          data-testid="action-email"
+          [disabled]="!hasEmail()"
+          [attr.title]="hasEmail() ? null : 'El cliente no tiene correo registrado'"
+          (click)="emailOpen.set(true)"
+        >
+          <app-icon name="mail" [size]="16"></app-icon>
+          Correo
+        </button>
+        <button
+          type="button"
+          [class]="action"
+          data-testid="action-whatsapp"
+          [disabled]="!hasPhone()"
+          [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
+          (click)="whatsappOpen.set(true)"
+        >
+          <app-icon name="message-circle" [size]="16"></app-icon>
+          WhatsApp
+        </button>
+      }
+      @if (store.canManageTasks()) {
+        <button type="button" [class]="action" data-testid="action-task" (click)="taskOpen.set(true)">
+          <app-icon name="check-square" [size]="16"></app-icon>
+          Tarea
+        </button>
+      }
+      @if (store.canUpdate()) {
+        <button type="button" [class]="action" data-testid="action-activity" (click)="openNote('activity')">
+          <app-icon name="phone" [size]="16"></app-icon>
+          Llamada o actividad
+        </button>
+      }
+      <app-dropdown align="left">
+        <span dropdown-trigger class="inline-flex items-center gap-2">
+          <app-icon name="more-horizontal" [size]="16"></app-icon>
+          Más
+        </span>
+        <button type="button" role="menuitem" [class]="menuItem" data-testid="action-order" (click)="goToPos('order')">
+          <app-icon name="shopping-cart" [size]="16"></app-icon>
+          Crear pedido
+        </button>
+        <button type="button" role="menuitem" [class]="menuItem" data-testid="action-quotation" (click)="goToPos('quotation')">
+          <app-icon name="file-text" [size]="16"></app-icon>
+          Crear cotización
+        </button>
+        <button type="button" role="menuitem" [class]="menuItem" data-testid="action-booking" (click)="goToPos('booking')">
+          <app-icon name="calendar" [size]="16"></app-icon>
+          Crear reserva
+        </button>
+        @if (store.canMessage()) {
+          <button
+            type="button"
+            role="menuitem"
+            [class]="menuItem"
+            data-testid="action-payment-link"
+            [disabled]="!hasPhone() || openingLink()"
+            [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
+            (click)="openPaymentLink()"
+          >
+            <app-icon name="link" [size]="16"></app-icon>
+            Link de pago
+          </button>
+        }
+      </app-dropdown>
+    </div>
+
+    <app-customer-profile-note-modal [(isOpen)]="noteOpen" [mode]="noteMode()"></app-customer-profile-note-modal>
+    @if (store.canMessage()) {
+      <app-customer-profile-email-modal [(isOpen)]="emailOpen"></app-customer-profile-email-modal>
+      <app-customer-profile-whatsapp-modal [(isOpen)]="whatsappOpen"></app-customer-profile-whatsapp-modal>
+      @if (linkConversation(); as conversation) {
+        <app-crm-payment-link-modal
+          [(isOpen)]="linkOpen"
+          [conversation]="conversation"
+          (sent)="store.afterInteraction()"
+        ></app-crm-payment-link-modal>
+      }
+    }
+    @if (store.canManageTasks()) {
+      <app-crm-task-form-modal
+        [(isOpen)]="taskOpen"
+        [fixedCustomer]="store.formCustomer()"
+        (saved)="store.afterTaskSaved()"
+      ></app-crm-task-form-modal>
+    }
+  `,
+})
+export class CustomerProfileActionsComponent {
+  protected readonly store = inject(CustomerProfileStore);
+  private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
+  private readonly crm = inject(CrmService);
+  private readonly inbox = inject(CrmInboxService);
+
+  private readonly dropdown = viewChild(DropdownComponent);
+
+  protected readonly action = ACTION;
+  protected readonly menuItem = MENU_ITEM;
+
+  protected readonly noteOpen = signal(false);
+  protected readonly noteMode = signal<'note' | 'activity'>('note');
+  protected readonly emailOpen = signal(false);
+  protected readonly whatsappOpen = signal(false);
+  protected readonly taskOpen = signal(false);
+  protected readonly linkOpen = signal(false);
+  protected readonly linkConversation = signal<CrmConversation | null>(null);
+  protected readonly openingLink = signal(false);
+
+  protected readonly hasEmail = computed(() => !!this.store.customer()?.email);
+  protected readonly hasPhone = computed(() => !!this.store.customer()?.phone);
+
+  protected openNote(mode: 'note' | 'activity'): void {
+    this.noteMode.set(mode);
+    this.noteOpen.set(true);
+  }
+
+  /** The POS opens with the customer selected; quotation and booking are POS modes. */
+  protected goToPos(kind: 'order' | 'quotation' | 'booking'): void {
+    this.dropdown()?.close();
+    const customer = this.store.customerId();
+    if (!customer) return;
+    const queryParams = kind === 'quotation' ? { mode: 'quotation', customer } : { customer };
+    if (kind === 'booking') this.toast.info('Agrega el servicio para agendar la reserva.');
+    void this.router.navigate(['/admin/pos'], { queryParams });
+  }
+
+  protected async openPaymentLink(): Promise<void> {
+    this.dropdown()?.close();
+    const customerId = this.store.customerId();
+    if (!customerId || this.openingLink()) return;
+    this.openingLink.set(true);
+    try {
+      this.linkConversation.set(await openCustomerConversation(this.crm, this.inbox, customerId));
+      this.linkOpen.set(true);
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.openingLink.set(false);
+    }
+  }
+}

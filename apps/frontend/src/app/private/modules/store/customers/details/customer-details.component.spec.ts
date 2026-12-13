@@ -1,115 +1,132 @@
-import { computed, signal } from '@angular/core';
+import { WritableSignal, computed, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
-import { provideHttpClient } from '@angular/common/http';
-import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { of } from 'rxjs';
 
 import { CustomerDetailsComponent } from './customer-details.component';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
-import { CustomersService } from '../services/customers.service';
-import { CustomerHistoryService } from '../services/customer-history.service';
+import { CustomerProfileStore } from './profile/customer-profile.store';
 
 /**
- * H0.6 — the customer profile only shows sections of the store's active
- * industries: gym deep-link only with `gym`, the Hotelería placeholder only
- * with `hospitality`, consultation history only with `service`.
+ * QUI-1219 — the profile shell: one store load per customer, the sticky-header
+ * tabs swap only the center zone (legacy `?tab=crm` / `?tab=ubicaciones` land
+ * on Seguimiento), tabs follow the module permissions, and the gym deep-link
+ * keeps showing only for `gym` stores (H0.6).
  */
-describe('CustomerDetailsComponent industry sections (H0.6)', () => {
+describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
   const industries = signal<string[]>([]);
+  const permissions = signal<string[]>([]);
+  let store: { load: jasmine.Spy; customer: WritableSignal<null>; displayName: () => string };
+  let router: { navigate: jasmine.Spy };
 
-  function create(storeIndustries: string[], id: string | null = '7') {
-    industries.set(storeIndustries);
+  beforeEach(() => {
+    industries.set([]);
+    permissions.set([]);
+  });
+
+  afterEach(() => TestBed.resetTestingModule());
+
+  it('loads the customer once in the store when the route has an id', () => {
+    const component = createWithStoreProvided({ id: '7' });
+    expect(component.customerId()).toBe(7);
+    expect(store.load).toHaveBeenCalledOnceWith(7);
+  });
+
+  it('opens Seguimiento for legacy and unknown tabs', () => {
+    const component = createWithStoreProvided({ id: '7', tab: 'crm' });
+    expect(component.activeTab()).toBe('seguimiento');
+    expect(component.resolveTab('ubicaciones')).toBe('seguimiento');
+    expect(component.resolveTab('info')).toBe('seguimiento');
+    expect(component.resolveTab(null)).toBe('seguimiento');
+  });
+
+  it('shows Pedidos, Facturas and Reservas only with their module permission', () => {
+    const component = createWithStoreProvided({ id: '7' });
+    expect(component.visibleTabs().map((tab) => tab.id)).toEqual([
+      'seguimiento',
+      'cartera',
+      'documentos',
+    ]);
+    permissions.set(['store:orders:read', 'invoicing:read', 'store:reservations:read']);
+    expect(component.visibleTabs().map((tab) => tab.id)).toEqual([
+      'seguimiento',
+      'pedidos',
+      'facturas',
+      'cartera',
+      'reservas',
+      'documentos',
+    ]);
+  });
+
+  it('a tab the user cannot see falls back to Seguimiento', () => {
+    const component = createWithStoreProvided({ id: '7', tab: 'facturas' });
+    expect(component.activeTab()).toBe('seguimiento');
+    permissions.set(['invoicing:read']);
+    expect(component.resolveTab('facturas')).toBe('facturas');
+  });
+
+  it('selecting a tab keeps it in the URL, without a param for Seguimiento', () => {
+    permissions.set(['store:orders:read']);
+    const component = createWithStoreProvided({ id: '7' });
+    component.selectTab('pedidos');
+    expect(component.activeTab()).toBe('pedidos');
+    expect(router.navigate.calls.mostRecent().args[1].queryParams).toEqual({ tab: 'pedidos' });
+    component.selectTab('seguimiento');
+    expect(router.navigate.calls.mostRecent().args[1].queryParams).toEqual({ tab: null });
+  });
+
+  it('hides the gym member-profile action when the store has no gym industry', () => {
+    industries.set(['retail', 'hospitality']);
+    const component = createWithStoreProvided({ id: '7' });
+    expect(component.gymProfileActions()).toEqual([]);
+  });
+
+  it('shows the gym member-profile action when the store has the gym industry', () => {
+    industries.set(['gym', 'retail']);
+    const component = createWithStoreProvided({ id: '7' });
+    expect(component.gymProfileActions().map((a) => a.id)).toEqual(['gym-profile']);
+    component.onHeaderAction('gym-profile');
+    expect(router.navigate).toHaveBeenCalledWith(['/admin/memberships/members/profile', 7]);
+  });
+
+  it('the data column folds and unfolds from the header', () => {
+    const component = createWithStoreProvided({ id: '7' });
+    expect(component.sideCollapsed()).toBeFalse();
+    component.onHeaderAction('toggle-side');
+    expect(component.sideCollapsed()).toBeTrue();
+    component.onHeaderAction('toggle-side');
+    expect(component.sideCollapsed()).toBeFalse();
+  });
+
+  /** `new` inside an injection context sees the module injector: provide the store there too. */
+  function createWithStoreProvided(options: { id?: string | null; tab?: string | null }) {
+    TestBed.resetTestingModule();
+    store = {
+      load: jasmine.createSpy('load'),
+      customer: signal(null),
+      displayName: () => 'Ana Gómez',
+    };
+    router = { navigate: jasmine.createSpy('navigate') };
+    const { id = null, tab = null } = options;
     TestBed.configureTestingModule({
       providers: [
-        provideHttpClient(),
-        provideHttpClientTesting(),
         {
           provide: ActivatedRoute,
-          // No id → the constructor triggers no data loads.
           useValue: {
-            paramMap: of(convertToParamMap({})),
-            queryParamMap: of(convertToParamMap({})),
+            paramMap: of(convertToParamMap(id ? { id } : {})),
+            queryParamMap: of(convertToParamMap(tab ? { tab } : {})),
           },
         },
-        { provide: Router, useValue: { navigate: jasmine.createSpy('navigate') } },
-        { provide: CustomersService, useValue: {} },
-        { provide: CustomerHistoryService, useValue: {} },
+        { provide: Router, useValue: router },
+        { provide: CustomerProfileStore, useValue: store },
         {
           provide: AuthFacade,
           useValue: {
             storeIndustries: industries,
             isGym: computed(() => industries().includes('gym')),
             isHospitality: computed(() => industries().includes('hospitality')),
-          },
-        },
-      ],
-    });
-    const component = TestBed.runInInjectionContext(
-      () => new CustomerDetailsComponent(),
-    );
-    if (id) component.customerId.set(Number(id));
-    return component;
-  }
-
-  it('hides the gym member-profile action when the store has no gym industry', () => {
-    const component = create(['retail', 'hospitality']);
-    expect(component.gymProfileActions()).toEqual([]);
-  });
-
-  it('shows the gym member-profile action when the store has the gym industry', () => {
-    const component = create(['gym', 'retail']);
-    expect(component.gymProfileActions().map((a) => a.id)).toEqual(['gym-profile']);
-  });
-
-  it('shows the Hotelería placeholder only with the hospitality industry', () => {
-    expect(create(['hospitality']).showHospitalitySection()).toBeTrue();
-    TestBed.resetTestingModule();
-    expect(create(['gym', 'service']).showHospitalitySection()).toBeFalse();
-  });
-
-  it('shows consultation history only with the service industry', () => {
-    expect(create(['service']).showConsultationHistory()).toBeTrue();
-    TestBed.resetTestingModule();
-    expect(create(['hospitality']).showConsultationHistory()).toBeFalse();
-  });
-
-  it('shows no industry section while industries are not loaded', () => {
-    const component = create([]);
-    expect(component.gymProfileActions()).toEqual([]);
-    expect(component.showHospitalitySection()).toBeFalse();
-    expect(component.showConsultationHistory()).toBeFalse();
-  });
-});
-
-/**
- * QUI-808 — card de resumen del cliente. El backend ya excluye canceladas,
- * reembolsadas y borradores; el front deriva el ticket promedio
- * (gasto ÷ pedidos) y el total bajo «Última compra».
- */
-describe('CustomerDetailsComponent resumen de compras (QUI-808)', () => {
-  function create() {
-    TestBed.configureTestingModule({
-      providers: [
-        provideHttpClient(),
-        provideHttpClientTesting(),
-        {
-          provide: ActivatedRoute,
-          // Sin id → el constructor no dispara cargas.
-          useValue: {
-            paramMap: of(convertToParamMap({})),
-            queryParamMap: of(convertToParamMap({})),
-          },
-        },
-        { provide: Router, useValue: { navigate: jasmine.createSpy('navigate') } },
-        { provide: CustomersService, useValue: {} },
-        { provide: CustomerHistoryService, useValue: {} },
-        {
-          provide: AuthFacade,
-          useValue: {
-            storeIndustries: signal<string[]>([]),
-            isGym: computed(() => false),
-            isHospitality: computed(() => false),
+            isOwner: () => false,
+            hasPermission: (permission: string) => permissions().includes(permission),
           },
         },
       ],
@@ -117,48 +134,4 @@ describe('CustomerDetailsComponent resumen de compras (QUI-808)', () => {
     return TestBed.runInInjectionContext(() => new CustomerDetailsComponent());
   }
 
-  it('ticket promedio = gasto ÷ pedidos con los números de QA (Edwin Amnin)', () => {
-    const component = create();
-    component.customer.set({ total_orders: 34, total_spend: 109_520_144 });
-    expect(component.getAverageTicket()).toBeCloseTo(109_520_144 / 34, 6);
-  });
-
-  it('ticket promedio es 0 sin pedidos, sin dividir por cero', () => {
-    const component = create();
-    component.customer.set({ total_orders: 0, total_spend: 0, last_order_date: null });
-    expect(component.getAverageTicket()).toBe(0);
-  });
-
-  it('muestra el total de la última compra válida bajo la fecha', () => {
-    const component = create();
-    component.customer.set({
-      total_orders: 11,
-      total_spend: 32_463_873,
-      last_order_date: '2026-11-05T15:00:00.000Z',
-      last_order_total: '2951261',
-    });
-    expect(component.lastPurchaseTotal()).toBe(2_951_261);
-  });
-
-  it('sin compras válidas no muestra total («Sin compras»)', () => {
-    const component = create();
-    component.customer.set({
-      total_orders: 0,
-      total_spend: 0,
-      last_order_date: null,
-      last_order_total: null,
-    });
-    expect(component.lastPurchaseTotal()).toBeNull();
-  });
-
-  it('una compra válida con total 0 sí muestra el total', () => {
-    const component = create();
-    component.customer.set({
-      total_orders: 1,
-      total_spend: 0,
-      last_order_date: '2026-11-05T15:00:00.000Z',
-      last_order_total: 0,
-    });
-    expect(component.lastPurchaseTotal()).toBe(0);
-  });
 });
