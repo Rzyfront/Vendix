@@ -196,7 +196,7 @@ export const FISCAL_RESTRICTION_MAP: Record<string, FiscalRestriction> = {
       'Los impuestos por defecto ya fueron creados para esta entidad fiscal. No los vuelvas a sembrar; edita los existentes.',
     area: 'accounting',
     severity: 'required',
-    action: { label: 'Ir a Impuestos', navigate: 'default_taxes' },
+    action: { label: 'Ir a Impuestos de venta', navigate: 'default_taxes' },
   },
   // Precondicion: falta la entidad contable (identidad fiscal) de la tienda.
   // CTA: completar datos legales antes de sembrar el PUC.

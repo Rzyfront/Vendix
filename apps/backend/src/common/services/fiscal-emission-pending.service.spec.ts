@@ -172,6 +172,30 @@ describe('FiscalEmissionPendingService', () => {
     expect(all.payroll!.map((i) => i.key)).toEqual(['payroll.config']);
   });
 
+  it('H1: no sales tax applicable (O-49 without INC/ICA) → «Impuestos de venta» is not pending', async () => {
+    const sources = {
+      ...completeSources(),
+      default_taxes: { total_categories: 0, no_sales_taxes_applicable: true },
+    };
+    const { service } = build(sources, { resolutions: 1 });
+
+    const all = await service.all({ organization_id: 1, store_id: 10 });
+
+    expect(all.invoicing!.map((i) => i.key)).not.toContain('taxes.default');
+  });
+
+  it('H1: zero sales-tax categories without the marker → «Impuestos de venta» stays pending', async () => {
+    const sources = {
+      ...completeSources(),
+      default_taxes: { total_categories: 0, no_sales_taxes_applicable: false },
+    };
+    const { service } = build(sources, { resolutions: 1 });
+
+    const all = await service.all({ organization_id: 1, store_id: 10 });
+
+    expect(all.invoicing!.map((i) => i.key)).toContain('taxes.default');
+  });
+
   it('caches 60 s and recomputes after invalidate (certificate saved)', async () => {
     const store = new Map<string, unknown>();
     const cache = {

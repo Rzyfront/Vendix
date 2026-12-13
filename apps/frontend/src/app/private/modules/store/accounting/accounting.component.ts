@@ -26,7 +26,7 @@ import { MappingsSuspenseNoticeComponent } from './components/shared/mappings-su
  * tabs under one `<router-outlet>`. Grouped functions live in super-tabs with
  * internal sub-navigation (see `AccountingSubTabsShellComponent`):
  * Configuración (mapeos + flujos),
- * and Impuestos (retenciones / exógena / tarifas ICA — lazy sub-modules mounted
+ * and Retenciones y declaraciones (retenciones / exógena / tarifas ICA — lazy sub-modules mounted
  * as children in `accounting.routes.ts`). Navigating between tabs keeps this
  * header mounted; legacy flat routes redirect to the new nested paths.
  */
@@ -208,8 +208,8 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   },
   {
     id: 'taxes',
-    label: 'Impuestos',
-    shortLabel: 'Impuestos',
+    label: 'Retenciones y declaraciones',
+    shortLabel: 'Ret. y decl.',
     icon: 'percent',
     route: '/admin/accounting/taxes',
   },

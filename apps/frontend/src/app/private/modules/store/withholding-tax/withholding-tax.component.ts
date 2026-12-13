@@ -31,8 +31,8 @@ function changesStats(view: unknown): view is StatsChangingView {
  * Retenciones container: stats cards on top of the routed view. Conceptos
  * (CRUD), Retenciones calculadas (audit of practiced/suffered withholdings)
  * and Certificados (printable art. 381 ET certificates per supplier/year) are
- * sibling pills of Impuestos (layer 4), declared in `TAXES_SUB_TABS`, so this
- * component no longer renders its own tab row (that was a layer 5).
+ * sibling pills of Retenciones y declaraciones (layer 4), declared in
+ * `TAXES_SUB_TABS`, so this component no longer renders its own tab row (that was a layer 5).
  */
 @Component({
   selector: 'app-withholding-tax',

@@ -4,7 +4,7 @@ import { TAXES_API_CONFIG } from './taxes-api.token';
 import { TaxesService } from './taxes.service';
 
 /**
- * The organization panel reuses the store Impuestos screen on
+ * The organization panel reuses the store Impuestos de venta screen on
  * `organization/taxes` (`OrgTaxesController`). F7-R18 (I-04): it writes (create,
  * edit, archive, restore); the screen gates each action on the exact
  * `organization:taxes:create|update|delete` permission. Provided on the

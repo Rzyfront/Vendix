@@ -358,6 +358,23 @@ export const ErrorCodes = {
     // tienda y ninguna ruta de ese panel lleva al de la organización (pasar de
     // uno a otro es un cambio de entorno, no una navegación).
   },
+  /**
+   * A3/A5 (impuestos-venta) — una retención (withholding/reteiva/reteica) no es
+   * un impuesto de venta: sus conceptos viven en Contabilidad → Retenciones y
+   * declaraciones (`withholding_concepts`). Lo lanzan el API de tienda y de
+   * organización, por lo que también lo reciben Vex y el wizard fiscal.
+   */
+  TAX_WITHHOLDING_NOT_SALES_TAX_001: {
+    code: 'TAX_WITHHOLDING_NOT_SALES_TAX_001',
+    httpStatus: 400,
+    devMessage:
+      'Las retenciones no se crean como impuesto de venta. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.',
+    suggested_action: {
+      label: 'Ir a Retenciones y declaraciones',
+      route: '/admin/accounting/taxes',
+    },
+    field: 'tax_type',
+  },
   /** FQ2 (RQ2.3) — falta indicar la tienda al trabajar impuestos por tienda. */
   TAX_STORE_REQUIRED_001: {
     code: 'TAX_STORE_REQUIRED_001',

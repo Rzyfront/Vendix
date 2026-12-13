@@ -55,10 +55,21 @@ describe('TaxesService.remove / restore — archivar sin borrar', () => {
     prisma.tax_categories.findMany = jest.fn().mockResolvedValue([]);
     prisma.tax_categories.count = jest.fn().mockResolvedValue(0);
     await service.findAll({ page: 1, limit: 10 } as any);
-    expect(prisma.tax_categories.findMany.mock.calls[0][0].where).toEqual({ archived_at: null });
+    // A4 (impuestos-venta): ambas listas excluyen las retenciones legadas.
+    const salesOnly = {
+      OR: [
+        { tax_type: null },
+        { tax_type: { notIn: ['withholding', 'reteiva', 'reteica'] } },
+      ],
+    };
+    expect(prisma.tax_categories.findMany.mock.calls[0][0].where).toEqual({
+      archived_at: null,
+      AND: [salesOnly],
+    });
     await service.findAll({ page: 1, limit: 10, status: 'inactive' } as any);
     expect(prisma.tax_categories.findMany.mock.calls[1][0].where).toEqual({
       archived_at: { not: null },
+      AND: [salesOnly],
     });
   });
 });

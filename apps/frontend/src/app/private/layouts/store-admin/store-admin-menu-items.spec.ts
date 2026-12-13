@@ -50,7 +50,7 @@ import {
 
 const FINANZAS_ORDER = [
   'Gastos',
-  'Impuestos',
+  'Impuestos de venta',
   'Operación fiscal',
   'Facturación',
   'Contabilidad',
@@ -293,7 +293,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
 
     it('Gastos, Impuestos e Integraciones dejan el primer nivel; Fiscal pasa a llamarse Finanzas', () => {
       expect(labels).not.toContain('Gastos');
-      expect(labels).not.toContain('Impuestos');
+      expect(labels).not.toContain('Impuestos de venta');
       expect(labels).not.toContain('Integraciones');
       expect(labels).not.toContain('Fiscal');
       expect(labels).toContain('Finanzas');
@@ -344,7 +344,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       const children = await finanzas();
       const labels = children.map((child) => child.label);
       expect(labels).toContain('Operación fiscal');
-      expect(labels).toContain('Impuestos');
+      expect(labels).toContain('Impuestos de venta');
       expect(labels).toContain('Asistente fiscal');
       expect(labels).not.toContain('Activar facturación electrónica');
       expect(children.map((child) => child.route)).toEqual([
@@ -379,7 +379,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       const labels = await childLabels();
       expect(labels.filter((label) => label !== 'Asistente fiscal')).toEqual([
         'Gastos',
-        'Impuestos',
+        'Impuestos de venta',
         'Operación fiscal',
         'Facturación',
         'Contabilidad',
@@ -435,7 +435,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         ['/admin/accounting', 'Contabilidad'],
         ['/admin/payroll/runs', 'Nómina'],
         ['/admin/invoicing', 'Facturación'],
-        ['/admin/taxes', 'Impuestos'],
+        ['/admin/taxes', 'Impuestos de venta'],
         ['/admin/fiscal', 'Operación fiscal'],
       ];
       for (const [url, section] of cases) {
@@ -702,7 +702,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
       roles = [];
       setUserKeys(['pos']);
       setFiscal(fiscalStatus({}));
-      for (const label of ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina']) {
+      for (const label of ['Impuestos de venta', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina']) {
         const verdict = service.diagnose(finanzasItem(label));
         expect(verdict.blockedBy).withContext(label).toBe('user_panel_ui');
         expect(verdict.detail).withContext(label).not.toMatch(/\b(fiscal_area|fiscal_scope|panel_ui|STORE_ADMIN)\b/);
@@ -719,7 +719,7 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
 
     it('Impuestos aparece cuando la organización completa esa etapa', async () => {
       setOrganizationScope('ORGANIZATION', fiscalStatus({ invoicing: { state: 'WIP', completed: ['default_taxes'] } }));
-      expect(await childLabels()).toEqual(['Gastos', 'Impuestos']);
+      expect(await childLabels()).toEqual(['Gastos', 'Impuestos de venta']);
     });
 
     it('el lector con invoicing:received:read conserva «Documentos recibidos»', async () => {
@@ -826,8 +826,8 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         before: {
           null: ['Gastos', ...SETUP],
           inactive: ['Gastos', ...SETUP],
-          invoicing: ['Gastos', 'Impuestos', 'Operación fiscal', 'Facturación'],
-          active: ['Gastos', 'Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
+          invoicing: ['Gastos', 'Impuestos de venta', 'Operación fiscal', 'Facturación'],
+          active: ['Gastos', 'Impuestos de venta', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
         },
       },
       {
@@ -857,11 +857,11 @@ describe('STORE_ADMIN menu — Finanzas siempre visible en la tienda (F3)', () =
         before: {
           null: ['Documentos recibidos'],
           inactive: ['Documentos recibidos'],
-          invoicing: ['Impuestos', 'Operación fiscal', 'Facturación'],
-          active: ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
+          invoicing: ['Impuestos de venta', 'Operación fiscal', 'Facturación'],
+          active: ['Impuestos de venta', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Nómina'],
         },
         beforeTabs: ['received-documents', 'invoice-data-requests'],
-        after: ['Impuestos', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Cartera', 'Nómina'],
+        after: ['Impuestos de venta', 'Operación fiscal', 'Facturación', 'Contabilidad', 'Cartera', 'Nómina'],
         // The tabs whose backend asks for `invoicing:read` would answer 403.
         afterTabs: ['received-documents', 'invoice-data-requests'],
       },

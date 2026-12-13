@@ -8,6 +8,7 @@ import {
   output,
   untracked,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import {
   FormBuilder,
   FormControl,
@@ -109,6 +110,7 @@ export interface InvoiceCustomItemDraft {
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
     ReactiveFormsModule,
+    RouterLink,
     AccountCodeSelectComponent,
     ModalComponent,
     ButtonComponent,
@@ -239,7 +241,7 @@ export interface InvoiceCustomItemDraft {
           @if (taxes().length === 0) {
             <p class="text-xs text-warning">
               El catálogo de impuestos de la tienda está vacío o no se pudo
-              cargar. Configúralo en Ajustes → Impuestos.
+              cargar. Configúralo en <a routerLink="/admin/taxes" target="_blank" rel="noopener" class="font-medium text-primary hover:underline">Finanzas → Impuestos de venta</a>.
             </p>
           }
         </section>
