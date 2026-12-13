@@ -8,6 +8,8 @@ import {
   StoreUserSelectComponent,
 } from '../../../../../../shared/components';
 import { CrmService } from '../shared/crm.service';
+import { CrmAdsService } from '../shared/crm-ads.service';
+import { adLabel } from '../shared/crm.utils';
 import { SegmentOperator } from '../shared/crm-segments.interface';
 import {
   FieldDef,
@@ -238,6 +240,7 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
 })
 export class SegmentBuilderComponent {
   private readonly crm = inject(CrmService);
+  private readonly adsApi = inject(CrmAdsService);
 
   readonly draft = model.required<GroupDraft>();
 
@@ -247,6 +250,8 @@ export class SegmentBuilderComponent {
 
   private readonly tags = signal<SelectOption[]>([]);
   private readonly stages = signal<SelectOption[]>([]);
+  private readonly ads = signal<SelectOption[]>([]);
+  private readonly adCampaigns = signal<SelectOption[]>([]);
   private readonly tagsLoaded = signal(false);
   private readonly stagesLoaded = signal(false);
 
@@ -265,6 +270,8 @@ export class SegmentBuilderComponent {
   protected isAvailable(field: FieldDef): boolean {
     if (field.kind === 'tag') return this.tagsLoaded();
     if (field.kind === 'stage') return this.stagesLoaded();
+    if (field.kind === 'ad') return this.ads().length > 0;
+    if (field.kind === 'ad_campaign') return this.adCampaigns().length > 0;
     return true;
   }
 
@@ -275,6 +282,8 @@ export class SegmentBuilderComponent {
   protected optionsOf(def: FieldDef): readonly SelectOption[] {
     if (def.kind === 'tag') return this.tags();
     if (def.kind === 'stage') return this.stages();
+    if (def.kind === 'ad') return this.ads();
+    if (def.kind === 'ad_campaign') return this.adCampaigns();
     return def.options ?? [];
   }
 
@@ -410,6 +419,18 @@ export class SegmentBuilderComponent {
       this.stagesLoaded.set(true);
     } catch {
       // Stages need the pipeline permission; without it the field is hidden.
+    }
+    try {
+      const ads = await firstValueFrom(this.adsApi.ads());
+      this.ads.set(ads.map((ad) => ({ value: String(ad.id), label: adLabel(ad) })));
+    } catch {
+      // Without ads (or permission) the ad field stays hidden.
+    }
+    try {
+      const campaigns = await firstValueFrom(this.adsApi.campaigns());
+      this.adCampaigns.set(campaigns.map((c) => ({ value: String(c.id), label: c.name })));
+    } catch {
+      // Without campaigns (or permission) the campaign field stays hidden.
     }
   }
 }

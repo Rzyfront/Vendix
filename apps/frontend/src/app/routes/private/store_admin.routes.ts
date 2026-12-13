@@ -721,6 +721,15 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.SegmentsComponent,
               ),
           },
+          // CRM Meta-ads report (QUI-1216); API gated by store:analytics:read
+          // or store:crm_campaigns:send.
+          {
+            path: 'ads',
+            loadComponent: () =>
+              import('../../private/modules/store/customers/crm/ads/crm-ads.component').then(
+                (c) => c.CrmAdsComponent,
+              ),
+          },
           // WhatsApp message templates (QUI-1132) moved to Configuración →
           // Plantillas (QUI-1199); the old URL redirects.
           {

@@ -35,6 +35,7 @@ export const CRM_SOURCE_LABELS: Record<CrmCustomerSource, string> = {
   import: 'Importación',
   manual: 'Manual',
   referral: 'Referido',
+  meta_ad: 'Anuncio de Meta',
 };
 
 export const CRM_CONSENT_LABELS: Record<CrmConsent, string> = {
@@ -198,4 +199,17 @@ export const NEXT_TASK_DUE_SHORTCUTS = [
 export function dueInDays(days: number, from: Date = new Date()): string {
   const date = new Date(from.getFullYear(), from.getMonth(), from.getDate() + days, 9, 0, 0, 0);
   return toLocalInput(date.toISOString());
+}
+
+/** Name shown for a Meta ad: its headline or «Anuncio <source_id>». */
+export function adLabel(ad: { headline: string | null; source_id: string }): string {
+  return ad.headline?.trim() || `Anuncio ${ad.source_id}`;
+}
+
+/** `3.25` -> «3,25x»; `null` (no investment) -> «—», never 0. */
+export function formatRoas(roas: string | number | null | undefined): string {
+  if (roas === null || roas === undefined || roas === '') return '—';
+  const n = Number(roas);
+  if (!Number.isFinite(n)) return '—';
+  return `${n.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}x`;
 }

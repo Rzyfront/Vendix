@@ -11,6 +11,8 @@ import {
 const labels: ConditionLabels = {
   tags: new Map([['4', 'Mayorista']]),
   stages: new Map([['12', 'Negociación']]),
+  ads: new Map([['7', 'Black Friday']]),
+  adCampaigns: new Map([['3', 'Navidad']]),
   money: (amount) => `$${amount.toLocaleString('es-CO')}`,
 };
 
@@ -114,5 +116,28 @@ describe('segment conditions (QUI-1134)', () => {
       }),
     ).toBeNull();
     expect(conditionsFromFilter({ op: 'and', rules: [] })).toBeNull();
+  });
+
+  it('maps «llegó por el anuncio / la campaña» to meta_ad / meta_ad_campaign rules and back (QUI-1216)', () => {
+    const draft = {
+      op: 'and' as const,
+      conditions: [newCondition('from_ad', '7'), newCondition('from_ad_campaign', '3')],
+    };
+    const filter = filterFromConditions(draft);
+    expect(filter).toEqual({
+      op: 'and',
+      rules: [
+        { field: 'meta_ad', cmp: 'eq', value: 7 },
+        { field: 'meta_ad_campaign', cmp: 'eq', value: 3 },
+      ],
+    });
+    expect(conditionsFromFilter(filter)?.conditions.map((c) => [c.kind, c.value])).toEqual([
+      ['from_ad', '7'],
+      ['from_ad_campaign', '3'],
+    ]);
+    expect(segmentSentence(draft, labels)).toBe(
+      'Clientes que llegaron por el anuncio «Black Friday» y llegaron por la campaña «Navidad».',
+    );
+    expect(filterFromConditions({ op: 'and', conditions: [newCondition('from_ad')] })).toBeNull();
   });
 });

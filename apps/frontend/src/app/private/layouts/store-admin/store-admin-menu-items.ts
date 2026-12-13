@@ -511,6 +511,13 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'customers_segments',
       },
       {
+        // Same panel_ui key as the CRM segments entry (QUI-1216).
+        label: 'Anuncios',
+        icon: 'megaphone',
+        route: '/admin/customers/ads',
+        panelUiKey: 'customers_segments',
+      },
+      {
         label: 'Reseñas',
         icon: 'star',
         route: '/admin/customers/reviews',

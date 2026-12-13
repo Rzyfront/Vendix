@@ -46,6 +46,13 @@ export interface CrmLastMessagePreview {
   created_at: string;
 }
 
+export interface CrmAdRef {
+  id: number;
+  source_id: string;
+  headline: string | null;
+  source_url: string | null;
+}
+
 export interface CrmConversation {
   id: number;
   channel: CrmChannel;
@@ -62,6 +69,9 @@ export interface CrmConversation {
   created_at: string;
   window_open: boolean;
   window_expires_at: string | null;
+  /** Meta ad that opened the conversation (Click to WhatsApp), if any. */
+  ad?: CrmAdRef | null;
+  ad_referred_at?: string | null;
   /** Only on list rows. */
   last_message_preview?: CrmLastMessagePreview | null;
 }

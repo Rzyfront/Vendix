@@ -128,6 +128,32 @@ const CONTROL =
                   }
                 </select>
               }
+              @case ('ad') {
+                <select
+                  [class]="control"
+                  aria-label="Anuncio"
+                  [ngModel]="condition.value"
+                  (ngModelChange)="setValue(condition.uid, $event)"
+                >
+                  <option value="">Elige un anuncio</option>
+                  @for (option of ads(); track option.value) {
+                    <option [value]="option.value">{{ option.label }}</option>
+                  }
+                </select>
+              }
+              @case ('ad_campaign') {
+                <select
+                  [class]="control"
+                  aria-label="Campaña de anuncios"
+                  [ngModel]="condition.value"
+                  (ngModelChange)="setValue(condition.uid, $event)"
+                >
+                  <option value="">Elige una campaña</option>
+                  @for (option of adCampaigns(); track option.value) {
+                    <option [value]="option.value">{{ option.label }}</option>
+                  }
+                </select>
+              }
               @case ('city') {
                 <select
                   [class]="control"
@@ -206,6 +232,8 @@ export class SegmentConditionsComponent {
   readonly tags = input<SelectOption[]>([]);
   readonly stages = input<SelectOption[]>([]);
   readonly cities = input<string[]>([]);
+  readonly ads = input<SelectOption[]>([]);
+  readonly adCampaigns = input<SelectOption[]>([]);
 
   protected readonly control = CONTROL;
   protected readonly birthdays = BIRTHDAY_OPTIONS;
@@ -263,6 +291,8 @@ export class SegmentConditionsComponent {
   private hasOptions(def: ConditionDef): boolean {
     if (def.input === 'tag') return this.tags().length > 0;
     if (def.input === 'stage') return this.stages().length > 0;
+    if (def.input === 'ad') return this.ads().length > 0;
+    if (def.input === 'ad_campaign') return this.adCampaigns().length > 0;
     if (def.input === 'city') return this.cities().length > 0;
     return true;
   }
