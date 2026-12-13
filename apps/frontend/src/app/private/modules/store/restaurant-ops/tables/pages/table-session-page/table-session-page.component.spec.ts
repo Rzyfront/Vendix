@@ -805,6 +805,49 @@ describe('TableSessionPageComponent waiter delivery', () => {
       expect(toast.error).toHaveBeenCalledOnceWith('Error de red');
     });
   });
+  describe('QUI-1210: quitar solo lo no enviado, no entregado ni cobrado', () => {
+    const FIRED = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
+    const CHARGED = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
+    const unfired = { ...item(1, false), inventory_consumed_at_fire: false, kitchen_ticket_items: [] };
+
+    it('un plato sin enviar se puede quitar', () => {
+      component.session.set(session([unfired]));
+      expect(component.canRemoveItem(unfired)).toBeTrue();
+      expect(component.removeDisabledReason(unfired)).toBeNull();
+    });
+
+    it('un plato enviado a cocina (pendiente, en preparación o listo) no se puede quitar y avisa', () => {
+      for (const status of ['pending', 'in_preparation', 'ready']) {
+        const fired = { ...unfired, kitchen_ticket_items: [{ id: 5, status, kitchen_ticket_id: 50 }] } as TableSessionOrderItem;
+        component.session.set(session([fired]));
+        expect(component.canRemoveItem(fired)).withContext(status).toBeFalse();
+        expect(component.removeDisabledReason(fired)).withContext(status).toBe(FIRED);
+      }
+    });
+
+    it('un plato entregado no se puede quitar y avisa', () => {
+      const delivered = { ...unfired, delivered_at: '2026-09-23T12:30:00Z' };
+      component.session.set(session([delivered]));
+      expect(component.canRemoveItem(delivered)).toBeFalse();
+      expect(component.removeDisabledReason(delivered)).toBe(FIRED);
+    });
+
+    it('con un pago liquidado no se ofrece quitar nada y se muestra un solo aviso de cobrado', () => {
+      const base = session([unfired]);
+      component.session.set({ ...base, order: { ...base.order!, has_settled_payment: true } });
+      expect(component.isAccountCharged()).toBeTrue();
+      expect(component.canRemoveItem(unfired)).toBeFalse();
+      expect(component.removeDisabledReason(unfired)).toBeNull();
+      expect(component.chargedLineText).toBe(CHARGED);
+    });
+
+    it('con la sesión pagada también cuenta como cobrada', () => {
+      component.session.set({ ...session([unfired]), paid_at: '2026-09-23T13:00:00Z' });
+      expect(component.canRemoveItem(unfired)).toBeFalse();
+      expect(component.isAccountCharged()).toBeTrue();
+    });
+  });
+
   describe('split states', () => {
     const splitResult = (count: number) => ({
       source_order_id: 30, split_group_id: 5, source_version: 'v', currency: 'COP',

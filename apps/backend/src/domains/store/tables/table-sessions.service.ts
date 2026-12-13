@@ -41,6 +41,15 @@ import {
   resolveCatalogUnitPrice,
   resolveFullTaxRowsByProductId,
 } from '../orders/utils/catalog-line-pricing.util';
+import { SETTLED_PAYMENT_STATES } from '../orders/order-flow/order-cancellation-policy.util';
+import { tableLineRemoveBlock } from './utils/table-line-remove-block.util';
+
+/** QUI-1210 — any settled payment charges the table account (same rule as the order seam's paid guard). */
+function hasSettledLinePayment(
+  payments: ReadonlyArray<{ state: string }> | null | undefined,
+): boolean {
+  return (payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
+}
 import { OpenTableSessionDto, AddItemsToTableSessionDto } from './dto';
 import type { CancellationType } from './dto';
 import { ReassignTableSessionDto } from './dto/table-session.dto';
@@ -106,6 +115,8 @@ export interface TableSessionView {
      * y el tiquete impreso lo usan para distinguir las dos partes del pedido.
      */
     is_mixed_order: boolean;
+    /** QUI-1210 — algún pago liquidado en la orden (booleano, sin montos: la lee cocina). */
+    has_settled_payment: boolean;
     order_items: Array<{
       id: number;
       product_id: number | null;
@@ -1367,6 +1378,31 @@ export class TableSessionsService {
       return this.findOne(sessionId);
     }
 
+    // QUI-1210: the server enforces what the screen shows. Facts are read fresh (not from the view above): a
+    // charged account is refunded, a line sent to the kitchen or delivered is cancelled, both from the order detail.
+    const [freshLine, settledPayments] = await Promise.all([
+      this.prisma.order_items.findFirst({
+        where: { id: orderItemId, order_id: session.order_id },
+        select: {
+          delivered_at: true,
+          inventory_consumed_at_fire: true,
+          kitchen_ticket_items: { select: { status: true } },
+        },
+      }),
+      this.prisma.payments.findMany({
+        where: { order_id: session.order_id },
+        select: { state: true },
+      }),
+    ]);
+    const charged = !!session.paid_at || hasSettledLinePayment(settledPayments);
+    const removeBlock = tableLineRemoveBlock(freshLine ?? item, charged);
+    if (removeBlock) {
+      throw new VendixHttpException(
+        ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
+        removeBlock,
+      );
+    }
+
     // Delegar al seam compartido. Su return es la vista de la orden (forma
     // `getOrder`), que descartamos — al caller de mesa le interesa la vista
     // de la sesión, que recargamos para que vea el `cancelled_at` nuevo.
@@ -2432,6 +2468,8 @@ export class TableSessionsService {
             subtotal_amount: true,
             tax_amount: true,
             discount_amount: true,
+            // QUI-1210: solo el estado de los pagos (sin montos: la vista la lee cocina) para saber si la cuenta está cobrada.
+            payments: { select: { state: true } },
             // QUI-737 (B.4 / FB-21) — alias de la venta sin cliente formal.
             customer_alias: true,
             // Customer of the draft order. orders.customer_id is Int?
@@ -2675,6 +2713,8 @@ export class TableSessionsService {
             is_mixed_order:
               order.order_items.some((it) => it.is_takeaway) &&
               order.order_items.some((it) => !it.is_takeaway),
+            // QUI-1210: no monetario; la mesa no ofrece quitar nada de una cuenta con pago liquidado.
+            has_settled_payment: hasSettledLinePayment(order.payments),
             order_items: order.order_items.map((it) => ({
               id: it.id,
               product_id: it.product_id,
