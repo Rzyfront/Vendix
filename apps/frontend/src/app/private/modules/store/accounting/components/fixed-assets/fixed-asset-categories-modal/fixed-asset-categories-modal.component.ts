@@ -1,5 +1,6 @@
-import {Component, input, output, inject, signal, DestroyRef} from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import {Component, input, output, inject, signal, computed, DestroyRef} from '@angular/core';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { switchMap } from 'rxjs';
 
 import { ReactiveFormsModule, FormBuilder, Validators } from '@angular/forms';
 
@@ -7,6 +8,17 @@ import { AccountingService } from '../../../services/accounting.service';
 import { FixedAssetCategory } from '../../../interfaces/accounting.interface';
 import { AccountCodeSelectComponent } from '../../../../products/components/account-code-select.component';
 import { extractApiErrorMessage } from '../../../../../../../core/utils';
+import { AccountMappingDefaultsService } from '../../../../../../../shared/services/account-mapping-defaults.service';
+import {
+  DEFAULT_MAPPING_KEYS,
+  accountCodeNameLabel,
+  inheritedHintFor,
+} from '../../../../../../../shared/utils/account-mapping-defaults.util';
+import {
+  ACCUMULATED_DEPRECIATION_ACCOUNT_PREFIXES,
+  DEPRECIATION_EXPENSE_ACCOUNT_PREFIXES,
+  FIXED_ASSET_COST_ACCOUNT_PREFIXES,
+} from '../../../../../../../shared/utils/account-prefixes';
 import {
   ModalComponent,
   ButtonComponent,
@@ -63,13 +75,13 @@ import {
                   @if (cat.asset_account_code || cat.expense_account_code || cat.depreciation_account_code) {
                     <div class="flex flex-wrap items-center gap-x-3 mt-0.5 text-xs text-text-secondary">
                       @if (cat.asset_account_code) {
-                        <span>Activo: {{ cat.asset_account_code }}</span>
+                        <span>Activo: {{ accountLabel(cat.asset_account_code) }}</span>
                       }
                       @if (cat.expense_account_code) {
-                        <span>Gasto: {{ cat.expense_account_code }}</span>
+                        <span>Gasto: {{ accountLabel(cat.expense_account_code) }}</span>
                       }
                       @if (cat.depreciation_account_code) {
-                        <span>Dep. acumulada: {{ cat.depreciation_account_code }}</span>
+                        <span>Dep. acumulada: {{ accountLabel(cat.depreciation_account_code) }}</span>
                       }
                     </div>
                   }
@@ -136,6 +148,7 @@ import {
                   placeholder="Por defecto (mapeo)"
                   ariaLabel="Cuenta de gasto por depreciación de la categoría"
                   [allowedPrefixes]="depreciationExpensePrefixes"
+                  [inheritedAccount]="defaultExpenseAccount()"
                   helperText="Subcuenta de gasto por depreciación o amortización (5160, 5165, 5260, 5265) o de costos indirectos (73). Vacía: se usa el mapeo por defecto."
                 ></app-account-code-select>
 
@@ -145,6 +158,7 @@ import {
                   placeholder="Por defecto (mapeo)"
                   ariaLabel="Cuenta del activo de la categoría"
                   [allowedPrefixes]="assetCostPrefixes"
+                  [inheritedAccount]="defaultAssetAccount()"
                   helperText="Subcuenta de propiedades, planta y equipo (150 a 158). Vacía: la baja usa el mapeo por defecto."
                 ></app-account-code-select>
 
@@ -154,6 +168,7 @@ import {
                   placeholder="Por defecto (mapeo)"
                   ariaLabel="Cuenta de depreciación acumulada de la categoría"
                   [allowedPrefixes]="accumulatedDepreciationPrefixes"
+                  [inheritedAccount]="defaultDepreciationAccount()"
                   helperText="Subcuenta 1592xx o 1597xx; también se usa al dar de baja el activo. Vacía: se usa el mapeo por defecto."
                 ></app-account-code-select>
               </div>
@@ -190,14 +205,45 @@ import {
 export class FixedAssetCategoriesModalComponent {
   private destroyRef = inject(DestroyRef);
   /** Same rules as the backend (FIXED_ASSET_*_ACCOUNT_RULE). */
-  readonly depreciationExpensePrefixes: readonly string[] = ['5160', '5165', '5260', '5265', '73'];
-  readonly accumulatedDepreciationPrefixes: readonly string[] = ['1592', '1597'];
+  readonly depreciationExpensePrefixes = DEPRECIATION_EXPENSE_ACCOUNT_PREFIXES;
+  readonly accumulatedDepreciationPrefixes = ACCUMULATED_DEPRECIATION_ACCOUNT_PREFIXES;
   /** 150–158, the same range as FIXED_ASSET_COST_ACCOUNT_RULE (15 without any 159). */
-  readonly assetCostPrefixes: readonly string[] = ['150', '151', '152', '153', '154', '155', '156', '157', '158'];
+  readonly assetCostPrefixes = FIXED_ASSET_COST_ACCOUNT_PREFIXES;
   readonly isOpen = input(false);
   readonly isOpenChange = output<boolean>();
   readonly categories = input<FixedAssetCategory[]>([]);
   readonly categoriesChanged = output<void>();
+
+  private readonly mappingDefaults = inject(AccountMappingDefaultsService);
+  private readonly mappingRows = toSignal(this.mappingDefaults.storeRows(), { initialValue: [] });
+  /** L46 — la cuenta que el motor usa por cada selector cuando la categoría no tiene la suya. */
+  readonly defaultExpenseAccount = computed(() =>
+    inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.depreciationExpense),
+  );
+  readonly defaultAssetAccount = computed(() =>
+    inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.assetCost),
+  );
+  readonly defaultDepreciationAccount = computed(() =>
+    inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.accumulatedDepreciation),
+  );
+  /** Nombre del plan de cada cuenta de la lista, para mostrar «código · nombre». */
+  private readonly accountNames = toSignal(
+    toObservable(
+      computed(() =>
+        this.categories().flatMap((c) => [
+          c.asset_account_code,
+          c.expense_account_code,
+          c.depreciation_account_code,
+        ]),
+      ),
+    ).pipe(switchMap((codes) => this.mappingDefaults.namesByCode(codes))),
+    { initialValue: {} as Record<string, string> },
+  );
+
+  accountLabel(code: string | null | undefined): string {
+    const trimmed = code?.trim() ?? '';
+    return accountCodeNameLabel(trimmed, this.accountNames()[trimmed]);
+  }
 
   private fb = inject(FormBuilder);
   private accounting_service = inject(AccountingService);

@@ -1,6 +1,17 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { of } from 'rxjs';
+import { TenantFacade } from '../../../../../../../core/store/tenant/tenant.facade';
+import { AccountCodeSelectComponent } from '../../../../products/components/account-code-select.component';
+import { AccountMappingDefaultsService } from '../../../../../../../shared/services/account-mapping-defaults.service';
+import {
+  ACCUMULATED_DEPRECIATION_ACCOUNT_PREFIXES,
+  DEPRECIATION_EXPENSE_ACCOUNT_PREFIXES,
+  FIXED_ASSET_COST_ACCOUNT_PREFIXES,
+} from '../../../../../../../shared/utils/account-prefixes';
 import { FixedAssetCategoriesModalComponent } from './fixed-asset-categories-modal.component';
 import { AccountingService } from '../../../services/accounting.service';
 import { ToastService } from '../../../../../../../shared/components/index';
@@ -21,15 +32,31 @@ describe('FixedAssetCategoriesModalComponent · cuentas de la categoría', () =>
     TestBed.configureTestingModule({
       providers: [
         provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         { provide: AccountingService, useValue: service },
+        {
+          provide: TenantFacade,
+          useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null },
+        },
+        {
+          provide: AccountMappingDefaultsService,
+          useValue: {
+            storeRows: () =>
+              of([
+                { mapping_key: 'depreciation.monthly.depreciation_expense', account_code: '516015', effective_account_code: '516015', effective_account_name: 'Equipo de computación' },
+                { mapping_key: 'depreciation.monthly.accumulated_depreciation', account_code: '159205', effective_account_code: '159205', effective_account_name: 'Depreciación construcciones' },
+                { mapping_key: 'disposal.fixed_asset.asset_cost', account_code: '152405', effective_account_code: '152405', effective_account_name: 'Equipo de oficina' },
+              ]),
+            namesByCode: () => of({ '516015': 'Depreciación equipo', '152805': 'Equipo de cómputo' }),
+          },
+        },
         { provide: ToastService, useValue: { show: jasmine.createSpy('show') } },
       ],
     });
-    TestBed.overrideComponent(FixedAssetCategoriesModalComponent, {
-      set: { template: '', imports: [] },
-    });
     const fixture = TestBed.createComponent(FixedAssetCategoriesModalComponent);
-    return { component: fixture.componentInstance, service };
+    fixture.componentRef.setInput('isOpen', true);
+    return { component: fixture.componentInstance, service, fixture };
   }
 
   const category = {
@@ -67,5 +94,34 @@ describe('FixedAssetCategoriesModalComponent · cuentas de la categoría', () =>
     expect(dto.expense_account_code).toBe('516015');
     expect(dto.asset_account_code).toBe('152805');
     expect(dto.depreciation_account_code).toBe('159230');
+  });
+
+  /** L52 — se renderiza la plantilla real y se leen los selectores. */
+  it('L52/L46/L50: los tres selectores reciben sus prefijos y la cuenta heredada del mapeo', () => {
+    const { component, fixture } = setup();
+    fixture.componentRef.setInput('categories', [category]);
+    component.showCreateForm();
+    fixture.detectChanges();
+    const selects = fixture.debugElement
+      .queryAll(By.directive(AccountCodeSelectComponent))
+      .map((d) => d.componentInstance as AccountCodeSelectComponent);
+    expect(selects.length).toBe(3);
+    const [expense, asset, depreciation] = selects;
+    expect(expense.allowedPrefixes()).toBe(DEPRECIATION_EXPENSE_ACCOUNT_PREFIXES);
+    expect(asset.allowedPrefixes()).toBe(FIXED_ASSET_COST_ACCOUNT_PREFIXES);
+    expect(depreciation.allowedPrefixes()).toBe(ACCUMULATED_DEPRECIATION_ACCOUNT_PREFIXES);
+    expect(expense.inheritedAccount()).toEqual({ code: '516015', name: 'Equipo de computación' });
+    expect(asset.inheritedAccount()).toEqual({ code: '152405', name: 'Equipo de oficina' });
+    expect(depreciation.inheritedAccount()).toEqual({ code: '159205', name: 'Depreciación construcciones' });
+  });
+
+  it('L46: la lista muestra código y nombre de las cuentas de la categoría', () => {
+    const { fixture } = setup();
+    fixture.componentRef.setInput('categories', [category]);
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).textContent!.replace(/\s+/g, ' ');
+    expect(text).toContain('Activo: 152805 · Equipo de cómputo');
+    expect(text).toContain('Gasto: 516015 · Depreciación equipo');
+    expect(text).toContain('Dep. acumulada: 159230');
   });
 });

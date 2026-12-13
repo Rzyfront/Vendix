@@ -1,13 +1,14 @@
 import {
   Component,
   DestroyRef,
+  computed,
   effect,
   inject,
   input,
   output,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 
 import {
@@ -39,6 +40,12 @@ import { ProductImageSourceModalComponent } from '../../../components/product-im
 import { AccountCodeSelectComponent } from '../../../components/account-code-select.component';
 import { dataUrlToFile } from '../../../../../../../shared/utils';
 import { extractApiErrorMessage } from '../../../../../../../core/utils';
+import { AccountMappingDefaultsService } from '../../../../../../../shared/services/account-mapping-defaults.service';
+import {
+  DEFAULT_MAPPING_KEYS,
+  inheritedHintFor,
+} from '../../../../../../../shared/utils/account-mapping-defaults.util';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/account-prefixes';
 
 @Component({
   selector: 'app-category-form-modal',
@@ -157,10 +164,11 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
           <app-account-code-select
             formControlName="account_code"
             label="Cuenta contable de ingreso (opcional)"
-            placeholder="Cuenta de ingreso por defecto (mapeo)"
+            placeholder="Por defecto (mapeo)"
             ariaLabel="Cuenta contable de ingreso de la categoría"
             [allowedPrefixes]="revenueAccountPrefixes"
-            helperText="Subcuenta de ingresos (41 o 42, sin 4175 devoluciones) para las ventas de esta categoría: facturas, POS, crédito, separé y devoluciones. La cuenta del producto o de la variante manda sobre esta. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos."
+            [inheritedAccount]="defaultAccount()"
+            helperText="Subcuenta de ingresos (41 o 42, sin 4175) para las ventas de esta categoría; la del producto o la variante manda sobre esta. Vacía, usa la cuenta por defecto de Mapeos."
           ></app-account-code-select>
         </div>
       </form>
@@ -197,7 +205,15 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
 })
 export class CategoryFormModalComponent {
   /** 41/42 without 4175 devoluciones: same rule as the backend (PRODUCT_CATEGORY_ACCOUNT_RULE). */
-  readonly revenueAccountPrefixes: readonly string[] = ['41', '42', '!4175'];
+  readonly revenueAccountPrefixes: readonly string[] = REVENUE_ACCOUNT_PREFIXES;
+  private readonly mappingDefaults = inject(AccountMappingDefaultsService);
+  private readonly mappingRows = toSignal(this.mappingDefaults.storeRows(), {
+    initialValue: [],
+  });
+  /** L46 — cuenta de ingreso que usa el motor cuando la categoría no tiene la suya. */
+  readonly defaultAccount = computed(() =>
+    inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
   readonly isOpen = input(false);
   readonly category = input<ProductCategory | null>(null);
   readonly isSubmitting = input(false);

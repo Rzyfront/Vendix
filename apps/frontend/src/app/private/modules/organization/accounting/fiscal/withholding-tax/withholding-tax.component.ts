@@ -202,6 +202,7 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
         [isOpen]="isModalOpen()"
         [concept]="selectedConcept()"
         [isSubmitting]="isSubmitting()"
+        [storeId]="storeId()"
         (cancel)="closeModal()"
         (save)="onSaveConcept($event)"
       ></app-org-withholding-concept-form-modal>

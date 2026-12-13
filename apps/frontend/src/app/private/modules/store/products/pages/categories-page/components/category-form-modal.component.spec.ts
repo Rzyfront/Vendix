@@ -4,6 +4,9 @@ import { CategoryFormModalComponent } from './category-form-modal.component';
 import { CategoriesService } from '../../../services/categories.service';
 import { ToastService } from '../../../../../../../shared/components/index';
 import { ProductCategory } from '../../../interfaces';
+import { of } from 'rxjs';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/account-prefixes';
+import { AccountMappingDefaultsService } from '../../../../../../../shared/services/account-mapping-defaults.service';
 
 /**
  * C5 (r5 H12) — revenue account of a product category: emptying the selector
@@ -16,6 +19,20 @@ describe('CategoryFormModalComponent · cuenta de ingreso de la categoría', () 
       providers: [
         provideZonelessChangeDetection(),
         { provide: CategoriesService, useValue: {} },
+        {
+          provide: AccountMappingDefaultsService,
+          useValue: {
+            storeRows: () =>
+              of([
+                {
+                  mapping_key: 'invoice.validated.revenue',
+                  account_code: '413595',
+                  effective_account_code: '413595',
+                  effective_account_name: 'Venta de otros',
+                },
+              ]),
+          },
+        },
         { provide: ToastService, useValue: { error: jasmine.createSpy('error') } },
       ],
     });
@@ -51,5 +68,15 @@ describe('CategoryFormModalComponent · cuenta de ingreso de la categoría', () 
     component.form.patchValue({ account_code: '413510' });
     component.onSubmit();
     expect((emitted[1] as { account_code?: string | null }).account_code).toBe('413510');
+  });
+
+  it('L46: pasa al selector la cuenta efectiva del mapeo para leer «Por defecto: …»', () => {
+    const { component } = setup(null);
+    expect(component.defaultAccount()).toEqual({ code: '413595', name: 'Venta de otros' });
+  });
+
+  it('L50: los prefijos de ingreso salen del util compartido', () => {
+    const { component } = setup(null);
+    expect(component.revenueAccountPrefixes).toBe(REVENUE_ACCOUNT_PREFIXES);
   });
 });

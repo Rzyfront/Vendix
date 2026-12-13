@@ -1,5 +1,12 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { of } from 'rxjs';
+import { TenantFacade } from '../../../../../../../core/store/tenant/tenant.facade';
+import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
+import { OrgAccountingService } from '../../../services/org-accounting.service';
 
 import { OrgWithholdingConceptFormModalComponent } from './org-withholding-concept-form-modal.component';
 import { OrgWithholdingConcept } from '../interfaces/org-withholding.interface';
@@ -24,18 +31,38 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
     created_at: '2026-01-01',
   };
 
-  function setup(value: OrgWithholdingConcept | null) {
-    TestBed.configureTestingModule({ providers: [provideZonelessChangeDetection()] });
-    TestBed.overrideComponent(OrgWithholdingConceptFormModalComponent, {
-      set: { template: '', imports: [] },
+  const getAccountMappings = jasmine.createSpy('getAccountMappings');
+
+  function setup(value: OrgWithholdingConcept | null, storeId: string | null = null) {
+    getAccountMappings.calls.reset();
+    getAccountMappings.and.returnValue(
+      of({
+        data: [
+          { mapping_key: 'withholding.practiced.retefuente_payable', account_code: '236540', effective_account_code: '236540', effective_account_name: 'Compras' },
+          { mapping_key: 'withholding.practiced.reteiva_payable', account_code: '236705', effective_account_code: '236705', effective_account_name: 'Retención de IVA' },
+        ],
+      }),
+    );
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        { provide: OrgAccountingService, useValue: { getAccountMappings } },
+        {
+          provide: TenantFacade,
+          useValue: { getCurrentDomainConfig: () => null, getCurrentStoreId: () => null },
+        },
+      ],
     });
     const fixture = TestBed.createComponent(OrgWithholdingConceptFormModalComponent);
+    fixture.componentRef.setInput('storeId', storeId);
     fixture.componentRef.setInput('concept', value);
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
     const emitted: unknown[] = [];
     fixture.componentInstance.save.subscribe((dto) => emitted.push(dto));
-    return { component: fixture.componentInstance, emitted };
+    return { component: fixture.componentInstance, emitted, fixture };
   }
 
   it('al vaciar la cuenta de un concepto existente envía null', () => {
@@ -59,5 +86,35 @@ describe('OrgWithholdingConceptFormModalComponent · cuenta del concepto (r8 H13
     component.form.controls['withholding_type'].setValue('reteiva');
     expect(component.withholdingAccountPrefixes()).toEqual(['2367']);
     expect(component.form.controls['account_code'].value).toBeNull();
+  });
+
+  /** L52 + L48 — plantilla real: el selector recibe `storeId`, prefijos y el mapeo por defecto. */
+  function accountSelect(fixture: ReturnType<typeof setup>['fixture']): AccountCodeSelectComponent {
+    return fixture.debugElement.query(By.directive(AccountCodeSelectComponent))
+      .componentInstance as AccountCodeSelectComponent;
+  }
+
+  it('L48: el storeId del padre llega al selector y los mapeos se piden de esa tienda', () => {
+    const { fixture } = setup(null, '7');
+    const select = accountSelect(fixture);
+    expect(select.storeId()).toBe(7);
+    expect(select.scope()).toBe('organization');
+    expect(getAccountMappings).toHaveBeenCalledWith({ store_id: 7 });
+  });
+
+  it('L48: sin tienda activa el selector no recibe storeId', () => {
+    const { fixture } = setup(null, null);
+    expect(accountSelect(fixture).storeId()).toBeNull();
+    expect(getAccountMappings).toHaveBeenCalledWith(undefined);
+  });
+
+  it('L46/L52: lee «Por defecto» con la cuenta del mapeo según el tipo y los prefijos de su rama', () => {
+    const { component, fixture } = setup(null);
+    expect(accountSelect(fixture).allowedPrefixes()).toEqual(['2365']);
+    expect(accountSelect(fixture).inheritedAccount()).toEqual({ code: '236540', name: 'Compras' });
+    component.form.controls['withholding_type'].setValue('reteiva');
+    fixture.detectChanges();
+    expect(accountSelect(fixture).allowedPrefixes()).toEqual(['2367']);
+    expect(accountSelect(fixture).inheritedAccount()).toEqual({ code: '236705', name: 'Retención de IVA' });
   });
 });

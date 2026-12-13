@@ -1835,7 +1835,7 @@
             </label>
             <app-account-code-select
               formControlName="account_code"
-              [allowedPrefixes]="['41', '42', '!4175']"
+              [allowedPrefixes]="revenueAccountPrefixes"
             ></app-account-code-select>
             <p class="mt-1.5 text-xs text-gray-500">
               Cuenta de ingresos con la que se acredita este producto. Manda
@@ -4194,7 +4194,7 @@
                       <app-account-code-select
                         [(ngModel)]="variant.account_code"
                         [ngModelOptions]="{ standalone: true }"
-                        [allowedPrefixes]="['41', '42', '!4175']"
+                        [allowedPrefixes]="revenueAccountPrefixes"
                         placeholder="Heredar del producto"
                       ></app-account-code-select>
                     </div>

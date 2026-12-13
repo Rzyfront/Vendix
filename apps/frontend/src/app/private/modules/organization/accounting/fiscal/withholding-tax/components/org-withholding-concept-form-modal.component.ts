@@ -7,13 +7,14 @@ import {
   input,
   output,
 } from '@angular/core';
-import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toObservable, toSignal } from '@angular/core/rxjs-interop';
 import {
-  FormBuilder,
+  FormControl,
   FormGroup,
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
+import { catchError, map, of, switchMap } from 'rxjs';
 import { startWith } from 'rxjs/operators';
 
 import {
@@ -31,6 +32,30 @@ import {
 } from '../interfaces/org-withholding.interface';
 import { AccountCodeSelectComponent } from '../../../../../store/products/components/account-code-select.component';
 import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils/withholding-account-prefixes.util';
+import { OrgAccountingService } from '../../../services/org-accounting.service';
+import {
+  inheritedHintFor,
+  withholdingMappingKeyFor,
+} from '../../../../../../../shared/utils/account-mapping-defaults.util';
+
+type WithholdingType = 'retefuente' | 'reteiva' | 'reteica';
+type SupplierTypeFilter =
+  | 'any'
+  | 'gran_contribuyente'
+  | 'regimen_simple'
+  | 'persona_natural';
+
+interface ConceptFormControls {
+  code: FormControl<string>;
+  name: FormControl<string>;
+  rate_pct: FormControl<number | null>;
+  min_uvt_threshold: FormControl<number | null>;
+  withholding_type: FormControl<WithholdingType>;
+  supplier_type_filter: FormControl<SupplierTypeFilter>;
+  applies_to: FormControl<string>;
+  account_code: FormControl<string | null>;
+  is_active: FormControl<boolean>;
+}
 
 /**
  * ORG_ADMIN — Withholding concept create/edit modal.
@@ -129,6 +154,8 @@ import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils
             <app-account-code-select
               formControlName="account_code"
               scope="organization"
+              [storeId]="storeIdNumber()"
+              [inheritedAccount]="defaultAccount()"
               label="Cuenta contable (opcional)"
               placeholder="Por defecto (mapeo)"
               ariaLabel="Cuenta contable de la retención del concepto"
@@ -169,11 +196,20 @@ import { withholdingAccountPrefixesFor } from '../../../../../../../shared/utils
   `,
 })
 export class OrgWithholdingConceptFormModalComponent {
-  private fb = inject(FormBuilder);
+  private readonly accounting = inject(OrgAccountingService);
 
   readonly isOpen = input(false);
   readonly concept = input<OrgWithholdingConcept | null>(null);
   readonly isSubmitting = input(false);
+  /**
+   * Tienda activa del shell (`?store_id=`). Con contabilidad por tienda, las
+   * cuentas a ofrecer son las del plan de esa tienda, no las de la organización.
+   */
+  readonly storeId = input<string | number | null>(null);
+  readonly storeIdNumber = computed<number | null>(() => {
+    const n = Number(this.storeId());
+    return Number.isFinite(n) && n > 0 ? n : null;
+  });
 
   readonly isOpenChange = output<boolean>();
   readonly cancel = output<void>();
@@ -194,16 +230,29 @@ export class OrgWithholdingConceptFormModalComponent {
 
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly form: FormGroup = this.fb.group({
-    code: ['', [Validators.required, Validators.maxLength(50)]],
-    name: ['', [Validators.required, Validators.maxLength(200)]],
-    rate_pct: [null, [Validators.required, Validators.min(0), Validators.max(100)]],
-    min_uvt_threshold: [null],
-    withholding_type: ['retefuente', [Validators.required]],
-    supplier_type_filter: ['any'],
-    applies_to: [''],
-    account_code: [null as string | null],
-    is_active: [true],
+  readonly form = new FormGroup<ConceptFormControls>({
+    code: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.required, Validators.maxLength(50)],
+    }),
+    name: new FormControl('', {
+      nonNullable: true,
+      validators: [Validators.required, Validators.maxLength(200)],
+    }),
+    rate_pct: new FormControl<number | null>(null, {
+      validators: [Validators.required, Validators.min(0), Validators.max(100)],
+    }),
+    min_uvt_threshold: new FormControl<number | null>(null),
+    withholding_type: new FormControl<WithholdingType>('retefuente', {
+      nonNullable: true,
+      validators: [Validators.required],
+    }),
+    supplier_type_filter: new FormControl<SupplierTypeFilter>('any', {
+      nonNullable: true,
+    }),
+    applies_to: new FormControl('', { nonNullable: true }),
+    account_code: new FormControl<string | null>(null),
+    is_active: new FormControl(true, { nonNullable: true }),
   });
 
   private readonly withholdingType = toSignal(
@@ -218,11 +267,34 @@ export class OrgWithholdingConceptFormModalComponent {
     withholdingAccountPrefixesFor(this.withholdingType()),
   );
 
+  /** L46 — filas de Mapeos de la tienda activa (o de la organización sin tienda). */
+  private readonly mappingRows = toSignal(
+    toObservable(this.storeIdNumber).pipe(
+      switchMap((storeId) =>
+        this.accounting
+          .getAccountMappings(storeId ? { store_id: storeId } : undefined)
+          .pipe(
+            map((res) => (Array.isArray(res?.data) ? res.data : [])),
+            catchError(() => of([])),
+          ),
+      ),
+    ),
+    { initialValue: [] },
+  );
+
+  /** La cuenta que el motor usa cuando el concepto no tiene la suya, según su tipo. */
+  readonly defaultAccount = computed(() =>
+    inheritedHintFor(
+      this.mappingRows(),
+      withholdingMappingKeyFor(this.withholdingType()),
+    ),
+  );
+
   constructor() {
     // Changing the type leaves no account of another branch behind.
     this.form.controls['withholding_type'].valueChanges
       .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((type: string) => {
+      .subscribe((type) => {
         const account: string | null = this.form.controls['account_code'].value;
         if (
           account &&
@@ -263,8 +335,8 @@ export class OrgWithholdingConceptFormModalComponent {
             ? null
             : Number((Number(concept.rate) * 100).toFixed(4)),
         min_uvt_threshold: concept.min_uvt_threshold ?? null,
-        withholding_type: concept.withholding_type ?? 'retefuente',
-        supplier_type_filter: concept.supplier_type_filter ?? 'any',
+        withholding_type: (concept.withholding_type ?? 'retefuente') as WithholdingType,
+        supplier_type_filter: (concept.supplier_type_filter ?? 'any') as SupplierTypeFilter,
         applies_to: concept.applies_to ?? '',
         account_code: concept.account_code ?? null,
         is_active: concept.is_active ?? true,
@@ -300,7 +372,7 @@ export class OrgWithholdingConceptFormModalComponent {
       name: String(raw.name).trim(),
       rate: Number(raw.rate_pct) / 100,
       min_uvt_threshold:
-        raw.min_uvt_threshold === null || raw.min_uvt_threshold === ''
+        raw.min_uvt_threshold === null
           ? 0
           : Number(raw.min_uvt_threshold),
       applies_to: raw.applies_to ? String(raw.applies_to).trim() : '',

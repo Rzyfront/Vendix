@@ -1,4 +1,4 @@
-import { Component, ViewChild, TemplateRef, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
+import { Component, ElementRef, ViewChild, TemplateRef, afterNextRender, computed, inject, input, output, signal } from '@angular/core';
 import { FormBuilder, Validators, ReactiveFormsModule } from '@angular/forms';
 import { Store } from '@ngrx/store';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -21,6 +21,9 @@ import {
 import { selectExpenseCategories, selectExpenseCategoriesLoading } from '../../state/selectors/expenses.selectors';
 import { ExpenseCategory } from '../../interfaces/expense.interface';
 import { expenseCategoryAccountLabel } from './expense-category-account-label.util';
+import { AccountMappingDefaultsService } from '../../../../../../shared/services/account-mapping-defaults.service';
+import { DEFAULT_MAPPING_KEYS, inheritedHintFor } from '../../../../../../shared/utils/account-mapping-defaults.util';
+import { EXPENSE_CATEGORY_ACCOUNT_PREFIXES } from '../../../../../../shared/utils/account-prefixes';
 
 @Component({
   selector: 'vendix-expense-categories',
@@ -45,7 +48,7 @@ import { expenseCategoryAccountLabel } from './expense-category-account-label.ut
       <div class="space-y-6 p-4">
         
         <!-- Create Form -->
-        <div class="p-4 bg-surface border border-border rounded-lg">
+        <div #formCard class="p-4 bg-surface border border-border rounded-lg">
           <h3 class="text-sm font-medium text-text-secondary mb-2">
             {{ editingId() ? 'Editar categoría' : 'Nueva categoría' }}
           </h3>
@@ -75,10 +78,11 @@ import { expenseCategoryAccountLabel } from './expense-category-account-label.ut
               <app-account-code-select
                 formControlName="account_code"
                 label="Cuenta contable (opcional)"
-                placeholder="Cuenta de gasto por defecto (mapeo)"
+                placeholder="Por defecto (mapeo)"
                 ariaLabel="Cuenta contable de la categoría"
                 [allowedPrefixes]="expenseAccountClasses"
-                helperText="Subcuenta de gasto o costo (clase 5, 6 o 7, sin 54 ni 59) donde se registran los gastos de esta categoría. Vacía: se usa la cuenta por defecto de Contabilidad → Configuración → Mapeos. Si cada tienda lleva su propia contabilidad, la cuenta debe existir en el plan de cuentas de cada una; donde no exista, ese gasto usa el mapeo."
+                [inheritedAccount]="defaultAccount()"
+                helperText="Subcuenta de gasto o costo (clases 5, 6 o 7, sin 54 ni 59) de esta categoría; vacía, usa la cuenta por defecto de Mapeos."
               ></app-account-code-select>
             </div>
             <div class="flex justify-end gap-2">
@@ -152,14 +156,21 @@ export class ExpenseCategoriesComponent {
   private actions$ = inject(Actions);
 
   /** Same rule as the backend (EXPENSE_CATEGORY_ACCOUNT_RULE): classes 5, 6, 7 without 54 (impuesto de renta) and 59 (ganancias y pérdidas). */
-  readonly expenseAccountClasses: readonly string[] = ['5', '6', '7', '!54', '!59'];
+  readonly expenseAccountClasses: readonly string[] = EXPENSE_CATEGORY_ACCOUNT_PREFIXES;
+
+  private readonly mappingDefaults = inject(AccountMappingDefaultsService);
+  private readonly mappingRows = toSignal(this.mappingDefaults.storeRows(), { initialValue: [] });
+  /** L46 — cuenta que el motor usa cuando la categoría no tiene la suya. */
+  readonly defaultAccount = computed(() =>
+    inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.expense),
+  );
 
   readonly categories = toSignal(this.store.select(selectExpenseCategories), { initialValue: [] });
   readonly loading = toSignal(this.store.select(selectExpenseCategoriesLoading), { initialValue: false });
 
   /** r6 H9 — rows with «513530 · Arrendamientos» (or «Por defecto») for the table and cards. */
   readonly rows = computed(() =>
-    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c) })),
+    (this.categories() || []).map((c) => ({ ...c, account_display: expenseCategoryAccountLabel(c, this.defaultAccount()) })),
   );
 
   // r5 H13 — typed form (vendix-angular-forms): `name` is a string.
@@ -173,6 +184,7 @@ export class ExpenseCategoriesComponent {
   readonly editingId = signal<number | null>(null);
 
   @ViewChild('actionsTemplate') actionsTemplate!: TemplateRef<any>;
+  @ViewChild('formCard') formCard?: ElementRef<HTMLElement>;
 
   columns: TableColumn[] = [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1 },
@@ -237,6 +249,15 @@ export class ExpenseCategoriesComponent {
       description: row.description ?? '',
       account_code: row.account_code ?? null,
     });
+    this.focusForm();
+  }
+
+  /** L49 — al editar (sobre todo en móvil, donde el formulario queda fuera de pantalla) lo lleva a la vista y le da foco. */
+  private focusForm(): void {
+    const card = this.formCard?.nativeElement;
+    if (!card) return;
+    card.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
+    card.querySelector<HTMLElement>('input')?.focus({ preventScroll: true });
   }
 
   cancelEdit() {

@@ -77,6 +77,7 @@ const PUC_ACCOUNT_CODE_REGEX = /^[0-9]{4,20}$/;
       [acceptsEntriesOnly]="true"
       [allowedPrefixes]="allowedPrefixes()"
       [scope]="scope()"
+      [storeId]="storeId()"
       [inherited]="inheritedAccount()"
     />
 
@@ -150,6 +151,12 @@ export class AccountCodeSelectComponent implements ControlValueAccessor {
    * mudo justo al releer lo que acaba de guardar.
    */
   readonly scope = input<ChartAccountScope>('store');
+
+  /**
+   * Con scope `organization` y contabilidad por tienda, el plan de cuentas a
+   * ofrecer es el de esta tienda (`?store_id=`), no el de la organización.
+   */
+  readonly storeId = input<number | null>(null);
 
   /**
    * Etiqueta visible, y también el nombre accesible del disparador.
@@ -270,6 +277,7 @@ export class AccountCodeSelectComponent implements ControlValueAccessor {
       // borraría.
       .resolveByCode(next, {
         scope: this.scope(),
+        storeId: this.storeId(),
         acceptsEntriesOnly: false,
         activeOnly: false,
       })
@@ -330,6 +338,7 @@ export class AccountCodeSelectComponent implements ControlValueAccessor {
     this.lookup
       .resolveById(id, {
         scope: this.scope(),
+        storeId: this.storeId(),
         acceptsEntriesOnly: false,
         activeOnly: false,
       })

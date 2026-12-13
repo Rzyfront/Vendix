@@ -254,7 +254,7 @@
         @case ('account-code') {
           <app-account-code-select
             [formControlName]="field().key"
-            [allowedPrefixes]="['41', '42', '!4175']"
+            [allowedPrefixes]="revenueAccountPrefixes"
           />
           <p class="mt-1.5 text-[10px] leading-tight text-text-secondary">
             Activado y vacío: se limpia la cuenta del producto y el ingreso

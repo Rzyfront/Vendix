@@ -1,10 +1,11 @@
-import { provideZonelessChangeDetection } from '@angular/core';
+import { ElementRef, provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { Store } from '@ngrx/store';
 import { provideMockStore } from '@ngrx/store/testing';
 import { provideMockActions } from '@ngrx/effects/testing';
 import { Action } from '@ngrx/store';
-import { Subject } from 'rxjs';
+import { Subject, of } from 'rxjs';
+import { AccountMappingDefaultsService } from '../../../../../../shared/services/account-mapping-defaults.service';
 
 import { ExpenseCategoriesComponent } from './expense-categories.component';
 import {
@@ -25,6 +26,20 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
       providers: [
         provideZonelessChangeDetection(),
         provideMockActions(() => actions$),
+        {
+          provide: AccountMappingDefaultsService,
+          useValue: {
+            storeRows: () =>
+              of([
+                {
+                  mapping_key: 'expense.approved.expense',
+                  account_code: '519595',
+                  effective_account_code: '519595',
+                  effective_account_name: 'Otros',
+                },
+              ]),
+          },
+        },
         provideMockStore({
           selectors: [
             { selector: selectExpenseCategories, value: [] },
@@ -148,5 +163,22 @@ describe('ExpenseCategoriesComponent · cuenta contable de la categoría (C4)', 
     actions$.next(ExpensesActions.deleteExpenseCategorySuccess({ id: 9 }));
     expect(component.editingId()).toBe(4);
     expect(component.categoryForm.value.name).toBe('Arriendo');
+  });
+
+  it('L46: las categorías sin cuenta propia muestran la cuenta que usa el mapeo', () => {
+    const { component } = setup();
+    expect(component.defaultAccount()).toEqual({ code: '519595', name: 'Otros' });
+  });
+
+  it('L49: al editar, el formulario se lleva a la vista y recibe foco', () => {
+    const { component } = setup();
+    const focus = jasmine.createSpy('focus');
+    const scrollIntoView = jasmine.createSpy('scrollIntoView');
+    component.formCard = {
+      nativeElement: { scrollIntoView, querySelector: () => ({ focus }) },
+    } as unknown as ElementRef<HTMLElement>;
+    component.editCategory(row);
+    expect(scrollIntoView).toHaveBeenCalled();
+    expect(focus).toHaveBeenCalled();
   });
 });

@@ -1,4 +1,6 @@
-import { Component, computed, input, output, signal } from '@angular/core';
+import { Component, computed, inject, input, output, signal } from '@angular/core';
+import { toObservable, toSignal } from '@angular/core/rxjs-interop';
+import { switchMap } from 'rxjs';
 
 import { FormsModule } from '@angular/forms';
 
@@ -23,6 +25,13 @@ import {
 
 // Interfaces
 import { ProductCategory } from '../../../../interfaces';
+import { AccountMappingDefaultsService } from '../../../../../../../../shared/services/account-mapping-defaults.service';
+import {
+  DEFAULT_MAPPING_KEYS,
+  accountCodeNameLabel,
+  defaultAccountLabel,
+  inheritedHintFor,
+} from '../../../../../../../../shared/utils/account-mapping-defaults.util';
 
 @Component({
   selector: 'app-category-list',
@@ -66,6 +75,30 @@ export class CategoryListComponent {
     direction: 'asc' | 'desc' | null;
   }>();
   readonly pageChange = output<number>();
+
+  private readonly mappingDefaults = inject(AccountMappingDefaultsService);
+  private readonly mappingRows = toSignal(this.mappingDefaults.storeRows(), {
+    initialValue: [],
+  });
+  /** L46 — cuenta de ingreso que usa el motor cuando la categoría no tiene la suya. */
+  readonly defaultAccount = computed(() =>
+    inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
+  /** L46 — nombre del plan de cada código de cuenta de las categorías visibles. */
+  private readonly accountNames = toSignal(
+    toObservable(
+      computed(() => this.items().map((c) => c.account_code ?? '')),
+    ).pipe(switchMap((codes) => this.mappingDefaults.namesByCode(codes))),
+    { initialValue: {} as Record<string, string> },
+  );
+
+  /** «413505 · Venta de bebidas», o «Por defecto: 413595 · Otros» sin cuenta propia. */
+  accountLabel(code: string | null | undefined): string {
+    const trimmed = code?.trim();
+    return trimmed
+      ? accountCodeNameLabel(trimmed, this.accountNames()[trimmed])
+      : defaultAccountLabel(this.defaultAccount());
+  }
 
   searchTerm = signal('');
   selectedStatus = signal('');
@@ -159,7 +192,7 @@ export class CategoryListComponent {
       key: 'account_code',
       label: 'Cuenta de ingreso',
       priority: 3,
-      defaultValue: 'Por defecto (mapeo)',
+      transform: (value: string | null) => this.accountLabel(value),
     },
     {
       key: 'state',
@@ -227,7 +260,8 @@ export class CategoryListComponent {
     return actions;
   });
 
-  cardConfig: ItemListCardConfig = {
+  /** Se recalcula cuando llegan los nombres o el mapeo; el valor memoizado evita reasignar el input en cada ciclo. */
+  private readonly cardConfigState = computed<ItemListCardConfig>(() => ({
     titleKey: 'name',
     subtitleKey: 'slug',
     avatarKey: 'image_url',
@@ -244,7 +278,8 @@ export class CategoryListComponent {
         key: 'account_code',
         label: 'Cuenta de ingreso',
         icon: 'book-open',
-        transform: (value: string | null) => value || 'Por defecto (mapeo)',
+        defaultValue: defaultAccountLabel(this.defaultAccount()),
+        transform: (value: string | null) => this.accountLabel(value),
       },
       {
         key: 'is_featured',
@@ -254,7 +289,11 @@ export class CategoryListComponent {
       },
       { key: 'description', label: 'Descripción', icon: 'file-text' },
     ],
-  };
+  }));
+
+  get cardConfig(): ItemListCardConfig {
+    return this.cardConfigState();
+  }
 
   onSearchChange(term: string): void {
     this.searchTerm.set(term);

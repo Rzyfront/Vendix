@@ -15,4 +15,22 @@ describe('expenseCategoryAccountLabel (r6 H9)', () => {
     expect(expenseCategoryAccountLabel({ account_code: null })).toBe('Por defecto');
     expect(expenseCategoryAccountLabel({ account_code: '  ' })).toBe('Por defecto');
   });
+
+  it('L46: sin cuenta propia dice qué cuenta del mapeo se usará', () => {
+    expect(
+      expenseCategoryAccountLabel({ account_code: null }, { code: '519595', name: 'Otros' }),
+    ).toBe('Por defecto: 519595 · Otros');
+    expect(expenseCategoryAccountLabel({ account_code: null }, { code: '519595', name: '' })).toBe(
+      'Por defecto: 519595',
+    );
+  });
+
+  it('L46: con cuenta propia ignora el mapeo', () => {
+    expect(
+      expenseCategoryAccountLabel(
+        { account_code: '513530', account_name: 'Arrendamientos' },
+        { code: '519595', name: 'Otros' },
+      ),
+    ).toBe('513530 · Arrendamientos');
+  });
 });

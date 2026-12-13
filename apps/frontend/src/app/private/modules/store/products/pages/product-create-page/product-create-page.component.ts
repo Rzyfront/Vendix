@@ -221,6 +221,7 @@ import {
   formatUnitCost,
   resolveUnitCost,
 } from '../../utils/unit-cost.util';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../shared/utils/account-prefixes';
 
 interface VariantAttribute {
   name: string;
@@ -635,6 +636,9 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
   ],
 })
 export class ProductCreatePageComponent {
+  /** Prefijos PUC de ingreso (41/42 sin 4175): fuente única en `shared/utils/account-prefixes`. */
+  readonly revenueAccountPrefixes = REVENUE_ACCOUNT_PREFIXES;
+
   private fb = inject(FormBuilder);
   private productsService = inject(ProductsService);
   private categoriesService = inject(CategoriesService);
