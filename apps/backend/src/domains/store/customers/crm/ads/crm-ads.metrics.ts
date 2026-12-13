@@ -1,4 +1,9 @@
 import { Prisma } from '@prisma/client';
+import {
+  COMPLETED_SALE_STATES,
+  OPERATING_REVENUE_SQL,
+  sqlStateList,
+} from '../../../analytics/analytics-metrics.contract';
 
 /**
  * QUI-1216 · Attribution rule of the ads report.
@@ -8,10 +13,13 @@ import { Prisma } from '@prisma/client';
  *   store-local days.
  * - «Clientes nuevos»: chats whose message opened the conversation and whose
  *   phone did not match any customer of the store (`new_contact`).
- * - Opportunities (`crm_opportunities.created_at`) and closed sales (orders in
- *   state `finished`, dated by `completed_at`, or `created_at` when missing;
- *   amount `grand_total`) of the customer linked to the conversation count
- *   when they fall inside `[first chat, first chat + window_days)`.
+ * - Opportunities (`crm_opportunities.created_at`) and closed sales of the
+ *   customer linked to the conversation count when they fall inside
+ *   `[first chat, first chat + window_days)`. A closed sale follows the
+ *   analytics contract: states `COMPLETED_SALE_STATES` (`delivered`,
+ *   `finished`), dated by `completed_at` (or `created_at` when missing), and
+ *   its amount is the operating revenue `OPERATING_REVENUE_SQL` (ex-VAT,
+ *   freight on its base), never `grand_total`.
  * - A customer that arrived through two ads counts for both (each ad within
  *   its own window). A chat without a linked customer adds chats only.
  * - Investment is the manual amount the owner typed (not split by dates).
@@ -107,7 +115,7 @@ export function withAdMetrics(
 /**
  * Per-ad counts of the attribution rule above for chats whose first chat falls
  * in `[from, to]`. Every table is filtered by `storeId` (raw SQL, no scope).
- * Aliases: `ch` chats, `opp` opportunities, `sale` finished orders.
+ * Aliases: `ch` chats, `opp` opportunities, `sale` completed orders (`o`).
  */
 /** A UTC instant compared with a naive `timestamp(6)` column stored in UTC. */
 const utc = (date: Date) =>
@@ -146,12 +154,12 @@ export function adCountsByAdSql(
       AND o."created_at" < ch."first_chat_at" + make_interval(days => ${windowDays}::int)
   ) opp ON true
   LEFT JOIN LATERAL (
-    SELECT COUNT(*) AS "n", SUM(o."grand_total") AS "amount"
+    SELECT COUNT(*) AS "n", SUM(${OPERATING_REVENUE_SQL}) AS "amount"
     FROM "orders" o
     WHERE ch."customer_id" IS NOT NULL
       AND o."store_id" = ${storeId}::int
       AND o."customer_id" = ch."customer_id"
-      AND o."state" = 'finished'
+      AND o."state" IN (${sqlStateList(COMPLETED_SALE_STATES)})
       AND COALESCE(o."completed_at", o."created_at") >= ch."first_chat_at"
       AND COALESCE(o."completed_at", o."created_at") < ch."first_chat_at" + make_interval(days => ${windowDays}::int)
   ) sale ON true
