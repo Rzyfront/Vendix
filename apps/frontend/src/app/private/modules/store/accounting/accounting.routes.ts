@@ -185,7 +185,7 @@ export const accountingRoutes: Routes = [
       // Cartera moved to its own module (QUI-1113): keep old links working.
       { path: 'cartera', redirectTo: '/admin/cartera', pathMatch: 'full' },
       { path: 'cartera/:child', redirectTo: '/admin/cartera/:child' },
-      // Impuestos — super-tab mounting the lazy tax sub-modules
+      // Retenciones y declaraciones — super-tab mounting the lazy tax sub-modules
       // (retenciones / exógena / tarifas ICA) without rewriting them.
       {
         path: 'taxes',

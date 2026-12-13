@@ -186,7 +186,7 @@ interface TaxFormControls {
           [loading]="saving()"
         >
           <app-icon name="save" [size]="16" slot="icon"></app-icon>
-          {{ tax() ? 'Guardar Cambios' : 'Crear impuesto de venta' }}
+          {{ tax() ? 'Guardar cambios' : 'Crear impuesto de venta' }}
         </app-button>
       </div>
     </app-modal>

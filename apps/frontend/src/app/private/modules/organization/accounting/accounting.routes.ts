@@ -124,7 +124,7 @@ export const orgAccountingRoutes: Routes = [
       // Cartera moved to its own module (QUI-1113): keep old links working.
       { path: 'cartera', redirectTo: '/admin/cartera', pathMatch: 'full' },
       { path: 'cartera/:child', redirectTo: '/admin/cartera/:child' },
-      // Impuestos — super-tab grouping retenciones / exógena / ICA.
+      // Retenciones y declaraciones — super-tab grouping retenciones / exógena / ICA.
       {
         path: 'taxes',
         loadComponent: () =>

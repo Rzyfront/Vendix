@@ -31,7 +31,7 @@ import {
  * Owns a persistent sticky-header whose tabs centralize the read-only
  * consolidated accounting sub-pages (/api/organization/accounting/*) under a
  * single `<router-outlet>` — mirrors the store accounting shell, including its
- * super-tab architecture: Configuración (mapeos) and Impuestos (retenciones / exógena / ICA) group their
+ * super-tab architecture: Configuración (mapeos) and Retenciones y declaraciones (retenciones / exógena / ICA) group their
  * sub-pages with internal sub-navigation via the shared
  * `AccountingSubTabsShellComponent`; legacy flat routes redirect to the new
  * nested paths. The org sidebar can collapse "Contabilidad" to a single leaf,
