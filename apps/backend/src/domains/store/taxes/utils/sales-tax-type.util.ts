@@ -1,3 +1,4 @@
+import { Prisma, tax_type_enum } from '@prisma/client';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { WITHHOLDING_TAX_TYPES } from '../../products/services/product-tax-combination.util';
 
@@ -37,9 +38,12 @@ export function assertSalesTaxType(
  * `NOT IN` drops NULLs, so they are kept explicitly.
  */
 export function salesTaxTypeWhere(): {
-  OR: Array<{ tax_type: null } | { tax_type: { notIn: string[] } }>;
+  OR: Prisma.tax_categoriesWhereInput[];
 } {
   return {
-    OR: [{ tax_type: null }, { tax_type: { notIn: [...WITHHOLDING_TAX_TYPES] } }],
+    OR: [
+      { tax_type: null },
+      { tax_type: { notIn: WITHHOLDING_TAX_TYPES as tax_type_enum[] } },
+    ],
   };
 }

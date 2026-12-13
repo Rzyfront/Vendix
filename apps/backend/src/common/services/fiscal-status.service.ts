@@ -23,6 +23,7 @@ import {
   normalizeFiscalStatusBlock,
 } from '../interfaces/fiscal-status.interface';
 import { FiscalScopeService } from './fiscal-scope.service';
+import { salesTaxTypeWhere } from '../../domains/store/taxes/utils/sales-tax-type.util';
 import { FiscalStatusResolverService } from './fiscal-status-resolver.service';
 import {
   buildFiscalWizardSequence,
@@ -842,9 +843,11 @@ export class FiscalStatusService {
     store_id: number | null,
   ): Promise<FiscalWizardPrefill['default_taxes']> {
     const categories = await client.tax_categories.findMany({
+      // A4 (impuestos-venta): legacy withholding categories are not sales
+      // taxes; they must not mark the «Impuestos de venta» step as done.
       where: store_id
-        ? { store_id }
-        : { organization_id, store_id: null },
+        ? { store_id, ...salesTaxTypeWhere() }
+        : { organization_id, store_id: null, ...salesTaxTypeWhere() },
       select: {
         id: true,
         name: true,

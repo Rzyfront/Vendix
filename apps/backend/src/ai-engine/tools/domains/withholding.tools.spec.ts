@@ -1153,8 +1153,8 @@ describe('withholding.tools · contrato canónico T4', () => {
     it('el schema solo ofrece iva, inc e ica', () => {
       const { tools } = buildTools();
       const tool = tools.find((t: any) => t.name === 'create_tax_category');
-      expect(tool.parameters.properties.tax_type.enum).toEqual(['iva', 'inc', 'ica']);
-      expect(tool.description).toContain('Contabilidad → Retenciones y declaraciones');
+      expect(tool!.parameters.properties.tax_type.enum).toEqual(['iva', 'inc', 'ica']);
+      expect(tool!.description).toContain('Contabilidad → Retenciones y declaraciones');
     });
 
     it.each(['withholding', 'reteiva', 'reteica'])(
@@ -1249,7 +1249,7 @@ describe('withholding.tools · contrato canónico T4', () => {
         const { deps, tools } = buildTools();
         deps.taxesService.findOne.mockResolvedValue(CURRENT);
         const tool = tools.find((t: any) => t.name === 'update_tax_category');
-        expect(tool.parameters.properties.tax_type.enum).toEqual(['iva', 'inc', 'ica']);
+        expect(tool!.parameters.properties.tax_type.enum).toEqual(['iva', 'inc', 'ica']);
         const card = await preview(tools, 'update_tax_category', { category_id: 9, tax_type });
         expect(card.status).toBe('error');
         expect(card.message).toContain('Contabilidad → Retenciones y declaraciones');
