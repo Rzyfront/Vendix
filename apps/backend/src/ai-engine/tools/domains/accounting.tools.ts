@@ -17,6 +17,7 @@ import {
 } from '../../../domains/store/accounting/account-mappings/account-mapping.service';
 import { AccountingEntryFailureService } from '../../../domains/store/accounting/auto-entries/accounting-entry-failure.service';
 import { ErrorCodes } from '../../../common/errors';
+import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../common/services/data/default-account-mappings.data';
 import { ENTRY_STATUS_LABELS } from '../../../domains/store/accounting/source-documents/source-document-registry';
 import { CreateJournalEntryDto } from '../../../domains/store/accounting/journal-entries/dto/create-journal-entry.dto';
 import { CreateFiscalPeriodDto } from '../../../domains/store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
@@ -1220,12 +1221,79 @@ export function createAccountingTools(
       handler: guard(async (args, context) => {
         const entity = await describeFiscalEntity(context);
 
-        const report: any =
-          await deps.reportsService.getSubsidiaryLedgerByAccountRange({
-            account_code: '2408',
-            ...(args.date_from && { date_from: String(args.date_from) }),
-            ...(args.date_to && { date_to: String(args.date_to) }),
-          });
+        // r6 H5: each row is labelled with the account the ENGINE posts to
+        // for its concept (resolver of the VAT settlement keys: the
+        // merchant's mapping, the equivalent in an imported plan…), not by
+        // number. System defaults only without an organization to resolve
+        // against. L30: the ledger range (PUC group) is the 4-digit parent of
+        // the RESOLVED codes, never a literal; with no valid account at all it
+        // falls back to the group of the system defaults of the same keys.
+        // r7 H16: when the resolver finds no valid account for the concept
+        // (the code means something else in this plan and there is no
+        // equivalent: the engine posts to the suspense account), the row is
+        // NOT labelled with the literal: it says so and points to Mapeos.
+        const codeOf = async (
+          mapping_key: string,
+        ): Promise<string | null> => {
+          if (!context.organization_id) {
+            return DEFAULT_ACCOUNT_MAPPINGS[mapping_key]?.code ?? null;
+          }
+          try {
+            const resolved = await deps.accountMappingService.resolve({
+              organization_id: context.organization_id,
+              mapping_key,
+              store_id: context.store_id ?? undefined,
+            });
+            return resolved?.account_code ?? null;
+          } catch {
+            return null;
+          }
+        };
+        const [generadoCode, descontableCode, porPagarCode] = await Promise.all([
+          codeOf('vat.declaration.settled.iva_generated'),
+          codeOf('vat.declaration.settled.iva_deductible'),
+          codeOf('vat.declaration.settled.vat_payable'),
+        ]);
+        const VAT_KEYS = [
+          'vat.declaration.settled.iva_generated',
+          'vat.declaration.settled.iva_deductible',
+          'vat.declaration.settled.vat_payable',
+        ];
+        const groupOf = (code: string) => code.slice(0, 4);
+        let groups = [
+          ...new Set(
+            [generadoCode, descontableCode, porPagarCode]
+              .filter((c): c is string => !!c)
+              .map(groupOf),
+          ),
+        ];
+        if (!groups.length) {
+          groups = [
+            ...new Set(
+              VAT_KEYS.map((k) => DEFAULT_ACCOUNT_MAPPINGS[k]?.code)
+                .filter((c): c is string => !!c)
+                .map(groupOf),
+            ),
+          ];
+        }
+        const reports: any[] = await Promise.all(
+          groups.map((account_code) =>
+            deps.reportsService.getSubsidiaryLedgerByAccountRange({
+              account_code,
+              ...(args.date_from && { date_from: String(args.date_from) }),
+              ...(args.date_to && { date_to: String(args.date_to) }),
+            }),
+          ),
+        );
+        const report: any = {
+          accounts: reports.flatMap((r) => r.accounts as any[]),
+          grand_total: {
+            closing_balance: reports.reduce(
+              (sum, r) => sum + Number(r.grand_total.closing_balance),
+              0,
+            ),
+          },
+        };
 
         const compact = (a: any) => ({
           code: a.account_code,
@@ -1239,36 +1307,6 @@ export function createAccountingTools(
         const rows = (report.accounts as any[]).filter((a) => !a.is_parent);
         const parentRow = (report.accounts as any[]).find((a) => a.is_parent);
 
-        // r6 H5: each row is labelled with the account the ENGINE posts to
-        // for its concept (resolver of the VAT settlement keys: the
-        // merchant's mapping, the equivalent in an imported plan…), not by
-        // number. System defaults (240802 generado, 240804 descontable,
-        // 240810 por pagar) only without an organization to resolve against.
-        // r7 H16: when the resolver finds no valid account for the concept
-        // (the code means something else in this plan and there is no
-        // equivalent: the engine posts to the suspense account), the row is
-        // NOT labelled with the literal: it says so and points to Mapeos.
-        const codeOf = async (
-          mapping_key: string,
-          fallback: string,
-        ): Promise<string | null> => {
-          if (!context.organization_id) return fallback;
-          try {
-            const resolved = await deps.accountMappingService.resolve({
-              organization_id: context.organization_id,
-              mapping_key,
-              store_id: context.store_id ?? undefined,
-            });
-            return resolved?.account_code ?? null;
-          } catch {
-            return null;
-          }
-        };
-        const [generadoCode, descontableCode, porPagarCode] = await Promise.all([
-          codeOf('vat.declaration.settled.iva_generated', '240802'),
-          codeOf('vat.declaration.settled.iva_deductible', '240804'),
-          codeOf('vat.declaration.settled.vat_payable', '240810'),
-        ]);
         const byCode = (code: string | null) =>
           code ? rows.find((a) => String(a.account_code) === code) : undefined;
 

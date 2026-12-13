@@ -1559,6 +1559,57 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
       expect(result.message).toContain('es de tipo gasto o costo');
     });
 
+    // r14 H3 (L32): the preview rejects by NATURE a contra account for a
+    // concept of the opposite nature and accepts the concept's own contra.
+    it('r14 H3: F-10 «Cobro en efectivo» con 159210 se rechaza por naturaleza', async () => {
+      const { deps, tools } = buildTools();
+      deps.chartOfAccountsService.findByCode.mockResolvedValue({
+        ...ACCOUNT,
+        code: '159210',
+        name: 'Depreciación acumulada',
+        account_type: 'asset',
+        nature: 'credit',
+        accepts_entries: true,
+      });
+      deps.accountMappingService.resolve.mockResolvedValue({
+        account_code: '110505',
+        configured_code: '110505',
+        source: 'default',
+      });
+
+      const result = await preview(tools, 'update_account_mapping', {
+        mapping_key: 'payment.received.cash',
+        account_code: '159210',
+      });
+
+      expect(result.status).toBe('error');
+      expect(result.message).toContain('tiene naturaleza crédito');
+    });
+
+    it('r14 H3: F-10 una correctora en su propio concepto se acepta', async () => {
+      const { deps, tools } = buildTools();
+      deps.chartOfAccountsService.findByCode.mockResolvedValue({
+        ...ACCOUNT,
+        code: '159210',
+        name: 'Depreciación acumulada',
+        account_type: 'asset',
+        nature: 'credit',
+        accepts_entries: true,
+      });
+      deps.accountMappingService.resolve.mockResolvedValue({
+        account_code: '159210',
+        configured_code: '159210',
+        source: 'default',
+      });
+
+      const result = await preview(tools, 'update_account_mapping', {
+        mapping_key: 'asset.depreciation.accumulated',
+        account_code: '159210',
+      });
+
+      expect(result.status).toBe('ok');
+    });
+
     it('F-11 preview + handler happy: borra overrides, cita claves', async () => {
       const { deps, tools } = buildTools();
       deps.accountMappingService.getMappings.mockResolvedValue([
@@ -1798,6 +1849,45 @@ describe('accounting.tools · F-1 get_journal_entry / F-9 list_account_mappings 
         mapping_key: 'vat.declaration.settled.iva_generated',
         store_id: 7,
       });
+    });
+
+    // L30: the ledger range comes from the RESOLVED VAT accounts, not 2408.
+    it('L30: con el IVA mapeado fuera de 2408 consulta el grupo de las cuentas resueltas', async () => {
+      const reports = {
+        getSubsidiaryLedgerByAccountRange: jest
+          .fn()
+          .mockImplementation(async ({ account_code }: { account_code: string }) => ({
+            accounts: [
+              account_code === '2367'
+                ? acc('236701', 900)
+                : acc('246801', 300),
+            ],
+            grand_total: {
+              total_debit: 0,
+              total_credit: 0,
+              closing_balance: account_code === '2367' ? 900 : 300,
+            },
+          })),
+      };
+      const { tools, deps } = buildTools({ reportsService: reports });
+      deps.accountMappingService.resolve.mockImplementation(
+        async ({ mapping_key }: { mapping_key: string }) =>
+          ({
+            'vat.declaration.settled.iva_generated': { account_code: '236701' },
+            'vat.declaration.settled.iva_deductible': { account_code: '246801' },
+            'vat.declaration.settled.vat_payable': null,
+          })[mapping_key] ?? null,
+      );
+
+      const out = await run(tools, 'get_vat_summary', {});
+
+      const groups = reports.getSubsidiaryLedgerByAccountRange.mock.calls
+        .map(([q]: any[]) => q.account_code)
+        .sort();
+      expect(groups).toEqual(['2367', '2468']);
+      expect(out.iva_generado_ventas.code).toBe('236701');
+      expect(out.iva_descontable_compras.code).toBe('246801');
+      expect(out.net_balance_2408).toBe(1200);
     });
 
     // r7 H16: without a valid account for the concept the row is not

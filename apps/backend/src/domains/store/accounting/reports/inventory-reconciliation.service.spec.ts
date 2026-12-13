@@ -1,4 +1,5 @@
 import { InventoryReconciliationService } from './inventory-reconciliation.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
 
 describe('InventoryReconciliationService', () => {
@@ -38,11 +39,17 @@ describe('InventoryReconciliationService', () => {
       ...overrides.prisma,
     };
 
+    const mapping = {
+      resolve: jest.fn().mockResolvedValue(null),
+      ...overrides.mapping,
+    };
+
     const service = new InventoryReconciliationService(
       prisma as any,
       { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+      mapping as any,
     );
-    return { service, prisma, base_prisma_client };
+    return { service, prisma, base_prisma_client, mapping };
   };
 
   it('BUGFIX: consolidates inventory_valuation_snapshots across multiple stores under the same fiscal entity via withoutScope()', async () => {
@@ -130,5 +137,38 @@ describe('InventoryReconciliationService', () => {
     expect(
       base_prisma_client.inventory_valuation_snapshots.findMany,
     ).not.toHaveBeenCalled();
+  });
+
+  // L31 (r14 H14): the accounting side sums the accounts the engine resolves
+  // for the inventory keys, not a fixed prefix.
+  it('L31: con el inventario mapeado en otro grupo suma esas cuentas, no el prefijo fijo', async () => {
+    const chart_find = jest.fn().mockResolvedValue([]);
+    const { service, mapping } = createService({
+      prisma: { chart_of_accounts: { findMany: chart_find } },
+      mapping: {
+        resolve: jest.fn().mockResolvedValue({ account_code: '149901' }),
+      },
+    });
+
+    await RequestContextService.runIsolated(
+      { organization_id: 3, store_id: 7 } as any,
+      () =>
+        service.getInventoryReconciliation({ fiscal_period_id: 10 } as any),
+    );
+
+    expect(mapping.resolve).toHaveBeenCalledWith(
+      expect.objectContaining({
+        organization_id: 3,
+        mapping_key: 'inventory.adjusted.inventory',
+      }),
+    );
+    expect(chart_find).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          accounting_entity_id: 77,
+          OR: [{ code: { startsWith: '1499' } }],
+        },
+      }),
+    );
   });
 });
