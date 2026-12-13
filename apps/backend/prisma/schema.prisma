@@ -335,6 +335,7 @@ model users {
   crm_tasks                  crm_tasks[]                  @relation("crm_tasks_customer")
   crm_assigned_tasks         crm_tasks[]                  @relation("crm_tasks_assigned")
   crm_created_tasks          crm_tasks[]                  @relation("crm_tasks_created_by")
+  crm_completed_tasks        crm_tasks[]                  @relation("crm_tasks_completed_by")
   crm_supported_tasks        crm_task_assignees[]
   user_reminders             user_reminders[]
   crm_notes                  crm_notes[]                  @relation("crm_notes_customer")
@@ -17727,6 +17728,12 @@ model crm_tasks {
   /// Etapa a la que se mueve la oportunidad ligada al completar la tarea.
   move_to_stage_id   Int?
   completed_at       DateTime?            @db.Timestamp(6)
+  /// Quién completó la tarea (null si está pendiente o se completó antes de guardarlo).
+  completed_by_user_id Int?
+  /// Nota de resultado escrita al completar la tarea («¿Qué pasó?»).
+  outcome_note       String?              @db.Text
+  /// Tarea de la que viene esta («Crear siguiente tarea» al completar otra).
+  previous_task_id   Int?
   created_at         DateTime             @default(now()) @db.Timestamp(6)
   updated_at         DateTime             @default(now()) @updatedAt @db.Timestamp(6)
 
@@ -17736,13 +17743,17 @@ model crm_tasks {
   conversation  crm_conversations?   @relation(fields: [conversation_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   assigned_user users?               @relation("crm_tasks_assigned", fields: [assigned_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   created_by    users?               @relation("crm_tasks_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  completed_by  users?               @relation("crm_tasks_completed_by", fields: [completed_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   move_to_stage crm_pipeline_stages? @relation(fields: [move_to_stage_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  previous_task crm_tasks?           @relation("crm_tasks_previous", fields: [previous_task_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  next_tasks    crm_tasks[]          @relation("crm_tasks_previous")
   supporters    crm_task_assignees[]
   plan_booking_tasks service_plan_booking_tasks[]
 
   @@index([store_id, assigned_user_id, status, due_at])
   @@index([customer_id])
   @@index([move_to_stage_id])
+  @@index([previous_task_id])
 }
 
 /// Personas de apoyo de una tarea CRM. El responsable sigue siendo uno
