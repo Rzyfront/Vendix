@@ -41,9 +41,13 @@ export interface ImportEntryReversalInput {
   /** User who requested the undo; stays as creator of the reversal. */
   user_id?: number | null;
   /**
-   * Kept in the reversal description («Motivo: …»). Default: «Reversión de
-   * importación #<revert_public_id>» (§6.6 step 5).
+   * Per-store number of the run being undone (`import_runs.number`, the «#123»
+   * of «Importación #123»). Builds the default reason «Reversión de
+   * importación #N» (§6.6 step 5); never the `public_id` UUID, which the
+   * accountant cannot read.
    */
+  run_number: number;
+  /** Overrides the default reason in the reversal description («Motivo: …»). */
   reason?: string | null;
 }
 
@@ -239,11 +243,11 @@ export class ImportEntryReversalAdapter {
    */
   async check(
     input: ImportEntryReversalInput,
-    ctx: Pick<RevertCtx, 'tx'>,
+    ctx: Pick<RevertCtx, 'tx'> & Partial<Pick<RevertCtx, 'now'>>,
   ): Promise<ImportEntryReversalCheck> {
     const entry = await this.loadEntry(input, ctx.tx);
     if (!entry) return { kind: 'not_found' };
-    const decision = await this.decide(entry, input, ctx.tx);
+    const decision = await this.decide(entry, input, ctx.tx, ctx.now);
     return decision.kind === 'revertible'
       ? { kind: 'revertible', placement: decision.placement }
       : decision;
@@ -252,11 +256,18 @@ export class ImportEntryReversalAdapter {
   /**
    * Reverts the entry inside `ctx.tx` (the item's Serializable transaction).
    * Repeating it is idempotent: an entry already voided with its reversal
-   * comes back `reverted / already_reverted` without writing. `P2002` and
-   * `P2034` propagate: a concurrent reversal of the same entity or the same
-   * entry fails here and the caller runs its transaction again through
-   * `withEntryReversalRetry` (§6.6 step 5), where it gets the next number or
-   * `already_reverted`.
+   * comes back `reverted / already_reverted` without writing. With a closed
+   * month of the current year, the reversal is dated `ctx.now`.
+   *
+   * Contract for every caller (u3-05, u3-10, u3-11, u3-12, u3-13): `P2002`
+   * and `P2034` propagate, because Postgres aborts the transaction on them and
+   * nothing can be retried inside it. The caller MUST open the transaction
+   * that calls `revert` inside `withEntryReversalRetry(() =>
+   * prisma.$transaction(...))`, passing its `IMPORT_LIMITS` backoff as
+   * `delays_ms` (one retry by default), so a concurrent reversal of the same
+   * entity or entry comes back with the next number or `already_reverted`
+   * instead of failing the item. «Reemplazar» (u3-10) included: it wraps the
+   * load's own transaction.
    */
   async revert(
     input: ImportEntryReversalInput,
@@ -282,7 +293,7 @@ export class ImportEntryReversalAdapter {
       if (!entry) return { status: 'not_applicable', reason: 'not_found' };
     }
 
-    const decision = await this.decide(entry, input, tx);
+    const decision = await this.decide(entry, input, tx, ctx.now);
     switch (decision.kind) {
       case 'not_found':
         return { status: 'not_applicable', reason: 'not_found' };
@@ -311,7 +322,7 @@ export class ImportEntryReversalAdapter {
       { ...entry, accounting_entity_id: decision.accounting_entity_id },
       { organization_id: input.organization_id, user_id: input.user_id ?? null },
       decision.placement,
-      input.reason?.trim() || `Reversión de importación #${ctx.revert_public_id}`,
+      input.reason?.trim() || `Reversión de importación #${input.run_number}`,
     );
     this.logger.log(
       `import undo ${ctx.revert_public_id}: entry #${entry.id} voided, reversal #${reversal_entry.id}`,
@@ -349,6 +360,7 @@ export class ImportEntryReversalAdapter {
     entry: LoadedEntry,
     input: ImportEntryReversalInput,
     tx: Prisma.TransactionClient,
+    now?: Date,
   ): Promise<Decision> {
     if (entry.status === 'voided') {
       const reversal = await tx.accounting_entries.findFirst({
@@ -432,18 +444,15 @@ export class ImportEntryReversalAdapter {
         fiscal_period: entry.fiscal_period,
       },
       tx,
+      now,
     );
     if (resolved.blocked) {
       return {
         kind: 'blocked',
         reason: PLACEMENT_BLOCKS[resolved.blocked] ?? 'period_closed',
-        // «Anular» ends its no-open-period text with «vuelve a anular»; the
-        // undo history shows its own copy.
-        message:
-          resolved.blocked === 'no_open_period'
-            ? `El mes ${entry.fiscal_period.name} está cerrado y no hay un periodo abierto para hoy donde ` +
-              `registrar la reversión del asiento ${entry.entry_number}. Crea o abre el periodo del mes actual y vuelve a deshacer.`
-            : resolved.message,
+        // The texts of P-FQ6.2 B speak of «Anular»; the undo history shows
+        // its own copy with the same facts.
+        message: undoBlockMessage(resolved.blocked, entry, resolved.message),
       };
     }
     if (!resolved.placement) {
@@ -458,6 +467,23 @@ export class ImportEntryReversalAdapter {
 type Decision =
   | Exclude<ImportEntryReversalCheck, { kind: 'revertible' }>
   | { kind: 'revertible'; placement: VoidPlacement; accounting_entity_id: number };
+
+/** Undo wording of the P-FQ6.2 B blocks (same facts as «Anular»). */
+function undoBlockMessage(
+  blocked: string,
+  entry: LoadedEntry,
+  anularMessage: string,
+): string {
+  if (blocked === 'no_open_period') {
+    return (
+      `El mes ${entry.fiscal_period?.name ?? ''} está cerrado y no hay un periodo abierto para hoy donde ` +
+      `registrar la reversión del asiento ${entry.entry_number}. Crea o abre el periodo del mes actual y vuelve a deshacer.`
+    );
+  }
+  // «…Anularlo cambiaría los estados financieros / cifras ya declaradas…»:
+  // same entry, period, amount and declaration; only the verb is the undo's.
+  return anularMessage.replace(/\bAnularlo\b/g, 'Deshacerlo');
+}
 
 function isPositiveInt(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;

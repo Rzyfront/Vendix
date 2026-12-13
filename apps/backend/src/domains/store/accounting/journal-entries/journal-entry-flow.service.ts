@@ -260,6 +260,11 @@ export interface VoidPlacement {
  * Client `resolveVoidPlacement` reads with: the scoped service or a caller's
  * transaction. Both reads filter by `accounting_entity_id` (unique id), so
  * they are unambiguous without the store scope.
+ *
+ * Structural on purpose (`any` justified): `StorePrismaService` exposes its
+ * delegates through the scoped extension, whose types differ from
+ * `Prisma.TransactionClient`; this reader accepts both without casts. The
+ * two calls below pin their own `where`/`select`.
  */
 export interface VoidPlacementReader {
   tax_declaration_drafts: { findFirst(args: any): Promise<any> };
@@ -282,11 +287,16 @@ export type VoidPlacementBlockReason =
 export async function resolveVoidPlacement(
   entry: VoidPlacementEntry,
   db: VoidPlacementReader,
+  /**
+   * Additive (u3-02): the «now» of a caller that already fixed one (the undo
+   * passes `ctx.now`, so its preview and its write use the same day).
+   * Default: the current time, as «Anular» always did.
+   */
+  now: Date = new Date(),
 ): Promise<VoidPlacement | null> {
   const period = entry.fiscal_period;
   if (period.status === 'open') return null;
 
-  const now = new Date();
   const entry_year = new Date(entry.entry_date).getUTCFullYear();
   const amount = Number(entry.total_debit);
   const impact = {
@@ -373,12 +383,13 @@ export async function resolveVoidPlacement(
 export async function tryResolveVoidPlacement(
   entry: VoidPlacementEntry,
   db: VoidPlacementReader,
+  now?: Date,
 ): Promise<
   | { placement: VoidPlacement | null; blocked?: undefined }
   | { placement?: undefined; blocked: VoidPlacementBlockReason; message: string }
 > {
   try {
-    return { placement: await resolveVoidPlacement(entry, db) };
+    return { placement: await resolveVoidPlacement(entry, db, now) };
   } catch (error) {
     const block = voidPlacementBlock(error);
     if (!block) throw error;

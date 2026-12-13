@@ -129,7 +129,7 @@ const expectNoWrites = (tx: any) => {
 
 describe('ImportEntryReversalAdapter', () => {
   const adapter = new ImportEntryReversalAdapter();
-  const input = { entry_id: 70, organization_id: ORG, accounting_entity_id: ENTITY, user_id: 9 };
+  const input = { entry_id: 70, organization_id: ORG, accounting_entity_id: ENTITY, user_id: 9, run_number: 12 };
 
   beforeEach(() => {
     jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
@@ -263,12 +263,39 @@ describe('ImportEntryReversalAdapter', () => {
     ]);
   });
 
-  it('without a reason the reversal names the undo that generated it', async () => {
+  it('without a reason the reversal names the run by its number, never by its public_id', async () => {
     const tx = mockTx();
     await adapter.revert(input, ctxOf(tx));
     const created = tx.accounting_entries.create.mock.calls[0][0].data;
     expect(created.description).toBe(
-      'Reversal of AE-2027-000010: Saldos iniciales Motivo: Reversión de importación #rv_test',
+      'Reversal of AE-2027-000010: Saldos iniciales Motivo: Reversión de importación #12',
+    );
+    expect(created.description).not.toContain('rv_test');
+  });
+
+  it('closed month of the current year: the reversal is dated with ctx.now of the undo, so preview and write agree', async () => {
+    const tx = mockTx({
+      entry: baseEntry({ fiscal_period: { id: 1, name: 'Enero 2027', status: 'closed' } }),
+    });
+    const now = new Date('2027-03-11T08:30:00.000Z');
+    const preview = await adapter.check(input, { tx: tx as never, now });
+    const result = await adapter.revert(input, { ...ctxOf(tx), now });
+
+    expect(preview).toEqual({
+      kind: 'revertible',
+      placement: {
+        fiscal_period_id: 3,
+        entry_date: now,
+        description_suffix: '(registrada en Marzo 2027: Enero 2027 está cerrado)',
+      },
+    });
+    expect(result.status).toBe('reverted');
+    const created = tx.accounting_entries.create.mock.calls[0][0].data;
+    expect(created.entry_date).toEqual(now);
+    expect(tx.fiscal_periods.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ start_date: { lte: now } }),
+      }),
     );
   });
 
@@ -303,7 +330,12 @@ describe('ImportEntryReversalAdapter', () => {
     expect(result).toEqual(
       expect.objectContaining({ status: 'blocked', reason: 'period_closed' }),
     );
-    expect((result as { message?: string }).message).toContain('Requiere decisión del contador');
+    const message = (result as { message?: string }).message;
+    expect(message).toContain('Requiere decisión del contador');
+    expect(message).toContain('Noviembre 2026');
+    // The undo history speaks of undoing, not of «Anular».
+    expect(message).toContain('Deshacerlo cambiaría los estados financieros de ese año');
+    expect(message).not.toContain('Anular');
     expectNoWrites(tx);
   });
 
@@ -497,6 +529,18 @@ describe('resolveVoidPlacement with db = tx and without db', () => {
       resolveVoidPlacement({ ...closedEntry, fiscal_period: { name: 'Enero 2027', status: 'open' } }, tx),
     ).resolves.toBeNull();
     expect(tx.fiscal_periods.findFirst).not.toHaveBeenCalled();
+  });
+
+  it('an explicit now (additive) dates the placement with it; without it, the current time as before', async () => {
+    const now = new Date('2027-03-11T08:30:00.000Z');
+    await expect(resolveVoidPlacement(closedEntry, reader(), now)).resolves.toEqual({
+      ...expected,
+      entry_date: now,
+    });
+    await expect(resolveVoidPlacement(closedEntry, reader())).resolves.toEqual(expected);
+    await expect(tryResolveVoidPlacement(closedEntry, reader(), now)).resolves.toEqual({
+      placement: { ...expected, entry_date: now },
+    });
   });
 
   it('the exported function still throws ACC_CONFLICT_001 like «Anular»', async () => {
@@ -795,7 +839,7 @@ describe('ImportEntryReversalAdapter · numbering under concurrency (Serializabl
 
   const once = (db: FakeDb, entry_id: number) =>
     db.transaction((tx) =>
-      adapter.revert({ entry_id, organization_id: ORG, accounting_entity_id: ENTITY, user_id: 9 }, ctxOf(tx)),
+      adapter.revert({ entry_id, organization_id: ORG, accounting_entity_id: ENTITY, user_id: 9, run_number: 12 }, ctxOf(tx)),
     );
   const revertIn = (db: FakeDb, entry_id: number, delays_ms: number[] = [0]) =>
     withEntryReversalRetry(() => once(db, entry_id), { delays_ms });
