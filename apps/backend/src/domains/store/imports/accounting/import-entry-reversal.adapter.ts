@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
+  formatMoney,
+  presentedDeclarationLabel,
   presentedDeclarationWhere,
   tryResolveVoidPlacement,
   voidEntryWithReversal,
@@ -154,6 +156,31 @@ export function isEntryReversalRetryable(error: unknown): boolean {
   return typeof code === 'string' && RETRYABLE_CODES.has(code);
 }
 
+declare const ATTEMPT_BRAND: unique symbol;
+
+/**
+ * Proof that the caller runs `revert` inside `withEntryReversalRetry`. Only
+ * `withEntryReversalRetry` mints it (one per attempt) and `revert` refuses to
+ * run without one, so a consumer that forgets the retry fails on its first
+ * test instead of marking items as `error` under concurrency in production.
+ */
+export type EntryReversalAttempt = {
+  /** 1 for the first attempt, 2 for the first retry, … */
+  readonly attempt: number;
+  readonly [ATTEMPT_BRAND]: true;
+};
+
+/** Context of `revert`: the item's context plus the retry proof. */
+export type EntryReversalCtx = RevertCtx & { attempt: EntryReversalAttempt };
+
+const MINTED_ATTEMPTS = new WeakSet<object>();
+
+function mintAttempt(attempt: number): EntryReversalAttempt {
+  const token = Object.freeze({ attempt }) as EntryReversalAttempt;
+  MINTED_ATTEMPTS.add(token);
+  return token;
+}
+
 export interface EntryReversalRetryOptions {
   /**
    * Wait before each retry; its length is the retry budget. Default `[0]`:
@@ -165,7 +192,8 @@ export interface EntryReversalRetryOptions {
 }
 
 /**
- * Runs `attempt` (which must open its own transaction) and, on `P2002`
+ * Runs `attempt` (which must open its own transaction and pass the
+ * `EntryReversalAttempt` it receives to `revert`) and, on `P2002`
  * (another writer numbered `AE-<año>-…` at the same time) or `P2034`
  * (serialization conflict), runs it again with a fresh transaction, once per
  * entry of `delays_ms`. The last failure propagates.
@@ -181,13 +209,13 @@ export interface EntryReversalRetryOptions {
  * Postgres aborts it on the error.
  */
 export async function withEntryReversalRetry<T>(
-  attempt: () => Promise<T>,
+  attempt: (proof: EntryReversalAttempt) => Promise<T>,
   options: EntryReversalRetryOptions = {},
 ): Promise<T> {
   const delays = options.delays_ms ?? [0];
   for (let retry = 0; ; retry++) {
     try {
-      return await attempt();
+      return await attempt(mintAttempt(retry + 1));
     } catch (error) {
       if (!isEntryReversalRetryable(error) || retry >= delays.length) throw error;
       options.logger?.warn(
@@ -216,6 +244,13 @@ export function entryNumberLockKey(accounting_entity_id: number): string {
  * the committed maximum; under the undo's `Serializable` its snapshot is
  * older than the wait, so it fails with `P2034` and `withEntryReversalRetry`
  * runs it again with a fresh snapshot. The lock does not replace the retry.
+ *
+ * Taking it as the first statement of the transaction does not change this:
+ * the lock is a `SELECT`, and Postgres fixes the Serializable snapshot when
+ * that statement starts, before it waits (unlike `LOCK TABLE`, which takes
+ * no snapshot). Checked on Postgres 15 with two Serializable sessions whose
+ * first statement was this lock: the waiter read the old maximum and failed
+ * with 40001 (not 23505); under Read Committed it read the new maximum.
  */
 export async function lockEntryNumbering(
   tx: Prisma.TransactionClient,
@@ -261,18 +296,25 @@ export class ImportEntryReversalAdapter {
    *
    * Contract for every caller (u3-05, u3-10, u3-11, u3-12, u3-13): `P2002`
    * and `P2034` propagate, because Postgres aborts the transaction on them and
-   * nothing can be retried inside it. The caller MUST open the transaction
-   * that calls `revert` inside `withEntryReversalRetry(() =>
-   * prisma.$transaction(...))`, passing its `IMPORT_LIMITS` backoff as
-   * `delays_ms` (one retry by default), so a concurrent reversal of the same
-   * entity or entry comes back with the next number or `already_reverted`
-   * instead of failing the item. «Reemplazar» (u3-10) included: it wraps the
-   * load's own transaction.
+   * nothing can be retried inside it. The caller opens the transaction that
+   * calls `revert` inside `withEntryReversalRetry((attempt) =>
+   * prisma.$transaction((tx) => adapter.revert(input, { ...ctx, tx, attempt })))`,
+   * passing its `IMPORT_LIMITS` backoff as `delays_ms` (one retry by
+   * default), so a concurrent reversal of the same entity or entry comes back
+   * with the next number or `already_reverted` instead of failing the item.
+   * «Reemplazar» (u3-10) included: it wraps the load's own transaction.
+   * Enforced: without an `attempt` minted by `withEntryReversalRetry`,
+   * `revert` throws before reading anything.
    */
   async revert(
     input: ImportEntryReversalInput,
-    ctx: RevertCtx,
+    ctx: EntryReversalCtx,
   ): Promise<ImportEntryReversalResult> {
+    if (!ctx.attempt || !MINTED_ATTEMPTS.has(ctx.attempt)) {
+      throw new Error(
+        'ImportEntryReversalAdapter.revert must run inside withEntryReversalRetry (pass its attempt in ctx)',
+      );
+    }
     const tx = ctx.tx;
     let entry = await this.loadEntry(input, tx);
     if (!entry) return { status: 'not_applicable', reason: 'not_found' };
@@ -382,7 +424,14 @@ export class ImportEntryReversalAdapter {
     }
     if (entry.accounting_entity_id == null || !entry.fiscal_period) {
       // Without an entity or a period the reversal has no safe placement.
-      return { kind: 'blocked', reason: 'period_closed' };
+      // Same closed-list reason, but the text does not claim a closed month.
+      return {
+        kind: 'blocked',
+        reason: 'period_closed',
+        message:
+          `El asiento ${entry.entry_number} no tiene periodo contable asignado, así que no hay dónde ` +
+          'registrar su reversión sin cambiar la fecha. Registra el ajuste con un asiento manual.',
+      };
     }
 
     const match = await tx.bank_reconciliation_matches.findFirst({
@@ -407,15 +456,16 @@ export class ImportEntryReversalAdapter {
         organization_id: input.organization_id,
         ...presentedDeclarationWhere(entry.accounting_entity_id, entry.entry_date),
       },
-      select: { id: true },
+      select: { id: true, declaration_type: true, period_start: true, period_end: true },
     });
     if (declaration) {
       return {
         kind: 'blocked',
         reason: 'declaration_presented',
         message:
-          `La declaración que cubre la fecha del asiento ${entry.entry_number} ya se presentó. ` +
-          'Deshacerlo cambiaría cifras ya declaradas; corrige la declaración o registra el ajuste con un asiento manual.',
+          `La declaración de ${presentedDeclarationLabel(declaration)} ya se presentó y cubre la fecha del asiento ` +
+          `${entry.entry_number}. Deshacerlo cambiaría cifras ya declaradas por ${formatMoney(Number(entry.total_debit))}; ` +
+          'corrige la declaración o registra el ajuste con un asiento manual en el periodo abierto.',
         ref: { ref_table: 'tax_declaration_drafts', ref_id: declaration.id },
       };
     }
@@ -452,7 +502,7 @@ export class ImportEntryReversalAdapter {
         reason: PLACEMENT_BLOCKS[resolved.blocked] ?? 'period_closed',
         // The texts of P-FQ6.2 B speak of «Anular»; the undo history shows
         // its own copy with the same facts.
-        message: undoBlockMessage(resolved.blocked, entry, resolved.message),
+        message: undoBlockMessage(resolved.blocked, entry),
       };
     }
     if (!resolved.placement) {
@@ -468,21 +518,34 @@ type Decision =
   | Exclude<ImportEntryReversalCheck, { kind: 'revertible' }>
   | { kind: 'revertible'; placement: VoidPlacement; accounting_entity_id: number };
 
-/** Undo wording of the P-FQ6.2 B blocks (same facts as «Anular»). */
-function undoBlockMessage(
-  blocked: string,
-  entry: LoadedEntry,
-  anularMessage: string,
-): string {
+/**
+ * Undo wording of the P-FQ6.2 B blocks: the same facts as «Anular» (entry,
+ * closed month, year, amount), written for the undo instead of rewriting the
+ * void's text, so a change in that copy never leaks «Anular» into the undo.
+ */
+function undoBlockMessage(blocked: string, entry: LoadedEntry): string {
+  const month = entry.fiscal_period?.name ?? '';
+  const amount = formatMoney(Number(entry.total_debit));
   if (blocked === 'no_open_period') {
     return (
-      `El mes ${entry.fiscal_period?.name ?? ''} está cerrado y no hay un periodo abierto para hoy donde ` +
+      `El mes ${month} está cerrado y no hay un periodo abierto para hoy donde ` +
       `registrar la reversión del asiento ${entry.entry_number}. Crea o abre el periodo del mes actual y vuelve a deshacer.`
     );
   }
-  // «…Anularlo cambiaría los estados financieros / cifras ya declaradas…»:
-  // same entry, period, amount and declaration; only the verb is the undo's.
-  return anularMessage.replace(/\bAnularlo\b/g, 'Deshacerlo');
+  if (blocked === 'declaration_presented') {
+    // Unreachable from `decide` (the declaration is checked first); kept so
+    // the mapping stays total.
+    return (
+      `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${month}, un mes cerrado, ` +
+      `y la declaración que cubre su fecha ya se presentó. Deshacerlo cambiaría cifras ya declaradas por ${amount}.`
+    );
+  }
+  const year = new Date(entry.entry_date).getUTCFullYear();
+  return (
+    `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${month}, un mes cerrado de ${year}. ` +
+    `Deshacerlo cambiaría los estados financieros de ese año por ${amount}. ` +
+    'Registra el ajuste con un asiento manual en el periodo abierto.'
+  );
 }
 
 function isPositiveInt(value: unknown): value is number {

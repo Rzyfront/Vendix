@@ -7,6 +7,7 @@ import {
 } from '../../accounting/journal-entries/journal-entry-flow.service';
 import {
   ImportEntryReversalAdapter,
+  type EntryReversalAttempt,
   entryNumberLockKey,
   isEntryReversalRetryable,
   withEntryReversalRetry,
@@ -22,7 +23,17 @@ import {
 
 const ORG = 1;
 const ENTITY = 77;
-const ctxOf = (tx: unknown) => ({ tx: tx as never, revert_public_id: 'rv_test', now: new Date() });
+/** A real retry proof: only `withEntryReversalRetry` can mint one. */
+let ATTEMPT: EntryReversalAttempt;
+beforeAll(async () => {
+  ATTEMPT = await withEntryReversalRetry(async (attempt) => attempt);
+});
+const ctxOf = (tx: unknown, attempt: EntryReversalAttempt = ATTEMPT) => ({
+  tx: tx as never,
+  revert_public_id: 'rv_test',
+  now: new Date(),
+  attempt,
+});
 
 const baseEntry = (overrides: Record<string, unknown> = {}) => ({
   id: 70,
@@ -334,7 +345,11 @@ describe('ImportEntryReversalAdapter', () => {
     expect(message).toContain('Requiere decisión del contador');
     expect(message).toContain('Noviembre 2026');
     // The undo history speaks of undoing, not of «Anular».
-    expect(message).toContain('Deshacerlo cambiaría los estados financieros de ese año');
+    expect(message).toBe(
+      'Requiere decisión del contador: el asiento AE-2027-000010 es de Noviembre 2026, un mes cerrado de 2026. ' +
+        'Deshacerlo cambiaría los estados financieros de ese año por $100. ' +
+        'Registra el ajuste con un asiento manual en el periodo abierto.',
+    );
     expect(message).not.toContain('Anular');
     expectNoWrites(tx);
   });
@@ -356,15 +371,24 @@ describe('ImportEntryReversalAdapter', () => {
   });
 
   it('declaration presented covering the date (open month too): blocked declaration_presented with its reference', async () => {
-    const tx = mockTx({ declaration: { id: 501 } });
+    const tx = mockTx({
+      declaration: {
+        id: 501,
+        declaration_type: 'vat',
+        period_start: new Date('2027-01-01T00:00:00.000Z'),
+        period_end: new Date('2027-02-28T00:00:00.000Z'),
+      },
+    });
     const result = await adapter.revert(input, ctxOf(tx));
 
+    // Same facts as «Anular» gives: which declaration, its range and the amount.
     expect(result).toEqual({
       status: 'blocked',
       reason: 'declaration_presented',
       message:
-        'La declaración que cubre la fecha del asiento AE-2027-000010 ya se presentó. ' +
-        'Deshacerlo cambiaría cifras ya declaradas; corrige la declaración o registra el ajuste con un asiento manual.',
+        'La declaración de IVA del 01/01/2027 al 28/02/2027 ya se presentó y cubre la fecha del asiento ' +
+        'AE-2027-000010. Deshacerlo cambiaría cifras ya declaradas por $100; ' +
+        'corrige la declaración o registra el ajuste con un asiento manual en el periodo abierto.',
       ref: { ref_table: 'tax_declaration_drafts', ref_id: 501 },
     });
     expect(tx.tax_declaration_drafts.findFirst).toHaveBeenCalledWith({
@@ -375,8 +399,36 @@ describe('ImportEntryReversalAdapter', () => {
         period_start: { lte: baseEntry().entry_date },
         period_end: { gte: new Date('2027-01-15T00:00:00.000Z') },
       },
-      select: { id: true },
+      select: { id: true, declaration_type: true, period_start: true, period_end: true },
     });
+    expectNoWrites(tx);
+  });
+
+  it('entry without a fiscal period: blocked period_closed with its own text, not «mes cerrado», nothing written', async () => {
+    const tx = mockTx({ entry: baseEntry({ fiscal_period_id: null, fiscal_period: null }) });
+    const result = await adapter.revert(input, ctxOf(tx));
+    expect(result).toEqual({
+      status: 'blocked',
+      reason: 'period_closed',
+      message:
+        'El asiento AE-2027-000010 no tiene periodo contable asignado, así que no hay dónde registrar su ' +
+        'reversión sin cambiar la fecha. Registra el ajuste con un asiento manual.',
+    });
+    expectNoWrites(tx);
+  });
+
+  it('revert outside withEntryReversalRetry (no proof or a forged one): throws before reading or writing', async () => {
+    const tx = mockTx();
+    const { attempt: _omitted, ...withoutProof } = ctxOf(tx);
+    await expect(adapter.revert(input, withoutProof as never)).rejects.toThrow(
+      'must run inside withEntryReversalRetry',
+    );
+    const forged = { attempt: 1 } as unknown as EntryReversalAttempt;
+    await expect(adapter.revert(input, ctxOf(tx, forged))).rejects.toThrow(
+      'must run inside withEntryReversalRetry',
+    );
+    expect(tx.accounting_entries.findFirst).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).not.toHaveBeenCalled();
     expectNoWrites(tx);
   });
 
@@ -837,12 +889,12 @@ describe('ImportEntryReversalAdapter · numbering under concurrency (Serializabl
     return db;
   };
 
-  const once = (db: FakeDb, entry_id: number) =>
+  const once = (db: FakeDb, entry_id: number, attempt: EntryReversalAttempt = ATTEMPT) =>
     db.transaction((tx) =>
-      adapter.revert({ entry_id, organization_id: ORG, accounting_entity_id: ENTITY, user_id: 9, run_number: 12 }, ctxOf(tx)),
+      adapter.revert({ entry_id, organization_id: ORG, accounting_entity_id: ENTITY, user_id: 9, run_number: 12 }, ctxOf(tx, attempt)),
     );
   const revertIn = (db: FakeDb, entry_id: number, delays_ms: number[] = [0]) =>
-    withEntryReversalRetry(() => once(db, entry_id), { delays_ms });
+    withEntryReversalRetry((attempt) => once(db, entry_id, attempt), { delays_ms });
 
   const reversalNumbers = (db: FakeDb) =>
     db.entries
@@ -939,6 +991,9 @@ describe('withEntryReversalRetry', () => {
     const once = jest.fn().mockRejectedValueOnce(p2034).mockResolvedValueOnce('ok');
     await expect(withEntryReversalRetry(once)).resolves.toBe('ok');
     expect(once).toHaveBeenCalledTimes(2);
+    // Each attempt gets its own proof for `revert`, numbered from 1.
+    expect(once.mock.calls.map(([proof]) => proof.attempt)).toEqual([1, 2]);
+    expect(once.mock.calls[0][0]).not.toBe(once.mock.calls[1][0]);
 
     const p2002 = Object.assign(new Error('unique'), { code: P2002 });
     const twice = jest.fn().mockRejectedValue(p2002);

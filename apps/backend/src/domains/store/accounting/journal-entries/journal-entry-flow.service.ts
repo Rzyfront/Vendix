@@ -95,7 +95,23 @@ function formatDay(date: Date): string {
   return `${String(d.getUTCDate()).padStart(2, '0')}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${d.getUTCFullYear()}`;
 }
 
-function formatMoney(amount: number): string {
+/**
+ * «IVA del 01/01/2027 al 28/02/2027»: how the void and the import undo name a
+ * presented declaration (exported for the undo, u3-02).
+ */
+export function presentedDeclarationLabel(declaration: {
+  declaration_type: string;
+  period_start: Date;
+  period_end: Date;
+}): string {
+  const label =
+    DECLARATION_LABELS[declaration.declaration_type] ??
+    declaration.declaration_type;
+  return `${label} del ${formatDay(declaration.period_start)} al ${formatDay(declaration.period_end)}`;
+}
+
+/** Money as the void texts show it (exported for the import undo, u3-02). */
+export function formatMoney(amount: number): string {
   return `$${amount.toLocaleString('es-CO', { maximumFractionDigits: 2 })}`;
 }
 
@@ -329,19 +345,16 @@ export async function resolveVoidPlacement(
       })
     : null;
   if (declaration) {
-    const label =
-      DECLARATION_LABELS[declaration.declaration_type] ??
-      declaration.declaration_type;
-    const range = `${formatDay(declaration.period_start)} al ${formatDay(declaration.period_end)}`;
+    const declared = presentedDeclarationLabel(declaration);
     throw new VendixHttpException(
       ErrorCodes.ACC_CONFLICT_001,
       `Requiere decisión del contador: el asiento ${entry.entry_number} es de ${period.name}, ` +
-        `un mes cerrado, y la declaración de ${label} del ${range} ya se presentó. ` +
+        `un mes cerrado, y la declaración de ${declared} ya se presentó. ` +
         `Anularlo cambiaría cifras ya declaradas por ${formatMoney(amount)}. ` +
         `Registra el ajuste con un asiento manual en el periodo abierto o corrige la declaración.`,
       {
         reason: 'declaration_presented',
-        declaration: `${label} del ${range}`,
+        declaration: declared,
         ...impact,
       },
     );
