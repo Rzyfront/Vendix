@@ -157,8 +157,13 @@ export const ACCOUNTANT_DECLARED_SCOPE: Record<string, string> = {
     '(store/withholding-tax/withholding-tax.controller.ts:245, ' +
     'certificates/employee/:employeeId).',
   'withholding:write':
-    'Permite fijar account_code en los conceptos de retención; es la única ' +
-    'escritura de cuenta que conserva (D3: no escribe cuentas ni mapeos).',
+    'Abre todas las escrituras de Retenciones (store/withholding-tax/' +
+    'withholding-tax.controller.ts): crear y editar conceptos de retención, ' +
+    'incluido su account_code (:109, :127; la única escritura de cuenta que ' +
+    'conserva, D3: no escribe cuentas ni mapeos), registrar valores UVT ' +
+    '(:159), aplicar retenciones a una factura (:206) y resolver retenciones ' +
+    'tardías (:86); en Vex, la tool ' +
+    'configure_withholding_and_ica (ai-engine/tools/domains/fiscal-vex.tools.ts:748).',
 };
 
 export interface AllowlistEntry {
