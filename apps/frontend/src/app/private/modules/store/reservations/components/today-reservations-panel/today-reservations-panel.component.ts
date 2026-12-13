@@ -21,6 +21,9 @@ import {
   isBookingOfCancelledOrder,
 } from '../../utils/booking-order-cancelled.util';
 import { ReservationsService } from '../../services/reservations.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { industryAllowsArrival } from '../../utils/booking-industry-actions.util';
+import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
 
 const SPANISH_MONTHS = [
   'enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio',
@@ -37,6 +40,11 @@ const SPANISH_MONTHS = [
 export class TodayReservationsPanelComponent {
   private readonly reservations = inject(ReservationsService);
   private readonly toastService = inject(ToastService);
+  private readonly auth = inject(AuthFacade);
+  /** «Registrar» (arrival) needs the service or hospitality industry. */
+  private readonly checkInAllowed = computed(() =>
+    industryAllowsArrival(this.auth.storeIndustries()),
+  );
 
   /**
    * Time (ms) a `completed` booking stays visible in the panel before
@@ -207,18 +215,30 @@ export class TodayReservationsPanelComponent {
         this.toastService.success('Llegada registrada exitosamente');
         this.checkedIn.emit(updated);
       },
-      error: () => {
-        this.toastService.error('Error al registrar la llegada');
+      error: (error) => {
+        // A coded rejection (e.g. 403 BOOKING_ARRIVAL_INDUSTRY_001) says why; anything else keeps the generic text.
+        this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : 'Error al registrar la llegada');
       },
     });
   }
 
   canCheckIn(booking: Booking): boolean {
-    return booking.status === 'confirmed';
+    return booking.status === 'confirmed' && this.checkInAllowed();
   }
 
   canStart(booking: Booking): boolean {
-    return booking.status === 'arriving' || booking.status === 'attending';
+    if (booking.status === 'arriving' || booking.status === 'attending') return true;
+    // Without service nor hospitality there is no arrival step: a confirmed booking starts
+    // directly, as in the detail modal. Station, station-only and consultation
+    // bookings start through their own flow, so they open the detail instead.
+    return (
+      booking.status === 'confirmed' &&
+      !this.checkInAllowed() &&
+      booking.product_id != null &&
+      !booking.product?.requires_station &&
+      !booking.product?.is_consultation &&
+      booking.active_session_id == null
+    );
   }
 
   canComplete(booking: Booking): boolean {
@@ -267,9 +287,9 @@ export class TodayReservationsPanelComponent {
         this.toastService.success('Servicio iniciado');
         this.started.emit(updated);
       },
-      error: () => {
+      error: (error) => {
         this.internalLoading.set(false);
-        this.toastService.error('Error al iniciar el servicio');
+        this.toastService.error(error?.error?.error_code ? extractApiErrorMessage(error) : 'Error al iniciar el servicio');
       },
     });
   }

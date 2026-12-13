@@ -11,12 +11,14 @@ import * as crypto from 'crypto';
 import { assertNotLodgingFolioOrder } from '../orders/shared/lodging-folio-policy';
 import { isValuelessOrder } from '../orders/order-flow/order-action-policy.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
+import type { ServiceDepositReceivedEvent } from '../service-deposits/service-deposits.service';
 import {
   OrderLineBookingsService,
   matchLineBookingsToOrderItems,
 } from '../reservations/order-line-bookings.service';
 import { isPlanSale, planLineName, planResolutionAtEditedPrice } from '../reservations/service-plans/service-plan-pricing.util';
 import { ScheduledOrdersService } from '../scheduled-orders/scheduled-orders.service';
+import { isServiceReservationSale } from '../scheduled-orders/utils/service-reservation-sale.util';
 import {
   OptionPricingService,
   ResolvedOptions,
@@ -149,6 +151,7 @@ import {
   type ShippingTaxSnapshot,
 } from '../shipping/utils/shipping-tax.util';
 import { buildOrderSaleTaxPayload } from './utils/order-sale-tax-payload.util';
+import { mergeOrderNote, resolvePosOrderNote } from './utils/pos-order-note.util';
 import { promotionDiscountByLine } from '../promotions/promotion-line-discount.util';
 import {
   loadCategoryIdsByProduct,
@@ -174,6 +177,10 @@ import {
   type PaymentLegMethodInfo,
 } from './utils/payment-legs.util';
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
+import {
+  buildShippingOverridePayload,
+  type PosManualShippingAudit,
+} from '../orders/order-history/shipping-override-audit.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
 import { WalletBalanceService } from '../wallet/services/wallet-balance.service';
 import { assertNoActiveFinancialSplit } from '../orders/shared/financial-split-policy';
@@ -1141,6 +1148,27 @@ export class PaymentsService {
         throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
       }
 
+      // Una reserva de servicio no es un pedido programado: una venta que
+      // reserva servicios (línea con `booking` o reservas guardadas) y cuyas
+      // líneas son todas servicios no pasa por pedidos programados ni valida
+      // ese ajuste, aunque el POS mande `schedule` (franja vieja de otra
+      // tienda o venta). Se ignora y queda en el log. Se borra del DTO porque
+      // todo lo de abajo (entrega, adiciones, cocina) lee `dto.schedule`.
+      if (
+        createPosPaymentDto.schedule &&
+        (await isServiceReservationSale(
+          this.prisma,
+          createPosPaymentDto.items,
+          (createPosPaymentDto.items ?? []).some((item) => !!item.booking) ||
+            (createPosPaymentDto.booking_ids?.length ?? 0) > 0,
+        ))
+      ) {
+        this.logger.warn(
+          `POS sale in store ${ctxStoreId} by user ${user?.id ?? 'unknown'} is a service reservation: ignoring the scheduled-order slot it carried`,
+        );
+        delete createPosPaymentDto.schedule;
+      }
+
       // Pedido programado: la entrega es en la franja, nunca en el acto. Una
       // venta inmediata (`direct_delivery`/`dine_in`) pasa a `pickup`, así la
       // ruta existente aparta el stock al cobrar y lo descuenta al entregar.
@@ -1223,6 +1251,27 @@ export class PaymentsService {
         throw new VendixHttpException(
           ErrorCodes.POS_DRAFT_REQUIRES_PAYMENT_001,
           'A draft (is_draft=true) cannot be combined with requires_payment=true; save the order first, then charge it via flow/pay',
+        );
+      }
+
+      // S7 (abono general): `is_partial_payment` solo aplica a una venta de
+      // contado que se cobra ahora. Un borrador no recibe dinero y una venta a
+      // crédito (`requires_payment=false`) ya tiene su propio saldo (CxC):
+      // se rechazan antes de abrir la `$transaction`. El resto de condiciones
+      // (mesa, retención, serializados) depende de la orden ya calculada y se
+      // valida dentro de ella (`resolvePosPartialPlan`).
+      if (
+        createPosPaymentDto.is_partial_payment === true &&
+        (createPosPaymentDto.is_draft === true ||
+          createPosPaymentDto.requires_payment === false)
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.POS_PARTIAL_NOT_ALLOWED_001,
+          undefined,
+          {
+            reason:
+              createPosPaymentDto.is_draft === true ? 'draft' : 'credit_sale',
+          },
         );
       }
 
@@ -1331,8 +1380,13 @@ export class PaymentsService {
       let emitCreditSaleAfterCommit: (() => void) | undefined;
       // QUI-1089: reservas de la venta, anunciadas («Nueva Reserva») tras el commit.
       let createdLineBookingIds: number[] = [];
+      // QUI-1193: station deposits collected with the sale, announced after the commit too.
+      const lineDepositEvents: ServiceDepositReceivedEvent[] = [];
       // QUI-1160: the sale committed with nothing to charge (see `noChargeSale`).
       let committedNoChargeSale = false;
+      // S7: the sale committed OPEN with a balance (abono). It is not a closed
+      // sale: no `order.paid`, no fiscal emission (both happen when it settles).
+      let committedPartialSale = false;
       const result = await this.prisma.$transaction(async (tx) => {
         // 1. Create or update order. Backend recalculates promotions/coupon
         // server-side and returns the persistence-ready snapshots so this
@@ -1341,6 +1395,7 @@ export class PaymentsService {
           tx,
           createPosPaymentDto,
           user,
+          lineDepositEvents,
         ))!;
         const order = orderCreation.order;
         createdLineBookingIds =
@@ -1411,23 +1466,37 @@ export class PaymentsService {
           orderCreation.tableSessionOrderId == null &&
           isValuelessOrder(order);
         committedNoChargeSale = noChargeSale;
+        const directPayable = this.resolveDirectPayable(
+          this.roundMoney(
+            Number(
+              order?.grand_total ??
+                order?.total_amount ??
+                createPosPaymentDto.total_amount ??
+                0,
+            ),
+          ),
+          wh.lines,
+          createPosPaymentDto.collect_net_of_withholding === true,
+        ).payable;
+        // S7 (abono general): `null` for every sale that is not a deliberate
+        // partial payment, so the rest of the flow is the historical one.
+        const partialPlan = noChargeSale
+          ? null
+          : this.resolvePosPartialPlan(createPosPaymentDto, directPayable, {
+              hasWithholding: wh.lines.length > 0,
+              isTableBill: orderCreation.tableSessionOrderId != null,
+              isImmediateSerialized: immediateSerialized,
+            });
+        committedPartialSale = partialPlan != null;
+        // The charge DTO: the partial plan turns a scalar charge into one leg,
+        // so the single multi-tender path persists it (leg = paid amount).
+        const chargeDto = partialPlan?.dto ?? createPosPaymentDto;
         const paymentRoute = noChargeSale
           ? { isDigitalPayment: false, isOnDelivery: false }
           : await this.resolvePosPaymentRoute(
               tx,
-              createPosPaymentDto,
-              this.resolveDirectPayable(
-                this.roundMoney(
-                  Number(
-                    order?.grand_total ??
-                      order?.total_amount ??
-                      createPosPaymentDto.total_amount ??
-                      0,
-                  ),
-                ),
-                wh.lines,
-                createPosPaymentDto.collect_net_of_withholding === true,
-              ).payable,
+              chargeDto,
+              partialPlan ? partialPlan.paid : directPayable,
             );
         if (immediateSerialized) {
           if (!createPosPaymentDto.requires_payment || paymentRoute.isDigitalPayment || paymentRoute.isOnDelivery) {
@@ -2074,10 +2143,11 @@ export class PaymentsService {
           payment = await this.processPosPaymentTransaction(
             tx,
             order,
-            createPosPaymentDto,
+            chargeDto,
             isOnDelivery,
             orderCreation.discount_already_applied_to_lines,
             wh.lines,
+            partialPlan?.paid,
           );
           if (
             orderCreation.tableSessionOrderId != null &&
@@ -2113,7 +2183,9 @@ export class PaymentsService {
           await this.updateOrderPaymentStatus(
             tx,
             order.id,
-            isOnDelivery ? 'pending_payment' : 'succeeded',
+            // S7: an abono leaves the order open (`pending_payment`), the
+            // state `flow/pay` expects to settle the balance later.
+            isOnDelivery || partialPlan ? 'pending_payment' : 'succeeded',
             // Home delivery and non-immediate serialized flows defer stock;
             // serialized direct_delivery is committed before this tx finishes.
             deferToFulfillment,
@@ -2189,11 +2261,14 @@ export class PaymentsService {
         // (`OrderStockCommitService.commitOrderDelivery`). Es idempotente vía
         // `order_items.inventory_committed`, así que una orden que sí alcance
         // `finished` más tarde no vuelve a descontar.
+        // S7: an abono keeps its stock RESERVED (reserved above like any open
+        // order); the commit happens when `flow/pay` settles the balance.
         const isDirectDeliveryFinished =
           createPosPaymentDto.requires_payment &&
           !isDigitalPayment &&
           !isOnDelivery &&
-          isImmediateHandover;
+          isImmediateHandover &&
+          !partialPlan;
 
 
         if (isDirectDeliveryFinished) {
@@ -2331,6 +2406,7 @@ export class PaymentsService {
             order_number: order.order_number,
             grand_total: Number(order.grand_total),
             currency: order.currency || createPosPaymentDto.currency,
+            channel: order.channel,
           });
 
           // 5. Emit payment event (with tax/subtotal for IVA accounting)
@@ -2817,6 +2893,24 @@ export class PaymentsService {
           }
         }
 
+        // Hotfix (reserva cobrada en el POS): the station deposit received
+        // with a $0 reservation sale is a payment of this order, added after
+        // the sale's own charge so it never changes what the sale charges.
+        if (lineDepositEvents.length > 0 && !createPosPaymentDto.is_draft) {
+          if (!this.orderLineBookings) {
+            throw new VendixHttpException(
+              ErrorCodes.POS_BOOKING_INVALID,
+              'No se pudo registrar el anticipo de la estación como pago de la venta. Intenta de nuevo.',
+            );
+          }
+          await this.orderLineBookings.attachSaleDepositsInTx(tx, {
+            storeId: order.store_id,
+            orderId: order.id,
+            events: lineDepositEvents,
+            userId: user?.id ?? null,
+          });
+        }
+
         // Plan KDS fire-flows (B5): refresh the in-memory `order`
         // so the response carries the post-payments state (e.g.
         // `processing` when the auto-fire created a kitchen
@@ -2840,14 +2934,17 @@ export class PaymentsService {
         if (refreshed) {
           order.state = refreshed.state;
         }
-        // Same fact as the `order.paid` emitted after the commit.
-        await recordTriggerEvent(tx, 'order.paid', {
-          store_id: ctxStoreId,
-          order_id: order.id,
-          payment_id: payment?.id ?? null,
-          grand_total: Number(order.grand_total || 0),
-          currency: order.currency,
-        });
+        // Same fact as the `order.paid` emitted after the commit. An abono is
+        // not a paid order yet: it is announced when the balance is settled.
+        if (!partialPlan) {
+          await recordTriggerEvent(tx, 'order.paid', {
+            store_id: ctxStoreId,
+            order_id: order.id,
+            payment_id: payment?.id ?? null,
+            grand_total: Number(order.grand_total || 0),
+            currency: order.currency,
+          });
+        }
         const settlementSnapshot = refreshed
           ? {
               ...(refreshed.grand_total?.isFinite()
@@ -2873,9 +2970,11 @@ export class PaymentsService {
             : {}),
           message: isDigitalPayment
             ? 'Order created, processing payment...'
-            : createPosPaymentDto.requires_payment
-              ? 'Payment processed successfully'
-              : 'Order created successfully (credit sale)',
+            : partialPlan
+              ? 'Order created with a partial payment (abono)'
+              : createPosPaymentDto.requires_payment
+                ? 'Payment processed successfully'
+                : 'Order created successfully (credit sale)',
           order: {
             id: order.id,
             order_number: order.order_number,
@@ -2890,6 +2989,9 @@ export class PaymentsService {
                 : 'pending',
             total_amount: order.grand_total,
             ...settlementSnapshot,
+            ...(partialPlan
+              ? { is_partial: true, amount_paid: partialPlan.paid }
+              : {}),
             subtotal: order.subtotal_amount,
             tax_amount: order.tax_amount,
             discount_amount: order.discount_amount,
@@ -3004,6 +3106,7 @@ export class PaymentsService {
 
       if (result.success && createdLineBookingIds.length > 0) {
         await this.orderLineBookings?.announceCreated(createdLineBookingIds, this.prisma);
+        await this.orderLineBookings?.announceDeposits(lineDepositEvents);
       }
 
       // QUI-540: emitir `credit_sale.created` AFTER the payment $transaction
@@ -3111,7 +3214,7 @@ export class PaymentsService {
       const paidSessionIdResolved =
         (result as { paid_session_id?: number | null }).paid_session_id ??
         null;
-      if (orderPaidId) {
+      if (orderPaidId && !committedPartialSale) {
         try {
           this.eventEmitter.emit('order.paid', {
             store_id: ctxStoreId,
@@ -3299,7 +3402,9 @@ export class PaymentsService {
         //
         // El estado resultante se consulta aparte:
         // `GET /store/invoicing/pos/orders/:orderId/fiscal-status`.
-        if (result.order?.id) {
+        // S7: an abono is not a closed sale. `flow/pay` emits this same event
+        // (`emitPosSaleCompletedIfFullyPaid`) when the balance is settled.
+        if (result.order?.id && !committedPartialSale) {
           this.eventEmitter.emit(POS_SALE_COMPLETED_EVENT, {
             organization_id: Number(context?.organization_id),
             store_id: ctxStoreId,
@@ -3468,6 +3573,9 @@ export class PaymentsService {
             bank_account_id: initial.bank_account_id,
             gateway_response: {
               payment_type: 'direct',
+              ...(terms.initial_payment_reference?.trim()
+                ? { reference: terms.initial_payment_reference.trim() }
+                : {}),
               metadata: { is_initial_credit_payment: true },
             },
           },
@@ -5588,6 +5696,101 @@ export class PaymentsService {
    * `resolvePosPaymentRoute`, without its validations (they run later, unchanged).
    */
   private async posSalePaidNow(tx: any, dto: CreatePosPaymentDto): Promise<'full' | number> {
+    const paidNow = await this.posSalePaidNowBase(tx, dto);
+    // S7 (abono): a partial payment settles ONLY what was paid in the act, so a
+    // reservation deposit is measured against that amount, never as 'full'.
+    if (paidNow === 'full' && dto.is_partial_payment === true) {
+      const paid = this.posRequestedPaidAmount(dto);
+      if (Number.isFinite(paid) && paid > 0) return Math.round(paid * 100);
+    }
+    return paidNow;
+  }
+
+  /**
+   * Amount the cashier says is paid now: Σ `payments[].amount` (change is not a
+   * leg amount) or, for a single method, `amount_received`.
+   */
+  private posRequestedPaidAmount(dto: CreatePosPaymentDto): number {
+    if (Array.isArray(dto.payments) && dto.payments.length > 0) {
+      return dto.payments.reduce((sum, leg) => sum + Number(leg.amount || 0), 0);
+    }
+    return Number(dto.amount_received ?? 0);
+  }
+
+  /**
+   * S7 (abono general): decides whether this charge is a deliberate partial
+   * payment. Returns `null` for everything else (flag off, zero-total sale or
+   * paid >= total), so those keep the historical path byte for byte.
+   *
+   * For a real abono it returns the amount paid now and the DTO to charge: the
+   * scalar contract becomes ONE leg (amount = paid) so the existing multi-tender
+   * helpers persist the payment, its sale share, balance and cash movement.
+   */
+  private resolvePosPartialPlan(
+    dto: CreatePosPaymentDto,
+    payable: number,
+    ctx: {
+      hasWithholding: boolean;
+      isTableBill: boolean;
+      isImmediateSerialized: boolean;
+    },
+  ): { paid: number; dto: CreatePosPaymentDto } | null {
+    if (dto.is_partial_payment !== true) return null;
+    const payableCents = Math.round(Number(payable || 0) * 100);
+    // Nothing to split on a $0 sale: it follows its normal path.
+    if (payableCents <= 0) return null;
+
+    const paid = this.posRequestedPaidAmount(dto);
+    const paidCents = Math.round(paid * 100);
+    if (!Number.isFinite(paid) || paidCents <= 0) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_PARTIAL_AMOUNT_001,
+        undefined,
+        { payable_amount: payable },
+      );
+    }
+    // Paid >= total is a normal full payment, whatever the flag says.
+    if (paidCents >= payableCents) return null;
+
+    const reason = ctx.isTableBill
+      ? 'table_bill'
+      : ctx.hasWithholding
+        ? 'withholding'
+        : ctx.isImmediateSerialized
+          ? 'serialized_hand_over'
+          : null;
+    if (reason) {
+      throw new VendixHttpException(
+        ErrorCodes.POS_PARTIAL_NOT_ALLOWED_001,
+        undefined,
+        { reason },
+      );
+    }
+
+    const requestedLegs = Array.isArray(dto.payments) ? dto.payments : [];
+    if (requestedLegs.length === 0 && dto.store_payment_method_id == null) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_METHOD_DISABLED_001,
+        'Selecciona un método de pago para continuar.',
+        { reason: 'payment_method_required' },
+      );
+    }
+    const legs =
+      requestedLegs.length > 0
+        ? requestedLegs
+        : [
+            {
+              store_payment_method_id: dto.store_payment_method_id as number,
+              amount: paid,
+              amount_received: paid,
+              payment_reference: dto.payment_reference,
+              bank_account_id: dto.bank_account_id,
+            },
+          ];
+    return { paid: paidCents / 100, dto: { ...dto, payments: legs } };
+  }
+
+  private async posSalePaidNowBase(tx: any, dto: CreatePosPaymentDto): Promise<'full' | number> {
     if (dto.is_draft) return 0;
     if (dto.requires_payment === false) {
       return Math.round(Number(dto.installment_terms?.initial_payment ?? 0) * 100);
@@ -5952,6 +6155,11 @@ export class PaymentsService {
       ? (Number(dto.seller_user_id) || null)
       : (user?.id ?? null);
 
+    const tableOrderNote = mergeOrderNote(
+      session.order?.notes,
+      resolvePosOrderNote(dto),
+    );
+
     // Persist new items + totals on the session's order. Customer is
     // updated here (in case the picker was changed) but only when one is
     // provided; an anonymous sale keeps the existing customer_id.
@@ -5988,6 +6196,9 @@ export class PaymentsService {
         tip_type: resolvedTipType,
         tip_value: resolvedTipValue,
         tip_waiter_id: dto.tip_waiter_id ?? null,
+        // Hotfix G — the cart note typed at checkout reaches the KDS and the
+        // comanda (`orders.notes`) without erasing the table order's note.
+        ...(tableOrderNote !== undefined ? { notes: tableOrderNote } : {}),
         updated_at: new Date(),
         // The table's own order already carries `channel=pos` from the
         // session creation; we keep that and just refresh totals.
@@ -6275,6 +6486,10 @@ export class PaymentsService {
     rate_id: number | null;
     is_inclusive: boolean | null;
     gross_cost: number;
+    /** pos-envio-flujo — solo con `manual_shipping_price`: costo que el
+     * servidor calculó para la misma tarifa/dirección (`null` si no hay tarifa
+     * o no recotiza). Alimenta el evento `shipping_price_overridden`. */
+    manual_audit: PosManualShippingAudit | null;
   }> {
     const rate_id = dto.shipping_rate_id ?? null;
     if (!rate_id) {
@@ -6321,13 +6536,21 @@ export class PaymentsService {
           // No cotización implica que el cajero fija explícitamente el monto
           // final. No se deriva impuesto ni se confía en shipping_cost del DTO.
           gross_cost: this.roundMoney(manualPrice),
+          manual_audit: { calculated_cost: null, manual_input: manualPrice },
         };
       }
+      // P2-1 — un costo de envío sin tarifa que lo respalde lo fijó quien
+      // llama (cliente de API sin `manual_shipping_price`): se audita igual,
+      // así el registro no depende de que el cliente mande el campo.
       return {
         snapshot: { ...EMPTY_SHIPPING_TAX },
         rate_id: null,
         is_inclusive: null,
         gross_cost: shipping_cost,
+        manual_audit:
+          shipping_cost > 0
+            ? { calculated_cost: null, manual_input: shipping_cost }
+            : null,
       };
     }
 
@@ -6430,6 +6653,7 @@ export class PaymentsService {
             ? pickupQuote.tax_is_inclusive ?? null
             : null,
         gross_cost: pickupQuote.cost,
+        manual_audit: null,
       };
     }
 
@@ -6453,6 +6677,10 @@ export class PaymentsService {
           rate_id: rate.id,
           is_inclusive: null,
           gross_cost: shipping_cost,
+          manual_audit: {
+            calculated_cost: null,
+            manual_input: dto.manual_shipping_price,
+          },
         };
       }
       if (!this.shippingTaxService || typeof this.shippingTaxService.chargeForRate !== 'function') {
@@ -6481,6 +6709,10 @@ export class PaymentsService {
           ? charge.reason === 'inclusive'
           : null,
         gross_cost: charge.gross,
+        manual_audit: {
+          calculated_cost: applicableCost,
+          manual_input: dto.manual_shipping_price,
+        },
       };
     }
 
@@ -6559,7 +6791,25 @@ export class PaymentsService {
           ? mode_charge.reason === 'inclusive'
           : null;
     }
-    return { snapshot, rate_id: rate.id, is_inclusive, gross_cost: shipping_cost };
+    return {
+      snapshot,
+      rate_id: rate.id,
+      is_inclusive,
+      gross_cost: shipping_cost,
+      // P2-1 — costo distinto del que el servidor calcula para la tarifa,
+      // sin `manual_shipping_price` (cliente de API): también es un precio
+      // puesto a mano y queda auditado con ambos valores.
+      // P2-2 r2 — sin `manual_shipping_price` no lo escribió el cajero: se
+      // audita como diferencia con el recálculo (`cost_mismatch`).
+      manual_audit:
+        isManualCost && expected_cost != null
+          ? {
+              calculated_cost: expected_cost,
+              manual_input: shipping_cost,
+              source: 'cost_mismatch',
+            }
+          : null,
+    };
   }
 
   /**
@@ -6710,7 +6960,12 @@ export class PaymentsService {
           { reason: 'alias_shipping_address_invalid', field: key },
         );
       }
-      return numeric;
+      // Columns are Decimal(10,8)/Decimal(11,8): store and compare the value
+      // Postgres keeps (8 decimals, half away from zero). MapLibre/Google send
+      // more decimals, which never matched the saved row and duplicated it.
+      return new Prisma.Decimal(numeric)
+        .toDecimalPlaces(8, Prisma.Decimal.ROUND_HALF_UP)
+        .toNumber();
     };
     const country = required('country_code', 3).toUpperCase();
     if (!/^[A-Z]{2,3}$/.test(country)) {
@@ -6794,6 +7049,7 @@ export class PaymentsService {
     tx: any,
     dto: CreatePosPaymentDto,
     user: any,
+    lineDepositEvents?: ServiceDepositReceivedEvent[],
   ) {
     // store_id is guaranteed by processPosPayment (line ~612) which copies it
     // from RequestContext. Re-assert here so downstream typing is non-null and
@@ -6867,6 +7123,7 @@ export class PaymentsService {
             subtotal_amount: true, tax_amount: true,
             service_session_id: true, currency: true,
             shipping_address_id: true,
+            shipping_cost: true,
             active_financial_split_id: true,
             stores: { select: { organization_id: true } },
           },
@@ -7231,7 +7488,9 @@ export class PaymentsService {
           billing_address_id: dto.billing_address_id,
           shipping_address_id: dto.shipping_address_id,
           internal_notes: dto.internal_notes,
-          notes: dto.notes,
+          // Hotfix G — the kitchen reads `orders.notes`; the POS cart note
+          // may only come as `internal_notes` (direct sale, credit).
+          notes: resolvePosOrderNote(dto),
           // Shipping fields (for delivery orders)
           // E.1: preserve the operator's delivery intent. Serialized takeaway
           // is direct_delivery only after strict preflight + transactional
@@ -7413,6 +7672,96 @@ export class PaymentsService {
           }
         }
 
+        // Hotfix remision-direccion-pos — venta POS a domicilio con cliente
+        // formal cuya dirección llegó solo como snapshot (escrita a mano o
+        // editada en el POS, sin `shipping_address_id`). Sin la relación, la
+        // orden "no tiene dirección" para la remisión y el editor. La
+        // vinculamos a una dirección del cliente (reutiliza una idéntica si
+        // ya existe). Nunca bloquea el cobro: snapshot inválida = se omite.
+        if (
+          !aliasDeliveryAddress &&
+          dto.delivery_type === 'home_delivery' &&
+          order.shipping_address_id == null &&
+          dto.shipping_address_snapshot
+        ) {
+          let snapshotAddress: Prisma.addressesUncheckedCreateInput | null = null;
+          try {
+            snapshotAddress = this.aliasShippingAddressData(
+              dto.shipping_address_snapshot as Record<string, unknown>,
+              dtoStoreId,
+            );
+          } catch {
+            snapshotAddress = null;
+          }
+          if (snapshotAddress) {
+            const ownerUserId = order.customer_id ?? null;
+            const existingAddress = ownerUserId != null
+              ? await tx.addresses.findFirst({
+                  where: {
+                    store_id: dtoStoreId,
+                    user_id: ownerUserId,
+                    // Solo reutiliza una fila idéntica en todo lo que usan la
+                    // remisión y el mapa; si algo difiere, crea una nueva.
+                    type: 'shipping',
+                    address_line1: snapshotAddress.address_line1,
+                    address_line2: snapshotAddress.address_line2 ?? null,
+                    city: snapshotAddress.city,
+                    state_province: snapshotAddress.state_province ?? null,
+                    postal_code: snapshotAddress.postal_code ?? null,
+                    country_code: snapshotAddress.country_code,
+                    municipality_code: snapshotAddress.municipality_code ?? null,
+                    phone_number: snapshotAddress.phone_number ?? null,
+                    latitude: snapshotAddress.latitude ?? null,
+                    longitude: snapshotAddress.longitude ?? null,
+                  },
+                  select: { id: true },
+                })
+              : null;
+            const linkedAddressId = existingAddress
+              ? existingAddress.id
+              : (
+                  await tx.addresses.create({
+                    data: { ...snapshotAddress, user_id: ownerUserId },
+                    select: { id: true },
+                  })
+                ).id;
+            order = await tx.orders.update({
+              where: { id: order.id, store_id: dtoStoreId },
+              data: { shipping_address_id: linkedAddressId },
+              include: { order_items: true, stores: true },
+            });
+          }
+        }
+
+        // pos-envio-flujo — auditoría del precio de envío puesto a mano: quién
+        // (actor del contexto), valor calculado por el servidor vs manual y
+        // cuándo. Misma transacción que la orden. Cobrar un borrador cuyo
+        // envío no cambió no repite el evento.
+        if (
+          shippingTax.manual_audit &&
+          (!existingOrder ||
+            differsByAtLeastCents(
+              Number(existingOrder.shipping_cost ?? 0),
+              shippingCost,
+              1,
+            ))
+        ) {
+          await this.orderHistory?.record(tx, {
+            orderId: order.id,
+            storeId: dtoStoreId,
+            organizationId: order.stores?.organization_id ?? undefined,
+            type: 'shipping_price_overridden',
+            amount: shippingCost,
+            payload: buildShippingOverridePayload({
+              audit: shippingTax.manual_audit,
+              chargedCost: shippingCost,
+              shippingMethodId: dto.shipping_method_id ?? null,
+              shippingRateId: shippingTax.rate_id,
+              origin: 'pos',
+            }),
+          });
+        }
+
         // QUI-1089 — reservas de las líneas agendadas en el carrito, en esta
         // misma transacción: si una falla (estación u horario tomado), no
         // queda ni la orden ni ninguna reserva.
@@ -7423,6 +7772,7 @@ export class PaymentsService {
               customerId: order.customer_id,
               // QUI-1166: what this sale settles now, against the station deposit rule.
               paidNow: await this.posSalePaidNow(tx, dto),
+              depositEvents: lineDepositEvents,
               lines: matchLineBookingsToOrderItems(
                 // Lines whose booking is skipped (P2-1) still occupy their row.
                 items.map((item) => (lineBookingItems.includes(item) ? item : { ...item, booking: undefined })),
@@ -7948,6 +8298,12 @@ export class PaymentsService {
      * se cobra el neto. Pasarela y contra entrega cobran el total, como antes.
      */
     withholdingLines: WithholdingLine[] = [],
+    /**
+     * S7 (abono): amount actually charged by a partial payment. The legs
+     * (`dto.payments`) must add up to it, not to the order total; the order
+     * keeps the balance (`applyOrderBalanceOnPayment` per leg).
+     */
+    partialPaidAmount?: number,
   ) {
     // store_id is guaranteed by processPosPayment (resolved from RequestContext).
     // Re-assert here so PaymentGateway gets a non-null storeId.
@@ -7996,17 +8352,19 @@ export class PaymentsService {
     );
 
     if (Array.isArray(dto.payments) && dto.payments.length > 0) {
+      const isPartial = partialPaidAmount != null;
       const multi = await this.processMultiLegDirectPayment(
         tx,
         order,
         dto,
         dtoStoreId,
-        direct.payable,
+        isPartial ? partialPaidAmount : direct.payable,
         discountAlreadyApplied,
-        direct.lines,
+        // An abono is never combined with withholding (rejected by the plan).
+        isPartial ? [] : direct.lines,
       );
       // Retención que de verdad redujo el cobro (la que se persiste).
-      multi.withholding_applied_lines = direct.lines;
+      multi.withholding_applied_lines = isPartial ? [] : direct.lines;
       return multi;
     }
 

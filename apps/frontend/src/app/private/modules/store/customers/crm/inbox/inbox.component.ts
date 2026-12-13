@@ -19,6 +19,7 @@ import {
 } from '../../../../../../shared/components';
 import type { StickyHeaderActionButton } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
@@ -26,9 +27,16 @@ import {
   CrmConversation,
   CrmConversationStats,
   CrmConversationsQuery,
+  CrmEmailResendResult,
   CrmMessage,
 } from './crm-inbox.interface';
-import { inboxQuery, mergeMessages } from './crm-inbox.utils';
+import {
+  INBOX_TABS,
+  SENT_EMAILS_ROUTE,
+  inboxQuery,
+  mergeMessages,
+} from './crm-inbox.utils';
+import { CrmInboxFiltersState } from './crm-inbox-filters.state';
 import {
   ConversationListComponent,
   InboxFilter,
@@ -38,6 +46,8 @@ import {
   ThreadAction,
 } from './components/conversation-thread.component';
 import { AssignConversationModalComponent } from './components/assign-conversation-modal.component';
+import { EmailDetailModalComponent } from './components/email-detail-modal.component';
+import { EmailChannelSettingsModalComponent } from './components/email-channel-settings-modal.component';
 
 const PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
@@ -62,11 +72,14 @@ const REFRESH_DEBOUNCE_MS = 400;
     ConversationListComponent,
     ConversationThreadComponent,
     AssignConversationModalComponent,
+    EmailDetailModalComponent,
+    EmailChannelSettingsModalComponent,
   ],
   styles: [
     `
       .inbox-panes {
-        height: calc(100dvh - 12rem);
+        /* Header with tabs, stats and margins (QUI-1198 adds the tabs row). */
+        height: calc(100dvh - 14rem);
         min-height: 28rem;
       }
     `,
@@ -77,7 +90,11 @@ const REFRESH_DEBOUNCE_MS = 400;
         title="Bandeja"
         subtitle="Conversaciones de WhatsApp, SMS y correo con tus clientes."
         icon="inbox"
+        [tabs]="tabs"
+        activeTab="conversations"
+        tabsAriaLabel="Vista de la Bandeja"
         [actions]="headerActions()"
+        (tabChanged)="onTab($event)"
         (actionClicked)="onHeaderAction($event)"
       ></app-sticky-header>
 
@@ -139,6 +156,9 @@ const REFRESH_DEBOUNCE_MS = 400;
             [searchText]="search()"
             [canSeeAll]="canAssign()"
             [(filter)]="filter"
+            [advanced]="advanced()"
+            [timezone]="timezone()"
+            (advancedChange)="advanced.set($event)"
             (search)="search.set($event)"
             (selected)="select($event)"
             (loadMore)="loadMore()"
@@ -169,11 +189,12 @@ const REFRESH_DEBOUNCE_MS = 400;
               (loadOlder)="loadOlder()"
               (action)="onAction($event)"
               (sent)="onSent($event)"
+              (openEmail)="openEmail($event)"
             ></app-crm-conversation-thread>
           } @else if (selectedId() !== null && detailError()) {
             <div class="m-auto max-w-md p-6">
               <app-empty-state
-                icon="triangle-alert"
+                icon="alert-triangle"
                 iconColor="error"
                 title="No pudimos abrir la conversación"
                 [description]="detailError() ?? ''"
@@ -207,6 +228,19 @@ const REFRESH_DEBOUNCE_MS = 400;
       [saving]="busy() === 'assign'"
       (assign)="assign($event)"
     ></app-crm-assign-conversation-modal>
+
+    <app-crm-email-detail-modal
+      [(isOpen)]="emailOpen"
+      [messageId]="emailId()"
+      [canResend]="canReply()"
+      (resent)="onResent($event)"
+    ></app-crm-email-detail-modal>
+
+    @if (canConfigureEmail()) {
+      <app-crm-email-channel-settings-modal
+        [(isOpen)]="emailSettingsOpen"
+      ></app-crm-email-channel-settings-modal>
+    }
   `,
 })
 export class InboxComponent {
@@ -217,10 +251,20 @@ export class InboxComponent {
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
   protected readonly auth = inject(AuthFacade);
+  private readonly settings = inject(StoreSettingsFacade);
+  /** Days of the date filter are store days, like the API reads them (r9 H11). */
+  protected readonly timezone = computed(() => this.settings.timezone());
+
+  /** «Conversaciones» and «Correos enviados» (QUI-1198). */
+  protected readonly tabs = INBOX_TABS;
 
   // List
   protected readonly filter = signal<InboxFilter>('all');
-  protected readonly search = signal('');
+  private readonly filtersState = inject(CrmInboxFiltersState);
+  /** Kept across the Bandeja tabs, per store and user (r6 H8, H13). */
+  protected readonly search = this.filtersState.inboxSearch;
+  /** Channel, origin, delivery and dates (QUI-1198), kept like the search (r5 H20). */
+  protected readonly advanced = this.filtersState.inboxAdvanced;
   protected readonly conversations = signal<CrmConversation[]>([]);
   protected readonly listLoading = signal(false);
   protected readonly loadingMore = signal(false);
@@ -241,6 +285,10 @@ export class InboxComponent {
   protected readonly loadingOlder = signal(false);
   protected readonly busy = signal<ThreadAction | null>(null);
   protected readonly assignOpen = signal(false);
+  // Email detail (QUI-1198)
+  protected readonly emailOpen = signal(false);
+  protected readonly emailId = signal<number | null>(null);
+  protected readonly emailSettingsOpen = signal(false);
   private olderCursor: number | null = null;
 
   /** Ignore responses of superseded requests. */
@@ -258,6 +306,11 @@ export class InboxComponent {
       this.auth.hasPermission('store:crm_inbox:assign') || this.auth.isOwner(),
   );
   protected readonly showThread = computed(() => this.selectedId() !== null);
+  /** The reply-to-inbox switch is a store setting (D45). */
+  protected readonly canConfigureEmail = computed(
+    () =>
+      this.auth.hasPermission('store:settings:update') || this.auth.isOwner(),
+  );
 
   protected readonly streamLabel = computed(() => {
     switch (this.stream.state()) {
@@ -273,6 +326,16 @@ export class InboxComponent {
   });
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
+    ...(this.canConfigureEmail()
+      ? [
+          {
+            id: 'email-settings',
+            label: 'Ajustes de correo',
+            variant: 'outline' as const,
+            icon: 'settings',
+          },
+        ]
+      : []),
     {
       id: 'refresh',
       label: 'Actualizar',
@@ -286,12 +349,18 @@ export class InboxComponent {
     const initial = Number(this.route.snapshot.queryParamMap.get('c'));
     if (Number.isInteger(initial) && initial > 0) {
       void this.openConversation(initial);
+      // r6 H12: the customer profile links one email (`?c=<conversation>&m=<message>`):
+      // its detail opens over the thread. `syncUrl` then drops `m`, so a reload
+      // or the back button does not open it again.
+      const email = Number(this.route.snapshot.queryParamMap.get('m'));
+      if (Number.isInteger(email) && email > 0) this.openEmail(email);
     }
 
     // Filters and search drive the list.
     effect(() => {
       this.filter();
       this.search();
+      this.advanced();
       untracked(() => void this.reloadList());
     });
 
@@ -315,7 +384,15 @@ export class InboxComponent {
     });
   }
 
+  protected onTab(id: string): void {
+    if (id === 'emails') void this.router.navigateByUrl(SENT_EMAILS_ROUTE);
+  }
+
   protected onHeaderAction(id: string): void {
+    if (id === 'email-settings') {
+      this.emailSettingsOpen.set(true);
+      return;
+    }
     if (id !== 'refresh') return;
     void this.reloadList();
     void this.loadStats();
@@ -326,6 +403,7 @@ export class InboxComponent {
   protected clearFilters(): void {
     this.filter.set('all');
     this.search.set('');
+    this.advanced.set({});
   }
 
   // ─── List ──────────────────────────────────────────────────────────────
@@ -403,7 +481,7 @@ export class InboxComponent {
   }
 
   private query(): CrmConversationsQuery {
-    return inboxQuery(this.filter(), this.search());
+    return inboxQuery(this.filter(), this.search(), this.advanced());
   }
 
   // ─── Thread ────────────────────────────────────────────────────────────
@@ -506,6 +584,19 @@ export class InboxComponent {
     const current = this.selected();
     if (current && current.status === 'closed' && message.channel !== 'internal_note') {
       this.selected.set({ ...current, status: 'open', closed_at: null });
+    }
+    this.scheduleRefresh();
+  }
+
+  protected openEmail(messageId: number): void {
+    this.emailId.set(messageId);
+    this.emailOpen.set(true);
+  }
+
+  /** The resend is a new message of the same conversation. */
+  protected onResent(result: CrmEmailResendResult): void {
+    if (result.conversation_id === this.selectedId()) {
+      this.pendingThreadRefresh = true;
     }
     this.scheduleRefresh();
   }
@@ -615,7 +706,7 @@ export class InboxComponent {
   private syncUrl(id: number | null): void {
     void this.router.navigate([], {
       relativeTo: this.route,
-      queryParams: { c: id },
+      queryParams: { c: id, m: null },
       queryParamsHandling: 'merge',
       replaceUrl: true,
     });

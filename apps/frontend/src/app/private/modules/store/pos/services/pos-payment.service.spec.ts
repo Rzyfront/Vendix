@@ -51,6 +51,33 @@ describe('PosPaymentService.processShippingSale — adopted order reference', ()
     expect(Object.prototype.hasOwnProperty.call(post.calls.mostRecent().args[1], 'order_id')).toBeFalse();
   });
 
+  describe('home reservation deposit (abono with shipping)', () => {
+    const method = { id: '7', name: 'Efectivo', type: 'cash' } as unknown as PaymentMethod;
+    const leg = { store_payment_method_id: 7, amount: 300 } as any;
+    const request = (extra: Record<string, unknown>): PaymentRequest =>
+      ({ orderId: 'ORDER_1', amount: 1500, paymentMethod: method, cashReceived: 300, ...extra } as unknown as PaymentRequest);
+
+    it('sends one leg plus is_partial_payment for a partial deposit', async () => {
+      await firstValueFrom(service.processShippingSale(
+        cart(null), shipping, request({ payments: [leg], is_partial_payment: true }), 'current_user',
+      ));
+      const body = post.calls.mostRecent().args[1];
+      expect(body.is_partial_payment).toBeTrue();
+      expect(body.payments).toEqual([leg]);
+      expect(Object.prototype.hasOwnProperty.call(body, 'store_payment_method_id')).toBeFalse();
+    });
+
+    it('keeps the scalar payload for a full single-method sale', async () => {
+      await firstValueFrom(service.processShippingSale(
+        cart(null), shipping, request({}), 'current_user',
+      ));
+      const body = post.calls.mostRecent().args[1];
+      expect(body.store_payment_method_id).toBe(7);
+      expect(Object.prototype.hasOwnProperty.call(body, 'is_partial_payment')).toBeFalse();
+      expect(Object.prototype.hasOwnProperty.call(body, 'payments')).toBeFalse();
+    });
+  });
+
   it('uses the shell editing id when the cart has not hydrated its link yet', async () => {
     await firstValueFrom(service.processShippingSale(
       cart(null), shipping, null, 'current_user', undefined, 57,
@@ -307,6 +334,47 @@ describe('PosPaymentService.processSaleWithPayment — prior table status', () =
       ...request, tip_amount: 100, cashReceived: 2000,
     }, 'current_user'));
     expect(post.calls.mostRecent().args[1].amount_received).toBe(2000);
+  });
+
+  // S7 — abono: `is_partial_payment` + `payments[]` (even with one leg).
+  it('S7: an abono sends is_partial_payment with the single-leg payments[] and no scalar method keys', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124, is_partial: true, amount_paid: 400 } } }));
+    const legs = [{ store_payment_method_id: 1, amount: 400, amount_received: 400 }];
+    const result = await firstValueFrom(service.processSaleWithPayment(cart, {
+      ...request, payments: legs, is_partial_payment: true,
+    }, 'current_user'));
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.is_partial_payment).toBeTrue();
+    expect(payload.payments).toEqual(legs);
+    expect('store_payment_method_id' in payload).toBeFalse();
+    expect(result.order?.is_partial).toBeTrue();
+    expect(result.order?.amount_paid).toBe(400);
+  });
+
+  it('S7 regression: a normal sale and a 2+ leg multimétodo send no is_partial_payment', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    await firstValueFrom(service.processSaleWithPayment(cart, request, 'current_user'));
+    expect('is_partial_payment' in post.calls.mostRecent().args[1]).toBeFalse();
+    await firstValueFrom(service.processSaleWithPayment(cart, {
+      ...request,
+      payments: [
+        { store_payment_method_id: 1, amount: 400 },
+        { store_payment_method_id: 2, amount: 600 },
+      ],
+    }, 'current_user'));
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.payments.length).toBe(2);
+    expect('is_partial_payment' in payload).toBeFalse();
+  });
+
+  it('S7: a single leg WITHOUT the abono flag keeps the scalar payload (no payments[])', async () => {
+    post.and.returnValue(of({ data: { success: true, order: { id: 1124 } } }));
+    await firstValueFrom(service.processSaleWithPayment(cart, {
+      ...request, payments: [{ store_payment_method_id: 1, amount: 1000 }],
+    }, 'current_user'));
+    const payload = post.calls.mostRecent().args[1];
+    expect('payments' in payload).toBeFalse();
+    expect(payload.store_payment_method_id).toBe(1);
   });
 
   // QUI-743: customer_name/customer_phone are deprecated server-side (accepted
@@ -924,6 +992,36 @@ describe('PosPaymentService.processSaleWithPayment — agenda con la orden (QUI-
     expect(payload.booking_ids).toEqual([55]);
   });
 
+  // QUI-1193: the deposit collected for a free service travels inside its `booking`.
+  it('a consumable station line sends the collected deposit in items[].booking.deposit', async () => {
+    const deposit = { amount: 20000, method: 'cash', store_payment_method_id: 4, bank_account_id: 8, request_id: 'req-1' };
+    await firstValueFrom(service.processSaleWithPayment(
+      cart([
+        serviceLine('a', 968, true, {
+          ...stationSchedule,
+          station_charge: { mode: 'consumable', min_amount: 20000 },
+          deposit,
+        }),
+      ]),
+      request,
+      'current_user',
+    ));
+    const booking = post.calls.mostRecent().args[1].items[0].booking;
+    expect(booking.deposit).toEqual(deposit);
+    expect(booking.station_id).toBe(3);
+    expect(booking.station_charge).toBeUndefined();
+  });
+
+  it('a station that asks no deposit sends no `deposit` (S2.4)', async () => {
+    await firstValueFrom(service.processSaleWithPayment(
+      cart([serviceLine('a', 968, true, stationSchedule)]),
+      request,
+      'current_user',
+    ));
+    const booking = post.calls.mostRecent().args[1].items[0].booking;
+    expect(Object.prototype.hasOwnProperty.call(booking, 'deposit')).toBeFalse();
+  });
+
   it('a line whose booking is already saved sends no new `booking`', async () => {
     await firstValueFrom(service.processSaleWithPayment(
       cart([serviceLine('a', 968, true, { ...stationSchedule, booking_id: 41 })]),
@@ -1085,5 +1183,119 @@ describe('PosPaymentService — QUI-1159 abono inicial a crédito', () => {
       initial_payment_method_id: 3,
       initial_payment_bank_account_id: 12,
     }));
+  });
+});
+
+// Hotfix SCHED_DISABLED: a service reservation is never a scheduled order, and
+// a slot chosen while the setting is off (e.g. in another store) never travels.
+describe('PosPaymentService.withSchedule — reserva de servicio y ajuste apagado', () => {
+  let post: jasmine.Spy;
+  const slot = { start: '2026-12-09T15:00:00.000Z', end: '2026-12-09T16:00:00.000Z' };
+
+  const line = (over: Record<string, any>) => ({
+    id: String(over['id'] ?? 'l1'),
+    itemType: 'product',
+    quantity: 1,
+    unitPrice: 0,
+    finalPrice: 0,
+    totalPrice: 0,
+    taxAmount: 0,
+    ...over,
+  });
+  const serviceBooking = line({
+    id: 's1',
+    product: { id: '11657', name: 'Cava Lux 11', product_type: 'service', requires_station: true },
+    booking: {
+      station_id: 3, provider_id: 7, date: '2026-12-09',
+      start_time: '10:00', end_time: '11:00', service_location_type: 'shop',
+    },
+  });
+  const physical = line({ id: 'p1', product: { id: '20', name: 'Hamburguesa', product_type: 'physical' } });
+  const cart = (items: any[]) =>
+    ({
+      items,
+      customer: { id: 9, first_name: 'Cliente', last_name: 'POS', email: 'c@x.co' },
+      summary: { subtotal: 0, taxAmount: 0, total: 0 },
+      appliedDiscounts: [],
+      pendingBookings: [],
+      linkedOrderId: null,
+    }) as unknown as CartState;
+  const request = { paymentMethod: { id: '1', type: 'cash' }, isAnonymousSale: false } as any;
+
+  const build = (enabled: boolean) =>
+    new PosPaymentService(
+      { post } as any,
+      { getUserId: () => 1, getStoreIdOrThrow: () => 106 } as any,
+      { isEnabled: false, getRegisterId: () => null } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { schedule: () => slot, enabled: () => enabled, reset: () => undefined } as any,
+    );
+
+  const sentPayload = async (service: PosPaymentService, items: any[]) => {
+    await firstValueFrom(service.processSaleWithPayment(cart(items), request, 'current_user'));
+    return post.calls.mostRecent().args[1];
+  };
+
+  beforeEach(() => {
+    post = jasmine.createSpy('post').and.returnValue(of({ data: { success: true, order: { id: 1 } } }));
+  });
+
+  it('una reserva de servicio no lleva `schedule` aunque quede una franja elegida y el ajuste esté encendido', async () => {
+    const payload = await sentPayload(build(true), [serviceBooking]);
+    expect(payload.schedule).toBeUndefined();
+    expect(payload.items[0].booking).toBeDefined();
+  });
+
+  it('con el ajuste apagado en la tienda actual una venta de productos no lleva `schedule`', async () => {
+    const payload = await sentPayload(build(false), [physical]);
+    expect(payload.schedule).toBeUndefined();
+  });
+
+  it('con el ajuste encendido una venta de productos lleva `schedule` igual que hoy', async () => {
+    const payload = await sentPayload(build(true), [physical]);
+    expect(payload.schedule).toEqual(slot);
+  });
+
+  it('un servicio SIN reserva con ajuste encendido sigue llevando `schedule` (no es una reserva)', async () => {
+    const plainService = line({ id: 's2', product: { id: '30', name: 'Lavado', product_type: 'service' } });
+    const payload = await sentPayload(build(true), [plainService]);
+    expect(payload.schedule).toEqual(slot);
+  });
+
+  it('servicio con una reserva guardada (`pendingBookings` → `booking_ids`) no lleva `schedule` (mismo criterio que el backend)', async () => {
+    const savedService = line({ id: 's3', product: { id: '11657', name: 'Cava Lux 11', product_type: 'service' } });
+    await firstValueFrom(
+      build(true).processSaleWithPayment(
+        { ...cart([savedService]), pendingBookings: [{ id: 55, product_id: 11657 }] } as unknown as CartState,
+        request,
+        'current_user',
+      ),
+    );
+    const payload = post.calls.mostRecent().args[1];
+    expect(payload.booking_ids).toEqual([55]);
+    expect(payload.schedule).toBeUndefined();
+  });
+
+  it('una venta mixta (servicio + producto a entregar) con ajuste encendido sigue llevando `schedule`', async () => {
+    const payload = await sentPayload(build(true), [serviceBooking, physical]);
+    expect(payload.schedule).toEqual(slot);
+  });
+
+  it('ADENDA-3 · cobrar la venta programada borra la selección (reset tras el éxito, una sola vez)', async () => {
+    const reset = jasmine.createSpy('reset');
+    const service = new PosPaymentService(
+      { post } as any,
+      { getUserId: () => 1, getStoreIdOrThrow: () => 106 } as any,
+      { isEnabled: false, getRegisterId: () => null } as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      { schedule: () => slot, enabled: () => true, reset } as any,
+    );
+    const payload = await sentPayload(service, [physical]);
+    expect(payload.schedule).toEqual(slot);
+    expect(reset).toHaveBeenCalledTimes(1);
   });
 });

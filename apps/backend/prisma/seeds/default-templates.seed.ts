@@ -58,7 +58,7 @@ export async function seedDefaultTemplates(prisma?: PrismaClient) {
             sunday: { open: '10:00', close: '20:00' },
           },
           offline_mode_enabled: false,
-          auto_print_receipt: true,
+          auto_print_receipt: false,
         },
         receipts: {
           print_receipt: true,

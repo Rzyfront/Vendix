@@ -3,6 +3,7 @@ import {
   toStockUnitsByFactor,
 } from '@money-kernel/uom-conversion';
 import { isBookedServiceLine } from '../services/pos-station-booking.service';
+import { stationChargeLabel } from '../utils/pos-station-deposit.util';
 import { PosPlanPaxStepperComponent } from '../components/pos-plan-pax-stepper/pos-plan-pax-stepper.component';
 import {
   isPerPersonPackageQuantityLine,
@@ -651,6 +652,12 @@ import {
                       Re-agendar
                     </button>
                   </div>
+                  @if (stationChargeCaption(item); as caption) {
+                    <div class="flex items-center gap-1.5 px-2 py-1 rounded-md bg-sky-50 border border-sky-200 text-[10px] text-sky-900 mt-0.5" data-testid="station-charge-caption">
+                      <app-icon name="wallet" [size]="12" class="text-sky-600 shrink-0"></app-icon>
+                      <span class="font-medium">{{ caption }}</span>
+                    </div>
+                  }
                 } @else if (needsSchedule(item.product)) {
                   <div class="flex items-center justify-between gap-1.5 px-2 py-1 rounded-md bg-amber-50 border border-amber-200 text-[10px] text-amber-900 mt-0.5">
                     <div class="flex items-center gap-1.5 min-w-0">
@@ -1296,12 +1303,12 @@ import {
           (ngModelChange)="onStaffNoteChange($event)"
           maxlength="500"
           rows="4"
-          placeholder="Instrucción interna para el equipo, no se envía al cliente"
+          placeholder="Instrucción para el equipo y la cocina (ej. alergias, servir todo junto)"
           class="w-full px-3 py-2 text-sm border border-border bg-surface rounded-md text-text-primary placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-primary focus:border-primary resize-none"
         ></textarea>
         <div class="flex items-center justify-between">
           <span class="text-[11px] text-neutral-600">
-            Instrucción interna para el equipo, no se envía al cliente.
+            Llega a cocina (KDS, comanda y producción) y puede salir en la orden impresa.
           </span>
           <span class="text-[11px] text-neutral-600">
             {{ (cartState().notes || '').length }}/500
@@ -2767,6 +2774,11 @@ private cartService = inject(PosCartService);
   /**
    * Read accessor for the template — returns booking attached to this cart line.
    */
+  /** QUI-1193 — caption of the station deposit of a scheduled line (not a sale line); null when none. */
+  stationChargeCaption(item: CartItem): string | null {
+    return stationChargeLabel(item, (amount) => this.formatCurrency(amount));
+  }
+
   schedulerFor(itemId: string): any {
     const fromMap = this.cartBookingsByItemId().get(itemId);
     if (fromMap) return fromMap;

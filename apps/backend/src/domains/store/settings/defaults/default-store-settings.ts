@@ -135,6 +135,10 @@ export function getDefaultStoreSettings(): StoreSettings {
       // cron `ApDueNotificationsJob` la lee por tienda; 0 desactiva el aviso
       // anticipado (la vencida se sigue emitiendo).
       ap_due_soon_days: 1,
+      // Días antes del vencimiento de una membresía en que llega "Membresía
+      // por vencer". 3 era la ventana fija antes de QUI-1196; la lee
+      // `MembershipExpiryNotifierJob` por tienda.
+      membership_expiring_days: 3,
       // Tareas CRM: minutos antes del vencimiento en que llega "Tarea por
       // vencer" (D2: 60) y hora local de la tienda del resumen diario por
       // correo. Los lee `ReminderScheduler`; fuera de rango cae al default.
@@ -153,7 +157,10 @@ export function getDefaultStoreSettings(): StoreSettings {
       schedule_mode: 'continuous',
       enable_schedule_validation: false,
       offline_mode_enabled: false,
-      auto_print_receipt: true,
+      // pos-venta-completada R5: legado en web (la autoridad es el flag del
+      // formato de impresión), pero la app móvil aún lo lee para auto-imprimir.
+      // Apagado por defecto, como el ticket POS.
+      auto_print_receipt: false,
       allow_price_edit: true,
       allow_discount: true,
       max_discount_percentage: 15,
@@ -198,6 +205,9 @@ export function getDefaultStoreSettings(): StoreSettings {
         require_email: false,
       },
       default_payment_form: 'contado',
+      // Existing stores that never saved this key keep the touch keypad (as
+      // before #1794). New stores created from the organization panel save
+      // `false` explicitly, so they start without it.
       show_onscreen_keypad: true,
     },
     receipts: {
@@ -252,6 +262,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         orders_sales: true,
         orders_purchase_orders: true,
         orders_quotations: true,
+        payments: true,
         orders_layaway: true,
         orders_reservations: true,
         orders_service_stations: true,
@@ -585,6 +596,12 @@ export function getDefaultStoreSettings(): StoreSettings {
     product_options: {
       enabled: false,
       allow_online: true,
+    },
+
+    // Bandeja (QUI-1198 P6): las respuestas de correo siguen llegando al correo
+    // de la tienda hasta que ella active la recepción en la Bandeja.
+    crm: {
+      email_replies_to_inbox: false,
     },
 
     // Recordatorios de cuotas a crédito - apagados por defecto. Al activarlos

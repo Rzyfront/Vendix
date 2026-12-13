@@ -1517,7 +1517,7 @@ function validateFormat(
       field: 'format.template_id',
       code: 'FORMAT_TEMPLATE_ID_INVALID',
       message:
-        'La plantilla de impresión tiene que ser el identificador de una plantilla del Hub (entero positivo) o quedar vacía.',
+        'La plantilla de impresión tiene que ser el identificador de una plantilla de impresión (entero positivo) o quedar vacía.',
     });
   }
 }

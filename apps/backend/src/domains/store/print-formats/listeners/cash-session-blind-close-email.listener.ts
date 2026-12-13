@@ -20,6 +20,7 @@ import {
   stripEmailScripts,
 } from '../../cash-registers/sessions/blind-close-email.template';
 import { PrintGatewayService } from '../services/print-gateway.service';
+import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 
 /**
  * QUI-1171 — «Cierre de caja ciego»: al cerrar con el ajuste activo, el dueño
@@ -30,6 +31,9 @@ import { PrintGatewayService } from '../services/print-gateway.service';
  * salen de `SessionsService.getCloseReport` y el envío va por `EmailService`.
  * Vive en el módulo de impresión porque ahí está el gateway; `SessionsService`
  * se resuelve perezosamente igual que en `CashSessionCloseDataProvider`.
+ *
+ * QUI-1196: el flujo `cash_blind_close_email` de la tienda decide si sale
+ * (Configuración → Notificaciones); sin configuración sale como siempre.
  *
  * Nunca lanza: el cierre ya quedó confirmado; un fallo solo se registra.
  */
@@ -44,6 +48,7 @@ export class CashSessionBlindCloseEmailListener {
     private readonly storeContext: StoreContextRunner,
     private readonly moduleRef: ModuleRef,
     private readonly printGateway: PrintGatewayService,
+    private readonly flowPolicy: NotificationFlowPolicyService,
   ) {}
 
   @OnEvent('cash_register.closed', { async: true })
@@ -61,6 +66,9 @@ export class CashSessionBlindCloseEmailListener {
   }
 
   private async send(event: CashRegisterClosedEvent): Promise<void> {
+    const flow = await this.flowPolicy.resolveFlow(event.store_id, 'cash_blind_close_email');
+    if (!flow.email_enabled) return;
+
     // La organización sale de la tienda (no del evento): el correo solo va a
     // los dueños de esa organización.
     const store = await this.globalPrisma.stores.findUnique({

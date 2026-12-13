@@ -1,10 +1,19 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { Component, ViewChild } from '@angular/core';
+import { Component, ViewChild, signal } from '@angular/core';
 import {
   CanvasRegion,
   PrintFormatDefinition,
+  PrintTokenDefinition,
 } from '../../../../../../../../core/models/print-formats.model';
 import { PrintPropertiesPanelComponent } from '../print-properties-panel.component';
+import { PrintCustomTemplatePanelComponent } from '../custom-template-panel.component';
+import { PrintColumnPanelComponent } from '../column-panel.component';
+import { PrintPaperPanelComponent } from '../paper-panel.component';
+import { PrintStylesPanelComponent } from '../styles-panel.component';
+import { CurrencyFormatService } from '../../../../../../../../shared/pipes/currency/currency.pipe';
+import { DocumentPrintService } from '../../../../../../../../shared/services/print/document-print.service';
+import { PrintImagesService } from '../../../services/print-images.service';
+import { StoreSettingsFacade } from '../../../../../../../../core/store/store-settings/store-settings.facade';
 
 /**
  * [print-editor-dsk P5] — Property panel shell selection logic.
@@ -29,6 +38,8 @@ import { PrintPropertiesPanelComponent } from '../print-properties-panel.compone
     <app-print-properties-panel
       [definition]="definition"
       [selectedRegion]="region"
+      [availableTokens]="tokens"
+      [readOnly]="readOnly"
       (definitionChanged)="onChange($event)"
     ></app-print-properties-panel>
   `,
@@ -47,6 +58,10 @@ class HostComponent {
   };
 
   region: CanvasRegion | null = null;
+  readOnly = false;
+  tokens: PrintTokenDefinition[] = [
+    { token: '{{store.name}}', path: 'store.name', description: 'Nombre de la tienda', example: 'Mi Tienda' },
+  ];
   lastEmitted: PrintFormatDefinition | null = null;
 
   onChange(def: PrintFormatDefinition): void {
@@ -63,6 +78,15 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       imports: [HostComponent],
+      // El panel de papel inyecta el servicio de impresión; aquí no se imprime.
+      providers: [
+        { provide: DocumentPrintService, useValue: {} },
+        { provide: StoreSettingsFacade, useValue: { settings: signal(null) } },
+        // app-input injects the currency service even for text inputs.
+        { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
+        // QUI-1200: the «Imagen» panel reads the gallery; no HTTP here.
+        { provide: PrintImagesService, useValue: { known: () => null, warmUp: () => undefined } },
+      ],
     }).compileComponents();
 
     fixture = TestBed.createComponent(HostComponent);
@@ -98,6 +122,27 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
     expect(panel.querySelector('app-print-logo-panel')).toBeFalsy();
     expect(panel.querySelector('app-print-company-panel')).toBeFalsy();
     expect(panel.querySelector('app-print-paper-panel')).toBeFalsy();
+  });
+
+  it('image region (QUI-1200) → renders only the image panel, titled «Imagen»', () => {
+    host.definition = {
+      ...host.definition,
+      sections: [
+        ...host.definition.sections,
+        { id: 'img_a', type: 'image', title: '', enabled: true, order: 2, image: {} },
+      ],
+    };
+    host.region = {
+      id: 'sec-img_a', kind: 'image', anchorId: 'img_a', label: '',
+      x_mm: 0, y_mm: 0, width_mm: 40, height_mm: 30, zIndex: 1,
+    };
+    fixture.detectChanges();
+
+    const panel = fixture.nativeElement.querySelector('app-print-properties-panel');
+    expect(panel.querySelector('app-print-image-panel')).toBeTruthy();
+    expect(panel.querySelector('app-print-section-panel')).toBeFalsy();
+    expect(panel.querySelector('app-print-paper-panel')).toBeFalsy();
+    expect(panel.querySelector('header')!.textContent).toContain('Imagen');
   });
 
   it('column region → renders only the column panel', () => {
@@ -151,5 +196,69 @@ describe('PrintPropertiesPanelComponent — selection logic [print-editor-dsk P5
     expect(panel.querySelector('app-print-paper-panel')).toBeTruthy();
     expect(panel.querySelector('app-print-styles-panel')).toBeTruthy();
     expect(panel.querySelector('app-print-custom-template-panel')).toBeTruthy();
+  });
+
+  // QUI-1199: las variables del formato llegan a los subpaneles por input
+  // (antes se leían de `definition.available_tokens`, que no existe).
+  it('pasa las variables del formato a la plantilla personalizada y a la columna', () => {
+    const customPanel = fixture.debugElement
+      .query((el) => el.componentInstance instanceof PrintCustomTemplatePanelComponent)
+      .componentInstance as PrintCustomTemplatePanelComponent;
+    expect(customPanel.availableTokens().map((t) => t.path)).toEqual(['store.name']);
+
+    host.region = {
+      id: 'col-c1', kind: 'column', anchorId: 'c1', label: 'Producto',
+      x_mm: 0, y_mm: 0, width_mm: 60, height_mm: 30, zIndex: 2, parentId: 'sec-tbl',
+    };
+    fixture.detectChanges();
+    const columnPanel = fixture.debugElement
+      .query((el) => el.componentInstance instanceof PrintColumnPanelComponent)
+      .componentInstance as PrintColumnPanelComponent;
+    expect(columnPanel.availableTokens().map((t) => t.path)).toEqual(['store.name']);
+  });
+
+  // QUI-1199 r1 H5: a read-only template shows its properties; nothing changes it.
+  it('solo lectura: los controles de todos los subpaneles quedan deshabilitados y no se re-emite ningún cambio', () => {
+    host.readOnly = true;
+    fixture.detectChanges();
+
+    const body = fixture.nativeElement.querySelector('[data-testid="print-properties-body"]') as HTMLFieldSetElement;
+    expect(body.disabled).toBeTrue();
+    const controls = Array.from(body.querySelectorAll<HTMLInputElement>('input, select, textarea, button'));
+    expect(controls.length).toBeGreaterThan(0);
+    expect(controls.filter((control) => !control.matches(':disabled')).length).withContext('controles activos').toBe(0);
+
+    const paper = fixture.debugElement.query((el) => el.componentInstance instanceof PrintPaperPanelComponent)
+      .componentInstance as PrintPaperPanelComponent;
+    paper.setCopies(3);
+    expect(host.lastEmitted).toBeNull();
+  });
+
+  it('editable: un cambio de un subpanel sí llega a quien edita', () => {
+    const paper = fixture.debugElement.query((el) => el.componentInstance instanceof PrintPaperPanelComponent)
+      .componentInstance as PrintPaperPanelComponent;
+    paper.setCopies(3);
+    expect(host.lastEmitted?.paper.copies).toBe(3);
+  });
+
+  // QUI-1199 r7 H23: the selectors reach the panels through typed bridges, not `$any`.
+  it('los selectores de papel, ancho imprimible y fuente aplican solo valores válidos', () => {
+    const paper = fixture.debugElement.query((el) => el.componentInstance instanceof PrintPaperPanelComponent)
+      .componentInstance as PrintPaperPanelComponent;
+    paper.onFormatChange('no-existe');
+    paper.onPrintableWidthChange(null);
+    expect(host.lastEmitted).toBeNull();
+
+    paper.onPrintableWidthChange('64');
+    expect(host.lastEmitted?.paper.printable_width_mm).toBe(64);
+
+    paper.onFormatChange('thermal_58');
+    expect(host.lastEmitted?.paper.format).toBe('thermal_58');
+
+    const styles = fixture.debugElement.query((el) => el.componentInstance instanceof PrintStylesPanelComponent)
+      .componentInstance as PrintStylesPanelComponent;
+    const before = host.lastEmitted;
+    styles.onFontFamilyChange(3);
+    expect(host.lastEmitted).toBe(before);
   });
 });

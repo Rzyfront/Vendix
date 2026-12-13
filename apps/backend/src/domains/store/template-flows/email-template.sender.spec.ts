@@ -1,6 +1,10 @@
+// The real EmailService pulls in the provider SDKs; the sender gets a double.
+jest.mock('../../../email/email.service', () => ({ EmailService: class {} }));
+
 import { EmailTemplateSender } from './email-template.sender';
 import { TemplateTokenResolver } from './template-token-resolver.service';
 import { EmailAssetUrlService } from './email-asset-url.service';
+import { OutboundEmailContext } from '../../../email/outbound-log/outbound-email-context';
 
 const STORE_ID = 2;
 const LOGO_KEY = 'organizations/demo-1/stores/tienda-2/logos/logo.png';
@@ -179,5 +183,151 @@ describe('EmailTemplateSender + TemplateTokenResolver (QUI-1131)', () => {
     const { sender, email } = makeSender(prisma);
     await sender.send({ storeId: STORE_ID, channel: 'email', templateId: 9, recipient: { customer_id: 5 } });
     expect(email.sendEmail.mock.calls[0][2]).toContain('href="#"');
+  });
+
+  describe('inbox record (QUI-1198)', () => {
+    const named = () =>
+      makePrisma({
+        email_templates: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 9,
+            store_id: STORE_ID,
+            kind: 'library',
+            event_type: 'library_ab12',
+            name: 'Confirmación de pedido',
+            is_active: true,
+            subject: 'Pedido {{order.number}}',
+            body_html: '<p>Hola {{customer.first_name}}</p>',
+            body_text: null,
+          }),
+        },
+      });
+
+    it('an order event is recorded as a notification of that event with the order', async () => {
+      const { sender, email } = makeSender(named());
+      await sender.send({
+        storeId: STORE_ID,
+        channel: 'email',
+        templateId: 9,
+        recipient: { customer_id: 5 },
+        context: { order_id: 77, customer_id: 5 },
+        source: 'order_event:created',
+      });
+      expect(email.sendEmail.mock.calls[0][5]).toEqual({
+        outbound_log: {
+          store_id: STORE_ID,
+          origin: 'notification',
+          origin_key: 'order_created',
+          template_key: 'Confirmación de pedido',
+          email_template_id: 9,
+          customer_id: 5,
+          business_ref: { type: 'order', id: 77 },
+        },
+      });
+    });
+
+    it('an automatic email keeps its key; a product template gets product_template', async () => {
+      const { sender, email } = makeSender(named());
+      await sender.send({
+        storeId: STORE_ID,
+        channel: 'email',
+        templateId: 9,
+        recipient: { email: 'ana@correo.co' },
+        context: { booking_id: 41 },
+        source: 'automatic_email:lodging_booking_confirmation',
+      });
+      await sender.send({
+        storeId: STORE_ID,
+        channel: 'email',
+        templateId: 9,
+        recipient: { email: 'ana@correo.co' },
+        source: 'product:15',
+      });
+      expect(email.sendEmail.mock.calls[0][5].outbound_log).toMatchObject({
+        origin: 'notification',
+        origin_key: 'lodging_booking_confirmation',
+        business_ref: { type: 'booking', id: 41 },
+      });
+      expect(email.sendEmail.mock.calls[1][5].outbound_log).toMatchObject({
+        origin_key: 'product_template',
+      });
+      expect(email.sendEmail.mock.calls[1][5].outbound_log.business_ref).toBeUndefined();
+    });
+
+    it('a wrapping sender and the request refine the context; the store is always the request one', async () => {
+      const { sender, email } = makeSender(named());
+      await OutboundEmailContext.run(
+        { store_id: 999, origin: 'notification', origin_key: 'flow_key_from_wrapper' },
+        () =>
+          sender.send({
+            storeId: STORE_ID,
+            channel: 'email',
+            templateId: 9,
+            recipient: { email: 'ana@correo.co' },
+            source: 'workflow:70',
+            outbound_log: { origin: 'flow', origin_name: 'Alta' },
+          }),
+      );
+      expect(email.sendEmail.mock.calls[0][5].outbound_log).toMatchObject({
+        store_id: STORE_ID,
+        origin: 'flow',
+        origin_key: 'flow_key_from_wrapper',
+        origin_name: 'Alta',
+      });
+    });
+
+    it('a flow copy (customer_id: null) renders with the customer data but is linked by its own address (r2 H2)', async () => {
+      const { sender, email } = makeSender(named());
+      await sender.send({
+        storeId: STORE_ID,
+        channel: 'email',
+        templateId: 9,
+        recipient: { email: 'contador@correo.co', customer_id: 5 },
+        context: { customer_id: 5 },
+        source: 'workflow:70',
+        outbound_log: { origin: 'flow', origin_key: 'workflow_email', customer_id: null },
+      });
+      expect(email.sendEmail.mock.calls[0][5].outbound_log).toMatchObject({
+        store_id: STORE_ID,
+        origin: 'flow',
+        customer_id: null,
+      });
+    });
+
+    it('r7 H6: an automatic email with a fallback keeps record_failure: false on top of the wrapping context', async () => {
+      const { sender, email } = makeSender(named());
+      await OutboundEmailContext.run(
+        { store_id: STORE_ID, origin: 'notification', origin_key: 'service_reminder', sent_by_user_id: 3 },
+        () =>
+          sender.send({
+            storeId: STORE_ID,
+            channel: 'email',
+            templateId: 9,
+            recipient: { email: 'ana@correo.co' },
+            source: 'automatic_email:service_reminder',
+            outbound_log: { record_failure: false },
+          }),
+      );
+      expect(email.sendEmail.mock.calls[0][5].outbound_log).toMatchObject({
+        origin_key: 'service_reminder',
+        sent_by_user_id: 3,
+        record_failure: false,
+      });
+    });
+
+    it('outbound_log: false sends the same email marked internal (never recorded)', async () => {
+      const { sender, email } = makeSender(named());
+      const result = await sender.send({
+        storeId: STORE_ID,
+        channel: 'email',
+        templateId: 9,
+        recipient: { email: 'equipo@tienda.co' },
+        source: 'workflow:70',
+        outbound_log: false,
+      });
+      expect(result.sent).toBe(true);
+      expect(email.sendEmail.mock.calls[0][0]).toBe('equipo@tienda.co');
+      expect(email.sendEmail.mock.calls[0][5]).toEqual({ outbound_log: null });
+    });
   });
 });

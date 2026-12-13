@@ -719,6 +719,7 @@ describe('RentalPrepayService', () => {
       state,
       paid_at: paid ? new Date() : null,
       store_payment_method_id: id + 10,
+      bank_account_id: type === 'bank_transfer' ? 8 : null,
       store_payment_method: { system_payment_method: { type } },
     });
 
@@ -736,8 +737,8 @@ describe('RentalPrepayService', () => {
         receivedCents: 7500000,
         methodType: 'cash',
         legs: [
-          { paymentId: 1, cents: 5000000, methodType: 'cash', storePaymentMethodId: 11 },
-          { paymentId: 2, cents: 2500000, methodType: 'bank_transfer', storePaymentMethodId: 12 },
+          { paymentId: 1, cents: 5000000, methodType: 'cash', storePaymentMethodId: 11, bankAccountId: null },
+          { paymentId: 2, cents: 2500000, methodType: 'bank_transfer', storePaymentMethodId: 12, bankAccountId: 8 },
         ],
         cancelledAction: null,
       });
@@ -756,7 +757,7 @@ describe('RentalPrepayService', () => {
       });
       expect(await service.receivedCharge(1, 77)).toEqual(expect.objectContaining({
         receivedCents: 5000000,
-        legs: [{ paymentId: 1, cents: 5000000, methodType: 'cash', storePaymentMethodId: 11 }],
+        legs: [{ paymentId: 1, cents: 5000000, methodType: 'cash', storePaymentMethodId: 11, bankAccountId: null }],
       }));
     });
 
@@ -783,7 +784,7 @@ describe('RentalPrepayService', () => {
         expect.objectContaining({
           orderState: 'cancelled',
           receivedCents: 7500000,
-          legs: [{ paymentId: 1, cents: 7500000, methodType: 'cash', storePaymentMethodId: 11 }],
+          legs: [{ paymentId: 1, cents: 7500000, methodType: 'cash', storePaymentMethodId: 11, bankAccountId: null }],
           cancelledAction: 'credit',
         }),
       );

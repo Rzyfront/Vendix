@@ -502,6 +502,26 @@ export class SessionsService {
       });
     }
 
+    // Staff notice of every opening. `cash_register.opened` above only fires
+    // with an opening amount and feeds accounting, so it is left untouched.
+    try {
+      const opener = session.opened_by_user;
+      this.event_emitter.emit('cash_register.session_opened', {
+        session_id: session.id,
+        store_id: session.store_id,
+        register_name: session.register?.name ?? null,
+        opening_amount: Number(dto.opening_amount),
+        user_id: session.opened_by,
+        user_name: opener
+          ? `${opener.first_name ?? ''} ${opener.last_name ?? ''}`.trim() || null
+          : null,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `cash_register.session_opened not emitted for session ${session.id}: ${(error as Error).message}`,
+      );
+    }
+
     return session;
   }
 

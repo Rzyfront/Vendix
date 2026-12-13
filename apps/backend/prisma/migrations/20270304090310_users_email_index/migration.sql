@@ -1,0 +1,14 @@
+-- QUI-1198 r2 H6 · Índice para buscar el cliente de la tienda por su correo.
+-- Cada correo registrado sin customer_id (y cada respuesta entrante) busca al
+-- cliente por la dirección; users.email ya se guarda en minúsculas
+-- (20260707232555_backfill_user_store_invariants), así que la búsqueda es por
+-- igualdad exacta sobre la dirección normalizada y usa este índice.
+-- DATA IMPACT:
+--   Table affected: users; sin cambios de filas, backfill ni FKs.
+--   Destructive operations: ninguna. Las escrituras siguen permitidas durante la construcción.
+--   Idempotency: IF NOT EXISTS. Un índice INVALID por una construcción interrumpida
+--     requiere revisión del operador (vendix-prisma-migrations, Rule 8).
+-- Este archivo debe contener UNA sola sentencia: CONCURRENTLY no puede correr dentro
+-- de la transacción implícita que Prisma abre para un archivo con varias.
+-- Approval: plan ODD QUI-1198 (odd/tasks/bandeja-correos-enviados.md, D81).
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "users_email_idx" ON "users"("email");

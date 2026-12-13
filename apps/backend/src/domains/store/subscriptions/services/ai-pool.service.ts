@@ -5,11 +5,13 @@ import {
   Logger,
   Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../../common/redis/redis.module';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import { SubscriptionResolverService } from './subscription-resolver.service';
 import { AiTopupService } from './ai-topup.service';
+import { NotificationFlowPolicyService } from '../../notifications/flows/notification-flow-policy.service';
 import {
   AI_POOL_DEFAULT_TIER,
   AI_POOL_TIER_MONTHLY_TOKENS,
@@ -29,6 +31,13 @@ import {
 
 /** Extra life of a period counter after its window ends (cleanup only). */
 const PERIOD_GRACE_SECONDS = 7 * 24 * 60 * 60;
+
+/** Share of the monthly plan pool that raises the first balance notice (80 %). */
+const BALANCE_NOTICE_WARNING_RATIO = 0.8;
+/** Balance notices this process already saw claimed, kept in memory. */
+const ANNOUNCED_NOTICES_MAX = 1000;
+/** How long a store's balance notice read as off is not read again (the flow snapshot lives 60 s). */
+const BALANCE_FLOW_OFF_MEMO_MS = 60 * 1000;
 
 /**
  * Atomic dedup + increment of the three windows.
@@ -123,11 +132,25 @@ export interface AiPoolDecision {
 @Injectable()
 export class AiPoolService {
   private readonly logger = new Logger(AiPoolService.name);
+  /**
+   * Balance-notice marks this process already found claimed (key → expiry
+   * ms): above 80 % every consume would otherwise read the flow and try the
+   * Redis SET NX again for a notice that already went out this month.
+   */
+  private readonly announcedNotices = new Map<string, number>();
+  /**
+   * Stores whose balance notice was read off (store → expiry ms): above 80 %
+   * with the notice off (its default), every consume would otherwise read
+   * the flow again.
+   */
+  private readonly balanceFlowOff = new Map<number, number>();
 
   constructor(
     private readonly resolver: SubscriptionResolverService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly events: EventEmitter2,
     @Optional() private readonly topups?: AiTopupService,
+    @Optional() private readonly flowPolicy?: NotificationFlowPolicyService,
   ) {}
 
   /** Limits + window anchor in force for the store. */
@@ -275,7 +298,7 @@ export class AiPoolService {
         if (amount === 0) return;
       }
       const keys = this.keys(storeId, periods);
-      await this.redis.eval(
+      const applied = await this.redis.eval(
         CONSUME_LUA,
         4,
         keys.month,
@@ -290,9 +313,94 @@ export class AiPoolService {
         AI_POOL_WINDOW_MS,
         Math.ceil(periods.monthEndsAt.getTime() / 1000) + PERIOD_GRACE_SECONDS,
       );
+      if (Number(applied) === 1) {
+        const month = status.windows.find((w) => w.key === 'month');
+        if (month) {
+          void this.announceBalanceThreshold(
+            storeId,
+            month,
+            amount,
+            periods.monthEndsAt,
+            now,
+          );
+        }
+      }
     } catch (err) {
       this.logger.warn(
         `AI pool consume failed store=${storeId} id=${dedupId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  /**
+   * Staff notice when the plan's monthly pool crosses 80 % or 100 %: one
+   * `ai_pool.threshold_reached` per store, threshold and month (Redis SET NX).
+   * Fire-and-forget: it never slows or breaks `consume`.
+   */
+  private alreadyAnnounced(key: string, now: Date): boolean {
+    const expires = this.announcedNotices.get(key);
+    if (expires === undefined) return false;
+    if (expires > now.getTime()) return true;
+    this.announcedNotices.delete(key);
+    return false;
+  }
+
+  private rememberAnnounced(key: string, expires: number): void {
+    if (this.announcedNotices.size >= ANNOUNCED_NOTICES_MAX) this.announcedNotices.clear();
+    this.announcedNotices.set(key, expires);
+  }
+
+  /** The store's `ai_balance_low` flow is on; an «off» answer is remembered for a minute. */
+  private async balanceNoticeOn(storeId: number, now: Date): Promise<boolean> {
+    const offUntil = this.balanceFlowOff.get(storeId);
+    if (offUntil !== undefined && offUntil > now.getTime()) return false;
+    const on = (await this.flowPolicy!.resolveFlow(storeId, 'ai_balance_low')).enabled;
+    if (on) {
+      this.balanceFlowOff.delete(storeId);
+    } else {
+      if (this.balanceFlowOff.size >= ANNOUNCED_NOTICES_MAX) this.balanceFlowOff.clear();
+      this.balanceFlowOff.set(storeId, now.getTime() + BALANCE_FLOW_OFF_MEMO_MS);
+    }
+    return on;
+  }
+
+  private async announceBalanceThreshold(
+    storeId: number,
+    month: AiPoolWindowStatus,
+    added: number,
+    monthEndsAt: Date,
+    now: Date,
+  ): Promise<void> {
+    try {
+      if (month.tokens_cap <= 0) return;
+      const used = month.tokens_used + added;
+      const ratio = used / month.tokens_cap;
+      const threshold =
+        ratio >= 1 ? 100 : ratio >= BALANCE_NOTICE_WARNING_RATIO ? 80 : 0;
+      if (threshold === 0) return;
+      const key = `ai:pool:alert:${storeId}:month:${monthEndsAt.getTime()}:${threshold}`;
+      if (this.alreadyAnnounced(key, now)) return;
+      // The notice starts off: while the store keeps it off the mark is not
+      // spent, so a store that turns it on later this month still gets it.
+      if (this.flowPolicy && !(await this.balanceNoticeOn(storeId, now))) return;
+      const ttl =
+        Math.max(Math.ceil((monthEndsAt.getTime() - now.getTime()) / 1000), 0) +
+        PERIOD_GRACE_SECONDS;
+      const claimed = await this.redis.set(key, '1', 'EX', ttl, 'NX');
+      // Claimed now or by another process: either way this month's notice is out.
+      this.rememberAnnounced(key, now.getTime() + ttl * 1000);
+      if (claimed !== 'OK') return;
+      this.events.emit('ai_pool.threshold_reached', {
+        store_id: storeId,
+        threshold,
+        window: 'month',
+        tokens_used: used,
+        tokens_cap: month.tokens_cap,
+        resets_at: monthEndsAt.toISOString(),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `AI pool balance notice failed store=${storeId}: ${(err as Error).message}`,
       );
     }
   }

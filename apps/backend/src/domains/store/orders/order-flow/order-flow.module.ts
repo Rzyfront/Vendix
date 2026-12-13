@@ -10,6 +10,7 @@ import { PrismaModule } from '../../../../prisma/prisma.module';
 import { ResponseModule } from '@common/responses/response.module';
 import { RefundCalculationService } from './services/refund-calculation.service';
 import { RefundCoverageService } from './services/refund-coverage.service';
+import { CreditNoteBalanceService } from '../../invoicing/credit-notes/credit-note-balance.service';
 import { RefundFlowService } from './services/refund-flow.service';
 import { RefundMethodsService } from './services/refund-methods.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
@@ -68,6 +69,10 @@ import { ServiceAllocationModule } from '../../reservations/service-allocation.m
     ScheduledOrderRetentionService,
     RefundCalculationService,
     RefundCoverageService,
+    // nc-reembolso: la cobertura refund↔NC lee el saldo acreditado con el
+    // MISMO cálculo de la guarda anti-exceso. Re-declarado local (sólo
+    // depende de StorePrismaService) para no importar InvoicingModule.
+    CreditNoteBalanceService,
     RefundFlowService,
     RefundMethodsService,
     StockLevelManager,

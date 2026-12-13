@@ -1,4 +1,4 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, Injector, computed, inject } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import {
   ActivatedRoute,
@@ -15,7 +15,7 @@ import {
 } from '../sticky-header/sticky-header.component';
 import { ModuleShellActionsService } from './module-shell-actions.service';
 import { ModuleTab, canOpenModuleTab } from './module-tab.model';
-import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { moduleTabAccess } from './module-tab-permission.guard';
 import {
   FiscalModuleNoticeComponent,
   FiscalNoticeFamily,
@@ -53,6 +53,8 @@ export interface ModuleFiscalNotice {
  *   with `permission` only shows for the owner or a role holding it (S8.3);
  *   pair it with `moduleTabPermissionGuard` on the same route for the URL.
  * - `moduleBackRoute?: string` — back button target (default '/admin/fiscal').
+ * - `moduleShowBack?: boolean` — `false` hides the back button, for a module
+ *   reached from the sidebar with no parent page to go back to (default true).
  * - `moduleFiscalNotice?: ModuleFiscalNotice` — plan notice and setup band
  *   under the header (F4); none when absent.
  */
@@ -67,7 +69,7 @@ export interface ModuleFiscalNotice {
         [subtitle]="subtitle()"
         [icon]="icon()"
         variant="glass"
-        [showBackButton]="true"
+        [showBackButton]="showBack()"
         [backRoute]="backRoute()"
         [tabs]="tabs()"
         [activeTab]="activeTabId()"
@@ -129,7 +131,7 @@ export class ModuleTabsShellComponent {
 
   private readonly route = inject(ActivatedRoute);
   private readonly router = inject(Router);
-  private readonly authFacade = inject(AuthFacade);
+  private readonly tabAccess = moduleTabAccess(inject(Injector));
 
   private readonly data = toSignal(this.route.data, {
     initialValue: this.route.snapshot.data,
@@ -141,6 +143,9 @@ export class ModuleTabsShellComponent {
   readonly icon = computed<string>(
     () => (this.data()?.['moduleIcon'] as string) ?? 'box',
   );
+  readonly showBack = computed<boolean>(
+    () => this.data()?.['moduleShowBack'] !== false,
+  );
   readonly backRoute = computed<string>(
     () => (this.data()?.['moduleBackRoute'] as string) ?? '/admin/fiscal',
   );
@@ -149,7 +154,7 @@ export class ModuleTabsShellComponent {
   );
   readonly tabs = computed<StickyHeaderTab[]>(() =>
     ((this.data()?.['moduleTabs'] as ModuleTab[] | undefined) ?? []).filter((tab) =>
-      canOpenModuleTab(tab, this.authFacade),
+      canOpenModuleTab(tab, this.tabAccess),
     ),
   );
 

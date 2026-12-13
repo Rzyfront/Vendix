@@ -232,3 +232,51 @@ describe('StoresComponent · Editar Tienda parcha el slug de la tienda guardada'
     expect(updateStoreSlug).toHaveBeenCalledWith('tienda-nueva', 1);
   });
 });
+
+describe('StoresComponent · «Notificaciones» de la configuración cambia al panel de la tienda', () => {
+  let component: StoresComponent;
+  let performEnvironmentSwitch: jasmine.Spy;
+  let toast: { success: jasmine.Spy; error: jasmine.Spy };
+
+  beforeEach(() => {
+    performEnvironmentSwitch = jasmine.createSpy('performEnvironmentSwitch');
+    toast = { success: jasmine.createSpy('success'), error: jasmine.createSpy('error') };
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: OrganizationStoresService, useValue: {} },
+        { provide: EnvironmentSwitchService, useValue: { performEnvironmentSwitch } },
+        { provide: AuthFacade, useValue: {} },
+        { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
+        { provide: ToastService, useValue: toast },
+      ],
+    });
+    component = TestBed.runInInjectionContext(() => new StoresComponent());
+    component.selectedStoreForSettings.set({ id: 1, slug: 'tienda-uno', name: 'Tienda Uno' } as never);
+    component.isSettingsModalOpen.set(true);
+  });
+
+  async function openNotifications(): Promise<jasmine.Spy> {
+    const onConfirmed = jasmine.createSpy('onConfirmed');
+    component.openStoreNotifications(onConfirmed);
+    await new Promise((resolve) => setTimeout(resolve));
+    return onConfirmed;
+  }
+
+  it('si el cambio de entorno falla, el modal sigue abierto con su estado', async () => {
+    performEnvironmentSwitch.and.returnValue(Promise.resolve(false));
+    const onConfirmed = await openNotifications();
+
+    expect(onConfirmed).not.toHaveBeenCalled();
+    expect(component.isSettingsModalOpen()).toBeTrue();
+    expect(toast.error).toHaveBeenCalledWith('No se pudo cambiar al entorno de la tienda');
+  });
+
+  it('si el cambio de entorno funciona, el modal se cierra', async () => {
+    performEnvironmentSwitch.and.returnValue(Promise.resolve(true));
+    const onConfirmed = await openNotifications();
+
+    expect(onConfirmed).toHaveBeenCalled();
+    expect(component.isSettingsModalOpen()).toBeFalse();
+  });
+});

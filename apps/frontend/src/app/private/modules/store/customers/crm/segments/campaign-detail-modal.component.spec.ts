@@ -6,7 +6,7 @@ import { of } from 'rxjs';
 import { TenantFacade } from '../../../../../../core/store/tenant/tenant.facade';
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
-import { CrmCampaignDetail } from '../shared/crm-segments.interface';
+import { CampaignRecipient, CrmCampaignDetail } from '../shared/crm-segments.interface';
 import { CampaignDetailModalComponent } from './campaign-detail-modal.component';
 
 const campaign = (overrides: Partial<CrmCampaignDetail> = {}): CrmCampaignDetail => ({
@@ -59,10 +59,10 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
   let fixture: ComponentFixture<CampaignDetailModalComponent>;
   let api: jasmine.SpyObj<CrmSegmentsService>;
 
-  const open = async (detail: CrmCampaignDetail) => {
+  const open = async (detail: CrmCampaignDetail, rows: CampaignRecipient[] = []) => {
     api = jasmine.createSpyObj<CrmSegmentsService>('CrmSegmentsService', ['campaign', 'campaignRecipients']);
     api.campaign.and.returnValue(of(detail));
-    api.campaignRecipients.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }));
+    api.campaignRecipients.and.returnValue(of({ data: rows, total: rows.length, page: 1, totalPages: 1 }));
     await TestBed.configureTestingModule({
       imports: [CampaignDetailModalComponent],
       providers: [
@@ -102,5 +102,44 @@ describe('CampaignDetailModalComponent — email metrics (QUI-1131)', () => {
     expect(metrics()['Leídos']).toBe(4);
     expect(metrics()['Aperturas']).toBeUndefined();
     expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('aproximadas');
+  });
+
+  it('QUI-1198 r5 H1: a bounced recipient reads «Rebotado» and counts as failed', async () => {
+    const bounced: CampaignRecipient = {
+      id: 1,
+      status: 'bounced',
+      error_code: 'bounce_no_email',
+      sent_at: '2026-12-01T10:01:00Z',
+      delivered_at: null,
+      read_at: null,
+      failed_at: null,
+      cost_amount: null,
+      conversation_id: 9,
+      customer: { id: 3, first_name: 'Ana', last_name: 'Ruiz' },
+      address: 'a***@correo.co',
+    };
+    await open(
+      campaign({
+        metrics: {
+          queued: 0,
+          sent: 7,
+          delivered: 6,
+          read: 4,
+          failed: 3,
+          bounced: 1,
+          opted_out: 0,
+          failed_by_reason: { bounce_no_email: 1 },
+        },
+      }),
+      [bounced],
+    );
+    expect(metrics()).toEqual(jasmine.objectContaining({ Enviados: 7, Fallidos: 3 }));
+    const host = fixture.nativeElement as HTMLElement;
+    const badge = Array.from(host.querySelectorAll('app-badge')).find((b) =>
+      b.textContent?.includes('Rebotado'),
+    );
+    expect(badge).toBeDefined();
+    const filter = Array.from(host.querySelectorAll('option')).map((o) => o.value);
+    expect(filter).toContain('bounced');
   });
 });

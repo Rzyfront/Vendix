@@ -5,6 +5,7 @@ import {
   DispatchNote,
   DispatchNoteStatus,
 } from '../interfaces/dispatch-note.interface';
+import { PRINT_FORMATS_MENU_PATH } from '../../../../../shared/constants/templates-module.constant';
 
 /**
  * Estados que se imprimen en lote. Un borrador aún no es documento y una
@@ -48,7 +49,7 @@ export class DispatchNotePrintService {
     });
     if (!result) {
       this.toast.error(
-        'No se pudo imprimir la remisión: reintenta; si persiste, revisa el Hub de formatos de impresión.',
+        `No se pudo imprimir la remisión: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
       );
       throw new Error('print-gateway-unavailable(dispatch_note)');
     }
@@ -81,7 +82,7 @@ export class DispatchNotePrintService {
     });
     if (!result) {
       this.toast.error(
-        'El formato de impresión de remisiones está inactivo: actívalo en el Hub de formatos de impresión.',
+        `El formato de impresión de remisiones está inactivo: actívalo en ${PRINT_FORMATS_MENU_PATH}.`,
       );
       return { printed: 0, skipped, failed: printable.map((n) => n.dispatch_number) };
     }

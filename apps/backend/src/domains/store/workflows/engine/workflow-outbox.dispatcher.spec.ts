@@ -21,7 +21,7 @@ describe('WorkflowOutboxDispatcher', () => {
     startSubflow: jest.fn(),
     subflowClosed: jest.fn(),
   };
-  const notifications = { sendToUser: jest.fn() };
+  const notifications = { sendToUsers: jest.fn() };
   const actions = { execute: jest.fn(), recordFailure: jest.fn() };
   const aiStep = { execute: jest.fn(), onDead: jest.fn() };
   const fanout = { fanOut: jest.fn() };
@@ -47,7 +47,7 @@ describe('WorkflowOutboxDispatcher', () => {
     engine.onSubflowDead.mockReset().mockResolvedValue(undefined);
     engine.startSubflow.mockReset().mockResolvedValue(undefined);
     engine.subflowClosed.mockReset().mockResolvedValue(undefined);
-    notifications.sendToUser.mockReset().mockResolvedValue({ id: 1 });
+    notifications.sendToUsers.mockReset().mockResolvedValue([]);
     mailer.send.mockReset().mockResolvedValue('sent');
     actions.execute.mockReset();
     aiStep.execute.mockReset().mockResolvedValue(undefined);
@@ -76,10 +76,12 @@ describe('WorkflowOutboxDispatcher', () => {
     enqueue('notify', { title: 'FLU-000001 · Compra', message: 'Tienes una tarea', task_ids: [5], user_ids: [1] });
     const summary = await dispatcher.dispatchBatch();
     expect(summary).toMatchObject({ claimed: 1, done: 1, retried: 0, dead: 0 });
-    const sent = notifications.sendToUser.mock.calls.map((c) => c[1]).sort();
+    // One call for every person: the flow copies get the notice once.
+    expect(notifications.sendToUsers).toHaveBeenCalledTimes(1);
+    const sent = [...notifications.sendToUsers.mock.calls[0][1]].sort();
     expect(sent).toEqual([1, 4, 5]);
-    expect(notifications.sendToUser).toHaveBeenCalledWith(
-      1, expect.any(Number), 'workflow_task', 'FLU-000001 · Compra', 'Tienes una tarea',
+    expect(notifications.sendToUsers).toHaveBeenCalledWith(
+      1, expect.any(Array), 'workflow_task', 'FLU-000001 · Compra', 'Tienes una tarea',
       expect.objectContaining({ instance_id: 1 }),
     );
     expect(row()).toMatchObject({ status: 'done', attempts: 1, last_error: null });
@@ -278,7 +280,7 @@ describe('WorkflowOutboxDispatcher', () => {
       db.table('workflow_instances')[0].version_id = 7;
       notifyRow();
       const order: string[] = [];
-      notifications.sendToUser.mockImplementation(async (_s: number, u: number) => void order.push(`app${u}`));
+      notifications.sendToUsers.mockImplementation(async (_s: number, us: number[]) => void order.push(...us.map((u) => `app${u}`)));
       mailer.send.mockImplementation(async (m: any) => (order.push(`mail${m.userId}`), 'sent'));
       await dispatcher.dispatchBatch();
       expect(order).toEqual(['app1', 'app4', 'app5', 'mail1', 'mail4', 'mail5']);
@@ -297,11 +299,11 @@ describe('WorkflowOutboxDispatcher', () => {
       expect(row().payload.delivered).toEqual({ in_app: [1, 4, 5], email: [1, 5] });
       row().available_at = past();
       mailer.send.mockClear();
-      notifications.sendToUser.mockClear();
+      notifications.sendToUsers.mockClear();
       mailer.send.mockResolvedValue('sent');
       const second = await dispatcher.dispatchBatch();
       expect(second).toMatchObject({ done: 1 });
-      expect(notifications.sendToUser).not.toHaveBeenCalled();
+      expect(notifications.sendToUsers).not.toHaveBeenCalled();
       expect(mailer.send.mock.calls.map((c) => c[0].userId)).toEqual([4]);
       expect(row().payload.delivered.email.sort()).toEqual([1, 4, 5]);
     });
@@ -310,7 +312,7 @@ describe('WorkflowOutboxDispatcher', () => {
       enqueue('notify', { title: 't', message: 'm', user_ids: [1, 4], exclude_user_ids: [1] });
       mailer.send.mockResolvedValue('skipped');
       expect(await dispatcher.dispatchBatch()).toMatchObject({ done: 1, retried: 0 });
-      expect(notifications.sendToUser.mock.calls.map((c) => c[1])).toEqual([4]);
+      expect(notifications.sendToUsers.mock.calls.map((c) => c[1])).toEqual([[4]]);
       expect(mailer.send.mock.calls.map((c) => c[0].userId)).toEqual([4]);
     });
   });

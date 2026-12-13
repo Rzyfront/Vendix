@@ -36,6 +36,8 @@ import { PLAN_PAX_LOCKED_MESSAGE, PLAN_PAX_MIN_MESSAGE, planLinePax } from '../u
 const stationBookingsStub = () => ({
   rescheduleBooking: jasmine.createSpy('rescheduleBooking').and.returnValue(of({ id: 41 })),
   quotePlan: jasmine.createSpy('quotePlan'),
+  // QUI-1193: a new station schedule asks the station deposit quote (none by default).
+  stationCharge: jasmine.createSpy('stationCharge').and.returnValue(of(null)),
 });
 
 /**
@@ -734,6 +736,100 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
           });
       });
 
+      // QUI-1193: the station deposit quote is stored on the line (never as a sale line).
+      it('estación con anticipo: la línea guarda lo que la estación pide para reservar', (done) => {
+        freeCart([cartLine('a', 1)]);
+        stationBookings.stationCharge.and.returnValue(of({ mode: 'consumable', min_amount: 20000 }));
+        service
+          .scheduleServiceLine({ block, line: lineRequest(968, true) })
+          .subscribe(({ state }) => {
+            const line = state.items.find((i) => i.product.id === '968');
+            expect(line?.booking?.station_charge).toEqual({ mode: 'consumable', min_amount: 20000 });
+            expect(stationBookings.stationCharge).toHaveBeenCalledWith(
+              jasmine.objectContaining({ stationId: 3, productId: 968, date: '2026-12-02', startTime: '09:00' }),
+            );
+            expect(state.items.length).toBe(2);
+            done();
+          });
+      });
+
+      it('estación sin anticipo: la línea queda sin cargo de estación', (done) => {
+        freeCart([cartLine('a', 1)]);
+        service
+          .scheduleServiceLine({ block, line: lineRequest(968, true) })
+          .subscribe(({ state }) => {
+            const line = state.items.find((i) => i.product.id === '968');
+            expect(line?.booking?.station_charge).toBeUndefined();
+            done();
+          });
+      });
+
+      // P3-4: the deposit rule depends on the line amount, so the quote follows quantity and price.
+      describe('re-cotización del anticipo al cambiar cantidad o precio', () => {
+        const noStock = (line: any) => ({ ...line, product: { ...line.product, track_inventory: false } });
+        const stationLine = (charge?: any) =>
+          noStock(
+            serviceLine('s1', 968, true, {
+              station_id: 3,
+              date: '2026-12-02',
+              start_time: '09:00',
+              ...(charge ? { station_charge: charge } : {}),
+            }),
+          );
+        const stationOf = () => service.cartState().items.find((i) => i.id === 's1')?.booking?.station_charge;
+
+        it('cambiar la cantidad vuelve a cotizar con el nuevo monto de la línea y actualiza station_charge', (done) => {
+          freeCart([stationLine({ mode: 'rental', min_amount: 500 })]);
+          stationBookings.stationCharge.calls.reset();
+          stationBookings.stationCharge.and.returnValue(of({ mode: 'rental', min_amount: 1500 }));
+          service.updateCartItem({ itemId: 's1', quantity: 3 }).subscribe(() => {
+            expect(stationBookings.stationCharge).toHaveBeenCalledWith(
+              jasmine.objectContaining({ stationId: 3, productId: 968, lineAmount: 3000 }),
+            );
+            expect(stationOf()).toEqual({ mode: 'rental', min_amount: 1500 });
+            done();
+          });
+        });
+
+        it('cambiar el precio vuelve a cotizar con el precio nuevo', (done) => {
+          freeCart([stationLine({ mode: 'rental', min_amount: 500 })]);
+          stationBookings.stationCharge.calls.reset();
+          stationBookings.stationCharge.and.returnValue(of({ mode: 'rental', min_amount: 900 }));
+          service.updateCartItemPrice({ itemId: 's1', finalPrice: 2000 }).subscribe(() => {
+            expect(stationBookings.stationCharge).toHaveBeenCalledWith(
+              jasmine.objectContaining({ lineAmount: 2000 }),
+            );
+            expect(stationOf()).toEqual({ mode: 'rental', min_amount: 900 });
+            done();
+          });
+        });
+
+        it('una respuesta vieja no pisa la más reciente', (done) => {
+          freeCart([stationLine({ mode: 'rental', min_amount: 500 })]);
+          const first = new Subject<any>();
+          const second = new Subject<any>();
+          stationBookings.stationCharge.calls.reset();
+          stationBookings.stationCharge.and.returnValues(first, second);
+          service.updateCartItem({ itemId: 's1', quantity: 2 }).subscribe(() => {
+            service.updateCartItem({ itemId: 's1', quantity: 3 }).subscribe(() => {
+              second.next({ mode: 'rental', min_amount: 1500 });
+              first.next({ mode: 'rental', min_amount: 1000 });
+              expect(stationOf()).toEqual({ mode: 'rental', min_amount: 1500 });
+              done();
+            });
+          });
+        });
+
+        it('una línea sin estación no cotiza', (done) => {
+          freeCart([noStock(serviceLine('s1', 970, false, { date: '2026-12-03', start_time: '10:00' }))]);
+          stationBookings.stationCharge.calls.reset();
+          service.updateCartItem({ itemId: 's1', quantity: 2 }).subscribe(() => {
+            expect(stationBookings.stationCharge).not.toHaveBeenCalled();
+            done();
+          });
+        });
+      });
+
       it('paquete con personas: la línea cuesta el total cotizado, cantidad 1 y nombre con las personas', (done) => {
         freeCart([]);
         const planBlock = {
@@ -970,6 +1066,52 @@ describe('PosCartService — removeFromCart (modo adoptado)', () => {
           },
         });
       });
+    });
+
+    // Hotfix G — la cocina (KDS, comanda, producción) lee `order_items.notes`:
+    // PUT /items manda la nota del producto en `notes`; sin nota no envía la
+    // clave y el servidor conserva la que la línea ya tenía.
+    it('hotfix G: PUT /items envía siempre la nota del producto en `notes` (con saltos; vacía si no hay)', () => {
+      const line = (id: string, notes?: string) =>
+        ({
+          id,
+          itemType: 'product',
+          product: { id: 5, name: 'Limonada' },
+          quantity: 1,
+          unitPrice: 1000,
+          finalPrice: 1000,
+          ...(notes !== undefined ? { notes } : {}),
+        }) as any;
+      const payload = (service as any).serializeItemsForAdoptedOrder([
+        line('a', '  Sin hielo\nTodo junto  '),
+        line('b'),
+        line('c', '   '),
+      ]);
+      expect(payload[0].notes).toBe('Sin hielo\nTodo junto');
+      // The note is not duplicated into `description` (it went stale on edit).
+      expect(payload[0].description).toBeNull();
+      // Always sent: '' means "no note" so a removed note stays removed.
+      expect(payload[1].notes).toBe('');
+      expect(payload[2].notes).toBe('');
+    });
+
+    it('hotfix G: al cargar una orden, cada línea trae su nota (sin el marcador de reserva) para editarla o quitarla', () => {
+      const cartItem = (service as any).mapOrderItemToCartItem(
+        {
+          product_id: 5,
+          product_name: 'Limonada',
+          quantity: 1,
+          unit_price: 1000,
+          notes: 'Sin hielo\nTodo junto [BOOKING:{"booking_id":7}]',
+        },
+        null,
+      );
+      expect(cartItem.notes).toBe('Sin hielo\nTodo junto');
+      const empty = (service as any).mapOrderItemToCartItem(
+        { product_id: 5, product_name: 'Limonada', quantity: 1, unit_price: 1000, notes: null },
+        null,
+      );
+      expect(empty.notes).toBeUndefined();
     });
 
     describe('orden en curso: el booking viaja en PUT /items', () => {

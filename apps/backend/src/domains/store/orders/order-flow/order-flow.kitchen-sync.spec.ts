@@ -99,9 +99,10 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
       emitTicketUpdatedEvent: jest.fn().mockResolvedValue(undefined),
     };
     const history = { record: jest.fn().mockResolvedValue(undefined) };
+    const eventEmitter = { emit: jest.fn(), emitAsync: jest.fn().mockResolvedValue([]) };
     const service = new OrderFlowService(
       prismaMock as unknown as StorePrismaService,
-      {} as any,
+      eventEmitter as any,
       {} as any,
       {} as any,
       {} as any,
@@ -129,7 +130,7 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
       stores: { organization_id: 1 },
       ...(opts.order ?? {}),
     });
-    return { service, prismaMock, txMock, kitchenFireService, history };
+    return { service, prismaMock, txMock, kitchenFireService, history, eventEmitter };
   };
 
   describe('R2 — cancelLatestKitchenItemInTx', () => {
@@ -440,7 +441,7 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
 
   describe('R2 — cancelOrderItem / cancelDeliveredOrderItem', () => {
     it('cancelOrderItem con fila KDS delivered (línea aún sin delivered_at) → fila cancelled in-tx + SSE ticket', async () => {
-      const { service, txMock, kitchenFireService } = buildService({
+      const { service, txMock, kitchenFireService, eventEmitter } = buildService({
         item: {
           kitchen_ticket_items: [
             {
@@ -462,10 +463,16 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
         data: expect.objectContaining({ status: 'cancelled' }),
       });
       expect(kitchenFireService.emitTicketCancelledEvent).toHaveBeenCalledWith(TICKET_ID);
+      // D9: the station attention showing this account learns about the cancelled line.
+      expect(eventEmitter.emit).toHaveBeenCalledWith('order.item_cancelled', {
+        store_id: STORE_ID,
+        order_id: ORDER_ID,
+        order_item_id: ITEM_ID,
+      });
     });
 
     it('cancelDeliveredOrderItem: la línea entregada (fila KDS delivered) deja cocina cancelled y emite SSE', async () => {
-      const { service, txMock, kitchenFireService } = buildService({
+      const { service, txMock, kitchenFireService, eventEmitter } = buildService({
         item: {
           delivered_at: new Date('2026-09-20T12:00:00Z'),
           kitchen_ticket_items: [{ kitchen_ticket_id: TICKET_ID }],
@@ -480,6 +487,11 @@ describe('OrderFlowService — sincronía cancelado/entregado orden↔cocina', (
         data: expect.objectContaining({ status: 'cancelled' }),
       });
       expect(kitchenFireService.emitTicketCancelledEvent).toHaveBeenCalledWith(TICKET_ID);
+      expect(eventEmitter.emit).toHaveBeenCalledWith('order.item_cancelled', {
+        store_id: STORE_ID,
+        order_id: ORDER_ID,
+        order_item_id: ITEM_ID,
+      });
     });
   });
 

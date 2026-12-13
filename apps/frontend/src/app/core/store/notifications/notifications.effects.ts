@@ -29,6 +29,8 @@ import { StoreSettingsFacade } from '../store-settings/store-settings.facade';
 import { StaffScanApprovalService } from '../../../private/modules/store/restaurant-ops/tables/services/staff-scan-approval.service';
 import { ToastService } from '../../../shared/components/toast/toast.service';
 import * as SubscriptionActions from '../subscription/subscription.actions';
+import { isBellNotificationEvent } from './notification-bell-event';
+import { parseNoticeSound, playNoticeSound } from './notification-sound-choice';
 
 /**
  * Public single-purpose apps (booking, landing, store home, product and
@@ -223,16 +225,10 @@ export class NotificationsEffects {
                   return;
                 }
                 // El hub SSE por tienda es compartido: además de notificaciones
-                // del bell puede multiplexar eventos de otros dominios (p.ej.
-                // 'membership-access' del acceso ambiental de gym). Esos no son
-                // notificaciones — se ignoran para no ensuciar la campana.
-                // CP-853-fix (paso 3): los `order.*` son telemetría, no
-                // notificaciones (defensa en profundidad; el backend ya filtra).
-                if (
-                  !data?.id ||
-                  data.type === 'membership-access' ||
-                  (typeof data.type === 'string' && data.type.startsWith('order.'))
-                ) {
+                // del bell multiplexa eventos de otros dominios ('membership-access',
+                // la telemetría `order.*` y los ecos de mesa para el comensal).
+                // Esos no son notificaciones: no entran a la campana ni suenan.
+                if (!isBellNotificationEvent(data)) {
                   return;
                 }
                 const notification: AppNotification = {
@@ -243,6 +239,7 @@ export class NotificationsEffects {
                   data: data.data,
                   is_read: false,
                   created_at: data.created_at,
+                  sound: parseNoticeSound(data.sound),
                 };
                 observer.next(
                   NotificationsActions.receivedNotification({ notification }),
@@ -377,24 +374,22 @@ export class NotificationsEffects {
     ),
   );
 
+  /**
+   * Plays the sound of the notice flow (QUI-1196, S1.4): the one the event
+   * carries, or the store default when the event has none. Never plays when
+   * the store muted every sound or the flow is silent. A flow sound removed
+   * from the catalog falls back to the store default.
+   */
   playSound$ = createEffect(
     () =>
       this.actions$.pipe(
         ofType(NotificationsActions.receivedNotification),
-        tap(async () => {
-          const settings = this.storeSettingsFacade.notifications();
-          if (!settings || settings.sound_muted || !settings.sound_id) return;
-
-          try {
-            const catalog = await firstValueFrom(this.soundsCatalog.getCatalog());
-            const sound = catalog.find((s) => s.id === settings.sound_id);
-            if (!sound) return;
-
-            await this.soundPlayer.play(sound.id, sound.url, settings.sound_volume ?? 70);
-          } catch {
-            // Silent fail — never break notification flow because of audio
-          }
-        }),
+        tap(({ notification }) =>
+          playNoticeSound(notification, this.storeSettingsFacade.notifications(), {
+            loadCatalog: () => firstValueFrom(this.soundsCatalog.getCatalog()),
+            play: (id, url, volume) => this.soundPlayer.play(id, url, volume),
+          }),
+        ),
       ),
     { dispatch: false },
   );

@@ -398,6 +398,11 @@ export class WebhookHandlerService {
     } else if (result.transitioned && result.orderId && !result.posReservedPayment && ['failed', 'cancelled'].includes(status)) {
       await this.cancelOrderIfOpen(result.orderId, status, gatewayResponse);
     }
+    // Only the transition that won the CAS announces the failure, so a replayed
+    // webhook never repeats it. Fire-and-forget: it must not alter the payment flow.
+    if (result.transitioned && status === 'failed' && result.orderId && result.paymentId) {
+      this.emitPaymentFailed(order, initial, result.paymentId, gatewayResponse);
+    }
     // Released bookings of a paid order come back (or the admin is alerted).
     // Only the approval that won the payment CAS gets here: a repeated
     // webhook never duplicates bookings, seats or alerts.
@@ -408,6 +413,36 @@ export class WebhookHandlerService {
       await this.announceLatePaymentBookings(result.orderId, result.paymentId, false);
     }
     return result;
+  }
+
+  /** Announces a payment declined by the gateway (`payment.failed`). Never throws. */
+  private emitPaymentFailed(
+    order: { id: number; store_id: number; order_number?: string | null; customer_id?: number | null },
+    payment: { amount?: unknown },
+    paymentId: number,
+    gatewayResponse: unknown,
+  ): void {
+    try {
+      const raw = gatewayResponse as Record<string, any> | null;
+      const candidates = [
+        raw?.transaction?.status_message,
+        raw?.status_message,
+        raw?.message,
+        raw?.error?.message,
+      ];
+      const reason = candidates.find((c) => typeof c === 'string' && c.trim() !== '') ?? null;
+      this.eventEmitter.emit('payment.failed', {
+        store_id: order.store_id,
+        order_id: order.id,
+        order_number: order.order_number ?? null,
+        payment_id: paymentId,
+        amount: payment.amount != null ? Number(payment.amount) : null,
+        reason,
+        customer_id: order.customer_id ?? null,
+      });
+    } catch (error) {
+      this.logger.warn(`payment.failed emit failed for payment ${paymentId}: ${(error as Error).message}`);
+    }
   }
 
   /**

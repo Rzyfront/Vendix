@@ -20,8 +20,20 @@ const observe = <T>(value: T) =>
     return value;
   });
 
+const FLOW_ORIGIN = {
+  outbound_origin: {
+    origin: 'flow',
+    origin_name: 'Solicitud 70',
+    resolve_origin_name: expect.any(Function),
+  },
+};
+
 function build() {
-  const prisma = { invoices: { findFirst: jest.fn() } };
+  const base = {
+    workflow_definitions: { findFirst: jest.fn().mockResolvedValue({ name: 'Cobro mensual' }) },
+    users: { count: jest.fn().mockResolvedValue(0) },
+  };
+  const prisma = { invoices: { findFirst: jest.fn() }, withoutScope: () => base };
   const adjustments = { createAdjustment: observe({ id: 11 }) };
   const transfers = { create: observe({ id: 12 }) };
   const invoicing = { createFromOrder: observe({ id: 13 }) };
@@ -58,7 +70,13 @@ function build() {
 
 function ctx(map: Record<string, unknown>): WorkflowActionContext {
   return {
-    instance: { store_id: STORE_ID, organization_id: ORG_ID } as WorkflowInstanceRow,
+    instance: {
+      id: 70,
+      store_id: STORE_ID,
+      organization_id: ORG_ID,
+      definition_id: 3,
+      title: 'Solicitud 70',
+    } as WorkflowInstanceRow,
     map,
     actingUserId: ACTING_USER,
     permissions: [],
@@ -223,16 +241,25 @@ describe('WorkflowOperationsActions', () => {
       await expect(
         run(b, 'vendix.invoice.send_email', { invoice_id: '7', email: 'a@b.co' }),
       ).resolves.toEqual({ record_id: 77 });
-      expect(b.invoiceDelivery.deliver).toHaveBeenCalledWith(7, { email: 'a@b.co' });
+      expect(b.invoiceDelivery.deliver).toHaveBeenCalledWith(7, { email: 'a@b.co' }, FLOW_ORIGIN);
       expect(b.prisma.invoices.findFirst).not.toHaveBeenCalled();
       expectActsAsPublisher();
+    });
+
+    it('QUI-1198 r3 H2: the inbox shows the invoice as sent by the flow, with its current name', async () => {
+      const b = build();
+      await run(b, 'vendix.invoice.send_email', { invoice_id: '7', email: 'a@b.co' });
+      const options = b.invoiceDelivery.deliver.mock.calls[0][2] as {
+        outbound_origin: { resolve_origin_name: () => Promise<string | undefined> };
+      };
+      await expect(options.outbound_origin.resolve_origin_name()).resolves.toBe('Cobro mensual');
     });
 
     it('falls back to the invoice customer email', async () => {
       const b = build();
       b.prisma.invoices.findFirst.mockResolvedValue({ customer_email: 'c@d.co' });
       await run(b, 'vendix.invoice.send_email', { invoice_id: '7', email: '' });
-      expect(b.invoiceDelivery.deliver).toHaveBeenCalledWith(7, { email: 'c@d.co' });
+      expect(b.invoiceDelivery.deliver).toHaveBeenCalledWith(7, { email: 'c@d.co' }, FLOW_ORIGIN);
     });
 
     it('fails without sending when the invoice is not in the store', async () => {

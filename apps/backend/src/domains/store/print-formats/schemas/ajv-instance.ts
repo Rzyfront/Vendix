@@ -88,6 +88,12 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import Ajv, { ValidateFunction } from 'ajv';
+import {
+  PRINT_IMAGE_MAX_PER_FORMAT,
+  PRINT_IMAGE_SECTION_TYPE,
+  PRINT_WATERMARK_MAX_OPACITY,
+  PRINT_WATERMARK_MAX_PER_FORMAT,
+} from '../lib/print-image';
 
 const resolveSchemaPath = (): string => {
   const candidates = [
@@ -185,15 +191,84 @@ function checkPrintableWidthRange(definition: any): unknown | null {
 }
 
 /**
+ * Custom invariant #4 — QUI-1200 (S3, D5, D6) «Imagen» blocks: at most 8 per
+ * format and one watermark, a gallery image names its `media_id`, and a
+ * watermark stays between 5 % and 30 % opacity. Disabled blocks count too
+ * (enabling one must never break a saved format). Whether the `media_id`
+ * belongs to the store is checked by the service (it needs the database).
+ */
+function checkImageSections(definition: any): unknown[] {
+  const sections: any[] = Array.isArray(definition?.sections) ? definition.sections : [];
+  const errors: unknown[] = [];
+  const images = sections
+    .map((section, index) => ({ section, index }))
+    .filter(({ section }) => section && typeof section === 'object' && section.type === PRINT_IMAGE_SECTION_TYPE);
+  if (images.length > PRINT_IMAGE_MAX_PER_FORMAT) {
+    errors.push({
+      keyword: 'printImageLimit',
+      instancePath: '/sections',
+      schemaPath: '#/printImageLimit',
+      params: { count: images.length, limit: PRINT_IMAGE_MAX_PER_FORMAT },
+      message: `a format admits at most ${PRINT_IMAGE_MAX_PER_FORMAT} image sections (got ${images.length})`,
+    });
+  }
+  const watermarks = images.filter(({ section }) => section.image?.mode === 'watermark');
+  if (watermarks.length > PRINT_WATERMARK_MAX_PER_FORMAT) {
+    errors.push({
+      keyword: 'printWatermarkLimit',
+      instancePath: '/sections',
+      schemaPath: '#/printWatermarkLimit',
+      params: { count: watermarks.length, limit: PRINT_WATERMARK_MAX_PER_FORMAT },
+      message: `a format admits at most ${PRINT_WATERMARK_MAX_PER_FORMAT} watermark (got ${watermarks.length})`,
+    });
+  }
+  for (const { section, index } of images) {
+    const image = section.image;
+    if (!image || typeof image !== 'object') continue;
+    if (image.source === 'media' && !(Number.isInteger(image.media_id) && image.media_id > 0)) {
+      errors.push({
+        keyword: 'printImageMediaRequired',
+        instancePath: `/sections/${index}/image/media_id`,
+        schemaPath: '#/printImageMediaRequired',
+        params: {},
+        message: 'an image from the gallery needs its media_id',
+      });
+    }
+    if (image.mode === 'watermark' && typeof image.opacity === 'number' && image.opacity > PRINT_WATERMARK_MAX_OPACITY) {
+      errors.push({
+        keyword: 'printWatermarkOpacity',
+        instancePath: `/sections/${index}/image/opacity`,
+        schemaPath: '#/printWatermarkOpacity',
+        params: { opacity: image.opacity, max: PRINT_WATERMARK_MAX_OPACITY },
+        message: `a watermark opacity must be at most ${PRINT_WATERMARK_MAX_OPACITY} (got ${image.opacity})`,
+      });
+    }
+  }
+  return errors;
+}
+
+/**
  * Custom invariant #2 — balanced Handlebars braces in `custom_template`.
  *
- * Skips when `custom_template` is absent or not a string. Counts `{{` and
- * `}}` literal occurrences.
+ * Skips when `custom_template` is absent or not a string. Counts every `{{`
+ * and only the `}}` that close an open one, like the print compiler's
+ * `validateSyntax`: a lone `}}` is text (the CSS `@media print{body{margin:0}}`
+ * of a `<style>`) and prints as is.
  */
 function checkCustomTemplateBalanced(definition: any): unknown | null {
   if (typeof definition?.custom_template !== 'string') return null;
-  const opens = (definition.custom_template.match(/\{\{/g) || []).length;
-  const closes = (definition.custom_template.match(/\}\}/g) || []).length;
+  const template: string = definition.custom_template;
+  let opens = 0;
+  let closes = 0;
+  for (let i = 0; i < template.length - 1; i++) {
+    if (template[i] === '{' && template[i + 1] === '{') {
+      opens++;
+      i++;
+    } else if (opens > closes && template[i] === '}' && template[i + 1] === '}') {
+      closes++;
+      i++;
+    }
+  }
   if (opens === closes) return null;
   return {
     keyword: 'customTemplateBalanced',
@@ -239,11 +314,79 @@ export function validatePrintFormatDefinition(definition: unknown): {
   if (e2) customErrors.push(e2);
   const e3 = checkPrintableWidthRange(def);
   if (e3) customErrors.push(e3);
+  customErrors.push(...checkImageSections(def));
 
   return {
     valid: schemaValid && customErrors.length === 0,
     errors: [...schemaErrors, ...customErrors],
   };
+}
+
+/**
+ * QUI-1199 · The `pattern` rules of ids and `styles.font_family`, and the
+ * `maxItems` / `maxLength` caps, came after stores had saved definitions.
+ * What the stored definition already had at the same place (array indexes
+ * ignored, since sections and columns move) never blocks a save, the same
+ * tolerance the variables have:
+ * - `pattern`: the same value was already stored there;
+ * - `maxItems` / `maxLength`: a stored list or text there was already at
+ *   least as long (it may shrink, never grow past what was saved).
+ * A new value still has to follow the rule. Every other error stays.
+ */
+export function withoutStoredLegacyErrors(
+  errors: unknown[],
+  definition: unknown,
+  baseline: unknown,
+): unknown[] {
+  if (!baseline || typeof baseline !== 'object') return errors;
+  return errors.filter((error) => {
+    const { keyword, instancePath } = (error ?? {}) as { keyword?: string; instancePath?: string };
+    if (typeof instancePath !== 'string') return true;
+    if (keyword !== 'pattern' && keyword !== 'maxItems' && keyword !== 'maxLength') return true;
+    const segments = pointerSegments(instancePath);
+    const value = valueAt(definition, segments);
+    const stored = valuesAtShape(baseline, segments);
+    if (keyword === 'pattern') return !stored.some((previous) => previous === value);
+    const size = sizeOf(value);
+    return size === null || !stored.some((previous) => (sizeOf(previous) ?? -1) >= size);
+  });
+}
+
+/** Length of a text or a list (`maxLength` / `maxItems`); `null` otherwise. */
+function sizeOf(value: unknown): number | null {
+  if (Array.isArray(value)) return value.length;
+  if (typeof value === 'string') return [...value].length;
+  return null;
+}
+
+function pointerSegments(pointer: string): string[] {
+  return pointer
+    .split('/')
+    .slice(1)
+    .map((segment) => segment.replace(/~1/g, '/').replace(/~0/g, '~'));
+}
+
+function valueAt(root: unknown, segments: string[]): unknown {
+  let node: unknown = root;
+  for (const segment of segments) {
+    if (node === null || typeof node !== 'object') return undefined;
+    node = (node as Record<string, unknown>)[segment];
+  }
+  return node;
+}
+
+/** Every value at the same path in `root`, with any index of each array. */
+function valuesAtShape(root: unknown, segments: string[]): unknown[] {
+  let nodes: unknown[] = [root];
+  for (const segment of segments) {
+    const isIndex = /^\d+$/.test(segment);
+    nodes = nodes.flatMap((node) => {
+      if (node === null || typeof node !== 'object') return [];
+      if (isIndex) return Array.isArray(node) ? node : [];
+      return [(node as Record<string, unknown>)[segment]];
+    });
+  }
+  return nodes;
 }
 
 export { ajv, validateDefinitionV2 };

@@ -153,6 +153,7 @@ export class BookingRemindersJob {
             this.event_emitter.emit('booking.reminder', {
               store_id: store.id,
               booking_id: booking.id,
+              customer_id: booking.customer_id,
               booking_number: booking.booking_number,
               customer_name:
                 `${booking.customer?.first_name || ''} ${booking.customer?.last_name || ''}`.trim(),

@@ -192,6 +192,20 @@ describe('ReservationDepositsService', () => {
       });
     });
 
+    it('QUI-1195/QUI-1193: a desk deposit carries its bank account and can stay off the order of a POS sale', async () => {
+      const { service, tx, deposits } = build();
+      await service.startInTx(tx, { ...startArgs, attachToOrder: false, deposit: { ...link, mode: 'desk', method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8 } });
+      expect(deposits.receiveInTx).toHaveBeenCalledWith(
+        tx,
+        expect.objectContaining({ method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, attach_to_order: false }),
+      );
+      await service.startInTx(tx, { ...startArgs, deposit: { ...link, mode: 'desk' } });
+      expect(deposits.receiveInTx).toHaveBeenLastCalledWith(tx, expect.objectContaining({ in_person_only: true }));
+      const agenda = build();
+      await agenda.service.startInTx(agenda.tx, { ...startArgs, deposit: { ...link, mode: 'desk' } });
+      expect(agenda.deposits.receiveInTx).toHaveBeenCalledWith(agenda.tx, expect.objectContaining({ attach_to_order: true }));
+    });
+
     it('S15 desk: receives the money with the idempotency key, defaults to cash and confirms the booking', async () => {
       const { service, tx, deposits } = build();
       const result = await service.startInTx(tx, { ...startArgs, deposit: { ...link, mode: 'desk' } });
@@ -752,7 +766,8 @@ describe('ReservationDepositsService', () => {
       expect(cancelOrder).toHaveBeenCalledWith(900, expect.anything(), false, { keepGatewayFunds: true });
       expect(deposits.receiveInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ booking_id: 77, amount: 100000, method: 'cash' }));
       expect(deposits.applyToOrderInTx).toHaveBeenCalledTimes(1);
-      expect(deposits.releaseInTx).toHaveBeenCalledTimes(1);
+      expect(deposits.releaseInTx).toHaveBeenCalledTimes(1);      // The order payment taken back as a deposit is no new payment: the customer notice skips it.
+      expect(deposits.announceReceived).toHaveBeenCalledWith({ deposit_id: 1, amount: 400000, origin: 'prepay_reclassification' });
     });
 
     it('devolver: cancela la orden devolviendo cada pago por su medio y cierra la reserva', async () => {
@@ -875,7 +890,7 @@ describe('ReservationDepositsService', () => {
     it('B4: piernas mixtas entran una por una con su medio y su monto; la pierna de saldo a favor no vuelve a entrar', async () => {
       const legs = [
         { paymentId: 501, cents: 5000000, methodType: 'cash', storePaymentMethodId: 3 },
-        { paymentId: 502, cents: 2500000, methodType: 'bank_transfer', storePaymentMethodId: 4 },
+        { paymentId: 502, cents: 2500000, methodType: 'bank_transfer', storePaymentMethodId: 4, bankAccountId: 8 },
         { paymentId: 503, cents: 1000000, methodType: 'wallet', storePaymentMethodId: 5 },
       ];
       const { service, orderFlow, deposits } = build({ booking: confirmedBooking, received: { ...paid, receivedCents: 8500000, legs } });
@@ -886,9 +901,14 @@ describe('ReservationDepositsService', () => {
         amount: 50000, method: 'cash', store_payment_method_id: 3, request_id: 'cancel-prepay:77:received:501',
       }));
       expect(deposits.receiveInTx).toHaveBeenNthCalledWith(2, expect.anything(), expect.objectContaining({
-        amount: 25000, method: 'bank_transfer', store_payment_method_id: 4, request_id: 'cancel-prepay:77:received:502',
+        amount: 25000, method: 'bank_transfer', store_payment_method_id: 4, bank_account_id: 8, skip_bank_account_check: true, request_id: 'cancel-prepay:77:received:502',
       }));
       expect(deposits.releaseInTx).toHaveBeenCalled();
+      // The order payment taken back as a deposit is no new payment: the customer notice skips it.
+      expect(deposits.announceReceived).toHaveBeenCalledTimes(2);
+      for (const [event] of deposits.announceReceived.mock.calls) {
+        expect(event).toEqual({ deposit_id: 1, amount: 400000, origin: 'prepay_reclassification' });
+      }
     });
 
     it('B4: reintento tras cancelar la orden con saldo a favor retoma el ingreso (fuera de ventana incluso) y cierra la reserva', async () => {
@@ -1126,6 +1146,17 @@ describe('ReservationDepositsService', () => {
       expect(built.deposits.receiveInTx).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ booking_id: 77, customer_id: 1, amount: 300000, request_id: 'dep-1' }));
       expect(built.tx.service_allocations.updateMany).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ state: 'confirmed' }) }));
       expect(built.tx.bookings.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ status: 'pending' }), data: expect.objectContaining({ status: 'confirmed' }) }));
+    });
+
+    it('QUI-1195: «Registrar anticipo» por transferencia pasa el método guardado y la cuenta bancaria al libro', async () => {
+      const built = build({ balance: 0 });
+      built.tx.service_allocations.findFirst.mockResolvedValue({ id: 1, state: 'payment_pending', start_at: new Date(), expires_at: null, station: station({ deposit_amount: 300000 }) });
+      built.tx.bookings.findFirst.mockResolvedValue({ id: 77, status: 'pending', customer_id: 1, quoted_amount: 0, order_id: null, deposit_decision_due_at: null });
+      await built.service.receiveInPerson(77, { amount: 300000, method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, request_id: 'dep-1' });
+      expect(built.deposits.receiveInTx).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ method: 'bank_transfer', store_payment_method_id: 5, bank_account_id: 8, in_person_only: true }),
+      );
     });
 
     it('«Registrar anticipo» por debajo del mínimo responde STATION_BOOKING_003 sin mover dinero', async () => {

@@ -19,7 +19,7 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
   let bookingService: jasmine.SpyObj<EcommerceBookingService>;
   let router: jasmine.SpyObj<Router>;
 
-  const create = (product: Record<string, unknown>) => {
+  const create = (product: Record<string, unknown>, opts: { guest?: boolean } = {}) => {
     sessionStorage.removeItem('pending_bookings');
     bookingService = jasmine.createSpyObj<EcommerceBookingService>('EcommerceBookingService', {
       getCustomerAddresses: of([]),
@@ -50,8 +50,19 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
         },
         // Without the product in the cart the page goes straight to the checkout.
         { provide: CartService, useValue: { addBookedService: () => null } },
-        { provide: AuthFacade, useValue: { isAuthenticated$: of(true), user$: of({ first_name: 'Ana', email: 'ana@test.co' }) } },
-        { provide: TenantFacade, useValue: { getCurrentDomainConfig: () => null } },
+        {
+          provide: AuthFacade,
+          useValue: opts.guest
+            ? { isAuthenticated$: of(false), user$: of(null) }
+            : { isAuthenticated$: of(true), user$: of({ first_name: 'Ana', email: 'ana@test.co' }) },
+        },
+        {
+          provide: TenantFacade,
+          useValue: {
+            getCurrentDomainConfig: () =>
+              opts.guest ? { customConfig: { ecommerce: { checkout: { allow_guest_booking: true } } } } : null,
+          },
+        },
         { provide: StoreUiService, useValue: { openLoginModal: () => undefined } },
         { provide: ToastService, useValue: { error: () => undefined } },
       ],
@@ -168,6 +179,62 @@ describe('BookingComponent — reserva libre y servicios por días (QUI-1090)', 
     c.confirmBooking();
 
     expect('notes' in pendingBookings()['7:base']).toBeFalse();
+  });
+
+  it('QUI-1095: el invitado con horario ocupado ve el aviso, elige otro horario y reserva sin reescribir sus datos', () => {
+    const c = create(
+      {
+        id: 7,
+        name: 'Corte',
+        booking_mode: 'provider_required',
+        service_duration_minutes: 60,
+        service_duration_unit: 'hour',
+        final_price: 30000,
+      },
+      { guest: true },
+    );
+    c.guestName.set('Luis Gómez');
+    c.guestEmail.set('luis@mail.com');
+    c.guestPhone.set('300 999 0000');
+    bookingService.holdBooking.and.returnValue(
+      throwError(() => ({
+        name: 'HttpErrorResponse',
+        status: 409,
+        error: { message: 'El horario solicitado no está disponible. Elige otra hora.' },
+      })),
+    );
+
+    (c as any).holdAndPay('2030-01-15', '09:00', '10:00');
+
+    expect(c.errorMessage()).toContain('no está disponible');
+    expect(c.submitting()).toBeFalse();
+
+    // «Cambiar horario» → another slot: the old notice goes away, the contact data stays.
+    c.currentStep.set(c.confirmStep);
+    c.goToStep(2);
+    c.onSlotSelected({ start_time: '11:00', end_time: '12:00' } as any);
+    expect(c.errorMessage()).toBe('');
+    expect(c.currentStep()).toBe(c.confirmStep);
+
+    bookingService.holdBooking.and.returnValue(of({ data: { payment_path: '/pagar/tok' } } as any));
+    (c as any).holdAndPay('2030-01-15', '11:00', '12:00');
+
+    const dto = bookingService.holdBooking.calls.mostRecent().args[0];
+    expect(dto.start_time).toBe('11:00');
+    expect(dto.guest).toEqual({ name: 'Luis Gómez', email: 'luis@mail.com', phone: '300 999 0000' });
+    expect(router.navigateByUrl).toHaveBeenCalledWith('/pagar/tok');
+  });
+
+  it('QUI-1095: cambiar la fecha también limpia el aviso del intento anterior', () => {
+    const c = create(
+      { id: 7, name: 'Corte', booking_mode: 'provider_required', service_duration_minutes: 60, final_price: 30000 },
+      { guest: true },
+    );
+    c.errorMessage.set('El horario solicitado no está disponible. Elige otra hora.');
+
+    c.onDateSelected('2030-01-16');
+
+    expect(c.errorMessage()).toBe('');
   });
 
   it('QUI-1090 F3-1: el hold de un servicio de 2 días va sin start_time/end_time', () => {

@@ -842,6 +842,10 @@ export class GlobalPrismaService extends BasePrismaService {
     return this.baseClient.template_assignments;
   }
 
+  get store_notification_flows() {
+    return this.baseClient.store_notification_flows;
+  }
+
   // Booking reminder logs
   get booking_reminder_logs() {
     return this.baseClient.booking_reminder_logs;
@@ -880,6 +884,23 @@ export class GlobalPrismaService extends BasePrismaService {
 
   get crm_messages() {
     return this.baseClient.crm_messages;
+  }
+
+  // QUI-1198: el registro de correos salientes corre después del envío, sin
+  // contexto de tienda (jobs, listeners, consumidor de eventos SES); cada
+  // escritura nombra el `store_id` del mensaje.
+  get crm_message_events() {
+    return this.baseClient.crm_message_events;
+  }
+
+  get crm_message_attachments() {
+    return this.baseClient.crm_message_attachments;
+  }
+
+  // QUI-1198 P6: el buzón de respuestas se resuelve antes del envío y en el
+  // consumidor de correo entrante, ambos sin contexto de tienda.
+  get crm_email_mailboxes() {
+    return this.baseClient.crm_email_mailboxes;
   }
 
   get crm_campaigns() {

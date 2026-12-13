@@ -1,4 +1,5 @@
 import { PartialType } from '@nestjs/mapped-types';
+import { IsBoolean, IsOptional } from 'class-validator';
 import { CreateOrgInvoiceResolutionDto } from './create-org-invoice-resolution.dto';
 
 /**
@@ -22,4 +23,13 @@ import { CreateOrgInvoiceResolutionDto } from './create-org-invoice-resolution.d
  */
 export class UpdateOrgInvoiceResolutionDto extends PartialType(
   CreateOrgInvoiceResolutionDto,
-) {}
+) {
+  /**
+   * P1-2 · Des-compartir una serie consumida heredada (varias tiendas
+   * asignadas): sin este flag, mandar una de sus tiendas es «sin cambio».
+   * Sin inicializador, por lo explicado arriba.
+   */
+  @IsOptional()
+  @IsBoolean()
+  confirm_unshare?: boolean;
+}

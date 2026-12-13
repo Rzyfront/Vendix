@@ -91,6 +91,7 @@ const BALANCE_INVOICE_SELECT = {
   transmission_status: true,
   dian_status: true,
   related_invoice_id: true,
+  refund_id: true,
   subtotal_amount: true,
   discount_amount: true,
   tax_amount: true,
@@ -105,6 +106,48 @@ const BALANCE_INVOICE_SELECT = {
 type BalanceInvoice = Prisma.invoicesGetPayload<{
   select: typeof BALANCE_INVOICE_SELECT;
 }>;
+
+/**
+ * NC «viva» ligada a un reembolso: la que impide crear otra NC para el mismo
+ * reembolso (`resolveRefundLink` y la traducción del P2002 en
+ * `throwIfDuplicateRefundLink`) y la que lo da por cubierto en la cobertura
+ * de la orden. Un solo filtro para que no diverjan. Los estados de
+ * transmisión son los activos de `ACTIVE_TRANSMISSION_STATUSES` que existen
+ * en `fiscal_transmission_status_enum` (`unknown` no es un valor de
+ * `invoices.transmission_status`).
+ */
+export const LIVE_REFUND_CREDIT_NOTE_WHERE: Prisma.invoicesWhereInput = {
+  OR: [
+    { status: { in: ['draft', 'validated', 'sent', 'accepted'] } },
+    { credit_limit_reserved_at: { not: null } },
+    {
+      transmission_status: {
+        in: ['queued', 'signing', 'signed', 'submitted', 'retrying', 'error', 'contingency'],
+      },
+    },
+  ],
+};
+
+/** Lo facturado y lo acreditado de una línea de la factura de origen. */
+export interface CreditedLine {
+  invoiced_quantity: Prisma.Decimal;
+  invoiced_total: Prisma.Decimal;
+  credited_quantity: Prisma.Decimal;
+  credited_total: Prisma.Decimal;
+}
+
+/** Lo que acredita UNA NC vigente, por línea de la factura de origen. */
+export interface CreditedNote {
+  credit_note_id: number;
+  refund_id: number | null;
+  lines: Map<number, { quantity: Prisma.Decimal; total: Prisma.Decimal }>;
+}
+
+export interface CreditedBalance {
+  fully_credited: boolean;
+  lines: Map<number, CreditedLine>;
+  notes: CreditedNote[];
+}
 
 const ACTIVE_TRANSMISSION_STATUSES = new Set([
   'queued',
@@ -251,6 +294,70 @@ export class CreditNoteBalanceService {
     const noteIds = notes.map((note) => note.id);
     const ledgers = await this.readTransmissionRows(source, noteIds);
     return this.computeRemaining(source, notes, ledgers, excludeNoteId);
+  }
+
+  /**
+   * Lo ya acreditado por línea de la factura: el complemento exacto de
+   * `remaining()`, con el MISMO criterio de NC vigente que la guarda
+   * anti-exceso (`noteConsumesCredit`: aceptadas, reservadas o en trámite;
+   * nunca rechazadas definitivas, anuladas ni borradores sin reserva). Cuenta
+   * toda NC de la factura, esté o no ligada a un reembolso.
+   *
+   * Lo consume la cobertura reembolso↔NC de la orden, para que «pendiente de
+   * NC» y «la NC excede el saldo» no diverjan nunca.
+   */
+  async credited(sourceId: number): Promise<CreditedBalance> {
+    const context = this.getTenantContext();
+    const source = await this.readVisibleInvoice(sourceId, context);
+    const notes = await this.readCreditNotes(source, context, undefined);
+    const ledgers = await this.readTransmissionRows(
+      source,
+      notes.map((note) => note.id),
+    );
+    // Desglose por NC que acredita (mismo `noteConsumesCredit`): la
+    // cobertura de la orden descuenta lo que cada NC ligada consume de su
+    // propio reembolso sin re-filtrar estados por su cuenta.
+    const byNote = new Map<number, CreditedNote>();
+    const remaining = this.computeRemaining(
+      source,
+      notes,
+      ledgers,
+      undefined,
+      (note, sourceItemId, quantity, total) => {
+        const entry = byNote.get(note.id) ?? {
+          credit_note_id: note.id,
+          refund_id: note.refund_id ?? null,
+          lines: new Map(),
+        };
+        const current = entry.lines.get(sourceItemId) ?? { quantity: ZERO, total: ZERO };
+        entry.lines.set(sourceItemId, {
+          quantity: current.quantity.plus(quantity),
+          total: current.total.plus(total),
+        });
+        byNote.set(note.id, entry);
+      },
+    );
+    const lines = new Map<number, CreditedLine>();
+    for (const line of this.effectiveLines(source)) {
+      const left = remaining.lines.get(line.item.id);
+      lines.set(line.item.id, {
+        invoiced_quantity: this.money(line.item.quantity, source.id, line.item.id),
+        invoiced_total: line.effective_total,
+        credited_quantity: this.clampZero(
+          this.money(line.item.quantity, source.id, line.item.id).minus(
+            left?.remaining_quantity ?? ZERO,
+          ),
+        ),
+        credited_total: this.clampZero(
+          line.effective_total.minus(left?.remaining_total ?? ZERO),
+        ),
+      });
+    }
+    return {
+      fully_credited: remaining.remaining_total.isZero(),
+      lines,
+      notes: [...byNote.values()],
+    };
   }
 
   /**
@@ -729,6 +836,12 @@ export class CreditNoteBalanceService {
     notes: readonly BalanceInvoice[],
     ledgers: readonly { source_id: number; transmission_status: string; dian_status: string; sent_at: Date | null; accepted_at: Date | null; rejected_at: Date | null }[],
     excludeNoteId?: number,
+    onConsumedLine?: (
+      note: BalanceInvoice,
+      sourceItemId: number,
+      quantity: Prisma.Decimal,
+      total: Prisma.Decimal,
+    ) => void,
   ): {
     remaining_total: Prisma.Decimal;
     lines: Map<number, CreditNoteRemainingLine>;
@@ -783,6 +896,12 @@ export class CreditNoteBalanceService {
         current.base = current.base.plus(line.effective_base);
         current.total = current.total.plus(line.effective_total);
         consumedBySource.set(sourceItemId, current);
+        onConsumedLine?.(
+          note,
+          sourceItemId,
+          this.money(line.item.quantity, source.id, sourceItemId),
+          line.effective_total,
+        );
       }
     }
 

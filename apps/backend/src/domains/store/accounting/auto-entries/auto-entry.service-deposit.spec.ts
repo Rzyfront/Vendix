@@ -9,14 +9,14 @@ describe('AutoEntryService · anticipo consumible de estaciones', () => {
     'service_deposit.refund_bank': '1110',
   };
 
-  const build = () => {
+  const build = (bank: any = null) => {
     const mapping = {
       getMapping: jest.fn(async (_o: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default' } : null,
       ),
     };
     const service = new AutoEntryService(
-      {} as any,
+      { withoutScope: () => ({ bank_accounts: { findFirst: jest.fn(async () => bank) } }) } as any,
       mapping as any,
       { resolveAccountingEntityForFiscal: jest.fn() } as any,
       {
@@ -64,6 +64,24 @@ describe('AutoEntryService · anticipo consumible de estaciones', () => {
     expect((create.mock.calls[0][0] as any).lines[0].account_code).toBe('1110');
   });
 
+  it('r6 P3-2: un anticipo por transferencia con cuenta bancaria debita la cuenta PUC de ESE banco (como los pagos)', async () => {
+    const { service, create } = build({ chart_account: { code: '111005', accepts_entries: true, is_active: true } });
+
+    await service.onServiceDepositReceived({ ...base, payment_method_type: 'bank_transfer', bank_account_id: 8 });
+
+    const [dr, cr] = (create.mock.calls[0][0] as any).lines;
+    expect(dr).toMatchObject({ account_code: '111005', debit_amount: 400000, credit_amount: 0 });
+    expect(cr).toMatchObject({ account_code: '2805', credit_amount: 400000 });
+  });
+
+  it('r6 P3-2: sin cuenta PUC contabilizable en ese banco cae al mapeo genérico service_deposit.bank', async () => {
+    const { service, create } = build({ chart_account: { code: '111005', accepts_entries: false, is_active: true } });
+
+    await service.onServiceDepositReceived({ ...base, payment_method_type: 'bank_transfer', bank_account_id: 8 });
+
+    expect((create.mock.calls[0][0] as any).lines[0].account_code).toBe('1110');
+  });
+
   it('el anticipo de una sesión se describe con la sesión', async () => {
     const { service, create } = build();
 
@@ -91,5 +109,28 @@ describe('AutoEntryService · anticipo consumible de estaciones', () => {
     await service.onServiceDepositRefunded({ ...base, payment_method_type: 'bank_transfer' });
 
     expect((create.mock.calls[0][0] as any).lines[1].account_code).toBe('1110');
+  });
+
+  it('P2-1: recibir por transferencia al banco X y devolver por transferencia pega a la cuenta PUC de X en ambos lados', async () => {
+    const bank = { chart_account: { code: '111005', accepts_entries: true, is_active: true } };
+    const { service, create } = build(bank);
+
+    await service.onServiceDepositReceived({ ...base, payment_method_type: 'bank_transfer', bank_account_id: 8 });
+    await service.onServiceDepositRefunded({ ...base, deposit_id: 52, payment_method_type: 'bank_transfer', bank_account_id: 8 });
+
+    const [recv, ref] = create.mock.calls.map((c) => c[0] as any);
+    expect(recv.lines[0]).toMatchObject({ account_code: '111005', debit_amount: 400000 });
+    expect(ref.lines[0]).toMatchObject({ account_code: '2805', debit_amount: 400000 });
+    expect(ref.lines[1]).toMatchObject({ account_code: '111005', debit_amount: 0, credit_amount: 400000 });
+  });
+
+  it('P2-1: sin cuenta bancaria (o sin PUC contabilizable) la devolución cae al mapeo genérico refund_bank', async () => {
+    const { service, create } = build();
+    await service.onServiceDepositRefunded({ ...base, payment_method_type: 'bank_transfer', bank_account_id: null });
+    expect((create.mock.calls[0][0] as any).lines[1].account_code).toBe('1110');
+
+    const noPuc = build({ chart_account: { code: '111005', accepts_entries: false, is_active: true } });
+    await noPuc.service.onServiceDepositRefunded({ ...base, payment_method_type: 'bank_transfer', bank_account_id: 8 });
+    expect((noPuc.create.mock.calls[0][0] as any).lines[1].account_code).toBe('1110');
   });
 });

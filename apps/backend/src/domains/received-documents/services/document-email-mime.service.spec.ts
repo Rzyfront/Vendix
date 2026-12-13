@@ -76,6 +76,13 @@ describe('DocumentEmailMimeService', () => {
       expect((await parse(bytes, new DocumentEmailMimeService({ part_bytes: 200, raw_bytes: bytes.length + 10 }))).parts).toHaveLength(0);
     }
   });
+  it('returns the reply thread ids (In-Reply-To first, then References) without <> (QUI-1198 P6)', async () => {
+    const result = await parse(raw('Gracias', 'In-Reply-To: <pedido-1@vendix.online>\r\nReferences: <inicio@x.co> <pedido-1@vendix.online>\r\n'));
+    expect(result.thread_message_ids).toEqual(['pedido-1@vendix.online', 'inicio@x.co']);
+  });
+  it('a mail that answers nothing has no thread ids', async () => {
+    expect((await parse(raw('Hola'))).thread_message_ids).toEqual([]);
+  });
   it('retains outer metadata only even when inner From is different', async () => {
     const result = await parse(multipart([{ bytes: fixture('invoice.eml') }]));
     expect(result.sender).toBe('outer@example.invalid');

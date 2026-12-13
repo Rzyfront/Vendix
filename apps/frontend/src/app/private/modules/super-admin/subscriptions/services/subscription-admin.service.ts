@@ -739,7 +739,13 @@ export class SubscriptionAdminService {
 export interface SubscriptionMetricsResponse {
   period: { preset: string; start: string; end: string };
   mrr: { value: string; monthly_avg: string; currency: string };
-  churn: { rate_pct: number; cancelled_count: number; active_at_start: number };
+  /** Headline = paid subscriptions only; `all` includes trials and $0 plans. */
+  churn: {
+    rate_pct: number;
+    cancelled_count: number;
+    active_at_start: number;
+    all?: { rate_pct: number; cancelled_count: number; active_at_start: number };
+  };
   arpu: { value: string; currency: string; active_subs: number };
   ltv: { value: string | null; currency: string };
   active_breakdown: {

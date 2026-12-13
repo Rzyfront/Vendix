@@ -24,6 +24,7 @@ import {
   validatePrintFormatDefinition,
   ajv,
   validateDefinitionV2,
+  withoutStoredLegacyErrors,
 } from '../ajv-instance';
 
 describe('AJV instance — PrintFormatDefinition v2', () => {
@@ -216,6 +217,12 @@ describe('AJV instance — PrintFormatDefinition v2', () => {
     );
   });
 
+  it('4b. a lone }} (CSS inside a <style>) is text, not an unbalanced tag (QUI-1199 r4 H1)', () => {
+    const def = JSON.parse(JSON.stringify(validDefinition));
+    def.custom_template = '<style>@media print{body{margin:0}}</style>{{ name }}';
+    expect(validatePrintFormatDefinition(def).valid).toBe(true);
+  });
+
   it('5. accepts a minimal v2 definition (only v + paper.format required)', () => {
     const minimal = {
       v: 2,
@@ -250,5 +257,85 @@ describe('AJV instance — PrintFormatDefinition v2', () => {
     expect(validateDefinitionV2({ v: 99, paper: { format: 'x' } })).toBe(
       false,
     );
+  });
+});
+/**
+ * QUI-1199 r6 H16 · Como dueño de tienda con un formato guardado antes de las
+ * reglas de ids y fuentes, quiero volver a guardarlo sin que me lo rechacen
+ * por un valor que ya tenía; un valor nuevo sí tiene que cumplirlas.
+ */
+describe('withoutStoredLegacyErrors (r6 H16)', () => {
+  const stored = {
+    v: 2,
+    paper: { format: 'letter' },
+    styles: { font_family: 'Gótica, serif' },
+    sections: [
+      { id: 'header', type: 'header', title: '', enabled: true, order: 0 },
+      { id: 'notas.v1', type: 'custom_text', title: '', enabled: true, order: 1 },
+    ],
+  };
+  const patternErrors = (definition: unknown) =>
+    validatePrintFormatDefinition(definition).errors.filter((e: any) => e.keyword === 'pattern');
+
+  it('the stored definition does break the newer patterns', () => {
+    expect(patternErrors(stored).map((e: any) => e.instancePath).sort()).toEqual([
+      '/sections/1/id',
+      '/styles/font_family',
+    ]);
+  });
+
+  it('values the stored definition already had do not block, even if the sections moved', () => {
+    const edited = { ...stored, sections: [stored.sections[1], { ...stored.sections[0], title: 'Hola' }] };
+    const result = validatePrintFormatDefinition(edited);
+    expect(withoutStoredLegacyErrors(result.errors, edited, stored)).toEqual([]);
+  });
+
+  it('a new value that breaks a pattern still blocks', () => {
+    const edited = { ...stored, styles: { font_family: 'Arial; color: red' } };
+    const result = validatePrintFormatDefinition(edited);
+    expect(withoutStoredLegacyErrors(result.errors, edited, stored)).toEqual([
+      expect.objectContaining({ keyword: 'pattern', instancePath: '/styles/font_family' }),
+    ]);
+  });
+
+  describe('r11 H12 · caps added after a definition was saved', () => {
+    const section = (i: number) => ({ id: `s${i}`, type: 'custom_text', title: '', enabled: true, order: i });
+    const withSections = (n: number) => ({ v: 2, paper: { format: 'letter' }, sections: Array.from({ length: n }, (_, i) => section(i)) });
+    const capErrors = (definition: unknown, baseline: unknown) =>
+      withoutStoredLegacyErrors(validatePrintFormatDefinition(definition).errors, definition, baseline).filter(
+        (e: any) => e.keyword === 'maxItems' || e.keyword === 'maxLength',
+      );
+
+    it('a stored list already over maxItems saves an unrelated change, or a shorter list', () => {
+      const saved = withSections(62);
+      expect(capErrors({ ...saved, styles: { font_size_base_pt: 11 } }, saved)).toEqual([]);
+      expect(capErrors(withSections(61), saved)).toEqual([]);
+    });
+
+    it('the list may not grow past what was stored, nor past the cap without a stored precedent', () => {
+      expect(capErrors(withSections(63), withSections(62))).toEqual([
+        expect.objectContaining({ keyword: 'maxItems', instancePath: '/sections' }),
+      ]);
+      expect(capErrors(withSections(61), withSections(10))).toEqual([
+        expect.objectContaining({ keyword: 'maxItems', instancePath: '/sections' }),
+      ]);
+    });
+
+    it('a stored text over maxLength saves while it does not grow', () => {
+      const saved = { v: 2, paper: { format: 'letter' }, sections: [], custom_template: 'x'.repeat(100_010) };
+      expect(capErrors({ ...saved, custom_template: 'y'.repeat(100_005) }, saved)).toEqual([]);
+      expect(capErrors({ ...saved, custom_template: 'y'.repeat(100_011) }, saved)).toEqual([
+        expect.objectContaining({ keyword: 'maxLength', instancePath: '/custom_template' }),
+      ]);
+    });
+  });
+
+  it('without a stored definition, or for other errors, nothing is dropped', () => {
+    const edited = { ...stored, paper: { format: 'letter', margin_top_mm: 60 } };
+    const result = validatePrintFormatDefinition(edited);
+    expect(withoutStoredLegacyErrors(result.errors, edited, null)).toEqual(result.errors);
+    expect(withoutStoredLegacyErrors(result.errors, edited, stored)).toEqual([
+      expect.objectContaining({ keyword: 'maximum', instancePath: '/paper/margin_top_mm' }),
+    ]);
   });
 });

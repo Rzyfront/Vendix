@@ -10,6 +10,7 @@ import {
   signal,
   viewChild,
   inject,
+  viewChildren,
 } from '@angular/core';
 import { IconComponent } from '../icon/icon.component';
 
@@ -29,15 +30,27 @@ export type ScrollableTabSize = 'xs' | 'sm' | 'md' | 'lg';
   styleUrls: ['./scrollable-tabs.component.scss'],
 })
 export class ScrollableTabsComponent implements AfterViewInit {
-  readonly tabs = input.required<ScrollableTab[]>();
+  readonly tabs = input.required<ReadonlyArray<ScrollableTab>>();
   readonly activeTab = input.required<string>();
   readonly size = input<ScrollableTabSize>('md');
   readonly ariaLabel = input<string>('Tabs');
+  /**
+   * Id of the panel the tabs control. When set, the strip follows the WAI-ARIA
+   * tabs pattern: `tablist` / `tab` roles, `aria-selected` / `aria-controls`,
+   * only the active tab in the Tab order, and arrows (wrapping), Home and End
+   * select and focus a tab. The panel takes `aria-labelledby` from
+   * `tabElementId(activeTab)`. Without it the strip behaves as before.
+   */
+  readonly panelId = input<string | null>(null);
+  /** `data-testid` of each tab: prefix + tab id (none when null). */
+  readonly tabTestIdPrefix = input<string | null>(null);
 
   readonly tabChange = output<string>();
 
   readonly scroll_container =
     viewChild.required<ElementRef<HTMLElement>>('scroll_container');
+
+  private readonly tab_buttons = viewChildren<ElementRef<HTMLButtonElement>>('tab_button');
 
   readonly show_left_arrow = signal(false);
   readonly show_right_arrow = signal(false);
@@ -95,6 +108,41 @@ export class ScrollableTabsComponent implements AfterViewInit {
 
   onTabClick(tab_id: string): void {
     this.tabChange.emit(tab_id);
+  }
+
+  /** Element id of a tab in tablist mode (`panelId` set). */
+  tabElementId(tab_id: string): string {
+    return `${this.panelId()}-tab-${tab_id}`;
+  }
+
+  /** Tablist mode only: arrows wrap around, Home / End jump to the ends. */
+  onKeydown(event: KeyboardEvent): void {
+    const tabs = this.tabs();
+    if (!this.panelId() || !tabs.length) return;
+    const current = Math.max(
+      0,
+      tabs.findIndex((tab) => tab.id === this.activeTab()),
+    );
+    let next: number;
+    switch (event.key) {
+      case 'ArrowRight':
+        next = (current + 1) % tabs.length;
+        break;
+      case 'ArrowLeft':
+        next = (current - 1 + tabs.length) % tabs.length;
+        break;
+      case 'Home':
+        next = 0;
+        break;
+      case 'End':
+        next = tabs.length - 1;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    this.tabChange.emit(tabs[next].id);
+    this.tab_buttons()[next]?.nativeElement.focus();
   }
 
   scrollLeft(): void {

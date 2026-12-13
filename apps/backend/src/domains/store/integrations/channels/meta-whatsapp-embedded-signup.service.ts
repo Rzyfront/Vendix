@@ -6,6 +6,7 @@ import {
   Logger,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -19,6 +20,12 @@ import {
   resolveMetaWhatsappPlatformConfig,
 } from './meta-whatsapp-platform-config.resolver';
 import { buildWhatsappDisconnectData } from './whatsapp-channel-disconnect';
+import {
+  NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  NOTIFICATION_FLOW_WHATSAPP_RESTORED,
+  type NotificationFlowWhatsappDegradedEvent,
+  type NotificationFlowWhatsappRestoredEvent,
+} from '../../notifications/flows/notification-flow-attention.events';
 
 interface MetaTokenResponse {
   access_token?: string;
@@ -77,6 +84,8 @@ export class MetaWhatsappEmbeddedSignupService {
     private readonly globalPrisma: GlobalPrismaService,
     private readonly configService: ConfigService,
     private readonly encryption: ChannelEncryptionService,
+    // QUI-1196: flows whose WhatsApp stops working go to «Requiere atención».
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async getReadiness() {
@@ -265,6 +274,16 @@ export class MetaWhatsappEmbeddedSignupService {
         },
       });
     }
+    if (data.status === 'connected') {
+      this.announceReconnected(store_id);
+    } else if (existing?.status === 'connected') {
+      // Reconnecting a working number failed its registration: it is offline
+      // for the customer flows now, as with `disconnectWhatsapp`.
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id,
+        reason: 'whatsapp_disconnected',
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
 
     return this.getWhatsappChannel();
   }
@@ -349,6 +368,21 @@ export class MetaWhatsappEmbeddedSignupService {
         metadata: { ...metadata, registration } as Prisma.InputJsonValue,
       },
     });
+    if (registration.status === 'registered' && existing.status !== 'connected') {
+      this.announceReconnected(this.requireStoreId());
+    }
+    // A failed retry that takes a connected number offline is a disconnection
+    // for the customer flows, like `disconnectWhatsapp`.
+    if (
+      registration.status !== 'registered' &&
+      existing.status === 'connected' &&
+      failedStatus === 'error'
+    ) {
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id: this.requireStoreId(),
+        reason: 'whatsapp_disconnected',
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
 
     return this.getWhatsappChannel();
   }
@@ -373,8 +407,26 @@ export class MetaWhatsappEmbeddedSignupService {
       },
       data: buildWhatsappDisconnectData(this.asRecord(existing.metadata)),
     });
+    if (existing.status === 'connected') {
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id: this.requireStoreId(),
+        reason: 'whatsapp_disconnected',
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
 
     return this.getWhatsappChannel();
+  }
+
+  /**
+   * QUI-1196 (D70): the number is connected again, so the customer flows
+   * marked «Requiere atención» for the disconnection send WhatsApp again on
+   * their own, as before the notice flows existed.
+   */
+  private announceReconnected(store_id: number): void {
+    this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
+      store_id,
+      reason: 'whatsapp_disconnected',
+    } satisfies NotificationFlowWhatsappRestoredEvent);
   }
 
   private requireStoreId(): number {

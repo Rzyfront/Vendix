@@ -150,6 +150,7 @@ export class DocumentExpiryService {
           expiryMessage(p.doc_type, fileName, validUntil, daysLeft),
           {
             kind: 'document_expiring',
+            flow_variant: 'document_expiry',
             file_id: p.file_id,
             valid_until: validUntil,
             days_left: daysLeft,

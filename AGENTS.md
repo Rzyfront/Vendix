@@ -22,6 +22,7 @@ Responde en el idioma del usuario.
 - Worktrees permitidos salvo que Rafael diga lo contrario en la tarea. Bórralos (`git worktree remove` + `prune`) en cuanto su trabajo quede commiteado o publicado, igual que los temporales, documentos de prueba y exports de un proceso.
 - Carga el skill cuya descripción coincida con el área (backend, frontend, prisma, DIAN, inventario…). Cualquier archivo de frontend → `vendix-zoneless-signals` (sus violaciones son bugs silenciosos). Patrón nuevo sin skill → sugiérelo en una línea al cerrar.
 - Alto riesgo (cargar su skill y marcarlo para RDD): migraciones y datos, DIAN y fiscal, dinero/pagos/suscripciones, auth y permisos, scoping por tenant.
+- **Panel principal (regla permanente de Rafael):** «Nunca poner indicadores/tarjetas invasivas o intrusivas en el panel principal (dashboard). Como máximo un banner de una línea (30-40 px) que enlace al módulo donde están los detalles». Detalle en `vendix-ui-ux`.
 - Cambio mínimo y en alcance; reutiliza patrones existentes; TypeScript sin `any` injustificado; no cambies comportamiento fuera del alcance; respeta los cambios ajenos del árbol.
 
 ## Tests y verificación

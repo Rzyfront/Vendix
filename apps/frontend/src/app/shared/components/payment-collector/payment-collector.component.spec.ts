@@ -982,6 +982,34 @@ describe('PaymentCollectorComponent — QUI-1159 abono inicial a crédito', () =
     expect(component.canSubmit()).toBeTrue();
   });
 
+  it('POS: el abono por transferencia admite una referencia opcional que viaja en los términos', () => {
+    openFreeCredit([multiCashMethod, multiTransferMethod]);
+    abono(40000, multiTransferMethod);
+
+    const input = (fixture.nativeElement as HTMLElement)
+      .querySelector<HTMLInputElement>('#credit-initial-reference');
+    expect(input).toBeTruthy();
+    expect(fixture.nativeElement.textContent).toContain('Referencia (opcional)');
+    // Optional: the plan is already usable without it.
+    expect(component.canSubmit()).toBeTrue();
+    expect(component.creditTerms()?.initialPaymentReference).toBeUndefined();
+
+    input!.value = '  TRX-12345 ';
+    input!.dispatchEvent(new Event('input'));
+    fixture.detectChanges();
+
+    expect(component.creditTerms()?.initialPaymentReference).toBe('TRX-12345');
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('POS: el abono en efectivo no pide referencia y no la envía', () => {
+    openFreeCredit([multiCashMethod, multiTransferMethod]);
+    abono(40000, multiCashMethod);
+
+    expect((fixture.nativeElement as HTMLElement).querySelector('#credit-initial-reference')).toBeNull();
+    expect(component.creditTerms()?.initialPaymentReference).toBeUndefined();
+  });
+
   it('transferencia con una sola cuenta: queda preseleccionada', () => {
     openFreeCredit([multiCashMethod, multiTransferMethod]);
 
@@ -1180,5 +1208,596 @@ describe('PaymentCollectorComponent — QUI-1160 venta sin nada que cobrar', () 
 
     expect(component.noChargeActive()).toBeFalse();
     expect(component.canSubmit()).toBeFalse();
+  });
+});
+
+describe('PaymentCollectorComponent — POS flat variant (S7/S10 cobro unificado)', () => {
+  let fixture: ComponentFixture<PaymentCollectorComponent>;
+  let component: PaymentCollectorComponent;
+
+  const posCard: PaymentMethod = { ...multiCardMethod, requiresReference: true };
+
+  const mount = (extra: Record<string, unknown> = {}) => {
+    fixture.componentRef.setInput('context', 'pos');
+    fixture.componentRef.setInput('layout', 'flat');
+    fixture.componentRef.setInput('variant', 'pos-flat');
+    fixture.componentRef.setInput('allowMultiTender', true);
+    fixture.componentRef.setInput('paymentMethods', [
+      multiCashMethod,
+      posCard,
+      multiTransferMethod,
+      multiWalletMethod,
+    ]);
+    for (const [k, v] of Object.entries(extra)) fixture.componentRef.setInput(k, v);
+    fixture.detectChanges();
+  };
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [PaymentCollectorComponent],
+      providers: [
+        provideHttpClient(),
+        { provide: CurrencyFormatService, useValue: buildMultiCurrencyMock() },
+        { provide: PaymentMethodsCatalogService, useValue: multiCatalogMock },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(PaymentCollectorComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('amount', 100000);
+  });
+
+  const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
+
+  it('S10: header has «Contado | Crédito» and «Pago único | Multimétodo» segmented controls', () => {
+    mount({ allowCredit: true });
+    const labels = Array.from(
+      (fixture.nativeElement as HTMLElement).querySelectorAll('.pf-seg-btn'),
+    ).map((b) => b.textContent?.trim());
+    expect(labels).toEqual(['Contado', 'Crédito', 'Pago único', 'Multimétodo']);
+    expect(text()).not.toContain('Varios métodos');
+  });
+
+  it('S10: both segmented controls share one nowrap row container', () => {
+    mount({ allowCredit: true });
+    const modes = (fixture.nativeElement as HTMLElement).querySelector('.pf-modes');
+    expect(modes?.querySelectorAll('.pf-seg').length).toBe(2);
+  });
+
+  it('S10: every enabled method is its own button in one row, with no «Más» menu', () => {
+    mount();
+    const buttons = (fixture.nativeElement as HTMLElement).querySelectorAll('.pf-mets .pf-met');
+    expect(buttons.length).toBe(component.allCards().length);
+    expect(buttons.length).toBe(4);
+    expect(text()).not.toMatch(/\bMás\b/);
+  });
+
+  // Rafael: «Transferencia Bancaria» se salía del botón. Ningún nombre, por
+  // largo que sea, desborda su botón; el nombre completo queda en el title.
+  for (const width of [360, 520, 760, 1100]) {
+    it(`a ${width}px ningún botón de método desborda con nombres largos`, () => {
+      const longName = 'Transferencia Bancaria Interbancaria Internacionalizada de Prueba';
+      const host = fixture.nativeElement as HTMLElement;
+      host.style.display = 'block';
+      host.style.width = `${width}px`;
+      mount({
+        paymentMethods: [
+          multiCashMethod,
+          posCard,
+          { ...multiTransferMethod, name: 'Transferencia Bancaria' },
+          { ...multiTransferMethod, id: '77', name: longName },
+          multiWalletMethod,
+        ],
+      });
+
+      const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.pf-mets .pf-met'));
+      expect(buttons.length).toBe(5);
+      for (const b of buttons) {
+        expect(b.scrollWidth).withContext(b.title).toBeLessThanOrEqual(b.clientWidth);
+        for (const label of Array.from(b.querySelectorAll<HTMLElement>('.pf-met-long, .pf-met-short'))) {
+          if (label.offsetParent === null) continue;
+          expect(label.getBoundingClientRect().right)
+            .withContext(`${b.title} · ${label.className}`)
+            .toBeLessThanOrEqual(b.getBoundingClientRect().right + 0.5);
+        }
+      }
+      expect(buttons.some((b) => b.title === longName)).toBeTrue();
+      if (width === 360) {
+        // Botón angosto: usa el nombre corto en vez de cortar el largo.
+        const transfer = buttons.find((b) => b.title === 'Transferencia Bancaria')!;
+        const visible = Array.from(transfer.querySelectorAll<HTMLElement>('.pf-met-long, .pf-met-short'))
+          .filter((l) => l.offsetParent !== null);
+        expect(visible.map((l) => l.textContent?.trim())).toEqual(['Transf.']);
+      }
+    });
+  }
+
+  it('S10: no quick-amount buttons in POS flat; non-POS flat keeps them', () => {
+    mount();
+    component.selectMethod(multiCashMethod, { advance: false });
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.quick-btn')).toBeNull();
+    expect(text()).not.toContain('Exacto');
+    expect(text()).toContain('Cambio a entregar');
+
+    // Regression: the classic flat layout in another context still shows them.
+    const other = TestBed.createComponent(PaymentCollectorComponent);
+    other.componentRef.setInput('amount', 100000);
+    other.componentRef.setInput('context', 'order');
+    other.componentRef.setInput('paymentMethods', [multiCashMethod]);
+    other.detectChanges();
+    other.componentInstance.selectMethod(multiCashMethod);
+    other.detectChanges();
+    expect((other.nativeElement as HTMLElement).querySelector('.quick-btn')).not.toBeNull();
+  });
+
+  it('S10: the single amount input is labelled «Recibido» for cash and «Monto» otherwise', () => {
+    mount();
+    component.selectMethod(multiCashMethod, { advance: false });
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.pf-label')?.textContent).toContain('Recibido');
+    component.selectMethod(posCard, { advance: false });
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.pf-label')?.textContent).toContain('Monto');
+  });
+
+  it('S10: the amount is prefilled with the total', () => {
+    mount();
+    component.selectMethod(posCard, { advance: false });
+    expect(component.cashReceivedControl.value).toBe(100000);
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('S10: the payment reference is optional in POS (card never blocks on it)', () => {
+    mount();
+    component.selectMethod(posCard, { advance: false });
+    expect(component.needsReference()).toBeTrue();
+    expect(component.referenceRequired()).toBeFalse();
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('regression: outside POS the reference is still required', () => {
+    fixture.componentRef.setInput('context', 'order');
+    fixture.componentRef.setInput('paymentMethods', [posCard]);
+    fixture.detectChanges();
+    component.selectMethod(posCard);
+    expect(component.referenceRequired()).toBeTrue();
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('S10/L12: a transfer needs its destination account; the hint names it', () => {
+    mount();
+    component.selectMethod(multiTransferMethod, { advance: false });
+    expect(component.canSubmit()).toBeFalse();
+    expect(component.bankAccountHint()).toBe('Elige la cuenta de destino de la transferencia');
+    const acc = component.bankAccounts()[0];
+    component.selectedBankAccountKey.set(acc.key);
+    component.selectedBankAccountId.set(acc.id);
+    expect(component.canSubmit()).toBeTrue();
+    expect(component.bankAccountHint()).toBeNull();
+  });
+
+  it('S10/L12: every transfer leg in multi needs its destination account', () => {
+    mount();
+    component.setMultiEnabled(true);
+    component.setLegAmount(0, 50000);
+    component.toggleLegMethod(multiTransferMethod);
+    fixture.detectChanges();
+    expect(component.legs().length).toBe(2);
+    expect(component.remaining()).toBe(0);
+    expect(component.canSubmit()).toBeFalse();
+    expect(component.bankAccountHint()).toBe('Elige la cuenta de destino de la transferencia');
+    component.setLegBankAccount(1, component.legBankAccounts(1)[0].key);
+    expect(component.canSubmit()).toBeTrue();
+  });
+
+  it('S10: in multi, tapping a method adds its leg prefilled with the remaining and tapping again removes it', () => {
+    mount();
+    component.setMultiEnabled(true);
+    component.setLegAmount(0, 30000);
+    component.toggleLegMethod(posCard);
+    expect(component.legs().length).toBe(2);
+    expect(component.legs()[1].amount).toBe(70000);
+    component.toggleLegMethod(posCard);
+    expect(component.legs().length).toBe(1);
+  });
+
+  it('S10: multi caps at 5 legs', () => {
+    const extra = (id: string, type: PaymentMethodType): PaymentMethod => ({
+      ...multiCardMethod, id, type, name: 'M' + id,
+    });
+    mount({
+      paymentMethods: [
+        multiCashMethod,
+        posCard,
+        multiTransferMethod,
+        extra('7', PaymentMethodType.VOUCHER),
+        extra('8', PaymentMethodType.PAYPAL),
+        extra('9', PaymentMethodType.PAYPAL),
+      ],
+    });
+    component.setMultiEnabled(true);
+    for (const m of component.allCards()) component.toggleLegMethod(m);
+    expect(component.legs().length).toBe(5);
+  });
+
+  it('S7: without allowPartial a payment below the total stays blocked', () => {
+    mount();
+    component.selectMethod(multiCashMethod, { advance: false });
+    component.cashReceivedControl.setValue(40000);
+    expect(component.isPartialPayment()).toBeFalse();
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('S7: with allowPartial, cash below the total is an abono (single leg, partial=true)', () => {
+    mount({ allowPartial: true });
+    component.selectMethod(multiCashMethod, { advance: false });
+    component.cashReceivedControl.setValue(40000);
+    fixture.detectChanges();
+    expect(component.isPartialPayment()).toBeTrue();
+    expect(component.canSubmit()).toBeTrue();
+    let emitted: PaymentSubmit | null = null;
+    component.submit.subscribe((s) => (emitted = s));
+    component.triggerSubmit();
+    expect(emitted).not.toBeNull();
+    const s = emitted as unknown as PaymentSubmit;
+    expect(s.partial).toBeTrue();
+    expect(s.paidAmount).toBe(40000);
+    expect(s.legs?.length).toBe(1);
+    expect(s.legs?.[0].amount).toBe(40000);
+  });
+
+  it('S7: a non-cash method may be partial but never above the total', () => {
+    mount({ allowPartial: true });
+    component.selectMethod(posCard, { advance: false });
+    component.cashReceivedControl.setValue(25000);
+    expect(component.isPartialPayment()).toBeTrue();
+    expect(component.canSubmit()).toBeTrue();
+    component.cashReceivedControl.setValue(120000);
+    expect(component.nonCashOverTotal()).toBeTrue();
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('S7: zero paid is never an abono', () => {
+    mount({ allowPartial: true });
+    component.selectMethod(multiCashMethod, { advance: false });
+    component.cashReceivedControl.setValue(0);
+    expect(component.isPartialPayment()).toBeFalse();
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('S7: multimétodo below the total is an abono; wallet legs are not partial-capable', () => {
+    mount({ allowPartial: true, customer: { id: 5 }, walletInfo: { balance: 90000 } });
+    component.setMultiEnabled(true);
+    component.setLegAmount(0, 30000);
+    component.toggleLegMethod(posCard);
+    component.setLegAmount(1, 20000);
+    expect(component.isPartialPayment()).toBeTrue();
+    expect(component.paidAmount()).toBe(50000);
+    expect(component.canSubmit()).toBeTrue();
+    component.setLegMethod(1, multiWalletMethod);
+    expect(component.canSubmit()).toBeFalse();
+  });
+
+  it('S7: credit mode is never an abono', () => {
+    mount({ allowPartial: true, allowCredit: true, customer: { id: 3 } });
+    component.setMode('credito');
+    expect(component.partialAllowed()).toBeFalse();
+    expect(component.isPartialPayment()).toBeFalse();
+  });
+
+  it('regression: exact-total contado still emits no partial flag', () => {
+    mount({ allowPartial: true });
+    component.selectMethod(multiCashMethod, { advance: false });
+    let emitted: PaymentSubmit | null = null;
+    component.submit.subscribe((s) => (emitted = s));
+    component.triggerSubmit();
+    const s = emitted as unknown as PaymentSubmit;
+    expect(s.partial).toBeUndefined();
+    expect(s.amount).toBe(100000);
+    expect(s.legs).toBeUndefined();
+  });
+
+  describe('Propina en un chip compacto (Rafael 15:41)', () => {
+    const suggestedPolicy = { manualEnabled: true, suggested: { type: 'percentage' as const, value: 10 } };
+    const host = () => fixture.nativeElement as HTMLElement;
+    const chip = () => host().querySelector<HTMLElement>('[data-testid="pos-tip-chip"]');
+    const check = () => chip()!.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    const editBtn = () => chip()!.querySelector<HTMLButtonElement>('.pf-tip-chip-btn');
+    const removeBtn = () => chip()!.querySelector<HTMLButtonElement>('[aria-label="Quitar propina"]');
+    const tipInput = () => host().querySelector<HTMLInputElement>('[aria-label="Monto o porcentaje de propina"]');
+    const capture = () => {
+      let emitted: PaymentSubmit | null = null;
+      component.submit.subscribe((v) => (emitted = v));
+      return () => emitted as unknown as PaymentSubmit;
+    };
+    const mountWide = (extra: Record<string, unknown>) => {
+      host().style.display = 'block';
+      host().style.width = '900px';
+      mount(extra);
+    };
+
+    it('el encabezado del pago ya no tiene el botón «Propina»', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      const head = host().querySelector('.pf-head')!;
+      expect(head.querySelector('.pf-tip')).toBeNull();
+      expect(head.textContent).not.toContain('Propina');
+    });
+
+    it('con sugerida es un solo chip de 40 a 60 px: casilla con % y monto, «Otro monto»', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+
+      expect(host().querySelectorAll('[data-testid="pos-tip-chip"]').length).toBe(1);
+      expect(chip()!.matches('section.pc-card.pc-tip-card')).toBeTrue();
+      expect(chip()!.textContent).toContain('Incluir propina');
+      expect(chip()!.textContent).toContain('10 %');
+      expect(check()!.checked).toBeFalse();
+      expect(editBtn()!.textContent).toContain('Otro monto');
+      expect(removeBtn()).toBeNull();
+      const h = chip()!.getBoundingClientRect().height;
+      expect(h).toBeGreaterThanOrEqual(40);
+      expect(h).toBeLessThanOrEqual(60);
+    });
+
+    it('incluida directo: la casilla suma la sugerida al total y al cobro, sin abrir el editor', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      component.selectMethod(multiCashMethod, { advance: false });
+      check()!.click();
+      fixture.detectChanges();
+
+      expect(component.tipAmount()).toBe(10000);
+      expect(component.effectiveTotal()).toBe(110000);
+      expect(tipInput()).toBeNull();
+      expect(removeBtn()).not.toBeNull();
+      const h = chip()!.getBoundingClientRect().height;
+      expect(h).toBeLessThanOrEqual(60);
+
+      const emitted = capture();
+      component.cashReceivedControl.setValue(110000);
+      component.triggerSubmit();
+      expect(emitted().tip).toBe(10000);
+      expect(emitted().tipFromSuggested).toBeTrue();
+    });
+
+    it('otro monto: se edita en línea, Enter lo confirma y cierra; desmarca la sugerida', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      component.selectMethod(multiCashMethod, { advance: false });
+      check()!.click();
+      fixture.detectChanges();
+
+      editBtn()!.click();
+      fixture.detectChanges();
+      expect(tipInput()).not.toBeNull();
+      component.setTipType('fixed');
+      component.tipControl.setValue(7000);
+      fixture.detectChanges();
+      tipInput()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      fixture.detectChanges();
+
+      expect(tipInput()).toBeNull();
+      expect(check()!.checked).toBeFalse();
+      expect(editBtn()!.textContent).toContain('Otro monto · ');
+      expect(editBtn()!.classList).toContain('is-on');
+      expect(component.effectiveTotal()).toBe(107000);
+      expect(chip()!.getBoundingClientRect().height).toBeLessThanOrEqual(60);
+
+      const emitted = capture();
+      component.cashReceivedControl.setValue(107000);
+      component.triggerSubmit();
+      expect(emitted().tip).toBe(7000);
+      expect(emitted().tipFromSuggested).toBeUndefined();
+    });
+
+    it('quitar: la propina vuelve a cero y el cobro sale sin propina', () => {
+      mountWide({ tipPolicy: suggestedPolicy, tipBase: 100000 });
+      component.selectMethod(multiCashMethod, { advance: false });
+      check()!.click();
+      fixture.detectChanges();
+      expect(component.effectiveTotal()).toBe(110000);
+
+      removeBtn()!.click();
+      fixture.detectChanges();
+
+      expect(component.tipAmount()).toBe(0);
+      expect(component.effectiveTotal()).toBe(100000);
+      expect(check()!.checked).toBeFalse();
+      expect(removeBtn()).toBeNull();
+      const emitted = capture();
+      component.cashReceivedControl.setValue(100000);
+      component.triggerSubmit();
+      expect(emitted().tip).toBeUndefined();
+      expect(emitted().amount).toBe(100000);
+    });
+
+    it('sin sugerida: «Agregar propina» abre el editor y el % se calcula sobre la base', () => {
+      mountWide({ tipPolicy: { manualEnabled: true, suggested: null }, tipBase: 100000 });
+
+      expect(chip()).not.toBeNull();
+      expect(check()).toBeNull();
+      expect(editBtn()!.textContent).toContain('Agregar propina');
+      editBtn()!.click();
+      fixture.detectChanges();
+      host().querySelectorAll<HTMLButtonElement>('.pf-tip-edit .pc-tip-mode-btn')[1].click();
+      component.tipControl.setValue(10);
+      fixture.detectChanges();
+      expect(component.tipAmount()).toBe(10000);
+
+      host().querySelector<HTMLButtonElement>('.pf-tip-done')!.click();
+      fixture.detectChanges();
+      expect(tipInput()).toBeNull();
+      expect(editBtn()!.textContent).toContain('Propina · ');
+    });
+
+    it('un porcentaje inválido no cierra el editor', () => {
+      mountWide({ tipPolicy: { manualEnabled: true, suggested: null }, tipBase: 100000 });
+      editBtn()!.click();
+      fixture.detectChanges();
+      component.setTipType('percentage');
+      component.tipControl.setValue(150);
+      fixture.detectChanges();
+
+      expect(host().querySelector<HTMLButtonElement>('.pf-tip-done')!.disabled).toBeTrue();
+      component.confirmTipEdit();
+      fixture.detectChanges();
+      expect(tipInput()).not.toBeNull();
+      expect(host().textContent).toContain('El porcentaje de propina debe estar entre 0 y 100.');
+    });
+
+    it('fuera del POS (órdenes, mesas) la tarjeta de propina sigue igual', () => {
+      mountWide({ variant: 'default', tipPolicy: suggestedPolicy, tipBase: 100000 });
+      expect(chip()).toBeNull();
+      const card = host().querySelector('section.pc-tip-card')!;
+      expect(card.querySelector('.pc-tip-check-title')?.textContent).toContain('Pago incluye propina');
+      expect(card.querySelector('.pc-tip-toggle')?.textContent).toContain('Otro monto');
+    });
+
+    it('solo sugerida (sin propina manual): casilla sin «Otro monto»', () => {
+      mountWide({ tipPolicy: { manualEnabled: false, suggested: { type: 'fixed' as const, value: 5000 } }, tipBase: 100000 });
+      expect(check()).not.toBeNull();
+      expect(editBtn()).toBeNull();
+      check()!.click();
+      fixture.detectChanges();
+      expect(component.tipAmount()).toBe(5000);
+    });
+  });
+
+  describe('R6 · referencia opcional en Datáfono', () => {
+    const datafono: PaymentMethod = {
+      id: '9', type: PaymentMethodType.VOUCHER, name: 'Datáfono', icon: 'credit-card', enabled: true,
+      requiresReference: false,
+    };
+
+    it('al elegir Datáfono pide «Referencia (opcional)» y cobra sin ella', () => {
+      mount({ paymentMethods: [multiCashMethod, datafono] });
+      component.selectMethod(datafono, { advance: false });
+      fixture.detectChanges();
+
+      const ref = (fixture.nativeElement as HTMLElement)
+        .querySelector<HTMLInputElement>('.pf-pay input[aria-label="Referencia (opcional)"]');
+      expect(ref).not.toBeNull();
+      expect(component.canSubmit()).toBeTrue();
+      let emitted: PaymentSubmit | null = null;
+      component.submit.subscribe((v) => (emitted = v));
+      component.triggerSubmit();
+      expect((emitted as unknown as PaymentSubmit).reference).toBeUndefined();
+    });
+
+    it('la referencia escrita viaja en el pago', () => {
+      mount({ paymentMethods: [multiCashMethod, datafono] });
+      component.selectMethod(datafono, { advance: false });
+      component.referenceControl.setValue(' 123456 ');
+      let emitted: PaymentSubmit | null = null;
+      component.submit.subscribe((v) => (emitted = v));
+      component.triggerSubmit();
+      expect((emitted as unknown as PaymentSubmit).reference).toBe('123456');
+    });
+
+    it('fuera del POS la referencia de Datáfono tampoco es obligatoria y su rótulo lo dice', () => {
+      fixture.componentRef.setInput('context', 'order');
+      fixture.componentRef.setInput('paymentMethods', [datafono]);
+      fixture.detectChanges();
+      component.selectMethod(datafono, { advance: false });
+      fixture.detectChanges();
+
+      expect(component.needsReference()).toBeTrue();
+      expect(component.referenceRequired()).toBeFalse();
+      expect(component.referenceLabel()).toContain('(opcional)');
+    });
+
+    it('fuera del POS una referencia obligatoria (tarjeta) no se rotula opcional', () => {
+      fixture.componentRef.setInput('context', 'order');
+      fixture.componentRef.setInput('paymentMethods', [posCard]);
+      fixture.detectChanges();
+      component.selectMethod(posCard, { advance: false });
+      fixture.detectChanges();
+
+      expect(component.referenceRequired()).toBeTrue();
+      expect(component.referenceLabel()).not.toContain('(opcional)');
+    });
+
+    it('multipago: el tramo de Datáfono pide la referencia opcional y cobra sin ella', () => {
+      fixture.componentRef.setInput('context', 'order');
+      fixture.componentRef.setInput('amount', 100000);
+      fixture.componentRef.setInput('allowMultiTender', true);
+      fixture.componentRef.setInput('paymentMethods', [multiCashMethod, datafono]);
+      fixture.detectChanges();
+      component.setMultiEnabled(true);
+      component.setLegAmount(0, 40000);
+      component.addLeg();
+      component.setLegMethod(1, datafono);
+      component.setLegAmount(1, 60000);
+      fixture.detectChanges();
+
+      expect(component.legs().length).toBe(2);
+      const leg = component.legs()[1];
+      expect(leg.methodType).toBe(PaymentMethodType.VOUCHER);
+      expect(component.legNeedsReference(leg)).toBeTrue();
+      expect(component.legReferenceLabel(leg)).toContain('(opcional)');
+      // The empty Datáfono reference never blocks its leg.
+      expect(component['isLegValid'](leg)).toBeTrue();
+    });
+  });
+
+  it('L14: the touch keypad is off by default in POS flat', () => {
+    mount();
+    component.selectMethod(multiCashMethod, { advance: false });
+    fixture.detectChanges();
+    // The step passes showKeypad=false unless the store enables it.
+    fixture.componentRef.setInput('showKeypad', false);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.pf-keypad')).toBeNull();
+    fixture.componentRef.setInput('showKeypad', true);
+    fixture.detectChanges();
+    expect((fixture.nativeElement as HTMLElement).querySelector('.pf-keypad')).not.toBeNull();
+  });
+});
+
+describe('PaymentCreditFieldsComponent — número de cuotas (L-cuotas)', () => {
+  let fixture: ComponentFixture<PaymentCreditFieldsComponent>;
+  let component: PaymentCreditFieldsComponent;
+
+  beforeEach(async () => {
+    await TestBed.configureTestingModule({
+      imports: [PaymentCreditFieldsComponent],
+      providers: [
+        provideHttpClient(),
+        { provide: CurrencyFormatService, useValue: buildMultiCurrencyMock() },
+      ],
+    }).compileComponents();
+    fixture = TestBed.createComponent(PaymentCreditFieldsComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('financeBase', 120000);
+    fixture.detectChanges();
+  });
+
+  const input = () =>
+    (fixture.nativeElement as HTMLElement).querySelector<HTMLInputElement>('input[aria-label="Número de cuotas"]')!;
+
+  it('is a numeric input where any number can be typed', () => {
+    expect(input().type).toBe('number');
+    expect(input().min).toBe('1');
+    expect(input().max).toBe('60');
+    component.onNumInstallments('18');
+    fixture.detectChanges();
+    expect(component.numInstallmentsError()).toBeNull();
+    expect(component.terms()?.numInstallments).toBe(18);
+  });
+
+  it('shows an inline message instead of clamping above the backend cap (60)', () => {
+    component.onNumInstallments('61');
+    fixture.detectChanges();
+    expect(component.numInstallments()).toBe(61);
+    expect(component.terms()).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).textContent).toContain('El máximo es 60 cuotas');
+  });
+
+  it('rejects 0 and decimals with a message, and keeps the schedule live for valid counts', () => {
+    component.onNumInstallments('0');
+    fixture.detectChanges();
+    expect(component.numInstallmentsError()).toContain('mínimo 1');
+    component.onNumInstallments('2.5');
+    expect(component.numInstallmentsError()).not.toBeNull();
+    component.onNumInstallments('4');
+    fixture.detectChanges();
+    expect(component.terms()?.numInstallments).toBe(4);
   });
 });

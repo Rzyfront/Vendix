@@ -184,6 +184,7 @@ export const CAMPAIGN_RECIPIENT_STATUSES = [
   'sent',
   'delivered',
   'read',
+  'bounced',
   'failed',
 ] as const;
 

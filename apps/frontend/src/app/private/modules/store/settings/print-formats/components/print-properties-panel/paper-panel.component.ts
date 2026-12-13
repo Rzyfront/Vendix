@@ -1,6 +1,7 @@
 import { Component, computed, inject, input, output, signal } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import {
   PrintFormatDefinition,
   PrintPaperFormat,
@@ -10,7 +11,13 @@ import { PAPER_GEOMETRY } from '../../../../../../../core/lib/page-geometry';
 import { resolvePrintGeometry } from '../../../../../../../core/lib/print-geometry';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
+import { SelectorComponent, type SelectorOption } from '../../../../../../../shared/components/selector/selector.component';
 import { DocumentPrintService } from '../../../../../../../shared/services/print/document-print.service';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import {
+  isPaperAutoPrintOn,
+  requiresPosAutoEmit,
+} from '../../../../../../../shared/services/print/pos-auto-print-policy';
 import {
   CALIBRATION_MAX_PRINTABLE_MM,
   CalibrationRollFormat,
@@ -30,6 +37,16 @@ const PRINTABLE_OPTIONS: Record<string, readonly { mm: number; label: string }[]
   ],
 };
 
+/** Sentence case, no abbreviations. */
+const PAPER_FORMAT_OPTIONS: SelectorOption[] = [
+  { value: 'thermal_80', label: 'Rollo térmico de 80 mm (POS estándar)' },
+  { value: 'thermal_58', label: 'Rollo térmico de 58 mm (POS compacto)' },
+  { value: 'letter', label: 'Carta (8,5 x 11 pulgadas)' },
+  { value: 'half_letter', label: 'Media carta (5,5 x 8,5 pulgadas)' },
+  { value: 'a4', label: 'A4 (210 x 297 mm)' },
+  { value: 'custom', label: 'Personalizado (en mm)' },
+];
+
 /** Cast helper — PAPER_GEOMETRY is keyed by a closed set, but the
  *  editor dropdown also exposes `custom`. Unknown keys fall through to
  *  the defaults below. */
@@ -48,32 +65,24 @@ function lookupGeometry(format: PrintPaperFormat) {
 @Component({
   selector: 'app-print-paper-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent, ButtonComponent],
+  imports: [CommonModule, FormsModule, RouterLink, IconComponent, ButtonComponent, SelectorComponent],
   template: `
     <section class="vendix-subpanel">
       <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary mb-2">
-        Papel y Formato
+        Papel y formato
       </h4>
 
       <div class="space-y-3">
         <!-- Format -->
         <div>
-          <label class="block text-[11px] font-medium text-text-secondary mb-1">
-            Formato de Papel
-          </label>
-          <select
-            [ngModel]="paper().format"
-            (ngModelChange)="setFormat($event)"
-            class="w-full px-3 py-2 bg-surface-secondary border border-border rounded-lg text-xs text-text-primary focus:border-primary-500 focus:outline-none"
-          >
-            <option value="thermal_80">Rollo Térmico 80mm (POS Estándar)</option>
-            <option value="thermal_58">Rollo Térmico 58mm (POS Compacto)</option>
-            <option value="letter">Carta (8.5" x 11")</option>
-            <option value="half_letter">Media Carta (5.5" x 8.5")</option>
-            <option value="a4">A4 (210mm x 297mm)</option>
-            <option value="custom">Personalizado (mm)</option>
-          </select>
-          <p class="text-[10px] text-text-tertiary mt-1">
+          <app-selector
+            label="Formato de papel"
+            [options]="paperFormatOptions"
+            [value]="paper().format"
+            size="sm"
+            (valueChange)="onFormatChange($event)"
+          />
+          <p class="text-xs text-text-tertiary mt-1">
             {{ geometryHint() }}
           </p>
         </div>
@@ -82,7 +91,7 @@ function lookupGeometry(format: PrintPaperFormat) {
         @if (paper().format === 'custom') {
           <div class="grid grid-cols-2 gap-2">
             <label class="block">
-              <span class="text-[10px] text-text-tertiary">Ancho (mm)</span>
+              <span class="text-xs text-text-tertiary">Ancho (mm)</span>
               <input
                 type="number"
                 min="58"
@@ -93,7 +102,7 @@ function lookupGeometry(format: PrintPaperFormat) {
               />
             </label>
             <label class="block">
-              <span class="text-[10px] text-text-tertiary">Alto (mm)</span>
+              <span class="text-xs text-text-tertiary">Alto (mm)</span>
               <input
                 type="number"
                 min="50"
@@ -109,23 +118,15 @@ function lookupGeometry(format: PrintPaperFormat) {
         <!-- Ancho imprimible (solo rollo) -->
         @if (printableOptions().length) {
           <div>
-            <label
-              for="print-format-printable-width"
-              class="block text-[11px] font-medium text-text-secondary mb-1"
-            >
-              Ancho imprimible de la impresora
-            </label>
-            <select
+            <app-selector
               id="print-format-printable-width"
-              [ngModel]="selectedPrintableMm()"
-              (ngModelChange)="setPrintableWidth($event)"
-              class="w-full px-3 py-2 bg-surface-secondary border border-border rounded-lg text-xs text-text-primary focus:border-primary-500 focus:outline-none"
-            >
-              @for (opt of printableOptions(); track opt.mm) {
-                <option [ngValue]="opt.mm">{{ opt.label }}</option>
-              }
-            </select>
-            <p class="text-[10px] text-text-tertiary mt-1">
+              label="Ancho imprimible de la impresora"
+              [options]="printableSelectOptions()"
+              [value]="selectedPrintableMm()"
+              size="sm"
+              (valueChange)="onPrintableWidthChange($event)"
+            />
+            <p class="text-xs text-text-tertiary mt-1">
               Es lo que el cabezal imprime de verdad; el papel de {{ geometry().paper_width_mm }} mm
               deja una franja sin imprimir a cada lado.
             </p>
@@ -140,7 +141,7 @@ function lookupGeometry(format: PrintPaperFormat) {
                 Imprimir ticket de calibración
               </app-button>
               @if (calibrationError(); as err) {
-                <p class="flex items-center gap-1 text-[10px] text-text-secondary mt-1" role="alert">
+                <p class="flex items-center gap-1 text-xs text-text-secondary mt-1" role="alert">
                   <app-icon name="alert-circle" [size]="12"></app-icon>
                   {{ err }}
                 </p>
@@ -152,20 +153,20 @@ function lookupGeometry(format: PrintPaperFormat) {
         <!-- Margins -->
         <div>
           <div class="flex items-center justify-between mb-1">
-            <label class="block text-[11px] font-medium text-text-secondary">
+            <label class="block text-xs font-medium text-text-secondary">
               Márgenes (mm)
             </label>
             <button
               type="button"
               (click)="resetMargins()"
-              class="text-[10px] text-primary-500 hover:text-primary-400 underline transition"
+              class="text-xs text-primary-500 hover:text-primary-400 underline transition"
             >
               restablecer
             </button>
           </div>
           <div class="grid grid-cols-2 gap-2">
             <label class="block">
-              <span class="text-[10px] text-text-tertiary">Superior</span>
+              <span class="text-xs text-text-tertiary">Superior</span>
               <input
                 type="number"
                 [attr.min]="minMarginMm()"
@@ -177,7 +178,7 @@ function lookupGeometry(format: PrintPaperFormat) {
             </label>
             @if (isRoll()) {
               <div class="block">
-                <span class="text-[10px] text-text-tertiary">Margen lateral efectivo</span>
+                <span class="text-xs text-text-tertiary">Margen lateral efectivo</span>
                 <div
                   class="w-full px-2 py-1 bg-surface-secondary border border-border rounded text-xs text-text-secondary"
                   aria-readonly="true"
@@ -187,7 +188,7 @@ function lookupGeometry(format: PrintPaperFormat) {
               </div>
             } @else {
               <label class="block">
-                <span class="text-[10px] text-text-tertiary">Derecho</span>
+                <span class="text-xs text-text-tertiary">Derecho</span>
                 <input
                   type="number"
                   [attr.min]="minMarginMm()"
@@ -199,7 +200,7 @@ function lookupGeometry(format: PrintPaperFormat) {
               </label>
             }
             <label class="block">
-              <span class="text-[10px] text-text-tertiary">Inferior</span>
+              <span class="text-xs text-text-tertiary">Inferior</span>
               <input
                 type="number"
                 [attr.min]="minMarginMm()"
@@ -211,7 +212,7 @@ function lookupGeometry(format: PrintPaperFormat) {
             </label>
             @if (!isRoll()) {
               <label class="block">
-                <span class="text-[10px] text-text-tertiary">Izquierdo</span>
+                <span class="text-xs text-text-tertiary">Izquierdo</span>
                 <input
                   type="number"
                   [attr.min]="minMarginMm()"
@@ -224,19 +225,19 @@ function lookupGeometry(format: PrintPaperFormat) {
             }
           </div>
           @if (isRoll()) {
-            <p class="text-[10px] text-text-tertiary mt-1">
+            <p class="text-xs text-text-tertiary mt-1">
               Mínimo {{ minLateralMm() }} mm a cada lado por el ancho imprimible
               ({{ geometry().printable_width_mm }} mm).
             </p>
           } @else {
-            <p class="text-[10px] text-text-tertiary mt-1">Mínimo 5 mm por lado.</p>
+            <p class="text-xs text-text-tertiary mt-1">Mínimo 5 mm por lado.</p>
           }
         </div>
 
         <!-- Orientation -->
         @if (!isRoll()) {
           <div>
-            <label class="block text-[11px] font-medium text-text-secondary mb-1">
+            <label class="block text-xs font-medium text-text-secondary mb-1">
               Orientación
             </label>
             <div class="flex items-center bg-surface-secondary rounded-lg border border-border p-0.5">
@@ -266,7 +267,7 @@ function lookupGeometry(format: PrintPaperFormat) {
 
         <!-- Copies -->
         <div>
-          <label class="block text-[11px] font-medium text-text-secondary mb-1">
+          <label class="block text-xs font-medium text-text-secondary mb-1">
             Copias por impresión
           </label>
           <div class="flex items-center gap-2">
@@ -282,27 +283,36 @@ function lookupGeometry(format: PrintPaperFormat) {
               (ngModelChange)="setCopies($event)"
               class="w-20 px-2 py-1 bg-surface-secondary border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none"
             />
-            <span class="text-[10px] text-text-tertiary">0–10 (0 = default 1)</span>
+            <span class="text-xs text-text-tertiary">0–10 (0 = default 1)</span>
           </div>
         </div>
 
-        <!-- Auto-impresión -->
+        <!-- Impresión automática -->
         <div class="pt-2 border-t border-border/50">
           <div class="flex items-center justify-between">
             <div>
-              <label class="block text-[11px] font-medium text-text-primary">
-                Auto-impresión
+              <label class="block text-xs font-medium text-text-primary">
+                Impresión automática
               </label>
-              <p class="text-[10px] text-text-tertiary">
+              <p class="text-xs text-text-tertiary">
                 {{ autoPrintDescription() }}
               </p>
+              @if (autoPrintBlockedByAutoEmit()) {
+                <p class="text-xs text-warning-600 mt-1" data-testid="auto-print-needs-auto-emit">
+                  Activa primero la emisión automática en mostrador:
+                  <a
+                    routerLink="/admin/settings/general/facturacion"
+                    class="underline font-medium"
+                  >Configuración → General → Facturación</a>.
+                </p>
+              }
             </div>
             <input
               id="print-format-auto-print"
               type="checkbox"
-              [disabled]="!supportsAutoPrint()"
+              [disabled]="!supportsAutoPrint() || autoPrintBlockedByAutoEmit()"
               [attr.aria-label]="autoPrintDescription()"
-              [ngModel]="paper().auto_print !== false"
+              [ngModel]="autoPrintChecked()"
               (ngModelChange)="setAutoPrint($event)"
               class="w-4 h-4 rounded text-primary-600 bg-surface-secondary border-border focus:ring-primary-500 cursor-pointer"
             />
@@ -321,20 +331,20 @@ function lookupGeometry(format: PrintPaperFormat) {
                 />
                 <label
                   for="print-format-auto-print-after-pos-sale"
-                  class="text-[11px] font-medium text-text-primary"
+                  class="text-xs font-medium text-text-primary"
                 >
                   Imprimir después de cada venta POS pagada
                 </label>
               </div>
               <p
                 id="print-format-auto-print-after-pos-sale-description"
-                class="pl-6 text-[10px] text-text-tertiary"
+                class="pl-6 text-xs text-text-tertiary"
               >
                 Incluye mostrador, recogida, domicilios y mesas. Requiere pago completo; no imprime abonos ni pagos pendientes.
               </p>
               <p
                 id="print-format-auto-print-after-pos-sale-note"
-                class="pl-6 text-[10px] text-text-tertiary"
+                class="pl-6 text-xs text-text-tertiary"
               >
                 Desactivarla conserva el flujo habitual de despacho y no cambia la impresión postventa.
               </p>
@@ -364,6 +374,27 @@ export class PrintPaperPanelComponent {
   readonly definitionChanged = output<PrintFormatDefinition>();
 
   private readonly printService = inject(DocumentPrintService);
+  private readonly storeSettings = inject(StoreSettingsFacade);
+
+  /**
+   * R6.2: la FE POS no puede imprimirse sola si no se emite sola. Con la
+   * emisión automática en mostrador apagada el checkbox queda deshabilitado y
+   * apagado (también lo rechaza el backend al guardar).
+   */
+  readonly autoPrintBlockedByAutoEmit = computed(() => {
+    if (!requiresPosAutoEmit(this.formatType())) return false;
+    const settings = this.storeSettings.settings() as
+      | { invoicing?: { pos?: { auto_emit?: boolean } } }
+      | null;
+    return settings?.invoicing?.pos?.auto_emit !== true;
+  });
+
+  /** Lo que el checkbox muestra: ausente = apagado en ticket/FE POS (R5). */
+  readonly autoPrintChecked = computed(
+    () =>
+      !this.autoPrintBlockedByAutoEmit() &&
+      isPaperAutoPrintOn(this.formatType(), this.definition().paper?.auto_print),
+  );
 
   /** Geometría efectiva (kernel) del borrador: única fuente de mínimos. */
   readonly geometry = computed(() => resolvePrintGeometry(this.definition().paper));
@@ -386,6 +417,10 @@ export class PrintPaperPanelComponent {
       : [...base, { mm: g.printable_width_mm, label: `${g.printable_width_mm} mm (personalizado)` }];
   });
   readonly selectedPrintableMm = computed(() => this.geometry().printable_width_mm);
+  readonly printableSelectOptions = computed<SelectorOption[]>(() =>
+    this.printableOptions().map((option) => ({ value: option.mm, label: option.label })),
+  );
+  readonly paperFormatOptions: SelectorOption[] = PAPER_FORMAT_OPTIONS;
 
   readonly isCalibrating = signal(false);
   readonly calibrationError = signal<string | null>(null);
@@ -429,6 +464,17 @@ export class PrintPaperPanelComponent {
 
   emit(next: PrintFormatDefinition): void {
     this.definitionChanged.emit(next);
+  }
+
+  /** Typed bridge from the selector (no `$any`): only a listed paper is applied. */
+  onFormatChange(value: string | number | null): void {
+    const option = this.paperFormatOptions.find((o) => o.value === value);
+    if (option) this.setFormat(option.value as PrintPaperFormat);
+  }
+
+  onPrintableWidthChange(value: string | number | null): void {
+    if (value === null || value === '') return;
+    this.setPrintableWidth(Number(value));
   }
 
   setFormat(format: PrintPaperFormat): void {
@@ -539,6 +585,7 @@ export class PrintPaperPanelComponent {
         body: buildCalibrationBodyHtml(format),
         title: 'Ticket de calibración',
         trigger: 'explicit',
+        sandbox: true,
         overrides: {
           format,
           printableWidthMm: CALIBRATION_MAX_PRINTABLE_MM[format],
@@ -571,6 +618,7 @@ export class PrintPaperPanelComponent {
 
   setAutoPrint(auto_print: boolean): void {
     if (!this.supportsAutoPrint()) return;
+    if (auto_print && this.autoPrintBlockedByAutoEmit()) return;
     const paper: PrintFormatDefinition['paper'] = {
       ...this.paper(),
       auto_print,

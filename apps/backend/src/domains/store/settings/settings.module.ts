@@ -21,6 +21,7 @@ import { RutScannerService } from './rut-scanner.service';
 import { RutScanHandlerRegistrar } from './rut-scan-handler.registrar';
 import { ResponseService } from '@common/responses/response.service';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { TemplatesCoreModule } from '../templates/core/templates-core.module';
 import { AuditModule } from '../../../common/audit/audit.module';
 import { EmailModule } from '../../../email/email.module';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
@@ -37,6 +38,7 @@ import { CashRegistersModule } from '../cash-registers/cash-registers.module';
     AuditModule,
     EmailModule,
     TemplateFlowsModule,
+    TemplatesCoreModule,
     StoreRolesModule,
     forwardRef(() => CashRegistersModule),
   ],
@@ -60,6 +62,7 @@ import { CashRegistersModule } from '../cash-registers/cash-registers.module';
   ],
   exports: [
     SettingsService,
+    EmailTemplateLibraryService,
     FiscalStatusService,
     ScheduleValidationService,
     SettingsMigratorService,

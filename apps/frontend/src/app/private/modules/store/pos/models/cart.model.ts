@@ -4,6 +4,7 @@ import { PosCustomer } from '../models/customer.model';
 import type { PosShippingMethod } from './shipping.model';
 import { WithholdingLine } from '../../withholding-tax/interfaces/withholding.interface';
 import type { OptionDeltaParts } from '../../../../../shared/utils/option-pricing.util';
+import type { DepositPaymentInput } from '../../reservations/components/service-stations/service-stations.service';
 
 /** QUI-999 — destination the cashier can pick on a choosable line. */
 export type FulfillmentChoice = 'stock' | 'production';
@@ -170,6 +171,21 @@ export interface CartItemBooking {
   return_date?: string | null;
   /** Product name before the package label was appended to it. */
   plan_base_name?: string;
+  /**
+   * QUI-1193 — what the chosen station asks to reserve (server quote): the
+   * station deposit, never a sale line. `rental` = included in the priced
+   * service as its minimum prepayment; `consumable` = a separate deposit of a
+   * free service. Absent when the station asks nothing.
+   */
+  station_charge?: StationLineCharge;
+  /** QUI-1193 — deposit collected in the POS for a `consumable` station line (travels with the sale). */
+  deposit?: DepositPaymentInput;
+}
+
+export interface StationLineCharge {
+  /** `none`: the quote was read and the station asks nothing (tells it apart from a quote never read). */
+  mode: 'rental' | 'consumable' | 'none';
+  min_amount: number;
 }
 
 export interface CartDiscount {
@@ -522,6 +538,33 @@ export function cartOptionLines(
  * active recipe). Restaurant gating is the caller's job.
  */
 export type LineFulfillmentMode = 'choose' | 'production' | null;
+
+/**
+ * A service reservation sale: it books at least one service (a line with its
+ * `booking`, or a saved booking in `pendingBookings`, which the sale sends as
+ * `booking_ids`) and every line is a service, so nothing is delivered.
+ * Rafael's rule: a service reservation is not a scheduled order, so the POS
+ * never offers, keeps or sends the scheduled-order slot for it. Same criterion
+ * as the backend guard (`isServiceReservationSale`). A sale with no
+ * reservation at all (e.g. a service sold without a booking) keeps the
+ * scheduled-order flow it has today.
+ */
+export function isServiceReservationSale(
+  cartState: (Pick<CartState, 'items'> & Partial<Pick<CartState, 'pendingBookings'>>) | null | undefined,
+): boolean {
+  const items = cartState?.items ?? [];
+  const carriesReservation =
+    items.some((item) => !!item.booking) ||
+    (cartState?.pendingBookings ?? []).some((b) => Number(b?.id ?? 0) > 0);
+  return (
+    carriesReservation &&
+    items.every(
+      (item) =>
+        item.itemType !== 'custom' &&
+        (!!item.booking || item.product?.product_type === 'service'),
+    )
+  );
+}
 
 export function isProducibleProduct(product: Product | undefined | null): boolean {
   return product?.is_producible === true;

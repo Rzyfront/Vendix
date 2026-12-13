@@ -1,4 +1,6 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import type { print_format_type_enum } from '@prisma/client';
 import { OnEvent } from '@nestjs/event-emitter';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -23,6 +25,12 @@ import {
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
 import { notesWithRnt, RntSettings, storeRnt } from '../../hospitality/compliance/rnt';
+import {
+  PdfPrintDesign,
+  PdfPrintDesignResolver,
+  withPdfPrintDesign,
+} from '../../print-formats/lib/pdf-print-design';
+import { resolvePaperDefinition } from '../../print-formats/print-templates/paper-defaults';
 
 /**
  * El PDF no publica la fila de la resolución —devuelve un buffer—, así que esto
@@ -92,7 +100,36 @@ export class InvoicePdfService {
     private readonly s3_service: S3Service,
     private readonly event_emitter: EventEmitter2,
     private readonly qr_service: QrService,
+    // QUI-1200 P8 — para encontrar `PdfPrintDesignResolver` sin importar
+    // `PrintFormatsModule` (este servicio vive en varios módulos).
+    @Optional() private readonly module_ref?: ModuleRef,
   ) {}
+
+  /**
+   * QUI-1200 P8 (D11) — the print format that prints this invoice
+   * (`fiscal_electronic_invoice` or `fiscal_credit_note`) and its design:
+   * exact logo, gallery images and watermark. Best effort: no resolver, a
+   * debit note or any failure leaves the PDF exactly as it always was.
+   */
+  private async resolvePrintDesign(
+    store_id: number,
+    invoice: { id: number; invoice_type: string },
+  ): Promise<PdfPrintDesign | undefined> {
+    const format_type: print_format_type_enum | null =
+      invoice.invoice_type === 'credit_note'
+        ? 'fiscal_credit_note'
+        : ['sales_invoice', 'export_invoice', 'support_document', 'pos_equivalent_document'].includes(invoice.invoice_type)
+          ? 'fiscal_electronic_invoice'
+          : null;
+    if (!format_type || !this.module_ref) return undefined;
+    try {
+      const resolver = this.module_ref.get(PdfPrintDesignResolver, { strict: false });
+      return await resolver.resolveDocumentPdfPrintDesign(store_id, format_type, invoice.id);
+    } catch (error) {
+      this.logger.warn(`Invoice PDF ${invoice.id}: print design not applied: ${(error as Error)?.message}`);
+      return undefined;
+    }
+  }
 
   /**
    * Renders the persisted QR content as a scannable PNG for the graphic
@@ -317,7 +354,16 @@ export class InvoicePdfService {
       qr_code_buffer: await this.renderVerificationQr(invoice.qr_code),
     };
 
-    const pdf_buffer = await InvoicePdfBuilder.generate(pdf_data);
+    // QUI-1200 P8 — logo exacto, imágenes y contramarca del formato de
+    // impresión de la tienda (en rollo, en escala de grises).
+    const print_design = await this.resolvePrintDesign(store.id, invoice);
+    const pdf_buffer = await InvoicePdfBuilder.generate(
+      await withPdfPrintDesign(
+        pdf_data,
+        print_design,
+        resolvePaperDefinition(pdf_data.format).is_roll,
+      ),
+    );
 
     // Upload to S3
     const s3_key = `stores/${invoice.store_id}/invoices/${invoice.id}/invoice-${invoice.invoice_number}.pdf`;

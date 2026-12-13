@@ -225,6 +225,13 @@ export class StoresController {
     }
   }
 
+  /**
+   * Partial update by key (QUI-1196, contract change declared in the PR):
+   * inside each section the request keys replace the stored ones and every
+   * key or section the request leaves out is kept. Omitting a key no longer
+   * deletes it; send the value to change it. The organization modal sends
+   * only the keys it changed (`changedSettingKeys`).
+   */
   @Patch(':id/settings')
   @Permissions('organization:stores:update')
   async updateSettings(

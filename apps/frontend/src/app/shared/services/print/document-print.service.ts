@@ -11,6 +11,7 @@ import {
 import { PrintFormatType } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
 import { PrintGatewayClientService } from './print-gateway-client.service';
+import { isPaperAutoPrintOn, requiresPosAutoEmit } from './pos-auto-print-policy';
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
 import {
@@ -58,6 +59,13 @@ const IMAGE_DECODE_TIMEOUT_MS = 15_000;
  * second to decode gets torn down mid-dialog and the sheet comes out blank.
  */
 const PRINT_CLEANUP_FALLBACK_MS = 60_000;
+
+/**
+ * QUI-1200 (r2 H1) — the sheet watermark layer the Print Gateway emits as the
+ * first child of `.print-container`. It holds a single `<img>`, so the first
+ * closing `</div>` ends it.
+ */
+const WATERMARK_LAYER = /<div class="vx-watermark-layer"[^>]*>[\s\S]*?<\/div>/;
 
 /**
  * Why the job is being sent to the printer. It is NOT a presentation decision:
@@ -159,6 +167,12 @@ export interface PrintRequest {
   trigger?: PrintTrigger;
   /** Deliberate, reasoned exceptions to the stored configuration. */
   overrides?: PrintOverrides;
+  /**
+   * Prints inside the sandboxed iframe (`PRINT_IFRAME_SANDBOX`). Only the test
+   * prints of the Templates module set it; production prints keep the plain
+   * iframe they always had (QUI-1199 r9 H7).
+   */
+  sandbox?: boolean;
 }
 
 export interface PrintResult {
@@ -206,6 +220,15 @@ function legacyMirror(
  * True when the document prints on a continuous roll (`@page { size: <w>mm auto }`),
  * the paper of the POS ticket. Only those prints feed the dialog reading (QUI-951).
  */
+/**
+ * QUI-1199 (D107) · Sandbox of the hidden print iframe of the Templates module's
+ * test prints (opt-in with `sandbox: true`): no scripts,
+ * forms or popups. `allow-same-origin` lets the parent write the document and
+ * call print(); `allow-modals` is what lets print() start (without it the
+ * browser ignores the call). No printed document needs scripts.
+ */
+export const PRINT_IFRAME_SANDBOX = 'allow-same-origin allow-modals';
+
 export function isRollDocument(documentHtml: string): boolean {
   return /@page\s*\{[^}]*size\s*:\s*[\d.]+mm\s+auto\b/i.test(documentHtml);
 }
@@ -290,16 +313,39 @@ export class DocumentPrintService {
    * each decision (rather than trusting the auth/settings snapshot) so a
    * merchant's latest enable/auto-print choice is honoured. Manual printing
    * deliberately does not call this gate.
+   *
+   * POS ticket and POS e-invoice are opt-in (absent flag = off, R5), and the
+   * POS e-invoice additionally needs `invoicing.pos.auto_emit` on (R6.2): it
+   * cannot print by itself when it was not emitted by itself.
+   *
+   * Only the format detail is read fresh. `auto_emit` comes from the store
+   * settings snapshot (`StoreSettingsFacade`), which a save in this tab
+   * updates but a change made in another tab does not until reload. The
+   * backend only emits automatically with `auto_emit` on, so a stale `true`
+   * finds no issued e-invoice to print in the POS auto-print wait.
    */
   async canAutoPrint(formatType: PrintFormatType): Promise<boolean> {
     try {
+      if (requiresPosAutoEmit(formatType) && !this.posAutoEmitOn()) return false;
       const detail = await firstValueFrom(this.gatewayClient.getFormatDetail(formatType));
-      return detail.is_active && detail.definition?.paper?.auto_print !== false;
+      return (
+        detail.is_active &&
+        isPaperAutoPrintOn(formatType, detail.definition?.paper?.auto_print)
+      );
     } catch {
       // Fail closed: a settings/network failure must never trigger an
       // automatic print based on stale legacy settings.
       return false;
     }
+  }
+
+  /** `invoicing.pos.auto_emit` of the current store (default off). */
+  private posAutoEmitOn(): boolean {
+    const settings = this.storeSettings.settings?.() as
+      | { invoicing?: { pos?: { auto_emit?: boolean } } }
+      | null
+      | undefined;
+    return settings?.invoicing?.pos?.auto_emit === true;
   }
 
   /** Resolve fiscal routing first, then ask whether that final format may auto-print. */
@@ -444,7 +490,7 @@ export class DocumentPrintService {
       { title: request.title, styles: request.styles },
     );
 
-    await this.sendToPrinter(documentHtml);
+    await this.sendToPrinter(documentHtml, { sandbox: request.sandbox });
 
     return {
       documents: bodies.length,
@@ -693,9 +739,21 @@ export class DocumentPrintService {
   /**
    * Imprime directamente un HTML completo compilado por el Print Gateway (ej: preview o render directo)
    */
-  async printGatewayHtml(documentHtml: string, copies = 1): Promise<void> {
+  async printGatewayHtml(
+    documentHtml: string,
+    copies = 1,
+    options: { detectDialog?: boolean; sandbox?: boolean } = {},
+  ): Promise<void> {
     const normalizedCopies = this.normalizeGatewayCopies(copies);
-    await this.sendToPrinter(this.prepareGatewayHtml(documentHtml, normalizedCopies));
+    const prepared = this.prepareGatewayHtml(documentHtml, normalizedCopies);
+    // `detectDialog: false`: a print launched from the template
+    // editor (test print, «Guardar como PDF») is not a cashier's reading of how
+    // this device prints, so it must not feed `printDialogDetector`.
+    if (options.detectDialog === false) {
+      await this.sendToPrinter(prepared, { detectDialog: false, sandbox: options.sandbox });
+      return;
+    }
+    await this.sendToPrinter(prepared, { sandbox: options.sandbox });
   }
 
   /**
@@ -723,19 +781,43 @@ export class DocumentPrintService {
    * batch.
    */
   private composeBlocks(bodies: readonly string[], copies: number): string {
-    const blocks: string[] = [];
-
+    const repeated: string[] = [];
     for (const body of bodies) {
-      for (let copy = 0; copy < copies; copy++) {
-        blocks.push(
-          blocks.length === 0
-            ? body
-            : `<div style="break-before: page; page-break-before: always;">${body}</div>`,
-        );
-      }
+      for (let copy = 0; copy < copies; copy++) repeated.push(body);
     }
 
-    return blocks.join('');
+    return this.withOneSheetWatermark(repeated)
+      .map((body, index) =>
+        index === 0 ? body : `<div style="break-before: page; page-break-before: always;">${body}</div>`,
+      )
+      .join('');
+  }
+
+  /**
+   * QUI-1200 (r2 H1) — on a sheet the watermark layer is `position: fixed`
+   * when printing, so the browser paints it on EVERY page of the job. Copies
+   * and batches put several bodies in one job, and each body brings its own
+   * layer: they would stack (opacity `1 - (1 - o)^N`) until the text is
+   * unreadable. The combined job therefore keeps one fixed layer when every
+   * body carries the same one; when the layers differ (or some body has none)
+   * each layer stays inside its own document as `absolute`, so it never
+   * reaches another document's pages. A roll layer is already `absolute`
+   * inside its ticket and is left alone.
+   */
+  private withOneSheetWatermark(bodies: readonly string[]): string[] {
+    if (bodies.length < 2 || !bodies.some((body) => body.includes('print-container is-sheet'))) {
+      return [...bodies];
+    }
+    const layers = bodies.map((body) => body.match(WATERMARK_LAYER)?.[0] ?? null);
+    if (layers.every((layer) => layer === null)) return [...bodies];
+    if (layers.every((layer) => layer === layers[0])) {
+      return bodies.map((body, index) => (index === 0 ? body : body.replace(WATERMARK_LAYER, '')));
+    }
+    return bodies.map((body) =>
+      body.replace(WATERMARK_LAYER, (layer) =>
+        layer.replace('<div class="vx-watermark-layer"', '<div class="vx-watermark-layer" style="position: absolute;"'),
+      ),
+    );
   }
 
   /**
@@ -749,9 +831,15 @@ export class DocumentPrintService {
    */
   private async sendToPrinter(
     documentHtml: string,
-    options: { detectDialog?: boolean } = {},
+    options: { detectDialog?: boolean; sandbox?: boolean } = {},
   ): Promise<void> {
     const iframe = window.document.createElement('iframe');
+    // QUI-1199 (D107, r9 H7): a test print of a draft from the Templates
+    // editors runs sandboxed (no scripts, forms or popups; `allow-same-origin`
+    // lets the parent read the document and call print(), `allow-modals` allows
+    // the dialog). Production prints keep the plain iframe they always had.
+    // Set BEFORE the iframe is attached.
+    if (options.sandbox) iframe.setAttribute('sandbox', PRINT_IFRAME_SANDBOX);
     iframe.style.position = 'fixed';
     iframe.style.width = '0';
     iframe.style.height = '0';

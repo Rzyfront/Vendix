@@ -65,4 +65,56 @@ describe('KdsTicketCardComponent — notas siempre visibles', () => {
     expect(el.querySelector('.kds-card__order-note')).toBeNull();
     expect(el.querySelector('.kds-card__notes')).toBeNull();
   });
+
+  // Hotfix G — notas largas, sin espacios o con saltos nunca se salen de la
+  // tarjeta (tablet/móvil: columna angosta) y conservan los saltos.
+  describe('formato (hotfix G)', () => {
+    const LONG = 'https://example.com/pedido/' + 'x'.repeat(220);
+    const MULTI = 'Sin cebolla\nSalsa aparte\nBien cocido';
+
+    function renderNarrow(t: KitchenTicket): HTMLElement {
+      const el = render(t);
+      el.style.display = 'block';
+      el.style.width = '240px';
+      return el;
+    }
+
+    function expectInside(inner: Element | null, outer: Element | null): void {
+      expect(inner).withContext('note element').not.toBeNull();
+      expect(outer).withContext('container').not.toBeNull();
+      const a = inner!.getBoundingClientRect();
+      const b = outer!.getBoundingClientRect();
+      expect(a.width).toBeGreaterThan(0);
+      expect(a.right).toBeLessThanOrEqual(b.right + 1);
+      expect(a.left).toBeGreaterThanOrEqual(b.left - 1);
+    }
+
+    it('una nota sin espacios (URL pegada) se parte dentro de la tarjeta, en la de la orden y la del producto', () => {
+      const el = renderNarrow(ticket(LONG, LONG));
+      const card = el.querySelector('.kds-card');
+      const orderText = el.querySelector('[data-testid="kds-card-order-note-text"]');
+      const itemText = el.querySelector('[data-testid="kds-card-item-note-text"]');
+      expect(orderText?.textContent).toBe(LONG);
+      expect(itemText?.textContent).toBe(LONG);
+      expectInside(orderText, card);
+      expectInside(itemText, card);
+      expectInside(el.querySelector('.kds-card__notes'), card);
+      expectInside(el.querySelector('.kds-card__order-note'), card);
+    });
+
+    it('conserva los saltos de línea y usa el estilo de nota del sistema', () => {
+      const el = renderNarrow(ticket(MULTI, MULTI));
+      for (const id of ['kds-card-order-note-text', 'kds-card-item-note-text']) {
+        const text = el.querySelector(`[data-testid="${id}"]`) as HTMLElement;
+        expect(text.textContent).toBe(MULTI);
+        expect(text.classList).toContain('vx-note-text');
+        const style = getComputedStyle(text);
+        expect(style.whiteSpace).toBe('pre-line');
+        expect(style.overflowWrap).toBe('anywhere');
+        // Three lines render taller than one.
+        const lineHeight = parseFloat(style.lineHeight) || 16;
+        expect(text.getBoundingClientRect().height).toBeGreaterThan(lineHeight * 2);
+      }
+    });
+  });
 });

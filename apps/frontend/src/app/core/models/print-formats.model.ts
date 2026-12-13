@@ -70,9 +70,15 @@ export interface PrintPaperConfig {
 export interface PrintLogoBlock {
   url?: string;
   position?: 'left' | 'center' | 'right' | 'full';
-  /** [print-editor-dsk P1.2] — v2 NEW. */
+  /** [print-editor-dsk P1.2] — v2 NEW. Ancho impreso en mm (QUI-1200 D2). */
   size_mm?: number;
   opacity?: number;
+  /**
+   * QUI-1200 D1. `exact`: `size_mm` es el ancho impreso real. Ausente: modo
+   * anterior (tope de ~17 mm, defecto 14), para que lo guardado imprima igual.
+   * El editor lo escribe al mover el control de tamaño.
+   */
+  sizing?: 'exact';
 }
 
 /** [print-editor-dsk P1.2] — v2 NEW. Tipos permitidos de campos del bloque de empresa. */
@@ -135,6 +141,52 @@ export interface PrintSectionDefinition {
   show_notes?: boolean;
   show_item_discounts?: boolean;
   show_item_taxes?: boolean;
+  /**
+   * QUI-1199: tamano y peso de la letra de este bloque. Ausente = el
+   * bloque se imprime como siempre.
+   */
+  style?: PrintSectionStyle;
+  /** QUI-1200 (S3): only in sections with `type: "image"`. */
+  image?: PrintImageBlock;
+}
+
+/** QUI-1200 (S3) — origin of an «Imagen» block. */
+export type PrintImageSource = 'media' | 'store_logo';
+export type PrintImageAlign = 'left' | 'center' | 'right' | 'full';
+export type PrintImageMode = 'inline' | 'watermark';
+export type PrintWatermarkPosition =
+  | 'center'
+  | 'top'
+  | 'bottom'
+  | 'top_left'
+  | 'top_right'
+  | 'bottom_left'
+  | 'bottom_right'
+  | 'custom';
+
+/**
+ * QUI-1200 (S3, D4) — `sections[].image`. Mirror of `PrintImageBlock` of the
+ * backend: the definition keeps the gallery `media_id`, never a URL.
+ */
+export interface PrintImageBlock {
+  /** Absent while no image was picked (nothing prints). */
+  source?: PrintImageSource;
+  media_id?: number;
+  /** Printed width in mm keeping the proportion (D2). */
+  width_mm?: number;
+  align?: PrintImageAlign;
+  /** 5..100 (watermark 5..30, fiscal 5..15). */
+  opacity?: number;
+  mode?: PrintImageMode;
+  watermark_position?: PrintWatermarkPosition;
+  watermark_x_pct?: number;
+  watermark_y_pct?: number;
+  alt?: string;
+}
+
+export interface PrintSectionStyle {
+  font_size_pt?: number;
+  font_weight?: 'normal' | 'bold';
 }
 
 export interface PrintColumnDefinition {
@@ -162,6 +214,8 @@ export interface PrintTokenDefinition {
   path: string;
   description: string;
   example: string;
+  /** Snippet to insert when `path` is a row field (`items[].sku`); absent: `{{path}}`. */
+  insert?: string;
 }
 
 /**
@@ -203,6 +257,8 @@ export interface StorePrintFormatSummary {
   gateway_enabled: boolean;
   template_name: string;
   updated_at: string | null;
+  /** D17: `not_editable_here` formats are printed from their own module. */
+  availability?: 'editable' | 'not_editable_here' | 'no_current_use';
 }
 
 export interface StorePrintFormatDetail {
@@ -230,6 +286,8 @@ export interface PrintTemplate {
   definition: PrintFormatDefinition;
   is_system: boolean;
   is_shared: boolean;
+  /** The store that owns it; null for system and organization templates (QUI-1199). */
+  store_id?: number | null;
   created_at: string;
   updated_at: string;
   author?: {
@@ -238,6 +296,13 @@ export interface PrintTemplate {
     last_name?: string;
     email: string;
   };
+}
+
+/** QUI-1199 (P9): a library template opened in its editor (`GET library/:id`). */
+export interface PrintLibraryTemplateDetail extends PrintTemplate {
+  store_id: number | null;
+  /** False for system templates and organization ones the store may only use or duplicate (D44). */
+  editable: boolean;
 }
 
 export interface PrintPreviewResponse {
@@ -249,6 +314,15 @@ export interface PrintPreviewResponse {
   content_width_mm?: number;
   is_roll: boolean;
   definition: PrintFormatDefinition;
+  /**
+   * Only when previewing a real document without a draft whose profile froze a
+   * template (D105): the preview shows that template, the one the document is
+   * reprinted with.
+   */
+  template_source?: 'document_profile';
+  template_name?: string | null;
+  /** The real document asked for could not be read: the preview shows sample data. */
+  sample_fallback?: true;
 }
 
 export interface RenderPrintDocumentResponse {
@@ -320,6 +394,7 @@ export type CanvasRegionKind =
   | 'section'
   | 'column'
   | 'logo'
+  | 'image'
   | 'company-field'
   | 'field'
   | 'header'

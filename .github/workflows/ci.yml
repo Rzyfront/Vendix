@@ -266,8 +266,11 @@ jobs:
   # frontend o libs (shared), sin depender de que el PR cambie specs ni del
   # tope de 25 de las regresiones. La paridad byte a byte del contrato
   # vendix.workflow/v1 cruza las tres copias (libs, backend, frontend): un PR
-  # que edite solo la del frontend debe fallar aquí. Sin prisma generate: los
-  # specs de esta lista no importan el cliente de Prisma.
+  # que edite solo la del frontend debe fallar aquí. Prisma generate porque el
+  # guard de permisos (permisos F3) corre el seed real con un cliente falso y el
+  # seed importa @prisma/client: falla si un @Permissions nuevo no está en el
+  # seed o ningún rol base lo recibe sin decisión escrita
+  # (skills/vendix-permissions/SKILL.md).
   backend-guard-specs:
     name: Backend Guard Specs
     runs-on: ubuntu-latest
@@ -281,13 +284,25 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
       - run: npm ci
+      - name: Generar Prisma Client
+        working-directory: apps/backend
+        run: npx prisma generate
+      # Sin typecheck en ts-jest (jest.isolated.config.js, como el resto de
+      # pasos de Jest): con el cliente Prisma generado, el typecheck por
+      # archivo de ts-jest pasaba los ~4 GB de heap por defecto en CADA spec
+      # de esta lista, incluso solo (medido: pico 4,2 GB y OOM; aislado:
+      # 0,2-0,5 GB y menos de 3 s). Los tipos de los specs siguen cubiertos
+      # por buildcheck:types en "Backend Build".
       - name: Jest — specs de guardia (lista fija)
         working-directory: apps/backend
         run: >-
-          npx jest --ci --runInBand --runTestsByPath
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
           src/common/workflows/contract/workflow-contract.parity.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.parity.spec.ts
           src/domains/store/data-collection/template-json/template-json.contract.spec.ts
+          src/domains/auth/permission-role-coverage.guard.spec.ts
+          src/testing/permission-decorator-scan.spec.ts
 
   # GUARDIA OBLIGATORIA (pedido de Rafael, 2026-11-24): el ícono dinámico de la
   # app instalada (PWA) por tienda. Check requerido en develop y main; el job,
@@ -317,6 +332,33 @@ jobs:
           --runTestsByPath
           src/domains/public/pwa/public-pwa.manifest-guard.spec.ts
           src/domains/public/pwa/public-pwa.service.spec.ts
+
+  # QUI-1196: un tipo de notification_type_enum sin flujo en el catálogo no se
+  # envía (D149). Este spec cruza el enum del schema con el catálogo y los
+  # emisores de src: corre en todo PR de backend, aunque solo cambie el enum
+  # o un emisor y no el spec, para que un aviso nuevo nunca se pierda en silencio.
+  notification-flow-catalog-guard:
+    name: Notification Flow Catalog Guard
+    runs-on: ubuntu-latest
+    needs: audits
+    if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.backend == 'true'
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'npm'
+      - run: npm ci
+      - name: Generar Prisma Client
+        working-directory: apps/backend
+        run: npx prisma generate
+      - name: Jest — cobertura del catálogo de flujos de notificaciones
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --config jest.isolated.config.js
+          --runTestsByPath
+          src/domains/store/notifications/flows/notification-flow-catalog.spec.ts
 
   # Lo que un doble en memoria no prueba del motor de Flujos: concurrencia,
   # SKIP LOCKED, idempotencia, triggers de evidencia y outbox transaccional.
@@ -712,6 +754,8 @@ jobs:
           --include='**/pos/services/pos-ticket.service.spec.ts'
           --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
           --include='**/pos/components/pos-order-confirmation.component.spec.ts'
+          --include='**/invoicing-not-configured/invoicing-not-configured.component.spec.ts'
+          --include='**/pos/components/pos-session-open-modal.component.spec.ts'
           --include='**/pos/cart/pos-cart.component.spec.ts'
           --include='**/pos/components/pos-cart-modal.component.spec.ts'
           --include='**/reservation-form-modal/reservation-form-modal.price-edit.spec.ts'
@@ -719,6 +763,8 @@ jobs:
           --include='**/analytics/config/analytics-registry.spec.ts'
           --include='**/analytics/pages/customers/state/customer-acquisition.effects.spec.ts'
           --include='**/orders/pages/order-details/can-resend.spec.ts'
+          --include='**/orders/pages/order-details/invoice-emit-gate.spec.ts'
+          --include='**/accounting/components/accounting-flows/accounting-flows.component.spec.ts'
           --include='**/orders/components/order-payment-modal/order-payment-modal.component.spec.ts'
           --include='**/orders/components/order-refund-modal/order-refund-modal.component.spec.ts'
           --include='**/orders/pages/order-details/cancel-order-default-disposition.spec.ts'
@@ -805,9 +851,9 @@ jobs:
           --include='**/store/dashboard/utils/auto-rotator.util.spec.ts'
           --include='**/store/dashboard/components/channels-log-card/channels-log-card.component.spec.ts'
           --include='**/store/dashboard/dashboard.component.spec.ts'
-          --include='**/store/dashboard/components/fiscal-setup-status-card/fiscal-setup-status-card.component.spec.ts'
+          --include='**/store/dashboard/components/fiscal-setup-banner/fiscal-setup-banner.component.spec.ts'
           --include='**/fiscal-operations/utils/fiscal-checklist-route.util.spec.ts'
-          --include='**/fiscal-operations/components/fiscal-flow-dashboard.component.spec.ts'
+          --include='**/fiscal-operations/components/fiscal-dashboard.component.spec.ts'
           --include='**/analytics/pages/financial/profit-loss.component.spec.ts'
           --include='**/store/shared/utils/analytics-load-error.util.spec.ts'
           --include='**/store/vex/state/vex-reminders.util.spec.ts'
@@ -842,6 +888,7 @@ jobs:
           --include='**/shared/directives/pull-to-refresh.directive.spec.ts'
           --include='**/reviews/review-summary.component.spec.ts'
           --include='**/products/utils/product.utils.spec.ts'
+          --include='**/core/utils/signup-attribution.spec.ts'
           --include='**/products/components/product-reservations/product-reservations.component.spec.ts'
           --include='**/products/utils/reserved-inventory-change.util.spec.ts'
           --include='**/products/pages/product-create-page/product-create-page.reserved-inventory.spec.ts'
@@ -859,6 +906,11 @@ jobs:
           --include='**/customers/components/customer-modal/customer-modal.component.spec.ts'
           --include='**/customers/components/customer-list/crm-filters.util.spec.ts'
           --include='**/customers/crm/segments/segment-members.utils.spec.ts'
+          --include='**/customers/crm/inbox/crm-inbox.utils.spec.ts'
+          --include='**/customers/crm/inbox/components/email-preview-frame.component.spec.ts'
+          --include='**/customers/crm/inbox/components/email-message-card.component.spec.ts'
+          --include='**/customers/crm/sent-emails/sent-emails.component.spec.ts'
+          --include='**/customers/crm/inbox/components/email-detail-modal.component.spec.ts'
           --include='**/customers/details/customer-details.component.spec.ts'
           --include='**/pos/utils/customer-tier-prompt.util.spec.ts'
           --include='**/pos/components/pos-customer-tier-modal.component.spec.ts'
@@ -946,6 +998,7 @@ jobs:
           --include='**/inventory/suppliers/components/supplier-form-modal.component.spec.ts'
           --include='**/dashboard/components/reminders-log/reminders-log.component.spec.ts'
           --include='**/fiscal-operations/components/fiscal-identity-panel.component.spec.ts'
+          --include='**/shared/components/forms/legal-data-form/legal-data-form.component.spec.ts'
           --include='**/fiscal-operations/components/fiscal-calendar-change-dialog.component.spec.ts'
           --include='**/store/platform-crm/*.spec.ts'
           --include='**/core/utils/async-job-poll.util.spec.ts'

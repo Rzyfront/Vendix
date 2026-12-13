@@ -6,6 +6,8 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 
+const AI_POOL_EXHAUSTED = 'AI_POOL_001';
+
 const INTERRUPTED =
   'La respuesta se interrumpió. Consulta el objetivo o la conversación antes de reintentar.';
 
@@ -13,7 +15,10 @@ const INTERRUPTED =
  * The frame a failed producer leaves behind. An objective refusal (an
  * `HttpException` with an `AI_OBJECTIVE_*` code and a human `message`, e.g. the
  * 409 `AI_OBJECTIVE_REQUIRES_RESUME`) travels as is: the browser recognises it
- * (`parseVexiObjectiveConflict`) and shows that specific notice. Anything else is a fault — logged here, where it
+ * (`parseVexiObjectiveConflict`) and shows that specific notice. So does the
+ * AI balance running out in the middle of a turn (`AI_POOL_001`, the engine
+ * checks it on every provider call): the design panels offer a better plan.
+ * Anything else is a fault — logged here, where it
  * used to vanish, and shown as the generic interruption.
  */
 export function replayFailureFrame(
@@ -29,7 +34,8 @@ export function replayFailureFrame(
   if (
     body &&
     typeof body.error_code === 'string' &&
-    body.error_code.startsWith('AI_OBJECTIVE_') &&
+    (body.error_code.startsWith('AI_OBJECTIVE_') ||
+      body.error_code === AI_POOL_EXHAUSTED) &&
     typeof body.message === 'string' &&
     body.message.trim()
   )

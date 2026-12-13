@@ -3117,7 +3117,26 @@ export class PurchaseOrdersService {
     // Flujos P1.3: a purchase order a flow governs is born held ("Pendiente de
     // aprobación"). The gate commits on its own; `approve` enforces it.
     const gateInput = await this.approvalGateInput(result.id);
-    if (gateInput) await requestApproval(this.prisma, gateInput);
+    const decision = gateInput
+      ? await requestApproval(this.prisma, gateInput)
+      : null;
+
+    // Staff notice: the order is committed; it says whether it waits for approval.
+    try {
+      this.eventEmitter.emit('purchase_order.created', {
+        store_id: result.location?.store_id ?? ctxStoreId ?? null,
+        purchase_order_id: result.id,
+        order_number: result.order_number,
+        supplier_id: result.supplier_id,
+        supplier_name: result.suppliers?.name ?? null,
+        total_amount: Number(result.total_amount),
+        pending_approval: decision?.status === 'pending',
+      });
+    } catch (error) {
+      this.logger.warn(
+        `purchase_order.created not emitted for PO #${result.id}: ${(error as Error).message}`,
+      );
+    }
 
     return result;
   }
@@ -6104,6 +6123,8 @@ export class PurchaseOrdersService {
       }
       this.eventEmitter.emit('purchase_order.received', {
         purchase_order_id: result.updated_po.id,
+        order_number: result.updated_po.order_number,
+        all_items_received: result.all_items_received,
         reception_id: result.reception_id,
         organization_id: result.updated_po.organization_id,
         store_id,

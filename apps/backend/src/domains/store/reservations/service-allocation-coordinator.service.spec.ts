@@ -882,4 +882,122 @@ describe('ServiceAllocationCoordinator.allocateBooking', () => {
       expect(rows.map((row) => row.state)).toEqual(['in_service', 'cancelled', 'confirmed', 'confirmed']);
     });
   });
+
+  /**
+   * Hotfix STATION_012 (prod, 9-dic). Story: as a receptionist in Agenda → Nueva reserva, when I
+   * book a service that uses a station with a professional who serves in none of its stations,
+   * I am told who and what to do instead of «A station is required for this service».
+   */
+  describe('hotfix STATION_012 — mensaje claro cuando no hay estación', () => {
+    const OTHER_STATION = 10;
+    type StationSeed = { id: number; productIds: number[]; providerIds: number[]; status?: string; busy?: boolean };
+
+    /** Stations answer every relation filter of the coordinator (services, providers, allocations). */
+    function withStations(tx: any, seeds: StationSeed[], providerName = 'Andres Meza') {
+      const rows = seeds.map((seed) => ({
+        id: seed.id,
+        store_id: STORE_ID,
+        status: seed.status ?? 'active',
+        capacity: 1,
+        service_station_services_station_fkey: seed.productIds.map((product_id) => ({ product_id })),
+        service_station_providers_station_fkey: seed.providerIds.map((provider_id) => ({ store_id: STORE_ID, provider_id })),
+        service_sessions_station_fkey: [],
+        service_allocations_station_fkey: seed.busy
+          ? [{ state: 'in_service', booking_id: null, start_at: new Date(0), end_at: new Date(8.64e15), expires_at: null }]
+          : [],
+      }));
+      tx.service_stations.findFirst = jest.fn(async ({ where }: any) => {
+        const row = rows.find((station) => matchesWhere(station, where));
+        return row ? { id: row.id } : null;
+      });
+      tx.service_stations.findMany = jest.fn(async ({ where }: any) =>
+        rows.filter((station) => matchesWhere(station, where)).map((station) => ({ id: station.id, _count: { service_sessions_station_fkey: 0 } })),
+      );
+      // No preferred station; the provider is named like in prod.
+      tx.service_providers.findFirst = jest.fn().mockResolvedValue({ id: PROVIDER_ID, default_station_id: null, display_name: providerName });
+      return rows;
+    }
+
+    const auto = { ...baseInput, stationId: undefined };
+
+    it('caso de prod: el proveedor presta el servicio pero no está en su única estación → mensaje que lo nombra', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      withStations(tx, [
+        { id: STATION_ID, productIds: [5], providerIds: [] },
+        { id: OTHER_STATION, productIds: [99], providerIds: [PROVIDER_ID] },
+      ]);
+
+      const error = await coordinator.allocateBooking(tx, auto).catch((e) => e);
+
+      expect(error).toBeInstanceOf(VendixHttpException);
+      expect(error.errorCode).toBe('STATION_012');
+      expect(error.getResponse()).toMatchObject({
+        message: 'Andres Meza no atiende en ninguna estación con este servicio; asígnalo a una estación o elige otro proveedor.',
+        details: { reason: 'provider_not_at_station' },
+      });
+      expect(tx.service_allocations.create).not.toHaveBeenCalled();
+    });
+
+    it('la verificación previa (checkBooking, tienda en línea) da el mismo mensaje', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      withStations(tx, [{ id: STATION_ID, productIds: [5], providerIds: [] }]);
+
+      await expect(coordinator.checkBooking(tx, { ...auto, bookingId: undefined } as any)).rejects.toMatchObject({
+        errorCode: 'STATION_012',
+        message: expect.stringContaining('Andres Meza no atiende en ninguna estación'),
+      });
+    });
+
+    it('sin proveedor (reserva libre) se crea y toma la estación del servicio', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      tx.products.findFirst.mockResolvedValue({
+        id: 5, product_type: 'service', requires_station: true, booking_mode: 'free_booking', buffer_minutes: 0, service_duration_minutes: 60,
+      });
+      withStations(tx, [{ id: STATION_ID, productIds: [5], providerIds: [] }]);
+
+      await expect(coordinator.allocateBooking(tx, { ...auto, providerId: null })).resolves.toMatchObject({ station_id: STATION_ID, provider_id: null });
+    });
+
+    it('con el proveedor asignado a la estación se crea', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      withStations(tx, [{ id: STATION_ID, productIds: [5], providerIds: [PROVIDER_ID] }]);
+
+      await expect(coordinator.allocateBooking(tx, auto)).resolves.toMatchObject({ station_id: STATION_ID, provider_id: PROVIDER_ID });
+    });
+
+    it('el servicio no tiene ninguna estación activa que lo ofrezca', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      withStations(tx, [{ id: STATION_ID, productIds: [5], providerIds: [PROVIDER_ID], status: 'inactive' }]);
+
+      await expect(coordinator.allocateBooking(tx, auto)).rejects.toMatchObject({
+        errorCode: 'STATION_012',
+        message: 'Este servicio no tiene ninguna estación activa que lo ofrezca. Asígnalo a una estación para poder reservarlo.',
+      });
+    });
+
+    it('hay estaciones compatibles pero ninguna libre en ese horario', async () => {
+      const withProvider = build({ legacyRows: [] });
+      withStations(withProvider.tx, [{ id: STATION_ID, productIds: [5], providerIds: [PROVIDER_ID], busy: true }]);
+      await expect(withProvider.coordinator.allocateBooking(withProvider.tx, auto)).rejects.toMatchObject({
+        errorCode: 'STATION_012',
+        message: 'No hay ninguna estación libre para este servicio y este proveedor en ese horario. Elige otro horario u otro proveedor.',
+      });
+
+      const free = build({ legacyRows: [] });
+      withStations(free.tx, [{ id: STATION_ID, productIds: [5], providerIds: [], busy: true }]);
+      await expect(free.coordinator.allocateBooking(free.tx, { ...auto, providerId: null })).rejects.toMatchObject({
+        errorCode: 'STATION_012',
+        message: 'No hay ninguna estación libre para este servicio en ese horario. Elige otro horario.',
+      });
+    });
+
+    it('sin nombre visible usa «El proveedor elegido»', async () => {
+      const { coordinator, tx } = build({ legacyRows: [] });
+      withStations(tx, [{ id: STATION_ID, productIds: [5], providerIds: [] }], '');
+
+      await expect(coordinator.allocateBooking(tx, auto)).rejects.toMatchObject({
+        message: expect.stringMatching(/^El proveedor elegido no atiende en ninguna estación/),
+      });
+    });
+  });
 });

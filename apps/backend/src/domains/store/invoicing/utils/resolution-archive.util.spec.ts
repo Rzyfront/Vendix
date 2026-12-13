@@ -22,6 +22,8 @@ const createClient = (
     retries?: number;
     settings?: any[];
     testing?: number;
+    /** `tax_id` por entidad contable (validación de cruce bajo el mismo NIT). */
+    tax?: Record<number, string>;
   } = {},
 ) => {
   const matches = (row: any, where: any): boolean =>
@@ -47,6 +49,20 @@ const createClient = (
     count: jest.fn(
       async ({ where }: any) => rows.filter((r) => matches(r, where)).length,
     ),
+    // Cruce bajo el mismo NIT: entidades del emisor, prefijo sin mayúsculas,
+    // tipo y solape de rango, como el filtro de Postgres.
+    findMany: jest.fn(async ({ where }: any) =>
+      rows.filter(
+        (r) =>
+          where.accounting_entity_id.in.includes(r.accounting_entity_id) &&
+          String(r.prefix).toLowerCase() ===
+            String(where.prefix.equals).toLowerCase() &&
+          r.document_type === where.document_type &&
+          r.range_from <= where.range_from.lte &&
+          r.range_to >= where.range_to.gte &&
+          (where.id?.not === undefined || r.id !== where.id.not),
+      ),
+    ),
     update: jest.fn(async ({ where, data }: any) => {
       const row = rows.find((r) => r.id === where.id)!;
       Object.assign(row, data);
@@ -58,8 +74,19 @@ const createClient = (
       return row;
     }),
   };
+  const tax = opts.tax ?? {};
   return {
     $executeRawUnsafe: jest.fn(),
+    // Candado del emisor (NIT, prefijo, tipo) de la guarda 017.
+    $executeRaw: jest.fn(),
+    accounting_entities: {
+      findFirst: jest.fn(async ({ where }: any) =>
+        tax[where.id] !== undefined ? { tax_id: tax[where.id] } : null,
+      ),
+      findMany: jest.fn(async () =>
+        Object.entries(tax).map(([id, tax_id]) => ({ id: Number(id), tax_id })),
+      ),
+    },
     invoice_resolutions,
     invoices: { count: jest.fn().mockResolvedValue(opts.invoices ?? 0) },
     invoice_retry_queue: { count: jest.fn().mockResolvedValue(opts.retries ?? 0) },
@@ -78,6 +105,9 @@ const noteRow = (over: any = {}) => ({
   organization_id: 1,
   document_type: 'credit_note',
   prefix: 'NCVS',
+  range_from: 1,
+  range_to: 10000000,
+  current_number: 0,
   is_active: true,
   archived_at: null,
   created_at: 100,
@@ -251,6 +281,85 @@ describe('resolution-archive.util', () => {
         archiveResolutionInTx(tx, params(row, { replacement_prefix: 'NCX' })),
       ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_015' });
       expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('reemplazo con el prefijo vigente de otra tienda de OTRO NIT: se crea (numeración independiente)', async () => {
+      const row = noteRow({ store_id: 7 });
+      const other = noteRow({
+        id: 10,
+        accounting_entity_id: 6,
+        store_id: 8,
+        prefix: 'NCX',
+        store: { id: 8, name: 'Tienda Sur' },
+        establishments: [],
+      });
+      const tx = createClient([row, other], {
+        tax: { 5: '900123456-1', 6: '800555444-2' },
+      });
+      const { replacement } = await archiveResolutionInTx(
+        tx,
+        params(row, { replacement_prefix: 'ncx' }),
+      );
+      expect(replacement).toEqual(
+        expect.objectContaining({ prefix: 'NCX', store_id: 7, accounting_entity_id: 5 }),
+      );
+    });
+
+    it('reemplazo cuyo rango cruza la serie vigente de otra tienda con el MISMO NIT: 018 sin escribir', async () => {
+      const row = noteRow({ store_id: 7 });
+      const other = noteRow({
+        id: 10,
+        accounting_entity_id: 6,
+        store_id: 8,
+        prefix: 'NCX',
+        store: { id: 8, name: 'Tienda Sur' },
+        establishments: [],
+      });
+      const tx = createClient([row, other], {
+        tax: { 5: '900123456-1', 6: '900.123.456' },
+      });
+      await expect(
+        archiveResolutionInTx(tx, params(row, { replacement_prefix: 'ncx' })),
+      ).rejects.toMatchObject({
+        errorCode: 'INVOICING_RESOLUTION_018',
+        message:
+          'El rango 1–10000000 del prefijo NCX se cruza con el de la tienda Tienda Sur, que factura con el mismo NIT; ajusta el rango o el prefijo.',
+      });
+      // La guarda corre bajo el candado del emisor, dentro de la transacción.
+      // Se toma primero en el orden único (antes del de la resolución) y la
+      // guarda lo vuelve a pedir (reentrante en Postgres).
+      expect((tx.$executeRaw as jest.Mock).mock.calls.map((c: any[]) => c[1])).toEqual([
+        'numbering:900123456:ncx:credit_note',
+        'numbering:900123456:ncx:credit_note',
+      ]);
+      const rowLockOrder = (tx.$executeRawUnsafe as jest.Mock).mock.calls
+        .map((c: any[], i: number) => ({ c, order: (tx.$executeRawUnsafe as jest.Mock).mock.invocationCallOrder[i] }))
+        .find(({ c }) => c.length >= 3)!.order;
+      expect((tx.$executeRaw as jest.Mock).mock.invocationCallOrder[0]).toBeLessThan(rowLockOrder);
+      expect(tx.invoice_resolutions.update).not.toHaveBeenCalled();
+      expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('mismo NIT: la serie archivada pero consumida de otra tienda también bloquea el reemplazo', async () => {
+      const row = noteRow({ store_id: 7 });
+      const other = noteRow({
+        id: 12,
+        accounting_entity_id: 6,
+        store_id: 9,
+        prefix: 'NCX',
+        is_active: false,
+        archived_at: new Date(now.getTime() - 5000),
+        current_number: 30,
+        store: { id: 9, name: 'Tienda Centro' },
+        establishments: [],
+      });
+      const tx = createClient([row, other], {
+        tax: { 5: '900123456', 6: '900123456' },
+      });
+      await expect(
+        archiveResolutionInTx(tx, params(row, { replacement_prefix: 'NCX' })),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_018' });
       expect(tx.invoice_resolutions.create).not.toHaveBeenCalled();
     });
 

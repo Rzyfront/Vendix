@@ -138,6 +138,20 @@ describe('Order cancellation policy', () => {
     ] }))).toBe(STOCK_BLOCKER);
   });
 
+  it('a delivered line already cancelled from the order (delivery reversed) no longer blocks the order (D9, QUI-1192)', () => {
+    expect(getCancellationBlocker(snapshot({ order_items: [
+      { inventory_committed: true, delivered_at: '2026-12-08T15:00:00Z', cancelled_at: '2026-12-08T15:05:00Z' },
+      { inventory_committed: false },
+    ] }))).toBeNull();
+  });
+
+  it('a live delivered line still blocks next to a reversed one (D9, QUI-1192)', () => {
+    expect(getCancellationBlocker(snapshot({ order_items: [
+      { inventory_committed: true, delivered_at: '2026-12-08T15:00:00Z', cancelled_at: '2026-12-08T15:05:00Z' },
+      { inventory_committed: true, delivered_at: '2026-12-08T15:00:00Z', cancelled_at: null },
+    ] }))).toBe(STOCK_BLOCKER);
+  });
+
   it.each(['succeeded', 'captured', 'partially_refunded', 'refunded'])(
     'requires processor reversal for %s ONLINE even without committed stock',
     (state) => expect(getOrderCancellationPolicy(snapshot({
@@ -317,5 +331,18 @@ describe('D — cancelar el PAGO no lo bloquea el stock comprometido (regla del 
       state: 'finished',
       payments: [payment('succeeded', 'DIRECT', 'cash')],
     })).can_cancel_payment).toBe(false);
+  });
+
+  describe('anticipo de reserva/atención (QUI-1194)', () => {
+    const cash = { processing_mode: 'DIRECT', type: 'cash' };
+    it.each(['SVC-12-ADVANCE-1', 'RSV-3-ADVANCE-2'])('%s con método directo cuenta como no directo (nunca se reversa desde Órdenes)', (transaction_id) => {
+      const pay = { state: 'succeeded', transaction_id, store_payment_method: { system_payment_method: cash } };
+      expect(hasNonDirectSettledPayment([pay])).toBe(true);
+      expect(getCancellationBlocker(snapshot({ payments: [pay] }))).toBe(PAYMENT_BLOCKER);
+    });
+    it('un pago directo común y un anticipo anulado no cambian', () => {
+      expect(hasNonDirectSettledPayment([{ state: 'succeeded', transaction_id: 'PAY-1', store_payment_method: { system_payment_method: cash } }])).toBe(false);
+      expect(hasNonDirectSettledPayment([{ state: 'cancelled', transaction_id: 'SVC-12-ADVANCE-1', store_payment_method: { system_payment_method: cash } }])).toBe(false);
+    });
   });
 });

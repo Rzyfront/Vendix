@@ -6,7 +6,9 @@ import {
   HostListener,
   inject,
   DestroyRef,
+  viewChild,
   viewChildren,
+  afterNextRender,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import type {
@@ -164,7 +166,14 @@ import {
 import { PriceTierCacheService } from '../price-tiers/services/price-tier-cache.service';
 import type { PriceTier } from '../price-tiers/interfaces';
 import { formatPosDateTime } from './utils/pos-date-time.util';
+import { isCheckoutShortcutTarget } from './utils/pos-checkout-keys.util';
 import { extractApiError } from '../../../../shared/utils/http-error.util';
+
+/**
+ * Espera antes de enfocar el buscador al entrar al POS: deja que la vista
+ * termine de montar sus hijos (y que un modal restaurado se abra) primero.
+ */
+const POS_SEARCH_REFOCUS_DELAY_MS = 50;
 
 const DEFAULT_CART_SUMMARY: CartSummary = {
   subtotal: 0,
@@ -608,6 +617,7 @@ export function resolvePosPaymentCustomerName(
         (tableSessionOpened)="onPaymentTableSessionOpened($event)"
         (draftSaved)="onCreateOrderConfirmed($event)"
         (editorUpdated)="onEditorUpdated($event)"
+        (editReservation)="onEditReservation($event)"
       ></app-pos-checkout-shell>
 
       <app-pos-order-confirmation
@@ -616,6 +626,7 @@ export function resolvePosPaymentCustomerName(
         (closed)="onOrderConfirmationClosed()"
         (newSale)="onStartNewSale()"
         (viewDetail)="onViewOrderDetail($event)"
+        (collectBalance)="onCollectBalance($event)"
       ></app-pos-order-confirmation>
 
       <!-- Cash Register Modals -->
@@ -943,8 +954,6 @@ export class PosComponent {
   cartBookingsFromChild = signal<Map<string, any>>(new Map());
 
   onBookingsChanged(map: Map<string, any>): void {
-    const sz = map ? map.size : -1;
-    console.log('POS-DBG onBookingsChanged size=', sz);
     this.cartBookingsFromChild.set(new Map(map ?? []));
   }
 
@@ -1223,6 +1232,10 @@ export class PosComponent {
    * variant-selection methods so stock validation, variant mapping, sourcing
    * fallback and success/error toasts stay consistent with a manual tap.
    */
+  /** Desktop cart and mobile cart modal: both own the existing booking scheduler. */
+  private readonly desktopCart = viewChild(PosCartComponent);
+  private readonly mobileCartModal = viewChild(PosCartModalComponent);
+
   private readonly productSelectionList = viewChildren(
     PosProductSelectionComponent,
   );
@@ -1231,10 +1244,25 @@ export class PosComponent {
    * CP-pos-checkout-enter-focus — el auto-focus del buscador ya no es automático
    * al cerrar modales ni al iniciar la vista; se activa justo cuando el usuario
    * intenta escribir una letra o número en la vista principal del POS.
+   * (Excepción única: la entrada al POS, ver `focusSearchOnEntry`.)
    */
   private focusSearchSoon(): void {
     // Intencionalmente no-op: el auto-focus del buscador no es automático al cerrar
     // modales ni al iniciar la vista; el foco se activa bajo demanda al teclear.
+  }
+
+  /**
+   * R7/R8 — al entrar al POS el foco queda en el buscador (escáner) para que el
+   * teclado funcione sin clic previo. Solo esa vez y solo con puntero fino
+   * (escritorio): en tablet táctil enfocar un input abriría el teclado virtual.
+   * Después el foco sigue bajo demanda (`handleTypeToSearch`) y el Enter con el
+   * foco en la vista ya abre el cobro (`handleCheckoutShortcut`).
+   */
+  private focusSearchOnEntry(): void {
+    if (typeof window === 'undefined' || !window.matchMedia?.('(pointer: fine)').matches) return;
+    setTimeout(() => {
+      if (!this.hasAnyModalOpen()) this.visibleProductSelection()?.focusSearch();
+    }, POS_SEARCH_REFOCUS_DELAY_MS);
   }
   private customerService = inject(PosCustomerService);
   private priceTierCache = inject(PriceTierCacheService);
@@ -1353,6 +1381,8 @@ export class PosComponent {
   }
 
   constructor() {
+    afterNextRender(() => this.focusSearchOnEntry());
+
     // Vexi reaches the POS through this handle while the screen is mounted.
     // Registering here rather than letting the command service query the URL
     // means "is the POS open" is answered by the component's own lifetime —
@@ -1502,6 +1532,27 @@ export class PosComponent {
   @HostListener('window:keydown', ['$event'])
   onWindowKeydown(event: KeyboardEvent): void {
     this.handleTypeToSearch(event);
+    this.handleCheckoutShortcut(event);
+  }
+
+  /**
+   * R7 — Enter 1 de la venta rápida: con productos en el carrito y sin modales,
+   * Enter sobre la vista del POS (nada enfocado, buscador vacío o con el texto
+   * que ya agregó un producto) abre el cobro. El Enter del escáner (ya
+   * atendido), una tecla sostenida, el texto nuevo que se está escribiendo y
+   * los botones o tarjetas enfocados conservan su propio significado. Solo
+   * cuando el carrito ofrece «Cobrar»: nunca en Cotización, Plan Separé ni
+   * mientras se está cobrando.
+   */
+  private handleCheckoutShortcut(event: KeyboardEvent): void {
+    if (event.key !== 'Enter' || event.repeat || event.defaultPrevented) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    if (this.isEmpty || this.hasAnyModalOpen()) return;
+    if (this.isQuotationMode() || this.isLayawayMode() || this.isCharging()) return;
+    const consumed = this.visibleProductSelection()?.consumedQuery() ?? null;
+    if (!isCheckoutShortcutTarget(event.target, consumed)) return;
+    event.preventDefault();
+    this.onCheckout();
   }
 
   /**
@@ -3277,6 +3328,48 @@ export class PosComponent {
     this.focusSearchSoon();
   }
 
+  /**
+   * «Cobrar saldo» from the confirmation of an order left with a balance (abono):
+   * loads the order and opens the existing flow/pay charge modal.
+   */
+  onCollectBalance(event: { orderId: string; balance: number }): void {
+    this.ordersService
+      .getOrderById(event.orderId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response: any) => {
+          const order: Order | null = response?.data || response || null;
+          if (!order?.id) {
+            this.toastService.error('No se pudo cargar la orden para cobrar el saldo.');
+            return;
+          }
+          this.readyToPayOrder.set(order);
+          this.showOrderConfirmation.set(false);
+          this.completedOrder.set(null);
+          this.fetchPaymentMethodsCatalog();
+          this.chargeModalOpen.set(true);
+        },
+        error: () => {
+          this.toastService.error('No se pudo cargar la orden para cobrar el saldo.');
+        },
+      });
+  }
+
+  /**
+   * «Editar reserva» from the checkout panel: the booking is scheduled outside the
+   * checkout, so close it and open the existing scheduler for that cart line.
+   */
+  onEditReservation(item: CartItem): void {
+    this.showCheckoutModal.set(false);
+    if (this.isMobile() || this.isTablet()) {
+      this.showCartModal.set(true);
+      // The modal mounts on the next render; open its scheduler for the line right after.
+      setTimeout(() => this.mobileCartModal()?.openScheduler(item), 0);
+      return;
+    }
+    this.desktopCart()?.openScheduler(item);
+  }
+
   onOrderConfirmationClosed(): void {
     this.showOrderConfirmation.set(false);
     this.completedOrder.set(null);
@@ -4677,7 +4770,8 @@ export class PosComponent {
         product_sku: item?.product?.sku ?? null,
         variant_sku: item?.variant_sku ?? null,
         variant_attributes: item?.variant_attributes ?? null,
-        description: item?.description ?? item?.notes ?? null,
+        // Hotfix G — the note travels in `notes` (below), not in `description`.
+        description: item?.description ?? null,
         quantity: Number(item?.quantity ?? 0),
         unit_price: Number(item?.unitPrice ?? 0),
         // F-002-like (C.8, mismo defecto que `serializeItemsForAdoptedOrder`
@@ -4712,7 +4806,10 @@ export class PosComponent {
           : {}),
         tax_category_id: item?.taxCategoryId ?? null,
         applied_price_tier_id: item?.applied_price_tier_id ?? null,
-        notes: item?.notes ?? null,
+        // Hotfix G — the KDS, comanda and production read `order_items.notes`.
+        // Always sent as text: '' clears it; the server keeps the line's
+        // internal schedule marker.
+        notes: String(item?.notes ?? '').trim(),
         // Strip the echo fields that are only used by the cart-to-modal
         // pipeline; the editor DTO only accepts the canonical booking
         // shape (booking_id?, provider_id?, date, start_time, end_time,

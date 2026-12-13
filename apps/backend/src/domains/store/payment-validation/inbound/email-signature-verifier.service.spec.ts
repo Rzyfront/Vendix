@@ -1,0 +1,261 @@
+import {
+  EmailSignatureVerifierService,
+  TRUSTED_ARC_SEALERS,
+  type EmailTxtResolver,
+} from './email-signature-verifier.service';
+import { canonBody, canonHeader } from './email-headers.util';
+import { arcSeal, dkimSign, ed25519Key, message, rsaKey, type TestKey } from './__tests__/mail-signing';
+
+const BANK = 'notificacionesbancolombia.com';
+const ALLOWED = { allowed_domains: [BANK] };
+const BODY = 'Bancolombia le informa\r\nTransferencia recibida por $150,000.00   de JUAN PEREZ \r\nen su cuenta *1234.\r\n\r\n';
+
+const bankKey = rsaKey();
+const googleKey = rsaKey();
+const msKey = rsaKey();
+const evilKey = rsaKey();
+
+const records: Record<string, string> = {
+  [`sel._domainkey.${BANK}`]: bankKey.txt,
+  'arc-20160816._domainkey.google.com': googleKey.txt,
+  'selector1._domainkey.microsoft.com': msKey.txt,
+  'x._domainkey.evil.example': evilKey.txt,
+};
+const resolver: EmailTxtResolver = jest.fn(async (name: string) => {
+  const txt = records[name];
+  if (!txt) throw Object.assign(new Error('ENOTFOUND'), { code: 'ENOTFOUND' });
+  // DNS splits long TXT records in 255-byte chunks.
+  return [txt.match(/[\s\S]{1,200}/g) as string[]];
+});
+
+const verifier = new EmailSignatureVerifierService(resolver);
+const base = (from = `Bancolombia <alertas@${BANK}>`) =>
+  message(
+    [
+      ['From', from],
+      ['To', 'pagos-00112233445566778899aabbccddeeff@recepcion.vendix.online'],
+      ['Subject', 'Transferencia recibida'],
+      ['Date', 'Tue, 08 Dec 2026 14:32:00 -0500'],
+      ['Message-ID', '<abc123@notificacionesbancolombia.com>'],
+    ],
+    BODY,
+  );
+const sign = (msg: string, extra: Partial<Parameters<typeof dkimSign>[1]> = {}) =>
+  dkimSign(msg, { d: BANK, s: 'sel', key: bankKey, ...extra });
+const run = (msg: string, opts = ALLOWED) => verifier.verify(Buffer.from(msg, 'latin1'), opts);
+
+describe('canonicalization (RFC 6376 section 3.4.5 vectors)', () => {
+  it('relaxed header', () => {
+    expect(canonHeader(' A: X', 'relaxed')).toBe('a:X');
+    expect(canonHeader('B : Y\t\r\n\tZ  ', 'relaxed')).toBe('b:Y Z');
+  });
+  it('relaxed and simple body', () => {
+    const body = ' C \r\nD \t E\r\n\r\n\r\n';
+    expect(canonBody(body, 'relaxed')).toBe(' C\r\nD E\r\n');
+    expect(canonBody(body, 'simple')).toBe(' C \r\nD \t E\r\n');
+    expect(canonBody('', 'simple')).toBe('\r\n');
+    expect(canonBody('', 'relaxed')).toBe('');
+  });
+});
+
+describe('EmailSignatureVerifierService DKIM', () => {
+  it('accepts a valid relaxed/relaxed signature', async () => {
+    expect(await run(sign(base()))).toEqual({ method: 'dkim', verified: true, signing_domain: BANK, reason: 'ok' });
+  });
+
+  it('accepts a valid simple/simple signature', async () => {
+    const result = await run(sign(base(), { c: 'simple/simple' }));
+    expect(result).toMatchObject({ method: 'dkim', verified: true, signing_domain: BANK });
+  });
+
+  it('accepts ed25519-sha256', async () => {
+    const key: TestKey = ed25519Key();
+    records[`ed._domainkey.${BANK}`] = key.txt;
+    const result = await run(sign(base(), { s: 'ed', key, alg: 'ed25519-sha256' }));
+    expect(result).toMatchObject({ method: 'dkim', verified: true });
+  });
+
+  it('accepts a subdomain From aligned with d', async () => {
+    const result = await run(sign(base(`Alertas <a@mail.${BANK}>`)));
+    expect(result).toMatchObject({ verified: true, signing_domain: BANK });
+  });
+
+  it('rejects a tampered body', async () => {
+    const signed = sign(base());
+    const result = await run(signed.replace('150,000.00', '950,000.00'));
+    expect(result).toMatchObject({ method: 'dkim', verified: false, signing_domain: null, reason: 'dkim_body_hash_mismatch' });
+  });
+
+  it('rejects a tampered signed header', async () => {
+    const signed = sign(base());
+    const result = await run(signed.replace('Subject: Transferencia recibida', 'Subject: Transferencia aprobada'));
+    expect(result).toMatchObject({ verified: false, reason: 'dkim_signature_mismatch' });
+  });
+
+  it('rejects a tampered From (display address changed after signing)', async () => {
+    const signed = sign(base());
+    const result = await run(signed.replace(`alertas@${BANK}`, `alertas@${BANK}`.replace('alertas', 'fraude')));
+    expect(result).toMatchObject({ verified: false, reason: 'dkim_signature_mismatch' });
+  });
+
+  it('rejects a second From header added after signing (oversigning)', async () => {
+    const signed = sign(base());
+    const result = await run(`From: Attacker <x@evil.example>\r\n${signed}`);
+    expect(result).toMatchObject({ verified: false, reason: 'from_header_invalid' });
+  });
+
+  it('rejects an attacker domain signing its own message with its own key', async () => {
+    const msg = dkimSign(base(), { d: 'evil.example', s: 'x', key: evilKey });
+    const result = await run(msg);
+    expect(result).toMatchObject({ method: 'dkim', verified: false, reason: 'dkim_domain_not_allowed' });
+    // The same forged mail also fails when it claims the bank in From and signs as the attacker.
+    expect((await run(dkimSign(base(`Banco <a@${BANK}>`), { d: 'evil.example', s: 'x', key: evilKey }))).verified).toBe(false);
+  });
+
+  it('rejects an allowed d whose key is not the bank key', async () => {
+    const result = await run(dkimSign(base(), { d: BANK, s: 'sel', key: evilKey }));
+    expect(result).toMatchObject({ verified: false, reason: 'dkim_signature_mismatch' });
+  });
+
+  it('rejects an allowed d when From is not aligned', async () => {
+    const result = await run(sign(base('Someone <someone@evil.example>')));
+    expect(result).toMatchObject({ verified: false, reason: 'dkim_not_aligned' });
+  });
+
+  it('rejects a From that only ends with the allowed domain text', async () => {
+    const result = await run(sign(base(`X <a@evil${BANK}>`)));
+    expect(result).toMatchObject({ verified: false, reason: 'dkim_not_aligned' });
+  });
+
+  it('rejects a signature with the l= tag', async () => {
+    const result = await run(sign(base(), { l: 20 }));
+    expect(result).toMatchObject({ verified: false, reason: 'dkim_body_length_limit' });
+  });
+
+  it('rejects an expired signature (x=)', async () => {
+    const result = await run(sign(base(), { x: Math.floor(Date.now() / 1000) - 100 }));
+    expect(result).toMatchObject({ verified: false, reason: 'dkim_expired' });
+    expect((await run(sign(base(), { x: Math.floor(Date.now() / 1000) + 3600 }))).verified).toBe(true);
+  });
+
+  it('requires From to be in h=', async () => {
+    const result = await run(sign(base(), { h: ['to', 'subject', 'date'] }));
+    expect(result).toMatchObject({ verified: false, reason: 'dkim_from_not_signed' });
+  });
+
+  it('returns method none without any signature', async () => {
+    expect(await run(base())).toEqual({ method: 'none', verified: false, signing_domain: null, reason: 'no_signature' });
+  });
+
+  it('never throws on malformed input', async () => {
+    for (const raw of [Buffer.alloc(0), Buffer.from('not a mail'), Buffer.from('From: a\r\n\r\nx'), Buffer.from('\x00\x01\x02'), Buffer.alloc(3 * 1024 * 1024, 65)]) {
+      const result = await verifier.verify(raw, ALLOWED);
+      expect(result.verified).toBe(false);
+      expect(typeof result.reason).toBe('string');
+    }
+    expect((await verifier.verify(Buffer.from(base()), { allowed_domains: [] })).reason).toBe('no_allowed_domains');
+  });
+
+  it('treats a DNS failure as not verified', async () => {
+    const down = new EmailSignatureVerifierService(jest.fn().mockRejectedValue(new Error('SERVFAIL')));
+    const result = await down.verify(Buffer.from(sign(base()), 'latin1'), ALLOWED);
+    expect(result).toMatchObject({ method: 'dkim', verified: false, reason: 'dkim_dns_failure' });
+  });
+
+  it('treats a missing key, a revoked key and a garbage key as not verified', async () => {
+    const msg = sign(base());
+    for (const txt of [undefined, 'v=DKIM1; k=rsa; p=', 'v=DKIM1; k=rsa; p=AAAA', 'garbage']) {
+      const custom = new EmailSignatureVerifierService(async () => (txt === undefined ? [] : [[txt]]));
+      expect((await custom.verify(Buffer.from(msg, 'latin1'), ALLOWED)).verified).toBe(false);
+    }
+  });
+
+  it('times out a hanging resolver', async () => {
+    jest.useFakeTimers();
+    try {
+      const hanging = new EmailSignatureVerifierService(() => new Promise(() => undefined));
+      const pending = hanging.verify(Buffer.from(sign(base()), 'latin1'), ALLOWED);
+      await jest.advanceTimersByTimeAsync(3500);
+      expect(await pending).toMatchObject({ verified: false, reason: 'dkim_dns_failure' });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+});
+
+describe('EmailSignatureVerifierService ARC', () => {
+  const results = `mx.google.com; dkim=pass header.i=@${BANK} header.s=sel header.b=abcd; spf=pass smtp.mailfrom=${BANK}`;
+  const seal1 = (msg: string, over: Partial<Parameters<typeof arcSeal>[1]> = {}) =>
+    arcSeal(msg, { i: 1, d: 'google.com', s: 'arc-20160816', key: googleKey, results, cv: 'none', ...over });
+
+  it('trusts google.com, microsoft.com and outlook.com as sealers', () => {
+    expect([...TRUSTED_ARC_SEALERS]).toEqual(['google.com', 'microsoft.com', 'outlook.com']);
+  });
+
+  it('accepts a valid ARC chain sealed by google.com with the bank DKIM pass', async () => {
+    const result = await run(seal1(base()));
+    expect(result).toEqual({ method: 'arc', verified: true, signing_domain: BANK, reason: 'ok' });
+  });
+
+  it('accepts a valid two-hop chain (google then microsoft)', async () => {
+    const hop1 = seal1(base());
+    const hop2 = arcSeal(hop1, {
+      i: 2, d: 'microsoft.com', s: 'selector1', key: msKey, cv: 'pass',
+      results: `spf.protection.outlook.com; dkim=pass header.d=${BANK}`,
+    });
+    expect(await run(hop2)).toMatchObject({ method: 'arc', verified: true, signing_domain: BANK });
+  });
+
+  it('prefers a valid DKIM signature over ARC', async () => {
+    expect((await run(seal1(sign(base())))).method).toBe('dkim');
+  });
+
+  it('rejects an untrusted sealer', async () => {
+    records['x._domainkey.evil.example'] = evilKey.txt;
+    const result = await run(seal1(base(), { d: 'evil.example', s: 'x', key: evilKey }));
+    expect(result).toMatchObject({ method: 'arc', verified: false, reason: 'arc_untrusted_sealer' });
+  });
+
+  it('rejects cv=fail', async () => {
+    expect(await run(seal1(base(), { cv: 'fail' }))).toMatchObject({ method: 'arc', verified: false, reason: 'arc_chain_failed' });
+  });
+
+  it('rejects i=1 with cv=pass and i=2 with cv=none', async () => {
+    expect((await run(seal1(base(), { cv: 'pass' }))).reason).toBe('arc_cv_invalid');
+    const hop2 = arcSeal(seal1(base()), { i: 2, d: 'google.com', s: 'arc-20160816', key: googleKey, results, cv: 'none' });
+    expect((await run(hop2)).reason).toBe('arc_cv_invalid');
+  });
+
+  it('rejects a tampered seal', async () => {
+    expect(await run(seal1(base(), { tamperSeal: true }))).toMatchObject({ verified: false, reason: 'arc_seal_signature_mismatch' });
+  });
+
+  it('rejects a body changed after sealing', async () => {
+    const result = await run(seal1(base()).replace('150,000.00', '950,000.00'));
+    expect(result).toMatchObject({ verified: false, reason: 'arc_ams_body_hash_mismatch' });
+  });
+
+  it('rejects a chain whose AAR has no dkim=pass for an allowed domain', async () => {
+    const wrong = seal1(base(), { results: 'mx.google.com; dkim=pass header.i=@evil.example; spf=pass' });
+    expect(await run(wrong)).toMatchObject({ verified: false, reason: 'arc_no_bank_dkim_pass' });
+    const failed = seal1(base(), { results: `mx.google.com; dkim=fail header.i=@${BANK}` });
+    expect((await run(failed)).reason).toBe('arc_no_bank_dkim_pass');
+  });
+
+  it('rejects an incomplete chain (a seal without its message signature)', async () => {
+    const full = seal1(base());
+    const withoutAms = full.split('\r\n').filter((l) => !l.startsWith('ARC-Message-Signature')).join('\r\n');
+    expect((await run(withoutAms)).reason).toBe('arc_chain_incomplete');
+  });
+
+  it('rejects an ARC chain with a From that is not aligned with the bank domain', async () => {
+    const result = await run(seal1(base('Fake <a@evil.example>')));
+    expect(result).toMatchObject({ verified: false, reason: 'arc_not_aligned' });
+  });
+
+  it('rejects an ARC chain when the sealer key cannot be fetched', async () => {
+    const down = new EmailSignatureVerifierService(jest.fn().mockRejectedValue(new Error('timeout')));
+    const result = await down.verify(Buffer.from(seal1(base()), 'latin1'), ALLOWED);
+    expect(result).toMatchObject({ method: 'arc', verified: false, reason: 'arc_ams_dns_failure' });
+  });
+});

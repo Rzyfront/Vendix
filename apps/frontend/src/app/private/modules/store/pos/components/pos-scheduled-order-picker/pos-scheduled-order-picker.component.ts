@@ -1,4 +1,5 @@
 import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
+import { NgTemplateOutlet } from '@angular/common';
 import {
   FulfillmentDay,
   FulfillmentSlot,
@@ -11,11 +12,14 @@ import { CartItem, isProducibleProduct } from '../../models/cart.model';
 
 /**
  * Which part of the scheduled-order picker this instance renders. The checkout
- * splits it across steps: `toggle` (Pedido), `slot` (Cliente: day + slot) and
- * `summary` (Envío: the chosen day/slot above the store's shipping methods).
+ * uses `chip` at the right of the «Pedido» title (compact «Programar» chip, or
+ * «Vie 12 · 2-4 pm» with remove) and `panel` right under that title (day and
+ * slot, opened from the chip; it stays open while no slot is chosen).
+ * `summary` is only left for the POS order editor (deprecated), whose Envío
+ * step still shows the chosen day/slot. `toggle`/`slot` are legacy layouts.
  * State lives in the service.
  */
-export type ScheduledPickerSection = 'toggle' | 'slot' | 'summary';
+export type ScheduledPickerSection = 'toggle' | 'slot' | 'summary' | 'chip' | 'panel';
 
 /** Motivo visible de una franja que no se puede elegir. */
 const SLOT_REASON_LABELS: Record<Exclude<SlotBlockedReason, null>, string> = {
@@ -24,6 +28,24 @@ const SLOT_REASON_LABELS: Record<Exclude<SlotBlockedReason, null>, string> = {
   lead_time: 'Muy pronto',
   too_far: 'Muy lejos',
 };
+
+/** "14:00"–"16:00" → "2-4 pm"; "11:30"–"13:00" → "11:30 am-1 pm". */
+export function compactRange(start: string, end: string): string {
+  const parse = (t: string) => {
+    const [h, m] = t.split(':').map(Number);
+    return { h: h || 0, m: m || 0 };
+  };
+  const a = parse(start);
+  const b = parse(end);
+  const hour = (x: { h: number; m: number }) => {
+    const h12 = x.h % 12 === 0 ? 12 : x.h % 12;
+    return x.m ? `${h12}:${String(x.m).padStart(2, '0')}` : `${h12}`;
+  };
+  const suffix = (x: { h: number }) => (x.h < 12 ? 'am' : 'pm');
+  return suffix(a) === suffix(b)
+    ? `${hour(a)}-${hour(b)} ${suffix(b)}`
+    : `${hour(a)} ${suffix(a)}-${hour(b)} ${suffix(b)}`;
+}
 
 interface DayState {
   disabled: boolean;
@@ -41,7 +63,7 @@ interface DayState {
   selector: 'app-pos-scheduled-order-picker',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [IconComponent, NonProducibleNoticeComponent],
+  imports: [IconComponent, NonProducibleNoticeComponent, NgTemplateOutlet],
   template: `
     @if (service.enabled()) {
       @switch (section()) {
@@ -97,6 +119,82 @@ interface DayState {
         }
 
         @case ('slot') {
+          <ng-container [ngTemplateOutlet]="slotPanel"></ng-container>
+        }
+
+        @case ('chip') {
+          <!-- Chip compacto a la derecha del título «Pedido» (Rafael 15:18). -->
+          @if (!service.active()) {
+            <button
+              type="button"
+              class="inline-flex h-8 items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-xs font-semibold text-text-secondary transition hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              aria-label="Programar para más tarde"
+              [attr.aria-expanded]="false"
+              (click)="toggle(true)"
+            >
+              <app-icon name="clock" [size]="14"></app-icon>
+              <span>Programar</span>
+            </button>
+          } @else {
+            <span
+              class="inline-flex h-8 max-w-full items-center rounded-full border border-primary/30 bg-primary/10 text-xs font-semibold text-primary-on-tint"
+              data-testid="sched-chip"
+            >
+              <button
+                type="button"
+                class="inline-flex h-full min-w-0 items-center gap-1.5 rounded-l-full pl-3 pr-1.5 hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                [attr.aria-label]="service.hasSlot() ? 'Editar la programación' : 'Elegir día y franja'"
+                [attr.aria-expanded]="panelVisible()"
+                (click)="service.togglePanel()"
+              >
+                <app-icon name="clock" [size]="14"></app-icon>
+                <span class="truncate">{{ chipText() || 'Programar' }}</span>
+              </button>
+              <button
+                type="button"
+                class="inline-flex h-full items-center rounded-r-full pl-1 pr-2.5 text-text-secondary hover:bg-error/10 hover:text-error focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-error/20"
+                aria-label="Quitar la programación"
+                (click)="toggle(false)"
+              >
+                <app-icon name="x" [size]="12"></app-icon>
+              </button>
+            </span>
+          }
+        }
+
+        @case ('panel') {
+          <!-- Día y franja: se abre desde el chip; sin franja no se cierra. -->
+          @if (panelVisible()) {
+            <div data-testid="sched-panel">
+              <ng-container [ngTemplateOutlet]="slotPanel"></ng-container>
+            </div>
+          }
+        }
+
+        @case ('summary') {
+          @if (service.active()) {
+            <section
+              class="mb-3 flex items-start gap-2 rounded-2xl border border-primary/25 bg-primary/10 p-3"
+              role="status"
+            >
+              <app-icon name="calendar-clock" [size]="16" class="text-primary"></app-icon>
+              <div class="min-w-0">
+                @if (summaryText(true); as text) {
+                  <p class="text-sm font-semibold text-primary-on-tint">Entrega: {{ text }}</p>
+                  <p class="text-xs text-text-secondary">
+                    Elige abajo uno de los métodos de envío de la tienda. El despacho se hace luego desde la orden.
+                  </p>
+                } @else {
+                  <p class="text-sm font-semibold text-text-primary">Falta elegir el día y la franja de entrega.</p>
+                }
+              </div>
+            </section>
+          }
+        }
+      }
+    }
+
+    <ng-template #slotPanel>
           @if (service.active()) {
             <section class="rounded-2xl border border-border bg-surface p-3 mt-3 space-y-4">
               <p class="flex items-center gap-2 text-sm font-semibold text-text-primary">
@@ -215,36 +313,18 @@ interface DayState {
               }
             </section>
           }
-        }
-
-        @case ('summary') {
-          @if (service.active()) {
-            <section
-              class="mb-3 flex items-start gap-2 rounded-2xl border border-primary/25 bg-primary/10 p-3"
-              role="status"
-            >
-              <app-icon name="calendar-clock" [size]="16" class="text-primary"></app-icon>
-              <div class="min-w-0">
-                @if (summaryText(true); as text) {
-                  <p class="text-sm font-semibold text-primary-on-tint">Entrega: {{ text }}</p>
-                  <p class="text-xs text-text-secondary">
-                    Elige abajo uno de los métodos de envío de la tienda. El despacho se hace luego desde la orden.
-                  </p>
-                } @else {
-                  <p class="text-sm font-semibold text-text-primary">Falta elegir el día y la franja de entrega.</p>
-                }
-              </div>
-            </section>
-          }
-        }
-      }
-    }
+    </ng-template>
   `,
 })
 export class PosScheduledOrderPickerComponent {
   protected readonly service = inject(PosScheduledOrderService);
 
   readonly section = input<ScheduledPickerSection>('toggle');
+
+  /** Panel de día/franja visible: activo y sin franja, o abierto desde el chip. */
+  protected readonly panelVisible = computed(
+    () => this.service.active() && (!this.service.hasSlot() || this.service.panelOpen()),
+  );
   /** Nombre del método de envío elegido en el paso Envío (para el resumen). */
   readonly methodName = input<string | null>(null);
   /** Hay un cliente en la venta (el pedido programado lo exige). */
@@ -370,6 +450,16 @@ export class PosScheduledOrderPickerComponent {
     if (method) parts.push(method);
     else if (withMethodHint) parts.push('método por elegir');
     return parts.join(' · ');
+  }
+
+  /** Resumen del chip: «Vie 12 · 2-4 pm»; vacío sin día y franja. */
+  protected chipText(): string {
+    const day = this.service.selectedDay();
+    const slot = day?.slots.find((s) => s.start === this.service.selectedStart());
+    if (!day || !slot) return '';
+    const weekday = this.weekday(day.date);
+    const label = weekday.charAt(0).toUpperCase() + weekday.slice(1);
+    return `${label} ${this.dayNumber(day.date)} · ${compactRange(slot.local_start, slot.local_end)}`;
   }
 
   protected toggle(checked: boolean): void {

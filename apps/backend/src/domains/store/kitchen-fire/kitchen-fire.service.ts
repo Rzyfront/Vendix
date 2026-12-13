@@ -40,6 +40,7 @@ import {
 } from './kitchen-table-note.util';
 import { stripTicketItemBookingMarkers } from './kitchen-ticket-item-notes.util';
 import type { UomRef } from '../../../common/money-kernel/uom-conversion';
+import { ACTIVE_SERVICE_SESSION_STATUSES } from '../service-sessions/utils/session-status.util';
 import {
   ConsumptionLine,
   addonServedInYieldUnit,
@@ -157,6 +158,11 @@ const KITCHEN_TICKET_INCLUDE = {
       // Nota informal de la mesa (QUI-898): llega a cocina como las demás
       // notas. `signTicketPayload` la aplana a `order.table_note`.
       table_sessions: LATEST_TABLE_SESSION_NOTE_SELECT,
+      // QUI-1192: a station attention fires its account like a table; the KDS
+      // labels the ticket with the station name ("Estación Billar 2").
+      service_session: {
+        select: { id: true, station: { select: { id: true, name: true } } },
+      },
       users: { select: { first_name: true, last_name: true } },
     },
   },
@@ -4091,7 +4097,19 @@ export class KitchenFireService {
       where: { order_id: ticket.order_id, closed_at: null },
       select: { id: true },
     });
-    if (openTableSession) {
+    // QUI-1192: an active station attention is served by its staff exactly
+    // like a table: its dishes are delivered from the attention, not from
+    // the kitchen board.
+    const openStationSession = openTableSession
+      ? null
+      : await this.prisma.service_sessions.findFirst({
+          where: {
+            order_id: ticket.order_id,
+            status: { in: ACTIVE_SERVICE_SESSION_STATUSES },
+          },
+          select: { id: true },
+        });
+    if (openTableSession || openStationSession) {
       const nonTakeaway = (ticket.items ?? []).filter(
         (it) => it.status !== 'cancelled' && it.order_item?.is_takeaway !== true,
       );

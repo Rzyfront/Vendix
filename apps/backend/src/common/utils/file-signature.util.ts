@@ -29,3 +29,26 @@ export function sniffBinaryMime(buffer: Buffer | null | undefined): SniffedBinar
   }
   return null;
 }
+
+/** HEIF brands that hold an HEVC image (iPhone/Android camera photos). */
+const HEIC_BRANDS = new Set(['heic', 'heix', 'hevc', 'hevx', 'heim', 'heis']);
+/** Generic HEIF brands: HEIC only when a compatible brand says so (AVIF also uses them). */
+const HEIF_GENERIC_BRANDS = new Set(['mif1', 'msf1']);
+
+/**
+ * `image/heic` when the bytes are an ISO-BMFF `ftyp` box whose major or
+ * compatible brand is HEIC; null otherwise. Separate from `sniffBinaryMime`
+ * so the public uploads that call it keep rejecting HEIC.
+ */
+export function sniffHeicMime(buffer: Buffer | null | undefined): 'image/heic' | null {
+  if (!buffer || buffer.length < 12) return null;
+  if (buffer.subarray(4, 8).toString('ascii') !== 'ftyp') return null;
+  const major = buffer.subarray(8, 12).toString('ascii');
+  if (HEIC_BRANDS.has(major)) return 'image/heic';
+  if (!HEIF_GENERIC_BRANDS.has(major)) return null;
+  const boxSize = Math.min(buffer.readUInt32BE(0), buffer.length);
+  for (let offset = 16; offset + 4 <= boxSize; offset += 4) {
+    if (HEIC_BRANDS.has(buffer.subarray(offset, offset + 4).toString('ascii'))) return 'image/heic';
+  }
+  return null;
+}

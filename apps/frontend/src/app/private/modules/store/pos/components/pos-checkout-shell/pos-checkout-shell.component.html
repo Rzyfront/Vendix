@@ -1,7 +1,7 @@
 <app-modal
   [isOpen]="isOpen()"
   [size]="'xl'"
-  [title]="'Finalizar venta'"
+  [title]="panelTitle()"
   [subtitle]="stepSubtitle()"
   [dialog]="true"
   [fullScreenOnMobile]="true"
@@ -24,77 +24,283 @@
     @if (requiresElectronicInvoicing()) {
       <app-fiscal-module-notice kind="plan" family="pos" />
     }
-    <!-- Progress móvil (Pencil): barras horizontales + TOTAL A PAGAR a la
-         derecha. Reemplaza los círculos numerados en <768px. -->
+    <!-- Total fijo arriba (solo móvil). El panel es una sola columna de
+         secciones apiladas; no hay stepper. -->
     <div class="checkout-progress">
-      <div class="progress-bars">
-        @for (bar of progressBars(); track bar.label) {
-          <div
-            class="progress-item"
-            [class.done]="bar.done"
-            [class.active]="bar.active"
-          >
-            <span class="progress-bar-fill"></span>
-            <span class="progress-bar-label">{{ bar.label }}</span>
-          </div>
-        }
-      </div>
       <div class="progress-total">
         <span class="progress-total-label">TOTAL A PAGAR</span>
         <span class="progress-total-value">{{ totalToCollect() | currency }}</span>
       </div>
     </div>
-
-    <!-- Stepper desktop (círculos numerados). Stitch paso 5: <nav> con
-         nombre accesible + live region que anuncia "Paso X de N: <etiqueta>"
-         porque app-steps-line (compartido, fuera de alcance) no expone
-         aria-current. Solo presentación: lee señales existentes. -->
-    <div class="checkout-stepper">
-      <nav class="stepper-nav" aria-label="Progreso del checkout">
-        <app-steps-line
-          [steps]="steps()"
-          [currentStep]="currentStep()"
-          [clickable]="false"
-        ></app-steps-line>
-      </nav>
-      <p class="sr-only" aria-live="polite" aria-atomic="true">
-        Paso {{ currentStep() + 1 }} de {{ steps().length }}:
-        {{ steps()[currentStep()]?.label }}
-      </p>
-    </div>
+    <p class="sr-only" aria-live="polite" aria-atomic="true">
+      {{ stepSubtitle() }}
+    </p>
 
     <!-- Body: paso activo + resumen (rail) -->
     <div class="checkout-grid">
-      <!-- Columna principal: paso activo -->
-      <div class="checkout-main">
-        <!-- Paso · Pedido (mesa / para llevar / domicilio). Siempre primero
-             (paso 0). Se mantiene MONTADO mientras 'entrega' esté en stepKeys
-             para que el shell lea checkoutTableId()/needsTable(). -->
-        @if (stepKeys().includes('entrega')) {
-          <div class="step-panel" tabindex="-1" [class.step-hidden]="currentStepKey() !== 'entrega'">
-            <!-- Pedido programado: no aplica a borradores ni a cobros de mesa.
-                 Activo, el método de entrega se elige en el paso Envío, así que
-                 mesa / para llevar / domicilio se ocultan (siguen montados para
-                 que el shell lea checkoutTableId()/needsTable()). -->
-            @if (scheduledOrdersAvailable() && effectiveMode() !== 'create-draft' && tableId() == null) {
-              <app-pos-scheduled-order-picker section="toggle"></app-pos-scheduled-order-picker>
+      <!-- Columna principal: secciones apiladas que se ordenan solas. La
+           primera incompleta queda abierta; las completas se contraen en una
+           fila con resumen y «Editar»; las siguientes quedan como filas tenues.
+           Todo el contenido sigue MONTADO (solo se oculta) para que el shell lea
+           las señales de los pasos. -->
+      <div
+        class="checkout-main"
+        [class.checkout-main--loading]="mainLoading()"
+        [class.checkout-main--reveal]="mainGate() === 'reveal'"
+        [attr.aria-busy]="mainLoading() ? 'true' : null"
+      >
+        <!-- Rafael 15:46: mientras faltan los datos de las opciones, un cuadro
+             de carga reserva el alto (spinner de Vendix tras 150 ms); las
+             secciones siguen montadas debajo y entran con un fundido corto. -->
+        @if (mainLoading()) {
+          <div class="main-loader" role="status" data-testid="checkout-main-loader">
+            @if (mainGate() === 'spinner') {
+              <div class="main-loader__content" data-testid="checkout-main-spinner">
+                <app-spinner size="lg"></app-spinner>
+                <span class="main-loader__text">Preparando el cobro…</span>
+              </div>
             }
-            <div [hidden]="scheduledActive()">
-              <app-pos-entrega-step
-                [cartState]="cartState()"
-                [tableId]="tableId()"
-                [(choice)]="entregaChoice"
-                (advanceRequested)="attemptNextStep()"
-              ></app-pos-entrega-step>
-            </div>
           </div>
         }
+        @if (isReservation()) {
+          <div class="reservation-chips">
+            <span class="reservation-chip">
+              <app-icon name="calendar-check" [size]="14"></app-icon>
+              {{ reservationChip() }} <small>(definido por el servicio)</small>
+            </span>
+          </div>
+          <section class="cs cs--reserva" aria-label="Reserva">
+            <div class="cs-open-head">
+              <app-icon name="calendar-check" [size]="18" class="section-icon"></app-icon>
+              <h2 class="section-title">Reserva</h2>
+            </div>
+            @for (row of reservationRows(); track row.item.id) {
+              <div class="reserva-row">
+                <div class="reserva-info">
+                  <b>{{ row.name }}</b>
+                  <span class="reserva-meta">{{ row.when }}</span>
+                  @if (row.who) { <span class="reserva-meta">{{ row.who }}</span> }
+                  @if (row.pax != null) { <span class="reserva-meta">{{ row.pax }} {{ row.pax === 1 ? 'persona' : 'personas' }}</span> }
+                  <span class="reserva-meta">{{ row.modality }}</span>
+                </div>
+                <button
+                  type="button"
+                  class="cs-edit"
+                  [attr.aria-label]="'Editar reserva de ' + row.name"
+                  [disabled]="footerProcessing()"
+                  (click)="onEditReservation(row.item)"
+                >
+                  <app-icon name="pencil" [size]="14"></app-icon>
+                  Editar reserva
+                </button>
+              </div>
+            }
+          </section>
+        }
 
-        <!-- Paso · Cobro (pickup + delivery pagar-ahora). Se mantiene MONTADO
-             mientras 'cobro' esté en stepKeys para que el footer lea sus señales
-             y triggerSubmit() funcione desde cualquier paso. -->
-        @if (stepKeys().includes('cobro')) {
-          <div class="step-panel" tabindex="-1" [class.step-hidden]="currentStepKey() !== 'cobro'">
+        @for (sec of panelSections(); track sec.key) {
+            <section
+              class="cs"
+              [hidden]="isReservation() && sec.key === 'entrega'"
+              [class.cs--open]="sec.state === 'open'"
+              [class.cs--done]="sec.state === 'done'"
+              [class.cs--todo]="sec.state === 'todo'"
+              [class.cs--optional]="sec.state === 'optional'"
+              [attr.data-section]="sec.key"
+              [attr.aria-label]="sec.label"
+            >
+              @if (sec.state === 'done') {
+                <div class="cs-row">
+                  <span class="cs-check"><app-icon name="check" [size]="14"></app-icon></span>
+                  <span class="cs-label">{{ sec.label }}</span>
+                  <b class="cs-summary">{{ sec.summary }}</b>
+                  <button
+                    type="button"
+                    class="cs-edit"
+                    [attr.aria-label]="'Editar ' + sec.label"
+                    [disabled]="footerProcessing()"
+                    (click)="editSection(sec.index)"
+                  >Editar</button>
+                </div>
+              } @else if (sec.state === 'todo') {
+                <div class="cs-row cs-row--muted">
+                  <span class="cs-num">{{ sec.index + 1 }}</span>
+                  <span class="cs-label">{{ sec.label }}</span>
+                </div>
+              } @else if (sec.state === 'optional') {
+                <div class="cs-row cs-row--muted">
+                  <span class="cs-num">{{ sec.index + 1 }}</span>
+                  <span class="cs-label">{{ sec.label }}</span>
+                  <span class="cs-optional">Opcional · cobrar ahora o después</span>
+                </div>
+              }
+              <div
+                class="step-panel"
+                tabindex="-1"
+                [class.step-hidden]="sec.state !== 'open'"
+                [attr.aria-hidden]="sec.state !== 'open' ? 'true' : null"
+              >
+                @switch (sec.key) {
+                  @case ('entrega') {
+
+            <app-pos-entrega-step
+              [cartState]="cartState()"
+              [tableId]="tableId()"
+              [allowTable]="!scheduledActive()"
+              [unified]="unifiedFlow()"
+              [shippingMethods]="pedidoShippingMethods()"
+              [shippingMethodId]="pedidoMethodId()"
+              [methodsStatus]="pedidoMethodsStatus()"
+              (retryMethods)="loadPedidoMethods()"
+              [(choice)]="entregaChoice"
+              [(picked)]="entregaPicked"
+              (methodPicked)="onPedidoMethodPicked($event)"
+              (configureShipping)="onConfigureShipping()"
+              (advanceRequested)="onSectionInteraction('entrega')"
+            >
+              <!-- S10/L7 + R1: «Programar» es un dato más de este paso: no oculta
+                   ni reemplaza el tipo de pedido y se puede elegir antes o
+                   después. No aplica a borradores, cobros de mesa ni reservas de
+                   servicio. Rafael 15:18: chip a la derecha del título «Pedido»
+                   y el día/franja en un panel que se abre desde él. -->
+              @if (scheduledZoneVisible()) {
+                <app-pos-scheduled-order-picker
+                  pedidoHeaderAction
+                  class="sched-chip-zone"
+                  section="chip"
+                ></app-pos-scheduled-order-picker>
+              }
+              @if (scheduledZoneVisible()) {
+                <app-pos-scheduled-order-picker
+                  pedidoHeaderPanel
+                  class="sched-zone"
+                  section="panel"
+                  [hasCustomer]="!!cartState()?.customer"
+                  [cartItems]="cartState()?.items ?? []"
+                ></app-pos-scheduled-order-picker>
+              }
+            </app-pos-entrega-step>
+            <!-- pos-envio-flujo · envío en «Pedido»: cliente (una línea por
+                 sede), dirección solo si falta o se pide cambiarla, y el motor
+                 de envío montado para cotizar desde el clic del método. -->
+            @if (unifiedDelivery()) {
+              <div class="pedido-delivery" data-testid="pedido-delivery">
+                <!-- AJUSTE 2: sin cliente, el clic del método pasa a «Cliente» (allí se
+                     elige a quién); aquí solo quedan el alias y «Cambiar cliente». -->
+                @if (saleMode() === 'alias' || customerPickerOpen()) {
+                  @if (saleMode() === 'alias') {
+                    <section class="cliente-section">
+                      <label class="pedido-label" for="pedido-alias">Nombre o referencia de quien recibe</label>
+                      <input
+                        id="pedido-alias"
+                        type="text"
+                        maxlength="100"
+                        [value]="customerAlias()"
+                        (input)="onAliasInput($event)"
+                        placeholder="Ej.: Portería torre B"
+                        aria-label="Nombre o referencia de la venta"
+                        class="w-full rounded-lg border border-border bg-[var(--color-surface)] px-3 py-2 text-sm text-text-primary placeholder:text-neutral-600 focus:border-[var(--color-primary)] focus:outline-none"
+                      />
+                      @if (showCustomerError() && !customerAlias().trim()) {
+                        <p class="sale-type-hint sale-type-hint--error">
+                          <app-icon name="info" [size]="14"></app-icon>
+                          <span>Ingresa un nombre o referencia para identificar la venta.</span>
+                        </p>
+                      }
+                      <button type="button" class="pedido-link" (click)="onPedidoChangeCustomer()">Buscar cliente registrado</button>
+                    </section>
+                    @if (customerAlias().trim() && showPedidoDeliveryDetails()) {
+                      @if (shippingStep()?.clientDeliveryDetails(); as deliveryDetails) {
+                        <ng-container [ngTemplateOutlet]="deliveryDetails"></ng-container>
+                      }
+                    }
+                  } @else {
+                    <section class="cliente-section cliente-section--no-scroll" style="max-height: none; overflow: visible">
+                      <div class="section-header">
+                        <app-icon name="user" [size]="16" class="section-icon"></app-icon>
+                        <h2 class="section-title">¿A quién?</h2>
+                      </div>
+                      <app-pos-customer-selector
+                        [selectedCustomer]="cartState()?.customer ?? null"
+                        [initialView]="customerPickerOpen() ? 'search' : 'overview'"
+                        [allowAnonymous]="false"
+                        [requiresElectronicInvoicing]="requiresElectronicInvoicing()"
+                        [showTopSuggestions]="true"
+                        [searchLimit]="3"
+                        [splitByEstablishment]="true"
+                        [enterPicksHighlighted]="true"
+                        (customerSelected)="onSelectCustomerAndAdvance($event)"
+                        (customerCleared)="onCustomerCleared()"
+                        (searchDismissed)="onCustomerSearchDismissed()"
+                      ></app-pos-customer-selector>
+                      @if (showCustomerError() && !cartState()?.customer) {
+                        <p class="sale-type-hint sale-type-hint--error">
+                          <app-icon name="info" [size]="14"></app-icon>
+                          <span>{{ customerErrorMessage() }}</span>
+                        </p>
+                      }
+                      @if (canBeAlias()) {
+                        <button type="button" class="pedido-link" (click)="onPedidoUseAlias()">Vender con alias</button>
+                      }
+                    </section>
+                  }
+                } @else if (cartState()?.customer) {
+                  <div class="pedido-customer-line" role="group" aria-label="Quién recibe">
+                    <span class="sw-check"><app-icon name="check" [size]="14"></app-icon></span>
+                    <span class="pedido-customer-line__text">{{ pedidoCustomerLine() }}</span>
+                    <button type="button" class="pedido-link" (click)="onPedidoChangeCustomer()">Cambiar cliente</button>
+                    @if (shippingStep()?.requiresAddress() && !showPedidoDeliveryDetails()) {
+                      <button type="button" class="pedido-link" (click)="deliveryDetailsOpen.set(true)">Cambiar dirección</button>
+                    }
+                  </div>
+                  @if (showPedidoDeliveryDetails()) {
+                    @if (shippingStep()?.clientDeliveryDetails(); as deliveryDetails) {
+                      <ng-container [ngTemplateOutlet]="deliveryDetails"></ng-container>
+                    }
+                  }
+                }
+                <!-- Motor de envío: costo, tarifa manual y notas del envío. -->
+                <div class="pedido-ship-engine" [hidden]="!pedidoIdentityResolved()">
+                  <app-pos-shipping-step
+                    [cartState]="cartState()"
+                    [customerAlias]="saleMode() === 'alias' ? customerAlias().trim() : ''"
+                    [editingOrderId]="editingOrderId()"
+                    [detailsInCliente]="true"
+                    [embedded]="true"
+                    [initialMethodId]="pickedMethodId()"
+                    (shippingCompleted)="onShippingCompleted($event)"
+                    (selectionMade)="onShippingSelection()"
+                  ></app-pos-shipping-step>
+                </div>
+              </div>
+            }
+
+                  }
+                  @case ('cobro') {
+
+            <!-- pos-envio-flujo — el envío no se pudo calcular: resolverlo aquí.
+                 Rafael 15:56: mientras se calcula, un indicador de carga; el
+                 aviso solo cuando el cálculo terminó sin tarifa o falló. -->
+            @if (shippingResolving()) {
+              <div class="shipping-calculating" role="status" data-testid="shipping-calculating">
+                <app-spinner size="sm"></app-spinner>
+                <span>Calculando envío…</span>
+              </div>
+            } @else if (showShippingNotice()) {
+              <app-pos-shipping-quote-notice
+                [failure]="shippingStep()?.quoteFailure() ?? null"
+                [methodName]="shippingStep()?.selectedShippingMethod()?.name ?? ''"
+                [manual]="!!shippingStep()?.manualCostOverride() && shippingStep()?.shippingRateId() == null"
+                [manualAmount]="shippingStep()?.manualShippingPrice() ?? 0"
+                [flash]="shippingNoticeFlash()"
+                [fixAddressAllowed]="!!shippingStep()?.requiresAddress()"
+                [awaitingValue]="!!shippingStep()?.manualPriceAwaitingValue()"
+                (retry)="onNoticeRetry()"
+                (fixAddress)="onNoticeFixAddress()"
+                (manualPrice)="onNoticeManualPrice()"
+                (manualAmountChange)="onNoticeManualAmount($event)"
+              ></app-pos-shipping-quote-notice>
+            }
             @if (requiresElectronicInvoicing()) {
               <app-pos-holder-warning
                 [inline]="true"
@@ -127,22 +333,19 @@
               (paymentCompleted)="onCheckoutCompleted($event)"
               (paymentReady)="onPaymentReady($event)"
               (amountConfirmed)="onAmountConfirmed()"
+              (ctaChange)="onPaymentCta($event)"
+              [reservationContext]="reservationContext()"
               (requestCustomer)="onRequestCustomer()"
             ></app-pos-payment-step>
-          </div>
-        }
 
-        <!-- Paso · Cliente. Sub-wizard vertical: opciones a la izquierda ·
-             steps-line a la derecha (size sm). Sub-pasos DINÁMICOS:
-             anónima → [Tipo] · con cliente → [Tipo, Cliente] · delivery →
-             [Tipo, Cliente, Dirección]. Espeja Cobro/Envío. QUI-482: volver a un
-             sub-paso NO resetea cliente/dirección (colapso presentacional). -->
-        @if (stepKeys().includes('cliente')) {
-        <div class="step-panel" tabindex="-1" [class.step-hidden]="currentStepKey() !== 'cliente'">
+                  }
+                  @case ('cliente') {
+
           <div class="cliente-grid">
             <div class="cliente-main">
-              <!-- SUB-STEP 0 · Tipo (Venta Anónima / Con Cliente) -->
-              @if (clienteSubStep() === 0) {
+              <!-- Tipo (Consumidor final / Alias / Cliente registrado). Rafael 15:21:
+                   un solo paso: el tipo queda siempre a la vista y, debajo, el
+                   alias o el buscador del cliente (sin tarjeta intermedia). -->
                 <section class="cliente-section">
                   <div class="section-header">
                     <app-icon name="users" [size]="16" class="section-icon"></app-icon>
@@ -158,24 +361,24 @@
                       <button
                         type="button"
                         role="radio"
-                        [attr.aria-checked]="isAnonymousSale()"
-                        [attr.tabindex]="isAnonymousSale() ? 0 : -1"
+                        [attr.aria-checked]="shownSaleMode() === 'anonymous'"
+                        [attr.tabindex]="shownSaleMode() === 'anonymous' || shownSaleMode() === null ? 0 : -1"
                         class="sale-type-btn"
-                        [class.selected]="isAnonymousSale()"
+                        [class.selected]="shownSaleMode() === 'anonymous'"
                         [class.is-disabled]="anonymousBlockedByDelivery()"
                         [disabled]="anonymousBlockedByDelivery()"
                         (click)="onSelectSaleMode('anonymous')"
                         (keydown)="onSaleTypeKeydown($event)"
                       >
                         <div class="radio-indicator">
-                          @if (isAnonymousSale()) {
+                          @if (shownSaleMode() === 'anonymous') {
                             <div class="radio-dot"></div>
                           }
                         </div>
                         <app-icon name="user-x" [size]="20"></app-icon>
                         <div class="sale-type-info">
-                          <span class="sale-type-name">Venta Anónima</span>
-                          <span class="sale-type-desc">Sin cliente asociado</span>
+                          <span class="sale-type-name">Consumidor final</span>
+                          <span class="sale-type-desc">Venta anónima, sin cliente asociado</span>
                         </div>
                       </button>
                       @if (anonymousBlockedByDelivery()) {
@@ -193,22 +396,22 @@
                       <button
                         type="button"
                         role="radio"
-                        [attr.aria-checked]="saleMode() === 'alias'"
-                        [attr.tabindex]="saleMode() === 'alias' ? 0 : -1"
+                        [attr.aria-checked]="shownSaleMode() === 'alias'"
+                        [attr.tabindex]="shownSaleMode() === 'alias' || shownSaleMode() === null ? 0 : -1"
                         class="sale-type-btn"
-                        [class.selected]="saleMode() === 'alias'"
+                        [class.selected]="shownSaleMode() === 'alias'"
                         (click)="onSelectSaleMode('alias')"
                         (keydown)="onSaleTypeKeydown($event)"
                       >
                         <div class="radio-indicator">
-                          @if (saleMode() === 'alias') {
+                          @if (shownSaleMode() === 'alias') {
                             <div class="radio-dot"></div>
                           }
                         </div>
                         <app-icon name="tag" [size]="20"></app-icon>
                         <div class="sale-type-info">
                           <span class="sale-type-name"
-                            >Venta con nombre o referencia</span
+                            >Alias</span
                           >
                           <span class="sale-type-desc"
                             >Identifica la venta sin registrar un cliente completo
@@ -221,75 +424,28 @@
                     <button
                       type="button"
                       role="radio"
-                      [attr.aria-checked]="saleMode() === 'customer'"
-                      [attr.tabindex]="saleMode() === 'customer' ? 0 : -1"
+                      [attr.aria-checked]="shownSaleMode() === 'customer'"
+                      [attr.tabindex]="shownSaleMode() === 'customer' || shownSaleMode() === null ? 0 : -1"
                       class="sale-type-btn"
-                      [class.selected]="saleMode() === 'customer'"
+                      [class.selected]="shownSaleMode() === 'customer'"
                       (click)="onSelectSaleMode('customer')"
                       (keydown)="onSaleTypeKeydown($event)"
                     >
                       <div class="radio-indicator">
-                        @if (saleMode() === 'customer') {
+                        @if (shownSaleMode() === 'customer') {
                           <div class="radio-dot"></div>
                         }
                       </div>
                       <app-icon name="user" [size]="20"></app-icon>
                       <div class="sale-type-info">
-                        <span class="sale-type-name">Con Cliente</span>
+                        <span class="sale-type-name">Cliente registrado</span>
                         <span class="sale-type-desc">{{
                           cartState()?.customer ? customerDisplayName : 'Seleccionar cliente'
-                        }}</span>
+                        }}{{ cartState()?.customer && customerChipDetail() ? ' · ' + customerChipDetail() : '' }}</span>
                       </div>
                     </button>
                   </div>
                 </section>
-              } @else {
-                <div class="cliente-collapsed" role="group" aria-label="Cliente de la venta">
-                  <button
-                    type="button"
-                    class="cliente-collapsed__main"
-                    (click)="goToClienteSubStep(0)"
-                  >
-                    <span class="sw-check"><app-icon name="check" [size]="14"></app-icon></span>
-                    @if (saleMode() === 'customer' && cartState()?.customer) {
-                      <span class="sw-label">
-                        <span class="cliente-collapsed__name">{{ customerDisplayName }}</span>
-                        @if (customerChipDetail(); as detail) {
-                          <span class="cliente-collapsed__doc">{{ detail }}</span>
-                        }
-                      </span>
-                    } @else {
-                      <span class="sw-label">{{
-                        saleMode() === 'alias'
-                          ? 'Alias: ' + (customerAlias() || 'Ingresar alias')
-                          : isAnonymousSale()
-                            ? 'Consumidor Final'
-                            : 'Con Cliente: Seleccionar'
-                      }}</span>
-                    }
-                  </button>
-                  @if (saleMode() === 'customer' && cartState()?.customer) {
-                    <button
-                      type="button"
-                      class="cliente-collapsed__icon-btn"
-                      aria-label="Cambiar cliente"
-                      (click)="onChangeCustomer($event)"
-                    >
-                      <app-icon name="pencil" [size]="14"></app-icon>
-                    </button>
-                    <button
-                      type="button"
-                      class="cliente-collapsed__icon-btn"
-                      aria-label="Quitar cliente"
-                      (click)="onRemoveCustomerFromChip($event)"
-                    >
-                      <app-icon name="x" [size]="14"></app-icon>
-                    </button>
-                  } @else {
-                    <span class="sw-edit"><app-icon name="pencil" [size]="14"></app-icon></span>
-                  }
-                </div>
-              }
 
               <!-- SUB-STEP 1 · Cliente (selector inline) / Alias (input). -->
               @if (!isAnonymousSale()) {
@@ -350,13 +506,16 @@
                            el shell solo hostea sin scroll y fija searchLimit=3 (sin tabs duplicados). -->
                       <app-pos-customer-selector
                         [selectedCustomer]="cartState()?.customer ?? null"
+                        [initialView]="customerPickerOpen() ? 'search' : 'overview'"
                         [allowAnonymous]="canBeAnonymous()"
                         [requiresElectronicInvoicing]="requiresElectronicInvoicing()"
                         [showTopSuggestions]="true"
                         [searchLimit]="3"
                         [splitByEstablishment]="true"
+                        [enterPicksHighlighted]="effectiveMode() !== 'edit'"
                         (customerSelected)="onSelectCustomerAndAdvance($event)"
                         (customerCleared)="onCustomerCleared()"
+                        (searchDismissed)="onCustomerSearchDismissed()"
                       ></app-pos-customer-selector>
                       <!-- Aviso inline ÚNICO para las dos razones de obligatoriedad
                            (envío / cliente obligatorio). El markup es el mismo; solo
@@ -377,44 +536,13 @@
                   <ng-container [ngTemplateOutlet]="deliveryDetails"></ng-container>
                 }
               }
-              <!-- Pedido programado: fecha y franja de entrega junto al cliente. -->
-              @if (scheduledActive()) {
-                <app-pos-scheduled-order-picker
-                  section="slot"
-                  [methodName]="scheduledMethodName()"
-                  [hasCustomer]="!!cartState()?.customer"
-                  [cartItems]="scheduledOrdersAvailable() ? (cartState()?.items ?? []) : []"
-                ></app-pos-scheduled-order-picker>
-              }
             </div>
 
-            <!-- Columna del stepper: a la derecha en desktop; debajo (DOM-last)
-                 en móvil. -->
-            <aside class="steps-col">
-              <app-steps-line
-                [orientation]="'vertical'"
-                [size]="'sm'"
-                [fillHeight]="true"
-                [minHeightPx]="305"
-                [steps]="clienteSubSteps()"
-                [currentStep]="clienteSubStep()"
-                [clickable]="true"
-                (stepClicked)="goToClienteSubStep($event)"
-              ></app-steps-line>
-              <p class="sr-only" aria-live="polite" aria-atomic="true">
-                Sub-paso {{ clienteSubStep() + 1 }} de
-                {{ clienteSubSteps().length }}:
-                {{ clienteSubSteps()[clienteSubStep()]?.label }}
-              </p>
-            </aside>
           </div>
-        </div>
-        }
 
-        <!-- Paso · Envío (delivery). Montado mientras 'envio' esté en stepKeys
-             para que el footer lea shippingCost/canConfirm/isProcessing. -->
-        @if (stepKeys().includes('envio')) {
-          <div class="step-panel" tabindex="-1" [class.step-hidden]="currentStepKey() !== 'envio'">
+                  }
+                  @case ('envio') {
+
             <!-- Pedido programado: resumen de la entrega y, debajo, los métodos
                  de envío de la tienda (domicilio y, si existe, recogida) con su
                  Método → Dirección → Costo, igual que un domicilio. -->
@@ -424,16 +552,21 @@
                 [methodName]="scheduledMethodName()"
               ></app-pos-scheduled-order-picker>
             }
-            @if (effectiveIntent() === 'delivery') {
+            @if (effectiveIntent() === 'delivery' && !unifiedFlow()) {
               <app-pos-shipping-step
                 [cartState]="cartState()"
                 [customerAlias]="saleMode() === 'alias' ? customerAlias().trim() : ''"
                 [editingOrderId]="editingOrderId()"
                 [detailsInCliente]="!scheduledActive()"
                 (shippingCompleted)="onShippingCompleted($event)"
+                (selectionMade)="onShippingSelection()"
               ></app-pos-shipping-step>
             }
-          </div>
+
+                  }
+                }
+              </div>
+            </section>
         }
       </div>
 
@@ -554,7 +687,20 @@
             @if (effectiveIntent() === 'delivery') {
               <div class="summary-row">
                 <span>Envío</span>
-                <span class="summary-value">{{ shippingCost() | currency }}</span>
+                @if (shippingStatusText(); as status) {
+                  <span class="summary-value summary-value--muted">{{ status }}</span>
+                } @else if (freeShipping()) {
+                  <span class="summary-value" data-testid="summary-free-shipping">Envío gratis</span>
+                } @else {
+                  <span class="summary-value">{{ shippingCost() | currency }}</span>
+                }
+              </div>
+            }
+            <!-- ADENDA-3: día y franja del pedido programado, visibles hasta el cobro. -->
+            @if (scheduledWhen(); as when) {
+              <div class="summary-row" data-testid="summary-scheduled">
+                <span>Entrega programada</span>
+                <span class="summary-value">{{ when }}</span>
               </div>
             }
             @if ((paymentStep()?.tipAmount() ?? 0) > 0) {
@@ -573,6 +719,12 @@
                 >
               </div>
             }
+            @if (isReservation() && stationDepositMin() > 0) {
+              <div class="summary-row">
+                <span>Anticipo mínimo de la reserva</span>
+                <span class="summary-value">{{ stationDepositMin() | currency }}</span>
+              </div>
+            }
           </div>
 
           <!-- F-134 (C.9, major) -->
@@ -588,36 +740,16 @@
   </div>
   }
 
-  <!-- Header-end (móvil): total siempre visible + acceso rápido a "Guardar
-       borrador" (movido del footer al header). Fuera del @for de
-       contentEpoch() para que se muestre sin depender del paso activo.
-       Oculto en desktop (md:hidden) — el rail de resumen sticky y el footer
-       de 4 botones ya cubren ese caso. -->
-  <div slot="header-end" class="md:hidden flex items-center gap-2 shrink-0 pl-2">
-    <button
-      type="button"
-      class="header-draft-btn"
-      [disabled]="footerProcessing() || draftDeliveryBlocked()"
-      (click)="onSaveDraft()"
-      aria-label="Guardar borrador"
-    >
-      <app-icon name="save" [size]="18"></app-icon>
-    </button>
-  </div>
-
-  <!-- Footer -->
+  <!-- Footer: Cancelar · Guardar borrador · secundario · pista · CTA principal.
+       El CTA principal es único para todas las secciones (Continuar / Cobrar /
+       Reservar / Guardar) y se publica desde el paso de pago (`ctaChange`). -->
   <div slot="footer" class="checkout-footer">
-    <!-- Vista desktop: Total + acciones completas (Cancelar / Anterior /
-         Guardar borrador / Siguiente|Confirmar). -->
     <div class="footer-desktop">
-      <!-- F-134 (C.9, major) -->
       <div class="footer-left" aria-live="polite" aria-atomic="true">
         <span class="footer-total-label">Total</span>
         <span class="footer-total-amount">{{ totalToCollect() | currency }}</span>
       </div>
       <div class="footer-actions">
-        <!-- Cancelar al extremo izquierdo (margin-right:auto empuja el resto a la
-             derecha). Outline danger. -->
         <button
           type="button"
           class="btn-cancel"
@@ -626,26 +758,17 @@
         >
           Cancelar
         </button>
-        @if (!isFirstStep()) {
+        @if (showDraftButton()) {
           <button
             type="button"
-            class="btn-prev"
-            (click)="prevStep()"
-            [disabled]="footerProcessing()"
+            class="btn-draft"
+            [disabled]="footerProcessing() || draftDeliveryBlocked()"
+            (click)="onSaveDraft()"
           >
-            <app-icon name="arrow-left" [size]="16"></app-icon>
-            Anterior
+            <app-icon name="save" [size]="16"></app-icon>
+            Guardar borrador
           </button>
         }
-        <button
-          type="button"
-          class="btn-draft"
-          [disabled]="footerProcessing() || draftDeliveryBlocked()"
-          (click)="onSaveDraft()"
-        >
-          <app-icon name="save" [size]="16"></app-icon>
-          Guardar borrador
-        </button>
         @if (canChargeToRoom()) {
           <button
             type="button"
@@ -658,86 +781,98 @@
             Cargo a habitación
           </button>
         }
-        @if (!isLastStep() || cobroNeedsAdvance()) {
+        @if (secondaryCta(); as sec) {
           <button
             type="button"
-            class="btn-confirm"
-            (click)="attemptNextStep()"
-            [disabled]="footerProcessing() || (isLastStep() && cobroNeedsAdvance() && !paymentStep()?.canAdvanceSubStep())"
+            class="btn-secondary"
+            [disabled]="sec.disabled"
+            [attr.title]="sec.hint"
+            (click)="onSecondaryAction()"
+            data-testid="pos-secondary-cta"
           >
-            Siguiente
-            <app-icon name="arrow-right" [size]="18"></app-icon>
-          </button>
-        } @else {
-          <button
-            type="button"
-            class="btn-confirm"
-            (click)="onPrimaryConfirm()"
-            [disabled]="confirmDisabled()"
-            [class.loading]="footerProcessing()"
-          >
-            @if (!footerProcessing()) {
-              <app-icon name="check-circle" [size]="20"></app-icon>
-            }
-            @if (footerProcessing()) {
-              <span class="spinner"></span>
-            }
-            {{ confirmLabel() }}
+            {{ sec.label }}
           </button>
         }
-      </div>
-    </div>
-
-    <!-- Vista móvil (Pencil): "← Atrás" (texto) + CTA verde a ancho completo. -->
-    <div class="footer-mobile">
-      <button
-        type="button"
-        class="btn-back-mobile"
-        (click)="onBackMobile()"
-        [disabled]="footerProcessing()"
-      >
-        <app-icon name="arrow-left" [size]="18"></app-icon>
-        Atrás
-      </button>
-      @if (canChargeToRoom()) {
+        @if (footerHint(); as hint) {
+          <span class="footer-hint" role="status">{{ hint }}</span>
+        }
         <button
           type="button"
-          class="btn-back-mobile"
-          [disabled]="footerProcessing()"
-          (click)="openRoomCharge()"
-          data-testid="pos-room-charge-mobile"
-        >
-          <app-icon name="bed-double" [size]="18"></app-icon>
-          Habitación
-        </button>
-      }
-      @if (!isLastStep() || cobroNeedsAdvance()) {
-        <button
-          type="button"
-          class="btn-cta-mobile"
-          (click)="attemptNextStep()"
-          [disabled]="footerProcessing() || (isLastStep() && cobroNeedsAdvance() && !paymentStep()?.canAdvanceSubStep())"
-        >
-          Siguiente
-          <app-icon name="arrow-right" [size]="18"></app-icon>
-        </button>
-      } @else {
-        <button
-          type="button"
-          class="btn-cta-mobile"
-          (click)="onPrimaryConfirm()"
-          [disabled]="confirmDisabled()"
+          class="btn-confirm"
+          (click)="onPrimaryAction()"
+          [disabled]="primaryCta().disabled"
           [class.loading]="footerProcessing()"
+          data-testid="pos-primary-cta"
         >
           @if (footerProcessing()) {
             <span class="spinner"></span>
+          } @else if (primaryCta().kind !== 'continue') {
+            <app-icon name="check-circle" [size]="20"></app-icon>
           }
-          {{ confirmLabel() }}
-          @if (!footerProcessing()) {
+          {{ primaryCta().label }}
+          @if (!footerProcessing() && primaryCta().kind === 'continue') {
             <app-icon name="arrow-right" [size]="18"></app-icon>
           }
         </button>
+      </div>
+    </div>
+
+    <!-- Móvil: CTA a ancho completo, secundario debajo y enlaces pequeños. -->
+    <div class="footer-mobile">
+      @if (footerHint(); as hint) {
+        <span class="footer-hint footer-hint--mobile" role="status">{{ hint }}</span>
       }
+      <button
+        type="button"
+        class="btn-cta-mobile"
+        (click)="onPrimaryAction()"
+        [disabled]="primaryCta().disabled"
+        [class.loading]="footerProcessing()"
+        data-testid="pos-primary-cta-mobile"
+      >
+        @if (footerProcessing()) {
+          <span class="spinner"></span>
+        }
+        {{ primaryCta().label }}
+        @if (!footerProcessing() && primaryCta().kind === 'continue') {
+          <app-icon name="arrow-right" [size]="18"></app-icon>
+        }
+      </button>
+      @if (secondaryCta(); as sec) {
+        <button
+          type="button"
+          class="btn-secondary-mobile"
+          [disabled]="sec.disabled"
+          (click)="onSecondaryAction()"
+        >
+          {{ sec.label }}
+        </button>
+      }
+      <div class="footer-links">
+        @if (showDraftButton()) {
+          <button
+            type="button"
+            class="footer-link"
+            [disabled]="footerProcessing() || draftDeliveryBlocked()"
+            (click)="onSaveDraft()"
+          >Borrador</button>
+        }
+        @if (canChargeToRoom()) {
+          <button
+            type="button"
+            class="footer-link"
+            [disabled]="footerProcessing()"
+            (click)="openRoomCharge()"
+            data-testid="pos-room-charge-mobile"
+          >Habitación</button>
+        }
+        <button
+          type="button"
+          class="footer-link"
+          [disabled]="footerProcessing()"
+          (click)="onModalClosed()"
+        >Cancelar</button>
+      </div>
     </div>
   </div>
 </app-modal>

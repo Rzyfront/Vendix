@@ -31,6 +31,8 @@ describe('ProductionOrdersService.findDay — nota informal de la mesa (QUI-898)
 
   beforeEach(() => {
     prisma = {
+      // Hotfix G — findDay reads the sale lines' kitchen notes.
+      order_items: { findMany: jest.fn().mockResolvedValue([]) },
       production_orders: {
         findMany: jest.fn().mockResolvedValue([]),
         groupBy: jest.fn().mockResolvedValue([]),

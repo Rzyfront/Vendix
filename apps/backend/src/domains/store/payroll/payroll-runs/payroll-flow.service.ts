@@ -835,6 +835,7 @@ export class PayrollFlowService {
 
     this.event_emitter.emit('payroll.calculated', {
       payroll_run_id: id,
+      store_id: run.store_id ?? undefined,
       employee_count: calculations.length,
     });
 

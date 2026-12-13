@@ -1,4 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import {
+  STORE_SETTINGS_UPDATED_EVENT,
+  StoreSettingsUpdatedEvent,
+} from '../../../common/constants/store-settings-events';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { SettingsMigratorService } from '../../store/settings/migrations/settings-migrator.service';
 
@@ -30,6 +35,8 @@ export class SettingsSyncService {
   constructor(
     private readonly prisma: GlobalPrismaService,
     private readonly migrator: SettingsMigratorService,
+    // QUI-1196: caches of the store settings (notice flows) drop their copy.
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   async syncAllStores(): Promise<SettingsSyncResult> {
@@ -64,6 +71,10 @@ export class SettingsSyncService {
               },
             });
             totalMigrated += 1;
+            this.eventEmitter?.emit(STORE_SETTINGS_UPDATED_EVENT, {
+              store_id: row.store_id,
+              lazy: true,
+            } satisfies StoreSettingsUpdatedEvent);
             this.logger.log(
               `[SettingsSync] migrated store ${row.store_id}: v${result.fromVersion}->v${result.toVersion}`,
             );

@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { EmailService } from '../../email/email.service';
+import type { OutboundEmailLogContext } from '../../email/interfaces/email.interface';
 import {
   MessagingErrorCode,
   MessagingProvider,
@@ -64,13 +65,17 @@ export class SesEmailMessagingProvider implements MessagingProvider {
       // `EmailService` keeps the platform address in `From` and turns this
       // email into `Reply-To` (dropped when empty or malformed).
       { name: fromName, email: replyTo },
+      { outbound_log: this.outboundLog(message) },
     );
 
     if (result.success) {
       return {
         status: 'sent',
         provider: this.name,
-        provider_message_id: result.messageId,
+        // QUI-1198: the SES id is the one delivery events carry first
+        // (`mail.messageId`); the RFC Message-ID goes to
+        // `provider_message_id_alt` through the inbox capture.
+        provider_message_id: result.providerMessageId ?? result.messageId,
         retryable: false,
       };
     }
@@ -84,6 +89,24 @@ export class SesEmailMessagingProvider implements MessagingProvider {
       ? 'RATE_LIMITED'
       : 'PROVIDER_ERROR';
     return { ...this.failure(code, error), retryable };
+  }
+
+  /**
+   * QUI-1198: the inbox row already exists (the CRM created it); the capture
+   * links it instead of creating another one. Without that id nothing is
+   * recorded here (no CRM row to link).
+   */
+  private outboundLog(message: OutboundMessage): OutboundEmailLogContext | null {
+    if (!message.crm_message_id) return null;
+    const campaign = message.marketing === true;
+    return {
+      store_id: message.store_id,
+      origin: campaign ? 'campaign' : 'direct',
+      origin_key: campaign ? 'crm_campaign' : 'crm_direct',
+      ...(campaign && message.campaign_name ? { origin_name: message.campaign_name } : {}),
+      crm_message_id: message.crm_message_id,
+      ...(message.customer_id ? { customer_id: message.customer_id } : {}),
+    };
   }
 
   private failure(code: MessagingErrorCode, message: string): SendResult {

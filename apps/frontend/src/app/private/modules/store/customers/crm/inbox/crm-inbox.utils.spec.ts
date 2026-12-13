@@ -1,13 +1,37 @@
 import {
+  countAdvancedFilters,
+  countSentEmailFilters,
+  emailRecipientLabel,
+  filenameFromDisposition,
+  parseCustomerParam,
+  sentEmailsQuery,
+  toSentEmailFilters,
   conversationTitle,
   dayLabel,
+  emailEventLabel,
+  emailOriginLabel,
+  emailTemplateLabel,
+  emailStatusMeta,
+  formatBytes,
+  isFailedEmail,
   groupByDay,
   inboxQuery,
+  INBOX_SEARCH_MAX_LENGTH,
+  SENT_EMAILS_SEARCH_MAX_LENGTH,
   initials,
   listTimeLabel,
   mergeMessages,
   newClientRequestId,
   personName,
+  toAdvancedFilters,
+  customerSentEmailsLink,
+  emailSubjectLabel,
+  withBlockedRemoteImages,
+  withLinksInNewTab,
+  dateFilterValues,
+  insertAfterDoctype,
+  withStoreDateFilter,
+  EMAIL_STATUS_TONE_CLASS,
 } from './crm-inbox.utils';
 import { CrmConversation, CrmMessage } from './crm-inbox.interface';
 
@@ -69,6 +93,179 @@ describe('crm-inbox.utils', () => {
     it('sends the trimmed search and drops a blank one', () => {
       expect(inboxQuery('mine', '  ana  ')).toEqual({ assigned: 'me', q: 'ana' });
       expect(inboxQuery('all', '   ')).toEqual({ q: undefined });
+    });
+
+    it('adds the channel and leaves unset advanced filters out', () => {
+      expect(inboxQuery('open', '', { channel: 'whatsapp' })).toEqual({
+        status: 'open',
+        channel: 'whatsapp',
+        q: undefined,
+      });
+      expect(inboxQuery('all', '', {})).toEqual({ q: undefined });
+    });
+
+    it('r8 H7: another channel wins over the email filters', () => {
+      expect(
+        inboxQuery('mine', 'factura', {
+          channel: 'whatsapp',
+          origin: 'notification',
+          message_status: 'failed_or_bounced',
+          date_from: '2026-12-01',
+        }),
+      ).toEqual({ assigned: 'me', q: 'factura', channel: 'whatsapp' });
+    });
+
+    it('r8 H5: cuts the search to the 100 characters the conversations API accepts', () => {
+      const subject = `  ${'a'.repeat(99)} ${'b'.repeat(80)}`;
+      const query = inboxQuery('all', subject);
+      expect(query.q).toBe('a'.repeat(99));
+      expect(inboxQuery('all', 'x'.repeat(250)).q).toBe('x'.repeat(INBOX_SEARCH_MAX_LENGTH));
+    });
+
+    it('pins the email channel when an email filter is set', () => {
+      expect(
+        inboxQuery('mine', 'factura', {
+          channel: 'email',
+          origin: 'notification',
+          message_status: 'failed_or_bounced',
+          date_from: '2026-12-01',
+          date_to: '2026-12-08',
+        }),
+      ).toEqual({
+        assigned: 'me',
+        q: 'factura',
+        channel: 'email',
+        origin: 'notification',
+        message_status: 'failed_or_bounced',
+        date_from: '2026-12-01',
+        date_to: '2026-12-08',
+      });
+      expect(inboxQuery('all', '', { date_to: '2026-12-08' })).toEqual({
+        q: undefined,
+        channel: 'email',
+        date_to: '2026-12-08',
+      });
+    });
+  });
+
+  describe('email helpers', () => {
+    it('labels the origin with its campaign or flow name', () => {
+      expect(emailOriginLabel('campaign', 'Black Friday')).toBe('Campaña · Black Friday');
+      expect(emailOriginLabel('notification', null)).toBe('Notificación');
+      expect(emailOriginLabel('flow', '  ')).toBe('Flujo');
+      expect(emailOriginLabel(null, 'x')).toBe('');
+    });
+
+    it('names the template, or the fixed notice when there is no template (r1 H4)', () => {
+      expect(emailTemplateLabel('factura', 'Factura electrónica')).toBe('Plantilla: factura');
+      expect(emailTemplateLabel(null, 'Factura electrónica')).toBe('Aviso: Factura electrónica');
+      expect(emailTemplateLabel('  ', 'Confirmación de reserva')).toBe('Aviso: Confirmación de reserva');
+      expect(emailTemplateLabel(null, null)).toBe('');
+      expect(emailTemplateLabel(undefined, '  ')).toBe('');
+    });
+
+    it('r4 H5: a technical key shows the notice name instead; the store\'s template name stays', () => {
+      expect(emailTemplateLabel('order_confirmation', 'Confirmación de pedido')).toBe(
+        'Aviso: Confirmación de pedido',
+      );
+      expect(emailTemplateLabel('Bienvenida VIP', 'Confirmación de pedido')).toBe(
+        'Plantilla: Bienvenida VIP',
+      );
+      expect(emailTemplateLabel('order_confirmation', null)).toBe('Plantilla: order_confirmation');
+    });
+
+    it('reads delivery states in plain language, failures in the error tone', () => {
+      expect(emailStatusMeta('read').label).toBe('Abierto');
+      expect(emailStatusMeta('sending').label).toBe('En cola');
+      expect(emailStatusMeta('bounced')).toEqual({
+        label: 'Rebotado',
+        icon: 'alert-triangle',
+        tone: 'error',
+      });
+      expect(emailStatusMeta('failed').tone).toBe('error');
+      expect(isFailedEmail('bounced')).toBe(true);
+      expect(isFailedEmail('failed')).toBe(true);
+      expect(isFailedEmail('delivered')).toBe(false);
+    });
+
+    it('labels history events and keeps unknown ones as they come', () => {
+      expect(emailEventLabel('complained')).toBe('Marcado como correo no deseado');
+      expect(emailEventLabel('resent')).toBe('Reenviado');
+      expect(emailEventLabel('custom')).toBe('custom');
+    });
+
+    it('formats attachment sizes', () => {
+      expect(formatBytes(12)).toBe('12 B');
+      expect(formatBytes(340 * 1024)).toBe('340 KB');
+      expect(formatBytes(1024 * 1024)).toBe('1 MB');
+      expect(formatBytes(1.25 * 1024 * 1024)).toBe('1.3 MB');
+      expect(formatBytes(null)).toBe('');
+      expect(formatBytes(-1)).toBe('');
+    });
+
+    it('maps the filter dropdown to typed filters and drops unknown values', () => {
+      expect(
+        toAdvancedFilters({
+          channel: 'email',
+          origin: 'campaign',
+          message_status: 'failed_or_bounced',
+          date_from: '2026-12-01',
+          date_to: '2026-12-08',
+          date_preset: 'custom',
+        }),
+      ).toEqual({
+        channel: 'email',
+        origin: 'campaign',
+        message_status: 'failed_or_bounced',
+        date_from: '2026-12-01',
+        date_to: '2026-12-08',
+        // r9 H10: the preset is kept as screen state (never sent to the API).
+        date_preset: 'custom',
+      });
+      expect(
+        toAdvancedFilters({
+          channel: 'constructor',
+          origin: 'spam',
+          message_status: ['failed'],
+          date_from: '01/12/2026',
+          date_to: null,
+        }),
+      ).toEqual({});
+    });
+
+    it('puts a reversed date range in order', () => {
+      expect(
+        toAdvancedFilters({ date_from: '2026-12-08', date_to: '2026-12-01' }),
+      ).toEqual({ channel: 'email', date_from: '2026-12-01', date_to: '2026-12-08' });
+    });
+
+    it('shows the email channel when an email filter is set, any other channel alone', () => {
+      // r8 H7: WhatsApp chosen is not switched to email: the email filters go.
+      expect(
+        toAdvancedFilters({ channel: 'whatsapp', origin: 'flow', date_from: '2026-12-01' }),
+      ).toEqual({ channel: 'whatsapp' });
+      expect(toAdvancedFilters({ channel: 'email', origin: 'flow' })).toEqual({
+        channel: 'email',
+        origin: 'flow',
+      });
+      expect(toAdvancedFilters({ message_status: 'bounced' })).toEqual({
+        channel: 'email',
+        message_status: 'bounced',
+      });
+      expect(toAdvancedFilters({ channel: 'whatsapp' })).toEqual({ channel: 'whatsapp' });
+      expect(toAdvancedFilters({})).toEqual({});
+    });
+
+    it('counts the active advanced filters (a date range counts once)', () => {
+      expect(countAdvancedFilters({})).toBe(0);
+      expect(
+        countAdvancedFilters({
+          channel: 'email',
+          origin: 'flow',
+          date_from: '2026-12-01',
+          date_to: '2026-12-02',
+        }),
+      ).toBe(3);
     });
   });
 
@@ -153,5 +350,206 @@ describe('crm-inbox.utils', () => {
       expect(a).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
       expect(a).not.toBe(b);
     });
+  });
+  describe('sent emails view', () => {
+    it('maps dropdown values to typed filters and drops unknown ones', () => {
+      expect(
+        toSentEmailFilters({
+          origin: 'campaign',
+          status: 'failed_or_bounced',
+          date_from: '2026-11-01',
+          date_to: '2026-11-30',
+        }),
+      ).toEqual({
+        origin: 'campaign',
+        status: 'failed_or_bounced',
+        date_from: '2026-11-01',
+        date_to: '2026-11-30',
+      });
+      expect(
+        toSentEmailFilters({ origin: 'spam', status: 'received', date_from: '1/11/2026' }),
+      ).toEqual({});
+    });
+
+    it('orders a reversed date range and keeps a single day', () => {
+      expect(toSentEmailFilters({ date_from: '2026-11-30', date_to: '2026-11-01' })).toEqual({
+        date_from: '2026-11-01',
+        date_to: '2026-11-30',
+      });
+      expect(toSentEmailFilters({ date_to: '2026-11-30' })).toEqual({ date_to: '2026-11-30' });
+    });
+
+    it('counts the date range as one filter', () => {
+      expect(countSentEmailFilters({})).toBe(0);
+      expect(
+        countSentEmailFilters({ origin: 'flow', date_from: '2026-11-01', date_to: '2026-11-02' }),
+      ).toBe(2);
+    });
+
+    it('builds the query without empty values', () => {
+      expect(sentEmailsQuery({}, '   ')).toEqual({});
+      // r8 H5: a pasted long subject is cut to the 120 characters the API accepts.
+      expect(sentEmailsQuery({}, 'y'.repeat(300)).q).toBe('y'.repeat(SENT_EMAILS_SEARCH_MAX_LENGTH));
+      expect(sentEmailsQuery({ status: 'read' }, ' Factura ', 7)).toEqual({
+        status: 'read',
+        q: 'Factura',
+        customer_id: 7,
+      });
+    });
+
+    it('accepts only a positive integer customer param', () => {
+      expect(parseCustomerParam('12')).toBe(12);
+      expect(parseCustomerParam(null)).toBeNull();
+      expect(parseCustomerParam('0')).toBeNull();
+      expect(parseCustomerParam('-3')).toBeNull();
+      expect(parseCustomerParam('4abc')).toBeNull();
+    });
+
+    it('labels the recipient with the customer name when there is one', () => {
+      expect(
+        emailRecipientLabel({
+          to_address: 'ana@correo.com',
+          customer: { id: 1, first_name: 'Ana', last_name: 'Pérez' },
+        }),
+      ).toBe('Ana Pérez · ana@correo.com');
+      expect(emailRecipientLabel({ to_address: 'x@correo.com', customer: null })).toBe(
+        'x@correo.com',
+      );
+    });
+
+    it('labels an email without subject as «Sin asunto»', () => {
+      expect(emailSubjectLabel(' Pedido creado ')).toBe('Pedido creado');
+      expect(emailSubjectLabel('   ')).toBe('Sin asunto');
+      expect(emailSubjectLabel(null)).toBe('Sin asunto');
+    });
+
+    it('links «Ver todos» of the profile to the sent-emails view of that customer', () => {
+      expect(customerSentEmailsLink(7)).toEqual({
+        path: '/admin/customers/inbox/emails',
+        queryParams: { customer: 7 },
+      });
+    });
+
+    it('reads the file name of a Content-Disposition header', () => {
+      expect(
+        filenameFromDisposition('attachment; filename="correos-enviados_2026-12-08.xlsx"'),
+      ).toBe('correos-enviados_2026-12-08.xlsx');
+      expect(
+        filenameFromDisposition("attachment; filename*=UTF-8''correos%20enviados.xlsx"),
+      ).toBe('correos enviados.xlsx');
+      expect(filenameFromDisposition('attachment')).toBeNull();
+      expect(filenameFromDisposition(null)).toBeNull();
+    });
+  });
+
+  describe('withLinksInNewTab (r6 H7)', () => {
+    it('adds a _blank base and no-referrer after a leading doctype', () => {
+      const head = '<base target="_blank"><meta name="referrer" content="no-referrer">';
+      expect(withLinksInNewTab('<!doctype html><p>x</p>')).toBe(`<!doctype html>${head}<p>x</p>`);
+      expect(withLinksInNewTab('<p>x</p>')).toBe(`${head}<p>x</p>`);
+    });
+  });
+
+  describe('withBlockedRemoteImages (r2 H11)', () => {
+    it('r6 H2: accepts an exact https path source (Vendix public email images)', () => {
+      expect(withBlockedRemoteImages('<p>x</p>', ['https://vendix.com/api/public/email-assets'])).toContain(
+        'img-src data: https://vendix.com/api/public/email-assets;',
+      );
+    });
+
+    const policy = (origins: string) =>
+      `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:${origins}; style-src 'unsafe-inline'; font-src data:">`;
+
+    it('puts the policy at the very start, after a leading doctype, allowing only the inline image origins', () => {
+      expect(
+        withBlockedRemoteImages('<!DOCTYPE html><html><head lang="es"><title>x</title></head><body></body></html>', ['https://s3.test']),
+      ).toBe(`<!DOCTYPE html>${policy(' https://s3.test')}<html><head lang="es"><title>x</title></head><body></body></html>`);
+      expect(withBlockedRemoteImages('<html><body>x</body></html>', [])).toBe(`${policy('')}<html><body>x</body></html>`);
+      expect(withBlockedRemoteImages('<!doctype html><p>x</p>', [])).toBe(`<!doctype html>${policy('')}<p>x</p>`);
+      expect(withBlockedRemoteImages('<p>x</p>', [])).toBe(`${policy('')}<p>x</p>`);
+    });
+
+    it('r4 H6: a commented-out <head> before the real one cannot swallow the policy', () => {
+      const trap = '<!doctype html><!-- <head> --><html><head><title>x</title></head><body><img src="https://spy.test/p.png"></body></html>';
+      const out = withBlockedRemoteImages(trap, []);
+      expect(out.startsWith(`<!doctype html>${policy('')}<!-- <head> -->`)).toBeTrue();
+      // Parsed as the iframe would: the policy is a real <meta> of the document head.
+      const doc = new DOMParser().parseFromString(out, 'text/html');
+      expect(doc.head.querySelector('meta[http-equiv="Content-Security-Policy"]')).not.toBeNull();
+      expect(doc.compatMode).toBe('CSS1Compat');
+    });
+
+    it('drops origins that could break out of the policy', () => {
+      const html = withBlockedRemoteImages('<p>x</p>', [
+        'https://s3.test',
+        'https://a.co; script-src *',
+        'http://plain.co',
+        '"><script>',
+        'https://a.co/path script-src *',
+      ]);
+      expect(html).toContain("img-src data: https://s3.test;");
+      expect(html).not.toContain('script-src');
+      expect(html).not.toContain('plain.co');
+    });
+  });
+
+  describe('r9 H10 H11 · date filter of the Bandeja', () => {
+    it('keeps the preset as screen state and never sends it to the API', () => {
+      const filters = toSentEmailFilters({ date_from: '2026-11-01', date_to: '2026-11-30', date_preset: 'lastMonth' });
+      expect(filters).toEqual({ date_from: '2026-11-01', date_to: '2026-11-30', date_preset: 'lastMonth' });
+      expect(Object.keys(sentEmailsQuery(filters, ''))).not.toContain('date_preset');
+      expect(sentEmailsQuery(filters, '')).toEqual({ date_from: '2026-11-01', date_to: '2026-11-30' });
+
+      const advanced = toAdvancedFilters({ date_from: '2026-11-01', date_preset: 'custom' });
+      expect(advanced.date_preset).toBe('custom');
+      expect(Object.keys(inboxQuery('all', '', advanced))).not.toContain('date_preset');
+    });
+
+    it('drops an unknown preset, a preset without dates and the preset of another channel', () => {
+      expect(toSentEmailFilters({ date_preset: 'thisMonth' })).toEqual({});
+      expect(toSentEmailFilters({ date_from: '2026-11-01', date_preset: 'siempre' }).date_preset).toBeUndefined();
+      expect(toAdvancedFilters({ channel: 'whatsapp', date_from: '2026-11-01', date_preset: 'custom' })).toEqual({
+        channel: 'whatsapp',
+      });
+    });
+
+    it('gives the dropdown back the preset applied; without dates it shows none', () => {
+      expect(dateFilterValues({ date_from: '2026-11-01', date_to: '2026-11-30', date_preset: 'lastMonth' })).toEqual({
+        date_from: '2026-11-01',
+        date_to: '2026-11-30',
+        date_preset: 'lastMonth',
+      });
+      expect(dateFilterValues({ date_from: '2026-11-01' }).date_preset).toBe('custom');
+      expect(dateFilterValues({})).toEqual({ date_from: null, date_to: null, date_preset: null });
+    });
+
+    it('the date filter uses the store timezone and starts empty; other filters are untouched', () => {
+      const configs = withStoreDateFilter(
+        [
+          { key: 'origin', label: 'Origen', type: 'select', options: [] },
+          { key: 'date', label: 'Fecha', type: 'date-range', startKey: 'date_from', endKey: 'date_to' },
+        ],
+        'America/Bogota',
+      );
+      expect(configs[0]).toEqual({ key: 'origin', label: 'Origen', type: 'select', options: [] });
+      expect(configs[1]).toEqual(
+        jasmine.objectContaining({ presetKey: 'date_preset', timezone: 'America/Bogota', emptyWhenUnset: true }),
+      );
+    });
+  });
+
+  describe('r9 N7 · preview head after the doctype', () => {
+    it('goes after a doctype preceded by comments or spaces, so the email keeps its standards mode', () => {
+      expect(insertAfterDoctype('<!-- x --> <!DOCTYPE html><p>a</p>', '<meta>')).toBe(
+        '<!-- x --> <!DOCTYPE html><meta><p>a</p>',
+      );
+      expect(insertAfterDoctype('\uFEFF<!doctype html><p>a</p>', '<meta>')).toBe('\uFEFF<!doctype html><meta><p>a</p>');
+      expect(insertAfterDoctype('<p>a</p>', '<meta>')).toBe('<meta><p>a</p>');
+      expect(withBlockedRemoteImages('<!--c--><!DOCTYPE html><p>a</p>', []).startsWith('<!--c--><!DOCTYPE html><meta')).toBeTrue();
+    });
+  });
+
+  it('r9 N11: the neutral status tone uses the theme utilities', () => {
+    expect(EMAIL_STATUS_TONE_CLASS.neutral).toBe('border-border text-text-secondary');
   });
 });

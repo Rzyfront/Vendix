@@ -200,6 +200,7 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
     store?: { name: string; organization_id: number } | null;
     render?: jest.Mock;
     send?: jest.Mock;
+    flowEmail?: boolean;
   } = {}) => {
     const sendEmail =
       overrides.send ?? jest.fn().mockResolvedValue({ success: true });
@@ -233,6 +234,10 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
       runInStoreContext: jest.fn((_id: number, cb: () => Promise<unknown>) => cb()),
     };
     const moduleRef = { get: jest.fn().mockReturnValue({ getCloseReport }) };
+    // Flujo `cash_blind_close_email` sin configuración: el correo sale (como hoy).
+    const resolveFlow = jest
+      .fn()
+      .mockResolvedValue({ email_enabled: overrides.flowEmail ?? true });
     const listener = new CashSessionBlindCloseEmailListener(
       { sendEmail } as any,
       globalPrisma as any,
@@ -240,8 +245,17 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
       storeContext as any,
       moduleRef as any,
       { renderDocument } as any,
+      { resolveFlow } as any,
     );
-    return { listener, sendEmail, renderDocument, usersFindMany, getCloseReport, storeContext };
+    return {
+      listener,
+      sendEmail,
+      renderDocument,
+      usersFindMany,
+      getCloseReport,
+      storeContext,
+      resolveFlow,
+    };
   };
 
   it('envía al dueño el ticket de cierre (HTML del Print Gateway) y el detalle en texto', async () => {
@@ -291,6 +305,17 @@ describe('CashSessionBlindCloseEmailListener (QUI-1171)', () => {
     expect(html).not.toMatch(/<script/i);
     expect(html).not.toContain('postMessage');
     expect(html).toBe('<html><body><div>TICKET DE CIERRE</div></body></html>');
+  });
+
+  it('QUI-1196: con el flujo del cierre ciego apagado en la tienda no envía ni arma el reporte', async () => {
+    const { listener, sendEmail, getCloseReport, usersFindMany, resolveFlow } = setup({
+      flowEmail: false,
+    });
+    await listener.handle(EVENT);
+    expect(resolveFlow).toHaveBeenCalledWith(EVENT.store_id, 'cash_blind_close_email');
+    expect(sendEmail).not.toHaveBeenCalled();
+    expect(getCloseReport).not.toHaveBeenCalled();
+    expect(usersFindMany).not.toHaveBeenCalled();
   });
 
   it('flag apagado (cierre normal): no envía correo', async () => {

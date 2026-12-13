@@ -186,4 +186,29 @@ describe('ModuleTabsShellComponent — aviso de plan y banda de configuración (
     );
     expect(host.querySelector('app-fiscal-module-notice')).toBeNull();
   });
+
+  const backButtonShown = (host: HTMLElement) =>
+    (host.querySelector('app-sticky-header') as unknown as { showBackButton: boolean }).showBackButton;
+
+  it('la flecha atrás se muestra por defecto (fiscal, nómina y facturación no cambian)', async () => {
+    const host = await render(
+      [{ path: '', component: ModuleTabsShellComponent, data: { moduleTitle: 'Otro', moduleTabs: [] } }],
+      '/admin/otro',
+    );
+    expect(backButtonShown(host)).toBeTrue();
+  });
+
+  it('`moduleShowBack: false` oculta la flecha atrás', async () => {
+    const host = await render(
+      [
+        {
+          path: '',
+          component: ModuleTabsShellComponent,
+          data: { moduleTitle: 'Plantillas', moduleTabs: [], moduleShowBack: false },
+        },
+      ],
+      '/admin/settings/templates',
+    );
+    expect(backButtonShown(host)).toBeFalse();
+  });
 });

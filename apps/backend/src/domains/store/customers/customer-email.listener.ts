@@ -1,8 +1,8 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { OnEvent } from '@nestjs/event-emitter';
 import { EmailService } from '../../../email/email.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
-import { TemplateDispatchService } from '../template-flows/template-dispatch.service';
+import { CustomerFlowSenderService } from '../template-flows/customer-flow-sender.service';
 
 /**
  * QUI-723 — email notification when a customer's record is updated.
@@ -30,7 +30,7 @@ export class CustomerEmailListener {
   constructor(
     private readonly emailService: EmailService,
     private readonly prisma: StorePrismaService,
-    @Optional() private readonly templates?: TemplateDispatchService,
+    private readonly customerFlows: CustomerFlowSenderService,
   ) {}
 
   @OnEvent('customer.updated')
@@ -55,15 +55,15 @@ export class CustomerEmailListener {
     }
 
     try {
-      // QUI-1131: with a template assigned and switched on, the customer gets
-      // it instead of the fixed email below.
-      const templated = await this.templates?.dispatchAutomaticEmail({
+      // QUI-1196: flow gate, then the store template (QUI-1131) or the fixed
+      // email below.
+      const outcome = await this.customerFlows.send({
         storeId: payload.store_id,
-        key: 'customer_updated',
+        flow_key: 'customer_updated',
         recipient: { customer_id: payload.customer_id, email: payload.email },
         context: { customer_id: payload.customer_id },
       });
-      if (templated) return;
+      if (outcome && !outcome.send_default_email) return;
 
       const store = await this.prisma.stores.findUnique({
         where: { id: payload.store_id },
@@ -83,6 +83,15 @@ export class CustomerEmailListener {
         subject,
         html,
         text,
+        undefined,
+        {
+          outbound_log: {
+            store_id: payload.store_id,
+            origin: 'notification',
+            origin_key: 'customer_updated',
+            customer_id: payload.customer_id,
+          },
+        },
       );
 
       if (!result.success) {

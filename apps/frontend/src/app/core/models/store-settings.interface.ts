@@ -71,6 +71,8 @@ export interface StoreSettings {
   product_options?: ProductOptionsSettings;
   /** Recordatorios de cuotas de venta a crédito. Ausente = apagado. */
   credit_reminders?: CreditRemindersSettings;
+  /** Bandeja de clientes (QUI-1198). Ausente = respuestas al correo de la tienda. */
+  crm?: CrmSettings;
   /** QUI-967 — Panel Principal de la tienda. Sin clave = Resumen (tiendas existentes). */
   home_panel?: HomePanelSettings;
   /**
@@ -368,6 +370,12 @@ export interface CreditReminderRule {
   enabled: boolean;
   notify_staff: boolean;
   notify_customer: boolean;
+}
+
+/** Mirrors backend `store_settings.settings.crm` (QUI-1198). */
+export interface CrmSettings {
+  /** Customers' email replies land in the inbox instead of the store's mailbox. */
+  email_replies_to_inbox: boolean;
 }
 
 /** Mirrors backend `store_settings.settings.credit_reminders`. */
@@ -803,6 +811,8 @@ export interface NotificationsSettings {
   sound_id: string | null;
   sound_volume: number;
   sound_muted: boolean;
+  /** Días antes del vencimiento de una membresía en que llega «Membresía por vencer» (1-30). */
+  membership_expiring_days?: number;
   /** Minutos antes del vencimiento en que se avisa de una tarea del CRM (5-1440). */
   task_due_soon_minutes?: number;
   /** Hora de la tienda (0-23) en que sale el resumen diario de tareas. */

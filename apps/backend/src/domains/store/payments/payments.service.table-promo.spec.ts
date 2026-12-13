@@ -259,6 +259,42 @@ describe('Cuenta de mesa con promoción de producto', () => {
     ]);
   });
 
+  // Hotfix G — la nota del carrito escrita al cobrar la mesa llega a
+  // `orders.notes` (KDS, comanda, producción) sin borrar la que ya tenía.
+  describe('hotfix G: nota de la orden al cobrar la mesa', () => {
+    const chargeWith = (svc: any, extra: Record<string, unknown>) =>
+      svc.applyPosPaymentToTableSession(
+        tx,
+        { store_id: 105, table_session_id: 5, items: [], ...extra },
+        { id: 1 },
+        105,
+      );
+    const mainUpdate = () =>
+      ordersUpdate.mock.calls.find(([args]: any[]) => 'grand_total' in args.data)![0].data;
+
+    it('la nota enviada como `internal_notes` queda en la orden de la mesa', async () => {
+      await chargeWith(payments(), { internal_notes: 'Sin hielo\nTodo junto' });
+      expect(mainUpdate().notes).toBe('Sin hielo\nTodo junto');
+    });
+
+    it('si la orden ya tenía nota, se agrega la nueva sin borrar la anterior', async () => {
+      tx.table_sessions.findUnique.mockResolvedValue({
+        id: 5,
+        store_id: 105,
+        closed_at: null,
+        order_id: ORDER_ID,
+        order: { id: ORDER_ID, store_id: 105, customer_id: null, notes: 'Cumpleaños' },
+      });
+      await chargeWith(payments(), { notes: 'Postre con vela' });
+      expect(mainUpdate().notes).toBe('Cumpleaños\n\nPostre con vela');
+    });
+
+    it('sin nota en el cobro no toca la nota de la orden', async () => {
+      await chargeWith(payments(), {});
+      expect(mainUpdate()).not.toHaveProperty('notes');
+    });
+  });
+
   it('el cobro posterior da exactamente lo que la cuenta abierta mostró', async () => {
     const shown = await openAccount().repriceInTx(tx, ORDER_ID);
     const shownLines = snapshot();

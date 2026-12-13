@@ -1,17 +1,18 @@
 ---
 name: vendix-print-geometry
 description: >
-  Regla del ancho imprimible (QUI-950): tickets en rollo al ancho del cabezal, no del papel; `printable_width_mm`, `resolvePrintGeometry`. Trigger: print formats/templates, ticket térmico, PDF de rollo, ticket cortado a los lados.
+  Regla del ancho imprimible (QUI-950): tickets en rollo al ancho del cabezal, no del papel; `printable_width_mm`, `resolvePrintGeometry`; logo, imágenes y contramarca en mm (QUI-1200). Trigger: print formats/templates, ticket térmico, PDF de rollo, ticket cortado a los lados, logo o imágenes impresas.
 license: MIT
 metadata:
   author: rzyfront
-  version: "1.1"
+  version: "1.2"
   scope: [root]
   auto_invoke:
     - "Editing print formats, print templates, thermal ticket layout or paper geometry"
     - "Adding a new print route or PDF builder for rolls"
     - "Debugging a ticket cut at the sides"
     - "Adding a new paper format to print formats"
+    - "Changing the printed logo size, image blocks or watermark of print formats"
 allowed-tools: Read, Edit, Write, Glob, Grep, Bash
 ---
 
@@ -68,6 +69,14 @@ Detalle: `references/consumidores.md` (schema `printable_width_mm` 42–76, `che
 4. Texto inquebrantable (emails, nombres largos): ajustar (`overflow-wrap: anywhere`), no `overflow: hidden` (corta en silencio).
 5. Probar con contenido hostil y en 58 mm.
 
+## Logo, imágenes y contramarca en mm (QUI-1200)
+
+- **Logo:** sin `logo.sizing` se dibuja como antes (tope 64 px, salida congelada); con `sizing: 'exact'` el `size_mm` es el ancho impreso real (5–80 mm), acotado a `content_width_mm` con `resolveExactLogoWidthMm` (`PF/lib/print-logo-size.ts`). Lo usan el compositor (encabezado normal y fiscal) y los builders pdfkit.
+- **Bloque `image`:** `width_mm` = ancho impreso conservando proporción, acotado a `content_width_mm`; `full` = 100 %. En rollo va en escala de grises. Guarda `media_id` (galería de la tienda), nunca URLs; se firma al renderizar.
+- **Contramarca:** una por formato, capa `vx-watermark-layer` detrás del contenido (`z-index` 0/1); rollo `absolute` sobre todo el tiquete, hoja `fixed` del tamaño del área imprimible (se repite por página). Opacidad 5–30 %.
+- **Fiscales** (`FISCAL_FORMATS`): imagen en línea solo antes o después de las secciones obligatorias, alto máximo 60 mm hoja / 40 mm rollo; contramarca máx. 15 % con CUFE, QR, impuestos y emisor sobre fondo blanco (`PF/lib/print-fiscal-images.ts`).
+- **Regla de oro:** sin imágenes ni `sizing`, ni el contexto de imágenes ni su CSS existen; la salida es byte a byte la de antes. Lo congela `print-output-parity.spec.ts` (regenerar solo a propósito con `PRINT_PARITY_UPDATE=1`).
+
 ## Anti-patrones
 
 - Anchos fijos en plantillas de rollo (80mm, 302px, 75–85 mm).
@@ -77,16 +86,23 @@ Detalle: `references/consumidores.md` (schema `printable_width_mm` 42–76, `che
 - Cambiar el kernel en un solo lado (backend o frontend).
 - `overflow: hidden` o `transform: scale` para "arreglar" el desborde.
 - Migración que reescribe márgenes de `print_templates` / `store_print_format_configs`.
+- Calcular el ancho del logo o de una imagen fuera de `resolveExactLogoWidthMm` / `resolvePrintImageWidthMm`, o en px.
+- CSS o contexto nuevo que se emite aunque el formato no use la función (rompe la paridad de las tiendas existentes).
 
 ## Tests
 
-Una ruta por invocación (rutas relativas a `apps/backend`):
+Una ruta por invocación (rutas relativas a `apps/backend`). Los specs de `print-formats` que pasan por el gateway real se quedan sin heap con `test:path`: correrlos con `npx jest --runInBand -c jest.isolated.config.js <ruta>`.
 
 ```bash
 npm run test:path -w apps/backend -- src/domains/store/print-formats/lib/__tests__/print-geometry.spec.ts
 npm run test:path -w apps/backend -- src/domains/store/print-formats/__tests__/page-geometry.spec.ts
 npm run test:path -w apps/backend -- src/domains/store/print-formats/services/__tests__/print-layout-composer.v2.spec.ts
+# QUI-1200: paridad antes/después y matriz de los 17 formatos (sin imágenes, imagen, contramarca, logo 5/80 mm, fiscal)
+npx jest --runInBand -c jest.isolated.config.js src/domains/store/print-formats/services/__tests__/print-output-parity.spec.ts
+npx jest --runInBand -c jest.isolated.config.js src/domains/store/print-formats/services/__tests__/print-format-matrix.spec.ts
 ```
+
+Un formato nuevo de fábrica entra solo en la matriz (recorre `SYSTEM_PRINT_TEMPLATES`); genera su fixture de paridad a propósito.
 
 ## Related Skills
 

@@ -1637,10 +1637,24 @@ export class QuotationsService {
         : {}),
     });
 
+    const sentBy = RequestContextService.getUserId();
     await this.emailService.sendEmail(
       quotation.customer.email,
       `Cotización ${quotation.quotation_number} - ${storeName}`,
       html,
+      undefined,
+      undefined,
+      {
+        // QUI-1198: an advisor sends it → «Mensaje directo» in the inbox.
+        outbound_log: {
+          store_id: quotation.store_id,
+          origin: 'direct',
+          origin_key: 'quotation',
+          business_ref: { type: 'quotation', id: quotation.id },
+          ...(quotation.customer_id ? { customer_id: quotation.customer_id } : {}),
+          ...(sentBy ? { sent_by_user_id: sentBy } : {}),
+        },
+      },
     );
   }
 

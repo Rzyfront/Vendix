@@ -42,6 +42,13 @@ function matches(row: Row | null | undefined, where: Row | undefined): boolean {
     if ('some' in condition) {
       return (value ?? []).some((item: Row) => matches(item, condition.some));
     }
+    if ('in' in condition) return condition.in.includes(value);
+    if ('gte' in condition || 'lte' in condition) {
+      return (
+        (condition.gte === undefined || value >= condition.gte) &&
+        (condition.lte === undefined || value <= condition.lte)
+      );
+    }
     if ('not' in condition) return value !== condition.not;
     if ('lt' in condition) return value < condition.lt;
     if ('gt' in condition) return value > condition.gt;
@@ -63,6 +70,8 @@ function scopedTable(rows: Row[], people: Map<number, Row>) {
     customer: people.get(row.customer_id) ?? null,
     assigned_user: people.get(row.assigned_user_id) ?? null,
     sent_by: people.get(row.sent_by_user_id) ?? null,
+    campaign: row.campaign ?? null,
+    attachments: row.attachments ?? [],
   });
   const sortById = (list: Row[], orderBy: unknown) => {
     const desc = JSON.stringify(orderBy ?? '').includes('desc');
@@ -196,6 +205,12 @@ function setup() {
     crm_conversations: conversations,
     crm_messages: messages,
     store_users: storeUsers,
+    store_settings: {
+      findFirst: jest.fn(async () => ({
+        settings: {},
+        stores: { timezone: 'America/Bogota' },
+      })),
+    },
   };
 
   const messaging = {
@@ -407,11 +422,21 @@ describe('CrmConversationsService', () => {
       as('ownerA');
       const ids = async (query: Record<string, string>) =>
         (await service.list(query)).data.map((c) => c.id).sort();
-      expect(await ids({ assigned: 'unassigned' })).toEqual([2, 4]);
+      // r10 H1: the triage tab leaves closed conversations out...
+      expect(await ids({ assigned: 'unassigned' })).toEqual([2]);
+      // ...unless the closed ones are asked for explicitly.
+      expect(await ids({ assigned: 'unassigned', status: 'closed' })).toEqual([4]);
       expect(await ids({ assigned: 'me' })).toEqual([]);
       expect(await ids({ assigned: String(SELLER_A) })).toEqual([1]);
       expect(await ids({ status: 'open' })).toEqual([1, 2, 3]);
       expect(await ids({ status: 'closed' })).toEqual([4]);
+    });
+
+    it('r10 H1: «Sin asignar» lista exactamente lo que cuenta su contador', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const { unassigned } = await service.stats();
+      expect((await service.list({ assigned: 'unassigned' })).total).toBe(unassigned);
     });
 
     it('la vista previa ignora las notas internas y describe la media', async () => {
@@ -441,6 +466,187 @@ describe('CrmConversationsService', () => {
       const second = await service.messages(1, { limit: 2, before_id: 101 });
       expect(second.data.map((m) => m.id)).toEqual([100]);
       expect(second.meta).toEqual({ has_more: false, next_before_id: null });
+    });
+  });
+
+  describe('filtros de correo (QUI-1198)', () => {
+    /** Conversation 2 gets a bounced invoice; conversation 3 a delivered campaign. */
+    function withEmails() {
+      const ctx = setup();
+      const email = (row: Row): Row => ({
+        store_id: STORE_A,
+        direction: 'outbound',
+        channel: 'email',
+        media: null,
+        body: null,
+        to_address: null,
+        ...row,
+      });
+      const rows: Row[] = [
+        email({ id: 300, conversation_id: 2, origin: 'notification', status: 'bounced', subject: 'Tu factura FE-77', to_address: 'ana@correo.co', created_at: new Date('2026-12-02T04:30:00Z') }),
+        email({ id: 301, conversation_id: 3, origin: 'campaign', status: 'delivered', subject: 'Black Friday', to_address: 'luis@correo.co', created_at: new Date('2026-12-02T05:00:00Z') }),
+        email({ id: 950, store_id: STORE_B, conversation_id: 50, origin: 'notification', status: 'failed', subject: 'Tu factura de B', to_address: 'b@correo.co', created_at: new Date('2026-12-02T05:00:00Z') }),
+      ];
+      ctx.prisma.crm_messages.rows.push(...rows);
+      for (const conv of ctx.prisma.crm_conversations.rows) {
+        conv.messages = ctx.prisma.crm_messages.rows.filter(
+          (m: Row) => m.conversation_id === conv.id,
+        );
+      }
+      return ctx;
+    }
+    const ids = async (service: CrmConversationsService, query: Row) =>
+      (await service.list(query as never)).data.map((c) => c.id).sort();
+
+    it('origen, estado de entrega (fallidos o rebotados) y la combinación de ambos', async () => {
+      const { service } = withEmails();
+      as('ownerA');
+      expect(await ids(service, { origin: 'notification' })).toEqual([2]);
+      expect(await ids(service, { origin: 'campaign' })).toEqual([3]);
+      expect(await ids(service, { message_status: 'failed_or_bounced' })).toEqual([2]);
+      expect(await ids(service, { message_status: 'delivered' })).toEqual([3]);
+      // Both filters apply to the same email: no email is a bounced campaign.
+      expect(await ids(service, { origin: 'campaign', message_status: 'failed_or_bounced' })).toEqual([]);
+    });
+
+    it('fechas como días de la tienda (America/Bogota), no de UTC', async () => {
+      const { service } = withEmails();
+      as('ownerA');
+      // 300 is 2026-12-01 23:30 in Bogotá; 301 is 2026-12-02 00:00.
+      expect(await ids(service, { date_from: '2026-12-01', date_to: '2026-12-01' })).toEqual([2]);
+      expect(await ids(service, { date_from: '2026-12-02' })).toEqual([3]);
+      expect(await ids(service, { date_to: '2026-12-01' })).toEqual([2]);
+      await expect(
+        service.list({ date_from: '2026-12-03', date_to: '2026-12-01' } as never),
+      ).rejects.toMatchObject({ errorCode: 'CRM_EMAIL_INVALID_DATE_RANGE' });
+    });
+
+    it('la búsqueda también encuentra por asunto o destinatario del correo', async () => {
+      const { service } = withEmails();
+      as('ownerA');
+      expect(await ids(service, { q: 'factura fe-77' })).toEqual([2]);
+      expect(await ids(service, { q: 'LUIS@correo' })).toEqual([3]);
+      // The other store's email never matches, even by its own subject.
+      expect(await ids(service, { q: 'factura de B' })).toEqual([]);
+    });
+
+    it('r1 H9: no busca dentro de los correos con canal WhatsApp ni con menos de 3 caracteres', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      const searchesEmails = () =>
+        JSON.stringify(prisma.crm_conversations.findMany.mock.calls.at(-1)?.[0]?.where).includes('"subject"');
+      await service.list({ q: 'factura fe-77', channel: 'whatsapp' } as never);
+      expect(searchesEmails()).toBe(false);
+      await service.list({ q: 'fe' });
+      expect(searchesEmails()).toBe(false);
+      await service.list({ q: 'factura fe-77', channel: 'email' } as never);
+      expect(searchesEmails()).toBe(true);
+    });
+
+    it('r9 H7: escapa %, _ y \\ y no busca en los correos si solo hay comodines', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      const lastWhere = () =>
+        JSON.stringify(prisma.crm_conversations.findMany.mock.calls.at(-1)?.[0]?.where);
+      await service.list({ q: '___' });
+      expect(lastWhere()).not.toContain('"subject"');
+      expect(lastWhere()).toContain('"contains":"\\\\_\\\\_\\\\_"');
+      await service.list({ q: 'fe_77%' });
+      expect(lastWhere()).toContain('"subject":{"contains":"fe\\\\_77\\\\%"');
+    });
+
+    it('el vendedor sigue viendo solo lo asignado aunque filtre por correo', async () => {
+      const { service } = withEmails();
+      as('sellerA');
+      expect(await ids(service, { origin: 'notification' })).toEqual([]);
+      expect(await ids(service, { origin: 'campaign' })).toEqual([]);
+    });
+
+    it('sin filtros de correo la consulta queda como antes y no lee la zona horaria', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      expect(await ids(service, { status: 'open' })).toEqual([1, 2, 3]);
+      const [args] = prisma.crm_conversations.count.mock.calls[0] as Row[];
+      const where = args.where;
+      expect(JSON.stringify(where)).not.toContain('messages');
+      expect(prisma.store_settings.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('el mensaje de correo expone asunto, origen, plantilla, automático, motivo y adjuntos sin su llave de S3', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((m: Row) => m.id === 300) as Row, {
+        origin_name: null,
+        campaign: { name: 'Campaña 5' },
+        origin_key: 'invoice_delivery',
+        template_key: 'invoice',
+        is_automatic: true,
+        content_protected: false,
+        status_reason_code: 'bounce_no_email',
+        error_message: 'La dirección de correo no existe.',
+        attachments: [
+          { id: 7, filename: 'FE-77.zip', content_type: 'application/zip', size_bytes: 1200, content_id: null, s3_key: 'stores/1/outbound-email/FE-77.zip', description: 'Factura electrónica (ZIP con el XML de la DIAN, sin el PDF)' },
+          { id: 8, filename: 'FE-77.pdf', content_type: 'application/pdf', size_bytes: 900, content_id: null, s3_key: null },
+        ],
+      });
+      const { data } = await service.messages(2, {});
+      expect(data[0]).toMatchObject({
+        id: 300,
+        subject: 'Tu factura FE-77',
+        origin: 'notification',
+        origin_name: 'Campaña 5',
+        template_key: 'invoice',
+        notice_label: 'Factura electrónica',
+        is_automatic: true,
+        status: 'bounced',
+        status_reason: 'La dirección de correo no existe.',
+        has_attachments: true,
+        attachments: [
+          // r10 H3: the inbox shows what the ZIP really held when it was sent.
+          {
+            id: 7,
+            filename: 'FE-77.zip',
+            content_type: 'application/zip',
+            size_bytes: 1200,
+            inline: false,
+            description: 'Factura electrónica (ZIP con el XML de la DIAN, sin el PDF)',
+            available: true,
+          },
+          { id: 8, filename: 'FE-77.pdf', content_type: 'application/pdf', size_bytes: 900, inline: false, description: null, available: false },
+        ],
+      });
+      expect(JSON.stringify(data[0])).not.toContain('s3_key');
+      expect(JSON.stringify(data[0])).not.toContain('outbound-email/FE-77');
+    });
+
+    it('r7 H15: un adjunto de contenido protegido nunca se ofrece para descargar', async () => {
+      const { service, prisma } = withEmails();
+      as('ownerA');
+      Object.assign(prisma.crm_messages.rows.find((m: Row) => m.id === 300) as Row, {
+        content_protected: true,
+        storage_status: 'protected',
+        attachments: [
+          { id: 9, filename: 'pin.pdf', content_type: 'application/pdf', size_bytes: 10, content_id: null, s3_key: 'stores/1/x.pdf' },
+        ],
+      });
+      const { data } = await service.messages(2, {});
+      expect(data[0].attachments).toEqual([
+        { id: 9, filename: 'pin.pdf', content_type: 'application/pdf', size_bytes: 10, inline: false, description: null, available: false },
+      ]);
+    });
+
+    it('un mensaje de WhatsApp sigue igual y sin datos de correo', async () => {
+      const { service } = setup();
+      as('ownerA');
+      const { data } = await service.messages(1, { limit: 1 });
+      expect(data[0]).toMatchObject({
+        id: 102,
+        channel: 'internal_note',
+        origin_name: null,
+        status_reason: null,
+        has_attachments: false,
+        attachments: [],
+      });
     });
   });
 

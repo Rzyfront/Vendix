@@ -1,0 +1,283 @@
+import { ChangeDetectionStrategy, Component, DestroyRef, OnInit, computed, inject, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Router } from '@angular/router';
+import { firstValueFrom, Subscription } from 'rxjs';
+import {
+  ButtonComponent,
+  CardComponent,
+  DialogService,
+  EmptyStateComponent,
+  IconComponent,
+  InputsearchComponent,
+  PaginationComponent,
+  ResponsiveDataViewComponent,
+  StatsComponent,
+  ToastService,
+} from '../../../../../../shared/components';
+import type {
+  ItemListCardConfig,
+  TableAction,
+  TableColumn,
+} from '../../../../../../shared/components/responsive-data-view/responsive-data-view.component';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
+import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import {
+  BAND_LABELS,
+  BAND_VARIANTS,
+  PAYMENTS_VALIDATE_PERMISSION,
+  PaymentCenterFilters,
+  PaymentCenterItem,
+  rowNoticeId,
+} from '../../interfaces/payment-center.interface';
+import { PaymentActionsService } from '../../services/payment-actions.service';
+import { PaymentCenterService } from '../../services/payment-center.service';
+import { bankAccountLabel, methodLabel, originLabel, VARIANT_COLOR } from '../../utils/payment-center-view.util';
+
+const PAGE_SIZE = 20;
+
+/** Verde del asistente: verificado, sin ambigüedad y con aviso confiable (ticket 10, 32). */
+export function isBatchValidatable(item: PaymentCenterItem): boolean {
+  const match = item.match;
+  return !!match && match.band === 'verified' && !match.ambiguous && match.trusted;
+}
+
+/**
+ * Pestaña «Por validar» (QUI-1197, ticket 10): transferencias pendientes, las
+ * más antiguas primero, con su mejor aviso candidato si el asistente está
+ * activo. Validar y rechazar desde la fila; validación en lote solo para las
+ * que el asistente marcó en verde.
+ */
+@Component({
+  selector: 'app-payments-queue-page',
+  standalone: true,
+  imports: [
+    StatsComponent,
+    CardComponent,
+    ResponsiveDataViewComponent,
+    PaginationComponent,
+    InputsearchComponent,
+    ButtonComponent,
+    EmptyStateComponent,
+    IconComponent,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  templateUrl: './payments-queue-page.component.html',
+})
+export class PaymentsQueuePageComponent implements OnInit {
+  private loadSub?: Subscription;
+  private readonly api = inject(PaymentCenterService);
+  private readonly paymentActions = inject(PaymentActionsService);
+  private readonly dialog = inject(DialogService);
+  private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+  private readonly authFacade = inject(AuthFacade);
+  private readonly storeSettings = inject(StoreSettingsFacade);
+  private readonly currency = inject(CurrencyFormatService);
+
+  readonly filters = signal<PaymentCenterFilters>({ page: 1, limit: PAGE_SIZE });
+  readonly rows = signal<PaymentCenterItem[]>([]);
+  readonly total = signal(0);
+  readonly totalPages = signal(1);
+  readonly loading = signal(false);
+  readonly loadError = signal<string | null>(null);
+  readonly working = signal(false);
+
+  readonly canValidate = computed(
+    () => this.authFacade.isOwner() || this.authFacade.hasPermission(PAYMENTS_VALIDATE_PERMISSION),
+  );
+  readonly pageAmount = computed(() => this.rows().reduce((sum, r) => sum + (Number(r.amount) || 0), 0));
+  readonly verified = computed(() => (this.assistantOn() ? this.rows().filter(isBatchValidatable) : []));
+
+  private readonly allColumns: TableColumn[] = [
+    { key: 'registered_at', label: 'Registrado', transform: (v, item: PaymentCenterItem) => this.formatDate(v ?? item.created_at) },
+    { key: 'customer', label: 'Cliente', transform: (_v, item: PaymentCenterItem) => item.customer?.name || 'Sin cliente' },
+    { key: 'origin', label: 'Origen', transform: (_v, item: PaymentCenterItem) => originLabel(item) },
+    { key: 'method', label: 'Método', priority: 3, transform: (_v, item: PaymentCenterItem) => methodLabel(item) },
+    { key: 'bank_account', label: 'Cuenta', priority: 3, transform: (_v, item: PaymentCenterItem) => bankAccountLabel(item) },
+    { key: 'amount', label: 'Valor', align: 'right', transform: (v) => this.money(v) },
+    {
+      key: 'match',
+      label: 'Asistente',
+      badge: true,
+      badgeConfig: { type: 'custom', colorFn: (_v, item: PaymentCenterItem) => this.matchColor(item) },
+      badgeTransform: (v) => this.matchText(v as PaymentCenterItem['match']),
+      transform: (v) => this.matchText(v as PaymentCenterItem['match']),
+    },
+    { key: 'has_receipt', label: 'Comprobante', align: 'center', priority: 2, transform: (v) => (v ? 'Sí' : 'No') },
+  ];
+
+  private readonly fullCardConfig: ItemListCardConfig = {
+    titleKey: 'customer',
+    titleTransform: (item: PaymentCenterItem) => item.customer?.name || 'Sin cliente',
+    subtitleTransform: (item: PaymentCenterItem) =>
+      `${originLabel(item)} · ${this.formatDate(item.registered_at ?? item.created_at)}`,
+    noteTransform: (item: PaymentCenterItem) => item.match?.explanation ?? null,
+    badgeKey: 'match',
+    badgeConfig: { type: 'custom', colorFn: (_v, item: PaymentCenterItem) => this.matchColor(item) },
+    badgeTransform: (v) => this.matchText(v as PaymentCenterItem['match']),
+    detailKeys: [
+      { key: 'method', label: 'Método', icon: 'credit-card', transform: (_v, item: PaymentCenterItem) => methodLabel(item) },
+      { key: 'has_receipt', label: 'Comprobante', icon: 'receipt', transform: (v) => (v ? 'Sí' : 'No') },
+    ],
+    footerKey: 'amount',
+    footerLabel: 'Valor',
+    footerTransform: (v) => this.money(v),
+    footerStyle: 'prominent',
+  };
+
+  readonly actions: TableAction[] = [
+    {
+      label: (item: PaymentCenterItem) => (rowNoticeId(item.match) ? 'Validar con aviso' : 'Validar'),
+      icon: 'check-circle',
+      variant: 'success',
+      show: () => this.canValidate(),
+      disabled: () => this.working(),
+      action: (item: PaymentCenterItem) => void this.validate(item),
+    },
+    {
+      label: 'Rechazar',
+      icon: 'x-circle',
+      variant: 'danger',
+      show: () => this.canValidate(),
+      disabled: () => this.working(),
+      action: (item: PaymentCenterItem) => void this.reject(item),
+    },
+    { label: 'Ver detalle', icon: 'eye', variant: 'primary', action: (item: PaymentCenterItem) => this.open(item) },
+  ];
+
+  /** Suggestions (column, badge, batch) only make sense with the assistant on. */
+  readonly assistantOn = signal(false);
+  readonly hasSearch = computed(() => !!this.filters().search);
+  readonly columns = computed(() =>
+    this.assistantOn() ? this.allColumns : this.allColumns.filter((c) => c.key !== 'match'),
+  );
+  readonly cardConfig = computed<ItemListCardConfig>(() => {
+    if (this.assistantOn()) return this.fullCardConfig;
+    const { badgeKey: _b, badgeConfig: _c, badgeTransform: _t, noteTransform: _n, ...rest } = this.fullCardConfig;
+    return rest;
+  });
+
+  ngOnInit(): void {
+    this.load();
+    this.api
+      .assistantEnabled()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((on) => this.assistantOn.set(on));
+  }
+
+  onSearch(term: string): void {
+    this.filters.update((f) => ({ ...f, search: term.trim() || undefined, page: 1 }));
+    this.load();
+  }
+
+  onPageChange(page: number): void {
+    this.filters.update((f) => ({ ...f, page }));
+    this.load();
+  }
+
+  open(item: PaymentCenterItem): void {
+    void this.router.navigate(['/admin/payments/detail', item.ref], { state: { from: '/admin/payments/queue' } });
+  }
+
+  retry(): void {
+    this.load();
+  }
+
+  money(value: unknown): string {
+    return this.currency.format(Number(value) || 0);
+  }
+
+  async validate(item: PaymentCenterItem): Promise<void> {
+    if (this.working()) return;
+    this.working.set(true);
+    // Solo una sugerencia Verificado/Revisar sin ambigüedad se usa desde la fila.
+    const noticeId = rowNoticeId(item.match);
+    const done = await this.paymentActions.validate(item, noticeId, noticeId ? this.matchText(item.match) : undefined);
+    this.working.set(false);
+    if (done) this.load();
+  }
+
+  async reject(item: PaymentCenterItem): Promise<void> {
+    if (this.working()) return;
+    this.working.set(true);
+    const done = await this.paymentActions.reject(item);
+    this.working.set(false);
+    if (done) this.load();
+  }
+
+  /** Lote (ticket 10): solo verificados, sin ambigüedad y con aviso confiable. */
+  async validateVerified(): Promise<void> {
+    const items = this.verified();
+    if (!items.length || this.working()) return;
+    const total = items.reduce((sum, item) => sum + (Number(item.amount) || 0), 0);
+    const ok = await this.dialog.confirm({
+      title: 'Validar verificados',
+      message: `Vas a validar ${items.length} ${items.length === 1 ? 'pago' : 'pagos'} por ${this.money(total)}, cada uno con el aviso del banco que el asistente marcó como Verificado.`,
+      confirmText: 'Validar todos',
+    });
+    if (!ok) return;
+    this.working.set(true);
+    let validated = 0;
+    let withWarning = 0;
+    const failures: string[] = [];
+    for (const item of items) {
+      try {
+        const result = await firstValueFrom(this.api.validate(item.ref, { notice_id: item.match!.notice_id }));
+        validated += 1;
+        if (result?.warning) withWarning += 1;
+      } catch (error) {
+        failures.push(`${originLabel(item)}: ${extractApiErrorMessage(error) || 'no se pudo validar'}`);
+      }
+    }
+    this.working.set(false);
+    if (validated) this.toast.success(`${validated} ${validated === 1 ? 'pago validado' : 'pagos validados'}`);
+    if (withWarning) {
+      this.toast.warning(
+        `${withWarning} ${withWarning === 1 ? 'pago quedó validado' : 'pagos quedaron validados'}, pero un efecto posterior no se completó. Revisa sus órdenes.`,
+      );
+    }
+    if (failures.length) this.toast.error(failures.slice(0, 3).join(' · '), 'Algunos pagos no se validaron', 6000);
+    this.load();
+  }
+
+  matchText(match: PaymentCenterItem['match']): string {
+    if (!match) return 'Sin aviso';
+    return `${BAND_LABELS[match.band]} · ${match.score}`;
+  }
+
+  private matchColor(item: PaymentCenterItem): string {
+    return VARIANT_COLOR[item.match ? BAND_VARIANTS[item.match.band] : 'neutral'];
+  }
+
+  private formatDate(value: unknown): string {
+    return typeof value === 'string' && value ? formatStoreDateTime(value, this.storeSettings.timezone()) : '—';
+  }
+
+  private load(): void {
+    this.loading.set(true);
+    this.loadError.set(null);
+    // A newer load cancels the previous request, so a stale answer never wins.
+    this.loadSub?.unsubscribe();
+    this.loadSub = this.api
+      .queue(this.filters())
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (result) => {
+          this.rows.set(result.data);
+          this.total.set(result.total);
+          this.totalPages.set(result.totalPages);
+          this.loading.set(false);
+        },
+        error: (error: unknown) => {
+          this.rows.set([]);
+          this.total.set(0);
+          this.loading.set(false);
+          this.loadError.set(extractApiErrorMessage(error) || 'No fue posible cargar los pagos por validar.');
+        },
+      });
+  }
+}

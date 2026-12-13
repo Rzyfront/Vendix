@@ -16,6 +16,19 @@ import {
 import * as nodemailer from 'nodemailer';
 import { buildFromHeader, sanitizeReplyTo } from '../utils/sender.util';
 
+/** SES SMTP header that picks the configuration set of a message. */
+export const SES_CONFIGURATION_SET_HEADER = 'X-SES-CONFIGURATION-SET';
+
+/**
+ * Valid SES configuration set name (letters, digits, `-`, `_`, up to 64), or
+ * `undefined`. Anything else is ignored, so the value can never inject
+ * another header.
+ */
+export function sesConfigurationSetName(value: string | undefined): string | undefined {
+  const name = value?.trim();
+  return name && /^[A-Za-z0-9_-]{1,64}$/.test(name) ? name : undefined;
+}
+
 @Injectable()
 export class SesProvider implements EmailProvider {
   private readonly logger = new Logger(SesProvider.name);
@@ -31,15 +44,29 @@ export class SesProvider implements EmailProvider {
         throw new Error('SMTP configuration is missing for SES provider');
       }
 
-      this.transporter = nodemailer.createTransport({
-        host: this.config.smtp.host,
-        port: this.config.smtp.port,
-        secure: this.config.smtp.secure, // true for 465, false for other ports
-        auth: {
-          user: this.config.smtp.auth.user,
-          pass: this.config.smtp.auth.pass,
+      const configurationSet = sesConfigurationSetName(
+        this.config.sesConfigurationSet,
+      );
+      if (this.config.sesConfigurationSet && !configurationSet) {
+        this.logger.warn(
+          'SES_CONFIGURATION_SET ignored: only letters, digits, "-" and "_" (max 64).',
+        );
+      }
+      this.transporter = nodemailer.createTransport(
+        {
+          host: this.config.smtp.host,
+          port: this.config.smtp.port,
+          secure: this.config.smtp.secure, // true for 465, false for other ports
+          auth: {
+            user: this.config.smtp.auth.user,
+            pass: this.config.smtp.auth.pass,
+          },
         },
-      });
+        // QUI-1198 r10 H6: message defaults, only when the set is configured.
+        ...(configurationSet
+          ? [{ headers: { [SES_CONFIGURATION_SET_HEADER]: configurationSet } }]
+          : []),
+      );
 
       this.logger.log('SES provider initialized successfully via SMTP');
     } catch (error) {
@@ -94,6 +121,7 @@ export class SesProvider implements EmailProvider {
       return {
         success: true,
         messageId: info.messageId,
+        ...sesMessageIdField(info.response),
       };
     } catch (error) {
       this.logger.error(
@@ -144,6 +172,7 @@ export class SesProvider implements EmailProvider {
       return {
         success: true,
         messageId: info.messageId,
+        ...sesMessageIdField(info.response),
       };
     } catch (error) {
       this.logger.error('SES send error (with attachments):', error);
@@ -257,4 +286,19 @@ export class SesProvider implements EmailProvider {
     const template = EmailTemplates.getInvitationTemplate(templateData);
     return this.sendEmail(to, template.subject, template.html, template.text);
   }
+}
+
+/**
+ * QUI-1198: SES over SMTP answers `250 Ok <ses-message-id>`; delivery events
+ * reference that id, not the RFC `Message-ID` nodemailer generates.
+ */
+export function extractSesMessageId(response: unknown): string | undefined {
+  if (typeof response !== 'string') return undefined;
+  const match = response.match(/^250\s+Ok\s+(\S+)/i);
+  return match ? match[1] : undefined;
+}
+
+function sesMessageIdField(response: unknown): { providerMessageId?: string } {
+  const id = extractSesMessageId(response);
+  return id ? { providerMessageId: id } : {};
 }

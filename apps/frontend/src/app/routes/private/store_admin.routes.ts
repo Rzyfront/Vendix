@@ -28,13 +28,17 @@ import { couponReducer } from '../../private/modules/store/marketing/coupons/sta
 import { CouponEffects } from '../../private/modules/store/marketing/coupons/state/effects/coupon.effects';
 import { storeUsersReducer } from '../../private/modules/store/settings/users/state/reducers/store-users.reducer';
 import { StoreUsersEffects } from '../../private/modules/store/settings/users/state/effects/store-users.effects';
-import { BULK_UPLOADS_LEGACY_REDIRECT } from '../../private/modules/store/settings/imports/imports-legacy-redirect';
 import { layawayReducer } from '../../private/modules/store/layaway/state/reducers/layaway.reducer';
 import { LayawayEffects } from '../../private/modules/store/layaway/state/effects/layaway.effects';
 import {
   hospitalityLegacyTabRedirect,
   hospitalityReportsLegacyRedirect,
 } from '../../private/modules/store/reports/hospitality-legacy-redirect';
+import {
+  LEGACY_EMAIL_TEMPLATES_REDIRECTS,
+  LEGACY_PRINT_FORMATS_REDIRECTS,
+  LEGACY_WHATSAPP_TEMPLATES_REDIRECTS,
+} from '../../private/modules/store/settings/templates/templates-legacy-redirects';
 
 /** `admin/vex` y `admin/vex/c/:id`: misma ruta, el id llega como parámetro. */
 export function vexRouteMatcher(segments: UrlSegment[]): UrlMatchResult | null {
@@ -675,6 +679,14 @@ export const storeAdminRoutes: Routes = [
               ),
           },
           // CRM inbox (PLAN-CRM §7); the API is gated by store:crm_inbox:read.
+          // «Correos enviados» is a tab of the inbox (QUI-1198), same gate.
+          {
+            path: 'inbox/emails',
+            loadComponent: () =>
+              import('../../private/modules/store/customers/crm/sent-emails/sent-emails.component').then(
+                (c) => c.SentEmailsComponent,
+              ),
+          },
           {
             path: 'inbox',
             loadComponent: () =>
@@ -708,14 +720,11 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.SegmentsComponent,
               ),
           },
-          // WhatsApp message templates (QUI-1132); the API is gated by
-          // store:social_sales:read / store:social_sales:manage.
+          // WhatsApp message templates (QUI-1132) moved to Configuración →
+          // Plantillas (QUI-1199); the old URL redirects.
           {
             path: 'whatsapp-templates',
-            loadComponent: () =>
-              import(
-                '../../private/modules/store/customers/crm/whatsapp-templates/whatsapp-templates.component'
-              ).then((c) => c.WhatsappTemplatesComponent),
+            children: LEGACY_WHATSAPP_TEMPLATES_REDIRECTS,
           },
           // Edición masiva de clientes. MUST stay BEFORE ':id': el segmento
           // literal 'bulk-edit' lo capturaría la ruta de detalle y mostraría
@@ -782,11 +791,10 @@ export const storeAdminRoutes: Routes = [
               ),
           },
           {
+            // QUI-1199: moved to Configuración → Plantillas; the old URLs
+            // (list, `new`, `:id`) redirect.
             path: 'email-templates',
-            loadChildren: () =>
-              import('../../private/modules/store/marketing/email-templates/email-templates.routes').then(
-                (m) => m.emailTemplatesRoutes,
-              ),
+            children: LEGACY_EMAIL_TEMPLATES_REDIRECTS,
           },
           {
             // Legacy URL: WhatsApp connection moved to Integraciones → Canales.
@@ -904,24 +912,27 @@ export const storeAdminRoutes: Routes = [
               ),
           },
           {
-            path: 'print-formats',
-            title: 'Formatos de Impresión - Vendix',
-            loadComponent: () =>
-              import('../../private/modules/store/settings/print-formats/print-formats-hub.component').then(
-                (c) => c.PrintFormatsHubComponent,
+            // QUI-1199: Configuración → Plantillas (impresión, correo y
+            // WhatsApp) with tabs; `print-formats` redirects to its tab.
+            path: 'templates',
+            loadChildren: () =>
+              import('../../private/modules/store/settings/templates/templates.routes').then(
+                (m) => m.TEMPLATES_ROUTES,
               ),
           },
           {
-            // Universal importer: tabs «Nueva importación» and «Historial».
-            path: 'imports',
-            loadChildren: () =>
-              import('../../private/modules/store/settings/imports/imports.routes').then(
-                (m) => m.IMPORTS_ROUTES,
+            path: 'print-formats',
+            children: LEGACY_PRINT_FORMATS_REDIRECTS,
+          },
+          {
+            path: 'bulk-uploads',
+            title: 'Historial de cargas masivas - Vendix',
+            loadComponent: () =>
+              import('../../private/modules/store/bulk-uploads/pages/bulk-upload-history-page.component').then(
+                (c) => c.BulkUploadHistoryPageComponent,
               ),
           },
-          // Former bulk upload history → importer history (saved links and
-          // old notifications keep working).
-          BULK_UPLOADS_LEGACY_REDIRECT,
+          // Importador universal: la ruta `imports` llega en la entrega O5 (u5-01).
           {
             path: 'payments',
             loadComponent: () =>
@@ -1149,6 +1160,15 @@ export const storeAdminRoutes: Routes = [
         loadChildren: () =>
           import('../../private/modules/store/cartera/cartera.routes').then(
             (m) => m.carteraRoutes,
+          ),
+      },
+      {
+        // QUI-1197: módulo Pagos (listado, por validar, bandeja de avisos,
+        // asistente y detalle del pago).
+        path: 'payments',
+        loadChildren: () =>
+          import('../../private/modules/store/payment-center/payment-center.routes').then(
+            (m) => m.PAYMENT_CENTER_ROUTES,
           ),
       },
       // Payroll Routes

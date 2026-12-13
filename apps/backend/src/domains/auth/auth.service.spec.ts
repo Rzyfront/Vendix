@@ -2,6 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { ConflictException } from '@nestjs/common';
 import { AuthService } from './auth.service';
 import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
+import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { GlobalPrismaService as PrismaService } from '../../prisma/services/global-prisma.service';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -198,6 +199,13 @@ describe('AuthService Login Flow', () => {
         {
           provide: ConcurrentSessionsService,
           useValue: mockConcurrentSessions,
+        },
+        // The customer welcome asks its flow first; as a store without configuration.
+        {
+          provide: CustomerFlowSenderService,
+          useValue: {
+            send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }),
+          },
         },
       ],
     }).compile();
@@ -988,7 +996,9 @@ describe('AuthService Login Flow', () => {
         'cajero@tienda.com',
         expect.any(String),
         'Ana',
-        undefined,
+        // QUI-1198 r8 H4: the inbox context goes with the V-link store; the
+        // recorder drops it after the send because the account is staff.
+        { outbound_log: expect.objectContaining({ store_id: 55 }) },
       );
       // QUI-943: la fila queda en la organización y la tienda del V-link
       // para que el dueño la vea en su auditoría.
@@ -1052,8 +1062,85 @@ describe('AuthService Login Flow', () => {
         'cajero@tienda.com',
         expect.any(String),
         'Ana',
-        undefined,
+        { outbound_log: expect.objectContaining({ store_id: 7 }) },
       );
+    });
+
+    describe('QUI-1198 r8 H4: inbox record of the panel recovery', () => {
+      function sentLog() {
+        const options = mockEmailService.sendPasswordResetEmail.mock.calls[0][3];
+        return options.outbound_log;
+      }
+
+      it('a store customer (store V-link) is recorded in that store inbox, without the token', async () => {
+        // Without a V-link only staff accounts resolve (A1); a customer
+        // reaches the panel recovery through the store or organization V-link.
+        mockPrismaService.organizations.findUnique.mockResolvedValue(null);
+        mockPrismaService.stores.findMany.mockResolvedValue([
+          { id: 55, organization_id: 12 },
+        ]);
+        mockPrismaService.users.findMany.mockResolvedValueOnce([
+          { ...staff, main_store_id: null },
+        ]);
+        mockPrismaService.user_roles.findMany.mockResolvedValueOnce([
+          { roles: { name: 'customer' } },
+        ]);
+
+        await service.forgotPassword('cajero@tienda.com', 'mi-tienda');
+
+        const log = sentLog();
+        expect(log).toEqual({
+          store_id: 55,
+          origin: 'notification',
+          origin_key: 'account_password_reset',
+          customer_id: 41,
+          protected_content: true,
+          exclude_recipient: expect.any(Function),
+        });
+        await expect(log.exclude_recipient('cajero@tienda.com')).resolves.toBe(false);
+        expect(mockPrismaService.user_roles.findMany).toHaveBeenLastCalledWith({
+          where: { user_id: 41 },
+          select: { roles: { select: { name: true } } },
+        });
+      });
+
+      it('staff, a customer who is also staff, an account without roles or a failed lookup: not recorded', async () => {
+        mockPrismaService.users.findMany.mockResolvedValue([staff]);
+        await service.forgotPassword('cajero@tienda.com');
+        const exclude = sentLog().exclude_recipient;
+
+        mockPrismaService.user_roles.findMany.mockResolvedValueOnce([
+          { roles: { name: 'employee' } },
+        ]);
+        await expect(exclude('cajero@tienda.com')).resolves.toBe(true);
+        mockPrismaService.user_roles.findMany.mockResolvedValueOnce([
+          { roles: { name: 'customer' } },
+          { roles: { name: 'manager' } },
+        ]);
+        await expect(exclude('cajero@tienda.com')).resolves.toBe(true);
+        mockPrismaService.user_roles.findMany.mockResolvedValueOnce([]);
+        await expect(exclude('cajero@tienda.com')).resolves.toBe(true);
+        // A rejected lookup reaches the recorder, which records nothing.
+        mockPrismaService.user_roles.findMany.mockRejectedValueOnce(new Error('db down'));
+        await expect(exclude('cajero@tienda.com')).rejects.toThrow('db down');
+      });
+
+      it('without a store (organization V-link, no main store) nothing is recorded and the call is unchanged', async () => {
+        mockPrismaService.organizations.findUnique.mockResolvedValue({ id: 12 });
+        mockPrismaService.users.findFirst.mockResolvedValue({
+          ...staff,
+          main_store_id: null,
+        });
+
+        await service.forgotPassword('cajero@tienda.com', 'org-a');
+
+        expect(mockEmailService.sendPasswordResetEmail).toHaveBeenCalledWith(
+          'cajero@tienda.com',
+          expect.any(String),
+          'Ana',
+          undefined,
+        );
+      });
     });
 
     it('keeps the organization-slug lookup for existing clients', async () => {
@@ -1221,7 +1308,17 @@ describe('AuthService Login Flow', () => {
         'cliente@x.com',
         expect.any(String),
         'Luis',
-        expect.objectContaining({ storeName: 'Mi Tienda' }),
+        expect.objectContaining({
+          storeName: 'Mi Tienda',
+          // QUI-1198: store customer → inbox record without the token.
+          outbound_log: {
+            store_id: 22,
+            origin: 'notification',
+            origin_key: 'account_password_reset',
+            customer_id: 77,
+            protected_content: true,
+          },
+        }),
       );
       expect(mockAuditService.logAuth).toHaveBeenCalledWith(
         77,
@@ -1237,12 +1334,128 @@ describe('AuthService Login Flow', () => {
         undefined,
       );
     });
+
+    describe('store template of «Recuperación de contraseña» (QUI-1196 §4.5)', () => {
+      const customer = {
+        id: 77,
+        email: 'cliente@x.com',
+        first_name: 'Luis',
+        state: 'active',
+        user_roles: [{ roles: { name: 'customer' } }],
+        store_users: [],
+      };
+      const withFlows = (emailSent: boolean | null) => {
+        const send = jest.fn().mockResolvedValue({
+          send_default_email: emailSent !== true,
+          email: emailSent === null ? null : { sent: emailSent, channel: 'email' },
+          whatsapp: null,
+        });
+        (service as any).customerFlows = { send };
+        return send;
+      };
+
+      beforeEach(() => {
+        mockPrismaService.stores.findUnique.mockResolvedValue({
+          id: 22,
+          organization_id: 12,
+          name: 'Mi Tienda',
+        });
+        mockPrismaService.users.findFirst.mockResolvedValue(customer);
+        mockEmailService.sendPasswordResetEmail.mockResolvedValue({ success: true });
+      });
+
+      it('a template with {{account.reset_url}} goes out instead of the default email', async () => {
+        const send = withFlows(true);
+
+        await expect(
+          service.forgotPasswordCustomer('cliente@x.com', 22),
+        ).resolves.toEqual({ message: GENERIC });
+
+        expect(send).toHaveBeenCalledWith({
+          storeId: 22,
+          flow_key: 'account_password_reset',
+          recipient: { customer_id: 77, email: 'cliente@x.com' },
+          context: {
+            customer_id: 77,
+            extra: {
+              account: {
+                reset_url: expect.stringMatching(
+                  /^https:\/\/tienda\.test\/reset-password\?token=[^&]+&store_id=22$/,
+                ),
+              },
+            },
+          },
+          // QUI-1198: recorded in the store inbox without the reset link.
+          outbound_log: {
+            origin: 'notification',
+            origin_key: 'account_password_reset',
+            customer_id: 77,
+            protected_content: true,
+          },
+        });
+        expect(mockEmailService.sendPasswordResetEmail).not.toHaveBeenCalled();
+        expect(mockAuditService.logAuth.mock.calls[0][2]).toMatchObject({
+          email_sent: true,
+          store_id: 22,
+        });
+      });
+
+      it.each([
+        ['no template assigned', null],
+        ['the template could not go out (e.g. without the link)', false],
+      ])('%s: the default email goes out as before', async (_label, emailSent) => {
+        withFlows(emailSent);
+
+        await service.forgotPasswordCustomer('cliente@x.com', 22);
+
+        expect(mockEmailService.sendPasswordResetEmail).toHaveBeenCalledWith(
+          'cliente@x.com',
+          expect.any(String),
+          'Luis',
+          expect.objectContaining({ storeName: 'Mi Tienda' }),
+        );
+        expect(mockAuditService.logAuth.mock.calls[0][2]).toMatchObject({ email_sent: true });
+      });
+    });
   });
   /**
    * QUI-982 — `users.avatar_url` guarda la key de S3. Toda respuesta que
    * alimenta la sesión del frontend debe exponer la URL firmada: una key cruda
    * en `<img src>` se resuelve contra el host del frontend y da 404.
    */
+  describe('welcome of a verification resend (QUI-1196)', () => {
+    const user = { id: 77, email: 'cliente@x.com', main_store_id: 22 };
+    const flows = (send_default_email: boolean) => {
+      const send = jest.fn().mockResolvedValue({ send_default_email, email: null, whatsapp: null });
+      (service as any).customerFlows = { send };
+      return send;
+    };
+
+    it('a customer of a store that switched «Bienvenida» off does not get it again', async () => {
+      mockPrismaService.user_roles.findFirst.mockResolvedValueOnce({ id: 1 });
+      const send = flows(false);
+      await expect((service as any).welcomeDefaultOnResend(user)).resolves.toBe(false);
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ storeId: 22, flow_key: 'account_welcome', recipient: { customer_id: 77, email: 'cliente@x.com' } }),
+      );
+    });
+
+    it('the resend asks only for the email of «Bienvenida», never its WhatsApp', async () => {
+      mockPrismaService.user_roles.findFirst.mockResolvedValueOnce({ id: 1 });
+      const send = flows(true);
+      await expect((service as any).welcomeDefaultOnResend(user)).resolves.toBe(true);
+      expect(send).toHaveBeenCalledWith(expect.objectContaining({ flow_key: 'account_welcome', email_only: true }));
+    });
+
+    it('an account that is not a store customer keeps the welcome of today', async () => {
+      mockPrismaService.user_roles.findFirst.mockResolvedValueOnce(null);
+      const send = flows(false);
+      await expect((service as any).welcomeDefaultOnResend(user)).resolves.toBe(true);
+      await expect((service as any).welcomeDefaultOnResend({ ...user, main_store_id: null })).resolves.toBe(true);
+      expect(send).not.toHaveBeenCalled();
+    });
+  });
+
   describe('session user avatar (QUI-982)', () => {
     const AVATAR_KEY = 'organizations/org-a-1/users/1/avatars/123-a.webp';
     const SIGNED = `https://bucket.s3.amazonaws.com/${AVATAR_KEY}?X-Amz-Signature=sig`;

@@ -23,6 +23,13 @@ export class RegisterBookingDepositDto {
   @Type(() => Number)
   store_payment_method_id?: number;
 
+  /** QUI-1195: destination account of a transfer; required when the store has accounts for it. */
+  @IsOptional()
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  bank_account_id?: number;
+
   /** Idempotency key of the dialog: a double submit registers one deposit. */
   @IsString()
   @MaxLength(100)

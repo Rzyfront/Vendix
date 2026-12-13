@@ -1,5 +1,6 @@
 import { Module, OnModuleInit } from '@nestjs/common';
 import { PrismaModule } from '../../../prisma/prisma.module';
+import { TemplatesCoreModule } from '../templates/core/templates-core.module';
 import { ResponseService } from '@common/responses/response.service';
 import { QrService } from '../../../common/services/qr.service';
 import { S3Module } from '../../../common/services/s3.module';
@@ -12,10 +13,15 @@ import { StoreTenantGuard } from '@common/guards/store-tenant.guard';
 // Controllers
 import { PrintFormatsController } from './controllers/print-formats.controller';
 import { PrintTemplatesLibraryController } from './controllers/print-templates-library.controller';
+// QUI-1200 (S4) — image library of the print formats (store gallery).
+import { PrintImagesController } from './controllers/print-images.controller';
+import { PrintImagesService } from './services/print-images.service';
+import { AppMediaModule } from '../apps/media/app-media.module';
 
 // Services
 import { PrintFormatsService } from './services/print-formats.service';
 import { PrintGatewayService } from './services/print-gateway.service';
+import { PdfPrintDesignResolver } from './lib/pdf-print-design';
 import { PrintTemplateCompilerService } from './services/print-template-compiler.service';
 import { PrintLayoutComposerService } from './services/print-layout-composer.service';
 import { PrintFiscalValidatorService } from './services/print-fiscal-validator.service';
@@ -67,6 +73,12 @@ import { DocumentDataProviderRegistry } from './providers/document-data-provider
 import { DocumentPdfRendererRegistry } from './providers/document-pdf-renderer.registry';
 import { DispatchNotePdfRenderer } from './providers/dispatch-note-pdf.renderer';
 import { PosSaleTicketDataProvider } from './providers/pos-sale-ticket.provider';
+// nc-reembolso: la sección Reembolsos de la reimpresión toma «cubierto por
+// NC» de la misma cobertura que el detalle de la orden. Re-declarados locales
+// (solo dependen de StorePrismaService) para no importar OrderFlowModule ni
+// InvoicingModule, igual que en `order-flow.module.ts`.
+import { RefundCoverageService } from '../orders/order-flow/services/refund-coverage.service';
+import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { PosElectronicInvoiceDataProvider } from './providers/pos-electronic-invoice.provider';
 import { SalesOrderInvoiceDataProvider } from './providers/sales-order-invoice.provider';
 import { DispatchNoteDataProvider } from './providers/dispatch-note.provider';
@@ -103,13 +115,17 @@ import { InvoiceProviderModule } from '../invoicing/providers/invoice-provider.m
 // porque el ciclo es de carga, no de inyección. El porqué completo, con el
 // error medido, está en `dispatch-note-pdf.module.ts`.
 import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.module';
+import { NotificationFlowsModule } from '../notifications/flows/notification-flows.module';
 
 @Module({
   imports: [
     PrismaModule,
+    TemplatesCoreModule,
     // E.11 casilla 4 — el render PDF bajo demanda descarga el logo del emisor
     // desde S3 (best-effort), igual que hace `generatePdf` en invoicing.
     S3Module,
+    // QUI-1200 (D3) — the print images are the store gallery of Apps.
+    AppMediaModule,
     // [print-fiscal-gate] — ver import arriba. Aporta
     // `FiscalProductionReadinessService` al grafo de DI del módulo de impresión.
     InvoiceProviderModule,
@@ -117,6 +133,8 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
     // este módulo no vuelve acá. Ver el import arriba.
     DispatchNotePdfModule,
     EmailModule,
+    // QUI-1196: el correo del cierre ciego respeta su flujo de notificación.
+    NotificationFlowsModule,
   ],
   // ORDEN DELIBERADO. `PrintTemplatesLibraryController` sirve
   // `store/print-formats/library`; `PrintFormatsController` sirve
@@ -125,13 +143,17 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
   // `GET /store/print-formats/library` respondía 500 (`PrismaClientValidation`:
   // «library» no es un valor de `print_format_type_enum`). La biblioteca del Hub
   // quedaba inalcanzable y el selector de plantilla del perfil, siempre vacío.
-  controllers: [PrintTemplatesLibraryController, PrintFormatsController],
+  controllers: [PrintTemplatesLibraryController, PrintFormatsController, PrintImagesController],
   providers: [
     ResponseService,
     QrService,
     StoreTenantGuard,
     PrintFormatsService,
     PrintGatewayService,
+    // QUI-1200 P8 — `InvoicePdfService` busca este token (sin importar el
+    // módulo) para dibujar en el PDF persistido el diseño del formato.
+    { provide: PdfPrintDesignResolver, useExisting: PrintGatewayService },
+    PrintImagesService,
     CashSessionBlindCloseEmailListener,
     PrintTemplateCompilerService,
     PrintLayoutComposerService,
@@ -160,6 +182,8 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
     // así que basta con registrarlo una vez y los once providers pasan
     // a tener su `listRecent` disponible a través del servicio.
     DocumentIndexService,
+    RefundCoverageService,
+    CreditNoteBalanceService,
     PosSaleTicketDataProvider,
     PosElectronicInvoiceDataProvider,
     SalesOrderInvoiceDataProvider,
@@ -195,6 +219,8 @@ import { DispatchNotePdfModule } from '../dispatch-notes/pdf/dispatch-note-pdf.m
   exports: [
     PrintGatewayService,
     PrintFormatsService,
+    // QUI-1199 (S9): «Diseñar con Vex» describe las secciones de cada formato.
+    FormatAdapterRegistryService,
     FiscalInvoicePdfRenderService,
   ],
 })

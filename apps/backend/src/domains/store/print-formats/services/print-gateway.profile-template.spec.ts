@@ -135,7 +135,7 @@ describe('PrintGatewayService — plantilla congelada por el perfil', () => {
     expect(effective.definition.paper.is_roll).toBe(false);
   });
 
-  it('la consulta de la plantilla filtra por tipo de formato y por dueño', async () => {
+  it('la consulta de la plantilla filtra por tipo de formato y por dueño (sistema, organización sin tienda o la propia tienda, D44)', async () => {
     const prisma = buildPrisma({
       templates: [
         { id: 55, organization_id: 7, is_system: false, format_type: 'fiscal_electronic_invoice' },
@@ -148,7 +148,10 @@ describe('PrintGatewayService — plantilla congelada por el perfil', () => {
     const call = prisma.calls.find((c) => c.where.id === 55);
     expect(call).toBeDefined();
     expect(call!.where.format_type).toBe('fiscal_electronic_invoice');
-    expect(call!.where.OR).toEqual([{ is_system: true }, { organization_id: 7 }]);
+    expect(call!.where.OR).toEqual([
+      { is_system: true },
+      { organization_id: 7, OR: [{ store_id: null }, { store_id: 10 }] },
+    ]);
   });
 
   it('una plantilla de OTRA organización no se resuelve: cae a la de la tienda', async () => {

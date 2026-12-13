@@ -40,6 +40,9 @@ describe('StorePrismaService · aislamiento de la bandeja CRM', () => {
     ['crm_messages', 'findFirst'],
     ['crm_messages', 'findMany'],
     ['crm_messages', 'updateMany'],
+    ['crm_message_events', 'findMany'],
+    ['crm_message_attachments', 'findFirst'],
+    ['crm_message_attachments', 'findMany'],
   ])('%s.%s lleva el store_id de la petición', async (model, operation) => {
     const args = await argsReaching(model, operation, { where: { id: 5 } });
     expect(args.where).toEqual({ id: 5, store_id: 10 });
@@ -61,6 +64,18 @@ describe('StorePrismaService · aislamiento de la bandeja CRM', () => {
       data: { conversation_id: 5, store_id: 20 },
     });
     expect(args.data.store_id).toBe(10);
+  });
+
+  it('el historial de entrega y los adjuntos de un correo de otra tienda no se cruzan (QUI-1198)', async () => {
+    const args = await argsReaching('crm_message_attachments', 'findFirst', {
+      where: { id: 7, message_id: 5, store_id: 20 },
+    });
+    expect(args.where).toEqual({
+      id: 7,
+      message_id: 5,
+      store_id: 20,
+      AND: [{ store_id: 10 }],
+    });
   });
 
   it('sin tienda en contexto no se consulta la bandeja', async () => {

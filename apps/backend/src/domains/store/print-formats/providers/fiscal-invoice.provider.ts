@@ -190,7 +190,7 @@ export class FiscalInvoiceDataProvider implements IDocumentDataProvider {
       { token: '{{fiscal.resolution_number}}', path: 'fiscal.resolution_number', description: 'Número de resolución de facturación DIAN', example: '18764000001234' },
       { token: '{{fiscal.qr_code_png_base64}}', path: 'fiscal.qr_code_png_base64', description: 'Imagen Base64 del código QR oficial DIAN', example: 'iVBORw0KGgo...' },
       { token: '{{store.legal_name}}', path: 'store.legal_name', description: 'Razón social del emisor fiscal', example: 'Mi Empresa S.A.S.' },
-      { token: '{{customer.legal_name}}', path: 'customer.name', description: 'Razón social del adquirente', example: 'Cliente S.A.' },
+      { token: '{{customer.name}}', path: 'customer.name', description: 'Razón social del adquirente', example: 'Cliente S.A.' },
       { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del adquirente', example: 'Avenida Colombia # 1-50, Cali' },
     ];
   }

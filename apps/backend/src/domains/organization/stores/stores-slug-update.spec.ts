@@ -177,6 +177,7 @@ describe('Organization StoresService.update · slug (QUI-1003)', () => {
           update: jest.fn(),
           create: jest.fn(),
         },
+        $queryRaw: jest.fn().mockResolvedValue([]),
       };
       prisma.$transaction = jest.fn((fn: (t: any) => unknown) => fn(tx));
     });
@@ -210,6 +211,17 @@ describe('Organization StoresService.update · slug (QUI-1003)', () => {
       expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
       expect(prisma.addresses.create).not.toHaveBeenCalled();
       expect(prisma.stores.update).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1196: bloquea la fila de ajustes antes de leerla y mezclar (un aviso guardado en medio no se pierde)', async () => {
+      await service.update(STORE_ID, payload);
+
+      const [sql, id] = tx.$queryRaw.mock.calls[0];
+      expect((sql as string[]).join('?')).toBe('SELECT 1 FROM store_settings WHERE store_id = ? FOR UPDATE');
+      expect(id).toBe(STORE_ID);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        tx.store_settings.findUnique.mock.invocationCallOrder[0],
+      );
     });
 
     it('el slug se vuelve a validar dentro de la transacción: si ya lo tomó otra tienda, 409 antes de escribir', async () => {

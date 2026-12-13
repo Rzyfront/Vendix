@@ -1150,6 +1150,12 @@ export class BreadcrumbService {
       icon: 'inbox',
     },
     {
+      path: '/admin/customers/inbox/emails',
+      title: 'Correos enviados',
+      parent: 'Bandeja',
+      icon: 'mail',
+    },
+    {
       path: '/admin/customers/pipeline',
       title: 'Pipeline',
       parent: 'Clientes',
@@ -1166,12 +1172,6 @@ export class BreadcrumbService {
       title: 'Segmentos',
       parent: 'Clientes',
       icon: 'users',
-    },
-    {
-      path: '/admin/customers/whatsapp-templates',
-      title: 'Plantillas WhatsApp',
-      parent: 'Clientes',
-      icon: 'message-circle',
     },
     // Antes de '/admin/customers/:id' por consistencia con el árbol de rutas de
     // Angular: `findRouteMatch` prueba coincidencia EXACTA primero, pero
@@ -1245,12 +1245,6 @@ export class BreadcrumbService {
       title: 'Anuncios',
       parent: 'Marketing',
       icon: 'image',
-    },
-    {
-      path: '/admin/marketing/email-templates',
-      title: 'Plantillas de correo',
-      parent: 'Marketing',
-      icon: 'mail',
     },
 
     // Integraciones
@@ -1513,20 +1507,20 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/documents/templates',
-      title: 'Plantillas',
+      title: 'Plantillas de documentos',
       parent: 'Documentos',
       icon: 'file-text',
     },
     {
       path: '/admin/documents/templates/new',
       title: 'Nueva plantilla',
-      parent: 'Plantillas',
+      parent: 'Plantillas de documentos',
       icon: 'file-plus',
     },
     {
       path: '/admin/documents/templates/:id',
       title: 'Plantilla',
-      parent: 'Plantillas',
+      parent: 'Plantillas de documentos',
       icon: 'pencil',
     },
     {
@@ -2131,11 +2125,67 @@ export class BreadcrumbService {
       parent: 'Configuración',
       icon: 'credit-card',
     },
+    // QUI-1199: Configuración → Plantillas (impresión, correo y WhatsApp).
     {
-      path: '/admin/settings/print-formats',
-      title: 'Formatos de Impresión',
+      path: '/admin/settings/templates',
+      title: 'Plantillas',
       parent: 'Configuración',
+      icon: 'file-text',
+    },
+    {
+      path: '/admin/settings/templates/print',
+      title: 'Formatos de impresión',
+      parent: 'Plantillas',
       icon: 'printer',
+    },
+    // The editor of a format (`print/:formatType`, the POS ticket included) and of a library template.
+    {
+      path: '/admin/settings/templates/print/library/:id',
+      title: 'Plantilla de impresión',
+      parent: 'Formatos de impresión',
+      icon: 'pencil',
+    },
+    {
+      path: '/admin/settings/templates/print/:formatType',
+      title: 'Formato de impresión',
+      parent: 'Formatos de impresión',
+      icon: 'pencil',
+    },
+    {
+      path: '/admin/settings/templates/email',
+      title: 'Plantillas de correo',
+      parent: 'Plantillas',
+      icon: 'mail',
+    },
+    {
+      path: '/admin/settings/templates/email/new',
+      title: 'Nueva plantilla de correo',
+      parent: 'Plantillas de correo',
+      icon: 'file-plus',
+    },
+    {
+      path: '/admin/settings/templates/email/:id',
+      title: 'Plantilla de correo',
+      parent: 'Plantillas de correo',
+      icon: 'pencil',
+    },
+    {
+      path: '/admin/settings/templates/whatsapp',
+      title: 'Plantillas de WhatsApp',
+      parent: 'Plantillas',
+      icon: 'message-circle',
+    },
+    {
+      path: '/admin/settings/templates/whatsapp/new',
+      title: 'Nueva plantilla de WhatsApp',
+      parent: 'Plantillas de WhatsApp',
+      icon: 'file-plus',
+    },
+    {
+      path: '/admin/settings/templates/whatsapp/:id',
+      title: 'Plantilla de WhatsApp',
+      parent: 'Plantillas de WhatsApp',
+      icon: 'pencil',
     },
     {
       path: '/admin/settings/appearance',
@@ -2169,8 +2219,14 @@ export class BreadcrumbService {
     },
     // QUI-1049 P2: sin esta entrada la página caía en el breadcrumb por
     // defecto ("Panel Principal / Dashboard").
-    // Universal importer tabs (the former /admin/settings/bulk-uploads
-    // redirects to the history tab).
+    {
+      path: '/admin/settings/bulk-uploads',
+      title: 'Historial de cargas',
+      parent: 'Configuración',
+      icon: 'history',
+    },
+    // Universal importer tabs. Inert until the `imports` route is registered:
+    // Importador universal: la ruta y el menú llegan en la entrega O5 (u5-01).
     {
       path: '/admin/settings/imports/new',
       title: 'Importador',

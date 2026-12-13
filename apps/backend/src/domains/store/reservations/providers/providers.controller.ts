@@ -74,7 +74,9 @@ export class ProvidersController {
   ) {
     const result = await this.providersService.getProvidersForService(
       productId,
-      { includeInactive: includeInactive === 'true' },
+      // The product form (`include_inactive`) manages the assignment and sees every
+      // provider; booking flows only get the ones that can actually be booked.
+      { includeInactive: includeInactive === 'true', bookableOnly: includeInactive !== 'true' },
     );
     return this.responseService.success(
       result,

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException } from '@nestjs/common';
+import { ConflictException, ForbiddenException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 
 import { VendixHttpException } from '@common/errors';
@@ -59,7 +59,10 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
         ),
       },
       stores: {
-        findMany: jest.fn().mockResolvedValue(overrides.org_stores ?? []),
+        // Por defecto la tienda STORE_ID es de la organización.
+        findMany: jest
+          .fn()
+          .mockResolvedValue(overrides.org_stores ?? [{ id: STORE_ID }]),
       },
       invoice_resolution_establishments: {
         findMany: jest.fn().mockResolvedValue(overrides.assigned ?? []),
@@ -120,22 +123,36 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
     overrides: Parameters<typeof createOrgPrismaMock>[0] & {
       fiscal_scope?: 'STORE' | 'ORGANIZATION';
     } = {},
-  ): { service: OrgInvoiceResolutionsService; prisma: OrgPrismaMock } => {
-    const prisma = createOrgPrismaMock(overrides);
+  ): {
+    service: OrgInvoiceResolutionsService;
+    prisma: OrgPrismaMock;
+    fiscalScope: any;
+  } => {
+    const mode = overrides.fiscal_scope ?? 'ORGANIZATION';
+    // La entidad coincide con el modo: STORE → la de la tienda; ORGANIZATION →
+    // la consolidada (sin tienda). Es lo que lee la guarda de asignación.
+    const prisma = createOrgPrismaMock({
+      entity: {
+        fiscal_scope: mode,
+        store_id: mode === 'STORE' ? STORE_ID : null,
+      },
+      ...overrides,
+    });
     const fiscalScope = {
-      resolveAccountingEntityForFiscal: jest
-        .fn()
-        .mockResolvedValue({ id: ACCOUNTING_ENTITY_ID }),
+      resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({
+        id: ACCOUNTING_ENTITY_ID,
+        store_id: mode === 'STORE' ? STORE_ID : null,
+      }),
       requireFiscalScope: jest
         .fn()
-        .mockResolvedValue(overrides.fiscal_scope ?? 'ORGANIZATION'),
+        .mockResolvedValue(mode),
     };
     const service = new OrgInvoiceResolutionsService(
       prisma as any,
       fiscalScope as any,
       createTechnicalKeyVaultDouble() as any,
     );
-    return { service, prisma };
+    return { service, prisma, fiscalScope };
   };
 
   // ---------------------------------------------------------------------------
@@ -199,6 +216,8 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
     valid_from: '2026-01-15',
     valid_to: '2027-01-15',
     technical_key: CLTEC,
+    // POR TIENDA: la numeración es de una tienda, en los dos modos fiscales.
+    store_id: STORE_ID,
   });
 
   /** Ejecuta y devuelve la excepción, fallando si la operación pasó. */
@@ -394,9 +413,12 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       expect(error).not.toBeInstanceOf(ConflictException);
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_007');
       expect(error.getStatus()).toBe(409);
+      // El texto no puede contradecir la regla nueva (el prefijo sí se repite
+      // entre entidades): solo dice que esta misma entidad ya lo tiene.
       expect(error.message).toContain(
-        'La DIAN autoriza el prefijo por NIT',
+        'Ese prefijo ya está en otra resolución de esta misma entidad contable; usa otro prefijo.',
       );
+      expect(error.message).not.toContain('no puede repetirse');
       expect((error.getResponse() as any).details).toMatchObject({
         resolution_id: 88,
         prefix: 'FE',
@@ -531,6 +553,29 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       // que el rango nuevo ya no cubre: numeración no autorizada emitida por
       // una corrección que el comerciante creyó inofensiva.
       expect(data.current_number).toBe(7999);
+    });
+
+    it('edición del rango: candado del emisor (018/017) ANTES del de la resolución, como el generador', async () => {
+      const { service, prisma } = createOrgService({ resolution: sinConsumir });
+      const unscoped = prisma.__unscoped;
+
+      await service.update(55, { range_to: 9000 } as any);
+
+      const issuerCalls = (unscoped.$executeRaw as jest.Mock).mock;
+      const raw = (unscoped.$executeRawUnsafe as jest.Mock).mock;
+      const rowLockIndex = raw.calls.findIndex((c: any[]) => c.length >= 3);
+      expect(rowLockIndex).toBeGreaterThanOrEqual(0);
+      const rowOrder = raw.invocationCallOrder[rowLockIndex];
+      // Toda llave del emisor se toma por primera vez ANTES de la resolución;
+      // las guardas la vuelven a pedir después (reentrante: no espera).
+      const before = new Set<string>();
+      issuerCalls.calls.forEach((c: any[], i: number) => {
+        if (issuerCalls.invocationCallOrder[i] < rowOrder) before.add(c[1]);
+        else expect(before.has(c[1])).toBe(true);
+      });
+      expect([...before]).toEqual([
+        `numbering:entity-${ACCOUNTING_ENTITY_ID}:dsjl:support_document`,
+      ]);
     });
 
     it('no lo toca cuando el piso no se mueve', async () => {
@@ -684,8 +729,8 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
 
   // ---------------------------------------------------------------------------
 
-  describe('store_id sigue siendo opcional (lo propio de este carril)', () => {
-    it('con fiscal_scope=ORGANIZATION guarda sin tienda y sin exigirla', async () => {
+  describe('POR TIENDA · store_id es obligatorio en los dos modos fiscales', () => {
+    it('con fiscal_scope=ORGANIZATION guarda la numeración en la tienda elegida y valida que sea de la organización', async () => {
       const { service, prisma } = createOrgService({
         fiscal_scope: 'ORGANIZATION',
       });
@@ -694,31 +739,108 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
 
       const { data } =
         prisma.__unscoped.invoice_resolutions.create.mock.calls[0][0];
-      expect(data.store_id).toBeNull();
+      expect(data.store_id).toBe(STORE_ID);
       expect(data.organization_id).toBe(ORGANIZATION_ID);
       expect(data.accounting_entity_id).toBe(ACCOUNTING_ENTITY_ID);
       // El cursor arranca justo antes del rango autorizado.
       expect(data.current_number).toBe(0);
-      expect(prisma.stores.findFirst).not.toHaveBeenCalled();
+      expect(prisma.stores.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            id: STORE_ID,
+            organization_id: ORGANIZATION_ID,
+          }),
+        }),
+      );
     });
 
-    it('con fiscal_scope=STORE exige la tienda', async () => {
-      const { service } = createOrgService({ fiscal_scope: 'STORE' });
+    it('con fiscal_scope=ORGANIZATION escribe además la fila de asignación de ESA tienda', async () => {
+      const { service, prisma } = createOrgService({
+        fiscal_scope: 'ORGANIZATION',
+      });
+
+      await service.create(facturaVentaValida() as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolution_establishments.createMany).toHaveBeenCalledWith({
+        data: [
+          { invoice_resolution_id: 100, store_id: STORE_ID, source: 'manual' },
+        ],
+        skipDuplicates: true,
+      });
+    });
+
+    it.each(['ORGANIZATION', 'STORE'] as const)(
+      'con fiscal_scope=%s sin store_id rechaza con ESTABLISHMENT_003 y no escribe',
+      async (fiscal_scope) => {
+        const { service, prisma } = createOrgService({ fiscal_scope });
+        const { store_id: _omit, ...sin_tienda } = facturaVentaValida();
+
+        const error = await capturarError(() =>
+          service.create(sin_tienda as any),
+        );
+
+        expect(error).toBeInstanceOf(VendixHttpException);
+        expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+        expect(error.getResponse().message).toContain('Elige la tienda');
+        expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
+      },
+    );
+
+    it('con dos tiendas en establishment_store_ids rechaza con ESTABLISHMENT_003 y no escribe', async () => {
+      const { service, prisma } = createOrgService({
+        fiscal_scope: 'ORGANIZATION',
+        org_stores: [{ id: STORE_ID }, { id: 8 }],
+      });
+
+      const error = await capturarError(() =>
+        service.create({
+          ...facturaVentaValida(),
+          establishment_store_ids: [STORE_ID, 8],
+        } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+      expect(error.getResponse().message).toContain(
+        'Una numeración solo puede asignarse a una tienda',
+      );
+      expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('con una asignación a una tienda distinta de store_id rechaza con ESTABLISHMENT_003', async () => {
+      const { service, prisma } = createOrgService({
+        fiscal_scope: 'ORGANIZATION',
+      });
+
+      const error = await capturarError(() =>
+        service.create({
+          ...facturaVentaValida(),
+          establishment_store_ids: [99],
+        } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+      expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('con una tienda que no es de la organización rechaza con ESTABLISHMENT_003', async () => {
+      const { service, prisma } = createOrgService({
+        fiscal_scope: 'ORGANIZATION',
+      });
+      prisma.stores.findFirst.mockResolvedValue(null);
 
       const error = await capturarError(() =>
         service.create(facturaVentaValida() as any),
       );
 
-      expect(error).toBeInstanceOf(BadRequestException);
+      expect(error).toBeInstanceOf(ForbiddenException);
+      expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
     });
 
-    it('con fiscal_scope=STORE valida que la tienda sea de la organización', async () => {
+    it('con fiscal_scope=STORE valida que la tienda sea de la organización y no escribe asignación', async () => {
       const { service, prisma } = createOrgService({ fiscal_scope: 'STORE' });
 
-      await service.create({
-        ...facturaVentaValida(),
-        store_id: STORE_ID,
-      } as any);
+      await service.create(facturaVentaValida() as any);
 
       expect(prisma.stores.findFirst).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -731,6 +853,8 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       const { data } =
         prisma.__unscoped.invoice_resolutions.create.mock.calls[0][0];
       expect(data.store_id).toBe(STORE_ID);
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
     });
   });
 
@@ -738,7 +862,7 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
     const fila = (document_type: string, is_active: boolean) => ({
       id: 61,
       organization_id: ORGANIZATION_ID,
-      store_id: null,
+      store_id: STORE_ID,
       accounting_entity_id: ACCOUNTING_ENTITY_ID,
       document_type,
       resolution_number: 'INTERNA-NC',
@@ -774,6 +898,8 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
           document_type: 'credit_note',
           is_active: true,
           id: { not: 100 },
+          // Solo las series de ESA tienda (ORGANIZATION: la entidad es de todas).
+          store_id: STORE_ID,
         },
         data: { is_active: false },
       });
@@ -795,6 +921,7 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
         document_type: 'credit_note',
         is_active: true,
         id: { not: 61 },
+        store_id: STORE_ID,
       });
       expect(result.deactivated_resolution_ids).toEqual([8]);
     });
@@ -830,7 +957,7 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       const raw = prisma.__unscoped.$executeRawUnsafe;
       expect(raw).toHaveBeenCalledWith(
         'SELECT pg_advisory_xact_lock(hashtext($1))',
-        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note`,
+        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note:store:${STORE_ID}`,
       );
       expect(raw.mock.invocationCallOrder[0]).toBeLessThan(
         prisma.__unscoped.invoice_resolutions.update.mock.invocationCallOrder[0],
@@ -848,7 +975,7 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       } as any);
       expect(nota.prisma.__unscoped.$executeRawUnsafe).toHaveBeenCalledWith(
         'SELECT pg_advisory_xact_lock(hashtext($1))',
-        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note`,
+        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note:store:${STORE_ID}`,
       );
 
       const venta = createOrgService();
@@ -970,14 +1097,18 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
     const NORTE = 11;
     const SUR = 12;
 
-    it('asigna la resolución a las tiendas elegidas, en la misma transacción del alta', async () => {
+    /** `stores.findFirst` responde con la tienda pedida (si es de la organización). */
+    const tiendasDeLaOrg = (prisma: any, ids: number[]) =>
+      prisma.stores.findFirst.mockImplementation(async ({ where }: any) =>
+        ids.includes(where.id) ? { id: where.id } : null,
+      );
+
+    it('asigna la resolución a UNA tienda (la dueña), en la misma transacción del alta', async () => {
       const { service, prisma } = createOrgService({
-        org_stores: [{ id: NORTE }, { id: SUR }],
-        assigned: [
-          { store_id: NORTE, store: { name: 'Tienda Norte' } },
-          { store_id: SUR, store: { name: 'Tienda Sur' } },
-        ],
+        org_stores: [{ id: SUR }],
+        assigned: [{ store_id: SUR, store: { name: 'Tienda Sur' } }],
       });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
 
       // Primera lectura: la resolución recién creada aún no tiene tiendas.
       (prisma.__unscoped as any).invoice_resolution_establishments.findMany.mockResolvedValueOnce(
@@ -986,31 +1117,30 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
 
       const result: any = await service.create({
         ...facturaVentaValida(),
-        establishment_store_ids: [SUR, NORTE, SUR],
+        store_id: SUR,
+        // Compatibilidad con clientes viejos: repetida y de la misma tienda.
+        establishment_store_ids: [SUR, SUR],
       } as any);
 
       const unscoped: any = prisma.__unscoped;
       expect(unscoped.stores.findMany).toHaveBeenCalledWith({
-        where: { id: { in: [NORTE, SUR] }, organization_id: ORGANIZATION_ID },
+        where: { id: { in: [SUR] }, organization_id: ORGANIZATION_ID },
         select: { id: true },
       });
       expect(
+        unscoped.invoice_resolutions.create.mock.calls[0][0].data.store_id,
+      ).toBe(SUR);
+      expect(
         unscoped.invoice_resolution_establishments.createMany,
       ).toHaveBeenCalledWith({
-        data: [
-          { invoice_resolution_id: 100, store_id: NORTE, source: 'manual' },
-          { invoice_resolution_id: 100, store_id: SUR, source: 'manual' },
-        ],
+        data: [{ invoice_resolution_id: 100, store_id: SUR, source: 'manual' }],
         skipDuplicates: true,
       });
-      expect(result.establishments).toEqual([
-        { store_name: 'Tienda Norte' },
-        { store_name: 'Tienda Sur' },
-      ]);
-      expect(result.establishment_store_ids).toEqual([NORTE, SUR]);
+      expect(result.establishments).toEqual([{ store_name: 'Tienda Sur' }]);
+      expect(result.establishment_store_ids).toEqual([SUR]);
     });
 
-    it('rechaza una tienda que no es de la organización (ESTABLISHMENT_003) sin crear nada', async () => {
+    it('rechaza asignar a otra tienda que la dueña (ESTABLISHMENT_003) sin crear nada', async () => {
       const { service, prisma } = createOrgService({ org_stores: [] });
 
       const error = await capturarError(() =>
@@ -1025,11 +1155,8 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
     });
 
-    it('en modo STORE, asignar otra tienda responde ESTABLISHMENT_001 con el texto pedido', async () => {
-      const { service, prisma } = createOrgService({
-        fiscal_scope: 'STORE',
-        entity: { fiscal_scope: 'STORE', store_id: STORE_ID },
-      });
+    it('en modo STORE, asignar otra tienda también se rechaza (ESTABLISHMENT_003) y no escribe', async () => {
+      const { service, prisma } = createOrgService({ fiscal_scope: 'STORE' });
 
       const error = await capturarError(() =>
         service.create({
@@ -1039,15 +1166,14 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
         } as any),
       );
 
-      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_001');
-      expect(error.getStatus()).toBe(400);
-      expect(error.getResponse().message).toBe(
-        'En modo fiscal por tienda, cada resolución ya es de su tienda.',
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+      expect(error.getResponse().message).toContain(
+        'Una numeración solo puede asignarse a una tienda',
       );
       expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
     });
 
-    it('las series de notas no se asignan a una tienda', async () => {
+    it('una serie de notas con asignación a otra tienda se rechaza', async () => {
       const { service } = createOrgService({ org_stores: [{ id: SUR }] });
 
       const error = await capturarError(() =>
@@ -1064,10 +1190,33 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
     });
 
+    it('en ORGANIZATION las notas también se asignan a su tienda', async () => {
+      const { service, prisma } = createOrgService();
+
+      await service.create({
+        ...facturaVentaValida(),
+        document_type: 'credit_note',
+        resolution_number: undefined,
+        technical_key: undefined,
+        prefix: 'NCX',
+      } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.create.mock.calls[0][0].data.store_id).toBe(
+        STORE_ID,
+      );
+      expect(unscoped.invoice_resolution_establishments.createMany).toHaveBeenCalledWith({
+        data: [
+          { invoice_resolution_id: 100, store_id: STORE_ID, source: 'manual' },
+        ],
+        skipDuplicates: true,
+      });
+    });
+
     const consumidaDeNorte = {
       id: 60,
       organization_id: ORGANIZATION_ID,
-      store_id: null,
+      store_id: NORTE,
       accounting_entity_id: ACCOUNTING_ENTITY_ID,
       document_type: 'sales_invoice',
       resolution_number: '18764000001234',
@@ -1083,39 +1232,289 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       _count: { invoices: 3 },
     };
 
-    it('cambiar el establecimiento de una resolución con numeración consumida → RES_005', async () => {
+    it('pasar a otra tienda una numeración con numeración consumida → RES_005, sin escribir nada', async () => {
       const { service, prisma } = createOrgService({
         resolution: consumidaDeNorte,
         org_stores: [{ id: SUR }],
         assigned: [{ store_id: NORTE }],
       });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
 
       const error = await capturarError(() =>
-        service.update(60, { establishment_store_ids: [SUR] } as any),
+        service.update(60, { store_id: SUR } as any),
       );
 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_005');
-      expect(error.getResponse().message).toContain('ya consumió numeración');
+      expect(error.getResponse().message).toContain('ya consumió números');
+      expect(error.getResponse().message).toContain('no se puede pasar a otra tienda');
       const unscoped: any = prisma.__unscoped;
       expect(unscoped.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
       expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
       expect(unscoped.invoice_resolutions.update).not.toHaveBeenCalled();
     });
 
-    it('con numeración consumida sí permite quitar una tienda (para poder eliminarla)', async () => {
+    it('reenviar la MISMA tienda de una numeración consumida no reescribe la asignación', async () => {
       const { service, prisma } = createOrgService({
         resolution: consumidaDeNorte,
         org_stores: [{ id: NORTE }],
+        assigned: [{ store_id: NORTE }],
+      });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
+
+      await service.update(60, { store_id: NORTE, range_to: 9000 } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+      expect(unscoped.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
+      expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+      expect(unscoped.invoice_resolution_establishments.findMany).not.toHaveBeenCalled();
+      expect(unscoped.stores.findMany).not.toHaveBeenCalled();
+    });
+
+    it('una numeración SIN consumir sí cambia de tienda: la asignación pasa a la nueva', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: { ...consumidaDeNorte, current_number: 0 },
+        org_stores: [{ id: SUR }],
+        assigned: [{ store_id: NORTE }],
+      });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
+
+      await service.update(60, { store_id: SUR } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update.mock.calls[0][0].data.store_id).toBe(SUR);
+      expect(unscoped.invoice_resolution_establishments.deleteMany).toHaveBeenCalledWith({
+        where: { invoice_resolution_id: 60, store_id: { in: [NORTE] } },
+      });
+      expect(unscoped.invoice_resolution_establishments.createMany).toHaveBeenCalledWith({
+        data: [{ invoice_resolution_id: 60, store_id: SUR, source: 'manual' }],
+        skipDuplicates: true,
+      });
+    });
+
+    /** Fila heredada: sin `store_id`, compartida por NORTE y SUR, ya consumida. */
+    const compartidaConsumida = {
+      ...consumidaDeNorte,
+      id: 61,
+      store_id: null,
+      establishments: [
+        { store_id: NORTE, store: { name: 'Tienda Norte' } },
+        { store_id: SUR, store: { name: 'Tienda Sur' } },
+      ],
+    };
+
+    it('P1-2 · editar la vigencia de una compartida consumida (el panel manda una de sus tiendas) no cambia asignaciones ni store_id', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: compartidaConsumida,
+        org_stores: [{ id: NORTE }, { id: SUR }],
         assigned: [{ store_id: NORTE }, { store_id: SUR }],
       });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
 
-      await service.update(60, { establishment_store_ids: [NORTE] } as any);
+      await service.update(61, {
+        store_id: NORTE,
+        valid_to: '2027-06-30',
+      } as any);
 
-      expect(
-        (prisma.__unscoped as any).invoice_resolution_establishments.deleteMany,
-      ).toHaveBeenCalledWith({
-        where: { invoice_resolution_id: 60, store_id: { in: [SUR] } },
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+      const { data } = unscoped.invoice_resolutions.update.mock.calls[0][0];
+      expect(data).not.toHaveProperty('store_id');
+      expect(data).not.toHaveProperty('accounting_entity_id');
+      expect(data.valid_to).toEqual(new Date('2027-06-30'));
+      expect(unscoped.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
+      expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+    });
+
+    it('P1-2 · con confirm_unshare: true sí la des-comparte (camino de siempre)', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: compartidaConsumida,
+        org_stores: [{ id: NORTE }],
+        assigned: [{ store_id: NORTE }, { store_id: SUR }],
       });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
+
+      await service.update(61, {
+        store_id: NORTE,
+        confirm_unshare: true,
+      } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update.mock.calls[0][0].data.store_id).toBe(NORTE);
+      expect(unscoped.invoice_resolution_establishments.deleteMany).toHaveBeenCalledWith({
+        where: { invoice_resolution_id: 61, store_id: { in: [SUR] } },
+      });
+      expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+    });
+
+    /** La misma fila heredada compartida, pero SIN consumir. */
+    const compartidaSinConsumir = { ...compartidaConsumida, current_number: 0 };
+
+    it('P2-B · compartida SIN consumir + store_id asignado ⇒ no borra asignaciones ni reescribe store_id', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: compartidaSinConsumir,
+        org_stores: [{ id: NORTE }, { id: SUR }],
+        assigned: [{ store_id: NORTE }, { store_id: SUR }],
+      });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
+
+      await service.update(61, {
+        store_id: NORTE,
+        valid_to: '2027-06-30',
+      } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+      const { data } = unscoped.invoice_resolutions.update.mock.calls[0][0];
+      expect(data).not.toHaveProperty('store_id');
+      expect(data).not.toHaveProperty('accounting_entity_id');
+      expect(unscoped.invoice_resolution_establishments.deleteMany).not.toHaveBeenCalled();
+      expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+    });
+
+    it('P2-B · compartida SIN consumir con confirm_unshare: true sí la des-comparte', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: compartidaSinConsumir,
+        org_stores: [{ id: NORTE }],
+        assigned: [{ store_id: NORTE }, { store_id: SUR }],
+      });
+      tiendasDeLaOrg(prisma, [NORTE, SUR]);
+
+      await service.update(61, {
+        store_id: NORTE,
+        confirm_unshare: true,
+      } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update.mock.calls[0][0].data.store_id).toBe(NORTE);
+      expect(unscoped.invoice_resolution_establishments.deleteMany).toHaveBeenCalledWith({
+        where: { invoice_resolution_id: 61, store_id: { in: [SUR] } },
+      });
+    });
+
+    /**
+     * Prefijo compartido (Rafael, 11-dic): la organización tiene la entidad
+     * propia y la de Tienda Sur (77). `mismoNit` decide si facturan con el
+     * mismo NIT; la fila FE 1–5000 de Sur está vigente.
+     */
+    const ENTIDAD_SUR = 77;
+    const conFeDeSur = (prisma: any, opts: { mismoNit: boolean }) => {
+      const unscoped = prisma.__unscoped;
+      const tax: Record<number, string> = {
+        [ACCOUNTING_ENTITY_ID]: '900123456-1',
+        [ENTIDAD_SUR]: opts.mismoNit ? '900123456' : '811222333-4',
+      };
+      unscoped.accounting_entities.findFirst.mockImplementation(async (args: any) =>
+        tax[args?.where?.id] !== undefined
+          ? { tax_id: tax[args.where.id], dian_configurations: [] }
+          : null,
+      );
+      unscoped.accounting_entities.findMany.mockImplementation(async (args: any) =>
+        args?.where?.organization_id === ORGANIZATION_ID
+          ? Object.entries(tax).map(([id, tax_id]) => ({ id: Number(id), tax_id }))
+          : [],
+      );
+      unscoped.invoice_resolutions.findMany.mockImplementation(async (args: any) =>
+        args?.where?.accounting_entity_id?.in?.includes(ENTIDAD_SUR) &&
+        args?.where?.document_type === 'sales_invoice' &&
+        String(args?.where?.prefix?.equals).toUpperCase() === 'FE'
+          ? [
+              {
+                id: 903,
+                prefix: 'FE',
+                document_type: 'sales_invoice',
+                accounting_entity_id: ENTIDAD_SUR,
+                store_id: SUR,
+                is_active: true,
+                archived_at: null,
+                valid_to: new Date('2099-01-01'),
+                current_number: 0,
+                range_from: 1,
+                range_to: 5000,
+                store: { id: SUR, name: 'Tienda Sur' },
+                establishments: [],
+              },
+            ]
+          : [],
+      );
+    };
+
+    it('reactivar una fila SIN consumir con el prefijo FE de otra tienda de otro NIT se guarda', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: { ...consumidaDeNorte, current_number: 0, is_active: false },
+      });
+      conFeDeSur(prisma, { mismoNit: false });
+
+      await service.update(60, { is_active: true } as any);
+
+      expect(prisma.__unscoped.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('reactivar una fila SIN consumir cuyo rango cruza otra serie del mismo NIT se rechaza con 018', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: { ...consumidaDeNorte, current_number: 0, is_active: false },
+      });
+      conFeDeSur(prisma, { mismoNit: true });
+
+      const error = await capturarError(() =>
+        service.update(60, { is_active: true } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(prisma.__unscoped.invoice_resolutions.update).not.toHaveBeenCalled();
+    });
+
+    it('P1-2 · una heredada consumida SIN asignaciones se edita en campos que no son tienda sin RES_005', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: { ...consumidaDeNorte, id: 62, store_id: null, establishments: [] },
+      });
+
+      await service.update(62, { valid_to: '2027-06-30', range_to: 9000 } as any);
+
+      const unscoped: any = prisma.__unscoped;
+      expect(unscoped.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+      const { data } = unscoped.invoice_resolutions.update.mock.calls[0][0];
+      expect(data).not.toHaveProperty('store_id');
+      expect(data.range_to).toBe(9000);
+      expect(unscoped.invoice_resolution_establishments.createMany).not.toHaveBeenCalled();
+    });
+
+    it('el alta con el prefijo FE que otra tienda de otro NIT tiene vigente pasa (numeración independiente)', async () => {
+      const { service, prisma } = createOrgService({ fiscal_scope: 'STORE' });
+      conFeDeSur(prisma, { mismoNit: false });
+
+      await service.create(facturaVentaValida() as any);
+
+      expect(prisma.__unscoped.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('el alta que cruza el rango de otra tienda con el mismo NIT se rechaza con 018 y mensaje claro', async () => {
+      const { service, prisma } = createOrgService({ fiscal_scope: 'STORE' });
+      conFeDeSur(prisma, { mismoNit: true });
+
+      const error = await capturarError(() =>
+        service.create(facturaVentaValida() as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(error.getResponse().message).toBe(
+        'El rango 1–5000 del prefijo FE se cruza con el de la tienda Tienda Sur, que factura con el mismo NIT; ajusta el rango o el prefijo.',
+      );
+      expect(prisma.__unscoped.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('un PATCH con dos tiendas en la lista rechaza con ESTABLISHMENT_003', async () => {
+      const { service, prisma } = createOrgService({
+        resolution: { ...consumidaDeNorte, current_number: 0 },
+        org_stores: [{ id: NORTE }, { id: SUR }],
+      });
+
+      const error = await capturarError(() =>
+        service.update(60, { establishment_store_ids: [NORTE, SUR] } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+      expect(prisma.__unscoped.invoice_resolutions.update).not.toHaveBeenCalled();
     });
 
     it('un PATCH sin la lista no toca la asignación', async () => {
@@ -1130,7 +1529,7 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       expect(unscoped.stores.findMany).not.toHaveBeenCalled();
     });
 
-    it('filtra el listado por establecimiento', async () => {
+    it('filtra el listado por tienda: suya por store_id o por asignación', async () => {
       const { service, prisma } = createOrgService();
 
       await service.findAll(undefined, false, SUR);
@@ -1140,7 +1539,10 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
           where: {
             organization_id: ORGANIZATION_ID,
             archived_at: null,
-            establishments: { some: { store_id: SUR } },
+            OR: [
+              { store_id: SUR },
+              { store_id: null, establishments: { some: { store_id: SUR } } },
+            ],
           },
         }),
       );

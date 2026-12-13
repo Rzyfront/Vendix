@@ -28,7 +28,6 @@ describe('GET fiscal tax-position transport', () => {
     const controller = new StoreFiscalController(
       contextResolver as any,
       {} as any,
-      {} as any,
       declarations as any,
       {} as any,
       {} as any,
@@ -49,7 +48,6 @@ describe('GET fiscal tax-position transport', () => {
     const response = { success: jest.fn((data: unknown) => ({ data })) };
     const controller = new OrganizationFiscalController(
       contextResolver as any,
-      {} as any,
       {} as any,
       declarations as any,
       {} as any,

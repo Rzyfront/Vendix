@@ -54,6 +54,16 @@ export interface TicketData {
    * la línea escalar. Ausente = tiquete de un solo método (lo histórico).
    */
   paymentBreakdown?: { label: string; amount: number }[];
+  /**
+   * S7 — orden abonada: pagó menos del total y queda abierta con saldo. El
+   * tiquete imprime ABONO y SALDO bajo el TOTAL y el estado ABONADA. Ausentes =
+   * tiquete idéntico al de siempre.
+   */
+  isPartial?: boolean;
+  /** Abono registrado (lo cobrado hasta ahora). */
+  amountPaid?: number;
+  /** Saldo pendiente (total − abono). */
+  balanceDue?: number;
   cashReceived?: number;
   change?: number;
   customer?: {

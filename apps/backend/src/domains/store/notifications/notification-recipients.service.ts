@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import type { Prisma } from '@prisma/client';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { CUSTOMER_ROLE_NAME } from '../../../common/utils/vendix-user.util';
 
@@ -38,9 +39,124 @@ export interface ClassifyRecipientsOptions {
  * 4. Quien no es personal de la tienda es cliente: solo recibe si el llamador
  *    lo permite (`allow_store_customers`).
  */
+/**
+ * Roles that administer a store: who hears about a problem only an
+ * administrator can fix (QUI-1196). Same names the PQR notices use,
+ * lower and upper case (Postgres compares case-sensitive).
+ */
+export const STORE_ADMIN_ROLE_NAMES: readonly string[] = [
+  'owner',
+  'admin',
+  'store_admin',
+  'STORE_ADMIN',
+  'org_admin',
+  'ORG_ADMIN',
+];
+
+/** How long the people of a store's chosen roles are reused (ms). */
+export const ROLE_USERS_TTL_MS = 10_000;
+
 @Injectable()
 export class NotificationRecipientsService {
+  /** People holding the chosen roles, per store and role set, for a short burst. */
+  private readonly roleUsers = new Map<string, { at: number; ids: Promise<number[]> }>();
+
   constructor(private readonly global_prisma: GlobalPrismaService) {}
+
+  /**
+   * `user_roles` filter of a role that applies to the store, same rule as
+   * `classify`: assigned to the store, or to the whole organization
+   * (`store_id` null) of a user of the store's organization. The user must be
+   * linked to the store.
+   */
+  private roleScope(store_id: number): Prisma.user_rolesWhereInput {
+    return {
+      OR: [{ store_id }, { store_id: null, users: { organizations: { stores: { some: { id: store_id } } } } }],
+      users: { store_users: { some: { store_id } } },
+    };
+  }
+
+  /**
+   * Users linked to the store that hold one of `role_ids` in it: assigned to
+   * the store or to its whole organization (`user_roles.store_id` null), same
+   * rule as `classify`. Only candidates: `classify` still drops anyone who is
+   * not active staff of the store. The answer is reused for
+   * {@link ROLE_USERS_TTL_MS} (an emitter that loops, such as a bulk stock
+   * adjustment, reads it once); a failed read is not reused.
+   */
+  async userIdsByRoles(store_id: number, role_ids: number[]): Promise<number[]> {
+    const ids = [...new Set(role_ids.filter((id) => Number.isInteger(id) && id > 0))].sort((a, b) => a - b);
+    if (ids.length === 0) return [];
+    const key = `${store_id}|${ids.join(',')}`;
+    const now = Date.now();
+    const kept = this.roleUsers.get(key);
+    if (kept && now - kept.at < ROLE_USERS_TTL_MS) return kept.ids;
+    for (const [id, entry] of this.roleUsers) {
+      if (now - entry.at >= ROLE_USERS_TTL_MS) this.roleUsers.delete(id);
+    }
+    const read = this.readRoleUsers(store_id, ids);
+    read.catch(() => {
+      if (this.roleUsers.get(key)?.ids === read) this.roleUsers.delete(key);
+    });
+    this.roleUsers.set(key, { at: now, ids: read });
+    return read;
+  }
+
+  private async readRoleUsers(store_id: number, ids: number[]): Promise<number[]> {
+    const assignments = await this.global_prisma.user_roles.findMany({
+      where: {
+        role_id: { in: ids },
+        ...this.roleScope(store_id),
+      },
+      select: { user_id: true },
+    });
+    return [
+      ...new Set(
+        assignments
+          .map((a) => a.user_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+  }
+
+  /**
+   * Users linked to the store holding an administrator role in it
+   * (`STORE_ADMIN_ROLE_NAMES`), assigned to the store or to its whole
+   * organization. Only candidates: `classify` still keeps the active staff.
+   */
+  async adminUserIds(store_id: number): Promise<number[]> {
+    const assignments = await this.global_prisma.user_roles.findMany({
+      where: {
+        roles: { name: { in: [...STORE_ADMIN_ROLE_NAMES] } },
+        ...this.roleScope(store_id),
+      },
+      select: { user_id: true },
+    });
+    return [
+      ...new Set(
+        assignments
+          .map((a) => a.user_id)
+          .filter((id): id is number => typeof id === 'number'),
+      ),
+    ];
+  }
+
+  /**
+   * Users linked to the store holding some role other than `customer`:
+   * candidates for a notice to the whole staff (customers are filtered in the
+   * query, a store may have thousands). `classify` still keeps only the
+   * active staff whose role applies to this store.
+   */
+  async staffUserIds(store_id: number): Promise<number[]> {
+    const links = await this.global_prisma.store_users.findMany({
+      where: {
+        store_id,
+        user: { user_roles: { some: { roles: { name: { not: CUSTOMER_ROLE_NAME } } } } },
+      },
+      select: { user_id: true },
+    });
+    return [...new Set(links.map((link) => link.user_id))];
+  }
 
   async classify(
     store_id: number,

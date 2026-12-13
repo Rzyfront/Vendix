@@ -98,6 +98,9 @@ function describePeriod(period: OrganizationPeriod): string {
   return getPeriodPresetLabel(period.preset) || 'Hoy';
 }
 
+/** Configuración → Notificaciones of the store panel (QUI-1196). */
+const STORE_NOTIFICATIONS_PATH = '/admin/settings/general/notificaciones';
+
 @Component({
   selector: 'app-stores',
   standalone: true,
@@ -344,6 +347,7 @@ function describePeriod(period: OrganizationPeriod): string {
         [storeId]="selectedStoreForSettings()?.id || null"
         [storeName]="selectedStoreForSettings()?.name || ''"
         (settingsSaved)="onSettingsSaved($event)"
+        (openStoreNotifications)="openStoreNotifications($event)"
       ></app-store-configuration-modal>
 
       <!-- Delete Store Confirmation Modal -->
@@ -1065,6 +1069,20 @@ openCreateStoreModal(): void {
     this.isSettingsModalOpen.set(true);
   }
 
+  /**
+   * The per-flow notices live in the store panel: switch there on request and
+   * open Notificaciones. The modal closes only once the switch succeeded,
+   * so cancelling or a failed switch leaves the person where they were.
+   */
+  openStoreNotifications(onConfirmed?: () => void): void {
+    const store = this.selectedStoreForSettings();
+    if (!store) return;
+    void this.switchToStoreEnvironment(store, STORE_NOTIFICATIONS_PATH, () => {
+      onConfirmed?.();
+      this.isSettingsModalOpen.set(false);
+    });
+  }
+
   onSettingsSaved(event?: SettingsSavedEvent): void {
     // Settings were saved successfully in the modal
     // Update only the current store in the list instead of reloading all stores
@@ -1108,7 +1126,11 @@ openCreateStoreModal(): void {
     return 'Crea tu primera tienda para empezar.';
   }
 
-  private async switchToStoreEnvironment(store: StoreListItem): Promise<void> {
+  private async switchToStoreEnvironment(
+    store: StoreListItem,
+    redirectPath?: string,
+    onConfirmed?: () => void,
+  ): Promise<void> {
     try {
       const confirmed = await this.dialogService.confirm(
         {
@@ -1127,9 +1149,13 @@ openCreateStoreModal(): void {
           await this.environmentSwitchService.performEnvironmentSwitch(
             'STORE_ADMIN',
             store.slug,
+            redirectPath,
           );
 
         if (success) {
+          // Closing the modal only after a switch that worked keeps it open
+          // (with its state) when the switch fails.
+          onConfirmed?.();
           this.toastService.success(
             `Cambiado al entorno de la tienda "${store.name}"`,
           );

@@ -408,6 +408,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   QUOTE_CONVERT_CUSTOMER_001:
     'Asigna un cliente a esta cotización antes de convertirla en orden.',
 
+  // Llegada de una reserva (check-in / registrar llegada): el backend responde
+  // 403 cuando la tienda no tiene `service` ni `hospitality`.
+  BOOKING_ARRIVAL_INDUSTRY_001:
+    'No disponible en tu industria. Registrar la llegada aplica solo a tiendas de servicios u hotelería.',
+
   // Estaciones de servicio: el backend responde 403 cuando la tienda no tiene
   // la industria `service` (el menú ya lo oculta; esto cubre llamadas directas).
   STATION_INDUSTRY_001:
@@ -767,6 +772,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   TRIAL_001: 'Tu periodo de prueba termino. Elige un plan para continuar.',
 
   // DIAN Electronic Invoicing
+  FISCAL_NUMBERING_CONTENTION:
+    'Otra operación cambió la numeración mientras se asignaba el consecutivo. No se asignó numeración; vuelve a intentarlo.',
   DIAN_CONFIG_001: 'No se encontró la configuración DIAN para esta tienda.',
   DIAN_CONFIG_002:
     'Ya existe una configuración DIAN con ese NIT y tipo de documento en este alcance. Edita la existente en lugar de crear otra.',
@@ -837,6 +844,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   // consecutivo del evento y RADIAN lo rechazaría igual.
   DIAN_EVENT_005:
     'Al evento RADIAN le faltan datos que el anexo exige para su código: el tipo de operación, si el endoso es completo o en blanco, o los montos de la negociación. Complétalos antes de registrarlo: enviarlo incompleto gasta el consecutivo del evento y RADIAN lo rechaza igual.',
+  // QUI-1188 · facturas de plataforma (Vendix es el emisor).
+  DIAN_EVENT_006:
+    'La aceptación tácita todavía no procede: el comercio debe haber registrado el recibo del bien o servicio y deben haber pasado 3 días hábiles sin reclamo ni aceptación expresa. Actualice desde la DIAN y vuelva a intentarlo.',
+  DIAN_EVENT_007:
+    'En las facturas de plataforma Vendix es el emisor: el acuse, el reclamo, el recibo y la aceptación expresa los registra el comercio. Vendix solo puede registrar la aceptación tácita.',
 
   // Umbral 5 UVT (Art. 616-1 ET / Res. 000165 de 2023)
   FISCAL_UVT_INVOICE_REQUIRED:
@@ -1546,6 +1558,30 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PRINT_TOKEN_SYNTAX_001:
     'La venta quedó registrada, pero el formato de impresión tiene un error en su plantilla y el documento no se puede generar. Reintentar no lo resuelve: avisa al administrador para que corrija la plantilla.',
 
+  // QUI-1199 · Catálogo único de variables: el backend devuelve la lista
+  // exacta en `details.issues` y el editor la marca en el texto.
+  TEMPLATE_VARIABLE_INVALID_001:
+    'La plantilla usa variables que no existen. Corrige las variables marcadas y vuelve a guardar.',
+  // QUI-1199 (D48) · Configuración → Plantillas.
+  TEMPLATE_NOT_FOUND_001: 'No encontramos esa plantilla. Puede que se haya eliminado.',
+  TEMPLATE_IN_USE_001:
+    'La plantilla está en uso y no se puede eliminar. Cambia o apaga sus usos, o desactívala.',
+  TEMPLATE_VERSION_NOT_FOUND_001: 'No encontramos esa versión de la plantilla.',
+  TEMPLATE_FACTORY_UNAVAILABLE_001:
+    'Esta plantilla todavía no se ha editado: lo que ves ya es su versión original.',
+  TEMPLATE_VERSION_CAPTURE_001:
+    'No pudimos guardar el historial, así que no se aplicó el cambio. Intenta de nuevo.',
+  TEMPLATE_ACTION_UNSUPPORTED_001: 'Esta acción no aplica a este tipo de plantilla.',
+  TEMPLATE_DESIGN_INVALID_001: 'No se pudo abrir «Diseñar con Vex» para esta plantilla.',
+  PRINT_TEMPLATE_NOT_EDITABLE_001:
+    'Esta plantilla es de la organización. Duplícala para editarla en tu tienda.',
+  // QUI-1200 (S4) · Galería de imágenes de impresión.
+  PRINT_IMAGE_NOT_FOUND_001: 'No encontramos esa imagen en la galería de la tienda.',
+  PRINT_IMAGE_INVALID_001: 'Solo PNG, JPG o WebP de hasta 5 MB.',
+  PRINT_IMAGE_TOO_LARGE_001: 'La imagen supera los 5 MB. Solo PNG, JPG o WebP de hasta 5 MB.',
+  PRINT_IMAGE_IN_USE_001:
+    'La imagen está en uso en tus formatos de impresión. Quítala de ellos antes de eliminarla.',
+
   // Vendix Platform · enlace CRM ↔ organización cliente (solo tienda plataforma).
   PLATFORM_CRM_001: 'Este cliente ya no está en el CRM de Vendix Platform.',
   PLATFORM_CRM_002: 'La organización no existe o no se puede enlazar.',
@@ -1663,6 +1699,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Una cuenta del perfil de facturación no existe en el plan de cuentas vigente o es una cuenta de agrupación que no recibe movimientos. Corrige la cuenta en el perfil.',
   INVOICING_RESOLUTION_017:
     'El rango de numeración se cruza con otra resolución del mismo emisor, prefijo y tipo de documento. Ajusta el rango.',
+  INVOICING_RESOLUTION_018:
+    'El rango de este prefijo se cruza con el de otra tienda que factura con el mismo NIT; ajusta el rango o el prefijo.',
   INVOICING_SUPPORT_PO_001:
     'La orden de compra no tiene todos los datos obligatorios para el documento soporte. Completa los datos del proveedor y de las líneas.',
   INVOICING_SUPPORT_PO_002:

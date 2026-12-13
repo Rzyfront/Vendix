@@ -12,6 +12,18 @@ export type OrderEventType =
   | 'state_changed'
   | 'payment_registered'
   | 'payment_cancelled'
+  /** QUI-1197: comprobante de un pago manual rechazado desde el módulo Pagos.
+   * El pago sigue `pending` y la orden en `pending_payment`. `paymentId` +
+   * `amount`; payload: `reason`. */
+  | 'payment_rejected'
+  /** QUI-1197: la tienda adjuntó el primer comprobante de un pago (detalle de
+   * la orden o módulo Pagos). `paymentId`; payload: `content_type`,
+   * `size_bytes`, `sha256`, `file_name`. */
+  | 'payment_receipt_uploaded'
+  /** QUI-1197: la tienda reemplazó el comprobante de un pago. El archivo
+   * anterior NO se borra: su llave queda en el payload. Payload: lo de
+   * `payment_receipt_uploaded` + `previous_receipt_key`, `previous_uploaded_at`. */
+  | 'payment_receipt_replaced'
   | 'refund_created'
   | 'refund_resolved'
   /** Saldo de la orden reducido sin pago (QUI-1127: entrega parcial en ruta
@@ -24,6 +36,13 @@ export type OrderEventType =
   | 'item_cancelled'
   | 'item_delivery_reverted'
   | 'shipping_assigned'
+  /** pos-envio-flujo: precio de envío puesto a mano (cobro POS o editor de
+   * órdenes). `amount` = bruto cobrado por envío. Payload
+   * (`ShippingOverridePayload`): `origin`, `reason` (`cashier_override` |
+   * `quote_unavailable` | `cost_mismatch`), `calculated_cost` (servidor; null sin cotización),
+   * `calculated_available`, `manual_input`, `charged_cost`, `previous_cost`,
+   * `shipping_method_id`, `shipping_rate_id`. */
+  | 'shipping_price_overridden'
   | 'invoice_issued'
   /** Platos enviados a cocina (fire o resend). Payload: `ticket_ids`,
    * `order_item_ids`, `kds_ids`, y `resend: true` (+ `reason`) en reenvíos. */

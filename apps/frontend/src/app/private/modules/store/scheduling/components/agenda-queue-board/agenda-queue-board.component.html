@@ -101,7 +101,7 @@
         } @else {
           <span class="aq-hero-name aq-hero-name--empty">Sin turnos pendientes</span>
           <span class="aq-hero-meta">
-            Cuando un cliente haga check-in o llegue su hora aparecerá aquí.
+            Cuando se registre la llegada de un cliente o llegue su hora aparecerá aquí.
           </span>
         }
       </div>
@@ -163,7 +163,7 @@
           <span class="aq-count">{{ waiting().length }}</span>
         </header>
         @if (waiting().length === 0) {
-          <p class="aq-col-empty">Nadie ha hecho check-in todavía.</p>
+          <p class="aq-col-empty">Nadie ha registrado su llegada todavía.</p>
         } @else {
           <ol class="aq-list aq-list--ordered">
             @for (row of waiting(); track row.booking_id; let idx = $index) {

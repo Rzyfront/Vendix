@@ -192,7 +192,7 @@ export class StorePqrController {
     @Body() dto: UpdatePqrStatusDto,
   ) {
     const userId = this.requireUserId();
-    return this.pqrService.adminUpdateStatus(+id, dto, userId);
+    return this.pqrService.adminUpdateStatus(+id, dto, userId, 'store');
   }
 
   @Patch(':id/assign')
@@ -219,7 +219,7 @@ export class StorePqrController {
     @Body() dto: AddPqrCommentDto,
   ) {
     const userId = this.requireUserId();
-    return this.pqrService.adminAddComment(+id, dto, userId);
+    return this.pqrService.adminAddComment(+id, dto, userId, 'store');
   }
 
   /**

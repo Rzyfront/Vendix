@@ -36,6 +36,31 @@ const UNCOVERED_SALE_RESOURCE_TYPE = 'order';
 const DELIBERATELY_VOIDED_INVOICE_STATUSES = ['voided', 'cancelled'];
 
 /**
+ * Cuánto se le cree a una emisión «en vuelo» sin señal de vida.
+ *
+ * `pending` le dice al cajero «esto sale solo, espera». Sólo es honesto si algo
+ * de verdad lo está moviendo: el oyente post-commit (segundos después del
+ * cobro), una transmisión `submitted` (la DIAN tarda hasta 60 s por intento y
+ * el libro considera abandonada una reserva de más de 3 min) o un reintento
+ * vivo en la cola. Pasada esta ventana sin ninguna de esas señales, el
+ * documento no va a llegar solo y decir «Emitiendo…» deja el POS cargando para
+ * siempre (R4, pos-venta-completada). Mismo umbral que
+ * `SUBMISSION_CLAIM_STALE_MS` del libro de transmisiones.
+ */
+const IN_FLIGHT_WINDOW_MS = 3 * 60_000;
+
+/**
+ * Margen para el `enqueue` fire-and-forget de `send()`: la transmisión queda en
+ * `error` un instante ANTES de que exista su fila en la cola. Dentro de este
+ * margen todavía se lee `pending`.
+ */
+const ENQUEUE_GRACE_MS = 30_000;
+
+/** Mensaje de un documento que quedó a medio camino y nadie lo va a mover. */
+const STALLED_EMISSION_MESSAGE =
+  'El envío a la DIAN no se completó y no quedó ningún reintento programado. Pulsa «Reintentar» para enviarlo de nuevo.';
+
+/**
  * EL CARRIL DE EMISIÓN DEL POS.
  *
  * ## La única regla que lo define
@@ -533,9 +558,17 @@ export class PosFiscalEmissionService {
         };
       }
 
-      // Elegible y todavía sin documento: la emisión va en camino. Decir
-      // «pendiente» es la lectura honesta — el carril del POS es asíncrono por
-      // diseño y el documento aparece unos segundos después del cobro.
+      // Elegible y todavía sin documento. Sólo va «en camino» si la emisión
+      // automática existe y la venta es reciente: con `auto_emit` apagado (el
+      // default) el oyente post-commit no hace nada y nadie va a crear el
+      // documento. Decir «Emitiendo…» ahí dejaba el indicador girando y el
+      // botón «Factura» del POS apagado para siempre (R4).
+      if (!(await this.automaticEmissionInFlight(order_id))) {
+        return this.notEmitted(order_id);
+      }
+
+      // Emisión automática recién disparada: el documento aparece unos
+      // segundos después del cobro.
       return {
         ...this.emptyStatus(order_id),
         state: 'pending',
@@ -614,6 +647,7 @@ export class PosFiscalEmissionService {
         cufe: true,
         pdf_url: true,
         contingency_deadline: true,
+        created_at: true,
       },
     });
   }
@@ -702,10 +736,19 @@ export class PosFiscalEmissionService {
     const retry_blocked =
       retry_row && retry_row.status === 'failed' ? retry_row : null;
 
+    // R4: un `draft`/`validated` sin reintento vivo, sin constancia y sin fallo
+    // de este mismo intento caía al «sigue en curso» de `deriveState` aunque
+    // nada lo estuviera moviendo. Se mira el libro de transmisiones para
+    // distinguir «en vuelo» de «a medio camino».
+    const stalled_message =
+      !retry_alive && !retry_blocked && !failure_message
+        ? await this.stalledEmissionMessage(invoice)
+        : null;
+
     const { state, message } = this.deriveState(
       invoice,
       Boolean(retry_alive),
-      failure_message,
+      failure_message ?? stalled_message ?? undefined,
       retry_blocked?.last_error ?? null,
     );
 
@@ -811,6 +854,122 @@ export class PosFiscalEmissionService {
     return {
       state: 'pending',
       message: 'Emitiendo el documento electrónico…',
+    };
+  }
+
+  /**
+   * ¿Hay una emisión automática que vaya a crear el documento de esta venta?
+   * Sólo con `auto_emit` encendido y la venta tocada hace menos de
+   * `IN_FLIGHT_WINDOW_MS`. Sin fecha legible se asume en vuelo (conservador:
+   * es lo que se respondía antes).
+   */
+  private async automaticEmissionInFlight(order_id: number): Promise<boolean> {
+    const settings = await this.invoicing.getPosInvoicingSettings();
+    if (settings?.auto_emit !== true) return false;
+
+    const order = await this.prisma.orders.findFirst({
+      where: { id: order_id },
+      select: { created_at: true, updated_at: true },
+    });
+    const last_touch = this.latestTime(order?.created_at, order?.updated_at);
+    if (last_touch === null) return true;
+    return Date.now() - last_touch < IN_FLIGHT_WINDOW_MS;
+  }
+
+  /**
+   * Mensaje `failed` para un `draft`/`validated` que nadie está moviendo, o
+   * `null` si sigue en vuelo de verdad. Reintentar es seguro: `POST /emit`
+   * vuelve a pasar por la reserva atómica del libro (`claimSubmission`) y por
+   * la misma llave de idempotencia; si la DIAN ya lo había recibido responde
+   * «procesado anteriormente» (Regla 90) y se confirma con GetStatus.
+   */
+  private async stalledEmissionMessage(invoice: {
+    id: number;
+    status: string;
+    transmission_status: string | null;
+    created_at?: Date | null;
+  }): Promise<string | null> {
+    if (invoice.status !== 'draft' && invoice.status !== 'validated') return null;
+    if (invoice.transmission_status === 'contingency') return null;
+
+    let transmission: {
+      transmission_status: string;
+      error_message: string | null;
+      sent_at: Date | null;
+      updated_at: Date | null;
+    } | null = null;
+    try {
+      transmission = await this.prisma
+        .withoutScope()
+        .fiscal_transmissions.findFirst({
+          where: { source_type: 'invoice', source_id: invoice.id },
+          orderBy: { id: 'desc' },
+          select: {
+            transmission_status: true,
+            error_message: true,
+            sent_at: true,
+            updated_at: true,
+          },
+        });
+    } catch (error) {
+      // Leer el libro es una red de seguridad del sondeo, no un punto de falla
+      // nuevo: sin él se conserva la lectura de siempre.
+      this.logger.warn(
+        `POS: no se pudo leer la transmisión de la factura #${invoice.id}: ${this.describe(error)}`,
+      );
+      return null;
+    }
+
+    const now = Date.now();
+    const older_than = (time: number | null, ms: number) =>
+      time !== null && now - time >= ms;
+
+    if (!transmission) {
+      // Sin transmisión: el documento se creó (y quizá se validó) pero nunca se
+      // envió. Recién creado puede ser el oyente entre `validate` y `send`.
+      const created = this.latestTime(invoice.created_at);
+      return older_than(created, IN_FLIGHT_WINDOW_MS) ? STALLED_EMISSION_MESSAGE : null;
+    }
+
+    const status = transmission.transmission_status;
+    if (status === 'accepted' || status === 'cancelled' || status === 'rejected') {
+      return null;
+    }
+
+    if (status === 'submitted') {
+      const sent = this.latestTime(transmission.sent_at, transmission.updated_at);
+      return older_than(sent, IN_FLIGHT_WINDOW_MS) ? STALLED_EMISSION_MESSAGE : null;
+    }
+
+    const touched = this.latestTime(transmission.updated_at, transmission.sent_at);
+    const window = status === 'error' ? ENQUEUE_GRACE_MS : IN_FLIGHT_WINDOW_MS;
+    if (!older_than(touched, window)) return null;
+
+    const detail = transmission.error_message?.trim();
+    return detail
+      ? `${STALLED_EMISSION_MESSAGE} Último error: ${detail.slice(0, 300)}`
+      : STALLED_EMISSION_MESSAGE;
+  }
+
+  /** La fecha más reciente de las dadas, en ms; `null` si ninguna es legible. */
+  private latestTime(...dates: Array<Date | string | null | undefined>): number | null {
+    const times = dates
+      .map((date) => (date ? new Date(date).getTime() : NaN))
+      .filter((time) => Number.isFinite(time));
+    return times.length > 0 ? Math.max(...times) : null;
+  }
+
+  /**
+   * Venta elegible sin documento y sin emisión automática que lo vaya a crear.
+   * No es un fallo: el cajero la emite con «Factura» cuando la necesite.
+   */
+  private notEmitted(order_id: number): PosFiscalStatus {
+    return {
+      ...this.notApplicable(
+        order_id,
+        'Esta venta todavía no tiene factura electrónica. Pulsa «Factura» para emitirla.',
+      ),
+      reason: 'not_emitted',
     };
   }
 

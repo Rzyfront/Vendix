@@ -123,9 +123,14 @@ import {
   hasKitchenLinesAwaitingHandoff,
   OrderActionSnapshot,
 } from './order-flow/order-action-policy.util';
+import { hasLiveDepositAdvance } from './order-flow/utils/deposit-advance-guard.util';
 import { storeIsRestaurant } from '@common/helpers/industry-capabilities.helper';
 import { resolveLineDestinations } from './utils/line-destination.loader';
 import { lineConsumesOwnStock } from './utils/resolve-line-destination.util';
+import {
+  carryOverItemNotes,
+  type ItemNotePreviousRow,
+} from './utils/carry-over-item-notes.util';
 import { PromotionEngineService } from '../promotions/promotion-engine/promotion-engine.service';
 import { CouponsService } from '../coupons/coupons.service';
 import {
@@ -145,6 +150,10 @@ import { InvoicingService } from '../invoicing/invoicing.service';
 import { CreditNoteBalanceService } from '../invoicing/credit-notes/credit-note-balance.service';
 import { OrderHistoryService } from './order-history/order-history.service';
 import { legacyAuditTimelineEvent } from './order-history/order-audit-diff.util';
+import {
+  buildShippingOverridePayload,
+  type PosManualShippingAudit,
+} from './order-history/shipping-override-audit.util';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
 import { resolveLineTotals } from '../taxes/utils/tax-inclusive-math.util';
 import {
@@ -1299,6 +1308,7 @@ export class OrdersService {
           order_number: order.order_number,
           grand_total: order.grand_total,
           currency: order.currency,
+          channel: order.channel,
         });
 
         // QUI-995: one production order per `production` product of the sale.
@@ -1585,6 +1595,7 @@ export class OrdersService {
           payments: {
             select: {
               state: true,
+              transaction_id: true,
               store_payment_method: {
                 select: {
                   system_payment_method: {
@@ -2463,7 +2474,11 @@ export class OrdersService {
     // reachable from either GET endpoint without a second round-trip. Built
     // entirely from data this query already loaded (plus the `refunds`
     // include added above) — no extra queries.
-    const available_actions = this.buildOrderAvailableActions(order, hasIssuedSalesInvoice);
+    const hasLiveAdvance =
+      order.state === 'delivered' || order.state === 'finished'
+        ? await hasLiveDepositAdvance(this.prisma, id, order.payments ?? [])
+        : false;
+    const available_actions = this.buildOrderAvailableActions(order, hasIssuedSalesInvoice, hasLiveAdvance);
     const orderHasSettledPayment = (order.payments ?? []).some((p: any) =>
       SETTLED_PAYMENT_STATES.has(p.state),
     );
@@ -2766,6 +2781,7 @@ export class OrdersService {
   private buildOrderAvailableActions(
     order: any,
     hasIssuedSalesInvoice: boolean,
+    hasLiveAdvance = false,
   ): Array<{ code: string; label_key: string; enabled: boolean; reason?: string }> {
     const actions: Array<{
       code: string;
@@ -2808,6 +2824,7 @@ export class OrdersService {
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
       hasIssuedSalesInvoice,
+      hasLiveDepositAdvance: hasLiveAdvance,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 
@@ -3086,7 +3103,13 @@ export class OrdersService {
   async getPaymentReceiptUrl(
     orderId: number,
     paymentId: number,
-  ): Promise<{ url: string; expires_at: string; content_type: string | null }> {
+  ): Promise<{
+    url: string;
+    download_url: string;
+    expires_at: string;
+    content_type: string | null;
+    uploaded_at: string | null;
+  }> {
     const payment = await this.prisma.payments.findFirst({
       where: { id: paymentId, order_id: orderId },
       select: {
@@ -3106,8 +3129,14 @@ export class OrdersService {
     }
 
     const TTL_SECONDS = 300;
-    const [url, head] = await Promise.all([
+    // QUI-1197: `download_url` firma con `Content-Disposition: attachment`
+    // para que «Descargar» guarde el archivo en vez de abrirlo.
+    const extension = /\.([a-z0-9]+)$/i.exec(payment.receipt_s3_key)?.[1] ?? 'pdf';
+    const [url, download_url, head] = await Promise.all([
       this.s3Service.getPresignedUrl(payment.receipt_s3_key, TTL_SECONDS),
+      this.s3Service.getPresignedUrl(payment.receipt_s3_key, TTL_SECONDS, {
+        downloadName: `comprobante-pago-${payment.id}.${extension.toLowerCase()}`,
+      }),
       this.s3Service.headObject(payment.receipt_s3_key),
     ]);
     const expires_at = new Date(
@@ -3118,7 +3147,13 @@ export class OrdersService {
     // (`<img>`) o incrusta como PDF (`<iframe>`/`<embed>`). Se obtiene del HEAD
     // del objeto S3 — no se persiste en BD para no añadir migración. Si el HEAD
     // falla (objeto borrado, red) devolvemos `null` y el frontend cae al PDF.
-    return { url, expires_at, content_type: head?.contentType ?? null };
+    return {
+      url,
+      download_url,
+      expires_at,
+      content_type: head?.contentType ?? null,
+      uploaded_at: payment.receipt_uploaded_at?.toISOString() ?? null,
+    };
   }
 
   async update(id: number, updateOrderDto: UpdateOrderDto) {
@@ -4661,6 +4696,14 @@ export class OrdersService {
         }
       }
 
+      // Hotfix G — the recreated lines keep their kitchen note (KDS,
+      // comanda, production) unless the request sends a new one.
+      const itemNotes = carryOverItemNotes(
+        dto.items,
+        (existingOrder?.order_items ?? []) as ItemNotePreviousRow[],
+        keptByIndex,
+      );
+
       // Create new items — una por una para anidar su `order_item_taxes`
       // (createMany no admite relaciones anidadas).
       for (const [index, item] of dto.items.entries()) {
@@ -4696,6 +4739,7 @@ export class OrdersService {
               : null,
             product_name: item.product_name,
             description: item.description,
+            notes: itemNotes[index],
             variant_sku: item.variant_sku,
             variant_attributes: item.variant_attributes,
             variant_image_url,
@@ -5121,6 +5165,8 @@ export class OrdersService {
     let resolvedShippingRateId: number | null = null;
     let resolvedDeliveryType: order_delivery_type_enum | null = null;
     let manualShippingCharge: Awaited<ReturnType<ShippingTaxService['chargeForRate']>> | null = null;
+    // pos-envio-flujo — datos del evento `shipping_price_overridden`.
+    let manualShippingAudit: PosManualShippingAudit | null = null;
 
     // El DTO declara que la orden deja de tener envío: entonces sí, cero.
     const dtoDropsShipment =
@@ -5301,6 +5347,10 @@ export class OrdersService {
         // Opción explícita del POS cuando no hay cotización seleccionable:
         // el importe es bruto, no lleva copia fiscal y no se reintenta cotizar.
         shippingCost = roundMoney(dto.manual_shipping_price!);
+        manualShippingAudit = {
+          calculated_cost: null,
+          manual_input: dto.manual_shipping_price!,
+        };
       } else if (method.type === 'pickup') {
         if (dto.manual_shipping_price != null) {
           throw new VendixHttpException(
@@ -5385,6 +5435,10 @@ export class OrdersService {
             null, rate.id, dto.manual_shipping_price, { store_id: storeId },
           );
           shippingCost = manualShippingCharge.gross;
+          manualShippingAudit = {
+            calculated_cost: quoted,
+            manual_input: dto.manual_shipping_price,
+          };
         }
       } else if (shippingAddressForCalc) {
         // Auto-calcular si no hay rate explícito.
@@ -6157,6 +6211,14 @@ export class OrdersService {
         { previous: previousByKey },
       );
 
+      // Hotfix G — the recreated lines keep their kitchen note (KDS,
+      // comanda, production) unless the editor sends a new one.
+      const editorItemNotes = carryOverItemNotes(
+        dto.items,
+        previousItems as ItemNotePreviousRow[],
+        keptByIndex,
+      );
+
       for (const [index, item] of dto.items.entries()) {
         const planned = plannedEditorLines[index];
         const itemData = (() => {
@@ -6224,6 +6286,7 @@ export class OrdersService {
               : null,
             product_name: item.product_name,
             description: item.description,
+            notes: editorItemNotes[index],
             variant_sku: item.variant_sku,
             variant_attributes: item.variant_attributes,
             variant_image_url,
@@ -6855,6 +6918,35 @@ export class OrdersService {
             from_customer_id: existingOrder.customer_id,
             to_customer_id: nextCustomerId,
           },
+        });
+      }
+
+      // pos-envio-flujo — precio de envío puesto a mano desde el editor:
+      // calculado (servidor) vs manual, costo anterior y actor. Guardar sin
+      // cambiar el envío no repite el evento.
+      if (
+        manualShippingAudit &&
+        differsByAtLeastCents(
+          Number(existingOrder.shipping_cost ?? 0),
+          Number(editorShipping),
+          1,
+        )
+      ) {
+        await this.orderHistoryService?.record(tx, {
+          orderId,
+          storeId,
+          organizationId: context?.organization_id ?? null,
+          type: 'shipping_price_overridden',
+          actorUserId: userId || null,
+          amount: Number(editorShipping),
+          payload: buildShippingOverridePayload({
+            audit: manualShippingAudit,
+            chargedCost: Number(editorShipping),
+            shippingMethodId: dto.shipping_method_id ?? null,
+            shippingRateId: resolvedShippingRateId,
+            origin: 'order_editor',
+            previousCost: Number(existingOrder.shipping_cost ?? 0),
+          }),
         });
       }
 

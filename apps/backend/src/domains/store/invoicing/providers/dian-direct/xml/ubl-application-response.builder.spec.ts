@@ -235,4 +235,26 @@ describe('UblApplicationResponseBuilder', () => {
     expect(xml).toContain('<cbc:StartDate>2026-08-04</cbc:StartDate>');
     expect(xml).toContain('<cbc:EndDate>2027-08-03</cbc:EndDate>');
   });
+
+  /**
+   * The 034 carries the issuer's sworn statement in `cbc:Note` (Anexo RADIAN).
+   * UBL sequences it after IssueTime and before SenderParty.
+   */
+  it('emits cbc:Note between IssueTime and SenderParty on a tacit acceptance (034)', () => {
+    const note =
+      'Manifiesto bajo la gravedad de juramento que transcurridos 3 días hábiles contados desde la creación del Recibo de bienes y servicios 2026-08-01 el adquirente Adquiriente SAS identificado con NIT 800987654-3 no manifestó expresamente la aceptación o rechazo de la referida factura en el término establecido.';
+    const xml = build(DIAN_EVENT_CODES.TACIT_ACCEPTANCE, { note });
+
+    expect(xml).toContain(`<cbc:Note>${note}</cbc:Note>`);
+    const issue_time = xml.indexOf('<cbc:IssueTime>');
+    const note_at = xml.indexOf('<cbc:Note>');
+    const sender_at = xml.indexOf('<cac:SenderParty>');
+    expect(issue_time).toBeLessThan(note_at);
+    expect(note_at).toBeLessThan(sender_at);
+  });
+
+  it('omits cbc:Note when no note is given', () => {
+    expect(build(DIAN_EVENT_CODES.ACKNOWLEDGEMENT)).not.toContain('<cbc:Note>');
+    expect(build(DIAN_EVENT_CODES.TACIT_ACCEPTANCE, { note: '  ' })).not.toContain('<cbc:Note>');
+  });
 });

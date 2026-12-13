@@ -98,6 +98,12 @@ export class StickyHeaderComponent implements AfterViewInit {
   badgeText = input<string>('');
   badgeColor = input<StickyHeaderBadgeColor>('blue');
   /**
+   * Shows the badge below 768 px too. Off by default: the header keeps its
+   * compact phone layout unless the badge is a state the person must see
+   * there (for example «Sin guardar» or the Meta review state of an editor).
+   */
+  badgeOnMobile = input<boolean>(false);
+  /**
    * QUI-1014 — optional: renders the badge with the shared `app-badge`
    * (theme tokens, AA in light and dark, same size as the page pills) and
    * `badgeColor` is ignored. `null` keeps the legacy mini badge.

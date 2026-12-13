@@ -104,7 +104,9 @@ import {
   DianPreparedDocumentEvent,
   DianPreparedEventTransmissionResult,
   DianEventConfigurationSelection,
+  DianDocumentEventsQueryResult,
 } from './interfaces/dian-event.interface';
+import { parseDianStatusEventResponse } from './xml/dian-status-event.parser';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER,
@@ -1660,6 +1662,7 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
       software_security: this.buildSoftwareSecurity(config, event.event_number),
       environment: config.environment,
       description: event.description,
+      note: event.note,
     });
 
     // El documento de un evento es un ApplicationResponse, así que su prefijo es
@@ -1953,6 +1956,57 @@ export class DianDirectProvider implements InvoiceProviderAdapter {
         errors: [{ message }],
       };
     }
+  }
+
+  /**
+   * Reads the RADIAN events DIAN holds for an accepted document
+   * (`GetStatusEvent`, trackId = CUFE). Read-only: nothing is signed or
+   * registered, so it is safe to call on demand from a screen.
+   *
+   * Used by the platform rail (QUI-1188), where Vendix is the issuer and the
+   * reception events (030-033) are registered by the buyer, so the only way to
+   * know them is to ask DIAN. The caller runs it inside the request context of
+   * the fiscal entity that issued the document (`loadConfig`).
+   */
+  async queryDocumentEvents(
+    cufe: string,
+  ): Promise<DianDocumentEventsQueryResult> {
+    if (!cufe?.trim()) {
+      throw new Error('CUFE is required to query the DIAN events of a document');
+    }
+    const config = await this.loadConfig();
+    const ws_credentials = await this.loadWsCredentials(config);
+    const response = await this.soap_client.getStatusEvent(
+      cufe,
+      config.environment,
+      ws_credentials,
+    );
+
+    const answered =
+      typeof response.raw_response === 'string' &&
+      response.raw_response.includes('Envelope') &&
+      !response.is_soap_fault &&
+      !response.failure_class;
+    if (!answered) {
+      return {
+        success: false,
+        dian_configuration_id: config.id,
+        status_code: response.status_code ?? 'unknown',
+        message: response.status_message ?? 'La DIAN no respondió la consulta de eventos',
+        events: [],
+        response_xml: response.raw_response ?? '',
+      };
+    }
+
+    const parsed = parseDianStatusEventResponse(response.raw_response);
+    return {
+      success: true,
+      dian_configuration_id: config.id,
+      status_code: parsed.status_code,
+      message: parsed.status_description,
+      events: parsed.events,
+      response_xml: response.raw_response,
+    };
   }
 
   // ─── Private Helpers ───────────────────────────────────────

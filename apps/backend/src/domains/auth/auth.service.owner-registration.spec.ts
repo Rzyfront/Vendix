@@ -10,6 +10,7 @@ import { OnboardingService } from '../organization/onboarding/onboarding.service
 import { CustomersService } from '../store/customers/customers.service';
 import { DefaultPanelUIService } from '../../common/services/default-panel-ui.service';
 import { ConcurrentSessionsService } from './services/concurrent-sessions.service';
+import { CustomerFlowSenderService } from '../store/template-flows/customer-flow-sender.service';
 import { S3Service } from '../../common/services/s3.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
@@ -78,6 +79,11 @@ describe('AuthService - Owner Registration Flow', () => {
     sendWelcomeEmail: jest.fn(),
   };
 
+  // As a store without configuration: the default welcome goes out.
+  const mockCustomerFlows = {
+    send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }),
+  };
+
   const mockJwtService = {
     sign: jest.fn(() => 'mock-access-token'),
     verify: jest.fn(() => ({ sub: 1, organization_id: 1, store_id: null })),
@@ -143,6 +149,8 @@ describe('AuthService - Owner Registration Flow', () => {
         { provide: CustomersService, useValue: {} },
         // Pre-existing gap: AuthService also injects ConcurrentSessionsService.
         { provide: ConcurrentSessionsService, useValue: {} },
+        // The customer welcome asks its flow first; as a store without configuration.
+        { provide: CustomerFlowSenderService, useValue: mockCustomerFlows },
       ],
     }).compile();
 
@@ -349,6 +357,64 @@ describe('AuthService - Owner Registration Flow', () => {
         reminder_sent_at: null,
       });
       expect(typeof created.config.intended_plan.chosen_at).toBe('string');
+    });
+
+    it('stores the signup source on the organization with the channel derived server-side (OPS-37)', async () => {
+      const mockUser = {
+        id: 1,
+        email: validOwnerData.email,
+        first_name: 'John',
+        last_name: 'Doe',
+        email_verified: false,
+        organization_id: 1,
+        username: 'owner@test.com',
+        user_roles: [{ roles: { name: 'owner', role_permissions: [] } }],
+      };
+      mockPrismaService.organizations.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ slug: 'test-organization' });
+      mockPrismaService.users.findFirst.mockResolvedValue(null);
+      mockPrismaService.roles.findFirst.mockResolvedValue({ id: 1 });
+      mockPrismaService.organizations.create.mockResolvedValue({
+        id: 1,
+        name: 'Test Organization',
+        slug: 'test-organization',
+        email: validOwnerData.email,
+        state: 'draft',
+      });
+      mockPrismaService.users.create.mockResolvedValue(mockUser);
+      mockPrismaService.user_settings.create.mockResolvedValue({});
+      mockPrismaService.user_roles.findFirst.mockResolvedValue(null);
+      mockPrismaService.user_roles.create.mockResolvedValue({});
+      mockPrismaService.users.findUnique.mockResolvedValue(mockUser);
+      mockPrismaService.email_verification_tokens.create.mockResolvedValue({});
+      mockPrismaService.refresh_tokens.create.mockResolvedValue({});
+      mockPrismaService.login_attempts.create.mockResolvedValue({});
+      mockPrismaService.user_settings.findUnique.mockResolvedValue({
+        config: {},
+      });
+
+      await service.registerOwner(
+        {
+          ...validOwnerData,
+          signup_attribution: {
+            referrer_host: 'www.google.com',
+            landing_path: '/comparativas/software-pos-colombia',
+            // A client-sent channel is ignored: the server derives it.
+            channel: 'paid',
+          },
+        } as any,
+        clientInfo,
+      );
+
+      const data = mockPrismaService.organizations.create.mock.calls[0][0].data;
+      expect(data.signup_attribution).toMatchObject({
+        channel: 'organic_search',
+        referrer_host: 'google.com',
+        landing_path: '/comparativas/software-pos-colombia',
+        has_gclid: false,
+      });
+      expect(typeof data.signup_attribution.recorded_at).toBe('string');
     });
 
     it('drops an unknown or inactive intended plan instead of trusting the browser', async () => {
@@ -656,6 +722,46 @@ describe('AuthService - Owner Registration Flow', () => {
       await expect(service.verifyEmail(expiredToken)).rejects.toThrow(
         'Invalid or expired token',
       );
+    });
+  });
+
+  describe('sendEmailVerification · welcome of a customer (S8.7)', () => {
+    const customer = {
+      id: 7,
+      email: 'ana@cliente.co',
+      first_name: 'Ana',
+      email_verified: false,
+      organization_id: null,
+      main_store_id: null,
+    };
+
+    beforeEach(() => {
+      mockPrismaService.users.findUnique.mockResolvedValue(customer);
+      mockPrismaService.email_verification_tokens.updateMany.mockResolvedValue({});
+      mockPrismaService.email_verification_tokens.create.mockResolvedValue({});
+      mockEmailService.sendVerificationEmail.mockResolvedValue({ success: true });
+      mockEmailService.sendWelcomeEmail.mockResolvedValue({ success: true });
+    });
+
+    it('asks the flow of the store where the customer registered, not the main store', async () => {
+      const flows = mockCustomerFlows;
+      flows.send.mockResolvedValueOnce({ send_default_email: false, email: null, whatsapp: null });
+      mockPrismaService.user_roles.findFirst.mockResolvedValueOnce({ id: 1 });
+      mockPrismaService.store_users.findFirst.mockResolvedValueOnce({ store_id: 31 });
+
+      await service.sendEmailVerification(customer.id);
+
+      expect(flows.send).toHaveBeenCalledWith(expect.objectContaining({ storeId: 31, flow_key: 'account_welcome' }));
+      expect(mockEmailService.sendWelcomeEmail).not.toHaveBeenCalled();
+    });
+
+    it('if the customer role cannot be read, the verification still succeeds with the usual welcome', async () => {
+      mockPrismaService.user_roles.findFirst.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(service.sendEmailVerification(customer.id)).resolves.toBeUndefined();
+
+      expect(mockEmailService.sendVerificationEmail).toHaveBeenCalled();
+      expect(mockEmailService.sendWelcomeEmail).toHaveBeenCalledWith(customer.email, customer.first_name);
     });
   });
 

@@ -1270,6 +1270,57 @@ describe('CheckoutService - promotions and coupons', () => {
         .mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } });
     }
 
+    // Hotfix SCHED_DISABLED: a service reservation is not a scheduled order.
+    describe('reserva de servicio vs pedidos programados', () => {
+      const SLOT = { start: '2026-11-02T20:00:00.000Z', end: '2026-11-02T21:00:00.000Z' };
+      const schedDisabled = () => ({
+        preValidate: jest.fn().mockRejectedValue(new VendixHttpException(ErrorCodes.SCHED_DISABLED)),
+        createForOrder: jest.fn().mockRejectedValue(new VendixHttpException(ErrorCodes.SCHED_DISABLED)),
+      });
+      const productTypes = (rows: Array<{ id: number; product_type: string }>) => {
+        prisma.products.findMany = jest.fn(async (args: any) =>
+          rows.filter((r) => args.where.id.in.includes(r.id)),
+        );
+      };
+
+      it('carrito solo de servicios con `schedule` y pedidos programados apagados: se reserva sin SCHED_DISABLED', async () => {
+        mockStationRateProduct();
+        const { reservations } = mockBookingLinking();
+        reservations.create.mockResolvedValue({ id: 64 });
+        mockOrderCreate(36000);
+        rentalQuote.quote.mockResolvedValue({ amount: 36000, cents: 3600000, pricing_mode: 'station_rate' });
+        productTypes([{ id: STATION_SERVICE_ID, product_type: 'service' }]);
+        const scheduled = schedDisabled();
+        (service as any).scheduledOrdersService = scheduled;
+        const warn = jest.spyOn((service as any).logger, 'warn').mockImplementation(() => undefined);
+        const dto: any = { ...stationDto, schedule: SLOT };
+
+        await expect(service.checkout(dto)).resolves.toBeDefined();
+
+        expect(scheduled.preValidate).not.toHaveBeenCalled();
+        expect(scheduled.createForOrder).not.toHaveBeenCalled();
+        expect(dto.schedule).toBeUndefined();
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('service reservation'));
+      });
+
+      it('carrito de productos con `schedule` y pedidos programados apagados: sigue dando SCHED_DISABLED', async () => {
+        mockOrderCreate(10000);
+        productTypes([{ id: PRODUCT_BASE.id, product_type: 'physical' }]);
+        const scheduled = schedDisabled();
+        (service as any).scheduledOrdersService = scheduled;
+
+        await expect(
+          service.checkout({
+            payment_method_id: 7,
+            items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+            schedule: SLOT,
+          } as any),
+        ).rejects.toMatchObject({ errorCode: 'SCHED_DISABLED' });
+        expect(scheduled.preValidate).toHaveBeenCalledWith(STORE_ID, SLOT);
+        expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+    });
+
     it('H-2: a station rental is taxed with the STATION rows, never the product ones, and totals to the quote', async () => {
       mockStationRateProduct();
       const { reservations } = mockBookingLinking();
@@ -2492,8 +2543,40 @@ describe('CheckoutService - promotions and coupons', () => {
         }),
       );
       expect(options).toEqual([
-        { method_id: 1, method_name: 'Retiro en tienda', delivery_type: 'pickup' },
-        { method_id: 3, method_name: 'Domicilio propio', delivery_type: 'home_delivery' },
+        { method_id: 1, method_name: 'Retiro en tienda', delivery_type: 'pickup', requires_location: false },
+        { method_id: 3, method_name: 'Domicilio propio', delivery_type: 'home_delivery', requires_location: false },
+      ]);
+    });
+
+    it('getDeliveryOptions marca requires_location solo si algún método del tipo cobra por distancia', async () => {
+      storePrisma.shipping_methods.findMany.mockResolvedValue([
+        { id: 3, name: 'Domicilio fijo', type: 'own_fleet', distance_pricing_enabled: false },
+        { id: 4, name: 'Domicilio por km', type: 'own_fleet', distance_pricing_enabled: true },
+        { id: 5, name: 'Retiro en tienda', type: 'pickup', distance_pricing_enabled: null },
+      ]);
+
+      const options = await service.getDeliveryOptions();
+
+      expect(storePrisma.shipping_methods.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          select: expect.objectContaining({ distance_pricing_enabled: true }),
+        }),
+      );
+      expect(options).toEqual([
+        { method_id: 3, method_name: 'Domicilio fijo', delivery_type: 'home_delivery', requires_location: true },
+        { method_id: 5, method_name: 'Retiro en tienda', delivery_type: 'pickup', requires_location: false },
+      ]);
+    });
+
+    it('getDeliveryOptions no pide ubicación cuando ningún método de domicilio cobra por distancia', async () => {
+      storePrisma.shipping_methods.findMany.mockResolvedValue([
+        { id: 75, name: 'Entrega rápida local', type: 'custom', distance_pricing_enabled: false },
+      ]);
+
+      const options = await service.getDeliveryOptions();
+
+      expect(options).toEqual([
+        { method_id: 75, method_name: 'Entrega rápida local', delivery_type: 'other', requires_location: false },
       ]);
     });
 

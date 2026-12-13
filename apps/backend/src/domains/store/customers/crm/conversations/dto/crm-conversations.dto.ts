@@ -13,6 +13,13 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
+import {
+  CRM_EMAIL_ORIGINS,
+  CRM_EMAIL_STATUS_FILTERS,
+  CrmEmailOrigin,
+  CrmEmailStatusFilter,
+} from '../crm-email-filters';
+import { CALENDAR_DAY } from './crm-emails.dto';
 
 export const CRM_CONVERSATION_STATUSES = [
   'open',
@@ -45,11 +52,35 @@ export class CrmConversationsQueryDto {
   })
   assigned?: string;
 
-  /** Contact address or customer name. */
+  /**
+   * Contact address, customer name, or the subject or recipient of an email
+   * of the conversation.
+   */
   @IsOptional()
   @IsString()
   @MaxLength(100)
   q?: string;
+
+  /*
+   * QUI-1198 · Email filters (plan S1.6). Each one keeps the conversations
+   * with at least one outbound email that matches all of them together.
+   */
+  @IsOptional()
+  @IsIn(CRM_EMAIL_ORIGINS)
+  origin?: CrmEmailOrigin;
+
+  @IsOptional()
+  @IsIn(CRM_EMAIL_STATUS_FILTERS)
+  message_status?: CrmEmailStatusFilter;
+
+  /** Day of the store's timezone, `YYYY-MM-DD`. */
+  @IsOptional()
+  @Matches(CALENDAR_DAY, { message: 'date_from must be a date in YYYY-MM-DD format' })
+  date_from?: string;
+
+  @IsOptional()
+  @Matches(CALENDAR_DAY, { message: 'date_to must be a date in YYYY-MM-DD format' })
+  date_to?: string;
 
   @IsOptional()
   @Transform(toInt)

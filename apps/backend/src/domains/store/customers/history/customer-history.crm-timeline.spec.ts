@@ -60,6 +60,8 @@ function setup(segmentEvents: any[] = []) {
         channel: 'whatsapp',
         status: 'received',
         body: 'Hola, ¿tienen talla M?',
+        subject: null,
+        origin: null,
         template_name: null,
         created_at: at('2026-10-29T12:00:00Z'),
         sent_by: null,
@@ -129,6 +131,41 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
     // The inbox opens a conversation: a message points to it.
     expect(result.data[1].ref).toEqual({ kind: 'message', id: 7 });
     expect(result.meta).toEqual({ has_more: false, next_before: null });
+  });
+
+  it('a recorded email reads by its subject and carries its origin (QUI-1198)', async () => {
+    const { service, prisma } = setup();
+    prisma.crm_messages.findMany.mockResolvedValueOnce([
+      {
+        id: 52,
+        conversation_id: 8,
+        direction: 'outbound',
+        channel: 'email',
+        status: 'delivered',
+        body: 'Hola Ana, tu pedido ORD-11 fue confirmado...',
+        subject: 'Confirmamos tu pedido ORD-11',
+        origin: 'notification',
+        template_name: null,
+        created_at: at('2026-10-29T12:00:00Z'),
+        sent_by: null,
+      },
+    ]);
+    const result = await service.getCrmTimeline(CUSTOMER, {
+      types: ['message'],
+      limit: 20,
+      viewer: owner,
+    });
+
+    expect(prisma.crm_messages.findMany.mock.calls[0][0].select).toMatchObject({
+      subject: true,
+      origin: true,
+    });
+    expect(result.data[0]).toMatchObject({
+      title: 'Mensaje enviado por email',
+      summary: 'Confirmamos tu pedido ORD-11',
+      origin: 'notification',
+      ref: { kind: 'message', id: 8 },
+    });
   });
 
   it('the first page puts no created_at filter on any source', async () => {

@@ -14,6 +14,7 @@ import {
   buildCertificateItem,
   buildOnboardingItem,
   buildPlatformDigest,
+  buildResolutionExpiryItems,
   buildResolutionItems,
   colombiaDayStart,
   countBusinessDays,
@@ -31,7 +32,10 @@ function makeJob(overrides: {
   stores?: any[];
   /** Recent store rows returned for the cadence look-back. */
   recentStore?: (where: any) => any[];
-  existingPlatform?: (where: any) => boolean;
+  /** E-mails queued without a bell row (bell off, e-mail on). */
+  recentEmails?: (where: any) => any[];
+  /** Platform digests written in the cadence look-back. */
+  recentPlatform?: (where: any) => any[];
 }) {
   const prisma = {
     dian_configurations: {
@@ -47,10 +51,14 @@ function makeJob(overrides: {
     stores: {
       findMany: jest.fn(async () => overrides.stores ?? []),
     },
+    notification_deliveries: {
+      findMany: jest.fn(async ({ where }: any) => overrides.recentEmails?.(where) ?? []),
+    },
     notifications: {
-      findMany: jest.fn(async ({ where }: any) => overrides.recentStore?.(where) ?? []),
-      findFirst: jest.fn(async ({ where }: any) =>
-        overrides.existingPlatform?.(where) ? { id: 1 } : null,
+      findMany: jest.fn(async ({ where }: any) =>
+        where.scope === 'platform'
+          ? (overrides.recentPlatform?.(where) ?? [])
+          : (overrides.recentStore?.(where) ?? []),
       ),
     },
   };
@@ -134,6 +142,40 @@ describe('fiscal alert helpers', () => {
     expect(
       buildResolutionItems([r({ range_from: 5001, range_to: 6000, current_number: 0 })]),
     ).toHaveLength(0);
+  });
+
+  it('resolution expiry: the latest valid_to of the owner and type, 30/15/7 tiers, none past 30 days', () => {
+    const res = (id: number, days: number, extra: Record<string, unknown> = {}) => ({
+      id,
+      organization_id: 1,
+      store_id: 10,
+      document_type: 'sales_invoice' as const,
+      prefix: 'FE',
+      range_to: 1000,
+      current_number: 10,
+      valid_to: new Date(NOW.getTime() + days * DAY),
+      ...extra,
+    });
+    expect(buildResolutionExpiryItems([res(1, 31)], NOW)).toEqual([]);
+
+    const [item] = buildResolutionExpiryItems([res(1, 20)], NOW);
+    expect(item).toMatchObject({
+      type: 'resolution_range_low_fiscal',
+      flow_variant: 'expiring',
+      store_id: 10,
+      stage: 'tier_30',
+      urgency: 20,
+      title: 'Resolución de factura electrónica vence en 20 días',
+      data: expect.objectContaining({ days_remaining: 20, resolution_ids: [1] }),
+    });
+    expect(item.line).toContain('vence el 27/12/2026');
+    expect(buildResolutionExpiryItems([res(1, 10)], NOW)[0].stage).toBe('tier_15');
+    expect(buildResolutionExpiryItems([res(1, 1)], NOW)[0]).toMatchObject({ stage: 'tier_7', title: expect.stringContaining('en 1 día') });
+
+    // A newer resolution already loaded for the same type: nothing to warn.
+    expect(buildResolutionExpiryItems([res(1, 5), res(2, 200, { prefix: 'FE2' })], NOW)).toEqual([]);
+    // An exhausted one is told by the range alert, not by date.
+    expect(buildResolutionExpiryItems([res(1, 5, { current_number: 1000 })], NOW)).toEqual([]);
   });
 
   it('onboarding is stale only after N business days without changes', () => {
@@ -287,6 +329,63 @@ describe('FiscalAlertsJob.runOnce', () => {
     });
   });
 
+  // With the flow off nothing is written for the store, so the digest
+  // keeps its own cadence instead of repeating the fact every day.
+  it('a fact the digest already listed at this stage is not repeated the next day while the flow is off', async () => {
+    const { job, notifications, platform } = makeJob({
+      // 10 days left: stage tier_15, repeated every 8 days.
+      certConfigs: [cert({ certificate_expiry: new Date(NOW.getTime() + 10 * DAY) })],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+      recentPlatform: () => [
+        {
+          created_at: new Date(NOW.getTime() - DAY),
+          data: { items: [{ ref: 'dian_configuration:1', stage: 'tier_15' }] },
+        },
+      ],
+    });
+    notifications.createAndBroadcast.mockResolvedValue(null as never);
+
+    await job.runOnce(NOW);
+
+    expect(platform.notifyPlatform).not.toHaveBeenCalled();
+  });
+
+  it('the digest records which facts and stages it listed', async () => {
+    const { job, platform } = makeJob({
+      certConfigs: [cert()],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+    });
+    await job.runOnce(NOW);
+    expect(platform.notifyPlatform).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({ items: [{ ref: 'dian_configuration:1', stage: 'tier_7' }] }),
+      }),
+    );
+  });
+
+  // QUI-1196: the team digest follows the facts, not the store bell.
+  it('a store whose flow has no bell (silenced, or e-mail only) stays in the Vendix digest', async () => {
+    const { job, notifications, platform } = makeJob({
+      certConfigs: [cert()],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+    });
+    notifications.createAndBroadcast.mockResolvedValue(null as never);
+
+    const result = await job.runOnce(NOW);
+
+    expect(platform.notifyPlatform).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'certificate_expiry_fiscal',
+        data: expect.objectContaining({ store_ids: [10] }),
+      }),
+    );
+    expect(result).toEqual({
+      store_notifications: 0,
+      store_skipped_duplicates: 0,
+      platform_notifications: 1,
+    });
+  });
+
   it('is idempotent per day: a row written today for the same fact means nothing is written', async () => {
     const { job, prisma, notifications, platform } = makeJob({
       certConfigs: [cert()],
@@ -309,6 +408,40 @@ describe('FiscalAlertsJob.runOnce', () => {
       scope: 'store',
       store_id: 10,
       type: 'certificate_expiry_fiscal',
+      created_at: { gte: new Date('2026-12-07T05:00:00.000Z') },
+    });
+  });
+
+  // QUI-1196: con la campana apagada y el correo encendido no hay fila
+  // de campana; el correo ya encolado hoy para el mismo hecho cuenta como aviso.
+  it('bell off, e-mail on: an e-mail queued today for the same fact means nothing is written', async () => {
+    const { job, prisma, notifications } = makeJob({
+      certConfigs: [cert()],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+      recentEmails: () => [
+        {
+          created_at: new Date('2026-12-07T13:10:00Z'),
+          payload: {
+            title: 'Certificado DIAN vence en 5 días',
+            body: 'x',
+            url: null,
+            flow_key: 'certificate_expiry_fiscal',
+            data: { items: [{ ref: 'dian_configuration:1', stage: 'tier_7' }] },
+          },
+        },
+      ],
+    });
+
+    const result = await job.runOnce(NOW);
+
+    expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
+    expect(result.store_skipped_duplicates).toBe(1);
+    const emailWhere = (prisma.notification_deliveries.findMany.mock.calls[0] as any)[0].where;
+    expect(emailWhere).toEqual({
+      store_id: 10,
+      type: 'certificate_expiry_fiscal',
+      channel: 'email',
+      notification_id: null,
       created_at: { gte: new Date('2026-12-07T05:00:00.000Z') },
     });
   });
@@ -461,6 +594,66 @@ describe('FiscalAlertsJob.runOnce', () => {
       expect.stringContaining('le quedan 5 números'),
       expect.objectContaining({ route: '/admin/invoicing/resolutions' }),
     );
+  });
+
+  it('a resolution about to expire goes to the store under its own flow (variant expiring), never to the Vendix digest', async () => {
+    const { job, notifications, platform } = makeJob({
+      resolutions: [
+        {
+          id: 1,
+          organization_id: 1,
+          store_id: 10,
+          document_type: 'sales_invoice',
+          prefix: 'FE',
+          range_from: 1,
+          range_to: 1000,
+          current_number: 10,
+          valid_to: new Date(NOW.getTime() + 12 * DAY),
+        },
+      ],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+    });
+
+    await job.runOnce(NOW);
+
+    expect(notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
+    expect(notifications.createAndBroadcast).toHaveBeenCalledWith(
+      10,
+      'resolution_range_low_fiscal',
+      'Resolución de factura electrónica vence en 12 días',
+      expect.stringContaining('Solicita una nueva autorización'),
+      expect.objectContaining({
+        flow_variant: 'expiring',
+        route: '/admin/invoicing/resolutions',
+        items: [expect.objectContaining({ stage: 'tier_15', days_remaining: 12 })],
+      }),
+    );
+    expect(platform.notifyPlatform).not.toHaveBeenCalled();
+  });
+
+  it('a range running low and a date about to expire are two notices of two flows', async () => {
+    const { job, notifications } = makeJob({
+      resolutions: [
+        {
+          id: 1,
+          organization_id: 1,
+          store_id: 10,
+          document_type: 'sales_invoice',
+          prefix: 'FE',
+          range_from: 1,
+          range_to: 100,
+          current_number: 95,
+          valid_to: new Date(NOW.getTime() + 3 * DAY),
+        },
+      ],
+      stores: [{ id: 10, name: 'Tienda Uno', organization_id: 1 }],
+    });
+
+    await job.runOnce(NOW);
+
+    const calls = notifications.createAndBroadcast.mock.calls as unknown as Array<[number, string, string, string, any]>;
+    expect(calls).toHaveLength(2);
+    expect(calls.map((c) => c[4].flow_variant ?? null).sort()).toEqual(['expiring', null]);
   });
 
   it('a failing check does not stop the others', async () => {

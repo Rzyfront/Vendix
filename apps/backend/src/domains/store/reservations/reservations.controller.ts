@@ -707,6 +707,9 @@ export class ReservationsController {
     );
   }
 
+  // Registrar la llegada solo aplica a tiendas con `service` u `hospitality`:
+  // ReservationsService.checkIn/markArriving responden 403
+  // BOOKING_ARRIVAL_INDUSTRY_001 (también desde Consultas y Vexi).
   @Patch(':id/check-in')
   @Permissions('store:reservations:write')
   async checkIn(@Param('id', ParseIntPipe) id: number) {

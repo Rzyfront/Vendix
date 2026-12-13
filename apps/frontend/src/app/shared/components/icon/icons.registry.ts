@@ -213,6 +213,7 @@ import {
   Images,
   // Invoice scanner icons
   ScanLine,
+  ScanSearch,
   // Markdown editor icons
   Bold,
   Italic,
@@ -369,12 +370,22 @@ import {
   BedDouble,
   BellOff,
   Rocket,
+  // QUI-1197 · módulo Pagos (zoom del comprobante, revertir validación).
+  ZoomIn,
+  ZoomOut,
+  Undo2,
+  // QUI-1200 · contramarca en posición personalizada.
+  Move,
 } from 'lucide-angular';
 
 /**
  * Registry mapping current icon names to Lucide icons
  */
 export const ICON_REGISTRY: Record<string, LucideIconData> = {
+  // QUI-1197 · módulo Pagos.
+  'zoom-in': ZoomIn,
+  'zoom-out': ZoomOut,
+  'undo-2': Undo2,
   // Gym Suite (Ola 1) icons
   dumbbell: Dumbbell,
   'door-open': DoorOpen,
@@ -544,6 +555,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   columns: Columns3,
   'columns-2': Columns2,
   'move-vertical': MoveVertical,
+  move: Move,
   'panel-top': PanelTop,
   type: Type,
   'shield-off': ShieldOff,
@@ -665,6 +677,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
 
   // Invoice scanner icons
   'scan-line': ScanLine,
+  'scan-search': ScanSearch,
 
   // Markdown editor icons
   'bold': Bold,

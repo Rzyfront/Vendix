@@ -7,6 +7,18 @@
 // dispatch-routes/route-flow/pdf-export.service.ts.
 import * as PDFKitNs from 'pdfkit';
 import { DispatchTransporter } from '../utils/dispatch-transporter.util';
+import {
+  exactPdfLogoX,
+  measureExactPdfLogo,
+  PDF_LOGO_BESIDE_MAX_RATIO,
+  type PdfLogoPosition,
+} from '../../print-formats/lib/pdf-logo';
+import {
+  drawPdfInlineImage,
+  drawPdfWatermark,
+  PdfPrintDesign,
+  PdfPrintImage,
+} from '../../print-formats/lib/pdf-print-design';
 const PDFDocument: typeof import('pdfkit') =
   ((PDFKitNs as unknown as { default?: typeof import('pdfkit') }).default ??
     PDFKitNs) as typeof import('pdfkit');
@@ -40,6 +52,13 @@ export interface DispatchNotePdfData {
   company_phone?: string;
   company_email?: string;
   company_logo_buffer?: Buffer;
+  /**
+   * QUI-1200 D1 — ancho exacto del logo en mm (`logo.sizing: 'exact'` en la
+   * definición de impresión). Ausente: logo 60×60 como siempre.
+   */
+  company_logo_width_mm?: number;
+  /** QUI-1200 (r2 H4) — `logo.position` of an exact logo, as the HTML preview places it. */
+  company_logo_position?: PdfLogoPosition;
 
   // Dirección de salida (origen físico del despacho)
   origin_location_name?: string;
@@ -82,6 +101,14 @@ export interface DispatchNotePdfData {
 
   // Observaciones
   notes?: string;
+
+  /**
+   * QUI-1200 P8 (D11) — imágenes y contramarca de la definición de impresión
+   * (`planPdfPrintDesign`): las de «antes» bajo el encabezado, las de
+   * «después» tras las firmas, la contramarca detrás de cada página.
+   * Ausente: las mismas llamadas de dibujo de siempre.
+   */
+  print_design?: PdfPrintDesign;
 }
 
 const COP = new Intl.NumberFormat('es-CO', {
@@ -122,7 +149,11 @@ export class DispatchNotePdfBuilder {
         doc.on('end', () => resolve(Buffer.concat(chunks)));
         doc.on('error', reject);
 
+        // QUI-1200 P8 — la contramarca va primero en cada página.
+        this.installWatermark(doc, data);
+
         this.drawHeader(doc, data);
+        this.drawDesignImages(doc, data, data.print_design?.images_before);
         this.drawTitle(doc, data);
         this.hr(doc);
 
@@ -155,6 +186,8 @@ export class DispatchNotePdfBuilder {
 
         this.drawSignatures(doc, data.courier_name);
 
+        this.drawDesignImages(doc, data, data.print_design?.images_after);
+
         this.drawFooter(doc);
 
         doc.end();
@@ -162,6 +195,45 @@ export class DispatchNotePdfBuilder {
         reject(err);
       }
     });
+  }
+
+  // ─── QUI-1200 P8 · print design ─────────────────────────────────
+
+  /** Watermark first on the current page and on every page added later. */
+  private static installWatermark(doc: PDFKit.PDFDocument, data: DispatchNotePdfData): void {
+    const watermark = data.print_design?.watermark;
+    const buffer = watermark ? (watermark.buffer ?? data.company_logo_buffer) : undefined;
+    if (!watermark || !buffer) return;
+    const draw = () =>
+      drawPdfWatermark(doc, watermark, buffer, {
+        left: MARGIN,
+        top: MARGIN,
+        width: CONTENT_WIDTH,
+        height: PAGE_HEIGHT - MARGIN * 2,
+      });
+    draw();
+    doc.on('pageAdded', draw);
+  }
+
+  /** Inline images at the cursor (`store_logo` uses the logo bytes). */
+  private static drawDesignImages(
+    doc: PDFKit.PDFDocument,
+    data: DispatchNotePdfData,
+    images: PdfPrintImage[] | undefined,
+  ): void {
+    if (!images?.length) return;
+    doc.moveDown(0.5);
+    for (const image of images) {
+      const buffer = image.buffer ?? data.company_logo_buffer;
+      if (!buffer) continue;
+      drawPdfInlineImage(
+        doc,
+        image,
+        buffer,
+        { left: MARGIN, top: MARGIN, width: CONTENT_WIDTH, bottom: PAGE_HEIGHT - MARGIN },
+        { roll: false },
+      );
+    }
   }
 
   // ─── Sections ───────────────────────────────────────────────────
@@ -172,7 +244,27 @@ export class DispatchNotePdfBuilder {
   ): void {
     const header_y = MARGIN;
 
-    if (data.company_logo_buffer) {
+    const exact_logo = data.company_logo_buffer
+      ? measureExactPdfLogo(doc, data.company_logo_buffer, data.company_logo_width_mm, CONTENT_WIDTH)
+      : null;
+    // A wide exact logo leaves no room beside it, and a centred one has none
+    // at its sides: the issuer text goes below. A right logo leaves the text
+    // on its left, as the HTML preview lays it out (r2 H4).
+    const logo_position = exact_logo ? (data.company_logo_position ?? 'left') : 'left';
+    const logo_stacked =
+      !!exact_logo &&
+      (logo_position === 'center' || exact_logo.width > CONTENT_WIDTH * PDF_LOGO_BESIDE_MAX_RATIO);
+    const logo_right = !!exact_logo && !logo_stacked && logo_position === 'right';
+    if (data.company_logo_buffer && exact_logo) {
+      try {
+        doc.image(data.company_logo_buffer, exactPdfLogoX(logo_position, MARGIN, CONTENT_WIDTH, exact_logo.width, 'left'), header_y, {
+          width: exact_logo.width,
+          height: exact_logo.height,
+        });
+      } catch {
+        // If logo fails to render, skip it silently.
+      }
+    } else if (data.company_logo_buffer) {
       try {
         doc.image(data.company_logo_buffer, MARGIN, header_y, {
           width: 60,
@@ -184,32 +276,46 @@ export class DispatchNotePdfBuilder {
       }
     }
 
-    const text_x = data.company_logo_buffer ? MARGIN + 70 : MARGIN;
+    const text_x = exact_logo
+      ? logo_stacked || logo_right
+        ? MARGIN
+        : MARGIN + exact_logo.width + 10
+      : data.company_logo_buffer
+        ? MARGIN + 70
+        : MARGIN;
+    const text_y = exact_logo && logo_stacked ? header_y + exact_logo.height + 6 : header_y;
+    // Only a right logo bounds the issuer text, so it never runs under it;
+    // every other layout keeps its calls exactly as before.
+    const text_options: [] | [PDFKit.Mixins.TextOptions] =
+      logo_right && exact_logo ? [{ width: CONTENT_WIDTH - exact_logo.width - 10 }] : [];
 
     doc
       .font('Helvetica-Bold')
       .fontSize(14)
       .fillColor('#000000')
-      .text(data.company_name, text_x, header_y);
+      .text(data.company_name, text_x, text_y, ...text_options);
 
     doc
       .font('Helvetica')
       .fontSize(9)
-      .text(`NIT: ${data.company_nit}`, text_x, doc.y + 2);
+      .text(`NIT: ${data.company_nit}`, text_x, doc.y + 2, ...text_options);
 
     if (data.company_address) {
-      doc.text(data.company_address, text_x, doc.y + 1);
+      doc.text(data.company_address, text_x, doc.y + 1, ...text_options);
     }
 
     const contact_parts: string[] = [];
     if (data.company_phone) contact_parts.push(`Tel: ${data.company_phone}`);
     if (data.company_email) contact_parts.push(data.company_email);
     if (contact_parts.length > 0) {
-      doc.text(contact_parts.join('  |  '), text_x, doc.y + 1);
+      doc.text(contact_parts.join('  |  '), text_x, doc.y + 1, ...text_options);
     }
 
     // Ensure we clear the logo height before continuing.
-    if (data.company_logo_buffer) {
+    if (exact_logo) {
+      const min_y = header_y + exact_logo.height + 5;
+      if (doc.y < min_y) doc.y = min_y;
+    } else if (data.company_logo_buffer) {
       const min_y = header_y + 65;
       if (doc.y < min_y) doc.y = min_y;
     }

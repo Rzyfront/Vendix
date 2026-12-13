@@ -8,6 +8,10 @@ import { RequestContextService } from '@common/context/request-context.service';
 import type { EmailVexDesignService } from '../../../domains/store/email-vex-design/email-vex-design.service';
 import type { PlanFeatureGateService } from '../../../domains/store/subscriptions/services/plan-feature-gate.service';
 import { EMAIL_TOKEN_KEYS } from '../../../domains/store/email-vex-design/email-mjml-validator';
+import {
+  TEMPLATES_PERMISSIONS,
+  canAccessTemplatesChannel,
+} from '../../../domains/store/templates/templates-permissions.constant';
 
 export interface VexEmailDesignToolDeps {
   design: Pick<EmailVexDesignService, 'read' | 'apply' | 'discardLast'>;
@@ -16,7 +20,18 @@ export interface VexEmailDesignToolDeps {
 }
 
 const DOMAIN = 'vex_email_design';
-const PERMISSION = 'store:email_templates:write';
+/**
+ * QUI-1199 (D83): the module's canonical permission, like the print tools
+ * (D81). The registry gates with `permissionCheck` (below), so a role that
+ * only holds the old permission of this channel keeps using the tools.
+ */
+const PERMISSION = TEMPLATES_PERMISSIONS.MANAGE;
+/**
+ * Same access as the channel's own endpoints (D3): the module permission
+ * OR the old permission of this channel, never only the module one.
+ */
+const canManageChannel = (held: readonly string[]) =>
+  canAccessTemplatesChannel([...held], 'email', 'manage');
 const CONVERSATION_ARG = {
   type: 'number',
   description: 'Conversación del diseñador. El servidor la fija automáticamente al turno actual.',
@@ -102,6 +117,7 @@ export function createVexEmailDesignTools({
       version: '1',
       readOnly: true,
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description:
         'Devuelve el borrador de la plantilla de correo abierta en el diseñador (asunto y documento MJML completo) y las variables permitidas. Léelo siempre antes de vex_email_apply.',
       parameters: {
@@ -138,6 +154,7 @@ export function createVexEmailDesignTools({
       domain: DOMAIN,
       version: '1',
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description:
         'Reemplaza el borrador de la plantilla de correo por el documento MJML COMPLETO que envías (parte del que leíste con vex_email_read) y, opcionalmente, el asunto. Solo componentes MJML permitidos y variables del catálogo; el validador rechaza mj-raw, script, iframe, atributos on*, URL javascript: y variables desconocidas, y entonces NO aplica nada. Nunca guarda ni envía la plantilla: la persona aprueba el cambio en el diseñador.',
       parameters: {
@@ -192,6 +209,7 @@ export function createVexEmailDesignTools({
       domain: DOMAIN,
       version: '1',
       requiredPermissions: [PERMISSION],
+      permissionCheck: canManageChannel,
       description: 'Deshace el último cambio que aplicaste al borrador de la plantilla en esta conversación.',
       parameters: {
         type: 'object',

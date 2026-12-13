@@ -7,7 +7,7 @@ import {
   StorePrintFormatDetail,
 } from '../../../core/models/print-formats.model';
 import { StoreSettingsFacade } from '../../../core/store/store-settings/store-settings.facade';
-import { DocumentPrintService } from './document-print.service';
+import { DocumentPrintService, PRINT_IFRAME_SANDBOX } from './document-print.service';
 import { PrintGatewayClientService } from './print-gateway-client.service';
 import { MmToPxService } from './mm-to-px.service';
 import { PrintDialogDetectorService } from './print-dialog-detector.service';
@@ -15,7 +15,7 @@ import { PrintDialogDetectorService } from './print-dialog-detector.service';
 describe('DocumentPrintService Print Formats gates', () => {
   let service: DocumentPrintService;
   let gateway: jasmine.SpyObj<PrintGatewayClientService>;
-  let settings: { receipts: jasmine.Spy; pos: jasmine.Spy };
+  let settings: { receipts: jasmine.Spy; pos: jasmine.Spy; settings: jasmine.Spy };
 
   const formatDetail = (
     formatType: PrintFormatType,
@@ -64,6 +64,7 @@ describe('DocumentPrintService Print Formats gates', () => {
         print_receipt: true,
       }),
       pos: jasmine.createSpy('pos').and.returnValue({ auto_print_receipt: true }),
+      settings: jasmine.createSpy('settings').and.returnValue({ invoicing: { pos: { auto_emit: false } } }),
     };
 
     TestBed.configureTestingModule({
@@ -143,6 +144,33 @@ describe('DocumentPrintService Print Formats gates', () => {
     expect(gateway.getFormatDetail).toHaveBeenCalledTimes(1);
   });
 
+  // pos-venta-completada R5: ticket POS y FE POS son opt-in (ausente = apagado).
+  it('R5: POS ticket with paper.auto_print absent does NOT auto-print', async () => {
+    gateway.getFormatDetail.and.returnValue(of(formatDetail('pos_sale_ticket')));
+    expect(await service.canAutoPrint('pos_sale_ticket')).toBeFalse();
+  });
+
+  it('R5: POS ticket with paper.auto_print explicitly true auto-prints, regardless of auto_emit', async () => {
+    gateway.getFormatDetail.and.returnValue(of(formatDetail('pos_sale_ticket', { autoPrint: true })));
+    expect(await service.canAutoPrint('pos_sale_ticket')).toBeTrue();
+  });
+
+  it('R6.2: POS e-invoice never auto-prints with auto_emit off, even with paper.auto_print true', async () => {
+    gateway.getFormatDetail.and.returnValue(of(formatDetail('pos_electronic_invoice', { autoPrint: true })));
+    expect(await service.canAutoPrint('pos_electronic_invoice')).toBeFalse();
+  });
+
+  it('R6.2: POS e-invoice auto-prints only with auto_emit on AND paper.auto_print true', async () => {
+    settings.settings.and.returnValue({ invoicing: { pos: { auto_emit: true } } });
+    gateway.getFormatDetail.and.returnValues(
+      of(formatDetail('pos_electronic_invoice', { autoPrint: true })),
+      of(formatDetail('pos_electronic_invoice')),
+    );
+    expect(await service.canAutoPrint('pos_electronic_invoice')).toBeTrue();
+    // auto_emit ON + auto_print ausente/OFF: se emite sola pero no se imprime.
+    expect(await service.canAutoPrint('pos_electronic_invoice')).toBeFalse();
+  });
+
   it('fails closed when the current Print Format cannot be loaded', async () => {
     gateway.getFormatDetail.and.returnValue(throwError(() => new Error('offline')));
     expect(await service.canAutoPrint('dispatch_ticket')).toBeFalse();
@@ -193,6 +221,8 @@ describe('DocumentPrintService Print Formats gates', () => {
   });
 
   it('resolves fiscal routing before gating and skips rendering when its selected format is auto-disabled', async () => {
+    // Emisión automática encendida: el corte lo decide el flag del formato.
+    settings.settings.and.returnValue({ invoicing: { pos: { auto_emit: true } } });
     gateway.resolveDocument.and.returnValue(of(resolved('pos_electronic_invoice')) as any);
     gateway.getFormatDetail.and.returnValue(
       of(formatDetail('pos_electronic_invoice', { autoPrint: false })),
@@ -375,6 +405,37 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(detector.recordPrintDuration).toHaveBeenCalledTimes(1);
     });
 
+    it('a production print has no sandbox attribute, as before (r9 H7)', async () => {
+      await service.printGatewayHtml(rollHtml, 1);
+
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeFalse();
+      expect(view.print).toHaveBeenCalledTimes(1);
+    });
+
+    it('a Templates editor print runs in a sandboxed iframe without scripts (r2 H11, r9 H7)', async () => {
+      await service.printGatewayHtml(rollHtml, 1, { detectDialog: false, sandbox: true });
+
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      const tokens = (created.getAttribute('sandbox') ?? '').split(/\s+/);
+      expect(tokens).toContain('allow-same-origin');
+      expect(tokens).toContain('allow-modals');
+      expect(tokens).not.toContain('allow-scripts');
+      expect(view.print).toHaveBeenCalledTimes(1);
+    });
+
+    it('print() with sandbox: true runs sandboxed (r9 H7)', async () => {
+      await service.print({ document: 'pos_ticket', body: '<p>A</p>', sandbox: true });
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeTrue();
+    });
+
+    it('print() without sandbox keeps the plain iframe (r9 H7)', async () => {
+      await service.print({ document: 'pos_ticket', body: '<p>A</p>' });
+      const created = (window.document.createElement as jasmine.Spy).calls.mostRecent().returnValue as HTMLIFrameElement;
+      expect(created.hasAttribute('sandbox')).toBeFalse();
+    });
+
     it('prints even if the reading throws', async () => {
       spyOn(detector, 'recordPrintDuration').and.throwError('storage');
 
@@ -386,6 +447,15 @@ describe('DocumentPrintService Print Formats gates', () => {
       spyOn(detector, 'recordPrintDuration');
 
       await (service as any).sendToPrinter('<html><body>lote</body></html>', { detectDialog: false });
+
+      expect(view.print).toHaveBeenCalledTimes(1);
+      expect(detector.recordPrintDuration).not.toHaveBeenCalled();
+    });
+
+    it('does not feed the reading when the caller asks for detectDialog: false (editor prints, r3 H1)', async () => {
+      spyOn(detector, 'recordPrintDuration');
+
+      await service.printGatewayHtml(rollHtml, 1, { detectDialog: false });
 
       expect(view.print).toHaveBeenCalledTimes(1);
       expect(detector.recordPrintDuration).not.toHaveBeenCalled();
@@ -514,6 +584,62 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(sent).not.toContain('R-2');
     });
 
+    describe('sheet watermark (QUI-1200 r2 H1)', () => {
+      const layer = (src: string) =>
+        `<div class="vx-watermark-layer" aria-hidden="true" data-section-id="wm"><img class="vx-watermark" src="${src}" alt="" style="opacity: 0.1;" /></div>`;
+      const sheet = (label: string, src: string | null) =>
+        `<html><head><style>@media print { .vx-watermark-layer { position: fixed; } }</style></head>` +
+        `<body><div class="print-container is-sheet">${src ? layer(src) : ''}<p>${label}</p></div></body></html>`;
+      const fixedLayers = (html: string) =>
+        (html.match(/<div class="vx-watermark-layer" aria-hidden/g) ?? []).length;
+      const localLayers = (html: string) =>
+        (html.match(/<div class="vx-watermark-layer" style="position: absolute;"/g) ?? []).length;
+
+      it('keeps ONE fixed layer for a batch of 3 documents with the same watermark', async () => {
+        gateway.renderDocument.and.callFake(((_f: PrintFormatType, id: number | string) =>
+          of({ html: sheet(`R-${id}`, 'wm.png'), copies: 1 } as any)) as any);
+
+        await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3] });
+
+        const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+        expect(fixedLayers(sent)).toBe(1);
+        expect(localLayers(sent)).toBe(0);
+        expect(sent.indexOf('vx-watermark-layer')).toBeLessThan(sent.indexOf('R-1'));
+        expect(sent).toContain('R-3');
+      });
+
+      it('keeps ONE fixed layer for 2 copies of a sheet document', async () => {
+        await service.printGatewayHtml(sheet('Factura', 'wm.png'), 2);
+
+        const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+        expect(sent.match(/<p>Factura<\/p>/g)?.length).toBe(2);
+        expect(fixedLayers(sent)).toBe(1);
+      });
+
+      it('leaves no fixed layer when the documents carry different watermarks or none', async () => {
+        const srcs: Record<number, string | null> = { 1: 'a.png', 2: 'b.png', 3: null };
+        gateway.renderDocument.and.callFake(((_f: PrintFormatType, id: number) =>
+          of({ html: sheet(`R-${id}`, srcs[id]), copies: 1 } as any)) as any);
+
+        await service.printGatewayBatch({ formatType: 'dispatch_note', documentIds: [1, 2, 3] });
+
+        const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+        expect(fixedLayers(sent)).toBe(0);
+        expect(localLayers(sent)).toBe(2);
+        expect(sent.indexOf('a.png')).toBeLessThan(sent.indexOf('R-1'));
+        expect(sent.indexOf('b.png')).toBeGreaterThan(sent.indexOf('R-1'));
+        expect(sent.indexOf('b.png')).toBeLessThan(sent.indexOf('R-2'));
+      });
+
+      it('leaves each roll ticket copy with its own (absolute) layer', async () => {
+        const roll = sheet('Ticket', 'wm.png').replace('is-sheet', 'is-roll');
+        await service.printGatewayHtml(roll, 2);
+
+        const sent = (service as any).sendToPrinter.calls.mostRecent().args[0] as string;
+        expect(fixedLayers(sent)).toBe(2);
+      });
+    });
+
     it('aborts the whole batch when the format is inactive (403)', async () => {
       gateway.renderDocument.and.returnValue(
         throwError(() => new HttpErrorResponse({ status: 403 })),
@@ -527,5 +653,37 @@ describe('DocumentPrintService Print Formats gates', () => {
       expect(result).toBeNull();
       expect((service as any).sendToPrinter).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * QUI-1199 r8 H18 · The sandbox of the print iframe, in the real browser of the
+ * test run: print() still starts (`beforeprint`), and the parent can still read
+ * the document. Without `allow-modals` the browser ignores print().
+ */
+describe('print iframe sandbox in a real browser', () => {
+  async function printWith(sandbox: string): Promise<{ started: boolean; readable: boolean }> {
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('sandbox', sandbox);
+    document.body.appendChild(iframe);
+    const doc = iframe.contentDocument!;
+    doc.open();
+    doc.write('<html><body><p>Ticket de venta</p></body></html>');
+    doc.close();
+    let started = false;
+    iframe.contentWindow!.addEventListener('beforeprint', () => (started = true));
+    iframe.contentWindow!.print();
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    const readable = iframe.contentDocument?.body?.textContent === 'Ticket de venta';
+    iframe.remove();
+    return { started, readable };
+  }
+
+  it('lets print() start and the parent read the document', async () => {
+    expect(await printWith(PRINT_IFRAME_SANDBOX)).toEqual({ started: true, readable: true });
+  });
+
+  it('without allow-modals the browser ignores print() (why the keyword is there)', async () => {
+    expect((await printWith('allow-same-origin')).started).toBeFalse();
   });
 });

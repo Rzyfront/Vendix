@@ -1,4 +1,7 @@
 import { NOT_ANNEXED_REPLACEMENT_WHERE } from '../../dispatch-notes/utils/return-replacement.util';
+import { assertNoLiveDepositAdvance as assertNoLiveDepositAdvanceOf, hasLiveDepositAdvance } from './utils/deposit-advance-guard.util';
+import { ORDER_ITEM_CANCELLED_EVENT, OrderItemCancelledEvent } from './order-item-cancelled.event';
+import { isDepositAdvancePayment } from '../../service-deposits/deposit-advance-payment.util';
 import {
   PRODUCTION_SALE_CANCELLED_EVENT,
   requestProductionSaleSync,
@@ -454,6 +457,23 @@ const UNLINKED_SALE_NOTES_PREFIX = 'Desvinculado del pago #';
 @Injectable()
 export class OrderFlowService {
   private readonly logger = new Logger(OrderFlowService.name);
+
+  /**
+   * D9 (QUI-1192): post-commit signal that a line of this order was cancelled,
+   * so the screens showing the account (station attention) follow it live.
+   * Never fails the already-committed cancellation.
+   */
+  private announceItemCancelled(event: OrderItemCancelledEvent): void {
+    try {
+      this.eventEmitter?.emit?.(ORDER_ITEM_CANCELLED_EVENT, event);
+    } catch (error) {
+      this.logger.warn(
+        `order.item_cancelled notice failed for order #${event.order_id}: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  }
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -4019,9 +4039,30 @@ export class OrderFlowService {
     }
   }
 
-  async confirmPayment(orderId: number, opts?: { source?: OrderEventSource }) {
+  /**
+   * Confirma el pago pendiente de una orden.
+   *
+   * QUI-1197 (módulo Pagos): `paymentId` confirma ESE pago exacto (debe estar
+   * `pending` en esta orden; si no, `PAYVAL_PAYMENT_NOT_PENDING`) y
+   * `manualValidation` permite confirmar un pago de confirmación manual
+   * (transferencia con comprobante) que una persona con
+   * `store:payments:validate` ya verificó. Sin estas opciones el
+   * comportamiento es el de siempre. El resto del flujo (historial, cupón,
+   * saldo, `payment.received` → contabilidad/cartera/notificaciones, venta
+   * POS, `order.status_changed`) es el mismo para todos los llamadores.
+   */
+  async confirmPayment(
+    orderId: number,
+    opts?: { source?: OrderEventSource; paymentId?: number; manualValidation?: boolean },
+  ) {
     const initial = await this.getOrder(orderId);
     assertNoActiveFinancialSplit(initial);
+    // QUI-1197: validar una transferencia desde Pagos es cobrar como en
+    // «Registrar pago»: mismo gate único de caja (con el switch activo, quien
+    // valida debe tener SU sesión abierta), antes de cualquier claim.
+    if (opts?.manualValidation) {
+      await this.sessionsService.assertSessionForSales(RequestContextService.getUserId());
+    }
     const afterCommit: Array<() => Promise<void>> = [];
     const result = await this.prisma.$transaction(async (tx) => {
       await lockOrderLifecycle(tx, orderId, initial.store_id);
@@ -4034,7 +4075,33 @@ export class OrderFlowService {
           confirmedPaymentId: null as number | null,
         };
       }
-      const pendingPayment = order.payments.find((p) => p.state === 'pending');
+      const pendingPayment = opts?.paymentId != null
+        ? order.payments.find((p) => p.id === opts.paymentId && p.state === 'pending')
+        : order.payments.find((p) => p.state === 'pending');
+      if (opts?.paymentId != null && !pendingPayment) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      // QUI-1197 (revisión ronda 3, P3-1/P3-3): validar desde Pagos re-chequea
+      // BAJO el bloqueo de la orden lo que Pagos verificó antes de llamar:
+      // - la transferencia salda la orden y no hay otro pago manual por
+      //   confirmar (pudo aparecer entre el chequeo y este commit);
+      // - el pago no fue rechazado desde su último comprobante (un rechazo
+      //   concurrente toma el mismo bloqueo y deja `payment_rejected`).
+      if (opts?.manualValidation && pendingPayment) {
+        const otherManualPending = order.payments.some(
+          (payment) => payment.id !== pendingPayment.id && isManualConfirmationPending(payment),
+        );
+        const unpaid = getUnpaidBalanceForFinish(order);
+        if (otherManualPending || Number(pendingPayment.amount) < unpaid - 0.01) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PARTIAL_PAYMENT, undefined, {
+            remaining_balance: Math.round(unpaid * 100) / 100,
+            payment_amount: Number(pendingPayment.amount),
+          });
+        }
+        if (await this.rejectedSinceLastReceipt(tx, orderId, pendingPayment)) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+        }
+      }
       if (order.payments.some((payment) =>
         payment.state === 'pending' &&
         payment.store_payment_method?.system_payment_method?.processing_mode === 'ON_DELIVERY',
@@ -4062,6 +4129,7 @@ export class OrderFlowService {
       // Después de los guards de ON_DELIVERY/digital: no cambia su precedencia.
       if (
         opts?.source !== 'webhook' &&
+        !opts?.manualValidation &&
         order.payments.some((payment) => isManualConfirmationPending(payment))
       ) {
         throw new VendixHttpException(ErrorCodes.ORD_MANUAL_PAYMENT_REQUIRES_REGISTER_001);
@@ -4084,10 +4152,15 @@ export class OrderFlowService {
         }
       }
       if (pendingPayment) {
-        await tx.payments.updateMany({
+        const flipped = await tx.payments.updateMany({
           where: { id: pendingPayment.id, state: 'pending' },
           data: { state: 'succeeded', paid_at: new Date(), updated_at: new Date() },
         });
+        // QUI-1197: con un pago explícito, perder la carrera (otro request ya
+        // lo confirmó o anuló) aborta la transacción en vez de seguir.
+        if (opts?.paymentId != null && flipped.count !== 1) {
+          throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+        }
         await this.orderHistoryService?.record(tx, {
           orderId,
           storeId: order.store_id,
@@ -4360,6 +4433,82 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1197: ¿el pago ya fue rechazado desde Pagos después de su último
+   * comprobante? Se llama bajo `lockOrderLifecycle`, el mismo bloqueo que
+   * toman validar y rechazar, así que ve el rechazo de una carrera.
+   */
+  private async rejectedSinceLastReceipt(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    payment: { id: number; receipt_uploaded_at?: Date | null },
+  ): Promise<boolean> {
+    const lastRejection = await tx.order_events.findFirst({
+      where: { order_id: orderId, payment_id: payment.id, event_type: 'payment_rejected' },
+      orderBy: { created_at: 'desc' },
+      select: { created_at: true },
+    });
+    if (!lastRejection) return false;
+    const receiptAt = payment.receipt_uploaded_at ?? null;
+    return !receiptAt || new Date(receiptAt).getTime() <= new Date(lastRejection.created_at).getTime();
+  }
+
+  /**
+   * QUI-1197 (módulo Pagos) — rechaza el comprobante de un pago manual
+   * pendiente de una orden en `pending_payment`.
+   *
+   * El pago NO cambia (sigue `pending`: el cliente puede subir otro
+   * comprobante) y la orden sigue en `pending_payment`. El stock no se toca
+   * (regla vigente: queda reservado hasta que el job de pagos vencidos lo
+   * libere). Deja `payment_rejected` en el historial de la orden y, tras el
+   * commit, emite `payment.rejected` para avisar al cliente.
+   */
+  async rejectManualPayment(orderId: number, paymentId: number, reason: string) {
+    const initial = await this.getOrder(orderId);
+    const afterCommit: Array<() => void> = [];
+    const result = await this.prisma.$transaction(async (tx) => {
+      await lockOrderLifecycle(tx, orderId, initial.store_id);
+      const order = await this.getOrder(orderId, tx);
+      if (order.state !== 'pending_payment') {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_ORDER_NOT_PENDING_PAYMENT);
+      }
+      const payment = order.payments.find((p) => p.id === paymentId);
+      if (!payment || !isManualConfirmationPending(payment)) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      // Revisión ronda 4 (P2-2): un segundo rechazo concurrente (doble clic,
+      // dos personas) toma este mismo bloqueo y ve el primero: un solo
+      // `payment_rejected` y un solo aviso al cliente por comprobante.
+      if (await this.rejectedSinceLastReceipt(tx, orderId, payment)) {
+        throw new VendixHttpException(ErrorCodes.PAYVAL_PAYMENT_NOT_PENDING);
+      }
+      await this.orderHistoryService?.record(tx, {
+        orderId,
+        storeId: order.store_id,
+        organizationId: order.stores?.organization_id,
+        type: 'payment_rejected',
+        paymentId: payment.id,
+        amount: payment.amount.toString(),
+        payload: { reason },
+        source: 'http',
+      });
+      afterCommit.push(() =>
+        this.eventEmitter.emit('payment.rejected', {
+          store_id: order.store_id,
+          organization_id: order.stores?.organization_id,
+          order_id: orderId,
+          order_number: order.order_number,
+          payment_id: payment.id,
+          amount: Number(payment.amount),
+          reason,
+        }),
+      );
+      return { order_id: orderId, payment_id: payment.id, order_state: order.state };
+    });
+    for (const emit of afterCommit) emit();
+    return result;
+  }
+
+  /**
    * Cancel payment of an order.
    * - `pending_payment`/`processing` -> `created`. Owner rule: «cancelar el
    *   pago» corrects a wrongly registered payment method so it can be
@@ -4428,6 +4577,15 @@ export class OrderFlowService {
     // Cheap read-side guards before taking the lifecycle lock; re-checked
     // again inside the transaction against the freshly-locked row. Same
     // pair for every cancelable state (`canCancelPayment` mirrors it).
+    // QUI-1194: a live deposit advance is released from its booking or attention, never voided as a payment.
+    // Runs BEFORE the generic reversal check (which also flags advances) so the specific message is the one shown.
+    await assertNoLiveDepositAdvanceOf(
+      this.prisma,
+      orderId,
+      undefined,
+      (order.payments ?? []) as Array<{ id: number; state?: string | null; transaction_id?: string | null }>,
+      { includeRecognized: true },
+    );
     if (hasNonDirectSettledPayment(order.payments)) {
       throw new VendixHttpException(
         ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
@@ -5048,6 +5206,11 @@ export class OrderFlowService {
       hasPendingKitchen,
       isKitchenOrder,
       hasOrderItems: (order.order_items ?? []).length > 0,
+      // Only the refund predicate reads it: resolved for the refundable states alone.
+      hasLiveDepositAdvance:
+        state === 'delivered' || state === 'finished'
+          ? await hasLiveDepositAdvance(this.prisma, orderId, order.payments ?? [])
+          : undefined,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 
@@ -5726,6 +5889,30 @@ export class OrderFlowService {
       const stockEvents: Array<() => void> = [];
 
       await this.prisma.$transaction(async (tx) => {
+        // QUI-1192 (review r8): the delivery serializes with the order
+        // lifecycle (cancel, a station voiding its account) on the same row
+        // lock; under it the order must still accept deliveries and the line
+        // must still be live, so a void that won the race is never followed
+        // by a delivery stamp and a void that lost it sees the delivery.
+        // Lock order: order → payments (`lockOrderLifecycle`) → stock
+        // (`commitOrderLines` below), the same as cancel and fire.
+        const locked = await lockOrderLifecycle(tx, orderId, order.store_id);
+        if (!canDeliverItem({ order_state: locked.state, delivered_at: null, item_type: null }).enabled) {
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `No se puede marcar como entregado un ítem de una orden en estado '${locked.state}'.`,
+          );
+        }
+        const live = await tx.order_items.findFirst({
+          where: { id: orderItemId, order_id: orderId },
+          select: { cancelled_at: true },
+        });
+        if (!live || live.cancelled_at) {
+          throw new VendixHttpException(
+            ErrorCodes.ORDER_ITEM_NOT_DELIVERABLE,
+            `"${item.product_name}" se canceló; ya no se puede entregar.`,
+          );
+        }
         const policy = await this.stockValidator?.resolveInventoryPolicy(
           (order as any).store_id,
           tx,
@@ -6381,6 +6568,8 @@ export class OrderFlowService {
     //     dejar entregados todos los ítems activos → la orden pasa a
     //     `delivered` (solo desde `processing`, nunca a domicilio).
     await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+    // D9 (QUI-1192): post-commit signal for the screens that show this account (station attention).
+    this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
 
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
@@ -7261,6 +7450,8 @@ export class OrderFlowService {
     this.logger.log(
       `Order item delivery reversed: order=${orderId} item=${orderItemId} destination=${destination}`,
     );
+    // D9 (QUI-1192): post-commit signal for the screens that show this account (station attention).
+    this.announceItemCancelled({ store_id: order.store_id, order_id: orderId, order_item_id: orderItemId });
 
     return this.getOrder(orderId);
   }
@@ -8138,32 +8329,13 @@ export class OrderFlowService {
    */
   /**
    * Paquete estaciones (P2-1): the consumable deposit of a booking or an attention is a payment of its order
-   * (`RSV-<id>-ADVANCE-n` / `SVC-<id>-ADVANCE-n`, no payment method). While it is not recognized it still
-   * belongs to the deposit ledger: cancelling the order from Órdenes would turn it into an "unknown method"
-   * refund and the deposit could be returned twice. Those orders are cancelled from the booking or the
+   * (`RSV-<id>-ADVANCE-n` / `SVC-<id>-ADVANCE-n`; QUI-1194: they carry the deposit's payment method and bank
+   * account). While it is not recognized it still belongs to the deposit ledger: cancelling or refunding the
+   * order from Órdenes would return that money through the method of the payment and again from the deposit. Those orders are cancelled from the booking or the
    * attention, where the deposit decision is taken. Only the Órdenes endpoint calls this guard.
    */
   async assertNoLiveDepositAdvance(orderId: number): Promise<void> {
-    const advances = await this.prisma.payments.findMany({
-      where: { order_id: orderId, state: 'succeeded', transaction_id: { contains: '-ADVANCE-' } },
-      select: { id: true, transaction_id: true },
-    });
-    const ids = advances
-      .filter((payment) => /^(SVC|RSV)-\d+-ADVANCE-\d+$/.test(payment.transaction_id ?? ''))
-      .map((payment) => payment.id);
-    if (ids.length === 0) return;
-    const recognized = await this.prisma.service_deposits.findMany({
-      where: { payment_id: { in: ids }, kind: 'applied' },
-      select: { payment_id: true },
-    });
-    const done = new Set(recognized.map((row) => row.payment_id));
-    const live = ids.filter((id) => !done.has(id));
-    if (live.length === 0) return;
-    throw new VendixHttpException(
-      ErrorCodes.ORD_CANCEL_PAYMENT_REVERSAL_REQUIRED_001,
-      'La orden tiene el anticipo de una reserva o de una atención: cancélala desde la reserva (Agenda) o desde la atención (Estaciones) para decidir qué pasa con el anticipo.',
-      { payment_ids: live },
-    );
+    await assertNoLiveDepositAdvanceOf(this.prisma, orderId);
   }
 
   async cancelOrder(
@@ -8293,6 +8465,7 @@ export class OrderFlowService {
         .filter(
           (payment) =>
             payment.state === 'succeeded' &&
+            !isDepositAdvancePayment(payment.transaction_id) &&
             (CASH_METHOD_ENUM_VALUES as readonly string[]).includes(
               payment.store_payment_method?.system_payment_method?.type ?? '',
             ),
@@ -9065,15 +9238,18 @@ export class OrderFlowService {
       return null;
     }
 
-    const cashPayments = await client.payments.findMany({
+    let cashPayments = await client.payments.findMany({
       where: {
         id: { in: succeededIds },
         store_payment_method: {
           system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
         },
       },
-      select: { id: true, amount: true, withheld_amount: true },
+      select: { id: true, amount: true, withheld_amount: true, transaction_id: true },
     });
+    // QUI-1194: a deposit advance carries the deposit's method but its money lives in the deposit ledger (the desk
+    // cash movement has no order/payment id): it is never an in-drawer cash leg, exactly as before it had a method.
+    cashPayments = cashPayments.filter((p) => !isDepositAdvancePayment(p.transaction_id));
     if (cashPayments.length === 0) {
       return null;
     }
@@ -9130,26 +9306,44 @@ export class OrderFlowService {
     const rows = await tx.payments.findMany({
       where: {
         id: { in: receivedIds },
-        NOT: {
-          store_payment_method: {
-            system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
+        OR: [
+          {
+            NOT: {
+              store_payment_method: {
+                system_payment_method: { type: { in: CASH_METHOD_ENUM_VALUES } },
+              },
+            },
           },
-        },
+          // QUI-1194: deposit advances are non-cash legs whatever method they carry.
+          { transaction_id: { contains: '-ADVANCE-' } },
+        ],
       },
       select: {
         id: true,
         amount: true,
         withheld_amount: true,
+        transaction_id: true,
         store_payment_method: {
           select: { system_payment_method: { select: { type: true } } },
         },
       },
     });
-    return rows.map((row) => ({
+    return rows
+      .filter(
+        (row) =>
+          isDepositAdvancePayment(row.transaction_id) ||
+          !(CASH_METHOD_ENUM_VALUES as readonly string[]).includes(
+            row.store_payment_method?.system_payment_method?.type ?? '',
+          ),
+      )
+      .map((row) => ({
       payment_id: row.id,
       amount: new Prisma.Decimal(row.amount as any),
       withheld_amount: paymentWithheldDecimal(row),
-      method_type: row.store_payment_method?.system_payment_method?.type ?? null,
+      // A deposit advance reads as method-less (as before it carried the deposit's method).
+      method_type: isDepositAdvancePayment(row.transaction_id)
+        ? null
+        : (row.store_payment_method?.system_payment_method?.type ?? null),
     }));
   }
 
@@ -10176,6 +10370,16 @@ export class OrderFlowService {
       remaining_balance: newRemainingBalance,
       is_fully_paid: newRemainingBalance <= 0.01,
     });
+    if (newRemainingBalance <= 0.01) {
+      // The credit is paid in full: staff notice and customer message.
+      this.eventEmitter.emit('credit.completed', {
+        store_id: order.store_id,
+        credit_id: orderId,
+        credit_number: order.order_number,
+        customer_id: order.customer_id,
+        order_id: orderId,
+      });
+    }
 
     // Emit for accounting auto-entry (installment payment)
     this.eventEmitter.emit('installment_payment.received', {

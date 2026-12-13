@@ -1,6 +1,8 @@
 import { TestBed } from '@angular/core/testing';
 
 import { PrintFormatDefinition } from '../../../../../../../core/models/print-formats.model';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { DocumentPrintService } from '../../../../../../../shared/services/print/document-print.service';
 import { PrintPaperPanelComponent } from '../../components/print-properties-panel/paper-panel.component';
 import { PrintLogoPanelComponent } from '../../components/print-properties-panel/logo-panel.component';
 import { PrintCompanyPanelComponent } from '../../components/print-properties-panel/company-panel.component';
@@ -80,6 +82,10 @@ describe('print-formats naming contract — snake_case only [print-editor-dsk de
         PrintCompanyPanelComponent,
         PrintStylesPanelComponent,
       ],
+      providers: [
+        { provide: DocumentPrintService, useValue: {} },
+        { provide: CurrencyFormatService, useValue: { currencyCode: () => 'COP' } },
+      ],
     });
   });
 
@@ -121,7 +127,7 @@ describe('print-formats naming contract — snake_case only [print-editor-dsk de
     paperFixture.componentRef.setInput('definition', definition);
     paperFixture.componentInstance.setMargin('bottom', 6);
     paperFixture.componentRef.setInput('definition', definition);
-    paperFixture.componentInstance.setMargin('left', 4);
+    paperFixture.componentInstance.setMargin('left', 7);
 
     expect(definition.paper.format).toBe('custom');
     expect(definition.paper.width_mm).toBe(120);
@@ -129,10 +135,10 @@ describe('print-formats naming contract — snake_case only [print-editor-dsk de
     expect(definition.paper.margin_top_mm).toBe(12);
     expect(definition.paper.margin_right_mm).toBe(8);
     expect(definition.paper.margin_bottom_mm).toBe(6);
-    expect(definition.paper.margin_left_mm).toBe(4);
+    expect(definition.paper.margin_left_mm).toBe(7);
     // setMargin() must touch ONLY the side it received — margin_mm stays
-    // whatever setFormat()/resetMargins() last set it to (2, from the seed).
-    expect(definition.paper.margin_mm).toBe(2);
+    // whatever setFormat()/resetMargins() last left it: setFormat('custom') clears it.
+    expect(definition.paper.margin_mm).toBeUndefined();
 
     // ── 2. Logo panel: custom size + URL. ───────────────────────────────
     const logoFixture = TestBed.createComponent(PrintLogoPanelComponent);

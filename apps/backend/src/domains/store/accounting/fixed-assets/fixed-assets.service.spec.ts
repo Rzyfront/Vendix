@@ -38,7 +38,12 @@ describe('FixedAssetsService — activos de la organización', () => {
     return {
       prisma,
       emitter,
-      service: new FixedAssetsService(prisma, {} as any, emitter as any),
+      service: new FixedAssetsService(
+        prisma,
+        {} as any,
+        emitter as any,
+        { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
+      ),
     };
   };
   const asStore = <T>(fn: () => Promise<T>) =>
@@ -208,6 +213,7 @@ describe('FixedAssetsService — activos de la organización', () => {
           prisma,
           calculator as any,
           emitter as any,
+          { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
         ),
       };
     };
@@ -495,6 +501,7 @@ describe('FixedAssetsService.runMonthlyDepreciation · FQ6', () => {
       prisma,
       new DepreciationCalculatorService(),
       events as any,
+      { getFiscalScope: jest.fn().mockResolvedValue('STORE') } as any,
     );
     const run = (month: number) =>
       RequestContextService.run(ctx, () =>

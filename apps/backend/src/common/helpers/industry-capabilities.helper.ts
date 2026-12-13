@@ -166,3 +166,17 @@ export function storeSupportsLodging(
     ),
   );
 }
+
+/**
+ * Staff arrival of a booking (check-in / mark-arriving): the attention queue of
+ * service stores and the hotel check-in. OR of `storeSupportsServiceStations`
+ * (`service`) and `storeSupportsLodging` (`hospitality`). Mirrors the agenda UI
+ * `industryAllowsArrival` in
+ * `apps/frontend/src/app/private/modules/store/reservations/utils/booking-industry-actions.util.ts`;
+ * keep both on the same industries.
+ */
+export function storeSupportsBookingArrival(
+  industries: industry_enum[] | string[] | null | undefined,
+): boolean {
+  return storeSupportsServiceStations(industries) || storeSupportsLodging(industries);
+}

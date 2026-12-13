@@ -109,7 +109,7 @@
           {{ alert.body }}
         </p>
         <div class="flex gap-2 mt-3">
-          @if (alert.action.kind === 'emit-invoice') {
+          @if (alert.action.kind === 'emit-invoice' && canWriteInvoices()) {
             <button
               type="button"
               class="px-3 py-1.5 text-xs font-semibold rounded-md bg-primary text-white"
@@ -117,6 +117,11 @@
             >
               {{ alert.action.label }}
             </button>
+          } @else if (alert.action.kind === 'emit-invoice') {
+            <p class="text-xs text-text-secondary" data-testid="fiscal-alert-emit-no-permission">
+              Tu rol no tiene permiso para emitir facturas. Pídele al
+              administrador que la emita.
+            </p>
           } @else if (alert.action.kind === 'open-refund') {
             <button
               type="button"
@@ -3647,8 +3652,9 @@
                     <p class="text-[10px] text-gray-400 mt-1">
                       {{ formatDate(payment.created_at) }}
                     </p>
-                    @if ($any(payment).receipt_s3_key) {
-                      <div class="mt-2">
+                    @if ($any(payment).receipt_s3_key || canUploadPaymentReceipt(payment)) {
+                      <div class="mt-2 space-y-2">
+                      @if ($any(payment).receipt_s3_key) {
                         <app-button
                           variant="outline"
                           size="xsm"
@@ -3668,6 +3674,15 @@
                               : "Ver comprobante"
                           }}
                         </app-button>
+                      }
+                      <!-- QUI-1197: subir (archivo o cámara) o reemplazar el comprobante -->
+                      @if (canUploadPaymentReceipt(payment)) {
+                        <app-payment-receipt-upload
+                          [target]="{ kind: 'order', orderId: payment.order_id, paymentId: payment.id }"
+                          [hasReceipt]="!!$any(payment).receipt_s3_key"
+                          (uploaded)="onPaymentReceiptUploaded()"
+                        />
+                      }
                       </div>
                     }
                   </div>
@@ -3794,21 +3809,13 @@
       customClasses="receipt-preview-modal"
     >
       @if (paymentReceiptPreview(); as receipt) {
-        <div class="payment-receipt-preview-shell">
-          @if (receipt.kind === "image") {
-            <img
-              [src]="receipt.url"
-              alt="Comprobante de pago adjunto"
-              class="payment-receipt-image"
-            />
-          } @else {
-            <iframe
-              [src]="receipt.safeUrl"
-              title="Comprobante de pago adjunto"
-              class="payment-receipt-frame"
-            ></iframe>
-          }
-        </div>
+        <!-- QUI-1197: mismo visor que Pagos (zoom, PDF, HEIC, Descargar) -->
+        <app-receipt-viewer
+          [url]="receipt.url"
+          [downloadUrl]="receipt.downloadUrl"
+          [contentType]="receipt.contentType"
+          alt="Comprobante de pago adjunto"
+        />
       } @else {
         <div class="payment-receipt-empty">
           <app-icon name="file-text" size="28"></app-icon>

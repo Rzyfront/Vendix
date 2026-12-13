@@ -138,6 +138,14 @@ export interface RegisteredTool {
    * backend does not boot with an open tool.
    */
   requiredPermissions?: string[];
+  /**
+   * Replaces the "every listed permission is held" rule when a tool is open to
+   * more than one equivalent set (e.g. a permission of the new module OR the
+   * old permission of its channel). `requiredPermissions` stays the canonical
+   * set (catalog, denied-area hints); the registry decides with this check
+   * everywhere it gates the tool (offer, preview and execution).
+   */
+  permissionCheck?: (held: readonly string[]) => boolean;
   access?: 'public';
   /** Written reason a public tool needs no permission. Required with `access`. */
   accessReason?: string;

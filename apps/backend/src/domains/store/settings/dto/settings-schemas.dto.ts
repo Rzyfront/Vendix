@@ -309,6 +309,18 @@ export class NotificationsSettingsDto {
   ap_due_soon_days?: number;
 
   /**
+   * Días antes del vencimiento de una membresía en que llega "Membresía por
+   * vencer" (QUI-1196, default 3). Lo lee `MembershipExpiryNotifierJob` por
+   * tienda; el rango es el del parámetro del aviso en el catálogo.
+   */
+  @ApiProperty({ example: 3, required: false, minimum: 1, maximum: 30 })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  @Max(30)
+  membership_expiring_days?: number;
+
+  /**
    * Minutos antes del vencimiento de una tarea CRM en que se avisa "Tarea por
    * vencer" al responsable y a los apoyos (D2: 60).
    */
@@ -854,6 +866,23 @@ export class PrintDocumentConfigDto implements PrintDocumentConfig {
   @Min(0)
   @Max(50)
   margin_mm?: number;
+
+  // QUI-1199 (E-P15): el frontend lee y tipa este campo
+  // (`document-print.service.ts` → `resolvePrintGeometry`) pero el DTO no lo
+  // declaraba y el `ValidationPipe` (`forbidNonWhitelisted`) rechazaba guardar
+  // las preferencias que lo incluían. Rango del cabezal de rollo: 58 mm → 42..54,
+  // 80 mm → 64..76 (el kernel lo acota a [papel-16, papel-4]).
+  @ApiProperty({
+    example: 72,
+    required: false,
+    description:
+      'Ancho imprimible del cabezal en mm (solo rollo). Si falta se usa el del papel (80 → 72, 58 → 48).',
+  })
+  @IsOptional()
+  @IsNumber({ allowNaN: false, allowInfinity: false })
+  @Min(42)
+  @Max(76)
+  printable_width_mm?: number;
 
   @ApiProperty({
     example: 1,
@@ -2600,6 +2629,19 @@ export class CreditRemindersSettingsDto {
   @ValidateNested({ each: true })
   @Type(() => CreditReminderRuleDto)
   reminders?: CreditReminderRuleDto[];
+}
+
+/** Espejo de `store_settings.settings.crm` (Bandeja de clientes, QUI-1198). */
+export class CrmSettingsDto {
+  @ApiProperty({
+    example: false,
+    required: false,
+    description:
+      'Las respuestas de tus clientes a los correos de la tienda llegan a la Bandeja en lugar de tu correo. Apagado por defecto.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  email_replies_to_inbox?: boolean;
 }
 
 /** Espejo de `store_settings.settings.product_options`. */

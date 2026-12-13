@@ -315,6 +315,19 @@ describe('TemplateTokenResolver · extended catalog (QUI-1131)', () => {
     expect(money(closed.balance_due)).toMatch(/0/);
   });
 
+  it('D93 · assertOrderOfStore: an order of the store passes, any other is a 404 ORD_FIND_001', async () => {
+    const found = build({ orders: { findFirst: jest.fn().mockResolvedValue({ id: 8 }) } });
+    await expect(found.resolver.assertOrderOfStore(3, 8)).resolves.toBeUndefined();
+    expect(found.prisma.orders.findFirst).toHaveBeenCalledWith({
+      where: { id: 8, store_id: 3 },
+      select: { id: true },
+    });
+    const foreign = build();
+    await expect(foreign.resolver.assertOrderOfStore(3, 99)).rejects.toMatchObject({
+      errorCode: 'ORD_FIND_001',
+    });
+  });
+
   it('order without schedule, payments or shipping: the new tokens are empty strings', async () => {
     const { resolver } = build({
       orders: {
@@ -420,5 +433,59 @@ describe('TemplateTokenResolver · WhatsApp (QUI-1132)', () => {
       product: {},
     });
     expect(foreign.prisma.order_items.findMany).not.toHaveBeenCalled();
+  });
+});
+
+// QUI-1199 · E-W2 · a WhatsApp campaign reads `customer.*` of every recipient at once.
+describe('TemplateTokenResolver · customerTokens (QUI-1199)', () => {
+  function build() {
+    const prisma = {
+      stores: {
+        findFirst: jest.fn().mockResolvedValue({ store_settings: { settings: { general: { currency: 'COP' } } } }),
+      },
+      store_users: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            user_id: 1,
+            user: { first_name: 'Ana', last_name: 'Gil', email: 'ana@x.co', phone: '300', document_number: '1020' },
+          },
+          {
+            user_id: 2,
+            user: { first_name: 'Luis', last_name: null, email: null, phone: null, document_number: null },
+          },
+        ]),
+      },
+      wallets: { findMany: jest.fn().mockResolvedValue([{ customer_id: 1, balance: '25000' }]) },
+    };
+    const resolver = new TemplateTokenResolver(prisma as never, {} as never, {} as never);
+    return { resolver, prisma };
+  }
+
+  it('reads every customer of the same store in one query each, with the same values as resolve', async () => {
+    const { resolver, prisma } = build();
+    const tokens = await resolver.customerTokens(3, [1, 2, 1, 9]);
+    expect(prisma.store_users.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { store_id: 3, user_id: { in: [1, 2, 9] } } }),
+    );
+    expect(prisma.wallets.findMany).toHaveBeenCalledWith(
+      // r4 H21 · always the same wallet for a customer with more than one.
+      expect.objectContaining({ where: { store_id: 3, customer_id: { in: [1, 2, 9] } }, orderBy: { id: 'asc' } }),
+    );
+    expect(tokens.get(1)).toMatchObject({
+      'customer.full_name': 'Ana Gil',
+      'customer.email': 'ana@x.co',
+      'customer.document_number': '1020',
+    });
+    expect(tokens.get(1)?.['customer.balance']).toMatch(/25\.000/);
+    // No wallet and no data: empty strings, so the send uses the catalog fallback.
+    expect(tokens.get(2)).toMatchObject({ 'customer.balance': '', 'customer.document_number': '', 'customer.email': '' });
+    // A customer of another store is not read.
+    expect(tokens.has(9)).toBe(false);
+  });
+
+  it('without recipients it does not query', async () => {
+    const { resolver, prisma } = build();
+    await expect(resolver.customerTokens(3, [])).resolves.toEqual(new Map());
+    expect(prisma.store_users.findMany).not.toHaveBeenCalled();
   });
 });

@@ -2179,6 +2179,76 @@ describe('PaymentsService', () => {
       expect(client.orders.create.mock.calls[0][0].data).not.toHaveProperty('origin_cash_session_id');
     });
 
+    describe('venta a domicilio con cliente: coordenadas de la snapshot a 8 decimales', () => {
+      // Snapshot de MapLibre/Google con más decimales que Decimal(10,8).
+      const snapshot = {
+        address_line1: 'Cra 7 # 1-2', city: 'Bogotá', country_code: 'CO',
+        // Longitud: empate negativo; half-up (Postgres) da ...03, half-even ...02.
+        latitude: 4.6097100150, longitude: -74.000000025,
+      };
+      const run = async (existing: { id: number } | null) => {
+        const client: any = tx(null);
+        client.orders.create.mockResolvedValue({
+          ...order, id: 44, state: 'draft', store_id: 1, customer_id: 77,
+          shipping_address_id: null, order_items: [], stores: { id: 1 },
+        });
+        client.addresses = {
+          findFirst: jest.fn().mockResolvedValue(existing),
+          create: jest.fn().mockResolvedValue({ id: 902 }),
+        };
+        jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-44');
+        jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+        jest.spyOn(service as any, 'buildPosOrderItem').mockResolvedValue({
+          product_name: 'Artículo', quantity: 1, total_price: 1000, tax_amount_item: 0,
+        });
+        jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+          total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+        });
+        jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+          coupon_id: null, coupon_code: null, discount_amount: 0,
+        });
+        await (service as any).createOrUpdateOrderFromPos(
+          client,
+          dto({ order_id: undefined, is_draft: true, requires_payment: false,
+            delivery_type: 'home_delivery', shipping_method_id: 1,
+            shipping_address_snapshot: snapshot }),
+          user,
+        );
+        return client;
+      };
+
+      it('reutiliza la dirección guardada (redondeada por la columna) en vez de duplicarla', async () => {
+        const client = await run({ id: 901 });
+
+        expect(client.addresses.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+          where: expect.objectContaining({
+            store_id: 1, user_id: 77, latitude: 4.60971002, longitude: -74.00000003,
+          }),
+        }));
+        expect(client.addresses.create).not.toHaveBeenCalled();
+        expect(client.orders.update).toHaveBeenLastCalledWith(expect.objectContaining({
+          data: { shipping_address_id: 901 },
+        }));
+      });
+
+      it('crea la dirección con las mismas coordenadas normalizadas que buscó', async () => {
+        const client = await run(null);
+
+        expect(client.addresses.create).toHaveBeenCalledWith({
+          data: expect.objectContaining({
+            user_id: 77, latitude: 4.60971002, longitude: -74.00000003,
+          }),
+          select: { id: true },
+        });
+        const { where } = client.addresses.findFirst.mock.calls[0][0];
+        const { data } = client.addresses.create.mock.calls[0][0];
+        expect([data.latitude, data.longitude]).toEqual([where.latitude, where.longitude]);
+        expect(client.orders.update).toHaveBeenLastCalledWith(expect.objectContaining({
+          data: { shipping_address_id: 902 },
+        }));
+      });
+    });
+
     it('notas siempre visibles (POS): la nota de la orden y la de cada producto llegan a la orden que lee cocina', async () => {
       const client: any = tx(null);
       client.orders.create.mockResolvedValue({
@@ -2219,6 +2289,50 @@ describe('PaymentsService', () => {
 
       const data = client.orders.create.mock.calls[0][0].data;
       expect(data.notes).toBe('Para llevar, sin cubiertos');
+      expect(data.order_items.create[0].notes).toBe('Sin cebolla');
+    });
+
+    it('hotfix G: venta directa que manda la nota del carrito solo como internal_notes también la deja en la nota que lee cocina', async () => {
+      const client: any = tx(null);
+      client.orders.create.mockResolvedValue({
+        ...order, id: 43, state: 'draft', store_id: 1, order_items: [], stores: { id: 1 },
+      });
+      jest.spyOn(service as any, 'generateOrderNumber').mockResolvedValue('POS-43');
+      jest.spyOn(service as any, 'orderHasSerializedItems').mockResolvedValue(false);
+      // Ítem real: `buildOrderItemSnapshot` es quien copia `item.notes`.
+      jest.spyOn(service as any, 'buildPosOrderItem').mockImplementation(async (...args: any[]) =>
+        (service as any).buildOrderItemSnapshot({
+          item: args[1],
+          productName: 'Hamburguesa',
+          itemType: 'physical',
+          quantity: 1,
+          lineUnits: 1,
+          unitBasePrice: 1000,
+          finalUnitPrice: 1000,
+          taxInfo: { total_rate: 0, total_tax_amount: 0, taxes: [] },
+          costPrice: null,
+        }),
+      );
+      jest.spyOn(service as any, 'calculatePosPromotionQuote').mockResolvedValue({
+        total_discount: 0, order_promotions_snapshot: [], applied_promotions: [],
+      });
+      jest.spyOn(service as any, 'calculatePosCouponDiscount').mockResolvedValue({
+        coupon_id: null, coupon_code: null, discount_amount: 0,
+      });
+
+      await (service as any).createOrUpdateOrderFromPos(
+        client,
+        dto({
+          order_id: undefined, is_draft: true, requires_payment: false,
+          internal_notes: 'Para llevar\nsin cubiertos',
+          items: [{ product_id: 5, quantity: 1, unit_price: 1000, total_price: 1000, notes: 'Sin cebolla' }],
+        }),
+        user,
+      );
+
+      const data = client.orders.create.mock.calls[0][0].data;
+      expect(data.notes).toBe('Para llevar\nsin cubiertos');
+      expect(data.internal_notes).toBe('Para llevar\nsin cubiertos');
       expect(data.order_items.create[0].notes).toBe('Sin cebolla');
     });
 
@@ -2484,6 +2598,22 @@ describe('PaymentsService', () => {
         resolveBank = jest.fn().mockResolvedValue({ id: 12 });
         (paymentGateway as any).resolveAndValidateBankAccount = resolveBank;
         (sessionsService.getActiveSession as jest.Mock).mockResolvedValue({ id: 5 });
+      });
+
+      it('stores the optional initial payment reference trimmed, and omits it when blank', async () => {
+        const withRef = buildDb('bank_transfer');
+        await run(
+          dtoFor('free', { initial_payment_bank_account_id: 12, initial_payment_reference: '  TRX-77 ' }),
+          withRef,
+        );
+        expect(withRef.payments.create.mock.calls[0][0].data.gateway_response.reference).toBe('TRX-77');
+
+        const blank = buildDb('bank_transfer');
+        await run(
+          dtoFor('free', { initial_payment_bank_account_id: 12, initial_payment_reference: '   ' }),
+          blank,
+        );
+        expect(blank.payments.create.mock.calls[0][0].data.gateway_response).not.toHaveProperty('reference');
       });
 
       it('libre + transferencia con cuenta: registra el pago con la cuenta validada, baja el saldo y lo devuelve para el asiento', async () => {
@@ -8207,6 +8337,32 @@ describe('PaymentsService.createOrUpdateOrderFromPos — servicio agendado en ve
     const { client } = inMemoryTx();
     await service.createOrUpdateOrderFromPos(client, dto(overrides), user).catch(() => undefined);
     expect(lineBookings.createForOrder).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ paidNow }));
+  });
+
+  it('QUI-1193: el anticipo de la estación del bloque de reserva viaja a createForOrder con el recolector de eventos', async () => {
+    const deposit = { amount: 300000, method: 'cash', request_id: 'pos-dep-0001' };
+    const events: unknown[] = [];
+    const { client } = inMemoryTx();
+    lineBookings.createForOrder.mockImplementation(async (_tx: unknown, input: { depositEvents?: unknown[] }) => {
+      input.depositEvents?.push({ deposit_id: 1 });
+      return [501];
+    });
+
+    await service.createOrUpdateOrderFromPos(
+      client,
+      dto({ items: [serviceItem(10, { ...stationBooking, deposit })] }),
+      user,
+      events,
+    );
+
+    expect(lineBookings.createForOrder).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        depositEvents: events,
+        lines: [expect.objectContaining({ booking: { ...stationBooking, deposit } })],
+      }),
+    );
+    expect(events).toEqual([{ deposit_id: 1 }]);
   });
 
   it('crea la reserva con estación en la misma transacción, pasa la puerta de estación y la liga a la orden', async () => {

@@ -99,12 +99,13 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
 
   const createService = (
     overrides: Parameters<typeof createPrismaMock>[0] = {},
-  ): { service: ResolutionsService; prisma: PrismaMock } => {
+  ): { service: ResolutionsService; prisma: PrismaMock; fiscalScope: any } => {
     const prisma = createPrismaMock(overrides);
     const fiscalScope = {
       resolveAccountingEntityForFiscal: jest
         .fn()
-        .mockResolvedValue({ id: ACCOUNTING_ENTITY_ID }),
+        // Entidad de la tienda (modo STORE) por defecto.
+        .mockResolvedValue({ id: ACCOUNTING_ENTITY_ID, store_id: STORE_ID }),
     };
     // La ClTec ya no se escribe a pelo: pasa por `TechnicalKeyVaultService`,
     // que devuelve la terna (claro, cifrado, huella) que el servicio esparce
@@ -123,7 +124,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       fiscalScope as any,
       technicalKeyVault as any,
     );
-    return { service, prisma };
+    return { service, prisma, fiscalScope };
   };
 
   /** Alta válida de factura electrónica de venta, sobre la que cada caso muta un campo. */
@@ -405,6 +406,33 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
     });
 
+    it('edición del rango: candado del emisor (018/017) ANTES del de la resolución, como el generador', async () => {
+      const { service, prisma } = createService({
+        resolution: resolucionConsumidaSucia,
+      });
+      const unscoped = prisma.__unscoped;
+
+      await service.update(55, { range_to: 6000 } as any);
+
+      const issuerCalls = (unscoped.$executeRaw as jest.Mock).mock;
+      expect(issuerCalls.calls.length).toBeGreaterThan(0);
+      expect(issuerCalls.calls[0][1]).toBe(
+        `numbering:entity-${ACCOUNTING_ENTITY_ID}:dsjl:support_document`,
+      );
+      const raw = (unscoped.$executeRawUnsafe as jest.Mock).mock;
+      const rowLockIndex = raw.calls.findIndex((c: any[]) => c.length >= 3);
+      expect(rowLockIndex).toBeGreaterThanOrEqual(0);
+      // Toda llave del emisor se toma por primera vez ANTES de la resolución;
+      // las guardas la vuelven a pedir después (reentrante: no espera).
+      const rowOrder = raw.invocationCallOrder[rowLockIndex];
+      const before = new Set<string>();
+      issuerCalls.calls.forEach((c: any[], i: number) => {
+        if (issuerCalls.invocationCallOrder[i] < rowOrder) before.add(c[1]);
+        else expect(before.has(c[1])).toBe(true);
+      });
+      expect(before.size).toBeGreaterThan(0);
+    });
+
     it('rechaza añadirle una clave técnica al reeditarla', async () => {
       const { service, prisma } = createService({
         resolution: {
@@ -461,6 +489,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       id: 60,
       document_type,
       accounting_entity_id: ACCOUNTING_ENTITY_ID,
+      store_id: STORE_ID,
       prefix: 'NC',
       resolution_number: 'INTERNA-NC',
       range_from: 1,
@@ -488,6 +517,9 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
           document_type: 'credit_note',
           is_active: true,
           id: { not: 100 },
+          // Solo las series de la tienda (y las viejas sin tienda: la entidad
+          // STORE es solo suya). Nunca las de otra tienda.
+          OR: [{ store_id: STORE_ID }, { store_id: null }],
         },
         data: { is_active: false },
       });
@@ -510,6 +542,8 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
         document_type: 'credit_note',
         is_active: true,
         id: { not: 60 },
+        // Solo la tienda de la serie (+ viejas sin tienda en modo STORE).
+        OR: [{ store_id: STORE_ID }, { store_id: null }],
       });
       expect(where.document_type).not.toBe('debit_note');
       expect(result.deactivated_resolution_ids).toEqual([8]);
@@ -549,11 +583,38 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       const raw = prisma.__unscoped.$executeRawUnsafe;
       expect(raw).toHaveBeenCalledWith(
         'SELECT pg_advisory_xact_lock(hashtext($1))',
-        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note`,
+        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note:store:${STORE_ID}`,
       );
       expect(raw.mock.invocationCallOrder[0]).toBeLessThan(
         prisma.__unscoped.invoice_resolutions.update.mock.invocationCallOrder[0],
       );
+    });
+
+    it('modo ORGANIZATION: activar la NC de la tienda apaga SOLO las de esa tienda, no las viejas sin tienda', async () => {
+      const { service, prisma, fiscalScope } = createService({
+        entity: { fiscal_scope: 'ORGANIZATION', store_id: null },
+        others: [{ id: 7 }],
+      });
+      fiscalScope.resolveAccountingEntityForFiscal.mockResolvedValue({
+        id: ACCOUNTING_ENTITY_ID,
+        store_id: null,
+      });
+
+      await service.create({
+        ...facturaVentaValida(),
+        document_type: 'credit_note',
+        prefix: 'NC',
+        resolution_number: undefined,
+        technical_key: undefined,
+      } as any);
+
+      expect(prisma.__unscoped.invoice_resolutions.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ store_id: STORE_ID }),
+        }),
+      );
+      const { where } = prisma.__unscoped.invoice_resolutions.updateMany.mock.calls[0][0];
+      expect(where).not.toHaveProperty('OR');
     });
 
     it('crear una NC toma el lock; crear sales_invoice no', async () => {
@@ -567,7 +628,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       } as any);
       expect(nota.prisma.__unscoped.$executeRawUnsafe).toHaveBeenCalledWith(
         'SELECT pg_advisory_xact_lock(hashtext($1))',
-        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note`,
+        `invoice_resolution:${ACCOUNTING_ENTITY_ID}:credit_note:store:${STORE_ID}`,
       );
 
       const venta = createService();
@@ -786,6 +847,44 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
     });
   });
 
+  describe('POR TIENDA · el alta de la tienda', () => {
+    it('sin tienda en el contexto rechaza con ESTABLISHMENT_003 y no escribe', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        organization_id: ORGANIZATION_ID,
+        store_id: undefined,
+      } as any);
+      const { service, prisma } = createService();
+
+      const error = await capturarError(() =>
+        service.create(facturaVentaValida() as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_003');
+      expect((error.getResponse() as any).message).toContain(
+        'cada numeración pertenece a una sola tienda',
+      );
+      expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
+      expect(prisma.__unscoped.$transaction).not.toHaveBeenCalled();
+    });
+
+    it('guarda la numeración con el store_id de la tienda del contexto', async () => {
+      jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
+        organization_id: ORGANIZATION_ID,
+        store_id: STORE_ID,
+      } as any);
+      const { service, prisma } = createService();
+
+      await service.create(facturaVentaValida() as any);
+
+      expect(prisma.invoice_resolutions.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          store_id: STORE_ID,
+          accounting_entity_id: ACCOUNTING_ENTITY_ID,
+        }),
+      });
+    });
+  });
+
   describe('F8 · tienda bajo modo ORGANIZATION', () => {
     const ORG_ENTITY = { fiscal_scope: 'ORGANIZATION', store_id: null };
 
@@ -796,7 +895,7 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       } as any);
     });
 
-    it('lista solo sus resoluciones asignadas (más las series de notas de la entidad)', async () => {
+    it('lista solo sus numeraciones (por tienda, notas incluidas)', async () => {
       const { service, prisma } = createService({ entity: ORG_ENTITY });
       prisma.invoice_resolutions.findMany.mockResolvedValue([
         {
@@ -813,13 +912,10 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
         expect.objectContaining({
           where: {
             archived_at: null,
+            // Solo SUS numeraciones (por store_id o asignación), notas incluidas.
             OR: [
-              {
-                document_type: {
-                  notIn: ['sales_invoice', 'support_document', 'pos_equivalent_document'],
-                },
-              },
-              { establishments: { some: { store_id: STORE_ID } } },
+              { store_id: STORE_ID },
+              { store_id: null, establishments: { some: { store_id: STORE_ID } } },
             ],
           },
         }),
@@ -853,12 +949,8 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
       expect(prisma.invoice_resolutions.findFirst.mock.calls[0][0].where).toEqual({
         id: 1,
         OR: [
-          {
-            document_type: {
-              notIn: ['sales_invoice', 'support_document', 'pos_equivalent_document'],
-            },
-          },
-          { establishments: { some: { store_id: STORE_ID } } },
+          { store_id: STORE_ID },
+          { store_id: null, establishments: { some: { store_id: STORE_ID } } },
         ],
       });
     });
@@ -885,6 +977,328 @@ describe('ResolutionsService (validación fiscal por tipo de documento)', () => 
 
       expect(error.errorCode).toBe('INVOICING_RESOLUTION_ESTABLISHMENT_001');
       expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('prefijo compartido con numeración independiente (Rafael, 11-dic)', () => {
+    const OTRA_ENTIDAD = 43;
+    /** Resolución vigente de OTRA tienda (modo STORE, otra entidad). */
+    const deOtraTienda = (partial: Record<string, unknown> = {}) => ({
+      id: 901,
+      organization_id: ORGANIZATION_ID,
+      store_id: 8,
+      accounting_entity_id: OTRA_ENTIDAD,
+      document_type: 'sales_invoice',
+      prefix: 'FE',
+      range_from: 1,
+      range_to: 5000,
+      current_number: 0,
+      is_active: true,
+      archived_at: null,
+      valid_to: new Date('2099-01-01'),
+      store: { id: 8, name: 'Tienda Norte' },
+      establishments: [],
+      ...partial,
+    });
+
+    /**
+     * Organización con dos entidades: la propia (42) y la de la otra tienda
+     * (43). `mismoNit` decide si facturan con el mismo NIT. La base de
+     * resoluciones responde como Postgres al filtro de la validación
+     * (entidades, prefijo sin mayúsculas, tipo y solape de rango).
+     */
+    const organizacion = (
+      prisma: PrismaMock,
+      rows: any[],
+      opts: { mismoNit: boolean },
+    ) => {
+      const unscoped = prisma.__unscoped;
+      const tax: Record<number, string> = {
+        [ACCOUNTING_ENTITY_ID]: '900123456-1',
+        [OTRA_ENTIDAD]: opts.mismoNit ? '900.123.456' : '800555444-2',
+      };
+      unscoped.accounting_entities.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(
+          tax[args?.where?.id] !== undefined
+            ? { tax_id: tax[args.where.id], dian_configurations: [] }
+            : null,
+        ),
+      );
+      unscoped.accounting_entities.findMany.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.where?.organization_id === ORGANIZATION_ID
+            ? Object.entries(tax).map(([id, tax_id]) => ({
+                id: Number(id),
+                tax_id,
+              }))
+            : [],
+        ),
+      );
+      unscoped.invoice_resolutions.findMany.mockImplementation((args: any) => {
+        const w = args?.where ?? {};
+        if (!w.accounting_entity_id?.in || w.range_from === undefined) {
+          return Promise.resolve([]);
+        }
+        return Promise.resolve(
+          rows.filter(
+            (r) =>
+              w.accounting_entity_id.in.includes(r.accounting_entity_id) &&
+              String(r.prefix).toLowerCase() ===
+                String(w.prefix?.equals ?? w.prefix).toLowerCase() &&
+              r.document_type === w.document_type &&
+              r.range_from <= w.range_from.lte &&
+              r.range_to >= w.range_to.gte &&
+              (w.id?.not === undefined || r.id !== w.id.not),
+          ),
+        );
+      });
+    };
+
+    it('Kava 11 / Licores K&K · NIT distinto, mismo prefijo y rango cruzado: el alta pasa', async () => {
+      const { service, prisma } = createService();
+      organizacion(prisma, [deOtraTienda({ prefix: 'LKVS' })], {
+        mismoNit: false,
+      });
+
+      await service.create({ ...facturaVentaValida(), prefix: 'LKVS' } as any);
+
+      expect(prisma.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('mismo NIT, mismo prefijo y rango cruzado: rechaza con 018 y el mensaje claro', async () => {
+      const { service, prisma } = createService();
+      organizacion(prisma, [deOtraTienda({ range_from: 4000, range_to: 9000 })], {
+        mismoNit: true,
+      });
+
+      const error = await capturarError(() =>
+        service.create(facturaVentaValida() as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect((error.getResponse() as any).message).toBe(
+        'El rango 1–5000 del prefijo FE se cruza con el de la tienda Tienda Norte, que factura con el mismo NIT; ajusta el rango o el prefijo.',
+      );
+      expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('la guarda 018 corre DENTRO de la transacción y tras el candado (NIT, prefijo, tipo) de la 017', async () => {
+      const { service, prisma } = createService();
+      organizacion(prisma, [deOtraTienda({ range_from: 4000, range_to: 9000 })], {
+        mismoNit: true,
+      });
+      const unscoped = prisma.__unscoped;
+
+      await capturarError(() => service.create(facturaVentaValida() as any));
+
+      expect(unscoped.$transaction).toHaveBeenCalledTimes(1);
+      const keys = (unscoped.$executeRaw as jest.Mock).mock.calls.map(
+        (c: any[]) => c[1],
+      );
+      expect(keys).toEqual(['numbering:900123456:fe:sales_invoice']);
+      const guardRead = (unscoped.invoice_resolutions.findMany as jest.Mock).mock
+        .invocationCallOrder[0];
+      expect((unscoped.$transaction as jest.Mock).mock.invocationCallOrder[0])
+        .toBeLessThan(guardRead);
+      expect((unscoped.$executeRaw as jest.Mock).mock.invocationCallOrder[0])
+        .toBeLessThan(guardRead);
+    });
+
+    it('007 · el prefijo repetido en la MISMA entidad sigue rechazado, con un texto que no contradice la regla por NIT', async () => {
+      const { service, prisma } = createService({
+        duplicate: {
+          id: 88,
+          resolution_number: '18760000000001',
+          document_type: 'sales_invoice',
+          is_active: true,
+        },
+      });
+
+      const error = await capturarError(() =>
+        service.create(facturaVentaValida() as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_007');
+      expect(error.message).toBe(
+        'Ya existe una resolución con prefijo "FE" (número 18760000000001). Ese prefijo ya está en otra resolución de esta misma entidad contable; edita esa resolución o usa otro prefijo.',
+      );
+      expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('mismo NIT, mismo prefijo y rangos disjuntos: el alta pasa', async () => {
+      const { service, prisma } = createService();
+      organizacion(
+        prisma,
+        [deOtraTienda({ range_from: 5001, range_to: 9000 })],
+        { mismoNit: true },
+      );
+
+      await service.create(facturaVentaValida() as any);
+
+      expect(prisma.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('mismo NIT: la fila archivada pero consumida que se cruza también rechaza', async () => {
+      const { service, prisma } = createService();
+      organizacion(
+        prisma,
+        [
+          deOtraTienda({
+            is_active: false,
+            archived_at: new Date('2026-02-01'),
+            current_number: 40,
+          }),
+        ],
+        { mismoNit: true },
+      );
+
+      const error = await capturarError(() =>
+        service.create(facturaVentaValida() as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(prisma.invoice_resolutions.create).not.toHaveBeenCalled();
+    });
+
+    it('mismo NIT: una fila sin consumir que no está vigente no bloquea', async () => {
+      const { service, prisma } = createService();
+      organizacion(prisma, [deOtraTienda({ is_active: false })], {
+        mismoNit: true,
+      });
+
+      await service.create(facturaVentaValida() as any);
+
+      expect(prisma.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('mismo NIT: el mismo prefijo en OTRO tipo de documento no bloquea', async () => {
+      const { service, prisma } = createService();
+      organizacion(
+        prisma,
+        [deOtraTienda({ document_type: 'support_document' })],
+        { mismoNit: true },
+      );
+
+      await service.create(facturaVentaValida() as any);
+
+      expect(prisma.invoice_resolutions.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('SETP sigue exento aunque el mismo NIT tenga el rango de pruebas', async () => {
+      const { service, prisma } = createService();
+      organizacion(
+        prisma,
+        [deOtraTienda({ prefix: 'SETP', range_from: 990000000, range_to: 995000000 })],
+        { mismoNit: true },
+      );
+
+      const error = await service
+        .create({
+          ...facturaVentaValida(),
+          prefix: 'SETP',
+          range_from: 990000000,
+          range_to: 995000000,
+        } as any)
+        .then(
+          () => null,
+          (e: any) => e,
+        );
+
+      expect(error?.errorCode).not.toBe('INVOICING_RESOLUTION_018');
+    });
+
+    const propia = {
+      id: 77,
+      organization_id: ORGANIZATION_ID,
+      store_id: STORE_ID,
+      accounting_entity_id: ACCOUNTING_ENTITY_ID,
+      document_type: 'sales_invoice',
+      resolution_number: '18764000001234',
+      resolution_date: new Date('2026-01-15'),
+      prefix: 'FE',
+      range_from: 1,
+      range_to: 5000,
+      current_number: 0,
+      valid_from: new Date('2026-01-15'),
+      valid_to: new Date('2027-01-15'),
+      is_active: true,
+      technical_key: CLTEC,
+      establishments: [],
+    };
+
+    it('editar la vigencia sin tocar prefijo ni rango no juzga (datos heredados)', async () => {
+      const { service, prisma } = createService({ resolution: propia });
+      organizacion(prisma, [deOtraTienda()], { mismoNit: true });
+
+      await service.update(77, { valid_to: '2027-06-30', prefix: 'FE' } as any);
+
+      expect(prisma.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('cambiar al prefijo de otra tienda con NIT distinto se guarda', async () => {
+      const { service, prisma } = createService({
+        resolution: { ...propia, prefix: 'FEX' },
+      });
+      organizacion(prisma, [deOtraTienda()], { mismoNit: false });
+
+      await service.update(77, { prefix: 'FE' } as any);
+
+      expect(prisma.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('cambiar al prefijo de otra tienda con el mismo NIT y rango cruzado se rechaza', async () => {
+      const { service, prisma } = createService({
+        resolution: { ...propia, prefix: 'FEX' },
+      });
+      organizacion(prisma, [deOtraTienda()], { mismoNit: true });
+
+      const error = await capturarError(() =>
+        service.update(77, { prefix: 'FE' } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
+    });
+
+    it('mover el rango hasta cruzarse con otra serie del mismo NIT se rechaza', async () => {
+      const { service, prisma } = createService({ resolution: propia });
+      organizacion(
+        prisma,
+        [deOtraTienda({ range_from: 5001, range_to: 9000 })],
+        { mismoNit: true },
+      );
+
+      const error = await capturarError(() =>
+        service.update(77, { range_to: 6000 } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
+    });
+
+    it('reactivar una fila SIN consumir con prefijo de otra tienda de otro NIT se guarda', async () => {
+      const { service, prisma } = createService({
+        resolution: { ...propia, is_active: false },
+      });
+      organizacion(prisma, [deOtraTienda()], { mismoNit: false });
+
+      await service.update(77, { is_active: true } as any);
+
+      expect(prisma.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('reactivar una fila SIN consumir cuyo rango tomó otra serie del mismo NIT se rechaza', async () => {
+      const { service, prisma } = createService({
+        resolution: { ...propia, is_active: false },
+      });
+      organizacion(prisma, [deOtraTienda()], { mismoNit: true });
+
+      const error = await capturarError(() =>
+        service.update(77, { is_active: true } as any),
+      );
+
+      expect(error.errorCode).toBe('INVOICING_RESOLUTION_018');
+      expect(prisma.invoice_resolutions.update).not.toHaveBeenCalled();
     });
   });
 });

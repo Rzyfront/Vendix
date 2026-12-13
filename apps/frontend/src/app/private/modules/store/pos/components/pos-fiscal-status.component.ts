@@ -11,6 +11,7 @@ import {
 } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { Subscription } from 'rxjs';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { IconName } from '../../../../../shared/components/icon/icons.registry';
 import {
@@ -72,6 +73,12 @@ import {
             <p class="text-xs mt-0.5 leading-snug" [class]="messageClass()">
               {{ message() }}
             </p>
+
+            @if (pollExhausted()) {
+              <p class="text-xs mt-1 leading-snug" [class]="messageClass()" data-testid="fiscal-poll-exhausted">
+                Sigue en proceso. Pulsa «Consultar» para ver si ya salió.
+              </p>
+            }
 
             @if (state() === 'contingency' && deadline()) {
               <p class="text-xs mt-1 leading-snug" [class]="messageClass()">
@@ -155,13 +162,24 @@ export class PosFiscalStatusComponent {
 
   private poll_timer: ReturnType<typeof setTimeout> | null = null;
   private poll_attempts = 0;
+  /** Consulta/emisión en vuelo; se cancela al cambiar de venta. */
+  private request_sub: Subscription | null = null;
+
+  /**
+   * El sondeo acotado se agotó con el documento todavía `pending`. Desde ahí
+   * el indicador deja de girar: un spinner sin nadie consultando es un
+   * «cargando» que nunca termina (R4). El cajero reconsulta con el botón.
+   */
+  readonly pollExhausted = signal(false);
 
   constructor() {
     effect(() => {
       const order_id = this.orderId();
       untracked(() => {
         this.stopPolling();
+        this.cancelRequest();
         this.poll_attempts = 0;
+        this.pollExhausted.set(false);
         this.status.set(null);
         if (order_id && this.autoLoad()) {
           this.load(order_id, false);
@@ -169,7 +187,10 @@ export class PosFiscalStatusComponent {
       });
     });
 
-    this.destroyRef.onDestroy(() => this.stopPolling());
+    this.destroyRef.onDestroy(() => {
+      this.stopPolling();
+      this.cancelRequest();
+    });
   }
 
   // ── Estado derivado ───────────────────────────────────────
@@ -213,7 +234,8 @@ export class PosFiscalStatusComponent {
   });
 
   readonly spinning = computed(
-    () => this.working() || this.state() === 'pending',
+    () =>
+      this.working() || (this.state() === 'pending' && !this.pollExhausted()),
   );
 
   readonly title = computed(() => {
@@ -354,32 +376,52 @@ export class PosFiscalStatusComponent {
     return true;
   }
 
-  /** Reconsulta el estado sin emitir. */
+  /**
+   * Reconsulta el estado sin emitir. La pide una persona («Consultar» o
+   * «Factura» con un envío en curso), así que reinicia el sondeo acotado: si
+   * sigue `pending`, se vuelve a esperar un rato en vez de quedarse en una sola
+   * consulta (revisión H8; también es lo que deja imprimir la FE pedida a mano
+   * cuando la DIAN la acepta, H1). Los sondeos automáticos no pasan por aquí.
+   */
   refresh(): boolean {
     const order_id = this.orderId();
     if (!order_id || this.working()) return false;
     this.stopPolling();
+    this.poll_attempts = 0;
     this.load(order_id, false);
     return true;
   }
 
   private load(order_id: number, emit: boolean): void {
     this.working.set(true);
+    this.pollExhausted.set(false);
     const request = emit
       ? this.fiscal.emit(order_id)
       : this.fiscal.getFiscalStatus(order_id);
 
-    request.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((status) => {
-      this.working.set(false);
-      this.status.set(status);
-      this.statusChanged.emit(status);
-      this.schedulePoll(order_id, status);
-    });
+    this.request_sub = request
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((status) => {
+        this.request_sub = null;
+        this.working.set(false);
+        this.status.set(status);
+        this.statusChanged.emit(status);
+        this.schedulePoll(order_id, status);
+      });
+  }
+
+  private cancelRequest(): void {
+    this.request_sub?.unsubscribe();
+    this.request_sub = null;
+    this.working.set(false);
   }
 
   private schedulePoll(order_id: number, status: PosFiscalStatus): void {
     if (status.state !== 'pending') return;
-    if (this.poll_attempts >= PosFiscalStatusComponent.MAX_POLLS) return;
+    if (this.poll_attempts >= PosFiscalStatusComponent.MAX_POLLS) {
+      this.pollExhausted.set(true);
+      return;
+    }
     const delay =
       this.poll_attempts < PosFiscalStatusComponent.POLL_DELAYS_MS.length
         ? PosFiscalStatusComponent.POLL_DELAYS_MS[this.poll_attempts]

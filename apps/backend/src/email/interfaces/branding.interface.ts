@@ -1,3 +1,5 @@
+import type { OutboundEmailLogContext } from './email.interface';
+
 /**
  * Branding configuration for personalized emails
  * Extracted from domain_settings.config.branding
@@ -24,6 +26,8 @@ export interface WelcomeEmailOptions {
   storeSlug?: string;
   organizationName?: string;
   storeName?: string;
+  /** QUI-1198: records the email in the store inbox (never sent to the provider). */
+  outbound_log?: OutboundEmailLogContext;
 }
 
 /**
@@ -34,4 +38,6 @@ export interface PasswordResetEmailOptions {
   branding?: EmailBranding;
   storeName?: string;
   organizationSlug?: string;
+  /** QUI-1198: records the email in the store inbox (never sent to the provider). */
+  outbound_log?: OutboundEmailLogContext;
 }

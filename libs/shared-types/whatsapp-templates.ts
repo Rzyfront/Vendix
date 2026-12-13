@@ -299,6 +299,9 @@ export const WA_TEMPLATE_LIMITS = {
   HEADER_TEXT_MAX: 60,
   HEADER_VARIABLES_MAX: 1,
   BODY_MAX: 1024,
+  // Body variables one template may have: one limit for the editor, the API
+  // and campaigns (QUI-1199 · E-W4).
+  BODY_VARIABLES_MAX: 10,
   FOOTER_MAX: 60,
   BUTTONS_MAX: 10,
   BUTTON_TEXT_MAX: 25,
@@ -574,6 +577,12 @@ export function validateWaTemplate(design: WaTemplateDesign): WaTemplateIssue[] 
     issues.push({ field: 'body.text', message: 'Separa las variables con texto entre ellas.' });
   }
   const count = waTemplateBodyVariableCount(body);
+  if (count > L.BODY_VARIABLES_MAX) {
+    issues.push({
+      field: 'body.variables',
+      message: `El cuerpo admite hasta ${L.BODY_VARIABLES_MAX} variables; tiene ${count}.`,
+    });
+  }
   const examples = design?.body?.examples ?? [];
   for (let i = 0; i < count; i++) {
     if (!String(examples[i] ?? '').trim()) {
@@ -1175,14 +1184,6 @@ export function waTemplateSendBlocker(
   return null;
 }
 
-/** Kept for campaigns: same rule as any automatic send. */
-export function waTemplateCampaignBlocker(
-  components: unknown,
-  options: { hasMediaFile?: boolean } = {},
-): string | null {
-  return waTemplateSendBlocker(components, options);
-}
-
 /** Parameters of one send, in Graph API `components` order. */
 export interface WaTemplateSendParameters {
   header_text: string | null;
@@ -1194,6 +1195,12 @@ export interface WaTemplateSendParameters {
   carousel?: WaTemplateCardSendParameters[];
   /** LIMITED_TIME_OFFER with countdown only: when the offer ends. */
   limited_time_offer?: { expiration_time_ms: number };
+  /**
+   * `strict_links` only: a link button bound to data the recipient does not
+   * have. Its fallback is a phrase, not a path, so the link would be broken
+   * and the caller should not send the message.
+   */
+  missing_link?: boolean;
 }
 
 export interface WaTemplateCardSendParameters {
@@ -1209,25 +1216,32 @@ export interface WaTemplateCardSendParameters {
  * recipient's value from `resolve(token)`, then the token's fallback, then
  * the example. Meta rejects empty parameters, so none is ever empty.
  * `now` (ms) dates the countdown of a limited-time offer.
+ * `strict_links` (automatic sends to customers): a link button bound to
+ * data the recipient lacks gets no fallback phrase in its URL; it sets
+ * `missing_link` instead.
  */
 export function buildWaTemplateSendParameters(
   components: unknown,
   rawBindings: unknown,
   resolve: (token: string) => string | null | undefined,
-  options: { now?: number } = {},
+  options: { now?: number; strict_links?: boolean } = {},
 ): WaTemplateSendParameters {
   const list = (Array.isArray(components) ? components : []) as MetaComponent[];
   const bindings = normalizeWaTemplateBindings(rawBindings);
-  const valueOf = (token: string, example: string): string => {
+  const result: WaTemplateSendParameters = { header_text: null, header_media: null, body: [], buttons: [] };
+  const valueOf = (token: string, example: string, link = false): string => {
     if (token) {
       const resolved = String(resolve(token) ?? '').trim();
       if (resolved) return resolved;
+      if (link && options.strict_links) {
+        result.missing_link = true;
+        return '-';
+      }
       const fallback = waTemplateToken(token)?.fallback;
       if (fallback) return fallback;
     }
     return String(example ?? '').trim() || '-';
   };
-  const result: WaTemplateSendParameters = { header_text: null, header_media: null, body: [], buttons: [] };
   for (const item of list) {
     const type = String(item?.type ?? '').toUpperCase();
     if (type === 'HEADER') {
@@ -1253,7 +1267,7 @@ export function buildWaTemplateSendParameters(
           result.buttons.push({
             index,
             sub_type: 'url',
-            value: valueOf(bindings.buttons[index] ?? '', urlSuffixExample(button)),
+            value: valueOf(bindings.buttons[index] ?? '', urlSuffixExample(button), true),
           });
         } else if (kind === 'COPY_CODE') {
           result.buttons.push({ index, sub_type: 'copy_code', value: valueOf(bindings.buttons[index] ?? '', example) });
@@ -1285,7 +1299,7 @@ export function buildWaTemplateSendParameters(
             card.buttons.push({
               index,
               sub_type: 'url',
-              value: valueOf(cardBindings.buttons[index] ?? '', urlSuffixExample(button)),
+              value: valueOf(cardBindings.buttons[index] ?? '', urlSuffixExample(button), true),
             });
           }
         });
@@ -1318,6 +1332,9 @@ const WA_TEMPLATE_REJECTION_LABEL: Record<string, string> = {
   SCAM: 'Meta lo consideró un posible fraude.',
   TAG_CONTENT_MISMATCH: 'El contenido no corresponde a la categoría o al idioma elegidos.',
   PROMOTIONAL: 'Tiene contenido promocional en una categoría que no lo admite.',
+  // Meta's generic codes carry no detail: say so instead of showing the code.
+  OTHER: 'Meta no detalló el motivo; revisa el contenido contra sus políticas.',
+  NONE: 'Meta no detalló el motivo; revisa el contenido contra sus políticas.',
 };
 
 export function waTemplateRejectionLabel(reason: string | null | undefined): string {

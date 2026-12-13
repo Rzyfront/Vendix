@@ -1,0 +1,116 @@
+<div class="w-full">
+  <div class="stats-container sticky top-header-tabs z-20 bg-background md:static md:bg-transparent">
+    <app-stats
+      title="Por validar"
+      [value]="loading() ? '—' : total()"
+      smallText="Transferencias pendientes"
+      iconName="clock"
+      iconBgColor="bg-warning/10"
+      iconColor="text-warning"
+    />
+    <app-stats
+      title="Valor en esta página"
+      [value]="loading() ? '—' : money(pageAmount())"
+      smallText="Suma de los pagos listados"
+      iconName="wallet"
+      iconBgColor="bg-primary/10"
+      iconColor="text-primary"
+    />
+    @if (assistantOn()) {
+      <app-stats
+        title="Verificados"
+        [value]="loading() ? '—' : verified().length"
+        smallText="Listos para validar en lote"
+        iconName="shield-check"
+        iconBgColor="bg-success/10"
+        iconColor="text-success"
+      />
+    } @else {
+      <app-stats
+        title="Asistente"
+        value="Apagado"
+        smallText="Valida con el comprobante y tu banco"
+        iconName="sparkles"
+        iconBgColor="bg-gray-100"
+        iconColor="text-gray-500"
+      />
+    }
+  </div>
+
+  <app-card [responsive]="true" [padding]="false">
+    <div
+      class="sticky top-header-tabs-search z-10 bg-background px-2 py-1.5 -mt-[5px] md:mt-0 md:static md:bg-transparent md:px-6 md:py-4 md:border-b md:border-border"
+    >
+      <div class="flex flex-col gap-2 md:flex-row md:justify-between md:items-center md:gap-4">
+        <div class="min-w-0">
+          <h2 class="text-[13px] font-bold text-text-secondary tracking-wide md:text-lg md:font-semibold md:text-text-primary">
+            Por validar ({{ total() }})
+          </h2>
+          <p class="hidden md:block text-xs text-text-secondary">Primero los más antiguos. Validar produce los mismos efectos que confirmar el pago desde la orden.</p>
+        </div>
+        <div class="flex items-center gap-2 w-full md:w-auto">
+          <app-inputsearch
+            class="flex-1 md:w-64 shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none rounded-[10px]"
+            size="sm"
+            placeholder="Cliente, orden, referencia o valor"
+            ariaLabel="Buscar pagos por validar"
+            [debounceTime]="500"
+            (searchChange)="onSearch($event)"
+          />
+          @if (canValidate() && verified().length) {
+            <app-button
+              variant="primary"
+              size="md"
+              class="shrink-0"
+              customClasses="!h-10 sm:!h-11"
+              [loading]="working()"
+              ariaLabel="Validar en lote los pagos verificados por el asistente"
+              (clicked)="validateVerified()"
+            >
+              <app-icon slot="icon" name="shield-check" [size]="16" />
+              Validar verificados ({{ verified().length }})
+            </app-button>
+          }
+        </div>
+      </div>
+    </div>
+
+    <div class="px-2 pb-2 pt-3 md:p-4">
+      @if (loadError(); as message) {
+        <app-empty-state
+          mode="error"
+          icon="alert-circle"
+          title="No pudimos cargar los pagos por validar"
+          [description]="message"
+          [showActionButton]="false"
+          [showRefreshButton]="true"
+          (refreshClick)="retry()"
+          (retry)="retry()"
+        />
+      } @else {
+        <app-responsive-data-view
+          [data]="rows()"
+          [columns]="columns()"
+          [actions]="actions"
+          [cardConfig]="cardConfig()"
+          [loading]="loading()"
+          rowIdKey="ref"
+          [emptyIcon]="hasSearch() ? 'search' : 'check-circle'"
+          [emptyTitle]="hasSearch() ? 'Sin resultados' : 'Todo al día'"
+          [emptyDescription]="hasSearch() ? 'Ningún pago pendiente coincide con la búsqueda.' : 'No hay transferencias pendientes de validar.'"
+          (rowClick)="open($event)"
+        />
+        @if (totalPages() > 1) {
+          <app-pagination
+            [currentPage]="filters().page"
+            [totalPages]="totalPages()"
+            [total]="total()"
+            [limit]="filters().limit"
+            infoStyle="range"
+            (pageChange)="onPageChange($event)"
+          />
+        }
+      }
+    </div>
+  </app-card>
+</div>

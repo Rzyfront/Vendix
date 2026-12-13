@@ -187,6 +187,16 @@ export class ServiceSessionsController {
     return this.response.created(await this.sessions.addItemsBulk(id, dto.items), 'Productos cargados a la cuenta de la estación');
   }
 
+  /** QUI-1192: «Entregar» a line of the attention, same seam as the table session. */
+  @Patch(':id/items/:itemId/deliver')
+  @Permissions('store:reservations:update')
+  async deliverItem(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('itemId', ParseIntPipe) itemId: number,
+  ) {
+    return this.response.success(await this.sessions.deliverItem(id, itemId), 'Ítem entregado');
+  }
+
   @Delete(':id/items/:itemId')
   @Permissions('store:reservations:update')
   async removeItem(

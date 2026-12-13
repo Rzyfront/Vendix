@@ -33,6 +33,8 @@ export interface CrmTimelineItem {
   currency: string | null;
   ref: { kind: CrmTimelineType; id: number };
   actor: CrmTimelinePerson | null;
+  /** QUI-1198 · Origin of a recorded email (notification, direct, campaign...). */
+  origin?: string | null;
 }
 
 export interface CrmTimelineOptions {
@@ -384,6 +386,8 @@ export class CustomerHistoryService {
                 channel: true,
                 status: true,
                 body: true,
+                subject: true,
+                origin: true,
                 template_name: true,
                 created_at: true,
                 sent_by: { select: TIMELINE_PERSON },
@@ -399,17 +403,21 @@ export class CustomerHistoryService {
                   row.channel === 'internal_note'
                     ? 'Nota interna en la bandeja'
                     : `${row.direction === 'inbound' ? 'Mensaje recibido' : 'Mensaje enviado'} por ${row.channel}`,
-                summary: row.body
-                  ? row.body.slice(0, TIMELINE_SUMMARY_LENGTH)
-                  : row.template_name
-                    ? `[plantilla] ${row.template_name}`
-                    : null,
+                // An email reads by its subject; its body is only a text summary.
+                summary: row.subject
+                  ? row.subject.slice(0, TIMELINE_SUMMARY_LENGTH)
+                  : row.body
+                    ? row.body.slice(0, TIMELINE_SUMMARY_LENGTH)
+                    : row.template_name
+                      ? `[plantilla] ${row.template_name}`
+                      : null,
                 status: row.status,
                 amount: null,
                 currency: null,
                 // The inbox opens a conversation, not a message.
                 ref: { kind: 'message' as const, id: row.conversation_id },
                 actor: row.sent_by,
+                origin: row.origin,
               })),
             )
         : none,

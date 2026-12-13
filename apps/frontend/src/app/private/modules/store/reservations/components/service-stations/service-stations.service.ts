@@ -167,6 +167,8 @@ export interface DepositPaymentInput {
   /** Canonical method type of the chosen store payment method (cash, card, bank_transfer...). */
   method: string;
   store_payment_method_id?: number;
+  /** `bank_accounts.id` the customer transferred to (transfer methods only). */
+  bank_account_id?: number;
   request_id: string;
 }
 
@@ -509,13 +511,23 @@ export class ServiceStationsService {
   /** QUI-1166: rental of a booking starting at `date` + `start_time` (store wall clock) and its charge to reserve. */
   getRentalQuote(
     id: number,
-    query: { product_id: number; variant_id?: number | null; date: string; start_time: string },
+    query: {
+      product_id: number;
+      variant_id?: number | null;
+      date: string;
+      start_time: string;
+      /** Gross of the sale line (final unit price x quantity): the deposit rule is computed on it. */
+      line_amount?: number | null;
+    },
   ): Observable<StationRentalQuote> {
     let params = new HttpParams()
       .set('product_id', String(query.product_id))
       .set('date', query.date)
       .set('start_time', query.start_time.slice(0, 5));
     if (query.variant_id) params = params.set('variant_id', String(query.variant_id));
+    if (query.line_amount != null && Number.isFinite(query.line_amount) && query.line_amount >= 0) {
+      params = params.set('line_amount', String(Math.round(query.line_amount * 100) / 100));
+    }
     return this.http
       .get<{ data?: StationRentalQuote } | StationRentalQuote>(`${this.base}/${id}/rental-quote`, { params })
       .pipe(
@@ -682,6 +694,13 @@ export class ServiceStationsService {
   ): Observable<any> {
     return this.http
       .post<{ data?: any } | any>(`${environment.apiUrl}/store/service-sessions/${sessionId}/items/bulk`, { items })
+      .pipe(map((r) => this.unwrap(r)));
+  }
+
+  /** QUI-1192: «Entregar» a line of the attention; returns the full session, as `GET /service-sessions/:id`. */
+  deliverItem(sessionId: number, itemId: number): Observable<any> {
+    return this.http
+      .patch<{ data?: any } | any>(`${environment.apiUrl}/store/service-sessions/${sessionId}/items/${itemId}/deliver`, {})
       .pipe(map((r) => this.unwrap(r)));
   }
 

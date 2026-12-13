@@ -22,6 +22,10 @@ import { resolvePrintsVatBreakdownForPrint } from '../../print-formats/services/
 // Hallazgo 1b — discriminante bruto-vs-base compartido (misma función que el
 // riel A): sin aritmética propia para que los dos motores no diverjan.
 import { resolveDispatchNoteLinePrintedGross } from '../../taxes/utils/final-price.util';
+import {
+  PdfPrintDesign,
+  withPdfPrintDesign,
+} from '../../print-formats/lib/pdf-print-design';
 
 /**
  * Dedicated include for the remisión PDF. It is intentionally separate from the
@@ -111,7 +115,7 @@ export class DispatchNotePdfService {
     private readonly s3_service: S3Service,
   ) {}
 
-  async generatePdf(id: number): Promise<Buffer> {
+  async generatePdf(id: number, design?: PdfPrintDesign): Promise<Buffer> {
     const note = await this.prisma.dispatch_notes.findFirst({
       where: { id },
       include: DISPATCH_NOTE_PDF_INCLUDE,
@@ -243,7 +247,9 @@ export class DispatchNotePdfService {
       notes: note.notes || undefined,
     };
 
-    return DispatchNotePdfBuilder.generate(data);
+    // QUI-1200 P8 — logo exacto, imágenes y contramarca del formato (la
+    // remisión es carta: sin escala de grises).
+    return DispatchNotePdfBuilder.generate(await withPdfPrintDesign(data, design, false));
   }
 
   // ─── Helpers ────────────────────────────────────────────────────

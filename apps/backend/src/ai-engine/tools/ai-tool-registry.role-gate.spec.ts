@@ -1,7 +1,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { seedPermissionsAndRoles } from '../../../prisma/seeds/permissions-roles.seed';
 import { ErrorCodes } from '../../common/errors';
-import { AIToolRegistry, toolAccessProblem } from './ai-tool-registry';
+import { AIToolRegistry, holdsToolPermissions, toolAccessProblem } from './ai-tool-registry';
 import { createApiBridgeTools } from './bridge/api-bridge.tools';
 import { createAiToolboxTools } from './domains/ai-toolbox.tools';
 import { uiTools } from './domains/ui.tools';
@@ -352,6 +352,31 @@ describe('T13 role gate — the registry fails closed', () => {
     expect(registry.getAvailableDefinitions(OWNER_CTX.permissions)).toHaveLength(2);
     await inContext(OWNER_CTX, () => registry.executeTool('cancel_order_probe', {}));
     expect(cancel.handler).toHaveBeenCalledTimes(1);
+  });
+
+  it('a tool with its own permissionCheck opens to the old channel permission and stays closed otherwise (QUI-1199 r1 H15)', async () => {
+    const registry = new AIToolRegistry(confirmations as any);
+    const design = tool({
+      name: 'email_design_probe',
+      requiredPermissions: ['store:templates:manage'],
+      permissionCheck: (held: readonly string[]) =>
+        held.includes('store:templates:manage') || held.includes('store:email_templates:write'),
+    });
+    registry.register(design);
+
+    const emailOnly = ['store:email_templates:write'];
+    expect(holdsToolPermissions(design, emailOnly)).toBe(true);
+    expect(registry.getAvailableDefinitions(emailOnly).map((d) => d.function.name)).toEqual(['email_design_probe']);
+    await inContext({ ...OWNER_CTX, permissions: emailOnly }, () => registry.executeTool('email_design_probe', {}));
+    expect(design.handler).toHaveBeenCalledTimes(1);
+
+    const printOnly = ['store:settings:update'];
+    expect(holdsToolPermissions(design, printOnly)).toBe(false);
+    expect(registry.getAvailableDefinitions(printOnly)).toEqual([]);
+    await expect(
+      inContext({ ...OWNER_CTX, permissions: printOnly }, () => registry.executeTool('email_design_probe', {})),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.AI_AGENT_004.code });
+    expect(design.handler).toHaveBeenCalledTimes(1);
   });
 
   it('a worker or subagent without permissions fails closed (no context, or empty permissions and roles)', async () => {

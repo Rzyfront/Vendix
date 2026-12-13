@@ -8,6 +8,7 @@ import {
   FulfillmentSlot,
   PosScheduledOrderService,
 } from './pos-scheduled-order.service';
+import { resetStoreScopedCaches } from '../../../../../core/utils/store-scoped-cache';
 
 const slot = (start: string, over: Partial<FulfillmentSlot> = {}): FulfillmentSlot => ({
   start: `2026-11-12T${start}:00.000Z`,
@@ -103,5 +104,28 @@ describe('PosScheduledOrderService (pedido programado del POS)', () => {
     expect(service.selectedStart()).toBeNull();
     expect(service.days()).toEqual([]);
     expect(service.schedule()).toBeNull();
+  });
+  it('R1: Quitar programación solo suelta la programación (el tipo de pedido lo elige el cajero)', () => {
+    service.activate();
+
+    service.reset();
+
+    expect(service.active()).toBeFalse();
+    expect(service.schedule()).toBeNull();
+    expect(service.selectedStart()).toBeNull();
+  });
+
+  it('cambiar de tienda limpia la programación elegida en la tienda anterior', () => {
+    service.activate();
+    service.selectDay('2026-11-12');
+    service.selectSlot(DAYS[1].slots[0]);
+    expect(service.schedule()).not.toBeNull();
+
+    resetStoreScopedCaches();
+
+    expect(service.schedule()).toBeNull();
+    expect(service.active()).toBeFalse();
+    expect(service.selectedDate()).toBeNull();
+    expect(service.selectedStart()).toBeNull();
   });
 });

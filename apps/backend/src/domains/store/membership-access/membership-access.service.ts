@@ -18,6 +18,7 @@ import { NotificationsSseService } from '../notifications/notifications-sse.serv
 import { SseNotificationPayload } from '../notifications/interfaces/notification-events.interface';
 import { mergeStoreSettingsWithDefaults } from '../settings/defaults/default-store-settings';
 import { EmailService } from '../../../email/email.service';
+import type { EmailSendOptions } from '../../../email/interfaces/email.interface';
 import { EmailBrandingService } from '../../../email/services/email-branding.service';
 import { MembershipAccessEmailTemplates } from '../../../email/templates/membership-access-emails';
 import {
@@ -738,8 +739,10 @@ export class MembershipAccessService {
     customer: { id: number; first_name: string | null; last_name: string | null; email: string | null };
     credentialType: 'qr' | 'pin' | 'external_ref';
     credentialValue: string;
+    /** Operator who re-sends it by hand: «Mensaje directo», not automatic (r4 H3). */
+    sentByUserId?: number;
   }): Promise<{ sent: boolean; error?: string }> {
-    const { storeId, customer, credentialType, credentialValue } = args;
+    const { storeId, customer, credentialType, credentialValue, sentByUserId } = args;
     const to = customer.email?.trim();
     if (!to) {
       this.logger.warn(
@@ -755,6 +758,17 @@ export class MembershipAccessService {
       .join(' ')
       .trim();
     const storeLabel = storeName ?? organizationName ?? 'tu tienda';
+    // QUI-1198: recorded in the inbox; the QR and the PIN are never stored.
+    const outboundLog = (protectedContent: boolean): EmailSendOptions => ({
+      outbound_log: {
+        store_id: storeId,
+        origin: sentByUserId ? 'direct' : 'notification',
+        origin_key: 'membership_access_credentials',
+        customer_id: customer.id,
+        ...(sentByUserId ? { sent_by_user_id: sentByUserId } : {}),
+        ...(protectedContent ? { protected_content: true } : {}),
+      },
+    });
 
     try {
       if (credentialType === 'qr') {
@@ -783,6 +797,8 @@ export class MembershipAccessService {
             },
           ],
           text,
+          undefined,
+          outboundLog(true),
         );
         return { sent: result.success, error: result.success ? undefined : result.error };
       }
@@ -794,7 +810,14 @@ export class MembershipAccessService {
             storeName: storeLabel,
             pin: credentialValue,
           });
-        const result = await this.emailService.sendEmail(to, subject, html, text);
+        const result = await this.emailService.sendEmail(
+          to,
+          subject,
+          html,
+          text,
+          undefined,
+          outboundLog(true),
+        );
         return { sent: result.success, error: result.success ? undefined : result.error };
       }
 
@@ -804,7 +827,14 @@ export class MembershipAccessService {
           customerName,
           storeName: storeLabel,
         });
-      const result = await this.emailService.sendEmail(to, subject, html, text);
+      const result = await this.emailService.sendEmail(
+        to,
+        subject,
+        html,
+        text,
+        undefined,
+        outboundLog(false),
+      );
       return { sent: result.success, error: result.success ? undefined : result.error };
     } catch (err) {
       const message = (err as Error).message;
@@ -1054,6 +1084,7 @@ export class MembershipAccessService {
       customer,
       credentialType: credential.credential_type as 'qr' | 'pin' | 'external_ref',
       credentialValue: credential.credential_value,
+      sentByUserId: RequestContextService.getUserId(),
     });
     return { email_sent: result.sent, email_error: result.error ?? null };
   }

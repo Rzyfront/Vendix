@@ -39,13 +39,17 @@ import { QueryInvoiceDto } from './dto/query-invoice.dto';
 import {
   InvoiceNumberGenerator,
 } from './utils/invoice-number-generator';
+import { releaseDiscardedDocumentNumber } from './utils/invoice-number-recycle.util';
 import {
   buildEstablishmentResolutionMissing,
+  isEstablishmentDocumentType,
   resolveEstablishmentFilter,
 } from './utils/establishment-resolution.util';
 import {
   activeResolutionWhere,
-  findActiveResolution,
+  findStoreActiveResolution,
+  resolveStoreNumberingScope,
+  type StoreNumberingScope,
 } from './utils/resolution-selection.util';
 import { projectInternalSeries } from './utils/resolutions-in-use.util';
 import { RESOLUTION_PUBLIC_SELECT } from './utils/technical-key.util';
@@ -2019,6 +2023,16 @@ export class InvoicingService {
     if (!key) return { invoice: await this.create(dto, options), replayed: false };
     const existing = await findExisting();
     if (existing) return { invoice: existing, replayed: true };
+    // P2-1 · El número se confirma en la transacción del generador, antes que
+    // esta. Si esta falla después de insertar el documento, el número se libera
+    // (mismo camino que `releaseAfterFailedCreation`) en vez de quedar quemado.
+    type HandedNumber = {
+      assigned: Parameters<InvoiceNumberGenerator['linkRecycled']>[0];
+      release_context: Parameters<
+        InvoiceNumberGenerator['releaseAfterFailedCreation']
+      >[1];
+    };
+    let handed: HandedNumber | null = null;
     try {
       const result = await this.prisma.$transaction(async (tx) => {
         // El lock cubre también el alta inline y el consecutivo: el perdedor
@@ -2029,12 +2043,33 @@ export class InvoicingService {
         if (winner) return { invoice: winner, replayed: true };
         const invoice = await this.create({ ...dto, client_request_id: key }, {
           ...options, transaction: tx, defer_created_event: true,
+          on_number_assigned: (assigned, release_context) => {
+            handed = { assigned, release_context };
+          },
         });
         return { invoice, replayed: false };
       }, { timeout: 60_000, maxWait: 10_000 });
+      // Confirmado: el número ya es del documento. Se anota el reciclado
+      // ahora, con un id que existe, y deja de ser liberable.
+      const committed = handed as HandedNumber | null;
+      handed = null;
+      if (committed) {
+        await this.invoice_number_generator.linkRecycled?.(
+          committed.assigned,
+          result.invoice.id,
+        );
+      }
       if (!result.replayed) this.emitInvoiceCreated(result.invoice);
       return result;
     } catch (error) {
+      const failed = handed as HandedNumber | null;
+      handed = null;
+      if (failed) {
+        await this.invoice_number_generator.releaseAfterFailedCreation?.(
+          failed.assigned,
+          failed.release_context,
+        );
+      }
       const conflict = error as { code?: string; meta?: { target?: string | string[] } };
       const target = conflict?.meta?.target;
       const keyConflict = Array.isArray(target)
@@ -2071,6 +2106,20 @@ export class InvoicingService {
       defer_created_event?: boolean;
       /** QUI-684 — solo lo fija `PurchaseOrderSupportDocumentService`; el DTO genérico no lo acepta. */
       purchase_order_id?: number;
+      /**
+       * P2-1 · Con `transaction` del llamador el número se confirma ANTES que
+       * el documento. Si se pasa, `create` entrega aquí el número ya insertado
+       * (sin anotar el reciclado) y el llamador lo anota tras su commit o lo
+       * libera si su transacción falla.
+       */
+      on_number_assigned?: (
+        assigned: Awaited<
+          ReturnType<InvoiceNumberGenerator['generateNextNumber']>
+        >,
+        release_context: Parameters<
+          InvoiceNumberGenerator['releaseAfterFailedCreation']
+        >[1],
+      ) => void;
     } = {},
   ) {
     const prisma = options.transaction ?? this.prisma;
@@ -2263,12 +2312,13 @@ export class InvoicingService {
         });
 
     // Generate invoice number from resolution
-    const { invoice_number, resolution_id } =
+    const assigned_number =
       await this.invoice_number_generator.generateNextNumber({
         resolution_id: dto.resolution_id,
         document_type: this.toFiscalDocumentType(dto.invoice_type),
         accounting_entity_id,
       });
+    const { invoice_number, resolution_id } = assigned_number;
 
     // Documento con DOS O MÁS tributos distintos: sus filas de `invoice_taxes`
     // se escriben APARTE, una por (línea × tributo) y apuntando a la línea. No
@@ -2503,11 +2553,42 @@ export class InvoicingService {
     };
     // With the caller's transaction the event commits with the whole
     // document; without one, the insert and its event commit together.
-    const invoice = options.transaction
-      ? await insertInvoice(options.transaction)
-      : await this.prisma.$transaction((tx) =>
-          insertInvoice(tx as typeof prisma),
-        );
+    //
+    // R5 · El consecutivo ya se confirmó en la transacción del generador: si el
+    // documento no llega a crearse, el número se libera para reutilizarlo en
+    // vez de dejar un hueco.
+    let invoice: Awaited<ReturnType<typeof insertInvoice>>;
+    try {
+      invoice = options.transaction
+        ? await insertInvoice(options.transaction)
+        : await this.prisma.$transaction((tx) =>
+            insertInvoice(tx as typeof prisma),
+          );
+    } catch (error) {
+      await this.invoice_number_generator.releaseAfterFailedCreation?.(
+        assigned_number,
+        {
+          organization_id: context.organization_id!,
+          accounting_entity_id,
+          store_id: context.store_id ?? null,
+          document_type: this.toFiscalDocumentType(dto.invoice_type),
+        },
+      );
+      throw error;
+    }
+    if (options.on_number_assigned) {
+      options.on_number_assigned(assigned_number, {
+        organization_id: context.organization_id!,
+        accounting_entity_id,
+        store_id: context.store_id ?? null,
+        document_type: this.toFiscalDocumentType(dto.invoice_type),
+      });
+    } else {
+      await this.invoice_number_generator.linkRecycled?.(
+        assigned_number,
+        invoice.id,
+      );
+    }
 
     // Segunda escritura: el desglose por línea. Sólo para el documento
     // multi-tributo, y sólo porque los ids de las líneas no existían antes.
@@ -3079,33 +3160,49 @@ export class InvoicingService {
   }> {
     const now = new Date();
     const client = this.prisma.withoutScope();
-    // F8 · misma selección que el generador: en modo ORGANIZATION solo la
-    // resolución asignada a la tienda, y el mismo rechazo si no la hay.
-    const establishment = await resolveEstablishmentFilter(client, {
+    // POR TIENDA · misma selección que el generador: solo las series de la
+    // tienda que emite, en los dos modos, y el mismo rechazo si no las hay.
+    const scope = await resolveStoreNumberingScope(client, {
       accounting_entity_id,
-      document_type,
       store_id,
     });
-    const row = await findActiveResolution(client, {
+    if (!scope) {
+      throw await buildEstablishmentResolutionMissing(client, {
+        store_id: null,
+        document_type,
+      });
+    }
+    const pick = await findStoreActiveResolution(client, {
       accounting_entity_id,
       document_type,
       now,
       resolution_id: requested_resolution_id,
-      establishment,
+      scope,
     });
-    if (!row && establishment.required) {
+    const row = pick.row;
+    if (
+      !row &&
+      !pick.ambiguous &&
+      scope.organization_entity &&
+      isEstablishmentDocumentType(document_type)
+    ) {
       throw await buildEstablishmentResolutionMissing(client, {
-        store_id: establishment.store_id,
+        store_id: scope.store_id,
         document_type,
       });
     }
 
-    const effective = row ?? (await this.peekInternalSeries(
-      accounting_entity_id,
-      document_type,
-      requested_resolution_id,
-      now,
-    ));
+    const effective =
+      row ??
+      (pick.ambiguous
+        ? null
+        : await this.peekInternalSeries(
+            accounting_entity_id,
+            document_type,
+            requested_resolution_id,
+            now,
+            scope,
+          ));
 
     if (!effective) {
       return { resolution: null, projected_number: '', resolution_secret: null };
@@ -3156,6 +3253,7 @@ export class InvoicingService {
     document_type: string,
     requested_resolution_id: number | null | undefined,
     now: Date,
+    scope: StoreNumberingScope,
   ): Promise<{
     id: number | null;
     resolution_number: string;
@@ -3178,6 +3276,7 @@ export class InvoicingService {
       accounting_entity_id,
       document_type,
       now,
+      scope,
     });
   }
 
@@ -4595,6 +4694,11 @@ export class InvoicingService {
     );
     const invoice_notes = config.dian.header_notes?.filter(Boolean).join(' ') || undefined;
 
+    // R5 · El generador confirma el consecutivo en su propia transacción: si la
+    // transacción del contrato falla después, el número se libera.
+    let assigned_number: Awaited<
+      ReturnType<InvoiceNumberGenerator['generateNextNumber']>
+    > | null = null;
     try {
       const invoice = await this.prisma.withoutScope().$transaction(
         async (tx: any) => {
@@ -4638,12 +4742,13 @@ export class InvoicingService {
           }
           await this.assertNoContractInvoice(tx, contract_id);
 
-          const { invoice_number, resolution_id } =
+          assigned_number =
             await this.invoice_number_generator.generateNextNumber({
               resolution_id: preferred_resolution_id,
               document_type: this.toFiscalDocumentType(invoice_type),
               accounting_entity_id,
             });
+          const { invoice_number, resolution_id } = assigned_number;
 
           const created = await tx.invoices.create({
             data: {
@@ -4767,8 +4872,23 @@ export class InvoicingService {
       this.logger.log(
         `Invoice ${created.invoice_number} created from contract #${contract_id}`,
       );
+      await this.invoice_number_generator.linkRecycled?.(
+        assigned_number,
+        created.id,
+      );
       return created;
     } catch (error) {
+      if (assigned_number) {
+        await this.invoice_number_generator.releaseAfterFailedCreation?.(
+          assigned_number,
+          {
+            organization_id: context.organization_id!,
+            accounting_entity_id,
+            store_id: context.store_id ?? null,
+            document_type: this.toFiscalDocumentType(invoice_type),
+          },
+        );
+      }
       if (this.isUniqueViolation(error)) {
         const winner = await this.findActiveContractInvoice(
           this.prisma,
@@ -5894,8 +6014,21 @@ export class InvoicingService {
       'delete',
     );
 
-    await this.prisma.invoices.delete({
-      where: { id },
+    // R5 · Borrador nunca enviado: su número vuelve a la bolsa en la MISMA
+    // transacción del borrado (si el borrado falla, no se libera nada).
+    // `findOne` ya validó el tenant; sin scope para leer la resolución aunque
+    // sea compartida (sin tienda).
+    await this.prisma.withoutScope().$transaction(async (tx: any) => {
+      await tx.invoices.delete({
+        where: { id },
+      });
+      if (tx.invoice_number_recycles) {
+        await releaseDiscardedDocumentNumber(tx, invoice, 'draft_deleted', {
+          document_survives: false,
+          released_by_user_id:
+            RequestContextService.getContext()?.user_id ?? null,
+        });
+      }
     });
 
     this.logger.log(`Invoice #${id} (${invoice.invoice_number}) deleted`);

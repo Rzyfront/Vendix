@@ -175,6 +175,8 @@ export class EnvironmentSwitchService {
   async performEnvironmentSwitch(
     targetEnvironment: SwitchTargetEnvironment,
     storeSlug?: string,
+    /** Screen to open once switched; the environment's home by default. */
+    redirectPath?: string,
   ): Promise<boolean> {
     try {
       if (targetEnvironment === 'STORE_ADMIN' && !storeSlug) {
@@ -282,7 +284,7 @@ export class EnvironmentSwitchService {
         await this.waitForAuthStateSync();
 
         // 10. Navegar al dashboard del nuevo entorno
-        reloading = !(await this.redirectToEnvironment(targetEnvironment));
+        reloading = !(await this.redirectToEnvironment(targetEnvironment, redirectPath));
       } finally {
         // Con recarga completa en curso no se re-monta: la página se va.
         if (!reloading) this.routeManager.resumeOutlet();
@@ -403,12 +405,12 @@ export class EnvironmentSwitchService {
    */
   private async redirectToEnvironment(
     targetEnvironment: SwitchTargetEnvironment,
+    redirectPath?: string,
   ): Promise<boolean> {
     // The partner app has no dashboard: it starts on its merchants (S18).
     const redirect_path =
-      targetEnvironment === 'API_PARTNER_ADMIN'
-        ? '/admin/merchants'
-        : '/admin/dashboard';
+      redirectPath ??
+      (targetEnvironment === 'API_PARTNER_ADMIN' ? '/admin/merchants' : '/admin/dashboard');
     try {
       // Delay intencional para que la transición sea suave (600ms)
       // Esto da tiempo a que el spinner se vea y el estado de NgRx se asiente

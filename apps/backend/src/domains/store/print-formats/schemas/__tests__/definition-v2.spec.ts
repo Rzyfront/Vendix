@@ -281,4 +281,21 @@ describe('PrintFormatDefinition v2 — AJV schema validation', () => {
     // NO rechaza, dejando la validación a código AJV custom o servicio.
     expect(ok).toBe(true);
   });
+  it('QUI-1199 r3 H4 — section.style opcional acepta tamano y peso y rechaza valores fuera de rango', () => {
+    const ok = JSON.parse(JSON.stringify(validDefinition));
+    (ok.sections as any[])[0].style = { font_size_pt: 12, font_weight: 'bold' };
+    expect(validate(ok)).toBe(true);
+
+    const tooBig = JSON.parse(JSON.stringify(validDefinition));
+    (tooBig.sections as any[])[0].style = { font_size_pt: 99 };
+    expect(validate(tooBig)).toBe(false);
+
+    const badWeight = JSON.parse(JSON.stringify(validDefinition));
+    (badWeight.sections as any[])[0].style = { font_weight: 'heavy' };
+    expect(validate(badWeight)).toBe(false);
+
+    const unknown = JSON.parse(JSON.stringify(validDefinition));
+    (unknown.sections as any[])[0].style = { color: 'red' };
+    expect(validate(unknown)).toBe(false);
+  });
 });

@@ -72,8 +72,20 @@ function fakeSeedClient() {
         roles.push(row);
         return row;
       }),
+      // QUI-1199 templates derivation: every role but super_admin.
+      findMany: jest.fn(async ({ where }: Row = {}) =>
+        roles
+          .filter((r) => where?.name?.not === undefined || r.name !== where.name.not)
+          .map((r) => ({ id: r.id, name: r.name })),
+      ),
     },
     role_permissions: {
+      // Every grant of this fake is active (`granted = true`).
+      findMany: jest.fn(async ({ where }: Row) =>
+        [...(grants.get(where.role_id) ?? new Set<number>())].map((id) => ({
+          permissions: { name: permissions.find((p) => p.id === id)?.name as string },
+        })),
+      ),
       createMany: jest.fn(async ({ data }: Row) => {
         let count = 0;
         for (const { role_id, permission_id } of data as Row[]) {

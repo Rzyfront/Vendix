@@ -107,6 +107,7 @@ describe('AuthService — registration answers with minimal user columns', () =>
           fn(prisma),
         ),
       } as never,
+      { send: jest.fn().mockResolvedValue(null) } as never,
     );
     jest.spyOn(service as any, 'generateTokens').mockResolvedValue({
       access_token: 'access.jwt',

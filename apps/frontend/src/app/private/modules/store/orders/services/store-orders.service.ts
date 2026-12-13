@@ -961,7 +961,14 @@ export class StoreOrdersService {
   getPaymentReceiptUrl(
     orderId: string | number,
     paymentId: number,
-  ): Observable<{ url: string; expires_at: string; content_type?: string }> {
+  ): Observable<{
+    url: string;
+    /** QUI-1197: firmada para descargar (Content-Disposition: attachment). */
+    download_url?: string;
+    expires_at: string;
+    content_type?: string | null;
+    uploaded_at?: string | null;
+  }> {
     const url = `${this.apiUrl}/store/orders/${orderId}/payments/${paymentId}/receipt-url`;
     return this.http.get<any>(url).pipe(
       map((r) => r.data || r),

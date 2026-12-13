@@ -62,6 +62,7 @@ import {
   readCancelCreditNoteRequired,
 } from '../../utils/cancel-credit-note.util';
 import { environment } from '../../../../../../../environments/environment';
+import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
 interface OrderPaymentMethodOption {
   id: number;
@@ -665,7 +666,7 @@ export class OrdersListComponent {
     action: (order: Order) =>
       this.printService.printOrder(order).catch(() => {
         this.toastService.error(
-          'No se pudo imprimir la orden: reintenta; si persiste, revisa el Hub de formatos de impresión.',
+          `No se pudo imprimir la orden: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
         );
       }),
     variant: 'info',

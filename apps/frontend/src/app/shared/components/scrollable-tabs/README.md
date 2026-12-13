@@ -33,6 +33,8 @@ tabs: ScrollableTab[] = [
 | activeTab | string            | (requerido) | ID de la tab activa                  |
 | size      | ScrollableTabSize | 'md'        | Tamano: 'xs' \| 'sm' \| 'md' \| 'lg' |
 | ariaLabel | string            | 'Tabs'      | Etiqueta ARIA para accesibilidad     |
+| panelId   | string \| null    | null        | Id del panel que controlan las tabs. Activa el patrón WAI-ARIA de pestañas: roles `tablist`/`tab`, `aria-selected`, `aria-controls`, solo la tab activa en el orden de Tab y flechas (circulares), Inicio y Fin. El panel usa `aria-labelledby` con `tabElementId(activeTab)`. |
+| tabTestIdPrefix | string \| null | null    | `data-testid` de cada tab: prefijo + id |
 
 ## Outputs
 

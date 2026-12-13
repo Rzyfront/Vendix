@@ -99,6 +99,7 @@ function createService(env: Record<string, string | undefined> = {}) {
     }),
     release: jest.fn().mockResolvedValue(undefined),
   };
+  const eventEmitter = { emit: jest.fn() };
   const service = new MessagingService(
     prisma as never,
     config,
@@ -108,9 +109,11 @@ function createService(env: Record<string, string | undefined> = {}) {
     snsSms,
     sesEmail,
     smsSpend as unknown as SmsSpendService,
+    eventEmitter as never,
   );
   return {
     service,
+    eventEmitter,
     prisma,
     metaCloud,
     consoleProvider,
@@ -267,7 +270,7 @@ describe('MessagingService', () => {
   });
 
   it('marks the channel as error when Meta rejects the token', async () => {
-    const { service, prisma, metaCloud } = createService();
+    const { service, prisma, metaCloud, eventEmitter } = createService();
     (metaCloud.send as jest.Mock).mockResolvedValue({
       status: 'failed',
       provider: 'meta_cloud',
@@ -291,6 +294,32 @@ describe('MessagingService', () => {
         last_error: '[190] Error validating access token',
       },
     });
+    // QUI-1196: the customer flows using WhatsApp need attention.
+    expect(eventEmitter.emit).toHaveBeenCalledWith(
+      'notification_flows.whatsapp_degraded',
+      { store_id: 10, reason: 'whatsapp_disconnected' },
+    );
+  });
+
+  it('does not announce a disconnection again when the channel was already in error', async () => {
+    const { service, prisma, metaCloud, eventEmitter } = createService();
+    (metaCloud.send as jest.Mock).mockResolvedValue({
+      status: 'failed',
+      provider: 'meta_cloud',
+      error_code: 'AUTH',
+      error_message: 'Error validating access token',
+      retryable: false,
+    });
+    (prisma.social_channels.updateMany as jest.Mock).mockResolvedValueOnce({ count: 0 });
+
+    await service.sendTemplate({
+      store_id: 10,
+      to: '+573001234567',
+      template: { name: 't', language: 'es', variables: [] },
+      idempotency_key: '82',
+    });
+
+    expect(eventEmitter.emit).not.toHaveBeenCalled();
   });
 
   it('MESSAGING_DRY_RUN=true routes to the console provider and never reads credentials', async () => {

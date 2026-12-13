@@ -136,7 +136,7 @@ const PRINT_BODY_CLASS = 'production-list-printing';
         border-radius: 0 0.25rem 0.25rem 0;
         font-size: var(--fs-sm, 0.875rem);
         color: var(--color-text-primary);
-        white-space: pre-wrap;
+        min-width: 0;
       }
       .pl-options {
         margin: 0;
@@ -262,7 +262,7 @@ const PRINT_BODY_CLASS = 'production-list-printing';
                   @if (order.order_notes?.trim(); as orderNote) {
                     <div class="pl-order-note" role="note" data-testid="pl-order-note">
                       <app-icon name="sticky-note" [size]="14" />
-                      <span><strong>Nota de la orden:</strong> {{ orderNote }}</span>
+                      <span class="vx-note-text"><strong>Nota de la orden:</strong> {{ orderNote }}</span>
                     </div>
                   }
                   <ul class="pl-items">
@@ -278,14 +278,14 @@ const PRINT_BODY_CLASS = 'production-list-printing';
                               <li>
                                 {{ optionText(opt) }}
                                 @if (opt.note) {
-                                  <span class="pl-note"> — Nota: {{ opt.note }}</span>
+                                  <span class="pl-note vx-note-text"> — Nota: {{ opt.note }}</span>
                                 }
                               </li>
                             }
                           </ul>
                         }
                         @if (noteText(item.notes); as note) {
-                          <div class="pl-note">Nota: {{ note }}</div>
+                          <div class="pl-note vx-note-text">Nota: {{ note }}</div>
                         }
                         @if (item.production_order; as po) {
                           <button

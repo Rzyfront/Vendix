@@ -1,6 +1,8 @@
 import { randomUUID } from 'crypto';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
+import { lockTemplateRow } from '../../../templates/core/template-row-lock';
 import { S3Service } from '@common/services/s3.service';
 import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
@@ -8,6 +10,15 @@ import { MessagingService } from '../../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { sanitizeUploadFileName } from '../../../data-collection/utils/file-name.util';
 import { resolveCrmViewer } from '../shared/crm-access';
+import { TemplateVersionsService } from '../../../templates/core/template-versions.service';
+import { TemplatesUsageService } from '../../../templates/core/templates-usage.service';
+import type { TemplateSaveOptions } from '../../../templates/core/templates.types';
+import {
+  NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
+  NOTIFICATION_FLOW_WHATSAPP_RESTORED,
+  type NotificationFlowWhatsappDegradedEvent,
+  type NotificationFlowWhatsappRestoredEvent,
+} from '../../../notifications/flows/notification-flow-attention.events';
 import {
   SaveWhatsappTemplateDto,
   WhatsappTemplatesQueryDto,
@@ -44,6 +55,7 @@ import {
   waTemplateToken,
   waTemplateUnsupportedFormat,
 } from './whatsapp-templates';
+import { findInvalidWhatsappBindings, markLegacyIssues } from '../../../templates/variables/template-variables.validator';
 
 const TEMPLATE_SELECT = {
   id: true,
@@ -56,8 +68,10 @@ const TEMPLATE_SELECT = {
   header_media: true,
   rejection_reason: true,
   meta_template_id: true,
+  is_active: true,
   submitted_at: true,
   synced_at: true,
+  edited_at: true,
   created_at: true,
   updated_at: true,
 } as const;
@@ -66,9 +80,14 @@ type TemplateRecord = Prisma.crm_message_templatesGetPayload<{
   select: typeof TEMPLATE_SELECT;
 }>;
 
+/** Content of a WhatsApp template, as its versions store it (QUI-1199 D9). */
+export interface WhatsappTemplateSnapshot {
+  design: WaTemplateDesign;
+  variable_bindings: WaTemplateBindings;
+}
+
 /** Fields a draft save must get right; the rest is checked on submit. */
-const DRAFT_FIELDS = ['name', 'language', 'category', 'format'];
-const MAX_BINDINGS = 10;
+const DRAFT_FIELDS = ['name', 'language', 'category', 'format', 'body.variables'];
 const STORED_CATEGORIES = ['MARKETING', 'UTILITY', 'AUTHENTICATION'];
 /** Preview link of a media header (the sender signs its own, longer one). */
 const MEDIA_PREVIEW_TTL_SECONDS = 60 * 60;
@@ -119,12 +138,18 @@ const str = (value: unknown): string =>
  */
 @Injectable()
 export class WhatsappTemplatesService {
+  private readonly logger = new Logger(WhatsappTemplatesService.name);
+
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly messaging: MessagingService,
     private readonly graph: WhatsappTemplatesGraphClient,
     private readonly s3: S3Service,
     private readonly s3Path: S3PathHelper,
+    private readonly versions: TemplateVersionsService,
+    private readonly usage: TemplatesUsageService,
+    // QUI-1196: flows whose WhatsApp template stops being approved go to «Requiere atención».
+    private readonly eventEmitter: EventEmitter2,
   ) {}
 
   async list(query: WhatsappTemplatesQueryDto) {
@@ -151,6 +176,23 @@ export class WhatsappTemplatesService {
     return this.present(row, metrics.get(metricsKey(row)));
   }
 
+  /**
+   * Invalid data (outside the variable catalog) already bound in the STORED
+   * template. «Diseñar con Vex» tolerates them as Guardar does; they are read
+   * here, never from the draft the editor sends. Throws CRM_WA_TEMPLATE_001.
+   */
+  async storedInvalidBindings(id: number): Promise<string[]> {
+    const row = await this.findOrFail(id);
+    const bindings = normalizeWaTemplateBindings(row.variable_bindings ?? {});
+    const tokens = [
+      bindings.header,
+      ...bindings.body,
+      ...bindings.buttons,
+      ...(bindings.cards ?? []).flatMap((card) => [...card.body, ...card.buttons]),
+    ];
+    return [...new Set(tokens.filter((token) => token && !waTemplateToken(token)))];
+  }
+
   async create(dto: SaveWhatsappTemplateDto) {
     const viewer = resolveCrmViewer(ErrorCodes.CRM_WA_TEMPLATE_001);
     const design = this.normalizeDesign(dto.design);
@@ -173,14 +215,28 @@ export class WhatsappTemplatesService {
       },
       select: TEMPLATE_SELECT,
     });
+    // QUI-1199 (D106): version 1 is the starting point, stored as `original`,
+    // so «Volver a la primera versión» returns to what the template was created
+    // with. A failure here is not fatal: the first edit captures the original
+    // again from the stored row (`update`).
+    try {
+      await this.versions.captureOriginal('whatsapp', String(row.id), this.snapshotOf(row), 'Creada');
+    } catch (error) {
+      this.logger.warn(
+        `WhatsApp template ${row.id}: starting version not stored (${(error as Error)?.message})`,
+      );
+    }
     return this.present(row);
   }
 
-  async update(id: number, dto: SaveWhatsappTemplateDto) {
+  async update(id: number, dto: SaveWhatsappTemplateDto, options: TemplateSaveOptions = {}) {
     const current = await this.findOrFail(id);
     this.assertEditable(current);
     const design = this.normalizeDesign(dto.design);
-    const bindings = this.validateDraft(design, dto.variable_bindings);
+    const bindings = this.validateDraft(design, dto.variable_bindings, {
+      skipVariableValidation: options.skipVariableValidation,
+      baselineBindings: normalizeWaTemplateBindings(current.variable_bindings ?? {}),
+    });
     const headerMedia = await this.headerMediaOf(design);
 
     if (
@@ -205,6 +261,8 @@ export class WhatsappTemplatesService {
       );
     }
 
+    // The original is stored BEFORE the first overwrite.
+    await this.versions.captureOriginal('whatsapp', String(current.id), this.snapshotOf(current));
     const row = await this.prisma.crm_message_templates.update({
       where: { id },
       data: {
@@ -214,8 +272,18 @@ export class WhatsappTemplatesService {
         components: toWaTemplateComponents(design) as Prisma.InputJsonValue,
         variable_bindings: bindings as unknown as Prisma.InputJsonValue,
         header_media: headerMedia ?? Prisma.DbNull,
+        // D98: only the editor writes it; sync compares it with `synced_at`.
+        edited_at: new Date(),
       },
       select: TEMPLATE_SELECT,
+    });
+    await this.versions.record({
+      channel: 'whatsapp',
+      ref: String(row.id),
+      before: this.snapshotOf(current),
+      after: this.snapshotOf(row),
+      source: options.source,
+      label: options.label,
     });
     return this.present(row);
   }
@@ -252,7 +320,36 @@ export class WhatsappTemplatesService {
       },
       select: TEMPLATE_SELECT,
     });
+    await this.versions.record({
+      channel: 'whatsapp',
+      ref: String(row.id),
+      after: this.snapshotOf(row),
+      // Like the e-mail duplicate: the copy's first version is its
+      // `original`, the one «Volver a la primera versión» goes back to.
+      source: 'original',
+      label: 'Duplicada',
+    });
     return this.present(row);
+  }
+
+  /**
+   * QUI-1199 (D8): an inactive template is not resolved by assignments nor
+   * campaigns. Any status can be switched (it is a Vendix flag, Meta does not
+   * see it); it never changes the content, so it is not a version.
+   */
+  async setActive(id: number, isActive: boolean) {
+    await this.findOrFail(id);
+    const row = await this.prisma.crm_message_templates.update({
+      where: { id },
+      data: { is_active: isActive },
+      select: TEMPLATE_SELECT,
+    });
+    return this.present(row);
+  }
+
+  /** Content as its versions store it; `restore` sends it back to `update`. */
+  async snapshot(id: number): Promise<WhatsappTemplateSnapshot> {
+    return this.snapshotOf(await this.findOrFail(id));
   }
 
   async submit(id: number) {
@@ -345,6 +442,9 @@ export class WhatsappTemplatesService {
         language: true,
         status: true,
         meta_template_id: true,
+        edited_at: true,
+        synced_at: true,
+        submitted_at: true,
       },
     });
     // Typed on purpose: inferring the Map from `existing.map` gives `{}` values.
@@ -354,6 +454,10 @@ export class WhatsappTemplatesService {
     let created = 0;
     let updated = 0;
     let conflicts = 0;
+    /** Approved before this sync and not anymore (QUI-1196, S1.9). */
+    const noLongerApproved: number[] = [];
+    /** Not approved before this sync and approved now: their flows come back (D70). */
+    const approvedAgain: number[] = [];
 
     for (const item of remote) {
       if (!item?.name || !item.language) continue;
@@ -368,6 +472,9 @@ export class WhatsappTemplatesService {
         components: (item.components ?? []) as Prisma.InputJsonValue,
         rejection_reason:
           status === 'REJECTED' && reason && reason !== 'NONE' ? reason : null,
+        // `edited_at` (written only by the editor, D98) is what a later local
+        // edit moves past `synced_at` (see `hasUnsentEdit`); Prisma bumps
+        // `updated_at` on every write, so it says nothing about edits.
         synced_at: now,
       };
       const local = byKey.get(`${item.name}|${item.language}`);
@@ -375,12 +482,27 @@ export class WhatsappTemplatesService {
         // A local draft that was never sent shares its name with a template
         // made in Meta: keep the draft (its content would be lost), report it.
         conflicts++;
+      } else if (local && hasUnsentEdit(local, status)) {
+        // QUI-1199 · E-W3: a rejected/paused template edited here and not
+        // resubmitted keeps its content; only Meta's status moves. Without
+        // `synced_at` the edit stays newer, so the next sync keeps it too.
+        await this.prisma.crm_message_templates.update({
+          where: { id: local.id },
+          data: {
+            meta_template_id: data.meta_template_id,
+            status: data.status,
+            rejection_reason: data.rejection_reason,
+          },
+        });
+        updated++;
       } else if (local) {
         await this.prisma.crm_message_templates.update({
           where: { id: local.id },
           data,
         });
         updated++;
+        if (local.status === 'APPROVED' && status !== 'APPROVED') noLongerApproved.push(local.id);
+        if (local.status !== 'APPROVED' && status === 'APPROVED') approvedAgain.push(local.id);
       } else {
         try {
           await this.prisma.crm_message_templates.create({
@@ -417,21 +539,38 @@ export class WhatsappTemplatesService {
       const remoteIds = new Set(
         remote.map((item) => (item?.id ? String(item.id) : '')).filter(Boolean),
       );
-      const gone = existing
-        .filter(
-          (row) =>
-            row.meta_template_id &&
-            !remoteIds.has(row.meta_template_id) &&
-            row.status !== 'DISABLED',
-        )
-        .map((row) => row.id);
+      const goneRows = existing.filter(
+        (row) =>
+          row.meta_template_id &&
+          !remoteIds.has(row.meta_template_id) &&
+          row.status !== 'DISABLED',
+      );
+      const gone = goneRows.map((row) => row.id);
       if (gone.length) {
         const result = await this.prisma.crm_message_templates.updateMany({
           where: { id: { in: gone } },
           data: { status: 'DISABLED', synced_at: now },
         });
         disabled = result.count;
+        noLongerApproved.push(
+          ...goneRows.filter((row) => row.status === 'APPROVED').map((row) => row.id),
+        );
       }
+    }
+    if (noLongerApproved.length) {
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_DEGRADED, {
+        store_id: viewer.store_id,
+        reason: 'template_not_approved',
+        template_ids: noLongerApproved,
+        was_approved: true,
+      } satisfies NotificationFlowWhatsappDegradedEvent);
+    }
+    if (approvedAgain.length) {
+      this.eventEmitter.emit(NOTIFICATION_FLOW_WHATSAPP_RESTORED, {
+        store_id: viewer.store_id,
+        reason: 'template_not_approved',
+        template_ids: approvedAgain,
+      } satisfies NotificationFlowWhatsappRestoredEvent);
     }
     return { created, updated, conflicts, disabled };
   }
@@ -497,11 +636,33 @@ export class WhatsappTemplatesService {
         'Solo se pueden eliminar borradores que nunca se enviaron a Meta.',
       );
     }
-    await this.prisma.crm_message_templates.delete({ where: { id } });
+    // QUI-1199 (D7): never leave a flow or a campaign pointing at nothing.
+    // r9 H11: counted with the row locked (an assignment locks it too).
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      if (!(await lockTemplateRow(tx, 'crm_message_templates', current.id, 'update'))) return;
+      const uses = await this.usage.whatsappUses([current]);
+      this.usage.assertNotInUse(uses.get(current.id));
+      await tx.crm_message_templates.delete({ where: { id: current.id } });
+    });
+    await this.versions.forget('whatsapp', String(id));
     return { id };
   }
 
   // ---------------------------------------------------------------- helpers
+
+  /** Design (with its stored files, never signed URLs) and bindings. */
+  private snapshotOf(row: TemplateRecord): WhatsappTemplateSnapshot {
+    return {
+      design: this.withStoredMedia(fromWaTemplateComponents(row, row.components), row.header_media),
+      variable_bindings: normalizeWaTemplateBindings(row.variable_bindings),
+    };
+  }
+
+  /** 404 unless the template is of this store; reads only its id. */
+  async assertExists(id: number): Promise<void> {
+    const row = await this.prisma.crm_message_templates.findFirst({ where: { id }, select: { id: true } });
+    if (!row) throw new VendixHttpException(ErrorCodes.CRM_WA_TEMPLATE_001);
+  }
 
   private async findOrFail(id: number): Promise<TemplateRecord> {
     const row = await this.prisma.crm_message_templates.findFirst({
@@ -605,6 +766,10 @@ export class WhatsappTemplatesService {
   private validateDraft(
     design: WaTemplateDesign,
     rawBindings: unknown,
+    options: Pick<TemplateSaveOptions, 'skipVariableValidation'> & {
+      /** The saved bindings; variables already invalid there never block a save. */
+      baselineBindings?: WaTemplateBindings;
+    } = {},
   ): WaTemplateBindings {
     const issues: WaTemplateIssue[] = validateWaTemplate(design).filter(
       (issue) =>
@@ -618,24 +783,42 @@ export class WhatsappTemplatesService {
       typeof rawBindings === 'object';
     const S = WA_TEMPLATE_SPECIAL_LIMITS;
     const cards = bindings.cards ?? [];
-    const all = [
-      bindings.header,
-      ...bindings.body,
-      ...bindings.buttons,
-      ...cards.flatMap((card) => [...card.body, ...card.buttons]),
-    ];
     if (
       !shapeOk ||
-      bindings.body.length > MAX_BINDINGS ||
+      bindings.body.length > WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX ||
       bindings.buttons.length > WA_TEMPLATE_LIMITS.BUTTONS_MAX ||
       cards.length > S.CAROUSEL_CARDS_MAX ||
-      cards.some((card) => card.body.length > MAX_BINDINGS || card.buttons.length > S.CARD_BUTTONS_MAX) ||
-      all.some((token) => token !== '' && !waTemplateToken(token))
+      cards.some((card) => card.body.length > WA_TEMPLATE_LIMITS.BODY_VARIABLES_MAX || card.buttons.length > S.CARD_BUTTONS_MAX)
     ) {
       issues.push({
         field: 'variable_bindings',
         message: 'Una variable solo puede ser un dato del negocio o texto fijo.',
       });
+    }
+    // QUI-1199 (S7): each bound datum must be in the shared variable catalog;
+    // the issue names the variable instead of a generic message.
+    const boundOf = (value: WaTemplateBindings) => [
+      { field: 'variable_bindings.header', token: value.header },
+      ...value.body.map((token, i) => ({ field: `variable_bindings.body.${i}`, token })),
+      ...value.buttons.map((token, i) => ({ field: `variable_bindings.buttons.${i}`, token })),
+      ...(value.cards ?? []).flatMap((card, c) => [
+        ...card.body.map((token, i) => ({ field: `variable_bindings.cards.${c}.body.${i}`, token })),
+        ...card.buttons.map((token, i) => ({ field: `variable_bindings.cards.${c}.buttons.${i}`, token })),
+      ]),
+    ];
+    const bound = boundOf(bindings);
+    // D91: a restore writes back bindings that were already saved.
+    // Bindings already invalid in the saved template never block another save.
+    const invalidBound = options.skipVariableValidation ? [] : findInvalidWhatsappBindings(bound);
+    const legacyBound = options.baselineBindings
+      ? markLegacyIssues(invalidBound, findInvalidWhatsappBindings(boundOf(options.baselineBindings)))
+      : invalidBound;
+    for (const invalid of legacyBound) {
+      if (invalid.legacy) {
+        this.logger.warn(`WhatsApp template saved with a legacy invalid variable: ${invalid.key}`);
+        continue;
+      }
+      issues.push({ field: invalid.field, message: invalid.message });
     }
     const hours = bindings.offer_expiration_hours;
     if (
@@ -936,4 +1119,32 @@ function storedMedia(raw: unknown): StoredHeaderMedia | null {
   const format = str(value?.format).toUpperCase() as MediaFormat;
   if (!key || !MEDIA_FORMATS.includes(format)) return null;
   return { format, s3_key: key, filename: str(value?.filename) || null };
+}
+
+/**
+ * QUI-1199 · E-W3 · The local row holds an edit Meta has not received: it was
+ * sent before, both sides still allow editing (Meta did not approve another
+ * version meanwhile) and the editor saved it after the last sync or submit.
+ */
+function hasUnsentEdit(
+  local: {
+    status: string;
+    meta_template_id: string | null;
+    edited_at: Date | null;
+    synced_at: Date | null;
+    submitted_at: Date | null;
+  },
+  remoteStatus: WaTemplateStatus,
+): boolean {
+  // The latest moment Meta received or sent us this template.
+  const reference = Math.max(local.synced_at?.getTime() ?? 0, local.submitted_at?.getTime() ?? 0);
+  return (
+    local.meta_template_id !== null &&
+    WA_TEMPLATE_EDITABLE_STATUSES.includes(local.status as WaTemplateStatus) &&
+    WA_TEMPLATE_EDITABLE_STATUSES.includes(remoteStatus) &&
+    // Only the editor writes `edited_at` (D98): server-side `updated_at`
+    // bumps (status sync, activation) never count as an unsent edit.
+    !!local.edited_at &&
+    local.edited_at.getTime() > reference
+  );
 }

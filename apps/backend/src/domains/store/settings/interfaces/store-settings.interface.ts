@@ -625,6 +625,9 @@ export interface StoreSettings {
   // Panel Principal de la tienda (QUI-967): sin clave = Resumen (tiendas existentes)
   home_panel?: HomePanelSettings;
 
+  // Bandeja de clientes (QUI-1198): respuestas de correo hacia la Bandeja
+  crm?: CrmSettings;
+
   // Secciones existentes
   general: GeneralSettings;
   inventory: InventorySettings;
@@ -799,6 +802,12 @@ export interface NotificationsSettings {
    */
   ap_due_soon_days: number;
   /**
+   * Días antes del vencimiento de una membresía en que llega "Membresía por
+   * vencer" (1-30, default 3). `MembershipExpiryNotifierJob` lo lee por tienda;
+   * fuera de rango cae al default.
+   */
+  membership_expiring_days: number;
+  /**
    * Minutos antes del vencimiento de una tarea CRM en que llega "Tarea por
    * vencer" (5-1440, default 60). `ReminderScheduler` lo lee por tienda.
    */
@@ -971,6 +980,8 @@ export interface PrintDocumentConfig {
   format: PrintFormat;
   /** Page margin in millimetres. Ignored on roll formats. */
   margin_mm?: number;
+  /** Printable width of a roll in mm (kernel clamps to [paper-16, paper-4]). */
+  printable_width_mm?: number;
   /** Printed copies. 0 = do not print. */
   copies?: number;
 }
@@ -1480,6 +1491,17 @@ export interface CreditReminderRule {
 export interface CreditRemindersSettings {
   enabled: boolean;
   reminders: CreditReminderRule[];
+}
+
+/**
+ * Bandeja de clientes (QUI-1198 P6). `email_replies_to_inbox` apagado por
+ * defecto: los correos a clientes conservan el `Reply-To` de hoy (el correo
+ * de la tienda). Encendido, y solo si la recepción de correo está activa en el
+ * entorno, salen con `Reply-To` al buzón de la Bandeja y las respuestas de los
+ * clientes llegan a su conversación en lugar del correo de la tienda.
+ */
+export interface CrmSettings {
+  email_replies_to_inbox: boolean;
 }
 
 /** Adiciones de producto. Apagadas por defecto. */

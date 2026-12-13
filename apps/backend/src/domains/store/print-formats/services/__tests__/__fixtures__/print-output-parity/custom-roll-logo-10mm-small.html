@@ -1,0 +1,659 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title></title>
+  <style>
+    @page {
+      size: 58mm auto;
+      margin: 1.5mm 5mm 1.5mm 5mm;
+    }
+    @media print {
+      body { -webkit-print-color-adjust: exact; print-color-adjust: exact; background: #fff !important; }
+    }
+    *, *::before, *::after { box-sizing: border-box; }
+    table { table-layout: fixed; width: 100%; max-width: 100%; border-collapse: collapse; }
+    td, th, p, div, span, h1, h2, h3, h4, h5, h6, .field-row, dd, dt {
+      overflow-wrap: anywhere;
+      word-break: normal;
+    }
+    img, svg, canvas { max-width: 100%; height: auto; }
+    pre { white-space: pre-wrap; }
+    body {
+      font-family: Arial, Helvetica, sans-serif;
+      font-size: 8.5pt;
+      color: #000000;
+      margin: 0;
+      padding: 0;
+      background: #fff;
+      line-height: 1.35;
+    }
+    .print-container {
+      width: 48mm;
+      max-width: 48mm;
+      box-sizing: border-box;
+      margin: 0 auto;
+      padding: 0;
+    }
+    @media print {
+      body { padding: 0; }
+      .print-container { padding: 0; }
+    }
+    .company-block {
+      margin-top: 4px;
+      font-size: 7.5pt;
+      line-height: 1.3;
+    }
+    .company-block .company-field {
+      display: block;
+    }
+    .company-block .label {
+      font-weight: 600;
+      color: #000000;
+      margin-right: 4px;
+    }
+    .company-block .value {
+      color: #000000;
+    }
+    .print-section {
+      margin-bottom: 8px;
+    }
+    /* Nota al cliente y términos (sección custom_notes). El cuerpo conserva
+       los saltos de línea que escribió el vendedor: una nota de dos párrafos
+       impresa en una sola línea deja de ser legible. En rollo no se pinta
+       fondo ni borde de color —la térmica los resuelve como trama— y se marca
+       con una línea punteada, igual que el resto de bloques de tirilla. */
+    .section-notes {
+      border-top: 1px dashed #000; padding-top: 4px;
+    }
+    .notes-block + .notes-block {
+      margin-top: 5px;
+    }
+    .notes-label {
+      font-weight: 600;
+      font-size: 7.5pt;
+      color: #000000;
+      margin-bottom: 2px;
+    }
+    .notes-body {
+      white-space: pre-wrap;
+      line-height: 1.35;
+      color: #000000;
+    }
+    .section-header {
+      text-align: center;
+      border-bottom: 1px dashed #000;
+      padding-bottom: 8px;
+    }
+    .fiscal-header-container {
+      
+    }
+    .fiscal-header-emitter {
+      text-align: center;
+    }
+    .fiscal-doc-card {
+      
+        border-top: 1px dashed #000;
+        margin-top: 6px;
+        padding-top: 4px;
+        text-align: center;
+      
+    }
+    .fiscal-doc-title {
+      font-weight: bold;
+      font-size: 9.5pt;
+      color: #000;
+      margin-bottom: 4px;
+      text-transform: uppercase;
+    }
+    .fiscal-doc-num {
+      font-weight: bold;
+      font-size: 10.5pt;
+      margin-bottom: 4px;
+    }
+    .fiscal-doc-date, .fiscal-doc-meta {
+      font-size: 7.5pt;
+      color: #000;
+      margin-bottom: 2px;
+    }
+    .fiscal-resolution-text {
+      font-size: 7.5pt;
+      color: #000;
+      margin-top: 4px;
+      padding-top: 4px;
+      border-top: 1px dashed #000;
+      line-height: 1.3;
+    }
+    .store-name {
+      margin: 2px 0;
+      font-size: 11.5pt;
+      font-weight: bold;
+      color: #000000;
+    }
+    .doc-number {
+      font-weight: bold;
+      font-size: 10.5pt;
+    }
+    .print-table, .tax-breakdown-table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 6px 0;
+    }
+    .print-table th, .tax-breakdown-table th {
+      border-bottom: 1px solid #111827;
+      padding: 4px 2px;
+      font-size: 7.5pt;
+      text-transform: uppercase;
+      overflow-wrap: anywhere;
+    }
+    .print-table td, .tax-breakdown-table td {
+      border-bottom: 1px solid #e5e7eb;
+      padding: 4px 2px;
+    }
+    .totals-table {
+      width: 100%;
+      margin-left: auto;
+      table-layout: auto;
+      border-collapse: collapse;
+    }
+    .totals-table td {
+      padding: 3px 0;
+    }
+    .total-label { text-align: left; min-width: 0; flex: 1 1 auto; }
+    .total-val { white-space: nowrap; }
+    .total-val { text-align: right; font-weight: 500; }
+    .grand-total { font-weight: bold; font-size: 10.5pt; color: #000000; }
+    .total-in-words {
+      clear: both;
+      margin-top: 6px;
+      font-size: 7.5pt;
+      line-height: 1.35;
+      text-align: right;
+    }
+    .total-in-words-label { text-transform: uppercase; color: #6b7280; }
+    .total-in-words-value { font-weight: 600; }
+    .section-cufe-box {
+      background: #f3f4f6;
+      padding: 6px;
+      border-radius: 4px;
+      font-size: 7.5pt;
+      word-break: break-all;
+    }
+    /* CP-POLLO-ARABE-727 ADR-7 — la sub-línea de variante que emite la tabla de
+       ítems (small.item-sub.item-variants). Sin esta regla cae al default de
+       <small> (~83%) sobre una base de 9pt en rollo ≈ 7.5pt, el mismo tamaño
+       que la letra menuda DIAN. Se la hace legible en el tamaño de la base del
+       documento con peso medio. */
+    .item-variants {
+      font-size: 8.5pt;
+      font-weight: 600;
+      color: #000000;
+    }
+    /* Hotfix G — nota del ítem para cocina (comanda y tickets): conserva los
+       saltos de línea que escribió el mesero, parte textos largos sin
+       espacios al ancho del papel (la regla global de overflow-wrap) y se lee
+       al tamaño de la base, no como letra menuda de <small>. */
+    .item-note {
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+    .item-note--kitchen {
+      font-size: 8.5pt;
+      font-weight: 700;
+    }
+    /* [tirilla-80mm-negro] — color de las sublíneas de ítem y del placeholder
+       de tabla vacía: antes vivían pegados al atributo style del elemento,
+       lo que le habría exigido !important al bloque de negro de rollo (ver
+       final de esta hoja) para poder alcanzarlos. Sacados a clase, el bloque
+       de rollo los gana por cascada sin tocar el atributo style. */
+    .item-discount {
+      color: #ef4444;
+    }
+    .item-tax {
+      color: #6b7280;
+    }
+    .items-empty {
+      text-align: center;
+      padding: 8px;
+      color: #888;
+    }
+    .qr-placeholder {
+      display: inline-block;
+      width: 100px;
+      height: 100px;
+      border: 1px dashed #3b82f6;
+      line-height: 100px;
+      font-size: 10px;
+      color: #3b82f6;
+    }
+    .qr-caption {
+      font-size: 8pt;
+      color: #666;
+      margin-top: 4px;
+    }
+    .section-footer {
+      text-align: center;
+      font-size: 7pt;
+      color: #6b7280;
+      margin-top: 12px;
+      border-top: 1px dashed #e5e7eb;
+      padding-top: 6px;
+    }
+    .section-parties-grid {
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+      background: #f9fafb;
+      padding: 10px;
+      border-radius: 6px;
+      font-size: 8pt;
+    }
+    .party-col { flex: 1 1 0; min-width: 0; }
+    .party-title { font-weight: bold; color: #000000; font-size: 7.5pt; margin-bottom: 3px; }
+    .section-dispatch-ticket .dt-header {
+      text-align: center;
+      border-bottom: 1px dashed #000;
+      padding-bottom: 4px;
+      margin-bottom: 6px;
+    }
+    .section-dispatch-ticket .dt-logo img {
+      max-height: 30mm;
+      max-width: 100%;
+      display: block;
+      margin: 0 auto 2px;
+    }
+    .section-dispatch-ticket .dt-store-name {
+      font-size: 11pt;
+      font-weight: bold;
+      overflow-wrap: anywhere;
+    }
+    .section-dispatch-ticket .dt-doc-number,
+    .section-dispatch-ticket .dt-doc-date {
+      font-size: 8pt;
+    }
+    .section-dispatch-ticket .dt-customer {
+      margin: 6px 0;
+      font-size: 8pt;
+    }
+    .section-dispatch-ticket .dt-section-label {
+      font-weight: bold;
+      font-size: 7pt;
+      letter-spacing: 0.5px;
+      border-bottom: 1px solid #000;
+      margin-bottom: 2px;
+    }
+    .section-dispatch-ticket .dt-customer-name {
+      font-weight: bold;
+      font-size: 9pt;
+    }
+    .section-dispatch-ticket .dt-addr-line,
+    .section-dispatch-ticket .dt-addr-city {
+      font-size: 8pt;
+    }
+    .section-dispatch-ticket table.dt-items {
+      width: 100%;
+      table-layout: fixed;
+      border-collapse: collapse;
+      margin-top: 4px;
+    }
+    .section-dispatch-ticket table.dt-items th,
+    .section-dispatch-ticket table.dt-items td {
+      border: 1px solid #000;
+      padding: 1px 3px;
+      font-size: 7.5pt;
+      vertical-align: top;
+    }
+    .section-dispatch-ticket table.dt-items th {
+      background: #f0f0f0;
+      font-weight: bold;
+      text-align: center;
+    }
+    .section-dispatch-ticket .col-idx { width: 8%; text-align: center; }
+    .section-dispatch-ticket .col-desc { width: 54%; text-align: left; }
+    .section-dispatch-ticket .col-qty { width: 19%; text-align: center; }
+    .section-dispatch-ticket .dt-sku {
+      font-size: 7pt;
+      color: #444;
+    }
+    .section-dispatch-ticket .dt-footer {
+      margin-top: 10px;
+      padding-top: 6px;
+      border-top: 1px dashed #000;
+      font-size: 7.5pt;
+    }
+    .section-dispatch-ticket .dt-dispatched-by {
+      font-weight: bold;
+      margin-bottom: 18px;
+    }
+    .section-dispatch-ticket .dt-signature {
+      display: inline-block;
+      width: 90%;
+      border-top: 1px solid #000;
+      margin-top: 16px;
+    }
+    .section-dispatch-ticket .dt-powered {
+      text-align: center;
+      font-size: 7pt;
+      color: #6b7280;
+      margin-top: 6px;
+    }
+    .section-dispatch-ticket .dt-empty {
+      text-align: center;
+      font-size: 8pt;
+      color: #6b7280;
+      margin: 6px 0;
+    }
+
+    /* Reporte de cierre de caja: tablas fijas, monto nowrap en columna % */
+    .section-cash-session-report .csr-h1 { font-size: 11pt; font-weight: bold; text-align: center; letter-spacing: 1px; margin: 0 0 2px; }
+    .section-cash-session-report .csr-meta { font-size: 7.5pt; text-align: center; margin: 2px 0; }
+    .section-cash-session-report .csr-title { font-size: 8pt; font-weight: bold; text-transform: uppercase; margin: 8px 0 2px; padding-top: 4px; border-top: 1px dashed #000; }
+    .section-cash-session-report table.csr-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 0; }
+    .section-cash-session-report table.csr-table td { padding: 1px 0; vertical-align: top; overflow-wrap: anywhere; border: 0; }
+    .section-cash-session-report td.csr-amt { width: 40%; text-align: right; white-space: nowrap; overflow: hidden; padding-left: 6px; }
+    .section-cash-session-report .csr-sub td.csr-label { padding-left: 8px; }
+    .section-cash-session-report .csr-strong td { font-weight: bold; }
+    .section-cash-session-report .csr-empty { font-size: 7.5pt; overflow-wrap: anywhere; }
+    .section-cash-session-report .csr-note { font-size: 7.5pt; border: 1px solid #000; padding: 2px 4px; margin-top: 4px; overflow-wrap: anywhere; }
+    .section-cash-session-report .csr-notes { font-size: 7.5pt; font-style: italic; margin-top: 4px; overflow-wrap: anywhere; }
+    .section-cash-session-report .csr-printed { margin-top: 8px; }
+    .section-cash-session-report .csr-sign { margin-top: 26px; }
+    .section-cash-session-report .csr-sign div { border-top: 1px solid #000; text-align: center; font-size: 7.5pt; margin-top: 26px; padding-top: 2px; }
+
+    /* Token pills and interactive canvas outline styles */
+    .vendix-token-pill {
+      display: inline-block;
+      background: #eff6ff;
+      color: #1d4ed8;
+      border: 1px dashed #3b82f6;
+      border-radius: 4px;
+      padding: 1px 5px;
+      font-size: 8pt;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .vendix-token-pill:hover {
+      background: #dbeafe;
+      border-color: #2563eb;
+    }
+    [data-element-id] {
+      position: relative;
+      cursor: pointer;
+      transition: outline 0.15s ease-in-out, background-color 0.15s ease-in-out;
+    }
+    [data-element-id]:hover {
+      outline: 1.5px dashed #3b82f6 !important;
+      outline-offset: 1px;
+    }
+    
+    /* [tirilla-80mm-negro] — Bloque único de negro absoluto para rollo
+       térmico, al final de la hoja para ganar por orden de cascada. La
+       térmica de 80mm quema puntos: no tiene tonos, así que cualquier gris o
+       color de marca que llegue aquí se imprime como trama sucia y el papel
+       térmico barato termina de comérsela. Este bloque es el ÚNICO lugar del
+       archivo con !important nuevo — a propósito: tiene que ganar sobre
+       CUALQUIER regla de arriba, incluida una sección que alguien agregue
+       mañana con un gris heredado de un formato de hoja (ver Objetivo
+       específico 4 del plan). No compite con ningún atributo style: esos
+       ya se sacaron a clases más arriba, así que este !important no se
+       esparce por el archivo, vive sólo aquí.
+       La jerarquía que antes sostenía el color (nombre de tienda, número de
+       documento, gran total, títulos de sección, encabezados de tabla) pasa
+       a sostenerla el peso: 700 para esos, 600 para rótulos y sublíneas.
+       Los formatos de hoja (carta/A4) no entran a este bloque — is_roll los
+       deja fuera y conservan su color de marca intacto. */
+    body.print-roll,
+    body.print-roll * {
+      color: #000 !important;
+      background-color: #fff !important;
+      border-color: #000 !important;
+      /* Base legible por defecto: semibold + sin antialiasing subpixel.
+         La térmica de 80mm rasteriza a puntos discontinuos; un peso normal
+         (400) se lava y el suavizado subpixel del renderer de Chromium
+         agrega grises que el cabezal no reproduce, dejando un trazo sucio.
+         Es la BASE, no la última palabra: su especificidad es (0,1,1) y la
+         lista de 700 de abajo es (0,2,1), así que la jerarquía sigue ganando
+         y los títulos salen en bold. El orden en la hoja NO es lo que
+         decide, de modo que esta regla puede vivir antes o después sin
+         cambiar el resultado; se deja primero por legibilidad (base
+         primero, refinamientos después). */
+      font-weight: 600 !important;
+      -webkit-font-smoothing: none;
+    }
+    body.print-roll .store-name,
+    body.print-roll .doc-number,
+    body.print-roll .grand-total,
+    body.print-roll .section-label,
+    body.print-roll .party-title,
+    body.print-roll .dt-section-label,
+    body.print-roll .item-note--kitchen,
+    body.print-roll th {
+      font-weight: 700 !important;
+    }
+    /* Esta lista quedó redundante frente al font-weight: 600 !important de
+       la regla base de arriba (mismo valor, especificidad (0,2,1) > (0,1,1)
+       así que de todas formas ganaría). Se conserva a propósito: nombra
+       explícitamente qué elementos el diseño quiere en semibold, así que si
+       mañana alguien cambia el peso de la regla base a otro valor, estos
+       elementos NO degradan en silencio con él. */
+    body.print-roll .field-label,
+    body.print-roll .item-sub,
+    body.print-roll .total-label,
+    body.print-roll .customer-name,
+    body.print-roll .dt-customer-name,
+    body.print-roll .doc-cashier,
+    body.print-roll .doc-terminal,
+    body.print-roll .cufe-label,
+    body.print-roll .total-in-words-label {
+      font-weight: 600 !important;
+    }
+    
+  </style>
+</head>
+<body class="print-roll">
+  
+      <div class="print-container is-roll">
+        
+      <div class="print-section section-header" data-section-id="sec_header">
+        <div class="store-logo" style="text-align: center;" data-element-id="f_logo" data-section-id="sec_header" data-token="store.logo_url"><img src="https://cdn.test/logo-small-40x20.png" alt="Logo" data-image-preset="logo-print" style="max-height: 38px; max-width: 38px; opacity: 0.6; object-fit: contain; image-rendering: -webkit-optimize-contrast;" /></div>
+        <h1 class="store-name" data-element-id="f_name" data-section-id="sec_header" data-token="store.name">Mi Tienda</h1>
+        <div class="store-legal" data-element-id="f_legal" data-section-id="sec_header" data-token="store.legal_name">Tienda Demo S.A.S.</div>
+        <div class="store-nit" data-element-id="f_nit" data-section-id="sec_header" data-token="store.tax_id">NIT / RUT: 900.123.456-7</div>
+        
+        <div class="store-address" data-element-id="f_addr" data-section-id="sec_header" data-token="store.address">Calle 10 # 5-20, Bogotá D.C.</div>
+        <div class="store-phone" data-element-id="f_phone" data-section-id="sec_header" data-token="store.phone">Teléfono: 601 555 0000</div>
+        
+        
+      </div>
+    
+
+      <div class="print-section section-doc-info" data-section-id="sec_doc_info">
+        <div class="doc-title-box">
+          <div class="doc-number" data-element-id="f_num" data-section-id="sec_doc_info" data-token="order.order_number">#POS-1002</div>
+          <div class="doc-date" data-element-id="f_date" data-section-id="sec_doc_info" data-token="order.created_at">08/12/2026 14:25 14:25</div>
+        </div>
+        
+        
+        <div class="doc-customer-alias" data-element-id="f_customer_alias" data-section-id="sec_doc_info" data-token="document.customer_alias">Mesa de la ventana</div>
+        
+      </div>
+    
+
+      <div class="print-section section-customer" data-section-id="sec_customer">
+        <div class="section-label">CLIENTE</div>
+        <div class="customer-name" data-element-id="f_cname" data-section-id="sec_customer" data-token="customer.name">Consumidor Final</div>
+        <div class="customer-nit" data-element-id="f_cnit" data-section-id="sec_customer" data-token="customer.tax_id">NIT / CC: 1.020.304.050</div>
+        <div class="customer-address" data-element-id="f_caddr" data-section-id="sec_customer" data-token="customer.address">Carrera 15 # 88-64, Bogotá D.C.</div>
+        <div class="customer-phone" data-element-id="f_cphone" data-section-id="sec_customer" data-token="customer.phone">Tel: 300 123 4567</div>
+        <div class="customer-email" data-element-id="f_cemail" data-section-id="sec_customer" data-token="customer.email">Email: maria@correo.com</div>
+        
+      </div>
+    
+
+      <div class="print-section section-items" data-section-id="sec_items">
+        <table class="print-table">
+          <thead>
+            <tr><th data-column-id="col_desc" data-element-id="col_col_desc" style="width: 50%; text-align: left; cursor: pointer;">Descripción</th><th data-column-id="col_qty" data-element-id="col_col_qty" style="width: 15%; text-align: center; cursor: pointer;">Cant.</th><th data-column-id="col_tot" data-element-id="col_col_tot" style="width: 35%; text-align: right; cursor: pointer;">Total</th></tr>
+          </thead>
+          <tbody>
+            <tr><td data-column-id="col_desc" data-element-id="col_col_desc" style="text-align: left;">Camiseta básica<br><small class="item-sub item-variants">Talla M · Azul</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-booking">15/12/2026 10:00 · Ana López</small><br><small class="item-note">Nota: Sin cebolla</small><br><small class="item-sub item-tax">IVA: 19%</small></td><td data-column-id="col_qty" data-element-id="col_col_qty" style="text-align: center;">2</td><td data-column-id="col_tot" data-element-id="col_col_tot" style="text-align: right;">$80.000</td></tr><tr><td data-column-id="col_desc" data-element-id="col_col_desc" style="text-align: left;">Camiseta básica<br><small class="item-sub item-variants">Talla M · Azul</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-modifier">+ undefined</small><br><small class="item-sub item-booking">15/12/2026 10:00 · Ana López</small><br><small class="item-note">Nota: Sin cebolla</small><br><small class="item-sub item-tax">IVA: 19%</small></td><td data-column-id="col_qty" data-element-id="col_col_qty" style="text-align: center;">2</td><td data-column-id="col_tot" data-element-id="col_col_tot" style="text-align: right;">$80.000</td></tr>
+          </tbody>
+        </table>
+      </div>
+    
+
+      <div class="print-section section-totals" data-section-id="sec_totals">
+        <div class="totals-table-wrapper">
+          <table class="totals-table">
+            
+            
+            <tr data-element-id="f_disc" data-section-id="sec_totals" data-token="order.discount_amount">
+              <td class="total-label">Descuento:</td>
+              <td class="total-val discount">-$5.000</td>
+            </tr>
+            
+            
+            
+            
+            <tr class="grand-total-row" data-element-id="f_tot" data-section-id="sec_totals" data-token="order.grand_total">
+              <td class="total-label">Total sin propina:</td>
+              <td class="total-val grand-total">$87.500</td>
+            </tr>
+            
+            <tr data-element-id="f_tip_suggested" data-section-id="sec_totals" data-token="order.suggested_tip_amount">
+              <td class="total-label">Propina sugerida (10 %):</td>
+              <td class="total-val">$8.750</td>
+            </tr>
+            
+            <tr data-element-id="f_total_with_tip" data-section-id="sec_totals" data-token="order.total_with_suggested_tip">
+              <td class="total-label">Total con propina:</td>
+              <td class="total-val">$96.250</td>
+            </tr>
+            
+            
+            
+            <tr class="payment-info-row" data-element-id="f_paym" data-section-id="sec_totals" data-token="order.payment_method">
+              <td class="total-label">Método de Pago (Efectivo):</td>
+              <td class="total-val">$100.000</td>
+            </tr>
+            
+            <tr class="payment-info-row" data-element-id="f_recv" data-section-id="sec_totals" data-token="order.amount_received">
+              <td class="total-label">Efectivo Recibido:</td>
+              <td class="total-val">$100.000</td>
+            </tr>
+            
+            <tr class="change-info-row" data-element-id="f_chg" data-section-id="sec_totals" data-token="order.change_due">
+              <td class="total-label">Cambio / Vuelto:</td>
+              <td class="total-val">$12.500</td>
+            </tr>
+          </table>
+        </div>
+        
+      </div>
+    
+
+      <div class="print-section section-refunds" data-section-id="sec_refunds">
+        <div class="section-label">REEMBOLSOS</div>
+        <table class="print-table">
+          <thead>
+            <tr><th style="text-align: left;">Producto</th><th style="text-align: center;">Cant. devuelta</th><th style="text-align: right;">Monto</th></tr>
+          </thead>
+          <tbody><tr data-element-id="rf_line_undefined" data-section-id="sec_refunds" data-token="custom_variables.refunds.lines">
+          <td>Camiseta básica</td>
+          <td style="text-align: center;">1</td>
+          <td style="text-align: right;">$20.000</td>
+        </tr><tr data-element-id="rf_line_undefined" data-section-id="sec_refunds" data-token="custom_variables.refunds.lines">
+          <td>Camiseta básica</td>
+          <td style="text-align: center;">1</td>
+          <td style="text-align: right;">$20.000</td>
+        </tr></tbody>
+        </table>
+        <div><small class="item-sub" data-element-id="rf_15" data-section-id="sec_refunds" data-token="custom_variables.refunds.refunds">Reembolso #15 (completed): $20.000 — cash — Talla equivocada</small></div><div><small class="item-sub" data-element-id="rf_15" data-section-id="sec_refunds" data-token="custom_variables.refunds.refunds">Reembolso #15 (completed): $20.000 — cash — Talla equivocada</small></div>
+        <table class="totals-table">
+          <tr data-element-id="rf_refunded" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+            <td class="total-label">Reembolsado:</td>
+            <td class="total-val discount">-$20.000</td>
+          </tr>
+          <tr data-element-id="rf_nc_covered" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+            <td class="total-label">Cubierto por NC:</td>
+            <td class="total-val">$20.000</td>
+          </tr>
+          <tr data-element-id="rf_net" data-section-id="sec_refunds" data-token="custom_variables.refunds.totals">
+            <td class="total-label">Neto:</td>
+            <td class="total-val">$67.500</td>
+          </tr>
+        </table>
+      </div>
+    
+
+      <div class="print-section section-credit" data-section-id="sec_credit">
+        <div class="section-label">CRÉDITO</div>
+        <table class="totals-table">
+          <tr data-element-id="cr_total" data-section-id="sec_credit" data-token="custom_variables.credit">
+            <td class="total-label">Total del crédito:</td>
+            <td class="total-val">$87.500</td>
+          </tr>
+          <tr data-element-id="cr_paid" data-section-id="sec_credit" data-token="custom_variables.credit">
+            <td class="total-label">Abonado:</td>
+            <td class="total-val">$30.000 <small class="item-sub">(Cuotas 1 de 3)</small></td>
+          </tr>
+          <tr data-element-id="cr_balance" data-section-id="sec_credit" data-token="custom_variables.credit">
+            <td class="total-label">Saldo pendiente:</td>
+            <td class="total-val">$57.500</td>
+          </tr>
+          <tr data-element-id="cr_last" data-section-id="sec_credit" data-token="custom_variables.credit.last_payment">
+            <td class="total-label">Último abono:</td>
+            <td class="total-val">$30.000 <small class="item-sub">08/12/2026</small></td>
+          </tr>
+        </table>
+        <div><small class="item-sub" data-element-id="cr_pay_0" data-section-id="sec_credit" data-token="custom_variables.credit.payments">08/12/2026 · Efectivo (inicial): $30.000</small></div><div><small class="item-sub" data-element-id="cr_pay_1" data-section-id="sec_credit" data-token="custom_variables.credit.payments">08/12/2026 · Efectivo (inicial): $30.000</small></div>
+        <table class="print-table">
+          <thead>
+            <tr><th style="text-align: left;">Cuota pendiente</th><th style="text-align: center;">Vence</th><th style="text-align: right;">Saldo</th></tr>
+          </thead>
+          <tbody><tr data-element-id="cr_inst_2" data-section-id="sec_credit" data-token="custom_variables.credit.pending_installments">
+          <td>Cuota 2</td>
+          <td style="text-align: center;">08/01/2027</td>
+          <td style="text-align: right;">$28.750</td>
+        </tr><tr data-element-id="cr_inst_2" data-section-id="sec_credit" data-token="custom_variables.credit.pending_installments">
+          <td>Cuota 2</td>
+          <td style="text-align: center;">08/01/2027</td>
+          <td style="text-align: right;">$28.750</td>
+        </tr></tbody>
+        </table>
+      </div>
+    
+
+      <div class="print-section section-footer" data-section-id="sec_footer">
+        <div class="footer-msg" data-element-id="f_msg" data-section-id="sec_footer" data-token="receipts.receipt_footer">¡Gracias por su compra!</div>
+        
+        <div class="footer-cancellation-policy" data-element-id="f_cancellation_policy" data-section-id="sec_footer" data-token="document.cancellation_policy_text">Cancelación gratuita hasta 24 horas antes.</div>
+        <div class="footer-disclaimer" data-element-id="f_disclaimer" data-section-id="sec_footer" data-token="document.non_fiscal_disclaimer"> Este documento no es factura electrónica de venta.</div>
+        <div class="powered-by" data-element-id="f_powered" data-section-id="sec_footer" data-token="system.powered_by">Generado por Vendix</div>
+      </div>
+    
+      </div>
+    
+  <script>
+    document.addEventListener('click', function(e) {
+      var target = e.target;
+      var el = target.closest('[data-element-id]');
+      var sec = target.closest('[data-section-id]');
+      var tokenEl = target.closest('[data-token]');
+      if (el || sec || tokenEl) {
+        var payload = {
+          type: 'VENDIX_PRINT_ELEMENT_CLICKED',
+          elementId: el ? el.getAttribute('data-element-id') : null,
+          sectionId: sec ? sec.getAttribute('data-section-id') : null,
+          token: tokenEl ? tokenEl.getAttribute('data-token') : null,
+          columnId: el ? el.getAttribute('data-column-id') : null
+        };
+        window.parent.postMessage(payload, '*');
+      }
+    });
+  </script>
+</body>
+</html>

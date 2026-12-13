@@ -78,6 +78,19 @@ export class PaymentCreditFieldsComponent implements OnInit {
    * charge does, and it lands in «Pagos sin asignar».
    */
   readonly bankAccountsByMethod = input<Record<string, BankAccountSelectOption[]>>({});
+  /**
+   * POS context only: offer the optional «Referencia» of a non-cash initial
+   * payment. Other contexts keep their terms untouched.
+   */
+  readonly allowInitialReference = input<boolean>(false);
+  /** Optional reference typed for the initial payment. */
+  readonly initialPaymentReference = signal<string>('');
+  /** The reference is offered for a non-cash initial payment above zero. */
+  readonly showInitialReference = computed<boolean>(() => {
+    if (!this.allowInitialReference() || (this.initialPayment() || 0) <= 0) return false;
+    const method = this.initialMethod();
+    return !!method && method.type !== PaymentMethodType.CASH;
+  });
 
   // Independent slices — one signal per concern.
   /**
@@ -87,6 +100,15 @@ export class PaymentCreditFieldsComponent implements OnInit {
    */
   readonly creditType = signal<'installments' | 'free'>('installments');
   readonly numInstallments = signal<number>(3);
+  /** Backend cap (`PosInstallmentTermsDto.num_installments` `@Max(60)`). */
+  readonly maxInstallments = 60;
+  /** Inline validation of the typed installment count (null = valid). */
+  readonly numInstallmentsError = computed<string | null>(() => {
+    const n = this.numInstallments();
+    if (!Number.isInteger(n) || n < 1) return 'Ingresa un número entero de cuotas, mínimo 1';
+    if (n > this.maxInstallments) return `El máximo es ${this.maxInstallments} cuotas`;
+    return null;
+  });
   readonly frequency = signal<Frequency>('monthly');
   readonly firstDate = signal<string>(this.defaultFirstDate());
   readonly interestRate = signal<number>(0);
@@ -183,7 +205,7 @@ export class PaymentCreditFieldsComponent implements OnInit {
   readonly installmentsPreview = computed<InstallmentPreview[]>(() => {
     const total = this.remainingToFinance();
     const n = this.numInstallments();
-    if (n <= 0 || total <= 0) return [];
+    if (this.numInstallmentsError() || total <= 0) return [];
 
     const freqDays: Record<Frequency, number> = { weekly: 7, biweekly: 14, monthly: 30 };
     const periodsPerYear: Record<Frequency, number> = { weekly: 52, biweekly: 26, monthly: 12 };
@@ -222,6 +244,9 @@ export class PaymentCreditFieldsComponent implements OnInit {
   private readonly computedTerms = computed<CreditTerms | null>(() => {
     const initialPayment = this.initialPayment() || 0;
     const initialPaymentMethodId = this.initialPaymentMethodId() ?? undefined;
+    const initialPaymentReference = this.showInitialReference()
+      ? this.initialPaymentReference().trim() || undefined
+      : undefined;
 
     // QUI-1159 — an initial payment the backend would reject keeps the plan
     // unusable (the gate stays closed and the reason is shown inline).
@@ -249,11 +274,12 @@ export class PaymentCreditFieldsComponent implements OnInit {
         initialPayment,
         initialPaymentMethodId,
         initialPaymentBankAccountId,
+        initialPaymentReference,
       };
     }
 
     const n = this.numInstallments();
-    if (!n || n <= 0) return null;
+    if (this.numInstallmentsError()) return null;
     return {
       type: 'installments',
       numInstallments: n,
@@ -264,6 +290,7 @@ export class PaymentCreditFieldsComponent implements OnInit {
       initialPayment,
       initialPaymentMethodId,
       initialPaymentBankAccountId,
+      initialPaymentReference,
     };
   });
 
@@ -290,8 +317,10 @@ export class PaymentCreditFieldsComponent implements OnInit {
   }
 
   onNumInstallments(value: string): void {
-    const n = Math.max(1, Math.floor(Number(value) || 0));
-    this.numInstallments.set(n);
+    // Keep what the cashier typed (no silent clamping): the inline message
+    // names the problem and the terms stay null until the count is valid.
+    const raw = String(value ?? '').trim();
+    this.numInstallments.set(raw === '' ? 0 : Number(raw));
   }
 
   onInterestRate(value: string): void {
@@ -309,6 +338,10 @@ export class PaymentCreditFieldsComponent implements OnInit {
     );
     // Accounts belong to a method: a new method starts without a pick.
     this.initialPaymentBankAccountKey.set(null);
+  }
+
+  onInitialReference(value: string): void {
+    this.initialPaymentReference.set(String(value ?? '').slice(0, 100));
   }
 
   onInitialBankAccount(key: string): void {

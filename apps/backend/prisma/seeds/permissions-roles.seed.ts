@@ -1,12 +1,146 @@
 import { PrismaClient } from '@prisma/client';
 import { getPrismaClient } from './shared/client';
 import { syncRolePermissions } from './shared/sync-role-permissions';
+import { templatesPermissionsImpliedBy } from '../../src/domains/store/templates/templates-permissions.constant';
 import {
   HOUSEKEEPER_ROLE,
   LODGING_ROLE_PERMISSIONS,
   RECEPTIONIST_ROLE,
 } from '../../src/common/constants/lodging-roles.constant';
 import { IMPORT_PERMISSIONS } from '../../src/domains/store/imports/contracts/imports-contract';
+
+/**
+ * permisos-roles F2 (12-dic-2026): permisos de LECTURA u operación que cada
+ * rol base ya debía tener por su propósito y por los módulos que su panel por
+ * defecto le muestra (sin ellos la pantalla respondía 403 o quedaba vacía).
+ * Misma lista en la migración 20270313090000_role_permission_gaps_f2 y en
+ * `src/domains/auth/role-permission-gaps-f2.spec.ts`. El recepcionista lleva
+ * los suyos en LODGING_ROLE_PERMISSIONS.
+ */
+export const CASHIER_READ_GAPS_F2: readonly string[] = [
+  'store:quotations:read',
+  'store:quotations:read:one',
+];
+
+export const SUPERVISOR_READ_GAPS_F2: readonly string[] = [
+  'store:customers:read',
+  // NO store:analytics:read: también protege exportaciones XLSX masivas
+  // (analytics.controller.ts). «Para decidir».
+  'store:dispatch_routes:read',
+  'store:dispatch_routes:read:one',
+  'store:layaway:read',
+  'store:quotations:read',
+  'store:quotations:read:one',
+  'store:product_options:read',
+  'store:tables:read',
+  'store:table_sessions:read',
+  'store:kds:read',
+  // El tablero KDS carga snapshot/stream (kitchen_fire:read; su único POST es
+  // `preview`, que no persiste) y el turno abierto (kds_sessions:read, todo
+  // GET). Iniciar, reenviar o cancelar platos y abrir turnos siguen fuera.
+  'store:kitchen_fire:read',
+  'store:kds_sessions:read',
+  'store:menus:read',
+  // NO store:settings:read: también abre los métodos de pago, el listado de
+  // pagos y las cuentas bancarias de la tienda. «Para decidir» (Rafael).
+  'store:business_hours:read',
+];
+
+export const EMPLOYEE_OPERATION_GAPS_F2: readonly string[] = [
+  // NO store:settings:read: también abre los métodos de pago, el listado de
+  // pagos y las cuentas bancarias de la tienda. «Para decidir» (Rafael).
+  'store:inventory:stock_levels:read',
+  'store:promotions:read',
+  'store:product_options:read',
+  'store:wallets:read',
+  // NO store:customers:create: también abre la carga masiva y la importación
+  // con IA de clientes (customers/bulk/*, bulk-import/customers/*,
+  // customers/ai-import/*). Separarlas exige un permiso nuevo. «Para decidir».
+  'store:reservations:create',
+  'store:reservations:queue:read',
+];
+
+export const WAITER_READ_GAPS_F2: readonly string[] = [
+  'store:menus:read',
+  'store:kds:read',
+  'store:kds_sessions:read',
+  'store:categories:read',
+  'store:brands:read',
+  'store:product_options:read',
+  'store:taxes:read',
+  'store:promotions:read',
+  // NO store:reservations:read: exporta un XLSX de hasta 10.000 reservas con
+  // teléfono y abre los formularios con datos personales. «Para decidir».
+];
+
+export const MANUFACTURING_READ_GAPS_F2 = {
+  plant_manager: ['store:products:read', 'store:inventory:locations:read'],
+  production_planner: ['store:products:read', 'store:inventory:locations:read'],
+  production_operator: ['store:products:read'],
+} as const;
+
+export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
+  // Tienda
+  'invoicing:read',
+  'store:accounting:journal_entries:read',
+  'store:accounting:chart_of_accounts:read',
+  'store:accounting:fiscal_periods:read',
+  'store:accounting:account_mappings:read',
+  // invoicing:read también descarga el PDF de UNA factura,
+  // store/invoicing/:id/pdf, que genera y guarda el PDF la primera vez (S3 +
+  // invoices.pdf_url); no altera numeración, estado DIAN ni valores.
+  // NO store:accounting:reports:read: también exporta la bitácora fiscal de
+  // Vex (GET store/vex-fiscal-log/export, XLSX con el usuario y los valores
+  // antes/después de cada acción). Sin él el rol tampoco ve los reportes
+  // contables (balance de prueba, balance general, estado de resultados,
+  // libros mayor/auxiliar, documentos sin contabilizar, conciliación de
+  // inventario). «Para decidir» (Rafael).
+  'store:accounts_receivable:read',
+  // POST accounts-payable/sweep-due (barre todas las tiendas) ya no va con
+  // este permiso sino con store:accounts_payable:schedule, que el rol no tiene.
+  'store:accounts_payable:read',
+  // NO withholding:read: también abre GET
+  // store/withholding-tax/certificates/employee/:employeeId (Formulario 220 de
+  // cada empleado, con salario y deducciones por mes). Sin él el rol no abre
+  // Retenciones de la tienda. «Para decidir» (Rafael).
+  // NO exogenous:read ni organization:exogenous:read: la primera descarga de
+  // reports/:id/download sube el archivo a S3 y guarda file_key, y
+  // auxiliary/:year/download trae la hoja de nómina por empleado.
+  // NO reports:financial:read (organización): consolidation/sessions/:id/export sube
+  // un archivo a S3 en cada llamada. «Para decidir».
+  'store:exogenous:config:read',
+  'taxes:ica:read',
+  // Nómina «Para decidir» (no van aquí):
+  // - store:payroll:employees:read: POST :id/fiscal-profile/calculate-semester-rate
+  //   reescribe la retención del empleado.
+  // - store:payroll:runs:read y organization:payroll:runs:read: GET
+  //   runs/:id/dian-status cambia el estado de la corrida y contabiliza
+  //   retenciones; GET pila/generate y pila/flat-file anulan la planilla vigente.
+  // - store:payroll:read: salarios por persona y 6 descargas XLSX/PDF
+  //   (store/reports/payroll/*/export*).
+  // - store:payroll:advances:read: GET advances y advances/:id marcan como
+  //   `overdue` las cuotas vencidas (updateMany).
+  // - payroll:read: descarga el desprendible PDF de cada persona
+  //   (store/payroll/{items,settlements}/:id/payslip/pdf).
+  // - organization:payroll:employees:read: listEmployees devuelve la fila
+  //   completa de cada empleado de toda la organización (salario, cuenta
+  //   bancaria, documento), igual que store:payroll:employees:read.
+  'store:payroll:settlements:read',
+  'store:payroll:novelties:read',
+  'store:payroll:settings:read',
+  // Organización
+  'organization:accounting:chart_of_accounts:read',
+  'organization:accounting:journal_entries:read',
+  'organization:accounting:fiscal_periods:read',
+  'organization:accounting:account_mappings:read',
+  // NO organization:accounts_receivable:read ni organization:accounts_payable:read:
+  // el menú Cartera de organización exige `cartera_dashboard`, que el panel por
+  // defecto del rol no trae. «Para decidir».
+  'organization:exogenous:config:read',
+  'organization:taxes:ica:read',
+  'organization:payroll:settlements:read',
+  'organization:payroll:novelties:read',
+];
 
 export interface SeedPermissionsResult {
   permissionsCreated: number;
@@ -1895,6 +2029,22 @@ export async function seedPermissionsAndRoles(
       description: 'Gestionar plantillas de email',
       path: '/api/store/email-templates/:eventType',
       method: 'PUT',
+    },
+    // QUI-1199 D3: Configuración → Plantillas (impresión, correo y WhatsApp).
+    // La migración 20270305090100_templates_unified los otorga a todo rol que
+    // ya tenía los permisos viejos de los TRES canales (D90); el seed agrega, al
+    // final y solo de forma aditiva, lo que `templatesPermissionsImpliedBy` deriva.
+    {
+      name: 'store:templates:read',
+      description: 'Ver plantillas de impresión, correo y WhatsApp',
+      path: '/api/store/templates',
+      method: 'GET',
+    },
+    {
+      name: 'store:templates:manage',
+      description: 'Gestionar plantillas de impresión, correo y WhatsApp',
+      path: '/api/store/templates',
+      method: 'POST',
     },
     {
       name: 'store:reservations:write',
@@ -5159,6 +5309,25 @@ export async function seedPermissionsAndRoles(
       path: '/api/store/payment-requests/:id/confirm',
       method: 'POST',
     },
+    // QUI-1197 — módulo Pagos (listado unificado, validación y asistente).
+    // No dependen de `store:settings:*`. owner/admin/manager los heredan por
+    // el prefijo `store:`; la migración 20270303100000_payment_validation_assistant los otorga en bases
+    // existentes. Nombres distintos de `store:payments:read|process` a
+    // propósito: el seed filtra supervisor/cajero con `includes()` de esos.
+    {
+      name: 'store:payments:view',
+      description:
+        'Ver el módulo Pagos: listado unificado, detalle, cola por validar y bandeja de avisos del banco',
+      path: '/api/store/payment-center',
+      method: 'GET',
+    },
+    {
+      name: 'store:payments:validate',
+      description:
+        'Validar o rechazar pagos recibidos, enlazar avisos del banco y configurar el asistente de validación',
+      path: '/api/store/payment-center',
+      method: 'POST',
+    },
     // Vendix Platform · enlace prospecto CRM ↔ organización cliente
     // (odd/tasks/vendix-platform-crm-enlace.md). Prefijo `platform:` = permiso
     // de SISTEMA (`isPlatformPermission` abajo): ninguna organización puede
@@ -5505,7 +5674,18 @@ export async function seedPermissionsAndRoles(
       p.name === 'organization:withholding:read' ||
       p.name === 'organization:payroll:read' ||
       p.name === 'organization:payroll:settings:read' ||
-      p.name === 'organization:payroll:reports:read',
+      p.name === 'organization:payroll:reports:read' ||
+      // permisos-roles F2 (12-dic-2026): su panel por defecto
+      // (role-panel-defaults.util.ts) muestra facturación, contabilidad,
+      // cartera, retenciones, exógena, ICA y nómina, pero el rol no podía
+      // leer ninguna: cada pantalla respondía 403. Solo `:read` sin
+      // escrituras de dinero ni fiscales. Sí descarga el PDF de una factura
+      // (genera y guarda el PDF la primera vez; no altera numeración, estado
+      // DIAN ni valores); detalle en FISCAL_SUPERVISOR_READ_GAPS_F2. Nómina por
+      // persona, retenciones de la tienda (Formulario 220), reportes contables
+      // con la bitácora de Vex, exógena, consolidación y Cartera de
+      // organización quedan «Para decidir».
+      FISCAL_SUPERVISOR_READ_GAPS_F2.includes(p.name),
   );
 
   const fiscalSupervisorSync = await syncRolePermissions(
@@ -5693,7 +5873,15 @@ export async function seedPermissionsAndRoles(
       p.name.includes('store:customers:history:read') ||
       p.name.includes('store:email_templates:read') ||
       p.name.includes('store:reservations:write') ||
-      p.name.includes('store:settings:write'),
+      p.name.includes('store:settings:write') ||
+      // permisos-roles F2 (12-dic-2026): lectura de lo que su panel por
+      // defecto le muestra y supervisa (clientes,
+      // planillas, separados, cotizaciones, opciones de producto, mesas, KDS,
+      // menús y horarios). Sin esto cada pantalla respondía 403. NO
+      // store:pos:access (incluye reembolsos), store:price-tiers:read (sin
+      // apply_pricing_tier rompe el cobro) ni store:settings:read (abre pagos
+      // y cuentas bancarias): «Para decidir».
+      SUPERVISOR_READ_GAPS_F2.includes(p.name),
   );
 
   const supervisorSync = await syncRolePermissions(
@@ -5746,7 +5934,15 @@ export async function seedPermissionsAndRoles(
       // Tareas y pipeline: solo las suyas (sin `crm_inbox:assign`).
       p.name === 'store:crm_tasks:manage' ||
       p.name === 'store:crm_pipeline:read' ||
-      p.name === 'store:crm_pipeline:manage',
+      p.name === 'store:crm_pipeline:manage' ||
+      // permisos-roles F2 (12-dic-2026): lo que su panel por defecto usa y el
+      // cajero ya tiene: stock, promociones, opciones de producto, saldo de
+      // billetera, crear reservas y la cola de reservas.
+      // NO store:pos:access (incluye reembolsos), confirmar/entregar
+      // remisiones (mueven inventario), store:customers:create (abre la carga
+      // masiva y la importación con IA de clientes) ni store:settings:read
+      // (abre pagos y cuentas bancarias): «Para decidir».
+      EMPLOYEE_OPERATION_GAPS_F2.includes(p.name),
   );
 
   const employeeSync = await syncRolePermissions(
@@ -5913,6 +6109,34 @@ export async function seedPermissionsAndRoles(
       // Tareas propias y pipeline en lectura (solo sus oportunidades).
       p.name === 'store:crm_tasks:manage' ||
       p.name === 'store:crm_pipeline:read' ||
+      // permisos-cajero (hotfix 12-dic-2026): permisos que el flujo de caja
+      // del POS pide y el cajero no tenía. Solo operar: nada de configuración
+      // (sin invoicing:write/delete, perfiles fiscales, resoluciones,
+      // conexiones DIAN ni recepción de documentos). Lista fijada en
+      // `cashier-cash-flow-permissions.spec.ts` y en la migración
+      // 20270312090000_cashier_cash_flow_permissions.
+      // FE: leer la config DIAN (compuerta del botón «Factura») y el aviso de
+      // titular (holder-check). Emitir/reintentar va por store:pos:access.
+      p.name === 'invoicing:read' ||
+      // Promociones automáticas del carrito (GET /store/promotions/active).
+      p.name === 'store:promotions:read' ||
+      // NO store:price-tiers:read (r1 H1): sin store:products:apply_pricing_tier
+      // el cobro de una presentación pistoleada falla con 403
+      // PRICING_TIER_PERMISSION_DENIED. Queda «Para decidir».
+      // Grupos de opciones del producto al venderlo.
+      p.name === 'store:product_options:read' ||
+      // Saldo de billetera del cliente para pagar con ella (sin topup/adjust).
+      p.name === 'store:wallets:read' ||
+      // Disponibilidad de horarios al programar la entrega (ya tenía :create).
+      p.name === 'store:scheduled_orders:read' ||
+      // permisos-roles F2 (12-dic-2026): su panel muestra «Cotizaciones» y el
+      // listado respondía 403. Solo leer: crear, editar y convertir llevan
+      // precios y quedan «Para decidir».
+      CASHIER_READ_GAPS_F2.includes(p.name) ||
+      // NO store:layaway:create (r1 H2): LayawayService.create acepta
+      // unit_price/discount_amount del cliente sin exigir
+      // store:pos:price_override, y sin store:layaway:read el POS cae en una
+      // lista vacía. Queda «Para decidir».
       // Dominios públicos
       p.name.includes('domains.resolve') ||
       p.name.includes('domains.check') ||
@@ -6076,6 +6300,12 @@ export async function seedPermissionsAndRoles(
     'store:customers:read',
     // Hotelería (H3.6, D10) — "Cargo a habitación" al cerrar la mesa.
     'store:lodging:folio:charge',
+    // permisos-roles F2 (12-dic-2026): lecturas que el POS en modo
+    // restaurante y su panel por defecto piden y que fallaban en silencio
+    // (menú activo sin secciones, filtros vacíos, sin adiciones, impuestos,
+    // promociones y KDS). Solo leer: abrir/cerrar turno de KDS,
+    // cupones, listas de precios y crear/editar reservas quedan «Para decidir».
+    ...WAITER_READ_GAPS_F2,
   ];
 
   const waiterPermissions = allPermissions.filter((p) =>
@@ -6224,9 +6454,13 @@ export async function seedPermissionsAndRoles(
   > = [
     [
       plantManagerRole,
-      allPermissions
-        .filter((p) => p.name.startsWith('store:manufacturing:'))
-        .map((p) => p.name),
+      [
+        ...allPermissions
+          .filter((p) => p.name.startsWith('store:manufacturing:'))
+          .map((p) => p.name),
+        // permisos-roles F2: selector de productos de la fórmula y de bodegas.
+        ...MANUFACTURING_READ_GAPS_F2.plant_manager,
+      ],
     ],
     [
       productionPlannerRole,
@@ -6236,6 +6470,8 @@ export async function seedPermissionsAndRoles(
         'store:manufacturing:orders:create',
         'store:manufacturing:orders:update',
         'store:manufacturing:settings:read',
+        // permisos-roles F2: selector de productos de la fórmula y de bodegas.
+        ...MANUFACTURING_READ_GAPS_F2.production_planner,
       ],
     ],
     [
@@ -6244,6 +6480,8 @@ export async function seedPermissionsAndRoles(
         'store:manufacturing:formulas:read',
         'store:manufacturing:orders:read',
         'store:manufacturing:orders:update',
+        // permisos-roles F2: ver los productos de la fórmula que ejecuta.
+        ...MANUFACTURING_READ_GAPS_F2.production_operator,
       ],
     ],
   ];
@@ -6252,6 +6490,39 @@ export async function seedPermissionsAndRoles(
       .filter((p) => names.includes(p.name))
       .map((p) => p.id);
     const sync = await syncRolePermissions(client, role.id, ids, role.name);
+    assignmentsCreated += sync.added;
+  }
+
+  // QUI-1199 (r3 H26): additive derivation of the templates permissions for
+  // every role (system or custom) that already holds the old ones of all three
+  // channels. Never revokes; a row marked `granted = false` is neither counted
+  // as held nor re-granted (createMany skips the existing row).
+  const templatePermissionIds = new Map(
+    allPermissions
+      .filter((p) => p.name.startsWith('store:templates:'))
+      .map((p) => [p.name, p.id]),
+  );
+  const rolesForTemplates = await client.roles.findMany({
+    where: { name: { not: 'super_admin' } },
+    select: { id: true, name: true },
+  });
+  for (const role of rolesForTemplates) {
+    const held = await client.role_permissions.findMany({
+      where: { role_id: role.id, granted: true },
+      select: { permissions: { select: { name: true } } },
+    });
+    const implied = templatesPermissionsImpliedBy(
+      held.map((row) => row.permissions.name),
+    )
+      .map((name) => templatePermissionIds.get(name))
+      .filter((id): id is number => id !== undefined);
+    if (implied.length === 0) continue;
+    const sync = await syncRolePermissions(
+      client,
+      role.id,
+      implied,
+      `${role.name} (plantillas)`,
+    );
     assignmentsCreated += sync.added;
   }
 

@@ -15,6 +15,8 @@ import {
   ValidateNested,
   IsInt,
   Matches,
+  ValidateBy,
+  ValidationArguments,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { table_status_enum } from '@prisma/client';
@@ -347,6 +349,15 @@ export class PosInstallmentTermsDto {
   @IsInt()
   @Min(1)
   initial_payment_bank_account_id?: number;
+
+  /**
+   * Optional reference of the initial payment (transfer receipt, card
+   * approval). Stored like a leg reference, in `gateway_response.reference`.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  initial_payment_reference?: string;
 }
 
 export class CreatePosPaymentDto {
@@ -582,10 +593,25 @@ export class CreatePosPaymentDto {
    * total a cobrar. Si llega con elementos, gana sobre el contrato escalar
    * (`store_payment_method_id` + `amount_received` + …); si no llega, el cobro
    * sigue el camino escalar de siempre. Ver `normalizePaymentLegs`.
+   *
+   * Abono (`is_partial_payment: true`): 1..5 tramos — el POS envía el abono
+   * con un solo método como un único tramo. Sin abono se siguen exigiendo 2.
    */
   @IsOptional()
   @IsArray()
-  @ArrayMinSize(2)
+  @ArrayMinSize(1)
+  @ValidateBy({
+    name: 'posPaymentsMinLegs',
+    validator: {
+      validate: (value: unknown, args?: ValidationArguments) =>
+        !Array.isArray(value) ||
+        value.length >= 2 ||
+        (args?.object as CreatePosPaymentDto | undefined)?.is_partial_payment ===
+          true,
+      defaultMessage: () =>
+        'payments must contain at least 2 elements unless is_partial_payment is true',
+    },
+  })
   @ArrayMaxSize(5)
   @ValidateNested({ each: true })
   @Type(() => PaymentLegDto)
@@ -602,6 +628,13 @@ export class CreatePosPaymentDto {
   @Type(() => Boolean)
   is_draft?: boolean = false;
 
+  /**
+   * S7 (abono general): charge LESS than the total. With `true`, a cash sale
+   * whose paid amount (Σ `payments[].amount`, or `amount_received` for a single
+   * method) is > 0 and < total is created OPEN (`pending_payment`) with
+   * `total_paid` = paid and `remaining_balance` = total - paid. The balance is
+   * settled later through `flow/pay`. Rejected on drafts and credit sales.
+   */
   @IsOptional()
   @IsBoolean()
   @Type(() => Boolean)
@@ -934,6 +967,10 @@ export class PosPaymentResponseDto {
     grand_total?: number | string;
     total_paid?: number | string;
     remaining_balance?: number | string;
+    /** S7: present only when the sale was created OPEN with an abono. */
+    is_partial?: boolean;
+    /** S7: amount paid now by the abono (`total_paid` after a single charge). */
+    amount_paid?: number;
   };
   payment?: {
     id: number;

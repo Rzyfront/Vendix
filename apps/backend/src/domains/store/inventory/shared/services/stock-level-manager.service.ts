@@ -497,6 +497,24 @@ export class StockLevelManager {
       }
     }
 
+    // 10. Out-of-stock notice: only on the transition from units to none
+    // (below zero too, when the caller allows negative stock).
+    if (
+      productForTracking.store_id &&
+      stock_level.quantity_available > 0 &&
+      updated_stock.quantity_available <= 0
+    ) {
+      const publishOut = () => this.eventEmitter.emit('stock.out', {
+        store_id: productForTracking.store_id,
+        location_id: params.location_id,
+        product_id: params.product_id,
+        variant_id: params.variant_id ?? null,
+        product_name: productForTracking.name || 'Producto',
+      });
+      if (params.afterCommit) params.afterCommit.push(publishOut);
+      else publishOut();
+    }
+
     return {
       stock_level: updated_stock,
       transaction,

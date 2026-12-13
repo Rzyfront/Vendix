@@ -48,6 +48,8 @@ import type {
 import {
   PlatformDianEvent,
   PlatformInvoiceDeliveryReceipt,
+  PlatformRadianSummary,
+  PlatformRadianSyncResult,
   PlatformInvoiceDetailPayload,
   PlatformInvoicePdfLocation,
 } from '../interfaces/platform-invoice-document.interface';
@@ -718,10 +720,9 @@ export class FiscalBillingAdminService {
   }
 
   /**
-   * Eventos RADIAN del documento —
-   * `GET superadmin/subscriptions/fiscal/sales-invoices/:id/events`
-   * (`platform-invoicing.controller.ts:593`). La ruta `invoices/:id/events`
-   * que usaban el modal y este servicio no existe.
+   * Eventos RADIAN guardados de una factura de plataforma —
+   * `GET superadmin/subscriptions/fiscal/sales-invoices/:id/events`.
+   * `id` es `fiscal_transmissions.id`.
    */
   listPlatformDianEvents(id: number): Observable<PlatformDianEvent[]> {
     return this.http
@@ -732,18 +733,35 @@ export class FiscalBillingAdminService {
   }
 
   /**
-   * Registro de un evento RADIAN —
-   * `POST superadmin/subscriptions/fiscal/sales-invoices/:id/events`
-   * (`platform-invoicing.controller.ts:610`).
+   * Registra la aceptación tácita (034) — único evento que Vendix emite como
+   * emisor: `POST .../sales-invoices/:id/events` con `{ event_code: '034' }`.
    */
   registerPlatformDianEvent(
     id: number,
-    dto: { event_code: string },
+    dto: { event_code: '034'; description?: string },
   ): Observable<PlatformDianEvent> {
     return this.http
       .post<
         ApiEnvelope<PlatformDianEvent>
       >(`${this.base}/sales-invoices/${id}/events`, dto)
+      .pipe(map((res) => res.data));
+  }
+
+  /** Tarjeta «Aceptación RADIAN» — `GET .../sales-invoices/:id/radian`. */
+  getPlatformRadianSummary(id: number): Observable<PlatformRadianSummary> {
+    return this.http
+      .get<
+        ApiEnvelope<PlatformRadianSummary>
+      >(`${this.base}/sales-invoices/${id}/radian`)
+      .pipe(map((res) => res.data));
+  }
+
+  /** «Actualizar desde la DIAN» — `POST .../sales-invoices/:id/radian/sync`. */
+  syncPlatformRadian(id: number): Observable<PlatformRadianSyncResult> {
+    return this.http
+      .post<
+        ApiEnvelope<PlatformRadianSyncResult>
+      >(`${this.base}/sales-invoices/${id}/radian/sync`, {})
       .pipe(map((res) => res.data));
   }
 

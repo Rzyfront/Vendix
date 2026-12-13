@@ -198,10 +198,18 @@ export interface PlatformInvoicePdfLocation {
   url: string;
 }
 
-/** Una fila de `dian_document_events` del riel plataforma. */
+/**
+ * Una fila de `platform_dian_events` (QUI-1188): evento RADIAN de una factura
+ * de plataforma, ligado a su `fiscal_transmissions.id`.
+ */
 export interface PlatformDianEvent {
   id: number;
   event_code: string;
+  /** `dian_sync`: lo registró el comercio (leído de la DIAN) · `vendix`: 034 propio. */
+  source?: 'dian_sync' | 'vendix' | string | null;
+  /** Fecha del evento informada por la DIAN (`YYYY-MM-DD…`). */
+  event_date?: string | null;
+  synced_at?: string | null;
   event_number?: string | null;
   cude?: string | null;
   referenced_cufe?: string | null;
@@ -210,6 +218,35 @@ export interface PlatformDianEvent {
   dian_status_message?: string | null;
   issued_at?: string | null;
   created_at?: string | null;
+}
+
+/** Estado de aceptación RADIAN de una factura de plataforma (QUI-1188). */
+export type PlatformRadianStatus =
+  | 'none'
+  | 'acknowledged'
+  | 'goods_received'
+  | 'claimed'
+  | 'accepted'
+  | 'tacitly_accepted';
+
+/** `GET /sales-invoices/:id/radian`. */
+export interface PlatformRadianSummary {
+  invoice_id: number;
+  document_number: string;
+  cufe: string;
+  status: PlatformRadianStatus;
+  events: PlatformDianEvent[];
+  last_synced_at: string | null;
+  tacit_acceptance: {
+    allowed: boolean;
+    reason: string | null;
+    available_from: string | null;
+  };
+}
+
+/** `POST /sales-invoices/:id/radian/sync`. */
+export interface PlatformRadianSyncResult extends PlatformRadianSummary {
+  sync: { success: boolean; status_code: string; message: string };
 }
 
 /** Acuse de `POST /sales-invoices/:id/deliver`. */

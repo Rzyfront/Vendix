@@ -170,3 +170,9 @@
     transform: translateY(0);
   }
 }
+
+.personal-link {
+  color: var(--color-primary);
+  font-weight: 500;
+  text-decoration: underline;
+}

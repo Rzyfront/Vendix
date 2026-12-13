@@ -20,7 +20,6 @@ import {
   FiscalOperationsContext,
   FiscalContextResolverService,
 } from './services/fiscal-context-resolver.service';
-import { FiscalFlowStateService } from './services/fiscal-flow-state.service';
 import { FiscalObligationService } from './services/fiscal-obligation.service';
 import { TaxDeclarationDraftService } from './services/tax-declaration-draft.service';
 import { FiscalCloseService } from './services/fiscal-close.service';
@@ -39,7 +38,6 @@ import {
   CreateFiscalCloseSessionDto,
   CreateTaxDeclarationDraftDto,
   FiscalCloseQueryDto,
-  FiscalFlowStateQueryDto,
   FiscalHistoryQueryDto,
   FiscalListQueryDto,
   FiscalRulesQueryDto,
@@ -60,7 +58,6 @@ import {
 export class OrganizationFiscalController {
   constructor(
     private readonly contextResolver: FiscalContextResolverService,
-    private readonly flowState: FiscalFlowStateService,
     private readonly obligations: FiscalObligationService,
     private readonly declarations: TaxDeclarationDraftService,
     private readonly closeService: FiscalCloseService,
@@ -111,15 +108,6 @@ export class OrganizationFiscalController {
     });
     return this.response.success(
       await this.declarations.preview(context, query),
-    );
-  }
-
-  @Get('flow-state')
-  @Permissions('organization:fiscal:dashboard:read')
-  async getFlowState(@Query() query: FiscalFlowStateQueryDto) {
-    const contexts = await this.readContexts(query);
-    return this.response.success(
-      await this.flowState.getFlowState(contexts, query),
     );
   }
 

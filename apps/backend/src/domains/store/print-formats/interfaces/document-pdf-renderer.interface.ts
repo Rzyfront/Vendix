@@ -1,3 +1,5 @@
+import type { PdfPrintDesign } from '../lib/pdf-print-design';
+
 /**
  * ADR-15 §4 (CP-pos-exclusive-tax-double-charge, unificación remisión-gateway)
  * — contrato de un renderizador PDF registrado detrás de `engine:'pdf'` en
@@ -10,11 +12,16 @@
  * su identidad de clase. Por eso `DocumentPdfRendererRegistry.register()`
  * recibe el `formatType` como parámetro explícito en vez de leerlo de una
  * propiedad fija del renderizador.
+ *
+ * QUI-1200 P8 (D11) — `design` trae el logo exacto, las imágenes y la
+ * contramarca de la definición efectiva del formato, ya resueltas por el
+ * gateway solo con imágenes de la tienda. Ausente: el PDF de siempre.
  */
 export interface IDocumentPdfRenderer {
   renderBuffer(
     storeId: number,
     documentId: number | string,
     formatType?: string,
+    design?: PdfPrintDesign,
   ): Promise<Buffer>;
 }

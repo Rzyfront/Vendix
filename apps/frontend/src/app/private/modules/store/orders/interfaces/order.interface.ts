@@ -271,6 +271,8 @@ export interface Order {
   order_items?: OrderItem[];
   addresses_orders_billing_address_idToaddresses?: Address;
   addresses_orders_shipping_address_idToaddresses?: Address;
+  /** Dirección capturada al vender (JSON); la remisión la acepta. */
+  shipping_address_snapshot?: Record<string, unknown> | null;
   payments?: Payment[];
   /**
    * QUI-576 / M1 — retenciones SUFRIDAS (el cliente agente retenedor las
@@ -1309,6 +1311,9 @@ export type OrderEventType =
   | 'state_changed'
   | 'payment_registered'
   | 'payment_cancelled'
+  // QUI-1197 — la tienda subió o reemplazó el comprobante de un pago.
+  | 'payment_receipt_uploaded'
+  | 'payment_receipt_replaced'
   | 'refund_created'
   | 'refund_resolved'
   // QUI-1127 — saldo reducido sin pago (entrega parcial, solo lo entregado).
@@ -1318,6 +1323,10 @@ export type OrderEventType =
   | 'item_cancelled'
   | 'item_delivery_reverted'
   | 'shipping_assigned'
+  // pos-envio-flujo — precio de envío puesto a mano (POS o editor): payload
+  // con `calculated_cost` (servidor, null sin cotización), `manual_input`,
+  // `charged_cost`, `previous_cost`, `reason`, `origin`.
+  | 'shipping_price_overridden'
   | 'invoice_issued'
   | 'kitchen_fired'
   // #1512: reservas liberadas por un camino automático (vuelven con un pago tardío).
@@ -1564,6 +1573,12 @@ export interface RefundCoverageResult {
     nc_covered_amount: number;
   };
   fe_notice: RefundCoverageFeNotice | null;
+  /**
+   * Reembolsos que aún necesitan nota crédito. Cálculo único del backend
+   * (cuenta toda NC vigente de la factura, ligada o no al reembolso): lo
+   * usan el banner FE→NC y la sugerencia por reembolso.
+   */
+  pending_nc_refund_ids: number[];
 }
 
 /**

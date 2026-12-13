@@ -11,6 +11,10 @@ import { ActivatedRoute, Router, RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
 import { AuthService } from '../../../../core/services/auth.service';
 import { PlanIntentService } from '../../../../core/services/plan-intent.service';
+import {
+  clearSignupAttribution,
+  readSignupAttribution,
+} from '../../../../core/utils/signup-attribution';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
 import * as AuthActions from '../../../../core/store/auth/auth.actions';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
@@ -262,6 +266,7 @@ export class RegisterOwnerComponent implements OnInit {
   private store = inject(Store);
   private route = inject(ActivatedRoute);
   private planIntent = inject(PlanIntentService);
+  private readonly document = inject(DOCUMENT);
 
   /** Plan chosen on the pricing page (`?plan=<code|id>&cycle=`), if any. */
   private readonly queryPlan = this.route.snapshot.queryParamMap.get('plan');
@@ -328,8 +333,11 @@ export class RegisterOwnerComponent implements OnInit {
       this.clearError();
 
       const intent = this.planIntent.read();
+      // OPS-37: source of the visit, remembered on the first commercial page.
+      const attribution = readSignupAttribution(this.document.defaultView);
       const payload = {
         ...this.registerForm.value,
+        ...(attribution ? { signup_attribution: attribution } : {}),
         ...(intent?.plan
           ? {
               intended_plan: {
@@ -344,6 +352,7 @@ export class RegisterOwnerComponent implements OnInit {
       this.authService.registerOwner(payload).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
         next: async (result) => {
           if (result.success && result.data) {
+            clearSignupAttribution(this.document.defaultView);
             // Restaurar el estado de la aplicación con el nuevo usuario
             const { user, user_settings, access_token, refresh_token } =
               result.data;

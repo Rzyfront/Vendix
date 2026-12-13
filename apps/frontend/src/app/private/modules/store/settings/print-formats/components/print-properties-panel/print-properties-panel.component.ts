@@ -9,11 +9,13 @@ import {
   CanvasRegion,
   PrintFormatDefinition,
   PrintFormatType,
+  PrintTokenDefinition,
 } from '../../../../../../../core/models/print-formats.model';
 import { PrintPaperPanelComponent } from './paper-panel.component';
 import { PrintSectionPanelComponent } from './section-panel.component';
 import { PrintColumnPanelComponent } from './column-panel.component';
 import { PrintLogoPanelComponent } from './logo-panel.component';
+import { PrintImagePanelComponent } from './image-panel.component';
 import { PrintCompanyPanelComponent } from './company-panel.component';
 import { PrintFieldPanelComponent } from './field-panel.component';
 import { PrintStylesPanelComponent } from './styles-panel.component';
@@ -29,9 +31,8 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
  *
  * The shell is a pure router: it never mutates `definition` directly —
  * every subpanel emits `(definitionChanged)` with a new
- * `PrintFormatDefinition` and the shell re-emits it up to the canvas.
- * The canvas (`PrintCanvasComponent`) is responsible for routing those
- * emits through the history service and the debounced output.
+ * `PrintFormatDefinition` and the shell re-emits it to the print editor
+ * page (QUI-1199 P9), which puts it in the draft and refreshes the preview.
  */
 @Component({
   selector: 'app-print-properties-panel',
@@ -43,6 +44,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
     PrintSectionPanelComponent,
     PrintColumnPanelComponent,
     PrintLogoPanelComponent,
+    PrintImagePanelComponent,
     PrintCompanyPanelComponent,
     PrintFieldPanelComponent,
     PrintStylesPanelComponent,
@@ -80,58 +82,75 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
         }
       </header>
 
-      <div class="vendix-properties-panel__body">
+      <fieldset
+        class="vendix-properties-panel__body"
+        [disabled]="readOnly()"
+        data-testid="print-properties-body"
+      >
         @switch (selectedRegion()?.kind) {
           @case ('section') {
             <app-print-section-panel
               [definition]="definition()"
               [sectionId]="selectedRegion()!.anchorId"
-              (definitionChanged)="definitionChanged.emit($event)"
+              [removal]="sectionRemoval()"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-section-panel>
           }
           @case ('column') {
             <app-print-column-panel
               [definition]="definition()"
               [columnId]="selectedRegion()!.anchorId"
-              (definitionChanged)="definitionChanged.emit($event)"
+              [availableTokens]="availableTokens()"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-column-panel>
           }
           @case ('logo') {
             <app-print-logo-panel
               [definition]="definition()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-logo-panel>
+          }
+          @case ('image') {
+            <app-print-image-panel
+              [definition]="definition()"
+              [sectionId]="selectedRegion()!.anchorId"
+              [formatType]="formatType()"
+              [galleryAllowed]="galleryAllowed()"
+              (definitionChanged)="onDefinitionChanged($event)"
+              (removed)="unselectRequested.emit()"
+            ></app-print-image-panel>
           }
           @case ('company-field') {
             <app-print-company-panel
               [definition]="definition()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-company-panel>
           }
           @case ('field') {
             <app-print-field-panel
               [definition]="definition()"
               [fieldIdentifier]="selectedRegion()!.anchorId"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-field-panel>
           }
           @default {
             <app-print-paper-panel
               [definition]="definition()"
               [formatType]="formatType()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-paper-panel>
             <app-print-styles-panel
               [definition]="definition()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-styles-panel>
             <app-print-custom-template-panel
               [definition]="definition()"
-              (definitionChanged)="definitionChanged.emit($event)"
+              [availableTokens]="availableTokens()"
+              (definitionChanged)="onDefinitionChanged($event)"
             ></app-print-custom-template-panel>
           }
         }
-      </div>
+      </fieldset>
     </aside>
   `,
   styles: [
@@ -158,6 +177,9 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
         background: var(--color-surface-secondary, #f9fafb);
       }
       .vendix-properties-panel__body {
+        margin: 0;
+        border: 0;
+        min-width: 0;
         flex: 1;
         min-height: 0;
         overflow-y: auto;
@@ -173,9 +195,30 @@ export class PrintPropertiesPanelComponent {
   /** Live print-format definition being edited. */
   readonly definition = input.required<PrintFormatDefinition>();
   readonly formatType = input<PrintFormatType | null>(null);
+  /** QUI-1200 (D8): `false` in an organization template (store logo only). */
+  readonly galleryAllowed = input(true);
+
+  /** Variables del formato (`detail.available_tokens`) para los subpaneles. */
+  readonly availableTokens = input<PrintTokenDefinition[]>([]);
+
+  /**
+   * QUI-1199: a format of the store hides a block (its base brings a
+   * removed one back); a library template deletes it.
+   */
+  readonly sectionRemoval = input<'hide' | 'delete'>('delete');
 
   /** Currently selected canvas region, or `null` for the global view. */
   readonly selectedRegion = input<CanvasRegion | null>(null);
+
+  /**
+   * QUI-1199: a read-only template shows its properties but nothing
+   * can be changed (its controls are disabled and no change is re-emitted).
+   */
+  readonly readOnly = input(false);
+
+  protected onDefinitionChanged(definition: PrintFormatDefinition): void {
+    if (!this.readOnly()) this.definitionChanged.emit(definition);
+  }
 
   /** Emitted with the new definition when any subpanel mutates it. */
   readonly definitionChanged = output<PrintFormatDefinition>();
@@ -198,6 +241,8 @@ export class PrintPropertiesPanelComponent {
         return 'columns';
       case 'logo':
         return 'image';
+      case 'image':
+        return 'image-plus';
       case 'company-field':
         return 'building';
       case 'header':
@@ -218,6 +263,8 @@ export class PrintPropertiesPanelComponent {
         return 'Columna';
       case 'logo':
         return 'Logo';
+      case 'image':
+        return 'Imagen';
       case 'company-field':
         return 'Campo de Empresa';
       case 'header':

@@ -19,6 +19,10 @@ export enum ImageContext {
   // lo recibía suavizado y en gris continuo, que en una Epson TM-T20 sale
   // como mancha gris en vez de marca.
   LOGO_PRINT = 'logo-print',
+  // QUI-1200 (D7) — images placed in print formats (signatures, stamps, static
+  // barcodes). Kept in their own format (PNG transparency survives) and only
+  // capped at 2000 px; the thumbnail never crops, so a signature stays whole.
+  PRINT_IMAGE = 'print-image',
   CATEGORY = 'category',
   MARKETING_AD = 'marketing_ad',
   RECEIPT = 'receipt',
@@ -81,6 +85,14 @@ export const IMAGE_PRESETS: Record<ImageContext, ImagePreset> = {
     quality: 100,
     fit: 'inside',
     skipIfAlreadyOptimized: false,
+  },
+  // QUI-1200 (D7) — see ImageContext.PRINT_IMAGE.
+  [ImageContext.PRINT_IMAGE]: {
+    maxWidth: 2000,
+    maxHeight: 2000,
+    quality: 90,
+    fit: 'inside',
+    thumbnail: { width: 320, height: 320, quality: 75, fit: 'inside' },
   },
   [ImageContext.CATEGORY]: {
     maxWidth: 800,

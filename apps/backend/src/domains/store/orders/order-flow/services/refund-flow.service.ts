@@ -11,6 +11,8 @@ import {
   Logger,
 } from '@nestjs/common';
 import { Prisma, refunds_state_enum } from '@prisma/client';
+import { isDepositAdvancePayment } from '../../../service-deposits/deposit-advance-payment.util';
+import { assertNoLiveDepositAdvance } from '../utils/deposit-advance-guard.util';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -59,7 +61,7 @@ import {
   API_REVERSIBLE_REFUND_PROCESSORS,
   type EffectiveRefundChannel,
 } from './refund-channel.util';
-import { REFUNDABLE_ORDER_STATES } from '../order-action-policy.util';
+import { LIVE_DEPOSIT_ADVANCE_REFUND_REASON, REFUNDABLE_ORDER_STATES } from '../order-action-policy.util';
 import { OrderHistoryService } from '../../order-history/order-history.service';
 import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util';
 
@@ -68,6 +70,7 @@ import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util'
 // `order-action-policy.util.ts` (`canRefund`/`getAvailableActions` read the
 // same array) so this guard can never drift from the read-side action list.
 const REFUNDABLE_STATES: ReadonlyArray<string> = REFUNDABLE_ORDER_STATES;
+const LIVE_ADVANCE_REFUND_MESSAGE = LIVE_DEPOSIT_ADVANCE_REFUND_REASON;
 
 /** ADR-12 — prefix of the deterministic `refund_transaction_id` placeholders
  * that `recordCancellationPendingRefunds` stamps on cancellation refunds.
@@ -612,8 +615,11 @@ export class RefundFlowService {
             },
           })
         : null;
+    // QUI-1194: a deposit advance reads as method-less (as before it carried the deposit's method).
     const methodType =
-      payment?.store_payment_method?.system_payment_method?.type ??
+      (payment && isDepositAdvancePayment(payment.transaction_id)
+        ? null
+        : payment?.store_payment_method?.system_payment_method?.type) ??
       leg.method_type ??
       null;
 
@@ -826,7 +832,7 @@ export class RefundFlowService {
   ): Promise<RefundCalculationResult> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
-      select: { id: true, state: true },
+      select: { id: true, state: true, payments: { select: { id: true, state: true, transaction_id: true } } },
     });
 
     if (!order) {
@@ -838,6 +844,11 @@ export class RefundFlowService {
         `Cannot refund order in state '${order.state}'. Refunds are only allowed from: [${REFUNDABLE_STATES.join(', ')}]`,
       );
     }
+
+    // QUI-1194: a LIVE deposit advance (no `applied` row yet) is returned from the reservation/attention (the deposit
+    // ledger still holds it); refunding it as an order payment would return the money twice. A recognized advance is
+    // a settled payment of the sale and is refunded like any other (only voiding it from Órdenes stays blocked).
+    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? []);
 
     // Release-853 (paso 7): el preview usa el MISMO techo que la creación
     // (`include_pending_states: true`) — un `max_refundable` calculado con
@@ -893,6 +904,11 @@ export class RefundFlowService {
         `Cannot refund order in state '${order.state}'. Refunds are only allowed from: [${REFUNDABLE_STATES.join(', ')}]`,
       );
     }
+
+    // QUI-1194: a LIVE deposit advance (no `applied` row yet) is returned from the reservation/attention (the deposit
+    // ledger still holds it); refunding it as an order payment would return the money twice. A recognized advance is
+    // a settled payment of the sale and is refunded like any other (only voiding it from Órdenes stays blocked).
+    await assertNoLiveDepositAdvance(this.prisma, orderId, LIVE_ADVANCE_REFUND_MESSAGE, order.payments ?? []);
 
     // Calculate the refund breakdown. Step 1: pending-aware ceiling, so an
     // in-flight partial already reserves its share before this one is sized.
@@ -950,8 +966,11 @@ export class RefundFlowService {
     // (antes `payments[0]` sin orderBy: aleatorio y podía ser un pago
     // cancelado).
     const channelPayments = selectRefundChannelPayments(order.payments);
+    // QUI-1194: a recognized deposit advance reads as method-less (non-cash channel), as before it carried a method.
     const paymentTypeOf = (p: (typeof order.payments)[number] | undefined) =>
-      p?.store_payment_method?.system_payment_method?.type ?? null;
+      p && isDepositAdvancePayment(p.transaction_id)
+        ? null
+        : (p?.store_payment_method?.system_payment_method?.type ?? null);
     const paymentType: string | null = paymentTypeOf(channelPayments[0]);
     const effectiveChannel: EffectiveRefundChannel = resolveEffectiveRefundChannel(
       dto.refund_method,
@@ -2121,8 +2140,9 @@ export class RefundFlowService {
       return { status: 'processing', message: 'No active payment on the order' };
     }
 
-    const systemMethodType =
-      activePayment.store_payment_method?.system_payment_method?.type;
+    const systemMethodType = isDepositAdvancePayment(activePayment.transaction_id)
+      ? undefined
+      : activePayment.store_payment_method?.system_payment_method?.type;
     const transactionId = activePayment.transaction_id;
 
     if (!transactionId) {
@@ -3056,7 +3076,9 @@ export class RefundFlowService {
               payment_id: refund.payment_id ?? null,
               amount: payoutAmount,
               method: resolveNonCashMovementMethod(
-                linkedPayment?.store_payment_method?.system_payment_method?.type ??
+                (linkedPayment && isDepositAdvancePayment(linkedPayment.transaction_id)
+                  ? null
+                  : linkedPayment?.store_payment_method?.system_payment_method?.type) ??
                   null,
                 effectiveChannel,
               ),

@@ -232,6 +232,18 @@ describe('TableSessionPageComponent waiter delivery', () => {
     }
   });
 
+  it('explains the delivery state from the latest kitchen row (shared util, same table texts)', () => {
+    const prepared = item(101, false);
+    const hint = (status: 'pending' | 'in_preparation' | 'ready' | 'cancelled') => {
+      prepared.kitchen_ticket_items![0].status = status;
+      return component.deliverHint(prepared);
+    };
+    expect(hint('pending')).toBe('Aún pendiente en cocina. Espera a que el KDS lo marque como listo.');
+    expect(hint('in_preparation')).toBe('Aún en preparación en cocina.');
+    expect(hint('ready')).toBe('Listo para entregar al cliente.');
+    expect(hint('cancelled')).toBe('Fue cancelado en cocina.');
+  });
+
   it('keeps non-kitchen items deliverable but hides delivered or cancelled lines', () => {
     const direct = { ...item(103, true), item_type: 'physical', kitchen_ticket_items: [] };
     expect(component.canDeliver(direct)).toBeTrue();

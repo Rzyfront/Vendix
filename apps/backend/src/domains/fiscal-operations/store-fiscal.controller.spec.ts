@@ -37,14 +37,12 @@ describe('Fiscal history store isolation', () => {
     {} as any,
     {} as any,
     {} as any,
-    {} as any,
     audit,
     {} as any,
     response as any,
   );
   const organizationController = new OrganizationFiscalController(
     contextResolver as any,
-    {} as any,
     {} as any,
     {} as any,
     {} as any,
@@ -192,7 +190,6 @@ describe('StoreFiscalController.getTaxPosition (F1 T1.3)', () => {
     const controller = new StoreFiscalController(
       { resolveForStore: jest.fn().mockResolvedValue(context) } as any,
       {} as any,
-      {} as any,
       declarations as any,
       {} as any,
       {} as any,
@@ -257,7 +254,6 @@ describe('StoreFiscalController: escrituras sin montos del NIT (F1 T1.3)', () =>
   };
   const controller = new StoreFiscalController(
     { resolveForStore: jest.fn().mockResolvedValue(context) } as any,
-    {} as any,
     {} as any,
     {
       createDraft: jest.fn().mockResolvedValue(declaration),

@@ -308,7 +308,7 @@ describe('WorkflowInsightsService', () => {
         'workflow_task',
         INSIGHTS_NOTIFICATION_TITLE,
         'PQR concentra la demora',
-        { kind: 'workflow_insights', summary_id: summary?.id, url: INSIGHTS_URL },
+        { kind: 'workflow_insights', flow_variant: 'usage_alert', summary_id: summary?.id, url: INSIGHTS_URL },
       );
     });
 

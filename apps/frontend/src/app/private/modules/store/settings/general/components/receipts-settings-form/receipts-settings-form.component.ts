@@ -28,6 +28,7 @@ import { ModalComponent } from '../../../../../../../shared/components/modal/mod
 import { BadgeComponent } from '../../../../../../../shared/components/badge/badge.component';
 import { TooltipComponent } from '../../../../../../../shared/components/tooltip/tooltip.component';
 import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
+import { printTemplateEditorUrl, templatesUrl } from '../../../../../../../shared/constants/templates-module.constant';
 
 export interface ReceiptsSettings {
   print_receipt: boolean;
@@ -76,6 +77,11 @@ export type EmissionStage = 'receipts' | 'pending' | 'live';
   styleUrls: ['./receipts-settings-form.component.scss'],
 })
 export class ReceiptsSettingsForm {
+  /** Print tab of Configuración → Plantillas (QUI-1199). */
+  protected readonly printTemplatesRoute = templatesUrl('print');
+  /** The POS ticket format editor, opened from the read-only ticket format readout. */
+  protected readonly posTicketEditorRoute = printTemplateEditorUrl('pos_sale_ticket');
+
   private readonly invoicingService = inject(InvoicingService);
   private readonly posTicketService = inject(PosTicketService);
   private readonly destroyRef = inject(DestroyRef);

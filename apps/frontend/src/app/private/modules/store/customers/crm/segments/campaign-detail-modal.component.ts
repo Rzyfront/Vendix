@@ -36,6 +36,7 @@ const RECIPIENT_STATUS: Record<CampaignRecipientStatus, { label: string; variant
   delivered: { label: 'Entregado', variant: 'info' },
   read: { label: 'Leído', variant: 'success' },
   failed: { label: 'Fallido', variant: 'error' },
+  bounced: { label: 'Rebotado', variant: 'error' },
 };
 
 /** Most segments one launch may combine (`MAX_CAMPAIGN_SEGMENTS` in the API). */
@@ -421,6 +422,7 @@ const MAX_LAUNCH_SEGMENTS = 10;
                 <option value="delivered">Entregados</option>
                 <option value="read">Leídos</option>
                 <option value="failed">Fallidos</option>
+                <option value="bounced">Rebotados</option>
               </select>
             </div>
             @if (recipients().length) {
@@ -608,7 +610,8 @@ export class CampaignDetailModalComponent {
   }
 
   protected recipientStatus(status: CampaignRecipientStatus) {
-    return RECIPIENT_STATUS[status];
+    // An unknown state never breaks the list: it reads as its raw value.
+    return RECIPIENT_STATUS[status] ?? { label: status, variant: 'neutral' as const };
   }
 
   protected launchDate(run: CrmCampaign): string {

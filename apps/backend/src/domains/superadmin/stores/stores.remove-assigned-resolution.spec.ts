@@ -1,25 +1,38 @@
 import { StoresService } from './stores.service';
-import { createPrismaMock } from '../../../testing/prisma-mock';
+import { createPrismaMock, type PrismaMock } from '../../../testing/prisma-mock';
 
 /** F8 · mismo 409 en la consola de super admin. */
 describe('Superadmin StoresService.remove — resolución asignada (F8)', () => {
+  // Like the real GlobalPrismaService: `stores` has a getter, the models the
+  // deletion helpers clean up are only reachable through `withoutScope()`.
   const build = (assigned: number) => {
-    const prisma = createPrismaMock({
-      stores: ['findUnique', 'delete'],
+    // r4 H4 / r7 H9 · the deletion runs in one batch `$transaction([...])` on
+    // the unscoped client.
+    const base = createPrismaMock({
       invoice_resolution_establishments: ['count', 'deleteMany'],
+      template_versions: ['deleteMany'],
+      print_templates: ['findMany', 'deleteMany'],
+      invoice_profile_versions: ['findMany'],
+      stores: ['delete'],
     });
-    prisma.stores.findUnique.mockResolvedValue({
+    const scoped = createPrismaMock({ stores: ['findUnique'] });
+    const global = Object.assign(scoped, { withoutScope: () => base });
+    global.stores.findUnique.mockResolvedValue({
       id: 12,
       _count: { store_users: 0, products: 0, orders: 0 },
     });
-    prisma.invoice_resolution_establishments.count.mockResolvedValue(assigned);
-    prisma.stores.delete.mockResolvedValue({ id: 12 });
+    base.invoice_resolution_establishments.count.mockResolvedValue(assigned);
+    base.print_templates.findMany.mockResolvedValue([]);
+    base.invoice_profile_versions.findMany.mockResolvedValue([]);
+    base.stores.delete.mockResolvedValue({ id: 12 });
     const service = new StoresService(
-      prisma as never,
+      global as never,
       {} as never,
       {} as never,
       { signUrl: jest.fn() } as never,
     );
+    // Annotated: a spread drops the index signature of the mock models.
+    const prisma: PrismaMock = base;
     return { service, prisma };
   };
 
@@ -49,5 +62,55 @@ describe('Superadmin StoresService.remove — resolución asignada (F8)', () => 
       where: { store_id: 12, invoice_resolution: { archived_at: { not: null } } },
     });
     expect(prisma.stores.delete).toHaveBeenCalledWith({ where: { id: 12 } });
+  });
+
+  it('D99 · borra sus versiones de plantilla y sus plantillas privadas de impresión antes de la tienda', async () => {
+    const { service, prisma } = build(0);
+
+    await service.remove(12);
+
+    expect(prisma.template_versions.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
+    expect(prisma.print_templates.deleteMany).toHaveBeenCalledWith({ where: { store_id: 12 } });
+    const storeDelete = prisma.stores.delete.mock.invocationCallOrder[0];
+    expect(prisma.template_versions.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(storeDelete);
+    expect(prisma.print_templates.deleteMany.mock.invocationCallOrder[0]).toBeLessThan(storeDelete);
+  });
+
+  it('con resolución asignada no borra nada de plantillas', async () => {
+    const { service, prisma } = build(1);
+    await service.remove(12).catch(() => undefined);
+    expect(prisma.template_versions.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.print_templates.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('r4 H4 · el borrado corre en una transacción: si la tienda no se borra, el error sale y se revierte', async () => {
+    const { service, prisma } = build(0);
+    prisma.stores.delete.mockRejectedValue(new Error('FK'));
+
+    await expect(service.remove(12)).rejects.toThrow('FK');
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    // r7 H9 · a batch: atomic and without an interactive-transaction timeout.
+    const [batch, options] = prisma.$transaction.mock.calls[0];
+    expect(Array.isArray(batch)).toBe(true);
+    expect(batch).toHaveLength(4);
+    expect(options).toBeUndefined();
+  });
+
+  it('r4 H4 · una plantilla privada que usa un perfil de facturación bloquea con 409', async () => {
+    const { service, prisma } = build(0);
+    prisma.print_templates.findMany.mockResolvedValue([{ id: 31 }]);
+    prisma.invoice_profile_versions.findMany.mockResolvedValue([
+      {
+        version: 2,
+        config: { format: { template_id: 31 } },
+        profile: { id: 4, name: 'Principal', store_id: null, current_version: 2 },
+        _count: { invoices: 0 },
+      },
+    ]);
+
+    const error: any = await service.remove(12).catch((e) => e);
+    expect(error.errorCode).toBe('TEMPLATE_IN_USE_001');
+    expect(prisma.print_templates.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.stores.delete).not.toHaveBeenCalled();
   });
 });

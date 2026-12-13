@@ -3,6 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 
 import { EmailService } from '../../../email/email.service';
 import { NotificationsService } from '../../store/notifications/notifications.service';
+import { NotificationFlowPolicyService } from '../../store/notifications/flows/notification-flow-policy.service';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 
 interface FiscalScopeChangedEvent {
@@ -23,7 +24,22 @@ export class FiscalScopeEventsListener {
     private readonly prisma: GlobalPrismaService,
     private readonly notifications: NotificationsService,
     private readonly email: EmailService,
+    private readonly flow_policy: NotificationFlowPolicyService,
   ) {}
+
+  /**
+   * QUI-1196: the e-mail goes to the organization admins, but the flow
+   * `fiscal_scope_changed` is configured per store. It is sent unless every
+   * active store of the organization turned its e-mail off (an organization
+   * without stores keeps today's e-mail).
+   */
+  private async emailAllowed(store_ids: number[]): Promise<boolean> {
+    if (store_ids.length === 0) return true;
+    const flows = await Promise.all(
+      store_ids.map((id) => this.flow_policy.resolveFlow(id, 'fiscal_scope_changed')),
+    );
+    return flows.some((flow) => flow.email_enabled);
+  }
 
   @OnEvent('organization.fiscal_scope_changed')
   async handleFiscalScopeChanged(event: FiscalScopeChangedEvent) {
@@ -78,8 +94,12 @@ export class FiscalScopeEventsListener {
         ),
       );
 
+      const emailRecipients = (await this.emailAllowed(stores.map((s) => s.id)))
+        ? recipients
+        : [];
+
       await Promise.all(
-        recipients.map((recipient) =>
+        emailRecipients.map((recipient) =>
           this.email.sendEmail(
             recipient.email,
             title,
@@ -113,7 +133,7 @@ export class FiscalScopeEventsListener {
       );
 
       this.logger.log(
-        `Fiscal scope change notified for organization ${event.organization_id}: ${stores.length} store notification(s), ${recipients.length} email(s)`,
+        `Fiscal scope change notified for organization ${event.organization_id}: ${stores.length} store notification(s), ${emailRecipients.length} email(s)`,
       );
     } catch (error) {
       this.logger.error(

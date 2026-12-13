@@ -7,7 +7,7 @@ import { createVexDesignTools } from '../../../ai-engine/tools/domains/vex-desig
 import { AIChatModule } from '../ai-chat/ai-chat.module';
 import { AppsController } from './apps.controller';
 import { AppMediaController } from './media/app-media.controller';
-import { AppMediaService } from './media/app-media.service';
+import { AppMediaModule } from './media/app-media.module';
 import { AppMediaPublicController } from './media/app-media-public.controller';
 import { AppsService } from './apps.service';
 import { VexDesignController } from './vex-design/vex-design.controller';
@@ -53,6 +53,8 @@ import { LandingLeadService } from './landing/landing-lead.service';
     PrismaModule,
     LodgingReservationsModule,
     S3Module,
+    // Store gallery, shared with the print formats (QUI-1200 D3).
+    AppMediaModule,
     CrmModule,
     PaymentLinksModule,
     // Fuente única de precio del catálogo y promociones activas para la vista previa.
@@ -79,7 +81,6 @@ import { LandingLeadService } from './landing/landing-lead.service';
     AppsController,
   ],
   providers: [
-    AppMediaService,
     VexDesignService,
     AppsService,
     AppDomainService,

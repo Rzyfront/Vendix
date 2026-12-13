@@ -422,7 +422,13 @@ export class WorkflowAiService {
         blocked
           ? 'Las solicitudes siguen su curso y los pasos de IA quedan para llenar a mano. Amplía tu plan para seguir usando la IA.'
           : `Llevas ${formatTokens(quota.used)} de ${formatTokens(quota.cap ?? 0)} tokens este mes. Al llegar al 100 % los pasos de IA pasan a revisión manual.`,
-        { kind: 'workflow_ai_quota', threshold, period: quota.period, url: INSIGHTS_URL },
+        {
+          kind: 'workflow_ai_quota',
+          flow_variant: 'usage_alert',
+          threshold,
+          period: quota.period,
+          url: INSIGHTS_URL,
+        },
       );
     } catch (e) {
       this.logger.warn(`AI quota alert ${threshold}% of store ${storeId} failed: ${(e as Error)?.message}`);

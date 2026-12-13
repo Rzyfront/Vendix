@@ -106,6 +106,7 @@ import { hasClosedToolCatalog } from './tools/agent-tool-catalog';
 import { DISCREPANCY_GUIDANCE_BLOCK } from './tools/discrepancy-signal';
 import {
   isForeignSurfaceTool,
+  TEMPLATE_DESIGN_READ_TOOLS,
   withTurnConversation,
 } from './tools/surface-tools';
 import { vexLearningBlockKind } from './tools/domains/vex-learning-blocks.kinds';
@@ -1182,6 +1183,7 @@ export class AIAgentService {
     if (vexLearningBlockKind(toolName)) {
       result = withoutRenderedBlock(result);
     }
+    if (TEMPLATE_DESIGN_READ_TOOLS.has(toolName)) return result;
     {
       const originalReceipt = normalizeToolResult(result, {
         write: this.toolRegistry.get(toolName)?.requiresConfirmation === true,

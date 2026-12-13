@@ -46,8 +46,10 @@ export class ServiceSessionEmailReconciliationJob {
           `La atención ${row.session_id} no confirmó el envío del correo. Revisa la sesión y reenvía el enlace si corresponde.`,
           { session_id: row.session_id, route: '/admin/reservations' },
         );
+        // `null` also when the store switched the notice off; a real failure is
+        // already logged by NotificationsService.
         if (!notification) {
-          this.logger.warn(`Stale service-session email reconciled but operator notification failed (store ${row.store_id}, session ${row.session_id}, delivery ${row.id}).`);
+          this.logger.log(`Stale service-session email reconciled without an operator notice: its flow is off or the notice failed (store ${row.store_id}, session ${row.session_id}, delivery ${row.id}).`);
         }
       }
 

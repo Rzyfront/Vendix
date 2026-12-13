@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Store } from '@ngrx/store';
@@ -6,6 +6,7 @@ import { Observable } from 'rxjs';
 import { map } from 'rxjs/operators';
 import { environment } from '../../../../../../environments/environment';
 import { selectStoreSettings } from '../../../../../core/store/auth/auth.selectors';
+import { registerStoreSwitchReset } from '../../../../../core/utils/store-scoped-cache';
 
 export type SlotBlockedReason =
   | 'lead_time'
@@ -66,13 +67,15 @@ function toLocalDateString(d: Date): string {
 
 /**
  * Holds the scheduled-order choice made in the POS checkout (one per sale) and
- * reads availability. The checkout splits the picker across steps (toggle in
- * Pedido, day/slot in Cliente, summary in Envío, where the store's shipping
- * methods are chosen), so the picker state lives here and every section reads
- * the same signals. The state survives closing the checkout modal: it is only
- * dropped by `reset()` (toggle off, charge completed or cart emptied). With the
- * setting off (default) `enabled()` is false, the UI never renders and
- * `schedule()` stays null, so payloads are unchanged.
+ * reads availability. The picker lives in the Pedido step (toggle, day and
+ * slot) and other sections read its summary (Pedido row, Envío), so the picker
+ * state lives here and every section reads the same signals. Scheduling never
+ * picks the delivery lane: the cashier keeps choosing it in the same step (R1).
+ * The state survives closing the checkout modal: it is only dropped by
+ * `reset()` (toggle off, charge completed, cart emptied or store switch).
+ * With the setting off (default) `enabled()` is false, the UI never renders
+ * and the sale payload never carries `schedule` (see
+ * `PosPaymentService.withSchedule`).
  */
 @Injectable({ providedIn: 'root' })
 export class PosScheduledOrderService {
@@ -97,6 +100,12 @@ export class PosScheduledOrderService {
   readonly selectedStart = signal<string | null>(null);
   /** Set by the checkout when it refuses to advance; shows the missing field. */
   readonly showValidation = signal(false);
+  /**
+   * Panel de día y franja abierto desde el chip «Programar» del encabezado de
+   * «Pedido». Se abre al activar y al tocar el chip, y se cierra al elegir la
+   * franja (queda el resumen en el chip).
+   */
+  readonly panelOpen = signal(false);
   readonly selectedDay = computed(
     () => this.days().find((d) => d.date === this.selectedDate()) ?? null,
   );
@@ -108,6 +117,10 @@ export class PosScheduledOrderService {
     this.store.select(selectStoreSettings).pipe(takeUntilDestroyed()).subscribe((s) => {
       this.settings.set((s as StoreSettingsView | null)?.scheduled_orders ?? null);
     });
+    // The choice belongs to the store where it was made: switching store
+    // (in-page, no reload) drops it so it never travels with another store's sale.
+    const unregister = registerStoreSwitchReset(() => this.reset());
+    inject(DestroyRef).onDestroy(unregister);
   }
 
   getAvailability(from: string, to: string): Observable<FulfillmentDay[]> {
@@ -131,6 +144,7 @@ export class PosScheduledOrderService {
   activate(): void {
     this.active.set(true);
     this.showValidation.set(false);
+    this.panelOpen.set(true);
     this.loadAvailability();
   }
 
@@ -146,7 +160,13 @@ export class PosScheduledOrderService {
     this.selectedStart.set(null);
     this.loadError.set(null);
     this.showValidation.set(false);
+    this.panelOpen.set(false);
     this.clear();
+  }
+
+  /** Chip «Programar» activo: abre o cierra el panel de día y franja. */
+  togglePanel(): void {
+    this.panelOpen.update((open) => !open);
   }
 
   selectDay(date: string): void {
@@ -160,6 +180,7 @@ export class PosScheduledOrderService {
   selectSlot(s: FulfillmentSlot): void {
     if (!s.available || s.blocked_reason) return;
     this.selectedStart.set(s.start);
+    this.panelOpen.set(false);
     this.syncSchedule();
   }
 

@@ -1,4 +1,4 @@
-import { WhatsappTemplateSender } from './whatsapp-template.sender';
+import { NOTIFICATION_FLOW_TEST_ORIGIN_KEY, WhatsappTemplateSender } from './whatsapp-template.sender';
 import { toWaTemplateComponents } from '../customers/crm/templates/whatsapp-templates';
 
 const components = toWaTemplateComponents({
@@ -124,6 +124,77 @@ describe('WhatsappTemplateSender', () => {
     expect(await optedIn.sender.send(request())).toMatchObject({ sent: true });
   });
 
+  it('a flow test of a MARKETING template still needs the explicit opt-in', async () => {
+    const test = setup({ row: template({ category: 'MARKETING' }), consent: 'unknown' });
+    expect(await test.sender.send(request({ test: true }))).toMatchObject({
+      sent: false,
+      reason: 'no_marketing_consent',
+    });
+    const utility = setup({ row: template({ category: 'UTILITY' }), consent: 'unknown' });
+    expect(await utility.sender.send(request({ test: true }))).toMatchObject({ sent: true });
+  });
+
+  it('a flow test is an automatic message labelled as a test, never tied to a customer', async () => {
+    const { sender, created, prisma } = setup();
+    expect(await sender.send(request({ test: true, recipient: { phone: '3009998877' } }))).toMatchObject({
+      sent: true,
+    });
+    expect(prisma.crm_conversations.upsert.mock.calls[0][0].create).toMatchObject({ customer_id: null });
+    expect(created[0]).toMatchObject({
+      is_automatic: true,
+      origin: 'notification',
+      origin_key: NOTIFICATION_FLOW_TEST_ORIGIN_KEY,
+      origin_name: 'Prueba de un aviso de la tienda',
+    });
+
+    // A real send keeps its customer and carries no test label.
+    const real = setup();
+    await real.sender.send(request());
+    expect(real.prisma.crm_conversations.upsert.mock.calls[0][0].create).toMatchObject({ customer_id: 7 });
+    expect(real.created[0]).not.toHaveProperty('origin_key');
+    expect(real.created[0]).not.toHaveProperty('is_automatic');
+  });
+
+  it('does not send a link button bound to data the customer lacks', async () => {
+    const withLink = toWaTemplateComponents({
+      name: 'reserva',
+      language: 'es',
+      category: 'UTILITY',
+      header: null,
+      body: { text: 'Hola {{1}}.', examples: ['Ana'] },
+      footer: null,
+      buttons: [{ type: 'URL', text: 'Ver', url: 'https://tienda.co/{{1}}', example: 'https://tienda.co/demo' }],
+    });
+    const bindings = { header: '', body: ['customer.first_name'], buttons: ['order.number'] };
+    const strict = { strict_links: true, source: 'notification_flow:account_welcome' };
+    const missing = setup({ row: template({ components: withLink, variable_bindings: bindings }) });
+    missing.tokens.resolve.mockResolvedValue({ customer: { first_name: 'María', phone: '300 123 4567' } });
+    expect(await missing.sender.send(request(strict))).toMatchObject({ sent: false, reason: 'missing_link_value' });
+    expect(missing.created).toHaveLength(0);
+    expect(missing.redis.del).toHaveBeenCalled();
+
+    const present = setup({ row: template({ components: withLink, variable_bindings: bindings }) });
+    expect(await present.sender.send(request(strict))).toMatchObject({ sent: true });
+    expect(present.created[0].template_variables.buttons).toEqual([{ index: 0, sub_type: 'url', value: 'ORD-77' }]);
+  });
+
+  it('§7.1: an assignment that existed before the flows still sends a link button without its data, as before', async () => {
+    const withLink = toWaTemplateComponents({
+      name: 'pedido',
+      language: 'es',
+      category: 'UTILITY',
+      header: null,
+      body: { text: 'Hola {{1}}.', examples: ['Ana'] },
+      footer: null,
+      buttons: [{ type: 'URL', text: 'Ver', url: 'https://tienda.co/{{1}}', example: 'https://tienda.co/demo' }],
+    });
+    const bindings = { header: '', body: ['customer.first_name'], buttons: ['order.number'] };
+    const legacy = setup({ row: template({ components: withLink, variable_bindings: bindings }) });
+    legacy.tokens.resolve.mockResolvedValue({ customer: { first_name: 'María', phone: '300 123 4567' } });
+    expect(await legacy.sender.send(request())).toMatchObject({ sent: true });
+    expect(legacy.created).toHaveLength(1);
+  });
+
   it('skips a template that is not approved, or one Vendix cannot fill', async () => {
     const pending = setup({ row: template({ status: 'PENDING' }) });
     expect(await pending.sender.send(request())).toMatchObject({ reason: 'template_not_sendable' });
@@ -135,6 +206,17 @@ describe('WhatsappTemplateSender', () => {
 
     const missing = setup({ row: null });
     expect(await missing.sender.send(request())).toMatchObject({ reason: 'template_not_found' });
+  });
+
+  // QUI-1199 (D8) · regla de oro: templates are active by default and send
+  // as before; one switched off in Configuración → Plantillas does not.
+  it('QUI-1199 · sends an active template as before and never a switched-off one', async () => {
+    const active = setup({ row: template({ is_active: true }) });
+    expect(await active.sender.send(request())).toMatchObject({ sent: true });
+
+    const inactive = setup({ row: template({ is_active: false }) });
+    expect(await inactive.sender.send(request())).toMatchObject({ sent: false, reason: 'template_inactive' });
+    expect(inactive.outbound.enqueue).not.toHaveBeenCalled();
   });
 
   it('does nothing without a phone', async () => {

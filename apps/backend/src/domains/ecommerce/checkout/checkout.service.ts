@@ -29,6 +29,7 @@ import { CheckoutDto, CouponPreviewDto } from './dto/checkout.dto';
 import { WhatsappCheckoutDto } from './dto/whatsapp-checkout.dto';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ScheduledOrdersService } from '../../store/scheduled-orders/scheduled-orders.service';
+import { isServiceReservationSale } from '../../store/scheduled-orders/utils/service-reservation-sale.util';
 import {
   OptionPricingService,
   ResolvedOptions,
@@ -1093,12 +1094,19 @@ export class CheckoutService {
    * tienda, uno por `delivery_type` derivado (`pickup` / `home_delivery` /
    * `other`), con un método representativo por tipo. Sin precios ni zonas:
    * la cotización sigue viviendo en `POST /shipping/calculate`.
+   *
+   * Hotfix envío tarifa fija (2026-12-10): `requires_location` es true solo
+   * si ALGÚN método activo de ese tipo cobra por distancia. Con false el
+   * storefront cotiza con la dirección escrita, sin geocodificar ni pedir
+   * punto en el mapa (la tarifa de zona no depende de coordenadas). Es un
+   * booleano agregado de la propia tienda: no expone origen ni tramos.
    */
   async getDeliveryOptions(): Promise<
     Array<{
       method_id: number;
       method_name: string;
       delivery_type: 'pickup' | 'home_delivery' | 'other';
+      requires_location: boolean;
     }>
   > {
     const store_id = RequestContextService.getStoreId();
@@ -1107,26 +1115,39 @@ export class CheckoutService {
     }
     const methods = await this.store_prisma.shipping_methods.findMany({
       where: { store_id, is_active: true },
-      select: { id: true, name: true, type: true },
+      select: {
+        id: true,
+        name: true,
+        type: true,
+        distance_pricing_enabled: true,
+      },
       orderBy: { display_order: 'asc' },
     });
-    const seen = new Set<string>();
-    const out: Array<{
-      method_id: number;
-      method_name: string;
-      delivery_type: 'pickup' | 'home_delivery' | 'other';
-    }> = [];
+    const byType = new Map<
+      string,
+      {
+        method_id: number;
+        method_name: string;
+        delivery_type: 'pickup' | 'home_delivery' | 'other';
+        requires_location: boolean;
+      }
+    >();
     for (const m of methods) {
       const delivery_type = deriveDeliveryType(m.type);
-      if (seen.has(delivery_type)) continue;
-      seen.add(delivery_type);
-      out.push({
+      const uses_distance = m.distance_pricing_enabled === true;
+      const existing = byType.get(delivery_type);
+      if (existing) {
+        if (uses_distance) existing.requires_location = true;
+        continue;
+      }
+      byType.set(delivery_type, {
         method_id: m.id,
         method_name: m.name,
         delivery_type,
+        requires_location: uses_distance,
       });
     }
-    return out;
+    return [...byType.values()];
   }
 
   async getPaymentMethods(shippingMethodType?: string) {
@@ -2010,6 +2031,21 @@ export class CheckoutService {
     }
   }
 
+  /**
+   * Same lines the checkout will sell: the customer's backend cart, or the
+   * items sent by the client for a guest (or an unsynced cart).
+   */
+  private async isServiceReservationCheckout(dto: CheckoutDto, is_guest: boolean): Promise<boolean> {
+    if (!dto.bookings?.length) return false;
+    const cart = is_guest
+      ? null
+      : await this.prisma.carts.findFirst({
+          select: { cart_items: { select: { product_id: true } } },
+        });
+    const lines = cart?.cart_items?.length ? cart.cart_items : (dto.items ?? []);
+    return isServiceReservationSale(this.prisma, lines, true);
+  }
+
   private async runCheckout(dto: CheckoutDto, file?: Express.Multer.File) {
     await this.assertGuestCheckoutAllowed();
     await this.assertPendingShippingAssignmentAllowed(dto);
@@ -2029,6 +2065,16 @@ export class CheckoutService {
     }
 
     const store_id_ctx = RequestContextService.getStoreId();
+    // Una reserva de servicio no es un pedido programado: un carrito que
+    // reserva servicios y no tiene nada más no pasa por pedidos programados
+    // ni valida ese ajuste, aunque llegue `schedule` (franja que quedó
+    // elegida). Se ignora y queda en el log.
+    if (dto.schedule && (await this.isServiceReservationCheckout(dto, is_guest))) {
+      this.logger.warn(
+        `Checkout in store ${store_id_ctx ?? 'unknown'} is a service reservation: ignoring the scheduled-order slot it carried`,
+      );
+      delete dto.schedule;
+    }
     // Pedido programado: falla temprano (antes de crear la orden) si la
     // franja no existe, no cumple anticipación o no tiene cupo.
     if (dto.schedule) {

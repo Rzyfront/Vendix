@@ -409,7 +409,7 @@ describe('disparador durable de punta a punta (P0.2)', () => {
       kit.db.asStorePrisma(),
       kit.engine,
       {} as any,
-      { sendToUser: jest.fn() } as any,
+      { sendToUsers: jest.fn() } as any,
       { send: jest.fn().mockResolvedValue('sent') } as any,
       {} as any,
       {} as any,

@@ -1,4 +1,5 @@
-import { PrintLayoutComposerService } from './print-layout-composer.service';
+import { PrintLayoutComposerService, safeFontFamily } from './print-layout-composer.service';
+import { PrintTemplateCompilerService } from './print-template-compiler.service';
 
 /**
  * C.3 + C.4 — regla anti-huérfana (§5.3) y etiquetas desde la definición.
@@ -483,5 +484,205 @@ describe('PrintLayoutComposerService — política de cancelación en el footer 
   it('sin política la salida no la incluye (comportamiento previo)', () => {
     expect(renderFooter({})).not.toContain('footer-cancellation-policy');
     expect(renderFooter({ cancellation_policy_text: '  ' })).not.toContain('footer-cancellation-policy');
+  });
+});
+
+/**
+ * QUI-1199 (r3 H4, H6): tamano y peso por bloque, y margenes laterales
+ * asimetricos. Regla de oro: sin `section.style` y con margenes simetricos
+ * la salida es byte-identica a la de antes.
+ */
+describe('PrintLayoutComposerService — style por bloque y margenes asimetricos (QUI-1199 r3)', () => {
+  const service = new PrintLayoutComposerService({
+    escapeHtml: (v: any) => String(v ?? ''),
+    compile: (tpl: string) => ({ compiled: tpl }),
+  } as any);
+
+  function definition(over: { paper?: any; style?: any } = {}): any {
+    return {
+      version: 2,
+      paper: {
+        format: 'letter',
+        width_mm: 216,
+        is_roll: false,
+        margin_mm: 12,
+        ...(over.paper ?? {}),
+      },
+      sections: [
+        {
+          id: 'sec_notes',
+          type: 'custom_text',
+          title: 'Notas',
+          enabled: true,
+          order: 1,
+          custom_content: '<p>Gracias</p>',
+          ...(over.style ? { style: over.style } : {}),
+        },
+      ],
+      columns: [],
+    };
+  }
+
+  const data: any = { store: {}, document: {}, totals: {}, items: [] };
+  const compose = (def: any) => service.compose(def, data, 'dummy');
+
+  it('sin style el bloque sale igual que antes (sin envoltorio ni CSS nuevo)', () => {
+    const html = compose(definition());
+    expect(html).not.toContain('vx-sec-');
+    expect(html).toContain(
+      '<div class="print-section section-custom_text" data-section-id="sec_notes"><p>Gracias</p></div>',
+    );
+  });
+
+  it('un style invalido se ignora y la salida es la de antes', () => {
+    const plain = compose(definition());
+    expect(compose(definition({ style: { font_size_pt: 99, font_weight: 'heavy' } }))).toBe(plain);
+    expect(compose(definition({ style: {} }))).toBe(plain);
+  });
+
+  it('el tamano y el peso se aplican solo al bloque que los pide', () => {
+    const html = compose(definition({ style: { font_size_pt: 12, font_weight: 'bold' } }));
+    expect(html).toContain('<div class="vx-sec-size vx-sec-weight" style="font-size: 12pt; font-weight: bold">');
+    expect(html).toContain('.vx-sec-size * { font-size: inherit !important; }');
+    expect(html).toContain('.vx-sec-weight * { font-weight: inherit !important; }');
+  });
+
+  it('solo el tamano pide solo la regla de tamano', () => {
+    const html = compose(definition({ style: { font_size_pt: 8 } }));
+    expect(html).toContain('<div class="vx-sec-size" style="font-size: 8pt">');
+    expect(html).not.toContain('.vx-sec-weight');
+  });
+
+  it('margenes simetricos: ninguna regla de pantalla nueva', () => {
+    const html = compose(definition({ paper: { margin_left_mm: 10, margin_right_mm: 10 } }));
+    expect(html).not.toContain('@media screen');
+  });
+
+  it('margenes laterales asimetricos: la vista previa parte del margen izquierdo, la impresion no cambia', () => {
+    const html = compose(definition({ paper: { margin_left_mm: 20, margin_right_mm: 8 } }));
+    expect(html).toContain('@media screen { .print-container { margin: 0 0 0 20mm; } }');
+    expect(html).toContain('margin: 12mm 8mm 12mm 20mm;');
+    expect(html).toContain('margin: 0 auto;');
+  });
+});
+
+describe('PrintLayoutComposerService — valores de la definición escapados (QUI-1199 r4 H14)', () => {
+  const compiler = new PrintTemplateCompilerService();
+  const service = new PrintLayoutComposerService(compiler);
+  const data: any = { store: {}, document: {}, totals: {}, items: [] };
+
+  it('el id de una sección sale escapado en el atributo y una fuente con CSS queda como texto entre comillas', () => {
+    const html = service.compose(
+      {
+        v: 2,
+        paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12 },
+        styles: { font_family: 'Arial;}</style><b>x' },
+        sections: [
+          { id: 'a"><i>', type: 'custom_text', title: 'X', enabled: true, order: 1, custom_content: '<p>Hola</p>' },
+        ],
+        columns: [],
+      } as any,
+      data,
+      'dummy',
+    );
+    expect(html).toContain('data-section-id="a&quot;&gt;&lt;i&gt;"');
+    expect(html).not.toContain('</style><b>');
+    expect(html).toContain('font-family: "Arial;}\\3c /style>\\3c b>x"');
+  });
+
+  it('r9 H13 · las etiquetas personalizadas (NIT, teléfono, cliente) salen escapadas', () => {
+    const evil = '<img src=x onerror=alert(1)>';
+    const html = service.compose(
+      {
+        v: 2,
+        paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12 },
+        sections: [
+          {
+            id: 'sec_header', type: 'header', title: 'H', enabled: true, order: 1,
+            fields: [
+              { id: 'f_nit', key: 'store.tax_id', enabled: true, custom_label: evil },
+              { id: 'f_phone', key: 'store.phone', enabled: true, custom_label: evil },
+            ],
+          },
+          {
+            id: 'sec_customer', type: 'customer_info', title: 'C', enabled: true, order: 2,
+            fields: [
+              { id: 'f_cnit', key: 'customer.tax_id', enabled: true, custom_label: evil },
+              { id: 'f_cphone', key: 'customer.phone', enabled: true, custom_label: evil },
+              { id: 'f_cemail', key: 'customer.email', enabled: true, custom_label: evil },
+            ],
+          },
+        ],
+        columns: [],
+      } as any,
+      {
+        ...data,
+        store: { name: 'Tienda', tax_id: '900', phone: '601' },
+        customer: { name: 'Ana', tax_id: '10', phone: '300', email: 'a@b.co' },
+      },
+      'dummy',
+    );
+    expect(html).not.toContain('<img src=x');
+    expect(html.match(/&lt;img src=x onerror=alert\(1\)&gt;: /g)?.length).toBe(5);
+  });
+
+  it('safeFontFamily acepta pilas CSS reales y vuelve texto lo demás', () => {
+    expect(safeFontFamily("'Courier New', Courier, monospace")).toBe("'Courier New', Courier, monospace");
+    expect(safeFontFamily('Arial; color: red')).toBe('"Arial; color: red"');
+    expect(safeFontFamily('a"b\\c\nd')).toBe('"a\\"b\\\\c d"');
+    expect(safeFontFamily('')).toBeNull();
+  });
+
+  it('r6 H16 · una fuente guardada antes del patrón (tilde, paréntesis) se sigue imprimiendo con su nombre', () => {
+    expect(safeFontFamily("'Montserrat (Bold)', Avenir Próxima, sans-serif")).toBe(
+      '"Montserrat (Bold)", "Avenir Próxima", sans-serif',
+    );
+    const html = service.compose(
+      {
+        v: 2,
+        paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12 },
+        styles: { font_family: 'Gótica, serif' },
+        sections: [],
+        columns: [],
+      } as any,
+      data,
+      'dummy',
+    );
+    expect(html).toContain('font-family: "Gótica", serif');
+    expect(html).not.toContain("-apple-system, BlinkMacSystemFont");
+  });
+});
+
+/**
+ * QUI-1199 r6 H9 · A definition written by hand or proposed by Vex cannot
+ * inject markup through the ids, keys or types it carries into attributes.
+ */
+describe('PrintLayoutComposerService — atributos escapados (QUI-1199 r6 H9)', () => {
+  const service = new PrintLayoutComposerService(new PrintTemplateCompilerService());
+  const evil = 'x"><img src=//evil/a>';
+  const data: any = { store: { name: 'Tienda' }, document: { number: 'POS-1' }, totals: {}, items: [{ product_name: 'Café' }], x: 'valor' };
+
+  const definition = (sections: any[], columns: any[] = []): any => ({
+    version: 2,
+    paper: { format: 'letter', width_mm: 216, is_roll: false, margin_mm: 12 },
+    sections,
+    columns,
+  });
+
+  it.each(['dummy', 'tokenized'] as const)('en modo %s ningún id, key ni tipo abre una etiqueta', (mode) => {
+    const html = service.compose(
+      definition(
+        [
+          { id: 'sec_a', type: 'generic', enabled: true, order: 1, fields: [{ id: evil, key: evil, label: 'Campo', enabled: true }] },
+          { id: 'sec_b', type: evil, enabled: true, order: 2, custom_content: '<p>Hola</p>' },
+          { id: 'sec_items', type: 'items', enabled: true, order: 3 },
+        ],
+        [{ id: 'col_x', key: evil, label: 'Columna', enabled: true, width_percent: 100, align: 'left' }],
+      ),
+      data,
+      mode,
+    );
+    expect(html).not.toContain('<img src=//evil');
+    expect(html).not.toContain('"><img');
   });
 });

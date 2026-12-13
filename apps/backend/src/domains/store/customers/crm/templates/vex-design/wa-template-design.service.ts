@@ -181,10 +181,16 @@ export function coerceWaTemplateDocument(raw: unknown): WaTemplateDraftDocument 
 export function validateWaTemplateBindings(
   design: WaTemplateDesign,
   bindings: WaTemplateBindings,
+  /**
+   * Invalid data the STORED template already had (read server-side): like
+   * Guardar, only a new invalid datum blocks.
+   */
+  legacyTokens?: readonly string[],
 ): WaTemplateDesignIssue[] {
   const issues: WaTemplateDesignIssue[] = [];
+  const legacy = new Set(legacyTokens ?? []);
   const check = (token: string, field: string) => {
-    if (token && !waTemplateToken(token)) {
+    if (token && !waTemplateToken(token) && !legacy.has(token)) {
       issues.push({
         field,
         message: `«${token}» no es un dato del negocio válido. Usa solo los datos del catálogo o deja el texto fijo (cadena vacía).`,
@@ -278,6 +284,11 @@ export class WaTemplateDesignService {
     conversationId: number;
     templateRef: string;
     draft?: unknown;
+    /**
+     * Invalid data the stored template this session is for already has,
+     * resolved server-side (never from the draft). `undefined` = new template.
+     */
+    baselineInvalidBindings?: string[];
   }): Promise<WaTemplateDesignSession> {
     const incoming = coerceWaTemplateDocument(params.draft);
     const existing = await this.loadSession(params.storeId, params.conversationId);
@@ -292,6 +303,9 @@ export class WaTemplateDesignService {
         JSON.stringify(existing.current_document) === JSON.stringify(incoming);
       const next: WaTemplateDesignSession = {
         ...existing,
+        ...(existing.baseline_invalid_bindings === undefined && params.baselineInvalidBindings
+          ? { baseline_invalid_bindings: params.baselineInvalidBindings }
+          : {}),
         current_document: incoming,
         history: unchanged ? existing.history : [],
         updated_at: new Date().toISOString(),
@@ -304,6 +318,9 @@ export class WaTemplateDesignService {
       user_id: params.userId,
       conversation_id: params.conversationId,
       template_ref: params.templateRef,
+      ...(params.baselineInvalidBindings
+        ? { baseline_invalid_bindings: params.baselineInvalidBindings }
+        : {}),
       initial_document: clone(incoming),
       current_document: incoming,
       history: [],
@@ -331,15 +348,20 @@ export class WaTemplateDesignService {
     const session = await this.loadSession(storeId, conversationId);
     if (!session) return { ok: false, error: 'No hay un borrador abierto para esta conversación.' };
     const { design, variable_bindings } = session.current_document;
-    const issues = [
+    // `valid` is the save gate (what the stored template already had never
+    // blocks); `issues` still lists every problem so Vex can mention them.
+    const gate = [
       ...validateWaTemplate(design),
-      ...validateWaTemplateBindings(design, variable_bindings),
+      ...validateWaTemplateBindings(design, variable_bindings, session.baseline_invalid_bindings),
     ];
+    const issues = session.baseline_invalid_bindings?.length
+      ? [...validateWaTemplate(design), ...validateWaTemplateBindings(design, variable_bindings)]
+      : gate;
     return {
       ok: true,
       template_ref: session.template_ref,
       document: session.current_document,
-      valid: issues.length === 0,
+      valid: gate.length === 0,
       issues: limitIssues(issues),
     };
   }
@@ -397,7 +419,11 @@ export class WaTemplateDesignService {
 
     const issues = [
       ...validateWaTemplate(next.design),
-      ...validateWaTemplateBindings(next.design, next.variable_bindings),
+      ...validateWaTemplateBindings(
+        next.design,
+        next.variable_bindings,
+        session.baseline_invalid_bindings,
+      ),
     ];
     if (issues.length) {
       return {

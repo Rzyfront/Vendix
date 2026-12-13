@@ -42,6 +42,18 @@ describe('StickyHeaderComponent action identity and accessibility', () => {
     expect(button.querySelector('svg.animate-spin')).not.toBeNull();
   });
 
+  it('shows the action title as a tooltip only when the action has one', async () => {
+    fixture.componentRef.setInput('actions', [
+      { id: 'save', label: 'Guardar', variant: 'primary', disabled: true, title: 'No hay cambios por guardar.' },
+      { id: 'test', label: 'Probar', variant: 'outline' },
+    ]);
+    await render();
+
+    const hosts = fixture.debugElement.queryAll(By.css('app-button')).map((el) => el.nativeElement as HTMLElement);
+    expect(hosts[0].getAttribute('title')).toBe('No hay cambios por guardar.');
+    expect(hosts[1].hasAttribute('title')).toBeFalse();
+  });
+
   it('exposes the back button accessible name on the native button', async () => {
     fixture.componentRef.setInput('showBackButton', true);
     await render();
@@ -81,5 +93,60 @@ describe('StickyHeaderComponent action identity and accessibility', () => {
     const legacy = fixture.nativeElement.querySelector('.text-\\[9px\\]') as HTMLElement;
     expect(legacy.textContent?.trim()).toBe('Activo');
     expect(legacy.parentElement?.className).toContain('bg-green-100');
+  });
+
+  it('hides the badge below 768 px by default and shows it there with badgeOnMobile', async () => {
+    fixture.componentRef.setInput('badgeText', 'Sin guardar');
+    await render();
+    const badge = () =>
+      fixture.nativeElement.querySelector('[data-testid="sticky-header-badge-legacy"]') as HTMLElement;
+    expect(badge().classList).toContain('hidden');
+    expect(badge().classList).toContain('md:flex');
+
+    fixture.componentRef.setInput('badgeOnMobile', true);
+    await render();
+    expect(badge().classList).not.toContain('hidden');
+    expect(badge().classList).toContain('flex');
+  });
+  describe('keyboard navigation of the main tabs (H20)', () => {
+    const tabs = [
+      { id: 'a', label: 'Uno' },
+      { id: 'b', label: 'Dos', disabled: true },
+      { id: 'c', label: 'Tres' },
+      { id: 'd', label: 'Cuatro' },
+    ];
+
+    async function press(key: string): Promise<string[]> {
+      fixture.componentRef.setInput('tabs', tabs);
+      fixture.componentRef.setInput('activeTab', 'c');
+      await render();
+      const emitted: string[] = [];
+      fixture.componentInstance.tabChanged.subscribe((id) => emitted.push(id));
+      const nav = fixture.nativeElement.querySelector('[role="tablist"]') as HTMLElement;
+      nav.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+      return emitted;
+    }
+
+    it('keeps only the active tab in the Tab order', async () => {
+      await press('Shift');
+      const tabIndexes = Array.from(
+        fixture.nativeElement.querySelectorAll('[role="tab"]') as NodeListOf<HTMLElement>,
+      ).map((el) => el.getAttribute('tabindex'));
+      expect(tabIndexes).toEqual(['-1', '-1', '0', '-1']);
+    });
+
+    it('ArrowRight and ArrowLeft move to the next and previous enabled tab, wrapping around', async () => {
+      expect(await press('ArrowRight')).toEqual(['d']);
+      expect(await press('ArrowLeft')).toEqual(['a']);
+    });
+
+    it('Home and End jump to the first and last enabled tab', async () => {
+      expect(await press('Home')).toEqual(['a']);
+      expect(await press('End')).toEqual(['d']);
+    });
+
+    it('ignores any other key', async () => {
+      expect(await press('x')).toEqual([]);
+    });
   });
 });

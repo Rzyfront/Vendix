@@ -30,6 +30,7 @@ import {
   SaveCrmTask,
   UpdateCustomerCrmProfile,
 } from './crm.interface';
+import type { CrmEmailListItem } from '../inbox/crm-inbox.interface';
 
 interface ApiResponse<T> {
   success: boolean;
@@ -87,6 +88,26 @@ export class CrmService {
         params,
       })
       .pipe(map((r) => r.data));
+  }
+
+  /**
+   * Latest emails the customer received (QUI-1198), newest first, with the
+   * total. Same visibility as the Bandeja (`store:crm_inbox:read`).
+   */
+  customerEmails(
+    customerId: number,
+    limit: number,
+  ): Observable<{ data: CrmEmailListItem[]; total: number }> {
+    return this.http
+      .get<ApiResponse<CrmEmailListItem[]>>(`${this.base}/${customerId}/crm/emails`, {
+        params: toParams({ limit }),
+      })
+      .pipe(
+        map((r) => {
+          const meta = (r.meta ?? {}) as { total?: number };
+          return { data: r.data, total: meta.total ?? r.data.length };
+        }),
+      );
   }
 
   setTags(customerId: number, tagIds: number[]): Observable<CrmTag[]> {

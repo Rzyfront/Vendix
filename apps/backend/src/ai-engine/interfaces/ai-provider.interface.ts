@@ -85,6 +85,21 @@ export interface AIRequestOptions {
    */
   quotaKey?: string;
   /**
+   * Server-only, stable AI-pool dedup id (QUI-1197 F4, H5). When set, the
+   * pool charge of this `run()` uses exactly this id instead of the
+   * per-call `<request>:<call>:pool` id, so a retried job (or an ai-ingest
+   * repair call) of the same unit of work is charged ONCE. Absent: the pool
+   * is charged per provider call, as before. Never serialized to a provider.
+   */
+  poolDedupId?: string;
+  /**
+   * Server-only opt-in (QUI-1197 F4, H3 r4). When the app's linked primary
+   * config is inactive or failed to load and a loaded fallback exists, the
+   * fallback serves alone instead of failing with `AI_CONFIG_001`. Absent:
+   * `run()` fails exactly as before. Never serialized to a provider.
+   */
+  allowMissingPrimary?: boolean;
+  /**
    * Server-only annotations for the `ai_engine_logs` row of this `run()`;
    * stripped before the provider sees the options. Never changes the call.
    */
@@ -173,6 +188,10 @@ export interface AIResponse {
   finish_reason?: 'stop' | 'tool_calls' | 'length';
   /** Real USD cost of this call on the config that served it; absent = unknown. */
   cost_usd?: number;
+  /** `run()` only: whether the app's primary or fallback config served. */
+  engine_path?: 'primary' | 'fallback';
+  /** `run()` only, when the fallback served: why the primary did not (code, never the message). */
+  primary_error_code?: string;
 }
 
 export interface AIStreamChunk {

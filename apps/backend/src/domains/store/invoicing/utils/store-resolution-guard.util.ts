@@ -1,3 +1,4 @@
+import type { PrismaClient } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
 
 /**
@@ -8,8 +9,8 @@ import { ErrorCodes, VendixHttpException } from 'src/common/errors';
  * Solo cuentan las resoluciones vigentes (no archivadas): esas se le quitan a
  * la tienda editándolas en Organización → Facturación → Resoluciones. Una
  * resolución archivada es de solo lectura y ya no numera, así que su
- * asignación no bloquea (P2-3): {@link prepareStoreDeletionResolutions} la
- * suelta justo antes de borrar la tienda.
+ * asignación no bloquea (P2-3): {@link releaseArchivedResolutions} la suelta
+ * en el mismo lote transaccional que borra la tienda.
  *
  * `client` = un cliente sin scope (`withoutScope()` o `GlobalPrismaService`).
  */
@@ -31,17 +32,15 @@ export async function assertStoreHasNoAssignedResolution(
 }
 
 /**
- * Antes de borrar una tienda: 409 si tiene una resolución vigente asignada; si
- * no, borra sus asignaciones a resoluciones ARCHIVADAS (lo único que queda y
- * que la FK RESTRICT impediría). No toca resoluciones ni documentos: las
- * facturas guardan su propia `resolution_id`.
+ * The release of the archived assignments, as a query not yet run: the store
+ * deletion puts it in the same batch transaction as `stores.delete`,
+ * after {@link assertStoreHasNoAssignedResolution}.
  */
-export async function prepareStoreDeletionResolutions(
-  client: any,
+export function releaseArchivedResolutions(
+  client: Pick<PrismaClient, 'invoice_resolution_establishments'>,
   store_id: number,
-): Promise<void> {
-  await assertStoreHasNoAssignedResolution(client, store_id);
-  await client.invoice_resolution_establishments.deleteMany({
+) {
+  return client.invoice_resolution_establishments.deleteMany({
     where: { store_id, invoice_resolution: { archived_at: { not: null } } },
   });
 }

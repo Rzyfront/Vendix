@@ -3,6 +3,7 @@ import {
   DianEventDetails,
   DianEventParty,
 } from '../xml/ubl-application-response.builder';
+import { DianQueriedEvent } from '../xml/dian-status-event.parser';
 
 /**
  * Request to register a RADIAN document event (Res. 000085/2022) against an
@@ -51,6 +52,8 @@ export interface DianDocumentEventRequest {
   issue_time?: string;
   /** Justification. RADIAN expects one on a reclamo (031). */
   description?: string;
+  /** `cbc:Note`. Required by the RADIAN annex on the aceptación tácita (034). */
+  note?: string;
 }
 
 /** Exact fiscal DIAN configuration selected by the caller for a buyer event. */
@@ -106,4 +109,18 @@ export interface DianPreparedDocumentEvent {
 
 export interface DianPreparedEventTransmissionResult extends DianDocumentEventResult {
   delivery_status: 'accepted' | 'rejected' | 'unknown';
+}
+
+/**
+ * Events DIAN holds for a document, read with `GetStatusEvent` (QUI-1188).
+ * `success=false` means the query itself failed (transport, SOAP fault, HTTP
+ * error); an answered query with no events is `success=true, events=[]`.
+ */
+export interface DianDocumentEventsQueryResult {
+  success: boolean;
+  dian_configuration_id: number;
+  status_code: string;
+  message: string;
+  events: DianQueriedEvent[];
+  response_xml: string;
 }

@@ -23,6 +23,10 @@
         <span class="kds-card__table" title="Mesa">
           <app-icon name="square" [size]="12" /> {{ tableLabel() }}
         </span>
+      } @else if (stationLabel(); as station) {
+        <span class="kds-card__table" title="Estación" data-testid="kds-station-origin">
+          <app-icon name="warehouse" [size]="12" /> {{ station }}
+        </span>
       }
       <!-- QUI-898 — nota informal de la mesa: píldora corta + tooltip. -->
       <app-table-note-pill [note]="ticket().order?.table_note" />
@@ -41,9 +45,9 @@
   @if (orderNote()) {
     <div class="kds-card__order-note" role="note">
       <app-icon name="sticky-note" [size]="14" />
-      <div>
+      <div class="kds-card__order-note-body">
         <span class="kds-card__order-note-label">Nota de la orden</span>
-        <span>{{ orderNote() }}</span>
+        <span class="vx-note-text" data-testid="kds-card-order-note-text">{{ orderNote() }}</span>
       </div>
     </div>
   }
@@ -164,7 +168,7 @@
                 <span class="kds-card__addon-text">
                   <span class="kds-card__addon-name">+ {{ addon.name }} ×{{ addon.quantity }}@if (addon.uom) { {{ addon.uom }}}</span>
                   @if (addon.note) {
-                    <span class="kds-card__addon-note">“{{ addon.note }}”</span>
+                    <span class="kds-card__addon-note vx-note-text">“{{ addon.note }}”</span>
                   }
                 </span>
               </li>
@@ -177,7 +181,7 @@
           <p class="kds-card__notes" [attr.title]="'Nota del mesero: ' + item.notes">
             <app-icon name="message-square" [size]="12" />
             <span class="kds-card__notes-label">Nota</span>
-            <span>{{ item.notes }}</span>
+            <span class="vx-note-text" data-testid="kds-card-item-note-text">{{ item.notes }}</span>
           </p>
         }
       </li>

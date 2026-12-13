@@ -44,12 +44,25 @@ export interface PqrCreatedEvent {
  * official response). The email listener uses the description to recover the
  * requester email and sends the comment content.
  */
+/**
+ * Who answers a PQR (QUI-1198 r9 H2): the store's team (store routes) or the
+ * Vendix platform (super-admin routes, the default).
+ */
+export type PqrResponseActor = 'store' | 'platform';
+
 export interface PqrResponseSentEvent {
   ticket_id: number;
   ticket_number: string;
   description: string;
   comment_content: string;
   author_name: string;
+  /**
+   * Person who wrote the response (QUI-1198 r7 H4): the store inbox shows the
+   * email as a direct message from them, not as an automatic notice. Only set
+   * when the store's own team answered (r9 H2): a Vendix super admin's name
+   * never reaches the store's inbox or export.
+   */
+  author_user_id?: number;
   new_status?: ticket_status_enum;
   /** Structured requester contact. Email is the canonical field
    *  used by listeners to send the response notification. Falls
@@ -860,6 +873,7 @@ export class PqrService {
     id: number,
     dto: UpdatePqrStatusDto,
     userId: number,
+    actor: PqrResponseActor = 'platform',
   ) {
     const ticket = await this.globalPrisma.support_tickets.findFirst({
       where: {
@@ -928,6 +942,7 @@ export class PqrService {
         description: ticket.description,
         comment_content: dto.resolution_summary || '',
         author_name: 'Equipo Vendix',
+        ...(actor === 'store' ? { author_user_id: userId } : {}),
         requester_email: ticket.requester_email ?? undefined,
         requester_name:
           (ticket.requester_first_name ?? '') +
@@ -1089,6 +1104,7 @@ export class PqrService {
     id: number,
     dto: AddPqrCommentDto,
     userId: number,
+    actor: PqrResponseActor = 'platform',
   ) {
     // NOTE: we previously scoped by organization_id: orgVendix.id here
     // assuming platform-wide PQRs only ever live under the Vendix
@@ -1158,6 +1174,7 @@ export class PqrService {
         description: ticket.description,
         comment_content: dto.content,
         author_name: authorName,
+        ...(actor === 'store' ? { author_user_id: userId } : {}),
         new_status: ticket.status,
         requester_email: ticket.requester_email ?? undefined,
         requester_name:

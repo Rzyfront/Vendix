@@ -157,6 +157,8 @@ export function createInMemoryDb(seed: Record<string, Row[]> = {}): InMemoryDb {
       get(_target, prop: string) {
         if (prop === 'then') return undefined;
         if (prop === 'withoutScope') return () => db.client;
+        // Row locks (`SELECT … FOR UPDATE`): one in-memory writer, nothing to wait for.
+        if (prop === '$queryRaw') return async () => [];
         if (prop === '$transaction') {
           return async (cb: (tx: unknown) => Promise<unknown>) => {
             const snapshot = JSON.stringify(db.tables);

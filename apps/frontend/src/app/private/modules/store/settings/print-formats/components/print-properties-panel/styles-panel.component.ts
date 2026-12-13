@@ -6,6 +6,8 @@ import {
   PrintStylesDefinition,
 } from '../../../../../../../core/models/print-formats.model';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { InputComponent } from '../../../../../../../shared/components/input/input.component';
+import { SelectorComponent, type SelectorOption } from '../../../../../../../shared/components/selector/selector.component';
 
 /**
  * [print-editor-dsk P5.7] — Styles panel.
@@ -25,7 +27,7 @@ const FONT_FAMILIES: ReadonlyArray<{ value: string; label: string }> = [
 @Component({
   selector: 'app-print-styles-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule, IconComponent],
+  imports: [CommonModule, FormsModule, IconComponent, InputComponent, SelectorComponent],
   template: `
     <section class="vendix-subpanel">
       <h4 class="text-xs font-bold uppercase tracking-wider text-text-secondary mb-2">
@@ -34,34 +36,28 @@ const FONT_FAMILIES: ReadonlyArray<{ value: string; label: string }> = [
 
       <div class="space-y-3">
         <!-- Font family -->
-        <div>
-          <label class="block text-[11px] font-medium text-text-secondary mb-1">
-            Familia tipográfica
-          </label>
-          <select
-            [ngModel]="fontFamilyPreset()"
-            (ngModelChange)="setFontFamilyPreset($event)"
+        <div class="space-y-2">
+          <app-selector
+            label="Familia tipográfica"
+            [options]="fontOptions"
+            [value]="fontFamilyPreset()"
             [disabled]="isThermalRoll()"
-            class="w-full px-2 py-1 bg-surface-secondary border border-border rounded text-xs text-text-primary focus:border-primary-500 focus:outline-none mb-1"
-          >
-            @for (f of fontFamilies; track f.value) {
-              <option [value]="f.value">{{ f.label }}</option>
-            }
-            <option value="__custom__">Personalizado…</option>
-          </select>
+            size="sm"
+            (valueChange)="onFontFamilyChange($event)"
+          />
           @if (isCustomFont()) {
-            <input
-              type="text"
+            <app-input
+              label="Fuente personalizada"
+              placeholder="Ej.: Georgia, serif"
+              size="sm"
+              [disabled]="isThermalRoll()"
               [ngModel]="styles().font_family ?? ''"
               (ngModelChange)="updateFontFamily($event)"
-              [disabled]="isThermalRoll()"
-              placeholder="CSS font-family"
-              class="w-full px-2 py-1 bg-surface-secondary border border-border rounded text-xs font-mono text-text-primary focus:border-primary-500 focus:outline-none"
             />
           }
         </div>
         @if (isThermalRoll()) {
-          <p class="text-[10px] text-text-tertiary -mt-2">
+          <p class="text-xs text-text-tertiary -mt-2">
             En rollos térmicos se fuerza Arial y negro para conservar la legibilidad; estos controles no aplican.
           </p>
         }
@@ -69,10 +65,10 @@ const FONT_FAMILIES: ReadonlyArray<{ value: string; label: string }> = [
         <!-- Font size -->
         <div>
           <div class="flex items-center justify-between mb-1">
-            <label class="block text-[11px] font-medium text-text-secondary">
+            <label class="block text-xs font-medium text-text-secondary">
               Tamaño base (pt)
             </label>
-            <span class="text-[10px] font-mono text-text-tertiary">
+            <span class="text-xs font-mono text-text-tertiary">
               {{ styles().font_size_base_pt ?? 9 }} pt
             </span>
           </div>
@@ -99,30 +95,32 @@ const FONT_FAMILIES: ReadonlyArray<{ value: string; label: string }> = [
 
         <!-- Primary color -->
         <div>
-          <label class="block text-[11px] font-medium text-text-secondary mb-1">
+          <label class="block text-xs font-medium text-text-secondary mb-1">
             Color principal
           </label>
           <div class="flex items-center gap-2">
             <input
               type="color"
+              aria-label="Elegir el color principal"
               [ngModel]="styles().primary_color ?? '#111827'"
               (ngModelChange)="updatePrimaryColor($event)"
               [disabled]="isThermalRoll()"
               class="w-8 h-8 rounded border border-border bg-surface-secondary cursor-pointer p-0.5"
             />
-            <input
-              type="text"
+            <app-input
+              class="flex-1"
+              size="sm"
+              placeholder="#111827"
+              [disabled]="isThermalRoll()"
               [ngModel]="styles().primary_color ?? '#111827'"
               (ngModelChange)="updatePrimaryColor($event)"
-              [disabled]="isThermalRoll()"
-              class="flex-1 px-2 py-1 bg-surface-secondary border border-border rounded text-xs font-mono text-text-primary focus:border-primary-500 focus:outline-none uppercase"
             />
           </div>
         </div>
 
         <!-- Header alignment -->
         <div>
-          <label class="block text-[11px] font-medium text-text-secondary mb-1">
+          <label class="block text-xs font-medium text-text-secondary mb-1">
             Alineación del encabezado
           </label>
           <div class="flex items-center bg-surface-secondary rounded-lg border border-border p-0.5">
@@ -205,6 +203,10 @@ export class PrintStylesPanelComponent {
   readonly definitionChanged = output<PrintFormatDefinition>();
 
   readonly fontFamilies = FONT_FAMILIES;
+  readonly fontOptions: SelectorOption[] = [
+    ...FONT_FAMILIES.map((family) => ({ value: family.value, label: family.label })),
+    { value: '__custom__', label: 'Personalizada…' },
+  ];
 
   readonly styles = computed<PrintStylesDefinition>(() => {
     return this.definition().styles ?? {};
@@ -232,6 +234,11 @@ export class PrintStylesPanelComponent {
   private withStyles(patch: Partial<PrintStylesDefinition>): void {
     const next: PrintStylesDefinition = { ...this.styles(), ...patch };
     this.emit({ ...this.definition(), styles: next });
+  }
+
+  /** Typed bridge from the selector (no `$any`). */
+  onFontFamilyChange(value: string | number | null): void {
+    if (typeof value === 'string') this.setFontFamilyPreset(value);
   }
 
   setFontFamilyPreset(value: string): void {

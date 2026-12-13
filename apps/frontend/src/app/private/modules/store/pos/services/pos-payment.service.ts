@@ -10,7 +10,12 @@ import {
 } from '../../../../../core/utils/parse-api-error';
 import { PaymentMethodsCatalogService } from '../../../../../shared/services/payment-methods-catalog.service';
 import { PosCashRegisterService } from './pos-cash-register.service';
-import { CartItem, CartState, fulfillmentModeForLine } from '../models/cart.model';
+import {
+  CartItem,
+  CartState,
+  fulfillmentModeForLine,
+  isServiceReservationSale,
+} from '../models/cart.model';
 import {
   findUnscheduledStationLine,
   findUnsavedScheduleOnLinkedOrder,
@@ -256,12 +261,18 @@ export class PosPaymentService {
   private transactions: Transaction[] = [];
 
   /**
-   * Pedido programado: agrega `schedule` solo cuando el cajero lo eligió (ajuste
-   * activo). Sin elección el payload queda idéntico al de hoy.
+   * Pedido programado: agrega `schedule` solo cuando el cajero lo eligió y el
+   * ajuste está activo en la tienda actual. Una reserva de servicio (venta sin
+   * nada que entregar) nunca es un pedido programado: no lo lleva aunque haya
+   * quedado una franja elegida. Sin elección el payload queda idéntico al de hoy.
    */
-  private withSchedule<T extends object>(body: T): T {
-    const schedule = this.scheduledOrders?.schedule() ?? null;
-    return schedule ? { ...body, schedule } : body;
+  private withSchedule<T extends object>(body: T, cartState: CartState): T {
+    const scheduled = this.scheduledOrders;
+    const schedule = scheduled?.schedule() ?? null;
+    if (!schedule || !scheduled?.enabled() || isServiceReservationSale(cartState)) {
+      return body;
+    }
+    return { ...body, schedule };
   }
 
   constructor(
@@ -650,8 +661,14 @@ export class PosPaymentService {
     const multiPayments = (
       paymentRequest as { payments?: PosPaymentLeg[] }
     ).payments;
+    // Abono (`is_partial_payment`): contado below the total. `payments[]` then
+    // carries the legs that add up to what is collected now, even with one leg.
+    const isPartialPayment =
+      (paymentRequest as { is_partial_payment?: boolean }).is_partial_payment === true &&
+      Array.isArray(multiPayments) &&
+      multiPayments.length >= 1;
     const hasMultiPayments =
-      Array.isArray(multiPayments) && multiPayments.length >= 2;
+      Array.isArray(multiPayments) && (multiPayments.length >= 2 || isPartialPayment);
     const sale_data: any = {
       store_id: this.getStoreId(),
       ...(usePosOrderTransaction && cartState.linkedOrderId != null
@@ -689,7 +706,10 @@ export class PosPaymentService {
       collect_net_of_withholding: true,
       // QUI-1160: a $0 sale with nothing of value sends no method at all.
       ...(hasMultiPayments
-        ? { payments: multiPayments }
+        ? {
+            payments: multiPayments,
+            ...(isPartialPayment ? { is_partial_payment: true } : {}),
+          }
         : paymentRequest.noCharge === true
         ? {}
         : {
@@ -763,7 +783,7 @@ export class PosPaymentService {
       sale_data.customer_alias = customerAlias;
     }
 
-    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data)).pipe(
+    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data, cartState)).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -818,6 +838,8 @@ export class PosPaymentService {
       initial_payment_method_id?: number;
       /** QUI-1159 — cuenta de destino de un abono por transferencia. */
       initial_payment_bank_account_id?: number;
+      /** Optional reference of a non-cash initial payment. */
+      initial_payment_reference?: string;
     },
     editingOrderId?: number | null,
   ): Observable<any> {
@@ -939,6 +961,9 @@ export class PosPaymentService {
         initial_payment_method_id: creditConfig.initial_payment_method_id,
         initial_payment_bank_account_id:
           creditConfig.initial_payment_bank_account_id,
+        ...(creditConfig.initial_payment_reference
+          ? { initial_payment_reference: creditConfig.initial_payment_reference }
+          : {}),
       };
     } else if (paymentRequest) {
       // Pago del método elegido. Incluye contra entrega: el backend usa el
@@ -956,10 +981,17 @@ export class PosPaymentService {
       const multiPayments = (
         paymentRequest as { payments?: PosPaymentLeg[] }
       ).payments;
+      // S5/S7 — abono with shipping (home reservation deposit): same rule as
+      // `processSaleWithPayment`, legs even with one, plus the flag.
+      const isPartialPayment =
+        (paymentRequest as { is_partial_payment?: boolean }).is_partial_payment === true &&
+        Array.isArray(multiPayments) &&
+        multiPayments.length >= 1;
       const hasMultiPayments =
-        Array.isArray(multiPayments) && multiPayments.length >= 2;
+        Array.isArray(multiPayments) && (multiPayments.length >= 2 || isPartialPayment);
       if (hasMultiPayments) {
         sale_data['payments'] = multiPayments;
+        if (isPartialPayment) sale_data['is_partial_payment'] = true;
       } else {
         sale_data['store_payment_method_id'] = parseInt(
           paymentRequest.paymentMethod.id,
@@ -979,7 +1011,7 @@ export class PosPaymentService {
       }
     }
 
-    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data)).pipe(
+    return this.http.post<any>(this.apiUrl, this.withSchedule(sale_data, cartState)).pipe(
       map((response) => {
         const data = response.data || response;
         if (data.success) {
@@ -1112,6 +1144,8 @@ export class PosPaymentService {
       initial_payment_method_id?: number;
       /** QUI-1159 — cuenta de destino de un abono por transferencia. */
       initial_payment_bank_account_id?: number;
+      /** Optional reference of a non-cash initial payment. */
+      initial_payment_reference?: string;
     },
     createdBy: string,
     creditType: 'installments' | 'free' = 'installments',
@@ -1179,6 +1213,9 @@ export class PosPaymentService {
         initial_payment_method_id: creditConfig.initial_payment_method_id,
         initial_payment_bank_account_id:
           creditConfig.initial_payment_bank_account_id,
+        ...(creditConfig.initial_payment_reference
+          ? { initial_payment_reference: creditConfig.initial_payment_reference }
+          : {}),
       },
     };
 

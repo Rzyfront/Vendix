@@ -1,9 +1,11 @@
-import { Component, Directive, Pipe, PipeTransform, TemplateRef, WritableSignal, input, model, output, runInInjectionContext, signal, viewChild } from '@angular/core';
+import { Component, Directive, Pipe, PipeTransform, TemplateRef, WritableSignal, computed, input, model, output, runInInjectionContext, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ReactiveFormsModule } from '@angular/forms';
 import { NgTemplateOutlet } from '@angular/common';
-import { of } from 'rxjs';
+import { Subject, of } from 'rxjs';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
 
 import { PosCheckoutShellComponent } from './pos-checkout-shell.component';
 import { PosCartService } from '../../services/pos-cart.service';
@@ -17,13 +19,26 @@ import { StoreSettingsFacade } from '../../../../../../core/store/store-settings
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { PaymentCollectorComponent } from '../../../../../../shared/components/payment-collector/payment-collector.component';
 import { PaymentMethodsCatalogService } from '../../../../../../shared/services/payment-methods-catalog.service';
-import type { PaymentMethod } from '../../../../../../shared/models/payment-method.model';
+import { PaymentMethodType, type PaymentMethod } from '../../../../../../shared/models/payment-method.model';
+import { PosPaymentStepComponent } from './steps/pos-payment-step.component';
+import { PosWalletService } from '../../services/pos-wallet.service';
+import { PosCashRegisterService } from '../../services/pos-cash-register.service';
+import { SerialNumbersService } from '../../../serial-numbers/services/serial-numbers.service';
+import { WompiService } from '../../../../../../shared/services/wompi.service';
 import { deliveryTypeToEntregaChoice } from '../../models/cart.model';
+import type { PosCustomer } from '../../models/customer.model';
 import { shouldAutoPrintDispatchTicket } from '../../../../../../shared/services/print/dispatch-ticket-autoprint';
 import { ERROR_MESSAGES } from '../../../../../../core/utils/error-messages';
 import { KitchenTicketPrintService } from '../../../restaurant-ops/kds/services/kitchen-ticket-print.service';
 import { LodgingReservationsService } from '../../../hospitality/reservations/services/lodging-reservations.service';
 import { PosScheduledOrderService } from '../../services/pos-scheduled-order.service';
+import { PosShippingService } from '../../services/pos-shipping.service';
+
+/** pos-envio-flujo — métodos que devuelve el servicio de envío del shell. */
+const shippingMethodsMock = [
+  { id: 4, name: 'Recoger en tienda', type: 'pickup', is_active: true },
+  { id: 3, name: 'Domicilio propio', type: 'own_fleet', is_active: true },
+];
 import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
 import { provideRouter } from '@angular/router';
 import { AccessGateService } from '../../../../../../core/services/access-gate.service';
@@ -79,14 +94,27 @@ class IconStub {
   readonly color = input<string | null>(null);
 }
 
-@Component({ selector: 'app-pos-entrega-step', standalone: true, template: `` })
+@Component({
+  selector: 'app-pos-entrega-step',
+  standalone: true,
+  template: `<ng-content select="[pedidoHeaderAction]"></ng-content><ng-content select="[pedidoHeaderPanel]"></ng-content>`,
+})
 class EntregaStub {
   readonly cartState = input<unknown>(null);
   readonly tableId = input<number | null>(null);
   readonly initialChoice = input<string>('llevar');
+  readonly allowTable = input(true);
+  readonly unified = input(false);
+  readonly shippingMethods = input<readonly unknown[]>([]);
+  readonly shippingMethodId = input<number | null>(null);
+  readonly methodsStatus = input<string>('ready');
+  readonly methodPicked = output<number>();
+  readonly configureShipping = output<void>();
+  readonly retryMethods = output<void>();
   // La plantilla del shell enlaza `[(choice)]="entregaChoice"` (`:71`) y el doble
   // debe exponerlo como model() para aceptar two-way binding y evitar NG0303.
   readonly choice = model<'mesa' | 'llevar' | 'enviar'>('llevar');
+  readonly picked = model<boolean>(true);
   readonly advanceRequested = output<void>();
   needsTableFlag = false;
   readonly openTablePicker = signal(false);
@@ -116,7 +144,9 @@ class PaymentStub {
   readonly paymentResetKey = input(0);
   readonly takeawayOrder = input(false);
   readonly deliveryType = input<string | null>(null);
+  readonly reservationContext = input<{ hasBooking: boolean } | null>(null);
   readonly paymentCompleted = output<unknown>();
+  readonly ctaChange = output<unknown>();
   readonly paymentReady = output<unknown>();
   readonly amountConfirmed = output<void>();
   readonly requestCustomer = output<void>();
@@ -128,6 +158,8 @@ class PaymentStub {
   readonly canAdvanceSubStep = signal(true);
   readonly canSubmit = signal(true);
   readonly selectedMethodType = signal<string | null>(null);
+  readonly awaitingDefaultMethod = signal(false);
+  readonly multiEnabled = signal(false);
   readonly tipAmount = signal(0);
   readonly isWompiSelected = signal(false);
   /** QUI-1160 — venta de $0: el collector no pide medio de pago. */
@@ -141,6 +173,9 @@ class PaymentStub {
   }
   flashValidation(): void {}
   triggerSubmit(): void {}
+  requestSubmit(): void {
+    this.triggerSubmit();
+  }
 }
 
 @Component({ selector: 'app-pos-shipping-step', standalone: true, template: `<ng-template #clientDetails><span class="projected-delivery">Dirección junto al cliente</span></ng-template>` })
@@ -149,13 +184,54 @@ class ShippingStub {
   readonly customerAlias = input<string>('');
   readonly editingOrderId = input<number | null>(null);
   readonly detailsInCliente = input(false);
+  readonly embedded = input(false);
+  readonly initialMethodId = input<number | null>(null);
   readonly clientDeliveryDetails = viewChild<TemplateRef<unknown>>('clientDetails');
+  // pos-envio-flujo — API que lee el paso «Pedido» unificado y el aviso de Cobro.
+  readonly selectedShippingMethod = signal<{ id: number; name: string; type: string } | null>(
+    { id: 3, name: 'Domicilio propio', type: 'own_fleet' },
+  );
+  readonly requiresAddress = signal(true);
+  readonly addressSummary = signal('Cra 7 # 12-30, Bogotá');
+  readonly addressEditing = signal(false);
+  readonly addressId = signal<number | null>(31);
+  readonly quoteFailure = signal<'unlocated' | 'no_rate' | 'error' | null>(null);
+  readonly isFreeConfiguredRate = signal(false);
+  readonly manualCostOverride = signal(false);
+  readonly shippingRateId = signal<number | null>(12);
+  readonly manualShippingPrice = signal(0);
+  readonly manualPriceAwaitingValue = signal(false);
+  retryCalls = 0;
+  retryQuote(): void {
+    this.retryCalls++;
+  }
+  useCustomShippingRate(): void {
+    this.manualCostOverride.set(true);
+    this.manualPriceAwaitingValue.set(true);
+    this.shippingRateId.set(null);
+    this.quoteFailure.set(null);
+  }
+  onShippingCostChange(value: number): void {
+    this.manualPriceAwaitingValue.set(false);
+    this.manualShippingPrice.set(value);
+    this.shippingCost.set(value);
+  }
+  editSavedAddress(_id: number): void {
+    this.addressEditing.set(true);
+  }
   readonly shippingCompleted = output<unknown>();
+  readonly selectionMade = output<void>();
   readonly shippingCost = signal(0);
   readonly notes = signal('');
   readonly shipSubStep = signal(0);
   readonly shipSubSteps = signal<any[]>([]);
   readonly canConfirm = signal(true);
+  /** The shipping quote relaunched by a tap is still on its way. */
+  readonly isCalculatingShipping = signal(false);
+  readonly locatingAddress = signal(false);
+  readonly manualAddressLocating = signal(false);
+  readonly quoteResolving = computed(() =>
+    this.isCalculatingShipping() || this.locatingAddress() || this.manualAddressLocating());
   readonly shipIsProcessing = signal(false);
   readonly isProcessing = this.shipIsProcessing;
   readonly hasShippingChanges = signal(false);
@@ -171,20 +247,49 @@ class ShippingStub {
   }
   flashValidation(): void {}
   validateDetailsForCliente(): boolean { return true; }
+  revealMissingDetail(): void {}
+  /** Signal-backed so the shell's reactive (deferred) advance sees changes. */
+  readonly detailsCompleteSig = signal(true);
+  get detailsComplete(): boolean { return this.detailsCompleteSig(); }
+  set detailsComplete(value: boolean) { this.detailsCompleteSig.set(value); }
+  deliveryDetailsComplete(): boolean { return this.detailsCompleteSig(); }
   execute(_submit: unknown): void {}
+}
+
+@Component({ selector: 'app-pos-shipping-quote-notice', standalone: true, template: `<span class="notice-stub">aviso</span>` })
+class ShippingQuoteNoticeStub {
+  readonly failure = input<string | null>(null);
+  readonly methodName = input('');
+  readonly manual = input(false);
+  readonly manualAmount = input(0);
+  readonly flash = input(false);
+  readonly fixAddressAllowed = input(true);
+  readonly awaitingValue = input(false);
+  readonly fixAddress = output<void>();
+  readonly manualPrice = output<void>();
+  readonly retry = output<void>();
+  readonly manualAmountChange = output<number>();
+}
+
+@Component({ selector: 'app-spinner', standalone: true, template: `` })
+class SpinnerStub {
+  readonly size = input('md');
 }
 
 @Component({ selector: 'app-pos-customer-selector', standalone: true, template: `` })
 class CustomerSelectorStub {
   readonly selectedCustomer = input<unknown>(null);
+  readonly initialView = input<'overview' | 'search'>('overview');
   readonly allowAnonymous = input(true);
   readonly minimalInvoiceMode = input(false);
   readonly requiresElectronicInvoicing = input(false);
   readonly showTopSuggestions = input(false);
   readonly searchLimit = input(3);
   readonly splitByEstablishment = input(false);
+  readonly enterPicksHighlighted = input(false);
   readonly customerSelected = output<unknown>();
   readonly customerCleared = output<void>();
+  readonly searchDismissed = output<void>();
   resolveIfNeeded() {
     return of(false);
   }
@@ -267,6 +372,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     active: WritableSignal<boolean>;
     hasSlot: WritableSignal<boolean>;
     showValidation: WritableSignal<boolean>;
+    selectedDay: WritableSignal<{ date: string; slots: Array<{ start: string; local_start: string; local_end: string }> } | null>;
+    selectedStart: WritableSignal<string | null>;
     clear: () => void;
     reset: () => void;
     resetCalls: number;
@@ -374,6 +481,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       active: signal(false),
       hasSlot: signal(false),
       showValidation: signal(false),
+      selectedDay: signal(null),
+      selectedStart: signal(null),
       clear: () => {},
       reset: () => {
         scheduledMock.active.set(false);
@@ -392,6 +501,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        // pos-envio-flujo — métodos de envío de la lista de «Pedido».
+        { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         {
           provide: AuthFacade,
           useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(true), userPermissions: signal([]) },
@@ -402,7 +513,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         { provide: PosRestaurantIntegrationService, useValue: integrationMock },
         { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
         { provide: ToastService, useValue: {} },
-        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {} } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {}, format: (n: number) => '$' + n } },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: () => {} } },
         { provide: LodgingReservationsService, useValue: {} },
         // El servicio real inyecta HttpClient y este spec no lo provee; el
@@ -426,6 +537,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           ModalStub,
           StepsLineStub,
           IconStub,
+          SpinnerStub,
           EntregaStub,
           PaymentStub,
           ShippingStub,
@@ -433,6 +545,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
+          ShippingQuoteNoticeStub,
           NgTemplateOutlet,
           CurrencyStubPipe,
         ],
@@ -457,8 +570,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
 
     const alias = [...fixture.nativeElement.querySelectorAll('.sale-type-btn')]
-      .find((button: HTMLButtonElement) => button.textContent?.includes('Venta con nombre o referencia')) as HTMLButtonElement;
-    expect(alias.textContent).toContain('Venta con nombre o referencia');
+      .find((button: HTMLButtonElement) => button.textContent?.includes('Alias')) as HTMLButtonElement;
+    expect(alias.textContent).toContain('Alias');
     expect(alias.disabled).toBeFalse();
     component.onSelectSaleMode('alias');
     expect(component.saleMode()).toBe('alias');
@@ -475,7 +588,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
 
     const aliasButton = [...fixture.nativeElement.querySelectorAll('.sale-type-btn')]
-      .find((button: HTMLButtonElement) => button.textContent?.includes('Venta con nombre o referencia')) as HTMLButtonElement;
+      .find((button: HTMLButtonElement) => button.textContent?.includes('Alias')) as HTMLButtonElement;
     expect(aliasButton.disabled).toBeFalse();
     aliasButton.click();
     fixture.detectChanges(); // Flush constructor effects that can rewrite saleMode.
@@ -701,7 +814,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
     expect(component.entregaChoice()).toBe('enviar');
     expect((component as any).entregaTouched()).toBeTrue();
-    expect(component.stepKeys()).toContain('envio');
+    expect(component.unifiedDelivery()).toBeTrue(); // pos-envio-flujo: sin paso Envío
     expect(component.currentStep()).toBe(cursor);
     expect(component.clienteSubStep()).toBe(clienteCursor);
     expect(component.contentEpoch()).toBe(contentEpoch);
@@ -970,7 +1083,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
 
     expect(component.entregaChoice()).toBe('enviar');
-    expect(component.stepKeys()).toContain('envio');
+    expect(component.unifiedDelivery()).toBeTrue(); // pos-envio-flujo: sin paso Envío
     expect(component.currentStep()).toBe(0);
     expect(component.contentEpoch()).toBe(previousEpoch + 1);
   });
@@ -1036,7 +1149,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(confirm).toHaveBeenCalledTimes(1);
   });
 
-  it('matriz Entrega: llevar o mesa ordena [Entrega, Cliente, Cobro], enviar ordena [Entrega, Cliente, Envío, Cobro]', () => {
+  it('matriz Entrega: venta inmediata y programada ordenan [Pedido, Cliente, Cobro] (sin paso Envío)', () => {
     component.entregaChoice.set('llevar');
     fixture.detectChanges();
     expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
@@ -1048,11 +1161,26 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
     component.entregaChoice.set('enviar');
     fixture.detectChanges();
-    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'envio', 'cobro']);
+    // pos-envio-flujo — método, cliente y dirección viven en «Pedido».
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
     expect(component.steps()[0].label).toBe('Pedido');
+
+    // ADENDA-3: el pedido programado usa el mismo camino que la venta normal.
+    scheduledMock.active.set(true);
+    fixture.detectChanges();
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+    expect(component.unifiedDelivery()).toBeTrue();
+
+    scheduledMock.active.set(false);
+    fixture.detectChanges();
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
   });
 
-  it('mantiene Cliente visible al elegirlo para domicilio y valida detalles antes de Envío', () => {
+  it('edición: mantiene Cliente visible al elegirlo para domicilio y valida detalles antes de Envío', () => {
+    // pos-envio-flujo: la dirección junto a Cliente y el paso Envío siguen en la edición de órdenes.
+    fixture.componentRef.setInput('mode', 'edit');
+    fixture.componentRef.setInput('editingOrderId', 700);
+    fixture.detectChanges();
     component.entregaChoice.set('enviar');
     component.currentStep.set(1);
     component.clienteSubStep.set(1);
@@ -1060,6 +1188,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     wireStubs();
     fixture.detectChanges();
     const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+    ship.detailsComplete = false; // the address is still missing
     const validate = spyOn(ship, 'validateDetailsForCliente').and.returnValue(false);
     component.onSelectCustomerAndAdvance({ id: 99, first_name: 'Ana' } as any);
     expect(component.currentStep()).toBe(1);
@@ -1073,7 +1202,34 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(component.currentStep()).toBe(2);
   });
 
-  it('tras resolver un cliente de domicilio, el siguiente clic valida dirección sin resolverlo otra vez', () => {
+  it('ADENDA-3 §9 · edición: Enter/«Continuar» en Pedido avanza un paso como en develop (no salta Cliente) y el buscador no elige con Enter', () => {
+    fixture.componentRef.setInput('mode', 'edit');
+    fixture.componentRef.setInput('editingOrderId', 700);
+    fixture.componentRef.setInput('cartState', { customer: { id: 99, first_name: 'Ana' }, items: [{ id: 1, product: { name: 'Producto' } }], summary: { total: 10 } });
+    fixture.detectChanges();
+    component.entregaChoice.set('llevar');
+    component.currentStep.set(0);
+    fixture.detectChanges();
+    wireStubs();
+    fixture.detectChanges();
+    expect(component.unifiedFlow()).toBeFalse();
+    component.attemptNextStep();
+    expect(component.currentStepKey()).toBe('cliente');
+
+    component.clienteSubStep.set(1);
+    fixture.componentRef.setInput('cartState', { customer: null, items: [{ id: 1, product: { name: 'Producto' } }], summary: { total: 10 } });
+    fixture.detectChanges();
+    const selectors = fixture.debugElement.queryAll(By.directive(CustomerSelectorStub));
+    expect(selectors.length).toBeGreaterThan(0);
+    for (const sel of selectors) {
+      expect((sel.componentInstance as CustomerSelectorStub).enterPicksHighlighted()).toBeFalse();
+    }
+  });
+
+  it('edición: tras resolver un cliente de domicilio, el siguiente clic valida dirección sin resolverlo otra vez', () => {
+    fixture.componentRef.setInput('mode', 'edit');
+    fixture.componentRef.setInput('editingOrderId', 700);
+    fixture.detectChanges();
     component.entregaChoice.set('enviar');
     component.currentStep.set(1);
     component.clienteSubStep.set(1);
@@ -1090,6 +1246,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       selector.customerSelected.emit({ id: 99, first_name: 'Ana' });
       return of(true);
     });
+    ship.detailsComplete = false; // the address is still missing
     const validate = spyOn(ship, 'validateDetailsForCliente').and.returnValue(false);
 
     component.attemptNextStep();
@@ -1108,7 +1265,10 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     expect(component.currentStep()).toBe(2);
   });
 
-  it('proyecta los detalles de domicilio del único componente Envío junto al cliente', () => {
+  it('edición: proyecta los detalles de domicilio del único componente Envío junto al cliente', () => {
+    fixture.componentRef.setInput('mode', 'edit');
+    fixture.componentRef.setInput('editingOrderId', 700);
+    fixture.detectChanges();
     component.entregaChoice.set('enviar');
     fixture.componentRef.setInput('cartState', {
       customer: { id: 99, first_name: 'Ana' }, items: [{ id: 1, product: { name: 'Producto' } }], summary: { total: 10 },
@@ -1201,6 +1361,1729 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     });
   });
 
+  describe('panel único: secciones que se ordenan solas (S1, S10)', () => {
+    const quickSettings = { allow_anonymous_sales: true, anonymous_sales_as_default: true };
+
+    /**
+     * Abre el cobro. rafael-bugs: al abrir nada viene elegido; salvo
+     * `picked: false`, el ayudante hace la elección del cajero (Para llevar +
+     * Consumidor final) para probar lo que viene después.
+     */
+    const open = (cart: Record<string, unknown> = {}, opts: { picked?: boolean } = {}): void => {
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), cart));
+      posSettings.set(quickSettings);
+      fixture.detectChanges();
+      wireStubs();
+      fixture.detectChanges();
+      if (opts.picked !== false) cashierPicks();
+    };
+
+    /** El cajero eligió el tipo de pedido y el cliente (consumidor final). */
+    const cashierPicks = (): void => {
+      component.entregaPicked.set(true);
+      component.clientePicked.set(true);
+      fixture.detectChanges();
+    };
+
+    const emitCta = (cta: Record<string, unknown>): void => {
+      (payStub().ctaChange as unknown as { emit: (v: unknown) => void }).emit(cta);
+      fixture.detectChanges();
+    };
+
+    const sectionState = (key: string): string => {
+      const el = fixture.nativeElement.querySelector(`section.cs[data-section="${key}"]`) as HTMLElement;
+      return ['cs--open', 'cs--done', 'cs--todo', 'cs--optional'].find((c) => el.classList.contains(c)) ?? '';
+    };
+
+    it('la venta rápida abre directo en Cobro: Pedido y Cliente quedan contraídos en verde con «Editar»', () => {
+      open({ customer: null });
+
+      expect(component.currentStepKey()).toBe('cobro');
+      expect(sectionState('entrega')).toBe('cs--done');
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(sectionState('cobro')).toBe('cs--open');
+      const summaries = [...fixture.nativeElement.querySelectorAll('.cs--done .cs-summary')].map(
+        (e: HTMLElement) => e.textContent?.trim(),
+      );
+      expect(summaries).toEqual(['Para llevar', 'Consumidor final']);
+      const edits = [...fixture.nativeElement.querySelectorAll('.cs--done .cs-edit')] as HTMLButtonElement[];
+      expect(edits.map((b) => b.textContent?.trim())).toEqual(['Editar', 'Editar']);
+    });
+
+    it('«Editar» reabre la sección y las siguientes quedan como filas tenues', () => {
+      open({ customer: null });
+
+      (fixture.nativeElement.querySelector('.cs--done .cs-edit') as HTMLButtonElement).click();
+      fixture.detectChanges();
+
+      expect(component.currentStepKey()).toBe('entrega');
+      expect(sectionState('entrega')).toBe('cs--open');
+      expect(sectionState('cliente')).toBe('cs--todo');
+      expect(sectionState('cobro')).toBe('cs--todo');
+    });
+
+    it('rafael-bugs: al abrir el cobro nada viene elegido (Pedido abierto, Cliente y Cobro pendientes)', () => {
+      open({ customer: null }, { picked: false });
+
+      expect(component.currentStepKey()).toBe('entrega');
+      expect(sectionState('entrega')).toBe('cs--open');
+      expect(sectionState('cliente')).toBe('cs--todo');
+      expect(sectionState('cobro')).toBe('cs--todo');
+      expect(fixture.nativeElement.querySelectorAll('.cs--done').length).toBe(0);
+      expect(component.clienteChosen()).toBeFalse();
+      expect((fixture.debugElement.query(By.directive(EntregaStub)).componentInstance as EntregaStub).picked()).toBeFalse();
+    });
+
+    it('Rafael 15:21: tras Pedido, Cliente queda ABIERTO con «Consumidor final» marcado y no avanza solo', () => {
+      open({ customer: null }, { picked: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      expect(component.currentStepKey()).toBe('cliente');
+      expect(sectionState('entrega')).toBe('cs--done');
+      expect(sectionState('cliente')).toBe('cs--open');
+      expect(sectionState('cobro')).toBe('cs--todo');
+      expect(component.clienteChosen()).toBeFalse();
+      expect(component.shownSaleMode()).toBe('anonymous');
+      const checked = [
+        ...fixture.nativeElement.querySelectorAll('[aria-label="Tipo de venta"] [aria-checked="true"]'),
+      ] as HTMLElement[];
+      expect(checked.length).toBe(1);
+      expect(checked[0].textContent).toContain('Consumidor final');
+    });
+
+    it('Rafael 15:21: con «Consumidor final» marcado, «Continuar» lo confirma y sigue a Cobro', () => {
+      open({ customer: null }, { picked: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      component.attemptNextStep();
+      fixture.detectChanges();
+
+      expect(component.clienteChosen()).toBeTrue();
+      expect(component.isAnonymousSale()).toBeTrue();
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(component.currentStepKey()).toBe('cobro');
+    });
+
+    it('Rafael 15:21: un clic en el «Consumidor final» ya marcado lo confirma y sigue a Cobro', () => {
+      open({ customer: null }, { picked: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      const anon = [
+        ...fixture.nativeElement.querySelectorAll('[aria-label="Tipo de venta"] [role="radio"]'),
+      ].find((b) => (b as HTMLElement).textContent?.includes('Consumidor final')) as HTMLButtonElement;
+      anon.click();
+      fixture.detectChanges();
+
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(component.currentStepKey()).toBe('cobro');
+    });
+
+    it('Rafael 15:21: sin Consumidor final por defecto en la tienda, nada viene marcado y «Continuar» no elige', () => {
+      open({ customer: null }, { picked: false });
+      posSettings.set({ allow_anonymous_sales: true, anonymous_sales_as_default: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      expect(component.shownSaleMode()).toBeNull();
+      component.attemptNextStep();
+      expect(component.currentStepKey()).toBe('cliente');
+      expect(component.clienteChosen()).toBeFalse();
+    });
+
+    const saleTypeRadio = (name: string): HTMLButtonElement =>
+      [...fixture.nativeElement.querySelectorAll(
+        'section.cs[data-section="cliente"] [aria-label="Tipo de venta"] [role="radio"]',
+      )].find((b) => (b as HTMLElement).textContent?.includes(name)) as HTMLButtonElement;
+    const clienteSelector = (): CustomerSelectorStub | null =>
+      (fixture.debugElement
+        .query(By.css('section.cs[data-section="cliente"]'))
+        ?.query(By.directive(CustomerSelectorStub))?.componentInstance as CustomerSelectorStub) ?? null;
+
+    it('Rafael 15:21: un clic en «Alias» abre de una vez el campo del alias', () => {
+      open({ customer: null }, { picked: false });
+      posSettings.set({ ...quickSettings, allow_alias_sales: true });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      saleTypeRadio('Alias').click();
+      fixture.detectChanges();
+
+      const input = fixture.nativeElement.querySelector(
+        'section.cs[data-section="cliente"] input[aria-label="Nombre o referencia de la venta"]',
+      );
+      expect(input).not.toBeNull();
+      expect(component.currentStepKey()).toBe('cliente');
+    });
+
+    it('Rafael 15:21: un clic en «Cliente registrado» abre de una vez el buscador', () => {
+      open({ customer: null }, { picked: false });
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      saleTypeRadio('Cliente registrado').click();
+      fixture.detectChanges();
+
+      expect(clienteSelector()).not.toBeNull();
+    });
+
+    it('Rafael 15:21: con un cliente ya puesto, un clic en «Cliente registrado» abre el buscador (no su tarjeta)', () => {
+      open({ customer: { id: 7, first_name: 'Ana', last_name: 'Ruiz' } });
+      component.goToStep(component.stepKeys().indexOf('cliente'));
+      component.clienteSubStep.set(0);
+      fixture.detectChanges();
+
+      saleTypeRadio('Cliente registrado').click();
+      fixture.detectChanges();
+
+      expect(component.customerPickerOpen()).toBeTrue();
+      expect(clienteSelector()?.initialView()).toBe('search');
+    });
+
+    const ana = { id: 7, first_name: 'Ana', last_name: 'Ruiz' };
+    const editCliente = (): void => {
+      (fixture.nativeElement.querySelector(
+        'section.cs--done[data-section="cliente"] .cs-edit',
+      ) as HTMLButtonElement).click();
+      fixture.detectChanges();
+    };
+
+    it('4b: un clic en «Editar» de Cliente lleva directo al buscador (sin tarjetas intermedias)', () => {
+      open({ customer: ana });
+      expect(sectionState('cliente')).toBe('cs--done');
+
+      editCliente();
+
+      expect(sectionState('cliente')).toBe('cs--open');
+      expect(component.customerPickerOpen()).toBeTrue();
+      expect(clienteSelector()).not.toBeNull();
+      expect(clienteSelector()?.initialView()).toBe('search');
+      expect(fixture.nativeElement.querySelector('.cliente-collapsed')).toBeNull();
+    });
+
+    it('4b: «Volver» del buscador conserva el cliente y contrae Cliente otra vez', () => {
+      open({ customer: ana });
+      const cleared = jasmine.createSpy('cleared');
+      const selected = jasmine.createSpy('selected');
+      component.customerCleared.subscribe(cleared);
+      component.customerSelected.subscribe(selected);
+      editCliente();
+
+      (clienteSelector()!.searchDismissed as unknown as { emit: () => void }).emit();
+      fixture.detectChanges();
+
+      expect(component.customerPickerOpen()).toBeFalse();
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(component.currentStepKey()).toBe('cobro');
+      expect(component.cartState()?.customer).toEqual(jasmine.objectContaining({ id: 7 }));
+      expect(cleared).not.toHaveBeenCalled();
+      expect(selected).not.toHaveBeenCalled();
+    });
+
+    it('3: elegir otro cliente de la lista contrae Cliente sola', () => {
+      open({ customer: ana });
+      editCliente();
+      const selected = jasmine.createSpy('selected');
+      component.customerSelected.subscribe(selected);
+
+      const beto = { id: 8, first_name: 'Beto', last_name: 'Paz' };
+      (clienteSelector()!.customerSelected as unknown as { emit: (v: unknown) => void }).emit(beto);
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: beto }));
+      fixture.detectChanges();
+
+      expect(selected).toHaveBeenCalledWith(beto);
+      expect(component.customerPickerOpen()).toBeFalse();
+      expect(sectionState('cliente')).toBe('cs--done');
+      expect(component.currentStepKey()).toBe('cobro');
+    });
+
+    it('4b: «Editar» con alias abre directo el campo del alias', () => {
+      open({ customer: null });
+      posSettings.set({ ...quickSettings, allow_alias_sales: true });
+      component.saleMode.set('alias');
+      component.customerAlias.set('Mesa 5');
+      fixture.detectChanges();
+      component.editSection(component.stepKeys().indexOf('cliente'));
+      fixture.detectChanges();
+
+      const input = fixture.nativeElement.querySelector(
+        'section.cs[data-section="cliente"] input[aria-label="Nombre o referencia de la venta"]',
+      ) as HTMLInputElement;
+      expect(input).not.toBeNull();
+      expect(input.value).toBe('Mesa 5');
+    });
+
+    it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {
+      posSettings.set({ allow_anonymous_sales: false });
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: null }));
+      fixture.detectChanges();
+      wireStubs();
+      fixture.detectChanges();
+      component.entregaPicked.set(true);
+      fixture.detectChanges();
+
+      expect(component.currentStepKey()).toBe('cliente');
+      expect(sectionState('entrega')).toBe('cs--done');
+      expect(sectionState('cobro')).toBe('cs--todo');
+    });
+
+    it('un solo clic en el CTA principal cobra una sola vez, sin reintento a los 420 ms (S9)', () => {
+      jasmine.clock().install();
+      try {
+        open({ customer: null });
+        const submit = spyOn(payStub(), 'requestSubmit');
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+        payStub().canSubmit.set(true);
+        fixture.detectChanges();
+
+        (fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement).click();
+        jasmine.clock().tick(1000);
+
+        expect(submit).toHaveBeenCalledTimes(1);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    it('onAmountConfirmed actúa en el mismo toque: sin temporizador que duplique el cobro (S9)', () => {
+      jasmine.clock().install();
+      try {
+        open({ customer: null });
+        const submit = spyOn(payStub(), 'requestSubmit');
+
+        component.onAmountConfirmed();
+        expect(submit).toHaveBeenCalledTimes(1);
+        jasmine.clock().tick(1000);
+
+        expect(submit).toHaveBeenCalledTimes(1);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    describe('reserva (S4, S5)', () => {
+      const booking = (over: Record<string, unknown> = {}) => ({
+        date: '2026-12-10', start_time: '10:00', end_time: '11:00',
+        provider_name: 'Ana', service_location_type: 'home', ...over,
+      });
+      const withBooking = (over: Record<string, unknown> = {}, itemOver: Record<string, unknown> = {}) =>
+        open({
+          items: [{ id: 'line-1', product: { id: '7', name: 'Corte de cabello' }, quantity: 1,
+            unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0, booking: booking(over), ...itemOver }],
+        });
+
+      it('detecta la reserva: título «Reservar servicio», chip y fila de solo lectura', () => {
+        withBooking();
+
+        expect(component.isReservation()).toBeTrue();
+        expect(component.panelTitle()).toBe('Reservar servicio');
+        expect(fixture.nativeElement.querySelector('.reservation-chip').textContent).toContain('Reserva · A domicilio');
+        const row = fixture.nativeElement.querySelector('.cs--reserva') as HTMLElement;
+        expect(row.textContent).toContain('Corte de cabello');
+        expect(row.textContent).toContain('10:00–11:00');
+        expect(row.textContent).toContain('Ana');
+        expect(row.textContent).toContain('A domicilio');
+        expect(payStub().reservationContext()).toEqual({ hasBooking: true });
+      });
+
+      // Hotfix SCHED_DISABLED: una reserva de servicio no es un pedido programado.
+      it('con pedidos programados encendidos, una reserva no ofrece «Programar para más tarde»', () => {
+        scheduledMock.enabled.set(true);
+        withBooking({ service_location_type: 'shop' });
+        fixture.detectChanges();
+
+        expect(component.serviceReservationSale()).toBeTrue();
+        expect(fixture.nativeElement.querySelector('.sched-zone')).toBeNull();
+      });
+
+      it('una programación que quedó activa se descarta y la reserva vuelve a su carril', () => {
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        const before = scheduledMock.resetCalls;
+        withBooking({ service_location_type: 'shop' });
+        fixture.detectChanges();
+
+        expect(scheduledMock.resetCalls).toBeGreaterThan(before);
+        expect(scheduledMock.active()).toBeFalse();
+        expect(component.scheduledActive()).toBeFalse();
+        expect(component.entregaChoice()).toBe('llevar');
+        expect(component.primaryCta().label).not.toBe('Programar pedido');
+      });
+
+      it('la modalidad la define el servicio: a domicilio → envío, en el local → sin envío', () => {
+        withBooking({ service_location_type: 'home' });
+        expect(component.entregaChoice()).toBe('enviar');
+
+        withBooking({ service_location_type: 'shop' });
+        expect(component.entregaChoice()).toBe('llevar');
+        expect(fixture.nativeElement.querySelector('.reservation-chip').textContent).toContain('Reserva · En el local');
+      });
+
+      it('el cliente es obligatorio: sin Consumidor final ni Alias', () => {
+        posSettings.set({ allow_anonymous_sales: true, allow_alias_sales: true });
+        withBooking();
+
+        expect(component.canBeAnonymous()).toBeFalse();
+        expect(component.canBeAlias()).toBeFalse();
+        expect(component.customerRequired()).toBeTrue();
+      });
+
+      it('«Editar reserva» emite la línea para que el POS abra el agendador existente', () => {
+        withBooking();
+        const emitted: unknown[] = [];
+        component.editReservation.subscribe((item) => emitted.push(item));
+
+        (fixture.nativeElement.querySelector('.cs--reserva .cs-edit') as HTMLButtonElement).click();
+
+        expect(emitted.length).toBe(1);
+        expect((emitted[0] as { id: string }).id).toBe('line-1');
+      });
+
+      it('el CTA viene del paso de pago («Reservar y cobrar») y «Guardar reserva sin cobro» usa el borrador', () => {
+        withBooking();
+        component.currentStep.set(component.stepKeys().length - 1);
+        emitCta({ label: 'Reservar y cobrar $1000', disabled: false, hint: null, kind: 'reserve' });
+        payStub().canSubmit.set(true);
+        fixture.detectChanges();
+        const draft = spyOn(component, 'onSaveDraft');
+
+        expect(component.primaryCta().label).toBe('Reservar y cobrar $1000');
+        const secondary = fixture.nativeElement.querySelector('[data-testid="pos-secondary-cta"]') as HTMLButtonElement;
+        expect(secondary.textContent?.trim()).toBe('Guardar reserva sin cobro');
+        expect(secondary.disabled).toBeFalse();
+        secondary.click();
+        expect(draft).toHaveBeenCalledTimes(1);
+      });
+
+      it('con anticipo obligatorio, «Guardar reserva sin cobro» se deshabilita y explica por qué', () => {
+        withBooking(
+          { station_id: 3, station_charge: { mode: 'rental', min_amount: 200 } },
+        );
+        component.currentStep.set(component.stepKeys().length - 1);
+        fixture.detectChanges();
+
+        expect(component.stationDepositMin()).toBe(200);
+        const secondary = component.secondaryCta()!;
+        expect(secondary.disabled).toBeTrue();
+        expect(secondary.hint).toBe('Este servicio exige anticipo');
+        expect(component.footerHint()).toBe('Este servicio exige anticipo');
+      });
+    });
+
+    describe('mesa: guardar o cobrar (S8)', () => {
+      const withTable = (): void => {
+        open({ customer: null });
+        component.entregaChoice.set('mesa');
+        component.currentStep.set(component.stepKeys().length - 1);
+        fixture.detectChanges();
+      };
+
+      it('Cobro queda como fila opcional y el CTA principal guarda en mesa', () => {
+        withTable();
+        const draft = spyOn(component, 'onSaveDraft');
+
+        expect(sectionState('cobro')).toBe('cs--optional');
+        expect(fixture.nativeElement.querySelector('.cs--optional').textContent).toContain('Opcional · cobrar ahora o después');
+        expect(component.primaryCta().label).toBe('Guardar en mesa y enviar a cocina');
+        (fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement).click();
+        expect(draft).toHaveBeenCalledTimes(1);
+      });
+
+      it('Enter en el último paso guarda en mesa (el CTA visible), nunca cobra la cuenta', () => {
+        withTable();
+        const draft = spyOn(component, 'onSaveDraft');
+        const charge = spyOn(component, 'onPrimaryConfirm');
+
+        component.onShellKeydown(keyEvent('Enter'));
+
+        expect(draft).toHaveBeenCalledTimes(1);
+        expect(charge).not.toHaveBeenCalled();
+      });
+
+      it('sin sección abierta el foco queda en el CTA visible «Guardar en mesa»', () => {
+        withTable();
+        (component as unknown as { focusActiveStep: () => void }).focusActiveStep();
+        const active = document.activeElement as HTMLElement | null;
+        expect(active?.getAttribute('data-testid') ?? '').toMatch(/^pos-primary-cta/);
+      });
+
+      it('«Cobrar ahora» expande Cobro y el CTA pasa a ser el del paso de pago', () => {
+        withTable();
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+
+        const secondary = fixture.nativeElement.querySelector('[data-testid="pos-secondary-cta"]') as HTMLButtonElement;
+        expect(secondary.textContent?.trim()).toBe('Cobrar ahora $1000');
+        secondary.click();
+        fixture.detectChanges();
+
+        expect(sectionState('cobro')).toBe('cs--open');
+        expect(component.primaryCta().label).toBe('Cobrar $1000');
+        expect(component.secondaryCta()).toBeNull();
+      });
+    });
+
+    describe('R1 · programar no bloquea ni reemplaza el tipo de pedido', () => {
+      it('programar primero deja elegir Para llevar y avanza al Cliente (cliente obligatorio)', () => {
+        open({ customer: null });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        fixture.detectChanges();
+        wireStubs();
+
+        // El tipo de pedido sigue visible y no se fuerza a domicilio.
+        expect(component.entregaChoice()).toBe('llevar');
+        expect(fixture.debugElement.query(By.directive(EntregaStub)).nativeElement.closest('[hidden]')).toBeNull();
+        expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+
+        component.onSectionInteraction('entrega');
+
+        expect(component.currentStepKey()).toBe('cliente');
+      });
+
+      it('la fila Pedido contraída muestra el día y la franja programados', () => {
+        open({ customer: null });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        scheduledMock.selectedDay.set({
+          date: '2026-12-10',
+          slots: [{ start: '08:00', local_start: '08:00', local_end: '09:00' }],
+        });
+        scheduledMock.selectedStart.set('08:00');
+        fixture.detectChanges();
+        wireStubs();
+
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+
+        const pedido = component.panelSections().find((sec) => sec.key === 'entrega');
+        expect(pedido?.state).toBe('done');
+        expect(pedido?.summary).toMatch(/^Para llevar · Programado · .*10.* · 08:00–09:00$/);
+      });
+
+      it('ADENDA-3 · programado + domicilio: un toque en Pedido con la cotización en curso no pinta error y avanza a Cobro al llegar el costo', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+        expect(component.currentStepKey()).toBe('entrega');
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        expect(ship.embedded()).toBeTrue();
+        const flash = spyOn(ship, 'flashValidation');
+        const reveal = spyOn(ship, 'revealMissingDetail');
+
+        component.onShellPointerDown();
+        ship.isCalculatingShipping.set(true);
+        ship.canConfirm.set(false);
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(flash).not.toHaveBeenCalled();
+        expect(reveal).not.toHaveBeenCalled();
+        expect(scheduledMock.showValidation()).toBeFalse();
+
+        ship.isCalculatingShipping.set(false);
+        ship.canConfirm.set(true);
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
+        emitCta({ label: 'Cobrar $9000', disabled: false, hint: null, kind: 'pay' });
+        expect(component.primaryCta().label).toBe('Programar pedido');
+      });
+
+      it('ADENDA-3 · programado + domicilio sin franja: el envío listo no deja salir de Pedido y marca el día/franja', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(false);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        const reveal = spyOn(ship, 'revealMissingDetail');
+
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(scheduledMock.showValidation()).toBeTrue();
+        expect(reveal).not.toHaveBeenCalled();
+
+        // Enter tampoco salta el día/franja que falta.
+        component.goToStep(2);
+        expect(component.currentStepKey()).toBe('entrega');
+
+        scheduledMock.hasSlot.set(true);
+        fixture.detectChanges();
+        component.onSectionInteraction('entrega');
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('ADENDA-3 · programado + domicilio sin cliente ni franja: Pedido marca el día/franja (el cliente se elige en Cliente)', () => {
+        open({ customer: null });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(false);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(scheduledMock.showValidation()).toBeTrue();
+        // AJUSTE 2: el cliente se elige en «Cliente», no en un buscador de Pedido.
+        expect(fixture.nativeElement.querySelector('[data-testid="pedido-delivery"] app-pos-customer-selector')).toBeNull();
+        // Programado: sin alias (siempre con cliente registrado).
+        expect(component.canBeAlias()).toBeFalse();
+      });
+
+      it('ADENDA-3 · la fila Pedido de un domicilio programado muestra método, cliente, envío y día/franja; el Resumen también', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        scheduledMock.selectedDay.set({
+          date: '2026-12-10',
+          slots: [{ start: '08:00', local_start: '08:00', local_end: '09:00' }],
+        });
+        scheduledMock.selectedStart.set('08:00');
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        ship.shippingCost.set(8000);
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+
+        const pedido = component.panelSections().find((sec) => sec.key === 'entrega');
+        expect(pedido?.state).toBe('done');
+        expect(pedido?.summary).toContain('Domicilio propio');
+        expect(pedido?.summary).toContain('envío');
+        expect(pedido?.summary).toMatch(/Programado · .*10.* · 08:00–09:00$/);
+        const row = fixture.nativeElement.querySelector('[data-testid="summary-scheduled"]') as HTMLElement;
+        expect(row.textContent).toContain('Entrega programada');
+        expect(row.textContent).toContain('08:00–09:00');
+      });
+
+      it('ADENDA-3 · programado + «Recoger en tienda»: sin dirección, Pedido se completa con cliente y franja y va a Cobro', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        ship.selectedShippingMethod.set({ id: 9, name: 'Recoger en tienda', type: 'pickup' });
+        ship.requiresAddress.set(false);
+        ship.detailsComplete = false; // una recogida no pide dirección
+        fixture.detectChanges();
+        expect(component.showPedidoDeliveryDetails()).toBeFalse();
+
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+        expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('ADENDA-3 · programado + domicilio con cotización fallida: aviso en Cobro, cobro bloqueado; precio a mano lo libera', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+        ship.shippingRateId.set(null);
+        ship.quoteFailure.set('no_rate');
+        fixture.detectChanges();
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+        fixture.detectChanges();
+
+        expect(component.currentStepKey()).toBe('cobro');
+        expect(component.showShippingNotice()).toBeTrue();
+        expect(component.shippingBlocksCharge()).toBeTrue();
+        expect(component.shippingStatusText()).toBe('Por definir');
+
+        component.onNoticeManualPrice();
+        component.onNoticeManualAmount(7000);
+        fixture.detectChanges();
+        expect(component.shippingBlocksCharge()).toBeFalse();
+        expect(component.shippingCost()).toBe(7000);
+        expect(component.freeShipping()).toBeFalse();
+      });
+
+      it('programar primero y luego Domicilio no agrega paso Envío; sin cliente, el clic pasa a Cliente (AJUSTE 2)', () => {
+        open({ customer: null });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+
+        expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+        component.onSectionInteraction('entrega');
+        expect(component.currentStepKey()).toBe('cliente');
+      });
+
+      it('elegir el tipo sin día ni franja se queda en Pedido y muestra lo que falta', () => {
+        open({ customer: null });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+
+        component.onSectionInteraction('entrega');
+
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(scheduledMock.showValidation()).toBeTrue();
+      });
+
+      it('programar después de elegir el tipo no fuerza auto-avance', () => {
+        open({ customer: null });
+        component.editSection(0);
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        scheduledMock.hasSlot.set(true);
+        fixture.detectChanges();
+
+        expect(component.currentStepKey()).toBe('entrega');
+      });
+
+      it('mientras se programa no se ofrece Mesa', () => {
+        open({ customer: null });
+        scheduledMock.enabled.set(true);
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        const entrega = fixture.debugElement.query(By.directive(EntregaStub)).componentInstance as EntregaStub;
+        expect(entrega.allowTable()).toBeFalse();
+      });
+
+      it('«Quitar» solo apaga la programación: el tipo de pedido elegido se queda', () => {
+        open({ customer: null });
+        component.entregaChoice.set('enviar');
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+
+        scheduledMock.reset();
+        fixture.detectChanges();
+
+        expect(component.entregaChoice()).toBe('enviar');
+      });
+
+      // E2E D2 — invariante: quitar la programación devuelve la venta a una
+      // venta normal; «Para llevar» con consumidor final vuelve a pasar a Cobro.
+      it('«Quitar» la programación vuelve a la venta anónima de antes (Para llevar llega a Cobro)', () => {
+        open({ customer: null });
+        expect(component.saleMode()).toBe('anonymous');
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('customer');
+
+        scheduledMock.reset();
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('anonymous');
+        component.editSection(0);
+        fixture.detectChanges();
+        component.onSectionInteraction('entrega');
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      // P1-B r2 — invariante: la venta con alias vuelve con su alias y su modo.
+      it('«Quitar» la programación devuelve la venta con alias y el alias escrito', () => {
+        open({ customer: null });
+        component.onSelectSaleMode('alias');
+        component.customerAlias.set('Mesa 5');
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('alias');
+
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('customer');
+        expect(component.customerAlias()).toBe('');
+
+        scheduledMock.reset();
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('alias');
+        expect(component.customerAlias()).toBe('Mesa 5');
+      });
+
+      it('«Quitar» con un cliente ya elegido conserva ese cliente', () => {
+        open({ customer: null });
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'),
+          { customer: { id: 99, first_name: 'Ana' } }));
+        fixture.detectChanges();
+
+        scheduledMock.reset();
+        fixture.detectChanges();
+        expect(component.saleMode()).toBe('customer');
+      });
+
+      it('la zona «Programar para más tarde» aparece en Pedido solo para llevar o domicilio', () => {
+        open({ customer: null });
+        scheduledMock.enabled.set(true);
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.sched-zone')).not.toBeNull();
+
+        component.entregaChoice.set('mesa');
+        fixture.detectChanges();
+        expect(fixture.nativeElement.querySelector('.sched-zone')).toBeNull();
+      });
+    });
+
+    describe('R7/R8 · venta rápida con tres Enter', () => {
+      const readyQuickSale = (cart: Record<string, unknown> = { customer: null }): void => {
+        open(cart);
+        payStub().selectedMethodType.set('cash');
+        payStub().selectedMethodName.set('Efectivo');
+        payStub().canSubmit.set(true);
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+      };
+      const press = (key = 'Enter', init: Partial<KeyboardEvent> = {}): void => {
+        component.onShellKeydown({ ...keyEvent(key), ...init } as KeyboardEvent);
+        fixture.detectChanges();
+      };
+
+      it('abre con todo por defecto (para llevar, consumidor final, efectivo) directo en Cobro', () => {
+        readyQuickSale();
+        expect(component.entregaChoice()).toBe('llevar');
+        expect(component.isAnonymousSale()).toBeTrue();
+        expect(component.currentStepKey()).toBe('cobro');
+        expect(component.quickSaleEligible()).toBeTrue();
+      });
+
+      it('Enter 2 acepta los valores por defecto y muestra qué se cobrará; Enter 3 cobra una sola vez', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+
+        press();
+        expect(charge).not.toHaveBeenCalled();
+        expect(component.footerHint()).toBe('Para llevar · Consumidor final · Efectivo $1000. Pulsa Enter para cobrar.');
+        expect(fixture.nativeElement.querySelector('.footer-hint')?.textContent).toContain('Pulsa Enter para cobrar');
+
+        press();
+        expect(charge).toHaveBeenCalledTimes(1);
+        expect(component.quickSaleArmed()).toBeFalse();
+      });
+
+      it('Enter 2 antes de que carguen los métodos de pago arma sin error; Enter 3 cobra cuando ya está listo', () => {
+        open({ customer: null });
+        payStub().awaitingDefaultMethod.set(true); // Efectivo aún no preseleccionado
+        emitCta({ label: 'Cobrar $1000', disabled: true, hint: null, kind: 'pay' });
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        const flash = spyOn(payStub(), 'flashValidation');
+
+        press(); // Enter 2: los métodos siguen cargando
+        expect(component.quickSaleArmed()).toBeTrue();
+        expect(component.footerHint()).toBe('Cargando métodos de pago…');
+        expect(flash).not.toHaveBeenCalled();
+
+        press(); // Enter 3 llega aún antes: no cobra ni marca error
+        expect(charge).not.toHaveBeenCalled();
+        expect(flash).not.toHaveBeenCalled();
+        expect(component.quickSaleArmed()).toBeTrue();
+
+        // Llegan los métodos: Efectivo preseleccionado y «Cobrar» habilitado.
+        payStub().awaitingDefaultMethod.set(false);
+        payStub().selectedMethodType.set('cash');
+        payStub().selectedMethodName.set('Efectivo');
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+        fixture.detectChanges();
+        expect(component.footerHint()).toContain('Pulsa Enter para cobrar');
+
+        press();
+        expect(charge).toHaveBeenCalledTimes(1);
+        expect(flash).not.toHaveBeenCalled();
+      });
+
+      it('si al cargar no queda Efectivo, el Enter armado vuelve al flujo normal (no cobra en silencio)', () => {
+        open({ customer: null });
+        payStub().awaitingDefaultMethod.set(true);
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        press();
+        expect(component.quickSaleArmed()).toBeTrue();
+
+        payStub().awaitingDefaultMethod.set(false);
+        payStub().selectedMethodType.set('bank_transfer');
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeFalse();
+        expect(component.footerHint()).not.toContain('Pulsa Enter para cobrar');
+
+        press(); // Enter normal: cobra el CTA visible, como antes de la rama
+        expect(component.quickSaleArmed()).toBeFalse();
+        expect(charge).toHaveBeenCalledTimes(1);
+      });
+
+      it('nunca se prepara en un contexto que no es la venta por defecto (mesa, programado, cliente)', () => {
+        open({ customer: { id: 9, first_name: 'Ana' } });
+        component.saleMode.set('customer');
+        payStub().awaitingDefaultMethod.set(true);
+        fixture.detectChanges();
+        expect(component.quickSalePreparing()).toBeFalse();
+      });
+
+      it('sin ventana de tiempo: un cajero lento también cobra con el tercer Enter', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        jasmine.clock().install();
+        try {
+          press();
+          jasmine.clock().tick(5000);
+          press();
+        } finally {
+          jasmine.clock().uninstall();
+        }
+        expect(charge).toHaveBeenCalledTimes(1);
+      });
+
+      it('un Enter sostenido (repeat) no cobra ni arma, y otra tecla o un toque desarman', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+
+        press('Enter', { repeat: true });
+        expect(component.quickSaleArmed()).toBeFalse();
+        press();
+        press('Enter', { repeat: true });
+        expect(charge).not.toHaveBeenCalled();
+
+        press('a');
+        expect(component.quickSaleArmed()).toBeFalse();
+        press();
+        component.onShellPointerDown();
+        expect(component.quickSaleArmed()).toBeFalse();
+        expect(charge).not.toHaveBeenCalled();
+      });
+
+      it('mientras procesa, más Enter no crean otra venta', () => {
+        readyQuickSale();
+        press();
+        const pay = payStub();
+        const submit = spyOn(pay, 'triggerSubmit').and.callThrough();
+        press();
+        expect(submit).toHaveBeenCalledTimes(1);
+
+        component.submittingDraft.set(true); // footerProcessing() = true
+        press();
+        press();
+        expect(submit).toHaveBeenCalledTimes(1);
+      });
+
+      it('una flecha nunca arma ni cobra la venta rápida (solo Enter)', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        press('ArrowRight');
+        press('ArrowRight');
+        expect(component.quickSaleArmed()).toBeFalse();
+        expect(charge).not.toHaveBeenCalled();
+
+        // Una flecha tras el Enter 2 desarma: el siguiente Enter vuelve a armar.
+        press();
+        press('ArrowRight');
+        expect(component.quickSaleArmed()).toBeFalse();
+        press();
+        expect(charge).not.toHaveBeenCalled();
+        expect(component.quickSaleArmed()).toBeTrue();
+      });
+
+      it('con multipago no califica: el aviso de «Efectivo» y el cobro rápido no aplican', () => {
+        readyQuickSale();
+        payStub().multiEnabled.set(true);
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeFalse();
+        expect(component.quickSaleHint()).toBeNull();
+      });
+
+      it('Enter en un campo de texto no arma la venta rápida ni salta validaciones', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        const input = { tagName: 'INPUT', closest: () => null, isContentEditable: false };
+
+        const flash = spyOn(payStub(), 'flashValidation');
+
+        // Enter en un campo no arma el atajo: es el envío normal, con su validación.
+        component.onShellKeydown(keyEvent('Enter', input));
+        expect(component.quickSaleArmed()).toBeFalse();
+        expect(charge).toHaveBeenCalledTimes(1);
+
+        // Si falta un dato, el Enter del campo muestra qué falta y no cobra.
+        payStub().canSubmit.set(false);
+        fixture.detectChanges();
+        component.onShellKeydown(keyEvent('Enter', input));
+        expect(flash).toHaveBeenCalled();
+        expect(charge).toHaveBeenCalledTimes(1);
+        expect(component.quickSaleArmed()).toBeFalse();
+      });
+
+      it('con el foco perdido en body la tecla sigue llegando al panel; fuera del panel no', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+
+        component.onShellKeydown(new KeyboardEvent('keydown', { key: 'Enter' }));
+        const outside = document.createElement('button');
+        document.body.appendChild(outside);
+        try {
+          outside.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        } finally {
+          outside.remove();
+        }
+        expect(component.quickSaleArmed()).toBeTrue();
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        expect(charge).toHaveBeenCalledTimes(1);
+      });
+
+      it('con otro modal encima del cobro, un Enter con el foco en body no arma ni cobra', () => {
+        readyQuickSale();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        const above = document.createElement('div');
+        above.setAttribute('data-vendix-modal-wrapper', '');
+        document.body.appendChild(above);
+        try {
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+          document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        } finally {
+          above.remove();
+        }
+        expect(component.quickSaleArmed()).toBeFalse();
+        expect(charge).not.toHaveBeenCalled();
+      });
+
+      it('nunca es elegible con reserva, mesa, crédito, pedido programado o un dato pendiente', () => {
+        readyQuickSale();
+        expect(component.quickSaleEligible()).toBeTrue();
+
+        component.entregaChoice.set('mesa');
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeFalse();
+        component.entregaChoice.set('llevar');
+
+        payStub().mode.set('credito');
+        expect(component.quickSaleEligible()).toBeFalse();
+        payStub().mode.set('contado');
+
+        scheduledMock.active.set(true);
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeFalse();
+        scheduledMock.active.set(false);
+        component.entregaChoice.set('llevar');
+        component.toggleAnonymousSale(true); // scheduling forced a registered customer
+        fixture.detectChanges();
+        expect(component.quickSaleEligible()).toBeTrue();
+
+        payStub().tipAmount.set(500);
+        expect(component.quickSaleEligible()).toBeFalse();
+        payStub().tipAmount.set(0);
+
+        emitCta({ label: 'Crear orden abonada', disabled: false, hint: null, kind: 'partial' });
+        expect(component.quickSaleEligible()).toBeFalse();
+      });
+
+      it('con una reserva en el carrito no es elegible', () => {
+        readyQuickSale({
+          customer: { id: 99, first_name: 'Cliente' },
+          items: [{ id: 'l1', product: { id: '7', name: 'Servicio' }, quantity: 1, unitPrice: 1000,
+            finalPrice: 1000, totalPrice: 1000, taxAmount: 0,
+            booking: { date: '2026-12-10', start_time: '10:00', end_time: '11:00' } }],
+        });
+        expect(component.quickSaleEligible()).toBeFalse();
+      });
+
+      it('rafael-bugs: un Enter sin opción elegida no elige por el cajero (se queda en Pedido)', () => {
+        fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: null }));
+        fixture.detectChanges();
+        wireStubs();
+        expect(component.currentStepKey()).toBe('entrega');
+
+        component.onShellKeydown(keyEvent('Enter'));
+
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(component.entregaPicked()).toBeFalse();
+      });
+    });
+
+    describe('R2/R3 · avanza solo al completar el paso con un clic', () => {
+      const shipStub = (): ShippingStub =>
+        fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      const openOnPedido = (cart: Record<string, unknown> = { customer: null }): void => {
+        open(cart);
+        component.editSection(0);
+        fixture.detectChanges();
+      };
+
+      it('R2: Para llevar pasa de inmediato a la siguiente sección pendiente (Cobro)', () => {
+        openOnPedido();
+        component.onSectionInteraction('entrega');
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('AJUSTE 2: Domicilio sin cliente cierra Pedido con el mismo clic y pasa a Cliente', () => {
+        openOnPedido();
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cliente');
+      });
+
+      it('AJUSTE 2: el cliente del domicilio elegido en Cliente vuelve a Pedido por la dirección y sigue a Cobro', () => {
+        openOnPedido();
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = shipStub();
+        ship.detailsComplete = false;
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cliente');
+
+        const ana = { id: 99, first_name: 'Ana' } as unknown as PosCustomer;
+        component.onSelectCustomerAndAdvance(ana);
+        fixture.detectChanges();
+        // El cliente aún no llegó al carrito: «Pedido» espera, no se salta.
+        expect(component.currentStepKey()).toBe('entrega');
+        fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: ana }));
+        fixture.detectChanges();
+        // Falta la dirección: el formulario queda en «Pedido».
+        expect(component.currentStepKey()).toBe('entrega');
+
+        ship.detailsComplete = true;
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('R2: con el cliente ya en el carrito, el clic del método completa Pedido y va a Cobro', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        (shipStub().selectionMade as unknown as { emit: () => void }).emit();
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('R2: Mesa sin mesa elegida se queda esperando', () => {
+        restaurantMode.set(true);
+        openOnPedido();
+        component.entregaChoice.set('mesa');
+        (component as unknown as { entregaStep: () => EntregaStub }).entregaStep().needsTableFlag = true;
+        fixture.detectChanges();
+        component.onSectionInteraction('entrega');
+        expect(component.currentStepKey()).toBe('entrega');
+      });
+
+      it('R3: en domicilio, método + dirección completos avanzan; si falta algo se queda en Pedido', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = shipStub();
+        const emitTap = () => (ship.selectionMade as unknown as { emit: () => void }).emit();
+
+        ship.detailsComplete = false;
+        emitTap();
+        expect(component.currentStepKey()).toBe('entrega');
+
+        ship.detailsComplete = true;
+        emitTap();
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('R3: con el costo ya cotizado, el clic que completa Cliente sigue hasta Cobro', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        component.goToStep(1);
+        fixture.detectChanges();
+
+        (shipStub().selectionMade as unknown as { emit: () => void }).emit();
+
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('R3: clic en «Consumidor final» avanza; con flechas solo selecciona', () => {
+        open({ customer: null });
+        component.toggleAnonymousSale(false);
+        component.editSection(1);
+        fixture.detectChanges();
+
+        component.onSaleTypeKeydown(new KeyboardEvent('keydown', { key: 'ArrowLeft' }));
+        expect(component.isAnonymousSale()).toBeTrue();
+        expect(component.currentStepKey()).toBe('cliente');
+
+        component.toggleAnonymousSale(false);
+        component.onSelectSaleMode('anonymous');
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('doble clic: el segundo clic no cae en la sección recién abierta', () => {
+        let now = 10_000;
+        spyOn(performance, 'now').and.callFake(() => now);
+        openOnPedido();
+        component.onShellPointerDown(); // the tap that chose «Para llevar»
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
+
+        const panel = fixture.nativeElement.querySelector(
+          'section.cs[data-section="cobro"] .step-panel',
+        ) as HTMLElement;
+        const option = document.createElement('button');
+        const picked = jasmine.createSpy('picked');
+        option.addEventListener('click', picked);
+        panel.appendChild(option);
+
+        now += 120; // second click of the double click
+        option.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 2 }));
+        expect(picked).not.toHaveBeenCalled();
+
+        // A keyboard-synthesized click is always deliberate.
+        option.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 0 }));
+        expect(picked).toHaveBeenCalledTimes(1);
+
+        now += 600; // a later, deliberate click
+        option.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        expect(picked).toHaveBeenCalledTimes(2);
+        option.remove();
+      });
+
+      it('un toque nuevo y rápido justo después del auto-avance no se pierde (no es la cola de un doble clic)', () => {
+        let now = 10_000;
+        spyOn(performance, 'now').and.callFake(() => now);
+        openOnPedido();
+        component.onShellPointerDown(); // tap on «Para llevar»
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
+
+        const panel = fixture.nativeElement.querySelector(
+          'section.cs[data-section="cobro"] .step-panel',
+        ) as HTMLElement;
+        const method = document.createElement('button');
+        const picked = jasmine.createSpy('picked');
+        method.addEventListener('click', picked);
+        panel.appendChild(method);
+
+        now += 150; // a separate single tap on «Tarjeta», inside the window
+        method.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        expect(picked).toHaveBeenCalledTimes(1);
+        method.remove();
+      });
+
+      it('doble clic en «Para llevar» no salta dos pasos', () => {
+        openOnPedido({ customer: null });
+        component.toggleAnonymousSale(false); // Cliente queda pendiente
+        fixture.detectChanges();
+        component.onSectionInteraction('entrega');
+        component.onSectionInteraction('entrega');
+        expect(component.currentStepKey()).toBe('cliente');
+      });
+
+      describe('R3: elegir el cliente de un domicilio', () => {
+        // pos-envio-flujo — el buscador del domicilio vive en «Pedido».
+        const onClienteForDelivery = (): ShippingStub => {
+          open({ customer: null });
+          component.editSection(0);
+          component.entregaChoice.set('enviar');
+          fixture.detectChanges();
+          wireStubs();
+          component.toggleAnonymousSale(false);
+          fixture.detectChanges();
+          return shipStub();
+        };
+        const pickCustomer = (): void => {
+          const ana = { id: 99, first_name: 'Ana' } as unknown as PosCustomer;
+          component.onSelectCustomerAndAdvance(ana);
+          fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: ana }));
+          fixture.detectChanges();
+        };
+
+        it('con método y dirección guardada ya listos avanza sin otro clic', () => {
+          onClienteForDelivery();
+          pickCustomer();
+          expect(component.currentStepKey()).toBe('cobro');
+        });
+
+        it('si la dirección y el costo llegan después, avanza cuando quedan listos', () => {
+          const ship = onClienteForDelivery();
+          ship.detailsComplete = false;
+          pickCustomer();
+          expect(component.currentStepKey()).toBe('entrega');
+
+          ship.detailsComplete = true;
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+        });
+
+        it('si el cajero ya hizo otra cosa (toque o tecla), no avanza solo', () => {
+          const ship = onClienteForDelivery();
+          ship.detailsComplete = false;
+          pickCustomer();
+          component.onShellPointerDown();
+
+          ship.detailsComplete = true;
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('entrega');
+        });
+      });
+
+      it('R3: un toque que deja el domicilio incompleto señala qué falta', () => {
+        open({ customer: { id: 99, first_name: 'Ana' } });
+        component.editSection(0);
+        component.entregaChoice.set('enviar');
+        fixture.detectChanges();
+        wireStubs();
+        fixture.detectChanges();
+        const ship = shipStub();
+        const errors = spyOn(ship, 'validateDetailsForCliente').and.returnValue(false);
+        const reveal = spyOn(ship, 'revealMissingDetail');
+        ship.detailsComplete = false;
+
+        (ship.selectionMade as unknown as { emit: () => void }).emit();
+
+        expect(component.currentStepKey()).toBe('entrega');
+        expect(reveal).toHaveBeenCalledTimes(1);
+        // The tap points at the missing part; red errors wait for «Continuar».
+        expect(errors).not.toHaveBeenCalled();
+      });
+
+      describe('ADENDA 6 · Enter consistente en cada paso', () => {
+        const enter = (target?: unknown): void => component.onShellKeydown(keyEvent('Enter', target));
+        const inside = (tagName: string, selector: string | null = null) => ({
+          tagName,
+          isContentEditable: false,
+          closest: (sel: string) => (selector && sel === selector ? {} : null),
+        });
+        const openDelivery = (cart: Record<string, unknown>): ShippingStub => {
+          open(cart);
+          component.editSection(0);
+          component.entregaChoice.set('enviar');
+          fixture.detectChanges();
+          wireStubs();
+          fixture.detectChanges();
+          return shipStub();
+        };
+
+        it('(a) Pedido · Para llevar: Enter avanza a la siguiente sección pendiente', () => {
+          openOnPedido();
+          enter();
+          expect(component.currentStepKey()).toBe('cobro');
+        });
+
+        it('(b) Pedido · Mesa sin mesa: Enter no avanza y abre el selector de mesa', () => {
+          restaurantMode.set(true);
+          openOnPedido();
+          component.entregaChoice.set('mesa');
+          const entrega = (component as unknown as { entregaStep: () => EntregaStub }).entregaStep();
+          entrega.needsTableFlag = true;
+          fixture.detectChanges();
+          enter();
+          expect(component.currentStepKey()).toBe('entrega');
+          expect(entrega.openTablePicker()).toBeTrue();
+        });
+
+        it('(a) Pedido · Domicilio con cliente y dirección: Enter avanza a Cobro', () => {
+          openDelivery({ customer: { id: 99, first_name: 'Ana' } });
+          enter();
+          expect(component.currentStepKey()).toBe('cobro');
+        });
+
+        it('(a) Pedido · Domicilio sin cliente: Enter pasa a Cliente, donde se elige a quién (AJUSTE 2)', () => {
+          openDelivery({ customer: null });
+          component.toggleAnonymousSale(false);
+          fixture.detectChanges();
+          enter();
+          expect(component.currentStepKey()).toBe('cliente');
+        });
+
+        it('(b) Pedido · Domicilio con la dirección incompleta: Enter no avanza y abre la dirección', () => {
+          const ship = openDelivery({ customer: { id: 99, first_name: 'Ana' } });
+          ship.detailsComplete = false;
+          const validate = spyOn(ship, 'validateDetailsForCliente').and.returnValue(false);
+          enter();
+          expect(component.currentStepKey()).toBe('entrega');
+          expect(validate).toHaveBeenCalledTimes(1);
+          expect(component.showPedidoDeliveryDetails()).toBeTrue();
+        });
+
+        it('(a) Pedido · Domicilio con la cotización en curso: Enter espera y avanza al llegar', () => {
+          const ship = openDelivery({ customer: { id: 99, first_name: 'Ana' } });
+          ship.isCalculatingShipping.set(true);
+          enter();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('entrega');
+          ship.isCalculatingShipping.set(false);
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+        });
+
+        it('(a) Cliente · Consumidor final: Enter avanza a Cobro', () => {
+          open({ customer: null });
+          component.editSection(1);
+          fixture.detectChanges();
+          enter();
+          expect(component.currentStepKey()).toBe('cobro');
+        });
+
+        it('(b) Cliente · sin elegir cliente: Enter no avanza y pide resolverlo en el buscador', () => {
+          open({ customer: null });
+          component.toggleAnonymousSale(false);
+          component.editSection(1);
+          component.goToClienteSubStep(1);
+          fixture.detectChanges();
+          const selector = TestBed.runInInjectionContext(() => new CustomerSelectorStub());
+          const resolve = spyOn(selector, 'resolveIfNeeded').and.returnValue(of(false));
+          bindSlot('customerSelector', selector);
+          enter();
+          expect(component.currentStepKey()).toBe('cliente');
+          expect(resolve).toHaveBeenCalledTimes(1); // el buscador marca lo que falta
+        });
+
+        it('(b) Cobro · envío sin calcular: Enter no cobra y resalta el aviso', () => {
+          const ship = openDelivery({ customer: { id: 99, first_name: 'Ana' } });
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('error');
+          enter();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          const charge = spyOn(component, 'onPrimaryConfirm');
+          enter();
+          expect(charge).not.toHaveBeenCalled();
+          expect(component.shippingNoticeFlash()).toBeTrue();
+        });
+
+        it('Enter en un textarea no avanza', () => {
+          openOnPedido();
+          enter(inside('TEXTAREA'));
+          expect(component.currentStepKey()).toBe('entrega');
+        });
+
+        it('Enter en el buscador de cliente nunca salta el paso', () => {
+          openDelivery({ customer: null });
+          component.toggleAnonymousSale(false);
+          fixture.detectChanges();
+          enter(inside('INPUT', 'app-pos-customer-selector app-inputsearch'));
+          expect(component.currentStepKey()).toBe('entrega');
+          expect(component.showCustomerError()).toBeFalse();
+        });
+      });
+
+      describe('cotización asíncrona del envío (domicilio inmediato)', () => {
+        const onClienteWithDelivery = (): ShippingStub => {
+          open({ customer: { id: 99, first_name: 'Ana' } });
+          component.editSection(0);
+          component.entregaChoice.set('enviar');
+          fixture.detectChanges();
+          wireStubs();
+          fixture.detectChanges();
+          return shipStub();
+        };
+        /** The tap relaunches the quote synchronously, as the real step does. */
+        const tapRelaunchingQuote = (ship: ShippingStub): void => {
+          component.onShellPointerDown();
+          ship.isCalculatingShipping.set(true);
+          ship.canConfirm.set(false);
+          (ship.selectionMade as unknown as { emit: () => void }).emit();
+        };
+        const quoteArrives = (ship: ShippingStub, ok = true): void => {
+          ship.isCalculatingShipping.set(false);
+          ship.canConfirm.set(ok);
+          fixture.detectChanges();
+        };
+
+        it('método/dirección con la cotización en curso: espera en Pedido y sigue a Cobro al llegar el costo', () => {
+          const ship = onClienteWithDelivery();
+          const flash = spyOn(ship, 'flashValidation');
+
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('entrega');
+          expect(component.shippingStatusText()).toBe('Calculando…');
+
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(flash).not.toHaveBeenCalled();
+        });
+
+        it('si la cotización falla, igual pasa a Cobro, donde el aviso bloquea el cobro hasta resolverla', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('no_rate');
+          quoteArrives(ship, false);
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(component.showShippingNotice()).toBeTrue();
+          expect(component.shippingBlocksCharge()).toBeTrue();
+          expect(component.shippingStatusText()).toBe('Por definir');
+        });
+
+        it('Rafael 15:56 · calculando: indicador «Calculando envío…», sin aviso de error y cobro en espera', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          const host = fixture.nativeElement as HTMLElement;
+          expect(component.shippingResolving()).toBeTrue();
+          expect(host.querySelector('[data-testid="shipping-calculating"]')?.textContent).toContain('Calculando envío…');
+          expect(host.querySelector('[data-testid="shipping-calculating"] app-spinner')).toBeTruthy();
+          expect(host.querySelector('.notice-stub')).toBeNull();
+          expect(component.shippingStatusText()).toBe('Calculando…');
+          expect(component.confirmDisabled()).toBeTrue();
+
+          // Ya en Cobro, una nueva cotización en curso: el botón de cobrar
+          // espera con su texto, nunca «Define el envío para cobrar».
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+          ship.isCalculatingShipping.set(true);
+          fixture.detectChanges();
+          expect(component.primaryCta().hint).toBe('Calculando envío…');
+          expect(component.confirmDisabled()).toBeTrue();
+          expect(host.querySelector('.notice-stub')).toBeNull();
+        });
+
+        it('Rafael 15:56 · ubicando la dirección cuenta como calculando (no «Define el envío»)', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+          ship.locatingAddress.set(true);
+          fixture.detectChanges();
+          expect(component.shippingResolving()).toBeTrue();
+          expect(component.shippingStatusText()).toBe('Calculando…');
+          expect(component.primaryCta().hint).toBe('Calculando envío…');
+          expect(component.confirmDisabled()).toBeTrue();
+        });
+
+        it('dirección escrita a mano ubicándose: «Calculando envío…» y Cobrar deshabilitado; al terminar se habilita', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+          ship.manualAddressLocating.set(true);
+          fixture.detectChanges();
+          const host = fixture.nativeElement as HTMLElement;
+          expect(component.shippingResolving()).toBeTrue();
+          expect(component.primaryCta().hint).toBe('Calculando envío…');
+          expect(component.confirmDisabled()).toBeTrue();
+          expect(host.querySelector('.notice-stub')).toBeNull();
+
+          ship.manualAddressLocating.set(false);
+          fixture.detectChanges();
+          expect(component.shippingResolving()).toBeFalse();
+          expect(component.confirmDisabled()).toBeFalse();
+        });
+
+        it('Rafael 15:56 · el aviso «sin cobertura» solo aparece cuando el cálculo terminó', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          const host = fixture.nativeElement as HTMLElement;
+          expect(host.querySelector('.notice-stub')).toBeNull();
+
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('no_rate');
+          quoteArrives(ship, false);
+          expect(component.shippingResolving()).toBeFalse();
+          expect(host.querySelector('[data-testid="shipping-calculating"]')).toBeNull();
+          expect(host.querySelector('.notice-stub')).toBeTruthy();
+          expect(component.primaryCta().hint).toBe('Define el envío para cobrar');
+          expect(component.confirmDisabled()).toBeTrue();
+        });
+
+        it('aviso «Poner precio a mano»: el monto escrito desbloquea el cobro y entra al total', () => {
+          const ship = onClienteWithDelivery();
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('unlocated');
+          (ship.selectionMade as unknown as { emit: () => void }).emit();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(component.shippingBlocksCharge()).toBeTrue();
+
+          component.onNoticeManualPrice();
+          component.onNoticeManualAmount(8000);
+          fixture.detectChanges();
+          expect(component.shippingBlocksCharge()).toBeFalse();
+          expect(component.showShippingNotice()).toBeTrue(); // modo «Envío a mano»
+          expect(component.shippingCost()).toBe(8000);
+          expect(component.deliveryAmount()).toBe(
+            (component.cartState()?.summary?.total || 0) + 8000,
+          );
+        });
+
+        it('aviso «Corregir dirección»: vuelve a Pedido con el formulario de la dirección abierto', () => {
+          const ship = onClienteWithDelivery();
+          ship.shippingRateId.set(null);
+          ship.quoteFailure.set('no_rate');
+          (ship.selectionMade as unknown as { emit: () => void }).emit();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cobro');
+          const edit = spyOn(ship, 'editSavedAddress').and.callThrough();
+
+          component.onNoticeFixAddress();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('entrega');
+          expect(edit).toHaveBeenCalledWith(31);
+          expect(component.showPedidoDeliveryDetails()).toBeTrue();
+        });
+
+        it('con la cotización ya hecha, el envío aparece en el total desde Pedido', () => {
+          const ship = onClienteWithDelivery();
+          ship.shippingCost.set(4500);
+          fixture.detectChanges();
+          expect(component.shippingStatusText()).toBeNull();
+          expect(component.totalToPay()).toBe((component.cartState()?.summary?.total || 0) + 4500);
+        });
+
+        it('si el cajero hace otra cosa mientras cotiza, no avanza solo', () => {
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          component.onShellPointerDown();
+
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('entrega');
+        });
+
+        it('programado: elegir la tarifa en Pedido completa la sección y pasa a Cobro (mismo camino que la venta normal)', () => {
+          open({ customer: { id: 99, first_name: 'Ana' } });
+          component.editSection(0);
+          scheduledMock.enabled.set(true);
+          scheduledMock.active.set(true);
+          scheduledMock.hasSlot.set(true);
+          component.entregaChoice.set('enviar');
+          fixture.detectChanges();
+          wireStubs();
+          fixture.detectChanges();
+          const ship = shipStub();
+          expect(component.currentStepKey()).toBe('entrega');
+
+          ship.canConfirm.set(true); // rate applied
+          (ship.selectionMade as unknown as { emit: () => void }).emit();
+          expect(component.currentStepKey()).toBe('cobro');
+        });
+
+        it('un avance diferido no se come el clic siguiente en Cobro', () => {
+          let now = 10_000;
+          spyOn(performance, 'now').and.callFake(() => now);
+          const ship = onClienteWithDelivery();
+          tapRelaunchingQuote(ship);
+          fixture.detectChanges();
+          now += 2_000;
+          quoteArrives(ship);
+          expect(component.currentStepKey()).toBe('cobro');
+
+          const panel = fixture.nativeElement.querySelector(
+            'section.cs[data-section="cobro"] .step-panel',
+          ) as HTMLElement;
+          const option = document.createElement('button');
+          const picked = jasmine.createSpy('picked');
+          option.addEventListener('click', picked);
+          panel.appendChild(option);
+          now += 100;
+          option.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+          expect(picked).toHaveBeenCalledTimes(1);
+          option.remove();
+        });
+      });
+
+      it('un avance por teclado no arma la guarda de doble clic', () => {
+        let now = 10_000;
+        spyOn(performance, 'now').and.callFake(() => now);
+        openOnPedido();
+        component.onShellKeydown(new KeyboardEvent('keydown', { key: 'x' }));
+        component.onSectionInteraction('entrega');
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('cobro');
+
+        const panel = fixture.nativeElement.querySelector(
+          'section.cs[data-section="cobro"] .step-panel',
+        ) as HTMLElement;
+        const option = document.createElement('button');
+        const picked = jasmine.createSpy('picked');
+        option.addEventListener('click', picked);
+        panel.appendChild(option);
+        now += 100;
+        option.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }));
+        expect(picked).toHaveBeenCalledTimes(1);
+        option.remove();
+      });
+
+      it('volver a una sección completa no rebota hacia adelante', async () => {
+        openOnPedido();
+        await fixture.whenStable();
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('entrega');
+      });
+
+      it('el auto-avance nunca cobra', () => {
+        openOnPedido();
+        const charge = spyOn(component, 'onPrimaryConfirm');
+        component.onSectionInteraction('entrega');
+        component.onSectionInteraction('cobro');
+        expect(component.currentStepKey()).toBe('cobro');
+        expect(charge).not.toHaveBeenCalled();
+      });
+    });
+
+    describe('R7/R8 · foco en la acción principal', () => {
+      const settle = async (): Promise<void> => {
+        fixture.detectChanges();
+        await fixture.whenStable();
+        await Promise.resolve();
+      };
+
+      it('al abrir en Cobro el foco queda en el panel (Enter lo atiende el shell)', async () => {
+        open({ customer: null });
+        await settle();
+        const panel = fixture.nativeElement.querySelector('section.cs[data-section="cobro"] .step-panel');
+        expect(document.activeElement).toBe(panel);
+      });
+
+      it('al abrir un paso con opción elegida, el foco queda en esa opción', async () => {
+        open({ customer: null });
+        component.editSection(1);
+        await settle();
+        const selected = fixture.nativeElement.querySelector(
+          'section.cs[data-section="cliente"] [role="radio"][aria-checked="true"]',
+        ) as HTMLElement;
+        expect(selected).not.toBeNull();
+        expect(document.activeElement).toBe(selected);
+      });
+    });
+  });
+
   describe('chip compacto de cliente', () => {
     const withCustomer = () => {
       fixture.componentRef.setInput('cartState', {
@@ -1216,15 +3099,21 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     const chipBtn = (label: string) =>
       fixture.nativeElement.querySelector(`.cliente-collapsed [aria-label="${label}"]`) as HTMLButtonElement;
 
-    it('con cliente en sub-paso 1 no hay selector y el chip muestra nombre y documento', () => {
+    const saleTypeBtn = (name: string) =>
+      [...fixture.nativeElement.querySelectorAll('[aria-label="Tipo de venta"] [role="radio"]')].find((b) =>
+        (b as HTMLElement).textContent?.includes(name),
+      ) as HTMLButtonElement;
+
+    it('4b: con cliente no hay tarjeta intermedia; «Cliente registrado» muestra nombre y documento', () => {
       withCustomer();
       expect(selectorEl()).toBeNull();
-      const chip = fixture.nativeElement.querySelector('.cliente-collapsed') as HTMLElement;
-      expect(chip.textContent).toContain('Camila Torres');
-      expect(chip.textContent).toContain('CC 52123456');
+      expect(fixture.nativeElement.querySelector('.cliente-collapsed')).toBeNull();
+      const registered = saleTypeBtn('Cliente registrado');
+      expect(registered.textContent).toContain('Camila Torres');
+      expect(registered.textContent).toContain('CC 52123456');
     });
 
-    it('el chip agrega el establecimiento elegido en el buscador', () => {
+    it('el detalle del cliente agrega el establecimiento elegido en el buscador', () => {
       fixture.componentRef.setInput('cartState', {
         customer: {
           id: 99, legal_name: 'ACME SAS', document_type: 'NIT', document_number: '900123',
@@ -1241,27 +3130,44 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       component.clienteSubStep.set(1);
       fixture.detectChanges();
       expect(component.customerChipDetail()).toBe('NIT 900123 · Sede Sur');
-      // Persona jurídica: el chip muestra la razón social, no "Cliente sin nombre".
+      // Persona jurídica: se muestra la razón social, no "Cliente sin nombre".
       expect(component.customerDisplayName).toBe('ACME SAS');
+      expect(saleTypeBtn('Cliente registrado').textContent).toContain('NIT 900123 · Sede Sur');
     });
 
-    it('"Cambiar cliente" muestra el selector', () => {
-      withCustomer();
-      chipBtn('Cambiar cliente').click();
-      fixture.detectChanges();
-      expect(component.customerPickerOpen()).toBeTrue();
-      expect(selectorEl()).not.toBeNull();
-    });
-
-    it('"Quitar cliente" ejecuta el flujo de limpieza y aparece el selector', () => {
+    it('4b: «Consumidor final» con un clic quita el cliente (reemplaza «Quitar cliente» de la tarjeta)', () => {
+      posSettings.set({ allow_anonymous_sales: true });
       withCustomer();
       const cleared = jasmine.createSpy('cleared');
       component.customerCleared.subscribe(cleared);
-      chipBtn('Quitar cliente').click();
-      fixture.componentRef.setInput('cartState', { customer: null, items: [{ id: 1, product: { name: 'Producto' } }], summary: { total: 10 } });
+      saleTypeBtn('Consumidor final').click();
       fixture.detectChanges();
       expect(cleared).toHaveBeenCalledTimes(1);
-      expect(selectorEl()).not.toBeNull();
+      expect(component.isAnonymousSale()).toBeTrue();
+      expect(component.customerPickerOpen()).toBeFalse();
+    });
+
+    it('Rafael 15:21 (4): la línea del cliente en «Pedido» antepone la etiqueta de la dirección', () => {
+      const cart = (label: string | null) => ({
+        customer: {
+          id: 5, first_name: 'Rosa',
+          addresses: [{ id: 30, label, address_line1: 'Carrera 35 con Calle 14h', city: 'Riohacha', is_primary: true }],
+        },
+        items: [{ id: 1, product: { name: 'Producto' } }],
+        summary: { total: 10 },
+      });
+      Object.defineProperty(component, 'shippingStep', {
+        value: () => ({
+          requiresAddress: () => true,
+          addressSummary: () => 'Carrera 35 con Calle 14h, Riohacha',
+          addressId: () => 30,
+        }),
+        configurable: true,
+      });
+      fixture.componentRef.setInput('cartState', cart('Casa'));
+      expect(component.pedidoCustomerLine()).toBe('Rosa · Casa · Carrera 35 con Calle 14h, Riohacha');
+      fixture.componentRef.setInput('cartState', cart(null));
+      expect(component.pedidoCustomerLine()).toBe('Rosa · Carrera 35 con Calle 14h, Riohacha');
     });
 
     it('sin cliente el selector aparece', () => {
@@ -1328,15 +3234,17 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         .queryAll(By.directive(ScheduledOrderPickerStub))
         .map((d) => (d.componentInstance as ScheduledOrderPickerStub).section());
 
+    /** Programa el pedido y elige Domicilio, como haría el cajero (R1). */
     const activate = (): void => {
       scheduledMock.enabled.set(true);
       scheduledMock.active.set(true);
+      component.entregaChoice.set('enviar');
       fixture.detectChanges();
     };
 
     it('QUI-1001: fuera de restaurante el bloque de pedido programado no aparece', () => {
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['toggle']);
+      expect(pickerSections()).toEqual(['chip', 'panel']);
 
       industryAllowsScheduled.set(false);
       fixture.detectChanges();
@@ -1345,12 +3253,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
       industryAllowsScheduled.set(true);
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['toggle']);
+      expect(pickerSections()).toEqual(['chip', 'panel']);
     });
 
     it('el toggle vive en Pedido y Cobro no muestra nada de entrega programada', () => {
       fixture.detectChanges();
-      expect(pickerSections()).toEqual(['toggle']);
+      expect(pickerSections()).toEqual(['chip', 'panel']);
       const cobroPanel = fixture.debugElement
         .query(By.directive(PaymentStub))
         .nativeElement.closest('.step-panel') as HTMLElement;
@@ -1361,20 +3269,73 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         .query(By.directive(PaymentStub))
         .nativeElement.closest('.step-panel') as HTMLElement;
       expect(cobro.querySelector('app-pos-scheduled-order-picker')).toBeNull();
-      expect(pickerSections()).toEqual(['toggle', 'slot', 'summary']);
+      // ADENDA-3: sin paso Envío, el resumen aparte ya no se pinta; día y
+      // franja quedan en la zona de Pedido, su fila contraída y el Resumen.
+      expect(pickerSections()).toEqual(['chip', 'panel']);
     });
 
-    it('activo, el paso Entrega aparece, oculta mesa/llevar/domicilio y usa el carril de envío', () => {
-      component.entregaChoice.set('mesa');
+    it('ADENDA-3 · activo con Domicilio: sin paso Envío; método, cliente, dirección y costo en Pedido como la venta normal', () => {
       activate();
-      expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'envio', 'cobro']);
-      expect(component.steps().map((st) => st.label)).toEqual(['Pedido', 'Cliente', 'Entrega', 'Cobro']);
-      // La entrega usa los métodos de envío de la tienda: siempre carril 'enviar'.
-      expect(component.entregaChoice()).toBe('enviar');
-      expect(fixture.debugElement.query(By.directive(ShippingStub))).not.toBeNull();
-      const entregaHost = fixture.debugElement.query(By.directive(EntregaStub))
-        .nativeElement.parentElement as HTMLElement;
-      expect(entregaHost.hidden).toBeTrue();
+      expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+      expect(component.steps().map((st) => st.label)).toEqual(['Pedido', 'Cliente', 'Cobro']);
+      expect(component.addressInCliente()).toBeFalse();
+      expect(component.unifiedDelivery()).toBeTrue();
+      const shipping = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      expect(shipping.embedded()).toBeTrue();
+      expect(shipping.detailsInCliente()).toBeTrue();
+      const entrega = fixture.debugElement.query(By.directive(EntregaStub));
+      expect((entrega.nativeElement as HTMLElement).closest('[hidden]')).toBeNull();
+      expect((entrega.componentInstance as EntregaStub).unified()).toBeTrue();
+      // La zona de día/franja va antes del bloque de cliente y dirección.
+      const zone = fixture.nativeElement.querySelector('.sched-zone') as HTMLElement;
+      const delivery = fixture.nativeElement.querySelector('[data-testid="pedido-delivery"]') as HTMLElement;
+      expect(zone.compareDocumentPosition(delivery) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    });
+
+    it('ADENDA-3 · activar y quitar la programación no desmonta el motor de envío (método, dirección y precio a mano se conservan)', () => {
+      activate();
+      const before = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      before.useCustomShippingRate();
+      before.onShippingCostChange(7000);
+      scheduledMock.reset();
+      fixture.detectChanges();
+      const after = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      expect(after).toBe(before);
+      expect(after.manualCostOverride()).toBeTrue();
+      expect(after.shippingCost()).toBe(7000);
+      expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+    });
+
+    it('ADENDA-3 §11 · tarifa de la tienda en $0: el Resumen y la fila de Pedido dicen «Envío gratis»', () => {
+      fixture.componentRef.setInput('cartState', checkoutCart(new Date('2026-11-10T12:00:00.000Z')));
+      fixture.detectChanges();
+      activate();
+      wireStubs();
+      fixture.detectChanges();
+      const ship = fixture.debugElement.query(By.directive(ShippingStub)).componentInstance as ShippingStub;
+      ship.shippingCost.set(0);
+      ship.isFreeConfiguredRate.set(true);
+      fixture.detectChanges();
+      expect(component.freeShipping()).toBeTrue();
+      const free = fixture.nativeElement.querySelector('[data-testid="summary-free-shipping"]') as HTMLElement;
+      expect(free.textContent?.trim()).toBe('Envío gratis');
+
+      // Un precio puesto a mano en $0 no es «Envío gratis» de la tienda.
+      ship.isFreeConfiguredRate.set(false);
+      ship.manualCostOverride.set(true);
+      fixture.detectChanges();
+      expect(component.freeShipping()).toBeFalse();
+      expect(fixture.nativeElement.querySelector('[data-testid="summary-free-shipping"]')).toBeNull();
+    });
+
+    it('ajuste de programados apagado: no aparece la zona ni la fila programada', () => {
+      scheduledMock.enabled.set(false);
+      scheduledMock.active.set(false);
+      component.entregaChoice.set('enviar');
+      fixture.detectChanges();
+      expect(component.scheduledActive()).toBeFalse();
+      expect(fixture.nativeElement.querySelector('[data-testid="summary-scheduled"]')).toBeNull();
+      expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
     });
 
     describe('S1 · exige cliente', () => {
@@ -1401,7 +3362,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         scheduledMock.hasSlot.set(true);
         component.currentStep.set(1);
         fixture.detectChanges();
-        component.goToStep(3);
+        component.goToStep(2);
         expect(component.currentStepKey()).toBe('cliente');
       });
 
@@ -1415,14 +3376,14 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(scheduledMock.showValidation()).toBeTrue();
       });
 
-      it('con cliente, día y franja avanza a Entrega', () => {
+      it('con cliente, día y franja avanza a Cobro (sin paso Envío)', () => {
         withCustomer();
         activate();
         scheduledMock.hasSlot.set(true);
         component.currentStep.set(1);
         fixture.detectChanges();
         component.nextStep();
-        expect(component.currentStepKey()).toBe('envio');
+        expect(component.currentStepKey()).toBe('cobro');
       });
 
       it('queda en "Con Cliente": no ofrece venta anónima ni alias y fuerza el modo cliente', () => {
@@ -1447,6 +3408,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.canBeAnonymous()).toBeTrue();
         component.currentStep.set(1);
         component.saleMode.set('anonymous');
+        component.clientePicked.set(true);
         component.attemptNextStep();
         expect(component.currentStepKey()).toBe('cobro');
       });
@@ -1526,23 +3488,27 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
       component.currentStep.set(1);
       component.saleMode.set('anonymous');
+      component.clientePicked.set(true);
       component.attemptNextStep();
       expect(component.currentStepKey()).toBe('cobro');
     });
   });
 
-  it('flip enviar agrega paso envio y volver a llevar lo remueve', () => {
+  it('flip enviar deja el envío dentro de Pedido (sin paso Envío) y volver a llevar lo quita', () => {
     component.entregaChoice.set('llevar');
     fixture.detectChanges();
     expect(component.stepKeys()).not.toContain('envio');
+    expect(component.unifiedDelivery()).toBeFalse();
 
     component.onEntregaChoiceChange('enviar');
     fixture.detectChanges();
-    expect(component.stepKeys()).toContain('envio');
+    expect(component.stepKeys()).toEqual(['entrega', 'cliente', 'cobro']);
+    expect(component.unifiedDelivery()).toBeTrue();
 
     component.onEntregaChoiceChange('llevar');
     fixture.detectChanges();
     expect(component.stepKeys()).not.toContain('envio');
+    expect(component.unifiedDelivery()).toBeFalse();
   });
 
   it(`Para llevar estampa is_takeaway al anexar a mesa`, () => {
@@ -1788,6 +3754,30 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     return { state, update, error, ship };
   };
 
+  // Hotfix G — «Cobrar» en modo edición guarda por el editor: la nota de cada
+  // línea viaja en `notes` (vacía la borra) y no se copia a `description`.
+  it('hotfix G: el editor recibe la nota editada de cada línea en `notes`, sin duplicarla en `description`', () => {
+    const { state, update } = prepareShippingEdit();
+    fixture.componentRef.setInput('cartState', {
+      ...state,
+      items: [
+        { itemType: 'product', product: { id: '7', name: 'Hamburguesa' }, notes: ' con cebolla\nsin tomate ',
+          quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 },
+        { itemType: 'product', product: { id: '8', name: 'Papas' },
+          quantity: 1, unitPrice: 1000, finalPrice: 1000, totalPrice: 1000, taxAmount: 0 },
+      ],
+    });
+    fixture.detectChanges();
+
+    component.onPrimaryConfirm();
+
+    expect(update).toHaveBeenCalledTimes(1);
+    const items = update.calls.mostRecent().args[1].items;
+    expect(items[0].notes).toBe('con cebolla\nsin tomate');
+    expect(items[0].description).toBeNull();
+    expect(items[1].notes).toBe('');
+  });
+
   it('omits synthetic custom cart ids from the editor request for a reopened shipping draft', () => {
     const { state, update } = prepareShippingEdit();
     fixture.componentRef.setInput('cartState', {
@@ -1826,14 +3816,15 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     wireStubs();
     const ship = (component as any).shippingStep() as ShippingStub;
     ship.shippingContext.set(null);
-    component.currentStep.set(component.stepKeys().indexOf('envio'));
+    component.currentStep.set(component.stepKeys().indexOf('entrega'));
     fixture.detectChanges();
 
     expect(component.draftDeliveryBlocked()).toBeTrue();
     component.onSaveDraft();
     expect(saveDraft).not.toHaveBeenCalled();
     expect(warning).toHaveBeenCalledWith(jasmine.stringMatching(/método de envío/));
-    expect(component.currentStepKey()).toBe('envio');
+    // pos-envio-flujo — el método se elige en «Pedido».
+    expect(component.currentStepKey()).toBe('entrega');
     expect(component.submittingDraft()).toBeFalse();
   });
 
@@ -2232,6 +4223,8 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
     TestBed.configureTestingModule({
       imports: [PosCheckoutShellComponent],
       providers: [
+        // pos-envio-flujo — métodos de envío de la lista de «Pedido».
+        { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         provideRouter([]),
         {
           provide: AuthFacade,
@@ -2263,7 +4256,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
         },
         { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
         { provide: ToastService, useValue: {} },
-        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {} } },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => {}, format: (n: number) => '$' + n } },
         { provide: KitchenTicketPrintService, useValue: { printAfterFire: () => {} } },
         { provide: LodgingReservationsService, useValue: {} },
         {
@@ -2292,6 +4285,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           ModalStub,
           StepsLineStub,
           IconStub,
+          SpinnerStub,
           EntregaStub,
           PaymentStub,
           ShippingStub,
@@ -2299,6 +4293,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
+          ShippingQuoteNoticeStub,
           NgTemplateOutlet,
           CurrencyStubPipe,
           HolderWarningStub,
@@ -2355,5 +4350,352 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
     areas.set(['invoicing']);
     autoEmit.set(false);
     expect(render().querySelector('[data-testid="fiscal-module-notice"]')).toBeNull();
+  });
+});
+
+/**
+ * R7/R8 — the three-Enter sale end to end inside the checkout: the shell with
+ * the REAL Cobro step and the REAL payment collector (only the HTTP-backed
+ * services are doubles). It proves that the defaults the cashier never touches
+ * (Efectivo preselected once the methods load, amount = total) really publish
+ * an enabled «Cobrar» and make the sale eligible, and that Enter 2 + Enter 3
+ * charge exactly once. A regression in the collector or the step (like the
+ * NG0950 of #1818) breaks this spec instead of passing behind stubs.
+ */
+describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)', () => {
+  const cash: PaymentMethod = {
+    id: '1',
+    type: PaymentMethodType.CASH,
+    name: 'Efectivo',
+    icon: 'cash',
+    enabled: true,
+  };
+  const currencyMock = {
+    format: (amount: number | string | null | undefined) =>
+      `$${(Number(amount) || 0).toLocaleString('es-CO')}`,
+    loadCurrency: () => Promise.resolve(null),
+    currencySymbol: signal('$'),
+    currencyDecimals: signal(0),
+    currencyFormatStyle: signal('dot_comma'),
+    currentCurrency: signal({
+      code: 'COP',
+      symbol: '$',
+      decimal_places: 0,
+      position: 'before',
+      format_style: 'dot_comma',
+    }),
+    resolution: signal('resolved'),
+  };
+
+  let fixture: ComponentFixture<PosCheckoutShellComponent>;
+  let component: PosCheckoutShellComponent;
+  let methods$: Subject<PaymentMethod[]>;
+  let sale: jasmine.Spy;
+  /** POS settings load after the panel mounts, as in the app. */
+  let posSettings: WritableSignal<Record<string, unknown> | null>;
+
+  beforeEach(async () => {
+    posSettings = signal(null);
+    methods$ = new Subject<PaymentMethod[]>();
+    // The sale request stays in flight: the step keeps processing.
+    sale = jasmine.createSpy('processSaleWithPayment').and.returnValue(new Subject());
+    TestBed.configureTestingModule({
+      imports: [PosCheckoutShellComponent],
+      providers: [
+        // pos-envio-flujo — métodos de envío de la lista de «Pedido».
+        { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        {
+          provide: AuthFacade,
+          useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(false), userPermissions: signal([]) },
+        },
+        {
+          provide: StoreSettingsFacade,
+          useValue: {
+            pos: () => posSettings(),
+            checkout: () => null,
+            settings: () => null,
+            // Store without tips (the facade never yields null).
+            tipPolicy: signal({ manualEnabled: false, suggested: null }),
+          },
+        },
+        { provide: PosCartService, useValue: {} },
+        {
+          provide: PosPaymentService,
+          useValue: { getPaymentMethods: () => methods$, processSaleWithPayment: sale },
+        },
+        {
+          provide: PosRestaurantIntegrationService,
+          useValue: { isRestaurantMode: () => false, currentTableSession: () => null, hasOpenTableSession: () => false },
+        },
+        { provide: StoreOrdersService, useValue: { getOrderById: (id: string) => of({ id: Number(id) }) } },
+        {
+          provide: ToastService,
+          useValue: { warning: () => {}, info: () => {}, error: () => {}, success: () => {}, show: () => {} },
+        },
+        { provide: CurrencyFormatService, useValue: currencyMock },
+        { provide: KitchenTicketPrintService, useValue: { printAfterFire: () => {} } },
+        { provide: LodgingReservationsService, useValue: {} },
+        {
+          provide: PosScheduledOrderService,
+          useValue: {
+            enabled: signal(false),
+            schedule: signal(null),
+            active: signal(false),
+            hasSlot: signal(false),
+            showValidation: signal(false),
+            selectedDay: signal(null),
+            selectedStart: signal(null),
+            clear: () => {},
+            reset: () => {},
+            activate: () => {},
+          },
+        },
+        {
+          provide: PosWithholdingCertificateService,
+          useValue: { pendingFile: signal(null), finishSale: () => {}, clearPending: () => {} },
+        },
+        { provide: MenuFilterService, useValue: { industryAllowsModule: () => true } },
+        { provide: PaymentMethodsCatalogService, useValue: { getEnabledMethods: () => of([cash]) } },
+        { provide: PosWalletService, useValue: {} },
+        { provide: PosCashRegisterService, useValue: { getActiveSessionSnapshot: () => null } },
+        { provide: SerialNumbersService, useValue: {} },
+        { provide: WompiService, useValue: {} },
+      ],
+    });
+    TestBed.overrideComponent(PosCheckoutShellComponent, {
+      set: {
+        imports: [
+          ModalStub,
+          StepsLineStub,
+          IconStub,
+          SpinnerStub,
+          EntregaStub,
+          PosPaymentStepComponent,
+          ShippingStub,
+          CustomerSelectorStub,
+          AddressStub,
+          ScheduledOrderPickerStub,
+          WithholdingCertificateNoticeStub,
+          ShippingQuoteNoticeStub,
+          NgTemplateOutlet,
+          CurrencyStubPipe,
+        ],
+      },
+    });
+    // The step's own collector block, verbatim from pos-payment-step.component.html;
+    // its modals (serials, register, deposits) do not take part in a cash sale.
+    TestBed.overrideComponent(PosPaymentStepComponent, {
+      set: {
+        imports: [PaymentCollectorComponent],
+        template: `
+          <app-payment-collector
+            context="pos"
+            [layout]="'flat'"
+            variant="pos-flat"
+            [allowPartial]="partialAllowed()"
+            [amount]="effectiveAmount()"
+            [tipBase]="tipBase()"
+            [paymentMethods]="paymentMethods()"
+            [autoLoad]="false"
+            [isProcessing]="isProcessing()"
+            [initialMode]="defaultPaymentForm()"
+            [showKeypad]="showOnscreenKeypad()"
+            [customer]="collectorCustomer()"
+            [requireCustomer]="!isAnonymous() && !isAlias()"
+            [walletInfo]="collectorWalletInfo()"
+            [tipPolicy]="tipPolicy()"
+            [allowMultiTender]="true"
+            [allowNoCharge]="allowNoCharge()"
+            [paymentResetKey]="paymentResetKey()"
+            (submit)="onCollectorSubmit($event)"
+            (methodSelected)="onCollectorMethodSelected($event)"
+            (requestCustomer)="requestCustomer.emit()"
+            (walletLookup)="onWalletLookup($event)"
+            (amountConfirmed)="onCollectorAmountConfirmed()"
+          ></app-payment-collector>
+        `,
+      },
+    });
+    await TestBed.compileComponents();
+
+    fixture = TestBed.createComponent(PosCheckoutShellComponent);
+    component = fixture.componentInstance;
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('mode', 'create-payment');
+    const now = new Date('2026-12-09T12:00:00.000Z');
+    fixture.componentRef.setInput('cartState', {
+      items: [{ product: { id: '7', name: 'Coca Cola 400 ml' }, quantity: 1,
+        unitPrice: 25000, finalPrice: 25000, totalPrice: 25000, taxAmount: 0 }],
+      customer: null, notes: '', internalNotes: '', appliedDiscounts: [], pendingBookings: [],
+      summary: { subtotal: 25000, taxAmount: 0, discountAmount: 0, total: 25000 },
+      createdAt: now, updatedAt: now, linkedOrderId: null, linkedOrderNumber: null,
+    });
+    fixture.detectChanges();
+    // `viewChild(RealClass)` does not match the Pedido/Envío doubles: publish
+    // them in their slots (the Cobro step is the real one and binds itself).
+    const entrega = fixture.debugElement.query(By.directive(EntregaStub)).componentInstance;
+    Object.defineProperty(component, 'entregaStep', { value: signal(entrega), configurable: true });
+    const shipping = TestBed.runInInjectionContext(() => new ShippingStub());
+    Object.defineProperty(component, 'shippingStep', { value: signal(shipping), configurable: true });
+    posSettings.set({ allow_anonymous_sales: true, anonymous_sales_as_default: true });
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    // rafael-bugs: nada viene elegido; la venta rápida empieza cuando el
+    // cajero elige «Para llevar» y «Consumidor final».
+    expect(component.currentStepKey()).toBe('entrega');
+    await cashierChoosesQuickSale();
+  });
+
+  /** Clic en «Para llevar» y en «Consumidor final» (elección explícita). */
+  const cashierChoosesQuickSale = async (): Promise<void> => {
+    component.entregaPicked.set(true);
+    fixture.detectChanges();
+    expect(component.currentStepKey()).toBe('cliente');
+    component.onSelectSaleMode('anonymous');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  // The step stores the default register id on its first cash sale.
+  afterEach(() => localStorage.removeItem('pos_register_id'));
+
+  /** Enter on the checkout panel, as the shell's keydown listener receives it. */
+  const pressEnter = async (): Promise<void> => {
+    const panel = fixture.nativeElement.querySelector('.checkout-shell') ?? fixture.nativeElement;
+    const event = new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, bubbles: true });
+    Object.defineProperty(event, 'target', { value: panel });
+    component.onShellKeydown(event);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  /** The payment methods arrive (the step's own load). */
+  const methodsArrive = async (): Promise<void> => {
+    methods$.next([cash]);
+    methods$.complete();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  };
+
+  it('elegidos Para llevar y Consumidor final, el Cobro real deja «Cobrar» habilitado y Enter 2 + Enter 3 cobran una sola vez', async () => {
+    await methodsArrive();
+
+    const pay = fixture.debugElement.query(By.directive(PosPaymentStepComponent))
+      .componentInstance as PosPaymentStepComponent;
+    expect(component.currentStepKey()).toBe('cobro');
+    expect(pay.selectedMethodType()).toBe('cash');
+    expect(component.paymentCta()?.kind).toBe('pay');
+    expect(component.paymentCta()?.disabled).toBeFalse();
+    expect(component.quickSaleEligible()).toBeTrue();
+
+    await pressEnter(); // Enter 2: arma y muestra lo que cobrará
+    expect(component.footerHint()).toContain('Efectivo');
+    expect(component.footerHint()).toContain('Pulsa Enter para cobrar');
+    expect(sale).not.toHaveBeenCalled();
+
+    await pressEnter(); // Enter 3: cobra
+    await new Promise((resolve) => setTimeout(resolve, 800)); // colapso del monto
+    fixture.detectChanges();
+    expect(sale).toHaveBeenCalledTimes(1);
+    const [cart, request] = sale.calls.mostRecent().args;
+    expect(cart.summary.total).toBe(25000);
+    expect(request.amount_received ?? request.amount).toBe(25000);
+
+    // Más Enter mientras la venta está en curso no crean otra.
+    await pressEnter();
+    await pressEnter();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(sale).toHaveBeenCalledTimes(1);
+  });
+
+  it('Enter 2 mientras cargan los métodos arma sin error; al llegar, Enter 3 cobra una vez', async () => {
+    expect(component.quickSaleEligible()).toBeFalse();
+    expect(component.quickSalePreparing()).toBeTrue();
+
+    await pressEnter(); // Enter 2 antes de los métodos
+    expect(component.quickSaleArmed()).toBeTrue();
+    expect(component.footerHint()).toBe('Cargando métodos de pago…');
+
+    await methodsArrive();
+    expect(component.quickSaleEligible()).toBeTrue();
+    expect(component.footerHint()).toContain('Pulsa Enter para cobrar');
+
+    await pressEnter(); // Enter 3
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    fixture.detectChanges();
+    expect(sale).toHaveBeenCalledTimes(1);
+  });
+
+  // ADENDA 7 — causa raíz: tras una venta, `resetState()` deja
+  // `autoAdvancePending` en true; al reabrir, el effect S1 («aterrizar en la
+  // primera sección incompleta») corre antes que el de apertura, y
+  // `initializeCheckoutFlow()` vuelve a `currentStep = 0` sin cambiar ninguna
+  // señal que S1 lea: la 2.ª venta se quedaba en «Pedido» y el Enter caía en
+  // el radio enfocado (clic nativo) en vez de armar la venta rápida.
+  it('ADENDA 7: la siguiente venta también abre en Cobro y Enter 2 + Enter 3 cobran una sola vez', async () => {
+    await methodsArrive();
+    expect(component.currentStepKey()).toBe('cobro');
+
+    // Venta 1 terminada: el POS vacía el carrito y cierra el modal. El Cobro
+    // se vuelve a montar y pide sus métodos otra vez (nueva carga).
+    methods$ = new Subject<PaymentMethod[]>();
+    component.onCheckoutCompleted({ order: { id: 1 } });
+    const empty = new Date('2026-12-09T12:05:00.000Z');
+    fixture.componentRef.setInput('cartState', {
+      items: [], customer: null, notes: '', internalNotes: '', appliedDiscounts: [], pendingBookings: [],
+      summary: { subtotal: 0, taxAmount: 0, discountAmount: 0, total: 0 },
+      createdAt: empty, updatedAt: empty, linkedOrderId: null, linkedOrderNumber: null,
+    });
+    fixture.detectChanges();
+    fixture.componentRef.setInput('isOpen', false);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    // Venta 2: otro carrito y Enter 1 abre el checkout.
+    const second = new Date('2026-12-09T12:06:00.000Z');
+    fixture.componentRef.setInput('cartState', {
+      items: [{ product: { id: '8', name: 'Pan' }, quantity: 1,
+        unitPrice: 3000, finalPrice: 3000, totalPrice: 3000, taxAmount: 0 }],
+      customer: null, notes: '', internalNotes: '', appliedDiscounts: [], pendingBookings: [],
+      summary: { subtotal: 3000, taxAmount: 0, discountAmount: 0, total: 3000 },
+      createdAt: second, updatedAt: second, linkedOrderId: null, linkedOrderNumber: null,
+    });
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    // La venta 2 también abre sin nada elegido.
+    expect(component.currentStepKey()).toBe('entrega');
+    expect(component.entregaPicked()).toBeFalse();
+    expect(component.clientePicked()).toBeFalse();
+    await cashierChoosesQuickSale();
+    await methodsArrive();
+
+    expect(component.currentStepKey()).toBe('cobro');
+    expect(component.quickSaleEligible()).toBeTrue();
+
+    await pressEnter(); // Enter 2: arma
+    expect(sale).not.toHaveBeenCalled();
+    await pressEnter(); // Enter 3: cobra
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    fixture.detectChanges();
+    expect(sale).toHaveBeenCalledTimes(1);
+    expect(sale.calls.mostRecent().args[0].summary.total).toBe(3000);
+
+    // Enter mantenido (auto-repeat) o más Enter con la venta en curso: ninguna otra.
+    const panel = fixture.nativeElement.querySelector('.checkout-shell') ?? fixture.nativeElement;
+    const held = new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true, bubbles: true });
+    Object.defineProperty(held, 'target', { value: panel });
+    component.onShellKeydown(held);
+    await pressEnter();
+    await pressEnter();
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(sale).toHaveBeenCalledTimes(1);
   });
 });

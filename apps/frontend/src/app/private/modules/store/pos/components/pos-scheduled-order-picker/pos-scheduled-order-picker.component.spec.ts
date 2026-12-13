@@ -1,7 +1,8 @@
+import { NgTemplateOutlet } from '@angular/common';
 import { Component, input, signal, WritableSignal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
-import { PosScheduledOrderPickerComponent } from './pos-scheduled-order-picker.component';
+import { PosScheduledOrderPickerComponent, compactRange } from './pos-scheduled-order-picker.component';
 import {
   FulfillmentDay,
   FulfillmentSlot,
@@ -64,6 +65,8 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
     selectedDate: WritableSignal<string | null>;
     selectedStart: WritableSignal<string | null>;
     showValidation: WritableSignal<boolean>;
+    panelOpen: WritableSignal<boolean>;
+    togglePanel: jasmine.Spy;
     selectedDay: () => FulfillmentDay | null;
     hasSlot: () => boolean;
     selectDay: jasmine.Spy;
@@ -73,7 +76,7 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
   };
 
   const el = (): HTMLElement => fixture.nativeElement as HTMLElement;
-  const setSection = (section: 'toggle' | 'slot' | 'summary'): void => {
+  const setSection = (section: 'toggle' | 'slot' | 'summary' | 'chip' | 'panel'): void => {
     fixture.componentRef.setInput('section', section);
     fixture.detectChanges();
   };
@@ -95,6 +98,8 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
       selectedDate,
       selectedStart,
       showValidation: signal(false),
+      panelOpen: signal(false),
+      togglePanel: jasmine.createSpy('togglePanel'),
       selectedDay: () => days().find((d) => d.date === selectedDate()) ?? null,
       hasSlot: () =>
         !!days()
@@ -116,7 +121,7 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
       providers: [{ provide: PosScheduledOrderService, useValue: serviceMock }],
     });
     TestBed.overrideComponent(PosScheduledOrderPickerComponent, {
-      set: { imports: [IconStub, NoticeStub] },
+      set: { imports: [IconStub, NoticeStub, NgTemplateOutlet] },
     });
     await TestBed.compileComponents();
     fixture = TestBed.createComponent(PosScheduledOrderPickerComponent);
@@ -194,7 +199,59 @@ describe('PosScheduledOrderPickerComponent (S5)', () => {
       b.textContent?.includes('Quitar programación'),
     )!;
     remove.click();
-    expect(serviceMock.reset).toHaveBeenCalled();
+    expect(serviceMock.reset).toHaveBeenCalledWith();
+  });
+
+  describe('chip «Programar» en el encabezado de Pedido (Rafael 15:18)', () => {
+    it('inactivo es un chip «Programar»: al tocarlo activa el pedido programado', () => {
+      serviceMock.active.set(false);
+      setSection('chip');
+      const chip = el().querySelector<HTMLButtonElement>('button[aria-label="Programar para más tarde"]')!;
+      expect(chip.textContent?.trim()).toBe('Programar');
+      expect(el().querySelector('app-icon[name="clock"]')).not.toBeNull();
+      chip.click();
+      expect(serviceMock.activate).toHaveBeenCalled();
+    });
+
+    it('activo sin franja: el panel muestra el día y la franja', () => {
+      serviceMock.active.set(true);
+      setSection('panel');
+      expect(dayButtons().length).toBeGreaterThan(0);
+    });
+
+    it('con franja el panel solo se ve abierto desde el chip', () => {
+      serviceMock.active.set(true);
+      serviceMock.selectedDate.set(OPEN_DAY.date);
+      serviceMock.selectedStart.set(OPEN_DAY.slots[0].start);
+      setSection('panel');
+      expect(dayButtons().length).toBe(0);
+      serviceMock.panelOpen.set(true);
+      fixture.detectChanges();
+      expect(dayButtons().length).toBeGreaterThan(0);
+    });
+
+    it('con franja elegida el chip resume «Día N · franja» y el panel se pliega', () => {
+      serviceMock.active.set(true);
+      serviceMock.selectedDate.set(OPEN_DAY.date);
+      serviceMock.selectedStart.set(OPEN_DAY.slots[0].start);
+      setSection('chip');
+      const edit = el().querySelector<HTMLButtonElement>('button[aria-label="Editar la programación"]')!;
+      edit.click();
+      expect(serviceMock.togglePanel).toHaveBeenCalled();
+      expect(edit.textContent).toMatch(/^\s*[A-ZÁÉÍÓÚ][a-záéíóú]+ \d{1,2} · \d{1,2}(:\d{2})?( am| pm)?-\d{1,2}(:\d{2})? (am|pm)\s*$/);
+
+      el().querySelector<HTMLButtonElement>('button[aria-label="Quitar la programación"]')!.click();
+      expect(serviceMock.reset).toHaveBeenCalledWith();
+    });
+  });
+
+  describe('compactRange', () => {
+    it('resume franjas en formato corto', () => {
+      expect(compactRange('14:00', '16:00')).toBe('2-4 pm');
+      expect(compactRange('11:30', '13:00')).toBe('11:30 am-1 pm');
+      expect(compactRange('06:00', '08:00')).toBe('6-8 am');
+      expect(compactRange('12:00', '14:00')).toBe('12-2 pm');
+    });
   });
 
   it('con el ajuste apagado no se renderiza nada', () => {

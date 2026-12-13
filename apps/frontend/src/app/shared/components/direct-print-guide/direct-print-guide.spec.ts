@@ -12,7 +12,6 @@ import {
   buildMacCommand,
   buildWindowsShortcutTarget,
 } from './direct-print-guide-modal.component';
-import { DirectPrintNoticeComponent } from './direct-print-notice.component';
 import { ToastService } from '../toast/toast.service';
 
 describe('Direct print guide (QUI-951)', () => {
@@ -46,55 +45,6 @@ describe('Direct print guide (QUI-951)', () => {
     detector.recordPrintDuration(100);
     expect(fixture.componentInstance.statusText()).toContain('ya imprime directo');
     expect(fixture.componentInstance.windowsTarget()).toContain(`${KIOSK_PRINTING_FLAG} ${location.origin}/admin/pos`);
-  });
-
-  it('shows the POS notice only after the dialog was seen, and hides it when dismissed', () => {
-    TestBed.configureTestingModule({ imports: [DirectPrintNoticeComponent] });
-    const fixture = TestBed.createComponent(DirectPrintNoticeComponent);
-    const host: HTMLElement = fixture.nativeElement;
-    const notice = (): Element | null => host.querySelector('[data-testid="direct-print-notice"]');
-
-    fixture.detectChanges();
-    expect(notice()).toBeNull();
-
-    TestBed.inject(PrintDialogDetectorService).recordPrintDuration(DIALOG_PRINT_MIN_MS + 1);
-    fixture.detectChanges();
-    expect(notice()?.textContent).toContain('Esta caja muestra el cuadro de impresión');
-
-    (host.querySelector('[data-testid="direct-print-notice-dismiss"]') as HTMLButtonElement).click();
-    fixture.detectChanges();
-    expect(notice()).toBeNull();
-    expect(localStorage.getItem(PRINT_DIALOG_HINT_DISMISSED_KEY)).toBe('1');
-  });
-
-  it('keeps a discreet link to the guide unless the device already prints directly', () => {
-    TestBed.configureTestingModule({ imports: [DirectPrintNoticeComponent] });
-    const fixture = TestBed.createComponent(DirectPrintNoticeComponent);
-    const host: HTMLElement = fixture.nativeElement;
-    const link = (): HTMLButtonElement | null =>
-      host.querySelector('[data-testid="direct-print-guide-link"]');
-    const detector = TestBed.inject(PrintDialogDetectorService);
-
-    fixture.detectChanges();
-    expect(link()?.textContent).toContain('Imprimir sin el cuadro de impresión');
-
-    detector.recordPrintDuration(DIALOG_PRINT_MIN_MS + 1);
-    fixture.detectChanges();
-    expect(link()).toBeNull();
-
-    detector.dismissDialogWarning();
-    fixture.detectChanges();
-    expect(link()).not.toBeNull();
-
-    link()!.click();
-    fixture.detectChanges();
-    expect(fixture.componentInstance.guideOpen()).toBeTrue();
-    fixture.componentInstance.guideOpen.set(false);
-    fixture.detectChanges();
-
-    detector.recordPrintDuration(100);
-    fixture.detectChanges();
-    expect(link()).toBeNull();
   });
 
   it('warns in the guide that kiosk printing affects everything printed from that Chrome', () => {

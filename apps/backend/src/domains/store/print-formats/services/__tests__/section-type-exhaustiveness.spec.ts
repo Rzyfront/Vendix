@@ -111,8 +111,8 @@ describe('print-layout-composer — exhaustividad de section.type', () => {
     });
   });
 
-  it('el universo cerrado tiene 22 tipos (17 con case propio + 5 genéricos explícitos)', () => {
-    expect(extractedCases.length).toBe(22);
-    expect(PRINT_SECTION_TYPES.length).toBe(22);
+  it('el universo cerrado tiene 23 tipos (18 con case propio, incluida la imagen de QUI-1200, + 5 genéricos explícitos)', () => {
+    expect(extractedCases.length).toBe(23);
+    expect(PRINT_SECTION_TYPES.length).toBe(23);
   });
 });

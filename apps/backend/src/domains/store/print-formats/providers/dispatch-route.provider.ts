@@ -185,14 +185,14 @@ export class DispatchRouteDataProvider implements IDocumentDataProvider {
 
   getAvailableTokens(): PrintTokenDefinition[] {
     return [
-      { token: '{{ document.number }}', path: 'document.number', description: 'Número de la ruta', example: 'RUTA-0001' },
-      { token: '{{ vehicle_plate }}', path: 'custom_variables.vehicle_plate', description: 'Placa del vehículo', example: 'WXB-987' },
-      { token: '{{ driver_name }}', path: 'custom_variables.driver_name', description: 'Nombre del conductor', example: 'Carlos Pérez' },
-      { token: '{{ carrier_name }}', path: 'custom_variables.carrier_name', description: 'Transportista externo (si aplica)', example: 'Transportes XYZ' },
-      { token: '{{ stops_count }}', path: 'custom_variables.stops.length', description: 'Cantidad de paradas', example: '4' },
-      { token: '{{ stops[].customer }}', path: 'custom_variables.stops[].customer', description: 'Cliente por parada', example: 'Cliente Demo 1' },
-      { token: '{{ stops[].address }}', path: 'custom_variables.stops[].address', description: 'Dirección de entrega', example: 'Calle 100 # 15-20' },
-      { token: '{{ total_to_collect }}', path: 'custom_variables.total_to_collect', description: 'Total a cobrar en la ruta', example: '1.250.000' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número de la ruta', example: 'RUTA-0001' },
+      { token: '{{custom_variables.vehicle_plate}}', path: 'custom_variables.vehicle_plate', description: 'Placa del vehículo', example: 'WXB-987' },
+      { token: '{{custom_variables.driver_name}}', path: 'custom_variables.driver_name', description: 'Nombre del conductor', example: 'Carlos Pérez' },
+      { token: '{{custom_variables.carrier_name}}', path: 'custom_variables.carrier_name', description: 'Transportista externo (si aplica)', example: 'Transportes XYZ' },
+      { token: '{{custom_variables.stops.length}}', path: 'custom_variables.stops.length', description: 'Cantidad de paradas', example: '4' },
+      { token: '{{custom_variables.stops[].customer}}', path: 'custom_variables.stops[].customer', description: 'Cliente por parada', example: 'Cliente Demo 1' },
+      { token: '{{custom_variables.stops[].address}}', path: 'custom_variables.stops[].address', description: 'Dirección de entrega', example: 'Calle 100 # 15-20' },
+      { token: '{{custom_variables.total_to_collect}}', path: 'custom_variables.total_to_collect', description: 'Total a cobrar en la ruta', example: '1.250.000' },
     ];
   }
 

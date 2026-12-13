@@ -1,4 +1,6 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { RefundCoverageService } from '../../orders/order-flow/services/refund-coverage.service';
+import { applyFiscalNcCoverage } from './refund-section-coverage.util';
 import { print_format_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../common/services/s3.service';
@@ -72,6 +74,10 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly s3Service?: S3Service,
+    // nc-reembolso: «cubierto por NC» de la sección Reembolsos sale de la
+    // misma cobertura que el detalle de la orden. Opcional para los specs
+    // que instancian el provider sin él (quedan con el puente).
+    @Optional() private readonly refundCoverage?: RefundCoverageService,
   ) {}
 
   async fetchDocumentData(
@@ -237,7 +243,68 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     // pendientes), ADITIVA en `custom_variables` con el mismo contrato: sin
     // crédito, el modelo sale byte-idéntico. Nunca lanza: ver el método.
     await this.attachCreditSection(storeId, orderId, model, tz);
+    // S7 (abono general): ABONO/SALDO de una venta de contado abonada,
+    // ADITIVA en `custom_variables` con el mismo contrato. Nunca lanza.
+    await this.attachPartialPaymentSection(storeId, orderId, model);
     return model;
+  }
+
+  /**
+   * S7 (abono general) — la tirilla de una venta de contado ABONADA (pagó
+   * menos del total; la orden sigue abierta con saldo) muestra Total, Abono y
+   * Saldo debajo del TOTAL.
+   *
+   * ADITIVA en `model.custom_variables.partial_payment` — jamás toca
+   * `model.totals`, `model.items` ni `model.taxes`. La presencia del dato ES el
+   * gate: sin abono (orden pagada, sin ningún pago, crédito o cancelada) el
+   * modelo sale byte-idéntico al de antes. El crédito conserva su propia
+   * sección (`custom_variables.credit`); una orden a crédito nunca entra aquí.
+   *
+   * Lectura pura, nunca lanza: sin la sección la tirilla sale como siempre.
+   */
+  private async attachPartialPaymentSection(
+    storeId: number,
+    orderId: number,
+    model: StandardPrintDataModel,
+  ): Promise<void> {
+    try {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: orderId, store_id: storeId },
+        select: {
+          state: true,
+          payment_form: true,
+          grand_total: true,
+          total_paid: true,
+          remaining_balance: true,
+        },
+      });
+      if (
+        !order ||
+        order.payment_form === '2' ||
+        ['cancelled', 'refunded'].includes(order.state as string)
+      ) {
+        return;
+      }
+      const paid = Math.round(Number(order.total_paid ?? 0) * 100) / 100;
+      const balance =
+        Math.round(Math.max(Number(order.remaining_balance ?? 0), 0) * 100) /
+        100;
+      if (!(paid > 0) || !(balance > 0.01)) return;
+
+      model.custom_variables = {
+        ...(model.custom_variables ?? {}),
+        partial_payment: {
+          is_partial: true,
+          status_label: 'ABONADA',
+          amount_paid: paid,
+          amount_paid_formatted: this.formatOrderMoney(paid),
+          balance_due: balance,
+          balance_due_formatted: this.formatOrderMoney(balance),
+        },
+      };
+    } catch {
+      // Ver docblock: la tirilla sin sección es el fallback.
+    }
   }
 
   /**
@@ -377,17 +444,17 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
    * `model.items` ni `model.taxes`. Sin refunds con dinero comprometido, el
    * modelo sale byte-idéntico al de antes (cero regresión en el papel).
    *
-   * Semántica compartida con `RefundCoverageService` (paso 7), re-derivada
-   * acá porque el provider no puede inyectar servicios de `order-flow` (el
-   * módulo es ajeno a este paso): por línea, `refunded_*` agrega
+   * Por línea, `refunded_*` agrega
    * `refund_items` de refunds con dinero comprometido
    * (`completed`/`pending_approval`/`processing` — el mismo conjunto que el
    * techo del paso 1 y las NC sugeribles del paso 7; `requested`/`approved`
    * quedan fuera hasta que un plan los asigne, `failed`/`cancelled` no
-   * devolvieron nada); `nc_covered_*` suma el puente estructural
-   * `credit_note_refund_items` solo de NC `accepted`, y `notes` lista TODAS
-   * las NC del puente para trazabilidad. Ningún UPDATE toca documentos
-   * emitidos: lectura pura.
+   * devolvieron nada); `nc_covered_*` sale de `RefundCoverageService`
+   * (nc-reembolso: toda NC vigente de la factura, ligada o no al reembolso,
+   * la misma cifra que el detalle de la orden) y solo si ese servicio no
+   * está o falla cae al puente `credit_note_refund_items` de NC `accepted`;
+   * `notes` lista TODAS las NC del puente para trazabilidad. Ningún UPDATE
+   * toca documentos emitidos: lectura pura.
    *
    * Nunca lanza: si la lectura falla por lo que sea, la tirilla sale sin la
    * sección como siempre. Un recibo sin sección vale más que ningún recibo.
@@ -515,7 +582,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
       // a nivel orden: sin líneas no hay sección que agregar.
       if (lines.size === 0) return;
 
-      const sectionLines = Array.from(lines.values()).map((line) => {
+      const bridgeLines = Array.from(lines.values()).map((line) => {
         const nc = coveredByLine.get(line.order_item_id) ?? {
           qty: 0,
           amount: 0,
@@ -530,6 +597,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
           notes: notesByLine.get(line.order_item_id) ?? [],
         };
       });
+      const sectionLines = await applyFiscalNcCoverage(
+        this.refundCoverage,
+        orderId,
+        bridgeLines,
+      );
       const refundedAmount = sectionLines.reduce(
         (sum, line) => sum + line.refunded_amount,
         0,
@@ -963,12 +1035,11 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
     return [
       { token: '{{store.name}}', path: 'store.name', description: 'Nombre comercial de la tienda', example: 'Mi Tienda' },
       { token: '{{store.tax_id}}', path: 'store.tax_id', description: 'NIT o documento de la tienda', example: '900.123.456-7' },
-      { token: '{{order.order_number}}', path: 'document.number', description: 'Número de ticket u orden', example: 'POS-1002' },
-      { token: '{{order.cashier_name}}', path: 'document.cashier_name', description: 'Nombre del cajero', example: 'Ana Torres' },
+      { token: '{{document.number}}', path: 'document.number', description: 'Número de ticket u orden', example: 'POS-1002' },
       { token: '{{customer.name}}', path: 'customer.name', description: 'Nombre del cliente', example: 'Consumidor Final' },
       { token: '{{customer.address}}', path: 'customer.address', description: 'Dirección del cliente', example: 'Carrera 15 # 88-64, Bogotá D.C.' },
-      { token: '{{order.grand_total}}', path: 'totals.grand_total_formatted', description: 'Total a pagar con formato', example: '$87.500' },
-      { token: '{{order.change_due}}', path: 'document.change_due_formatted', description: 'Cambio o vuelto entregado', example: '$12.500' },
+      { token: '{{totals.grand_total_formatted}}', path: 'totals.grand_total_formatted', description: 'Total a pagar con formato', example: '$87.500' },
+      { token: '{{document.change_due_formatted}}', path: 'document.change_due_formatted', description: 'Cambio o vuelto entregado', example: '$12.500' },
       { token: '{{document.non_fiscal_disclaimer}}', path: 'document.non_fiscal_disclaimer', description: 'Leyenda fija: no es factura electrónica', example: 'Este documento no es factura electrónica de venta.' },
     ];
   }

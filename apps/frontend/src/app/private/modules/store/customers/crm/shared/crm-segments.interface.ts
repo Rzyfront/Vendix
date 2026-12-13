@@ -248,7 +248,10 @@ export interface CampaignMetrics {
   sent: number;
   delivered: number;
   read: number;
+  /** Failed plus bounced: every recipient whose email did not arrive. */
   failed: number;
+  /** Of `failed`, the ones the mail server bounced (QUI-1198 r5 H1). */
+  bounced?: number;
   opted_out: number;
   failed_by_reason: Record<string, number>;
 }
@@ -271,7 +274,14 @@ export interface CampaignsPage {
   totalPages: number;
 }
 
-export type CampaignRecipientStatus = 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
+export type CampaignRecipientStatus =
+  | 'queued'
+  | 'sent'
+  | 'delivered'
+  | 'read'
+  | 'failed'
+  /** Email the recipient's server rejected after it left (QUI-1198). */
+  | 'bounced';
 
 export interface CampaignRecipient {
   id: number;

@@ -1,5 +1,6 @@
 import { SelectorOption } from '../../../../../../../shared/components';
 import { StorePaymentMethod } from '../../../../settings/payments/interfaces/payment-methods.interface';
+import { randomUuid } from '../../../../../../../shared/utils/random-uuid.util';
 
 /** An enabled store payment method reduced to what the deposit requests need. */
 export interface DepositMethodChoice {
@@ -42,5 +43,22 @@ export function defaultDepositMethod(choices: DepositMethodChoice[]): DepositMet
 
 /** One idempotency key per deposit attempt (the backend dedupes on it). */
 export function newDepositRequestId(): string {
-  return crypto.randomUUID();
+  return randomUuid();
+}
+
+const DEPOSIT_METHOD_LABELS: Record<string, string> = {
+  cash: 'Efectivo',
+  card: 'Tarjeta',
+  bank_transfer: 'Transferencia',
+  voucher: 'Datáfono',
+  paypal: 'PayPal',
+  wallet: 'Billetera',
+  wompi: 'Pago en línea',
+  cash_on_delivery: 'Contra entrega',
+};
+
+/** Spanish name of a canonical method type for summaries; unknown types are shown as received. */
+export function depositMethodLabel(type: string | null | undefined): string {
+  if (!type) return '';
+  return DEPOSIT_METHOD_LABELS[type] ?? type;
 }

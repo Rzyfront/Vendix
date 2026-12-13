@@ -2,6 +2,7 @@ import { Injectable, inject } from '@angular/core';
 import { DocumentPrintService } from '../../../../../../shared/services/print';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { PurchaseOrder } from '../../../inventory/interfaces';
+import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
 @Injectable({
   providedIn: 'root',
@@ -24,7 +25,7 @@ export class PurchaseOrderPrintService {
     });
     if (!result) {
       this.toast.error(
-        'No se pudo imprimir la orden de compra: reintenta; si persiste, revisa el Hub de formatos de impresión.',
+        `No se pudo imprimir la orden de compra: reintenta; si persiste, revisa ${PRINT_FORMATS_MENU_PATH}.`,
       );
       throw new Error('print-gateway-unavailable(purchase_order)');
     }

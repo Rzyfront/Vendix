@@ -45,6 +45,12 @@ describe('PosFiscalEmissionService', () => {
       },
       ...overrides.prisma,
     };
+    // R4 (pos-venta-completada): libro de transmisiones, leído sin scope por
+    // `source_id` de una factura ya leída con scope. Sin fila por defecto.
+    prisma.fiscal_transmissions = prisma.fiscal_transmissions ?? {
+      findFirst: jest.fn().mockResolvedValue(null),
+    };
+    prisma.withoutScope = jest.fn(() => prisma);
     prisma.$executeRawUnsafe = jest.fn().mockResolvedValue(0);
     prisma.$transaction = jest.fn((callback) => callback(prisma));
 
@@ -822,8 +828,12 @@ describe('PosFiscalEmissionService', () => {
     });
 
     it('getStatusForOrder: sin documento y con algo que facturar ⇒ sigue en pending', async () => {
-      const { service, prisma } = createService();
+      // Sólo mientras la emisión automática está en curso de verdad: tienda con
+      // auto_emit y venta recién cobrada (el oyente post-commit la emite).
+      const { service, prisma, invoicing } = createService();
       prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: true, on_failure: 'block' });
+      prisma.orders.findFirst.mockResolvedValue({ id: 1, created_at: new Date(), updated_at: new Date() });
 
       const result = await service.getStatusForOrder(1);
 
@@ -906,6 +916,127 @@ describe('PosFiscalEmissionService', () => {
       await service.emitForOrder(1);
 
       expect(invoice_flow.validate).toHaveBeenCalledWith(7);
+    });
+  });
+  // R4 (pos-venta-completada): «Factura» en una tienda con FE se quedaba
+  // cargando para siempre porque el sondeo leía `pending` sobre ventas que
+  // nadie estaba emitiendo. `pending` sólo es honesto con algo en vuelo.
+  describe('R4 — pending sólo con una emisión en vuelo', () => {
+    const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+
+    it('sin documento y con auto_emit apagado ⇒ not_applicable «not_emitted», no «Emitiendo…»', async () => {
+      const { service, prisma, invoicing } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: false, on_failure: 'block' });
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(result.state).toBe('not_applicable');
+      expect(result.reason).toBe('not_emitted');
+      expect(result.message).toContain('Factura');
+    });
+
+    it('sin documento, auto_emit encendido pero venta de hace 10 min ⇒ not_emitted (el oyente no la creó)', async () => {
+      const { service, prisma, invoicing } = createService();
+      prisma.invoices.findFirst.mockResolvedValue(null);
+      invoicing.getPosInvoicingSettings.mockResolvedValue({ auto_emit: true, on_failure: 'block' });
+      prisma.orders.findFirst.mockResolvedValue({ id: 1, created_at: minutesAgo(10), updated_at: minutesAgo(10) });
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(result.state).toBe('not_applicable');
+      expect(result.reason).toBe('not_emitted');
+    });
+
+    it('validada con la transmisión en error hace 5 min y sin reintento vivo ⇒ failed reintentable', async () => {
+      const { service, prisma } = createService();
+      prisma.fiscal_transmissions.findFirst.mockResolvedValue({
+        transmission_status: 'error',
+        error_message: 'socket hang up',
+        sent_at: minutesAgo(5),
+        updated_at: minutesAgo(5),
+      });
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(prisma.fiscal_transmissions.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { source_type: 'invoice', source_id: 5 },
+        }),
+      );
+      expect(result.state).toBe('failed');
+      expect(result.message).toContain('Reintentar');
+      expect(result.message).toContain('socket hang up');
+    });
+
+    it('validada con la transmisión en error hace segundos ⇒ sigue pending (la cola puede estar encolándola)', async () => {
+      const { service, prisma } = createService();
+      prisma.fiscal_transmissions.findFirst.mockResolvedValue({
+        transmission_status: 'error',
+        error_message: 'socket hang up',
+        sent_at: new Date(),
+        updated_at: new Date(),
+      });
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(result.state).toBe('pending');
+    });
+
+    it('validada con envío `submitted` hace 1 min ⇒ pending (en vuelo hacia la DIAN)', async () => {
+      const { service, prisma } = createService();
+      prisma.fiscal_transmissions.findFirst.mockResolvedValue({
+        transmission_status: 'submitted',
+        error_message: null,
+        sent_at: minutesAgo(1),
+        updated_at: minutesAgo(1),
+      });
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(result.state).toBe('pending');
+    });
+
+    it('validada con envío `submitted` huérfano de hace 10 min ⇒ failed reintentable', async () => {
+      const { service, prisma } = createService();
+      prisma.fiscal_transmissions.findFirst.mockResolvedValue({
+        transmission_status: 'submitted',
+        error_message: null,
+        sent_at: minutesAgo(10),
+        updated_at: minutesAgo(10),
+      });
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(result.state).toBe('failed');
+      expect(result.message).toContain('Reintentar');
+    });
+
+    it('validada sin transmisión y creada hace 10 min ⇒ failed reintentable; recién creada ⇒ pending', async () => {
+      const old = createService();
+      old.prisma.invoices.findFirst.mockResolvedValue({ ...old.validatedInvoice, created_at: minutesAgo(10) });
+      expect((await old.service.getStatusForOrder(1)).state).toBe('failed');
+
+      const fresh = createService();
+      fresh.prisma.invoices.findFirst.mockResolvedValue({ ...fresh.validatedInvoice, created_at: new Date() });
+      expect((await fresh.service.getStatusForOrder(1)).state).toBe('pending');
+    });
+
+    it('un reintento vivo en la cola manda sobre la transmisión en error: sigue pending', async () => {
+      const { service, prisma, retry_queue } = createService();
+      prisma.fiscal_transmissions.findFirst.mockResolvedValue({
+        transmission_status: 'error',
+        error_message: 'ETIMEDOUT',
+        sent_at: minutesAgo(5),
+        updated_at: minutesAgo(5),
+      });
+      retry_queue.getRetryStatusByInvoiceIds.mockResolvedValue(
+        new Map([[5, { status: 'pending', attempts: 1, max_attempts: 5, next_retry_at: new Date(), last_error: 'ETIMEDOUT' }]]),
+      );
+
+      const result = await service.getStatusForOrder(1);
+
+      expect(result.state).toBe('pending');
     });
   });
 });

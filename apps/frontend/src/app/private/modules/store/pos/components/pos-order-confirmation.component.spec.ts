@@ -1,7 +1,7 @@
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { Component, input, output, signal } from '@angular/core';
-import { of } from 'rxjs';
+import { BehaviorSubject, NEVER, Subject, of } from 'rxjs';
 import { Store } from '@ngrx/store';
 
 import { PosOrderConfirmationComponent } from './pos-order-confirmation.component';
@@ -15,6 +15,13 @@ import { DispatchTicketPrintService } from '../../dispatch-ticket/services/dispa
 import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-notes.service';
 import { StoreOrdersService } from '../../orders/services/store-orders.service';
 import { PosFiscalStatus } from '../services/pos-fiscal.service';
+import {
+  selectDianConfigStatus,
+  selectDianConfigsError,
+  selectDianConfigsErrorStatus,
+  selectDianConfigsLoading,
+} from '../../invoicing/state/selectors/invoicing.selectors';
+import * as InvoicingActions from '../../invoicing/state/actions/invoicing.actions';
 
 @Component({ selector: 'app-modal', standalone: true, template: `<ng-content></ng-content><ng-content select="[slot=footer]"></ng-content>` })
 class ModalStub {
@@ -95,9 +102,6 @@ class ShippingAddressStub {
   readonly submitEdit = output<unknown>();
 }
 
-@Component({ selector: 'app-direct-print-notice', standalone: true, template: `` })
-class DirectPrintNoticeStub {}
-
 describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-autoprint-sync)', () => {
   let component: PosOrderConfirmationComponent;
   let fixture: ComponentFixture<PosOrderConfirmationComponent>;
@@ -161,7 +165,11 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     };
 
     mockStore = {
-      select: jasmine.createSpy('select').and.returnValue(of({ configured: true, reason: null })),
+      select: jasmine.createSpy('select').and.callFake((selector: unknown) =>
+        selector === selectDianConfigsError || selector === selectDianConfigsErrorStatus
+          ? of(null)
+          : of({ configured: true, reason: null }),
+      ),
       dispatch: jasmine.createSpy('dispatch'),
     };
 
@@ -223,7 +231,7 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     })
       .overrideComponent(PosOrderConfirmationComponent, {
         set: {
-          imports: [ModalStub, ButtonStub, IconStub, InvoicingNotConfiguredStub, PosFiscalStatusStub, DispatchMethodSelectorStub, CourierNameStub, DispatchWizardStub, ShippingAddressStub, DirectPrintNoticeStub],
+          imports: [ModalStub, ButtonStub, IconStub, InvoicingNotConfiguredStub, PosFiscalStatusStub, DispatchMethodSelectorStub, CourierNameStub, DispatchWizardStub, ShippingAddressStub],
         },
       })
       .compileComponents();
@@ -264,6 +272,21 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
 
     expect((component as any).emailReceipt).toBeUndefined();
     expect(fixture.nativeElement.querySelector('[title="Enviar por Email"]')).toBeNull();
+  });
+
+  // Rafael: el pie de la confirmación ya no lleva «Imprimir sin el cuadro de
+  // impresión»; las acciones del pie (Imprimir, Factura, Ver detalle) siguen.
+  it('el pie no muestra el aviso de impresión directa y conserva sus acciones', () => {
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.componentRef.setInput('orderData', sampleOrder);
+    fixture.detectChanges();
+
+    const footer: HTMLElement = fixture.nativeElement.querySelector('.confirm-footer');
+    expect(footer).not.toBeNull();
+    expect(footer.querySelector('app-direct-print-notice')).toBeNull();
+    expect(footer.textContent).not.toContain('Imprimir sin el cuadro de impresión');
+    expect(footer.querySelector('[data-testid="confirm-print"]')).not.toBeNull();
+    expect(footer.querySelector('[data-testid="confirm-detail"]')).not.toBeNull();
   });
 
   it('muestra Despachar para domicilio cobrado aunque no venga isShippingSale', () => {
@@ -692,15 +715,81 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     });
   });
 
-  it('una FE emitida manualmente revalida el gate y pasa trigger automatic', async () => {
+  describe('S7 — orden abonada', () => {
+    const partialOrder = {
+      ...sampleOrder,
+      grand_total: 100000,
+      is_partial: true,
+      amount_paid: 40000,
+      remaining_balance: 60000,
+      payment: { method: 'Efectivo', amount: 40000, change: 0 },
+    };
+
+    beforeEach(() => {
+      activeFiscalAreasSignal.set([]);
+      mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(false));
+    });
+
+    const open = async (order: unknown) => {
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('orderData', order);
+      fixture.detectChanges();
+      await fixture.whenStable();
+      fixture.detectChanges();
+    };
+
+    it('shows Total / Abono / Saldo pendiente and the «Cobrar saldo» action', async () => {
+      await open(partialOrder);
+      const text: string = fixture.nativeElement.textContent;
+      expect(text).toContain('Total:');
+      expect(text).toContain('Abono:');
+      expect(text).toContain('$40000');
+      expect(text).toContain('Saldo pendiente:');
+      expect(text).toContain('$60000');
+      expect(text).toContain('Cobrar saldo');
+    });
+
+    it('«Cobrar saldo» emits the order id and the balance for the pay-existing-order path', async () => {
+      await open(partialOrder);
+      const emitted: Array<{ orderId: string; balance: number }> = [];
+      component.collectBalance.subscribe((e) => emitted.push(e));
+      component.onCollectBalance();
+      expect(emitted.length).toBe(1);
+      expect(emitted[0].balance).toBe(60000);
+      expect(emitted[0].orderId).toBe(String(sampleOrder.id));
+    });
+
+    it('the printed ticket carries isPartial, amountPaid and balanceDue', async () => {
+      await open(partialOrder);
+      component.printReceipt();
+      const ticket = mockTicketService.printTicket.calls.mostRecent().args[0];
+      expect(ticket.isPartial).toBeTrue();
+      expect(ticket.amountPaid).toBe(40000);
+      expect(ticket.balanceDue).toBe(60000);
+    });
+
+    it('a fully paid order shows no Abono/Saldo and its ticket has no paid fields', async () => {
+      await open(sampleOrder);
+      const text: string = fixture.nativeElement.textContent;
+      expect(text).not.toContain('Saldo pendiente:');
+      expect(text).not.toContain('Cobrar saldo');
+      component.printReceipt();
+      const ticket = mockTicketService.printTicket.calls.mostRecent().args[0];
+      expect('isPartial' in ticket).toBeFalse();
+    });
+  });
+
+  it('R6.1: una FE emitida a mano se imprime siempre (explicit), sin consultar el gate automático', async () => {
     activeFiscalAreasSignal.set([]);
+    // Impresión automática apagada (default R5): no debe importar.
     mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(false));
     fixture.componentRef.setInput('isOpen', true);
     fixture.componentRef.setInput('orderData', sampleOrder);
     fixture.detectChanges();
     await fixture.whenStable();
+    mockTicketService.shouldAutoPrint.calls.reset();
+    mockTicketService.printTicket.calls.reset();
 
-    mockTicketService.shouldAutoPrint.and.returnValue(Promise.resolve(true));
     (component as any).awaitingManualEmit = true;
     component.onFiscalStatus({
       order_id: 1001,
@@ -718,8 +807,20 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
     });
     await fixture.whenStable();
 
-    expect(mockTicketService.shouldAutoPrint).toHaveBeenCalledWith(1001);
-    expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('automatic');
+    expect(mockTicketService.shouldAutoPrint).not.toHaveBeenCalled();
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    const [ticket, options] = mockTicketService.printTicket.calls.mostRecent().args;
+    expect(options.trigger).toBe('explicit');
+    expect(ticket.electronicInvoice).toEqual(jasmine.objectContaining({ number: 'FE-101' }));
+
+    // Un sondeo posterior con el mismo `issued` no la reimprime.
+    (component as any).awaitingManualEmit = true;
+    component.onFiscalStatus({
+      order_id: 1001, state: 'issued', message: '', invoice_id: 501, invoice_number: 'FE-101',
+      invoice_status: 'accepted', cufe: 'cufe', pdf_url: null, blockers: [], retry: null,
+      contingency_deadline: null, invoice_data_token: null,
+    });
+    expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
   });
 
   it('6. startNewSale() limpia timers y resetea awaitingFiscalPrint', async () => {
@@ -1113,6 +1214,509 @@ describe('PosOrderConfirmationComponent — Auto-print & Fiscal Sync (CP-pos-fe-
       const date = normalize(component.derivedCurrentDate());
       expect(date).toContain('8:11');
       expect(date).toContain('p. m.');
+    });
+  });
+  /**
+   * pos-venta-completada — pie del modal «¡Venta completada!».
+   * R1: Imprimir, Factura y Ver detalle siempre visibles y habilitados.
+   * R2: Imprimir saca el ticket aunque la FE esté en camino.
+   * R3: cada rama de Factura. R4: ninguna espera se queda pegada.
+   */
+  describe('pos-venta-completada — acciones del pie', () => {
+    const loading$ = new BehaviorSubject<boolean>(false);
+    const configsError$ = new BehaviorSubject<string | null>(null);
+    const configsErrorStatus$ = new BehaviorSubject<number | null>(null);
+    let gate: { configured: boolean; reason: string | null; default: null };
+    let indicator: {
+      working: ReturnType<typeof signal<boolean>>;
+      emitNow: jasmine.Spy;
+      refresh: jasmine.Spy;
+    };
+
+    const fiscal = (
+      state: PosFiscalStatus['state'],
+      extra: Partial<PosFiscalStatus> = {},
+    ): PosFiscalStatus => ({
+      order_id: 1001,
+      state,
+      message: `mensaje ${state}`,
+      invoice_id: null,
+      invoice_number: null,
+      invoice_status: null,
+      cufe: null,
+      pdf_url: null,
+      blockers: [],
+      retry: null,
+      contingency_deadline: null,
+      invoice_data_token: null,
+      ...extra,
+    });
+
+    const open = async (order: any = sampleOrder) => {
+      mockStore.select.and.callFake((selector: unknown) => {
+        if (selector === selectDianConfigsLoading) return loading$;
+        if (selector === selectDianConfigStatus) return of(gate);
+        if (selector === selectDianConfigsError) return configsError$;
+        if (selector === selectDianConfigsErrorStatus) return configsErrorStatus$;
+        return of({ configured: true, reason: null });
+      });
+      fixture = TestBed.createComponent(PosOrderConfirmationComponent);
+      component = fixture.componentInstance;
+      // Doble del indicador con su contrato real: no arranca otra consulta
+      // mientras hay una en vuelo (`working`).
+      indicator = {
+        working: signal(false),
+        emitNow: jasmine.createSpy('emitNow').and.callFake(() => !indicator.working()),
+        refresh: jasmine.createSpy('refresh').and.callFake(() => !indicator.working()),
+      };
+      (component as any).fiscalIndicator = () => indicator;
+      fixture.componentRef.setInput('isOpen', true);
+      fixture.componentRef.setInput('orderData', order);
+      fixture.detectChanges();
+      await fixture.whenStable();
+    };
+
+    const footerButton = (testId: string): ButtonStub | null => {
+      const de = fixture.debugElement.query(By.css(`app-button[data-testid="${testId}"]`));
+      return de ? (de.componentInstance as ButtonStub) : null;
+    };
+
+    beforeEach(() => {
+      loading$.next(false);
+      configsError$.next(null);
+      configsErrorStatus$.next(null);
+      gate = { configured: true, reason: null, default: null };
+      activeFiscalAreasSignal.set([]);
+    });
+
+    it('R1: los tres botones se ven y ninguno se deshabilita, aunque la FE esté en camino, la config DIAN cargando o la orden no esté pagada', async () => {
+      await open({ ...sampleOrder, state: 'draft', payment_status: 'pending', payment: undefined });
+      component.awaitingFiscalPrint.set(true);
+      component.fiscalStatus.set(fiscal('pending'));
+      loading$.next(true);
+      fixture.detectChanges();
+
+      for (const id of ['confirm-print', 'confirm-invoice', 'confirm-detail']) {
+        const button = footerButton(id);
+        expect(button).withContext(id).not.toBeNull();
+        expect(button!.disabled()).withContext(id).toBe(false);
+      }
+      expect(footerButton('confirm-print')!.loading()).toBe(false);
+
+      component.fiscalStatus.set(fiscal('issued', { invoice_number: 'FE-9' }));
+      fixture.detectChanges();
+      expect(footerButton('confirm-invoice')!.disabled()).toBe(false);
+    });
+
+    it('R2: Imprimir saca el ticket POS (explicit) aunque la auto-impresión esté esperando la FE', async () => {
+      await open();
+      component.awaitingFiscalPrint.set(true);
+      fixture.detectChanges();
+
+      component.printReceipt();
+
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
+      expect(component.printing()).toBe(false);
+    });
+
+    it('R1: Imprimir con una impresión en vuelo avisa en vez de imprimir dos veces, y el loading tiene tope', async () => {
+      await open();
+      jasmine.clock().install();
+      try {
+        // La impresión no contesta nunca.
+        mockTicketService.printTicket.and.returnValue(NEVER);
+        component.printReceipt();
+        expect(component.printing()).toBe(true);
+
+        component.printReceipt();
+        expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+        expect(mockToastService.info).toHaveBeenCalledWith('La impresión de esta venta ya está en curso.');
+
+        jasmine.clock().tick(PosOrderConfirmationComponent.PRINT_ACTION_TIMEOUT_MS);
+        expect(component.printing()).toBe(false);
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    it('R1: Ver detalle siempre lleva al detalle de la orden', async () => {
+      await open();
+      const emitted: string[] = [];
+      component.viewDetail.subscribe((id) => emitted.push(id));
+
+      component.goToOrderDetail();
+
+      expect(emitted).toEqual(['1001']);
+    });
+
+    it('R3: sin FE configurada abre la vista de bloqueo con su razón, sin cargar ni emitir', async () => {
+      gate = { configured: false, reason: 'no_resolution', default: null };
+      await open();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(true);
+      expect(component.notConfiguredReason()).toBe('no_resolution' as any);
+      expect(component.creatingInvoice()).toBe(false);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+    });
+
+    it('permisos-cajero: sin invoicing:read, «Factura» avisa del permiso faltante (no_permission), no «sin configuración», y no carga ni emite', async () => {
+      mockAuthFacade.hasPermission.and.callFake((p: string) => p !== 'invoicing:read');
+      gate = { configured: false, reason: null, default: null };
+      await open();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(true);
+      expect(component.notConfiguredReason()).toBe('no_permission');
+      expect(component.creatingInvoice()).toBe(false);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+      expect(mockStore.dispatch).not.toHaveBeenCalledWith(InvoicingActions.loadDianConfigs());
+    });
+
+    it('permisos-cajero r1 H4: si leer la config DIAN da 403, «Factura» avisa del permiso faltante (no_permission), no «sin configuración»', async () => {
+      gate = { configured: false, reason: 'missing', default: null };
+      configsError$.next('No tienes permiso');
+      configsErrorStatus$.next(403);
+      await open();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(true);
+      expect(component.notConfiguredReason()).toBe('no_permission');
+      expect(component.creatingInvoice()).toBe(false);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+    });
+
+    it('permisos-cajero r1 H4: si leer la config DIAN falla (500), avisa que se reintente y la segunda pulsación vuelve a cargar', async () => {
+      gate = { configured: false, reason: 'missing', default: null };
+      configsError$.next('Error del servidor');
+      configsErrorStatus$.next(500);
+      await open();
+      mockStore.dispatch.calls.reset();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(false);
+      expect(mockToastService.warning).toHaveBeenCalledWith(
+        'No se pudo consultar la configuración DIAN. Intenta de nuevo.',
+      );
+      expect(component.creatingInvoice()).toBe(false);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+
+      // Segunda pulsación: vuelve a pedir la config y espera su resultado.
+      mockStore.dispatch.and.callFake((action: { type: string }) => {
+        if (action.type === InvoicingActions.loadDianConfigs.type) {
+          configsError$.next(null);
+          configsErrorStatus$.next(null);
+          loading$.next(true);
+        }
+      });
+      component.createInvoice();
+
+      expect(mockStore.dispatch).toHaveBeenCalledWith(InvoicingActions.loadDianConfigs());
+      expect(component.creatingInvoice()).toBe(true);
+      expect(component.isNotConfiguredModalOpen()).toBe(false);
+    });
+
+    it('permisos-cajero: con invoicing:read y sin configuración DIAN, la razón sigue siendo missing', async () => {
+      gate = { configured: false, reason: 'missing', default: null };
+      await open();
+
+      component.createInvoice();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(true);
+      expect(component.notConfiguredReason()).toBe('missing');
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+    });
+
+    it('R3: con la config DIAN cargando, el clic espera el resultado en vez de tragarse (sin config ⇒ bloqueo)', async () => {
+      loading$.next(true);
+      gate = { configured: false, reason: 'missing', default: null };
+      await open();
+
+      component.createInvoice();
+      expect(component.creatingInvoice()).toBe(true);
+      expect(component.isNotConfiguredModalOpen()).toBe(false);
+
+      loading$.next(false);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      expect(component.isNotConfiguredModalOpen()).toBe(true);
+      expect(component.creatingInvoice()).toBe(false);
+    });
+
+    it('R3: con la config DIAN cargando y luego configurada, el mismo clic emite', async () => {
+      loading$.next(true);
+      await open();
+
+      component.createInvoice();
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+
+      loading$.next(false);
+      fixture.detectChanges();
+      await fixture.whenStable();
+
+      expect(indicator.emitNow).toHaveBeenCalledTimes(1);
+    });
+
+    it('R4: la config DIAN que nunca termina de cargar no deja el botón pegado', async () => {
+      loading$.next(true);
+      await open();
+      jasmine.clock().install();
+      try {
+        component.createInvoice();
+        jasmine.clock().tick(PosOrderConfirmationComponent.INVOICE_CONFIG_WAIT_MS);
+        expect(component.creatingInvoice()).toBe(false);
+        expect(mockToastService.warning).toHaveBeenCalledWith(
+          'No se pudo verificar la configuración de facturación electrónica. Intenta de nuevo.',
+        );
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    it('R3/R6.1: con FE configurada y emisión automática APAGADA, el clic manual emite, y al ser aceptada imprime la FE y avisa', async () => {
+      storeSettingsSignal.set({ invoicing: { pos: { auto_emit: false } } });
+      await open();
+      mockTicketService.printTicket.calls.reset();
+
+      component.createInvoice();
+      expect(indicator.emitNow).toHaveBeenCalledTimes(1);
+      expect(component.creatingInvoice()).toBe(true);
+
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-101' }));
+
+      expect(component.creatingInvoice()).toBe(false);
+      expect(mockToastService.success).toHaveBeenCalledWith('Factura FE-101 aceptada por la DIAN');
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
+    });
+
+    it('R6.1: emitida a mano en contingencia también se imprime', async () => {
+      await open();
+      mockTicketService.printTicket.calls.reset();
+
+      component.createInvoice();
+      component.onFiscalStatus(fiscal('contingency', { invoice_number: 'FE-7', message: 'Expedida en contingencia.' }));
+
+      expect(mockToastService.warning).toHaveBeenCalledWith('Expedida en contingencia.');
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    });
+
+    it('H1/R6.1: la emisión manual que responde pending se imprime (explicit) cuando el sondeo la ve aceptada', async () => {
+      await open();
+      mockTicketService.printTicket.calls.reset();
+
+      component.createInvoice();
+      expect(indicator.emitNow).toHaveBeenCalledTimes(1);
+
+      // La DIAN tarda: el POST vence y responde pending. El loading se apaga.
+      component.onFiscalStatus(fiscal('pending'));
+      expect(component.creatingInvoice()).toBe(false);
+      expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+
+      // Otro sondeo todavía pending: sin toast repetido ni impresión.
+      mockToastService.info.calls.reset();
+      component.onFiscalStatus(fiscal('pending'));
+      expect(mockToastService.info).not.toHaveBeenCalled();
+      expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+
+      // El sondeo la ve aceptada: sale la FE que el cajero pidió.
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-55' }));
+      expect(mockToastService.success).toHaveBeenCalledWith('Factura FE-55 aceptada por la DIAN');
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
+
+      // Sondeos posteriores con el mismo estado no reimprimen.
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-55' }));
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    });
+
+    it('H1: sin clic manual, un pending que pasa a issued no imprime por la vía manual', async () => {
+      await open();
+      mockTicketService.printTicket.calls.reset();
+
+      component.onFiscalStatus(fiscal('pending'));
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-56' }));
+
+      expect(mockTicketService.printTicket).not.toHaveBeenCalled();
+    });
+
+    it('H3: clic en «Factura» mientras la auto-impresión espera la FE ⇒ al aceptarse sale la FE explícita', async () => {
+      storeSettingsSignal.set({ invoicing: { pos: { auto_emit: true } } });
+      await open();
+      component.awaitingFiscalPrint.set(true);
+      component.onFiscalStatus(fiscal('pending'));
+      mockTicketService.printTicket.calls.reset();
+
+      component.createInvoice();
+      expect(indicator.refresh).toHaveBeenCalledTimes(1);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-77' }));
+
+      expect(component.awaitingFiscalPrint()).toBe(false);
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockTicketService.printTicket.calls.mostRecent().args[1].trigger).toBe('explicit');
+      const acceptedToasts = mockToastService.success.calls
+        .allArgs()
+        .filter((args: unknown[]) => args[0] === 'Factura FE-77 aceptada por la DIAN');
+      expect(acceptedToasts.length).toBe(1);
+    });
+
+    it('R3: doble clic durante la emisión no emite dos veces', async () => {
+      await open();
+
+      component.createInvoice();
+      component.createInvoice();
+
+      expect(indicator.emitNow).toHaveBeenCalledTimes(1);
+    });
+
+    it('R3: ya emitida ⇒ no reemite, reimprime y avisa «Esta venta ya tiene factura electrónica X»', async () => {
+      await open();
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-9', cufe: 'abc' }));
+      mockTicketService.printTicket.calls.reset();
+
+      component.createInvoice();
+
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+      expect(mockToastService.info).toHaveBeenCalledWith('Esta venta ya tiene factura electrónica FE-9.');
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockTicketService.printTicket.calls.mostRecent().args[0].electronicInvoice).toEqual(
+        jasmine.objectContaining({ number: 'FE-9' }),
+      );
+      expect(component.creatingInvoice()).toBe(false);
+    });
+
+    it('R3: con un envío en curso (pending) consulta el estado y no reemite', async () => {
+      await open();
+      component.onFiscalStatus(fiscal('pending'));
+
+      component.createInvoice();
+
+      expect(indicator.refresh).toHaveBeenCalledTimes(1);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+
+      component.onFiscalStatus(fiscal('pending'));
+      expect(component.creatingInvoice()).toBe(false);
+      expect(mockToastService.info).toHaveBeenCalledWith(
+        'El documento electrónico va en camino. La venta ya está registrada.',
+      );
+    });
+
+    it('H1 r2: «Factura» aceptada con «Imprimir» en vuelo ⇒ la FE sale al liberarse la impresora, una sola vez', async () => {
+      await open();
+      const ticket$ = new Subject<unknown>();
+      mockTicketService.printTicket.calls.reset();
+      mockTicketService.printTicket.and.returnValue(ticket$);
+
+      // El cajero pulsa «Imprimir» (ticket en vuelo) y luego «Factura».
+      component.printReceipt();
+      expect(component.printing()).toBe(true);
+      component.createInvoice();
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-88' }));
+
+      // No se pierde ni se avisa «ya está en curso»: queda esperando.
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+      expect(mockToastService.info).not.toHaveBeenCalledWith('La impresión de esta venta ya está en curso.');
+
+      // Termina el ticket: sale la FE (explicit) con su número.
+      mockTicketService.printTicket.and.returnValue(of(true));
+      ticket$.next(true);
+      ticket$.complete();
+
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(2);
+      const last = mockTicketService.printTicket.calls.mostRecent().args;
+      expect(last[1].trigger).toBe('explicit');
+      expect(last[0].electronicInvoice).toEqual(jasmine.objectContaining({ number: 'FE-88' }));
+
+      // Un sondeo posterior no la reimprime.
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-88' }));
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(2);
+    });
+
+    it('H2 r2: «Factura» sobre un pending sintético (fallo de red) emite en el mismo clic si el backend confirma que no hay documento', async () => {
+      await open();
+      component.onFiscalStatus(fiscal('pending'));
+
+      component.createInvoice();
+      expect(indicator.refresh).toHaveBeenCalledTimes(1);
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+
+      component.onFiscalStatus(fiscal('not_applicable', { reason: 'not_emitted', message: 'Pulsa «Factura» para emitirla.' }));
+
+      expect(indicator.emitNow).toHaveBeenCalledTimes(1);
+      expect(component.creatingInvoice()).toBe(true);
+      expect(mockToastService.info).not.toHaveBeenCalledWith('Pulsa «Factura» para emitirla.');
+
+      // La emisión de ese mismo clic se resuelve y se imprime.
+      mockTicketService.printTicket.calls.reset();
+      component.onFiscalStatus(fiscal('issued', { invoice_number: 'FE-90' }));
+      expect(component.creatingInvoice()).toBe(false);
+      expect(mockTicketService.printTicket).toHaveBeenCalledTimes(1);
+    });
+
+    it('H2 r2: una consulta que responde not_applicable por otra razón no emite', async () => {
+      await open();
+      component.onFiscalStatus(fiscal('pending'));
+
+      component.createInvoice();
+      component.onFiscalStatus(fiscal('not_applicable', { reason: 'nothing_to_invoice', message: 'No aplica.' }));
+
+      expect(indicator.emitNow).not.toHaveBeenCalled();
+      expect(component.creatingInvoice()).toBe(false);
+      expect(mockToastService.info).toHaveBeenCalledWith('No aplica.');
+    });
+
+    it('R3: si la DIAN la rechaza, toast con el motivo y el botón vuelve a quedar usable', async () => {
+      await open();
+
+      component.createInvoice();
+      component.onFiscalStatus(fiscal('failed', { message: 'Falta el NIT del cliente.' }));
+
+      expect(mockToastService.error).toHaveBeenCalledWith('Falta el NIT del cliente.');
+      expect(component.creatingInvoice()).toBe(false);
+
+      component.createInvoice();
+      expect(indicator.emitNow).toHaveBeenCalledTimes(2);
+    });
+
+    it('R4: sin respuesta de la emisión, el loading sale por tiempo límite con un mensaje claro', async () => {
+      await open();
+      jasmine.clock().install();
+      try {
+        component.createInvoice();
+        expect(component.creatingInvoice()).toBe(true);
+
+        jasmine.clock().tick(PosOrderConfirmationComponent.INVOICE_ACTION_TIMEOUT_MS);
+
+        expect(component.creatingInvoice()).toBe(false);
+        expect(mockToastService.warning).toHaveBeenCalledWith(
+          jasmine.stringContaining('La factura está tardando más de lo normal'),
+        );
+      } finally {
+        jasmine.clock().uninstall();
+      }
+    });
+
+    it('R4: el clic con la consulta automática en vuelo no se pierde: espera el estado y emite', async () => {
+      await open();
+      indicator.working.set(true);
+
+      component.createInvoice();
+      expect(component.creatingInvoice()).toBe(true);
+
+      // Llega la consulta automática: la venta no tiene factura todavía.
+      indicator.working.set(false);
+      component.onFiscalStatus(fiscal('not_applicable', { reason: 'not_emitted' }));
+
+      expect(indicator.emitNow).toHaveBeenCalledTimes(1);
+      expect(component.creatingInvoice()).toBe(true);
     });
   });
 });

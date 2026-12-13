@@ -121,6 +121,12 @@ export interface UblApplicationResponseParams {
   environment: 'test' | 'production';
   /** Free-text justification. Mandatory in practice for a reclamo (031). */
   description?: string;
+  /**
+   * `cbc:Note` of the ApplicationResponse. The RADIAN annex requires it on the
+   * aceptación tácita (034): the issuer's sworn statement that the buyer did not
+   * accept or reject the invoice within the legal term. Omitted when absent.
+   */
+  note?: string;
 }
 
 /**
@@ -140,7 +146,7 @@ export interface UblApplicationResponseParams {
  * Element order matters: UBL is sequence-validated, so an element emitted out of
  * order is an XSD failure, not a warning. The order below is
  *   UBLExtensions → UBLVersionID → CustomizationID → ProfileID →
- *   ProfileExecutionID → ID → UUID → IssueDate → IssueTime →
+ *   ProfileExecutionID → ID → UUID → IssueDate → IssueTime → Note →
  *   SenderParty → ReceiverParty → DocumentResponse
  */
 export class UblApplicationResponseBuilder {
@@ -162,6 +168,7 @@ export class UblApplicationResponseBuilder {
       software_security,
       environment,
       description,
+      note,
     } = params;
 
     if (details?.receipt_person && details.issuer_party) {
@@ -215,6 +222,11 @@ export class UblApplicationResponseBuilder {
       .txt(cude);
     doc.ele(UBL_NAMESPACES.CBC, 'IssueDate').txt(issue_date);
     doc.ele(UBL_NAMESPACES.CBC, 'IssueTime').txt(issue_time);
+    // UBL sequences `cbc:Note` after IssueTime (and the optional Response*
+    // fields) and before SenderParty.
+    if (note?.trim()) {
+      doc.ele(UBL_NAMESPACES.CBC, 'Note').txt(note.trim());
+    }
 
     UblApplicationResponseBuilder.buildEventParty(doc, 'SenderParty', sender);
     UblApplicationResponseBuilder.buildEventParty(

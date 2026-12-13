@@ -195,6 +195,8 @@ function build() {
     email as any,
     events as any,
     runner as any,
+    // Flow on, no store template: the sender asks for the default email.
+    { send: jest.fn().mockResolvedValue({ send_default_email: true, email: null, whatsapp: null }) } as any,
   );
   return {
     service,
@@ -645,6 +647,13 @@ describe('LodgingBookingEngineService (H6.6)', () => {
         'Reserva H-0040 confirmada · Hotel Roku',
         expect.any(String),
         expect.stringContaining('Reserva: H-0040'),
+        undefined,
+        {
+          outbound_log: expect.objectContaining({
+            origin: 'notification',
+            origin_key: 'lodging_booking_confirmation',
+          }),
+        },
       );
 
       // A repeated event finds it completed.

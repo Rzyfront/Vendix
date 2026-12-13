@@ -201,3 +201,19 @@ export function preparePosSaleTicketDraft(definition: PrintFormatDefinition): { 
   footer.fields = [...(footer.fields ?? []), { ...disclaimer, enabled: true }];
   return { definition: draft, repaired: true };
 }
+
+/**
+ * Returns a copy whose blocks follow the order the paper prints them (`order`,
+ * ties keep their place). A partial override stores its blocks at the end of
+ * the array, so the list and the first drag must start from the paper order.
+ */
+export function sortSectionsByOrder(definition: PrintFormatDefinition): PrintFormatDefinition {
+  const copy = JSON.parse(JSON.stringify(definition)) as PrintFormatDefinition;
+  if (Array.isArray(copy.sections)) {
+    copy.sections = copy.sections
+      .map((section, index) => ({ section, index }))
+      .sort((a, b) => (a.section.order || 0) - (b.section.order || 0) || a.index - b.index)
+      .map((entry) => entry.section);
+  }
+  return copy;
+}

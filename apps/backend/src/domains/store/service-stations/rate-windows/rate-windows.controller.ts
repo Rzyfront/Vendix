@@ -42,7 +42,8 @@ export class RateWindowsController {
       startAt,
     });
     // QUI-1166: what reserving asks (minimum deposit up to the whole rental), shown by the agenda before creating.
-    const charge = await this.quoteService.bookingCharge(id, quote.amount);
+    // QUI-1193: the POS quotes on its line amount, the same base its sale is validated with.
+    const charge = await this.quoteService.bookingCharge(id, query.line_amount ?? quote.amount);
     return this.response.success({ ...quote, charge });
   }
 }

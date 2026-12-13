@@ -256,6 +256,8 @@ export interface ProductionDayOrder {
   /** Planta: plant where the order is made (null for kitchen orders). */
   plant_id?: number | null;
   plant_name?: string | null;
+  /** Notes of the sale lines this order makes (kitchen notes; empty if none). */
+  item_notes?: string[];
 }
 
 export interface ProductionDayCard {

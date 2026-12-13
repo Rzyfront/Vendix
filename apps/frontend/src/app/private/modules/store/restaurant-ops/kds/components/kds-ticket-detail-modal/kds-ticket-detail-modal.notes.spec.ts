@@ -14,7 +14,7 @@ import { KdsTicketDetailModalComponent } from './kds-ticket-detail-modal.compone
  * del bloque «Orden» y la nota de cada producto se ve en su línea.
  */
 describe('KdsTicketDetailModalComponent — notas siempre visibles', () => {
-  const ticket = (orderNotes: string | null): KitchenTicket =>
+  const ticket = (orderNotes: string | null, itemNotes = 'Término medio'): KitchenTicket =>
     ({
       id: 1,
       store_id: 10,
@@ -30,7 +30,7 @@ describe('KdsTicketDetailModalComponent — notas siempre visibles', () => {
           product_id: 333,
           quantity: 1,
           status: 'pending',
-          notes: 'Término medio',
+          notes: itemNotes,
           product: { id: 333, name: 'Lomo' },
         },
       ],
@@ -68,6 +68,7 @@ describe('KdsTicketDetailModalComponent — notas siempre visibles', () => {
 
   afterEach(() => {
     document.querySelectorAll('[data-testid="kds-detail-order-note"]').forEach((n) => n.remove());
+    document.querySelectorAll('.kds-detail-nota').forEach((n) => n.remove());
   });
 
   it('pinta la nota de la orden dentro del bloque «Orden» y la nota del producto', () => {
@@ -82,5 +83,29 @@ describe('KdsTicketDetailModalComponent — notas siempre visibles', () => {
     expect(block?.textContent).toContain('Orden');
     expect(block?.textContent).toContain('POS-0002');
     expect(root.querySelector('.kds-detail-nota-text')?.textContent).toContain('Término medio');
+  });
+
+  // Hotfix G — notas largas, sin espacios o con saltos dentro de su bloque.
+  it('formato (hotfix G): la nota sin espacios no se sale de su bloque y los saltos se conservan', () => {
+    const LONG = 'https://example.com/pedido/' + 'x'.repeat(300);
+    const MULTI = 'Sin sal\nSalsa aparte\nBien cocido';
+    const root = render(ticket(LONG, MULTI));
+
+    const orderBlock = root.querySelector('[data-testid="kds-detail-order-note"]')!;
+    const orderText = root.querySelector('[data-testid="kds-detail-order-note-text"]') as HTMLElement;
+    expect(orderText.textContent).toBe(LONG);
+    expect(orderText.classList).toContain('vx-note-text');
+    expect(orderText.getBoundingClientRect().right).toBeLessThanOrEqual(
+      orderBlock.getBoundingClientRect().right + 1,
+    );
+
+    const itemText = root.querySelector('.kds-detail-nota-text') as HTMLElement;
+    const itemBlock = root.querySelector('.kds-detail-nota')!;
+    expect(itemText.textContent).toContain(MULTI);
+    expect(getComputedStyle(itemText).whiteSpace).toBe('pre-line');
+    expect(getComputedStyle(itemText).overflowWrap).toBe('anywhere');
+    expect(itemText.getBoundingClientRect().right).toBeLessThanOrEqual(
+      itemBlock.getBoundingClientRect().right + 1,
+    );
   });
 });

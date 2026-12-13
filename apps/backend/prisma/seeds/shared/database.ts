@@ -22,7 +22,7 @@ export async function clearDatabase(prisma?: PrismaClient) {
 
   // Define deletion order (reverse of dependencies)
   // CRITICAL: Must delete child tables BEFORE parent tables to avoid foreign key constraint errors
-  const deleteOperations = [
+  const deleteOperations: Array<{ name: string; model: any; where?: Record<string, unknown> }> = [
     // ============================================
     // LEVEL 1: Leaf tables (no dependents) - deepest dependencies first
     // ============================================
@@ -101,6 +101,14 @@ export async function clearDatabase(prisma?: PrismaClient) {
     { name: 'store_payment_methods', model: client.store_payment_methods },
     { name: 'store_settings', model: client.store_settings },
     { name: 'store_users', model: client.store_users },
+    // QUI-1199: template versions and store-owned print templates hold a
+    // RESTRICT FK to stores; the library (store_id NULL) stays.
+    { name: 'template_versions', model: client.template_versions },
+    {
+      name: 'print_templates (store)',
+      model: client.print_templates,
+      where: { store_id: { not: null } },
+    },
     { name: 'stores', model: client.stores },
 
     // ============================================
@@ -148,7 +156,7 @@ export async function clearDatabase(prisma?: PrismaClient) {
 
   for (const operation of deleteOperations) {
     try {
-      const result = await (operation.model as any).deleteMany({});
+      const result = await (operation.model as any).deleteMany({ where: operation.where ?? {} });
       results[operation.name] = result.count;
       if (result.count > 0) {
         console.log(`   ✓ Deleted ${result.count} ${operation.name}`);
@@ -191,7 +199,7 @@ export async function resetDatabase(
 export async function clearModule(module: string, prisma?: PrismaClient) {
   const client = prisma || getPrismaClient();
 
-  const moduleMaps: Record<string, Array<{ name: string; model: any }>> = {
+  const moduleMaps: Record<string, Array<{ name: string; model: any; where?: Record<string, unknown> }>> = {
     products: [
       // Inventory dependencies (must be deleted before products and orders)
       {
@@ -264,6 +272,14 @@ export async function clearModule(module: string, prisma?: PrismaClient) {
       { name: 'store_payment_methods', model: client.store_payment_methods },
       { name: 'store_settings', model: client.store_settings },
       { name: 'store_users', model: client.store_users },
+      // QUI-1199: template versions and store-owned print templates hold a
+      // RESTRICT FK to stores; the library (store_id NULL) stays.
+      { name: 'template_versions', model: client.template_versions },
+      {
+        name: 'print_templates (store)',
+        model: client.print_templates,
+        where: { store_id: { not: null } },
+      },
       { name: 'stores', model: client.stores },
       { name: 'carts', model: client.carts },
       { name: 'wishlists', model: client.wishlists },
@@ -301,7 +317,7 @@ export async function clearModule(module: string, prisma?: PrismaClient) {
 
   for (const operation of operations) {
     try {
-      const result = await operation.model.deleteMany({});
+      const result = await operation.model.deleteMany({ where: operation.where ?? {} });
       results[operation.name] = result.count;
       console.log(`   ✓ Deleted ${result.count} ${operation.name}`);
     } catch (error) {

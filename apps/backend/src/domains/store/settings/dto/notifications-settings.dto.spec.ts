@@ -31,3 +31,20 @@ describe('NotificationsSettingsDto · recordatorios de tareas (F1)', () => {
     });
   });
 });
+
+describe('NotificationsSettingsDto · días de anticipación de membresías (QUI-1196)', () => {
+  it('acepta de 1 a 30 días', async () => {
+    expect(await invalid({ membership_expiring_days: 1 })).toEqual([]);
+    expect(await invalid({ membership_expiring_days: 30 })).toEqual([]);
+  });
+
+  it('rechaza 0, más de 30 o decimales', async () => {
+    expect(await invalid({ membership_expiring_days: 0 })).toEqual(['membership_expiring_days']);
+    expect(await invalid({ membership_expiring_days: 31 })).toEqual(['membership_expiring_days']);
+    expect(await invalid({ membership_expiring_days: 2.5 })).toEqual(['membership_expiring_days']);
+  });
+
+  it('una tienda arranca con los 3 días que el aviso usaba fijos', () => {
+    expect(getDefaultStoreSettings().notifications?.membership_expiring_days).toBe(3);
+  });
+});

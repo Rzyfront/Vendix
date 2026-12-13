@@ -82,13 +82,16 @@ describe('RegisterPrepayDialogComponent — rango del anticipo (QUI-1166)', () =
     const c = create({ kind: 'deposit', deposit: { required: 300000, received: 100000, balance: 100000, pending_request: null, decision_due_at: null } });
     expect(c.remaining()).toBe(200000);
     expect(c.amount()).toBe(200000);
-    c.amount.set(150000);
-    expect(c.canSubmit()).toBeFalse();
-    c.amount.set(500000);
-    expect(c.canSubmit()).toBeTrue();
 
-    c.submit();
-    expect(depositPayment).toHaveBeenCalledWith(77, jasmine.objectContaining({ amount: 500000, store_payment_method_id: 4, method: 'cash' }));
+    // The shared payment modal validates and emits the registered deposit, bank account included.
+    c.submitDeposit({ amount: 500000, method: 'bank_transfer', store_payment_method_id: 4, bank_account_id: 9, request_id: 'req-1' });
+    expect(depositPayment).toHaveBeenCalledWith(77, {
+      amount: 500000,
+      method: 'bank_transfer',
+      store_payment_method_id: 4,
+      bank_account_id: 9,
+      request_id: 'req-1',
+    });
     expect(prepayPayment).not.toHaveBeenCalled();
   });
 });

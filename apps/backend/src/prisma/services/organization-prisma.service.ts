@@ -48,6 +48,7 @@ export class OrganizationPrismaService extends BasePrismaService {
     'support_tickets',
     'invoices',
     'invoice_resolutions',
+    'invoice_number_recycles',
     'chart_of_accounts',
     'fiscal_periods',
     'accounting_entries',
@@ -457,6 +458,10 @@ export class OrganizationPrismaService extends BasePrismaService {
 
   get invoice_resolutions() {
     return this.scoped_client.invoice_resolutions;
+  }
+
+  get invoice_number_recycles() {
+    return this.scoped_client.invoice_number_recycles;
   }
 
   get fiscal_transmissions() {

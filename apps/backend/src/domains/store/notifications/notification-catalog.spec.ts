@@ -83,6 +83,17 @@ describe('NOTIFICATION_CATALOG', () => {
     expect(NOTIFICATION_GROUPS.map((g) => g.key)).toContain('dispatch');
   });
 
+  it('QUI-1197 F4: el comprobante sospechoso es un aviso de tienda del grupo Pagos', () => {
+    expect(getNotificationCatalogEntry('payment_receipt_suspicious')).toMatchObject({
+      group: 'payments',
+      label: 'Comprobante sospechoso',
+      defaults: { push: true, email: false },
+      channels: { push: true, email: false },
+      user_configurable: true,
+    });
+    expect(CONFIGURABLE_NOTIFICATION_TYPES).toContain('payment_receipt_suspicious');
+  });
+
   it('el resumen diario de tareas solo ofrece correo (F1)', () => {
     expect(getNotificationCatalogEntry('crm_task_digest')?.channels).toEqual({
       push: false,
@@ -97,6 +108,15 @@ describe('NOTIFICATION_CATALOG', () => {
     expect(getNotificationCatalogEntry('crm_task_reassigned')?.label).toBe(
       'Tarea reasignada o reprogramada',
     );
+  });
+
+  it('el aviso de numeración conserva su nombre y una sola fila aunque tenga la variante por fecha', () => {
+    expect(getNotificationCatalogEntry('resolution_range_low_fiscal')?.label).toBe(
+      'Numeración por agotarse',
+    );
+    expect(
+      NOTIFICATION_CATALOG.filter((e) => e.type === 'resolution_range_low_fiscal'),
+    ).toHaveLength(1);
   });
 
   it('cada tipo pertenece a un grupo conocido y no se repite', () => {

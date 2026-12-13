@@ -102,4 +102,29 @@ describe('ProductionListPageComponent — notas siempre visibles', () => {
     expect(el.textContent).not.toContain('booking_id');
     expect(el.querySelectorAll('.pl-note').length).toBe(1);
   });
+
+  // Hotfix G — notas largas, sin espacios o con saltos dentro de la lista.
+  it('formato (hotfix G): nota de la orden y del producto sin espacios contenidas, con saltos', () => {
+    const LONG = 'https://example.com/pedido/' + 'x'.repeat(260);
+    const MULTI = 'Dedicatoria: Feliz día\nVelas: 2';
+    const data = list(LONG);
+    data.slots[0].orders[0].items[0].notes = `${MULTI}\n${LONG}`;
+    const el = render(data);
+    el.style.display = 'block';
+    el.style.width = '280px';
+
+    const orderBlock = el.querySelector('[data-testid="pl-order-note"]')!;
+    const orderText = orderBlock.querySelector('.vx-note-text') as HTMLElement;
+    expect(orderText.textContent).toContain(LONG);
+    expect(orderText.getBoundingClientRect().right).toBeLessThanOrEqual(
+      orderBlock.getBoundingClientRect().right + 1,
+    );
+
+    const itemNote = el.querySelector('.pl-note') as HTMLElement;
+    expect(itemNote.textContent).toContain(MULTI);
+    expect(getComputedStyle(itemNote).whiteSpace).toBe('pre-line');
+    expect(itemNote.getBoundingClientRect().right).toBeLessThanOrEqual(
+      el.getBoundingClientRect().right + 1,
+    );
+  });
 });

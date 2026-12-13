@@ -132,4 +132,30 @@ describe('PosCustomerService.updateCustomer (QUI-1085)', () => {
     expect(result?.preferred_address_id).toBe(55);
     expect(result?.phone).toBe('3002222222');
   });
+
+  // E2E D1 — invariante: la dirección guardada conserva su punto (la API lo
+  // manda como texto). Sin él, el envío por distancia re-geocodificaba y
+  // sobrescribía las coordenadas confirmadas del cliente.
+  it('keeps the saved coordinates of each address returned by the server', () => {
+    let result: PosCustomer | undefined;
+    service.updateCustomer(7, { phone: '3002222222' }).subscribe((c) => (result = c));
+
+    http.expectOne(url).flush({
+      success: true,
+      data: {
+        ...serverRow,
+        addresses: [
+          { id: 569, address_line1: 'Calle 2 # 7-15', city: 'Riohacha', country_code: 'CO',
+            is_primary: true, type: 'shipping', latitude: '11.54419', longitude: '-72.90698' },
+          { id: 570, address_line1: 'Calle 9', city: 'Riohacha', country_code: 'CO',
+            is_primary: false, type: 'shipping' },
+        ],
+      },
+    });
+
+    expect(result?.addresses?.[0].latitude).toBe('11.54419');
+    expect(result?.addresses?.[0].longitude).toBe('-72.90698');
+    expect(result?.addresses?.[1].latitude).toBeNull();
+    expect(result?.addresses?.[1].longitude).toBeNull();
+  });
 });

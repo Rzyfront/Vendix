@@ -103,6 +103,30 @@ describe('BreadcrumbService', () => {
     });
   });
 
+  describe('CRM inbox (QUI-1198)', () => {
+    it('resolves /admin/customers/inbox/emails → "Clientes / Bandeja / Correos enviados"', () => {
+      const url = '/admin/customers/inbox/emails';
+      routerEvents$.next(new NavigationEnd(1, url, url));
+      const crumb = service.breadcrumb();
+      expect(crumb.current.label).toBe('Correos enviados');
+      expect(crumb.parent?.label).toBe('Bandeja');
+      // `parent` is resolved by title and 'Clientes' also names the reports and
+      // analytics entries, so the outer ancestors are not asserted here.
+      expect(crumb.parents?.map((p: { label: string }) => p.label).slice(-2)).toEqual([
+        'Clientes',
+        'Bandeja',
+      ]);
+    });
+
+    it('keeps /admin/customers/inbox → "Bandeja"', () => {
+      const url = '/admin/customers/inbox';
+      routerEvents$.next(new NavigationEnd(1, url, url));
+      const crumb = service.breadcrumb();
+      expect(crumb.current.label).toBe('Bandeja');
+      expect(crumb.parent?.label).toBe('Clientes');
+    });
+  });
+
   describe('restaurant tables', () => {
     for (const [url, label] of [
       ['/admin/restaurant-ops/tables/session/42', 'Cuenta de mesa'],
@@ -126,6 +150,14 @@ describe('BreadcrumbService', () => {
   });
 
   describe('settings de tienda (QUI-1049 P2)', () => {
+    it('resolves /admin/settings/bulk-uploads → "Configuración / Historial de cargas" instead of the default', () => {
+      const url = '/admin/settings/bulk-uploads';
+      routerEvents$.next(new NavigationEnd(1, url, url));
+      const crumb = service.breadcrumb();
+      expect(crumb.current.label).toBe('Historial de cargas');
+      expect(crumb.parent?.label).toBe('Configuración');
+    });
+
     it('resolves /admin/settings/imports/new → "Configuración / Importador" (T0.2)', () => {
       const url = '/admin/settings/imports/new';
       routerEvents$.next(new NavigationEnd(1, url, url));
@@ -134,7 +166,7 @@ describe('BreadcrumbService', () => {
       expect(crumb.parent?.label).toBe('Configuración');
     });
 
-    it('resolves /admin/settings/imports/history (target of the old bulk-uploads URL) instead of the default', () => {
+    it('resolves /admin/settings/imports/history instead of the default', () => {
       const url = '/admin/settings/imports/history';
       routerEvents$.next(new NavigationEnd(1, url, url));
       const crumb = service.breadcrumb();

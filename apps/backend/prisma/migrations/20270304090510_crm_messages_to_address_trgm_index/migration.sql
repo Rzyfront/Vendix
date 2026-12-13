@@ -1,0 +1,17 @@
+-- QUI-1198 r6 H5 · Bandeja de correos: búsqueda por to_address sin recorrer todos los correos de la tienda.
+-- `contains` con `mode: 'insensitive'` de Prisma genera `ILIKE '%q%'`, que un btree no
+-- puede usar; un GIN con gin_trgm_ops sí (pg_trgm ya existe: 20260917113922_pos_search_extensions).
+-- Parcial a channel = 'email': las búsquedas de la Bandeja y de «Correos enviados» siempre
+-- filtran ese canal, y los mensajes de WhatsApp no pagan la escritura del índice.
+-- Como los de products (20260917114144_pos_search_trgm_idx), no se declara en schema.prisma:
+-- Prisma no modela índices GIN parciales de expresión de operador.
+-- DATA IMPACT:
+--   Table affected: crm_messages; sin cambios de filas, backfill ni FKs.
+--   Destructive operations: ninguna. Las escrituras siguen permitidas durante la construcción.
+--   Idempotency: IF NOT EXISTS. Un índice INVALID por una construcción interrumpida lo detecta
+--     assert-schema-columns.js (REQUIRED_VALID_INDEXES) y se reconstruye con
+--     DROP INDEX CONCURRENTLY + este CREATE (vendix-prisma-migrations, Rule 8).
+-- Este archivo debe contener UNA sola sentencia: CONCURRENTLY no puede correr dentro
+-- de la transacción implícita que Prisma abre para un archivo con varias.
+-- Approval: plan ODD QUI-1198 (odd/tasks/bandeja-correos-enviados.md, D113).
+CREATE INDEX CONCURRENTLY IF NOT EXISTS "crm_messages_email_to_address_trgm_idx" ON "crm_messages" USING gin ("to_address" gin_trgm_ops) WHERE "channel" = 'email';

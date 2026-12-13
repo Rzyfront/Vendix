@@ -1,5 +1,216 @@
-<div class="pc-root" [class.pc-stepped]="layout() === 'stepped'">
-  @if (layout() === 'stepped') {
+<div class="pc-root" [class.pc-stepped]="layout() === 'stepped'" [class.pf-root]="isPosFlat()">
+  @if (isPosFlat()) {
+    <!-- POS FLAT (single section). Only rendered for variant="pos-flat" (POS).
+         Every other context keeps the stepped / flat markup below, untouched. -->
+    <div class="pf">
+      <div class="pf-head">
+        <div class="pf-modes">
+          @if (config().allowCredit && !noChargeActive()) {
+            <div class="pf-seg" role="tablist" aria-label="Forma de pago">
+              <button type="button" role="tab" class="pf-seg-btn" [class.is-on]="mode() === 'contado'"
+                [attr.aria-selected]="mode() === 'contado'" (click)="setMode('contado')">Contado</button>
+              <button type="button" role="tab" class="pf-seg-btn" [class.is-on]="mode() === 'credito'"
+                [attr.aria-selected]="mode() === 'credito'" (click)="setMode('credito')">Crédito</button>
+            </div>
+          }
+          @if (config().allowMultiTender && mode() === 'contado' && !noChargeActive()) {
+            <div class="pf-seg" role="tablist" aria-label="Tipo de pago">
+              <button type="button" role="tab" class="pf-seg-btn" [class.is-on]="!multiEnabled()"
+                [attr.aria-selected]="!multiEnabled()" (click)="setMultiEnabled(false)">Pago único</button>
+              <button type="button" role="tab" class="pf-seg-btn" [class.is-on]="multiEnabled()"
+                [attr.aria-selected]="multiEnabled()" (click)="setMultiEnabled(true)">Multimétodo</button>
+            </div>
+          }
+        </div>
+      </div>
+
+      @if (tipsOn() && mode() === 'contado') {
+        <ng-container *ngTemplateOutlet="tipChip" />
+      }
+
+      @if (noChargeActive()) {
+        <div class="pf-status pf-status--ok"><app-icon name="check" [size]="16" /><span>Sin costo: no hay nada que cobrar.</span></div>
+      } @else if (mode() === 'credito') {
+        <div class="pf-credit" [class.pc-flash-target]="flashSection() === 'credit'">
+          @if (!customer()) {
+            <div class="pc-warn">
+              <app-icon name="alert-triangle" [size]="18" />
+              <span>Selecciona un cliente para vender a crédito.</span>
+            </div>
+          }
+          <app-payment-credit-fields
+            [(terms)]="creditTerms"
+            [initialCreditType]="preferredCreditType()"
+            [financeBase]="effectiveBase()"
+            [paymentMethods]="creditInitialMethods()"
+            [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
+            [currencyDecimals]="currencyDecimals()"
+          />
+        </div>
+      } @else {
+        <!-- Every enabled method in ONE full-width row, equal parts, no "Más". -->
+        @if (allCards().length > 0) {
+          <div class="pf-mets" role="group" aria-label="Método de pago" [class.pc-flash-target]="flashSection() === 'method'">
+            @for (m of allCards(); track m.id) {
+              <button type="button" class="pf-met" [class.is-on]="isFlatMethodOn(m)"
+                [disabled]="isFlatMethodDisabled(m)" [attr.aria-pressed]="isFlatMethodOn(m)"
+                [attr.title]="m.name" (click)="onFlatMethodTap(m)">
+                <app-icon [name]="iconFor(m)" [size]="22" />
+                <span class="pf-met-long">{{ m.name }}</span>
+                <span class="pf-met-short">{{ shortLabel(m) }}</span>
+              </button>
+            }
+          </div>
+        } @else {
+          <div class="no-methods"><app-icon name="credit-card" [size]="24" /><p>No hay métodos de pago disponibles</p></div>
+        }
+
+        @if (multiEnabled()) {
+          <div class="pf-legs">
+            @for (leg of legs(); track $index; let i = $index) {
+              @if (legGroup(i); as g) {
+                <div class="pf-leg" [formGroup]="g">
+                  <span class="pf-leg-name">{{ leg.method?.label }}</span>
+                  <input appCurrencyInput [selectOnFocus]="true" [currencyDecimals]="currencyDecimals()"
+                    formControlName="amount" class="pf-money pf-money--sm"
+                    [class.error]="!(leg.amount > 0)" inputmode="decimal"
+                    [attr.aria-label]="'Monto del tramo ' + (i + 1)"
+                    (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
+                  @if (legs().length > 1) {
+                    <button type="button" class="pf-del" [attr.aria-label]="'Quitar método ' + (i + 1)" (click)="removeLeg(i)">
+                      <app-icon name="trash-2" [size]="16" />
+                    </button>
+                  } @else {
+                    <span class="pf-del-spacer"></span>
+                  }
+                  <div class="pf-leg-extra">
+                    @if (leg.methodType === PaymentMethodType.CASH) {
+                      <span class="pf-muted">Recibido en caja</span>
+                    }
+                    @if (leg.methodType === PaymentMethodType.WALLET) {
+                      @if (walletInfo(); as wallet) {
+                        <span class="pf-muted">Saldo Wallet: {{ wallet.balance | currency }}</span>
+                        @if (!multiWalletSufficient()) {
+                          <span class="pf-error">El saldo Wallet no cubre los tramos asignados.</span>
+                        }
+                      } @else {
+                        <span class="pf-muted">Consultando saldo Wallet…</span>
+                      }
+                    }
+                    @if (leg.methodType === PaymentMethodType.BANK_TRANSFER) {
+                      @if (legBankAccounts(i).length > 0) {
+                        <select class="pf-input" [class.is-required]="leg.bankAccountId == null"
+                          [class.pc-flash-target]="flashSection() === 'reference'"
+                          aria-label="Cuenta bancaria de destino del tramo"
+                          (change)="setLegBankAccount(i, $any($event.target).value)">
+                          <option value="" [selected]="leg.bankAccountId == null">Cuenta de destino</option>
+                          @for (acc of legBankAccounts(i); track acc.key) {
+                            <option [value]="acc.key" [selected]="acc.id === leg.bankAccountId">{{ bankAccountLabel(acc) }}</option>
+                          }
+                        </select>
+                      } @else {
+                        <span class="pf-error">Sin cuentas configuradas. Contacta al administrador.</span>
+                      }
+                    }
+                    @if (legNeedsReference(leg) && leg.methodType !== PaymentMethodType.WALLET) {
+                      <input type="text" formControlName="reference" class="pf-input"
+                        placeholder="Referencia (opcional)" aria-label="Referencia (opcional)"
+                        (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
+                    }
+                  </div>
+                </div>
+              }
+            }
+          </div>
+          <div class="pf-foot">
+            <span class="pf-muted">Toca un método para agregarlo o quitarlo · máximo {{ maxMultiLegs }}</span>
+            @if (remaining() > 0) {
+              <span class="pf-pill pf-pill--warn"><app-icon name="alert-triangle" [size]="14" />Falta {{ remaining() | currency }}</span>
+            } @else if (remaining() < 0) {
+              <span class="pf-pill pf-pill--err"><app-icon name="alert-triangle" [size]="14" />Sobra {{ 0 - remaining() | currency }}</span>
+            } @else {
+              <span class="pf-pill pf-pill--ok"><app-icon name="check" [size]="14" />Cubre el total · falta {{ 0 | currency }}</span>
+            }
+          </div>
+        } @else if (selectedMethod()) {
+          @if (amountEditable()) {
+            <div class="pf-pay">
+              <label class="pf-field">
+                <span class="pf-label">{{ isCashSelected() ? 'Recibido' : 'Monto' }}</span>
+                <input appCurrencyInput [selectOnFocus]="true" [currencyDecimals]="currencyDecimals()"
+                  [formControl]="cashReceivedControl" class="pf-money" inputmode="decimal"
+                  [class.error]="nonCashOverTotal() || !(cashReceived() > 0)"
+                  (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
+              </label>
+              @if (isCashSelected()) {
+                <div class="pf-change"><small>Cambio a entregar</small><b>{{ change() | currency }}</b></div>
+              } @else {
+                <div class="pf-side">
+                  @if (isBankTransferSelected()) {
+                    @if (bankTransferConfigured()) {
+                      <select class="pf-input" [class.is-required]="selectedBankAccountKey() == null"
+                        [class.pc-flash-target]="flashSection() === 'reference'"
+                        aria-label="Cuenta bancaria de destino" [value]="selectedBankAccountKey() ?? ''"
+                        (change)="onBankAccountSelect($event)">
+                        <option value="" disabled>Cuenta de destino</option>
+                        @for (acc of selectedBankAccounts(); track acc.key) {
+                          <option [value]="acc.key">{{ bankAccountLabel(acc) }}</option>
+                        }
+                      </select>
+                    } @else {
+                      <span class="pf-error">Sin cuentas configuradas. Contacta al administrador.</span>
+                    }
+                  }
+                  @if (needsReference()) {
+                    <input type="text" [formControl]="referenceControl" class="pf-input"
+                      placeholder="Referencia (opcional)" aria-label="Referencia (opcional)"
+                      (keydown.enter)="handleEnter($event); $event.stopPropagation()" />
+                  }
+                </div>
+              }
+            </div>
+            @if (config().showKeypad && isCashSelected()) {
+              <div class="keypad pf-keypad">
+                @for (n of [1, 2, 3, 4, 5, 6, 7, 8, 9]; track n) {
+                  <button type="button" class="keypad-btn" (click)="appendDigit(n)">{{ n }}</button>
+                }
+                <button type="button" class="keypad-btn clear" (click)="clearCash()">C</button>
+                <button type="button" class="keypad-btn" (click)="appendDigit(0)">0</button>
+                <button type="button" class="keypad-btn" (click)="backspace()"><app-icon name="delete" [size]="18" /></button>
+              </div>
+            }
+            @if (nonCashOverTotal()) {
+              <div class="pf-status pf-status--err"><app-icon name="alert-triangle" [size]="16" /><span>Solo el efectivo puede superar el total</span></div>
+            } @else if (isPartialPayment()) {
+              <div class="pf-status pf-status--warn">
+                <app-icon name="info" [size]="16" />
+                <span>Abono {{ paidAmount() | currency }} · saldo pendiente <b>{{ effectiveTotal() - paidAmount() | currency }}</b></span>
+              </div>
+            }
+          } @else if (isWalletSelected()) {
+            <div class="pf-status" [class.pf-status--ok]="walletSufficient()" [class.pf-status--err]="!!walletInfo() && !walletSufficient()">
+              @if (walletInfo(); as info) {
+                <span>Saldo disponible {{ info.balance | currency }}</span>
+                @if (!walletSufficient()) { <b>Saldo insuficiente para cubrir el total.</b> }
+              } @else {
+                <span>Consultando saldo…</span>
+              }
+            </div>
+          } @else if (isWompiSelected()) {
+            <app-payment-wompi-fields [(slice)]="wompiSlice" />
+          }
+        }
+      }
+
+      @if (flashMessage()) {
+        <div class="pc-warn pc-flash-banner" role="alert">
+          <app-icon name="alert-triangle" [size]="18" />
+          <span>{{ flashMessage() }}</span>
+        </div>
+      }
+    </div>
+  } @else if (layout() === 'stepped') {
     <!-- ══════════════════════════════ STEPPED ══════════════════════════════
          Opt-in vertical sub-wizard: mode → method → amount. Collapse-on-select
          panels on the left, touch keypad docked to the right (cash + montoIndex
@@ -539,6 +750,7 @@
                 [financeBase]="effectiveBase()"
                 [paymentMethods]="creditInitialMethods()"
                 [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
                 [currencyDecimals]="currencyDecimals()"
               />
             </section>
@@ -1036,6 +1248,7 @@
           [financeBase]="effectiveBase()"
           [paymentMethods]="creditInitialMethods()"
           [bankAccountsByMethod]="creditBankAccountsByMethod()"
+            [allowInitialReference]="context() === 'pos'"
           [currencyDecimals]="currencyDecimals()"
         />
       </section>
@@ -1053,20 +1266,159 @@
 </div>
 
 <!--
-  Propina (una sola instancia por layout, vía ngTemplateOutlet).
-  - Con propina sugerida: casilla «Pago incluye propina» (desmarcada por defecto).
-  - Con propina manual habilitada: tarjeta tipo/monto/mesero.
+  POS (variant="pos-flat"): la propina vive en UN chip compacto (40-60 px).
+  - Con sugerida: casilla «Incluir propina» con el % y el monto.
+  - «Otro monto» / «Agregar propina» despliega en línea el control de monto
+    (Monto/Porcentaje, valor, mesero) y se cierra con «Listo» o Enter.
+  - «Quitar» deja la propina en cero.
+-->
+<ng-template #tipChip>
+  @if (tipPolicy()?.suggested || showManualTip()) {
+    @let sug = tipPolicy()?.suggested;
+    <section
+      class="pc-card pc-tip-card pf-tip-card"
+      [class.pc-tip-suggested]="!!sug"
+      [class.is-on]="tipAmount() > 0"
+      [class.pc-flash-target]="flashSection() === 'tip'"
+      data-testid="pos-tip-chip"
+    >
+      <div class="pf-tip-chip">
+        <app-icon name="hand-coins" [size]="18" class="pf-tip-chip-icon" />
+        @if (sug) {
+          <label class="pf-tip-chip-check">
+            <input
+              type="checkbox"
+              class="pc-tip-check-input"
+              [checked]="tipFromSuggested()"
+              (change)="onSuggestedTipToggle($any($event.target).checked)"
+            />
+            <span class="pf-tip-chip-text">
+              <span class="pf-tip-chip-title">Incluir propina</span>
+              <span class="pf-tip-chip-desc">
+                @if (sug.type === 'percentage') {
+                  {{ sug.value }} % ·
+                }
+                {{ suggestedTipAmount() | currency }}
+              </span>
+            </span>
+          </label>
+        } @else {
+          <span class="pf-tip-chip-text pf-tip-chip-grow">
+            <span class="pf-tip-chip-title">Propina</span>
+          </span>
+        }
+        @if (showManualTip()) {
+          <button
+            type="button"
+            class="pf-tip-chip-btn"
+            [class.is-on]="tipAmount() > 0 && !tipFromSuggested()"
+            [attr.aria-expanded]="tipExpanded()"
+            aria-controls="pc-tip-fields-chip"
+            (click)="tipExpanded.set(!tipExpanded())"
+          >
+            <app-icon name="pencil" [size]="14" />
+            <span>{{ tipChipEditLabel() }}</span>
+          </button>
+        }
+        @if (tipAmount() > 0) {
+          <button
+            type="button"
+            class="pf-tip-chip-x"
+            title="Quitar propina"
+            aria-label="Quitar propina"
+            (click)="clearTip()"
+          >
+            <app-icon name="x" [size]="16" />
+          </button>
+        }
+      </div>
+
+      @if (showManualTip() && tipExpanded()) {
+        <div id="pc-tip-fields-chip" class="pf-tip-edit" (keydown.escape)="tipExpanded.set(false)">
+          <div class="pc-tip-mode" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              class="pc-tip-mode-btn"
+              [class.is-active]="tipType() === 'fixed'"
+              [attr.aria-selected]="tipType() === 'fixed'"
+              (click)="setTipType('fixed')"
+            >
+              Monto
+            </button>
+            <button
+              type="button"
+              role="tab"
+              class="pc-tip-mode-btn"
+              [class.is-active]="tipType() === 'percentage'"
+              [attr.aria-selected]="tipType() === 'percentage'"
+              (click)="setTipType('percentage')"
+            >
+              Porcentaje
+            </button>
+          </div>
+          <div class="pc-tip-row">
+            <span class="pc-tip-suffix">{{ tipSuffix() }}</span>
+            <input
+              appCurrencyInput
+              [currencyDecimals]="tipType() === 'percentage' ? 2 : currencyDecimals()"
+              [formControl]="tipControl"
+              placeholder="0"
+              inputmode="decimal"
+              class="pc-input"
+              aria-label="Monto o porcentaje de propina"
+              (keydown.enter)="confirmTipEdit(); $event.preventDefault(); $event.stopPropagation()"
+            />
+            <button
+              type="button"
+              class="pf-tip-done"
+              [disabled]="!!tipValidationError()"
+              (click)="confirmTipEdit()"
+            >
+              Listo
+            </button>
+          </div>
+          @if (tipValidationError()) {
+            <p class="pc-warn">{{ tipValidationError() }}</p>
+          }
+          <label class="pc-tip-waiter">
+            <span>Mesero (opcional)</span>
+            <app-store-user-select
+              lookupMode="staff"
+              placeholder="Buscar mesero..."
+              [value]="tipWaiterId()"
+              (valueChange)="tipWaiterId.set($event)"
+              aria-label="Mesero que recibe la propina"
+            ></app-store-user-select>
+          </label>
+        </div>
+      }
+    </section>
+  }
+</ng-template>
+
+<!--
+  Propina (una sola instancia por layout, vía ngTemplateOutlet), en UNA sola
+  tarjeta (R5):
+  - Con propina sugerida: casilla «Pago incluye propina» (desmarcada por
+    defecto) y, debajo en la misma tarjeta, «Otro monto» compacto.
+  - Sin sugerida y con propina manual: solo «Agregar propina» compacto.
   `sfx` solo desambigua los ids ('stepped' | 'flat').
 -->
 <ng-template #tipBlock let-sfx="sfx">
-  @if (tipsOn()) {
-    @if (tipPolicy()?.suggested; as sug) {
-      <section class="pc-card pc-tip-suggested" [class.pc-flash-target]="flashSection() === 'tip'">
+  @if (tipsOn() && (tipPolicy()?.suggested || showManualTip())) {
+    @let sug = tipPolicy()?.suggested;
+    <section
+      class="pc-card pc-tip-card"
+      [class.pc-tip-suggested]="!!sug"
+      [class.pc-flash-target]="flashSection() === 'tip'"
+    >
+      @if (sug) {
         <label class="pc-tip-check">
           <input
             type="checkbox"
             class="pc-tip-check-input"
-            [checked]="suggestedTipAccepted()"
+            [checked]="tipFromSuggested()"
             (change)="onSuggestedTipToggle($any($event.target).checked)"
           />
           <span class="pc-tip-check-body">
@@ -1080,15 +1432,14 @@
             </span>
           </span>
         </label>
-      </section>
-    }
+      }
 
-    @if (showManualTip()) {
-      <section class="pc-card" [class.pc-flash-target]="flashSection() === 'tip'">
+      @if (showManualTip()) {
         <button
           type="button"
           class="section-header pc-tip-toggle"
           [class.pc-tip-toggle--collapsed]="!tipExpanded()"
+          [class.pc-tip-toggle--inline]="!!sug"
           [attr.aria-expanded]="tipExpanded()"
           [attr.aria-controls]="'pc-tip-fields-' + sfx"
           (click)="tipExpanded.set(!tipExpanded())"
@@ -1096,17 +1447,9 @@
           @if (tipExpanded()) {
             <span class="section-indicator"></span>
           } @else {
-            <span class="pc-tip-add-icon"><app-icon name="plus" [size]="18" /></span>
+            <span class="pc-tip-add-icon"><app-icon name="plus" [size]="16" /></span>
           }
-          <span class="section-title">
-            @if (tipExpanded()) {
-              Propina (opcional)
-            } @else if (tipAmount() > 0) {
-              Propina · {{ tipAmount() | currency }}
-            } @else {
-              Agregar propina
-            }
-          </span>
+          <span class="section-title">{{ manualTipLabel() }}</span>
           @if (tipExpanded()) {
             <app-icon name="chevron-up" [size]="18" />
           }
@@ -1168,11 +1511,11 @@
             </label>
           }
         </div>
-      </section>
-    }
+      }
+    </section>
+  }
 
-    @if (sfx === 'stepped' && tipAmount() > 0) {
-      <p class="pc-tip-summary">Total con propina: {{ effectiveTotal() | currency }}</p>
-    }
+  @if (tipsOn() && sfx === 'stepped' && tipAmount() > 0) {
+    <p class="pc-tip-summary">Total con propina: {{ effectiveTotal() | currency }}</p>
   }
 </ng-template>

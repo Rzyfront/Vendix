@@ -44,15 +44,19 @@ function createService(overrides?: {
     },
   } as any;
 
+  const eventEmitter = { emit: jest.fn() };
+
   return {
     service: new MetaWhatsappEmbeddedSignupService(
       prisma,
       globalPrisma,
       config,
       encryption,
+      eventEmitter as any,
     ),
     prisma,
     encryption,
+    eventEmitter,
   };
 }
 
@@ -127,6 +131,24 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
         'META_WHATSAPP_CONFIG_ID',
       ]),
     );
+  });
+
+  it('QUI-1196: connecting the number brings back the flows marked for the disconnection', async () => {
+    const create = jest.fn();
+    const { service, eventEmitter } = createService({ create, findFirst: jest.fn().mockResolvedValue(null) });
+    mockGraph({
+      'oauth/access_token': tokenOk,
+      '/waba-1/subscribed_apps': subscribeOk,
+      '/phone-1/register': registerOk,
+    });
+
+    await run(() => service.completeEmbeddedSignup(fullDto));
+
+    expect(create.mock.calls[0][0].data.status).toBe('connected');
+    expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+      store_id: expect.any(Number),
+      reason: 'whatsapp_disconnected',
+    });
   });
 
   it('registers the number with a random 6 digit PIN stored encrypted', async () => {
@@ -230,6 +252,28 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
     const data = create.mock.calls[0][0].data;
     expect(data.status).toBe('error');
     expect(data.metadata.registration.status).toBe('failed');
+  });
+
+  it('QUI-1196: reconnecting a working number whose registration fails tells the flows at once', async () => {
+    const updateMany = jest.fn();
+    const { service, eventEmitter } = createService({
+      updateMany,
+      findFirst: jest.fn().mockResolvedValue({ id: 5, status: 'connected', metadata: {} }),
+    });
+    mockGraph({
+      'oauth/access_token': tokenOk,
+      '/waba-1/subscribed_apps': subscribeOk,
+      '/phone-1/register': { status: 400, body: { error: { code: 133016, message: 'Too many register requests' } } },
+    });
+
+    await run(() => service.completeEmbeddedSignup(fullDto));
+
+    expect(updateMany.mock.calls[0][0].data.status).toBe('error');
+    expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+      store_id: expect.any(Number),
+      reason: 'whatsapp_disconnected',
+    });
+    expect(eventEmitter.emit).not.toHaveBeenCalledWith('notification_flows.whatsapp_restored', expect.anything());
   });
 
   it('merges previous metadata and reuses the stored PIN on reconnect', async () => {
@@ -372,6 +416,30 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
       };
     }
 
+    // QUI-1196 (D70): the number is back → flows marked for the
+    // disconnection send WhatsApp again on their own.
+    it('QUI-1196: a channel in error that registers now brings the flows back', async () => {
+      const updateMany = jest.fn();
+      const base = createService();
+      const channel = channelWith(base.encryption, {
+        status: 'error',
+        metadata: { registration: { status: 'failed' } },
+      });
+      const { service, eventEmitter } = createService({
+        updateMany,
+        findFirst: jest.fn().mockResolvedValue(channel),
+      });
+      mockGraph({ '/phone-1/register': registerOk });
+
+      await run(() => service.retryWhatsappRegistration());
+
+      expect(updateMany.mock.calls[0][0].data.status).toBe('connected');
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_restored', {
+        store_id: expect.any(Number),
+        reason: 'whatsapp_disconnected',
+      });
+    });
+
     it('registers a connected channel that was never registered', async () => {
       const updateMany = jest.fn();
       const base = createService();
@@ -414,6 +482,33 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
       expect(data.status).toBe('connected');
       expect(data.last_error).toContain('133016');
       expect(data.metadata.registration.status).toBe('failed');
+    });
+
+    it('a connected channel whose second registration retry fails goes offline and its flows are told', async () => {
+      const updateMany = jest.fn();
+      const base = createService();
+      const channel = channelWith(base.encryption, {
+        status: 'connected',
+        metadata: {
+          // The first retry failed and kept it connected (legacy channel).
+          registration: { status: 'failed', pin_encrypted: base.encryption.encrypt('123456') },
+        },
+      });
+      const { service, eventEmitter } = createService({
+        updateMany,
+        findFirst: jest.fn().mockResolvedValue(channel),
+      });
+      mockGraph({
+        '/phone-1/register': { status: 400, body: { error: { code: 133016, message: 'limit' } } },
+      });
+
+      await run(() => service.retryWhatsappRegistration());
+
+      expect(updateMany.mock.calls[0][0].data.status).toBe('error');
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: expect.any(Number),
+        reason: 'whatsapp_disconnected',
+      });
     });
 
     it('keeps status error when a previously failed registration fails again', async () => {
@@ -984,6 +1079,31 @@ describe('MetaWhatsappEmbeddedSignupService', () => {
       expect(call.data.metadata.keep).toBe(true);
       expect(typeof call.data.metadata.disconnected_at).toBe('string');
       expect(call.data.metadata.disconnection).toBeUndefined();
+    });
+
+    it('QUI-1196: sends the WhatsApp flows of the store to «Requiere atención»', async () => {
+      const { service, eventEmitter } = createService({
+        updateMany: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue({ id: 3, status: 'connected', metadata: null }),
+      });
+
+      await run(() => service.disconnectWhatsapp());
+
+      expect(eventEmitter.emit).toHaveBeenCalledWith('notification_flows.whatsapp_degraded', {
+        store_id: 10,
+        reason: 'whatsapp_disconnected',
+      });
+    });
+
+    it('QUI-1196: an already disconnected channel announces nothing', async () => {
+      const { service, eventEmitter } = createService({
+        updateMany: jest.fn(),
+        findFirst: jest.fn().mockResolvedValue({ id: 3, status: 'disconnected', metadata: null }),
+      });
+
+      await run(() => service.disconnectWhatsapp());
+
+      expect(eventEmitter.emit).not.toHaveBeenCalled();
     });
   });
 });

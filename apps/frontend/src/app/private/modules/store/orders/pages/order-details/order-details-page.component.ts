@@ -19,6 +19,8 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { ReceiptViewerComponent } from '../../../payment-center/components/receipt-viewer/receipt-viewer.component';
+import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
 import { NgClass, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
@@ -57,6 +59,7 @@ import {
   ORDER_HISTORY_FILTERS,
   orderEventChanges,
   orderEventReason,
+  shippingOverrideEventLabel,
   type OrderHistoryChangeView,
   type OrderHistoryFilter,
 } from './order-history-audit.util';
@@ -70,7 +73,6 @@ import {
   Validators,
 } from '@angular/forms';
 import { ActivatedRoute, Router, RouterModule } from '@angular/router';
-import { DomSanitizer, SafeResourceUrl } from '@angular/platform-browser';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { forkJoin, firstValueFrom, Observable, of } from 'rxjs';
 import { switchMap, finalize, catchError } from 'rxjs/operators';
@@ -219,6 +221,7 @@ import {
   buildRefundNoteSourceMapping,
   buildRefundNoteRetryDto,
   matchesRefundNoteIssueResult,
+  refundNoteCandidateIds,
   refundNoteCreateFailureState,
   refundNoteCreatedState,
   refundNoteIssueFailureState,
@@ -555,12 +558,11 @@ interface OrderItemRowView {
   deliveryHint: string;
 }
 
-type PaymentReceiptPreviewKind = 'image' | 'pdf';
-
+/** Comprobante abierto en el visor compartido de Pagos (QUI-1197). */
 interface PaymentReceiptPreview {
   url: string;
-  safeUrl: SafeResourceUrl;
-  kind: PaymentReceiptPreviewKind;
+  downloadUrl: string | null;
+  contentType: string | null;
   uploadedAt?: string | null;
 }
 
@@ -622,6 +624,24 @@ export function isManualPaymentPending(
     if (!system || system.processing_mode === 'ON_DELIVERY') return false;
     return !['wallet', 'wompi'].includes(system.type ?? '');
   });
+}
+
+/**
+ * Puerta común para ofrecer «Emitir factura electrónica» en el detalle de la
+ * orden: la tienda emite en producción, el rol puede escribir facturas
+ * (`invoicing:write`, el permiso de `POST store/invoicing/orders/:id/emit` y
+ * `financial-accounts/:id/emit`) y la alerta fiscal de la orden lo permite.
+ * permisos-roles F2: con solo `invoicing:read` (cajero, F1) el botón no se
+ * ofrece, porque el clic respondería 403.
+ */
+export function isInvoiceEmitGateOpen(gate: {
+  emissionLive: boolean;
+  canWriteInvoices: boolean;
+  fiscalAlertCode: string | null | undefined;
+}): boolean {
+  const code = gate.fiscalAlertCode;
+  const emitAllowed = !code || resolveFiscalAlert(code).allowEmitInvoiceCta;
+  return gate.emissionLive && gate.canWriteInvoices && emitAllowed;
 }
 
 /** Con división activa los importes quedan fijados (el backend responde 409 SPLIT_ACCOUNT_LOCKED al cambiarlos). */
@@ -1219,6 +1239,8 @@ export function orderEventLabel(
   if (isLodgingDepositEvent(evt)) {
     return lodgingDepositEventLabel(evt, formatAmount);
   }
+  const shippingOverride = shippingOverrideEventLabel(evt, formatAmount);
+  if (shippingOverride) return shippingOverride;
   const auditLabel = auditEventLabel(
     evt,
     orderStateLabel,
@@ -1270,6 +1292,8 @@ export function orderEventLabel(
   }
   const labels: Partial<Record<OrderEventType, string>> = {
     payment_cancelled: 'Pago anulado',
+    payment_receipt_uploaded: 'Comprobante de pago subido',
+    payment_receipt_replaced: 'Comprobante de pago reemplazado (el anterior queda guardado)',
     refund_created: 'Reembolso creado',
     refund_resolved: 'Reembolso resuelto',
     customer_changed: 'Cliente cambiado',
@@ -1350,11 +1374,12 @@ export interface InvoiceCardView {
 import { RecordDocumentsComponent } from '../../../../../../shared/components/record-documents/record-documents.component';
 import { OrderWithholdingCertificateComponent } from '../../components/order-withholding-certificate/order-withholding-certificate.component';
 import { AccountingEntriesPanelComponent } from '../../../accounting/components/journal-entries/accounting-entries-panel/accounting-entries-panel.component';
+import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/templates-module.constant';
 
 @Component({
   selector: 'app-order-details-page',
   standalone: true,
-  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, 
+  imports: [ProviderNamePipe, AccountingEntriesPanelComponent, ReceiptViewerComponent, PaymentReceiptUploadComponent, 
     RecordDocumentsComponent,
     OrderWithholdingCertificateComponent,
     SplitAccountsPanelComponent,
@@ -3577,7 +3602,6 @@ export class OrderDetailsPageComponent {
   // dispatch them from this page).
   private kitchenTicketsService = inject(KitchenTicketsService);
   protected readonly kitchenTicketPrint = inject(KitchenTicketPrintService);
-  private sanitizer = inject(DomSanitizer);
   // Carril B - B3: SSE del detalle. connect(orderId) en el init del page,
   // disconnect via DestroyRef cuando el componente se destruye. Un effect
   // reacciona a `lastRelevantEvent()` y dispara `loadData()` para
@@ -5681,13 +5705,9 @@ export class OrderDetailsPageComponent {
 
       this.paymentReceiptPreview.set({
         url: res.url,
-        safeUrl: this.sanitizer.bypassSecurityTrustResourceUrl(res.url),
-        kind: this.getPaymentReceiptPreviewKind(
-          res.content_type,
-          payment.receipt_s3_key,
-          res.url,
-        ),
-        uploadedAt: payment.receipt_uploaded_at,
+        downloadUrl: res.download_url ?? null,
+        contentType: res.content_type ?? null,
+        uploadedAt: res.uploaded_at ?? payment.receipt_uploaded_at,
       });
       this.showPaymentReceiptModal.set(true);
     } catch (err: unknown) {
@@ -5701,25 +5721,24 @@ export class OrderDetailsPageComponent {
     }
   }
 
+  /**
+   * QUI-1197: subir o reemplazar el comprobante de un pago desde la orden.
+   * Mismo permiso que el backend (`store:orders:update`; el dueño también) y
+   * nunca en pagos anulados.
+   */
+  canUploadPaymentReceipt(payment: Payment): boolean {
+    if (['cancelled', 'failed'].includes(payment.state)) return false;
+    return this.authFacade.isOwner() || this.hasNamedPermission('store:orders:update');
+  }
+
+  /** Tras subir: recarga la orden (botón «Ver comprobante» e historial). */
+  onPaymentReceiptUploaded(): void {
+    this.refreshOrder();
+  }
+
   closePaymentReceiptModal(): void {
     this.showPaymentReceiptModal.set(false);
     this.paymentReceiptPreview.set(null);
-  }
-
-  private getPaymentReceiptPreviewKind(
-    contentType?: string,
-    receiptKey?: string | null,
-    url?: string,
-  ): PaymentReceiptPreviewKind {
-    const normalizedContentType = (contentType ?? '').toLowerCase();
-    if (normalizedContentType.startsWith('image/')) return 'image';
-    if (normalizedContentType.includes('pdf')) return 'pdf';
-
-    const source = `${receiptKey ?? ''} ${url ?? ''}`
-      .split('?')[0]
-      .toLowerCase();
-    if (/\.(jpe?g|png|webp)$/.test(source)) return 'image';
-    return 'pdf';
   }
 
   /**
@@ -8547,16 +8566,12 @@ export class OrderDetailsPageComponent {
    * `POS_EXCLUSIVE_TAX_DOUBLE` o un código desconocido quema un consecutivo
    * con base inflada (C.9 CP-pos-exclusive-tax-double-charge).
    */
-  readonly canEmitInvoice = computed(() => {
-    const code = this.order()?.fiscal_alert_code;
-    const emitAllowed = !code || resolveFiscalAlert(code).allowEmitInvoiceCta;
-    return (
+  readonly canEmitInvoice = computed(
+    () =>
       !this.order()?.active_financial_split_id &&
       this.reinvoiceable() &&
-      this.electronicEmissionLive() &&
-      emitAllowed
-    );
-  });
+      this.emitGate(),
+  );
 
   /**
    * ¿Esta tienda está habilitada para emitir facturación electrónica EN
@@ -8756,11 +8771,23 @@ export class OrderDetailsPageComponent {
 
   /** ¿Puede ofrecerse emitir? Mismo criterio que `canEmitInvoice`, sin
    *  la parte de «orden sin división ni factura vigente». */
-  private readonly emitGate = computed(() => {
-    const code = this.order()?.fiscal_alert_code;
-    const emitAllowed = !code || resolveFiscalAlert(code).allowEmitInvoiceCta;
-    return this.electronicEmissionLive() && emitAllowed;
-  });
+  private readonly emitGate = computed(() =>
+    isInvoiceEmitGateOpen({
+      emissionLive: this.electronicEmissionLive(),
+      canWriteInvoices: this.canWriteInvoices(),
+      fiscalAlertCode: this.order()?.fiscal_alert_code,
+    }),
+  );
+
+  /**
+   * permisos-roles F2: emitir una factura desde el detalle pide
+   * `invoicing:write`. Leer el estado de emisión solo pide `invoicing:read`
+   * (el cajero lo tiene desde F1), así que sin esta condición el botón
+   * aparecía y el clic respondía 403.
+   */
+  readonly canWriteInvoices = computed(() =>
+    this.hasNamedPermission('invoicing:write'),
+  );
 
   private cardEmitMode(
     key: string,
@@ -9100,41 +9127,14 @@ export class OrderDetailsPageComponent {
   readonly refundSourceChoices = signal<Record<number, number | null>>({});
   readonly refundShippingChoice = signal<number | null>(null);
 
-  readonly refundNoteCandidateIds = computed<Set<number>>(() => {
-    const ids = new Set<number>();
-    if (!this.acceptedInvoice()) return ids;
-    for (const refund of this.orderRefunds()) {
-      if (refund.state !== 'completed') continue;
-      if (!(Number(refund.amount) > 0)) continue;
-      if (!this.refundHasMappableDetail(refund)) continue;
-      if (this.refundCoveredByNote(refund)) continue;
-      ids.add(refund.id);
-    }
-    return ids;
-  });
-
-  /** El reembolso trae líneas o solo-envío: sin detalle no se sugiere nada. */
-  private refundHasMappableDetail(refund: RefundRecord): boolean {
-    return (
-      (refund.refund_items?.length ?? 0) > 0 ||
-      Number(refund.shipping_refund ?? 0) > 0
-    );
-  }
-
-  /**
-   * ¿Ya existe una NC viva que cubra este reembolso? El vínculo lo pone el
-   * backend (`invoices.refund_id`, paso A2): basta comparar ids, sin la
-   * heurística anterior de montos/fechas que fallaba con devoluciones
-   * parciales y redondeos.
-   */
-  private refundCoveredByNote(refund: RefundRecord): boolean {
-    return this.invoiceNotes().some(
-      (n) =>
-        n.invoice_type === 'credit_note' &&
-        !['cancelled', 'voided', 'rejected'].includes(n.status) &&
-        n.refund_id === refund.id,
-    );
-  }
+  /** Fuente única en backend (`pending_nc_refund_ids`); ver util. */
+  readonly refundNoteCandidateIds = computed<Set<number>>(() =>
+    refundNoteCandidateIds(
+      this.orderRefunds(),
+      this.refundCoverage()?.pending_nc_refund_ids,
+      !!this.acceptedInvoice(),
+    ),
+  );
 
   /** 1 clic: crea la NC con el detalle del reembolso y pregunta si emitirla. */
   startRefundNote(refund: RefundRecord): void {
@@ -9166,9 +9166,12 @@ export class OrderDetailsPageComponent {
     if (this.showInvoiceDetailModal()) {
       this.refundNoteState.set(null);
       this.loadInvoiceNotes();
+      this.loadRefundCoverage();
       return;
     }
     this.refundNoteState.set(nextState);
+    // La NC ligada ya cubre el reembolso: refresca el «pendiente de NC».
+    this.loadRefundCoverage();
   }
 
   onRefundNoteCreateFailed(failure: { error: string; errorCode?: string | null; details?: unknown }): void {
@@ -9250,6 +9253,7 @@ export class OrderDetailsPageComponent {
     this.refundNoteState.set(null);
     this.loadInvoiceNotes();
     this.loadRefunds();
+    this.loadRefundCoverage();
   }
 
   onRefundNoteIssueFailed(error: string): void {
@@ -9363,7 +9367,7 @@ export class OrderDetailsPageComponent {
         this.printBusyId.set(null);
         if (!result) {
           this.toastService.error(
-            'No se pudo imprimir: revisa el formato «Factura Electrónica (DIAN)» en el Hub de formatos de impresión.',
+            `No se pudo imprimir: revisa el formato «Factura Electrónica (DIAN)» en ${PRINT_FORMATS_MENU_PATH}.`,
           );
         }
       })

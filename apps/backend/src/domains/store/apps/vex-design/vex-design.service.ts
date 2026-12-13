@@ -6,6 +6,7 @@ import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import { DomainConfigService } from '@common/config/domain.config';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { listStoreGalleryImages } from '../media/store-gallery-images';
 import {
   CRM_LANDING_SCHEMA_VERSION,
   CrmBlock,
@@ -2172,32 +2173,9 @@ export class VexDesignService {
     includeIds: number[] = [],
   ): Promise<VexDesignGalleryMediaSummary[]> {
     try {
-      const rows = await this.prisma.store_app_media.findMany({
-        where: {
-          store_id: storeId,
-          kind: 'image',
-          deleted_at: null,
-        },
-        orderBy: { id: 'desc' },
-        take: 20,
-        select: { id: true, alt: true, app_kind: true },
-      });
-      let all = rows;
       // Las fotos recién subidas siempre aparecen aunque no entren en las 20 últimas.
-      const missing = includeIds.filter((id) => !rows.some((r) => r.id === id));
-      if (missing.length > 0) {
-        const extra = await this.prisma.store_app_media.findMany({
-          where: {
-            id: { in: missing },
-            store_id: storeId,
-            kind: 'image',
-            deleted_at: null,
-          },
-          select: { id: true, alt: true, app_kind: true },
-        });
-        all = [...extra, ...rows];
-      }
-      return all.map((row) => ({
+      const rows = await listStoreGalleryImages(this.prisma, storeId, { includeIds, take: 20 });
+      return rows.map((row) => ({
         id: row.id,
         alt: row.alt,
         app_kind: row.app_kind,

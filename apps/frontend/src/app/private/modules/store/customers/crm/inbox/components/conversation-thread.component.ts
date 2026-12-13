@@ -26,6 +26,7 @@ import {
   timeLabel,
 } from '../crm-inbox.utils';
 import { MessageComposerComponent } from './message-composer.component';
+import { EmailMessageCardComponent } from './email-message-card.component';
 
 export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
 
@@ -39,6 +40,7 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
     EmptyStateComponent,
     IconComponent,
     MessageComposerComponent,
+    EmailMessageCardComponent,
   ],
   template: `
     @let c = conversation();
@@ -235,6 +237,17 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
                     </p>
                   </div>
                 </div>
+              } @else if (isEmailCard(message)) {
+                <div
+                  class="my-1 flex"
+                  [class.justify-end]="message.direction === 'outbound'"
+                >
+                  <app-crm-email-message-card
+                    class="contents"
+                    [message]="message"
+                    (open)="openEmail.emit($event)"
+                  ></app-crm-email-message-card>
+                </div>
               } @else {
                 <div
                   class="my-1 flex"
@@ -244,7 +257,7 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
                     class="max-w-xs rounded-2xl border px-3 py-2 sm:max-w-md"
                     [class]="
                       message.direction === 'outbound'
-                        ? message.status === 'failed'
+                        ? message.status === 'failed' || message.status === 'bounced'
                           ? 'border-error/25 bg-error/10'
                           : 'border-primary/25 bg-primary/10'
                         : 'border-[var(--color-border)] bg-surface'
@@ -304,7 +317,7 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
                         <span
                           class="inline-flex items-center gap-0.5"
                           [class.text-primary]="message.status === 'read'"
-                          [class.text-error]="message.status === 'failed'"
+                          [class.text-error]="message.status === 'failed' || message.status === 'bounced'"
                           [attr.title]="statusLabel(message)"
                         >
                           <app-icon [name]="statusIcon(message)" [size]="12"></app-icon>
@@ -347,6 +360,8 @@ export class ConversationThreadComponent {
   readonly loadOlder = output<void>();
   readonly action = output<ThreadAction>();
   readonly sent = output<CrmMessage>();
+  /** Opens the detail of a sent email (QUI-1198). */
+  readonly openEmail = output<number>();
 
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
 
@@ -394,6 +409,14 @@ export class ConversationThreadComponent {
 
   protected author(message: CrmMessage): string {
     return personName(message.sent_by) || 'Equipo';
+  }
+
+  /** Emails recorded with their metadata (QUI-1198) render as an email card. */
+  protected isEmailCard(message: CrmMessage): boolean {
+    return (
+      message.channel === 'email' &&
+      Boolean(message.subject || message.origin || message.from_address)
+    );
   }
 
   protected statusIcon(message: CrmMessage): string {

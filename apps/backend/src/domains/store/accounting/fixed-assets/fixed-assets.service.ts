@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { FiscalScopeService } from '../../../../common/services/fiscal-scope.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
@@ -23,6 +24,7 @@ export class FixedAssetsService {
     private readonly prisma: StorePrismaService,
     private readonly calculator: DepreciationCalculatorService,
     private readonly event_emitter: EventEmitter2,
+    private readonly fiscal_scope_service: FiscalScopeService,
   ) {}
 
   private getContext() {
@@ -143,19 +145,31 @@ export class FixedAssetsService {
     return this.withOwnerLabel(asset);
   }
 
-  async create(dto: CreateFixedAssetDto) {
-    const context = this.getContext();
-
-    // Generate asset number: FA-YYYY-NNNNNN
-    const year = new Date().getFullYear();
-    const prefix = `FA-${year}-`;
-
-    const latest = await this.prisma.fixed_assets.findFirst({
-      where: {
-        asset_number: { startsWith: prefix },
-      },
-      orderBy: { asset_number: 'desc' },
-    });
+  /**
+   * FA-YYYY-NNNNNN. Fiscal STORE: each store keeps its own books, so the
+   * sequence is the store's (the scoped client sees the store's assets plus
+   * the organization's). Fiscal ORGANIZATION: one set of books for the whole
+   * organization, so ONE sequence across all its stores (unscoped read by
+   * organization, like NOM- in payroll-runs.service.ts). The database key is
+   * per store (migration 20270306090100); in ORGANIZATION mode this generator
+   * is what keeps numbers unique across stores.
+   */
+  private async nextAssetNumber(organization_id: number): Promise<string> {
+    const prefix = `FA-${new Date().getFullYear()}-`;
+    const fiscal_scope =
+      await this.fiscal_scope_service.getFiscalScope(organization_id);
+    const query = {
+      where: { asset_number: { startsWith: prefix } },
+      orderBy: { asset_number: 'desc' as const },
+      select: { asset_number: true },
+    };
+    const latest =
+      fiscal_scope === 'ORGANIZATION'
+        ? await this.prisma.withoutScope().fixed_assets.findFirst({
+            ...query,
+            where: { ...query.where, organization_id },
+          })
+        : await this.prisma.fixed_assets.findFirst(query);
 
     let sequence = 1;
     if (latest) {
@@ -164,7 +178,13 @@ export class FixedAssetsService {
         sequence = last_number + 1;
       }
     }
-    const asset_number = `${prefix}${String(sequence).padStart(6, '0')}`;
+    return `${prefix}${String(sequence).padStart(6, '0')}`;
+  }
+
+  async create(dto: CreateFixedAssetDto) {
+    const context = this.getContext();
+
+    const asset_number = await this.nextAssetNumber(context.organization_id!);
 
     // Set depreciation_start_date to acquisition_date if not provided
     const depreciation_start_date = dto.depreciation_start_date

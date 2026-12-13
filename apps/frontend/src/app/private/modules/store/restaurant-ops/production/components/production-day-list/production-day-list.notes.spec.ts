@@ -18,7 +18,10 @@ import { ProductionDayListComponent } from './production-day-list.component';
  * del día de Producción/Planta, venga de POS, e-commerce, mesa o agenda.
  */
 describe('ProductionDayListComponent — notas siempre visibles', () => {
-  const card = (order_notes: string | null): ProductionDayCard =>
+  const card = (
+    order_notes: string | null,
+    production_orders: unknown[] = [],
+  ): ProductionDayCard =>
     ({
       key: 'sale-77',
       kind: 'sale',
@@ -29,7 +32,7 @@ describe('ProductionDayListComponent — notas siempre visibles', () => {
       due_at: '2026-03-10T17:00:00Z',
       status: 'waiting',
       carried_over: false,
-      production_orders: [],
+      production_orders,
     }) as unknown as ProductionDayCard;
 
   function render(c: ProductionDayCard): HTMLElement {
@@ -84,5 +87,52 @@ describe('ProductionDayListComponent — notas siempre visibles', () => {
     const el = render(card(null));
     expect(el.textContent).toContain('ECO-77');
     expect(el.querySelector('[data-testid="day-card-order-note"]')).toBeNull();
+  });
+
+  // Hotfix G — la nota de cada línea de la venta llega a la tarjeta del día
+  // (antes solo se veía al abrir el detalle) y no se sale de la tarjeta.
+  describe('notas de las líneas (hotfix G)', () => {
+    const LONG = 'https://example.com/pedido/' + 'x'.repeat(240);
+    const MULTI = 'Sin azúcar\nVelas aparte';
+    const po = (item_notes?: string[]) => ({
+      id: 5,
+      order_number: 'OP-5',
+      status: 'draft',
+      source: 'order',
+      product_id: 50,
+      product_name: 'Torta',
+      planned_qty: 1,
+      produced_qty: null,
+      started_at: null,
+      produced_at: null,
+      due_date: '2026-03-10T17:00:00Z',
+      created_at: '2026-03-09T17:00:00Z',
+      estimated_minutes: null,
+      effective_estimated_minutes: null,
+      item_notes,
+    });
+
+    it('pinta cada nota de línea, conserva los saltos y parte textos sin espacios dentro de la tarjeta', () => {
+      const el = render(card(null, [po([MULTI, LONG])]));
+      el.style.display = 'block';
+      el.style.width = '300px';
+      const notes = Array.from(
+        el.querySelectorAll('[data-testid="day-card-item-note"]'),
+      ) as HTMLElement[];
+      expect(notes.length).toBe(2);
+      expect(notes[0].textContent).toContain(MULTI);
+      expect(notes[1].textContent).toContain(LONG);
+      expect(getComputedStyle(notes[0]).whiteSpace).toBe('pre-line');
+      const host = el.getBoundingClientRect();
+      for (const n of notes) {
+        expect(n.getBoundingClientRect().right).toBeLessThanOrEqual(host.right + 1);
+      }
+    });
+
+    it('sin notas de línea (o respuesta vieja sin el campo) no pinta nada', () => {
+      const el = render(card(null, [po(undefined)]));
+      expect(el.textContent).toContain('OP-5');
+      expect(el.querySelector('[data-testid="day-card-item-note"]')).toBeNull();
+    });
   });
 });

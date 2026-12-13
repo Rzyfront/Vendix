@@ -20,6 +20,7 @@ import {
   must,
   returnedId,
 } from './workflow-action.types';
+import { flowOutboundLog } from './flow-outbound-log';
 
 type OrderTargetState = 'shipped' | 'delivered' | 'cancelled';
 
@@ -124,7 +125,13 @@ export class WorkflowOperationsActions implements WorkflowActionGroup {
     const explicit = input.text('email', 320);
     const result = await ctx.asPublisher(async () => {
       const email = explicit ?? (await this.defaultRecipient(invoiceId));
-      return this.invoiceDelivery.deliver(invoiceId, { email });
+      // QUI-1198 r3 H2: the inbox shows it as sent by this flow, with its name.
+      const { origin, origin_name, resolve_origin_name } = flowOutboundLog(this.prisma, ctx);
+      return this.invoiceDelivery.deliver(
+        invoiceId,
+        { email },
+        { outbound_origin: { origin, origin_name, resolve_origin_name } },
+      );
     });
     return { record_id: returnedId({ id: result.invoice_id }, 'Invoice email') };
   }

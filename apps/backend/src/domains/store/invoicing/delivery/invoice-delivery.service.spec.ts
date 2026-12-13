@@ -1,4 +1,9 @@
+// The real EmailService pulls in the provider SDKs (nodemailer); only its
+// class token matters here (the code under test gets a double).
+jest.mock('../../../../email/email.service', () => ({ EmailService: class {} }));
+
 import { InvoiceDeliveryService } from './invoice-delivery.service';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 
 /**
  * Cubre el ciclo de E.6 (ERR-06/07/08): correo inválido → 422, borrador → 409,
@@ -66,6 +71,8 @@ describe('InvoiceDeliveryService', () => {
     // de `prisma.withoutScope().dian_configurations.findFirst(...)`. Por
     // defecto resuelve `null` (la mayoría de tiendas; ver docblock).
     const dianEnvFindFirst = jest.fn().mockResolvedValue(null);
+    // QUI-1198 r3 H1: staff lookup of the recorder's `exclude_recipient`.
+    const staffCount = jest.fn().mockResolvedValue(0);
     const prisma = {
       invoices: {
         findFirst: jest.fn().mockResolvedValue(acceptedInvoice),
@@ -84,6 +91,8 @@ describe('InvoiceDeliveryService', () => {
         return {
           invoice_delivery_events: { create: deliveryEventsCreate },
           dian_configurations: { findFirst: dianEnvFindFirst },
+          users: { count: staffCount },
+          organizations: { count: jest.fn().mockResolvedValue(0) },
         };
       }),
       ...overrides.prisma,
@@ -124,6 +133,7 @@ describe('InvoiceDeliveryService', () => {
       fiscalPdfRender,
       deliveryEventsCreate,
       dianEnvFindFirst,
+      staffCount,
     };
   }
 
@@ -208,6 +218,83 @@ describe('InvoiceDeliveryService', () => {
     });
   });
 
+  it('QUI-1198 r1 H8: solo «Enviar factura» (sent_by_staff) firma el correo con el usuario; el envío automático no', async () => {
+    const userSpy = jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(9);
+    try {
+      const { service, emailService } = createService();
+      // Automático tras emitir: corre dentro de la petición de quien emitió.
+      await service.deliver(12, { email: 'cliente@test.com' } as any);
+      await service.deliver(12, { email: 'cliente@test.com' } as any, { sent_by_staff: true });
+      const calls = (emailService.sendEmailWithAttachments as jest.Mock).mock.calls;
+      expect(calls[0][6].outbound_log).not.toHaveProperty('sent_by_user_id');
+      expect(calls[0][6].outbound_log).toMatchObject({ origin: 'notification' });
+      // r3 H8: «Enviar factura» is the advisor's direct message, like a quotation.
+      expect(calls[1][6].outbound_log).toMatchObject({ origin: 'direct', sent_by_user_id: 9 });
+    } finally {
+      userSpy.mockRestore();
+    }
+  });
+
+  describe('QUI-1198 r3: dueño y origen del correo en la Bandeja', () => {
+    const withCustomer = {
+      ...acceptedInvoice,
+      customer_id: 5,
+      customer: { id: 5, first_name: 'Ana', last_name: 'Ruiz', email: 'Ana@Cliente.co' },
+      customer_email: 'facturacion@cliente.co',
+    };
+    const logOf = (emailService: any) =>
+      (emailService.sendEmailWithAttachments as jest.Mock).mock.calls[0][6].outbound_log;
+
+    it('H1: enviada a una dirección del cliente (cuenta o la de la factura) queda en su Bandeja', async () => {
+      for (const email of ['ana@cliente.co', ' Facturacion@Cliente.co ']) {
+        const { service, emailService } = createService({
+          prisma: { invoices: { findFirst: jest.fn().mockResolvedValue(withCustomer) } },
+        });
+        await service.deliver(12, { email } as any);
+        expect(logOf(emailService)).toMatchObject({ customer_id: 5 });
+      }
+    });
+
+    it('H1: enviada a otra dirección (el contador) no lleva el cliente de la factura', async () => {
+      const { service, emailService } = createService({
+        prisma: { invoices: { findFirst: jest.fn().mockResolvedValue(withCustomer) } },
+      });
+      await service.deliver(12, { email: 'contador@estudio.co' } as any);
+      // `null`: el registro resuelve el cliente por la dirección, como en los flujos.
+      expect(logOf(emailService).customer_id).toBeNull();
+    });
+
+    it('H1: enviada a alguien del equipo de la tienda no se registra (exclude_recipient)', async () => {
+      const { service, emailService, staffCount } = createService();
+      await service.deliver(12, { email: 'Asesor@Tienda.co' } as any);
+      staffCount.mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+      const log = logOf(emailService);
+      await expect(log.exclude_recipient('Asesor@Tienda.co')).resolves.toBe(true);
+      await expect(log.exclude_recipient('cliente@test.com')).resolves.toBe(false);
+      expect(staffCount).toHaveBeenCalledWith({
+        where: expect.objectContaining({ organization_id: 1, email: 'asesor@tienda.co' }),
+      });
+      // r3 H10: el estado del usuario no importa (un empleado suspendido sigue siendo personal).
+      expect(staffCount.mock.calls[0][0].where).not.toHaveProperty('state');
+    });
+
+    it('H2: un flujo pasa su origen y su nombre, y el resto del contexto de factura se mantiene', async () => {
+      const { service, emailService } = createService();
+      const resolve_origin_name = jest.fn();
+      await service.deliver(12, { email: 'cliente@test.com' } as any, {
+        outbound_origin: { origin: 'flow', origin_name: 'Cobro mensual', resolve_origin_name },
+      });
+      expect(logOf(emailService)).toMatchObject({
+        store_id: 10,
+        origin: 'flow',
+        origin_name: 'Cobro mensual',
+        resolve_origin_name,
+        origin_key: 'invoice_delivery',
+        business_ref: { type: 'invoice', id: 12 },
+      });
+    });
+  });
+
   it('un envío exitoso deja EXACTAMENTE una fila en invoice_delivery_events', async () => {
     const { service, deliveryEventsCreate, emailService } = createService();
 
@@ -226,6 +313,17 @@ describe('InvoiceDeliveryService', () => {
     // cuando el zip queda completamente vacío — no es el caso aquí desde E.5.
     expect(emailService.sendEmailWithAttachments).toHaveBeenCalledTimes(1);
     expect(emailService.sendEmail).not.toHaveBeenCalled();
+    // QUI-1198: el mismo envío queda en la Bandeja como notificación de la factura.
+    expect((emailService.sendEmailWithAttachments as jest.Mock).mock.calls[0][6]).toEqual({
+      outbound_log: {
+        store_id: 10,
+        origin: 'notification',
+        origin_key: 'invoice_delivery',
+        business_ref: { type: 'invoice', id: 12 },
+        customer_id: null,
+        exclude_recipient: expect.any(Function),
+      },
+    });
     expect(deliveryEventsCreate).toHaveBeenCalledTimes(1);
     expect(deliveryEventsCreate).toHaveBeenCalledWith({
       data: expect.objectContaining({
@@ -658,6 +756,12 @@ describe('InvoiceDeliveryService', () => {
         expect.any(String),
         expect.any(String),
         { name: 'Vendix Demo SAS', email: 'facturas@demo.test' },
+        {
+          outbound_log: expect.objectContaining({
+            store_id: 10,
+            origin_key: 'invoice_delivery',
+          }),
+        },
       );
     });
 

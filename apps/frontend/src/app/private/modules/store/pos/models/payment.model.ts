@@ -29,6 +29,11 @@ export interface PaymentRequest {
   /** Stable attempt key for an atomic Wallet + direct multi-tender charge. */
   idempotencyKey?: string;
   /**
+   * Abono: contado below the total. With `payments[]` (legs that add up to what
+   * is collected now) the backend leaves the order open with its balance.
+   */
+  is_partial_payment?: boolean;
+  /**
    * QUI-1160: a sale with nothing of value ($0). No payment method travels and
    * the backend finishes the sale without a payment row.
    */

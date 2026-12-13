@@ -36,6 +36,7 @@ import {
   ScheduledOrdersSettingsDto,
   ProductOptionsSettingsDto,
   CreditRemindersSettingsDto,
+  CrmSettingsDto,
 } from './settings-schemas.dto';
 import { EcommerceSettingsDto } from '../../ecommerce/dto/ecommerce-settings.dto';
 
@@ -290,6 +291,12 @@ export class UpdateSettingsDto {
   @ValidateNested()
   @Type(() => CreditRemindersSettingsDto)
   credit_reminders?: CreditRemindersSettingsDto;
+
+  @ApiProperty({ type: CrmSettingsDto, required: false })
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CrmSettingsDto)
+  crm?: CrmSettingsDto;
 
   @ApiProperty({ type: ProductOptionsSettingsDto, required: false })
   @IsOptional()

@@ -1,16 +1,17 @@
-import { DecimalPipe, NgClass } from '@angular/common';
+import { NgClass } from '@angular/common';
 import { HttpClient } from '@angular/common/http';
-import { Component, computed, DestroyRef, inject, signal } from '@angular/core';
+import { Component, computed, DestroyRef, inject, signal, viewChild } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
-import { catchError, debounceTime, distinctUntilChanged, interval, of, Subject, switchMap } from 'rxjs';
+import { catchError, debounceTime, distinctUntilChanged, filter, fromEvent, interval, of, Subject, switchMap } from 'rxjs';
 import {
   BadgeComponent,
   ButtonComponent,
   CustomerSelectComponent,
   CustomerSelectOption,
   DialogService,
+  EmptyStateComponent,
   IconComponent,
   InputComponent,
   ModalComponent,
@@ -54,6 +55,7 @@ import {
 import { DepositPanelComponent } from './components/deposit-panel/deposit-panel.component';
 import { SessionCancelModalComponent } from './components/session-cancel-modal/session-cancel-modal.component';
 import { SessionDepositCoversModalComponent } from './components/session-deposit-covers-modal/session-deposit-covers-modal.component';
+import { SessionItemsPanelComponent, StationServiceLine } from './components/session-items-panel/session-items-panel.component';
 import { storePaymentMethodRows } from '../open-session-deposit/deposit-payment-methods.util';
 import {
   addMinutesIso,
@@ -70,20 +72,11 @@ import type { TableSessionAddItem } from '../../../../restaurant-ops/tables/inte
 import { isStationCatalogRow, SessionOrderPayment, sessionPaymentLines } from './session-summary.util';
 import { CATALOG_FETCH_LIMIT, CATALOG_INITIAL_LIMIT, CATALOG_SEARCH_LIMIT, mergeById } from '../catalog-search.util';
 import { storeWallTimeToIso } from '../service-stations-time.util';
+import { LIVE_EVENT_DEBOUNCE_MS, serviceSessionProgress$ } from '../service-session-progress.util';
+import { Actions } from '@ngrx/effects';
 
-interface SessionOrderItem {
-  id: number;
-  product_id: number;
-  product_name: string;
-  quantity: number;
-  unit_price: number | string;
-  total_price: number | string;
-  final_unit_price?: number | string | null;
-  tax_rate?: number | string | null;
-  item_type?: string;
-  /** QUI-1170: line note, shown as a pill with a tooltip. */
-  notes?: string | null;
-}
+/** QUI-1192: the account line carries its service state (delivery, kitchen); see `StationServiceLine`. */
+type SessionOrderItem = StationServiceLine;
 
 interface SessionOrder {
   id: number;
@@ -105,6 +98,8 @@ interface SessionOrder {
 type SessionDetail = ServiceSessionRow & {
   /** `GET /service-sessions/:id` returns the subjects as a list; the overview row carries `subject`. */
   subjects?: ServiceSessionRow['subject'][] | null;
+  /** D9: why the station cannot cancel / mark no-show (something served), from the rule the API applies; null when it can. */
+  void_blocked_reason?: string | null;
   next_reservation?: NextReservation | null;
   station_type?: string | null;
   /** Consumable deposit of the session; null when the station has none. */
@@ -124,6 +119,8 @@ type SessionDetail = ServiceSessionRow & {
   rental_block_minutes?: number | null;
   rental_block_price?: number | string | null;
   rate_windows_snapshot?: unknown;
+  /** QUI-1192: the store has the kitchen flow (restaurant), same gate as the table fire. */
+  kitchen_enabled?: boolean;
 };
 
 interface BudgetCeiling {
@@ -188,7 +185,6 @@ function toCents(value: number | string | null | undefined): number {
   selector: 'app-service-session-page',
   standalone: true,
   imports: [
-    DecimalPipe,
     NgClass,
     FormsModule,
     CurrencyPipe,
@@ -207,6 +203,8 @@ function toCents(value: number | string | null | undefined): number {
     SessionDepositCoversModalComponent,
     AddItemsModalComponent,
     TooltipComponent,
+    SessionItemsPanelComponent,
+    EmptyStateComponent,
   ],
   templateUrl: './service-session-page.component.html',
 })
@@ -215,6 +213,7 @@ export class ServiceSessionPageComponent {
   private readonly router = inject(Router);
   private readonly http = inject(HttpClient);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly actions = inject(Actions);
   private readonly api = inject(ServiceStationsService);
   private readonly ordersApi = inject(StoreOrdersService);
   private readonly paymentMethodsApi = inject(PaymentMethodsService);
@@ -313,6 +312,8 @@ export class ServiceSessionPageComponent {
     return !!status && CLOSED_STATUSES.includes(status);
   });
   readonly isPaused = computed(() => this.session()?.status === 'paused');
+  /** D9: the account was cancelled from Órdenes while the attention is still open (a deposit left to decide). */
+  readonly accountCancelledFromOrder = computed(() => !this.isClosed() && this.order()?.state === 'cancelled');
   /** Once the order leaves draft (it was paid) the backend rejects adding or removing items (STATION_006). */
   readonly accountLocked = computed(() => {
     const state = this.order()?.state;
@@ -324,6 +325,26 @@ export class ServiceSessionPageComponent {
     if (!current) return null;
     return computeStationClock(current.opened_at, current.planned_end_at, this.now());
   });
+
+  // Presentation only (QUI-1191): labels of the time block.
+  readonly clockLabel = computed(() => {
+    const mode = this.clock()?.mode;
+    if (mode === 'overtime') return 'Tiempo extra';
+    return mode === 'countdown' ? 'Tiempo restante' : 'Transcurrido';
+  });
+  readonly openedAtLabel = computed(() => this.wallTimeLabel(this.session()?.opened_at));
+  readonly plannedEndLabel = computed(() => this.wallTimeLabel(this.session()?.planned_end_at));
+
+  /** Presentation only: "02:45 p. m." in the store time zone, or null when the instant is unusable. */
+  private wallTimeLabel(iso: string | null | undefined): string | null {
+    const date = iso ? new Date(iso) : null;
+    if (!date || !Number.isFinite(date.getTime())) return null;
+    return new Intl.DateTimeFormat('es-CO', {
+      timeZone: this.timezone() || 'America/Bogota',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(date);
+  }
 
   readonly nextReservation = computed<NextReservation | null>(
     () => this.session()?.next_reservation ?? this.station()?.next_reservation ?? null,
@@ -424,6 +445,17 @@ export class ServiceSessionPageComponent {
     return deposit && !deposit.settled_at ? Number(deposit.balance) || 0 : 0;
   });
 
+  /** D9: why «Cancelar atención» is disabled (the API's reason), only while the action is offered. */
+  readonly cancelBlockedReason = computed(() =>
+    this.session() && !this.isClosed() && this.canCancelSession() ? (this.session()?.void_blocked_reason ?? null) : null,
+  );
+
+  /** D9 (review r8): with something served, «Cancelar atención» shows disabled with the API's reason. */
+  private cancelSessionAction(): StickyHeaderActionButton {
+    const reason = this.session()?.void_blocked_reason ?? null;
+    return reason ? { ...CANCEL_SESSION_ACTION, disabled: true, title: reason } : CANCEL_SESSION_ACTION;
+  }
+
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => {
     if (!this.session() || this.isClosed()) return [];
     return [
@@ -433,7 +465,7 @@ export class ServiceSessionPageComponent {
         : { id: 'pause', label: 'Pausar', variant: 'outline', icon: 'pause', loading: this.saving() },
       { id: 'precuenta', label: 'Imprimir precuenta', variant: 'outline', icon: 'printer' },
       { id: 'charge', label: 'Cobrar', variant: 'primary', icon: 'credit-card', loading: this.preparingCharge() },
-      ...(this.canCancelSession() ? [CANCEL_SESSION_ACTION] : []),
+      ...(this.canCancelSession() ? [this.cancelSessionAction()] : []),
       { id: 'close', label: 'Cerrar', variant: 'danger', icon: 'check-circle', loading: this.saving() },
     ];
   });
@@ -572,6 +604,25 @@ export class ServiceSessionPageComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => this.now.set(Date.now()));
 
+    // D9: lines or the whole account can be cancelled from Órdenes (another device or tab). The attention follows
+    // its live event (account cancelled, line cancelled) and reloads when the tab comes back.
+    serviceSessionProgress$(this.actions)
+      .pipe(
+        filter((event) => event.session_id === this.sessionId()),
+        // A burst (this screen's own delivery plus its event, several deliveries in a row) reloads once.
+        debounceTime(LIVE_EVENT_DEBOUNCE_MS),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe(() => this.refreshSession());
+    if (typeof document !== 'undefined') {
+      fromEvent(document, 'visibilitychange')
+        .pipe(
+          filter(() => document.visibilityState === 'visible'),
+          takeUntilDestroyed(this.destroyRef),
+        )
+        .subscribe(() => this.refreshSession());
+    }
+
     // The overview hands over the tracking link it still holds in memory right after check-in.
     const handoff = this.router.getCurrentNavigation()?.extras.state as { accessUrl?: string | null } | undefined;
     if (handoff?.accessUrl) this.showAccessUrl(handoff.accessUrl);
@@ -709,9 +760,16 @@ export class ServiceSessionPageComponent {
       case 'precuenta':
         this.printPreCuenta();
         break;
-      case 'cancel-session':
+      case 'cancel-session': {
+        // D9: what was served is cancelled from the order; the station shows the API's reason instead of the dialog.
+        const served = this.session()?.void_blocked_reason ?? null;
+        if (served) {
+          this.toast.warning(served);
+          break;
+        }
         this.showCancelModal.set(true);
         break;
+      }
       case 'close':
         void this.requestClose();
         break;
@@ -745,12 +803,6 @@ export class ServiceSessionPageComponent {
   /** The API sends money as Decimal strings; the currency pipe takes numbers. */
   money(value: number | string | null | undefined): number | null {
     return value == null || value === '' ? null : Number(value);
-  }
-
-  lineTotalWithTax(item: SessionOrderItem): number {
-    return item.final_unit_price != null
-      ? Math.round(Number(item.final_unit_price) * Number(item.quantity) * 100) / 100
-      : Number(item.total_price);
   }
 
   formatIntakeAnswer(fieldType: string, value: unknown): string {
@@ -830,7 +882,63 @@ export class ServiceSessionPageComponent {
     this.addPriceEdited.set(true);
   }
 
-  addItem(): void {
+  /** Backend code of an item refused because the consumption exceeds the received deposit. */
+  private static readonly DEPOSIT_EXHAUSTED_CODE = 'SERVICE_DEPOSIT_007';
+
+  private readonly depositPanel = viewChild(DepositPanelComponent);
+  /** What to retry, once, after the cashier recharges the deposit that refused it. */
+  private retryAfterRecharge: (() => void) | null = null;
+
+  private isDepositExhausted(error: unknown): boolean {
+    const wrapped = error as { errorCode?: string | null; cause?: unknown } | null;
+    const code = wrapped?.errorCode ?? parseApiError(wrapped?.cause ?? error).errorCode;
+    return code === ServiceSessionPageComponent.DEPOSIT_EXHAUSTED_CODE;
+  }
+
+  /** `details.shortfall_amount` of SERVICE_DEPOSIT_007 (number or decimal string); null when absent or invalid. */
+  private reportedShortfall(error: unknown): number | null {
+    const wrapped = error as { cause?: unknown } | null;
+    const details = parseApiError(wrapped?.cause ?? error).details as { shortfall_amount?: unknown } | null;
+    const raw = details?.shortfall_amount;
+    if (raw == null || (typeof raw === 'string' && !raw.trim())) return null;
+    const value = Number(raw);
+    return Number.isFinite(value) && value > 0 ? Math.round(value * 100) / 100 : null;
+  }
+
+  /**
+   * SERVICE_DEPOSIT_007: instead of a bare toast, explains why and opens the recharge modal
+   * with the shortfall; `retry` runs once after the recharge is saved. Returns false when the
+   * panel is not on screen (no deposit block), so the caller shows the plain error.
+   */
+  private promptRecharge(error: unknown, itemTotal: number | null, retry: () => void): boolean {
+    const panel = this.depositPanel();
+    if (!panel) return false;
+    const available = Math.max(0, Number(this.session()?.deposit?.remaining_for_consumption) || 0);
+    const computed = itemTotal != null ? Math.round((itemTotal - available) * 100) / 100 : 0;
+    // The backend knows the exact shortfall (it also covers what is already consumed): prefer it.
+    const reported = this.reportedShortfall(error);
+    const shortfall = reported ?? computed;
+    this.retryAfterRecharge = retry;
+    this.toast.warning(
+      `${this.errorText(error, 'El consumo supera el anticipo recibido.')} Recarga el anticipo y el ítem se agregará de nuevo.`,
+    );
+    panel.openRecharge(shortfall > 0 ? shortfall : null);
+    return true;
+  }
+
+  /** The recharge was saved: resume the item that was refused, once. */
+  onDepositRecharged(): void {
+    const retry = this.retryAfterRecharge;
+    this.retryAfterRecharge = null;
+    retry?.();
+  }
+
+  /** The recharge dialog closed without saving: forget the pending item. */
+  onRechargeClosed(): void {
+    this.retryAfterRecharge = null;
+  }
+
+  addItem(retrying = false): void {
     const current = this.session();
     const productId = this.addProductId();
     if (!current || !productId) return;
@@ -840,28 +948,62 @@ export class ServiceSessionPageComponent {
     }
     const quantity = Math.max(1, Number(this.addQuantity() || 1));
     const price = this.addPriceEdited() && this.addUnitPrice() != null ? Number(this.addUnitPrice()) : undefined;
-    this.addingItem.set(true);
-    this.api
-      .addItem(current.id, {
+    this.sendAddItem(
+      current.id,
+      {
         product_id: productId,
         product_variant_id: this.addVariantId() ?? undefined,
         quantity,
         unit_price: price,
-      })
+      },
+      price ?? this.addUnitPrice() ?? 0,
+      retrying,
+    );
+  }
+
+  /**
+   * Sends one captured payload. The recharge retry resends exactly this payload, never the form as
+   * it is when the modal closes: the cashier may have changed it meanwhile (that form is then left
+   * untouched on success).
+   */
+  private sendAddItem(
+    sessionId: number,
+    payload: { product_id: number; product_variant_id?: number; quantity: number; unit_price?: number },
+    unitForShortfall: number,
+    retrying: boolean,
+  ): void {
+    const formMatches = () =>
+      this.addProductId() === payload.product_id &&
+      (this.addVariantId() ?? undefined) === payload.product_variant_id &&
+      Math.max(1, Number(this.addQuantity() || 1)) === payload.quantity;
+    this.addingItem.set(true);
+    this.api
+      .addItem(sessionId, payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
           this.addingItem.set(false);
-          this.addProductId.set(null);
-          this.addVariantId.set(null);
-          this.addQuantity.set(1);
-          this.addUnitPrice.set(null);
-          this.addPriceEdited.set(false);
+          if (!retrying || formMatches()) {
+            this.addProductId.set(null);
+            this.addVariantId.set(null);
+            this.addQuantity.set(1);
+            this.addUnitPrice.set(null);
+            this.addPriceEdited.set(false);
+          }
           this.toast.success('Ítem agregado a la cuenta de la estación.');
           this.refreshSession();
         },
         error: (error: unknown) => {
           this.addingItem.set(false);
+          if (!retrying && this.isDepositExhausted(error)) {
+            const snapshot = { ...payload };
+            if (
+              this.promptRecharge(error, unitForShortfall * payload.quantity, () =>
+                this.sendAddItem(sessionId, snapshot, unitForShortfall, true),
+              )
+            )
+              return;
+          }
           this.toast.error(this.errorText(error, 'No fue posible agregar el ítem a la cuenta.'));
         },
       });
@@ -872,7 +1014,7 @@ export class ServiceSessionPageComponent {
    * all-or-nothing call (same endpoint the walk-in uses). Catalog price; the note
    * of each line travels with it. The modal stays open on error so nothing is lost.
    */
-  onModalAddItems(items: TableSessionAddItem[]): void {
+  onModalAddItems(items: TableSessionAddItem[], retrying = false): void {
     const current = this.session();
     if (!current || !items.length || this.addingItem()) return;
     this.addingItem.set(true);
@@ -896,9 +1038,20 @@ export class ServiceSessionPageComponent {
         },
         error: (error: unknown) => {
           this.addingItem.set(false);
+          if (!retrying && this.isDepositExhausted(error)) {
+            // The products modal stays open; the retry sends the same lines once the deposit is recharged.
+            if (this.promptRecharge(error, null, () => this.onModalAddItems(items, true))) return;
+          }
           this.toast.error(this.errorText(error, 'No fue posible agregar los ítems a la cuenta.'));
         },
       });
+  }
+
+  /** QUI-1192: «Entregar» returns the whole attention; apply it only if it is still this one. */
+  onItemsSessionChanged(full: unknown): void {
+    const detail = full as SessionDetail | null;
+    if (detail && detail.id === this.sessionId()) this.applySession(detail);
+    else this.refreshSession();
   }
 
   removeItem(itemId: number): void {

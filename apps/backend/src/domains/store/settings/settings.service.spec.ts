@@ -70,8 +70,13 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
         })),
       },
       default_templates: { findFirst: jest.fn() },
+      // The JSON is written under the row lock, inside a transaction.
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn(function (this: unknown, fn: (tx: unknown) => unknown) {
+        return fn(this);
+      }),
       stores: { findUnique: jest.fn(), update: jest.fn() },
-    } as MockStorePrismaService;
+    } as unknown as MockStorePrismaService;
 
     sessionsService = { countOpenSessions: jest.fn() };
     auditService = { logUpdate: jest.fn().mockResolvedValue(undefined) };
@@ -110,6 +115,97 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
       expect(prisma.store_settings.upsert).not.toHaveBeenCalled();
     });
 
+    // QUI-1196: the notification flows screen writes single keys of
+    // `notifications` under the same row lock. A settings PATCH read before
+    // that save must not put the old values back.
+    describe('notifications y la pantalla de flujos (QUI-1196)', () => {
+      const stale = { store_id: STORE_ID, settings: { notifications: { low_stock_alerts: true, ap_due_soon_days: 3 } } };
+      const fresh = { store_id: STORE_ID, settings: { notifications: { low_stock_alerts: false, ap_due_soon_days: 7 } } };
+
+      it('mezcla clave por clave sobre la fila bloqueada y releída', async () => {
+        prisma.store_settings.findUnique.mockResolvedValueOnce(stale).mockResolvedValue(fresh);
+        await service.updateSettings({ notifications: { sound_id: null } });
+
+        expect(prisma.$queryRaw).toHaveBeenCalled();
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        expect(persisted.notifications).toMatchObject({
+          low_stock_alerts: false,
+          ap_due_soon_days: 7,
+          sound_id: null,
+        });
+      });
+
+      it('un PATCH sin notifications no devuelve la sección a su copia vieja', async () => {
+        sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+        prisma.store_settings.findUnique.mockResolvedValueOnce(stale).mockResolvedValue(fresh);
+        await service.updateSettings(disablePayload);
+
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        expect(persisted.notifications).toMatchObject({ low_stock_alerts: false, ap_due_soon_days: 7 });
+        expect(persisted.pos.cash_register.enabled).toBe(false);
+      });
+
+      // The flows screen also writes `inventory.low_stock_threshold` and
+      // `hospitality.guest_email_*` under the lock (r11 H2).
+      const staleSections = {
+        store_id: STORE_ID,
+        settings: {
+          inventory: { low_stock_threshold: 10, costing_method: 'cpp' },
+          hospitality: { guest_email_pre_arrival: true, guest_email_pre_arrival_hours: 48, rnt_number: 'A' },
+        },
+      };
+      const freshSections = {
+        store_id: STORE_ID,
+        settings: {
+          inventory: { low_stock_threshold: 3, costing_method: 'cpp' },
+          hospitality: { guest_email_pre_arrival: false, guest_email_pre_arrival_hours: 24, rnt_number: 'A' },
+        },
+      };
+
+      it('una sección enviada sin las claves de los flujos conserva las guardadas desde la pantalla de avisos', async () => {
+        prisma.store_settings.findUnique.mockResolvedValueOnce(staleSections).mockResolvedValue(freshSections);
+        await service.updateSettings({
+          inventory: { low_stock_threshold: 10, costing_method: 'fifo' },
+          hospitality: { guest_email_pre_arrival: true, guest_email_pre_arrival_hours: 48, rnt_number: 'B' },
+        } as any);
+
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        // What the PATCH sends explicitly wins, also for the flow keys.
+        expect(persisted.inventory).toMatchObject({ low_stock_threshold: 10, costing_method: 'fifo' });
+        expect(persisted.hospitality).toMatchObject({
+          guest_email_pre_arrival: true,
+          guest_email_pre_arrival_hours: 48,
+          rnt_number: 'B',
+        });
+      });
+
+      it('una sección vieja que no trae las claves de los flujos no las devuelve a su valor anterior', async () => {
+        prisma.store_settings.findUnique.mockResolvedValueOnce(staleSections).mockResolvedValue(freshSections);
+        await service.updateSettings({
+          inventory: { costing_method: 'fifo' },
+          hospitality: { rnt_number: 'B' },
+        } as any);
+
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        expect(persisted.inventory).toMatchObject({ low_stock_threshold: 3, costing_method: 'fifo' });
+        expect(persisted.hospitality).toMatchObject({
+          guest_email_pre_arrival: false,
+          guest_email_pre_arrival_hours: 24,
+          rnt_number: 'B',
+        });
+      });
+
+      it('un PATCH sin esas secciones conserva lo guardado desde la pantalla de avisos', async () => {
+        sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+        prisma.store_settings.findUnique.mockResolvedValueOnce(staleSections).mockResolvedValue(freshSections);
+        await service.updateSettings(disablePayload);
+
+        const persisted = (prisma.store_settings.upsert as jest.Mock).mock.calls[0][0].update.settings;
+        expect(persisted.inventory.low_stock_threshold).toBe(3);
+        expect(persisted.hospitality).toMatchObject({ guest_email_pre_arrival: false, guest_email_pre_arrival_hours: 24 });
+      });
+    });
+
     it('permite el apagado cuando no hay sesiones abiertas', async () => {
       sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
 
@@ -129,6 +225,52 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
 
       expect(sessionsService.countOpenSessions).not.toHaveBeenCalled();
       expect(prisma.store_settings.upsert).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // QUI-1196: el gate de avisos cachea el sonido por defecto y los
+  // interruptores enlazados; cada guardado avisa para que suelte su copia.
+  describe('aviso de ajustes guardados (QUI-1196)', () => {
+    const withEmitter = () => {
+      const emit = jest.fn();
+      const emitting = new SettingsService(
+        prisma as unknown as StorePrismaService,
+        {} as any,
+        {} as any,
+        {} as any,
+        {} as any,
+        auditService as any,
+        {} as any,
+        {} as any,
+        sessionsService as unknown as SessionsService,
+        { invalidateStore: jest.fn() } as any,
+        { emit, emitAsync: jest.fn() } as any,
+      );
+      return { emitting, emit };
+    };
+
+    it('updateSettings emite store_settings.updated con la tienda tras persistir', async () => {
+      const { emitting, emit } = withEmitter();
+      await emitting.updateSettings({ inventory: { low_stock_threshold: 5 } });
+      expect(emit).toHaveBeenCalledWith('store_settings.updated', { store_id: STORE_ID });
+    });
+
+    it('resetToDefault y applyTemplate también lo emiten; un guardado rechazado no', async () => {
+      sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+      const { emitting, emit } = withEmitter();
+      jest.spyOn(emitting, 'getSettings').mockResolvedValue({} as any);
+      await emitting.resetToDefault();
+      prisma.default_templates.findFirst.mockResolvedValue({
+        template_name: 'retail',
+        template_data: {},
+      });
+      await emitting.applyTemplate('retail');
+      expect(emit).toHaveBeenCalledTimes(2);
+
+      emit.mockClear();
+      sessionsService.countOpenSessions.mockResolvedValue(OPEN_SESSIONS);
+      await expect(emitting.updateSettings({ pos: { cash_register: { enabled: false } } })).rejects.toBeDefined();
+      expect(emit).not.toHaveBeenCalled();
     });
   });
 
@@ -711,6 +853,51 @@ describe('SettingsService — guard de transición de caja (QUI-560)', () => {
     );
   });
 
+  /**
+   * QUI-1198 P6: `crm.email_replies_to_inbox` decide si las respuestas de los
+   * clientes llegan a la Bandeja. Apagado por defecto; el saneador debe dejar
+   * pasar la sección o el interruptor respondería 200 sin moverse.
+   */
+  describe('updateSettings — respuestas de correo a la Bandeja (crm)', () => {
+    let stored: any;
+
+    beforeEach(() => {
+      sessionsService.countOpenSessions.mockResolvedValue(NO_OPEN_SESSIONS);
+      jest
+        .spyOn(RequestContextService, 'getRoles')
+        .mockReturnValue(['owner'] as any);
+      stored = { ...STORED_WITH_CASH_REGISTER_ON };
+      prisma.store_settings.findUnique.mockImplementation(async () => ({
+        store_id: STORE_ID,
+        settings: stored,
+      }));
+      prisma.store_settings.upsert.mockImplementation(
+        async ({ update }: any) => {
+          stored = update?.settings ?? stored;
+          return { store_id: STORE_ID, settings: stored };
+        },
+      );
+    });
+
+    it('una tienda sin bloque crm lo lee apagado', async () => {
+      const settings: any = await service.updateSettings({
+        inventory: { low_stock_threshold: 5 },
+      });
+      expect(settings.crm).toEqual({ email_replies_to_inbox: false });
+    });
+
+    it('se enciende y se apaga; un PATCH que no lo menciona lo conserva', async () => {
+      await service.updateSettings({ crm: { email_replies_to_inbox: true } });
+      expect(stored.crm).toEqual({ email_replies_to_inbox: true });
+
+      await service.updateSettings({ inventory: { low_stock_threshold: 5 } });
+      expect(stored.crm).toEqual({ email_replies_to_inbox: true });
+
+      await service.updateSettings({ crm: { email_replies_to_inbox: false } });
+      expect(stored.crm).toEqual({ email_replies_to_inbox: false });
+    });
+  });
+
   // ------------------- QUI-1005: adiciones en la tienda en línea (product_options)
 
   /**
@@ -875,6 +1062,11 @@ describe('SettingsService.getFiscalData — herencia fiscal tienda ← organizac
         upsert: jest.fn().mockResolvedValue({}),
       },
       default_templates: { findFirst: jest.fn() },
+      // The JSON is written under the row lock, inside a transaction.
+      $queryRaw: jest.fn().mockResolvedValue([]),
+      $transaction: jest.fn(function (this: unknown, fn: (tx: unknown) => unknown) {
+        return fn(this);
+      }),
       stores: { findUnique: jest.fn(), update: jest.fn() },
       withoutScope: () => ({
         stores: {

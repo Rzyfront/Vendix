@@ -1,0 +1,337 @@
+<div class="flex flex-col gap-3">
+  <app-notification-flow-finder-bar
+    [(criteria)]="criteria"
+    [showInactive]="showInactiveModules()"
+    (showInactiveChange)="setShowInactiveModules($event)"
+    [audience]="audience()"
+    [modules]="moduleOptions()"
+    [attentionCount]="attentionCount()"
+    [resultCount]="resultCount()"
+    [totalCount]="screenFlows().length"
+    (expandAll)="expandAll()"
+    (collapseAll)="collapseAll()"
+  />
+
+  @if (!canEdit()) {
+    <app-alert-banner variant="info" icon="info" heading="Solo lectura">
+      Puedes ver cómo están configurados los avisos, pero cambiarlos requiere el permiso de editar la configuración de la
+      tienda.
+    </app-alert-banner>
+  }
+
+  @if (stale()) {
+    <app-alert-banner variant="warning" icon="alert-triangle" heading="Puede que veas datos desactualizados">
+      No se pudo volver a leer la configuración después del último cambio. «Guardar Cambios» queda en espera hasta que
+      vuelvas a cargarla.
+      <app-button bannerActions variant="outline" size="sm" (clicked)="load()">
+        <app-icon name="rotate-ccw" [size]="14" slot="icon" />
+        Volver a cargar
+      </app-button>
+    </app-alert-banner>
+  }
+
+  @if (loading()) {
+    <div class="flex h-40 items-center justify-center text-text-secondary" aria-live="polite">
+      <app-icon name="loader-2" [size]="22" [spin]="true" />
+      <span class="sr-only">Cargando avisos</span>
+    </div>
+  } @else if (loadError()) {
+    <app-empty-state
+      mode="error"
+      icon="alert-triangle"
+      title="No se pudieron cargar los avisos"
+      [description]="loadError()"
+      [showActionButton]="false"
+      (retry)="load()"
+    />
+  } @else if (groups().length === 0) {
+    @if (hasCriteria()) {
+      <app-empty-state
+        mode="filtered"
+        icon="search"
+        title="Sin resultados"
+        description="Ningún aviso coincide con la búsqueda o los filtros."
+        [showActionButton]="false"
+        (clearFilters)="clearCriteria()"
+      />
+    } @else {
+      <app-empty-state
+        icon="bell-off"
+        [title]="showInactiveModules() ? 'No hay avisos en esta sección' : 'No hay avisos para los módulos activos'"
+        [description]="
+          showInactiveModules() ? null : 'Enciende «Mostrar también módulos no activos» para verlos.'
+        "
+        [showActionButton]="false"
+      />
+    }
+  }
+
+  @if (!loading() && !loadError()) {
+    @for (group of groups(); track group.key) {
+      <section class="rounded-xl border border-border" [attr.aria-label]="group.label">
+        <!-- Group header: the heading holds the button (a heading inside a button is not valid) -->
+        <h3 class="m-0">
+          <button
+            type="button"
+            class="flex w-full items-center gap-2 rounded-xl bg-surface-secondary px-3 py-2.5 text-left md:px-4"
+            [attr.aria-expanded]="isGroupOpen(group.key)"
+            [attr.aria-controls]="isGroupOpen(group.key) ? 'flow-group-' + audience() + '-' + group.key : null"
+            (click)="toggleGroup(group.key)"
+          >
+            <app-icon
+              [name]="isGroupOpen(group.key) ? 'chevron-down' : 'chevron-right'"
+              [size]="14"
+              class="text-text-secondary"
+            />
+            <span class="text-xs font-semibold uppercase tracking-wider text-text-secondary">
+              {{ group.label }}
+            </span>
+            <span class="text-xs font-normal text-text-secondary">· {{ counter(group) }}</span>
+            @if (group.inactive) {
+              <app-badge variant="neutral" size="xs" badgeStyle="outline">Módulo no activo</app-badge>
+            }
+          </button>
+        </h3>
+
+        @if (isGroupOpen(group.key)) {
+          <div [id]="'flow-group-' + audience() + '-' + group.key">
+            <!-- Group actions: only those that change some flow of the group -->
+            @if (canEdit() && !group.inactive && bulkActionOptions(group.key).length) {
+              <div class="flex flex-wrap items-end gap-2 border-b border-border px-3 py-2 md:px-4">
+                <div class="w-full sm:w-64">
+                  <label class="sr-only" [for]="'bulk-action-' + audience() + '-' + group.key">Acción para todo el grupo</label>
+                  <app-selector
+                    size="sm"
+                    [id]="'bulk-action-' + audience() + '-' + group.key"
+                    placeholder="Acción para todo el grupo"
+                    [options]="bulkActionOptions(group.key)"
+                    [value]="bulkDraft(group.key).action || null"
+                    [disabled]="busyGroup() === group.key"
+                    (valueChange)="setBulkAction(group.key, $event)"
+                  />
+                </div>
+                @if (bulkDraft(group.key).action === 'sound') {
+                  <div class="w-full sm:w-56">
+                    <label class="sr-only" [for]="'bulk-sound-' + audience() + '-' + group.key">Sonido para el grupo</label>
+                    <app-selector
+                      size="sm"
+                      [id]="'bulk-sound-' + audience() + '-' + group.key"
+                      [options]="bulkSoundOptions()"
+                      [value]="bulkDraft(group.key).sound"
+                      [disabled]="busyGroup() === group.key"
+                      (valueChange)="setBulkSound(group.key, $event)"
+                    />
+                  </div>
+                }
+                <app-button
+                  variant="outline"
+                  size="sm"
+                  [disabled]="!bulkDraft(group.key).action || !!busyGroup() || groupHasBusyFlow(group.key) || pageSaving()"
+                  [loading]="busyGroup() === group.key"
+                  (clicked)="askBulk(group)"
+                >
+                  Aplicar
+                </app-button>
+              </div>
+            }
+
+            <!-- Flows -->
+            <ul class="divide-y divide-border">
+              @for (flow of group.flows; track flow.key) {
+                @let marks = searchMarks().get(flow.key)!;
+                @let row = rowViews().get(flow.key)!;
+                @let active = row.active;
+                <li [class.opacity-60]="!active">
+                  <div class="flex items-start gap-3 px-3 py-3 md:px-4">
+                    <button
+                      type="button"
+                      class="flex min-w-0 flex-1 items-start gap-2 text-left disabled:cursor-default"
+                      [disabled]="!active"
+                      [attr.aria-expanded]="active ? isFlowOpen(flow.key) : null"
+                      [attr.aria-controls]="active && isFlowOpen(flow.key) ? 'flow-detail-' + flow.key : null"
+                      (click)="toggleFlow(flow)"
+                    >
+                      <app-icon
+                        [name]="isFlowOpen(flow.key) ? 'chevron-down' : 'chevron-right'"
+                        [size]="14"
+                        class="mt-0.5 shrink-0 text-text-secondary"
+                      />
+                      <span class="flex min-w-0 flex-col gap-0.5">
+                        <span class="text-sm font-medium text-text-primary">
+                          @for (part of marks.name; track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                        </span>
+                        <span class="text-xs text-text-secondary">
+                          @for (part of marks.description; track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                        </span>
+                        @if (marks.keywords.length) {
+                          <span class="flex flex-wrap items-center gap-1 text-xs text-text-secondary">
+                            <span>Coincide con:</span>
+                            @for (hit of marks.keywords; track hit.keyword) {
+                              <span class="rounded-full border border-border px-2 py-0.5">
+                                @for (part of hit.parts; track $index) {@if (part.hit) {<mark class="rounded bg-warning-light text-text-primary">{{ part.text }}</mark>} @else {<span>{{ part.text }}</span>}}
+                              </span>
+                            }
+                          </span>
+                        }
+                      </span>
+                    </button>
+
+                    <!-- Short indicators, beside the name from sm: up -->
+                    <div class="flex shrink-0 items-center gap-1.5 pt-0.5">
+                      <div class="hidden items-center gap-1.5 sm:flex">
+                        <ng-container *ngTemplateOutlet="indicators; context: { $implicit: flow, row: row, groupInactive: group.inactive }" />
+                      </div>
+                      <app-toggle
+                        [checked]="flow.enabled"
+                        [disabled]="!canEdit() || !active || (!!flow.lock && flow.enabled) || row.busy"
+                        [ariaLabel]="(flow.enabled ? 'Desactivar ' : 'Activar ') + flow.name"
+                        (changed)="setEnabled(flow, $event)"
+                      />
+                    </div>
+                  </div>
+                  <!-- Below sm the indicators go under the name, so the name keeps the width. -->
+                  <div class="flex flex-wrap items-center gap-1.5 px-3 pb-3 pl-8 sm:hidden">
+                    <ng-container *ngTemplateOutlet="indicators; context: { $implicit: flow, row: row, groupInactive: group.inactive }" />
+                  </div>
+
+                  @if (active && isFlowOpen(flow.key)) {
+                    <div [id]="'flow-detail-' + flow.key">
+                      <app-notification-flow-detail
+                        [flow]="flow"
+                        [busy]="row.busy"
+                        [readOnly]="!canEdit()"
+                        [testing]="isTesting(flow)"
+                        [whatsappConnected]="view()?.whatsapp_connected ?? false"
+                        [sounds]="sounds()"
+                        [defaultSoundId]="defaultSoundId()"
+                        [soundVolume]="soundVolume()"
+                        [soundsMuted]="soundsMuted()"
+                        [emailTemplates]="emailTemplates()"
+                        [whatsappTemplates]="whatsappTemplates()"
+                        [roles]="roles()"
+                        [emailTemplatesFailed]="choiceFailed('email')"
+                        [whatsappTemplatesFailed]="choiceFailed('whatsapp')"
+                        [emailTemplatesLoaded]="choiceLoaded('email')"
+                        [whatsappTemplatesLoaded]="choiceLoaded('whatsapp')"
+                        [rolesFailed]="choiceFailed('roles')"
+                        [forbiddenLists]="forbiddenLists()"
+                        [draft]="flowDraft(flow.key)"
+                        (draftChange)="setFlowDraft(flow.key, $event)"
+                        (retryChoices)="retryChoices()"
+                        (patch)="save(flow, $event)"
+                        (test)="sendTest(flow, $event)"
+                        (assignVariables)="assignWhatsappVariables(flow, $event)"
+                      />
+                    </div>
+                  }
+                </li>
+              }
+            </ul>
+          </div>
+        }
+      </section>
+    }
+  }
+</div>
+
+@if (pendingBulk(); as pending) {
+  <app-confirmation-modal
+    title="Aplicar al grupo"
+    [message]="pending.message"
+    confirmText="Aplicar"
+    [confirmVariant]="pending.danger ? 'danger' : 'primary'"
+    [isOpen]="true"
+    (isOpenChange)="!$event && pendingBulk.set(null)"
+    (confirm)="applyBulk(pending)"
+  />
+}
+
+<!-- Badges and channel indicators of one row (beside the name from sm: up, under it below). -->
+<ng-template #indicators let-flow let-row="row" let-groupInactive="groupInactive">
+  <!-- A row whose own module is off inside an active group: say why it is grey and locked. -->
+  @if (!row.active && !groupInactive) {
+    <app-tooltip content="Activa el módulo para configurarlo" position="top" color="default">
+      <span tabindex="0" class="inline-flex rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-primary">
+        <app-badge variant="neutral" size="xs">Módulo no activo</app-badge>
+        <span class="sr-only">: Activa el módulo para configurarlo</span>
+      </span>
+    </app-tooltip>
+  }
+  @if (row.unsaved) {
+    <app-tooltip content="Tienes cambios sin guardar en este aviso" position="top" color="warning">
+      <app-badge variant="warning" size="xs">Sin guardar</app-badge>
+    </app-tooltip>
+  }
+  @if (flow.needs_attention) {
+    <app-tooltip [content]="row.attention_tooltip" position="top" color="warning">
+      <span tabindex="0" class="inline-flex rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-warning">
+        <app-badge variant="warning" size="xs">
+          <app-icon name="alert-triangle" [size]="11" />
+          Requiere atención
+        </app-badge>
+        <span class="sr-only">: {{ row.attention_tooltip }}</span>
+      </span>
+    </app-tooltip>
+  }
+  <!-- One keyboard stop per row: the summary reads every channel and shows as a tooltip
+       on focus; each icon keeps its own tooltip on hover. -->
+  <app-tooltip
+    [content]="row.channels_summary"
+    position="top"
+    color="default"
+    [visible]="focusedChannels() === flow.key"
+  >
+  <div
+    tabindex="0"
+    role="img"
+    [attr.aria-label]="row.channels_summary"
+    class="flex items-center gap-1.5 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+    (focus)="focusedChannels.set(flow.key)"
+    (blur)="focusedChannels.set(null)"
+  >
+    @if (flow.channels.in_app) {
+      <app-tooltip [content]="row.in_app_tooltip" position="top" color="default">
+        <span
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+          [class]="row.in_app_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
+        >
+          <app-icon [name]="row.bell_icon" [size]="13" />
+        </span>
+      </app-tooltip>
+    }
+    @if (flow.channels.email) {
+      <app-tooltip [content]="row.email_tooltip" position="top" color="default">
+        <span
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+          [class]="row.email_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
+        >
+          <app-icon name="mail" [size]="13" />
+        </span>
+      </app-tooltip>
+    }
+    @if (flow.channels.whatsapp) {
+      <app-tooltip [content]="row.whatsapp_tooltip" position="top" color="default">
+        <span
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md"
+          [class]="row.whatsapp_on ? 'bg-primary-50 text-primary' : 'text-text-secondary opacity-40'"
+        >
+          <app-icon name="message-circle" [size]="13" />
+        </span>
+      </app-tooltip>
+    }
+    @if (flow.lock) {
+      <app-tooltip [content]="flow.lock.reason" position="left" color="default">
+        <span
+          aria-hidden="true"
+          class="inline-flex h-6 w-6 items-center justify-center rounded-md text-text-secondary"
+        >
+          <app-icon name="lock" [size]="13" />
+        </span>
+      </app-tooltip>
+    }
+  </div>
+  </app-tooltip>
+</ng-template>

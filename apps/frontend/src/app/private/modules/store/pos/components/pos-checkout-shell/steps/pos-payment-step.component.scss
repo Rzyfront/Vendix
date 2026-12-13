@@ -127,3 +127,41 @@
   gap: 12px;
   margin-top: 8px;
 }
+
+/* Abono confirmation dialog. */
+.partial-text {
+  margin: 0 0 12px;
+  color: var(--color-text-primary);
+}
+.partial-figures {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  div {
+    display: grid;
+    gap: 2px;
+    padding: 10px;
+    text-align: center;
+    border: 1px solid var(--color-border);
+    border-radius: 10px;
+    font-size: 12px;
+    color: var(--color-text-muted);
+  }
+  b {
+    font-size: 16px;
+    color: var(--color-text-primary);
+    white-space: nowrap;
+  }
+  .is-paid {
+    color: var(--color-primary);
+  }
+  .is-balance {
+    color: var(--color-warning);
+  }
+}
+.partial-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}

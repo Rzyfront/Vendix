@@ -1,0 +1,316 @@
+import { Readable } from 'node:stream';
+import { NOTICE_RAW_MAX_BYTES, PaymentNoticeReceiverService, normalizeForwarder } from './payment-notice-receiver.service';
+import type { PaymentNoticeDelivery } from './payment-notice.types';
+import { readFixture } from './__tests__/fixtures';
+
+const LOCAL = 'pagos-00112233445566778899aabbccddeeff';
+const DOMAIN = 'recepcion.vendix.online';
+const BANK_FROM = 'Alertas y Notificaciones <alertasynotificaciones@notificacionesbancolombia.com>';
+const RECEIVED = new Date('2026-12-08T19:33:00.000Z');
+
+interface Opts {
+  settings?: any | null;
+  seenSes?: boolean;
+  seenHash?: boolean;
+  createError?: unknown;
+  verify?: any;
+}
+
+function build(opts: Opts = {}) {
+  const settings =
+    opts.settings === undefined
+      ? { id: 5, store_id: 3, enabled: true, notices_email_enabled: true, authorized_forwarder_email: 'owner@gmail.com' }
+      : opts.settings;
+  const created: any[] = [];
+  const unscoped: any = {
+    payment_assistant_settings: { findFirst: jest.fn(async () => settings) },
+    stores: { findFirst: jest.fn(async () => ({ organization_id: 2 })) },
+  };
+  const scoped: any = {
+    withoutScope: () => unscoped,
+    bank_payment_notices: {
+      findFirst: jest.fn(async ({ where }: any) => {
+        if (where.ses_message_id) return opts.seenSes ? { id: 1 } : null;
+        return opts.seenHash ? { id: 2 } : null;
+      }),
+      create: jest.fn(async ({ data }: any) => {
+        if (opts.createError) throw opts.createError;
+        created.push(data);
+        return { id: 50 };
+      }),
+    },
+    payment_assistant_settings: { updateMany: jest.fn(async () => ({ count: 1 })) },
+  };
+  const encryption: any = { encrypt: jest.fn(() => 'cipher-only') };
+  const verifier: any = {
+    verify:
+      opts.verify ??
+      jest.fn(async () => ({ method: 'dkim', verified: true, signing_domain: 'notificacionesbancolombia.com', reason: 'ok' })),
+  };
+  const service = new PaymentNoticeReceiverService(scoped, encryption, verifier);
+  return { service, scoped, unscoped, created, encryption, verifier };
+}
+
+function delivery(raw: Buffer | (() => Promise<Readable>), over: Partial<PaymentNoticeDelivery> = {}): PaymentNoticeDelivery {
+  return {
+    recipient: `${LOCAL}@${DOMAIN}`,
+    ses_message_id: 'ses-1',
+    from_header: BANK_FROM,
+    envelope_sender: 'owner+caf_=target@gmail.com',
+    spf_status: 'PASS',
+    received_at: RECEIVED,
+    raw_bucket: 'bucket',
+    raw_key: 'raw/ses-1',
+    facts: { virus_status: 'PASS', spam_status: 'PASS', gmail_authenticated: false },
+    openRaw: typeof raw === 'function' ? raw : jest.fn(async () => Readable.from([raw])),
+    ...over,
+  };
+}
+
+const bankMail = () => readFixture('bancolombia-a-text.eml');
+
+describe('normalizeForwarder', () => {
+  it('lowercases and drops the +tag', () => {
+    expect(normalizeForwarder('Owner+caf_=target@Gmail.com')).toBe('owner@gmail.com');
+    expect(normalizeForwarder('Owner <OWNER@gmail.com>')).toBe('owner@gmail.com');
+    expect(normalizeForwarder(null)).toBeNull();
+    expect(normalizeForwarder('not an address')).toBeNull();
+  });
+});
+
+describe('PaymentNoticeReceiverService', () => {
+  it('ignores an address that is not a pagos- alias or whose mailbox is unknown', async () => {
+    const h = build({ settings: null });
+    expect(await h.service.receive(delivery(bankMail()))).toEqual({ status: 'ignored' });
+    expect(await h.service.receive(delivery(bankMail(), { recipient: `flujos-00112233445566778899aabbccddeeff@${DOMAIN}` }))).toEqual({ status: 'ignored' });
+    expect(h.created).toHaveLength(0);
+    expect(h.scoped.bank_payment_notices.create).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['assistant off', { enabled: false, notices_email_enabled: true }],
+    ['notices email off', { enabled: true, notices_email_enabled: false }],
+  ])('ignores and stores nothing when %s', async (_n, flags) => {
+    const h = build({ settings: { id: 5, store_id: 3, authorized_forwarder_email: null, ...flags } });
+    const d = delivery(bankMail());
+    expect(await h.service.receive(d)).toEqual({ status: 'ignored' });
+    expect(d.openRaw).not.toHaveBeenCalled();
+    expect(h.scoped.bank_payment_notices.create).not.toHaveBeenCalled();
+    expect(h.scoped.payment_assistant_settings.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('looks the mailbox up by local part and domain', async () => {
+    const h = build();
+    await h.service.receive(delivery(bankMail()));
+    expect(h.unscoped.payment_assistant_settings.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { mailbox_local_part: LOCAL, mailbox_domain: DOMAIN } }),
+    );
+  });
+
+  it('discards a mail that is not from a supported bank without reading or keeping its content', async () => {
+    const h = build();
+    const d = delivery(readFixture('not-a-bank.eml'), { from_header: 'Tienda <ventas@tienda-ejemplo.co>' });
+    expect(await h.service.receive(d)).toEqual({ status: 'discarded' });
+    expect(d.openRaw).not.toHaveBeenCalled();
+    expect(h.verifier.verify).not.toHaveBeenCalled();
+    expect(h.created).toHaveLength(1);
+    expect(h.created[0]).toMatchObject({
+      store_id: 3, status: 'discarded', status_reason: 'not_bank_sender', parse_status: 'none',
+      bank: null, amount: null, occurred_at: null, destination_account_last4: null, payer_name: null,
+      reference: null, raw_bucket: null, raw_key: null, raw_expires_at: null, signature_verified: false,
+      ses_message_id: 'ses-1', received_at: RECEIVED,
+    });
+    expect(JSON.stringify(h.created[0])).not.toMatch(/tienda-ejemplo|Oferta|transferencia|JUAN/i);
+  });
+
+  it('does not treat a lookalike domain as a bank', async () => {
+    const h = build();
+    const d = delivery(bankMail(), { from_header: 'X <a@notificacionesbancolombia.com.evil.example>' });
+    expect(await h.service.receive(d)).toEqual({ status: 'discarded' });
+    expect(h.created[0].status_reason).toBe('not_bank_sender');
+  });
+
+  it('discards virus and spam verdicts with no content', async () => {
+    const virus = build();
+    await virus.service.receive(delivery(bankMail(), { facts: { virus_status: 'FAIL', spam_status: 'PASS', gmail_authenticated: false } }));
+    expect(virus.created[0]).toMatchObject({ status: 'discarded', status_reason: 'virus', raw_key: null, amount: null });
+    const unknown = build();
+    await unknown.service.receive(delivery(bankMail(), { facts: { virus_status: 'UNKNOWN', spam_status: 'PASS', gmail_authenticated: false } }));
+    expect(unknown.created[0].status_reason).toBe('virus');
+    const spam = build();
+    const d = delivery(bankMail(), { facts: { virus_status: 'PASS', spam_status: 'FAIL', gmail_authenticated: false } });
+    await spam.service.receive(d);
+    expect(spam.created[0]).toMatchObject({ status: 'discarded', status_reason: 'spam', raw_key: null });
+    expect(d.openRaw).not.toHaveBeenCalled();
+  });
+
+  it('discards a raw mail over the hard cap without keeping content', async () => {
+    const h = build();
+    const big = Buffer.concat([bankMail(), Buffer.alloc(NOTICE_RAW_MAX_BYTES, 65)]);
+    expect(await h.service.receive(delivery(big))).toEqual({ status: 'discarded' });
+    expect(h.created[0]).toMatchObject({ status: 'discarded', status_reason: 'too_large', raw_key: null, amount: null });
+    expect(h.verifier.verify).not.toHaveBeenCalled();
+  });
+
+  it('stores a trusted parsed notice as unassigned with amount, last4 and payer', async () => {
+    const h = build();
+    expect(await h.service.receive(delivery(bankMail()))).toEqual({ status: 'accepted', notice_id: 50, kind: 'notice' });
+    expect(h.verifier.verify).toHaveBeenCalledWith(expect.any(Buffer), { allowed_domains: ['notificacionesbancolombia.com'] });
+    expect(h.created[0]).toMatchObject({
+      store_id: 3, status: 'unassigned', bank: 'bancolombia', amount: 150000, currency: 'COP',
+      occurred_at: new Date('2026-12-08T19:32:00.000Z'), destination_account_last4: '1234', payer_name: 'JUAN PEREZ GOMEZ',
+      parse_status: 'template', signature_method: 'dkim', signature_verified: true,
+      signing_domain: 'notificacionesbancolombia.com', forwarder_authorized: true, status_reason: null,
+      ses_message_id: 'ses-1', raw_bucket: 'bucket', raw_key: 'raw/ses-1', received_at: RECEIVED,
+      raw_expires_at: new Date(RECEIVED.getTime() + 30 * 86_400_000),
+    });
+    expect(h.created[0].content_hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(h.scoped.payment_assistant_settings.updateMany).toHaveBeenCalledWith({
+      where: { id: 5, store_id: 3 }, data: { last_notice_at: expect.any(Date) },
+    });
+  });
+
+  it('reads the HTML-only variant', async () => {
+    const h = build();
+    await h.service.receive(delivery(readFixture('bancolombia-b-html-only.eml')));
+    expect(h.created[0]).toMatchObject({ status: 'unassigned', amount: 150000, parse_status: 'template', payer_name: 'JUAN PEREZ' });
+  });
+
+  it('D18: reads the HTML part when the text part is a stub (multipart, quoted-printable, table layout)', async () => {
+    const h = build();
+    await h.service.receive(delivery(readFixture('bancolombia-d-multipart-stub.eml')));
+    expect(h.created[0]).toMatchObject({
+      status: 'unassigned', parse_status: 'template', amount: 1234567.89,
+      occurred_at: new Date('2026-12-08T19:32:00.000Z'), destination_account_last4: '1234', payer_name: 'ANA RUIZ',
+    });
+  });
+
+  it('D18: a notice without a readable destination account is kept as partial for manual review, with its original', async () => {
+    const h = build();
+    expect(await h.service.receive(delivery(readFixture('bancolombia-e-no-account.eml')))).toMatchObject({ status: 'accepted' });
+    expect(h.created[0]).toMatchObject({
+      status: 'unassigned', parse_status: 'partial', amount: 150000, destination_account_last4: null,
+      raw_bucket: 'bucket', raw_key: 'raw/ses-1', raw_expires_at: new Date(RECEIVED.getTime() + 30 * 86_400_000),
+    });
+  });
+
+  it('marks an unsigned notice as untrusted with reason unsigned', async () => {
+    const verify = jest.fn(async () => ({ method: 'none', verified: false, signing_domain: null, reason: 'no_signature' }));
+    const h = build({ verify });
+    expect(await h.service.receive(delivery(bankMail()))).toMatchObject({ status: 'accepted', kind: 'notice' });
+    expect(h.created[0]).toMatchObject({
+      status: 'untrusted', status_reason: 'unsigned', signature_verified: false, signature_method: 'none',
+      amount: 150000, forwarder_authorized: true,
+    });
+  });
+
+  it('marks a signed notice from an unauthorized forwarder as untrusted', async () => {
+    const h = build();
+    await h.service.receive(delivery(bankMail(), { envelope_sender: 'stranger@gmail.com' }));
+    expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'forwarder_not_authorized', signature_verified: true, forwarder_authorized: false });
+  });
+
+  it('is untrusted when no authorized forwarder is configured', async () => {
+    const h = build({ settings: { id: 5, store_id: 3, enabled: true, notices_email_enabled: true, authorized_forwarder_email: null } });
+    await h.service.receive(delivery(bankMail()));
+    expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'forwarder_not_authorized', forwarder_authorized: false });
+  });
+
+  it('never trusts the unsigned X-Forwarded-For header to authorize the forwarder', async () => {
+    const h = build();
+    const raw = Buffer.concat([Buffer.from('X-Forwarded-For: owner@gmail.com target@recepcion.vendix.online\r\n'), bankMail()]);
+    await h.service.receive(delivery(raw, { envelope_sender: 'bounce@other.example' }));
+    expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'forwarder_not_authorized', forwarder_authorized: false });
+  });
+
+  it('marks the notice untrusted when SES did not pass SPF for the forwarder', async () => {
+    const h = build();
+    await h.service.receive(delivery(bankMail(), { spf_status: 'FAIL' }));
+    expect(h.created[0]).toMatchObject({ status: 'untrusted', status_reason: 'forwarder_not_authorized', forwarder_authorized: false });
+  });
+
+  it('stores an unrecognized format as a hint without amount', async () => {
+    const h = build();
+    await h.service.receive(delivery(readFixture('unknown-format.eml')));
+    expect(h.created[0]).toMatchObject({
+      status: 'unassigned', parse_status: 'unrecognized', amount: null, occurred_at: null,
+      destination_account_last4: null, payer_name: null, reference: null, bank: 'bancolombia',
+    });
+  });
+
+  it('discards bank-domain mail that is not a money movement (marketing) without keeping the original', async () => {
+    const h = build();
+    const unknown = readFixture('unknown-format.eml').toString('utf8');
+    const marketing = Buffer.from(
+      unknown
+        .replace('Message-ID: <fx-u@', 'Message-ID: <fx-mkt@')
+        .replace(/\r?\n\r?\n[\s\S]*$/, '\r\n\r\nConoce nuestras nuevas tarjetas de credito y beneficios exclusivos. Actualiza tus datos en la app.\r\n'),
+    );
+    expect(await h.service.receive(delivery(marketing))).toEqual({ status: 'discarded' });
+    expect(h.created[0]).toMatchObject({ status: 'discarded', status_reason: 'not_payment_notice', parse_status: 'none', amount: null, raw_key: null });
+  });
+
+  it('stores a Gmail forwarding code encrypted on the settings and creates no notice', async () => {
+    const h = build();
+    const raw = Buffer.from(
+      'From: Gmail Team <forwarding-noreply@google.com>\r\nTo: x@y.z\r\nSubject: Confirmacion\r\nMessage-ID: <g1@google.com>\r\nContent-Type: text/plain\r\n\r\nowner@gmail.com has requested to automatically forward mail.\r\nConfirmation code: 123456789\r\n',
+    );
+    const d = delivery(raw, {
+      from_header: 'Gmail Team <forwarding-noreply@google.com>',
+      facts: { virus_status: 'PASS', spam_status: 'PASS', gmail_authenticated: true },
+    });
+    expect(await h.service.receive(d)).toEqual({ status: 'accepted', notice_id: null, kind: 'gmail_code' });
+    expect(h.encryption.encrypt).toHaveBeenCalledWith('123456789');
+    const call = h.scoped.payment_assistant_settings.updateMany.mock.calls[0][0];
+    expect(call.where).toEqual({ id: 5, store_id: 3 });
+    expect(call.data.gmail_code_encrypted).toBe('cipher-only');
+    expect(JSON.stringify(call)).not.toContain('123456789');
+    expect(call.data.gmail_code_expires_at.getTime() - call.data.gmail_code_received_at.getTime()).toBe(24 * 3600 * 1000);
+    expect(h.scoped.bank_payment_notices.create).not.toHaveBeenCalled();
+  });
+
+  it('does not store a code from a Gmail sender that was not authenticated', async () => {
+    const h = build();
+    const d = delivery(Buffer.from('From: x\r\n\r\nforward\r\nConfirmation code: 123456\r\n'), {
+      from_header: 'forwarding-noreply@google.com',
+      facts: { virus_status: 'PASS', spam_status: 'PASS', gmail_authenticated: false },
+    });
+    expect(await h.service.receive(d)).toEqual({ status: 'discarded' });
+    expect(h.encryption.encrypt).not.toHaveBeenCalled();
+    expect(h.created[0].status_reason).toBe('not_bank_sender');
+  });
+
+  it('returns duplicate for a known SES message id without reading the mail', async () => {
+    const h = build({ seenSes: true });
+    const d = delivery(bankMail());
+    expect(await h.service.receive(d)).toEqual({ status: 'duplicate' });
+    expect(d.openRaw).not.toHaveBeenCalled();
+    expect(h.created).toHaveLength(0);
+  });
+
+  it('returns duplicate for the same content under another SES id', async () => {
+    const h = build({ seenHash: true });
+    expect(await h.service.receive(delivery(bankMail()))).toEqual({ status: 'duplicate' });
+    expect(h.created).toHaveLength(0);
+  });
+
+  it('returns duplicate on a unique violation when creating', async () => {
+    const h = build({ createError: Object.assign(new Error('unique'), { code: 'P2002' }) });
+    expect(await h.service.receive(delivery(bankMail()))).toEqual({ status: 'duplicate' });
+  });
+
+  it('rethrows transient failures so the delivery is retried', async () => {
+    const storage = build();
+    await expect(storage.service.receive(delivery(async () => { throw new Error('S3 timeout'); }))).rejects.toThrow();
+    const db = build({ createError: Object.assign(new Error('db down'), { name: 'PrismaClientInitializationError' }) });
+    await expect(db.service.receive(delivery(bankMail()))).rejects.toThrow('db down');
+    const lookup = build();
+    lookup.scoped.bank_payment_notices.findFirst.mockRejectedValueOnce(Object.assign(new Error('conn'), { name: 'PrismaClientKnownRequestError', code: 'P1001' }));
+    await expect(lookup.service.receive(delivery(bankMail()))).rejects.toThrow('conn');
+  });
+
+  it('never throws for an unexpected error that is not transient', async () => {
+    const h = build({ verify: jest.fn(async () => { throw new TypeError('bug'); }) });
+    expect(await h.service.receive(delivery(bankMail()))).toEqual({ status: 'discarded' });
+  });
+});

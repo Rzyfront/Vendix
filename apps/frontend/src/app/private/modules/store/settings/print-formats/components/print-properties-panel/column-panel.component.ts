@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import {
   PrintColumnDefinition,
   PrintFormatDefinition,
+  PrintTokenDefinition,
 } from '../../../../../../../core/models/print-formats.model';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 
@@ -41,7 +42,7 @@ import { IconComponent } from '../../../../../../../shared/components/icon/icon.
               class="w-full px-2 py-1 bg-surface-secondary border border-border rounded text-xs font-mono text-text-primary focus:border-primary-500 focus:outline-none"
             />
             <datalist id="available-tokens">
-              @for (t of tokenSuggestions(); track t.path) {
+              @for (t of availableTokens(); track t.path) {
                 <option [value]="t.path">{{ t.token }}</option>
               }
             </datalist>
@@ -207,13 +208,12 @@ export class PrintColumnPanelComponent {
     return (this.definition().columns ?? []).find((c) => c.id === this.columnId());
   });
 
-  readonly availableTokens = computed(() => {
-    return (this.definition() as any)?.available_tokens ?? [];
-  });
-
-  readonly tokenSuggestions = computed(() => {
-    return this.availableTokens() as Array<{ token: string; path: string }>;
-  });
+  /**
+   * Variables del formato (`detail.available_tokens`). QUI-1199: antes se
+   * leían de `definition.available_tokens`, que no existe, y la lista salía
+   * siempre vacía.
+   */
+  readonly availableTokens = input<PrintTokenDefinition[]>([]);
 
   readonly totalEnabledWidth = computed<number>(() => {
     return (this.definition().columns ?? [])

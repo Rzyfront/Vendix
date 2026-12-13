@@ -60,7 +60,7 @@ import {
 } from './interfaces/fiscal-operations.interface';
 import { FiscalOperationsService } from './services/fiscal-operations.service';
 import { FiscalOperationsHeaderActionsService } from './services/fiscal-operations-header-actions.service';
-import { FiscalFlowDashboardComponent } from './components/fiscal-flow-dashboard.component';
+import { FiscalDashboardComponent } from './components/fiscal-dashboard.component';
 import { FiscalRulesTabComponent } from './components/fiscal-rules-tab.component';
 
 type FiscalTab =
@@ -97,7 +97,7 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
     BadgeComponent,
     ButtonComponent,
     CardComponent,
-    FiscalFlowDashboardComponent,
+    FiscalDashboardComponent,
     FiscalRulesTabComponent,
     FormsModule,
     IconComponent,
@@ -161,9 +161,9 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
       }
 
       @if (activeTab() === 'dashboard') {
-        <!-- Centro Fiscal: pipeline vivo del período + checklist de configuración.
-             El componente hijo carga su propio overview/flow-state/checklist. -->
-        <app-fiscal-flow-dashboard
+        <!-- Centro Fiscal: configuración que falta + próximas obligaciones
+             primero. El hijo carga su propio checklist/overview. -->
+        <app-fiscal-dashboard
           [scope]="fiscalScope"
           [reloadToken]="dashboardReload()"
         />
@@ -1269,7 +1269,7 @@ export class FiscalOperationsComponent {
     effect(() => {
       const tab = this.activeTab();
       untracked(() => {
-        // El dashboard (Centro Fiscal) carga su propio overview/flow-state.
+        // El dashboard (Centro Fiscal) carga su propio overview/checklist.
         if (tab !== 'dashboard') this.loadOverview();
         this.loadTab(tab);
       });

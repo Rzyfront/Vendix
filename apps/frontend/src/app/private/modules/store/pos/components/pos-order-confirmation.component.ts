@@ -31,13 +31,14 @@ import { Store } from '@ngrx/store';
 import * as InvoicingActions from '../../invoicing/state/actions/invoicing.actions';
 import {
   selectDianConfigStatus,
+  selectDianConfigsError,
+  selectDianConfigsErrorStatus,
   selectDianConfigsLoading,
   DianConfigGateStatus,
   DianGateReason,
 } from '../../invoicing/state/selectors/invoicing.selectors';
 import { InvoicingNotConfiguredComponent } from '../../invoicing/components/invoicing-not-configured/invoicing-not-configured.component';
 import { PosFiscalStatusComponent } from './pos-fiscal-status.component';
-import { DirectPrintNoticeComponent } from '../../../../../shared/components/direct-print-guide/direct-print-notice.component';
 import { PosFiscalStatus } from '../services/pos-fiscal.service';
 import { SaveRequirementsModalComponent } from '../../../../../shared/components/save-requirements-modal/save-requirements-modal.component';
 import { SaveRequirement } from '../../../../../shared/components/save-requirements-modal/save-requirements.interface';
@@ -68,6 +69,7 @@ import {
 } from '../../orders/services/store-orders.service';
 import { ShippingAddressModalComponent } from '../../orders/components/shipping-address-modal/shipping-address-modal.component';
 import { cartOptionLines } from '../models/cart.model';
+import { parseApiError } from '../../../../../core/utils/parse-api-error';
 
 @Component({
   selector: 'app-pos-order-confirmation',
@@ -84,7 +86,6 @@ import { cartOptionLines } from '../models/cart.model';
     CourierNameModalComponent,
     GenerateDispatchWizardComponent,
     ShippingAddressModalComponent,
-    DirectPrintNoticeComponent,
 ],
   template: `
     <app-modal
@@ -231,6 +232,17 @@ import { cartOptionLines } from '../models/cart.model';
               <span class="confirm-grand-label">Total:</span>
               <span class="confirm-grand-amount">{{ formatCurrency(orderTotal) }}</span>
             </div>
+            <!-- S7 — orden abonada: el abono y el saldo quedan a la vista. -->
+            @if (isPartialOrder()) {
+              <div class="confirm-sum-row confirm-partial-paid">
+                <span>Abono:</span>
+                <span>{{ formatCurrency(orderAmountPaid) }}</span>
+              </div>
+              <div class="confirm-sum-row confirm-partial-balance">
+                <span><strong>Saldo pendiente:</strong></span>
+                <span><strong>{{ formatCurrency(orderBalance) }}</strong></span>
+              </div>
+            }
             <!-- QUI-576 — el cliente agente retenedor retuvo parte del total:
                  se cobró el neto. Esta fila explica la diferencia entre el
                  Total y lo cobrado que aparece abajo. -->
@@ -382,24 +394,33 @@ import { cartOptionLines } from '../models/cart.model';
     
         <!-- Acciones secundarias: ghost, compactos, en fila -->
         <div class="confirm-footer-row">
-          @if (derivedIsPaid()) {
-            <app-button
-              variant="ghost"
-              size="md"
-              (clicked)="printReceipt()"
-              [loading]="printing || awaitingFiscalPrint()"
-              [disabled]="awaitingFiscalPrint()"
-              [title]="awaitingFiscalPrint() ? 'Esperando respuesta de la DIAN...' : 'Imprimir Ticket'"
-            >
-              <app-icon name="printer" [size]="16" slot="icon" ></app-icon>
-              <span class="hidden sm:inline">{{ awaitingFiscalPrint() ? 'Esperando FE...' : 'Imprimir' }}</span>
+          @if (isPartialOrder() && orderId) {
+            <app-button variant="ghost" size="md" (clicked)="onCollectBalance()" title="Cobrar el saldo pendiente">
+              <app-icon name="banknote" [size]="16" slot="icon" ></app-icon>
+              <span class="hidden sm:inline">Cobrar saldo</span>
             </app-button>
           }
+          <!-- R1: Imprimir, Factura y Ver detalle SIEMPRE visibles y habilitados.
+               Ningún estado (pago, carga de la config DIAN, estado fiscal,
+               espera de la auto-impresión) los apaga: si un clic no puede hacer
+               su acción, responde con un toast. Sólo el loading de su propia
+               acción en vuelo ignora el segundo clic, y toda espera tiene salida. -->
+          <app-button
+            variant="ghost"
+            size="md"
+            data-testid="confirm-print"
+            (clicked)="printReceipt()"
+            [loading]="printing()"
+            title="Imprimir el ticket de esta venta"
+          >
+            <app-icon name="printer" [size]="16" slot="icon" ></app-icon>
+            <span class="hidden sm:inline">Imprimir</span>
+          </app-button>
     
-          <!-- Emite el documento de verdad (no sólo crea el borrador). Se apaga
-               cuando la DIAN ya lo aceptó: reemitir un documento aceptado no es
-               un reintento, es un hecho económico distinto. -->
-          <app-button variant="ghost" size="md" (clicked)="createInvoice()" [disabled]="!orderId || dianConfigsLoading() || alreadyIssued() || fiscalPending()" [loading]="creatingInvoice()" [title]="invoiceButtonTitle()">
+          <!-- Emite el documento de verdad (no sólo crea el borrador). Sobre una
+               factura ya aceptada NO reemite (sería un hecho económico
+               distinto): la reimprime. Con un envío en curso consulta. -->
+          <app-button variant="ghost" size="md" data-testid="confirm-invoice" (clicked)="createInvoice()" [loading]="creatingInvoice()" [title]="invoiceButtonTitle()">
             <app-icon name="file-text" [size]="16" slot="icon" ></app-icon>
             <span class="hidden sm:inline">Factura</span>
           </app-button>
@@ -414,14 +435,12 @@ import { cartOptionLines } from '../models/cart.model';
             </app-button>
           }
 
-          <app-button variant="ghost" size="md" (clicked)="goToOrderDetail()" [disabled]="!orderId" title="Ver detalle de la orden">
+          <app-button variant="ghost" size="md" data-testid="confirm-detail" (clicked)="goToOrderDetail()" title="Ver detalle de la orden">
             <app-icon name="external-link" [size]="16" slot="icon" ></app-icon>
             <span class="hidden sm:inline">Ver detalle</span>
           </app-button>
         </div>
 
-        <!-- QUI-951: this device prints through the browser dialog → guide. -->
-        <app-direct-print-notice></app-direct-print-notice>
       </div>
     </app-modal>
 
@@ -468,6 +487,7 @@ import { cartOptionLines } from '../models/cart.model';
         (close)="showShippingAddressModal.set(false)"
         (submitForm)="onDispatchAddressSubmit($event)"
         (submitEdit)="onDispatchAddressEdit($event)"
+        (locationSelected)="onDispatchLocationSelected($event)"
       ></app-shipping-address-modal>
     }
 
@@ -816,11 +836,17 @@ export class PosOrderConfirmationComponent {
   readonly orderData = input<any>(null);
   readonly closed = output<void>();
   readonly newSale = output<void>();
+  /**
+   * «Cobrar saldo» of an abonada order. The host opens the existing
+   * pay-existing-order path (`flow/pay`) with this order and balance.
+   */
+  readonly collectBalance = output<{ orderId: string; balance: number }>();
   private readonly router = inject(Router);
   readonly showRequirementsModal = signal(false);
   readonly viewDetail = output<string>();
 
-  printing = false;
+  /** Loading del botón «Imprimir»: señal porque el template la lee (zoneless). */
+  readonly printing = signal(false);
   /**
    * Loading del botón «Factura». Es señal —y no un campo plano como sus dos
    * vecinos— porque ahora lo apaga la respuesta del indicador fiscal, que llega
@@ -845,6 +871,23 @@ export class PosOrderConfirmationComponent {
   /** Temporizador de salvaguarda de 10s para no bloquear la caja ante caídas de la DIAN. */
   private fiscalPrintTimer: ReturnType<typeof setTimeout> | null = null;
   private static readonly FISCAL_PRINT_TIMEOUT_MS = 10_000;
+
+  /**
+   * Tope del loading de «Factura». Mayor que `PosFiscalService.EMIT_TIMEOUT_MS`
+   * (45 s) para que normalmente lo apague la respuesta (o su timeout, que
+   * responde `pending`); éste es el seguro de que el botón NUNCA queda pegado.
+   */
+  static readonly INVOICE_ACTION_TIMEOUT_MS = 50_000;
+  /** Tope de la espera a que termine de cargar la configuración DIAN. */
+  static readonly INVOICE_CONFIG_WAIT_MS = 15_000;
+  /** Tope del loading de «Imprimir» si el servicio de impresión no contesta. */
+  static readonly PRINT_ACTION_TIMEOUT_MS = 30_000;
+  private invoiceWatchdog: ReturnType<typeof setTimeout> | null = null;
+  private printWatchdog: ReturnType<typeof setTimeout> | null = null;
+  /** El clic en «Factura» espera a que termine la carga de la config DIAN. */
+  private readonly invoiceAwaitingConfig = signal(false);
+  /** El clic en «Factura» espera la consulta del indicador que ya estaba en vuelo. */
+  private invoiceAwaitingStatus = false;
 
   // CP-POS-MODAL-SCOPE-001 / Phase F.8 v3 — derived `computed()` signals from
   // `orderData()` instead of an `effect()` side-effect that writes to plain
@@ -1107,6 +1150,17 @@ export class PosOrderConfirmationComponent {
   orderDiscount = 0;
   orderTax = 0;
   orderTotal = 0;
+  /** S7 — abono: `order.is_partial` / `amount_paid` / remaining balance. */
+  orderIsPartial = false;
+  orderAmountPaid = 0;
+  orderBalance = 0;
+  /** An abonada order: opened with a payment below the total, balance still due. */
+  readonly isPartialOrder = signal(false);
+
+  onCollectBalance(): void {
+    if (!this.orderId) return;
+    this.collectBalance.emit({ orderId: this.orderId, balance: this.orderBalance });
+  }
   /**
    * QUI-576 — retención sufrida del cobro (`PosSalePaymentResponse.withholding.total`).
    * `computed` sobre `orderData()` (zoneless): no un campo escrito en un effect.
@@ -1221,6 +1275,18 @@ private authFacade = inject(AuthFacade);
     this.store.select(selectDianConfigsLoading),
     { initialValue: false },
   );
+  /**
+   * Fallo al cargar la config DIAN (red, 5xx o 403). Sin esto la compuerta
+   * veía `configured: false` y decía «No hay configuración DIAN activa».
+   */
+  readonly dianConfigsError = toSignal(
+    this.store.select(selectDianConfigsError),
+    { initialValue: null },
+  );
+  readonly dianConfigsErrorStatus = toSignal(
+    this.store.select(selectDianConfigsErrorStatus),
+    { initialValue: null },
+  );
   readonly isNotConfiguredModalOpen = signal(false);
   readonly notConfiguredReason = signal<DianGateReason>('missing');
 
@@ -1239,6 +1305,16 @@ private authFacade = inject(AuthFacade);
   private awaitingManualEmit = false;
 
   /**
+   * R6.1 — la impresión de la FE que el cajero pidió con «Factura», separada
+   * del loading del botón. El loading se apaga con la primera respuesta (que
+   * puede ser `pending` si la DIAN tarda); la impresión pedida sigue viva hasta
+   * que esa venta llega a un estado terminal, para imprimir la FE cuando el
+   * sondeo la vea aceptada (revisión H1). Se limpia al cambiar de orden, al
+   * cerrar el cuadro o con el estado terminal.
+   */
+  private manualInvoicePrintFor: string | null = null;
+
+  /**
    * La compuerta DIAN se carga PEREZOSAMENTE y una sola vez por montaje.
    *
    * Antes se despachaba `loadDianConfigs()` en el constructor. Este componente
@@ -1250,8 +1326,8 @@ private authFacade = inject(AuthFacade);
    *
    * Ahora sale cuando la información se necesita —al cerrarse una venta— y sólo
    * si el usuario puede leerla. Si no puede, `dianStatus()` queda en su valor
-   * inicial `configured: false`, que es exactamente el desenlace correcto: el
-   * botón «Factura» abre el modal de configuración en lugar de intentar emitir.
+   * inicial `configured: false` y el botón «Factura» abre el aviso de permiso
+   * faltante (razón `no_permission`), no el de «no hay configuración DIAN».
    */
   private dianConfigsRequested = false;
 
@@ -1286,7 +1362,24 @@ private authFacade = inject(AuthFacade);
         });
       }
     });
-    this.destroyRef.onDestroy(() => this.cleanupFiscalPrintTimeout());
+    // R3: un clic en «Factura» con la config DIAN todavía cargando ya no se
+    // traga: espera el resultado de la carga y sigue desde ahí.
+    effect(() => {
+      const loading = this.dianConfigsLoading();
+      const waiting = this.invoiceAwaitingConfig();
+      if (waiting && !loading) {
+        untracked(() => {
+          this.invoiceAwaitingConfig.set(false);
+          this.restartInvoiceWatchdog(PosOrderConfirmationComponent.INVOICE_ACTION_TIMEOUT_MS);
+          this.resolveInvoiceClick();
+        });
+      }
+    });
+    this.destroyRef.onDestroy(() => {
+      this.cleanupFiscalPrintTimeout();
+      this.clearInvoiceWatchdog();
+      this.clearPrintWatchdog();
+    });
   }
 
   /**
@@ -1302,6 +1395,20 @@ private authFacade = inject(AuthFacade);
    * el sondeo fiscal re-emite estados y cada `issued` no debe reimprimir.
    */
   private autoPrintedFeOrderId: string | null = null;
+
+  /**
+   * FE pedida con «Factura» que llegó mientras otra impresión estaba en curso:
+   * sale en cuanto esa impresión libera el botón (no se marca como impresa
+   * antes de imprimirla de verdad).
+   */
+  private queuedManualInvoicePrintFor: string | null = null;
+
+  /**
+   * El clic en curso en «Factura» sólo CONSULTÓ (había un `pending`, quizá
+   * sintético por un fallo de red). Si el backend confirma que no hay
+   * documento, ese mismo clic emite.
+   */
+  private invoiceClickWasQuery = false;
 
   /** Electronic invoice issued for this sale, once one exists. */
   readonly electronicInvoice = signal<{
@@ -1326,7 +1433,10 @@ private authFacade = inject(AuthFacade);
       this.electronicInvoice.set(null);
       this.fiscalStatus.set(null);
       this.awaitingManualEmit = false;
-      this.creatingInvoice.set(false);
+      this.manualInvoicePrintFor = null;
+      this.queuedManualInvoicePrintFor = null;
+      this.invoiceClickWasQuery = false;
+      this.finishInvoiceAction();
       this.autoPrintedFeOrderId = null;
       this.autoPrintPreflightOrderId = null;
     }
@@ -1336,6 +1446,16 @@ private authFacade = inject(AuthFacade);
     this.orderSubtotal = Number(data?.invoice?.subtotal_amount ?? data?.subtotal ?? data?.subtotal_amount ?? 0);
     this.orderDiscount = Number(data?.invoice?.discount_amount ?? data?.discount_amount ?? data?.discount ?? 0);
     this.orderTax = this.invoiceTaxSnapshotTotal(data) ?? Number(data?.invoice?.tax_amount ?? data?.tax_amount ?? data?.tax ?? 0);
+    // S7 — abono. Without the flag the ticket and the summary stay as before.
+    const isPartial = data?.is_partial === true;
+    const amountPaid = Number(data?.amount_paid ?? data?.total_paid ?? 0) || 0;
+    const rawBalance = data?.remaining_balance;
+    this.orderIsPartial = isPartial;
+    this.orderAmountPaid = isPartial ? amountPaid : 0;
+    this.orderBalance = isPartial
+      ? Math.max(0, Number(rawBalance ?? this.orderTotal - amountPaid) || 0)
+      : 0;
+    this.isPartialOrder.set(isPartial && this.orderBalance > 0);
     this.appliedPromotions = data?.applied_promotions || data?.appliedPromotions || [];
     this.appliedCoupons = data?.applied_coupons || data?.appliedCoupons || [];
     // Multimétodo: `payments[]` (misma forma que `payment`) solo llega si
@@ -1517,13 +1637,27 @@ private authFacade = inject(AuthFacade);
     if (this.isDispatchFlowOpen()) return;
     this.cleanupFiscalPrintTimeout();
     this.awaitingFiscalPrint.set(false);
+    this.manualInvoicePrintFor = null;
+    this.queuedManualInvoicePrintFor = null;
     this.closed.emit();
   }
 
   printReceipt(trigger: PrintTrigger = 'explicit'): void {
-    if (!this.orderData() || this.printing) return;
+    if (!this.orderData()) {
+      if (trigger === 'explicit') {
+        this.toastService.warning('Los datos de esta venta todavía no están listos para imprimir.');
+      }
+      return;
+    }
+    if (this.printing()) {
+      if (trigger === 'explicit') {
+        this.toastService.info('La impresión de esta venta ya está en curso.');
+      }
+      return;
+    }
 
-    this.printing = true;
+    this.printing.set(true);
+    this.startPrintWatchdog();
 
     // Create TicketData from orderData
     const docId = Number(this.orderId || this.orderData()?.id);
@@ -1564,6 +1698,13 @@ private authFacade = inject(AuthFacade);
       total: this.derivedOrderTotal() ?? this.orderTotal,
       paymentMethod: this.paymentInfo?.method || 'Pago',
       paymentBreakdown: this.paymentBreakdown ?? undefined,
+      ...(this.orderIsPartial
+        ? {
+            isPartial: true,
+            amountPaid: this.orderAmountPaid,
+            balanceDue: this.orderBalance,
+          }
+        : {}),
       // B15(3)/(4) — multimétodo: recibido/vuelto del tiquete local salen del
       // desglose (Σ tramos + Σ vuelto), no del primer tramo ni del total de
       // la venta. Escalar: `paymentInfo.change` (ya trae `payment.change`,
@@ -1600,7 +1741,7 @@ private authFacade = inject(AuthFacade);
 
     this.ticketService.printTicket(ticketData, { printReceipt: true, trigger }).subscribe({
       next: (success: boolean) => {
-        this.printing = false;
+        this.finishPrinting();
         if (success) {
           this.toastService.success('Ticket enviado a impresión');
         } else if (trigger === 'explicit') {
@@ -1613,7 +1754,7 @@ private authFacade = inject(AuthFacade);
         }
       },
       error: (error: any) => {
-        this.printing = false;
+        this.finishPrinting();
         console.error('Error al imprimir ticket:', error);
         this.toastService.error('Error al imprimir ticket');
         // Misma lógica en el path de error — no perdemos el intento.
@@ -1631,7 +1772,10 @@ private authFacade = inject(AuthFacade);
   }
 
   goToOrderDetail(): void {
-    if (!this.orderId) return;
+    if (!this.orderId) {
+      this.toastService.warning('Esta venta todavía no tiene detalle disponible.');
+      return;
+    }
     this.viewDetail.emit(this.orderId);
   }
 
@@ -1898,6 +2042,36 @@ private authFacade = inject(AuthFacade);
       });
   }
 
+  /**
+   * «Usar esta ubicación»: asigna una ubicación guardada del cliente como
+   * destino de la orden (sin crear dirección nueva) y deja seguir con la
+   * remisión. Antes el POS no escuchaba este evento y el botón no hacía nada.
+   */
+  onDispatchLocationSelected(addressId: number): void {
+    const order = this.fullDispatchOrder();
+    if (!order || this.savingShippingAddress()) return;
+    this.savingShippingAddress.set(true);
+    this.storeOrdersService
+      .updateOrderShippingAddress(String(order.id), Number(addressId))
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (updated: any) => {
+          const data = updated?.data ?? updated;
+          if (data) this.fullDispatchOrder.set(data);
+          else this.refreshDispatchOrder();
+          this.savingShippingAddress.set(false);
+          this.showShippingAddressModal.set(false);
+          this.toastService.success('Ubicación asignada a la orden');
+        },
+        error: (err: unknown) => {
+          this.savingShippingAddress.set(false);
+          this.toastService.error(
+            parseApiError(err).userMessage || 'No se pudo asignar la ubicación',
+          );
+        },
+      });
+  }
+
   /** Recarga la orden completa del wizard (tras guardar dirección). */
   private refreshDispatchOrder(): void {
     const order = this.fullDispatchOrder();
@@ -1940,31 +2114,186 @@ private authFacade = inject(AuthFacade);
    * habilitación. El resultado de la emisión NUNCA abre nada.
    */
   createInvoice(): void {
-    if (!this.orderId || this.creatingInvoice() || this.fiscalPending()) return;
+    // Doble clic: ya hay una acción de «Factura» en vuelo (su loading tiene
+    // salida garantizada por `invoiceWatchdog`).
+    if (this.creatingInvoice()) return;
+    if (!this.orderId) {
+      this.toastService.warning('Esta venta todavía no tiene número de orden. Intenta de nuevo en un momento.');
+      return;
+    }
+    this.creatingInvoice.set(true);
+    this.restartInvoiceWatchdog(PosOrderConfirmationComponent.INVOICE_ACTION_TIMEOUT_MS);
+    // Si la carga anterior falló (no 403), este clic la vuelve a pedir y
+    // `resolveInvoiceClick` espera su resultado.
+    this.ensureDianConfigsLoaded();
+    this.resolveInvoiceClick();
+  }
 
-    // Con las configuraciones todavía cargando se rechaza en silencio, para no
-    // pintar un modal de «falta configurar» que se desmiente medio segundo
-    // después.
-    if (this.dianConfigsLoading()) return;
+  /**
+   * Decide qué hace el clic en «Factura» con lo que se sabe AHORA. Se vuelve a
+   * llamar cuando llega lo que faltaba (la config DIAN o la consulta en vuelo
+   * del indicador), así ningún clic se pierde en silencio.
+   */
+  private resolveInvoiceClick(): void {
+    if (!this.creatingInvoice()) return;
+
+    // 1. Config DIAN cargando: se espera su resultado (con tope propio).
+    if (this.dianConfigsLoading()) {
+      this.restartInvoiceWatchdog(PosOrderConfirmationComponent.INVOICE_CONFIG_WAIT_MS);
+      this.invoiceAwaitingConfig.set(true);
+      return;
+    }
+
+    // 2. Sin permiso para leer la config DIAN: la config nunca se cargó, así
+    //    que `dianStatus()` dice `configured: false`. No es «no configurado»:
+    //    se avisa del permiso faltante con su propia razón.
+    if (!this.authFacade.hasPermission('invoicing:read')) {
+      this.finishInvoiceAction();
+      this.notConfiguredReason.set('no_permission');
+      this.isNotConfiguredModalOpen.set(true);
+      return;
+    }
+
+    // 2b. La carga de la config DIAN falló: no es «no configurado». Un 403
+    //     (permiso revocado con la sesión abierta) es permiso faltante; otro
+    //     error se avisa y el siguiente clic vuelve a cargar.
+    if (this.dianConfigsError()) {
+      this.finishInvoiceAction();
+      if (this.dianConfigsErrorStatus() === 403) {
+        this.notConfiguredReason.set('no_permission');
+        this.isNotConfiguredModalOpen.set(true);
+      } else {
+        this.dianConfigsRequested = false;
+        this.toastService.warning(
+          'No se pudo consultar la configuración DIAN. Intenta de nuevo.',
+        );
+      }
+      return;
+    }
+
+    // 3. Sin FE configurada: bloqueo.
     const dian = this.dianStatus();
     if (!dian.configured) {
+      this.finishInvoiceAction();
       this.notConfiguredReason.set(dian.reason ?? 'missing');
       this.isNotConfiguredModalOpen.set(true);
       return;
     }
 
-    const indicator = this.fiscalIndicator();
-    if (!indicator) return;
+    const status = this.fiscalStatus();
 
-    // `emitNow()` devuelve `false` si ya hay una consulta en vuelo. Sin este
-    // aviso, el botón se quedaría cargando para siempre esperando una respuesta
-    // que nadie pidió.
-    this.awaitingManualEmit = true;
-    this.creatingInvoice.set(true);
-    if (!indicator.emitNow()) {
-      this.awaitingManualEmit = false;
-      this.creatingInvoice.set(false);
+    // 4. Ya emitida: NO se reemite (sería un hecho económico distinto). Se
+    //    reimprime el ticket con sus datos fiscales.
+    if (status?.state === 'issued' || status?.state === 'contingency') {
+      this.finishInvoiceAction();
+      this.manualInvoicePrintFor = null;
+      const number = status.invoice_number ? ` ${status.invoice_number}` : '';
+      if (status.state === 'issued') {
+        this.toastService.info(`Esta venta ya tiene factura electrónica${number}.`);
+      } else {
+        this.toastService.warning(
+          `Esta venta ya tiene factura electrónica${number}, expedida en contingencia.`,
+        );
+      }
+      this.printReceipt('explicit');
+      return;
     }
+
+    const indicator = this.fiscalIndicator();
+    if (!indicator) {
+      this.finishInvoiceAction();
+      this.toastService.error('No se pudo iniciar la factura. Cierra la venta y ábrela desde Órdenes.');
+      return;
+    }
+
+    // 5. El indicador ya está consultando: se espera esa respuesta y se decide
+    //    con ella (antes el clic se perdía y el botón se apagaba sin más).
+    if (indicator.working()) {
+      this.invoiceAwaitingStatus = true;
+      return;
+    }
+
+    // 6. Envío en curso: se CONSULTA, nunca se reemite — un segundo POST
+    //    podría transmitir dos veces. Si no, se emite. El resultado lo avisa
+    //    `onFiscalStatus`.
+    this.awaitingManualEmit = true;
+    this.manualInvoicePrintFor = this.orderId;
+    this.invoiceClickWasQuery = status?.state === 'pending';
+    const started = this.invoiceClickWasQuery
+      ? indicator.refresh()
+      : indicator.emitNow();
+    if (!started) {
+      this.invoiceClickWasQuery = false;
+      this.awaitingManualEmit = false;
+      this.manualInvoicePrintFor = null;
+      this.finishInvoiceAction();
+      this.toastService.warning('No se pudo iniciar la factura. Intenta de nuevo.');
+    }
+  }
+
+  /** Apaga el loading de «Factura» y todo lo que lo mantenía esperando. */
+  private finishInvoiceAction(): void {
+    this.clearInvoiceWatchdog();
+    this.invoiceAwaitingConfig.set(false);
+    this.invoiceAwaitingStatus = false;
+    this.invoiceClickWasQuery = false;
+    this.creatingInvoice.set(false);
+  }
+
+  private restartInvoiceWatchdog(ms: number): void {
+    this.clearInvoiceWatchdog();
+    this.invoiceWatchdog = setTimeout(() => {
+      this.invoiceWatchdog = null;
+      if (!this.creatingInvoice()) return;
+      const waitingConfig = this.invoiceAwaitingConfig();
+      this.awaitingManualEmit = false;
+      this.finishInvoiceAction();
+      this.toastService.warning(
+        waitingConfig
+          ? 'No se pudo verificar la configuración de facturación electrónica. Intenta de nuevo.'
+          : 'La factura está tardando más de lo normal. Puede seguir en proceso: su estado se actualiza en esta pantalla y puedes volver a pulsar «Factura» para consultarlo.',
+      );
+    }, ms);
+  }
+
+  private clearInvoiceWatchdog(): void {
+    if (this.invoiceWatchdog !== null) {
+      clearTimeout(this.invoiceWatchdog);
+      this.invoiceWatchdog = null;
+    }
+  }
+
+  private startPrintWatchdog(): void {
+    this.clearPrintWatchdog();
+    this.printWatchdog = setTimeout(() => {
+      this.printWatchdog = null;
+      if (!this.printing()) return;
+      // Sin toast de error: la impresión pudo salir (p. ej. el diálogo del
+      // navegador sigue abierto). Sólo se libera el botón.
+      console.warn('[POS] La impresión no respondió a tiempo; se libera el botón.');
+      this.printing.set(false);
+      this.flushQueuedManualInvoicePrint();
+    }, PosOrderConfirmationComponent.PRINT_ACTION_TIMEOUT_MS);
+  }
+
+  private clearPrintWatchdog(): void {
+    if (this.printWatchdog !== null) {
+      clearTimeout(this.printWatchdog);
+      this.printWatchdog = null;
+    }
+  }
+
+  private finishPrinting(): void {
+    this.clearPrintWatchdog();
+    this.printing.set(false);
+    this.flushQueuedManualInvoicePrint();
+  }
+
+  /** Saca la FE manual que esperaba a que terminara otra impresión (H1 r2). */
+  private flushQueuedManualInvoicePrint(): void {
+    const queued = this.queuedManualInvoicePrintFor;
+    this.queuedManualInvoicePrintFor = null;
+    if (queued && queued === this.orderId) this.printManualInvoice();
   }
 
   /**
@@ -1985,6 +2314,9 @@ private authFacade = inject(AuthFacade);
    */
   onFiscalStatus(status: PosFiscalStatus): void {
     this.fiscalStatus.set(status);
+    // El cajero pidió la FE con «Factura» y todavía no salió (H1/H3).
+    const manualPrintPending =
+      this.orderId !== null && this.manualInvoicePrintFor === this.orderId;
 
     if (status.invoice_number) {
       this.electronicInvoice.set({
@@ -1999,7 +2331,19 @@ private authFacade = inject(AuthFacade);
       this.orderId &&
       this.autoPrintedOrderId !== this.orderId
     ) {
-      if (status.state === 'issued') {
+      if (
+        manualPrintPending &&
+        (status.state === 'issued' || status.state === 'contingency')
+      ) {
+        // H3 — el cajero ya pidió la FE con «Factura»: manda su impresión
+        // explícita (más abajo). La automática podía quedar suprimida por el
+        // gate (FE con `auto_print` apagado) y aun así marcar la FE como
+        // impresa, o ocupar `printing()`, y la manual no sacaba papel.
+        this.cleanupFiscalPrintTimeout();
+        this.awaitingFiscalPrint.set(false);
+        this.autoPrintedOrderId = this.orderId;
+        void this.printDispatchTicketIfNeeded('automatic');
+      } else if (status.state === 'issued') {
         this.cleanupFiscalPrintTimeout();
         this.awaitingFiscalPrint.set(false);
         this.autoPrintedOrderId = this.orderId;
@@ -2040,9 +2384,41 @@ private authFacade = inject(AuthFacade);
       }
     }
 
-    if (!this.awaitingManualEmit) return;
-    this.awaitingManualEmit = false;
-    this.creatingInvoice.set(false);
+    // El clic en «Factura» que esperaba esta consulta decide ahora, con ella.
+    if (this.invoiceAwaitingStatus) {
+      this.invoiceAwaitingStatus = false;
+      this.resolveInvoiceClick();
+      return;
+    }
+
+    // Respuesta directa al clic (apaga el loading) o desenlace tardío de una
+    // emisión manual que había quedado `pending` (sondeo posterior).
+    const answersClick = this.awaitingManualEmit;
+
+    // H2 r2 — el clic sólo consultó (un `pending`, quizá sintético por un fallo
+    // de red) y el backend confirma que la venta NO tiene documento: el mismo
+    // clic emite. Sin riesgo de doble emisión: no existe documento que reemitir.
+    if (
+      answersClick &&
+      this.invoiceClickWasQuery &&
+      status.state === 'not_applicable' &&
+      status.reason === 'not_emitted'
+    ) {
+      this.invoiceClickWasQuery = false;
+      this.awaitingManualEmit = false;
+      this.restartInvoiceWatchdog(PosOrderConfirmationComponent.INVOICE_ACTION_TIMEOUT_MS);
+      this.resolveInvoiceClick();
+      return;
+    }
+
+    if (!answersClick && !manualPrintPending) return;
+    if (answersClick) {
+      this.awaitingManualEmit = false;
+      this.finishInvoiceAction();
+    }
+    if (status.state !== 'pending') {
+      this.manualInvoicePrintFor = null;
+    }
 
     switch (status.state) {
       case 'issued':
@@ -2051,17 +2427,11 @@ private authFacade = inject(AuthFacade);
             ? `Factura ${status.invoice_number} aceptada por la DIAN`
             : 'Factura aceptada por la DIAN',
         );
-        // Con auto-print activo y factura emitida a mano sobre orden previa,
-        // permite imprimir la FE si aún no se había impreso. Nota intencional
-        // (revisión PR789): no se exige que el ticket ya haya salido solo para
-        // no dejar sin papel una FE manual cuando el auto-print no disparó.
-        // El guard `autoPrintedFeOrderId` evita la doble impresión en todo caso:
-        if (this.orderId && this.autoPrintedFeOrderId !== this.orderId) {
-          void this.autoPrintManualInvoice(this.orderId);
-        }
+        this.printManualInvoice();
         break;
       case 'contingency':
         this.toastService.warning(status.message);
+        this.printManualInvoice();
         break;
       case 'failed':
         // El detalle accionable —qué falta y dónde se corrige— ya está impreso
@@ -2070,37 +2440,37 @@ private authFacade = inject(AuthFacade);
         this.toastService.error(status.message);
         break;
       case 'not_applicable':
-        this.toastService.info(status.message);
+        if (answersClick) this.toastService.info(status.message);
         break;
       default:
-        this.toastService.info(
-          'El documento electrónico va en camino. La venta ya está registrada.',
-        );
+        // Un sondeo que sigue en `pending` no repite el aviso cada 5 s.
+        if (answersClick) {
+          this.toastService.info(
+            'El documento electrónico va en camino. La venta ya está registrada.',
+          );
+        }
     }
   }
 
-  private async autoPrintManualInvoice(orderId: string): Promise<void> {
-    const documentId = Number(orderId);
-    if (
-      !Number.isInteger(documentId) ||
-      documentId <= 0 ||
-      !this.derivedIsPaid() ||
-      this.autoPrintedFeOrderId === orderId
-    ) return;
-    try {
-      if (!(await this.ticketService.shouldAutoPrint(documentId))) return;
-      if (
-        !this.isOpen() ||
-        this.orderId !== orderId ||
-        !this.derivedIsPaid() ||
-        this.autoPrintedFeOrderId === orderId
-      ) return;
-
-      this.autoPrintedFeOrderId = orderId;
-      this.printReceipt('automatic');
-    } catch (error) {
-      console.warn('[POS auto-print FE] No se pudo validar la impresión automática:', error);
+  /**
+   * R6.1 — «Factura» pulsada a mano es una EMISIÓN MANUAL: al ser aceptada (o
+   * expedida en contingencia) se IMPRIME siempre, como impresión explícita.
+   * No depende de la emisión automática (`invoicing.pos.auto_emit`) ni del flag
+   * de impresión automática del formato: esos gobiernan sólo lo que ocurre
+   * solo al cerrar la venta. El guard `autoPrintedFeOrderId` evita imprimirla
+   * dos veces si la auto-impresión ya la había sacado.
+   */
+  private printManualInvoice(): void {
+    const orderId = this.orderId;
+    if (!orderId || this.autoPrintedFeOrderId === orderId) return;
+    // H1 r2 — con otra impresión en curso, printReceipt la descartaría y la FE
+    // quedaría marcada como impresa sin salir: se encola hasta que termine.
+    if (this.printing()) {
+      this.queuedManualInvoicePrintFor = orderId;
+      return;
     }
+    this.autoPrintedFeOrderId = orderId;
+    this.printReceipt('explicit');
   }
 
   /** Lo que falta para emitir, ya traducido a filas accionables. */
@@ -2169,8 +2539,10 @@ private authFacade = inject(AuthFacade);
 
   readonly invoiceButtonTitle = computed(() =>
     this.alreadyIssued()
-      ? 'Esta venta ya tiene factura electrónica aceptada'
-      : 'Emitir la factura electrónica de esta venta',
+      ? 'Esta venta ya tiene factura electrónica: reimprimirla'
+      : this.fiscalPending()
+        ? 'Consultar el estado de la factura electrónica'
+        : 'Emitir la factura electrónica de esta venta',
   );
 
   hasDiscount(): boolean {

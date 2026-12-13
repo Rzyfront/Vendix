@@ -41,8 +41,10 @@ import { writeInvoiceDeliveryEvent } from '../invoicing/delivery/invoice-deliver
 // forjar contexto desde un listener con `run` dejaría el tenant en el estático
 // de clase y el siguiente ejecutor fuera del ALS lo adoptaría en silencio.
 import { InvoiceDeliveryService } from '../invoicing/delivery/invoice-delivery.service';
+import { CustomerFlowSenderService } from '../template-flows/customer-flow-sender.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { SmsSpendLimitReachedEvent } from '../../../messaging/spend/sms-spend.service';
+import { INSTALLMENT_OVERDUE_STAFF_FAILED } from '../../../jobs/credit-installment-overdue.job';
 import type {
   PaymentRequestReceiptSubmittedEvent,
   PaymentRequestReviewReminderEvent,
@@ -64,6 +66,28 @@ const CUSTOMER_ORDER_STATE_LABELS: Record<string, string> = {
   refunded: 'Reembolsado',
 };
 
+/** QUI-1197 — payload de `payment.rejected` (OrderFlowService.rejectManualPayment). */
+export interface PaymentRejectedEvent {
+  store_id: number;
+  organization_id?: number | null;
+  order_id: number;
+  order_number: string;
+  payment_id: number;
+  amount: number;
+  reason: string;
+}
+
+/**
+ * QUI-1196: «Nueva orden» separable por canal. The online store, WhatsApp and
+ * Vexi have their own staff flow; POS and any other channel keep the base
+ * flow «Nuevas órdenes». Same text and recipients as before in every case.
+ */
+const NEW_ORDER_CHANNEL_VARIANTS: Partial<Record<string, { flow_variant: string }>> = {
+  ecommerce: { flow_variant: 'ecommerce' },
+  whatsapp: { flow_variant: 'whatsapp' },
+  agent: { flow_variant: 'agent' },
+};
+
 @Injectable()
 export class NotificationsEventsListener {
   private readonly logger = new Logger(NotificationsEventsListener.name);
@@ -76,7 +100,34 @@ export class NotificationsEventsListener {
     private readonly appointment_queue_service: AppointmentQueueService,
     private readonly event_emitter: EventEmitter2,
     private readonly invoice_delivery_service: InvoiceDeliveryService,
+    // QUI-1196: gate (and template) of the customer emails sent from here.
+    private readonly customer_flows?: CustomerFlowSenderService,
   ) {}
+
+  /**
+   * Whether the default customer email of a flow goes out: the flow and its
+   * email are on and no store template replaced it. Without the sender
+   * (isolated tests) it behaves as before QUI-1196.
+   */
+  private async sendsDefaultCustomerEmail(
+    store_id: number,
+    flow_key: string,
+    customer: { id?: number | null; email?: string | null },
+    context: { booking_id?: number | null; extra?: Record<string, unknown> } = {},
+  ): Promise<boolean> {
+    if (!this.customer_flows) return true;
+    const outcome = await this.customer_flows.send({
+      storeId: store_id,
+      flow_key,
+      recipient: { customer_id: customer.id ?? null, email: customer.email ?? null },
+      context: {
+        customer_id: customer.id ?? null,
+        booking_id: context.booking_id ?? null,
+        ...(context.extra ? { extra: context.extra } : {}),
+      },
+    });
+    return outcome.send_default_email;
+  }
 
   /**
    * Appointment redesign phase 2 — resolves the FROM address for emails
@@ -163,7 +214,11 @@ export class NotificationsEventsListener {
       'new_order',
       'Nueva Orden',
       `Orden #${event.order_number}${customer_text} por $${event.grand_total} ${event.currency}`,
-      { order_id: event.order_id, order_number: event.order_number },
+      {
+        order_id: event.order_id,
+        order_number: event.order_number,
+        ...(event.channel ? NEW_ORDER_CHANNEL_VARIANTS[event.channel] : undefined),
+      },
     );
   }
 
@@ -187,7 +242,13 @@ export class NotificationsEventsListener {
       'order_status_change',
       'Estado de Orden Actualizado',
       `Orden #${event.order_number}: ${event.old_state} → ${event.new_state}`,
-      { order_id: event.order_id, order_number: event.order_number },
+      {
+        order_id: event.order_id,
+        order_number: event.order_number,
+        // QUI-1196: cancelled and refunded orders have their own staff flow.
+        ...(event.new_state === 'cancelled' && { flow_variant: 'cancelled' }),
+        ...(event.new_state === 'refunded' && { flow_variant: 'refunded' }),
+      },
     );
 
     // QUI-854 — the storefront bell only shows notifications targeted at the
@@ -243,6 +304,8 @@ export class NotificationsEventsListener {
           order_id,
           ...data,
           audience: 'customer',
+          // QUI-1196: the customer's copy of a staff notice type is its own flow.
+          flow_variant: 'customer',
           route: `/account/orders/${order_id}`,
         },
       );
@@ -373,16 +436,15 @@ export class NotificationsEventsListener {
     };
 
     if (carrierUserIds.length > 0) {
-      for (const user_id of carrierUserIds) {
-        await this.notifications_service.sendToUser(
-          event.store_id,
-          user_id,
-          'order_awaiting_carrier',
-          title,
-          body,
-          data,
-        );
-      }
+      // One notice for every carrier: the flow copies get it once (S8.4).
+      await this.notifications_service.sendToUsers(
+        event.store_id,
+        carrierUserIds,
+        'order_awaiting_carrier',
+        title,
+        body,
+        data,
+      );
     } else {
       // Sin carriers → broadcast de tienda (mejor sobre-notificar la campana).
       await this.notifications_service.createAndBroadcast(
@@ -451,6 +513,28 @@ export class NotificationsEventsListener {
     );
   }
 
+  /**
+   * QUI-1197 — el personal rechazó el comprobante de un pago de una orden
+   * (módulo Pagos). El pago sigue pendiente: el cliente puede subir otro.
+   * Pasa por `sendToUser`, que respeta las preferencias del destinatario.
+   */
+  @OnEvent('payment.rejected')
+  async handlePaymentRejected(event: PaymentRejectedEvent) {
+    await this.notifyOrderCustomer(
+      event.store_id,
+      event.order_id,
+      'payment_rejected',
+      'No pudimos confirmar tu pago',
+      `Revisamos el comprobante de tu pedido #${event.order_number} y no pudimos confirmarlo. Motivo: ${event.reason}. Puedes subir un nuevo comprobante desde tu pedido.`,
+      {
+        order_number: event.order_number,
+        payment_id: event.payment_id,
+        amount: event.amount,
+        reason: event.reason,
+      },
+    );
+  }
+
   /** A customer uploaded a transfer receipt on a payment link; the admin confirms it in Reservas → Cobros. */
   @OnEvent('payment_request.receipt_submitted')
   async handlePaymentRequestReceiptSubmitted(event: PaymentRequestReceiptSubmittedEvent) {
@@ -465,6 +549,7 @@ export class NotificationsEventsListener {
         amount: event.amount,
         purpose: event.purpose,
         route: '/admin/reservations/payment-requests',
+        flow_variant: 'receipt_submitted',
       },
     );
   }
@@ -478,7 +563,8 @@ export class NotificationsEventsListener {
   @OnEvent('payment_request.review_reminder')
   async handlePaymentRequestReviewReminder(event: PaymentRequestReviewReminderEvent) {
     const subject = event.description ? `de «${event.description}»` : 'de una reserva';
-    await this.notifications_service.createAndBroadcast(
+    // The job counts what went out by this answer (QUI-1196).
+    return this.notifications_service.createAndBroadcast(
       event.store_id,
       'payment_received',
       'Comprobante sin revisar',
@@ -493,7 +579,14 @@ export class NotificationsEventsListener {
         purpose: event.purpose,
         review_reminder_day: event.days,
         submitted_at: event.submitted_at,
+        flow_variant: 'receipt_submitted',
         route: '/admin/reservations/payment-requests',
+      },
+      // The hourly job finds today's reminder by its bell row; with the bell
+      // off and the e-mail on there is none, so this key keeps the e-mail to
+      // one per receipt and day (QUI-1196).
+      {
+        dedupe_key: `payment_review_reminder:${event.payment_request_id}:${event.submitted_at}:${event.days}`,
       },
     );
   }
@@ -595,7 +688,7 @@ export class NotificationsEventsListener {
       'layaway_completed', // reuse type for "created" since there's no specific one — actually use a valid type
       'Nuevo Plan Separé',
       `Plan ${event.plan_number} creado para ${customer_name} por $${event.total_amount}`,
-      { plan_id: event.plan_id, plan_number: event.plan_number },
+      { plan_id: event.plan_id, plan_number: event.plan_number, flow_variant: 'created' },
     );
   }
 
@@ -744,18 +837,28 @@ export class NotificationsEventsListener {
     customer_id: number;
     amount: number;
     due_date: Date;
+    /** Set by the overdue job: the staff notice goes only when its claim was taken. */
+    audiences?: { staff: boolean; customer: boolean };
   }) {
-    await this.notifications_service.createAndBroadcast(
-      event.store_id,
-      'installment_overdue',
-      'Cuota Vencida',
-      `Cuota #${event.installment_number} vencida - Crédito ${event.credit_number} ($${event.amount})`,
-      {
-        credit_id: event.credit_id,
-        installment_id: event.installment_id,
-        due_date: event.due_date,
-      },
-    );
+    if (event.audiences && !event.audiences.staff) return;
+    try {
+      await this.notifications_service.createAndBroadcast(
+        event.store_id,
+        'installment_overdue',
+        'Cuota Vencida',
+        `Cuota #${event.installment_number} vencida - Crédito ${event.credit_number} ($${event.amount})`,
+        {
+          credit_id: event.credit_id,
+          installment_id: event.installment_id,
+          due_date: event.due_date,
+        },
+        // The overdue job claimed the notice: on failure it gives the claim back.
+        { rethrow: !!event.audiences },
+      );
+    } catch {
+      // Already logged by the service.
+      return INSTALLMENT_OVERDUE_STAFF_FAILED;
+    }
   }
 
   /**
@@ -1194,6 +1297,7 @@ export class NotificationsEventsListener {
         booking_id: event.booking_id,
         booking_number: event.booking_number,
         reason: byTeam ? 'late_payment_booking_cancelled_by_team' : 'late_payment_booking_unavailable',
+        flow_variant: 'late_payment',
       },
     );
   }
@@ -1211,7 +1315,12 @@ export class NotificationsEventsListener {
       'payment_received',
       'Pago recibido en pedido cancelado',
       `Pago recibido de ${event.customer_name} para el pedido ${event.order_number}, que está cancelado y no se reabrió: revísalo, re-agenda la cita o devuelve el dinero.`,
-      { order_id: event.order_id, order_number: event.order_number, reason: 'late_payment_order_not_reopened' },
+      {
+        order_id: event.order_id,
+        order_number: event.order_number,
+        reason: 'late_payment_order_not_reopened',
+        flow_variant: 'late_payment',
+      },
     );
   }
 
@@ -1545,11 +1654,23 @@ export class NotificationsEventsListener {
           select: { email: true, first_name: true, last_name: true },
         });
 
-        if (customer?.email) {
-          const formUrl = await this.buildPublicFormUrl(
+        // The form link is the required variable of the flow: a store
+        // template that carries it replaces the default email. A customer
+        // without email still goes through the sender, which may send the
+        // flow WhatsApp, like the booking reschedule notices.
+        const formUrl = customer ? await this.buildPublicFormUrl(event.store_id, event.token) : null;
+        const sendDefault =
+          !!formUrl &&
+          (await this.sendsDefaultCustomerEmail(
             event.store_id,
-            event.token,
-          );
+            'data_collection_form',
+            { id: event.customer_id, email: customer?.email },
+            {
+              booking_id: event.booking_id,
+              extra: { data_collection: { form_url: formUrl } },
+            },
+          ));
+        if (customer?.email && formUrl && sendDefault) {
           const customerName =
             `${customer.first_name || ''} ${customer.last_name || ''}`.trim() ||
             'cliente';
@@ -1594,6 +1715,22 @@ export class NotificationsEventsListener {
                 </p>
               </div>
             `,
+            undefined,
+            undefined,
+            {
+              outbound_log: {
+                store_id: event.store_id,
+                origin: 'notification',
+                origin_key: 'data_collection_form',
+                customer_id: event.customer_id,
+                // r8 H2: the form link carries its access token; the body
+                // is not stored so inbox users cannot open the form.
+                protected_content: true,
+                ...(event.booking_id
+                  ? { business_ref: { type: 'booking' as const, id: event.booking_id } }
+                  : {}),
+              },
+            },
           );
           this.logger.log(
             `Preconsulta email sent to ${customer.email} for submission ${event.submission_id}`,
@@ -1827,6 +1964,7 @@ export class NotificationsEventsListener {
         booking_id: event.booking_id,
         booking_number: event.booking_number,
         kind: 'double_booking',
+        flow_variant: 'double_booking',
       },
     );
   }
@@ -1959,7 +2097,13 @@ export class NotificationsEventsListener {
         where: { id: event.store_id },
         select: { name: true },
       });
-      if (customer?.email) {
+      const sendDefault = await this.sendsDefaultCustomerEmail(
+        event.store_id,
+        'booking_reschedule_approved',
+        { id: event.customer_id, email: customer?.email },
+        { booking_id: event.booking_id },
+      );
+      if (customer?.email && sendDefault) {
         const fullName = `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim();
         const subject = `Tu reagenda fue aprobada - ${store?.name ?? 'tu tienda'}`;
         const html = `
@@ -1985,6 +2129,19 @@ export class NotificationsEventsListener {
           html,
           undefined,
           fromOverride ?? undefined,
+          {
+            outbound_log: {
+              store_id: event.store_id,
+              origin: 'notification',
+              origin_key: 'booking_reschedule_approved',
+              customer_id: event.customer_id,
+              business_ref: { type: 'booking', id: event.booking_id },
+              // r6 H3: an advisor decided it, so it is not «Automático».
+              ...(event.decided_by_user_id
+                ? { sent_by_user_id: event.decided_by_user_id }
+                : {}),
+            },
+          },
         );
       }
     } catch (err) {
@@ -2032,7 +2189,13 @@ export class NotificationsEventsListener {
         where: { id: event.store_id },
         select: { name: true },
       });
-      if (customer?.email) {
+      const sendDefault = await this.sendsDefaultCustomerEmail(
+        event.store_id,
+        'booking_reschedule_rejected',
+        { id: event.customer_id, email: customer?.email },
+        { booking_id: event.booking_id },
+      );
+      if (customer?.email && sendDefault) {
         const fullName = `${customer.first_name ?? ''} ${customer.last_name ?? ''}`.trim();
         const subject = `Tu reagenda fue rechazada - ${store?.name ?? 'tu tienda'}`;
         const html = `
@@ -2057,6 +2220,19 @@ export class NotificationsEventsListener {
           html,
           undefined,
           fromOverride ?? undefined,
+          {
+            outbound_log: {
+              store_id: event.store_id,
+              origin: 'notification',
+              origin_key: 'booking_reschedule_rejected',
+              customer_id: event.customer_id,
+              business_ref: { type: 'booking', id: event.booking_id },
+              // r6 H3: an advisor decided it, so it is not «Automático».
+              ...(event.decided_by_user_id
+                ? { sent_by_user_id: event.decided_by_user_id }
+                : {}),
+            },
+          },
         );
       }
     } catch (err) {
@@ -2092,5 +2268,23 @@ export class NotificationsEventsListener {
         kind: 'reschedule_cancelled',
       },
     );
+
+    // QUI-1196: the customer withdrew the request (no user, or the customer
+    // themself): the team had it in its queue. Its own staff flow, off by default.
+    if (event.cancelled_by_user_id == null || event.cancelled_by_user_id === event.customer_id) {
+      await this.notifications_service.createAndBroadcast(
+        event.store_id,
+        'booking_reschedule_cancelled',
+        'Solicitud de reprogramación retirada',
+        `El cliente retiró su solicitud de cambio de fecha de la reserva ${event.booking_number}.`,
+        {
+          booking_id: event.booking_id,
+          booking_number: event.booking_number,
+          request_id: event.request_id,
+          flow_variant: 'staff',
+          route: '/admin/reservations',
+        },
+      );
+    }
   }
 }

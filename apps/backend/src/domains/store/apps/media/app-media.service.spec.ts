@@ -40,6 +40,10 @@ describe('AppMediaService — biblioteca de medios (apps-customization F1.1)', (
         thumbKey: key.replace(/\.webp$/, '_thumb.webp'),
       })),
       uploadFile: jest.fn(async (_buffer: Buffer, _key: string, _mime: string) => undefined),
+      uploadProcessedImage: jest.fn(async (_buffer: Buffer, key: string) => ({
+        key,
+        thumbKey: key.replace(/([^/]+)$/, 'thumb_$1'),
+      })),
       signUrl: jest.fn(async (key: string) => `https://signed.test/${key}`),
       deleteFile: jest.fn(async () => undefined),
     } as any;
@@ -145,5 +149,70 @@ describe('AppMediaService — biblioteca de medios (apps-customization F1.1)', (
     await expect(service.upload([file({ size: 5000 })])).rejects.toBeInstanceOf(
       PayloadTooLargeException,
     );
+  });
+
+  describe('imagen preparada por impresión (QUI-1200 D3)', () => {
+    const prepared = {
+      buffer: Buffer.from('png-normalizado'),
+      mime: 'image/png' as const,
+      width: 600,
+      height: 200,
+      originalName: 'firma gerente.png',
+    };
+
+    it('la guarda en la galería compartida en su formato, con tamaño medido y miniatura sin recorte', async () => {
+      const { service, prisma, s3 } = build();
+      const row = await service.uploadPreparedImage(prepared);
+
+      expect(s3.uploadImage).not.toHaveBeenCalled();
+      expect(s3.uploadProcessedImage).toHaveBeenCalledWith(
+        prepared.buffer,
+        expect.stringMatching(/^stores\/7\/apps\/shared\/.+\.png$/),
+        'image/png',
+        { generateThumbnail: true, context: 'print-image' },
+      );
+      expect(prisma.store_app_media.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          store_id: 7,
+          app_kind: null,
+          kind: 'image',
+          mime_type: 'image/png',
+          size_bytes: prepared.buffer.length,
+          width: 600,
+          height: 200,
+          alt: 'firma gerente',
+          created_by_user_id: 3,
+        }),
+      });
+      expect(row.thumb_key).toMatch(/\/thumb_[^/]+\.png$/);
+    });
+
+    it('respeta el techo de 1 GB por tienda antes de subir', async () => {
+      const { service, prisma, s3 } = build();
+      prisma.store_app_media.aggregate.mockResolvedValue({ _sum: { size_bytes: 1024 * 1024 * 1024 } });
+
+      await expect(service.uploadPreparedImage(prepared)).rejects.toBeInstanceOf(PayloadTooLargeException);
+      expect(s3.uploadProcessedImage).not.toHaveBeenCalled();
+    });
+
+    it('si falla la creación de la fila borra de S3 la imagen y su miniatura', async () => {
+      const { service, prisma, s3 } = build();
+      prisma.store_app_media.create.mockRejectedValueOnce(new Error('db down'));
+
+      await expect(service.uploadPreparedImage(prepared)).rejects.toThrow('db down');
+      const [key] = s3.uploadProcessedImage.mock.calls[0].slice(1);
+      expect(s3.deleteFile.mock.calls.map(([deleted]: [string]) => deleted).sort()).toEqual(
+        [key, key.replace(/([^/]+)$/, 'thumb_$1')].sort(),
+      );
+    });
+
+    it('si falla la subida no deja el objeto principal huérfano', async () => {
+      const { service, prisma, s3 } = build();
+      s3.uploadProcessedImage.mockRejectedValueOnce(new Error('thumb failed'));
+
+      await expect(service.uploadPreparedImage(prepared)).rejects.toThrow('thumb failed');
+      expect(s3.deleteFile).toHaveBeenCalledWith(expect.stringMatching(/\.png$/));
+      expect(prisma.store_app_media.create).not.toHaveBeenCalled();
+    });
   });
 });
