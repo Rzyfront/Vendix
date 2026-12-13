@@ -101,6 +101,7 @@ function makeHarness() {
   const baseClient: any = {
     accounting_entities: { findFirst: jest.fn().mockResolvedValue({ id: 8, organization_id: 2, store_id: null, tax_id: '900000001', is_active: true }) },
     stores: { findFirst: jest.fn().mockResolvedValue({ id: 3, is_active: true }) },
+    organizations: { findUnique: jest.fn().mockResolvedValue({ tax_id: null }) },
     organization_settings: {
       findFirst: jest.fn().mockResolvedValue({ settings: { fiscal_data: { nit: '800123456' } } }),
     },
@@ -1004,6 +1005,36 @@ describe('ReceivedDocumentsService tenant-safe persistence', () => {
     expect(data.validation_status).toBe('invalid');
     expect(data.validation_summary.errors.map((error: any) => error.code)).toContain('RECEIVER_FISCAL_IDENTITY_UNCONFIGURED');
     expect(h.storage.upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('C7c: falls back to the organization identity column, not the accounting entity copy, when fiscal_data has no NIT', async () => {
+    const h = makeHarness();
+    h.baseClient.accounting_entities.findFirst.mockResolvedValue({
+      id: 8, organization_id: 2, store_id: null, tax_id: '', is_active: true,
+    });
+    h.baseClient.organization_settings.findFirst.mockResolvedValue({ settings: {} });
+    h.baseClient.organizations.findUnique.mockResolvedValue({ tax_id: '800123456' });
+    await h.service.importXml(context, xmlFile());
+    expect(h.baseClient.organizations.findUnique).toHaveBeenCalledWith({
+      where: { id: 2 }, select: { tax_id: true },
+    });
+    expect(h.baseClient.accounting_entities.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.not.objectContaining({ tax_id: true }),
+    }));
+    const data = h.tx.received_documents.create.mock.calls[0][0].data;
+    expect(data.validation_status).toBe('valid');
+  });
+
+  it('C7c: a diverging accounting entity copy never satisfies the receiver NIT check', async () => {
+    const h = makeHarness();
+    h.baseClient.accounting_entities.findFirst.mockResolvedValue({
+      id: 8, organization_id: 2, store_id: null, tax_id: '800123456', is_active: true,
+    });
+    h.baseClient.organization_settings.findFirst.mockResolvedValue({ settings: {} });
+    h.baseClient.organizations.findUnique.mockResolvedValue({ tax_id: '900999888' });
+    await h.service.importXml(context, xmlFile());
+    const data = h.tx.received_documents.create.mock.calls[0][0].data;
+    expect(data.validation_summary.errors.map((error: any) => error.code)).toContain('RECEIVER_TAX_ID_MISMATCH');
   });
 
   it('surfaces identity-settings read failure as retryable without persisting with an invented NIT', async () => {

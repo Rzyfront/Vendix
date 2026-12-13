@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { Prisma, tax_type_enum } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
-import { tryResolveTenantFiscalIdentity } from '../../common/helpers/fiscal-identity.helper';
+import { pickIdentityNit, tryResolveTenantFiscalIdentity } from '../../common/helpers/fiscal-identity.helper';
 import { normalizeNit } from '../../common/utils/nit.util';
 import {
   NormalizedReceivedDocument,
@@ -50,7 +50,6 @@ export interface ReceivedDocumentsContext {
 interface Scope {
   context: ReceivedDocumentsContext;
   entity_store_id: number | null;
-  entity_tax_id: string | null;
   store_filter?: number;
 }
 
@@ -823,7 +822,7 @@ export class ReceivedDocumentsService {
     const db = this.prisma.withoutScope();
     const entity = await db.accounting_entities.findFirst({
       where: { id: ctx.accounting_entity_id, organization_id: ctx.organization_id },
-      select: { id: true, organization_id: true, store_id: true, tax_id: true, is_active: true },
+      select: { id: true, organization_id: true, store_id: true, is_active: true },
     });
     if (!entity) throw new ForbiddenException('La entidad fiscal no pertenece a la organización indicada.');
     if (!entity.is_active) throw new ForbiddenException('La entidad fiscal está inactiva.');
@@ -876,7 +875,6 @@ export class ReceivedDocumentsService {
     return {
       context: ctx,
       entity_store_id: entity.store_id,
-      entity_tax_id: entity.tax_id,
       store_filter: storeFilter,
     };
   }
@@ -1913,8 +1911,22 @@ export class ReceivedDocumentsService {
             select: { settings: true },
           });
       const fiscalData = this.asObject(this.asObject(settingsRow?.settings).fiscal_data);
+      // C7c (Parte C): sin NIT en `fiscal_data`, el respaldo es la columna
+      // proyectada del dueño (`stores.tax_id` / `organizations.tax_id`), igual
+      // que `readOwnerIdentityNit`; nunca la copia `accounting_entities.tax_id`.
+      const columnNit = pickIdentityNit(fiscalData)
+        ? undefined
+        : scope.entity_store_id == null
+          ? (await db.organizations.findUnique({
+              where: { id: scope.context.organization_id },
+              select: { tax_id: true },
+            }))?.tax_id
+          : (await db.stores.findFirst({
+              where: { id: scope.entity_store_id, organization_id: scope.context.organization_id },
+              select: { tax_id: true },
+            }))?.tax_id;
       const { identity } = tryResolveTenantFiscalIdentity({
-        nit: scope.entity_tax_id ?? '',
+        nit: columnNit ?? '',
         fiscal_data: Object.keys(fiscalData).length > 0 ? fiscalData : null,
       });
       return identity.nit || undefined;

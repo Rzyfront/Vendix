@@ -161,7 +161,7 @@ describe('Config DIAN — NIT desde la identidad fiscal (C7a)', () => {
       expect(prisma.dian_configurations.update).not.toHaveBeenCalled();
     });
 
-    it('update con identidad sin NIT y NIT en el payload → rechaza; sin tocar NIT no consulta la identidad', async () => {
+    it('update con identidad sin NIT y NIT en el payload → rechaza; sin tocar NIT conserva el NIT de la fila', async () => {
       const { service, prisma } = build(identityRow({ tax_id: null }));
       prisma.dian_configurations.findFirst.mockResolvedValue(existing);
 
@@ -170,10 +170,30 @@ describe('Config DIAN — NIT desde la identidad fiscal (C7a)', () => {
         .catch((e) => e);
       expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
 
-      prisma.withoutScope.mockClear();
       await service.update(10, { name: 'Renombrada' } as any);
-      expect(prisma.withoutScope).not.toHaveBeenCalled();
-      expect(prisma.dian_configurations.update.mock.calls[0][0].data).not.toHaveProperty('nit');
+      const data = prisma.dian_configurations.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ name: 'Renombrada' });
+      expect(data).not.toHaveProperty('nit');
+      expect(data).not.toHaveProperty('nit_dv');
+    });
+
+    it('H20: update sin NIT en el payload sobre una fila que diverge queda con el NIT/DV/tipo de la identidad', async () => {
+      const { service, prisma } = build(identityRow());
+      prisma.dian_configurations.findFirst.mockResolvedValue({
+        ...existing,
+        nit: '811999888',
+        nit_dv: '1',
+        nit_type: 'CC',
+      });
+
+      await service.update(10, { name: 'Renombrada' } as any);
+
+      expect(prisma.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        name: 'Renombrada',
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+        nit_type: 'NIT',
+      });
     });
   });
 
@@ -283,6 +303,47 @@ describe('Config DIAN — NIT desde la identidad fiscal (C7a)', () => {
         .catch((e) => e);
       expect(error.errorCode).toBe('DIAN_CONFIG_NIT_MISMATCH_001');
       expect(client.dian_configurations.update).not.toHaveBeenCalled();
+    });
+
+    it('H20: update sin NIT en el payload sobre una fila que diverge queda con el NIT de la identidad', async () => {
+      const { service, client } = build(orgIdentity());
+      client.dian_configurations.findFirst.mockResolvedValue({
+        id: 20,
+        organization_id: 1,
+        store_id: null,
+        environment: 'test',
+        nit: '811999888',
+        nit_dv: '1',
+      });
+
+      await service.update(20, { name: 'Renombrada' } as any);
+
+      expect(client.organizations.findUnique).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 1 } }),
+      );
+      expect(client.dian_configurations.update.mock.calls[0][0].data).toMatchObject({
+        name: 'Renombrada',
+        nit: IDENTITY_NIT,
+        nit_dv: IDENTITY_DV,
+        nit_type: 'NIT',
+      });
+    });
+
+    it('H20: update sin NIT con la identidad sin NIT conserva el NIT de la fila', async () => {
+      const { service, client } = build(orgIdentity({ tax_id: null }));
+      client.dian_configurations.findFirst.mockResolvedValue({
+        id: 20,
+        organization_id: 1,
+        store_id: null,
+        environment: 'test',
+        nit: '811999888',
+      });
+
+      await service.update(20, { name: 'Renombrada' } as any);
+
+      const data = client.dian_configurations.update.mock.calls[0][0].data;
+      expect(data).toMatchObject({ name: 'Renombrada' });
+      expect(data).not.toHaveProperty('nit');
     });
   });
 });

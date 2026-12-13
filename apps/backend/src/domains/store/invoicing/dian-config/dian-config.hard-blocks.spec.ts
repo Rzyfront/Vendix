@@ -265,6 +265,9 @@ describe('DianConfigService — F5 hard blocks (A1)', () => {
           findFirst: jest.fn().mockResolvedValue(config),
           update: jest.fn().mockImplementation(({ data }) => ({ ...config, ...data })),
         },
+        // C7 (r1 H20): editar re-deriva el NIT de la identidad; sin identidad
+        // la fila conserva el suyo.
+        organizations: { findUnique: jest.fn().mockResolvedValue(null) },
       };
       const prisma: any = { withoutScope: jest.fn(() => client) };
       const service = new OrgDianConfigService(

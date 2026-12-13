@@ -3,7 +3,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { of } from 'rxjs';
+import { Observable, of, throwError } from 'rxjs';
 
 import { DianConfigWizardComponent } from './dian-config-wizard.component';
 import { DianConfigApiService } from '../../../../../../shared/services/dian';
@@ -19,8 +19,18 @@ const SOFTWARE_ID = '11111111-2222-4333-8444-555555555555';
  */
 describe('DianConfigWizardComponent — identidad del emisor (C7)', () => {
   let createSpy: jasmine.Spy;
+  let identitySpy: jasmine.Spy;
 
-  function configure(fiscalData: Record<string, unknown> | null) {
+  function configure(
+    fiscalData: Record<string, unknown> | null,
+    identityResponse?: (scope: string) => Observable<unknown>,
+  ) {
+    identitySpy = jasmine
+      .createSpy('getFiscalDataSettings')
+      .and.callFake(
+        identityResponse ??
+          (() => of({ success: true, data: { fiscal_data: fiscalData } })),
+      );
     createSpy = jasmine
       .createSpy('createDianConfig')
       .and.returnValue(of({ data: { id: 1, name: 'Empresa' } }));
@@ -42,7 +52,7 @@ describe('DianConfigWizardComponent — identidad del emisor (C7)', () => {
         {
           provide: FiscalOperationsService,
           useValue: {
-            getFiscalDataSettings: () => of({ success: true, data: { fiscal_data: fiscalData } }),
+            getFiscalDataSettings: identitySpy,
           },
         },
         {
@@ -67,8 +77,9 @@ describe('DianConfigWizardComponent — identidad del emisor (C7)', () => {
     });
   }
 
-  async function mount() {
+  async function mount(scope?: 'store' | 'organization') {
     const fixture = TestBed.createComponent(DianConfigWizardComponent);
+    if (scope) fixture.componentRef.setInput('identityScope', scope);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -138,5 +149,46 @@ describe('DianConfigWizardComponent — identidad del emisor (C7)', () => {
 
     cmp.saveCredentials();
     expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  it('H20: con identityScope="organization" lee la identidad de la organización', async () => {
+    configure({ nit: '800111222', nit_dv: '1', nit_type: 'NIT' });
+    const fixture = await mount('organization');
+    const cmp = fixture.componentInstance;
+
+    expect(identitySpy).toHaveBeenCalledWith('organization');
+    expect(identitySpy).not.toHaveBeenCalledWith('store');
+    expect(cmp.credentialsForm.controls.nit.value).toBe('800111222');
+  });
+
+  it('H20: si falla la lectura de la identidad muestra el error de carga, no «Completa tu NIT»', async () => {
+    let fail = true;
+    configure(null, () =>
+      fail
+        ? throwError(() => new Error('network'))
+        : of({ success: true, data: { fiscal_data: { nit: '900123456', nit_dv: '8' } } }),
+    );
+    const fixture = await mount();
+    const cmp = fixture.componentInstance;
+    const el = fixture.nativeElement as HTMLElement;
+
+    expect(cmp.identityLoadError()).toBe(true);
+    expect(el.querySelector('[data-testid="dian-identity-load-error"]')).not.toBeNull();
+    expect(el.textContent).toContain('No pudimos leer tu Identidad fiscal');
+    expect(el.textContent).not.toContain('Completa tu NIT en Identidad fiscal');
+
+    cmp.credentialsForm.patchValue({ name: 'Empresa', software_id: SOFTWARE_ID, software_pin: '12345' });
+    cmp.saveCredentials();
+    expect(createSpy).not.toHaveBeenCalled();
+
+    fail = false;
+    cmp.retryIdentity();
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    expect(cmp.identityLoadError()).toBe(false);
+    expect(cmp.credentialsForm.controls.nit.value).toBe('900123456');
+    expect(el.querySelector('[data-testid="dian-identity-load-error"]')).toBeNull();
   });
 });

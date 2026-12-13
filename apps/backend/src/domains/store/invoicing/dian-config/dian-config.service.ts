@@ -14,7 +14,10 @@ import {
 import { CreateDianConfigDto } from './dto/create-dian-config.dto';
 import { UpdateDianConfigDto } from './dto/update-dian-config.dto';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { resolveDianConfigNitFromIdentity } from '@common/helpers/fiscal-identity.helper';
+import {
+  readOwnerIdentityNit,
+  resolveDianConfigNitFromIdentity,
+} from '@common/helpers/fiscal-identity.helper';
 import {
   emitFiscalOnboardingTransition,
   FiscalOnboardingEventType,
@@ -640,6 +643,19 @@ export class DianConfigService {
    * casi siempre la primera que se crea.
    *
   /**
+   * H20 (Parte C): NIT/DV/tipo de la identidad para re-alinear una fila al
+   * editarla sin NIT en el payload. `null` cuando la identidad no tiene NIT:
+   * en ese caso la fila conserva el suyo y la guarda de emisión decide.
+   */
+  private async readIdentityNitForResync(owner: {
+    organization_id: number;
+    store_id: number | null;
+  }) {
+    const identity = await readOwnerIdentityNit(this.prisma.withoutScope(), owner);
+    return identity.nit ? identity : null;
+  }
+
+  /**
    * Updates a DIAN configuration.
    */
   async update(id: number, dto: UpdateDianConfigDto) {
@@ -658,17 +674,24 @@ export class DianConfigService {
 
     // C7a (Parte C): si el payload toca NIT/DV/tipo, se valida contra la
     // identidad fiscal y se guarda lo de la identidad (no lo del payload).
+    // H20: aunque el payload no traiga NIT, se vuelve a derivar siempre de la
+    // identidad, para que una fila que ya divergía quede alineada. Si la
+    // identidad no tiene NIT, la fila conserva el suyo (comportamiento previo).
     const touchesNit =
       dto.nit !== undefined ||
       dto.nit_type !== undefined ||
       dto.nit_dv !== undefined;
+    const owner = {
+      organization_id: config.organization_id,
+      store_id: config.store_id,
+    };
     const identity = touchesNit
       ? await resolveDianConfigNitFromIdentity(
           this.prisma.withoutScope(),
-          { organization_id: config.organization_id, store_id: config.store_id },
+          owner,
           dto.nit,
         )
-      : null;
+      : await this.readIdentityNitForResync(owner);
 
     if (
       identity &&

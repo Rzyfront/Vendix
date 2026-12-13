@@ -5,7 +5,10 @@ import { OrganizationPrismaService } from '../../../../prisma/services/organizat
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
-import { resolveDianConfigNitFromIdentity } from '@common/helpers/fiscal-identity.helper';
+import {
+  readOwnerIdentityNit,
+  resolveDianConfigNitFromIdentity,
+} from '@common/helpers/fiscal-identity.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   assertProductionDianUuids,
@@ -361,6 +364,19 @@ export class OrgDianConfigService {
     };
   }
 
+  /**
+   * H20 (Parte C): NIT/DV/tipo de la identidad para re-alinear una fila al
+   * editarla sin NIT en el payload. `null` cuando la identidad no tiene NIT:
+   * en ese caso la fila conserva el suyo y la guarda de emisión decide.
+   */
+  private async readIdentityNitForResync(owner: {
+    organization_id: number;
+    store_id: number | null;
+  }) {
+    const identity = await readOwnerIdentityNit(this.prisma.withoutScope(), owner);
+    return identity.nit ? identity : null;
+  }
+
   async update(id: number, dto: UpdateDianConfigDto) {
     const organization_id = this.requireOrganizationId();
     const config = await this.prisma
@@ -374,19 +390,23 @@ export class OrgDianConfigService {
     }
     // C7a (Parte C): mismo contrato que el servicio de tienda — NIT/DV/tipo
     // salen de la identidad fiscal del dueño de la fila.
+    // H20: sin NIT en el payload se vuelve a derivar igual de la identidad,
+    // para que una fila que ya divergía quede alineada. Si la identidad no
+    // tiene NIT, la fila conserva el suyo (comportamiento previo).
+    const owner = {
+      organization_id: config.organization_id,
+      store_id: config.store_id,
+    };
     const identity =
       dto.nit !== undefined ||
       dto.nit_type !== undefined ||
       dto.nit_dv !== undefined
         ? await resolveDianConfigNitFromIdentity(
             this.prisma.withoutScope(),
-            {
-              organization_id: config.organization_id,
-              store_id: config.store_id,
-            },
+            owner,
             dto.nit,
           )
-        : null;
+        : await this.readIdentityNitForResync(owner);
     // P1-1: same rule as the store-level service.
     assertProductionDianUuids(
       dto.environment ?? config.environment,

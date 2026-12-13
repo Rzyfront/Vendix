@@ -385,7 +385,14 @@ interface PersistedTestResult {
               ></app-selector>
             </div>
             <!-- C7 (Parte C): NIT, DV y tipo salen de la Identidad fiscal y aqui solo se leen. -->
-            @if (identityLoaded() && !identityHasNit()) {
+            @if (identityLoadError()) {
+              <app-alert-banner variant="danger" heading="No pudimos leer tu Identidad fiscal" data-testid="dian-identity-load-error">
+                Revisa tu conexión e inténtalo de nuevo. Sin la Identidad fiscal no se puede guardar la configuración DIAN.
+                <app-button bannerActions size="sm" variant="outline" customClasses="min-h-11" (clicked)="retryIdentity()">
+                  Reintentar
+                </app-button>
+              </app-alert-banner>
+            } @else if (identityLoaded() && !identityHasNit()) {
               <app-alert-banner variant="warning" heading="Completa tu NIT en Identidad fiscal" data-testid="dian-identity-missing">
                 Para guardar la configuración DIAN primero registra el NIT en Identidad fiscal.
                 <a bannerActions routerLink="/admin/fiscal/identity" class="text-sm font-medium text-primary underline min-h-11 inline-flex items-center">Editar en Identidad fiscal</a>
@@ -402,7 +409,7 @@ interface PersistedTestResult {
                 formControlName="nit"
                 [control]="nitControl"
                 placeholder="Se toma de Identidad fiscal"
-                tooltipText="Escribe el NIT o documento sin el dígito de verificación."
+                tooltipText="El NIT viene de tu Identidad fiscal y se edita allí."
               ></app-input>
               <app-input size="lg"
                 label="Dígito de Verificación (DV)"
@@ -1433,6 +1440,9 @@ export class DianConfigWizardComponent {
   // C7 (Parte C) — Identidad fiscal: fuente única de NIT, DV y tipo.
   readonly identity = signal<FiscalDataSettings | null>(null);
   readonly identityLoaded = signal(false);
+  /** La lectura de la identidad falló (red/servidor): no es lo mismo que «sin NIT». */
+  readonly identityLoadError = signal(false);
+  private identitySubscription: Subscription | null = null;
   readonly identityHasNit = computed(() => !!this.identity()?.nit?.toString().trim());
 
   /**
@@ -1893,7 +1903,12 @@ export class DianConfigWizardComponent {
     this.credentialsForm.controls.nit.disable({ emitEvent: false });
     this.credentialsForm.controls.nit_dv.disable({ emitEvent: false });
     this.credentialsForm.controls.nit_type.disable({ emitEvent: false });
-    this.loadIdentity();
+    // H20: el ámbito es un input; leerlo en el constructor siempre daba 'store'.
+    // El effect lo lee ya enlazado y recarga si el host lo cambia.
+    effect(() => {
+      const scope = this.identityScope();
+      untracked(() => this.loadIdentity(scope));
+    });
 
     // Sync initial inputs → internal signals (react to changes from parent)
     effect(() => {
@@ -2060,9 +2075,11 @@ export class DianConfigWizardComponent {
   }
 
   /** C7 (Parte C): lee NIT, DV y tipo de la Identidad fiscal (solo lectura). */
-  private loadIdentity(): void {
-    this.fiscalOps
-      .getFiscalDataSettings(this.identityScope())
+  private loadIdentity(scope: 'store' | 'organization' = this.identityScope()): void {
+    this.identitySubscription?.unsubscribe();
+    this.identityLoadError.set(false);
+    this.identitySubscription = this.fiscalOps
+      .getFiscalDataSettings(scope)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (envelope: FiscalDataEnvelope) => {
@@ -2072,10 +2089,16 @@ export class DianConfigWizardComponent {
         },
         error: () => {
           this.identity.set(null);
+          this.identityLoadError.set(true);
           this.identityLoaded.set(true);
           this.applyIdentityToForm();
         },
       });
+  }
+
+  /** Reintenta leer la Identidad fiscal tras un fallo de carga. */
+  retryIdentity(): void {
+    this.loadIdentity();
   }
 
   private unwrapIdentity(envelope: FiscalDataEnvelope): FiscalDataSettings | null {
