@@ -1694,7 +1694,9 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               from: 'open',
               to: session.fiscal_period_id
                 ? `cerrado (periodo #${session.fiscal_period_id})`
-                : 'sin periodo vinculado (solo se cierra la sesión)',
+                : session.close_type === 'annual'
+                  ? 'sin cambio (el cierre anual exige los 12 meses ya cerrados)'
+                  : 'cerrado (el mes contable se busca o se crea y se cierra con la sesión)',
             },
           ],
           message:
