@@ -59,7 +59,7 @@ const TAB_DEFINITIONS: TabDefinition[] = [
   {
     id: 'obligations',
     label: 'Calendario de impuestos',
-    shortLabel: 'Oblig.',
+    shortLabel: 'Calend.',
     icon: 'calendar-days',
     routeSuffix: 'obligations',
   },
@@ -80,14 +80,14 @@ const TAB_DEFINITIONS: TabDefinition[] = [
   {
     id: 'audit',
     label: 'Historial y soportes',
-    shortLabel: 'Audit.',
+    shortLabel: 'Historial',
     icon: 'shield-check',
     routeSuffix: 'audit',
   },
   {
     id: 'rules',
     label: 'Tarifas y topes del año',
-    shortLabel: 'Reglas',
+    shortLabel: 'Tarifas',
     icon: 'file-text',
     routeSuffix: 'rules',
   },

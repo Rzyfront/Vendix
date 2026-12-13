@@ -10,7 +10,7 @@ import {
  * H18 · C3 (D6) — ICA legada en el estimador de precio.
  *
  * Como dueño de tienda en Productos → Editar producto, quiero que un producto que ya tenía
- * una ICA asignada (hoy «ICA (ya no se ofrece; aún se cobra, quítala)») muestre el mismo precio final que se cobra,
+ * una ICA asignada (hoy «ICA (ya no se ofrece; se sigue cobrando hasta que lo quites)») muestre el mismo precio final que se cobra,
  * para que el precio que veo coincida con el del POS y la factura.
  *
  * El backend (`TaxesService.calculateProductTaxes`) suma todas las tarifas de todas las
@@ -69,12 +69,17 @@ describe('ProductCreatePageComponent · ICA legada en el estimador (C3)', () => 
     expect(page.priceWithTax).toBeCloseTo(1190, 6);
   });
 
-  it('H11: el chip de la ICA legada avisa que aún se cobra y pide quitarla', () => {
+  // The page template renders `hiddenTaxAssignments()[i].label` (data-testid
+  // "hidden-tax-chip") and that label is exactly `legacyTaxChipLabel(...)`.
+  // A full TestBed render is not reasonable here: the component injects ~26
+  // services and its template pulls the whole product form, so the chip text is
+  // asserted through the public label function the chip is built from.
+  it('H11/H19: el chip de la ICA legada avisa que se sigue cobrando hasta que se quite', () => {
     expect(legacyTaxChipLabel({ name: 'ICA Bogotá', tax_type: 'ica' })).toBe(
-      'ICA (ya no se ofrece; aún se cobra, quítala)',
+      'ICA (ya no se ofrece; se sigue cobrando hasta que lo quites)',
     );
     expect(legacyTaxChipLabel({ name: 'Otro', tax_type: 'other' })).toBe(
-      'Otro (ya no se ofrece; aún se cobra, quítala)',
+      'Otro (ya no se ofrece; se sigue cobrando hasta que lo quites)',
     );
   });
 });

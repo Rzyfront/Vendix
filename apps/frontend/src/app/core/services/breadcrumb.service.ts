@@ -1743,7 +1743,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/fiscal/audit',
-      title: 'Auditoría fiscal',
+      title: 'Historial y soportes',
       parent: 'Operación fiscal',
       icon: 'shield-check',
     },

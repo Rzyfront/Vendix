@@ -11,6 +11,7 @@ import {
   effect,
   DestroyRef,
 } from '@angular/core';
+import { roleLabel } from '../../../../../../shared/utils/role-label.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { FormsModule } from '@angular/forms';
@@ -175,7 +176,7 @@ interface RoleScopeGroup {
                         variant="primary"
                         size="xsm"
                         badgeStyle="outline"
-                        >{{ role.name }}</app-badge
+                        >{{ roleName(role.name) }}</app-badge
                       >
                     }
                     @if ((userDetail()?.roles || []).length === 0) {
@@ -345,7 +346,7 @@ interface RoleScopeGroup {
                               <div class="flex items-center gap-1.5 flex-wrap">
                                 <span
                                   class="text-sm font-medium text-text-primary truncate"
-                                  >{{ role.name }}</span
+                                  >{{ roleName(role.name) }}</span
                                 >
                                 @if (isRoleInherited(role)) {
                                   <app-badge
@@ -1042,6 +1043,9 @@ export class StoreUserEditModalComponent implements OnChanges {
   }
 
   // ── Roles ──────────────────────────────────────────────────────
+
+  /** Spanish label for a role key (never show the raw key). */
+  readonly roleName = roleLabel;
 
   isRoleAssigned(roleId: number): boolean {
     return this.effectiveRoleIds().has(roleId);

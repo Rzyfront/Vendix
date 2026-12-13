@@ -316,7 +316,7 @@ export function legacyTaxChipLabel(
 ): string {
   const type = (info?.tax_type ?? '').toLowerCase();
   const base = type === 'ica' ? 'ICA' : info?.name?.trim() || 'Impuesto';
-  return `${base} (ya no se ofrece; aún se cobra, quítala)`;
+  return `${base} (ya no se ofrece; se sigue cobrando hasta que lo quites)`;
 }
 
 /**

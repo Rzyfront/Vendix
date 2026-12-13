@@ -115,6 +115,16 @@ describe('AuthGuard — admin environments', () => {
       expect(await activate('/admin/stores')).toBeTrue();
     });
 
+    it('rejects an accountant (option A: the accountant works from the store panel)', async () => {
+      roles = ['accountant'];
+      const result = await activate('/admin/dashboard');
+      expect(result).not.toBeTrue();
+      expect(redirectOf(result)).toBe('/admin/dashboard');
+      expect(toast.error).toHaveBeenCalledWith(
+        'No tienes permisos para acceder a esta página',
+      );
+    });
+
     it('keeps rejecting a manager', async () => {
       roles = ['manager'];
       expect(await activate('/admin/dashboard')).not.toBeTrue();

@@ -210,7 +210,7 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   {
     id: 'journal-entries',
     label: 'Movimientos contables',
-    shortLabel: 'Asientos',
+    shortLabel: 'Movim.',
     icon: 'book-open',
     route: '/admin/accounting/journal-entries',
   },
@@ -224,7 +224,7 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   {
     id: 'fiscal-periods',
     label: 'Meses contables',
-    shortLabel: 'Períodos',
+    shortLabel: 'Meses',
     icon: 'calendar-days',
     route: '/admin/accounting/fiscal-periods',
   },
