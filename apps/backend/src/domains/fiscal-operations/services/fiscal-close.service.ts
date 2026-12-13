@@ -177,16 +177,95 @@ export class FiscalCloseService {
         checks: { orderBy: { id: 'asc' } },
       },
     });
-    return sessions.map((session) =>
+    const withStatus = await this.projectStatusFromPeriods(sessions);
+    return withStatus.map((session) =>
       projectCloseSessionForStore(withCheckFixLinks(session), contexts),
     );
   }
 
   async findOne(contexts: FiscalOperationsContext[], id: number) {
-    return projectCloseSessionForStore(
+    const [session] = await this.projectStatusFromPeriods([
       await this.loadOne(contexts, id),
-      contexts,
+    ]);
+    return projectCloseSessionForStore(session, contexts);
+  }
+
+  /**
+   * C1 (r4 H11) — read-side projection: reopening a month from Accounting
+   * goes through the lifecycle and never writes the session, so a monthly
+   * session still `closed` whose month is no longer closed would show
+   * «Cerrado» while the month accepts entries. Such a session is shown as
+   * `reopened`. The annual close is irreversible and is never projected;
+   * the stored row is never touched and the write paths (`loadOne`) keep
+   * reading the real status.
+   */
+  private async projectStatusFromPeriods<
+    T extends {
+      status: unknown;
+      close_type: unknown;
+      accounting_entity_id: number;
+      period_start: Date;
+      period_end: Date;
+    },
+  >(sessions: T[]): Promise<T[]> {
+    const candidates = sessions.filter(
+      (session) =>
+        String(session.status) === 'closed' &&
+        String(session.close_type) !== 'annual',
     );
+    if (candidates.length === 0) return sessions;
+    const rows = await this.prisma.fiscal_periods.findMany({
+      where: {
+        accounting_entity_id: {
+          in: [...new Set(candidates.map((s) => s.accounting_entity_id))],
+        },
+        start_date: {
+          lt: utcNextDay(
+            new Date(Math.max(...candidates.map((s) => s.period_end.getTime()))),
+          ),
+        },
+        end_date: {
+          gte: utcDayStart(
+            new Date(Math.min(...candidates.map((s) => s.period_start.getTime()))),
+          ),
+        },
+      },
+      select: {
+        id: true,
+        accounting_entity_id: true,
+        status: true,
+        start_date: true,
+        end_date: true,
+      },
+    });
+    return sessions.map((session) => {
+      if (!candidates.includes(session)) return session;
+      const mine = rows.filter(
+        (row) => row.accounting_entity_id === session.accounting_entity_id,
+      );
+      const reopened = calendarMonthsInRange(
+        session.period_start,
+        session.period_end,
+      ).some((month) => {
+        const narrowest = this.narrowestCovering(
+          mine.map((row) => ({ ...row, status: String(row.status) })),
+          month,
+        );
+        return narrowest !== null && narrowest.status !== 'closed';
+      });
+      return reopened ? { ...session, status: 'reopened' } : session;
+    });
+  }
+
+  /** Narrowest period row that covers the calendar month (by UTC day). */
+  private narrowestCovering<
+    R extends { id: number; start_date: Date; end_date: Date },
+  >(rows: R[], month: CalendarMonth): R | null {
+    const span = (row: R) => row.end_date.getTime() - row.start_date.getTime();
+    const covering = rows
+      .filter((row) => coversByUtcDay(row, month.start, month.end))
+      .sort((a, b) => span(a) - span(b) || a.id - b.id);
+    return covering[0] ?? null;
   }
 
   /** Lectura sin proyección: la usan las acciones que necesitan la fila entera. */
@@ -801,14 +880,10 @@ export class FiscalCloseService {
       },
       select: { id: true, status: true, start_date: true, end_date: true },
     });
-    const span = (row: ResolvedFiscalPeriod) =>
-      row.end_date.getTime() - row.start_date.getTime();
-    return months.map((month) => {
-      const covering = rows
-        .filter((row) => coversByUtcDay(row, month.start, month.end))
-        .sort((a, b) => span(a) - span(b) || a.id - b.id);
-      return { month, period: covering[0] ?? null };
-    });
+    return months.map((month) => ({
+      month,
+      period: this.narrowestCovering(rows, month),
+    }));
   }
 
   /**
@@ -883,16 +958,36 @@ export class FiscalCloseService {
     const rows = await client.fiscal_periods.findMany({
       where: {
         organization_id: scope.organization_id,
-        accounting_entity_id: scope.accounting_entity_id,
+        // r4 H3: legacy periods without accounting entity are never closable
+        // by the lifecycle, so an OPEN one must keep the year from closing.
+        OR: [
+          { accounting_entity_id: scope.accounting_entity_id },
+          { accounting_entity_id: null },
+        ],
         start_date: { lt: utcNextDay(scope.period_end) },
         end_date: { gte: utcDayStart(scope.period_start) },
       },
-      select: { start_date: true, end_date: true, status: true },
+      select: {
+        accounting_entity_id: true,
+        start_date: true,
+        end_date: true,
+        status: true,
+      },
     });
     return monthsNotClosed(
       scope.period_start,
       scope.period_end,
-      rows.map((row) => ({ ...row, status: String(row.status) })),
+      rows
+        // A closed NULL-entity row proves nothing about the entity's month.
+        .filter(
+          (row) =>
+            row.accounting_entity_id !== null || String(row.status) !== 'closed',
+        )
+        .map((row) => ({
+          start_date: row.start_date,
+          end_date: row.end_date,
+          status: String(row.status),
+        })),
     );
   }
 

@@ -240,6 +240,9 @@ describe('FiscalPeriodsService · r1 H2/H3 (año cerrado y borrado)', () => {
       },
       accounting_entries: { count: jest.fn().mockResolvedValue(opts.entries ?? 0) },
       fiscal_close_sessions: { findFirst: findLocked },
+      // r4 H4: manual writes run in a transaction that takes the year lock.
+      $executeRaw: jest.fn().mockResolvedValue(1),
+      $transaction: jest.fn((cb: any) => cb(prisma)),
     };
     const scope: any = {
       resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 77 }),

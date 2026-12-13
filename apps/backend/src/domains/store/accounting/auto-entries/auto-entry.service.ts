@@ -30,6 +30,8 @@ import { entryLineStoreId } from '../shared/entry-line-store';
 import {
   FiscalMonthPeriod,
   ensureFiscalMonthPeriodInTx,
+  findLockedYear,
+  yearsOfRange,
 } from '../fiscal-periods/fiscal-period-lifecycle.service';
 
 /**
@@ -1278,6 +1280,29 @@ export class AutoEntryService {
         ErrorCodes.FISCAL_PERIOD_CLOSED,
         `Fiscal period '${closed_period.name}' (id ${closed_period.id}) covering ` +
           `${entry_date.toISOString()} is closed; auto-entry ${source_type}#${source_id} rejected. ` +
+          `Open a corrective period or reverse the original business transaction.`,
+      );
+    }
+
+    // C1 (r4 H3): a closed annual close is irreversible (art. 57 C. Comercio)
+    // whatever period row would receive the entry. The lookup above also
+    // matches legacy periods with `accounting_entity_id = NULL`, which the
+    // lifecycle can never close, so the year of the date is checked against
+    // the entity itself (same helper as `isRangeLocked`).
+    const locked_year = await findLockedYear(
+      transaction ?? this.prisma.withoutScope(),
+      accounting_entity.id,
+      yearsOfRange(entry_date, entry_date),
+    );
+    if (locked_year !== null) {
+      this.logger.error(
+        `Cannot post auto-entry for ${source_type}#${source_id}: ` +
+          `year ${locked_year} of entity #${accounting_entity.id} is closed`,
+      );
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_CLOSED,
+        `Year ${locked_year} is closed (FISCAL_PERIOD_YEAR_LOCKED); auto-entry ` +
+          `${source_type}#${source_id} rejected for entity #${accounting_entity.id}. ` +
           `Open a corrective period or reverse the original business transaction.`,
       );
     }

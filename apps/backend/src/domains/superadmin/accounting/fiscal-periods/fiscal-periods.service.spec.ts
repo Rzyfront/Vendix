@@ -34,6 +34,9 @@ describe('Superadmin FiscalPeriodsService · C1', () => {
         }),
       },
     };
+    // r4 H4: manual writes run in a transaction that takes the year lock.
+    db.$executeRaw = jest.fn().mockResolvedValue(1);
+    db.$transaction = jest.fn((cb: any) => cb(db));
     const prisma: any = { withoutScope: () => db, ...db };
     const platformOrg: any = { requirePlatformContext: jest.fn().mockResolvedValue(ctx) };
     const lifecycle = new FiscalPeriodLifecycleService(prisma);

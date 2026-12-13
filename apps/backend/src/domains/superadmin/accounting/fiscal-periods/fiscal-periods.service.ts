@@ -72,67 +72,64 @@ export class FiscalPeriodsService {
       );
     }
 
-    // r1 H2: un año con cierre anual no admite meses nuevos.
-    await this.lifecycle.assertRangeYearsOpen(
+    // r1 H2 + r4 H4: lock del año y comprobación en la misma transacción que
+    // la escritura (igual que `closePeriod`).
+    return this.lifecycle.runInOpenYears(
       ctx.accounting_entity_id,
-      start_date,
-      end_date,
-    );
+      [{ start: start_date, end: end_date }],
+      async (tx) => {
+        const overlapping = await tx.fiscal_periods.findFirst({
+          where: {
+            accounting_entity_id: ctx.accounting_entity_id,
+            organization_id: ctx.organization_id,
+            OR: [
+              {
+                start_date: { lte: end_date },
+                end_date: { gte: start_date },
+              },
+            ],
+          },
+        });
 
-    const overlapping = await this.prisma
-      .withoutScope()
-      .fiscal_periods.findFirst({
-        where: {
-          accounting_entity_id: ctx.accounting_entity_id,
-          organization_id: ctx.organization_id,
-          OR: [
-            {
-              start_date: { lte: end_date },
-              end_date: { gte: start_date },
+        if (overlapping) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            `Fiscal period overlaps with existing period '${overlapping.name}' (${overlapping.start_date.toISOString().split('T')[0]} to ${overlapping.end_date.toISOString().split('T')[0]})`,
+          );
+        }
+
+        const existing_name = await tx.fiscal_periods.findFirst({
+          where: {
+            name: create_dto.name,
+            accounting_entity_id: ctx.accounting_entity_id,
+            organization_id: ctx.organization_id,
+          },
+        });
+
+        if (existing_name) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_CONFLICT_001,
+            `Fiscal period with name '${create_dto.name}' already exists`,
+          );
+        }
+
+        return tx.fiscal_periods.create({
+          data: {
+            name: create_dto.name,
+            start_date,
+            end_date,
+            status: 'open',
+            organization_id: ctx.organization_id,
+            accounting_entity_id: ctx.accounting_entity_id,
+          },
+          include: {
+            _count: {
+              select: { accounting_entries: true },
             },
-          ],
-        },
-      });
-
-    if (overlapping) {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Fiscal period overlaps with existing period '${overlapping.name}' (${overlapping.start_date.toISOString().split('T')[0]} to ${overlapping.end_date.toISOString().split('T')[0]})`,
-      );
-    }
-
-    const existing_name = await this.prisma
-      .withoutScope()
-      .fiscal_periods.findFirst({
-        where: {
-          name: create_dto.name,
-          accounting_entity_id: ctx.accounting_entity_id,
-          organization_id: ctx.organization_id,
-        },
-      });
-
-    if (existing_name) {
-      throw new VendixHttpException(
-        ErrorCodes.SYS_CONFLICT_001,
-        `Fiscal period with name '${create_dto.name}' already exists`,
-      );
-    }
-
-    return this.prisma.withoutScope().fiscal_periods.create({
-      data: {
-        name: create_dto.name,
-        start_date,
-        end_date,
-        status: 'open',
-        organization_id: ctx.organization_id,
-        accounting_entity_id: ctx.accounting_entity_id,
+          },
+        });
       },
-      include: {
-        _count: {
-          select: { accounting_entries: true },
-        },
-      },
-    });
+    );
   }
 
   async update(id: number, update_dto: UpdateFiscalPeriodDto) {
@@ -159,79 +156,75 @@ export class FiscalPeriodsService {
       );
     }
 
-    // r1 H2: mover las fechas no puede sacar un mes de un año cerrado ni
-    // meterlo en uno.
-    if (update_dto.start_date || update_dto.end_date) {
-      await this.lifecycle.assertRangeYearsOpen(
-        period.accounting_entity_id,
-        period.start_date,
-        period.end_date,
-      );
-      await this.lifecycle.assertRangeYearsOpen(
-        period.accounting_entity_id,
-        start_date,
-        end_date,
-      );
-    }
+    // r1 H2 + r4 H4: mover las fechas no puede sacar un mes de un año cerrado
+    // ni meterlo en uno; lock del año y comprobación dentro de la transacción
+    // de la escritura.
+    const movesDates = Boolean(update_dto.start_date || update_dto.end_date);
+    return this.lifecycle.runInOpenYears(
+      period.accounting_entity_id,
+      movesDates
+        ? [
+            { start: period.start_date, end: period.end_date },
+            { start: start_date, end: end_date },
+          ]
+        : [],
+      async (tx) => {
+        if (movesDates) {
+          const overlapping = await tx.fiscal_periods.findFirst({
+            where: {
+              id: { not: id },
+              accounting_entity_id: period.accounting_entity_id ?? undefined,
+              organization_id: period.organization_id,
+              OR: [
+                {
+                  start_date: { lte: end_date },
+                  end_date: { gte: start_date },
+                },
+              ],
+            },
+          });
 
-    if (update_dto.start_date || update_dto.end_date) {
-      const overlapping = await this.prisma
-        .withoutScope()
-        .fiscal_periods.findFirst({
-          where: {
-            id: { not: id },
-            accounting_entity_id: period.accounting_entity_id ?? undefined,
-            organization_id: period.organization_id,
-            OR: [
-              {
-                start_date: { lte: end_date },
-                end_date: { gte: start_date },
-              },
-            ],
+          if (overlapping) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              `Fiscal period overlaps with existing period '${overlapping.name}'`,
+            );
+          }
+        }
+
+        if (update_dto.name && update_dto.name !== period.name) {
+          const existing_name = await tx.fiscal_periods.findFirst({
+            where: {
+              name: update_dto.name,
+              accounting_entity_id: period.accounting_entity_id,
+              organization_id: period.organization_id,
+              id: { not: id },
+            },
+          });
+
+          if (existing_name) {
+            throw new VendixHttpException(
+              ErrorCodes.SYS_CONFLICT_001,
+              `Fiscal period with name '${update_dto.name}' already exists`,
+            );
+          }
+        }
+
+        return tx.fiscal_periods.update({
+          where: { id },
+          data: {
+            ...(update_dto.name && { name: update_dto.name }),
+            ...(update_dto.start_date && { start_date }),
+            ...(update_dto.end_date && { end_date }),
+          },
+          include: {
+            _count: {
+              select: { accounting_entries: true },
+            },
           },
         });
-
-      if (overlapping) {
-        throw new VendixHttpException(
-          ErrorCodes.SYS_CONFLICT_001,
-          `Fiscal period overlaps with existing period '${overlapping.name}'`,
-        );
-      }
-    }
-
-    if (update_dto.name && update_dto.name !== period.name) {
-      const existing_name = await this.prisma
-        .withoutScope()
-        .fiscal_periods.findFirst({
-          where: {
-            name: update_dto.name,
-            accounting_entity_id: period.accounting_entity_id,
-            organization_id: period.organization_id,
-            id: { not: id },
-          },
-        });
-
-      if (existing_name) {
-        throw new VendixHttpException(
-          ErrorCodes.SYS_CONFLICT_001,
-          `Fiscal period with name '${update_dto.name}' already exists`,
-        );
-      }
-    }
-
-    return this.prisma.withoutScope().fiscal_periods.update({
-      where: { id },
-      data: {
-        ...(update_dto.name && { name: update_dto.name }),
-        ...(update_dto.start_date && { start_date }),
-        ...(update_dto.end_date && { end_date }),
       },
-      include: {
-        _count: {
-          select: { accounting_entries: true },
-        },
-      },
-    });
+    );
   }
 
   /** C1 (Parte C) — el cierre es el único del ciclo de vida de períodos. */

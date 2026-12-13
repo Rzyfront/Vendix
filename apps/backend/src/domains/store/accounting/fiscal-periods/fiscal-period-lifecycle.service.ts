@@ -66,7 +66,7 @@ export async function lockFiscalYear(
 }
 
 /** ¿Alguno de esos años tiene un cierre anual cerrado en la entidad? */
-async function findLockedYear(
+export async function findLockedYear(
   client: Pick<Prisma.TransactionClient, 'fiscal_close_sessions'>,
   accountingEntityId: number | null | undefined,
   years: number[],
@@ -245,6 +245,41 @@ export class FiscalPeriodLifecycleService {
       yearsOfRange(start, end),
     );
     if (locked !== null) throw yearLockedError(locked);
+  }
+
+  /**
+   * C1 (Parte C, r4 H4) — runs a manual period write (create / move dates /
+   * delete) inside ONE transaction that first takes the entity+year lock of
+   * EVERY year of every range (ascending, so two writers never deadlock) and
+   * only then checks that none of them has a closed annual close. Same order
+   * as `closePeriod`: an annual close running at the same time serializes
+   * with the write instead of leaving an open month inside a closed year.
+   */
+  async runInOpenYears<T>(
+    accountingEntityId: number | null | undefined,
+    ranges: Array<{ start: Date; end: Date }>,
+    work: (tx: Prisma.TransactionClient) => Promise<T>,
+    tx?: Prisma.TransactionClient,
+  ): Promise<T> {
+    return this.run(tx, async (inner) => {
+      if (accountingEntityId) {
+        const years = [
+          ...new Set(ranges.flatMap((r) => yearsOfRange(r.start, r.end))),
+        ].sort((a, b) => a - b);
+        for (const year of years) {
+          await lockFiscalYear(inner, accountingEntityId, year);
+        }
+      }
+      for (const range of ranges) {
+        await this.assertRangeYearsOpen(
+          accountingEntityId,
+          range.start,
+          range.end,
+          inner,
+        );
+      }
+      return work(inner);
+    });
   }
 
   /**
