@@ -152,7 +152,9 @@ import { OrderHistoryService } from './order-history/order-history.service';
 import { legacyAuditTimelineEvent } from './order-history/order-audit-diff.util';
 import {
   buildShippingOverridePayload,
-  SHIPPING_PRICE_OVERRIDE_PERMISSION,
+  hasShippingPriceOverridePermission,
+  MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
+  shippingCostWithinMarginOrNull,
   type PosManualShippingAudit,
 } from './order-history/shipping-override-audit.util';
 import { ServiceAllocationCoordinator } from '../reservations/service-allocation-coordinator.service';
@@ -1038,7 +1040,17 @@ export class OrdersService {
     const plannedTotals = this.sumPlannedOrderLines(plannedLines);
     const createDiscount = roundMoney(Number(createOrderDto.discount_amount || 0));
     await this.assertApiDiscountNotGoverned(createDiscount, 0, 'create');
-    const createShipping = roundMoney(Number(createOrderDto.shipping_cost || 0));
+    let createShipping = roundMoney(Number(createOrderDto.shipping_cost || 0));
+    // Hotfix pos-direccion-cliente (r4) — `POST /store/orders` no recibe
+    // tarifa: el servidor no calcula envío ($0). Sin el permiso de precio de
+    // envío, más de $49 se rechaza y dentro del margen se guarda $0; con él
+    // se guarda y se audita. Los llamadores internos no cambian.
+    let createShippingAudit: PosManualShippingAudit | null = null;
+    if (options.enforcePriceOverridePermission && createShipping > 0) {
+      const resolved = this.resolveApiShippingCost(createShipping, null);
+      createShipping = resolved.cost;
+      createShippingAudit = resolved.audit;
+    }
     const createGrandTotal = Math.max(
       0,
       roundMoney(
@@ -1292,6 +1304,23 @@ export class OrdersService {
                 item.product_variants ?? undefined,
               )) continue;
             await this.reserveOrderItemStrict(item, createdOrder.id, store_id, creatingUser?.id, tx, allowOversell);
+          }
+          if (createShippingAudit) {
+            await this.orderHistoryService?.record(tx, {
+              orderId: createdOrder.id,
+              storeId: store_id,
+              organizationId: context?.organization_id ?? null,
+              type: 'shipping_price_overridden',
+              actorUserId: actorUserId ?? null,
+              amount: createShipping,
+              payload: buildShippingOverridePayload({
+                audit: createShippingAudit,
+                chargedCost: createShipping,
+                shippingMethodId: null,
+                shippingRateId: null,
+                origin: 'order_api',
+              }),
+            });
           }
           await recordTriggerEvent(tx, 'order.created', {
             store_id: createdOrder.store_id,
@@ -3915,19 +3944,60 @@ export class OrdersService {
   }
 
   /**
+   * Hotfix pos-direccion-cliente (r4) — misma regla que el cobro POS
+   * (`hasShippingPriceOverridePermission`), sobre el contexto de la petición.
+   */
+  private canOverrideShippingPrice(): boolean {
+    return hasShippingPriceOverridePermission(RequestContextService.getContext());
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (r4) — un `shipping_cost` que no sale del
+   * cálculo del servidor (`calculated`; `null` = sin cotización, cuenta como
+   * $0) en `POST /store/orders` o `PATCH /store/orders/:id/shipping`:
+   * - con `store:pos:shipping_price_override` ⇒ se guarda y se audita;
+   * - sin él, a ≤ `MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE` ⇒ el calculado;
+   * - sin él y más lejos ⇒ se rechaza.
+   */
+  private resolveApiShippingCost(
+    sent: number,
+    calculated: number | null,
+  ): { cost: number; audit: PosManualShippingAudit | null } {
+    if (!differsByAtLeastCents(sent, calculated ?? 0, 1)) {
+      return { cost: sent, audit: null };
+    }
+    if (this.canOverrideShippingPrice()) {
+      return {
+        cost: sent,
+        audit: { calculated_cost: calculated, manual_input: sent },
+      };
+    }
+    const allowed = shippingCostWithinMarginOrNull(sent, calculated);
+    if (allowed == null) {
+      throw new VendixHttpException(
+        ErrorCodes.PAY_VALIDATE_001,
+        calculated == null
+          ? `No hay una tarifa que calcule este envío, así que no se puede guardar ${sent}. ` +
+              'Pide a un usuario con permiso que ponga el precio a mano.'
+          : `El costo del envío (${sent}) no coincide con el de la tarifa (${calculated}). ` +
+              'Vuelve a calcular el envío o pide a un usuario con permiso que ponga el precio a mano.',
+        {
+          expected_shipping_cost: calculated,
+          client_shipping_cost: sent,
+          max_allowed_diff: MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
+        },
+      );
+    }
+    return { cost: allowed, audit: null };
+  }
+
+  /**
    * Hotfix pos-direccion-cliente (P2): precio de envío a mano en el POS.
    * Misma puerta que `requirePosPriceOverridePermission` (arriba), pero con el
    * permiso que decide quién puede cambiar el precio del envío.
    */
   private requireShippingPriceOverridePermission(): void {
-    const ctx = RequestContextService.getContext();
-    const roles = ctx?.roles || [];
-    const allowed =
-      ctx?.is_super_admin === true ||
-      roles.includes('super_admin') ||
-      roles.includes('SUPER_ADMIN') ||
-      (ctx?.permissions || []).includes(SHIPPING_PRICE_OVERRIDE_PERMISSION);
-    if (!allowed) {
+    if (!this.canOverrideShippingPrice()) {
       throw new VendixHttpException(
         ErrorCodes.AUTH_PERM_001,
         'No tienes permiso para cambiar el precio del envío.',
@@ -7351,6 +7421,9 @@ export class OrdersService {
     // Costo que dicta la tarifa (o el cálculo). Si el operador digitó otro
     // ⇒ costo manual ⇒ el envío va SIN impuesto (copia vacía).
     let rateCost: number | null = null;
+    // r4 — costo que pondría el servidor sin `shipping_cost` (null = sin
+    // tarifa ni cálculo: cuenta como $0 para la puerta del permiso).
+    let serverShippingCost: number | null = null;
 
     // Auto-calculate: resolve rate + cost from customer's shipping address
     if (dto.auto_calculate && !dto.shipping_rate_id) {
@@ -7372,6 +7445,7 @@ export class OrdersService {
 
       resolvedRateId = match.rate_id;
       rateCost = Number(match.cost);
+      serverShippingCost = rateCost;
       if (dto.shipping_cost === undefined) {
         shippingCost = Number(match.cost);
       }
@@ -7399,6 +7473,23 @@ export class OrdersService {
       if (dto.shipping_cost === undefined) {
         shippingCost = rateCost ?? Number(rate.base_cost);
       }
+      serverShippingCost = rateCost ?? Number(rate.base_cost);
+    }
+
+    // Hotfix pos-direccion-cliente (r4) — un `shipping_cost` escrito a mano
+    // pasa por la misma puerta que el cobro POS: sin
+    // `store:pos:shipping_price_override`, más de $49 lejos del costo que
+    // pone el servidor (tarifa o cálculo; sin tarifa, $0) se rechaza y dentro
+    // del margen se guarda el del servidor; con el permiso se guarda y se
+    // audita (`shipping_price_overridden`).
+    let manualShippingAudit: PosManualShippingAudit | null = null;
+    if (dto.shipping_cost !== undefined) {
+      const resolved = this.resolveApiShippingCost(
+        roundMoney(Number(dto.shipping_cost)),
+        serverShippingCost,
+      );
+      shippingCost = resolved.cost;
+      manualShippingAudit = resolved.audit;
     }
 
     // Paso 2 (checkout-whatsapp-location-fallback) — una orden con pagos ya
@@ -7535,6 +7626,25 @@ export class OrdersService {
       shipping_method_id: method.id,
       delivery_type: deliveryType,
     });
+
+    // r4 — precio de envío puesto a mano por un usuario con el permiso.
+    if (manualShippingAudit && shippingCostChanged) {
+      await this.orderHistoryService?.record(this.prisma, {
+        orderId,
+        storeId,
+        organizationId: context?.organization_id ?? null,
+        type: 'shipping_price_overridden',
+        amount: shippingCost,
+        payload: buildShippingOverridePayload({
+          audit: manualShippingAudit,
+          chargedCost: shippingCost,
+          shippingMethodId: method.id,
+          shippingRateId: resolvedRateId,
+          origin: 'order_api',
+          previousCost: Number(order.shipping_cost ?? 0),
+        }),
+      });
+    }
 
     // Plan order-truth-and-invoice-tz — solo si el envío realmente cambió
     // (mismo `shippingUnchanged` que decide la copia de impuesto arriba);

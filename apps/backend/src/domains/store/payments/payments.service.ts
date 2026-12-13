@@ -179,8 +179,8 @@ import {
 import { OrderHistoryService } from '../orders/order-history/order-history.service';
 import {
   buildShippingOverridePayload,
+  hasShippingPriceOverridePermission,
   MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE,
-  SHIPPING_PRICE_OVERRIDE_PERMISSION,
   type PosManualShippingAudit,
 } from '../orders/order-history/shipping-override-audit.util';
 import { ProcessReservedPosPaymentDto } from './dto/create-payment.dto';
@@ -259,13 +259,25 @@ interface CreditInitialPaymentRecord {
  */
 interface PosShippingPriceGuard {
   can_override_price: boolean;
+  /**
+   * r4 — envío ya guardado en la orden adoptada que se puede volver a cobrar
+   * tal cual: misma tarifa, dirección y cliente, y el último evento
+   * `shipping_price_overridden` de la orden (solo lo deja un usuario con el
+   * permiso) registra ese mismo costo. Sin esa constancia, `null`.
+   */
   persisted_cost: number | null;
+  /** r4 — impuesto de envío que llevaba esa orden (se conserva al cobrarla). */
+  persisted_tax?: {
+    snapshot: ShippingTaxSnapshot;
+    is_inclusive: boolean | null;
+  } | null;
 }
 
 /** Sin datos del usuario se asume sin permiso (fail-closed). */
 const DENY_SHIPPING_PRICE_OVERRIDE: PosShippingPriceGuard = {
   can_override_price: false,
   persisted_cost: null,
+  persisted_tax: null,
 };
 
 @Injectable()
@@ -3810,7 +3822,8 @@ export class PaymentsService {
 
   /** Hotfix pos-direccion-cliente (P2): precio de envío a mano. */
   private requireShippingPriceOverride(user: any): void {
-    if (!this.hasActivePermission(user, SHIPPING_PRICE_OVERRIDE_PERMISSION)) {
+    // r4 — misma regla que el editor y la API de órdenes.
+    if (!hasShippingPriceOverridePermission(user)) {
       throw new VendixHttpException(
         ErrorCodes.AUTH_PERM_001,
         'No tienes permiso para cambiar el precio del envío.',
@@ -3823,8 +3836,9 @@ export class PaymentsService {
    * tarifa ni de `manual_shipping_price` es un precio puesto a mano. Devuelve
    * el costo a cobrar:
    * - con `store:pos:shipping_price_override` ⇒ el enviado (se audita aparte);
-   * - el mismo que ya tiene guardado la orden adoptada ⇒ el enviado (lo fijó
-   *   antes alguien con permiso; cobrar el borrador no lo cambia);
+   * - el mismo que ya tiene guardado la orden adoptada, con constancia de que
+   *   lo fijó alguien con permiso (r4, ver `posPersistedShippingGuard`) ⇒ el
+   *   enviado; cobrar el borrador no lo cambia;
    * - sin permiso y a ≤ `MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE` del
    *   calculado ⇒ el calculado (redondeo);
    * - sin permiso y más lejos ⇒ rechaza el cobro.
@@ -3913,6 +3927,64 @@ export class PaymentsService {
       id(dto.shipping_address_id) === id(order.shipping_address_id) &&
       id(dto.customer_id) === id(order.customer_id)
     );
+  }
+
+  /**
+   * Hotfix pos-direccion-cliente (r4) — datos del envío guardado en la orden
+   * adoptada para `PosShippingPriceGuard`. El costo guardado solo queda
+   * exento de la regla del permiso si, además de conservar tarifa, dirección
+   * y cliente, el último evento `shipping_price_overridden` de la orden
+   * registra ese mismo costo: ese evento solo lo deja un usuario con
+   * `store:pos:shipping_price_override` (POS, editor y API de órdenes). Un
+   * costo puesto por otra vía (p. ej. `POST /store/orders` sin el permiso)
+   * no tiene esa constancia y sigue la regla normal. El impuesto de envío de
+   * la orden viaja aparte para no perderlo al cobrarla.
+   */
+  private async posPersistedShippingGuard(
+    tx: any,
+    dto: CreatePosPaymentDto,
+    store_id: number,
+    order: any,
+  ): Promise<Pick<PosShippingPriceGuard, 'persisted_cost' | 'persisted_tax'>> {
+    if (!order || !this.samePosShippingContext(dto, order)) {
+      return { persisted_cost: null, persisted_tax: null };
+    }
+    const cost = this.roundMoney(Number(order.shipping_cost ?? 0));
+    const taxAmount = this.roundMoney(Number(order.shipping_tax_amount ?? 0));
+    const persisted_tax =
+      taxAmount > 0 &&
+      order.shipping_tax_rate_id != null &&
+      order.shipping_tax_type != null
+        ? {
+            snapshot: {
+              shipping_tax_rate_id: Number(order.shipping_tax_rate_id),
+              shipping_tax_name: String(order.shipping_tax_name ?? ''),
+              shipping_tax_type: order.shipping_tax_type,
+              shipping_tax_rate: Number(order.shipping_tax_rate ?? 0),
+              shipping_tax_amount: taxAmount,
+            } as ShippingTaxSnapshot,
+            is_inclusive:
+              order.shipping_tax_is_inclusive == null
+                ? null
+                : Boolean(order.shipping_tax_is_inclusive),
+          }
+        : null;
+    if (cost <= 0 || typeof tx?.order_events?.findFirst !== 'function') {
+      return { persisted_cost: null, persisted_tax };
+    }
+    const lastOverride = await tx.order_events.findFirst({
+      where: {
+        order_id: order.id,
+        store_id,
+        event_type: 'shipping_price_overridden',
+      },
+      orderBy: { id: 'desc' },
+      select: { amount: true },
+    });
+    const proven =
+      lastOverride?.amount != null &&
+      !differsByAtLeastCents(Number(lastOverride.amount), cost, 1);
+    return { persisted_cost: proven ? cost : null, persisted_tax };
   }
 
   /**
@@ -6941,9 +7013,18 @@ export class PaymentsService {
     const isManualCost =
       expected_cost == null ||
       differsByAtLeastCents(charged_cost, expected_cost, 1);
+    // r4 (MINOR 4) — se vuelve a cobrar el envío ya guardado en la orden
+    // adoptada (misma tarifa, dirección y cliente, mismo costo): conserva el
+    // impuesto que llevaba la orden aunque el recálculo de hoy ya no cuadre.
+    const keepsPersistedTax =
+      isManualCost &&
+      price_guard.persisted_tax != null &&
+      price_guard.persisted_cost != null &&
+      !differsByAtLeastCents(charged_cost, price_guard.persisted_cost, 1);
 
-    const snapshot =
-      this.shippingTaxService && !isManualCost
+    const snapshot = keepsPersistedTax
+      ? { ...price_guard.persisted_tax!.snapshot }
+      : this.shippingTaxService && !isManualCost
         ? await this.shippingTaxService.snapshotForRate(tx, rate.id, charged_cost, {
             store_id,
           })
@@ -6953,8 +7034,10 @@ export class PaymentsService {
     // del atajo; el resto (incluida una `flat` resuelta por
     // `quoteRateGross`) lo evalúa sobre el costo cobrado (el modo vive en
     // la fila de la tarifa, así que el precio de entrada no lo mueve).
-    let is_inclusive: boolean | null = null;
-    if (snapshot.shipping_tax_amount > 0) {
+    let is_inclusive: boolean | null = keepsPersistedTax
+      ? price_guard.persisted_tax!.is_inclusive
+      : null;
+    if (!keepsPersistedTax && snapshot.shipping_tax_amount > 0) {
       const mode_charge =
         flat_charge ??
         (this.shippingTaxService &&
@@ -7303,6 +7386,12 @@ export class PaymentsService {
             shipping_cost: true,
             shipping_rate_id: true,
             customer_id: true,
+            shipping_tax_rate_id: true,
+            shipping_tax_name: true,
+            shipping_tax_type: true,
+            shipping_tax_rate: true,
+            shipping_tax_amount: true,
+            shipping_tax_is_inclusive: true,
             active_financial_split_id: true,
             stores: { select: { organization_id: true } },
           },
@@ -7598,17 +7687,17 @@ export class PaymentsService {
           requestedShippingCost,
           orderItems,
           {
-            can_override_price: this.hasActivePermission(
-              user,
-              SHIPPING_PRICE_OVERRIDE_PERMISSION,
-            ),
-            // r3 — la exención del envío ya guardado solo vale si la tarifa,
-            // la dirección y el cliente siguen siendo los de esa orden.
-            persisted_cost:
-              existingOrder &&
-              this.samePosShippingContext(dto, existingOrder)
-                ? this.roundMoney(Number(existingOrder.shipping_cost ?? 0))
-                : null,
+            // r4 — misma regla de permiso que el editor y la API de órdenes.
+            can_override_price: hasShippingPriceOverridePermission(user),
+            // r3/r4 — la exención del envío ya guardado solo vale si la
+            // tarifa, la dirección y el cliente siguen siendo los de esa
+            // orden y consta que ese costo lo fijó alguien con permiso.
+            ...(await this.posPersistedShippingGuard(
+              tx,
+              dto,
+              dtoStoreId,
+              existingOrder,
+            )),
           },
         );
         const shippingCost = shippingTax.gross_cost;

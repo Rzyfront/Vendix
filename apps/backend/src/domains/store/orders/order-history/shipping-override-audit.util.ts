@@ -21,6 +21,63 @@ export const SHIPPING_PRICE_OVERRIDE_PERMISSION = 'store:pos:shipping_price_over
  */
 export const MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE = 49;
 
+/**
+ * Hotfix pos-direccion-cliente (r4) — quién puede poner a mano el precio del
+ * envío. Única regla para el cobro POS (`req.user`, permisos como filas
+ * `{ name, status }`), el editor de órdenes, `POST /store/orders` y
+ * `PATCH /store/orders/:id/shipping` (contexto de la petición, permisos como
+ * nombres ya filtrados a activos por `RequestContextInterceptor`).
+ * - super admin (bandera o rol) ⇒ sí;
+ * - permiso como texto ⇒ basta el nombre;
+ * - permiso como fila ⇒ el nombre y `status === 'active'`.
+ * Sin datos del usuario ⇒ no (fail-closed).
+ */
+export interface ShippingPriceOverrideSubject {
+  is_super_admin?: boolean | null;
+  roles?: ReadonlyArray<unknown> | null;
+  permissions?: ReadonlyArray<unknown> | null;
+}
+
+export function hasShippingPriceOverridePermission(
+  subject: ShippingPriceOverrideSubject | null | undefined,
+): boolean {
+  if (!subject) return false;
+  const roles = subject.roles ?? [];
+  if (
+    subject.is_super_admin === true ||
+    roles.includes('super_admin') ||
+    roles.includes('SUPER_ADMIN')
+  ) {
+    return true;
+  }
+  return (subject.permissions ?? []).some((permission) => {
+    if (typeof permission === 'string') {
+      return permission === SHIPPING_PRICE_OVERRIDE_PERMISSION;
+    }
+    const row = permission as { name?: unknown; status?: unknown } | null;
+    return (
+      row?.name === SHIPPING_PRICE_OVERRIDE_PERMISSION &&
+      row?.status === 'active'
+    );
+  });
+}
+
+/**
+ * Hotfix pos-direccion-cliente (r4) — costo a guardar cuando quien llama NO
+ * tiene el permiso y manda un `shipping_cost` distinto del que calcula el
+ * servidor (`calculated = null` ⇒ no hay cotización y cuenta como $0): hasta
+ * `MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE` se guarda el calculado; más lejos
+ * devuelve `null` y el llamador rechaza.
+ */
+export function shippingCostWithinMarginOrNull(
+  sent: number,
+  calculated: number | null,
+): number | null {
+  const expected = calculated ?? 0;
+  const diff = Math.abs(Math.round((sent - expected) * 100) / 100);
+  return diff > MAX_SHIPPING_COST_DIFF_WITHOUT_OVERRIDE ? null : expected;
+}
+
 export interface PosManualShippingAudit {
   /** Costo bruto calculado por el servidor para la tarifa; `null` si no hay. */
   calculated_cost: number | null;
@@ -60,7 +117,7 @@ export function buildShippingOverridePayload(input: {
   chargedCost: number;
   shippingMethodId: number | null;
   shippingRateId: number | null;
-  origin: 'pos' | 'order_editor';
+  origin: 'pos' | 'order_editor' | 'order_api';
   previousCost?: number | null;
   /** Motivo opcional; solo se guarda si trae texto. */
   note?: string | null;

@@ -2938,6 +2938,87 @@ describe('OrdersService', () => {
           spy.mockRestore();
         }
       });
+
+      /**
+       * Hotfix pos-direccion-cliente (r4, MAJOR 1). `POST /store/orders` no
+       * recibe tarifa, así que el servidor no calcula envío ($0).
+       *
+       * Como dueño, quiero que un cajero sin `store:pos:shipping_price_override`
+       * no pueda crear por API una orden con un envío inventado (que luego
+       * cobraría en el POS); con el permiso se guarda y queda auditado.
+       */
+      describe('r4: envío a mano en POST /store/orders', () => {
+        const PERM = 'store:pos:shipping_price_override';
+        let record: jest.Mock;
+        const dtoWithShipping = (shipping_cost: number) =>
+          ({ ...dtoAt(100), shipping_cost }) as any;
+        const savedShipping = () =>
+          Number((mockPrismaService.orders.create.mock.calls[0][0] as any).data.shipping_cost);
+        const overrideEvents = () =>
+          record.mock.calls.filter(([, evt]) => evt.type === 'shipping_price_overridden');
+        beforeEach(() => {
+          record = jest.fn().mockResolvedValue({ id: 1 });
+          (service as any).orderHistoryService = { record };
+        });
+        afterEach(() => {
+          (service as any).orderHistoryService = undefined;
+        });
+
+        it('sin el permiso, $12.000 de envío: rechaza y no crea la orden', async () => {
+          const spy = arrangeCatalog(false, []);
+          try {
+            await expect(
+              service.create(dtoWithShipping(12000), { id: 55 }, enforce),
+            ).rejects.toMatchObject({
+              errorCode: 'PAY_VALIDATE_001',
+              message: expect.stringContaining('No hay una tarifa que calcule este envío'),
+            });
+            expect(mockPrismaService.orders.create).not.toHaveBeenCalled();
+          } finally {
+            spy.mockRestore();
+          }
+        });
+
+        it('sin el permiso, $49 de envío: guarda $0 sin auditoría', async () => {
+          const spy = arrangeCatalog(false, []);
+          try {
+            await service.create(dtoWithShipping(49), { id: 55 }, enforce);
+            expect(savedShipping()).toBe(0);
+            expect(overrideEvents()).toHaveLength(0);
+          } finally {
+            spy.mockRestore();
+          }
+        });
+
+        it('con el permiso, $12.000: guarda lo enviado y lo audita', async () => {
+          const spy = arrangeCatalog(false, [PERM]);
+          try {
+            await service.create(dtoWithShipping(12000), { id: 55 }, enforce);
+            expect(savedShipping()).toBe(12000);
+            expect(overrideEvents()).toHaveLength(1);
+            expect(overrideEvents()[0][1]).toMatchObject({
+              orderId: 902, storeId: 1, actorUserId: 55, amount: 12000,
+              payload: expect.objectContaining({
+                origin: 'order_api', reason: 'quote_unavailable',
+                calculated_cost: null, manual_input: 12000, charged_cost: 12000,
+              }),
+            });
+          } finally {
+            spy.mockRestore();
+          }
+        });
+
+        it('los llamadores internos no pasan la opción: el envío no cambia', async () => {
+          const spy = arrangeCatalog(false, []);
+          try {
+            await service.create(dtoWithShipping(12000), { id: 55 });
+            expect(savedShipping()).toBe(12000);
+            expect(overrideEvents()).toHaveLength(0);
+          } finally {
+            spy.mockRestore();
+          }
+        });
+      });
     });
   });
 

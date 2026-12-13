@@ -1,6 +1,7 @@
 import { PaymentsService } from './payments.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes } from 'src/common/errors';
+import { hasShippingPriceOverridePermission } from '../orders/order-history/shipping-override-audit.util';
 
 const DENIED = {
   errorCode: ErrorCodes.AUTH_PERM_001.code,
@@ -137,9 +138,15 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
   let service: any;
   let record: jest.Mock;
 
+  /**
+   * `lastOverrideAmount`: monto del último `shipping_price_overridden` de la
+   * orden adoptada (constancia de que un usuario con permiso fijó el envío);
+   * `null` = no hay evento.
+   */
   const tx = (
     persistedShippingCost = 0,
     persisted: Record<string, unknown> = {},
+    lastOverrideAmount: number | null = null,
   ) => {
     const order = {
       id: 41, order_number: 'POS-41', state: 'draft',
@@ -161,6 +168,11 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
         create: jest.fn(),
       },
       payments: { findFirst: jest.fn().mockResolvedValue(null) },
+      order_events: {
+        findFirst: jest.fn().mockResolvedValue(
+          lastOverrideAmount == null ? null : { amount: lastOverrideAmount },
+        ),
+      },
       bookings: { updateMany: jest.fn() },
       order_items: { findMany: jest.fn().mockResolvedValue([]), update: jest.fn() },
       order_item_options: { count: jest.fn().mockResolvedValue(0) },
@@ -272,10 +284,18 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
       expect(charged(client)).toBe(8530);
     });
 
-    it('cajero cobrando un borrador con el envío ya guardado: no se rechaza', async () => {
-      const client = tx(9000, { shipping_rate_id: 9 });
+    it('cajero cobrando un borrador con el envío que fijó alguien con permiso: no se rechaza', async () => {
+      const client = tx(9000, { shipping_rate_id: 9 }, 9000);
       await service.createOrUpdateOrderFromPos(client, withRate(9000), cashier);
       expect(charged(client)).toBe(9000);
+    });
+
+    it('r4 — borrador con ese envío guardado pero sin constancia de permiso: rechaza', async () => {
+      const client = tx(9000, { shipping_rate_id: 9 });
+      await expect(
+        service.createOrUpdateOrderFromPos(client, withRate(9000), cashier),
+      ).rejects.toMatchObject(MISMATCH);
+      expect(client.orders.update).not.toHaveBeenCalled();
     });
   });
 
@@ -311,10 +331,45 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
       });
     });
 
-    it('cajero cobrando un borrador con ese envío ya guardado: no se rechaza', async () => {
-      const client = tx(12000);
+    it('cajero cobrando un borrador con el envío que fijó alguien con permiso: no se rechaza', async () => {
+      const client = tx(12000, {}, 12000);
       await service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 12000 }), cashier);
       expect(charged(client)).toBe(12000);
+    });
+
+    /**
+     * r4 (MAJOR 1) — Como dueño, quiero que un cajero que crea una orden por
+     * `POST /store/orders` con un envío inventado y sin tarifa no la pueda
+     * cobrar luego en el POS adoptándola con el mismo cliente y dirección.
+     */
+    it('r4 — orden adoptada sin tarifa y $12.000 sin constancia de permiso: rechaza', async () => {
+      const client = tx(12000);
+      await expect(
+        service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 12000 }), cashier),
+      ).rejects.toMatchObject(MISMATCH);
+      expect(client.orders.update).not.toHaveBeenCalled();
+      expect(client.order_events.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            order_id: 41, store_id: 1, event_type: 'shipping_price_overridden',
+          }),
+          orderBy: { id: 'desc' },
+        }),
+      );
+    });
+
+    it('r4 — el último precio auditado es otro: rechaza', async () => {
+      await expect(
+        service.createOrUpdateOrderFromPos(
+          tx(12000, {}, 8000), dto({ shipping_cost: 12000 }), cashier,
+        ),
+      ).rejects.toMatchObject(MISMATCH);
+    });
+
+    it('r4 — sin constancia, dentro del margen: cobra el calculado ($0)', async () => {
+      const client = tx(30);
+      await service.createOrUpdateOrderFromPos(client, dto({ shipping_cost: 30 }), cashier);
+      expect(charged(client)).toBe(0);
     });
 
     it('cajero sin envío ($0): pasa', async () => {
@@ -454,10 +509,56 @@ describe('PaymentsService — costo de envío que no cuadra con lo calculado (PO
       shipping_address_id: 70, customer_id: 20, ...overrides,
     });
 
-    it('misma tarifa, dirección y cliente: cobra el envío guardado', async () => {
-      const client = tx(9000, saved);
+    it('misma tarifa, dirección y cliente, con constancia de permiso: cobra el envío guardado', async () => {
+      const client = tx(9000, saved, 9000);
       await service.createOrUpdateOrderFromPos(client, adopted(), cashier);
       expect(charged(client)).toBe(9000);
+    });
+
+    it('r4 — mismo contexto sin constancia de permiso: aplica la regla normal y rechaza', async () => {
+      await expect(
+        service.createOrUpdateOrderFromPos(tx(9000, saved), adopted(), cashier),
+      ).rejects.toMatchObject(MISMATCH);
+    });
+
+    /**
+     * r4 (MINOR 4) — Como contador, quiero que cobrar en el POS un borrador
+     * con el envío ya fijado no le quite el impuesto de envío que llevaba.
+     */
+    it('r4 — exención con un costo que ya no cuadra con el recálculo: conserva el impuesto de la orden', async () => {
+      const client = tx(9000, {
+        ...saved,
+        shipping_tax_rate_id: 3, shipping_tax_name: 'IVA 19%', shipping_tax_type: 'iva',
+        shipping_tax_rate: '0.1900', shipping_tax_amount: '1436.97',
+        shipping_tax_is_inclusive: true,
+      }, 9000);
+      await service.createOrUpdateOrderFromPos(client, adopted(), cashier);
+      const call = client.orders.update.mock.calls.find(
+        ([arg]: any[]) => arg?.data && 'shipping_cost' in arg.data,
+      );
+      expect(call?.[0].data).toMatchObject({
+        shipping_cost: 9000,
+        shipping_tax_rate_id: 3, shipping_tax_name: 'IVA 19%', shipping_tax_type: 'iva',
+        shipping_tax_rate: 0.19, shipping_tax_amount: 1436.97,
+        shipping_tax_is_inclusive: true,
+      });
+      expect(service.shippingTaxService.snapshotForRate).not.toHaveBeenCalled();
+    });
+
+    it('r4 — admin cobrando el envío guardado con constancia: también conserva el impuesto', async () => {
+      const client = tx(9000, {
+        ...saved,
+        shipping_tax_rate_id: 3, shipping_tax_name: 'IVA 19%', shipping_tax_type: 'iva',
+        shipping_tax_rate: 0.19, shipping_tax_amount: 1436.97,
+        shipping_tax_is_inclusive: true,
+      }, 9000);
+      await service.createOrUpdateOrderFromPos(client, adopted(), admin);
+      const call = client.orders.update.mock.calls.find(
+        ([arg]: any[]) => arg?.data && 'shipping_cost' in arg.data,
+      );
+      expect(call?.[0].data).toMatchObject({
+        shipping_cost: 9000, shipping_tax_amount: 1436.97,
+      });
     });
 
     it('cambió la tarifa: aplica la regla normal y rechaza', async () => {
@@ -512,5 +613,50 @@ describe('PaymentsService — shipping_cost_adjusted en la respuesta del cobro',
         { shipping_cost: 100, table_session_id: 4 }, { shipping_cost: 0 },
       ),
     ).toBeNull();
+  });
+});
+
+/**
+ * r4 (MINOR 6) — Como dueño, quiero que el cobro POS, el editor y la API de
+ * órdenes decidan igual quién puede poner a mano el precio del envío.
+ */
+describe('hasShippingPriceOverridePermission — regla única del permiso', () => {
+  const NAME = 'store:pos:shipping_price_override';
+
+  it('fila activa (req.user del POS): sí', () => {
+    expect(
+      hasShippingPriceOverridePermission({ permissions: [{ name: NAME, status: 'active' }] }),
+    ).toBe(true);
+  });
+
+  it('fila inactiva o sin estado: no', () => {
+    expect(
+      hasShippingPriceOverridePermission({ permissions: [{ name: NAME, status: 'inactive' }] }),
+    ).toBe(false);
+    expect(hasShippingPriceOverridePermission({ permissions: [{ name: NAME }] })).toBe(false);
+  });
+
+  it('nombre ya filtrado (contexto de la petición): sí', () => {
+    expect(hasShippingPriceOverridePermission({ permissions: [NAME] })).toBe(true);
+  });
+
+  it('super admin por bandera o por rol: sí', () => {
+    expect(hasShippingPriceOverridePermission({ is_super_admin: true })).toBe(true);
+    expect(hasShippingPriceOverridePermission({ roles: ['SUPER_ADMIN'] })).toBe(true);
+  });
+
+  it('sin usuario o sin el permiso: no', () => {
+    expect(hasShippingPriceOverridePermission(undefined)).toBe(false);
+    expect(
+      hasShippingPriceOverridePermission({ roles: ['cashier'], permissions: ['store:pos:access'] }),
+    ).toBe(false);
+  });
+
+  it('el cobro POS usa la misma regla (bandera de super admin incluida)', () => {
+    const service: any = Object.create(PaymentsService.prototype);
+    expect(() => service.requireShippingPriceOverride({ is_super_admin: true })).not.toThrow();
+    expect(() =>
+      service.requireShippingPriceOverride({ permissions: [{ name: NAME }] }),
+    ).toThrow('No tienes permiso para cambiar el precio del envío.');
   });
 });
