@@ -333,16 +333,22 @@ export class FiscalPeriodLifecycleService {
       if (period.status !== 'open' && period.status !== 'closing') {
         throw new VendixHttpException(ErrorCodes.FISCAL_PERIOD_NOT_OPEN);
       }
-      // r1 H17 + r2 H1: serializes with the annual close of EVERY year of
-      // the range, then refuses to touch a range with a closed year.
-      if (period.accounting_entity_id) {
-        await lockRangeYears(
-          tx,
-          period.accounting_entity_id,
-          period.start_date,
-          period.end_date,
+      // r3 H11: same rule as reopen. Without an accounting entity the close
+      // could neither be checked against the annual close nor audited.
+      if (!period.accounting_entity_id) {
+        throw new VendixHttpException(
+          ErrorCodes.MISSING_ACCOUNTING_ENTITY,
+          'El período no tiene entidad fiscal: no se puede cerrar sin auditoría',
         );
       }
+      // r1 H17 + r2 H1: serializes with the annual close of EVERY year of
+      // the range, then refuses to touch a range with a closed year.
+      await lockRangeYears(
+        tx,
+        period.accounting_entity_id,
+        period.start_date,
+        period.end_date,
+      );
       await this.assertRangeYearsOpen(
         period.accounting_entity_id,
         period.start_date,

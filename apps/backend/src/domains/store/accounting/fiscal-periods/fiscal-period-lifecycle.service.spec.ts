@@ -443,11 +443,37 @@ describe('FiscalPeriodLifecycleService · C1', () => {
 
     it('a period of another tenant is not found -> ACC_FIND_003', async () => {
       const { service, tx } = build();
-      tx.fiscal_periods.findFirst.mockResolvedValue(null);
+      // Real tenant semantics: the row only matches when the query carries
+      // the owner organization, so removing the filter makes this test fail.
+      tx.fiscal_periods.findFirst.mockImplementation(async ({ where }: any) =>
+        where?.id === 6 && where?.organization_id === 1 ? period : null,
+      );
+      const otherTenant = { ...manager, organization_id: 999 };
+      expect(
+        await code(
+          run(otherTenant, () => service.closePeriod(6, { source: 'accounting' })),
+        ),
+      ).toBe('ACC_FIND_003');
+      expect(tx.fiscal_periods.findFirst).toHaveBeenCalledWith({
+        where: { id: 6, organization_id: 999 },
+      });
+      expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+      // Control: the owner organization does find it.
+      const closed = await run(manager, () =>
+        service.closePeriod(6, { source: 'accounting' }),
+      );
+      expect(closed.status).toBe('closed');
+    });
+
+    it('close without an accounting entity is rejected like reopen (r3 H11)', async () => {
+      const { service, tx } = build({
+        period: { ...period, accounting_entity_id: null },
+      });
       expect(
         await code(run(manager, () => service.closePeriod(6, { source: 'accounting' }))),
-      ).toBe('ACC_FIND_003');
+      ).toBe('MISSING_ACCOUNTING_ENTITY');
       expect(tx.fiscal_periods.updateMany).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
     });
 
     it('the superadmin door does not filter by the context organization', async () => {

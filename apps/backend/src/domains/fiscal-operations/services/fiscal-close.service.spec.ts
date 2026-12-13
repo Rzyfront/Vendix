@@ -674,6 +674,17 @@ describe('FiscalCloseService · C1 (un solo cierre)', () => {
     );
   });
 
+  it('reopen forwards a caller source (Vex) to the lifecycle instead of fiscal_close', async () => {
+    const { service, lifecycle } = build(session);
+    await service.reopen([context], 10, { reason: REASON } as any, {
+      source: 'vex',
+    });
+    expect(lifecycle.reopenPeriod).toHaveBeenCalledWith(
+      33,
+      expect.objectContaining({ reason: REASON, source: 'vex' }),
+    );
+  });
+
   it('reopen of an annual close is rejected: the year is irreversible (art. 57)', async () => {
     const { service, lifecycle, prisma } = build({
       ...session,

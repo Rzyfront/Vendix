@@ -58,8 +58,22 @@ describe('OrgFiscalPeriodsService · C1', () => {
     const orgPrisma: any = {
       fiscal_periods: {
         findMany: jest.fn().mockResolvedValue([
-          { id: 1, end_date: new Date('2025-12-31T23:59:59.999Z') },
-          { id: 2, end_date: new Date('2026-01-31T23:59:59.999Z') },
+          {
+            id: 1,
+            start_date: new Date('2025-12-01T00:00:00.000Z'),
+            end_date: new Date('2025-12-31T23:59:59.999Z'),
+          },
+          {
+            id: 2,
+            start_date: new Date('2026-01-01T00:00:00.000Z'),
+            end_date: new Date('2026-01-31T23:59:59.999Z'),
+          },
+          // r3 H9: crosses the year; the START year is the closed one.
+          {
+            id: 3,
+            start_date: new Date('2025-12-15T00:00:00.000Z'),
+            end_date: new Date('2026-01-14T23:59:59.999Z'),
+          },
         ]),
       },
       fiscal_close_sessions: {
@@ -74,6 +88,7 @@ describe('OrgFiscalPeriodsService · C1', () => {
     expect(rows.map((r) => [r.id, r.year_locked])).toEqual([
       [1, true],
       [2, false],
+      [3, true],
     ]);
     expect(orgPrisma.fiscal_close_sessions.findMany).toHaveBeenCalledWith(
       expect.objectContaining({

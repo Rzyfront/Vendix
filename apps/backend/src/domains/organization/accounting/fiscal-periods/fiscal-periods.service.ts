@@ -5,6 +5,7 @@ import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 import { FiscalPeriodsService as StoreFiscalPeriodsService } from '../../../store/accounting/fiscal-periods/fiscal-periods.service';
+import { yearsOfRange } from '../../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { CreateFiscalPeriodDto } from '../../../store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
 import { UpdateFiscalPeriodDto } from '../../../store/accounting/fiscal-periods/dto/update-fiscal-period.dto';
 
@@ -69,7 +70,10 @@ export class OrgFiscalPeriodsService {
     const lockedYears = new Set(sessions.map((session) => session.period_year));
     return periods.map((period) => ({
       ...period,
-      year_locked: lockedYears.has(period.end_date.getUTCFullYear()),
+      // r3 H9: a period crossing the year is locked when ANY of its years is.
+      year_locked: yearsOfRange(period.start_date, period.end_date).some(
+        (year) => lockedYears.has(year),
+      ),
     }));
   }
 

@@ -1724,9 +1724,11 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         }
         try {
+          // C1 (r3 H10): audit the session close under the Vex door.
           const closed: any = await deps.closeService.close(
             [resolved.fiscalCtx],
             session.id,
+            { source: 'vex' },
           );
           return {
             accounting_entity: entityTag(resolved.fiscalCtx),

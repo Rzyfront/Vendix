@@ -1306,7 +1306,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
       const answer = await run(tools, 'close_fiscal_session', {
         session_id: 9,
       });
-      expect(deps.closeService.close).toHaveBeenCalledWith([FISCAL_CTX], 9);
+      expect(deps.closeService.close).toHaveBeenCalledWith([FISCAL_CTX], 9, { source: 'vex' });
       expect(answer.closed).toEqual({
         id: 9,
         close_type: 'monthly',

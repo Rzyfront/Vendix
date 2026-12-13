@@ -34,6 +34,7 @@ import {
 } from '../constants/fiscal-close-checks';
 import {
   FiscalPeriodLifecycleService,
+  FiscalPeriodLifecycleSource,
   lockFiscalYear,
 } from '../../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import {
@@ -549,7 +550,11 @@ export class FiscalCloseService {
     return approved;
   }
 
-  async close(contexts: FiscalOperationsContext[], sessionId: number) {
+  async close(
+    contexts: FiscalOperationsContext[],
+    sessionId: number,
+    options: { source?: FiscalPeriodLifecycleSource } = {},
+  ) {
     const session = await this.loadOne(contexts, sessionId);
     if (session.status !== 'approved' && session.status !== 'ready') {
       throw new BadRequestException('Fiscal close must be approved or ready');
@@ -627,7 +632,7 @@ export class FiscalCloseService {
           if (period.status === 'closed') continue;
           await this.lifecycle.closePeriod(period.id, {
             tx,
-            source: 'fiscal_close',
+            source: options.source ?? 'fiscal_close',
             storeId: session.store_id,
           });
         }
@@ -675,6 +680,7 @@ export class FiscalCloseService {
     contexts: FiscalOperationsContext[],
     sessionId: number,
     dto: ReopenFiscalCloseDto,
+    options: { source?: FiscalPeriodLifecycleSource } = {},
   ) {
     const session = await this.loadOne(contexts, sessionId);
     if (session.status !== 'closed') {
@@ -693,7 +699,7 @@ export class FiscalCloseService {
     // owner/admin no aplica: ya la protege el guard de plataforma.
     const source = RequestContextService.isSuperAdmin()
       ? 'superadmin'
-      : 'fiscal_close';
+      : (options.source ?? 'fiscal_close');
 
     const { reopened, fiscalPeriodIds } = await this.prisma.$transaction(
       async (tx) => {

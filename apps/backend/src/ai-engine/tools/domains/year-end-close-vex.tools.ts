@@ -574,6 +574,7 @@ export function createYearEndCloseVexTools(
         const closed: any = await deps.closeService.close(
           [fiscalCtx],
           session.id,
+          { source: 'vex' },
         );
         return {
           applied: true,
@@ -674,6 +675,7 @@ export function createYearEndCloseVexTools(
           {
             reason: plan.reason,
           },
+          { source: 'vex' },
         );
         return {
           applied: true,

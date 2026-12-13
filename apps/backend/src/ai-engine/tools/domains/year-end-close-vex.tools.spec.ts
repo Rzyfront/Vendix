@@ -839,7 +839,7 @@ describe('reopen_fiscal_period · motivo obligatorio, aviso reforzado y de a uno
         event_type: 'fiscal_period_reopened',
         resource_type: 'fiscal_period',
         resource_id: NOVEMBER_ID,
-        metadata: { reason: REASON, source: 'fiscal_close' },
+        metadata: { reason: REASON, source: 'vex' },
       });
       expect(db.audit_logs).toHaveLength(1);
       expect(JSON.stringify(db.audit_logs[0].new_values)).toContain(REASON);
