@@ -1148,6 +1148,31 @@ describe('withholding.tools · contrato canónico T4', () => {
       expect(answer.error).toContain('tax_type es obligatorio');
       expect(deps.taxesService.create).not.toHaveBeenCalled();
     });
+
+    // A5 (impuestos-venta): Vex no crea retenciones como impuesto de venta.
+    it('el schema solo ofrece iva, inc e ica', () => {
+      const { tools } = buildTools();
+      const tool = tools.find((t: any) => t.name === 'create_tax_category');
+      expect(tool.parameters.properties.tax_type.enum).toEqual(['iva', 'inc', 'ica']);
+      expect(tool.description).toContain('Contabilidad → Retenciones y declaraciones');
+    });
+
+    it.each(['withholding', 'reteiva', 'reteica'])(
+      '(c) tax_type=%s: sin propuesta, error claro y el service no se llama',
+      async (tax_type) => {
+        const { deps, tools } = buildTools();
+        const card = await preview(tools, 'create_tax_category', { ...ARGS, tax_type });
+        expect(card.status).toBe('error');
+        expect(card.message).toBe(
+          'Las retenciones no se crean como impuesto de venta. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.',
+        );
+        const answer = await run(tools, 'create_tax_category', { ...ARGS, tax_type });
+        expect(answer.error).toContain(
+          'Las retenciones se configuran en Contabilidad → Retenciones y declaraciones',
+        );
+        expect(deps.taxesService.create).not.toHaveBeenCalled();
+      },
+    );
   });
 
   // ─── F-49: update_tax_category ─────────────────────────────────────────
@@ -1217,5 +1242,21 @@ describe('withholding.tools · contrato canónico T4', () => {
       expect(badType.error).toContain('tax_type inválido');
       expect(deps.taxesService.update).not.toHaveBeenCalled();
     });
+
+    it.each(['withholding', 'reteiva', 'reteica'])(
+      '(c) cambiar a %s: sin propuesta, error claro y el service no se llama',
+      async (tax_type) => {
+        const { deps, tools } = buildTools();
+        deps.taxesService.findOne.mockResolvedValue(CURRENT);
+        const tool = tools.find((t: any) => t.name === 'update_tax_category');
+        expect(tool.parameters.properties.tax_type.enum).toEqual(['iva', 'inc', 'ica']);
+        const card = await preview(tools, 'update_tax_category', { category_id: 9, tax_type });
+        expect(card.status).toBe('error');
+        expect(card.message).toContain('Contabilidad → Retenciones y declaraciones');
+        const answer = await run(tools, 'update_tax_category', { category_id: 9, tax_type });
+        expect(answer.error).toContain('Contabilidad → Retenciones y declaraciones');
+        expect(deps.taxesService.update).not.toHaveBeenCalled();
+      },
+    );
   });
 });
