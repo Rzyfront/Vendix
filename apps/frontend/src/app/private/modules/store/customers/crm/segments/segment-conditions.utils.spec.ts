@@ -1,3 +1,4 @@
+import { GroupDraft, usedFieldValues, withMissingOptions } from './segments.utils';
 import {
   ConditionLabels,
   SEGMENT_TEMPLATES,
@@ -139,5 +140,36 @@ describe('segment conditions (QUI-1134)', () => {
       'Clientes que llegaron por el anuncio «Black Friday» y llegaron por la campaña «Navidad».',
     );
     expect(filterFromConditions({ op: 'and', conditions: [newCondition('from_ad')] })).toBeNull();
+  });
+});
+
+describe('saved ad rules whose ad or campaign was deleted (QUI-1216)', () => {
+  const draft: GroupDraft = {
+    uid: 1,
+    op: 'and',
+    rules: [{ uid: 2, field: 'meta_ad_campaign', cmp: 'eq', value: '9', value2: '', multi: [] }],
+    groups: [
+      {
+        uid: 3,
+        op: 'or',
+        rules: [{ uid: 4, field: 'meta_ad_campaign', cmp: 'in', value: '', value2: '', multi: ['3', '8'] }],
+        groups: [],
+      },
+    ],
+  };
+
+  it('collects the values a field uses anywhere in the draft', () => {
+    expect(usedFieldValues(draft, 'meta_ad_campaign')).toEqual(['9', '3', '8']);
+    expect(usedFieldValues(draft, 'meta_ad')).toEqual([]);
+  });
+
+  it('keeps an option for each used id that no longer exists', () => {
+    const options = [{ value: '3', label: 'Navidad' }];
+    expect(withMissingOptions(options, ['9', '3', '8', ''], '(campaña eliminada)')).toEqual([
+      { value: '3', label: 'Navidad' },
+      { value: '9', label: '(campaña eliminada)' },
+      { value: '8', label: '(campaña eliminada)' },
+    ]);
+    expect(withMissingOptions(options, [], '(campaña eliminada)')).toEqual(options);
   });
 });

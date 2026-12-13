@@ -14,7 +14,7 @@ import {
   newCondition,
   ruleFromCondition,
 } from './segment-conditions.utils';
-import { SelectOption } from './segments.utils';
+import { SelectOption, withMissingOptions } from './segments.utils';
 
 const CONTROL =
   'h-10 rounded-xl border border-border bg-surface px-3 text-sm text-text-primary focus:border-primary focus:outline-none focus:ring-2 focus:ring-primary/20';
@@ -136,7 +136,7 @@ const CONTROL =
                   (ngModelChange)="setValue(condition.uid, $event)"
                 >
                   <option value="">Elige un anuncio</option>
-                  @for (option of ads(); track option.value) {
+                  @for (option of adOptions(); track option.value) {
                     <option [value]="option.value">{{ option.label }}</option>
                   }
                 </select>
@@ -149,7 +149,7 @@ const CONTROL =
                   (ngModelChange)="setValue(condition.uid, $event)"
                 >
                   <option value="">Elige una campaña</option>
-                  @for (option of adCampaigns(); track option.value) {
+                  @for (option of adCampaignOptions(); track option.value) {
                     <option [value]="option.value">{{ option.label }}</option>
                   }
                 </select>
@@ -243,6 +243,13 @@ export class SegmentConditionsComponent {
     const used = new Set(this.draft().conditions.map((condition) => condition.kind));
     return CONDITIONS.filter((def) => used.has(def.kind) || this.hasOptions(def));
   });
+  /** Saved ids of deleted ads/campaigns keep an «(… eliminado)» option. */
+  protected readonly adOptions = computed(() =>
+    withMissingOptions(this.ads(), this.usedValues('from_ad'), '(anuncio eliminado)'),
+  );
+  protected readonly adCampaignOptions = computed(() =>
+    withMissingOptions(this.adCampaigns(), this.usedValues('from_ad_campaign'), '(campaña eliminada)'),
+  );
   protected readonly canAdd = computed(() => this.draft().conditions.length < MAX_CONDITIONS);
 
   protected defOf(condition: ConditionDraft): ConditionDef {
@@ -286,6 +293,12 @@ export class SegmentConditionsComponent {
       ...draft,
       conditions: draft.conditions.filter((condition) => condition.uid !== uid),
     }));
+  }
+
+  private usedValues(kind: ConditionKind): string[] {
+    return this.draft()
+      .conditions.filter((condition) => condition.kind === kind)
+      .map((condition) => condition.value);
   }
 
   private hasOptions(def: ConditionDef): boolean {

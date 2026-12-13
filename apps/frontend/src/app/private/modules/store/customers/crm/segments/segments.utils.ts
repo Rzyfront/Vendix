@@ -128,6 +128,29 @@ export function newGroup(): GroupDraft {
   return { uid: nextUid(), op: 'and', rules: [newRule()], groups: [] };
 }
 
+/** Non-empty values (scalar and multi) the rules of `field` use, nested groups included. */
+export function usedFieldValues(group: GroupDraft, field: string): string[] {
+  const own = group.rules
+    .filter((rule) => rule.field === field)
+    .flatMap((rule) => [rule.value, ...rule.multi])
+    .filter((value) => value !== '');
+  return [...own, ...group.groups.flatMap((child) => usedFieldValues(child, field))];
+}
+
+/**
+ * The options plus one `missingLabel` entry per used id that no longer exists
+ * (e.g. a deleted campaign), so a saved rule still shows and keeps its value.
+ */
+export function withMissingOptions(
+  options: readonly SelectOption[],
+  used: readonly string[],
+  missingLabel: string,
+): SelectOption[] {
+  const known = new Set(options.map((option) => option.value));
+  const missing = [...new Set(used)].filter((value) => value !== '' && !known.has(value));
+  return [...options, ...missing.map((value) => ({ value, label: missingLabel }))];
+}
+
 export function countRules(group: GroupDraft): number {
   return group.rules.length + group.groups.reduce((sum, child) => sum + countRules(child), 0);
 }
