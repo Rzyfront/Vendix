@@ -142,3 +142,65 @@ describe('Superadmin OrganizationsService.findOne · fiscal identity read rule (
     expect(column.verification_digit).toBe('8'); // 900123456 -> 8; stored 1 ignored
   });
 });
+
+describe('Superadmin OrganizationsService.update · aviso de NIT con la DIAN activa (C7 r5 H8)', () => {
+  function build(opts: { dianActive: boolean; storedNit: string | null }) {
+    const tx: any = {
+      organizations: {
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({
+            id: 3,
+            name: 'Org',
+            slug: 'org',
+            tax_id: opts.storedNit,
+            organization_settings: null,
+          })
+          .mockResolvedValue({
+            id: 3,
+            name: 'Org',
+            slug: 'org',
+            tax_id: '811999888',
+            email: 'o@o.co',
+            state: 'active',
+            addresses: [],
+            organization_settings: null,
+          }),
+        findFirst: jest.fn().mockResolvedValue(null),
+        update: jest.fn().mockResolvedValue({}),
+      },
+      dian_configurations: {
+        findFirst: jest
+          .fn()
+          .mockResolvedValue(opts.dianActive ? { id: 9 } : null),
+      },
+      organization_settings: { findUnique: jest.fn(), update: jest.fn(), create: jest.fn() },
+      addresses: { findFirst: jest.fn() },
+    };
+    const prisma: any = { $transaction: jest.fn((cb: any) => cb(tx)) };
+    const service = new OrganizationsService(prisma, { signUrl: jest.fn() } as any);
+    return { service, tx };
+  }
+
+  it('cambiar tax_id con la DIAN en producción habilitada devuelve warnings con el aviso', async () => {
+    const { service, tx } = build({ dianActive: true, storedNit: '900123456' });
+    const out: any = await service.update(3, { tax_id: '811999888' } as any);
+    expect(out.warnings).toEqual([
+      expect.objectContaining({ code: 'DIAN_NIT_CHANGED_WITH_ACTIVE_DIAN' }),
+    ]);
+    expect(tx.dian_configurations.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: expect.objectContaining({ organization_id: 3, store_id: null }),
+      }),
+    );
+  });
+
+  it('sin DIAN activa o sin cambio de NIT, warnings va vacío', async () => {
+    const a = build({ dianActive: false, storedNit: '900123456' });
+    expect(((await a.service.update(3, { tax_id: '811999888' } as any)) as any).warnings).toEqual([]);
+    const b = build({ dianActive: true, storedNit: '811999888' });
+    expect(((await b.service.update(3, { tax_id: '811999888' } as any)) as any).warnings).toEqual([]);
+    const c = build({ dianActive: true, storedNit: '900123456' });
+    expect(((await c.service.update(3, { name: 'Otro' } as any)) as any).warnings).toEqual([]);
+  });
+});

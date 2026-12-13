@@ -77,6 +77,11 @@ import {
 } from '../../../../common/constants/platform-fiscal.constants';
 import { normalizeNit } from '../../../../common/utils/nit.util';
 import {
+  readOwnerIdentityNit,
+  resolveDianConfigNitFromIdentity,
+  resolveIdentityNit,
+} from '../../../../common/helpers/fiscal-identity.helper';
+import {
   normalizeAcquirerTaxRegime,
   normalizePersonType,
 } from '../../../../common/utils/dian-party-vocabulary.util';
@@ -1024,18 +1029,13 @@ export class SubscriptionFiscalService {
     });
     if (!org) return empty;
 
-    // Precedencia: columnas primero (canónicas tras la unificación de identidad
-    // fiscal), `settings.fiscal_data` como respaldo para organizaciones que aún
-    // no han vuelto a guardar su identidad desde entonces.
+    // Misma precedencia que el helper de identidad (C7): el par de
+    // `settings.fiscal_data` gana y la columna `tax_id` es respaldo.
     const fiscalData = await this.readPlatformFiscalData(
       platformContext.organization_id,
     );
 
-    const rawNit =
-      org.tax_id?.trim() ||
-      (typeof fiscalData?.tax_id === 'string' && fiscalData.tax_id.trim()) ||
-      (typeof fiscalData?.nit === 'string' && fiscalData.nit.trim()) ||
-      null;
+    const rawNit = resolveIdentityNit(fiscalData, org.tax_id) ?? null;
     // `normalizeNit` y no `computeNitDv`: hay filas históricas donde `tax_id`
     // guarda el NIT con su DV pegado (`900123456-7`). Calcular el módulo 11
     // sobre esa cadena incluye el DV como dígito y devuelve un valor incorrecto.
@@ -1092,6 +1092,25 @@ export class SubscriptionFiscalService {
     // ids obligaba a acertar el valor que el cliente scopeado ya calcula solo.
     const platform_organization_id = await this.resolvePlatformOrganizationId();
     const accounting_entity_id = await this.resolvePlatformAccountingEntityId();
+
+    // C7 (r5 H8): igual que tienda y organización, la Config DIAN de la
+    // plataforma toma el NIT de la identidad fiscal del emisor Vendix y rechaza
+    // uno distinto. Decisión conservadora: si la identidad de plataforma aún no
+    // tiene NIT no se bloquea el flujo (el emisor Vendix puede configurarse antes
+    // de completar su identidad); se conserva el NIT normalizado del payload.
+    const identity = await readOwnerIdentityNit(this.prisma.withoutScope(), {
+      organization_id: platform_organization_id,
+      store_id: null,
+    });
+    if (identity.nit) {
+      const owner = await resolveDianConfigNitFromIdentity(
+        this.prisma.withoutScope(),
+        { organization_id: platform_organization_id, store_id: null },
+        dto.nit,
+      );
+      dto.nit = owner.nit;
+      dto.nit_dv = owner.nit_dv || undefined;
+    }
 
     await this.assertFiscalContext(platform_organization_id, accounting_entity_id);
     if (dto.invoice_resolution_id) {

@@ -9,7 +9,7 @@ import {
 } from '@nestjs/common';
 import { Prisma, tax_type_enum } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
-import { pickIdentityNit, tryResolveTenantFiscalIdentity } from '../../common/helpers/fiscal-identity.helper';
+import { readOwnerIdentityNit } from '../../common/helpers/fiscal-identity.helper';
 import { normalizeNit } from '../../common/utils/nit.util';
 import {
   NormalizedReceivedDocument,
@@ -1907,36 +1907,12 @@ export class ReceivedDocumentsService {
 
   private async expectedReceiverTaxId(scope: Scope): Promise<string | undefined> {
     try {
-      const db = this.prisma.withoutScope();
       // C7 (r2 H13): the NIT owner follows the entity's fiscal_scope, not its store_id.
-      const ownerStoreId = scope.fiscal_owner_store_id;
-      const settingsRow = ownerStoreId == null
-        ? await db.organization_settings.findFirst({
-            where: { organization_id: scope.context.organization_id },
-            select: { settings: true },
-          })
-        : await db.store_settings.findFirst({
-            where: { store_id: ownerStoreId },
-            select: { settings: true },
-          });
-      const fiscalData = this.asObject(this.asObject(settingsRow?.settings).fiscal_data);
-      // C7c (Parte C): sin NIT en `fiscal_data`, el respaldo es la columna
-      // proyectada del dueño (`stores.tax_id` / `organizations.tax_id`), igual
-      // que `readOwnerIdentityNit`; nunca la copia `accounting_entities.tax_id`.
-      const columnNit = pickIdentityNit(fiscalData)
-        ? undefined
-        : ownerStoreId == null
-          ? (await db.organizations.findUnique({
-              where: { id: scope.context.organization_id },
-              select: { tax_id: true },
-            }))?.tax_id
-          : (await db.stores.findFirst({
-              where: { id: ownerStoreId, organization_id: scope.context.organization_id },
-              select: { tax_id: true },
-            }))?.tax_id;
-      const { identity } = tryResolveTenantFiscalIdentity({
-        nit: columnNit ?? '',
-        fiscal_data: Object.keys(fiscalData).length > 0 ? fiscalData : null,
+      // C7c / r5 H12: same NIT precedence as everywhere (JSON pair first, projected
+      // owner column as fallback, never the `accounting_entities.tax_id` copy).
+      const identity = await readOwnerIdentityNit(this.prisma.withoutScope(), {
+        organization_id: scope.context.organization_id,
+        store_id: scope.fiscal_owner_store_id,
       });
       return identity.nit || undefined;
     } catch {

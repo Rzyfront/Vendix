@@ -353,11 +353,13 @@ export async function readOwnerIdentityNit(
     columnNit = organization?.tax_id;
   }
 
-  const { number, dv } = normalizeNit(pickIdentityNit(fiscalData) || columnNit);
+  const { number } = normalizeNit(pickIdentityNit(fiscalData) || columnNit);
+  const nit_type = toDianNitType(str(fiscalData, 'nit_type') || columnType);
   return {
     nit: number,
-    nit_dv: dv,
-    nit_type: toDianNitType(str(fiscalData, 'nit_type') || columnType),
+    // Solo un NIT lleva DV (módulo 11); CC/CE/etc. no.
+    nit_dv: deriveIdentityNitDv(number, nit_type, null) ?? '',
+    nit_type,
   };
 }
 

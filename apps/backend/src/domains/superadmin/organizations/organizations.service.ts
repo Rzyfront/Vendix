@@ -22,7 +22,9 @@ import {
 } from '@common/utils/vendix-user.util';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
 import {
+  buildDianNitChangedWarning,
   deriveIdentityNitDv,
+  type FiscalDataSaveWarning,
   pickIdentityNit,
   resolveCiiu,
   resolveIdentityNit,
@@ -290,12 +292,25 @@ export class OrganizationsService {
           name: true,
           slug: true,
           tax_id: true,
+          organization_settings: { select: { settings: true } },
         },
       });
 
       if (!existingOrg) {
         throw new VendixHttpException(ErrorCodes.SUP_ADMIN_ORG_001);
       }
+
+      // NIT efectivo antes de editar (misma precedencia que el helper de
+      // identidad), para el aviso de NIT cambiado con la DIAN activa.
+      const previousNit = resolveIdentityNit(
+        (
+          existingOrg.organization_settings?.settings as
+            | { fiscal_data?: Record<string, unknown> }
+            | null
+            | undefined
+        )?.fiscal_data,
+        existingOrg.tax_id,
+      );
 
       // ---- slug resolution ------------------------------------------------
       let nextSlug = existingOrg.slug;
@@ -477,7 +492,26 @@ export class OrganizationsService {
         throw new VendixHttpException(ErrorCodes.SUP_ADMIN_ORG_001);
       }
 
-      return this.normalizeOrganizationDetail(refreshed);
+      // C7e (r5 H8): aviso aditivo, nunca bloqueo, igual que Identidad fiscal.
+      const warnings: FiscalDataSaveWarning[] = [];
+      if (updateOrganizationDto.tax_id !== undefined) {
+        try {
+          const warning = await buildDianNitChangedWarning(
+            tx,
+            { organization_id: id, store_id: null },
+            previousNit,
+            updateOrganizationDto.tax_id,
+          );
+          if (warning) warnings.push(warning);
+        } catch {
+          // El aviso nunca rompe el guardado.
+        }
+      }
+
+      return {
+        ...(await this.normalizeOrganizationDetail(refreshed)),
+        warnings,
+      };
     });
   }
 

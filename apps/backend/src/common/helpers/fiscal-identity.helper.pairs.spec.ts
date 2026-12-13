@@ -108,6 +108,21 @@ describe('pares de la identidad fiscal (C7d)', () => {
       expect((await readOwnerIdentityNit(storeDb(fallback), { organization_id: 1, store_id: 2 })).nit).toBe('555555555');
     });
 
+    it('r5 H12: un documento que no es NIT (CC/CE) no lleva DV, solo el NIT mantiene el módulo 11', async () => {
+      const cc = {
+        tax_id: null,
+        nit_type: 'CC',
+        store_settings: { settings: { fiscal_data: { nit: '1020304050' } } },
+      };
+      expect(await readOwnerIdentityNit(storeDb(cc), { organization_id: 1, store_id: 2 })).toEqual({
+        nit: '1020304050',
+        nit_dv: '',
+        nit_type: 'CC',
+      });
+      const nit = { ...cc, nit_type: 'NIT', store_settings: { settings: { fiscal_data: { nit: '900123456' } } } };
+      expect((await readOwnerIdentityNit(storeDb(nit), { organization_id: 1, store_id: 2 })).nit_dv).toBe('8');
+    });
+
     it('organización: lee la columna cuando no hay fiscal_data; sin NIT devuelve vacío', async () => {
       expect(
         (await readOwnerIdentityNit(orgDb({ tax_id: '900123456-8', organization_settings: null }), { organization_id: 1, store_id: null })).nit,
