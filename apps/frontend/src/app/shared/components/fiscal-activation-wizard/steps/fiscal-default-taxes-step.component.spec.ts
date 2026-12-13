@@ -76,6 +76,22 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
     ]);
   });
 
+  it('H2: una categoría sin tipo con nombre ICA no se reenvía como IVA; «Electrónica» sí es IVA', () => {
+    const cmp = create();
+
+    const value = cmp.toTaxesFormValue({
+      total_categories: 3,
+      total_rates: 3,
+      categories: [
+        cat('ICA Bogotá', null, 0.0096),
+        cat('Industria y Comercio Cali', null, 0.007),
+        cat('Electrónica 19%', null, 0.19),
+      ],
+    });
+
+    expect(value.taxes).toEqual([{ name: 'Electrónica 19%', percentage: 19, type: 'VAT' }]);
+  });
+
   it('guessType: untyped names resolve to VAT/INC, never null (H7)', () => {
     const cmp = create();
 

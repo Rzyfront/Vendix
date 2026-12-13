@@ -207,6 +207,9 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
       case 'reteica':
         return null;
       default:
+        // H2: an untyped legacy ICA row must not become a fake iva category.
+        // Word boundary so «Electrónica» is not caught.
+        if (/\bica\b|industria y comercio/i.test(name)) return null;
         return this.guessType(name);
     }
   }
