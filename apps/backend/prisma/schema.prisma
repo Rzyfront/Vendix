@@ -2838,8 +2838,9 @@ model bulk_upload_logs {
 // Tenencia: cada hija apunta al run con (run_id, store_id) → import_runs(id,
 // store_id); entre hijas, (x_id, run_id) → padre(id, run_id), así ningún hijo
 // del run A cuelga de una tabla, ítem o deshacer del run B (§4.2 regla 2).
-// Índices parciales que Prisma no expresa (viven solo en la migración
-// 20270313150000_import_gateway_tables):
+// Migraciones: la F0 20270303090000_import_gateway_tables (publicada en develop,
+// no se edita) y la aditiva 20270315090000_import_gateway_tables_v2 que la lleva a
+// esta forma. Índices parciales que Prisma no expresa (viven solo en la v2):
 //   import_runs (undo_until) WHERE undo_until IS NOT NULL
 //   import_runs (ai_resets_at) WHERE status = 'needs_input'
 //   import_runs (split_group_id) WHERE split_group_id IS NOT NULL
@@ -2975,6 +2976,8 @@ model import_sources {
   @@index([store_id, sha256])
   @@index([store_id, content_fingerprint])
   @@index([storage_status, created_at])
+  // De la F0: barrido de ImportCleanupService (deleted_at null + created_at).
+  @@index([deleted_at, created_at])
   @@index([split_group_id])
   @@map("import_sources")
 }

@@ -128,8 +128,10 @@ const readMigration = (name: string) =>
     path.resolve(__dirname, `../../../prisma/migrations/${name}/migration.sql`),
     'utf8',
   );
-const TABLES_MIGRATION_SQL = readMigration('20270313150000_import_gateway_tables');
-const ENUM_MIGRATION_SQL = readMigration('20270314090000_import_notification_types');
+/** F0 publicada en develop (#1864): no se edita; la v2 aditiva la lleva a §4.6. */
+const F0_MIGRATION_SQL = readMigration('20270303090000_import_gateway_tables');
+const TABLES_MIGRATION_SQL = readMigration('20270315090000_import_gateway_tables_v2');
+const ENUM_MIGRATION_SQL = readMigration('20270315090100_import_notification_types');
 
 /** `pg` no entiende `?schema=public` del DATABASE_URL de Prisma. */
 function pgConnectionString(url: string): string {
@@ -240,10 +242,12 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
     });
     db = await pool.connect();
 
-    // Idempotencia: se aplican DOS veces seguidas dentro del spec (así ocurre
-    // aunque la base no las trajera de `migrate deploy`); ninguna falla.
+    // Camino real F0 → v2 → v2: la F0 va primero (orden de `migrate deploy`) y
+    // la v2 se aplica DOS veces seguidas; ninguna falla. Sobre una base que ya
+    // trae ambas, la F0 se salta sus tablas y la v2 vuelve a dejar la forma final.
     // OJO: este DDL y los valores del enum SÍ quedan en la base (por eso el
     // guard exige una base desechable); solo las filas se revierten.
+    await db.query(`BEGIN; ${F0_MIGRATION_SQL}; COMMIT;`);
     for (let pass = 0; pass < 2; pass++) {
       await db.query(`BEGIN; ${TABLES_MIGRATION_SQL}; COMMIT;`);
       await db.query(ENUM_MIGRATION_SQL);
@@ -315,7 +319,8 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
     const a1 = await newRun(storeA);
     const a2 = await newRun(storeA);
     const b1 = await newRun(storeB);
-    expect(a2.number).toBe(a1.number + 1);
+    expect(a1.number).toBe(1);
+    expect(a2.number).toBe(2);
     expect(b1.number).toBe(1);
     expect(
       await sqlState(
@@ -527,5 +532,101 @@ describeDestructiveE2E('migración v2 de import_* contra Postgres real', () => {
     expect(await sqlState('DELETE FROM import_runs WHERE id = $1', [a.run.id])).toBe(
       '23503',
     );
+  });
+
+  /**
+   * Corre `fn` en un esquema propio y vacío (savepoint revertido al final): la F0
+   * y la v2 crean ahí sus tablas, como en una base que solo traía la F0. Las FKs
+   * de la F0/v2 se saltan (su nombre ya existe en `public`); lo que se prueba es
+   * la conversión de columnas y datos.
+   */
+  async function inF0Schema(fn: () => Promise<void>) {
+    const schema = `u101_f0_${Date.now()}`;
+    await db.query('SAVEPOINT f0_schema');
+    try {
+      await db.query(`CREATE SCHEMA "${schema}"`);
+      await db.query(`SELECT set_config('search_path', $1, true)`, [
+        `"${schema}", public`,
+      ]);
+      await db.query(F0_MIGRATION_SQL);
+      await fn();
+    } finally {
+      await db.query('ROLLBACK TO SAVEPOINT f0_schema');
+    }
+  }
+
+  it('sobre una base con runs F0 la v2 aplica dos veces, numera por tienda y conserva los datos', async () => {
+    await inF0Schema(async () => {
+      await db.query(
+        `INSERT INTO import_runs (store_id, organization_id, user_id, created_at) VALUES
+           ($1, $2, $5, now() - interval '2 days'),
+           ($3, $4, $5, now() - interval '1 day'),
+           ($1, $2, $5, now())`,
+        [storeA.id, storeA.org, storeB.id, storeB.org, userId],
+      );
+      const runA = await one<{ id: number }>(
+        `SELECT id FROM import_runs WHERE store_id = $1 ORDER BY created_at LIMIT 1`,
+        [storeA.id],
+      );
+      await db.query(
+        `INSERT INTO import_sources
+           (run_id, store_id, organization_id, s3_key, sha256, file_name, size_bytes, detected_type)
+         VALUES ($1, $2, $3, 'imports/f0.xlsx', repeat('a', 64), 'f0.xlsx', 10, 'sheet')`,
+        [runA.id, storeA.id, storeA.org],
+      );
+
+      await db.query(TABLES_MIGRATION_SQL);
+      await db.query(TABLES_MIGRATION_SQL);
+
+      const runs = await db.query(
+        `SELECT store_id, number, origin FROM import_runs ORDER BY created_at`,
+      );
+      expect(runs.rows).toEqual([
+        { store_id: storeA.id, number: 1, origin: 'ui' },
+        { store_id: storeB.id, number: 1, origin: 'ui' },
+        { store_id: storeA.id, number: 2, origin: 'ui' },
+      ]);
+      const source = await one(
+        `SELECT format_class, s3_key, storage_status FROM import_sources`,
+      );
+      expect(source).toEqual({
+        format_class: 'sheet',
+        s3_key: 'imports/f0.xlsx',
+        storage_status: 'pending_upload',
+      });
+      const nullable = await one<{ is_nullable: string }>(
+        `SELECT is_nullable FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'import_runs'
+           AND column_name = 'number'`,
+      );
+      expect(nullable.is_nullable).toBe('NO');
+    });
+  });
+
+  it('con filas F0 en import_staging_rows la v2 aborta sin aplicar nada', async () => {
+    await inF0Schema(async () => {
+      const run = await one<{ id: number }>(
+        `INSERT INTO import_runs (store_id, organization_id, user_id)
+         VALUES ($1, $2, $3) RETURNING id`,
+        [storeA.id, storeA.org, userId],
+      );
+      await db.query(
+        `INSERT INTO import_staging_rows
+           (run_id, store_id, organization_id, table_id, row_ref, row_number, action, status)
+         VALUES ($1, $2, $3, 'hoja1', 'r1', 1, 'create', 'valid')`,
+        [run.id, storeA.id, storeA.org],
+      );
+
+      expect(await sqlState(TABLES_MIGRATION_SQL)).toBe('P0001');
+
+      const added = await one<{ n: string }>(
+        `SELECT count(*) AS n FROM information_schema.columns
+         WHERE table_schema = current_schema() AND table_name = 'import_runs'
+           AND column_name = 'number'`,
+      );
+      expect(Number(added.n)).toBe(0);
+      const rows = await one<{ n: string }>(`SELECT count(*) AS n FROM import_staging_rows`);
+      expect(Number(rows.n)).toBe(1);
+    });
   });
 });
