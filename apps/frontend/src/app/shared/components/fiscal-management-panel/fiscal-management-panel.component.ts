@@ -172,13 +172,13 @@ const LOCKED_REASON_LABELS: Record<string, string> = {
 
         <!-- Step: fiscal area activation -->
         <section class="flex flex-col gap-3" aria-labelledby="fiscal-step-areas-title">
-          <header class="flex items-start gap-3">
+          <header class="flex flex-wrap items-start gap-3">
             <span
               class="flex h-8 w-8 flex-none items-center justify-center rounded-full bg-primary text-sm font-bold text-[var(--color-text-on-primary)]"
             >
               {{ showFiscalIdentitySection() ? '2' : '1' }}
             </span>
-            <div class="flex flex-col gap-0.5">
+            <div class="flex flex-1 flex-col gap-0.5">
               <h2 id="fiscal-step-areas-title" class="text-lg font-semibold text-text-primary">
                 Áreas fiscales
               </h2>
@@ -186,6 +186,16 @@ const LOCKED_REASON_LABELS: Record<string, string> = {
                 Activa, continúa o desactiva cada área según tu operación.
               </p>
             </div>
+            <!-- C6: permanent entry to the wizard, also when every area is active or locked -->
+            <a
+              class="inline-flex h-10 flex-none items-center justify-center gap-1.5 rounded-xl border border-primary/25 bg-primary/10 px-3 text-sm font-semibold text-primary-on-tint transition-colors hover:bg-primary/15"
+              data-testid="open-fiscal-wizard"
+              [routerLink]="['/admin/fiscal/wizard']"
+              [queryParams]="wizardEntryQueryParams()"
+            >
+              <app-icon name="list-checks" [size]="16" />
+              Abrir asistente fiscal
+            </a>
           </header>
 
           <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
@@ -464,6 +474,14 @@ export class FiscalManagementPanelComponent implements OnInit {
   stateFor(area: FiscalArea): string {
     return this.statusFor(area)?.state ?? 'INACTIVE';
   }
+
+  /** Query params of the permanent «Abrir asistente fiscal» entry (C6). */
+  readonly wizardEntryQueryParams = computed<Record<string, number>>(() => {
+    const storeId = this.service.targetStoreId();
+    const params: Record<string, number> = {};
+    if (storeId) params['store_id'] = storeId;
+    return params;
+  });
 
   wizardAreasFor(area: FiscalArea): FiscalArea[] {
     return this.statusFor(area)?.wizard?.selected_areas?.length
