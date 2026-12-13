@@ -172,11 +172,18 @@ describe('DefaultChartOfAccountsSeederService · plan heredado sin entidad', () 
     const chart_of_accounts = {
       findMany: jest.fn(async ({ where }: any) => visible(where)),
       count: jest.fn(async ({ where }: any) => visible(where).length),
-      findFirst: jest.fn(async ({ where }: any) =>
-        full.some((r) => r.code === where.code && r.accounting_entity_id === where.accounting_entity_id)
-          ? { id: Number(where.code) }
-          : null,
-      ),
+      findFirst: jest.fn(async ({ where }: any) => {
+        const matches = full.filter(
+          (r) =>
+            r.code === where.code &&
+            (where.OR
+              ? where.OR.some((c: any) => c.accounting_entity_id === r.accounting_entity_id)
+              : r.accounting_entity_id === where.accounting_entity_id),
+        );
+        // Prefer the row of the entity over the inherited one.
+        const hit = matches.find((r) => r.accounting_entity_id !== null) ?? matches[0];
+        return hit ? { id: Number(hit.code) } : null;
+      }),
       create: jest.fn(async () => ({})),
       update: jest.fn(async () => ({})),
     };
@@ -215,6 +222,15 @@ describe('DefaultChartOfAccountsSeederService · plan heredado sin entidad', () 
     for (const code of DECRETO_2650_CLASH_CODES) expect(codes).not.toContain(code);
   });
 
+  it('r15 H2: el auxiliar creado en la entidad cuelga del padre heredado (parent_id)', async () => {
+    const { service, chart_of_accounts } = build(inherited2650);
+    await service.seed({ organization_id: 1, force: true });
+    const data = chart_of_accounts.create.mock.calls.map((x: any) => x[0].data);
+    const under2370 = data.filter((d: any) => d.code.length === 6 && d.code.startsWith('2370'));
+    expect(under2370.length).toBeGreaterThan(0);
+    for (const d of under2370) expect(d.parent_id).toBe(2370);
+  });
+
   it('sin force responde CHART_ALREADY_SEEDED cuando solo hay filas heredadas', async () => {
     const { service } = build(inherited2650);
     const error: any = await service.seed({ organization_id: 1 }).catch((e) => e);
@@ -231,5 +247,12 @@ describe('DECRETO_2650_CLASH_CODES · 132005', () => {
   it('incluye 132005 (Filiales en el 2650, Vinculados Económicos Nacionales en Vendix)', () => {
     expect(DECRETO_2650_CLASH_CODES).toContain('132005');
     expect(foreignPlanSeedableCodes().has('132005')).toBe(false);
+  });
+});
+
+describe('DECRETO_2650_CLASH_CODES · 231505', () => {
+  it('incluye 231505 (Matriz en el 2650, A Compañías Vinculadas en Vendix)', () => {
+    expect(DECRETO_2650_CLASH_CODES).toContain('231505');
+    expect(foreignPlanSeedableCodes().has('231505')).toBe(false);
   });
 });

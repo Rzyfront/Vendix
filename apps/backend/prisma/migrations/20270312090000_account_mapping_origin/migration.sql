@@ -1,3 +1,8 @@
+-- ORDER NOTE (L25): this folder shares its timestamp with 20270312090000_cashier_cash_flow_permissions
+-- (develop). Prisma orders migrations by full folder name, so the alphabetical
+-- order is the one applied. Reviewed: that one only inserts role_permissions of the cashier role; this one only touches accounting_account_mappings and chart_of_accounts.
+-- Neither migration reads or changes what the other creates, so either order
+-- gives the same result. Folders are not renamed.
 -- =====================================================
 -- Cuentas contables de raíz: origen de cada mapeo y cuenta transitoria
 -- (odd/tasks/cuentas-contables-raiz.md, D4 y D7; Rafael P1 = B, 11-dic)
@@ -28,6 +33,15 @@
 --   (step 2a); before the deploy run `SELECT count(*) FROM
 --   accounting_account_mappings;` on prod (read-only); above ~100k rows
 --   deploy off-peak. lock_timeout only bounds the wait to take the lock.
+-- Production dry-run, 2026-12-13 (read-only copy restored locally, see
+--   20270310085000): chart_of_accounts +44 rows (289590 «Partidas por
+--   Clasificar», one per chart, 39 organizations; no 2895 had to be created);
+--   0 accounting_account_mappings rows changed (11881 before and after).
+--   Second run: 0 changes.
+-- Approval: Rafael, decision P1 = B (2026-12-11) on the suspense account and
+--   the origin of each mapping.
+-- Snapshot: data copy for the dry-run taken 2026-12-13 04:58 -05; an RDS
+--   snapshot of production is mandatory right before the deploy.
 -- Destructive operations: none. FK/cascade risk: none.
 -- Idempotency: ADD COLUMN IF NOT EXISTS; INSERTs guarded by
 --   NOT EXISTS on (organization, entity IS NOT DISTINCT FROM, code) and by

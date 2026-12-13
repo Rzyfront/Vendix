@@ -2,6 +2,7 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
   Chart,
+  parseMigration,
   parseWithholdingMigration,
   replaySuspense,
   replayWithholding,
@@ -85,5 +86,42 @@ describe('accounting-system-meaning-dry-run: later migrations', () => {
     expect(replaySuspense(chart)).toEqual({ created2895: 1, created289590: 1 });
     // Second run is a no-op (idempotent).
     expect(replaySuspense(chart)).toEqual({ created2895: 0, created289590: 0 });
+  });
+});
+
+const migrationSql = (name: string) =>
+  readFileSync(join(__dirname, '../../../../prisma/migrations', name, 'migration.sql'), 'utf8');
+const withoutComments = (text: string) =>
+  text
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('--'))
+    .join('\n');
+
+describe('accounting-system-meaning-dry-run: 20270310085000 (defaults to auxiliaries)', () => {
+  const parsed = parseMigration(migrationSql('20270310085000_account_mapping_defaults_to_auxiliaries'));
+
+  it('parses the step 1b table: 80 auxiliary codes (the header figure) and the 27 clash codes', () => {
+    const codes = parsed.aux.map((t) => t[0]);
+    expect(codes).toHaveLength(80);
+    expect(new Set(codes).size).toBe(80);
+    expect(parsed.clash).toHaveLength(27);
+    expect(parsed.clash.map((t) => t[0])).toContain('231505');
+  });
+
+  it('231505 is created by step 1b (protected by the clash table) and the parents are 1320, 37 and 3705', () => {
+    const codes = new Set(parsed.aux.map((t) => t[0]));
+    expect(codes.has('231505')).toBe(true);
+    expect(parsed.parents.flatMap((p) => p.accounts.map((a) => a[0])).sort()).toEqual(['1320', '37', '3705']);
+  });
+});
+
+describe('accounting-system-meaning-dry-run: 20270312110000 (withholding concept account origin)', () => {
+  const sql = migrationSql('20270312110000_withholding_concept_account_origin');
+
+  it('changes no row: the dry-run has nothing to replay for it (schema and CHECK only)', () => {
+    const body = withoutComments(sql);
+    expect(body).not.toMatch(/\b(INSERT|UPDATE|DELETE|TRUNCATE|DROP)\b/i);
+    expect(body).toContain('ADD COLUMN IF NOT EXISTS account_origin');
+    expect(body).toContain("CHECK (account_origin IN ('user', 'system'))");
   });
 });

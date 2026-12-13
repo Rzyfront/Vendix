@@ -22,7 +22,12 @@
 -- Lock: withholding_concepts is small and is not written on every sale;
 --   lock_timeout still bounds the wait for the ACCESS EXCLUSIVE lock.
 -- Idempotency: ADD COLUMN IF NOT EXISTS; CHECK guarded by pg_constraint.
+-- Production dry-run, 2026-12-13 (read-only copy restored locally, see
+--   20270310085000): 0 rows changed (withholding_concepts is empty in
+--   production). Second run: 0 changes.
 -- Approval: correction r7 H4 of PR #1836.
+-- Snapshot: data copy for the dry-run taken 2026-12-13 04:58 -05; an RDS
+--   snapshot of production is mandatory right before the deploy.
 -- =====================================================
 
 SET LOCAL lock_timeout = '5s';

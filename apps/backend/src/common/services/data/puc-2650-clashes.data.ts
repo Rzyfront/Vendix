@@ -12,6 +12,7 @@ import { DEFAULT_ACCOUNT_MAPPINGS, RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from './de
  *   132005                    2650: filiales (Vendix: vinculados económicos nacionales)
  *   135510 / 135515 / 135517  2650: anticipo de ICA / retención en la fuente / IVA retenido
  *   138005                    2650: depositarios (r5 H5)
+ *   231505                    2650: matriz (Vendix: a compañías vinculadas)
  *   236520 / 236525           2650: comisiones / servicios
  *   237025 / 237030 / 237035  2650: embargos / libranzas / sindicatos
  *   251005                    2650: ley laboral anterior
@@ -32,6 +33,7 @@ export const DECRETO_2650_CLASH_CODES: readonly string[] = [
   '135515',
   '135517',
   '138005',
+  '231505',
   '236520',
   '236525',
   '237025',

@@ -186,12 +186,23 @@ export class DefaultChartOfAccountsSeederService {
   ): Promise<void> {
     let parent_id: number | null = null;
     if (account.parent_code) {
+      // The plan of an entity is its own rows plus the organization's
+      // inherited ones (no entity): an auxiliary hangs from the parent the
+      // entity sees, preferring the entity's own row (r15 H2).
       const parent = await tx.chart_of_accounts.findFirst({
-        where: this.buildAccountFilter(
-          organization_id,
-          accounting_entity_id,
-          account.parent_code,
-        ),
+        where:
+          accounting_entity_id === null
+            ? this.buildAccountFilter(
+                organization_id,
+                null,
+                account.parent_code,
+              )
+            : {
+                organization_id,
+                code: account.parent_code,
+                OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
+              },
+        orderBy: { accounting_entity_id: { sort: 'desc', nulls: 'last' } },
         select: { id: true },
       });
       parent_id = parent?.id ?? null;

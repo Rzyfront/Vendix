@@ -21,7 +21,7 @@
 --   1. chart_of_accounts: per accounting entity, create the auxiliary accounts
 --      (6 digits, accepts_entries = TRUE) that the new defaults point to when
 --      the entity has the parent account but not the auxiliary
---      (84 candidate codes, plus the parents 1320, 37 and 3705; includes
+--      (80 candidate codes, plus the parents 1320, 37 and 3705; includes
 --      the payroll auxiliaries of 5105 the former defaults 5110/5205 move to). Entities
 --      with the full current PUC get only the 16 new codes
 --      (1320, 132005, 136595, 138095, 233520, 237095, 238030, 412095, 510560, 510595, 520575,
@@ -68,9 +68,9 @@
 --   decides. Names are compared case- and accent-insensitively. Step 3 also
 --   leaves the row when its own key default exists under that grouping with
 --   a foreign name.
---   Decreto 2650 clashes (step 1b): the 26 codes
+--   Decreto 2650 clashes (step 1b): the 27 codes
 --   whose Vendix name means another concept in the 2650
---   (DECRETO_2650_CLASH_CODES: 132005, 135510, 138005, 237025, 417005, 531520,
+--   (DECRETO_2650_CLASH_CODES: 132005, 135510, 138005, 231505, 237025, 417005, 531520,
 --   5105 68/69/70…) are created only in a chart that already follows
 --   the Vendix numbering (one of them carries its Vendix name); elsewhere the
 --   engine resolves the concept by meaning (equivalent or suspense account,
@@ -85,22 +85,38 @@
 --   vacation}: the settlement drains the payroll.approved.*_payable keys.
 --   The meaning of every moved row is validated again by the engine
 --   (moved rows are marked origin 'system').
---   Production counts: PENDING. The production image ships only dist/ (no
---   scripts/) and the documented runbook route (SSH + docker exec + prisma db
---   execute) does not return SELECT rows, so the dry-run was not run against
---   production. Run it BEFORE the deploy, on a checkout of this branch,
---   against a restored copy of the prod snapshot (or a read-only prod
---   connection the release is authorized to use), and record the output here
---   or in the PR:
+--   Production dry-run, 2026-12-13: read-only SELECT copy (04:58 -05) of
+--   organizations, stores, accounting_entities, chart_of_accounts,
+--   accounting_account_mappings, withholding_concepts, expense_categories,
+--   categories and fixed_asset_categories, taken through the runbook route
+--   (SSH + docker exec of the active API container, its DATABASE_URL never
+--   printed, BEGIN TRANSACTION READ ONLY ... ROLLBACK); restored into a
+--   disposable local Postgres whose schema is origin/main (the same 816
+--   migrations production has applied); the branch migrations applied there
+--   with `prisma migrate deploy`; copy and container deleted afterwards.
+--   Input: 44 charts (39 organizations), 26630 accounts, 11881 mappings,
+--   origin column absent.
+--     1a parents created 44 (1320); 1b auxiliaries created 660 (15 codes x
+--     44 charts; 132005 the only Decreto 2650 clash code created); 2a origin
+--     backfill: system 11489, user 392; 2b moved 8431 rows (6881 org, 1550
+--     store); 3 moved 192 rows (org; all of them origin=user before the step,
+--     on a grouping account); final origin: system 11681, user 200; 846 rows
+--     stay on a grouping account, all of them on dead keys no flow reads; 0
+--     active 'system' rows of live keys fail their concept afterwards (no
+--     merchant to warn).
+--     Measured on the restored copy (before/after row diff): chart_of_accounts
+--     +704 rows in 39 organizations (16 codes x 44 charts); 8623 mapping rows
+--     changed account_id in 39 organizations (largest 655 in one
+--     organization); 0 rows deleted; nothing else changed. Second run of this
+--     SQL on the migrated copy: 0 rows changed.
+--   The script below replayed the same SQL in memory against the same copy
+--   and printed exactly these counts:
 --     cd apps/backend && DATABASE_URL=<copy of prod, read-only> \
 --       npx ts-node --transpile-only \
 --       scripts/accounting-system-meaning-dry-run.ts --details
---   The script replays steps 1a, 1b, 2a, 2b and 3 of THIS file in memory
+--   It replays steps 1a, 1b, 2a, 2b and 3 of THIS file in memory
 --   (value tables parsed from this SQL) and only SELECTs inside
---   BEGIN TRANSACTION READ ONLY ... ROLLBACK. It prints per step: accounts
---   created, mapping rows moved, origin backfill, rows left on a grouping
---   account and the 'system' rows that do not mean their concept after the
---   migration (merchants to warn, by organization/store).
+--   BEGIN TRANSACTION READ ONLY ... ROLLBACK.
 --   LOCAL dev DB counts (not production), 2026-12-13, 24 plans, 14594
 --   accounts, 3873 mappings, origin column absent:
 --     1a parents created 24 (1320); 1b auxiliaries created 360 (15 codes x 24
@@ -113,8 +129,9 @@
 --     afterwards (no merchant to warn in this dataset). The older figures of the first dry-run (384 accounts,
 --     3008 -> 96 rows) are historical and no longer apply to this SQL.
 -- Approval: Rafael 2026-12-11 and 2026-12-12/13 via Aurora.
--- Snapshot: mandatory before the deploy (RDS snapshot of production, taken
---   by the release).
+-- Snapshot: data copy for the dry-run taken 2026-12-13 04:58 -05 (read-only,
+--   deleted after the run). An RDS snapshot of production is still mandatory
+--   right before the deploy (taken by the release).
 -- Lock: step 2a takes an ACCESS EXCLUSIVE lock on
 --   accounting_account_mappings (ADD COLUMN + backfill) that lasts until
 --   COMMIT, and the POS reads that table on every sale, so sales wait while
@@ -227,6 +244,7 @@ WITH vendix_clash_names(code, name) AS (
      ('135515', 'IVA Retenido'),
      ('135517', 'ICA Retenido'),
      ('138005', 'Deudores Varios'),
+     ('231505', 'A Compañías Vinculadas'),
      ('236520', 'Servicios'),
      ('236525', 'Compras'),
      ('237025', 'Aportes Caja de Compensación'),

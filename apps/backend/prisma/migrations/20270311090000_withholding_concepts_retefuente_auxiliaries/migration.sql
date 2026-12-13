@@ -1,3 +1,8 @@
+-- ORDER NOTE (L25): this folder shares its timestamp with 20270311090000_invoice_number_reservations_by_issuer
+-- (develop). Prisma orders migrations by full folder name, so the alphabetical
+-- order is the one applied. Reviewed: that one only touches the indexes of invoice_number_reservations / invoice_number_recycles; this one only touches withholding_concepts, chart_of_accounts and accounting_account_mappings.
+-- Neither migration reads or changes what the other creates, so either order
+-- gives the same result. Folders are not renamed.
 -- =====================================================
 -- Retención en la fuente: cada concepto sembrado en su auxiliar de 2365
 -- =====================================================
@@ -51,7 +56,12 @@
 --   account_origin = 'system' here, under the same name guard. Every other
 --   concept keeps the default 'user' (respected as chosen).
 --   20270312110000 only adds the CHECK constraint.
+-- Production dry-run, 2026-12-13 (read-only copy restored locally, see
+--   20270310085000): withholding_concepts has 0 rows in production, so this
+--   migration changes 0 rows there (ADD COLUMN only). Second run: 0 changes.
 -- Approval: decision of Rafael for review r9 H1 (PR #1836).
+-- Snapshot: data copy for the dry-run taken 2026-12-13 04:58 -05; an RDS
+--   snapshot of production is mandatory right before the deploy.
 
 -- Lock: ADD COLUMN takes a brief ACCESS EXCLUSIVE lock on withholding_concepts,
 -- which the engine reads when it calculates withholdings. Give up after 5s

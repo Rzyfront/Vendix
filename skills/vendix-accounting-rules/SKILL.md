@@ -43,8 +43,8 @@ Account nature by class, common PUC codes used by Vendix and standard entries (i
 - Cost centers choose the expense class: `administrative` -> `5105`, `sales` -> `5205`, `operational` -> `7205`.
 - **Labor provisions post to class 25xx, NOT 26xx**: cesantías `2510`, intereses `2515`, prima `2520`, vacaciones `2525`. The `26xx` accounts are **obsolete for payroll** (and mislabeled historically — `2610`="Para Obligaciones Laborales", `2615`="Para Obligaciones Fiscales", `2620`="Pensiones de Jubilación", `2625`="Prima de Servicios por Pagar"); the module posts to none of them.
 - Employer contributions (health/pension/ARL/SENA/ICBF/CCF) are expensed to `5105` subaccounts (`510568`…`510578`), never to `5110` (Honorarios).
-- Incapacity/leave reimbursable-from-EPS is posted to `1355` (semantically-forced use; its real PUC name is "Anticipos de Impuestos y Contribuciones").
-- Advance deductions credit `1450` (Anticipos a Empleados). See `vendix-payroll` for the full state machine and `vendix-pila-flatfile` for social-security reporting.
+- Incapacity/leave reimbursable-from-EPS (`payroll.approved.reimbursable_receivable`) defaults to `138005` «Deudores Varios» (a receivable, not 1355 «Anticipos de Impuestos y Contribuciones»). In a Decreto 2650 plan `138005` means «Depositarios»: the engine resolves it by meaning.
+- Advance deductions (`payroll.approved.advance_deduction`) credit `133015` «A Trabajadores» (the default; not `1450`). See `vendix-payroll` for the full state machine and `vendix-pila-flatfile` for social-security reporting.
 
 ## Mapping Ownership
 
