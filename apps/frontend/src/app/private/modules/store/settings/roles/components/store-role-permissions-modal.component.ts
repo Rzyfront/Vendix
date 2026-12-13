@@ -56,7 +56,7 @@ const MODULE_LABELS: Record<string, { label: string; icon: string }> = {
   settings: { label: 'Configuración', icon: 'settings' },
   stores: { label: 'Tiendas', icon: 'store' },
   suppliers: { label: 'Proveedores', icon: 'truck' },
-  taxes: { label: 'Impuestos', icon: 'percent' },
+  taxes: { label: 'Impuestos de venta', icon: 'percent' },
   transfers: { label: 'Transferencias', icon: 'arrow-left-right' },
   users: { label: 'Usuarios', icon: 'user-cog' },
   general: { label: 'General', icon: 'layout-grid' }};

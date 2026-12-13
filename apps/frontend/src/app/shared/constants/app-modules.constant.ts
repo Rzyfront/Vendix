@@ -799,9 +799,9 @@ export const APP_MODULES: {
         },
         {
           key: 'taxes',
-          label: 'Impuestos',
+          label: 'Impuestos de venta',
           description:
-            'Categorías de impuestos de la tienda (IVA, INC, impuestos incluidos)',
+            'Impuestos que se cobran en la venta (IVA, INC, ICA, incluidos o adicionales)',
         },
       ],
     },

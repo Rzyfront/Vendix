@@ -19,10 +19,13 @@ import {
   FiscalWizardStepId,
   isFiscalArea,
   isFiscalWizardStep,
+  isDefaultTaxesStepSatisfied,
   isHabilitacionResolution,
   normalizeFiscalStatusBlock,
 } from '../interfaces/fiscal-status.interface';
 import { FiscalScopeService } from './fiscal-scope.service';
+import { salesTaxTypeWhere } from '../../domains/store/taxes/utils/sales-tax-type.util';
+import { isNoSalesTaxesApplicable } from './sales-tax-templates.util';
 import { FiscalStatusResolverService } from './fiscal-status-resolver.service';
 import {
   buildFiscalWizardSequence,
@@ -396,7 +399,10 @@ export class FiscalStatusService {
       satisfied.add('accounting_period');
     }
 
-    if (sources.default_taxes && sources.default_taxes.total_categories > 0) {
+    // At least one sales-tax category, or no sales tax applies to the fiscal
+    // entity (H1, impuestos-venta). Shared with the checklist and the
+    // emission-pending list.
+    if (isDefaultTaxesStepSatisfied(sources.default_taxes)) {
       satisfied.add('default_taxes');
     }
 
@@ -842,9 +848,11 @@ export class FiscalStatusService {
     store_id: number | null,
   ): Promise<FiscalWizardPrefill['default_taxes']> {
     const categories = await client.tax_categories.findMany({
+      // A4 (impuestos-venta): legacy withholding categories are not sales
+      // taxes; they must not mark the «Impuestos de venta» step as done.
       where: store_id
-        ? { store_id }
-        : { organization_id, store_id: null },
+        ? { store_id, AND: [salesTaxTypeWhere()] }
+        : { organization_id, store_id: null, AND: [salesTaxTypeWhere()] },
       select: {
         id: true,
         name: true,
@@ -879,8 +887,20 @@ export class FiscalStatusService {
         tax_type: category.tax_type ? String(category.tax_type) : null,
       }),
     );
+    // H1 (impuestos-venta): with no sales-tax category, the step can still be
+    // satisfied when the seeder recorded that nothing applies and a live
+    // re-resolution confirms it. Same target choice as the query above.
+    const no_sales_taxes_applicable =
+      mapped.length === 0
+        ? await isNoSalesTaxesApplicable(client, {
+            store_id: store_id ?? null,
+            organization_id: store_id ? null : organization_id,
+          })
+        : false;
+
     return {
       total_categories: mapped.length,
+      no_sales_taxes_applicable,
       total_rates: mapped.reduce(
         (sum: number, category: { rates: number }) => sum + category.rates,
         0,

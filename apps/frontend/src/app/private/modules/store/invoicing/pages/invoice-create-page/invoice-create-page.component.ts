@@ -822,7 +822,7 @@ export function resolveAiuBucketTaxes(
         reason: 'empty-catalog',
         message:
           `La ${bucketLabel} se grava con ${taxName} al ${rateLabel}, pero tu ` +
-          'catálogo de impuestos está vacío. Créalo en Ajustes → Impuestos o ' +
+          'catálogo de impuestos está vacío. Créalo en Finanzas → Impuestos de venta o ' +
           'el documento se rechazará al crearlo.',
       });
       continue;
@@ -843,7 +843,7 @@ export function resolveAiuBucketTaxes(
         message:
           `La ${bucketLabel} se grava con ${taxName} al ${rateLabel}, pero tu ` +
           'catálogo de impuestos no tiene esa tarifa. Configúrala en ' +
-          'Ajustes → Impuestos o el documento se rechazará al crearlo.',
+          'Finanzas → Impuestos de venta o el documento se rechazará al crearlo.',
       });
       continue;
     }

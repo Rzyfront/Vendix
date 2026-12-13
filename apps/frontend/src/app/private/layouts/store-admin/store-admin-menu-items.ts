@@ -765,7 +765,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/expenses',
       },
       {
-        label: 'Impuestos',
+        label: 'Impuestos de venta',
         icon: 'receipt',
         route: '/admin/taxes',
       },

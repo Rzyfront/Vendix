@@ -405,7 +405,7 @@ export const ROUTE_MODULE_LABELS: Readonly<Record<string, string>> = {
   'invoice-data-requests': 'Datos de facturación',
   'received-documents': 'Documentos recibidos',
   fiscal: 'Fiscal',
-  taxes: 'Impuestos',
+  taxes: 'Impuestos de venta',
   'withholding-tax': 'Retenciones',
   exogenous: 'Exógena',
   accounting: 'Contabilidad',

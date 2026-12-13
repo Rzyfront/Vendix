@@ -8,6 +8,7 @@ import {
 import type { Cache } from 'cache-manager';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { FiscalStatusService } from './fiscal-status.service';
+import { isDefaultTaxesStepSatisfied } from '../interfaces/fiscal-status.interface';
 import { computeNitDv, onlyDigits } from '../utils/nit.util';
 
 /**
@@ -252,8 +253,10 @@ export class FiscalEmissionPendingService {
     // organization's (R7, R8: the store is named). ───────────────────────
     invoicing.push(...(await this.resolutionPending(ctx.organization_id, sources)));
 
-    if ((sources.default_taxes?.total_categories ?? 0) === 0) {
-      invoicing.push(this.item('taxes.default', 'Impuestos', 'invoicing', false, '/admin/taxes'));
+    // Same rule as the activation guard (H1): categories, or no sales tax
+    // applies to the fiscal entity.
+    if (!isDefaultTaxesStepSatisfied(sources.default_taxes)) {
+      invoicing.push(this.item('taxes.default', 'Impuestos de venta', 'invoicing', false, '/admin/taxes'));
     }
 
     // ── Accounting and payroll: never block emission (DT-40). ────────────
