@@ -14,9 +14,11 @@ import {
 } from '../../store/taxes/utils/tax-category-persistence.util';
 import {
   assertSalesTaxType,
+  assertLegacyWithholdingUpdate,
   isWithholdingTaxType,
   salesTaxTypeWhere,
   LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE,
+  SALES_TAX_NAME_CONFLICT_MESSAGE,
 } from '../../store/taxes/utils/sales-tax-type.util';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -25,10 +27,6 @@ import {
   FiscalScopeService,
   OrganizationFiscalScope,
 } from '@common/services/fiscal-scope.service';
-
-/** Name clash with a visible category of the same scope. */
-const NAME_CONFLICT_MESSAGE =
-  'Ya existe una categoría con ese nombre. Usa otro nombre para el impuesto de venta.';
 
 /**
  * Organization-level twin of the store TaxesService.
@@ -109,16 +107,21 @@ export class OrgTaxesService {
       where: target.store_id
         ? { name: dto.name, store_id: target.store_id }
         : { name: dto.name, organization_id: target.organization_id, store_id: null },
-      select: { id: true, tax_type: true },
+      select: { id: true, tax_type: true, archived_at: true },
     });
     if (legacy) {
-      // Same text as the store service when the clash is a hidden legacy
-      // withholding; a visible sales tax with that name gets the generic one.
+      // H11c: an ARCHIVED sales tax with that name is revived with the new
+      // data, like the store service's upsert (RQ5.8). A hidden legacy
+      // withholding is never rewritten (same text as the store service) and a
+      // visible sales tax with that name gets the generic conflict.
+      if (!isWithholdingTaxType(legacy.tax_type) && legacy.archived_at) {
+        return this.reviveArchivedCategory(legacy.id, dto);
+      }
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
         isWithholdingTaxType(legacy.tax_type)
           ? LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE
-          : NAME_CONFLICT_MESSAGE,
+          : SALES_TAX_NAME_CONFLICT_MESSAGE,
       );
     }
 
@@ -133,11 +136,41 @@ export class OrgTaxesService {
       ) {
         throw new VendixHttpException(
           ErrorCodes.SYS_CONFLICT_001,
-          NAME_CONFLICT_MESSAGE,
+          SALES_TAX_NAME_CONFLICT_MESSAGE,
         );
       }
       throw error;
     }
+  }
+
+  /**
+   * Brings an archived sales tax category back with the payload of the create:
+   * same fields the store upsert persists. «Incluido» only when it comes in the
+   * payload, so re-creating without it does not reset it. The rates are synced
+   * first so the returned category carries the new percentage.
+   */
+  private async reviveArchivedCategory(id: number, dto: CreateTaxCategoryDto) {
+    const inclusive_patch =
+      dto.is_inclusive !== undefined ? { is_inclusive: dto.is_inclusive } : {};
+    await this.prisma.withoutScope().tax_rates.updateMany({
+      where: { tax_category_id: id },
+      data: buildRateUpdateData({
+        rate: dto.rate,
+        is_compound: dto.is_compound,
+        sort_order: dto.sort_order,
+        is_inclusive: dto.is_inclusive,
+      }),
+    });
+    return this.prisma.withoutScope().tax_categories.update({
+      where: { id },
+      data: {
+        description: dto.description,
+        tax_type: dto.tax_type ?? TaxFiscalType.IVA,
+        ...inclusive_patch,
+        archived_at: null,
+      },
+      include: { tax_rates: true },
+    });
   }
 
   private createCategory(
@@ -246,6 +279,7 @@ export class OrgTaxesService {
   async update(id: number, dto: UpdateTaxCategoryDto, user: any) {
     const current = await this.findOne(id, user);
     assertSalesTaxType(dto.tax_type, current.tax_type);
+    assertLegacyWithholdingUpdate(current.tax_type, dto);
 
     // Same mapping as the store service: tax_type and is_inclusive on the
     // category, percentage / is_inclusive on the rate (kept in sync).

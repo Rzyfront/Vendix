@@ -29,6 +29,16 @@ const NAME_CONFLICT =
 const MESSAGE =
   'Las retenciones no se crean como impuesto de venta. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.';
 
+const LEGACY_FROZEN =
+  'Esta retención antigua no se puede editar como impuesto de venta. Conviértela a IVA, INC o ICA indicando la tarifa, o configura las retenciones en Contabilidad → Retenciones y declaraciones.';
+
+function expectLegacyFrozen(error: any) {
+  expect(error.status).toBe(400);
+  const body = JSON.stringify(error.getResponse());
+  expect(body).toContain('TAX_WITHHOLDING_NOT_SALES_TAX_001');
+  expect(body).toContain(LEGACY_FROZEN);
+}
+
 function expectRejected(error: any) {
   expect(error.status).toBe(400);
   const body = error.getResponse();
@@ -88,29 +98,65 @@ describe('TaxesService (tienda) — retenciones no son impuestos de venta', () =
     expect(prisma.tax_categories.update).not.toHaveBeenCalled();
   });
 
-  it('update de una retención legada sin cambiar su tipo no rompe (nombre)', async () => {
+  // H3 (r3): a legacy withholding row is frozen. The only accepted PATCH is an
+  // explicit conversion to a sales type with its rate; archive/restore are
+  // separate endpoints and stay allowed.
+  it('H3: update de una retención legada solo con nombre ⇒ 400 y no escribe', async () => {
     prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
-    await service.update(7, { name: 'Retención vieja', tax_type: TaxFiscalType.WITHHOLDING } as any, {});
-    expect(prisma.tax_categories.update.mock.calls[0][0].data).toEqual({
-      name: 'Retención vieja',
-      tax_type: 'withholding',
-    });
+    const error = await service.update(7, { name: 'Retención vieja' } as any, {}).catch((e) => e);
+    expectLegacyFrozen(error);
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
+    expect(prisma.tax_rates.updateMany).not.toHaveBeenCalled();
   });
 
-  it('H6: update de una retención legada solo con nombre (sin tax_type) no lanza ni cambia el tipo', async () => {
-    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
-    await expect(
-      service.update(7, { name: 'Retención vieja' } as any, {}),
-    ).resolves.toBeDefined();
-    expect(prisma.tax_categories.update.mock.calls[0][0].data).toEqual({
-      name: 'Retención vieja',
-    });
+  it('H3: update de una retención legada con su mismo tipo y sin cambios ⇒ 400', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'reteica', tax_rates: [] });
+    const error = await service
+      .update(7, { tax_type: TaxFiscalType.RETEICA } as any, {})
+      .catch((e) => e);
+    expectLegacyFrozen(error);
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
   });
 
-  it('update de una retención legada a IVA está permitido', async () => {
+  it('H3: conversión de una retención legada a IVA sin tarifa ⇒ 400', async () => {
     prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
-    await service.update(7, { tax_type: TaxFiscalType.IVA } as any, {});
+    const error = await service
+      .update(7, { tax_type: TaxFiscalType.IVA } as any, {})
+      .catch((e) => e);
+    expectLegacyFrozen(error);
+    expect(prisma.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('H3: conversión de una retención legada a IVA con tarifa está permitida', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
+    await service.update(7, { tax_type: TaxFiscalType.IVA, rate: 19 } as any, {});
     expect(prisma.tax_categories.update.mock.calls[0][0].data).toEqual({ tax_type: 'iva' });
+    expect(prisma.tax_rates.updateMany).toHaveBeenCalledWith({
+      where: { tax_category_id: 7 },
+      data: { rate: 0.19 },
+    });
+  });
+
+  it('H3: archivar y restaurar una retención legada siguen permitidos', async () => {
+    prisma.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
+    await service.remove(7, {});
+    await service.restore(7, {});
+    expect(prisma.tax_categories.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('H11b: un create concurrente que choca con el índice único (P2002) ⇒ 409 con el mismo texto que organización', async () => {
+    prisma.tax_categories.create.mockRejectedValue(
+      new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+        code: 'P2002',
+        clientVersion: 'test',
+      }),
+    );
+    const error = await service
+      .create({ name: 'IVA 19%', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.IVA, rate: 19 } as any, {})
+      .catch((e) => e);
+    expect(error.status).toBe(409);
+    expect(JSON.stringify(error.getResponse())).toContain('SYS_CONFLICT_001');
+    expect(JSON.stringify(error.getResponse())).toContain(NAME_CONFLICT);
   });
 
   it('la lista con búsqueda excluye retenciones sin pisar el OR de la búsqueda', async () => {
@@ -193,6 +239,74 @@ describe('OrgTaxesService — retenciones no son impuestos de venta', () => {
     const error = await service.update(7, { tax_type } as any, {}).catch((e) => e);
     expectRejected(error);
     expect(base.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('H3: update de una retención legada solo con nombre ⇒ 400 y no escribe', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
+    const error = await service.update(7, { name: 'Retención vieja' } as any, {}).catch((e) => e);
+    expectLegacyFrozen(error);
+    expect(base.tax_categories.update).not.toHaveBeenCalled();
+    expect(base.tax_rates.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('H3: update de una retención legada con su mismo tipo y sin cambios ⇒ 400', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'reteiva', tax_rates: [] });
+    const error = await service
+      .update(7, { tax_type: TaxFiscalType.RETEIVA } as any, {})
+      .catch((e) => e);
+    expectLegacyFrozen(error);
+    expect(base.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('H3: conversión de una retención legada a INC sin tarifa ⇒ 400', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
+    const error = await service
+      .update(7, { tax_type: TaxFiscalType.INC } as any, {})
+      .catch((e) => e);
+    expectLegacyFrozen(error);
+    expect(base.tax_categories.update).not.toHaveBeenCalled();
+  });
+
+  it('H3: conversión de una retención legada a INC con tarifa está permitida', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
+    await service.update(7, { tax_type: TaxFiscalType.INC, rate: 8 } as any, {});
+    expect(base.tax_categories.update.mock.calls[0][0].data).toEqual({ tax_type: 'inc' });
+    expect(base.tax_rates.updateMany).toHaveBeenCalledWith({
+      where: { tax_category_id: 7 },
+      data: { rate: 0.08 },
+    });
+  });
+
+  it('H3: archivar y restaurar una retención legada siguen permitidos', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({ id: 7, tax_type: 'withholding', tax_rates: [] });
+    await service.remove(7, {});
+    await service.restore(7, {});
+    expect(base.tax_categories.update).toHaveBeenCalledTimes(2);
+  });
+
+  it('H11c: crear con el nombre de un impuesto de venta ARCHIVADO lo revive con los datos nuevos', async () => {
+    base.tax_categories.findFirst.mockResolvedValue({
+      id: 50,
+      tax_type: 'iva',
+      archived_at: new Date('2026-01-01'),
+    });
+    await service.create(
+      { name: 'IVA 5%', type: TaxType.PERCENTAGE, tax_type: TaxFiscalType.INC, rate: 8, is_inclusive: true } as any,
+      {},
+    );
+    expect(base.tax_categories.create).not.toHaveBeenCalled();
+    expect(base.tax_rates.updateMany).toHaveBeenCalledWith({
+      where: { tax_category_id: 50 },
+      data: { rate: 0.08, is_inclusive: true },
+    });
+    const { where, data } = base.tax_categories.update.mock.calls[0][0];
+    expect(where).toEqual({ id: 50 });
+    expect(data).toEqual({
+      description: undefined,
+      tax_type: 'inc',
+      is_inclusive: true,
+      archived_at: null,
+    });
   });
 
   it('H4/H7: crear con el nombre de una retención legada oculta ⇒ 409 con el mismo texto que tienda', async () => {

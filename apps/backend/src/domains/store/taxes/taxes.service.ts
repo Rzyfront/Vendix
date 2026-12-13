@@ -27,8 +27,10 @@ import {
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   assertSalesTaxType,
+  assertLegacyWithholdingUpdate,
   salesTaxTypeWhere,
   LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE,
+  SALES_TAX_NAME_CONFLICT_MESSAGE,
 } from './utils/sales-tax-type.util';
 import {
   FiscalScopeService,
@@ -351,18 +353,45 @@ export class TaxesService {
       return updated;
     }
 
+    try {
+      return await this.createCategory(
+        createTaxCategoryDto,
+        context.store_id,
+        is_inclusive,
+      );
+    } catch (error) {
+      // The findFirst + create pair is not atomic: a concurrent create with the
+      // same name hits the unique index. Same 409 as the organization service.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_CONFLICT_001,
+          SALES_TAX_NAME_CONFLICT_MESSAGE,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private createCategory(
+    createTaxCategoryDto: CreateTaxCategoryDto,
+    store_id: number,
+    is_inclusive: boolean,
+  ) {
     return this.prisma.tax_categories.create({
       data: {
         name: createTaxCategoryDto.name,
         description: createTaxCategoryDto.description,
         tax_type: createTaxCategoryDto.tax_type ?? TaxFiscalType.IVA,
         is_inclusive,
-        store_id: context.store_id,
+        store_id,
         tax_rates: {
           create: {
             name: createTaxCategoryDto.name,
             rate: Number(createTaxCategoryDto.rate) / 100,
-            store_id: context.store_id,
+            store_id,
             is_compound: createTaxCategoryDto.is_compound || false,
             priority: createTaxCategoryDto.sort_order || 0,
             is_inclusive,
@@ -403,7 +432,10 @@ export class TaxesService {
     const { page = 1, limit = 10, search, status } = query;
     const skip = (page - 1) * limit;
     // A4: legacy withholding categories are kept but no longer listed.
-    const where: any = { ...archiveFilter(status), AND: [salesTaxTypeWhere()] };
+    const where: Prisma.tax_categoriesWhereInput = {
+      ...archiveFilter(status),
+      AND: [salesTaxTypeWhere()],
+    };
 
     if (search)
       where.OR = [{ name: { contains: search, mode: 'insensitive' } }];
@@ -485,6 +517,7 @@ export class TaxesService {
     }
     const current = await this.findOne(id, user);
     assertSalesTaxType(updateTaxCategoryDto.tax_type, current.tax_type);
+    assertLegacyWithholdingUpdate(current.tax_type, updateTaxCategoryDto);
 
     // `rate`, `is_compound` and `sort_order` are NOT columns of
     // `tax_categories`: they live on `tax_rates`. `is_inclusive` lives on both.

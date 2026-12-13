@@ -70,8 +70,10 @@ export class CreateTaxCategoryDto {
    * with callers that predate fiscal typing; the service defaults absent values
    * to IVA. The frontend always sends it after the tax-typing rollout.
    */
+  // Swagger publishes only the sales types; @IsEnum keeps accepting the
+  // withholding values so the service can answer its clear 400.
   @ApiPropertyOptional({
-    enum: TaxFiscalType,
+    enum: [TaxFiscalType.IVA, TaxFiscalType.INC, TaxFiscalType.ICA],
     description:
       'Tipo fiscal del impuesto de venta: iva, inc o ica. Los valores withholding, reteiva y reteica se rechazan con 400 TAX_WITHHOLDING_NOT_SALES_TAX_001: las retenciones no son impuestos de venta y se configuran en Contabilidad → Retenciones y declaraciones.',
   })
