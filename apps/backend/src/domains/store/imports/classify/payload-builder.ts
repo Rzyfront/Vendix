@@ -138,6 +138,9 @@ export class ClassifierPayloadBuilder {
   }
 }
 
+/** Rule 9 for the app texts of a K call (instructions, criteria). */
+export { isClassifierSafeText } from './masker';
+
 /** `true` only for the very object `buildClassifierPayload` returned. */
 export function isBuiltClassifierPayload(
   payload: unknown,

@@ -8,6 +8,7 @@ import { isOpenRouterProviderConfig } from '../providers/openai-compatible.provi
 import type { ClassifierPayload } from '../../domains/store/imports/contracts/import-target-handler.types';
 import {
   isBuiltClassifierPayload,
+  isClassifierSafeText,
   serializeClassifierPayload,
 } from '../../domains/store/imports/classify/payload-builder';
 
@@ -262,6 +263,29 @@ interface WireOptions {
 }
 
 const DEFAULT_WIRE: WireOptions = { denyDataCollection: false };
+
+/**
+ * §3.4 rule 9: every free text of a K request besides the payload must be
+ * app copy that masking leaves untouched. Malformed shapes pass here and are
+ * refused later by `normalizeQuestions` as before.
+ */
+function hasOnlySafeTexts(request: unknown): boolean {
+  const req = record(request);
+  if (!req) return true;
+  const texts: string[] = [];
+  if (typeof req.instructions === 'string') texts.push(req.instructions);
+  const questions = record(req.questions);
+  for (const [id, raw] of Object.entries(questions ?? {})) {
+    texts.push(id);
+    const q = record(raw);
+    if (typeof q?.instructions === 'string') texts.push(q.instructions);
+    for (const [choice, text] of Object.entries(record(q?.criteria) ?? {})) {
+      texts.push(choice);
+      if (typeof text === 'string') texts.push(text);
+    }
+  }
+  return texts.every((text) => isClassifierSafeText(text));
+}
 
 /**
  * Shared deadline and POST counter for several calls (e.g. every question of
@@ -572,6 +596,16 @@ export class ClassifierClientService {
    * data (`provider: { data_collection: 'deny' }`); otherwise the call goes
    * the same, masked, without that field (`retention: 'not_supported'`),
    * never degraded for that reason. Never throws.
+   *
+   * The app texts of the request (`instructions`, every question's
+   * `instructions`, criteria keys and descriptions) are static app copy:
+   * one that masking would change (a header, a cell value, an e-mail, a
+   * name) or that carries `#` refuses the call as `invalid_request` without
+   * I/O, so no free text reaches K outside the payload (rule 9).
+   *
+   * Identity, not shape: a payload re-read from
+   * `import_tables.classifier_payload` (job retry) is refused too; rebuild it
+   * with `buildClassifierPayload` (deterministic, same bytes and hash).
    */
   async askPayload<Q extends ClassifierQuestions>(
     profile: ClassifierProfile,
@@ -579,7 +613,7 @@ export class ClassifierClientService {
     request: ClassifierPayloadRequest<Q>,
     options: ClassifierAskOptions = {},
   ): Promise<ClassifierBatchResult<Q>> {
-    if (!isBuiltClassifierPayload(payload)) {
+    if (!isBuiltClassifierPayload(payload) || !hasOnlySafeTexts(request)) {
       const started = Date.now();
       const span = this.safeStartSpan(request?.label);
       const empty: UsageAcc = {

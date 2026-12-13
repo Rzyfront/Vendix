@@ -441,6 +441,29 @@ describe('ClassifierClientService.askPayload (K)', () => {
     expect(http).not.toHaveBeenCalled();
   });
 
+  it('instrucciones o criterios con valores de la hoja no salen (invalid_request, 0 llamadas)', async () => {
+    const http = jest.fn();
+    const { client: k } = client(appRow('openrouter'), http);
+    const raw = [
+      { instructions: '¿A qué campo va la columna "Saldo Juan Pérez"?', criteria: QUESTIONS.target.criteria },
+      { instructions: QUESTIONS.target.instructions, criteria: { customers: 'Ventas juan@x.co' } },
+    ];
+    for (const target of raw) {
+      const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, payload(), {
+        label: 'import_target',
+        questions: { target },
+      });
+      expect(res.reason).toBe('invalid_request');
+    }
+    const res = await k.askPayload(IMPORT_CLASSIFIER_PROFILE, payload(), {
+      label: 'import_target',
+      instructions: 'Hoja de 3001234567',
+      questions: QUESTIONS,
+    });
+    expect(res.reason).toBe('invalid_request');
+    expect(http).not.toHaveBeenCalled();
+  });
+
   it('el ask genérico (Vex) no cambia: sin provider en el cuerpo', async () => {
     const http = jest.fn().mockResolvedValue(reply('{"target":"customers"}'));
     const { client: k } = client(appRow('openrouter'), http);
