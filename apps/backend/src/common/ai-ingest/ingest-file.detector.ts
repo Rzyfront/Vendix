@@ -263,6 +263,65 @@ function pdfClass(buffer: Buffer): 'pdf_text' | 'pdf_scan' {
   return buffer.includes('/Image', 0, 'latin1') ? 'pdf_scan' : 'pdf_text';
 }
 
+const ZIP_EOCD = 0x06054b50;
+const ZIP_CENTRAL = 0x02014b50;
+const ZIP_LOCAL = 0x04034b50;
+/** Max entries read from a directory: the detector only needs a few names. */
+const ZIP_NAMES_MAX = 4096;
+
+/**
+ * Entry names of a ZIP from its central directory (end of central directory
+ * record → directory headers). Nothing is inflated. When the directory cannot
+ * be read (truncated file, ZIP64 offsets) the local headers are walked from
+ * the start while their sizes are known; an unreadable archive yields [] and
+ * stays `zip` (its extractor reports it as damaged).
+ */
+export function zipEntryNames(buffer: Buffer): string[] {
+  const fromDirectory = zipCentralNames(buffer);
+  return fromDirectory ?? zipLocalNames(buffer);
+}
+
+function zipCentralNames(buffer: Buffer): string[] | null {
+  const min = Math.max(0, buffer.length - 22 - 0xffff);
+  for (let at = buffer.length - 22; at >= min; at--) {
+    if (buffer.readUInt32LE(at) !== ZIP_EOCD) continue;
+    const count = buffer.readUInt16LE(at + 10);
+    const offset = buffer.readUInt32LE(at + 16);
+    if (offset === 0xffffffff || offset >= buffer.length) return null;
+    const names: string[] = [];
+    let p = offset;
+    for (let i = 0; i < Math.min(count, ZIP_NAMES_MAX); i++) {
+      if (p + 46 > buffer.length || buffer.readUInt32LE(p) !== ZIP_CENTRAL) return null;
+      const nameLen = buffer.readUInt16LE(p + 28);
+      const extraLen = buffer.readUInt16LE(p + 30);
+      const commentLen = buffer.readUInt16LE(p + 32);
+      if (p + 46 + nameLen > buffer.length) return null;
+      names.push(buffer.toString('utf8', p + 46, p + 46 + nameLen));
+      p += 46 + nameLen + extraLen + commentLen;
+    }
+    return names;
+  }
+  return null;
+}
+
+function zipLocalNames(buffer: Buffer): string[] {
+  const names: string[] = [];
+  let p = 0;
+  while (names.length < ZIP_NAMES_MAX && p + 30 <= buffer.length) {
+    if (buffer.readUInt32LE(p) !== ZIP_LOCAL) break;
+    const flags = buffer.readUInt16LE(p + 6);
+    const compressed = buffer.readUInt32LE(p + 18);
+    const nameLen = buffer.readUInt16LE(p + 26);
+    const extraLen = buffer.readUInt16LE(p + 28);
+    if (p + 30 + nameLen > buffer.length) break;
+    names.push(buffer.toString('utf8', p + 30, p + 30 + nameLen));
+    // Sizes after the data (bit 3) or ZIP64: the next header cannot be found.
+    if (flags & 0x08 || compressed === 0xffffffff) break;
+    p += 30 + nameLen + extraLen + compressed;
+  }
+  return names;
+}
+
 const UBL_ROOT =
   /<(?:[\w.-]+:)?(Invoice|CreditNote|DebitNote|AttachedDocument)\b[^>]*urn:oasis:names:specification:ubl/;
 
@@ -294,7 +353,8 @@ function result(
  * does not read (the source fails with `format_unsupported`).
  *
  * - PDF (`pdf_text` / `pdf_scan` hint), PNG, JPEG, WebP, HEIC → by signature.
- * - ZIP → xlsx (`xl/`), docx (`word/document.xml`), ods (`mimetype`), else zip.
+ * - ZIP → by entry names: xlsx (`xl/workbook.xml`), docx (`word/document.xml`),
+ *   ods (`mimetype`), else zip.
  * - OLE → xls (old Word/PowerPoint files are refused).
  * - Text → bank (OFX / MT940 markers), Excel XML 2003 or HTML table as xls,
  *   XML (UBL derives to received documents), JSON, CSV/TSV, delimited text
@@ -313,15 +373,19 @@ export function detectImportFile(file: IngestFileLike): DetectedImportFile | nul
   if (isHeic(buffer)) return result('image', 'image/heic', extension);
 
   if (startsWith(buffer, ZIP_SIGNATURE)) {
-    if (buffer.includes('word/document.xml', 0, 'latin1')) {
+    // Decided by the entry NAMES, never by bytes anywhere in the file: three
+    // bytes like `xl/` show up by chance inside compressed data.
+    const names = new Set(zipEntryNames(buffer));
+    if (names.has('word/document.xml')) {
       return result('docx', DOCX_MIME, extension);
     }
-    if (buffer.includes('xl/', 0, 'latin1')) {
+    if (names.has('xl/workbook.xml') || names.has('xl/workbook.bin')) {
       return result('sheet', XLSX_MIME, extension, { sheetFormat: 'xlsx' });
     }
+    // ODF: the stored `mimetype` entry comes first, its text right after the header.
     if (
-      buffer.includes('mimetype', 0, 'latin1') &&
-      buffer.includes(ODS_MIME, 0, 'latin1')
+      names.has('mimetype') &&
+      buffer.subarray(0, 512).includes(ODS_MIME, 0, 'latin1')
     ) {
       return result('sheet', ODS_MIME, extension, { sheetFormat: 'ods' });
     }

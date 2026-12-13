@@ -78,6 +78,28 @@ describe('detectImportFile (u1-04, §3.1 etapa 1)', () => {
     });
   });
 
+  it('a ZIP of CSV whose content carries `xl/` or `word/document.xml` stays zip (entry names decide)', () => {
+    const tricky = new AdmZip();
+    // Stored (no compression): the bytes `xl/` and `word/document.xml` are in the file.
+    tricky.addFile('clientes.csv', Buffer.from('ruta,nota\nxl/hoja,word/document.xml\n'));
+    tricky.getEntry('clientes.csv')!.header.method = 0;
+    const buffer = tricky.toBuffer();
+    expect(buffer.includes('xl/', 0, 'latin1')).toBe(true);
+    expect(detectImportFile(file(buffer, 'export.zip'))).toMatchObject({
+      detected_class: 'zip',
+    });
+    // Random deflate data containing `xl/` by chance.
+    const random = new AdmZip();
+    const noise = Buffer.alloc(64 * 1024);
+    for (let i = 0; i < noise.length; i++) noise[i] = (i * 2654435761) >>> 24;
+    noise.write('xl/', 1000, 'latin1');
+    random.addFile('datos.json', noise);
+    random.getEntry('datos.json')!.header.method = 0;
+    expect(detectImportFile(file(random.toBuffer(), 'datos.zip'))).toMatchObject({
+      detected_class: 'zip',
+    });
+  });
+
   it('reads OLE as xls and refuses old Word files', () => {
     const xls = xlsxBuffer('biff8');
     expect(detectImportFile(file(xls, 'reporte.xls'))).toMatchObject({
