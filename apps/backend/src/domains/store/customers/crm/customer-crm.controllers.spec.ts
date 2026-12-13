@@ -25,6 +25,8 @@ describe('CRM 360, tareas y pipeline · permisos', () => {
     [CustomerCrmController, 'profile', 'store:customers:read'],
     [CustomerCrmController, 'updateProfile', 'store:customers:update'],
     [CustomerCrmController, 'timeline', 'store:customers:read'],
+    [CustomerCrmController, 'openConversation', 'store:crm_inbox:manage'],
+    [CustomerCrmController, 'sendEmail', 'store:crm_inbox:manage'],
     [CustomerCrmController, 'setTags', 'store:customers:update'],
     [CustomerCrmController, 'notes', 'store:customers:read'],
     [CustomerCrmController, 'createNote', 'store:customers:update'],

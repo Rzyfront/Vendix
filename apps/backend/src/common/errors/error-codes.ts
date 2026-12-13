@@ -10179,6 +10179,27 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'No tienes permiso para cambiar el responsable del cliente.',
   },
+  // QUI-1219 · acciones rápidas del perfil del cliente.
+  CRM_PROFILE_002: {
+    code: 'CRM_PROFILE_002',
+    httpStatus: 422,
+    devMessage: 'El cliente no tiene un teléfono válido para escribirle por WhatsApp.',
+  },
+  CRM_PROFILE_003: {
+    code: 'CRM_PROFILE_003',
+    httpStatus: 422,
+    devMessage: 'El cliente no tiene un correo válido.',
+  },
+  CRM_PROFILE_004: {
+    code: 'CRM_PROFILE_004',
+    httpStatus: 403,
+    devMessage: 'La conversación de WhatsApp de este cliente no está asignada a ti. Pide en la Bandeja que te la asignen.',
+  },
+  CRM_PROFILE_005: {
+    code: 'CRM_PROFILE_005',
+    httpStatus: 422,
+    devMessage: 'No se pudo enviar el correo: la plantilla no existe, está inactiva o el proveedor lo rechazó.',
+  },
   CRM_TAG_001: {
     code: 'CRM_TAG_001',
     httpStatus: 404,
