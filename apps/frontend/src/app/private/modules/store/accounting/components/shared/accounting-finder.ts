@@ -195,7 +195,10 @@ export interface MappingLike {
   account_status?: MappingAccountStatus;
   /** Name of the account in the store's plan for the row's code. */
   plan_account_name?: string | null;
+  /** Name stored on the row by organization/store payloads (plan name for the code). */
+  account_name?: string | null;
   /** Account the posting engine really uses when it is an equivalent. */
+  effective_account_id?: number | null;
   effective_account_code?: string | null;
   effective_account_name?: string | null;
   /** Spanish reason sent by the backend when the row cannot be used as is. */
@@ -282,25 +285,59 @@ export function suspenseDestinationText(rows: readonly MappingLike[]): string {
  * nothing blocks, or when no row has an account in the plan at all: there is
  * no chart of accounts yet and the setup notice already covers it.
  */
-export function suspenseNoticeText(rows: readonly MappingLike[]): string | null {
+export function suspenseNoticeText(
+  rows: readonly MappingLike[],
+  options: MappingStatusOptions = {},
+): string | null {
   const has_plan = rows.some(
     (r) => r.account_id != null || !!r.plan_account_name || !!r.effective_account_code,
   );
   if (!has_plan) return null;
-  const blocking = rows.filter((r) => isBlockingMappingStatus(r.account_status));
+  // r14 H12: a member that follows its canonical key inherits its red; only the
+  // canonical row counts (same figure as the wizard).
+  const blocking = rows.filter(
+    (r) => !r.follows_key && isBlockingMappingStatus(r.account_status),
+  );
   const n = blocking.length;
   if (n === 0) return null;
+  // r14 H8: a read-only screen (consolidated organization) cannot pick an account.
+  const action = (plural: boolean) =>
+    options.readOnly
+      ? `${plural ? 'se cambian' : 'se cambia'} en el asistente fiscal de la organización`
+      : plural
+        ? 'elige sus cuentas en Mapeos'
+        : 'elige su cuenta en Mapeos';
   if (blocking.every((r) => r.suspense_account_code === null)) {
     return n === 1
-      ? '1 concepto sin cuenta válida deja sus asientos pendientes: elige su cuenta en Mapeos'
-      : `${n} conceptos sin cuenta válida dejan sus asientos pendientes: elige sus cuentas en Mapeos`;
+      ? `1 concepto sin cuenta válida deja sus asientos pendientes: ${action(false)}`
+      : `${n} conceptos sin cuenta válida dejan sus asientos pendientes: ${action(true)}`;
   }
   const name =
     blocking.find((r) => r.suspense_account_name)?.suspense_account_name ||
     'Partidas por Clasificar';
   return n === 1
-    ? `1 concepto usa ${name}: elige su cuenta en Mapeos`
-    : `${n} conceptos usan ${name}: elige sus cuentas en Mapeos`;
+    ? `1 concepto usa ${name}: ${action(false)}`
+    : `${n} conceptos usan ${name}: ${action(true)}`;
+}
+
+/**
+ * r14 H7 — the name shown next to a row's code: the account's name in the
+ * plan when it exists there (never the Vendix catalog name of a default row).
+ */
+export function mappingPlanName(row: {
+  plan_account_name?: string | null;
+  account_name?: string | null;
+  description?: string | null;
+}): string {
+  return row.plan_account_name || row.account_name || row.description || '';
+}
+
+/**
+ * r14 H12 — concepts that count as a problem on screen: the canonical rows
+ * only. A member that follows its canonical key inherits its state.
+ */
+export function countsAsProblem(row: Pick<MappingLike, 'follows_key'>): boolean {
+  return !row.follows_key;
 }
 
 /** What the person sees per row. `equivalent` counts as usable (`ok`). */
@@ -415,10 +452,15 @@ export function mappingStatusLine(
   pending_account_id?: number | string | null,
   options: MappingStatusOptions = {},
 ): MappingStatusLine | null {
+  // r14 H4: on an equivalent row the account on screen is the effective one.
+  const shown_id =
+    row.account_status === 'equivalent' && row.effective_account_id != null
+      ? row.effective_account_id
+      : row.account_id;
   if (
     pending_account_id != null &&
     pending_account_id !== '' &&
-    Number(pending_account_id) !== Number(row.account_id)
+    Number(pending_account_id) !== Number(shown_id)
   ) {
     return UNSAVED_MAPPING_LINE;
   }
@@ -453,6 +495,8 @@ export function mappingMatches(
 ): boolean {
   if (criteria.group && texts.group_key !== criteria.group) return false;
   if (criteria.state && mappingRowState(row) !== criteria.state) return false;
+  // r14 H12: the problem filters list what the counts count (canonical rows).
+  if (criteria.state && criteria.state !== 'ok' && !countsAsProblem(row)) return false;
   if (criteria.class_code && pucClassOf(row.account_code) !== criteria.class_code) return false;
   const search = normalizeText(criteria.search);
   if (!search) return true;

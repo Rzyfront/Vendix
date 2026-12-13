@@ -512,4 +512,45 @@ describe('AccountMappingsComponent — r13 H8/H9/H13/H2', () => {
       expect((s.componentInstance as AccountSelectStub).disabled()).toBeFalse(),
     );
   });
+
+  it('r14 H7: a red default row shows the name of the plan, not the Vendix catalog name', () => {
+    fixture.detectChanges();
+    const row: AccountMapping = {
+      mapping_key: 'payroll.approved.embargos', account_code: '237025', account_id: 4, description: 'Nombre Vendix',
+      plan_account_name: 'Embargos', source: 'default', account_status: 'meaning_mismatch',
+    };
+    expect(fixture.componentInstance.shownAccountName(row)).toBe('Embargos');
+  });
+
+  it('r14 H8: with fiscal_scope ORGANIZATION the row line never asks to choose here', () => {
+    fiscalScope.set('ORGANIZATION');
+    fixture.detectChanges();
+    const row: AccountMapping = {
+      mapping_key: 'x', account_code: '2650', account_id: 4, description: 'd', source: 'default', account_status: 'missing',
+    };
+    const text = fixture.componentInstance.statusLine(row)?.text ?? '';
+    expect(text).toContain('Mientras no tenga una cuenta válida');
+    expect(text).not.toContain('Mientras no elijas una');
+  });
+
+  it('r14 H9: the sticky header holds only the title and the buttons; the explanation is a collapsible', () => {
+    fixture.detectChanges();
+    const sticky = fixture.nativeElement.querySelector('.sticky') as HTMLElement;
+    expect(sticky.querySelector('h2')).not.toBeNull();
+    expect(sticky.querySelectorAll('p').length).toBe(0);
+    const details = fixture.nativeElement.querySelector('details') as HTMLElement;
+    expect(details).not.toBeNull();
+    expect(details.textContent).not.toContain('fecha de corte');
+    expect(details.textContent).not.toContain('237025');
+  });
+
+  it('r14 H12: followers of the canonical key do not inflate the problem counts', () => {
+    const c = fixture.componentInstance;
+    c.all_mappings.set([
+      { mapping_key: 'invoice.validated.accounts_receivable', account_code: '1305', account_id: 1, description: 'd', source: 'default', account_status: 'missing' },
+      { mapping_key: 'payment.received.accounts_receivable', account_code: '1305', account_id: 1, description: 'd', source: 'default', account_status: 'missing', follows_key: 'invoice.validated.accounts_receivable' },
+    ] as AccountMapping[]);
+    expect(c.invalid_count()).toBe(1);
+    expect(c.mapping_groups().reduce((n, g) => n + g.problems, 0)).toBe(1);
+  });
 });

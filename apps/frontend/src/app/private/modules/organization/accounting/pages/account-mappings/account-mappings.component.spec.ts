@@ -141,4 +141,20 @@ describe('OrgAccountMappingsComponent — buscador y cuentas inválidas', () => 
   it('con tienda elegida envía store_id', () => {
     expect(setup('7').getMappings).toHaveBeenCalledWith({ store_id: '7' });
   });
+
+  it('r14 H7/H12: shows the plan name on a red row and does not count followers of the canonical key', async () => {
+    const data: AccountMappingRow[] = [
+      { mapping_key: 'invoice.validated.accounts_receivable', account_code: '237025', account_id: 1, description: 'Nombre Vendix', plan_account_name: 'Embargos', source: 'default', account_status: 'meaning_mismatch' },
+      { mapping_key: 'invoice.validated.revenue', account_code: '237025', account_id: 1, description: 'Nombre Vendix', plan_account_name: 'Embargos', source: 'default', account_status: 'meaning_mismatch', follows_key: 'invoice.validated.accounts_receivable', follows_label: 'Factura validada · Cuentas por cobrar' },
+    ];
+    const { fixture } = setup(undefined, data);
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const c = fixture.componentInstance;
+    expect(c.invalidCount()).toBe(1);
+    expect(c.groups().reduce((n, g) => n + g.problems, 0)).toBe(1);
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('Embargos');
+    expect(text).not.toContain('Nombre Vendix');
+  });
 });

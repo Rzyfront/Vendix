@@ -3,6 +3,7 @@ import { toSignal } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 import { Store } from '@ngrx/store';
 
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { IconComponent } from '../../../../../../shared/components/icon/icon.component';
 import { loadAccountMappings } from '../../state/actions/accounting.actions';
 import { selectAccountMappings } from '../../state/selectors/accounting.selectors';
@@ -23,14 +24,22 @@ import { suspenseNoticeText } from './accounting-finder';
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     @if (text(); as notice_text) {
-      <a
-        class="mappings-suspense-notice"
-        data-testid="mappings-suspense-notice"
-        routerLink="/admin/accounting/configuration/mappings"
-      >
-        <app-icon name="alert-triangle" [size]="14"></app-icon>
-        <span>{{ notice_text }}</span>
-      </a>
+      @if (read_only()) {
+        <!-- Consolidated organization: Mapeos is view-only, so no link to it. -->
+        <div class="mappings-suspense-notice" data-testid="mappings-suspense-notice">
+          <app-icon name="alert-triangle" [size]="14"></app-icon>
+          <span>{{ notice_text }}</span>
+        </div>
+      } @else {
+        <a
+          class="mappings-suspense-notice"
+          data-testid="mappings-suspense-notice"
+          routerLink="/admin/accounting/configuration/mappings"
+        >
+          <app-icon name="alert-triangle" [size]="14"></app-icon>
+          <span>{{ notice_text }}</span>
+        </a>
+      }
     }
   `,
   styles: [
@@ -56,7 +65,7 @@ import { suspenseNoticeText } from './accounting-finder';
         text-overflow: ellipsis;
         white-space: nowrap;
       }
-      .mappings-suspense-notice:hover span {
+      a.mappings-suspense-notice:hover span {
         text-decoration: underline;
       }
     `,
@@ -73,7 +82,14 @@ export class MappingsSuspenseNoticeComponent {
    * What the engine does with the blocking concepts (suspense account or
    * pending tray); null hides the notice (r2 H6).
    */
-  readonly text = computed(() => suspenseNoticeText(this.mappings()));
+  private readonly authFacade = inject(AuthFacade);
+
+  /** r14 H8: with `fiscal_scope=ORGANIZATION` the store only consults the mappings. */
+  readonly read_only = computed(() => this.authFacade.fiscalScope() === 'ORGANIZATION');
+
+  readonly text = computed(() =>
+    suspenseNoticeText(this.mappings(), { readOnly: this.read_only() }),
+  );
 
   constructor() {
     // r7 H19: load only when the store has no mappings yet. Reloading on every

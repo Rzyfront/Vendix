@@ -51,6 +51,8 @@ import {
   followsLineText,
   hasMappingCriteria,
   mappingMatches,
+  countsAsProblem,
+  mappingPlanName,
   mappingRowState,
   mappingRowTone,
   mappingStatusLine,
@@ -198,7 +200,7 @@ export class AccountMappingsComponent {
     for (const mapping of this.listed_mappings()) {
       const group = by_group.get(mappingGroupFor(mapping.mapping_key)!.key)!;
       group.total++;
-      if (this.rowState(mapping) !== 'ok') group.problems++;
+      if (countsAsProblem(mapping) && this.rowState(mapping) !== 'ok') group.problems++;
       const matches = mappingMatches(mapping, criteria, {
         concept: this.getConceptLabel(mapping.mapping_key),
         group_label: group.label,
@@ -214,10 +216,14 @@ export class AccountMappingsComponent {
     this.mapping_groups().reduce((n, g) => n + g.mappings.length, 0),
   );
   readonly invalid_count = computed(
-    () => this.listed_mappings().filter((m) => this.rowState(m) === 'invalid').length,
+    () =>
+      this.listed_mappings().filter((m) => countsAsProblem(m) && this.rowState(m) === 'invalid')
+        .length,
   );
   readonly unassigned_count = computed(
-    () => this.listed_mappings().filter((m) => this.rowState(m) === 'unassigned').length,
+    () =>
+      this.listed_mappings().filter((m) => countsAsProblem(m) && this.rowState(m) === 'unassigned')
+        .length,
   );
   readonly changed_mappings = signal<Map<string, number>>(new Map());
   readonly has_changes = signal(false);
@@ -367,6 +373,8 @@ export class AccountMappingsComponent {
     return mappingStatusLine(
       mapping,
       this.changed_mappings().get(mapping.mapping_key),
+      // r14 H8: consolidated organization = view-only, texts never ask to choose here.
+      { readOnly: this.readOnlyOrganization() },
     );
   }
 
@@ -428,7 +436,7 @@ export class AccountMappingsComponent {
   shownAccountName(mapping: AccountMapping): string {
     return this.usesEquivalent(mapping) && mapping.effective_account_name
       ? mapping.effective_account_name
-      : mapping.description;
+      : mappingPlanName(mapping);
   }
 
   /** CxC/CxP members use the canonical key's account: no selector, only a note. */

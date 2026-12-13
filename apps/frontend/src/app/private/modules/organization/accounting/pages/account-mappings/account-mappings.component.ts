@@ -23,9 +23,11 @@ import {
 } from '../../../../store/accounting/components/shared/mapping-groups';
 import {
   MappingCriteria,
+  countsAsProblem,
   followsLineText,
   hasMappingCriteria,
   mappingMatches,
+  mappingPlanName,
   mappingRowState,
   mappingRowTone,
   mappingStatusLine,
@@ -209,7 +211,7 @@ const CRITERIA_MEMORY_KEY = 'mappings:organization';
                             {{ row.effective_account_name || '' }}
                           } @else {
                             <span class="font-mono">{{ row.account_code || '—' }}</span>
-                            {{ row.account_name || row.description || '' }}
+                            {{ planName(row) }}
                           }
                           @if (followsLine(row); as follows) {
                             <p class="mt-0.5 flex items-start gap-1 text-text-secondary">
@@ -276,8 +278,8 @@ export class OrgAccountMappingsComponent {
   readonly listedRows = computed(() =>
     this.rows().filter((row) => mappingGroupFor(row.mapping_key) !== null),
   );
-  readonly invalidCount = computed(() => this.listedRows().filter((row) => mappingRowState(row) === 'invalid').length);
-  readonly unassignedCount = computed(() => this.listedRows().filter((row) => mappingRowState(row) === 'unassigned').length);
+  readonly invalidCount = computed(() => this.listedRows().filter((row) => countsAsProblem(row) && mappingRowState(row) === 'invalid').length);
+  readonly unassignedCount = computed(() => this.listedRows().filter((row) => countsAsProblem(row) && mappingRowState(row) === 'unassigned').length);
   readonly hasCriteria = computed(() => hasMappingCriteria(this.criteria()));
 
   readonly groupOptions = computed(() => {
@@ -296,7 +298,7 @@ export class OrgAccountMappingsComponent {
     for (const row of this.listedRows()) {
       const group = byGroup.get(mappingGroupFor(row.mapping_key)!.key)!;
       group.total++;
-      if (mappingRowState(row) !== 'ok') group.problems++;
+      if (countsAsProblem(row) && mappingRowState(row) !== 'ok') group.problems++;
       const matches = mappingMatches(row, criteria, {
         concept: this.conceptSearchText(row),
         group_label: group.label,
@@ -370,6 +372,11 @@ export class OrgAccountMappingsComponent {
 
   collapseAll(): void {
     this.collapsed.set(new Set(this.groups().map((g) => g.key)));
+  }
+
+  /** r14 H7: the account's name in the plan, not the catalog's. */
+  planName(row: AccountMappingRow): string {
+    return mappingPlanName(row);
   }
 
   rowState(row: AccountMappingRow) {

@@ -177,6 +177,8 @@ export interface AccountMapping {
     | 'missing'
     | 'inactive'
     | 'not_postable';
+  /** Name of the configured code in the platform plan (preferred over `description`). */
+  plan_account_name?: string | null;
   effective_account_code?: string | null;
   effective_account_name?: string | null;
   reason_text?: string | null;

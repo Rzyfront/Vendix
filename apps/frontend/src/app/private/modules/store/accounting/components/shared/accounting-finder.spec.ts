@@ -5,6 +5,7 @@ import {
   highlightParts,
   asSentence,
   mappingMatches,
+  mappingPlanName,
   mappingProblemLabel,
   mappingRowState,
   mappingRowTone,
@@ -424,5 +425,66 @@ describe('followsLineText (r13 H2: CxC/CxP con una sola cuenta)', () => {
         follows_notice: notice,
       }),
     ).toBe(notice);
+  });
+});
+
+/**
+ * r14 H12/H8/H7/H4 — Como comercio, las cifras del aviso y de los filtros son
+ * las mismas en todas las pantallas (sin contar las llaves que siguen a su
+ * canónica), el aviso no me pide elegir donde solo puedo consultar, y la fila
+ * equivalente no aparece como «cambio sin guardar».
+ */
+describe('accounting-finder r14', () => {
+  const blocked = (key: string, extra: Record<string, unknown> = {}) => ({
+    mapping_key: key,
+    account_id: 1,
+    account_status: 'missing' as const,
+    suspense_account_code: '289590',
+    suspense_account_name: 'Partidas por Clasificar',
+    ...extra,
+  });
+
+  it('H12: el aviso no cuenta las llaves que siguen a la canónica', () => {
+    const rows = [blocked('a'), blocked('b', { follows_key: 'a' }), blocked('c', { follows_key: 'a' })];
+    expect(suspenseNoticeText(rows)).toBe('1 concepto usa Partidas por Clasificar: elige su cuenta en Mapeos');
+  });
+
+  it('H12: si solo bloquean seguidoras no hay aviso', () => {
+    expect(suspenseNoticeText([{ mapping_key: 'a', account_id: 1, account_status: 'ok' }, blocked('b', { follows_key: 'a' })])).toBeNull();
+  });
+
+  it('H12: el filtro de estado «inválidas» deja fuera a las seguidoras (igual que el conteo)', () => {
+    const texts = { concept: 'x', group_label: 'g', group_key: 'g' };
+    expect(mappingMatches(blocked('a'), { state: 'invalid' }, texts)).toBeTrue();
+    expect(mappingMatches(blocked('b', { follows_key: 'a' }), { state: 'invalid' }, texts)).toBeFalse();
+    expect(mappingMatches(blocked('b', { follows_key: 'a' }), {}, texts)).toBeTrue();
+  });
+
+  it('H8: en solo lectura el aviso no pide elegir en Mapeos sino cambiarlo en el asistente de la organización', () => {
+    const one = suspenseNoticeText([blocked('a')], { readOnly: true });
+    expect(one).toBe('1 concepto usa Partidas por Clasificar: se cambia en el asistente fiscal de la organización');
+    const two = suspenseNoticeText([blocked('a'), blocked('b')], { readOnly: true });
+    expect(two).toBe('2 conceptos usan Partidas por Clasificar: se cambian en el asistente fiscal de la organización');
+    const pending = suspenseNoticeText([blocked('a', { suspense_account_code: null })], { readOnly: true });
+    expect(pending).toBe('1 concepto sin cuenta válida deja sus asientos pendientes: se cambia en el asistente fiscal de la organización');
+  });
+
+  it('H4: una fila equivalente con su cuenta efectiva elegida no es «cambio sin guardar»', () => {
+    const row = {
+      mapping_key: 'k',
+      account_id: 2,
+      account_status: 'equivalent' as const,
+      effective_account_id: 9,
+      effective_account_code: '237006',
+      effective_account_name: 'Aportes a EPS',
+    };
+    expect(mappingStatusLine(row, 9)?.text).toContain('Usamos 237006');
+    expect(mappingStatusLine(row, 5)?.text).toBe('Cambio sin guardar: se aplicará al guardar');
+  });
+
+  it('H7: el nombre mostrado es el del plan cuando la cuenta existe', () => {
+    expect(mappingPlanName({ plan_account_name: 'Embargos', description: 'Nombre Vendix' })).toBe('Embargos');
+    expect(mappingPlanName({ plan_account_name: null, description: 'Nombre Vendix' })).toBe('Nombre Vendix');
+    expect(mappingPlanName({})).toBe('');
   });
 });

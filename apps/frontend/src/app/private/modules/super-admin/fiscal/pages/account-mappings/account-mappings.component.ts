@@ -38,7 +38,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AccountMapping } from '../../interfaces/superadmin-fiscal.interface';
 import { SuperadminFiscalService } from '../../services/superadmin-fiscal.service';
 import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
-import { mappingStatusLine } from '../../../../store/accounting/components/shared/accounting-finder';
+import { mappingPlanName, mappingStatusLine } from '../../../../store/accounting/components/shared/accounting-finder';
 
 const PREFIX_OPTIONS: SelectorOption[] = [
   { value: '', label: 'Todos los prefijos' },
@@ -257,7 +257,7 @@ const STATUS_TONE_COLORS: Record<string, string> = {
           />
           <p class="text-xs text-text-secondary mt-1.5">
             Cuenta actual: {{ selectedMapping()?.account_code }} —
-            {{ selectedMapping()?.description }}
+            {{ selectedPlanName() }}
           </p>
         </div>
       </form>
@@ -312,7 +312,9 @@ export class AccountMappingsComponent {
    * It is never assumed `ok` after saving: the list is reloaded instead.
    */
   readonly rows = computed(() =>
-    (this.mappings() as MappingRow[]).map((m) => {
+    (this.mappings() as MappingRow[]).map((row) => {
+      // r14 H7: the name column shows the account's name in the plan.
+      const m = { ...row, description: mappingPlanName(row) || row.description };
       if (m.follows_key) {
         return {
           ...m,
@@ -326,6 +328,12 @@ export class AccountMappingsComponent {
       return { ...m, status_text: line?.text ?? '', status_tone: line?.tone ?? null };
     }),
   );
+
+  /** r14 H7: the account's name in the plan when it exists, else the catalog's. */
+  readonly selectedPlanName = computed(() => {
+    const m = this.selectedMapping();
+    return m ? mappingPlanName(m) : '';
+  });
 
   readonly overrideSubtitle = computed(() => {
     const m = this.selectedMapping();
@@ -509,7 +517,7 @@ export class AccountMappingsComponent {
       .subscribe({
         next: () => {
           this.saving.set(false);
-          this.toast.success(`Cuenta guardada para ${m.mapping_key}.`);
+          this.toast.success('Cuenta guardada.');
           this.closeModal();
           this.loadMappings(this.prefixFilter() || undefined);
         },
@@ -547,7 +555,7 @@ export class AccountMappingsComponent {
       .subscribe({
         next: () => {
           this.saving.set(false);
-          this.toast.success(`Cuenta del sistema restablecida para ${m.mapping_key}.`);
+          this.toast.success('Cuenta del sistema restablecida.');
           this.closeModal();
           this.loadMappings(this.prefixFilter() || undefined);
         },

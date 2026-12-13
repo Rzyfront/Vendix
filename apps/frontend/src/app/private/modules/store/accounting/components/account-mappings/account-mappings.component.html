@@ -14,30 +14,6 @@
           >
             Mapeo de Cuentas PUC
           </h2>
-          <p class="text-xs text-text-secondary mt-0.5 md:text-sm">
-            Configura las cuentas contables para los asientos automáticos
-          </p>
-          @if (readOnlyOrganization()) {
-            <p class="mt-1 flex items-start gap-1 text-xs font-medium text-[var(--color-info)]">
-              <app-icon name="info" [size]="12"></app-icon>
-              <span>Estos mapeos son de la organización (contabilidad consolidada). Solo se pueden consultar aquí.</span>
-            </p>
-          }
-          <p class="text-xs text-text-secondary mt-1">
-            Los asientos ya contabilizados no cambian. Si una cuenta de agrupación
-            (p. ej. 1105) tiene saldo de antes, trasládalo a su subcuenta (110505)
-            con un asiento manual de reclasificación a la fecha de corte.
-          </p>
-          <p class="text-xs text-text-secondary mt-1">
-            Cada fila dice qué cuenta usan los asientos automáticos. Si una cuenta
-            del sistema significa otra cosa en tu plan (p. ej. 237025 para
-            embargos) o es de agrupación, se usa su equivalente si tu plan tiene
-            una; si no, los asientos de ese concepto van a Partidas por Clasificar
-            (o quedan pendientes si el plan no tiene dónde crearla) hasta que
-            elijas una subcuenta auxiliar que acepte movimientos. Si una fila
-            dice «Cuenta del sistema» y esa cuenta la elegiste a propósito,
-            elígela de nuevo en su fila y guarda: quedará como «Elegida por ti».
-          </p>
         </div>
         <div class="flex items-center gap-2">
           <app-button
@@ -62,6 +38,40 @@
           </app-button>
         </div>
       </div>
+    </div>
+
+    <!-- Explanation: one line, details on demand (outside the sticky block) -->
+    <div class="px-2 pb-1 md:px-4 md:pt-2">
+      @if (readOnlyOrganization()) {
+        <p class="mb-1 flex items-start gap-1 text-xs font-medium text-[var(--color-info)]">
+          <app-icon name="info" [size]="12"></app-icon>
+          <span>Estos mapeos son de la organización (contabilidad consolidada). Solo se pueden consultar aquí.</span>
+        </p>
+      }
+      <details class="text-xs text-text-secondary">
+        <summary class="cursor-pointer">
+          Cada fila muestra la cuenta que usan los asientos automáticos.
+          <span class="underline">Ver más</span>
+        </summary>
+        <div class="mt-1 space-y-1">
+          <p>
+            Los asientos ya contabilizados no cambian. Si una cuenta de agrupación
+            (p. ej. 1105) tiene saldo anterior, trasládalo a su subcuenta (110505)
+            con un asiento manual de reclasificación.
+          </p>
+          <p>
+            Si la cuenta del sistema significa otra cosa en tu plan o es de
+            agrupación, usamos su equivalente cuando existe. Si no, los asientos
+            de ese concepto van a Partidas por Clasificar (o quedan pendientes si
+            tu plan no tiene dónde crearla) hasta que elijas una subcuenta
+            auxiliar que acepte movimientos.
+          </p>
+          <p>
+            Si una fila dice «Cuenta del sistema» y la elegiste a propósito,
+            elígela de nuevo en su fila y guarda: quedará como «Elegida por ti».
+          </p>
+        </div>
+      </details>
     </div>
 
     <!-- Search and filters -->
@@ -182,7 +192,7 @@
                   'bg-[var(--color-border)] border-border': !isFlowEnabled(group.key),
                 }"
                 (click)="toggleFlow(group.key)"
-                [attr.aria-label]="'Toggle ' + group.label"
+                [attr.aria-label]="'Activar o desactivar el flujo ' + group.label"
               >
                 <span
                   class="pointer-events-none inline-block h-5 w-5 transform rounded-full bg-[var(--color-surface)] shadow-md ring-0 transition duration-200 ease-in-out"

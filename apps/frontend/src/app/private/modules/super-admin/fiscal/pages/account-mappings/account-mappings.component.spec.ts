@@ -142,4 +142,13 @@ describe('Superadmin AccountMappingsComponent — estado de cada fila', () => {
     expect(labels).not.toMatch(/override|llave|invoice|payment|expense|payroll|inventory|\btax\b/i);
     expect(component.actions[0].label).toBe('Cambiar cuenta');
   });
+
+  it('r14 H7: the name column shows the plan name when the account exists in the plan', () => {
+    list.push({ id: '9', mapping_key: 'saas_x.expense', account_code: '237025', account_id: 9, source: 'default', account_status: 'meaning_mismatch', description: 'Nombre Vendix', plan_account_name: 'Embargos' });
+    const { component } = setup();
+    const rows = component.rows();
+    list.pop();
+    expect(rows.find((r) => r.mapping_key === 'saas_x.expense')?.description).toBe('Embargos');
+    expect(rows.find((r) => r.mapping_key === 'saas_refund.revenue')?.description).toBe('Devoluciones en ventas');
+  });
 });

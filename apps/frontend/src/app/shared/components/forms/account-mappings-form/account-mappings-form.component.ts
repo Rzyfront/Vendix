@@ -51,9 +51,14 @@ export interface AccountMappingsValue {
     <form [formGroup]="form" class="space-y-3">
       <div class="flex items-center justify-between mb-2">
         <p class="text-sm text-text-secondary">
-          Asigne una cuenta del PUC a cada operación contable.
+          Elige una cuenta del PUC para cada operación contable.
         </p>
-        <app-button variant="outline" size="sm" (clicked)="applyDefaultsClicked.emit()">
+        <app-button
+          variant="outline"
+          size="sm"
+          [disabled]="disabled()"
+          (clicked)="applyDefaultsClicked.emit()"
+        >
           <app-icon slot="icon" name="refresh-cw" [size]="14"></app-icon>
           Volver a las cuentas del sistema
         </app-button>
@@ -66,7 +71,6 @@ export interface AccountMappingsValue {
           >
             <label class="text-sm text-text-primary md:font-medium">
               {{ def.label }}
-              <div class="text-xs text-text-secondary font-mono">{{ def.key }}</div>
             </label>
             @if (def.followsNote; as follows) {
               <p class="flex items-start gap-1 text-xs text-text-secondary">
@@ -79,7 +83,8 @@ export interface AccountMappingsValue {
               [scope]="scope()"
               [storeId]="storeId()"
               [allowedPrefixes]="def.allowedPrefixes ?? []"
-              placeholder="Seleccione cuenta"
+              [clearable]="false"
+              placeholder="Elige una cuenta"
             ></app-account-select>
             }
             @if (rowNotes()[def.key]; as note) {
