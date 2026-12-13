@@ -375,6 +375,23 @@ export const ErrorCodes = {
     },
     field: 'tax_type',
   },
+  /**
+   * C3 (impuestos-venta, Parte C) — el ICA no se cobra en el precio: lo paga el
+   * negocio. No se crea como impuesto de venta; su tarifa vive en Contabilidad
+   * → Retenciones y declaraciones → Tarifas ICA (la ReteICA sigue siendo una
+   * retención de la factura).
+   */
+  TAX_ICA_NOT_SALES_TAX_001: {
+    code: 'TAX_ICA_NOT_SALES_TAX_001',
+    httpStatus: 400,
+    devMessage:
+      'El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en Retenciones y declaraciones → Tarifas ICA.',
+    suggested_action: {
+      label: 'Ir a Tarifas ICA',
+      route: '/admin/accounting/taxes/ica',
+    },
+    field: 'tax_type',
+  },
   /** FQ2 (RQ2.3) — falta indicar la tienda al trabajar impuestos por tienda. */
   TAX_STORE_REQUIRED_001: {
     code: 'TAX_STORE_REQUIRED_001',
@@ -4681,6 +4698,64 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Fiscal period covering entry_date is closed; auto-entry cannot be posted',
+  },
+  /** C1 (Parte C) — el mes no está abierto (ya cerrado o cerrado en paralelo). */
+  FISCAL_PERIOD_NOT_OPEN: {
+    code: 'FISCAL_PERIOD_NOT_OPEN',
+    httpStatus: 409,
+    devMessage: 'El mes contable no está abierto: ya está cerrado.',
+  },
+  /** C1 (Parte C) — solo el dueño o un administrador reabre un mes cerrado. */
+  FISCAL_PERIOD_REOPEN_FORBIDDEN: {
+    code: 'FISCAL_PERIOD_REOPEN_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o un administrador puede reabrir un mes cerrado.',
+  },
+  /** C1 (Parte C) — reabrir exige un motivo de al menos 20 caracteres. */
+  FISCAL_PERIOD_REOPEN_REASON_REQUIRED: {
+    code: 'FISCAL_PERIOD_REOPEN_REASON_REQUIRED',
+    httpStatus: 400,
+    devMessage:
+      'Escribe el motivo de la reapertura (mínimo 20 caracteres). Queda en el historial.',
+    field: 'reason',
+  },
+  /** C1 (Parte C) — un año cerrado es irreversible (C. Comercio art. 57). */
+  FISCAL_PERIOD_YEAR_LOCKED: {
+    code: 'FISCAL_PERIOD_YEAR_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'El año está cerrado y no se puede reabrir (C. Comercio art. 57).',
+  },
+  /**
+   * C2 (Parte C) — la exógena se prepara solo en Contabilidad → Retenciones y
+   * declaraciones → Exógena. El servicio sobrescribe `suggested_action.route`
+   * con el año (`?year=`).
+   */
+  FISCAL_DECLARATION_EXOGENOUS_MOVED: {
+    code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+    httpStatus: 422,
+    devMessage:
+      'La exógena se prepara en Contabilidad → Retenciones y declaraciones → Exógena.',
+    suggested_action: {
+      label: 'Ir a Retenciones y declaraciones',
+      route: '/admin/accounting/taxes/exogenous',
+    },
+  },
+  /**
+   * C7 (Parte C) — la configuración DIAN usa el NIT de la identidad fiscal; no
+   * se guarda con un NIT distinto.
+   */
+  DIAN_CONFIG_NIT_MISMATCH_001: {
+    code: 'DIAN_CONFIG_NIT_MISMATCH_001',
+    httpStatus: 400,
+    devMessage:
+      'El NIT de la configuración DIAN debe ser el mismo de la identidad fiscal. Cámbialo en Identidad fiscal.',
+    suggested_action: {
+      label: 'Editar en Identidad fiscal',
+      route: '/admin/fiscal/identity',
+    },
+    field: 'nit',
   },
   FISCAL_DOCUMENT_UNSUPPORTED: {
     code: 'FISCAL_DOCUMENT_UNSUPPORTED',
