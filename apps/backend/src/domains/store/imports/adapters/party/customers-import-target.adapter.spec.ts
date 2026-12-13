@@ -1,9 +1,11 @@
+import { ForbiddenException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
 import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
-import type {
-  ImportStagingRow,
+import {
+  importCanRevert,
+  type ImportStagingRow,
 } from '../../contracts/imports-contract';
 import type {
   ImportRunItemF0 as ImportRunItem,
@@ -76,6 +78,7 @@ const ctx = {
   store_id: 22,
   is_super_admin: false,
   is_owner: true,
+  permissions: ['store:imports:revert', 'store:customers:update'],
 };
 const inStore = <T>(fn: () => Promise<T>): Promise<T> =>
   RequestContextService.runIsolated(ctx, fn);
@@ -125,6 +128,45 @@ describe('CustomersImportTargetAdapter — contract', () => {
     expect(email?.synonyms).toEqual(
       BULK_ENTITY_PROFILES.customers.synonyms.email,
     );
+  });
+});
+
+describe('CustomersImportTargetAdapter — permissions (§5.5)', () => {
+  it('declares the load and undo columns of §5.5', () => {
+    const { adapter } = setup();
+    expect(adapter.movementPermissions).toEqual({
+      create: ['store:customers:create'],
+      upsert: ['store:customers:create', 'store:customers:update'],
+    });
+    expect(adapter.revertPermission).toEqual(['store:customers:update']);
+    expect(
+      importCanRevert('customers', ['store:imports:revert', 'store:customers:create'], {
+        is_author: true,
+      }),
+    ).toBe(false);
+  });
+
+  it('store:customers:create without store:customers:update cannot undo (F0 and v2), and nothing is read', async () => {
+    const { adapter, users } = setup();
+    const createOnly = {
+      ...ctx,
+      permissions: ['store:imports:revert', 'store:customers:create'],
+    };
+    await expect(
+      RequestContextService.runIsolated(createOnly, () => adapter.revert(item())),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      RequestContextService.runIsolated(createOnly, () =>
+        adapter.revert([], [], { tx: {} as never, revert_public_id: 'r', now: new Date() }),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    await expect(
+      RequestContextService.runIsolated({ ...ctx, permissions: undefined }, () =>
+        adapter.revert(item()),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(users.findMany).not.toHaveBeenCalled();
+    expect(users.updateMany).not.toHaveBeenCalled();
   });
 });
 

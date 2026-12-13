@@ -1,22 +1,48 @@
+import { ForbiddenException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type {
   BulkImportEntity,
   BulkImportEntityHandler,
 } from '../../../bulk-import/bulk-import.types';
 import { BULK_ENTITY_PROFILES } from '../../../bulk-import/services/bulk-column-mapper.service';
-import type { ImportValidateScope } from '../../contracts/import-target-handler.types';
+import {
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+} from '../../common/import-tenant-sql';
 import type {
-  ImportRowIssue,
-  ImportRowValidation,
-  ImportStagingRow,
+  ApplyCtx,
+  ImportValidateScope,
+  RevertCtx,
+} from '../../contracts/import-target-handler.types';
+import {
+  IMPORT_TARGET_PERMISSIONS,
+  importHandlerPermissionProblems,
+  importPermissionsSatisfied,
+  importRevertPermissions,
+  type ImportRowIssue,
+  type ImportRowValidation,
+  type ImportRunEffect,
+  type ImportRunItem as ImportRunItemV2,
+  type ImportStagingRow,
+  type LaterActivity,
+  type MovementKind,
+  type RevertOutcome as RevertOutcomeV2,
 } from '../../contracts/imports-contract';
 import type {
   ImportRunItemF0 as ImportRunItem,
   RevertOutcomeF0 as RevertOutcome,
 } from '../../contracts/imports-f0-legacy.types';
 import {
+  PosteriorActivityProbe,
+  mergeLaterActivity,
+  type CreatedDependentsSpec,
+} from '../../revert/posterior-activity.probe';
+import {
   BulkImportTargetAdapter,
+  computeImportAfterHash,
   type BulkImportTargetAdapterConfig,
 } from '../bulk-import-target.adapter';
 import {
@@ -63,6 +89,56 @@ export interface PartyImportTargetAdapterConfig
    * inside it gets this filter explicitly.
    */
   tenantWhere: () => Record<string, unknown>;
+  /**
+   * v2 probe (§9.3, u3-01): the table of the records with the column that
+   * proves their tenant, and the dependents whose foreign rows make a created
+   * record «already used». Rows of this run (own items, its marks) never
+   * count; another store of the organization does.
+   */
+  probe: CreatedDependentsSpec;
+  /**
+   * `updated` items are records this run created as well, probed and undone
+   * like `created` ones (memberships: a membership written for a member that
+   * already existed).
+   */
+  updatedIsCreation?: boolean;
+  /**
+   * Reactivation of a record a previous undo archived (§5.3.1): `state`
+   * values that count as inactive and the one an undo writes. Absent: the
+   * target does not reactivate.
+   */
+  reactivation?: PartyReactivationConfig;
+}
+
+export interface PartyReactivationConfig {
+  /** `state` values of an inactive record («inactivo o archivado»). */
+  inactiveStates: readonly string[];
+  /** `state` an undo of the importer writes (`archive()`). */
+  archivedState: string;
+  /** `state` of a reactivated record. */
+  activeState: string;
+}
+
+/** Choice of the `reactivate_inactive` card (§14.5): «Reactivar · Omitir». */
+export const PARTY_REACTIVATE_DECISION = {
+  reactivate: 'reactivate',
+  skip: 'skip',
+} as const;
+
+/** Issue of a row that reactivates what an undo archived («Se reactivará»). */
+export const PARTY_WILL_REACTIVATE_CODE = 'will_reactivate';
+
+/**
+ * Issue of a row whose record a person deactivated: u2-04 turns it into the
+ * high-impact `reactivate_inactive` card «Reactivar · Omitir la fila».
+ */
+export const PARTY_REACTIVATE_INACTIVE_CODE = 'reactivate_inactive';
+
+/** What `applyReactivations` wrote per record (source of the `updated` item). */
+export interface PartyReactivation {
+  before: Record<string, unknown>;
+  after: Record<string, unknown>;
+  after_hash: string;
 }
 
 type RawClient = {
@@ -140,6 +216,426 @@ export class PartyImportTargetAdapter extends BulkImportTargetAdapter {
       }
     }
     this.party = config;
+    const permissions = IMPORT_TARGET_PERMISSIONS[config.key];
+    const load: Partial<Record<MovementKind, readonly string[]>> = {};
+    for (const movement of config.movements) {
+      const list = permissions.load[movement];
+      if (list) load[movement] = list;
+    }
+    this.movementPermissions = load;
+    this.revertPermission = permissions.revert;
+    // Same boot check as `ImportTargetRegistry.register` (u0-03): a movement
+    // outside the catalogue or a permission that differs from §5.5 is a
+    // programming error, never a silent allow.
+    const problems = importHandlerPermissionProblems({
+      key: config.key,
+      movements: config.movements,
+      requiredPermission: load,
+      revertPermission: permissions.revert,
+    });
+    if (problems.length > 0) {
+      throw new Error(
+        `Import adapter "${config.key}" permissions: ${problems.join('; ')}`,
+      );
+    }
+  }
+
+  /**
+   * «Cargar» column of §5.5 per movement (the v2 `requiredPermission`; the
+   * F0 `requiredPermission` string stays the legacy writer's until the
+   * registry drops `registerF0`).
+   */
+  readonly movementPermissions: Readonly<
+    Partial<Record<MovementKind, readonly string[]>>
+  >;
+
+  /**
+   * «Deshacer» column of §5.5, besides `store:imports:revert`. Undo archives
+   * or restores, never creates: it asks for the update permission of the
+   * target (`store:customers:create` alone is not enough).
+   */
+  readonly revertPermission: readonly string[] | null;
+
+  /**
+   * Undo is denied unless the request (the worker's `runIsolated` snapshot)
+   * holds `store:imports:revert` plus the «Deshacer» column. Closed by
+   * default: no permission list in the context → denied.
+   */
+  protected assertRevertPermission(): void {
+    const required = importRevertPermissions(this.key);
+    const granted =
+      RequestContextService.asyncLocalStorage.getStore()?.permissions ?? [];
+    if (!importPermissionsSatisfied(granted, required)) {
+      throw new ForbiddenException(
+        `Undo of "${this.key}" requires ${(required ?? []).join(', ')}`,
+      );
+    }
+  }
+
+  // ─── Undo v2 (§9.3, §9.4; contract of u0-03) ────────────────────────────
+
+  /**
+   * Probe of later activity (§9.3) inside `ctx.tx`, with the u3-01 building
+   * blocks: item of another run or store and record gone → `not_found`; a
+   * foreign row in a dependent table (another store of the organization
+   * included; rows of this run's live items excluded) → `used_downstream`;
+   * the record no longer hashes to `after_hash` → `changed_after_import`.
+   * Never writes. A database error propagates: inside the Serializable
+   * transaction it already aborted it, so «free» would be a lie.
+   */
+  override async laterActivity(
+    items: ImportRunItemV2[],
+    ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    const mine = items.filter((item) => item.entity === this.key);
+    if (mine.length === 0) return [];
+    const probe = await PosteriorActivityProbe.open(mine, ctx);
+    const contextStore =
+      RequestContextService.asyncLocalStorage.getStore()?.store_id;
+    if (
+      !probe ||
+      (contextStore !== undefined && contextStore !== probe.run.store_id)
+    ) {
+      // Fail closed: the run is not of the item's store, or the worker runs
+      // with another tenant.
+      return mine
+        .filter((item) => LIVE_REVERT_STATUSES.has(item.revert_status))
+        .map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
+    }
+    const probed = this.asProbedItems(mine);
+    const table = this.party.probe.entity_table;
+    return mergeLaterActivity(
+      probe.outOfRun(mine),
+      await probe.notFound(probed, table),
+      await this.extraLaterActivity(probe, probed, ctx),
+      await probe.createdDependents(probed, this.party.probe),
+      await probe.changedAfterImport(
+        probed.filter((item) => !this.nothingToRestore(item)),
+        table,
+      ),
+    );
+  }
+
+  /**
+   * An `updated` item that changed no column the undo restores (nothing to
+   * hash or restore: the undo answers `not_applicable`).
+   */
+  protected nothingToRestore(item: ImportRunItemV2): boolean {
+    return (
+      item.action === 'updated' &&
+      !this.party.updatedIsCreation &&
+      (!item.before || Object.keys(item.before).length === 0)
+    );
+  }
+
+  /** Target-specific checks of the probe (owned records only); none here. */
+  protected extraLaterActivity(
+    _probe: PosteriorActivityProbe,
+    _items: ImportRunItemV2[],
+    _ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    return Promise.resolve([]);
+  }
+
+  /** Items as the probe sees them (`updatedIsCreation` → `created`). */
+  private asProbedItems(items: ImportRunItemV2[]): ImportRunItemV2[] {
+    if (!this.party.updatedIsCreation) return items;
+    return items.map((item) =>
+      item.action === 'updated' ? { ...item, action: 'created' } : item,
+    );
+  }
+
+  /**
+   * F0: one item in its own serializable transaction (legacy shape).
+   * v2: `items` inside the undo engine's `ctx.tx`, after the probe runs
+   * again in that transaction; only free items are archived or restored.
+   * Both shapes first check the «Deshacer» permission (§5.5).
+   */
+  override revert(item: ImportRunItem): Promise<RevertOutcome>;
+  override revert(
+    items: ImportRunItemV2[],
+    effects: ImportRunEffect[],
+    ctx: RevertCtx,
+  ): Promise<RevertOutcomeV2[]>;
+  override async revert(
+    itemOrItems: ImportRunItem | ImportRunItemV2[],
+    effects?: ImportRunEffect[],
+    ctx?: RevertCtx,
+  ): Promise<RevertOutcome | RevertOutcomeV2[]> {
+    this.assertRevertPermission();
+    if (!Array.isArray(itemOrItems)) return super.revert(itemOrItems);
+    if (!ctx?.tx) {
+      throw new Error(
+        `revert(${this.key}): the v2 undo runs inside the engine's transaction (ctx.tx)`,
+      );
+    }
+    void effects;
+    const signals = new Map(
+      (await this.laterActivity(itemOrItems, ctx)).map((signal) => [
+        signal.item_id,
+        signal,
+      ]),
+    );
+    const outcomes: RevertOutcomeV2[] = [];
+    for (const item of itemOrItems) {
+      outcomes.push(await this.revertOneV2(item, signals.get(item.id), ctx));
+    }
+    return outcomes;
+  }
+
+  private async revertOneV2(
+    item: ImportRunItemV2,
+    signal: LaterActivity | undefined,
+    ctx: RevertCtx,
+  ): Promise<RevertOutcomeV2> {
+    if (item.revert_status === 'reverted') {
+      return v2Outcome(item.id, 'reverted', 'already_reverted');
+    }
+    if (item.entity !== this.key || item.entity_id === null) {
+      return v2Outcome(item.id, 'failed');
+    }
+    if (signal) {
+      if (signal.reason === 'already_reverted') {
+        return v2Outcome(item.id, 'reverted', 'already_reverted');
+      }
+      if (signal.reason === 'not_found') {
+        return v2Outcome(item.id, 'not_applicable', 'not_found');
+      }
+      return {
+        ...v2Outcome(item.id, 'blocked', signal.reason),
+        ...(signal.ref ? { ref: signal.ref } : {}),
+      };
+    }
+    const tx = ctx.tx as unknown as Record<string, unknown>;
+    const creation =
+      item.action === 'created' ||
+      (this.party.updatedIsCreation === true && item.action === 'updated');
+    if (creation) {
+      if (!this.config.archive) return v2Outcome(item.id, 'failed');
+      const model = this.tenantScoped(tx)[this.party.model] as {
+        updateMany(args: unknown): Promise<{ count: number }>;
+      };
+      const { count } = await model.updateMany({
+        where: { id: item.entity_id },
+        data: this.config.archive(),
+      });
+      return count > 0
+        ? v2Outcome(item.id, 'reverted')
+        : v2Outcome(item.id, 'not_applicable', 'not_found');
+    }
+    if (item.action === 'updated') {
+      if (this.nothingToRestore(item)) {
+        return {
+          item_id: item.id,
+          status: 'not_applicable',
+          message_key: 'import_revert.nothing_to_restore',
+        };
+      }
+      const outcome = await this.revertUpdated(
+        {
+          id: item.id,
+          run_id: item.run_id,
+          store_id: item.store_id,
+          entity: item.entity,
+          entity_id: item.entity_id,
+          action: 'updated',
+          before: item.before,
+          after_hash: item.after_hash,
+          receipt: null,
+          reverted_at: item.reverted_at,
+        },
+        tx,
+      );
+      return fromF0Outcome(item.id, outcome);
+    }
+    return v2Outcome(item.id, 'failed');
+  }
+
+  /**
+   * The base adds `store_id` to every read of the target model inside a
+   * transaction; parties carry their own tenant (organization for customers
+   * and suppliers, store for memberships), so the capture and the undo use
+   * `tenantWhere` instead.
+   */
+  protected override tenantClient(
+    tx: Record<string, unknown>,
+    _scope: unknown,
+  ): Record<string, unknown> {
+    return this.tenantScoped(tx);
+  }
+
+  // ─── Reactivation (§5.3.1 «Reactivar lo que un deshacer desactivó») ─────
+
+  /**
+   * Last pass of `validateRows` for targets with `reactivation`: a row whose
+   * key matches an inactive record becomes an `update` that reactivates it
+   * («Se reactivará») when an undo of an import archived it, or waits for the
+   * `reactivate_inactive` card («Reactivar · Omitir la fila») when a person
+   * did. `archived` adds matches the base does not resolve (customers: the
+   * matching ignores archived records), by row id.
+   */
+  protected async withReactivation(
+    validations: ImportRowValidation[],
+    scope: ImportValidateScope,
+    archived: ReadonlyMap<number, number> = new Map(),
+    supersededCodes: readonly string[] = [],
+  ): Promise<ImportRowValidation[]> {
+    const config = this.party.reactivation;
+    if (!config) return validations;
+    const candidates = new Map<number, number>();
+    for (const validation of validations) {
+      if (validation.action === 'skip') continue;
+      const id = validation.existing_id ?? archived.get(validation.row_id);
+      if (typeof id === 'number') candidates.set(validation.row_id, id);
+    }
+    if (candidates.size === 0) return validations;
+    const states = await this.recordStates([...new Set(candidates.values())]);
+    const inactive = [...states]
+      .filter(([, state]) => config.inactiveStates.includes(state))
+      .map(([id]) => id);
+    if (inactive.length === 0) return validations;
+    const byUndo = await this.archivedByImportUndo(inactive);
+    const choice = scope.decisions?.reactivate_inactive;
+
+    return validations.map((validation) => {
+      const id = candidates.get(validation.row_id);
+      if (id === undefined || !inactive.includes(id)) return validation;
+      const kept = validation.issues.filter(
+        (issue) => !supersededCodes.includes(issue.code),
+      );
+      const reactivate =
+        (byUndo.has(id) && states.get(id) === config.archivedState) ||
+        choice === PARTY_REACTIVATE_DECISION.reactivate;
+      if (reactivate) {
+        return reactivationValidation(validation, id, [
+          ...kept,
+          {
+            code: PARTY_WILL_REACTIVATE_CODE,
+            message: 'Se reactivará',
+            severity: 'warning',
+          },
+        ]);
+      }
+      if (choice === PARTY_REACTIVATE_DECISION.skip) {
+        return {
+          row_id: validation.row_id,
+          status: 'valid',
+          action: 'skip',
+          existing_id: id,
+          issues: [],
+        };
+      }
+      return {
+        ...validation,
+        status: 'error',
+        action: 'error',
+        existing_id: id,
+        issues: [
+          ...kept,
+          {
+            code: PARTY_REACTIVATE_INACTIVE_CODE,
+            message:
+              'Este registro está desactivado. Elige «Reactivar» u «Omitir la fila».',
+            severity: 'error',
+          },
+        ],
+      };
+    });
+  }
+
+  /**
+   * Reactivates the rows `withReactivation` resolved to «Se reactivará»,
+   * inside the runner's `ctx.tx` (the legacy writers never change `state`).
+   * Only records still inactive are touched; the result is the `before`,
+   * `after` and `after_hash` of each `updated` item, so its undo archives the
+   * record again while nobody changed it.
+   */
+  async applyReactivations(
+    ids: number[],
+    ctx: ApplyCtx,
+  ): Promise<Record<number, PartyReactivation>> {
+    const config = this.party.reactivation;
+    if (!config) {
+      throw new Error(`Import adapter "${this.key}" does not reactivate records`);
+    }
+    const contextStore =
+      RequestContextService.asyncLocalStorage.getStore()?.store_id;
+    if (contextStore !== ctx.snapshot.store_id) {
+      throw new ForbiddenException(
+        `Reactivation of "${this.key}" outside the run's store context`,
+      );
+    }
+    const unique = [...new Set(ids)];
+    const result: Record<number, PartyReactivation> = {};
+    if (unique.length === 0) return result;
+    const model = this.tenantScoped(
+      ctx.tx as unknown as Record<string, unknown>,
+    )[this.party.model] as {
+      findMany(args: unknown): Promise<{ id: number; state: string }[]>;
+      updateMany(args: unknown): Promise<{ count: number }>;
+    };
+    const found = await model.findMany({
+      where: { id: { in: unique }, state: { in: [...config.inactiveStates] } },
+      select: { id: true, state: true },
+    });
+    for (const record of found) {
+      const { count } = await model.updateMany({
+        where: { id: record.id, state: record.state },
+        data: { state: config.activeState },
+      });
+      if (count === 0) continue;
+      const after = { state: config.activeState };
+      result[Number(record.id)] = {
+        before: { state: String(record.state) },
+        after,
+        after_hash: computeImportAfterHash(after, ['state']),
+      };
+    }
+    return result;
+  }
+
+  /** `state` of `ids` through the tenant filter of the target. */
+  private async recordStates(ids: number[]): Promise<Map<number, string>> {
+    const model = this.tenantScoped(
+      this.prisma as unknown as Record<string, unknown>,
+    )[this.party.model] as {
+      findMany(args: unknown): Promise<{ id: number; state: unknown }[]>;
+    };
+    const rows = await model.findMany({
+      where: { id: { in: ids } },
+      select: { id: true, state: true },
+    });
+    return new Map(rows.map((row) => [Number(row.id), String(row.state)]));
+  }
+
+  /**
+   * Ids among `ids` that an undo of the importer archived: an item of this
+   * target with `action = 'created'` and `revert_status = 'reverted'` in any
+   * store of the request's organization (the records are organization-wide).
+   */
+  private async archivedByImportUndo(ids: number[]): Promise<Set<number>> {
+    const organizationId = Number(
+      RequestContextService.getContext()?.organization_id,
+    );
+    if (!Number.isSafeInteger(organizationId) || organizationId <= 0) {
+      throw new ForbiddenException(
+        `Access denied - organization context required for ${this.key} import`,
+      );
+    }
+    const client = (
+      this.prisma as unknown as { withoutScope(): unknown }
+    ).withoutScope() as { $queryRaw<T>(query: Prisma.Sql): Promise<T> };
+    const rows = await importScopedQueryRaw<{ id: number }[]>(
+      client,
+      importScopedSql`
+        SELECT DISTINCT i."entity_id"::int AS id FROM "import_run_items" i
+        WHERE ${tenantSql({ organization_id: organizationId }, 'i')}
+          AND i."entity" = ${this.key}
+          AND i."entity_id" = ANY(${ids}::int[])
+          AND i."action" = 'created'
+          AND i."revert_status" = 'reverted'`,
+    );
+    return new Set(rows.map((row) => Number(row.id)));
   }
 
   override validateRows(
@@ -299,5 +795,55 @@ export function profileSynonyms(
       throw new Error(`Mapper profile "${entity}" has no synonyms for "${field}"`);
     }
     return [...list];
+  };
+}
+
+/** Item states that still have something to undo (same as the probe). */
+const LIVE_REVERT_STATUSES: ReadonlySet<string> = new Set([
+  'pending',
+  'blocked',
+  'failed',
+]);
+
+function v2Outcome(
+  itemId: number,
+  status: RevertOutcomeV2['status'],
+  reason?: RevertOutcomeV2['reason'],
+): RevertOutcomeV2 {
+  return {
+    item_id: itemId,
+    status,
+    ...(reason ? { reason } : {}),
+    message_key: `import_revert.${reason ?? status}`,
+  };
+}
+
+/** F0 hook outcome in the v2 vocabulary (there is no `skipped`, §4.6). */
+function fromF0Outcome(itemId: number, outcome: RevertOutcome): RevertOutcomeV2 {
+  if (outcome.status !== 'skipped') {
+    return v2Outcome(itemId, outcome.status, outcome.reason);
+  }
+  if (outcome.reason === 'already_reverted') {
+    return v2Outcome(itemId, 'reverted', 'already_reverted');
+  }
+  if (outcome.reason === 'not_found') {
+    return v2Outcome(itemId, 'not_applicable', 'not_found');
+  }
+  return v2Outcome(itemId, 'blocked', outcome.reason);
+}
+
+/** A validation turned into the `update` that reactivates record `id`. */
+function reactivationValidation(
+  validation: ImportRowValidation,
+  id: number,
+  issues: ImportRowIssue[],
+): ImportRowValidation {
+  const hasError = issues.some((issue) => issue.severity === 'error');
+  return {
+    ...validation,
+    existing_id: id,
+    issues,
+    status: hasError ? 'error' : 'warning',
+    action: hasError ? 'error' : 'update',
   };
 }

@@ -1,3 +1,10 @@
+// The real legacy writer is exercised below with its scanner as a double; its
+// heavy import chain is replaced by an empty class (same as its own spec).
+jest.mock('../../../memberships/member-bulk-scanner.service', () => ({
+  MemberBulkScannerService: class MemberBulkScannerService {},
+}));
+
+import { ForbiddenException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
@@ -7,9 +14,13 @@ import type {
 import type {
   ImportRunItemF0 as ImportRunItem,
 } from '../../contracts/imports-f0-legacy.types';
+import { MembershipsBulkImportHandler } from '../../../bulk-import/handlers/memberships-bulk-import.handler';
+import type { MemberBulkScannerService } from '../../../memberships/member-bulk-scanner.service';
+import { BulkColumnMapperService } from '../../../bulk-import/services/bulk-column-mapper.service';
 import {
   MEMBERSHIP_IMPORT_REVERT_REASON,
   MembershipsImportTargetAdapter,
+  membershipCollateralItems,
 } from './memberships-import-target.adapter';
 
 /**
@@ -79,6 +90,7 @@ const ctx = {
   store_id: 22,
   is_super_admin: false,
   is_owner: true,
+  permissions: ['store:imports:revert', 'store:memberships:update', 'store:customers:update'],
 };
 const inStore = <T>(fn: () => Promise<T>): Promise<T> =>
   RequestContextService.runIsolated(ctx, fn);
@@ -117,7 +129,7 @@ describe('MembershipsImportTargetAdapter — contract', () => {
     const { adapter } = setup();
     expect(adapter.key).toBe('memberships');
     expect(adapter.requiredPermission).toBe('store:memberships:bulk_import');
-    expect(adapter.movements).toEqual(['create', 'upsert']);
+    expect(adapter.movements).toEqual(['create']);
     expect(adapter.dependsOn).toEqual(['customers']);
     expect(adapter.matchKeys).toEqual([['document_number'], ['email']]);
     expect(adapter.relations).toEqual([
@@ -127,6 +139,36 @@ describe('MembershipsImportTargetAdapter — contract', () => {
         on_missing: 'ask_create',
       }),
     ]);
+  });
+});
+
+describe('MembershipsImportTargetAdapter — permissions (§5.5)', () => {
+  it('loads with memberships:create + customers:create and undoes with memberships:update + customers:update', () => {
+    const { adapter } = setup();
+    expect(adapter.movementPermissions).toEqual({
+      create: ['store:memberships:create', 'store:customers:create'],
+    });
+    expect(adapter.revertPermission).toEqual([
+      'store:memberships:update',
+      'store:customers:update',
+    ]);
+  });
+
+  it('denies the undo to whoever lacks store:memberships:update, before touching anything', async () => {
+    const { adapter } = setup();
+    await expect(
+      RequestContextService.runIsolated(
+        {
+          ...ctx,
+          permissions: [
+            'store:imports:revert',
+            'store:customers:update',
+            'store:memberships:create',
+          ],
+        },
+        () => adapter.revert(item()),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
   });
 });
 
@@ -152,7 +194,7 @@ describe('MembershipsImportTargetAdapter — validateRows', () => {
           row(1, { full_name: 'Ana Pérez', plan_name: 'Mensual', document_number: '1.020' }, 300),
           row(2, { full_name: 'Ana P', plan_name: 'Mensual', document_number: '1020' }),
         ],
-        { table_id: '1', movement: 'upsert' },
+        { table_id: '1', movement: 'create' },
       ),
     );
     expect(out[0]).toMatchObject({ existing_id: 300 });
@@ -256,5 +298,47 @@ describe('MembershipsImportTargetAdapter — revert', () => {
     const { adapter, memberships } = setup();
     await expect(adapter.snapshotBefore([300], ['status'])).resolves.toEqual({});
     expect(memberships.findMany).not.toHaveBeenCalled();
+  });
+});
+
+describe('MembershipsBulkImportHandler — customer the import created (u3-04, additive)', () => {
+  it('returns the member customer and whether the row created it; the adapter turns a created one into its own item', async () => {
+    const scanner = {
+      commitRoster: jest.fn().mockResolvedValue({
+        results: [
+          { row_number: 1, status: 'success', membership_id: 910, customer_id: 303 },
+          { row_number: 2, status: 'success', membership_id: 911, customer_id: 77 },
+        ],
+        plan_errors: [],
+      }),
+    };
+    const handler = new MembershipsBulkImportHandler(
+      scanner as unknown as MemberBulkScannerService,
+      new BulkColumnMapperService(),
+    );
+    const out = await handler.applyPage(
+      {
+        session_id: 's-1',
+        file_name: 'socios.xlsx',
+        file_hash: 'h',
+        handler_meta: { commit_plans: [] },
+      } as never,
+      [
+        { row_number: 1, data: { row_number: 1, first_name: 'Nuevo' }, action: 'create', issues: [] },
+        {
+          row_number: 2,
+          data: { row_number: 2, first_name: 'Viejo', existing_customer_id: 77 },
+          action: 'update',
+          issues: [],
+        },
+      ] as never,
+      {} as never,
+    );
+
+    expect(out[0]).toMatchObject({ status: 'created', id: 910, customer_id: 303, customer_created: true });
+    expect(out[1]).toMatchObject({ status: 'updated', id: 911, customer_id: 77, customer_created: false });
+    expect(out.flatMap(membershipCollateralItems)).toEqual([
+      { entity: 'customers', entity_id: 303, action: 'created' },
+    ]);
   });
 });

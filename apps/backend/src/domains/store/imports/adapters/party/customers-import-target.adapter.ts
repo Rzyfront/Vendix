@@ -4,18 +4,33 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { DOCUMENT_TYPE_CODES } from '@common/constants/document-types';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
-import type { ImportValidateScope } from '../../contracts/import-target-handler.types';
+import {
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+} from '../../common/import-tenant-sql';
+import type {
+  ImportValidateScope,
+  RevertCtx,
+} from '../../contracts/import-target-handler.types';
 import type {
   FieldSpec,
   ImportRowIssue,
   ImportRowValidation,
+  ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
+  LaterActivity,
 } from '../../contracts/imports-contract';
+import type {
+  CreatedDependentsSpec,
+  PosteriorActivityProbe,
+} from '../../revert/posterior-activity.probe';
 import type {
   ImportRunItemF0 as ImportRunItem,
   RevertOutcomeF0 as RevertOutcome,
 } from '../../contracts/imports-f0-legacy.types';
 import {
+  canonicalPartyDocument,
   isEmptyValue,
   isJuridicaPersonType,
   type PartyDocumentFields,
@@ -91,6 +106,48 @@ export const CUSTOMER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
     where: () => Prisma.sql`store_id <> ${requestStoreId()}`,
   },
 ];
+
+/**
+ * Dependents of a created customer for the v2 probe (§9.3, u3-01): the same
+ * uses as `CUSTOMER_IMPORT_DEPENDENTS`, with the tenant column of each table
+ * (a use in another store of the organization blocks). Rows of live items of
+ * the same run never block: its memberships (members' customers, created by
+ * the memberships writer) and its opening receivables are undone first in
+ * reverse order (§5.4, §9.5). The link to another store is checked apart
+ * (`extraLaterActivity`): it needs the run's store.
+ */
+export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
+  entity_table: { table: 'users', tenant: 'organization_id' },
+  dependents: [
+    { table: 'orders', column: 'customer_id', tenant: 'store_id' },
+    { table: 'sales_orders', column: 'customer_id', tenant: 'organization_id' },
+    { table: 'invoices', column: 'customer_id', tenant: 'organization_id' },
+    { table: 'quotations', column: 'customer_id', tenant: 'store_id' },
+    {
+      table: 'accounts_receivable',
+      column: 'customer_id',
+      tenant: 'organization_id',
+      own_items: { entity: 'receivables_opening', column: 'id' },
+    },
+    { table: 'layaway_plans', column: 'customer_id', tenant: 'store_id' },
+    { table: 'bookings', column: 'customer_id', tenant: 'store_id' },
+    { table: 'dispatch_notes', column: 'customer_id', tenant: 'store_id' },
+    { table: 'payments', column: 'customer_id', tenant: 'none' },
+    { table: 'refunds', column: 'customer_id', tenant: 'none' },
+    { table: 'service_deposits', column: 'customer_id', tenant: 'store_id' },
+    { table: 'contracts', column: 'customer_id', tenant: 'organization_id' },
+    { table: 'coupon_uses', column: 'customer_id', tenant: 'none' },
+    { table: 'booking_series', column: 'customer_id', tenant: 'store_id' },
+    { table: 'lodging_reservations', column: 'customer_id', tenant: 'store_id' },
+    {
+      table: 'memberships',
+      column: 'customer_id',
+      tenant: 'store_id',
+      own_items: { entity: 'memberships', column: 'id' },
+      where: `d."deleted_at" IS NULL AND d."status"::text NOT IN ('cancelled', 'expired')`,
+    },
+  ],
+};
 
 /** Store of the request; the undo runs inside `runIsolated` with it. */
 function requestStoreId(): number {
@@ -262,6 +319,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
         'verification_digit',
         'email',
         'phone',
+        'state',
       ],
       // Only the document resolves an existing customer; the email is checked
       // apart against every user of the organization (see `validateRows`).
@@ -277,6 +335,12 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
       untypedDocument: 'by_person_type',
       orgWideDependents: CUSTOMER_IMPORT_DEPENDENTS,
       tenantWhere: customerTenantWhere,
+      probe: CUSTOMER_PROBE_DEPENDENTS,
+      reactivation: {
+        inactiveStates: ['inactive', 'archived'],
+        archivedState: 'archived',
+        activeState: 'active',
+      },
     });
   }
 
@@ -299,7 +363,7 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
         .filter((email): email is string => email !== null),
     );
 
-    return validations.map((validation) => {
+    const checked = validations.map((validation) => {
       const data = dataById.get(validation.row_id);
       if (validation.action === 'skip' || !data) return validation;
       const extra = this.writerConflicts(validation, data, takenEmails);
@@ -311,6 +375,115 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
             scope.movement,
           );
     });
+    // A reactivated customer is updated by `applyReactivations`, not by the
+    // writer: the writer's «solo puede agregarle una dirección» does not apply.
+    return this.withReactivation(
+      checked,
+      scope,
+      await this.archivedByDocument(checked, dataById),
+      ['customer_exists', 'exists_in_store'],
+    );
+  }
+
+  /**
+   * Archived customers of the organization whose document matches a row the
+   * base found no customer for (the matching ignores archived ones), by row
+   * id. With several, the newest one.
+   */
+  private async archivedByDocument(
+    validations: ImportRowValidation[],
+    dataById: Map<number, Record<string, unknown>>,
+  ): Promise<Map<number, number>> {
+    const wanted = new Map<number, { type: string; number: string }>();
+    for (const validation of validations) {
+      if (validation.action === 'skip') continue;
+      if ((validation.existing_id ?? null) !== null) continue;
+      const data = dataById.get(validation.row_id);
+      if (!data) continue;
+      const doc = canonicalPartyDocument(data, DOCUMENT, 'by_person_type');
+      if (doc.type && doc.number) {
+        wanted.set(validation.row_id, { type: doc.type, number: doc.number });
+      }
+    }
+    const result = new Map<number, number>();
+    if (wanted.size === 0) return result;
+    const users = (
+      this.prisma as unknown as {
+        users: {
+          findMany(args: unknown): Promise<
+            { id: number; document_type: string | null; document_number: string | null }[]
+          >;
+        };
+      }
+    ).users;
+    const found = await users.findMany({
+      where: {
+        state: 'archived',
+        ...CUSTOMER_ROLE_WHERE,
+        OR: [...wanted.values()].map((doc) => ({
+          document_type: { equals: doc.type },
+          document_number: { equals: doc.number, mode: 'insensitive' },
+        })),
+      },
+      select: { id: true, document_type: true, document_number: true },
+      orderBy: { id: 'desc' },
+    });
+    for (const [rowId, doc] of wanted) {
+      const match = found.find(
+        (user) =>
+          String(user.document_type ?? '').toUpperCase() === doc.type &&
+          String(user.document_number ?? '').toUpperCase() ===
+            doc.number.toUpperCase(),
+      );
+      if (match) result.set(rowId, Number(match.id));
+    }
+    return result;
+  }
+
+  /**
+   * The writer never changes an existing customer's data (it only adds a
+   * location): only a reactivation (`before.state`) has something to restore.
+   */
+  protected override nothingToRestore(item: ImportRunItemV2): boolean {
+    return item.action === 'updated' && !isReactivation(item.before);
+  }
+
+  /**
+   * §9.3: a customer created by the run that another store of the
+   * organization already links (`store_users`) is in use there.
+   */
+  protected override async extraLaterActivity(
+    probe: PosteriorActivityProbe,
+    items: ImportRunItemV2[],
+    ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    const created = probe
+      .probed(items)
+      .filter((item) => item.action === 'created' && item.entity_id !== null);
+    if (created.length === 0) return [];
+    const ids = [...new Set(created.map((item) => item.entity_id as number))];
+    const rows = await importScopedQueryRaw<{ user_id: number; id: number }[]>(
+      ctx.tx as unknown as { $queryRaw<T>(q: Prisma.Sql): Promise<T> },
+      importScopedSql`
+        SELECT DISTINCT ON (su."user_id") su."user_id"::int AS user_id, su."id"::int AS id
+        FROM "store_users" su
+        JOIN "stores" s ON s."id" = su."store_id"
+        WHERE su."user_id" = ANY(${ids}::int[])
+          AND su."store_id" <> ${probe.run.store_id}
+          AND ${tenantSql({ organization_id: probe.run.organization_id }, 's')}
+        ORDER BY su."user_id", su."id"`,
+    );
+    const linked = new Map(rows.map((row) => [Number(row.user_id), Number(row.id)]));
+    return created
+      .filter((item) => linked.has(item.entity_id as number))
+      .map((item) => ({
+        item_id: item.id,
+        reason: 'used_downstream' as const,
+        ref: {
+          ref_table: 'store_users',
+          ref_id: linked.get(item.entity_id as number) as number,
+        },
+      }));
   }
 
   /** Rows the writer rejects although their fields are valid. */
@@ -412,15 +585,25 @@ export class CustomersImportTargetAdapter extends PartyImportTargetAdapter {
     return issues;
   }
 
-  /** The writer only added a location to an existing customer. */
+  /**
+   * A reactivation (`before.state`) is archived again while nobody changed
+   * the customer; any other `updated` item only added a location to an
+   * existing customer.
+   */
   protected override async revertUpdated(
-    _item: ImportRunItem,
-    _tx: Record<string, unknown>,
+    item: ImportRunItem,
+    tx: Record<string, unknown>,
   ): Promise<RevertOutcome> {
+    if (isReactivation(item.before)) return super.revertUpdated(item, tx);
     return {
       status: 'skipped',
       message:
         'La importación agregó una dirección a este cliente existente y no cambió sus datos. La dirección no se quita sola: retírala desde la ficha del cliente si no la necesitas.',
     };
   }
+}
+
+/** `before` of an item written by `applyReactivations`. */
+function isReactivation(before: Record<string, unknown> | null): boolean {
+  return before !== null && typeof before === 'object' && 'state' in before;
 }

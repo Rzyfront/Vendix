@@ -18,6 +18,17 @@ import {
 } from '../bulk-import.types';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 
+/**
+ * Row result of `applyPage`. Additive over the legacy shape (the legacy path
+ * reads only the base keys): `customer_id` is the member's customer and
+ * `customer_created` says whether this row created it, so the universal
+ * importer can undo that customer too (u3-04, D2).
+ */
+export interface MembershipsApplyRowResult extends BulkImportApplyRowResult {
+  customer_id?: number;
+  customer_created?: boolean;
+}
+
 @Injectable()
 export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
   readonly entity = 'memberships' as const;
@@ -261,7 +272,7 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
     session: BulkImportSessionRecord,
     rows: BulkPreparedRow[],
     _options: BulkImportApplyOptions,
-  ): Promise<BulkImportApplyRowResult[]> {
+  ): Promise<MembershipsApplyRowResult[]> {
     const commitPlans = (session.handler_meta?.commit_plans ??
       []) as CommitPlanDto[];
     const members: CommitMemberDto[] = rows.map(
@@ -296,7 +307,7 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
       byRow.set(item.row_number, item);
     }
 
-    const out: BulkImportApplyRowResult[] = [];
+    const out: MembershipsApplyRowResult[] = [];
     for (const prepared of rows) {
       const item = byRow.get(prepared.row_number);
       if (!item) {
@@ -319,6 +330,9 @@ export class MembershipsBulkImportHandler implements BulkImportEntityHandler {
           message: reuse
             ? 'Membresía registrada para el socio existente.'
             : undefined,
+          ...(item.customer_id != null
+            ? { customer_id: item.customer_id, customer_created: !reuse }
+            : {}),
         });
       } else if (item.status === 'skipped') {
         out.push({

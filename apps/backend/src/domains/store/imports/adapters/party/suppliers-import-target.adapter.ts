@@ -11,6 +11,7 @@ import type {
   ImportRowValidation,
   ImportStagingRow,
 } from '../../contracts/imports-contract';
+import type { CreatedDependentsSpec } from '../../revert/posterior-activity.probe';
 import type {
   ImportRunItemF0 as ImportRunItem,
   RevertOutcomeF0 as RevertOutcome,
@@ -79,6 +80,39 @@ export const SUPPLIER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
   { table: 'shipping_methods', column: 'default_carrier_supplier_id', label: 'métodos de envío' },
   { table: 'dispatch_routes', column: 'external_carrier_supplier_id', label: 'rutas de despacho' },
 ];
+
+/**
+ * Dependents of a created supplier for the v2 probe (§9.3, u3-01): the uses
+ * of `SUPPLIER_IMPORT_DEPENDENTS` with the tenant column of each table. The
+ * purchase orders and opening payables of live items of the same run never
+ * block: they are undone first (§5.4, §9.5).
+ */
+export const SUPPLIER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
+  entity_table: { table: 'suppliers', tenant: 'organization_id' },
+  dependents: [
+    {
+      table: 'purchase_orders',
+      column: 'supplier_id',
+      tenant: 'organization_id',
+      own_items: { entity: 'purchase_orders', column: 'id' },
+    },
+    {
+      table: 'accounts_payable',
+      column: 'supplier_id',
+      tenant: 'organization_id',
+      own_items: { entity: 'payables_opening', column: 'id' },
+    },
+    { table: 'invoices', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'received_documents', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'dispatch_notes', column: 'supplier_id', tenant: 'store_id' },
+    { table: 'withholding_calculations', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'late_withholdings', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'purchase_vat_contributions', column: 'supplier_id', tenant: 'organization_id' },
+    { table: 'service_plan_activities', column: 'supplier_id', tenant: 'store_id' },
+    { table: 'shipping_methods', column: 'default_carrier_supplier_id', tenant: 'store_id' },
+    { table: 'dispatch_routes', column: 'external_carrier_supplier_id', tenant: 'store_id' },
+  ],
+};
 
 const DOCUMENT: PartyDocumentFields = {
   type: 'document_type',
@@ -190,6 +224,12 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
       untypedDocument: 'nit_when_hyphenated',
       orgWideDependents: SUPPLIER_IMPORT_DEPENDENTS,
       tenantWhere: visibleSuppliersWhere,
+      probe: SUPPLIER_PROBE_DEPENDENTS,
+      reactivation: {
+        inactiveStates: ['inactive', 'archived'],
+        archivedState: 'archived',
+        activeState: 'active',
+      },
     });
   }
 
@@ -200,6 +240,8 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
     const validations = await super.validateRows(rows, scope);
     const active = validations.filter((v) => v.action !== 'skip');
     if (active.length === 0) return validations;
+    // A supplier the writer matches by code may be inactive or archived
+    // (§5.3.1): `withReactivation` runs on every return path below.
 
     const dataById = await this.rowData(
       rows,
@@ -222,9 +264,9 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
     const holders = await this.suppliersByDocument(
       [...documents.values()].map((d) => d.number),
     );
-    if (holders.length === 0) return validations;
+    if (holders.length === 0) return this.withReactivation(validations, scope, new Map(), ['exists_in_store']);
 
-    return validations.map((validation) => {
+    const checked = validations.map((validation) => {
       const doc = documents.get(validation.row_id);
       if (validation.action === 'skip' || !doc) return validation;
       const holder = holders.find(
@@ -247,6 +289,7 @@ export class SuppliersImportTargetAdapter extends PartyImportTargetAdapter {
         scope.movement,
       );
     });
+    return this.withReactivation(checked, scope, new Map(), ['exists_in_store']);
   }
 
   /** Canonical document of a stored supplier equals the row's. */

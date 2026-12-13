@@ -1,14 +1,30 @@
 import { ForbiddenException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
-import type { ImportValidateScope } from '../../contracts/import-target-handler.types';
+import {
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+} from '../../common/import-tenant-sql';
+import type {
+  ImportValidateScope,
+  RevertCtx,
+} from '../../contracts/import-target-handler.types';
 import type {
   FieldSpec,
   ImportRowIssue,
   ImportRowValidation,
+  ImportRunItem as ImportRunItemV2,
   ImportStagingRow,
+  LaterActivity,
 } from '../../contracts/imports-contract';
+import type { MembershipsApplyRowResult } from '../../../bulk-import/handlers/memberships-bulk-import.handler';
+import type {
+  CreatedDependentsSpec,
+  PosteriorActivityProbe,
+} from '../../revert/posterior-activity.probe';
 import type {
   ImportRunItemF0 as ImportRunItem,
   RevertOutcomeF0 as RevertOutcome,
@@ -44,6 +60,47 @@ export const MEMBERSHIP_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
   { table: 'membership_access_logs', column: 'membership_id', label: 'registros de acceso' },
 ];
 
+/**
+ * Dependents of a membership for the v2 probe (§9.3 «Pagos, accesos,
+ * renovaciones»): access records here; a payment or renewal (an order linked
+ * through `source_order_id`) is `payment_registered` (`extraLaterActivity`),
+ * and a renewal or any edit of the imported columns is caught by the hash.
+ */
+export const MEMBERSHIP_PROBE_DEPENDENTS: CreatedDependentsSpec = {
+  entity_table: { table: 'memberships', tenant: 'store_id' },
+  dependents: [
+    { table: 'membership_access_logs', column: 'membership_id', tenant: 'store_id' },
+  ],
+};
+
+/**
+ * Item of the run besides the membership (§5.3.1: «+ cliente … creados por
+ * el run, cada uno ítem propio»): the customer the memberships writer created
+ * for a new member (`customer_created`). The runner records it with the same
+ * `group_key` as the membership and its `after`/`after_hash` captured by the
+ * customers target (`captureAfter`), so the undo — in reverse order, with the
+ * customers target — archives it too when nothing else uses it. A reused
+ * member gives nothing: that customer was not created by the run.
+ */
+export interface MembershipCollateralItem {
+  entity: 'customers';
+  entity_id: number;
+  action: 'created';
+}
+
+export function membershipCollateralItems(
+  result: MembershipsApplyRowResult,
+): MembershipCollateralItem[] {
+  if (
+    (result.status !== 'created' && result.status !== 'updated') ||
+    result.customer_created !== true ||
+    typeof result.customer_id !== 'number'
+  ) {
+    return [];
+  }
+  return [{ entity: 'customers', entity_id: result.customer_id, action: 'created' }];
+}
+
 /** Memberships of the request's store (the undo client is unscoped). */
 function storeWhere(): Record<string, unknown> {
   const storeId = Number(RequestContextService.getContext()?.store_id);
@@ -64,8 +121,10 @@ export const MEMBERSHIP_IMPORT_REVERT_REASON = 'Reversión de importación';
  * one membership; the member is a customer of the store, reused when it
  * already exists (the writer reports that row as `updated`).
  *
- * - Movements: `create` and `upsert` (new and existing members mixed). There
- *   is no `update`: the writer never edits an existing membership.
+ * - Movement: `create` only (the v2 catalogue offers `create` and `update`
+ *   for memberships). Every row creates a membership, also for an existing
+ *   member; there is no `update`: the writer never edits an existing
+ *   membership. F0 declared `upsert`, which is not in the v2 catalogue.
  * - Match keys: document and email, for in-file duplicates. The existing
  *   member comes from the writer's own roster analysis (`existing_id`, a
  *   customer id): reusing it is not a conflict, so the base «already exists»
@@ -76,15 +135,18 @@ export const MEMBERSHIP_IMPORT_REVERT_REASON = 'Reversión de importación';
  *   again after the customers load (run orchestrator); otherwise those rows
  *   fail with «ya existe un cliente con este documento».
  * - Undo: both `created` and `updated` items are a membership this run
- *   created; it is withdrawn with the existing soft delete (`deleted_at`,
- *   `cancelled`) unless it already has access records. The customer record of
- *   the member is not touched.
+ *   created (`updatedIsCreation`); it is withdrawn with the existing soft
+ *   delete (`deleted_at`, `cancelled`) unless it has access records, an order
+ *   (payment or renewal) or was edited after the load. The customer the writer
+ *   created for a new member is its own `customers` item
+ *   (`membershipCollateralItems`), undone by the customers target; a reused
+ *   member is never touched.
  */
 export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
   constructor(inner: BulkImportEntityHandler, prisma: StorePrismaService) {
     super(inner, prisma, {
       key: 'memberships',
-      movements: ['create', 'upsert'],
+      movements: ['create'],
       fields: MEMBERSHIP_IMPORT_FIELDS,
       relations: [
         {
@@ -116,7 +178,39 @@ export class MembershipsImportTargetAdapter extends PartyImportTargetAdapter {
       untypedDocument: 'none',
       orgWideDependents: MEMBERSHIP_IMPORT_DEPENDENTS,
       tenantWhere: storeWhere,
+      probe: MEMBERSHIP_PROBE_DEPENDENTS,
+      updatedIsCreation: true,
     });
+  }
+
+  /** A membership with an order (payment or renewal) was paid (§9.3). */
+  protected override async extraLaterActivity(
+    probe: PosteriorActivityProbe,
+    items: ImportRunItemV2[],
+    ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    const created = probe
+      .probed(items)
+      .filter((item) => item.entity_id !== null);
+    if (created.length === 0) return [];
+    const ids = [...new Set(created.map((item) => item.entity_id as number))];
+    const rows = await importScopedQueryRaw<{ id: number; order_id: number }[]>(
+      ctx.tx as unknown as { $queryRaw<T>(q: Prisma.Sql): Promise<T> },
+      importScopedSql`
+        SELECT m."id"::int AS id, m."source_order_id"::int AS order_id
+        FROM "memberships" m
+        WHERE m."id" = ANY(${ids}::int[])
+          AND ${tenantSql({ store_id: probe.run.store_id }, 'm')}
+          AND m."source_order_id" IS NOT NULL`,
+    );
+    const paid = new Map(rows.map((row) => [Number(row.id), Number(row.order_id)]));
+    return created
+      .filter((item) => paid.has(item.entity_id as number))
+      .map((item) => ({
+        item_id: item.id,
+        reason: 'payment_registered' as const,
+        ref: { ref_table: 'orders', ref_id: paid.get(item.entity_id as number) as number },
+      }));
   }
 
   override async validateRows(

@@ -1,0 +1,658 @@
+import { ForbiddenException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import {
+  RequestContextService,
+  type RequestContext,
+} from '@common/context/request-context.service';
+import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
+import type {
+  ApplyCtx,
+  RevertCtx,
+} from '../../contracts/import-target-handler.types';
+import type {
+  ImportRunItem,
+  ImportStagingRow,
+} from '../../contracts/imports-contract';
+import { computeImportAfterHash } from '../bulk-import-target.adapter';
+import { CustomersImportTargetAdapter } from './customers-import-target.adapter';
+import {
+  MembershipsImportTargetAdapter,
+  membershipCollateralItems,
+} from './memberships-import-target.adapter';
+import {
+  PARTY_REACTIVATE_INACTIVE_CODE,
+  PARTY_WILL_REACTIVATE_CODE,
+} from './party-import-target.adapter';
+import { SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessRun,
+  type HarnessStore,
+  type HarnessValue,
+  type TwoStoreHarness,
+} from '../../../../../../test/imports/two-store.harness';
+
+/**
+ * u3-04 · terceros sobre el contrato v2, con filas en la base
+ * (odd/tasks/importador-universal.md §5.3.1, §5.5, §9.3, §9.4; S4, S12).
+ *
+ * Como dueño de un gimnasio que importó su lista de socios en el Importador,
+ * quiero que «Deshacer» retire la membresía y archive también el cliente que
+ * la importación creó para ese socio —salvo que ese cliente ya tenga una
+ * venta u otro uso—, que reimportar un cliente archivado por ese deshacer lo
+ * reactive en vez de duplicarlo, y que solo quien puede editar clientes pueda
+ * deshacer, para recuperar el estado anterior sin romper lo que pasó después.
+ *
+ * Pasos en pantalla: Importador → «socios.xlsx» → Cargar → Historial →
+ * Deshacer: la membresía queda cancelada y el cliente nuevo archivado; si el
+ * cliente ya compró, el diálogo dice «Ya se usó en ventas». Reimportar el
+ * mismo archivo: la fila del cliente dice «Se reactivará». Una persona con
+ * «Crear clientes» pero sin «Editar clientes» ve el deshacer bloqueado.
+ *
+ * Real, disposable Postgres with the two-store harness (always rolled back):
+ *
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=postgresql://…/vendix_test \
+ *     npx jest --config jest.isolated.config.js --runInBand --runTestsByPath \
+ *     src/domains/store/imports/adapters/party/party-import-targets.postgres.spec.ts
+ */
+
+const REVERT_ALL = [
+  'store:imports:revert',
+  'store:customers:update',
+  'store:memberships:update',
+  'store:inventory:suppliers:update',
+];
+
+function inner(entity: string, permission: string): BulkImportEntityHandler {
+  return {
+    entity,
+    defaultUploadType: entity,
+    defaultApplyEndpoint: `store/bulk-import/${entity}/apply`,
+    requiredPermission: permission,
+    dryRun: jest.fn(),
+    applyPage: jest.fn(),
+  } as unknown as BulkImportEntityHandler;
+}
+
+/**
+ * The harness transaction as the adapters' `StorePrismaService`: no scope at
+ * all, so every tenant predicate the assertions rely on is the adapter's own.
+ */
+function storePrisma(tx: Prisma.TransactionClient): StorePrismaService {
+  return new Proxy(tx as unknown as object, {
+    get(target, prop) {
+      if (prop === 'withoutScope') return () => target;
+      if (prop === '$transaction') {
+        return (fn: (client: unknown) => unknown) => fn(target);
+      }
+      const value = Reflect.get(target, prop, target);
+      if (prop === 'import_staging_rows' && !value) {
+        // The rows these specs validate are not persisted (no siblings to
+        // read), and a Prisma client generated from an older schema may not
+        // have the delegate yet: an empty read is what the base gets anyway.
+        return { findMany: () => Promise.resolve([]) };
+      }
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  }) as unknown as StorePrismaService;
+}
+
+interface World {
+  h: TwoStoreHarness;
+  run: HarnessRun;
+  customers: CustomersImportTargetAdapter;
+  memberships: MembershipsImportTargetAdapter;
+  suppliers: SuppliersImportTargetAdapter;
+  roleId: number;
+  as<T>(permissions: string[], fn: () => Promise<T>, store?: HarnessStore): Promise<T>;
+  customer(values?: Record<string, HarnessValue>, store?: HarnessStore): Promise<number>;
+  item(values: Record<string, HarnessValue>, run?: HarnessRun): Promise<ImportRunItem>;
+  revertCtx(): RevertCtx;
+  state(table: 'users' | 'suppliers', id: number): Promise<string>;
+}
+
+let seq = 0;
+const uid = (): string => `${process.pid}-${Date.now().toString(36)}-${++seq}`;
+
+async function world(h: TwoStoreHarness): Promise<World> {
+  const prisma = storePrisma(h.tx);
+  const run = await h.createRun(h.a);
+  const roleId = (await h.insert('roles', {
+    name: 'customer',
+    organization_id: h.a.organization_id,
+  })) as number;
+  let itemSeq = 0;
+  const w: World = {
+    h,
+    run,
+    roleId,
+    customers: new CustomersImportTargetAdapter(
+      inner('customers', 'store:customers:create'),
+      prisma,
+    ),
+    memberships: new MembershipsImportTargetAdapter(
+      inner('memberships', 'store:memberships:bulk_import'),
+      prisma,
+    ),
+    suppliers: new SuppliersImportTargetAdapter(
+      inner('suppliers', 'store:inventory:suppliers:create'),
+      prisma,
+    ),
+    as: (permissions, fn, store = h.a) => {
+      const context: RequestContext = {
+        user_id: store.user_id,
+        organization_id: store.organization_id,
+        store_id: store.store_id,
+        is_super_admin: false,
+        is_owner: false,
+        permissions,
+      };
+      return RequestContextService.runIsolated(context, fn);
+    },
+    customer: async (values = {}, store = h.a) => {
+      const tag = uid();
+      const id = (await h.insert('users', {
+        organization_id: store.organization_id,
+        username: `c-${tag}`.slice(0, 50),
+        email: `c-${tag}@harness.test`,
+        first_name: 'Ana',
+        last_name: 'Pérez',
+        password: 'not-a-real-hash',
+        state: 'active',
+        document_type: 'CC',
+        document_number: `10${seq}${Date.now() % 100000}`,
+        ...values,
+      })) as number;
+      await h.insert('user_roles', { user_id: id, role_id: roleId });
+      await h.insert('store_users', { store_id: store.store_id, user_id: id });
+      return id;
+    },
+    item: async (values, forRun = run) => {
+      itemSeq += 1;
+      const row: Record<string, HarnessValue> = {
+        run_id: forRun.id,
+        store_id: forRun.store_id,
+        organization_id: forRun.organization_id,
+        table_id: forRun.table_id,
+        row_ref: `s1:r${itemSeq}`,
+        action: 'created',
+        applied_at: new Date(),
+        ...values,
+      };
+      const id = (await h.insert('import_run_items', row)) as number;
+      return {
+        id,
+        run_id: forRun.id,
+        store_id: forRun.store_id,
+        table_id: String(forRun.table_id),
+        row_ref: String(row.row_ref),
+        entity: row.entity as ImportRunItem['entity'],
+        entity_id: (row.entity_id as number | undefined) ?? null,
+        action: row.action as ImportRunItem['action'],
+        movement: 'create',
+        group_key: (row.group_key as string | undefined) ?? null,
+        undo_mode: 'exact',
+        normalized_row: null,
+        before: (row.before as Record<string, unknown> | undefined) ?? null,
+        after: (row.after as Record<string, unknown> | undefined) ?? null,
+        after_hash: (row.after_hash as string | undefined) ?? null,
+        receipt: null,
+        applied_at: (row.applied_at as Date).toISOString(),
+        revert_status:
+          (row.revert_status as ImportRunItem['revert_status'] | undefined) ??
+          'pending',
+        revert_reason: null,
+        revert_message: null,
+        revert_ref: null,
+        revert_id: null,
+        reverted_at: null,
+      };
+    },
+    revertCtx: () => ({ tx: h.tx, revert_public_id: `rv-${uid()}`, now: new Date() }),
+    state: async (table, id) => {
+      const [row] = await h.tx.$queryRaw<{ state: string }[]>(
+        table === 'users'
+          ? Prisma.sql`SELECT state::text AS state FROM users WHERE id = ${id}`
+          : Prisma.sql`SELECT state::text AS state FROM suppliers WHERE id = ${id}`,
+      );
+      return row.state;
+    },
+  };
+  return w;
+}
+
+/** `after` + `after_hash` of a created record, as the runner captures them. */
+function captured(after: Record<string, HarnessValue>): Record<string, HarnessValue> {
+  return {
+    after,
+    after_hash: computeImportAfterHash(after, Object.keys(after)),
+  };
+}
+
+const CUSTOMER_AFTER = { first_name: 'Ana', state: 'active' };
+
+async function membership(
+  w: World,
+  customerId: number,
+  values: Record<string, HarnessValue> = {},
+): Promise<number> {
+  const planId = (await w.h.insert('membership_plans', {
+    store_id: w.h.a.store_id,
+    code: `P-${uid()}`.slice(0, 60),
+    name: 'Mensual',
+  })) as number;
+  return (await w.h.insert('memberships', {
+    store_id: w.h.a.store_id,
+    customer_id: customerId,
+    plan_id: planId,
+    status: 'active',
+    ...values,
+  })) as number;
+}
+
+function stagingRow(id: number, data: Record<string, unknown>): ImportStagingRow {
+  return {
+    id,
+    table_id: '1',
+    row_ref: `Hoja1!${id}`,
+    row_number: id,
+    data,
+    action: 'create',
+    status: 'valid',
+    existing_id: null,
+    issues: [],
+  };
+}
+
+describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
+  jest.setTimeout(120_000);
+  afterAll(() => closeTwoStoreHarness());
+
+  describe('memberships with the customer they create (§5.3.1, D2)', () => {
+    it('undoing a new member cancels the membership and archives the customer the import created', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const customerId = await w.customer();
+        const membershipId = await membership(w, customerId);
+        const customerItem = await w.item({
+          entity: 'customers',
+          entity_id: customerId,
+          group_key: 'g1',
+          ...captured(CUSTOMER_AFTER),
+        });
+        const membershipItem = await w.item({
+          entity: 'memberships',
+          entity_id: membershipId,
+          group_key: 'g1',
+          ...captured({ status: 'active' }),
+        });
+
+        // Pre-pass of «Deshacer todo»: the run's own live membership does not
+        // keep its customer alive (it is undone first, reverse order).
+        await w.as(REVERT_ALL, async () => {
+          expect(
+            await w.customers.laterActivity([customerItem], w.revertCtx()),
+          ).toEqual([]);
+          expect(
+            await w.memberships.laterActivity([membershipItem], w.revertCtx()),
+          ).toEqual([]);
+
+          const [m] = await w.memberships.revert([membershipItem], [], w.revertCtx());
+          expect(m).toMatchObject({ item_id: membershipItem.id, status: 'reverted' });
+          const [c] = await w.customers.revert([customerItem], [], w.revertCtx());
+          expect(c).toMatchObject({ item_id: customerItem.id, status: 'reverted' });
+        });
+
+        const [row] = await h.tx.$queryRaw<{ status: string; deleted: boolean }[]>(
+          Prisma.sql`SELECT status::text AS status, deleted_at IS NOT NULL AS deleted FROM memberships WHERE id = ${membershipId}`,
+        );
+        expect(row).toEqual({ status: 'cancelled', deleted: true });
+        expect(await w.state('users', customerId)).toBe('archived');
+      });
+    });
+
+    it('a member customer with a sale stays: the membership is cancelled and the customer is blocked', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const customerId = await w.customer();
+        const membershipId = await membership(w, customerId);
+        const orderId = (await h.insert('orders', {
+          store_id: h.a.store_id,
+          customer_id: customerId,
+          order_number: `O-${uid()}`.slice(0, 50),
+        })) as number;
+        const customerItem = await w.item({
+          entity: 'customers',
+          entity_id: customerId,
+          group_key: 'g1',
+          ...captured(CUSTOMER_AFTER),
+        });
+        const membershipItem = await w.item({
+          entity: 'memberships',
+          entity_id: membershipId,
+          group_key: 'g1',
+          ...captured({ status: 'active' }),
+        });
+
+        await w.as(REVERT_ALL, async () => {
+          const [m] = await w.memberships.revert([membershipItem], [], w.revertCtx());
+          expect(m.status).toBe('reverted');
+          const [c] = await w.customers.revert([customerItem], [], w.revertCtx());
+          expect(c).toEqual({
+            item_id: customerItem.id,
+            status: 'blocked',
+            reason: 'used_downstream',
+            message_key: 'import_revert.used_downstream',
+            ref: { ref_table: 'orders', ref_id: orderId },
+          });
+        });
+        expect(await w.state('users', customerId)).toBe('active');
+      });
+    });
+
+    it('a membership with a payment or access records is not withdrawn', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const customerId = await w.customer();
+        const orderId = (await h.insert('orders', {
+          store_id: h.a.store_id,
+          customer_id: customerId,
+          order_number: `O-${uid()}`.slice(0, 50),
+        })) as number;
+        const paid = await membership(w, customerId, { source_order_id: orderId });
+        const used = await membership(w, customerId);
+        const logId = (await h.insert('membership_access_logs', {
+          store_id: h.a.store_id,
+          membership_id: used,
+          customer_id: customerId,
+        })) as number;
+        const paidItem = await w.item({
+          entity: 'memberships',
+          entity_id: paid,
+          action: 'updated',
+          ...captured({ status: 'active' }),
+        });
+        const usedItem = await w.item({
+          entity: 'memberships',
+          entity_id: used,
+          ...captured({ status: 'active' }),
+        });
+
+        await w.as(REVERT_ALL, async () => {
+          const found = await w.memberships.laterActivity(
+            [paidItem, usedItem],
+            w.revertCtx(),
+          );
+          expect(found).toEqual([
+            {
+              item_id: paidItem.id,
+              reason: 'payment_registered',
+              ref: { ref_table: 'orders', ref_id: orderId },
+            },
+            {
+              item_id: usedItem.id,
+              reason: 'used_downstream',
+              ref: { ref_table: 'membership_access_logs', ref_id: logId },
+            },
+          ]);
+        });
+      });
+    });
+
+    it('the writer result yields the created customer as its own item, never a reused one', () => {
+      expect(
+        membershipCollateralItems({
+          row: 1,
+          status: 'created',
+          id: 910,
+          customer_id: 303,
+          customer_created: true,
+        }),
+      ).toEqual([{ entity: 'customers', entity_id: 303, action: 'created' }]);
+      expect(
+        membershipCollateralItems({
+          row: 2,
+          status: 'updated',
+          id: 911,
+          customer_id: 77,
+          customer_created: false,
+        }),
+      ).toEqual([]);
+      expect(
+        membershipCollateralItems({ row: 3, status: 'failed', customer_id: 5, customer_created: true }),
+      ).toEqual([]);
+    });
+  });
+
+  describe('customers: later activity (§9.3)', () => {
+    it('a customer with a later sale is blocked with its reason, also from a sister store; another organization never counts', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const soldInC = await w.customer();
+        const linkedToC = await w.customer();
+        const free = await w.customer();
+        const orderId = (await h.insert('orders', {
+          store_id: h.c.store_id,
+          customer_id: soldInC,
+          order_number: `O-${uid()}`.slice(0, 50),
+        })) as number;
+        const linkId = (await h.insert('store_users', {
+          store_id: h.c.store_id,
+          user_id: linkedToC,
+        })) as number;
+        // A row of another organization pointing at the id proves nothing.
+        await h.insert('orders', {
+          store_id: h.b.store_id,
+          customer_id: free,
+          order_number: `O-${uid()}`.slice(0, 50),
+        });
+        const sold = await w.item({ entity: 'customers', entity_id: soldInC, ...captured(CUSTOMER_AFTER) });
+        const linked = await w.item({ entity: 'customers', entity_id: linkedToC, ...captured(CUSTOMER_AFTER) });
+        const unused = await w.item({ entity: 'customers', entity_id: free, ...captured(CUSTOMER_AFTER) });
+
+        const found = await w.as(REVERT_ALL, () =>
+          w.customers.laterActivity([sold, linked, unused], w.revertCtx()),
+        );
+        expect(found).toEqual([
+          {
+            item_id: sold.id,
+            reason: 'used_downstream',
+            ref: { ref_table: 'orders', ref_id: orderId },
+          },
+          {
+            item_id: linked.id,
+            reason: 'used_downstream',
+            ref: { ref_table: 'store_users', ref_id: linkId },
+          },
+        ]);
+      });
+    });
+
+    it('a customer edited after the import is changed_after_import; one of another store is not_found', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const edited = await w.customer({ first_name: 'Ana María' });
+        const editedItem = await w.item({ entity: 'customers', entity_id: edited, ...captured(CUSTOMER_AFTER) });
+        const otherRun = await h.createRun(h.b);
+        const foreign = await w.item(
+          { entity: 'customers', entity_id: edited, ...captured(CUSTOMER_AFTER) },
+          otherRun,
+        );
+        const found = await w.as(REVERT_ALL, () =>
+          w.customers.laterActivity([editedItem, foreign], w.revertCtx()),
+        );
+        expect(found).toEqual([
+          { item_id: editedItem.id, reason: 'changed_after_import' },
+          { item_id: foreign.id, reason: 'not_found' },
+        ]);
+      });
+    });
+  });
+
+  describe('reactivation (§5.3.1 «Reactivar lo que un deshacer desactivó»)', () => {
+    it('a customer archived by a previous import undo comes back as update «Se reactivará»; one archived by a person asks «Reactivar / Omitir»', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const byUndo = await w.customer({ state: 'archived', document_number: '5550001' });
+        const byPerson = await w.customer({ state: 'archived', document_number: '5550002' });
+        const previousRun = await h.createRun(h.a);
+        await w.item(
+          {
+            entity: 'customers',
+            entity_id: byUndo,
+            revert_status: 'reverted',
+            reverted_at: new Date(),
+          },
+          previousRun,
+        );
+        const rows = [
+          stagingRow(1, { first_name: 'Ana', document_type: 'CC', document_number: '5550001' }),
+          stagingRow(2, { first_name: 'Luis', document_type: 'CC', document_number: '5550002' }),
+        ];
+
+        const open = await w.as(['store:customers:create'], () =>
+          w.customers.validateRows(rows, { table_id: '1', movement: 'upsert' }),
+        );
+        expect(open[0]).toMatchObject({
+          row_id: 1,
+          action: 'update',
+          existing_id: byUndo,
+          issues: [
+            { code: PARTY_WILL_REACTIVATE_CODE, message: 'Se reactivará', severity: 'warning' },
+          ],
+        });
+        expect(open[1]).toMatchObject({
+          row_id: 2,
+          action: 'error',
+          existing_id: byPerson,
+        });
+        expect(open[1].issues.map((i) => i.code)).toEqual([
+          PARTY_REACTIVATE_INACTIVE_CODE,
+        ]);
+
+        const skipped = await w.as(['store:customers:create'], () =>
+          w.customers.validateRows([rows[1]], {
+            table_id: '1',
+            movement: 'upsert',
+            decisions: { reactivate_inactive: 'skip' },
+          }),
+        );
+        expect(skipped[0]).toMatchObject({ action: 'skip', existing_id: byPerson });
+        const chosen = await w.as(['store:customers:create'], () =>
+          w.customers.validateRows([rows[1]], {
+            table_id: '1',
+            movement: 'upsert',
+            decisions: { reactivate_inactive: 'reactivate' },
+          }),
+        );
+        expect(chosen[0]).toMatchObject({ action: 'update', existing_id: byPerson });
+      });
+    });
+
+    it('the reactivation is written in the runner tx and its undo archives the customer again', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const customerId = await w.customer({ state: 'archived' });
+        const applyCtx = {
+          tx: h.tx,
+          snapshot: {
+            run_id: w.run.id,
+            public_id: w.run.public_id,
+            store_id: h.a.store_id,
+            organization_id: h.a.organization_id,
+            user_id: h.a.user_id,
+            roles: [],
+            permissions: ['store:customers:create', 'store:customers:update'],
+            request_id: 'r',
+          },
+          run_public_id: w.run.public_id,
+        } as ApplyCtx;
+
+        const written = await w.as(['store:customers:create'], () =>
+          w.customers.applyReactivations([customerId], applyCtx),
+        );
+        expect(written[customerId]).toEqual({
+          before: { state: 'archived' },
+          after: { state: 'active' },
+          after_hash: computeImportAfterHash({ state: 'active' }, ['state']),
+        });
+        expect(await w.state('users', customerId)).toBe('active');
+
+        const reactivated = await w.item({
+          entity: 'customers',
+          entity_id: customerId,
+          action: 'updated',
+          before: written[customerId].before,
+          after: written[customerId].after,
+          after_hash: written[customerId].after_hash,
+        });
+        const [outcome] = await w.as(REVERT_ALL, () =>
+          w.customers.revert([reactivated], [], w.revertCtx()),
+        );
+        expect(outcome).toMatchObject({ status: 'reverted' });
+        expect(await w.state('users', customerId)).toBe('archived');
+      });
+    });
+
+    it('a supplier archived by an import undo comes back as update «Se reactivará»', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const supplierId = (await h.insert('suppliers', {
+          organization_id: h.a.organization_id,
+          store_id: h.a.store_id,
+          name: 'Lácteos del Sur',
+          code: 'PROV-77',
+          state: 'archived',
+        })) as number;
+        const previousRun = await h.createRun(h.a);
+        await w.item(
+          { entity: 'suppliers', entity_id: supplierId, revert_status: 'reverted' },
+          previousRun,
+        );
+        const [validation] = await w.as(['store:inventory:suppliers:create'], () =>
+          w.suppliers.validateRows(
+            [stagingRow(1, { name: 'Lácteos del Sur', code: 'PROV-77' })],
+            { table_id: '1', movement: 'upsert' },
+          ),
+        );
+        expect(validation).toMatchObject({
+          action: 'update',
+          existing_id: supplierId,
+          issues: [{ code: PARTY_WILL_REACTIVATE_CODE, message: 'Se reactivará' }],
+        });
+      });
+    });
+  });
+
+  describe('permissions of the undo (§5.5)', () => {
+    it('store:customers:create without store:customers:update cannot undo customers; memberships also need store:memberships:update', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const customerId = await w.customer();
+        const membershipId = await membership(w, customerId);
+        const customerItem = await w.item({ entity: 'customers', entity_id: customerId, ...captured(CUSTOMER_AFTER) });
+        const membershipItem = await w.item({
+          entity: 'memberships',
+          entity_id: membershipId,
+          ...captured({ status: 'active' }),
+        });
+
+        await expect(
+          w.as(['store:imports:revert', 'store:customers:create'], () =>
+            w.customers.revert([customerItem], [], w.revertCtx()),
+          ),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        await expect(
+          w.as(
+            ['store:imports:revert', 'store:customers:update', 'store:memberships:create'],
+            () => w.memberships.revert([membershipItem], [], w.revertCtx()),
+          ),
+        ).rejects.toBeInstanceOf(ForbiddenException);
+        expect(await w.state('users', customerId)).toBe('active');
+      });
+    });
+  });
+});

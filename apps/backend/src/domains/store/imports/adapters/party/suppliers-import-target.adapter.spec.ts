@@ -1,3 +1,4 @@
+import { ForbiddenException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
@@ -82,6 +83,7 @@ const ctx = {
   store_id: 22,
   is_super_admin: false,
   is_owner: true,
+  permissions: ['store:imports:revert', 'store:inventory:suppliers:update'],
 };
 const inStore = <T>(fn: () => Promise<T>): Promise<T> =>
   RequestContextService.runIsolated(ctx, fn);
@@ -118,6 +120,24 @@ const TENANT = {
 
 const sqlText = (call: unknown[]): string =>
   (call[0] as { strings: string[] }).strings.join('?');
+
+describe('SuppliersImportTargetAdapter — permissions (§5.5)', () => {
+  it('undoes with store:inventory:suppliers:update; :create alone is denied', async () => {
+    const { adapter } = setup();
+    expect(adapter.revertPermission).toEqual(['store:inventory:suppliers:update']);
+    expect(adapter.movementPermissions).toEqual({
+      create: ['store:inventory:suppliers:create'],
+      update: ['store:inventory:suppliers:create', 'store:inventory:suppliers:update'],
+      upsert: ['store:inventory:suppliers:create', 'store:inventory:suppliers:update'],
+    });
+    await expect(
+      RequestContextService.runIsolated(
+        { ...ctx, permissions: ['store:imports:revert', 'store:inventory:suppliers:create'] },
+        () => adapter.revert(item()),
+      ),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+  });
+});
 
 describe('SuppliersImportTargetAdapter — contract', () => {
   it('exposes the suppliers target with create, update and upsert', () => {
