@@ -49,8 +49,22 @@ export interface MenuItemCollateralIds {
 
 /** Row result of this writer: the shared shape plus the additive collaterals. */
 export interface MenuItemsApplyRowResult extends BulkImportApplyRowResult {
-  /** Present only on `created` rows that created something along the way. */
+  /**
+   * Present on `created` rows that created something along the way. With
+   * `report_unclaimed_collateral`, also on a `failed` row for what it created
+   * and no created row of the page claimed.
+   */
   collateral?: MenuItemCollateralIds;
+}
+
+/**
+ * Apply options of this writer. `report_unclaimed_collateral` (universal
+ * importer only; the legacy apply never sets it, so its output is unchanged)
+ * reports on each failed row the records it created that no created row of
+ * the page reused, so the importer can still attach them to the run's undo.
+ */
+export interface MenuItemsApplyOptions extends BulkImportApplyOptions {
+  report_unclaimed_collateral?: boolean;
 }
 
 /**
@@ -380,7 +394,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
   async applyPage(
     _session: BulkImportSessionRecord,
     rows: BulkPreparedRow[],
-    _options: BulkImportApplyOptions,
+    options: MenuItemsApplyOptions,
   ): Promise<MenuItemsApplyRowResult[]> {
     const out: MenuItemsApplyRowResult[] = [];
 
@@ -413,7 +427,11 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
       section: new Set<number>(),
       product: new Set<number>(),
     };
+    // Index of the failed result each held collateral belongs to: every
+    // `holdUnclaimed` is immediately followed by that row's `out.push`.
+    const held: [number, MenuItemCollateralIds][] = [];
     const holdUnclaimed = (c: MenuItemCollateralIds): void => {
+      held.push([out.length, c]);
       if (c.menu_id) unclaimed.menu.add(c.menu_id);
       if (c.section_id) unclaimed.section.add(c.section_id);
       if (c.product_id) unclaimed.product.add(c.product_id);
@@ -528,6 +546,22 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
             err?.message ??
             'No se pudo agregar el plato al menú.',
         });
+      }
+    }
+
+    if (options?.report_unclaimed_collateral) {
+      for (const [index, c] of held) {
+        const left: MenuItemCollateralIds = {};
+        if (c.menu_id && unclaimed.menu.has(c.menu_id)) left.menu_id = c.menu_id;
+        if (c.section_id && unclaimed.section.has(c.section_id)) {
+          left.section_id = c.section_id;
+        }
+        if (c.product_id && unclaimed.product.has(c.product_id)) {
+          left.product_id = c.product_id;
+        }
+        if (out[index] && Object.keys(left).length > 0) {
+          out[index].collateral = left;
+        }
       }
     }
 
