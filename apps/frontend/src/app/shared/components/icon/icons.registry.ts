@@ -374,6 +374,8 @@ import {
   ZoomIn,
   ZoomOut,
   Undo2,
+  // QUI-1222 · rehacer en el diseñador de correo.
+  Redo2,
   // QUI-1200 · contramarca en posición personalizada.
   Move,
 } from 'lucide-angular';
@@ -386,6 +388,7 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'zoom-in': ZoomIn,
   'zoom-out': ZoomOut,
   'undo-2': Undo2,
+  'redo-2': Redo2,
   // Gym Suite (Ola 1) icons
   dumbbell: Dumbbell,
   'door-open': DoorOpen,
