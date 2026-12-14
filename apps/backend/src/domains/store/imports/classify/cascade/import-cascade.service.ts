@@ -493,7 +493,8 @@ export class ImportCascadeService {
       for (const [index, field] of rule.columns) {
         if (state.get(index)?.fixed) continue;
         state.set(index, {
-          field,
+          // A profile's known column without a field: not imported (u2-12).
+          field: field === IMPORT_IGNORE_COLUMN ? null : field,
           decided_by: 'rule',
           confidence: rule.exact.has(index) ? 1 : RULE_SYNONYM_CONFIDENCE,
         });

@@ -74,6 +74,26 @@ export function parseRenderedNumber(text: string): number | null {
 }
 
 /**
+ * A figure written with `,` as the decimal separator and `.` as the
+ * thousands one, the convention a source-system profile declares (D19):
+ * «4.500,50» → 4500.5, «320,125» → 320.125, «0,125» → 0.125, «5.000» → 5000.
+ * `null` when the text is not in that strict form («1,234.56», «1.5»), so the
+ * caller falls back to its own reading instead of guessing.
+ */
+export function parseCommaDecimalNumber(text: string): number | null {
+  const core = text.replace(/(us\$|cop|usd|eur|€|\$)/gi, '').replace(/\s/g, '');
+  const match =
+    /^([-+]?)(\(?)([-+]?)(\d{1,3}(?:\.\d{3})+|\d+)(,\d+)?(\)?)%?$/.exec(core);
+  if (!match) return null;
+  if ((match[2] === '(') !== (match[6] === ')')) return null;
+  const decimals = match[5] ? `.${match[5].slice(1)}` : '';
+  const n = Number(`${match[4].replace(/\./g, '')}${decimals}`);
+  if (!Number.isFinite(n)) return null;
+  const negative = match[1] === '-' || match[3] === '-' || match[2] === '(';
+  return negative && n !== 0 ? -n : n;
+}
+
+/**
  * How a written figure uses its only separator: `thousands` when it is
  * followed by exactly 3 digits («2,500», «5.000»), `decimal` otherwise
  * («1,5», «4201.68»). `null` with no separator or with both kinds (those
