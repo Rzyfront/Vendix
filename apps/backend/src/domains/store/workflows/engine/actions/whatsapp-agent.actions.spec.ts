@@ -51,12 +51,14 @@ function setup(over: { conversationId?: number | null; candidates?: number[]; ai
         : { status: 'success', content: ' Cliente pide un asesor. ' },
     ),
   };
+  const notifications = { sendToUser: jest.fn().mockResolvedValue({ id: 1 }) };
   const actions = new WorkflowWhatsappAgentActions(
     prisma,
     conversations as any,
     agentState as any,
     assignment as any,
     ai as any,
+    notifications as any,
   );
   const ctx = (map: Record<string, unknown>): WorkflowActionContext => ({
     instance: { id: 40, store_id: STORE, definition_id: 3, title: 'Atención WhatsApp' } as any,
@@ -65,7 +67,7 @@ function setup(over: { conversationId?: number | null; candidates?: number[]; ai
     permissions: [],
     asPublisher: (fn) => fn(),
   });
-  return { actions, conversations, agentState, assignment, ai, db, ctx };
+  return { actions, conversations, agentState, assignment, ai, db, ctx, notifications };
 }
 
 describe('QUI-1215 · WhatsApp agent actions', () => {
@@ -118,6 +120,54 @@ describe('QUI-1215 · WhatsApp agent actions', () => {
       await off.actions.handlers['vendix.whatsapp.handoff']!(off.ctx({ summary_mode: 'none', summary: 'x' }));
       expect(off.ai.run).not.toHaveBeenCalled();
       expect(off.agentState.handOff).toHaveBeenCalledWith(STORE, CONVERSATION, { summary: null, toUserId: null });
+    });
+
+    it('tells the assignee in the bell, with a link to the chat; nobody when it stays for the team (review r1 H8)', async () => {
+      const toAna = setup({ candidates: [7] });
+      await toAna.actions.handlers['vendix.whatsapp.handoff']!(toAna.ctx({ to: { kind: 'user', user_id: 7 }, summary: 'x' }));
+      expect(toAna.notifications.sendToUser).toHaveBeenCalledWith(
+        STORE,
+        7,
+        'workflow_task',
+        'Te pasaron un chat de WhatsApp',
+        expect.stringContaining('«Atención WhatsApp»'),
+        { kind: 'workflow_whatsapp_handoff', conversation_id: CONVERSATION, url: '/admin/customers/inbox?c=5' },
+      );
+
+      const team = setup();
+      await team.actions.handlers['vendix.whatsapp.handoff']!(team.ctx({ summary: 'x' }));
+      expect(team.notifications.sendToUser).not.toHaveBeenCalled();
+
+      // A failed notification never undoes the hand-off.
+      const failing = setup({ candidates: [7] });
+      failing.notifications.sendToUser.mockRejectedValueOnce(new Error('bell down'));
+      await expect(
+        failing.actions.handlers['vendix.whatsapp.handoff']!(failing.ctx({ to: { kind: 'user', user_id: 7 }, summary: 'x' })),
+      ).resolves.toEqual({ record_id: CONVERSATION });
+    });
+
+    it('stops the AI before touching the chat; a failed notice to the customer does not fail the hand-off (review r1 H3)', async () => {
+      const queueDown = setup({ candidates: [7] });
+      queueDown.conversations.sendAutomatic.mockRejectedValueOnce(new Error('CRM_INBOX_004'));
+      await expect(
+        queueDown.actions.handlers['vendix.whatsapp.handoff']!(
+          queueDown.ctx({ to: { kind: 'user', user_id: 7 }, summary: 'x', customer_message: 'Ya te atiende una persona.' }),
+        ),
+      ).resolves.toEqual({ record_id: CONVERSATION });
+      expect(queueDown.agentState.handOff).toHaveBeenCalled();
+      expect(queueDown.conversations.addSystemNote).toHaveBeenCalledTimes(1);
+
+      // The assignment fails (person no longer active): the AI is already quiet.
+      const broken = setup({ candidates: [7] });
+      broken.conversations.assignAsSystem.mockRejectedValueOnce(new Error('CRM_INBOX_002'));
+      await expect(
+        broken.actions.handlers['vendix.whatsapp.handoff']!(broken.ctx({ to: { kind: 'user', user_id: 7 }, summary: 'x' })),
+      ).rejects.toThrow('CRM_INBOX_002');
+      expect(broken.agentState.handOff).toHaveBeenCalledWith(STORE, CONVERSATION, { summary: 'x', toUserId: 7 });
+      expect(broken.agentState.recordTurn).toHaveBeenCalledWith(STORE, CONVERSATION, { definitionId: 3, instanceId: 40 });
+      expect(broken.agentState.handOff.mock.invocationCallOrder[0]).toBeLessThan(
+        broken.conversations.assignAsSystem.mock.invocationCallOrder[0],
+      );
     });
 
     it('a repeated run of the same request does not assign nor note twice', async () => {

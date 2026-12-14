@@ -1,10 +1,11 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { WorkflowAssigneeDef } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { CrmConversationsService } from '../../../customers/crm/conversations/crm-conversations.service';
 import { CrmAgentStateService } from '../../../customers/crm/agent/crm-agent-state.service';
 import { WorkflowAiService, WORKFLOW_WA_AGENT_APP_KEY } from '../../ai/workflow-ai.service';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
+import { NotificationsService } from '../../../notifications/notifications.service';
 import { conversationOfInstance } from '../../inbound/workflow-whatsapp-conversation';
 import {
   WorkflowActionContext,
@@ -19,6 +20,8 @@ import {
 const SUMMARY_MESSAGES = 30;
 const MAX_SUMMARY = 4000;
 const DEFAULT_SILENCE_MINUTES = 60;
+/** Inbox route of the web admin; `?c=` opens the chat. */
+const INBOX_URL = '/admin/customers/inbox';
 
 /**
  * QUI-1215 · WhatsApp nodes of the agent (also AI tools of the catalog):
@@ -38,6 +41,8 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
     private readonly agentState: CrmAgentStateService,
     private readonly assignment: WorkflowAssignmentService,
     private readonly ai: WorkflowAiService,
+    // Optional so the specs that wire the actions by hand keep working.
+    @Optional() private readonly notifications?: NotificationsService,
   ) {
     this.handlers = {
       'vendix.whatsapp.handoff': (ctx) => this.handoff(ctx),
@@ -46,10 +51,13 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
   }
 
   /**
-   * Assigns the chat (user, role or group: the active member with the fewest
-   * open chats), leaves the summary as an internal note, optionally tells the
-   * customer (only inside the 24-hour window) and stops the AI in the chat.
-   * A repeated run on a chat already handed off by this request does nothing.
+   * Stops the AI in the chat first (so a failure later never leaves it
+   * talking over a person), then assigns the chat (user, role or group: the
+   * active member with the fewest open chats), leaves the summary as an
+   * internal note and tells the assignee. The notice to the customer (only
+   * inside the 24-hour window) and the assignee's notification are best
+   * effort. A repeated run on a chat already handed off by this request
+   * does nothing.
    */
   private async handoff(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const { instance } = ctx;
@@ -67,6 +75,14 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
     if (mode === 'auto' && !summary) summary = await this.summarize(ctx, conversationId);
     const notice = i.text('customer_message', 1000);
 
+    await this.agentState.handOff(instance.store_id, conversationId, {
+      summary,
+      toUserId: assignee,
+    });
+    await this.agentState.recordTurn(instance.store_id, conversationId, {
+      definitionId: instance.definition_id,
+      instanceId: instance.id,
+    });
     await ctx.asPublisher(async () => {
       if (assignee !== null) {
         await this.conversations.assignAsSystem(conversationId, assignee, ctx.actingUserId);
@@ -79,20 +95,45 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
           : `La IA pasó el chat ${who}.`,
       );
       if (notice) {
-        await this.conversations.sendAutomatic(conversationId, notice, {
-          origin_name: instance.title,
-        });
+        await this.conversations
+          .sendAutomatic(conversationId, notice, { origin_name: instance.title })
+          .catch((e: Error) =>
+            this.logger.warn(
+              `Hand-off notice to the customer of conversation ${conversationId} not sent: ${e?.message}`,
+            ),
+          );
       }
     });
-    await this.agentState.handOff(instance.store_id, conversationId, {
-      summary,
-      toUserId: assignee,
-    });
-    await this.agentState.recordTurn(instance.store_id, conversationId, {
-      definitionId: instance.definition_id,
-      instanceId: instance.id,
-    });
+    if (assignee !== null) await this.notifyAssignee(instance.store_id, assignee, conversationId, instance.title);
     return { record_id: conversationId };
+  }
+
+  /** The person who receives the chat learns it in the bell (best effort). */
+  private async notifyAssignee(
+    storeId: number,
+    userId: number,
+    conversationId: number,
+    flowTitle: string | null | undefined,
+  ): Promise<void> {
+    if (!this.notifications) return;
+    try {
+      await this.notifications.sendToUser(
+        storeId,
+        userId,
+        'workflow_task',
+        'Te pasaron un chat de WhatsApp',
+        flowTitle
+          ? `La IA del flujo «${flowTitle}» te pasó un chat. Abre el buzón para continuar la conversación.`
+          : 'La IA de un flujo te pasó un chat. Abre el buzón para continuar la conversación.',
+        {
+          kind: 'workflow_whatsapp_handoff',
+          conversation_id: conversationId,
+          url: `${INBOX_URL}?c=${conversationId}`,
+        },
+      );
+    } catch (e) {
+      this.logger.warn(`Hand-off notification of conversation ${conversationId} failed: ${(e as Error)?.message}`);
+    }
   }
 
   /** Ends the AI turn: wait for the next message, keep quiet N minutes, or until resumed. */
