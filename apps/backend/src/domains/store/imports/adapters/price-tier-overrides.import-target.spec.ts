@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
@@ -187,8 +188,8 @@ describeTwoStores('PriceTierOverridesImportTarget · load and undo over Postgres
       ...values,
     } as never) as Promise<number>;
 
-  const variant = (h: TwoStoreHarness, productId: number, sku: string) =>
-    h.insert('product_variants', { product_id: productId, sku, name: sku, price_override: '11000' } as never) as Promise<number>;
+  const variant = (h: TwoStoreHarness, productId: number, sku: string, name = sku) =>
+    h.insert('product_variants', { product_id: productId, sku, name, price_override: '11000' } as never) as Promise<number>;
 
   const tier = (h: TwoStoreHarness, store: HarnessStore, name: string, values: Record<string, unknown> = {}) =>
     h.insert('price_tiers', {
@@ -319,8 +320,14 @@ describeTwoStores('PriceTierOverridesImportTarget · load and undo over Postgres
    * The runner's sequence for one page (u2-05): validate → before of the
    * existing overrides → applyPage in `ctx.tx` → after and after_hash → items.
    */
-  const load = async (h: TwoStoreHarness, store: HarnessStore, run: HarnessRun, rows: ImportStagingRow[]) => {
-    const adapter = target(h);
+  const load = async (
+    h: TwoStoreHarness,
+    store: HarnessStore,
+    run: HarnessRun,
+    rows: ImportStagingRow[],
+    fields: string[] = columns,
+    adapter: PriceTierOverridesImportTarget = target(h),
+  ) => {
     const ctx = applyCtx(h, store, run);
     return withStore(store.store_id, store.organization_id, async () => {
       const validations = await adapter.validateRows(rows, { table_id: 't1' });
@@ -329,11 +336,11 @@ describeTwoStores('PriceTierOverridesImportTarget · load and undo over Postgres
         return { ...row, action: v?.action ?? row.action, status: v?.status ?? row.status, existing_id: v?.existing_id ?? null, issues: v?.issues ?? [] };
       });
       const existingIds = ready.flatMap((r) => (r.existing_id ? [r.existing_id] : []));
-      const before = await adapter.snapshotBefore(existingIds, columns, ctx);
+      const before = await adapter.snapshotBefore(existingIds, fields, ctx);
       const results = await adapter.applyPage(ready, ctx);
       const writtenIds = results.flatMap((r) => (r.entity_id ? [r.entity_id] : []));
-      const after = await adapter.captureAfter(writtenIds, columns, ctx);
-      const hashes = await adapter.computeAfterHashes(writtenIds, columns, ctx);
+      const after = await adapter.captureAfter(writtenIds, fields, ctx);
+      const hashes = await adapter.computeAfterHashes(writtenIds, fields, ctx);
       const items: ImportRunItem[] = [];
       for (const r of results) {
         if (r.status !== 'created' && r.status !== 'updated') continue;
@@ -428,7 +435,7 @@ describeTwoStores('PriceTierOverridesImportTarget · load and undo over Postgres
           expect.objectContaining({ item_id: updated.id, status: 'reverted', message_key: 'imports.revert.price_tier_overrides.restored' }),
         ]),
       );
-      expect(remove).toHaveBeenCalledWith(w.p1, w.mayorista, undefined, { tx: h.tx });
+      expect(remove).toHaveBeenCalledWith(w.p1, w.mayorista, undefined, { tx: h.tx, overrideId: created.entity_id });
       expect(await overrideRow(h, created.entity_id as number)).toBeNull();
       expect(await overridesOf(h, w.mayorista)).toEqual([
         { product_id: w.p2, variant_id: null, override_price: '9000.00', override_units_per_package: 6 },
@@ -561,6 +568,176 @@ describeTwoStores('PriceTierOverridesImportTarget · load and undo over Postgres
       );
       expect(result).toMatchObject({ status: 'error', error: { code: 'changed_since_preview' } });
       expect((await overrideRow(h, w.existing))?.override_price).toBe('9000.00');
+    });
+  });
+  it('a margin-only file is undone back to the previous PRICE: before and after_hash always cover the three columns', async () => {
+    await withTwoStores(async (h) => {
+      const w = await wholesale(h);
+      const run = await h.createRun(h.a);
+      // The runner maps only the margin column (§9.2 «según column_map»).
+      const { results, items } = await load(
+        h,
+        h.a,
+        run,
+        [staging(1, { sku: w.sku2, price_tier: 'Mayorista', override_profit_margin: 25 })],
+        ['sku', 'price_tier', 'override_profit_margin'],
+      );
+      expect(results.map((r) => r.status)).toEqual(['updated']);
+      const [updated] = items;
+      expect(updated.before).toEqual({ override_price: '9000', override_profit_margin: null, override_units_per_package: 6 });
+      // Cost 6.000 × caja x6 = 36.000; 25 % → 45.000.
+      expect(await overrideRow(h, w.existing)).toMatchObject({ override_price: '45000.00', override_profit_margin: '25.00', override_units_per_package: 6 });
+
+      const outcomes = await target(h).revert(items, [], revertCtx(h));
+      expect(outcomes).toEqual([expect.objectContaining({ item_id: updated.id, status: 'reverted' })]);
+      expect(await overrideRow(h, w.existing)).toMatchObject({ override_price: '9000.00', override_profit_margin: null, override_units_per_package: 6 });
+    });
+  });
+
+  it('a price-only file still blocks the undo when the package changed afterwards (units are in after_hash)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await wholesale(h);
+      const run = await h.createRun(h.a);
+      const { items } = await load(
+        h,
+        h.a,
+        run,
+        [staging(1, { sku: w.sku2, price_tier: 'Mayorista', override_price: 9500 })],
+        ['sku', 'price_tier', 'override_price'],
+      );
+      await h.tx.$executeRaw(Prisma.sql`
+        UPDATE product_price_tier_overrides SET override_units_per_package = 12 WHERE id = ${w.existing}`);
+      expect((await target(h).laterActivity(items, revertCtx(h))).map((l) => l.reason)).toEqual(['changed_after_import']);
+    });
+  });
+
+  it('a price whose derived margin does not fit (> 999,99 %) is a row error in preview and load; the rest of the page is written', async () => {
+    await withTwoStores(async (h) => {
+      const w = await wholesale(h);
+      const run = await h.createRun(h.a);
+      const rows = [
+        staging(1, { sku: w.sku1, price_tier: 'Mayorista', override_price: 12000 }),
+        // Caja x6 at cost 6.000 = 36.000 → 1.200.000 is a 3.233,33 % markup: Decimal(5,2) cannot hold it.
+        staging(2, { sku: w.sku2, price_tier: 'Mayorista', override_price: 1200000 }),
+        staging(3, { sku: w.vsku, price_tier: 'Mayorista', override_price: 10500 }),
+      ];
+      const { validations, results } = await load(h, h.a, run, rows);
+      expect(validations[1]).toMatchObject({ status: 'error', action: 'error' });
+      expect(validations[1].issues).toEqual([
+        expect.objectContaining({ field: 'override_price', code: 'derived_margin_out_of_range', message: expect.stringContaining('3233.33') }),
+      ]);
+      expect(results.map((r) => [Number(r.row_id), r.status])).toEqual([
+        [1, 'created'],
+        [2, 'error'],
+        [3, 'created'],
+      ]);
+
+      // A stale preview that called it valid: the load re-checks and fails only that row.
+      const [stale] = await withStore(h.a.store_id, h.a.organization_id, () =>
+        target(h).applyPage([staging(4, { sku: w.sku2, price_tier: 'Mayorista', override_price: 1200000 }, { action: 'update', existing_id: w.existing })], applyCtx(h, h.a, run)),
+      );
+      expect(stale).toMatchObject({ status: 'error', error: { code: 'derived_margin_out_of_range' } });
+      expect((await overrideRow(h, w.existing))?.override_price).toBe('9000.00');
+    });
+  });
+
+  it('a row the writer rejects mid-page rolls back only its savepoint: the rows before and after are written', async () => {
+    await withTwoStores(async (h) => {
+      const w = await wholesale(h);
+      const run = await h.createRun(h.a);
+      const writer = new PriceTiersService(forbidden('scoped prisma of the writer'));
+      const real = writer.upsertProductOverride.bind(writer);
+      // The writer writes P2 and then refuses it (a business 400).
+      jest.spyOn(writer, 'upsertProductOverride').mockImplementation(async (productId, tierId, dto, options) => {
+        const saved = await real(productId, tierId, dto, options);
+        if (productId === w.p2) throw new BadRequestException('Rechazada por el writer');
+        return saved;
+      });
+      const adapter = new PriceTierOverridesImportTarget({ withoutScope: () => h.tx } as never, writer);
+      const { results } = await load(
+        h,
+        h.a,
+        run,
+        [
+          staging(1, { sku: w.sku1, price_tier: 'Mayorista', override_price: 12000 }),
+          staging(2, { sku: w.sku2, price_tier: 'Mayorista', override_price: 9500 }),
+          staging(3, { sku: w.vsku, price_tier: 'Mayorista', override_price: 10500 }),
+        ],
+        columns,
+        adapter,
+      );
+      expect(results.map((r) => [Number(r.row_id), r.status])).toEqual([
+        [1, 'created'],
+        [2, 'error'],
+        [3, 'created'],
+      ]);
+      expect(results[1].error).toMatchObject({ code: 'writer_rejected', message: 'Rechazada por el writer' });
+      expect(await overridesOf(h, w.mayorista)).toEqual([
+        { product_id: w.p1, variant_id: null, override_price: '12000.00', override_units_per_package: null },
+        { product_id: w.p2, variant_id: null, override_price: '9000.00', override_units_per_package: 6 },
+        { product_id: w.p3, variant_id: w.v3, override_price: '10500.00', override_units_per_package: null },
+      ]);
+    });
+  });
+
+  it('an update with only «Unidades por paquete» keeps the current price and changes the package', async () => {
+    await withTwoStores(async (h) => {
+      const w = await wholesale(h);
+      const run = await h.createRun(h.a);
+      const { results } = await load(h, h.a, run, [
+        staging(1, { sku: w.sku2, price_tier: 'Mayorista', override_units_per_package: 12 }),
+      ]);
+      expect(results.map((r) => r.status)).toEqual(['updated']);
+      expect(await overrideRow(h, w.existing)).toMatchObject({ override_price: '9000.00', override_units_per_package: 12 });
+    });
+  });
+
+  it('undo of a created override under a request context of another store fails the item without writing', async () => {
+    await withTwoStores(async (h) => {
+      const w = await wholesale(h);
+      const run = await h.createRun(h.a);
+      const { items } = await load(h, h.a, run, [staging(1, { sku: w.sku1, price_tier: 'Mayorista', override_price: 12000 })]);
+      const [created] = items;
+      const writer = new PriceTiersService(forbidden('scoped prisma of the writer'));
+      const remove = jest.spyOn(writer, 'removeProductOverride');
+      const undo = new PriceTierOverridesImportTarget(forbidden('scoped prisma of the adapter'), writer);
+
+      const outcomes = await withStore(h.b.store_id, h.b.organization_id, () => undo.revert(items, [], revertCtx(h)));
+      expect(outcomes).toEqual([{ item_id: created.id, status: 'failed', message_key: 'imports.revert.failed' }]);
+      expect(remove).not.toHaveBeenCalled();
+      expect(await overrideRow(h, created.entity_id as number)).toMatchObject({ override_price: '12000.00' });
+    });
+  });
+
+  it('an ambiguous SKU fails the row; an inactive list never shadows the active one with the same name or code', async () => {
+    await withTwoStores(async (h) => {
+      const w = await wholesale(h);
+      // The same variant SKU on two products, and a product SKU that is also another product's variant SKU.
+      const twin = `TWIN-${++seq}`;
+      await variant(h, w.p1, twin, `${twin}-a`);
+      await variant(h, w.p2, twin, `${twin}-b`);
+      const shared = `SHARED-${++seq}`;
+      await product(h, h.a, shared);
+      await variant(h, w.p3, shared, `${shared}-v`);
+      // An inactive list whose code reads like the active «Mayorista».
+      await tier(h, h.a, 'Mayorista antigua', { code: 'MAYORISTA', is_active: false });
+
+      const out = await withStore(h.a.store_id, h.a.organization_id, () =>
+        target(h).validateRows(
+          [
+            staging(1, { sku: twin, price_tier: 'Mayorista', override_price: 1000 }),
+            staging(2, { sku: shared, price_tier: 'Mayorista', override_price: 1000 }),
+            staging(3, { sku: w.sku1, price_tier: 'Mayorista', override_price: 12000 }),
+          ],
+          { table_id: 't1' },
+        ),
+      );
+      expect(out.map((v) => [v.row_id, v.status, v.issues.map((i) => i.code)])).toEqual([
+        [1, 'error', ['ambiguous']],
+        [2, 'error', ['ambiguous']],
+        [3, 'valid', []],
+      ]);
+      expect(out[0].issues[0]).toMatchObject({ field: 'sku' });
     });
   });
 });

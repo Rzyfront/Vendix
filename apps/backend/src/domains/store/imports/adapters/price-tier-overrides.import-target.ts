@@ -7,6 +7,8 @@ import {
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { UpsertProductPriceTierOverrideDto } from '../../price-tiers/dto';
 import type { PriceTiersService } from '../../price-tiers/price-tiers.service';
+import { resolvePackSize } from '../../products/services/packaging.util';
+import { resolveTierPricingCostAnchor } from '../../products/services/tier-margin.util';
 import {
   importScopedQueryRaw,
   importScopedSql,
@@ -69,8 +71,6 @@ export const PRICE_TIER_OVERRIDE_TRACKED_COLUMNS = [
   'override_profit_margin',
   'override_units_per_package',
 ] as const;
-
-const TRACKED = new Set<string>(PRICE_TIER_OVERRIDE_TRACKED_COLUMNS);
 
 /** `product_price_tier_overrides` has no `store_id`: the store is the product's. */
 export const PRICE_TIER_OVERRIDE_ENTITY_TABLE: ProbeEntityTable = {
@@ -235,6 +235,8 @@ interface SkuRef {
   has_variants: boolean;
   /** Cost the writer derives a price from a margin with (variant, else product). */
   unit_cost: number;
+  /** `products.price_unit_quantity` (the writer's priced units without a pack). */
+  price_unit_quantity: number | null;
 }
 
 interface TierRef {
@@ -242,6 +244,7 @@ interface TierRef {
   name: string;
   kind: string;
   is_active: boolean;
+  units_per_package: number | null;
 }
 
 interface OverrideRef {
@@ -252,7 +255,8 @@ interface OverrideRef {
 }
 
 interface Catalog {
-  skus: Map<string, SkuRef>;
+  /** Every product or variant of the store with that SKU (more than one is ambiguous). */
+  skus: Map<string, SkuRef[]>;
   tiers: Map<string, TierRef[]>;
   overrides: Map<string, OverrideRef>;
 }
@@ -261,7 +265,16 @@ const overrideKey = (productId: number, variantId: number | null, tierId: number
   `${productId}:${variantId ?? 'base'}:${tierId}`;
 
 type Resolution =
-  | { ok: true; parsed: ParsedRow; sku: SkuRef; tier: TierRef; existing: OverrideRef | null; issues: ImportRowIssue[] }
+  | {
+      ok: true;
+      parsed: ParsedRow;
+      sku: SkuRef;
+      tier: TierRef;
+      existing: OverrideRef | null;
+      /** Exactly what the writer receives for this row. */
+      dto: UpsertProductPriceTierOverrideDto;
+      issues: ImportRowIssue[];
+    }
   | { ok: false; issues: ImportRowIssue[] };
 
 // ─── Adapter ────────────────────────────────────────────────────────────────
@@ -337,13 +350,25 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
   /** SKUs → product or variant, the store's lists and the overrides they already have. */
   private async loadCatalog(db: unknown, storeId: number, parsed: ParsedRow[]): Promise<Catalog> {
     const store = { store_id: storeId };
-    const skus = new Map<string, SkuRef>();
+    const skus = new Map<string, SkuRef[]>();
+    const add = (sku: string, ref: SkuRef): void => {
+      skus.set(sku, [...(skus.get(sku) ?? []), ref]);
+    };
     const unique = [...new Set(parsed.map((p) => p.sku))];
     if (unique.length > 0) {
-      const products = await rows<{ id: number; sku: string; has_variants: boolean; cost_price: string | null }>(
+      // Every match is kept: a SKU shared by two products, two variants or a
+      // product and a variant fails the row as ambiguous instead of pricing
+      // whichever comes first.
+      const products = await rows<{
+        id: number;
+        sku: string;
+        has_variants: boolean;
+        cost_price: string | null;
+        price_unit_quantity: string | number | null;
+      }>(
         db,
         importScopedSql`
-          SELECT p."id", p."sku", p."cost_price"::text AS cost_price,
+          SELECT p."id", p."sku", p."cost_price"::text AS cost_price, p."price_unit_quantity",
             EXISTS (SELECT 1 FROM "product_variants" v WHERE v."product_id" = p."id") AS has_variants
           FROM "products" p
           WHERE ${tenantSql(store, 'p')} AND p."sku" = ANY(${unique}::text[])
@@ -351,59 +376,73 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
           ORDER BY p."id"`,
       );
       for (const p of products) {
-        if (!skus.has(p.sku)) {
-          skus.set(p.sku, {
-            product_id: toId(p.id),
-            variant_id: null,
-            has_variants: Boolean(p.has_variants),
-            unit_cost: Number(p.cost_price ?? 0),
-          });
-        }
+        add(p.sku, {
+          product_id: toId(p.id),
+          variant_id: null,
+          has_variants: Boolean(p.has_variants),
+          unit_cost: Number(p.cost_price ?? 0),
+          price_unit_quantity: p.price_unit_quantity === null ? null : Number(p.price_unit_quantity),
+        });
       }
-      const missing = unique.filter((s) => !skus.has(s));
-      if (missing.length > 0) {
-        const variants = await rows<{ id: number; sku: string; product_id: number; unit_cost: string | null }>(
-          db,
-          importScopedSql`
-            SELECT v."id", v."sku", v."product_id",
-              COALESCE(v."cost_price", p."cost_price")::text AS unit_cost
-            FROM "product_variants" v
-            JOIN "products" p ON p."id" = v."product_id"
-            WHERE ${tenantSql(store, 'p')} AND v."sku" = ANY(${missing}::text[])
-              AND p."state"::text <> 'archived'
-            ORDER BY v."id"`,
-        );
-        for (const v of variants) {
-          if (!skus.has(v.sku)) {
-            skus.set(v.sku, {
-              product_id: toId(v.product_id),
-              variant_id: toId(v.id),
-              has_variants: true,
-              unit_cost: Number(v.unit_cost ?? 0),
-            });
-          }
-        }
+      const variants = await rows<{
+        id: number;
+        sku: string;
+        product_id: number;
+        unit_cost: string | null;
+        price_unit_quantity: string | number | null;
+      }>(
+        db,
+        importScopedSql`
+          SELECT v."id", v."sku", v."product_id",
+            COALESCE(v."cost_price", p."cost_price")::text AS unit_cost, p."price_unit_quantity"
+          FROM "product_variants" v
+          JOIN "products" p ON p."id" = v."product_id"
+          WHERE ${tenantSql(store, 'p')} AND v."sku" = ANY(${unique}::text[])
+            AND p."state"::text <> 'archived'
+          ORDER BY v."id"`,
+      );
+      for (const v of variants) {
+        add(v.sku, {
+          product_id: toId(v.product_id),
+          variant_id: toId(v.id),
+          has_variants: true,
+          unit_cost: Number(v.unit_cost ?? 0),
+          price_unit_quantity: v.price_unit_quantity === null ? null : Number(v.price_unit_quantity),
+        });
       }
     }
 
     const tiers = new Map<string, TierRef[]>();
-    const tierRows = await rows<{ id: number; name: string; code: string | null; kind: string; is_active: boolean }>(
+    const tierRows = await rows<{
+      id: number;
+      name: string;
+      code: string | null;
+      kind: string;
+      is_active: boolean;
+      units_per_package: number | null;
+    }>(
       db,
       importScopedSql`
-        SELECT t."id", t."name", t."code", t."kind"::text AS kind, t."is_active"
+        SELECT t."id", t."name", t."code", t."kind"::text AS kind, t."is_active", t."units_per_package"
         FROM "price_tiers" t
         WHERE ${tenantSql(store, 't')}
         ORDER BY t."id"`,
     );
     for (const t of tierRows) {
-      const ref: TierRef = { id: toId(t.id), name: t.name, kind: t.kind, is_active: Boolean(t.is_active) };
+      const ref: TierRef = {
+        id: toId(t.id),
+        name: t.name,
+        kind: t.kind,
+        is_active: Boolean(t.is_active),
+        units_per_package: t.units_per_package === null ? null : Number(t.units_per_package),
+      };
       for (const key of new Set([t.name, t.code].filter((v): v is string => !!v).map(looseKey))) {
         tiers.set(key, [...(tiers.get(key) ?? []), ref]);
       }
     }
 
     const overrides = new Map<string, OverrideRef>();
-    const productIds = [...new Set([...skus.values()].map((s) => s.product_id))];
+    const productIds = [...new Set([...skus.values()].flat().map((s) => s.product_id))];
     if (productIds.length > 0 && tierRows.length > 0) {
       const found = await rows<{
         id: number;
@@ -440,40 +479,102 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
   private resolve(row: ImportStagingRow, catalog: Catalog): Resolution {
     const { parsed, issues } = this.parse(row.data);
     if (!parsed) return { ok: false, issues };
-    const sku = catalog.skus.get(parsed.sku);
-    if (!sku) {
+    const matches = catalog.skus.get(parsed.sku) ?? [];
+    if (matches.length === 0) {
       return { ok: false, issues: [issue('sku', 'not_found', `No hay un producto ni una variante con el SKU «${parsed.sku}» en la tienda`)] };
     }
+    if (matches.length > 1) {
+      return {
+        ok: false,
+        issues: [
+          issue(
+            'sku',
+            'ambiguous',
+            `El SKU «${parsed.sku}» lo tienen varios productos o variantes de la tienda; deja un SKU único para saber a cuál aplicar el precio`,
+          ),
+        ],
+      };
+    }
+    const sku = matches[0];
     const candidates = catalog.tiers.get(looseKey(parsed.tier)) ?? [];
     if (candidates.length === 0) {
       return { ok: false, issues: [issue('price_tier', 'not_found', `No hay una lista de precio «${parsed.tier}» en la tienda; créala en Listas de precio`)] };
     }
-    if (candidates.length > 1) {
-      return { ok: false, issues: [issue('price_tier', 'ambiguous', `Hay varias listas que se llaman «${parsed.tier}»; usa su código`)] };
+    // An inactive list never shadows the active one with the same name or code.
+    const active = candidates.filter((t) => t.is_active);
+    if (active.length > 1 || (active.length === 0 && candidates.length > 1)) {
+      return {
+        ok: false,
+        issues: [
+          issue(
+            'price_tier',
+            'ambiguous',
+            `Hay varias listas que se llaman o tienen el código «${parsed.tier}»; cambia el nombre o el código de una de ellas en Listas de precio`,
+          ),
+        ],
+      };
     }
-    const tier = candidates[0];
+    const tier = active[0] ?? candidates[0];
     if (!tier.is_active) {
       return { ok: false, issues: [issue('price_tier', 'inactive', `La lista «${tier.name}» está inactiva; reactívala en Listas de precio`)] };
     }
     if (tier.kind === 'sale_unit' && sku.has_variants) {
       return { ok: false, issues: [issue('price_tier', 'variants_exclusive', SALE_UNIT_WITH_VARIANTS)] };
     }
+    const existing = catalog.overrides.get(overrideKey(sku.product_id, sku.variant_id, tier.id)) ?? null;
+    const dto = this.toDto(parsed, sku, existing);
+    const problem = this.writeProblem(dto, sku, tier, existing);
+    if (problem) return { ok: false, issues: [problem] };
+    return { ok: true, parsed, sku, tier, existing, dto, issues };
+  }
+
+  /**
+   * What the writer would store, computed with ITS rules (same pack-size
+   * cascade and cost anchor): a value the columns cannot hold fails the row
+   * here, in the preview and again in the load, instead of a database
+   * error that would abort the whole page.
+   */
+  private writeProblem(
+    dto: UpsertProductPriceTierOverrideDto,
+    sku: SkuRef,
+    tier: TierRef,
+    existing: OverrideRef | null,
+  ): ImportRowIssue | null {
     // The writer derives the price from the margin over the cost: without a
     // cost it stores no price (and an update would erase the current one).
-    if (parsed.price === null && parsed.margin !== null && !(sku.unit_cost > 0)) {
-      return {
-        ok: false,
-        issues: [
-          issue(
-            'override_profit_margin',
-            'margin_without_cost',
-            'El producto no tiene costo: el precio no se puede calcular desde el margen; indica el precio de la lista',
-          ),
-        ],
-      };
+    if (dto.override_price == null && dto.override_profit_margin != null && !(sku.unit_cost > 0)) {
+      return issue(
+        'override_profit_margin',
+        'margin_without_cost',
+        'El producto no tiene costo: el precio no se puede calcular desde el margen; indica el precio de la lista',
+      );
     }
-    const existing = catalog.overrides.get(overrideKey(sku.product_id, sku.variant_id, tier.id)) ?? null;
-    return { ok: true, parsed, sku, tier, existing, issues };
+    const packSize = resolvePackSize(
+      tier.units_per_package,
+      dto.override_units_per_package ?? existing?.override_units_per_package,
+    );
+    const stored = resolveTierPricingCostAnchor({
+      unitCost: sku.unit_cost,
+      packSize,
+      priceUnitQuantity: sku.price_unit_quantity,
+      overridePrice: dto.override_price,
+      overrideMargin: dto.override_profit_margin,
+    });
+    if (stored.override_profit_margin !== null && Math.abs(stored.override_profit_margin) > MAX_MARGIN) {
+      return issue(
+        'override_price',
+        'derived_margin_out_of_range',
+        `Con el costo del producto, este precio da un margen de ${stored.override_profit_margin} %, por encima del máximo de 999,99 %; revisa el precio de la lista o el costo del producto`,
+      );
+    }
+    if (stored.override_price !== null && stored.override_price > MAX_PRICE) {
+      return issue(
+        'override_profit_margin',
+        'derived_price_out_of_range',
+        'Con el costo del producto, este margen da un precio mayor al máximo permitido; revisa el margen o el costo del producto',
+      );
+    }
+    return null;
   }
 
   async validateRows(stagingRows: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportRowValidation[]> {
@@ -572,7 +673,7 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
         fail(first?.code ?? 'invalid_row', first?.message ?? 'Fila inválida', first?.field);
         continue;
       }
-      const { parsed, sku, tier, existing } = resolution;
+      const { sku, tier, existing, dto } = resolution;
       const key = overrideKey(sku.product_id, sku.variant_id, tier.id);
       if (written.has(key)) {
         fail('duplicate_in_file', 'El SKU se repite para la misma lista en otra fila del archivo', 'sku');
@@ -586,7 +687,6 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
         continue;
       }
 
-      const dto = this.toDto(parsed, sku, existing);
       // Own name per row, prefixed with the handler key: never shadows a
       // savepoint the runner opened around the page.
       savepoints += 1;
@@ -651,9 +751,15 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
     return out;
   }
 
-  private trackedColumns(fields: string[]): string[] {
-    const requested = fields.filter((f) => TRACKED.has(f));
-    return [...new Set(requested.length > 0 ? requested : PRICE_TIER_OVERRIDE_TRACKED_COLUMNS)];
+  /**
+   * Always the three columns, whatever subset the runner maps: the writer
+   * rewrites all of them on every write (a margin derives the price, a price
+   * derives the margin, units change both), so `before` and `after_hash`
+   * must cover the three or the undo of a margin-only file would leave the
+   * imported price in place.
+   */
+  private trackedColumns(_fields: string[]): string[] {
+    return [...PRICE_TIER_OVERRIDE_TRACKED_COLUMNS];
   }
 
   private async readTracked(ids: number[], fields: string[], ctx: ApplyCtx): Promise<Record<number, object>> {
@@ -790,6 +896,8 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
     const remove = () =>
       this.writer.removeProductOverride(current.product_id, current.price_tier_id, current.variant_id ?? undefined, {
         tx: ctx.tx,
+        // The imported row itself, never a twin with the same natural key.
+        overrideId: item.entity_id as number,
       });
     const { deleted } =
       contextStore === null
