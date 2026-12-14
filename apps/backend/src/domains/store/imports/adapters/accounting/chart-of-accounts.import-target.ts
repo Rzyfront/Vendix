@@ -516,6 +516,13 @@ interface PlanInput {
   plan: Map<string, PlanAccount>;
   /** The entity has no plan yet (card `puc_seed`). */
   empty_plan: boolean;
+  /**
+   * The organization keeps an inherited plan (rows without accounting
+   * entity). The seeder counts it as an existing plan, so an entity without
+   * its own rows is not an empty plan: the importer does not complete an
+   * inherited plan yet (case outside the accounting contract) and says so.
+   */
+  inherited_plan?: boolean;
   decisions: Partial<Record<ImportDecisionKind, string>>;
 }
 
@@ -672,7 +679,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
     reactivations: [],
     intermediates_by_row: new Map(),
   };
-  const set =(rowId: number, outcome: RowOutcome) => out.rows.set(rowId, outcome);
+  const set = (rowId: number, outcome: RowOutcome) => out.rows.set(rowId, outcome);
   const parsed = input.rows
     .filter((r) => r.status !== 'excluded')
     .map(parseRow)
@@ -719,7 +726,27 @@ export function planChartImport(input: PlanInput): ChartPlan {
     valid.push(p);
   }
 
-  // 2. Empty plan: the seed card decides everything.
+  // 2. Inherited organization plan and no plan of the entity: fail closed
+  //    with the real reason (never «no tienes plan» nor a seed that refuses).
+  if (input.empty_plan && input.inherited_plan && valid.length > 0) {
+    for (const p of valid) {
+      set(p.row.id, {
+        action: 'error',
+        issues: [
+          issue(
+            undefined,
+            'inherited_plan',
+            'Tu organización usa un plan de cuentas heredado (sin contabilidad asignada): el importador todavía no puede completarlo, así que no se carga ninguna cuenta.',
+          ),
+        ],
+        existing_id: null,
+        data: { code: p.code },
+      });
+    }
+    return out;
+  }
+
+  // 2b. Empty plan: the seed card decides everything.
   if (input.empty_plan && valid.length > 0) {
     const choice = decisions.puc_seed;
     out.cards.push(
@@ -781,6 +808,15 @@ export function planChartImport(input: PlanInput): ChartPlan {
   const childrenOf = (code: string): boolean => {
     for (const other of universe) if (other !== code && other.startsWith(code)) return true;
     return false;
+  };
+  /** A subaccount that stays active after this file (plan or file row). */
+  const activeChildOf = (code: string): string | null => {
+    for (const other of universe) {
+      if (other === code || !other.startsWith(code)) continue;
+      const fromFile = fileByCode.get(other);
+      if (fromFile ? fromFile.is_active !== false : effective.get(other)?.is_active) return other;
+    }
+    return null;
   };
 
   // 3. Existing accounts of the file.
@@ -852,13 +888,51 @@ export function planChartImport(input: PlanInput): ChartPlan {
       continue;
     }
 
+    // Vendix decides «recibe movimientos» from the hierarchy (only leaves);
+    // the file column never changes it on an existing account: say so.
+    // (With subaccounts in the plan or the file, «No recibe» is what happens.)
+    if (p.accepts_entries !== null && p.accepts_entries !== existing.accepts_entries && !childrenOf(code)) {
+      issues.push(
+        issue(
+          'accepts_entries',
+          'accepts_entries_kept',
+          `Se mantiene «${existing.accepts_entries ? 'Recibe movimientos' : 'No recibe movimientos'}» en ${code}: en Vendix solo las cuentas sin subcuentas reciben movimientos.`,
+          'warning',
+        ),
+      );
+    }
+
     const change: ExistingUpdate['set'] = {};
-    if (existing.name !== p.name) change.name = p.name as string;
+    if (existing.name !== p.name) {
+      change.name = p.name as string;
+      // Same notice as the manual edit (S13): the mapped concepts follow the
+      // account, now with the new name.
+      if (existing.mapped.length > 0) {
+        issues.push(
+          issue(
+            'name',
+            'mapping_notice',
+            `${code} está en Mapeo de cuentas (${[...new Set(existing.mapped)].join(', ')}): esos conceptos seguirán usando esta cuenta con el nombre nuevo.`,
+            'warning',
+          ),
+        );
+      }
+    }
     if (p.is_active === false && existing.is_active) {
       if (existing.has_lines || existing.mapped.length > 0) {
         set(p.row.id, {
           action: 'error',
           issues: [issue('is_active', 'cannot_deactivate', `${code} tiene saldo o está en Mapeo de cuentas: no se puede desactivar.`)],
+          existing_id: existing.id,
+          data: { code },
+        });
+        continue;
+      }
+      const child = activeChildOf(code);
+      if (child) {
+        set(p.row.id, {
+          action: 'error',
+          issues: [issue('is_active', 'cannot_deactivate', `${code} tiene subcuentas activas (${child}): desactívalas primero o no desactives ${code}.`)],
           existing_id: existing.id,
           data: { code },
         });
@@ -1386,6 +1460,42 @@ const CREATED_DEPENDENTS: CreatedDependentsSpec = {
 const snap = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
 
+/** Importer history of one account, as `loadPlan` reads it. */
+export interface ChartAccountHistoryItem {
+  entity_id: number;
+  /** Item id: the history is ordered by it (newer last). */
+  id: number;
+  action: string;
+  revert_status: string;
+  before: unknown;
+}
+
+/**
+ * Accounts that are inactive because an importer undo left them so (§5.3.1):
+ * walking back from the newest item, every `updated` item is a reverted
+ * reactivation (`before.is_active = false`) and the chain ends in a reverted
+ * `created`. So «import → undo → reimport → undo» is still an importer undo;
+ * any other item on the way (a reactivation that a person had deactivated
+ * before, an item still live) means a person decides.
+ */
+export function accountsUndoneByImport(items: ChartAccountHistoryItem[]): Set<number> {
+  const byAccount = new Map<number, ChartAccountHistoryItem[]>();
+  for (const i of items) byAccount.set(i.entity_id, [...(byAccount.get(i.entity_id) ?? []), i]);
+  const out = new Set<number>();
+  for (const [accountId, history] of byAccount) {
+    const newestFirst = [...history].sort((a, b) => b.id - a.id);
+    for (const item of newestFirst) {
+      if (item.revert_status !== 'reverted') break;
+      if (item.action === 'created') {
+        out.add(accountId);
+        break;
+      }
+      if (item.action !== 'updated' || snap(item.before).is_active !== false) break;
+    }
+  }
+  return out;
+}
+
 /**
  * Items whose undo leaves the account inactive: `created`, and `updated`
  * items that reactivated it (`before.is_active = false`).
@@ -1512,19 +1622,18 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
         )
       ).map((r) => toId(r.id)),
     );
-    // The LAST item of each account decides: created and then undone.
-    const lastItems = await rows<{ id: number; action: string; revert_status: string }>(
+    // The chain of reverted importer items back to a reverted `created`
+    // decides (§5.3.1), not only the last item.
+    const history = await rows<{ entity_id: number; id: number; action: string; revert_status: string; before: unknown }>(
       db,
-      importScopedSql`SELECT DISTINCT ON (i."entity_id") i."entity_id" AS id, i."action", i."revert_status"
+      importScopedSql`SELECT i."entity_id", i."id", i."action", i."revert_status", i."before"
         FROM "import_run_items" i
         WHERE i."entity" = 'chart_of_accounts' AND i."entity_id" = ANY(${ids}::int[])
           AND ${tenantSql(org, 'i')}
-        ORDER BY i."entity_id", i."id" DESC`,
+        ORDER BY i."entity_id", i."id"`,
     );
-    const undone = new Set(
-      lastItems
-        .filter((r) => r.action === 'created' && r.revert_status === 'reverted')
-        .map((r) => toId(r.id)),
+    const undone = accountsUndoneByImport(
+      history.map((h) => ({ ...h, entity_id: toId(h.entity_id), id: toId(h.id) })),
     );
     const mapped = new Map<string, string[]>();
     try {
@@ -1599,8 +1708,14 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       outside,
       plan,
       empty_plan: plan.size === 0,
+      inherited_plan: plan.size === 0 && (await this.hasInheritedPlan(db, tenant.organization_id)),
       decisions: scope.decisions,
     });
+  }
+
+  /** The organization keeps plan rows without accounting entity (inherited). */
+  private async hasInheritedPlan(db: Db, organization_id: number): Promise<boolean> {
+    return (await db.chart_of_accounts.count({ where: { organization_id, accounting_entity_id: null } })) > 0;
   }
 
   // ── Preview ────────────────────────────────────────────────────────────────
@@ -1627,6 +1742,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       outside: [],
       plan,
       empty_plan: plan.size === 0,
+      inherited_plan: plan.size === 0 && (await this.hasInheritedPlan(db, organization_id)),
       decisions: scope.decisions ?? {},
     });
   }
@@ -1685,8 +1801,12 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       store_id: snapshot.store_id,
     });
     if (entityId !== null) {
+      // The organization's inherited rows count as a plan too (as in the seeder).
       const count = await (this.prisma.withoutScope() as unknown as Db).chart_of_accounts.count({
-        where: { organization_id: snapshot.organization_id, accounting_entity_id: entityId },
+        where: {
+          organization_id: snapshot.organization_id,
+          OR: [{ accounting_entity_id: entityId }, { accounting_entity_id: null }],
+        },
       });
       if (count > 0) return { seeded: false, accounts_processed: 0 };
     }
@@ -1850,9 +1970,6 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
     const addSide = (rowId: number, item: ChartSideItem) =>
       sideItems.set(rowId, [...(sideItems.get(rowId) ?? []), item]);
 
-    // 1. Leaves that become group accounts (reversible `updated` items) and
-    //    option B (kept postable): the planner never creates under a postable
-    //    parent, so B lowers the flag only for the write and restores it.
     // 0. Inactive ancestors reactivated for a row (reversible `updated`
     //    items), before their children are created or reactivated.
     for (const r of plan.reactivations) {
@@ -1869,6 +1986,9 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       });
     }
 
+    // 1. Leaves that become group accounts (reversible `updated` items) and
+    //    option B (kept postable): the planner never creates under a postable
+    //    parent, so B lowers the flag only for the write and restores it.
     const toggled = [...plan.flips.map((f) => f.account_id), ...plan.keep_postable.map((k) => k.account_id)];
     const flipBefore = await this.readFields(tx, organization_id, toggled, ['accepts_entries']);
     for (const id of toggled) {
@@ -2232,7 +2352,11 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
         continue;
       }
       // A child of this account that stays alive keeps it active and a group
-      // account (§9.5 drag); a rename alone is restored anyway.
+      // account (§9.5 drag); a rename alone is restored anyway. A rename
+      // folded into the same item as a group-account flip (one item per
+      // account and action, `mergeSameAccountItems`) is held with it: the
+      // item is undone whole or not at all, so its `after_hash` stays valid
+      // for a later undo.
       const aliveChild =
         deactivates(item) || restoresPostable(item)
           ? aliveCodes.find((c) => c !== code && c.startsWith(code))
@@ -2252,7 +2376,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
         continue;
       }
       if (item.action !== 'updated' || !item.before) {
-        outcomes.set(item.id, this.blocked(item, item.before ? 'not_found' : 'window_expired'));
+        outcomes.set(item.id, this.blocked(item, item.before ? 'not_found' : 'changed_after_import'));
         continue;
       }
       const restore: Partial<Record<ChartUndoField, string | boolean>> = {};

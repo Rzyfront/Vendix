@@ -23,6 +23,7 @@ import {
   ChartCodeConflictError,
   ChartOfAccountsImportTarget,
   ChartRunnerExtensionError,
+  accountsUndoneByImport,
   normalizeChartCode,
   planChartImport,
   withChartCodeConflictRetry,
@@ -356,6 +357,103 @@ describe('planChartImport · jerarquía, tipo y naturaleza (§6.2)', () => {
   });
 });
 
+describe('planChartImport · correcciones de la revisión 2', () => {
+  it('desactivada por un deshacer = cadena de ítems revertidos hasta un created revertido (también tras un segundo deshacer)', () => {
+    const item = (entity_id: number, id: number, action: string, revert_status: string, before: unknown = null) => ({
+      entity_id,
+      id,
+      action,
+      revert_status,
+      before,
+    });
+    const undone = accountsUndoneByImport([
+      // 1: importar → deshacer.
+      item(1, 1, 'created', 'reverted'),
+      // 2: importar → deshacer → reimportar (reactiva) → deshacer otra vez.
+      item(2, 2, 'created', 'reverted'),
+      item(2, 9, 'updated', 'reverted', { is_active: false }),
+      // 3: la desactivó una persona; el importador la reactivó y se deshizo.
+      item(3, 3, 'updated', 'reverted', { is_active: false }),
+      // 4: el último ítem sigue vivo (no lo desactivó un deshacer).
+      item(4, 4, 'created', 'reverted'),
+      item(4, 10, 'updated', 'pending', { is_active: false }),
+      // 5: un renombre revertido corta la cadena.
+      item(5, 5, 'created', 'reverted'),
+      item(5, 11, 'updated', 'reverted', { name: 'Antes' }),
+    ]);
+    expect([...undone].sort()).toEqual([1, 2]);
+  });
+
+  it('desactivar por archivo una cuenta con subcuentas activas → error; si el archivo también las desactiva, se permite', () => {
+    const alone = row({ code: '1105', name: 'Caja', is_active: 'No' });
+    const out = plan([alone], BASE);
+    expect(out.rows.get(alone.id)?.issues[0]).toMatchObject({
+      code: 'cannot_deactivate',
+      message: '1105 tiene subcuentas activas (110505): desactívalas primero o no desactives 1105.',
+    });
+    expect(out.updates).toEqual([]);
+    const parent = row({ code: '1105', name: 'Cuenta 1105', is_active: 'No' });
+    const child = row({ code: '110505', name: 'Caja general', is_active: 'No' });
+    const both = plan([parent, child], BASE);
+    expect(both.updates.map((u) => [u.code, u.set])).toEqual([
+      ['1105', { is_active: false }],
+      ['110505', { is_active: false }],
+    ]);
+  });
+
+  it('renombrar una cuenta mapeada avisa como la edición manual (mapping_notice) y la renombra', () => {
+    const r = row({ code: '110505', name: 'Caja principal' });
+    const out = plan([r], BASE.map((x) => (x.code === '110505' ? { ...x, mapped: ['Caja general', 'Caja general'] } : x)));
+    expect(out.updates).toEqual([expect.objectContaining({ code: '110505', set: { name: 'Caja principal' } })]);
+    expect(out.rows.get(r.id)?.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'mapping_notice',
+        severity: 'warning',
+        message: '110505 está en Mapeo de cuentas (Caja general): esos conceptos seguirán usando esta cuenta con el nombre nuevo.',
+      }),
+    );
+  });
+
+  it('«Recibe movimientos» del archivo distinto en una cuenta existente sin subcuentas → aviso y no se cambia', () => {
+    const r = row({ code: '110505', name: 'Caja general', accepts_entries: 'No' });
+    const out = plan([r], BASE);
+    expect(out.updates).toEqual([]);
+    expect(out.rows.get(r.id)).toMatchObject({ action: 'skip' });
+    expect(out.rows.get(r.id)?.issues).toContainEqual(
+      expect.objectContaining({
+        code: 'accepts_entries_kept',
+        message: 'Se mantiene «Recibe movimientos» en 110505: en Vendix solo las cuentas sin subcuentas reciben movimientos.',
+      }),
+    );
+    // Con subcuentas en el archivo, «No recibe» es justo lo que pasa: sin aviso.
+    const parent = row({ code: '110505', name: 'Caja general', accepts_entries: 'No' });
+    const child = row({ code: '11050501', name: 'Caja menor' });
+    const grouped = plan([parent, child], BASE);
+    expect(grouped.rows.get(parent.id)?.issues.map((i) => i.code)).not.toContain('accepts_entries_kept');
+  });
+
+  it('plan heredado de la organización sin plan propio → error explicado en cada fila, sin tarjeta de siembra', () => {
+    const r = row({ code: '11050501', name: 'Caja menor' });
+    const out = planChartImport({
+      table_id: '10',
+      rows: [r],
+      outside: [],
+      plan: new Map(),
+      empty_plan: true,
+      inherited_plan: true,
+      decisions: { puc_seed: 'seed' },
+    });
+    expect(out.cards).toEqual([]);
+    expect(out.creates).toEqual([]);
+    expect(out.rows.get(r.id)).toMatchObject({ action: 'error' });
+    expect(out.rows.get(r.id)?.issues[0]).toMatchObject({
+      code: 'inherited_plan',
+      message:
+        'Tu organización usa un plan de cuentas heredado (sin contabilidad asignada): el importador todavía no puede completarlo, así que no se carga ninguna cuenta.',
+    });
+  });
+});
+
 describe('ChartOfAccountsImportTarget · P2002 → IMPORT_TABLE_CODE_CONFLICT y un reintento', () => {
   const p2002 = () =>
     new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
@@ -399,10 +497,11 @@ describe('ChartOfAccountsImportTarget · P2002 → IMPORT_TABLE_CODE_CONFLICT y 
 describe('ChartOfAccountsImportTarget · siembra opcional solo con el seeder', () => {
   const build = (count: number, entity: number | null = 25) => {
     const seeder = { seed: jest.fn().mockResolvedValue({ accounts_processed: 412 }) };
-    const prisma = { withoutScope: () => ({ chart_of_accounts: { count: jest.fn().mockResolvedValue(count) } }) };
+    const countFn = jest.fn().mockResolvedValue(count);
+    const prisma = { withoutScope: () => ({ chart_of_accounts: { count: countFn } }) };
     const fiscal = { findFiscalAccountingEntityId: jest.fn().mockResolvedValue(entity) };
     const target = new ChartOfAccountsImportTarget(prisma as never, {} as never, fiscal as never, {} as never, seeder as never);
-    return { target, seeder };
+    return { target, seeder, countFn };
   };
   const snap = { organization_id: 1, store_id: 70 };
 
@@ -410,6 +509,15 @@ describe('ChartOfAccountsImportTarget · siembra opcional solo con el seeder', (
     const { target, seeder } = build(0);
     await expect(target.seedChartIfDecided(snap, { puc_seed: 'seed' })).resolves.toEqual({ seeded: true, accounts_processed: 412 });
     expect(seeder.seed).toHaveBeenCalledWith({ organization_id: 1, store_id: 70 });
+  });
+
+  it('el plan heredado de la organización (sin entidad) cuenta como plan existente: no siembra', async () => {
+    const { target, seeder, countFn } = build(3);
+    await expect(target.seedChartIfDecided(snap, { puc_seed: 'seed' })).resolves.toEqual({ seeded: false, accounts_processed: 0 });
+    expect(countFn).toHaveBeenCalledWith({
+      where: { organization_id: 1, OR: [{ accounting_entity_id: 25 }, { accounting_entity_id: null }] },
+    });
+    expect(seeder.seed).not.toHaveBeenCalled();
   });
 
   it('sin decisión, «No cargar» o con plan existente no siembra', async () => {
@@ -837,6 +945,14 @@ describeTwoStores('ChartOfAccountsImportTarget · Postgres (writer y sonda reale
       const outcomes = await w.target.revert(await recordItems(w, second, again), [], await revertCtx(w, second));
       expect(outcomes.map((o) => o.status)).toEqual(['reverted', 'reverted', 'reverted', 'reverted']);
       for (const code of ['22', '2205', '220505', '22050501']) expect(await account(w, code)).toMatchObject({ is_active: false });
+
+      // Third load after the second undo: still an importer undo, no card.
+      await markReverted(w, outcomes);
+      const third = await h.createRun(w.store);
+      expect(await asStore(w, () => w.target.decisionCards(rowsOf(third), { table_id: String(third.table_id) }))).toEqual([]);
+      const thirdLoad = await w.target.applyPage(rowsOf(third), ctxOf(w, third));
+      expect(thirdLoad[0]).toMatchObject({ status: 'updated', before: { is_active: false }, after: { is_active: true } });
+      for (const code of ['22', '2205', '220505', '22050501']) expect(await account(w, code)).toMatchObject({ is_active: true });
     });
   });
 
