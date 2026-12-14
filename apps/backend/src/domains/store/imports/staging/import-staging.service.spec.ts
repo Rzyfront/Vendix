@@ -505,6 +505,8 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       return stored?.assigned?.date?.value ?? null;
     };
     const original = products.validateRows.getMockImplementation()!;
+    // Only a handler that reads the header (`headerCoveredFields`) revalidates.
+    (products as any).headerCoveredFields = () => ['expense_date'];
     products.validateRows.mockClear();
     products.validateRows.mockImplementation(async (rows: any[]) =>
       rows.map((row) => {
@@ -528,8 +530,23 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
         ['valid', 'create'],
       ]);
     } finally {
+      delete (products as any).headerCoveredFields;
       products.validateRows.mockImplementation(original);
     }
+  });
+
+  it('asignar «Datos del documento» a una tabla de un destino que no lee el encabezado NO revalida la tabla (u3-15)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+    w.db.rows('import_tables', { id: tableId })[0].document_header = [
+      { key: 'total', label: 'Total', value: '12000', row_ref: '1:p1:1', page: 1, extracted_by: 'ai' },
+    ];
+    const before = rowsOf(w, tableId).map((row: any) => [row.status, row.action]);
+    products.validateRows.mockClear();
+    const r = fresh(w, run).revision;
+    await asUser(AUTHOR, () => w.staging.setHeader(run.public_id, tableId, { revision: r, fields: { date: { value: '07/12/2026' } } }));
+    expect(products.validateRows).not.toHaveBeenCalled();
+    expect(rowsOf(w, tableId).map((row: any) => [row.status, row.action])).toEqual(before);
   });
 
   it('matar el worker a mitad de 10.000 filas y reintentar → 10.000 filas, una tabla por table_key, sin «SKU repetidos»', async () => {

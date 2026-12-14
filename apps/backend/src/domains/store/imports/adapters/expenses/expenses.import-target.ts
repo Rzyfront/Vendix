@@ -92,7 +92,10 @@ export const EXPENSE_TRACKED_COLUMNS = [
 const MAX_AMOUNT = 9_999_999_999.99; // Decimal(12, 2)
 const MAX_QUANTITY = 99_999_999.99; // Decimal(10, 2)
 const MAX_DESCRIPTION = 500;
-/** Lines of one expense; a receipt longer than this is not one expense. */
+/**
+ * Lines of one expense written from a sheet row (JSON or array cell). A
+ * receipt read as a document is capped lower, at `MAX_DOCUMENT_LINES`.
+ */
 export const MAX_EXPENSE_LINES = 200;
 /**
  * Lines of one document (receipt): at most one apply page, so the row that
@@ -114,7 +117,7 @@ export const EXPENSE_IMPORT_FIELDS: readonly FieldSpec[] = [
       'fecha recibo', 'fecha del recibo', 'fecha de compra', 'fecha de pago', 'date',
     ],
     examples: ['2026-12-01'],
-    description: 'Día del gasto (aaaa-mm-dd).',
+    description: 'Día del gasto (aaaa-mm-dd o dd/mm/aaaa).',
   },
   {
     key: 'amount',
@@ -232,7 +235,12 @@ function number(value: unknown): number | null | 'invalid' {
   return parsed === null || !Number.isFinite(parsed) ? 'invalid' : parsed;
 }
 
-const twoDecimals = (n: number): boolean => Math.abs(Math.round(n * 100) - n * 100) < 1e-6;
+/**
+ * At most two decimals. Compared on the rounded value, not on `n * 100`: the
+ * float product of a large amount with cents (4.500.000.000,15) is off by
+ * more than any fixed epsilon, and a fixed epsilon rejected it.
+ */
+const twoDecimals = (n: number): boolean => Math.round(n * 100) / 100 === n;
 const cents = (n: number): number => Math.round(n * 100);
 
 /** Accent- and case-insensitive key of a category name. */
@@ -740,11 +748,15 @@ export class ExpensesImportTarget implements ImportTargetHandler {
 
   private parse(data: Record<string, unknown>): { parsed?: ParsedRow; issues: ImportRowIssue[] } {
     const issues: ImportRowIssue[] = [];
-    const expenseDate = dateOnly(data.expense_date);
+    // ISO, or day/month/year as a person types it in Revisar or «Escribir a
+    // mano» (`raw.edits` keeps the text; only file columns are normalized).
+    const expenseDate =
+      dateOnly(data.expense_date) ??
+      (typeof data.expense_date === 'string' ? documentDate(data.expense_date) : null);
     if (!text(data.expense_date) && !(data.expense_date instanceof Date)) {
       issues.push(issue('expense_date', 'required', 'La fecha es obligatoria'));
     } else if (!expenseDate) {
-      issues.push(issue('expense_date', 'invalid', 'La fecha no es válida; usa aaaa-mm-dd'));
+      issues.push(issue('expense_date', 'invalid', 'La fecha no es válida; usa aaaa-mm-dd o dd/mm/aaaa'));
     }
     const amount = number(data.amount);
     if (amount === null) {
@@ -1116,7 +1128,12 @@ export class ExpensesImportTarget implements ImportTargetHandler {
     if (all.some((row) => row.status === 'error' && row.action !== 'skip')) {
       return failAll('document_lines_invalid', 'El documento tiene líneas con errores; corrígelas o exclúyelas en Revisar');
     }
-    const loadable = all.filter((row) => row.status === 'valid' || row.status === 'warning');
+    // Fail closed on money: a line that was never validated (`pending`) is
+    // neither an error nor a line; loading without it would drop it silently.
+    if (all.some((row) => row.status !== 'valid' && row.status !== 'warning')) {
+      return failAll('document_lines_unvalidated', 'El documento tiene líneas sin validar; vuelve a validar la tabla en Revisar');
+    }
+    const loadable = all;
     const fold = foldExpenseDocument(header, loadable, this.documentCategory(header, loadable, catalog));
     if (!fold.dto || fold.head_row_id === null) {
       const first = [...fold.issues.values()].flat().find((i) => i.severity === 'error');

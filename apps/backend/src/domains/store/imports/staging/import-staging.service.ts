@@ -567,8 +567,13 @@ export class ImportStagingService {
         data: { document_header: json({ detected, assigned }) },
       });
       // A handler that folds the document (header + lines) validates its rows
-      // with the header: a date or total assigned here must reach them.
-      await this.validation.revalidateTable(bumped, tableId);
+      // with the header: a date or total assigned here must reach them. Only
+      // those handlers (`headerCoveredFields`): for the rest the header is
+      // data, not a rule, and a large table is not revalidated for nothing.
+      const target = table.target_key;
+      if (target && isImportTargetKey(target) && this.registry.get(target)?.headerCoveredFields) {
+        await this.validation.revalidateTable(bumped, tableId);
+      }
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
     });

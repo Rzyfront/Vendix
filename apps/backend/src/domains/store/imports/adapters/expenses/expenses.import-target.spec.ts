@@ -159,6 +159,21 @@ describe('ExpensesImportTarget · row rules', () => {
     expect(v.issues).toEqual([expect.objectContaining({ field: 'expense_date', code: 'invalid' })]);
   });
 
+  it('a large total with cents (4.500.000.000,15 and 99.999.999,99) is accepted: no float false rejection', async () => {
+    for (const amount of [4_500_000_000.15, 99_999_999.99, 9_999_999_999.99, '4500000000.15']) {
+      const v = await validate({ expense_date: '2026-12-01', amount });
+      expect(v).toMatchObject({ status: 'valid', issues: [] });
+    }
+  });
+
+  it('a list date typed d/m/a in Revisar («05/12/2026») is valid; «31/02/2026» is rejected with both formats in the message', async () => {
+    expect(await validate({ expense_date: '05/12/2026', amount: 1000 })).toMatchObject({ status: 'valid', issues: [] });
+    const bad = await validate({ expense_date: '31/02/2026', amount: 1000 });
+    expect(bad.issues).toEqual([
+      expect.objectContaining({ field: 'expense_date', code: 'invalid', message: 'La fecha no es válida; usa aaaa-mm-dd o dd/mm/aaaa' }),
+    ]);
+  });
+
   it('existing category (accents and case ignored) → create, valid', async () => {
     const v = await validate({ expense_date: '2026-12-01', amount: 185000, category: 'servicios PUBLICOS' });
     expect(v).toMatchObject({ status: 'valid', action: 'create', issues: [] });
@@ -440,10 +455,10 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
 });
 
 describe('ExpensesImportTarget · D20: an Excel of 20 expenses is recognized without any AI call', () => {
-  it('the rule level (R) picks `expenses` and maps every column; the classifier and the AI quota are never touched', async () => {
+  const aiFreeCascade = () => {
     const registry = new ImportTargetRegistry();
     registry.register(new ExpensesImportTarget({} as never, {} as never, {} as never));
-    const cascade = new ImportCascadeService(
+    return new ImportCascadeService(
       new RegistryCascadeTargetCatalog(registry),
       forbidden('classifier (AI)'),
       forbidden('AI quota'),
@@ -452,6 +467,55 @@ describe('ExpensesImportTarget · D20: an Excel of 20 expenses is recognized wit
       // u3-15 integrated: the parent removes `expenses` from the deferred list.
       {},
     );
+  };
+  const classifyRows = async (rows: string[][], extra: { context_hint?: 'expenses'; ai_disabled?: boolean } = {}) => {
+    const [table] = new TableNormalizer({ today: '2026-12-13' }).normalize({ table_key: 's1', locator: 's1', rows });
+    const result = await aiFreeCascade().classify({
+      run_id: 7,
+      run_public_id: 'run7',
+      revision: 1,
+      attempt: 1,
+      store_id: 11,
+      organization_id: 5,
+      user_id: 2,
+      ...extra,
+      tables: [{ table_id: 's1', source_id: 1, table_key: 's1', locator: 's1', format: 'sheet', table }],
+    });
+    return result.tables.find((x) => x.table_id === 's1')!;
+  };
+
+  it('an Excel with «Fecha | Categoría | Descripción | Valor» (no «gasto» word) is decided by R too, without AI', async () => {
+    const rows = [
+      ['Fecha', 'Categoría', 'Descripción', 'Valor'],
+      ...Array.from({ length: 20 }, (_, i) => [`2026-11-${String(i + 1).padStart(2, '0')}`, 'Arriendo', `Gasto ${i + 1}`, String(1000 * (i + 1))]),
+    ];
+    const t = await classifyRows(rows);
+    expect(t.target).toMatchObject({ key: 'expenses', decided_by: 'rule' });
+    expect(t.column_map.map((c) => c.field)).toEqual(['expense_date', 'category', 'description', 'amount']);
+  });
+
+  // BLOQUEO (u2-02 / u4-02, reported in u3-15-result.md): R reads the line
+  // table of a photographed receipt as `products` (rule signature of a
+  // product list), even with the «Gastos» hint, and the reader's
+  // `document_kind: 'expense_receipt'` reaches no level once `expenses` leaves
+  // IMPORT_DEFERRED_KINDS. Until the reader's kind travels as the table's
+  // target (or R honours it), the person moves the table to «Gastos» in
+  // Revisar (D20) and this adapter loads it as ONE expense (acceptance D10
+  // below). This test pins today's routing so the fix flips it on purpose.
+  it('KNOWN GAP · the line table of a receipt («Descripción | Cant. | Valor», no date) is routed by R to `products`, with or without the «Gastos» hint, and never calls AI', async () => {
+    const rows = [
+      ['Descripción', 'Cant.', 'Valor'],
+      ['Almuerzo', '1', '25000'],
+      ['Gaseosa', '2', '8000'],
+    ];
+    for (const extra of [{ context_hint: 'expenses' as const, ai_disabled: true }, { ai_disabled: true }]) {
+      const t = await classifyRows(rows, extra);
+      expect(t.target).toMatchObject({ key: 'products', decided_by: 'rule' });
+    }
+  });
+
+  it('the rule level (R) picks `expenses` and maps every column; the classifier and the AI quota are never touched', async () => {
+    const cascade = aiFreeCascade();
     const rows = [
       ['Fecha', 'Tipo de gasto', 'Valor', 'Concepto'],
       ...Array.from({ length: 20 }, (_, i) => [
@@ -874,6 +938,26 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
       const results = await w.as(() => w.target.applyPage([rows[0]], applyCtx(w)));
       expect(results).toEqual([
         expect.objectContaining({ status: 'error', error: expect.objectContaining({ code: 'document_lines_invalid' }) }),
+      ]);
+      expect(await count(h, Prisma.sql`SELECT count(*) AS n FROM expenses WHERE store_id = ${w.store.store_id}`)).toBe(0);
+    });
+  });
+
+  it('a receipt with a line never validated (`pending`) writes nothing: fails closed, the line is not dropped silently', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const rows = await stageReceipt(
+        w,
+        [{ key: 'Fecha', value: '2026-12-05' }, { key: 'Total', value: '20000' }],
+        [{ description: 'A', amount: 10000 }, { description: 'B', amount: 10000 }],
+      );
+      const scope = { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' as const };
+      await persistValidations(w, await w.as(() => w.target.validateRows(rows, scope)));
+      await h.tx.import_staging_rows.update({ where: { id: BigInt(rows[1].id) }, data: { status: 'pending' } });
+      const results = await w.as(() => w.target.applyPage(rows, applyCtx(w)));
+      expect(results.map((r) => [r.status, r.error?.code])).toEqual([
+        ['error', 'document_lines_unvalidated'],
+        ['error', 'document_lines_unvalidated'],
       ]);
       expect(await count(h, Prisma.sql`SELECT count(*) AS n FROM expenses WHERE store_id = ${w.store.store_id}`)).toBe(0);
     });

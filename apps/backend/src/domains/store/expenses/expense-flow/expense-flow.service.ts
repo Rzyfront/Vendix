@@ -305,7 +305,10 @@ export class ExpenseFlowService {
       );
     }
 
-    this.logger.log(`Expense #${id} cancelled by user #${context.user_id}`);
+    // The import undo may run without a user in the context (engine-set store).
+    this.logger.log(
+      `Expense #${id} cancelled ${context.user_id ? `by user #${context.user_id}` : 'by the system (no user in context)'}`,
+    );
 
     return tx.expenses.findFirstOrThrow({
       where: { id, store_id: storeId },
