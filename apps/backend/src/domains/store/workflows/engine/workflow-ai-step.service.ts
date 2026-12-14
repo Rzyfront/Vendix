@@ -16,6 +16,7 @@ import {
   maxToolCalls,
   offeredCapabilityTools,
   toolResultForAi,
+  AI_TOOL_DATA_MAX_CHARS,
 } from './capabilities/capability-tools';
 import {
   AiToolCallOutcome,
@@ -104,10 +105,11 @@ export const AI_TOOLS_NOTE =
 /** H1 (review r1): told to the AI when earlier calls of this entry are replayed. */
 export const AI_TOOLS_RESUME_NOTE =
   'Las llamadas a herramientas de arriba ya se hicieron en un intento anterior de este mismo paso, ' +
-  'con el resultado que muestran: no las repitas; continúa desde ahí.';
+  'con el resultado que muestran: no las repitas; continúa desde ahí. ' +
+  'Las búsquedas y consultas no se repiten aquí: si necesitas sus datos, vuelve a pedirlas.';
 
 /** What the AI reads as the result of one tool call (moved to capability-tools, QUI-1215). */
-export { toolResultForAi };
+export { toolResultForAi, AI_TOOL_DATA_MAX_CHARS };
 
 export const AI_STEP_PAUSED_REASON =
   'El paso de IA está en pausa: tu plan no incluye los flujos automatizados impulsados con IA. Mejora tu plan para reanudarlo.';

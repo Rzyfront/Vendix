@@ -1,4 +1,4 @@
-import { Module, OnModuleInit, Optional } from '@nestjs/common';
+import { Module, OnModuleInit, Optional, forwardRef } from '@nestjs/common';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createWorkflowsTools } from '../../../ai-engine/tools/domains/workflows.tools';
 import { createVexFlowDesignTools } from '../../../ai-engine/tools/domains/vex-flow-design.tools';
@@ -114,6 +114,13 @@ import { InvoicingModule } from '../invoicing/invoicing.module';
 import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.module';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { OrdersModule } from '../orders/orders.module';
+import { QuotationsModule } from '../quotations/quotations.module';
+import { ProductsModule } from '../products/products.module';
+import { StockLevelsModule } from '../inventory/stock-levels/stock-levels.module';
+import { WorkflowRecordsActions } from './engine/actions/records.actions';
+import { WorkflowCrmActions } from './engine/actions/crm.actions';
+import { WorkflowWebhookSendActions } from './engine/actions/webhook-send.actions';
+import { PaymentLinksModule } from '../payment-links/payment-links.module';
 import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 import { DocumentEmailMimeService } from '../../received-documents/services/document-email-mime.service';
 import { WorkflowInboundController } from './inbound/workflow-inbound.controller';
@@ -187,6 +194,12 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     InvoiceDeliveryModule,
     OrderFlowModule,
     OrdersModule,
+    // QUI-1225 (F3): quotation and payment link nodes.
+    QuotationsModule,
+    // QUI-1225 (F3): search records and stock nodes.
+    ProductsModule,
+    StockLevelsModule,
+    forwardRef(() => PaymentLinksModule),
     // QUI-1225: «Cobrar cartera» node and AI tool.
     AccountsReceivableModule,
     // QUI-1131/QUI-1132: nodos «Enviar correo/WhatsApp con plantilla» (TemplateDispatchService).
@@ -319,6 +332,9 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowWhatsappAgentReadActions,
     WorkflowAgentStepService,
     WorkflowSalesActions,
+    WorkflowRecordsActions,
+    WorkflowCrmActions,
+    WorkflowWebhookSendActions,
     WorkflowConnectorsService,
     ApprovalGateProcessor,
     WorkflowLinksService,

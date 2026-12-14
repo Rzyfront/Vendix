@@ -1088,7 +1088,20 @@ export interface WorkflowActionSpec {
    * never a node action), e.g. the read tools of «Responder con IA».
    */
   node?: boolean;
+  /**
+   * QUI-1225 (F3): the action's `output` may save what it produced into
+   * declared fields, with the paths of this kind (WORKFLOW_ACTION_OUTPUT_PATHS).
+   */
+  output?: WorkflowActionOutputKind;
 }
+
+/**
+ * QUI-1225 (F3): what an action can hand to declared fields. `http`: the
+ * response (P3.2). `records`: a search (`count`, `ids`, `items` as JSON text,
+ * `first.<column>` of the first row). `stock`: units of a product.
+ * `payment_link`: the link created (`url`, `id`).
+ */
+export type WorkflowActionOutputKind = "http" | "records" | "stock" | "payment_link";
 
 export type WorkflowActionIdempotency = "replay_safe" | "at_most_once";
 
@@ -1637,6 +1650,328 @@ export const WORKFLOW_ACTION_CATALOG = {
       assignee: { label: "Responsable", type: "assignee" },
     },
   },
+  // ---- QUI-1225 (F3): search records. One capability per entity, so each one
+  // carries the read permission of its own module (node and AI tool alike).
+  // Read only: the rows go to the AI as the tool result and, through
+  // `output`, to declared fields; nothing is written. Own collections
+  // (ODD S5) are out of this stage: decision noted for Rafael (review r1 H5).
+  // `customer.find` returns contact data of any customer of the store: a
+  // conversation agent (QUI-1215) must decide whether to offer it to a
+  // customer-facing chat or limit its columns (review r1 H9). ----
+  "vendix.customer.find": {
+    label: "Buscar clientes",
+    module: "Clientes",
+    permission: "store:customers:read",
+    idempotency: "replay_safe",
+    category: "crm",
+    description:
+      "Busca clientes por nombre, documento, correo o teléfono y devuelve sus datos para los pasos siguientes.",
+    icon: "search",
+    kind: "read",
+    output: "records",
+    inputs: {
+      search: inText("Buscar (nombre, documento, correo o teléfono)"),
+      tag_id: inId("Con la etiqueta", false),
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
+    },
+  },
+  "vendix.product.find": {
+    label: "Buscar productos",
+    module: "Ventas",
+    permission: "store:products:read",
+    idempotency: "replay_safe",
+    category: "sales",
+    description:
+      "Busca productos o servicios activos por nombre, SKU o código de barras y devuelve precio y stock.",
+    icon: "search",
+    kind: "read",
+    output: "records",
+    inputs: {
+      search: inText("Buscar (nombre, SKU o código)"),
+      category_id: inId("Categoría", false),
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
+    },
+  },
+  "vendix.order.find": {
+    label: "Buscar ventas",
+    module: "Ventas",
+    permission: "store:orders:read",
+    idempotency: "replay_safe",
+    category: "sales",
+    description:
+      "Busca ventas por número, cliente, estado o fechas y devuelve su total y estado de pago.",
+    icon: "search",
+    kind: "read",
+    scope: "conversation_customer",
+    output: "records",
+    inputs: {
+      search: inText("Buscar (número de venta)"),
+      customer_id: inId("Cliente", false),
+      status: {
+        label: "Estado",
+        type: "enum",
+        values: [
+          "draft",
+          "created",
+          "pending_payment",
+          "processing",
+          "shipped",
+          "delivered",
+          "pending_delivery",
+          "finished",
+          "cancelled",
+          "refunded",
+        ],
+      },
+      date_from: { label: "Desde", type: "date" },
+      date_to: { label: "Hasta", type: "date" },
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
+    },
+  },
+  "vendix.supplier.find": {
+    label: "Buscar proveedores",
+    module: "Proveedores",
+    permission: "store:inventory:suppliers:read",
+    idempotency: "replay_safe",
+    category: "purchasing",
+    description: "Busca proveedores por nombre, NIT, correo o teléfono.",
+    icon: "search",
+    kind: "read",
+    output: "records",
+    inputs: {
+      search: inText("Buscar (nombre, NIT, correo o teléfono)"),
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
+    },
+  },
+  /**
+   * QUI-1225 (F3): units of a product, as the stock screen reads them.
+   * There is no "reserve stock" capability on purpose (review r1 H2): a
+   * reservation always belongs to a document (`reservation_type_enum`: order,
+   * transfer, adjustment, layaway, dispatch_note) and no screen reserves units
+   * by themselves; "Vender" and the quotation already hold the units. Decision
+   * noted for Rafael.
+   */
+  "vendix.inventory.get_stock": {
+    label: "Consultar stock",
+    module: "Inventario",
+    permission: "store:inventory:stock_levels:read",
+    idempotency: "replay_safe",
+    category: "inventory",
+    description:
+      "Consulta las unidades disponibles, en bodega y reservadas de un producto, en total o en una bodega.",
+    icon: "package-search",
+    kind: "read",
+    output: "stock",
+    inputs: {
+      product_id: inId("Producto"),
+      product_variant_id: inId("Variante", false),
+      location_id: inId("Bodega", false),
+    },
+  },
+  // ---- QUI-1225 (F3): CRM ----
+  "vendix.customer.add_note": {
+    label: "Registrar nota o actividad",
+    module: "Clientes",
+    permission: "store:customers:update",
+    idempotency: "at_most_once",
+    category: "crm",
+    description:
+      "Registra una nota, llamada, reunión o visita en la línea de tiempo de un cliente.",
+    icon: "notebook-pen",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      customer_id: inId("Cliente"),
+      body: inText("Nota", true),
+      kind: {
+        label: "Tipo",
+        type: "enum",
+        values: ["note", "call", "meeting", "visit", "other"],
+      },
+    },
+  },
+  "vendix.customer.assign_owner": {
+    label: "Asignar responsable del cliente",
+    module: "Clientes",
+    permission: "store:customers:update",
+    idempotency: "replay_safe",
+    category: "crm",
+    description: "Asigna la persona del equipo que atiende a un cliente.",
+    icon: "user-check",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      customer_id: inId("Cliente"),
+      owner_user_id: inId("Responsable (usuario)"),
+    },
+  },
+  "vendix.crm_opportunity.create": {
+    label: "Crear oportunidad",
+    module: "CRM",
+    permission: "store:crm_pipeline:manage",
+    idempotency: "at_most_once",
+    category: "crm",
+    description:
+      "Crea una oportunidad de venta para un cliente en el embudo del CRM, con valor y fecha esperada.",
+    icon: "target",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      customer_id: inId("Cliente"),
+      title: inText("Título", true),
+      amount: inMoney("Valor", false),
+      pipeline_id: inId("Embudo", false),
+      stage_id: inId("Etapa", false),
+      owner_user_id: inId("Responsable (usuario)", false),
+      expected_close_date: { label: "Cierre esperado", type: "date" },
+    },
+  },
+  "vendix.crm_opportunity.move": {
+    label: "Mover oportunidad de etapa",
+    module: "CRM",
+    permission: "store:crm_pipeline:manage",
+    idempotency: "at_most_once",
+    category: "crm",
+    description:
+      "Mueve una oportunidad a otra etapa de su embudo (ganada, perdida con motivo, etc.).",
+    icon: "move-right",
+    kind: "write",
+    inputs: {
+      opportunity_id: inId("Oportunidad"),
+      stage_id: inId("Etapa destino"),
+      lost_reason: inText("Motivo (si la etapa es de perdida)"),
+    },
+  },
+  "vendix.segment.add_member": {
+    label: "Agregar cliente a segmento",
+    module: "CRM",
+    permission: "store:crm_segments:manage",
+    idempotency: "replay_safe",
+    category: "crm",
+    description: "Agrega un cliente a un segmento del CRM (si ya está, no cambia nada).",
+    icon: "users",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      segment_id: inId("Segmento"),
+      customer_id: inId("Cliente"),
+    },
+  },
+  // ---- QUI-1225 (F3): sales ----
+  /** One-line quotation, built like «Vender» (shelf price when none is given). */
+  "vendix.quotation.create": {
+    label: "Crear cotización",
+    module: "Ventas",
+    permission: "store:quotations:create",
+    idempotency: "at_most_once",
+    category: "sales",
+    description:
+      "Crea una cotización de un producto con su cantidad para un cliente, con el precio de la tienda o uno indicado.",
+    icon: "file-text",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      product_id: inId("Producto"),
+      quantity: { label: "Cantidad", type: "int", required: true, min: 1 },
+      product_variant_id: inId("Variante", false),
+      unit_price: inMoney("Precio unitario (vacío: el de la tienda)", false),
+      customer_id: inId("Cliente", false),
+      valid_until: { label: "Válida hasta", type: "date" },
+      notes: inText("Notas"),
+    },
+  },
+  /** `record_id` is the sale created from the accepted quotation. */
+  "vendix.quotation.convert_to_order": {
+    label: "Convertir cotización en venta",
+    module: "Ventas",
+    permission: "store:quotations:convert",
+    idempotency: "at_most_once",
+    category: "sales",
+    description: "Convierte una cotización aceptada en una venta.",
+    icon: "file-output",
+    kind: "write",
+    inputs: { quotation_id: inId("Cotización") },
+  },
+  "vendix.order.apply_coupon": {
+    label: "Aplicar cupón a una venta",
+    module: "Ventas",
+    permission: "store:orders:update",
+    idempotency: "at_most_once",
+    category: "sales",
+    description: "Aplica un código de cupón a una venta que aún no está pagada.",
+    icon: "ticket-percent",
+    kind: "write",
+    inputs: {
+      order_id: inId("Venta"),
+      coupon_code: inText("Código del cupón", true),
+    },
+  },
+  /**
+   * Wompi link of the store (needs its Wompi payment method configured). The
+   * `output` hands `url` and `id` to fields, e.g. to send it by WhatsApp.
+   */
+  "vendix.payment_link.create": {
+    label: "Generar link de pago",
+    module: "Ventas",
+    permission: "store:payments:process",
+    idempotency: "at_most_once",
+    category: "sales",
+    description:
+      "Genera un link de pago de Wompi por un valor, opcionalmente atado a una venta (con venta: por defecto su saldo pendiente y nunca más que él), para enviarlo al cliente.",
+    icon: "link",
+    kind: "write",
+    output: "payment_link",
+    inputs: {
+      name: inText("Concepto", true),
+      amount: inMoney("Valor (vacío: lo escribe el cliente)", false),
+      description: inText("Descripción"),
+      order_id: inId("Venta", false),
+      expires_at: { label: "Vence el", type: "date" },
+    },
+  },
+  // ---- QUI-1225 (F3): bookings ----
+  "vendix.booking.cancel": {
+    label: "Cancelar reserva",
+    module: "Reservas",
+    permission: "store:reservations:update",
+    idempotency: "at_most_once",
+    category: "bookings",
+    description:
+      "Cancela una reserva; si tenía anticipo, decide si se devuelve, queda como saldo a favor o se retiene.",
+    icon: "calendar-x",
+    kind: "write",
+    inputs: {
+      booking_id: inId("Reserva"),
+      leftover_action: {
+        label: "Anticipo pagado",
+        type: "enum",
+        values: ["credit", "retain", "refund"],
+      },
+      refund_method: {
+        label: "Devolver por",
+        type: "enum",
+        values: ["cash", "bank_transfer", "card", "wompi"],
+      },
+    },
+  },
+  "vendix.booking.reschedule": {
+    label: "Reprogramar reserva",
+    module: "Reservas",
+    permission: "store:reservations:update",
+    idempotency: "at_most_once",
+    category: "bookings",
+    description:
+      "Mueve una reserva pendiente o confirmada a otra fecha y hora disponibles. Si la tienda exige aprobar los cambios de horario, deja una solicitud pendiente y la reserva no se mueve.",
+    icon: "calendar-clock",
+    kind: "write",
+    inputs: {
+      booking_id: inId("Reserva"),
+      date: { label: "Nueva fecha", type: "date", required: true },
+      start_time: inText("Hora de inicio (HH:mm)", true),
+      end_time: inText("Hora de fin (HH:mm)", true),
+      provider_id: inId("Profesional", false),
+    },
+  },
   // ---- P3: external systems (connectors, see WORKFLOW_CONNECTOR_CATALOG) ----
   /**
    * P3.2: generic HTTP call. `url`, `headers` (one "Name: value" per line) and
@@ -1655,6 +1990,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     icon: "globe",
     kind: "write",
     ai: { enabled: false },
+    output: "http",
     inputs: {
       method: {
         label: "Método",
@@ -1671,6 +2007,35 @@ export const WORKFLOW_ACTION_CATALOG = {
         min: 1,
         max: 30,
       },
+      // QUI-1225 (F4): API key credential of the store (name). The engine adds
+      // it where the credential says (header, Bearer or query) and only
+      // toward its allowed host; its value never appears in the flow.
+      credential: inText("Credencial (API key guardada)"),
+    },
+  },
+  /**
+   * QUI-1225 (F4, Rafael P1 A): signed outbound webhook. POSTs a JSON body to
+   * `url` with the same HMAC signature as the store's webhooks
+   * (`X-Vendix-Signature`, key = the secret named in `signing_secret`), so the
+   * receiver can verify it comes from the store. Empty `body`: the request's
+   * fields. Same URL policy as the HTTP node (no private addresses).
+   */
+  "vendix.webhook.send": {
+    label: "Enviar webhook",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "integrations",
+    description:
+      "Envía los datos de la solicitud a otro sistema por POST, firmado para que pueda verificar que viene de tu tienda.",
+    icon: "send",
+    kind: "write",
+    ai: { enabled: false },
+    inputs: {
+      url: inText("URL de destino", true),
+      signing_secret: inText("Secreto de firma (nombre guardado)", true),
+      event: inText("Nombre del evento (por defecto workflow.webhook)"),
+      body: inText("Cuerpo JSON (vacío: los campos de la solicitud)"),
     },
   },
   /** P3.3: outbound email with the store's layout; `body` is the template. */
@@ -1716,6 +2081,8 @@ export const WORKFLOW_ACTION_CATALOG = {
       customer_id: inId("Cliente (para los datos)", false),
       order_id: inId("Venta (para los datos)", false),
       booking_id: inId("Reserva (para los datos)", false),
+      // QUI-1225 (F3): the PDF of this invoice of the store goes attached.
+      attach_invoice_id: inId("Factura a adjuntar (PDF)", false),
     },
   },
   /**
@@ -2194,7 +2561,74 @@ export const WORKFLOW_SECRET_INPUTS: Partial<
   Record<WorkflowVendixActionName, readonly string[]>
 > = {
   "vendix.http.request": ["url", "headers", "body"],
+  "vendix.webhook.send": ["url", "body"],
 };
+
+/**
+ * QUI-1225 (F3): response paths per output kind (`http` keeps P3.2). A
+ * `records` row column is lower snake case.
+ */
+export const WORKFLOW_ACTION_OUTPUT_PATHS: Record<WorkflowActionOutputKind, RegExp> = {
+  http: WORKFLOW_HTTP_OUTPUT_PATH,
+  records: /^(count|ids|items|first\.[a-z][a-z0-9_]{0,59})$/,
+  stock: /^(available|on_hand|reserved)$/,
+  payment_link: /^(url|id)$/,
+};
+
+/** Output kind of an action, or null when it saves nothing into fields. */
+export function workflowActionOutputKind(name: string): WorkflowActionOutputKind | null {
+  if (!Object.prototype.hasOwnProperty.call(WORKFLOW_ACTION_CATALOG, name)) return null;
+  return (WORKFLOW_ACTION_CATALOG[name as WorkflowVendixActionName] as WorkflowActionSpec).output ?? null;
+}
+
+/**
+ * QUI-1225 (F4, Rafael 24A): kinds of a stored store credential. `secret` is
+ * the P3.2 value used as `{{secrets.NAME}}`; `api_key` is also placed by the
+ * engine itself (header, Bearer or query) and only toward `allowed_host`.
+ */
+export const WORKFLOW_SECRET_KINDS = ["secret", "api_key"] as const;
+export type WorkflowSecretKind = (typeof WORKFLOW_SECRET_KINDS)[number];
+
+export const WORKFLOW_API_KEY_PLACEMENTS = ["header", "bearer", "query"] as const;
+export type WorkflowApiKeyPlacement = (typeof WORKFLOW_API_KEY_PLACEMENTS)[number];
+
+/** `meta` of an `api_key` credential (never the value). */
+export interface WorkflowApiKeyMeta {
+  placement: WorkflowApiKeyPlacement;
+  /** Header name (`header`) or query parameter (`query`); `bearer` uses Authorization. */
+  param_name?: string;
+  /** Host the key may be sent to (exact, or a subdomain of it). */
+  allowed_host: string;
+}
+
+/** Header or query parameter name of an API key. */
+export const WORKFLOW_API_KEY_PARAM_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** Allowed host of an API key: a public DNS name (no scheme, port or path). */
+export const WORKFLOW_ALLOWED_HOST_PATTERN =
+  /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** Shortest API key accepted: shorter values could not be masked reliably. */
+export const WORKFLOW_API_KEY_MIN_LENGTH = 8;
+
+/**
+ * Shared domains where anyone gets a subdomain (public suffixes and hosting
+ * platforms): as allowed host, the "or a subdomain" rule would send the key
+ * to any tenant of them. Not exhaustive; the editor also explains the rule.
+ */
+export const WORKFLOW_SHARED_HOST_SUFFIXES: readonly string[] = [
+  "com.co", "net.co", "org.co", "edu.co", "gov.co", "co.uk", "com.mx", "com.ar",
+  "com.br", "com.pe", "com.ec", "com.ve", "github.io", "gitlab.io", "pages.dev",
+  "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "web.app",
+  "firebaseapp.com", "appspot.com", "azurewebsites.net", "cloudfront.net",
+  "amazonaws.com", "onrender.com", "fly.dev", "ngrok.io", "ngrok-free.app",
+  "blogspot.com", "wordpress.com", "glitch.me", "repl.co",
+];
+
+/** True when `host` is one of the shared domains (only an exact match). */
+export function isSharedHostSuffix(host: string): boolean {
+  return WORKFLOW_SHARED_HOST_SUFFIXES.includes(host.trim().toLowerCase());
+}
 
 /** How a connector reaches the outside (what its connection page shows). */
 export type WorkflowConnectionKind =
@@ -2227,6 +2661,14 @@ export const WORKFLOW_CONNECTOR_CATALOG = {
       "Consulta o envía datos a cualquier servicio con una URL pública, con secretos guardados por tienda.",
     connection: "secrets",
     actions: ["vendix.http.request"],
+    triggers: [],
+  },
+  outbound_webhook: {
+    label: "Webhook de salida",
+    description:
+      "Avisa a otro sistema con un POST firmado (HMAC) cuando el flujo llega a este paso.",
+    connection: "secrets",
+    actions: ["vendix.webhook.send"],
     triggers: [],
   },
   inbound_webhook: {

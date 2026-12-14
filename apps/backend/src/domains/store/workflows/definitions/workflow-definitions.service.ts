@@ -938,17 +938,22 @@ export class WorkflowDefinitionsService {
     });
     const withMembers = new Set<number>(members.map((m: any) => m.work_group_id));
     // P3.2: `{{secrets.NAME}}` must name a secret of this store (names only).
-    const secrets = await db.workflow_secrets.findMany({
+    // QUI-1225 (F4): API keys go only through the `credential` input, which
+    // the validator checks against `apiKeyNames` (review r1 H6).
+    const credentials = (await db.workflow_secrets.findMany({
       where: { store_id: storeId },
-      select: { name: true },
-    });
+      select: { name: true, kind: true },
+    })) as Array<{ name: string; kind: string | null }>;
+    const secrets = credentials.filter((s) => s.kind !== 'api_key');
+    const apiKeys = credentials.filter((s) => s.kind === 'api_key');
     // P3.6: custom collections of the store (archived ones no longer validate).
     const collections = await db.workflow_collections.findMany({
       where: { store_id: storeId, is_archived: false },
       select: { key: true, fields: true },
     });
     return {
-      secretNames: secrets.map((s: { name: string }) => s.name),
+      secretNames: secrets.map((s) => s.name),
+      apiKeyNames: apiKeys.map((s) => s.name),
       collections: Object.fromEntries(
         collections.map((c: { key: string; fields: unknown }) => [
           c.key,

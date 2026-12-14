@@ -15,6 +15,8 @@ import { CreateEmployeeDto } from '../../../payroll/employees/dto/create-employe
 import { UpdateEmployeeDto } from '../../../payroll/employees/dto/update-employee.dto';
 import { ReservationsService } from '../../../reservations/reservations.service';
 import { CreateBookingDto } from '../../../reservations/dto/create-booking.dto';
+import { CancelBookingDto } from '../../../reservations/dto/cancel-booking.dto';
+import { RescheduleBookingDto } from '../../../reservations/dto/reschedule-booking.dto';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
 import {
   WorkflowActionContext,
@@ -71,6 +73,8 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     'vendix.crm_task.create': (ctx) => this.createCrmTask(ctx),
     'vendix.booking.confirm': (ctx) => this.confirmBooking(ctx),
     'vendix.booking.create': (ctx) => this.createBooking(ctx),
+    'vendix.booking.cancel': (ctx) => this.cancelBooking(ctx),
+    'vendix.booking.reschedule': (ctx) => this.rescheduleBooking(ctx),
   };
 
   private async createCustomer(
@@ -247,6 +251,75 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     const bookingId = must(i.id('booking_id'), 'booking_id');
     await ctx.asPublisher(() => this.reservations.confirm(bookingId));
     return { record_id: bookingId };
+  }
+
+  /** The service settles any deposit and decides whether a leftover action is needed. */
+  private async cancelBooking(
+    ctx: WorkflowActionContext,
+  ): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.booking.cancel', ctx.map);
+    const bookingId = must(i.id('booking_id'), 'booking_id');
+    const dto = validated(
+      CancelBookingDto,
+      defined({
+        leftover_action: i.enum('leftover_action'),
+        refund_method: i.enum('refund_method'),
+      }),
+    );
+    await ctx.asPublisher(() =>
+      this.reservations.cancel(bookingId, dto, 'staff'),
+    );
+    return { record_id: bookingId };
+  }
+
+  /**
+   * Availability, status and past-day rules stay in the reservations service.
+   * When the store disabled direct rescheduling, the service only files a
+   * reschedule request and returns the booking unchanged: the result says so
+   * (`data.rescheduled: false`) instead of reading as moved. The request is
+   * detected, not guessed from the returned time (which matches when the
+   * same slot is asked, review r3 H2): that path refuses a second pending
+   * request, so a pending one that did not exist before was filed by this
+   * call; the direct path never files one.
+   */
+  private async rescheduleBooking(
+    ctx: WorkflowActionContext,
+  ): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.booking.reschedule', ctx.map);
+    const bookingId = must(i.id('booking_id'), 'booking_id');
+    const providerId = i.id('provider_id');
+    const dto = validated(RescheduleBookingDto, {
+      date: must(i.date('date'), 'date'),
+      start_time: must(i.text('start_time'), 'start_time'),
+      end_time: must(i.text('end_time'), 'end_time'),
+      ...(providerId !== undefined && { provider_id: providerId }),
+    });
+    const filed = await ctx.asPublisher(async () => {
+      const pendingBefore = await this.pendingRescheduleRequest(bookingId);
+      await this.reservations.reschedule(bookingId, dto);
+      return !pendingBefore && (await this.pendingRescheduleRequest(bookingId));
+    });
+    const moved = !filed;
+    return {
+      record_id: bookingId,
+      data: moved
+        ? { rescheduled: true }
+        : {
+            rescheduled: false,
+            pending_approval: true,
+            message:
+              'La tienda exige aprobar los cambios de horario: quedó una solicitud de reprogramación pendiente y la reserva no se movió.',
+          },
+    };
+  }
+
+  /** Whether the booking has a reschedule request awaiting approval. */
+  private async pendingRescheduleRequest(bookingId: number): Promise<boolean> {
+    const row = await this.prisma.booking_reschedule_requests.findFirst({
+      where: { booking_id: bookingId, status: 'pending' },
+      select: { id: true },
+    });
+    return row !== null;
   }
 
   private async createCrmTask(

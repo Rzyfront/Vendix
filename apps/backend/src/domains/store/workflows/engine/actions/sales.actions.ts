@@ -1,7 +1,18 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import {
+  resolveStoreTimezone,
+  zonedWallClockToUtc,
+} from '../../../../../common/utils/store-timezone.util';
 import { OrdersService } from '../../../orders/orders.service';
 import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
+import { ApplyOrderCouponDto } from '../../../orders/dto/apply-order-coupon.dto';
+import { QuotationsService } from '../../../quotations/quotations.service';
+import { CreateQuotationDto } from '../../../quotations/dto/create-quotation.dto';
+import { PaymentLinksService } from '../../../payment-links/payment-links.service';
+import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
+import { isStoreCustomer } from '../../../customers/crm/shared/crm-access';
+import { getUnpaidBalanceForFinish } from '../../../orders/order-flow/order-action-policy.util';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { RegisterArPaymentInput } from '../../../accounts-receivable/dto/register-ar-payment.dto';
 import {
@@ -43,17 +54,41 @@ type VariantRow = VariantLike & { name: string | null };
  * AI tools: «Vender» and «Cobrar cartera». Each one runs through the same
  * domain service as the screen, as the publisher of the flow.
  */
+/** Fields of a sale the canonical unpaid-balance rule reads. */
+type UnpaidBalanceOrder = Parameters<typeof getUnpaidBalanceForFinish>[0];
+
 @Injectable()
 export class WorkflowSalesActions implements WorkflowActionGroup {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly orders: OrdersService,
     private readonly receivables: AccountsReceivableService,
+    private readonly quotations: QuotationsService,
+    private readonly paymentLinks: PaymentLinksService,
   ) {}
+
+  /**
+   * The customer of a sale or quotation built by a flow (or by the AI, which
+   * gets ids from a conversation) must be a customer of THIS store: `users`
+   * is global and the orders/quotations services only check that the user
+   * exists. Same rule as the CRM (`isStoreCustomer`, store-scoped
+   * `store_users`) and the customer search of the flows. Runs inside
+   * `asPublisher`, so the scoped client is in the instance's store.
+   */
+  private async assertStoreCustomer(customerId: number | undefined, of: string): Promise<void> {
+    if (customerId === undefined) return;
+    if (!(await isStoreCustomer(this.prisma, customerId))) {
+      throw new WorkflowActionInputError(`El cliente ${of} no existe en esta tienda.`);
+    }
+  }
 
   readonly handlers: WorkflowActionHandlerMap = {
     'vendix.order.create': (ctx) => this.createOrder(ctx),
     'vendix.receivable.register_payment': (ctx) => this.registerReceivablePayment(ctx),
+    'vendix.quotation.create': (ctx) => this.createQuotation(ctx),
+    'vendix.quotation.convert_to_order': (ctx) => this.convertQuotation(ctx),
+    'vendix.order.apply_coupon': (ctx) => this.applyCoupon(ctx),
+    'vendix.payment_link.create': (ctx) => this.createPaymentLink(ctx),
   };
 
   /**
@@ -72,6 +107,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const notes = input.text('notes', 500);
 
     const created = await ctx.asPublisher(async () => {
+      await this.assertStoreCustomer(customerId, 'de la venta');
       const line = await this.productLine(productId, variantId);
       const unitPrice = declaredPrice ?? line.shelfPrice;
       const total = Math.round(quantity * unitPrice * 100) / 100;
@@ -107,6 +143,160 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       );
     });
     return { record_id: returnedId(created, 'Order service') };
+  }
+
+  /**
+   * One-line quotation built like the sale: shelf price of the product (or
+   * variant) unless a price is declared. The service computes totals and
+   * taxes and the quotation is born as a draft. `record_id` is the quotation.
+   */
+  private async createQuotation(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.quotation.create', ctx.map);
+    const productId = must(input.id('product_id'), 'product_id');
+    const quantity = must(input.int('quantity'), 'quantity');
+    const variantId = input.id('product_variant_id');
+    const declaredPrice = input.money('unit_price');
+    const customerId = input.id('customer_id');
+    const validUntil = input.date('valid_until');
+    const notes = input.text('notes', 500);
+
+    const created = await ctx.asPublisher(async () => {
+      await this.assertStoreCustomer(customerId, 'de la cotización');
+      const line = await this.productLine(productId, variantId);
+      const unitPrice = declaredPrice ?? line.shelfPrice;
+      const total = Math.round(quantity * unitPrice * 100) / 100;
+      const dto = validated(CreateQuotationDto, {
+        destination: 'sale',
+        ...(customerId !== undefined && { customer_id: customerId }),
+        ...(validUntil && { valid_until: validUntil }),
+        ...(notes && { notes }),
+        items: [
+          {
+            product_id: productId,
+            ...(variantId !== undefined && { product_variant_id: variantId }),
+            product_name: line.name,
+            quantity,
+            unit_price: unitPrice,
+            total_price: total,
+          },
+        ],
+      });
+      return this.quotations.create(dto);
+    });
+    return { record_id: returnedId(created, 'Quotation service') };
+  }
+
+  /**
+   * Converts an accepted quotation into a sale; the service refuses the rest
+   * (not accepted, no customer). `record_id` is the order created.
+   */
+  private async convertQuotation(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.quotation.convert_to_order', ctx.map);
+    const quotationId = must(input.id('quotation_id'), 'quotation_id');
+    const converted = await ctx.asPublisher(() => this.quotations.convertToOrder(quotationId));
+    const orderId = (converted as { converted_order_id?: unknown } | null)?.converted_order_id;
+    return { record_id: returnedId({ id: orderId }, 'Quotation conversion') };
+  }
+
+  /** The coupons service decides (unpaid order, valid code); an empty code is an input error. */
+  private async applyCoupon(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.order.apply_coupon', ctx.map);
+    const orderId = must(input.id('order_id'), 'order_id');
+    const couponCode = must(input.text('coupon_code', 50), 'coupon_code');
+    const dto = validated(ApplyOrderCouponDto, { coupon_code: couponCode });
+    await ctx.asPublisher(() => this.orders.applyOrderCoupon(orderId, dto));
+    return { record_id: orderId };
+  }
+
+  /** Last second of `day` (YYYY-MM-DD) in the store's time zone, as ISO UTC. */
+  private async endOfStoreDay(ctx: WorkflowActionContext, day: string): Promise<string> {
+    const tz = await ctx.asPublisher(() =>
+      resolveStoreTimezone(this.prisma, ctx.instance.store_id),
+    );
+    const [y, m, d] = day.split('-').map(Number);
+    return zonedWallClockToUtc(y, m, d, 23, 59, 59, 0, tz).toISOString();
+  }
+
+  /**
+   * Wompi payment link of the store, single use, without shipping. Without an
+   * amount the customer types it. When Wompi is not configured the service
+   * throws and its message is kept. `record_id` is the link. The
+   * service rejects a sale of another store (review r1 H3).
+   */
+  private async createPaymentLink(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.payment_link.create', ctx.map);
+    const name = must(input.text('name', 255), 'name');
+    const amount = input.money('amount');
+    const description = input.text('description');
+    const orderId = input.id('order_id');
+    const expiresAt = input.date('expires_at');
+    const expires = expiresAt ? await this.endOfStoreDay(ctx, expiresAt) : undefined;
+    const response = await ctx.asPublisher(async () => {
+      const charged = orderId === undefined ? amount : await this.orderCharge(orderId, amount);
+      const dto = validated(CreatePaymentLinkDto, {
+        name,
+        description: description ?? name,
+        single_use: true,
+        collect_shipping: false,
+        amount_in_cents: charged === undefined ? null : Math.round(charged * 100),
+        ...(orderId !== undefined && { order_id: orderId }),
+        ...(expires && { expires_at: expires }),
+      });
+      return this.paymentLinks.create(dto);
+    });
+    const link = ((response as { data?: unknown } | null)?.data ?? null) as {
+      id?: unknown;
+      checkout_url?: unknown;
+    } | null;
+    const id = returnedId(link, 'Payment link service');
+    const url = typeof link?.checkout_url === 'string' ? link.checkout_url : null;
+    const values: Record<string, unknown> = { id, url };
+    const fields: Record<string, unknown> = {};
+    for (const [field, path] of Object.entries(ctx.output ?? {})) {
+      if (values[path] !== undefined && values[path] !== null) fields[field] = values[path];
+    }
+    return { record_id: id, fields, data: { id, url } };
+  }
+
+  /**
+   * Amount of a link tied to a sale: what is still unpaid when the flow gives
+   * none, and never more than it, so a flow or the AI cannot tie a link of
+   * any value to the sale. `remaining_balance` alone is not the balance: POS
+   * and «Vender» sales are born with the schema default 0 while unpaid
+   * (review r3 H1), so the canonical rule `getUnpaidBalanceForFinish` decides
+   * (no settled payment → grand total). A credit sale is collected through
+   * CxC, which that rule skips, so its `remaining_balance` (the receivable)
+   * is charged. The service still checks the sale is of the store; here
+   * `orders` is scoped too, so a foreign sale is simply not found.
+   */
+  private async orderCharge(orderId: number, amount: number | undefined): Promise<number> {
+    const order = (await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        grand_total: true,
+        remaining_balance: true,
+        payment_form: true,
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
+      },
+    })) as UnpaidBalanceOrder | null;
+    if (!order) {
+      throw new WorkflowActionInputError('La venta del link de pago no existe en esta tienda.');
+    }
+    const unpaid =
+      order.payment_form === '2'
+        ? Number(order.remaining_balance ?? 0)
+        : getUnpaidBalanceForFinish(order);
+    const balance = Math.round(unpaid * 100) / 100;
+    if (!(balance > 0)) {
+      throw new WorkflowActionInputError(`La venta ${orderId} no tiene saldo pendiente por cobrar.`);
+    }
+    if (amount === undefined) return balance;
+    if (amount > balance) {
+      throw new WorkflowActionInputError(
+        `El valor del link (${amount}) supera el saldo pendiente de la venta ${orderId} (${balance}).`,
+      );
+    }
+    return amount;
   }
 
   /** Name and shelf price of the product (or its variant) in the store. */

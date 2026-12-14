@@ -3,6 +3,7 @@ import { ConnectorKey, ConnectorState } from '../interfaces/connectors.interface
 
 export const CONNECTOR_ICON: Record<ConnectorKey, string> = {
   http: 'globe',
+  outbound_webhook: 'send',
   inbound_webhook: 'webhook',
   email_out: 'mail',
   email_in: 'inbox',
@@ -25,6 +26,7 @@ export const CONNECTOR_STATE_VARIANT: Record<ConnectorState, BadgeVariant> = {
 /** Where the admin fixes what a connector is missing (only screens that exist). */
 export const CONNECTOR_FIX_LINK: Partial<Record<ConnectorKey, { route: string; label: string }>> = {
   http: { route: '/admin/workflows/integrations', label: 'Ir a Integraciones' },
+  outbound_webhook: { route: '/admin/workflows/integrations', label: 'Ir a Integraciones' },
   inbound_webhook: { route: '/admin/workflows', label: 'Abrir mis flujos' },
   email_in: { route: '/admin/workflows', label: 'Abrir mis flujos' },
   whatsapp: { route: '/admin/integrations/channels', label: 'Conectar WhatsApp' },

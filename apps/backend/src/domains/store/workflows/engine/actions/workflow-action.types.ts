@@ -43,9 +43,10 @@ export interface WorkflowActionResult {
    */
   fields?: Record<string, unknown>;
   /**
-   * QUI-1215: what a read capability found (`kind: "read"`), handed to the AI
-   * as the tool result. Plain JSON, small (the handler bounds it); never
-   * stored in the request history.
+   * QUI-1215 / QUI-1225 (F3): what a read capability found (search rows,
+   * stock, a payment link), handed to the AI as the tool result. Small and
+   * plain JSON (the handler bounds it); never stored in the timeline, and a
+   * node ignores it (it uses `fields`).
    */
   data?: unknown;
 }

@@ -165,6 +165,8 @@ export class WorkflowConnectorsService {
   private async status(key: WorkflowConnectorKey): Promise<ConnectorStatus> {
     switch (key) {
       case 'http':
+      // QUI-1225 (F4): the signed outbound webhook signs with a stored secret.
+      case 'outbound_webhook':
         return this.httpStatus();
       case 'inbound_webhook':
         return this.inboundWebhookStatus();

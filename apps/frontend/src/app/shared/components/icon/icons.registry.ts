@@ -379,6 +379,10 @@ import {
   Redo2,
   // QUI-1200 · contramarca en posición personalizada.
   Move,
+  // QUI-1225 · catálogo de nodos del editor de flujos.
+  Target,
+  MoveRight,
+  TicketPercent,
 } from 'lucide-angular';
 
 /**
@@ -845,6 +849,10 @@ export const ICON_REGISTRY: Record<string, LucideIconData> = {
   'bell-off': BellOff,
   // cuotas-ia-planes: «IA x10 Turbo» badge (R30).
   rocket: Rocket,
+  // QUI-1225 · catálogo de nodos del editor de flujos.
+  target: Target,
+  'move-right': MoveRight,
+  'ticket-percent': TicketPercent,
 } as const;
 
 export type IconName = keyof typeof ICON_REGISTRY;

@@ -18,6 +18,9 @@ import { WorkflowWhatsappAgentActions } from './actions/whatsapp-agent.actions';
 import { WorkflowWhatsappAgentReadActions } from './actions/whatsapp-agent-read.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
 import { WorkflowSalesActions } from './actions/sales.actions';
+import { WorkflowRecordsActions } from './actions/records.actions';
+import { WorkflowCrmActions } from './actions/crm.actions';
+import { WorkflowWebhookSendActions } from './actions/webhook-send.actions';
 import { WorkflowConnectorsActions } from './actions/connectors.actions';
 import { WorkflowHttpActions } from './actions/http.actions';
 
@@ -257,6 +260,9 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       { handlers: {} } as any,
       { handlers: {} } as any,
       { handlers: {} } as any,
+      { handlers: {} } as any,
+      { handlers: {} } as any,
+      { handlers: {} } as any,
     );
   });
   afterEach(() => jest.restoreAllMocks());
@@ -272,7 +278,10 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       new WorkflowConnectorsActions({} as any, {} as any, {} as any, {} as any, {} as any),
       new WorkflowDocumentSignActions({} as any, {} as any),
       new WorkflowDocumentsActions({} as any),
-      new WorkflowSalesActions({} as any, {} as any, {} as any),
+      new WorkflowSalesActions({} as any, {} as any, {} as any, {} as any, {} as any),
+      new WorkflowRecordsActions({} as any, {} as any, {} as any, {} as any, {} as any, {} as any),
+      new WorkflowCrmActions({} as any, {} as any, {} as any),
+      new WorkflowWebhookSendActions({} as any),
       new WorkflowWhatsappAgentActions({} as any, {} as any, {} as any, {} as any, {} as any),
       // QUI-1215 B: read tools of «Responder con IA».
       new WorkflowWhatsappAgentReadActions({} as any, {} as any),
@@ -406,7 +415,7 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
     expect(actionEvents('action_executed')).toHaveLength(1);
   });
 
-  it('P1.2 idempotency: the registry declares it; only field updates and tags may be replayed', () => {
+  it('P1.2 idempotency: the registry declares it; only field updates, tags, memberships and reads may be replayed', () => {
     const replaySafe = Object.entries(WORKFLOW_ACTION_CATALOG)
       .filter(([, spec]) => spec.idempotency === 'replay_safe')
       .map(([name]) => name)
@@ -415,20 +424,34 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       // QUI-1215 B: the read tools of «Responder con IA» change nothing.
       'vendix.catalog.search_products',
       'vendix.customer.add_tag',
+      'vendix.customer.assign_owner',
       'vendix.customer.balance',
       'vendix.customer.bookings_status',
+      'vendix.customer.find',
       'vendix.customer.orders_status',
       'vendix.customer.update',
       'vendix.employee.update',
+      'vendix.inventory.get_stock',
+      'vendix.order.find',
+      'vendix.product.find',
+      'vendix.segment.add_member',
+      'vendix.supplier.find',
       'vendix.supplier.update',
       // QUI-1215: ending the AI turn only sets the chat state again.
       'vendix.whatsapp.end_turn',
     ]);
+    // QUI-1225 (F3): every read is replay-safe and only reads are `kind: read`.
+    for (const [name, spec] of Object.entries(WORKFLOW_ACTION_CATALOG)) {
+      if ((spec as { kind?: string }).kind === 'read') expect([name, spec.idempotency]).toEqual([name, 'replay_safe']);
+    }
     for (const money of [
       'vendix.order.register_payment',
       'vendix.expense.create',
       'vendix.payable.register_payment',
       'vendix.purchase_order.register_payment',
+      'vendix.payment_link.create',
+      'vendix.order.apply_coupon',
+      'vendix.quotation.convert_to_order',
     ] as const) {
       expect(WORKFLOW_ACTION_CATALOG[money].idempotency).toBe('at_most_once');
     }

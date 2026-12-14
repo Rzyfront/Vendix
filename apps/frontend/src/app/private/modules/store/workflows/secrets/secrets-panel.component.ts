@@ -21,6 +21,7 @@ interface SecretView extends WorkflowSecretRow {
   token: string;
   description_text: string;
   used_text: string;
+  kind_text: string;
 }
 
 const dateText = (iso: string | null): string => (iso ? iso.slice(0, 10) : 'Nunca');
@@ -92,14 +93,16 @@ export class SecretsPanelComponent implements OnInit {
   readonly rows = computed<SecretView[]>(() =>
     this.secrets().map((row) => ({
       ...row,
-      token: `{{secrets.${row.name}}}`,
+      token: row.kind === 'api_key' ? 'Campo «Credencial»' : `{{secrets.${row.name}}}`,
       description_text: row.description ?? '',
+      kind_text: row.kind === 'api_key' ? `API key · ${row.meta?.allowed_host ?? ''}` : 'Secreto',
       used_text: `Último uso: ${dateText(row.last_used_at)}`,
     })),
   );
 
   readonly columns: TableColumn[] = [
     { key: 'name', label: 'Nombre', priority: 1 },
+    { key: 'kind_text', label: 'Tipo', priority: 2, width: '220px' },
     { key: 'token', label: 'Se usa como', priority: 2 },
     { key: 'description_text', label: 'Descripción', priority: 3 },
     { key: 'used_text', label: 'Uso', priority: 3, width: '170px' },
@@ -111,6 +114,7 @@ export class SecretsPanelComponent implements OnInit {
     avatarFallbackIcon: 'key-round',
     avatarShape: 'square',
     detailKeys: [
+      { key: 'kind_text', label: 'Tipo', icon: 'key-round' },
       { key: 'description_text', label: 'Descripción', icon: 'info' },
       { key: 'used_text', label: 'Uso', icon: 'clock' },
     ],

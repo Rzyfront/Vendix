@@ -212,16 +212,30 @@ export function toolCallKey(
   return `ai_tool:${instance.id}:${instance.stage_entry_seq}:${digest}`;
 }
 
+/** Longest tool data handed to the model (JSON characters). */
+export const AI_TOOL_DATA_MAX_CHARS = 8000;
+
+/**
+ * QUI-1225 (F3): tool data (rows of a search, stock) as the model reads it:
+ * whole when it fits, otherwise cut at the limit and marked as cut, so a
+ * large search never floods the conversation.
+ */
+function boundedToolData(data: unknown): unknown {
+  const text = JSON.stringify(data) ?? 'null';
+  if (text.length <= AI_TOOL_DATA_MAX_CHARS) return data;
+  return { truncated: true, partial_json: text.slice(0, AI_TOOL_DATA_MAX_CHARS) };
+}
+
 /** What the AI reads as the result of one tool call (never secrets). */
 export function toolResultForAi(outcome: AiToolCallOutcome): string {
   switch (outcome.status) {
     case 'done':
-      // QUI-1215: a read tool hands over what it found.
-      return JSON.stringify(
-        outcome.data !== undefined
-          ? { status: 'done', data: outcome.data }
-          : { status: 'done', record_id: outcome.record_id },
-      );
+      // QUI-1215 / QUI-1225 (F3): a read tool hands over what it found, bounded.
+      return JSON.stringify({
+        status: 'done',
+        record_id: outcome.record_id,
+        ...(outcome.data !== undefined && { data: boundedToolData(outcome.data) }),
+      });
     case 'pending_approval':
       return JSON.stringify({
         status: 'pending_approval',

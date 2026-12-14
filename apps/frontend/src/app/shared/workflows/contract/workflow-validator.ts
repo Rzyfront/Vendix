@@ -50,9 +50,11 @@ import {
   SYSTEM_STAGE_TYPES,
   WorkflowFieldType,
   WORKFLOW_EMAIL_TOKENS,
+  WORKFLOW_ACTION_OUTPUT_PATHS,
+  WorkflowActionOutputKind,
+  workflowActionOutputKind,
   WORKFLOW_WHATSAPP_HUMAN_SILENCE,
   WORKFLOW_WHATSAPP_LIMITS,
-  WORKFLOW_HTTP_OUTPUT_PATH,
   WORKFLOW_RECORD_TOKENS,
   WORKFLOW_SECRET_INPUTS,
   WORKFLOW_SECRET_NAME_PATTERN,
@@ -154,7 +156,21 @@ export interface WorkflowValidationContext {
    * passes it on publish.
    */
   secretNames?: readonly string[];
+  /**
+   * QUI-1225 (review r1 H6): names of the store's API key credentials.
+   * Undefined skips the check; the server passes it on publish.
+   */
+  apiKeyNames?: readonly string[];
 }
+
+/**
+ * QUI-1225 (review r1 H6): inputs that hold the plain NAME of a stored
+ * credential (not a `{{secrets.X}}` token) and the kind it must be.
+ */
+const NAMED_CREDENTIAL_INPUTS: Partial<Record<string, Record<string, "api_key" | "secret">>> = {
+  "vendix.http.request": { credential: "api_key" },
+  "vendix.webhook.send": { signing_secret: "secret" },
+};
 
 type Json = Record<string, unknown>;
 type FieldMap = Map<
@@ -2419,8 +2435,9 @@ function literalError(spec: WorkflowActionInputSpec, value: unknown): string | n
 
 /**
  * P3.2: `output` of the HTTP node maps response paths (`status`, `body`,
- * `body.<path>`, `headers.<name>`) to declared, non-file fields. Any other
- * action rejects it.
+ * `body.<path>`, `headers.<name>`) to declared, non-file fields. QUI-1225
+ * (F3): an action that declares an output kind (search, stock, payment link)
+ * maps its own paths the same way. Any other action rejects it.
  */
 function checkHttpOutput(
   a: Json,
@@ -2433,11 +2450,12 @@ function checkHttpOutput(
 ) {
   const output = a["output"];
   if (output === undefined) return;
-  if (name !== "vendix.http.request") {
+  const kind = workflowActionOutputKind(name);
+  if (!kind) {
     c.err(
       "HTTP_OUTPUT_INVALID",
       p,
-      `${L}: solo la llamada HTTP guarda su respuesta en campos.`,
+      `${L}: esta acción no guarda su resultado en campos (solo la llamada HTTP, las búsquedas, el stock y el link de pago).`,
       sk,
     );
     return;
@@ -2451,6 +2469,8 @@ function checkHttpOutput(
     );
     return;
   }
+  const paths = WORKFLOW_ACTION_OUTPUT_PATHS[kind];
+  const hint = OUTPUT_PATH_HINT[kind];
   for (const [field, path] of Object.entries(output)) {
     const f = fields.get(field);
     if (!f || f.type === "file" || f.type === "user" || f.type === "multiselect") {
@@ -2461,16 +2481,24 @@ function checkHttpOutput(
         sk,
       );
     }
-    if (!isStr(path) || !WORKFLOW_HTTP_OUTPUT_PATH.test(path)) {
+    if (!isStr(path) || !paths.test(path)) {
       c.err(
         "HTTP_OUTPUT_INVALID",
         `${p}.${field}`,
-        `${L}: "${String(path)}" no es una ruta de respuesta válida (status, body, body.a.b o headers.nombre).`,
+        `${L}: "${String(path)}" no es una ruta de respuesta válida (${hint}).`,
         sk,
       );
     }
   }
 }
+
+/** Paths of each output kind, as the error message names them. */
+const OUTPUT_PATH_HINT: Record<WorkflowActionOutputKind, string> = {
+  http: "status, body, body.a.b o headers.nombre",
+  records: "count, ids, items o first.columna",
+  stock: "available, on_hand o reserved",
+  payment_link: "url o id",
+};
 
 /**
  * `vendix.*` actions: `map` values are literals or tokens of the closed
@@ -2561,6 +2589,15 @@ function checkVendixAction(
         c.err("MAP_INVALID", vp, `${L}: el valor de "${key}" supera los 2000 caracteres.`, sk);
         continue;
       }
+      const credentialKind = NAMED_CREDENTIAL_INPUTS[name]?.[key];
+      // A credential is chosen by its literal name: never from instance data
+      // (a public form could pick another key), and so publishing checks its
+      // kind and `flowsUsing` sees it before it is deleted.
+      if (credentialKind && value.trim() !== "") {
+        checkNamedCredential(value.trim(), credentialKind, vp, L, sk, ctx, c);
+        if (credentialKind === "api_key") checkCredentialTransport(map, vp, L, sk, c);
+        continue;
+      }
       // The HTTP body is usually JSON: its braces are content, not tokens.
       if (!secretInputs.includes(key) && hasStrayBraces(value)) {
         c.err("TOKEN_UNKNOWN", vp, `${L}: el valor de "${key}" tiene llaves que no forman un token válido {{...}}.`, sk);
@@ -2603,6 +2640,73 @@ function checkVendixAction(
     if (problem) {
       c.err("MAP_INVALID", vp, `${L}: "${key}" ${problem}.`, sk);
     }
+  }
+}
+
+/**
+ * QUI-1225 (review r1 H6): a credential named by an input must exist in the
+ * store with the right kind, so a typo, or an API key used as the signing
+ * secret, fails on publish instead of on every run.
+ */
+function checkNamedCredential(
+  value: string,
+  kind: "api_key" | "secret",
+  vp: string,
+  L: string,
+  sk: string | undefined,
+  ctx: WorkflowValidationContext,
+  c: Collector,
+) {
+  if (value.includes("{{")) {
+    c.err(
+      "SECRET_UNKNOWN",
+      vp,
+      `${L}: la credencial se elige por su nombre; no admite tokens {{...}}.`,
+      sk,
+    );
+    return;
+  }
+  if (!WORKFLOW_SECRET_NAME_PATTERN.test(value)) {
+    c.err(
+      "SECRET_UNKNOWN",
+      vp,
+      `${L}: "${value}" no es un nombre de credencial válido (MAYÚSCULAS, números y "_").`,
+      sk,
+    );
+    return;
+  }
+  const names = kind === "api_key" ? ctx.apiKeyNames : ctx.secretNames;
+  if (names && !names.includes(value)) {
+    c.err(
+      "SECRET_UNKNOWN",
+      vp,
+      kind === "api_key"
+        ? `${L}: la credencial "${value}" no existe en la tienda o no es una API key.`
+        : `${L}: el secreto de firma "${value}" no existe en la tienda o es una API key.`,
+      sk,
+    );
+  }
+}
+
+/**
+ * An API key only travels over https (the runtime blocks it too): a literal
+ * `http://` URL with a credential fails at publish instead of at run time.
+ */
+function checkCredentialTransport(
+  map: Json,
+  vp: string,
+  L: string,
+  sk: string | undefined,
+  c: Collector,
+) {
+  const url = map["url"];
+  if (isStr(url) && /^\s*http:\/\//i.test(url)) {
+    c.err(
+      "MAP_INVALID",
+      vp,
+      `${L}: la credencial solo se envía por https; cambia la URL a https://.`,
+      sk,
+    );
   }
 }
 

@@ -178,8 +178,8 @@ describe('WorkflowDefinitionsService', () => {
         ];
         return d;
       };
-      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'CRM_TOKEN', value_enc: 'x' });
-      kit.db.insert('workflow_secrets', { store_id: 2, organization_id: 1, name: 'AJENO', value_enc: 'x' });
+      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'CRM_TOKEN', value_enc: 'x', kind: 'secret' });
+      kit.db.insert('workflow_secrets', { store_id: 2, organization_id: 1, name: 'AJENO', value_enc: 'x', kind: 'secret' });
       const ok = await svc.create({ name: 'Con secreto', key: 'con_secreto', definition: withSecret('CRM_TOKEN') });
       expect((await svc.validate(ok.id)).errors.map((e: any) => e.code)).not.toContain('SECRET_UNKNOWN');
       for (const missing of ['NOPE', 'AJENO']) {
@@ -188,6 +188,33 @@ describe('WorkflowDefinitionsService', () => {
         expect(r.valid).toBe(false);
         expect(r.errors.map((e: any) => e.code)).toContain('SECRET_UNKNOWN');
       }
+    });
+
+    it('review r1 H6: la credencial HTTP debe ser una API key y el secreto de firma un secreto de esta tienda', async () => {
+      const withAction = (action: Record<string, unknown>) => {
+        const d: any = purchaseDefinition();
+        d.stages[0].on_enter = [action];
+        return d;
+      };
+      const http = (credential: string) =>
+        withAction({ action: 'vendix.http.request', map: { method: 'GET', url: 'https://api.alegra.com/x', credential } });
+      const hook = (signing_secret: string) =>
+        withAction({ action: 'vendix.webhook.send', map: { url: 'https://hooks.example.com/x', signing_secret } });
+      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'ALEGRA_KEY', value_enc: 'x', kind: 'api_key', meta: { placement: 'bearer', allowed_host: 'api.alegra.com' } });
+      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'FIRMA', value_enc: 'x', kind: 'secret' });
+      kit.db.insert('workflow_secrets', { store_id: 2, organization_id: 1, name: 'AJENA_KEY', value_enc: 'x', kind: 'api_key', meta: { placement: 'bearer', allowed_host: 'x.com' } });
+      const codes = async (def: unknown, key: string) => {
+        const d = await svc.create({ name: key, key, definition: def as any });
+        return (await svc.validate(d.id)).errors.filter((e: any) => e.code === 'SECRET_UNKNOWN').map((e: any) => e.message);
+      };
+      expect(await codes(http('ALEGRA_KEY'), 'h_ok')).toEqual([]);
+      expect(await codes(hook('FIRMA'), 'w_ok')).toEqual([]);
+      // Typo, another store's key, a secret used as API key and an API key used to sign.
+      expect((await codes(http('ALEGRA_KEI'), 'h_typo'))[0]).toContain('no existe en la tienda o no es una API key');
+      expect(await codes(http('AJENA_KEY'), 'h_ajena')).toHaveLength(1);
+      expect(await codes(http('FIRMA'), 'h_secreto')).toHaveLength(1);
+      expect((await codes(hook('ALEGRA_KEY'), 'w_apikey'))[0]).toContain('es una API key');
+      expect((await codes(hook('firma'), 'w_minus'))[0]).toContain('no es un nombre de credencial válido');
     });
 
     it('usa roles, grupos con miembros disponibles y usuarios de la tienda', async () => {
