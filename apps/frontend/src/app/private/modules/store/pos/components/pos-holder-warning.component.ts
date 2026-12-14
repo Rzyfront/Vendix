@@ -96,6 +96,12 @@ export class PosHolderWarningComponent {
   /** Customer assigned to the sale, or null. */
   readonly customerId = input<number | null>(null);
   /**
+   * QUI-1255 — timestamp/revisión del cliente en el carrito: cuando el mismo
+   * cliente se edita inline desde el checkout, re-ejecuta `holderCheck` para
+   * despejar el aviso si ya quedó completo para facturar.
+   */
+  readonly revision = input<number>(0);
+  /**
    * cod-auto-invoicing S4 — renders in the flow (no floating card) so the
    * checkout payment step can offer «Seguir como Consumidor final» in place.
    */
@@ -128,6 +134,8 @@ export class PosHolderWarningComponent {
     effect(() => {
       const id = this.customerId();
       const live = this.live();
+      // QUI-1255 — track revision so editing the same customer re-runs holderCheck.
+      this.revision();
       untracked(() => {
         if (id == null) {
           // Sale without customer (or a new sale): start clean.

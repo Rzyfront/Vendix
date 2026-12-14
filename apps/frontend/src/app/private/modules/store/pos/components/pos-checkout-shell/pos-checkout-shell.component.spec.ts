@@ -310,6 +310,13 @@ class CustomerSelectorStub {
   }
 }
 
+@Component({ selector: 'app-pos-customer-quick-edit', standalone: true, template: `<div data-testid="customer-quick-edit-stub"></div>` })
+class CustomerQuickEditStub {
+  readonly customer = input<PosCustomer | null>(null);
+  readonly saved = output<PosCustomer>();
+  readonly cancelled = output<void>();
+}
+
 @Component({ selector: 'app-address-form-fields', standalone: true, template: `` })
 class AddressStub {
   readonly initialAddress = input<unknown>(null);
@@ -369,6 +376,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
   let settingsMock: { pos: () => any; checkout: () => null };
   let posSettings: WritableSignal<any>;
   let restaurantMode: WritableSignal<boolean>;
+  let authPermissions: WritableSignal<string[]>;
+  let authRoles: WritableSignal<string[]>;
   /** Store industries seen by the industry helper of the menu (QUI-1001). */
   let industryAllowsScheduled: WritableSignal<boolean>;
   /** QUI-576 — certificado de retención del cliente (el real inyecta HttpClient). */
@@ -484,6 +493,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       hasOpenTableSession: () => false,
     };
     posSettings = signal(null);
+    authPermissions = signal<string[]>([]);
+    authRoles = signal<string[]>([]);
     settingsMock = { pos: () => posSettings(), checkout: () => null };
     industryAllowsScheduled = signal(true);
     scheduledMock = {
@@ -516,7 +527,13 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         { provide: PosShippingService, useValue: { getShippingMethods: () => of(shippingMethodsMock) } },
         {
           provide: AuthFacade,
-          useValue: { activeFiscalAreas: signal([]), isHospitality: signal(false), isRestaurant: signal(true), userPermissions: signal([]) },
+          useValue: {
+            activeFiscalAreas: signal([]),
+            isHospitality: signal(false),
+            isRestaurant: signal(true),
+            userPermissions: authPermissions,
+            userRoles: authRoles,
+          },
         },
         { provide: StoreSettingsFacade, useValue: settingsMock },
         { provide: PosCartService, useValue: {} },
@@ -553,6 +570,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
           PaymentStub,
           ShippingStub,
           CustomerSelectorStub,
+          CustomerQuickEditStub,
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
@@ -1418,7 +1436,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       );
       expect(summaries).toEqual(['Para llevar', 'Consumidor final']);
       const edits = [...fixture.nativeElement.querySelectorAll('.cs--done .cs-edit')] as HTMLButtonElement[];
-      expect(edits.map((b) => b.textContent?.trim())).toEqual(['Editar', 'Editar']);
+      expect(edits.map((b) => b.textContent?.trim())).toEqual(['Editar', 'Cambiar']);
     });
 
     it('«Editar» reabre la sección y las siguientes quedan como filas tenues', () => {
@@ -1624,6 +1642,137 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
       ) as HTMLInputElement;
       expect(input).not.toBeNull();
       expect(input.value).toBe('Mesa 5');
+    });
+
+    describe('QUI-1255 — fila Cliente hecha con «Cambiar» y «Editar»', () => {
+      const camila: PosCustomer = {
+        id: 7,
+        email: 'camila@test.co',
+        first_name: 'Camila',
+        last_name: 'Torres',
+        phone: '3001112233',
+        document_type: 'CC',
+        document_number: '52123456',
+        created_at: new Date('2026-01-01'),
+        updated_at: new Date('2026-12-01T10:00:00Z'),
+      };
+
+      const clienteButtons = (): HTMLButtonElement[] => [
+        ...(fixture.nativeElement.querySelectorAll(
+          'section.cs--done[data-section="cliente"] .cs-edit',
+        ) as NodeListOf<HTMLButtonElement>),
+      ];
+
+      it('cliente registrado con permiso store:customers:update muestra «Cambiar» y «Editar» (Pedido conserva «Editar»)', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+
+        expect(sectionState('cliente')).toBe('cs--done');
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual([
+          'Cambiar',
+          'Editar',
+        ]);
+        const pedidoBtn = fixture.nativeElement.querySelector(
+          'section.cs--done[data-section="entrega"] .cs-edit',
+        ) as HTMLButtonElement;
+        expect(pedidoBtn.textContent?.trim()).toBe('Editar');
+      });
+
+      it('sin permiso store:customers:update (p. ej. cajero) oculta «Editar» y deja solo «Cambiar»', () => {
+        authPermissions.set([]);
+        authRoles.set(['cashier']);
+        open({ customer: camila });
+
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual(['Cambiar']);
+        expect(
+          fixture.nativeElement.querySelector('[data-testid="cliente-quick-edit-btn"]'),
+        ).toBeNull();
+      });
+
+      it('venta anónima, Alias y registro compartido 222222222222 ocultan «Editar» incluso con permiso', () => {
+        authPermissions.set(['store:customers:update']);
+
+        // Anónima
+        open({ customer: null });
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual(['Cambiar']);
+
+        // Alias
+        posSettings.set({ ...quickSettings, allow_alias_sales: true });
+        component.saleMode.set('alias');
+        component.customerAlias.set('Mesa 5');
+        fixture.detectChanges();
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual(['Cambiar']);
+
+        // Registro compartido DIAN 222222222222
+        open({ customer: { ...camila, id: 999, document_number: '222222222222' } });
+        expect(clienteButtons().map((b) => b.textContent?.trim())).toEqual(['Cambiar']);
+      });
+
+      it('«Editar» abre el formulario inline sin cambiar de paso; al guardar emite customerUpdated y refresca el resumen', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        const updatedSpy = jasmine.createSpy('customerUpdated');
+        const selectedSpy = jasmine.createSpy('customerSelected');
+        component.customerUpdated.subscribe(updatedSpy);
+        component.customerSelected.subscribe(selectedSpy);
+
+        (
+          fixture.nativeElement.querySelector(
+            '[data-testid="cliente-quick-edit-btn"]',
+          ) as HTMLButtonElement
+        ).click();
+        fixture.detectChanges();
+
+        expect(component.customerQuickEditOpen()).toBeTrue();
+        expect(component.currentStepKey()).toBe('cobro');
+        expect(
+          fixture.nativeElement.querySelector('[data-testid="customer-quick-edit-stub"]'),
+        ).not.toBeNull();
+
+        const quickEditStub = fixture.debugElement.query(
+          By.directive(CustomerQuickEditStub),
+        ).componentInstance as CustomerQuickEditStub;
+        const edited: PosCustomer = {
+          ...camila,
+          phone: '3009998877',
+          updated_at: new Date('2026-12-14T18:00:00Z'),
+        };
+        quickEditStub.saved.emit(edited);
+        fixture.componentRef.setInput(
+          'cartState',
+          checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer: edited }),
+        );
+        fixture.detectChanges();
+
+        expect(component.customerQuickEditOpen()).toBeFalse();
+        expect(component.currentStepKey()).toBe('cobro');
+        expect(updatedSpy).toHaveBeenCalledWith(edited);
+        expect(selectedSpy).not.toHaveBeenCalled();
+        const meta = fixture.nativeElement.querySelector(
+          '[data-testid="cliente-done-meta"]',
+        ) as HTMLElement | null;
+        expect(meta?.textContent).toContain('3009998877');
+      });
+
+      it('Escape cierra la edición rápida inline sin cerrar el checkout ni avanzar pasos', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+
+        const closedSpy = jasmine.createSpy('closed');
+        component.closed.subscribe(closedSpy);
+
+        const quickEditEl = fixture.nativeElement.querySelector(
+          'app-pos-customer-quick-edit',
+        ) as HTMLElement;
+        quickEditEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        fixture.detectChanges();
+
+        expect(component.customerQuickEditOpen()).toBeFalse();
+        expect(closedSpy).not.toHaveBeenCalled();
+        expect(component.currentStepKey()).toBe('cobro');
+      });
     });
 
     it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {
@@ -4206,6 +4355,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
   class HolderWarningStub {
     readonly inline = input(false);
     readonly customerId = input<number | null>(null);
+    readonly revision = input<number>(0);
   }
 
   const areas = signal<string[]>([]);
@@ -4301,6 +4451,7 @@ describe('PosCheckoutShellComponent — aviso de plan en el cobro (F4)', () => {
           PaymentStub,
           ShippingStub,
           CustomerSelectorStub,
+          CustomerQuickEditStub,
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,
@@ -4486,6 +4637,7 @@ describe('PosCheckoutShellComponent — venta rápida con el Cobro real (R7/R8)'
           PosPaymentStepComponent,
           ShippingStub,
           CustomerSelectorStub,
+          CustomerQuickEditStub,
           AddressStub,
           ScheduledOrderPickerStub,
           WithholdingCertificateNoticeStub,

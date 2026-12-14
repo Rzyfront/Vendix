@@ -39,6 +39,8 @@ import {
 } from '../../utils/pos-checkout-keys.util';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
+import { PosCustomerQuickEditComponent } from '../pos-customer-quick-edit/pos-customer-quick-edit.component';
+import { isSharedFinalConsumerCustomer } from '../../utils/customer-quick-edit.util';
 import {
   PosEntregaStepComponent,
   EntregaChoice,
@@ -147,6 +149,7 @@ export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'read
     IconComponent,
     CurrencyPipe,
     PosCustomerSelectorComponent,
+    PosCustomerQuickEditComponent,
     PosEntregaStepComponent,
     PosPaymentStepComponent,
     PosShippingStepComponent,
@@ -209,6 +212,11 @@ export class PosCheckoutShellComponent {
   readonly shippingCompleted = output<any>();
   readonly requestCustomer = output<void>();
   readonly customerSelected = output<PosCustomer>();
+  /**
+   * QUI-1255 — el cajero guardó «Editar» sobre el cliente en curso: actualiza el
+   * cliente del carrito sin reiniciar el checkout ni cambiar el paso actual.
+   */
+  readonly customerUpdated = output<PosCustomer>();
   /** CP-pos-customer-stale (F-006) — el cajero quitó el cliente: el padre debe desvincular el carro. */
   readonly customerCleared = output<void>();
   readonly tableSessionOpened = output<OpenTableSessionResult>();
@@ -477,6 +485,59 @@ export class PosCheckoutShellComponent {
     const roles = this.authFacade.userRoles?.() ?? [];
     return permissions.includes('store:pos:shipping_price_override') ||
       roles.includes('super_admin') || roles.includes('SUPER_ADMIN');
+  });
+
+  /**
+   * QUI-1255 — permiso real del endpoint `PATCH /store/customers/:id/quick-edit`.
+   * Sin `store:customers:update` (p. ej. cajero), «Editar» se oculta y solo
+   * queda «Cambiar».
+   */
+  readonly canEditCustomers = computed<boolean>(() => {
+    const permissions = this.authFacade.userPermissions?.() ?? [];
+    const roles = this.authFacade.userRoles?.() ?? [];
+    return permissions.includes('store:customers:update') ||
+      roles.includes('super_admin') || roles.includes('SUPER_ADMIN');
+  });
+
+  /**
+   * QUI-1255 — «Editar» en la fila Cliente hecha solo aplica a un cliente
+   * registrado editable: se oculta en venta anónima, en Alias, en el registro
+   * compartido «Consumidor final» (222222222222) y si falta `store:customers:update`.
+   */
+  readonly canQuickEditCurrentCustomer = computed<boolean>(() => {
+    if (this.isAnonymousSale() || this.saleMode() === 'alias') return false;
+    const customer = this.cartState()?.customer;
+    if (!customer?.id) return false;
+    if (isSharedFinalConsumerCustomer(customer)) return false;
+    return this.canEditCustomers();
+  });
+
+  /** QUI-1255 — formulario inline «Editar datos del cliente» abierto en la fila Cliente. */
+  readonly customerQuickEditOpen = signal(false);
+
+  /**
+   * QUI-1255 — detalle compacto en la fila Cliente hecha (documento, teléfono,
+   * correo) para que cualquier cambio guardado se vea al instante en la venta.
+   */
+  readonly clienteRowMeta = computed<string>(() => {
+    if (this.isAnonymousSale() || this.saleMode() === 'alias') return '';
+    const c = this.cartState()?.customer;
+    if (!c) return '';
+    const doc = c.document_number
+      ? `${c.document_type || 'Doc'} ${c.document_number}`
+      : '';
+    const phone = c.phone?.trim() ?? '';
+    const email = c.email?.trim() ?? '';
+    return [doc, phone, email].filter(Boolean).join(' · ');
+  });
+
+  /**
+   * QUI-1255 — sello de revisión del cliente actual (ms de `updated_at`) para
+   * re-validar `app-pos-holder-warning` cuando se edita el mismo cliente.
+   */
+  readonly cartCustomerRevision = computed<number>(() => {
+    const updatedAt = this.cartState()?.customer?.updated_at;
+    return updatedAt ? new Date(updatedAt).getTime() || 0 : 0;
   });
 
   /** Texto del envío bajo la línea del cliente y en el Resumen. */
@@ -1513,10 +1574,27 @@ export class PosCheckoutShellComponent {
 
   /** «Editar» on a collapsed row: reopen it; completing it collapses it again. */
   editSection(index: number): void {
+    this.customerQuickEditOpen.set(false);
     this.goToStep(index);
     if (this.stepKeys()[index] === 'cobro') this.cobroExpanded.set(true);
     if (this.stepKeys()[index] === 'cliente') this.openClienteForEdit();
     this.focusActiveStepSoon();
+  }
+
+  /** QUI-1255 — abre la edición inline sin cambiar el paso activo ni perder el carrito. */
+  openCustomerQuickEdit(): void {
+    if (!this.canQuickEditCurrentCustomer() || this.footerProcessing()) return;
+    this.customerQuickEditOpen.set(true);
+  }
+
+  closeCustomerQuickEdit(): void {
+    this.customerQuickEditOpen.set(false);
+  }
+
+  /** QUI-1255 — el cliente se guardó en DB: refresca la venta en curso y contrae la edición. */
+  onCustomerQuickEdited(customer: PosCustomer): void {
+    this.customerQuickEditOpen.set(false);
+    this.customerUpdated.emit(customer);
   }
 
   /**
@@ -2258,6 +2336,7 @@ export class PosCheckoutShellComponent {
     this.entregaTouched.set(false);
     this.entregaPicked.set(false);
     this.clientePicked.set(false);
+    this.customerQuickEditOpen.set(false);
     this.deliveryIdentityPending.set(false);
     this.pendingDeliveryCustomerId.set(null);
     this.userOverrideAnonymous.set(null);
@@ -3125,6 +3204,16 @@ export class PosCheckoutShellComponent {
       this.trapTabToVisible(event);
       return;
     }
+    // QUI-1255 — con la edición rápida abierta, Escape la cierra y el resto de
+    // teclas (Enter/flechas) se quedan dentro del formulario sin avanzar ni cobrar.
+    if (this.customerQuickEditOpen()) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        this.closeCustomerQuickEdit();
+      }
+      return;
+    }
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
     if (event.repeat && event.key === 'Enter' && tag !== 'TEXTAREA') {
@@ -3572,6 +3661,7 @@ export class PosCheckoutShellComponent {
 
   /** Cliente elegido/creado en el selector inline. */
   selectCustomer(customer: PosCustomer): void {
+    this.customerQuickEditOpen.set(false);
     this.clientePicked.set(true);
     this.userOverrideAnonymous.set(false);
     this.saleMode.set('customer');
@@ -3598,6 +3688,7 @@ export class PosCheckoutShellComponent {
 
   /** "Quitar cliente / venta anónima" desde el selector inline. */
   onCustomerCleared(): void {
+    this.customerQuickEditOpen.set(false);
     this.customerPickerOpen.set(false);
     this.toggleAnonymousSale(true);
     this.customerCleared.emit();

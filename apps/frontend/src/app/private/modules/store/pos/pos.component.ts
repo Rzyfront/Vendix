@@ -618,6 +618,7 @@ export function resolvePosPaymentCustomerName(
         (shippingCompleted)="onShippingCompleted($event)"
         (requestCustomer)="onOpenCustomerModal()"
         (customerSelected)="onPaymentCustomerSelected($event)"
+        (customerUpdated)="onPaymentCustomerUpdated($event)"
         (customerCleared)="onClearCustomer()"
         (tableSessionOpened)="onPaymentTableSessionOpened($event)"
         (draftSaved)="onCreateOrderConfirmed($event)"
@@ -2028,6 +2029,17 @@ export class PosComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe(() => {
         this.toastService.success('Cliente asignado correctamente');
+      });
+  }
+
+  /** QUI-1255 — edición rápida del cliente desde el checkout: refresca la venta sin perder carrito ni pasos. */
+  onPaymentCustomerUpdated(customer: PosCustomer): void {
+    this.customerService.selectCustomer(customer);
+    this.cartService
+      .setCustomer(customer)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        this.toastService.success('Datos del cliente actualizados');
       });
   }
 
