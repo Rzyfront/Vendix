@@ -1,0 +1,721 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import {
+  checkImportRunTransition,
+  isImportMovementKind,
+  isImportTargetKey,
+  type ImportRunFailureCode,
+  type ImportRunStatus,
+  type ImportStagingRow,
+  type ImportTargetKey,
+  type MovementKind,
+  type NeedsInputReason,
+  type StageProgress,
+} from '../contracts/imports-contract';
+import { importUndoUntil } from '../contracts/import-decisions';
+import {
+  importScopedExecuteRaw,
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+  tenantWhere,
+  type ImportTenantScope,
+} from '../common/import-tenant-sql';
+import { isStagingTableReplaced } from '../staging/staging.types';
+import type {
+  ImportApplyCursor,
+  ImportApplyRowEffect,
+  ImportApplyRowError,
+} from './import-apply.types';
+
+/**
+ * Database side of the load job (§3.1 etapa 9, §4.2 rules 4–5, §4.6). Every
+ * statement runs on the client it receives — the unscoped base client or a
+ * transaction of it, which `StorePrismaService` does not reach (§4.5) — so
+ * EVERY predicate carries the run's `store_id` explicitly (`tenantSql` /
+ * `tenantWhere`, u0-03).
+ */
+
+/** Unscoped client or transaction (`ctx.tx` of the handlers). */
+export type ImportApplyDb = Prisma.TransactionClient;
+
+export interface ImportApplyRunRow {
+  id: number;
+  public_id: string;
+  store_id: number;
+  organization_id: number;
+  user_id: number;
+  status: ImportRunStatus;
+  needs_input_reason: string | null;
+  context: Record<string, unknown> | null;
+  apply_job_id: string | null;
+  applied_at: Date | null;
+  completed_at: Date | null;
+  undo_until: Date | null;
+  cancel_requested_at: Date | null;
+  confirmed_revision: number | null;
+  error_detail: Record<string, unknown> | null;
+  stage_progress: StageProgress[];
+}
+
+export interface ImportApplyTableRow {
+  id: bigint;
+  source_id: number;
+  target_key: ImportTargetKey | null;
+  movement: MovementKind | null;
+  status: string;
+  atomicity: 'page' | 'table' | null;
+  apply_order: number | null;
+  cursor: ImportApplyCursor;
+  /** Movements chosen for columns of the table (`column_map[].movement`). */
+  column_movements: MovementKind[];
+  /** `column_map` as stored (headers feed the mapping cache, u2-02). */
+  column_map: unknown;
+}
+
+/** One item to write (§4.6 `import_run_items`). */
+export interface ImportApplyItemInput {
+  table_id: bigint;
+  row_ref: string;
+  entity: string;
+  entity_id: number | null;
+  action: string;
+  movement: MovementKind | null;
+  group_key: string | null;
+  undo_mode: 'exact' | 'best_effort';
+  normalized_row: { row_ref: string; data: Record<string, unknown> };
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  after_hash: string | null;
+  receipt: object | null;
+  applied_at: Date;
+}
+
+export interface ImportApplyCountersDelta {
+  created: number;
+  updated: number;
+  skipped: number;
+  errors: number;
+}
+
+/** Statuses whose rows the load writes (the rest never reach a handler). */
+const LOADABLE_ROW_STATUSES = ['valid', 'warning'];
+
+/** Tables the load never touches (§4.6 + u2-04 `STAGING_IGNORED_TABLE_STATUSES`). */
+export const IMPORT_APPLY_IGNORED_TABLE_STATUSES: readonly string[] = [
+  'skipped',
+  'deferred',
+  'unsupported',
+];
+
+const store = (storeId: number): ImportTenantScope => ({ store_id: storeId });
+
+const record = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+export function readApplyCursor(value: unknown): ImportApplyCursor {
+  const v = record(value) ?? {};
+  const last = v.last_row_id;
+  return {
+    last_row_id:
+      typeof last === 'string' && /^\d+$/.test(last)
+        ? last
+        : typeof last === 'number' && Number.isSafeInteger(last)
+          ? String(last)
+          : null,
+    pages_done: Number.isSafeInteger(v.pages_done) ? Number(v.pages_done) : 0,
+    pages_seen: Number.isSafeInteger(v.pages_seen) ? Number(v.pages_seen) : 0,
+  } as ImportApplyCursor;
+}
+
+function columnMovements(columnMap: unknown): MovementKind[] {
+  if (!Array.isArray(columnMap)) return [];
+  const out = new Set<MovementKind>();
+  for (const entry of columnMap) {
+    const movement = record(entry)?.movement;
+    if (isImportMovementKind(movement)) out.add(movement);
+  }
+  return [...out];
+}
+
+/** Text value of a resolved decision (`chosen` is a value or `{ value }`). */
+function chosenValue(chosen: unknown): string | null {
+  if (chosen === null || chosen === undefined) return null;
+  if (typeof chosen === 'object' && 'value' in (chosen as object)) {
+    return chosenValue((chosen as { value: unknown }).value);
+  }
+  return typeof chosen === 'object' ? null : String(chosen);
+}
+
+const jsonb = (value: unknown): Prisma.Sql =>
+  value === null || value === undefined
+    ? Prisma.sql`NULL::jsonb`
+    : Prisma.sql`${JSON.stringify(value)}::jsonb`;
+
+@Injectable()
+export class ImportApplyRepository {
+  async loadRun(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+  ): Promise<ImportApplyRunRow | null> {
+    const found = await db.import_runs.findFirst({
+      where: tenantWhere(store(storeId), { id: runId }),
+      select: {
+        id: true,
+        public_id: true,
+        store_id: true,
+        organization_id: true,
+        user_id: true,
+        status: true,
+        needs_input_reason: true,
+        context: true,
+        apply_job_id: true,
+        applied_at: true,
+        completed_at: true,
+        undo_until: true,
+        cancel_requested_at: true,
+        confirmed_revision: true,
+        error_detail: true,
+        stage_progress: true,
+      },
+    });
+    if (!found) return null;
+    return {
+      ...found,
+      status: found.status as ImportRunStatus,
+      context: record(found.context),
+      error_detail: record(found.error_detail),
+      stage_progress: Array.isArray(found.stage_progress)
+        ? (found.stage_progress as unknown as StageProgress[])
+        : [],
+    };
+  }
+
+  /** Tables the load can write, any order (the runner orders them). */
+  async loadTables(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+  ): Promise<ImportApplyTableRow[]> {
+    const rows = await db.import_tables.findMany({
+      where: tenantWhere(store(storeId), {
+        run_id: runId,
+        target_key: { not: null },
+        status: { notIn: [...IMPORT_APPLY_IGNORED_TABLE_STATUSES] },
+      }),
+      select: {
+        id: true,
+        source_id: true,
+        target_key: true,
+        movement: true,
+        status: true,
+        atomicity: true,
+        apply_order: true,
+        apply_cursor: true,
+        column_map: true,
+        decided_by: true,
+      },
+      orderBy: { id: 'asc' },
+    });
+    return rows
+      // A table replaced by a corrected file is gone (u2-04).
+      .filter((t) => !isStagingTableReplaced(t))
+      .map((t) => ({
+        id: t.id,
+        source_id: t.source_id,
+        target_key: isImportTargetKey(t.target_key) ? t.target_key : null,
+        movement: isImportMovementKind(t.movement) ? t.movement : null,
+        status: t.status,
+        atomicity: t.atomicity === 'table' || t.atomicity === 'page' ? t.atomicity : null,
+        apply_order: t.apply_order,
+        cursor: readApplyCursor(t.apply_cursor),
+        column_movements: columnMovements(t.column_map),
+        column_map: t.column_map,
+      }));
+  }
+
+  /** Fixes `apply_order` and `atomicity` of each table (once per run, §4.6). */
+  async saveTablePlan(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    plan: readonly { table_id: bigint; apply_order: number; atomicity: 'page' | 'table' }[],
+  ): Promise<void> {
+    for (const t of plan) {
+      await db.import_tables.updateMany({
+        where: tenantWhere(store(storeId), { id: t.table_id, run_id: runId }),
+        data: { apply_order: t.apply_order, atomicity: t.atomicity },
+      });
+    }
+  }
+
+  /** Loadable rows of a table after `afterRowId`, by ascending id. */
+  async pageRows(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    afterRowId: string | null,
+    limit: number,
+  ): Promise<ImportStagingRow[]> {
+    const rows = await db.import_staging_rows.findMany({
+      where: tenantWhere(store(storeId), {
+        run_id: runId,
+        table_id: tableId,
+        excluded: false,
+        status: { in: LOADABLE_ROW_STATUSES },
+        ...(afterRowId ? { id: { gt: BigInt(afterRowId) } } : {}),
+      }),
+      orderBy: { id: 'asc' },
+      take: limit,
+    });
+    return rows.map((r) => ({
+      id: Number(r.id),
+      table_id: String(r.table_id),
+      row_ref: r.row_ref,
+      row_number: r.row_number,
+      data: (record(r.data) ?? {}) as Record<string, unknown>,
+      action: r.action as ImportStagingRow['action'],
+      status: r.status as ImportStagingRow['status'],
+      existing_id: r.existing_id,
+      issues: Array.isArray(r.errors) ? (r.errors as unknown as ImportStagingRow['issues']) : [],
+      group_key: r.group_key,
+      match_key: r.match_key,
+      raw: record(r.raw),
+      edited: r.edited,
+      row_version: r.row_version,
+      extraction_confidence:
+        r.extraction_confidence === null ? null : Number(r.extraction_confidence),
+    }));
+  }
+
+  /** Loadable rows still ahead of the cursor of each table (progress total). */
+  async countLoadable(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableIds: readonly bigint[],
+  ): Promise<number> {
+    if (tableIds.length === 0) return 0;
+    return db.import_staging_rows.count({
+      where: tenantWhere(store(storeId), {
+        run_id: runId,
+        table_id: { in: [...tableIds] },
+        excluded: false,
+        status: { in: LOADABLE_ROW_STATUSES },
+      }),
+    });
+  }
+
+  /**
+   * Loadable rows a previous job already passed (`id <= apply_cursor`), so a
+   * resumed or chained load shows its progress over the whole run.
+   */
+  async countPassed(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tables: readonly { id: bigint; last_row_id: string | null }[],
+  ): Promise<number> {
+    let passed = 0;
+    for (const t of tables) {
+      if (!t.last_row_id) continue;
+      passed += await db.import_staging_rows.count({
+        where: tenantWhere(store(storeId), {
+          run_id: runId,
+          table_id: t.id,
+          excluded: false,
+          status: { in: LOADABLE_ROW_STATUSES },
+          id: { lte: BigInt(t.last_row_id) },
+        }),
+      });
+    }
+    return passed;
+  }
+
+  /** Of `storeIds`, those of the run's organization (an organization run never leaves it). */
+  async storesOfOrganization(db: ImportApplyDb, organizationId: number, storeIds: readonly number[]): Promise<Set<number>> {
+    if (storeIds.length === 0) return new Set();
+    const rows = await db.stores.findMany({
+      where: { id: { in: [...storeIds] }, organization_id: organizationId },
+      select: { id: true },
+    });
+    return new Set(rows.map((r) => r.id));
+  }
+
+  /** Row actions present in a table (its movements when none was chosen). */
+  async rowActions(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+  ): Promise<string[]> {
+    const rows = await db.import_staging_rows.findMany({
+      where: tenantWhere(store(storeId), {
+        run_id: runId,
+        table_id: tableId,
+        excluded: false,
+        status: { in: LOADABLE_ROW_STATUSES },
+      }),
+      distinct: ['action'],
+      select: { action: true },
+    });
+    return rows.map((r) => r.action);
+  }
+
+  /** Resolved decisions of a table (and run-wide ones), by kind. */
+  async tableDecisions(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+  ): Promise<Partial<Record<string, string>>> {
+    const rows = await db.import_decisions.findMany({
+      where: tenantWhere(store(storeId), {
+        run_id: runId,
+        status: 'resolved',
+        OR: [{ table_id: tableId }, { table_id: null }],
+      }),
+      select: { kind: true, chosen: true, table_id: true },
+      orderBy: { id: 'asc' },
+    });
+    const out: Partial<Record<string, string>> = {};
+    // Run-wide first, the table's own decision wins.
+    for (const row of [...rows].sort((a, b) => Number(a.table_id !== null) - Number(b.table_id !== null))) {
+      const value = chosenValue(row.chosen);
+      if (value !== null) out[row.kind] = value;
+    }
+    return out;
+  }
+
+  /**
+   * One item per (entity, action) and run, with the merge of §4.2 rule 4:
+   * an `updated` (or a second `created`) over an entity that already has a
+   * `created`/`updated` item of the run goes INTO that item through the
+   * partial unique index of u1-01 — it keeps `action` and `before` of the
+   * first, takes `after`/`after_hash` of the last state and appends its
+   * `row_ref` to `normalized_row` (once: a retried page never appends twice).
+   * Other actions use the plain unique `(run_id, entity, entity_id, action)`.
+   * Returns the item id.
+   */
+  async upsertItem(
+    tx: ImportApplyDb,
+    run: { id: number; store_id: number; organization_id: number },
+    item: ImportApplyItemInput,
+  ): Promise<bigint> {
+    const scope = store(run.store_id);
+    const mergeable = item.action === 'created' || item.action === 'updated';
+    const conflict = mergeable
+      ? Prisma.sql`("run_id", "entity", "entity_id") WHERE "action" IN ('created', 'updated')`
+      : Prisma.sql`("run_id", "entity", "entity_id", "action")`;
+    const normalized = [item.normalized_row];
+    // A `price_set` on an entity that already has its created/updated item
+    // in this run merges into it (§4.2 rule 4): no second item.
+    if (item.action === 'price_set' && item.entity_id !== null) {
+      const merged = await importScopedQueryRaw<{ id: bigint }[]>(
+        tx,
+        importScopedSql`UPDATE "import_run_items" AS i SET
+            "after" = COALESCE(${jsonb(item.after)}, i."after"),
+            "after_hash" = COALESCE(${item.after_hash}::text, i."after_hash"),
+            "normalized_row" = CASE
+              WHEN COALESCE(i."normalized_row", '[]'::jsonb) @> ${jsonb(normalized)}
+                THEN i."normalized_row"
+              ELSE COALESCE(i."normalized_row", '[]'::jsonb) || ${jsonb(normalized)}
+            END
+          WHERE i."run_id" = ${run.id} AND i."entity" = ${item.entity}
+            AND i."entity_id" = ${item.entity_id}::int AND i."action" IN ('created', 'updated')
+            AND ${tenantSql(scope, 'i')}
+          RETURNING i."id"`,
+      );
+      if (merged[0]) return BigInt(merged[0].id);
+    }
+    // INSERT … SELECT with explicit casts: the EXISTS on the run in its store
+    // is the tenant predicate, so an item never lands on another store's run.
+    const selectList = Prisma.sql`${run.id}::int, ${run.store_id}::int,
+        ${run.organization_id}::int, ${item.table_id}::bigint, ${item.row_ref}::text,
+        ${item.entity}::text, ${item.entity_id}::int, ${item.action}::text,
+        ${item.movement}::text, ${item.group_key}::text, ${item.undo_mode}::text,
+        ${jsonb(normalized)}, ${jsonb(item.before)}, ${jsonb(item.after)},
+        ${item.after_hash}::text, ${jsonb(item.receipt)}, ${item.applied_at}::timestamptz`;
+    const columns = Prisma.sql`("run_id", "store_id", "organization_id", "table_id", "row_ref",
+        "entity", "entity_id", "action", "movement", "group_key", "undo_mode", "normalized_row",
+        "before", "after", "after_hash", "receipt", "applied_at")`;
+    // A record without its id yet (historical entry in the same tx, §6.1):
+    // NULL never conflicts, plain insert.
+    const onConflict =
+      item.entity_id === null
+        ? Prisma.empty
+        : Prisma.sql`ON CONFLICT ${conflict}
+        DO UPDATE SET
+          "after" = COALESCE(EXCLUDED."after", i."after"),
+          "after_hash" = COALESCE(EXCLUDED."after_hash", i."after_hash"),
+          "receipt" = COALESCE(i."receipt", EXCLUDED."receipt"),
+          "normalized_row" = CASE
+            WHEN COALESCE(i."normalized_row", '[]'::jsonb) @> EXCLUDED."normalized_row"
+              THEN i."normalized_row"
+            ELSE COALESCE(i."normalized_row", '[]'::jsonb) || EXCLUDED."normalized_row"
+          END
+        WHERE ${tenantSql(scope, 'i')}`;
+    const rows = await importScopedQueryRaw<{ id: bigint }[]>(
+      tx,
+      importScopedSql`INSERT INTO "import_run_items" AS i ${columns}
+        SELECT ${selectList}
+        WHERE EXISTS (SELECT 1 FROM "import_runs" r WHERE r."id" = ${run.id} AND ${tenantSql(scope, 'r')})
+        ${onConflict}
+        RETURNING i."id"`,
+    );
+    if (!rows[0]) {
+      throw new Error(`Import item of run ${run.id} could not be written for store ${run.store_id}`);
+    }
+    return BigInt(rows[0].id);
+  }
+
+  /** Effects of one item (§4.2 rule 5), ids and amounts only. */
+  async insertEffects(
+    tx: ImportApplyDb,
+    run: { id: number; store_id: number; organization_id: number },
+    itemId: bigint,
+    effects: readonly ImportApplyRowEffect[],
+  ): Promise<number> {
+    let written = 0;
+    for (const e of effects) {
+      written += await importScopedExecuteRaw(
+        tx,
+        importScopedSql`INSERT INTO "import_run_effects" (
+            "run_id", "store_id", "organization_id", "item_id", "kind", "ref_table", "ref_id",
+            "product_id", "variant_id", "location_id", "qty", "amount", "value_before",
+            "value_after", "ref_status")
+          SELECT ${run.id}::int, ${run.store_id}::int, ${run.organization_id}::int,
+            ${itemId}::bigint, ${e.kind}::text, ${e.ref_table}::text, ${e.ref_id ?? null}::int,
+            ${e.product_id ?? null}::int, ${e.variant_id ?? null}::int, ${e.location_id ?? null}::int,
+            ${e.qty ?? null}::numeric, ${e.amount ?? null}::numeric,
+            ${e.value_before ?? null}::numeric, ${e.value_after ?? null}::numeric,
+            ${e.ref_status ?? null}::text
+          WHERE EXISTS (
+            SELECT 1 FROM "import_run_items" i
+            WHERE i."id" = ${itemId} AND i."run_id" = ${run.id} AND ${tenantSql(store(run.store_id), 'i')})`,
+      );
+    }
+    return written;
+  }
+
+  /** Writes the load errors on their staging rows (error report, §13.5). */
+  async markRowErrors(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    errors: readonly { row_id: bigint; error: ImportApplyRowError }[],
+  ): Promise<void> {
+    for (const { row_id, error } of errors) {
+      const issue = {
+        code: error.code,
+        message: error.message,
+        severity: 'error',
+        stage: 'apply',
+        ...(error.field ? { field: error.field } : {}),
+        ...(error.http_status ? { http_status: error.http_status } : {}),
+      };
+      await importScopedExecuteRaw(
+        db,
+        importScopedSql`UPDATE "import_staging_rows"
+          SET "status" = 'error',
+              "errors" = COALESCE("errors", '[]'::jsonb) || ${jsonb([issue])}
+          WHERE "id" = ${row_id} AND "run_id" = ${runId} AND ${tenantSql(store(storeId))}`,
+      );
+    }
+  }
+
+  /** Marks every loadable row of a table with one error (a table that cannot load). */
+  async markTableRowsError(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    error: ImportApplyRowError,
+  ): Promise<number> {
+    const issue = {
+      code: error.code,
+      message: error.message,
+      severity: 'error',
+      stage: 'apply',
+      ...(error.http_status ? { http_status: error.http_status } : {}),
+    };
+    return importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_staging_rows"
+        SET "status" = 'error', "errors" = COALESCE("errors", '[]'::jsonb) || ${jsonb([issue])}
+        WHERE "run_id" = ${runId} AND "table_id" = ${tableId} AND "excluded" = false
+          AND "status" IN ('valid', 'warning') AND ${tenantSql(store(storeId))}`,
+    );
+  }
+
+  async saveTable(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tableId: bigint,
+    data: { status?: string; cursor?: ImportApplyCursor },
+  ): Promise<void> {
+    await db.import_tables.updateMany({
+      where: tenantWhere(store(storeId), { id: tableId, run_id: runId }),
+      data: {
+        ...(data.status ? { status: data.status } : {}),
+        ...(data.cursor ? { apply_cursor: data.cursor as unknown as Prisma.InputJsonValue } : {}),
+      },
+    });
+  }
+
+  /** Adds to `import_runs.counters` in the caller's transaction. */
+  async addCounters(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    delta: ImportApplyCountersDelta,
+  ): Promise<void> {
+    if (!delta.created && !delta.updated && !delta.skipped && !delta.errors) return;
+    await importScopedExecuteRaw(
+      db,
+      importScopedSql`UPDATE "import_runs" SET "counters" =
+          COALESCE("counters", '{}'::jsonb) || jsonb_build_object(
+            'created', COALESCE(("counters"->>'created')::int, 0) + ${delta.created}::int,
+            'updated', COALESCE(("counters"->>'updated')::int, 0) + ${delta.updated}::int,
+            'skipped', COALESCE(("counters"->>'skipped')::int, 0) + ${delta.skipped}::int,
+            'errors', COALESCE(("counters"->>'errors')::int, 0) + ${delta.errors}::int)
+        WHERE "id" = ${runId} AND ${tenantSql(store(storeId))}`,
+    );
+  }
+
+  /** Σ `apply_cursor.pages_done` of the run (the guard's `pages_done`, §13.2). */
+  async pagesDone(db: ImportApplyDb, storeId: number, runId: number): Promise<number> {
+    const tables = await db.import_tables.findMany({
+      where: tenantWhere(store(storeId), { run_id: runId }),
+      select: { apply_cursor: true },
+    });
+    return tables.reduce((sum, t) => sum + readApplyCursor(t.apply_cursor).pages_done, 0);
+  }
+
+  /** `queued → applying` by THIS job only (entrance barrier, §3.2). */
+  async claimApplying(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    jobId: string,
+    now: Date,
+  ): Promise<boolean> {
+    const claimed = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`UPDATE "import_runs"
+        SET "status" = 'applying', "needs_input_reason" = NULL,
+            "applied_at" = COALESCE("applied_at", ${now}), "heartbeat_at" = ${now}, "updated_at" = ${now}
+        WHERE "id" = ${runId} AND ${tenantSql(store(storeId))}
+          AND "status" = 'queued' AND "apply_job_id" = ${jobId}
+        RETURNING "id"`,
+    );
+    return claimed.length > 0;
+  }
+
+  /**
+   * Entrance barrier of a chained job and the heartbeat (§3.2, §13.4): writes
+   * only while the run is `applying` and owned by `jobId`.
+   */
+  async touch(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    jobId: string,
+    now: Date,
+  ): Promise<boolean> {
+    const touched = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`UPDATE "import_runs" SET "heartbeat_at" = ${now}
+        WHERE "id" = ${runId} AND ${tenantSql(store(storeId))}
+          AND "status" = 'applying' AND "apply_job_id" = ${jobId}
+        RETURNING "id"`,
+    );
+    return touched.length > 0;
+  }
+
+  /**
+   * Owner barrier INSIDE a business transaction (§3.2, §13.4): a read, never
+   * a write. `FOR KEY SHARE` keeps the row from being deleted but does not
+   * conflict with the non-key `UPDATE` of the heartbeat timer, so an
+   * accounting table of 10 min keeps beating from its own connection. A
+   * moved run (`moveRun` compare-and-sets `apply_job_id`) fails this check on
+   * the next page and at the end of the table.
+   */
+  async isOwner(db: ImportApplyDb, storeId: number, runId: number, jobId: string): Promise<boolean> {
+    const owned = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`SELECT "id" FROM "import_runs"
+        WHERE "id" = ${runId} AND ${tenantSql(store(storeId))}
+          AND "status" = 'applying' AND "apply_job_id" = ${jobId}
+        FOR KEY SHARE`,
+    );
+    return owned.length > 0;
+  }
+
+  /** Progress of the load (stage `apply`), keeping the analysis stages. */
+  async saveProgress(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    status: ImportRunStatus,
+    current: StageProgress[],
+    apply: StageProgress,
+  ): Promise<StageProgress[]> {
+    const next = [...current.filter((s) => s.stage !== 'apply'), apply];
+    await db.import_runs.updateMany({
+      where: tenantWhere(store(storeId), { id: runId, status }),
+      data: { stage_progress: next as unknown as Prisma.InputJsonValue },
+    });
+    return next;
+  }
+
+  /**
+   * One move of the load along the state machine (§13.2) with its guard
+   * (`checkImportRunTransition`, u0-03), compare-and-set on the source status
+   * and the owning job. The FIRST exit of `applying` to `completed`/`partial`
+   * fixes `completed_at` and `undo_until` in the same statement. Returns
+   * `false` when another actor moved the run first or the guard rejects.
+   */
+  async moveRun(
+    db: ImportApplyDb,
+    run: Pick<ImportApplyRunRow, 'id' | 'store_id' | 'completed_at' | 'error_detail'>,
+    from: { status: ImportRunStatus; needs_input_reason?: NeedsInputReason | null; job_id: string | null },
+    to: {
+      status: ImportRunStatus;
+      needs_input_reason?: NeedsInputReason | null;
+      failure_code?: ImportRunFailureCode | null;
+      error_detail?: Record<string, unknown> | null;
+    },
+    now: Date,
+  ): Promise<boolean> {
+    const pagesDone = await this.pagesDone(db, run.store_id, run.id);
+    const check = checkImportRunTransition(
+      { status: from.status, needs_input_reason: from.needs_input_reason ?? null },
+      { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
+      { pages_done: pagesDone, completed_at: run.completed_at, failure_code: to.failure_code ?? null },
+    );
+    if (!check.ok) return false;
+    const moved = await db.import_runs.updateMany({
+      where: tenantWhere(store(run.store_id), {
+        id: run.id,
+        status: from.status,
+        ...(from.job_id !== null ? { apply_job_id: from.job_id } : {}),
+      }),
+      data: {
+        status: to.status,
+        needs_input_reason: to.needs_input_reason ?? null,
+        ...(to.failure_code ? { failure_code: to.failure_code } : {}),
+        ...(to.error_detail !== undefined
+          ? { error_detail: (to.error_detail ?? Prisma.DbNull) as Prisma.InputJsonValue }
+          : {}),
+        ...(check.sets_completion ? { completed_at: now, undo_until: importUndoUntil(now) } : {}),
+      },
+    });
+    return moved.count > 0;
+  }
+}
