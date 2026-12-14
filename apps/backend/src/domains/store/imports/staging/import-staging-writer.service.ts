@@ -24,7 +24,7 @@ import { ImportStagingDecisionsService } from './import-staging-decisions.servic
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository, type StagingInsertRow } from './import-staging.repository';
 import { readRaw } from './staging-layout';
-import { STAGING_REPLACED_BY_KEY, type StagingRowRecord, type StagingRunRecord, type StagingTableRecord } from './staging.types';
+import { STAGING_REPLACED_BY_KEY, type StagingRowDoubt, type StagingRowRecord, type StagingRunRecord, type StagingTableRecord } from './staging.types';
 
 /** Statuses in which the analysis may still write staging rows. */
 const WRITABLE: readonly ImportRunStatus[] = ['analyzing'];
@@ -44,6 +44,8 @@ export interface StagingExtractedRow {
   page?: number;
   row_in_page?: number;
   confidence?: number | null;
+  /** Why the extractor doubts the row (kept in `raw.doubt`, shown as a warning). */
+  doubt?: StagingRowDoubt;
 }
 
 export interface StagingTableInput {
@@ -134,7 +136,10 @@ export class ImportStagingWriterService {
           row_ref,
           row_number: r.row_number,
           group_key: row_ref,
-          raw: { cells: r.cells.map((c) => (c == null ? '' : String(c))) },
+          raw: {
+            cells: r.cells.map((c) => (c == null ? '' : String(c))),
+            ...(r.doubt ? { doubt: { code: r.doubt.code, message: r.doubt.message } } : {}),
+          },
           extraction_confidence: r.confidence ?? null,
         };
       });

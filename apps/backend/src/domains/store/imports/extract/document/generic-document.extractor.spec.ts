@@ -26,6 +26,8 @@ import {
   IMPORT_AI_CONFIG_ERROR_ALERT,
   IMPORT_AI_LOW_ROW_CONFIDENCE,
   IMPORT_AI_PROVIDER_DOWN_ALERT,
+  IMPORT_AI_TRUNCATED_PAGE_REASON,
+  IMPORT_AI_UNRECOVERED_VALUE_REASON,
   StateImportAiReadPause,
   chunkFreeText,
   salvageTruncatedJson,
@@ -103,7 +105,7 @@ const timeout = () => {
 
 interface SourceSeed {
   id: number;
-  format: 'pdf' | 'image' | 'text';
+  format: 'pdf' | 'image' | 'text' | 'zip';
   pending: number[];
   body?: Buffer;
   ai_batches?: unknown;
@@ -293,6 +295,27 @@ function setup(
   };
 }
 
+/** The real preview (u2-04) over the harness rows: actions and row issues. */
+function previewOf(h: ReturnType<typeof setup>) {
+  const view = new ImportRunViewService(
+    {} as never,
+    {} as never,
+    { get: () => null } as never,
+    {} as never,
+    { isEditable: () => true } as never,
+    {} as never,
+  ) as unknown as {
+    actionsOf: (...a: unknown[]) => string[];
+    rowView: (...a: unknown[]) => { issues: { code: string; message: string; severity: string }[] };
+  };
+  const run = { ...h.run(), status: 'ready', context: {} };
+  return {
+    actions: (sourceIds: number[]) => view.actionsOf(run, sourceIds.map((id) => h.source(id)), true, null),
+    issues: (row: Record<string, unknown>) =>
+      view.rowView(row, { layout_ops: null }, [], { labels: new Map(), before: new Map() }).issues,
+  };
+}
+
 const pages = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
 async function photo(width: number, height: number): Promise<Buffer> {
@@ -324,6 +347,24 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       ]);
       expect(h.source(11).pages_pending).toEqual([]);
       expect(h.source(11).pages_done).toBe(4);
+    });
+
+    it('dos tablas en una misma página: cada fila tiene su propio row_ref (y group_key), también al leerse por partes', async () => {
+      const twoTables = (): GenericExtractResult => ({
+        document_kind: 'invoice',
+        tables: [
+          { page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1.000'], ['Azúcar', '2.000']] },
+          { page: 1, headers: ['Impuesto', 'Valor'], rows: [['IVA', '190']] },
+        ],
+      });
+      const h = setup([{ id: 11, format: 'pdf', pending: [1] }], ok(150, twoTables));
+      await h.reader.read(h.ctx());
+
+      expect(h.tables().map((t) => t.table_key).sort()).toEqual(['ai-p1', 'ai-p1-t2']);
+      const refs = h.rows(11).map((r) => r.row_ref);
+      expect(new Set(refs).size).toBe(3);
+      expect(refs.sort()).toEqual(['11:p1:f1', '11:p1:f2', '11:p1:f3']);
+      expect(h.rows(11).every((r) => r.group_key === r.row_ref)).toBe(true);
     });
 
     it('nunca hay dos lotes en vuelo; solo extractWithUsage, con state_only, data_collection deny y variables sin datos', async () => {
@@ -371,9 +412,10 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       ]);
     });
 
-    it('topes: como máximo 50 páginas de PDF y 20 fotos por run', async () => {
+    it('topes: como máximo 50 páginas de PDF y 20 fotos por run; nada se renderiza pasado el tope', async () => {
       const img = await photo(40, 40);
       const sources: SourceSeed[] = [
+        { id: 10, format: 'pdf', pending: pages(1, 5) },
         { id: 11, format: 'pdf', pending: pages(1, 60) },
         ...Array.from({ length: 21 }, (_, i) => ({ id: 100 + i, format: 'image' as const, pending: [1], body: img })),
       ];
@@ -383,8 +425,14 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       await h.reader.read(h.ctx());
 
       const pdfCalls = h.calls.filter((c) => /Páginas de este lote/.test(payloadOf(c).texts[0]));
-      expect(pdfCalls).toHaveLength(25);
-      expect(h.source(11).pages_pending).toEqual(pages(51, 60));
+      // 5 pages of the first PDF + 45 of the second = 50.
+      expect(pdfCalls).toHaveLength(3 + 23);
+      expect(h.source(10).pages_pending).toEqual([]);
+      expect(h.source(11).pages_pending).toEqual(pages(46, 60));
+      // The cap falls inside the range 41–50: pages 46–60 are never rendered
+      // nor stored for the viewer.
+      expect(h.documents.prepareForAi.mock.calls.slice(1).map((c) => c[1].pageRange).pop()).toEqual({ from: 41, to: 45 });
+      expect(h.written.filter((k) => /\/11-(4[6-9]|5\d|60)\.(jpg|txt)$/.test(k))).toEqual([]);
       expect(h.calls.length - pdfCalls.length).toBe(20);
       expect(h.source(120).pages_pending).toEqual([1]);
     });
@@ -448,6 +496,25 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(persisted).not.toMatch(/"markers"|byMarker|byValue/);
       // The page objects of free text: none (no image); nothing else in S3.
       expect(h.written.filter((k) => k.endsWith('.jpg'))).toEqual([]);
+    });
+
+    it('un marcador inventado por el modelo no llega al staging: la celda queda vacía y la fila dudosa con su motivo', async () => {
+      const invented = (): GenericExtractResult => ({
+        document_kind: 'list',
+        tables: [{ page: 1, headers: ['Producto', 'Cliente'], rows: [['Arroz Diana 500 g', '[NOM#99]'], ['Panela', 'Ana']] }],
+      });
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from('Arroz Diana 500 g, Juan Pérez') }], ok(100, invented));
+      await h.reader.read(h.ctx());
+
+      const [first, second] = h.rows(21).sort((a, b) => a.row_number - b.row_number);
+      expect(first.raw.cells).toEqual(['Arroz Diana 500 g', '']);
+      expect(first.extraction_confidence).toBe(IMPORT_AI_LOW_ROW_CONFIDENCE);
+      expect(first.raw.doubt).toEqual({ code: 'ai_unrecovered_value', message: IMPORT_AI_UNRECOVERED_VALUE_REASON });
+      expect(second.raw.doubt).toBeUndefined();
+      expect(JSON.stringify(h.db.rows('import_staging_rows'), (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(MARKER);
+      expect(previewOf(h).issues(first)).toEqual([
+        { code: 'ai_unrecovered_value', message: IMPORT_AI_UNRECOVERED_VALUE_REASON, severity: 'warning' },
+      ]);
     });
 
     it('un mismo NIT en dos lotes de texto se restaura bien en ambos', async () => {
@@ -689,6 +756,52 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         expect.objectContaining({ source_id: 31, code: 'heic_unsupported' }),
       ]);
       expect(h.alerts.capture).not.toHaveBeenCalled();
+
+      // A later job (new acceptance, resume) does not plan it again.
+      h.s3.downloadFile.mockClear();
+      await h.reader.read(h.ctx());
+      expect(h.s3.downloadFile).not.toHaveBeenCalled();
+      expect(h.calls).toHaveLength(0);
+    });
+
+    it('el original no se puede descargar: fuente failed con file_unreadable, sin alerta de configuración, y el run sigue', async () => {
+      const h = setup(
+        [
+          { id: 11, format: 'pdf', pending: [1, 2] },
+          { id: 12, format: 'pdf', pending: [1, 2] },
+        ],
+        ok(),
+      );
+      h.s3.downloadFile.mockRejectedValueOnce(new Error('S3 SlowDown'));
+      await h.reader.read(h.ctx());
+
+      expect(h.run().error_detail.sources).toEqual([
+        expect.objectContaining({ source_id: 11, code: 'file_unreadable' }),
+      ]);
+      expect(h.alerts.capture).not.toHaveBeenCalled();
+      expect(h.batches(12).map((b) => b.status)).toEqual(['saved']);
+      expect(h.source(11).pages_pending).toEqual([1, 2]);
+    });
+
+    it('texto libre que no se puede descargar: fuente failed con file_unreadable, no un fallo del run', async () => {
+      const h = setup([{ id: 21, format: 'text', pending: [1] }], ok());
+      h.s3.downloadFile.mockRejectedValueOnce(new Error('S3 timeout'));
+      const result = await h.reader.read(h.ctx());
+
+      expect(result).toEqual({ outcome: 'read' });
+      expect(h.run().error_detail.sources[0]).toMatchObject({ source_id: 21, code: 'file_unreadable' });
+      expect(h.calls).toHaveLength(0);
+    });
+
+    it('una clase que no es texto (zip, DOCX) nunca se lee como texto libre: format_unsupported, sin descarga ni llamada', async () => {
+      const h = setup([{ id: 41, format: 'zip', pending: [1], body: Buffer.from('PK\u0003\u0004') }], ok());
+      await h.reader.read(h.ctx());
+
+      expect(h.s3.downloadFile).not.toHaveBeenCalled();
+      expect(h.calls).toHaveLength(0);
+      expect(h.run().error_detail.sources).toEqual([
+        expect.objectContaining({ source_id: 41, code: 'format_unsupported' }),
+      ]);
     });
 
     it('sin modelo de visión (assertVisionModelLinked) la fuente queda failed por configuración antes de pedir nada', async () => {
@@ -834,6 +947,9 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       await h.reader.read(h.ctx());
       expect(h.calls.map((c) => c.variables?.page_range)).toEqual(['1-2', '1', '2']);
       expect(h.source(11).pages_done).toBe(2);
+      // Halves read whole: no doubt and no extra «Escribir a mano».
+      expect(h.rows(11).every((r) => r.raw.doubt === undefined)).toBe(true);
+      expect(previewOf(h).actions([11])).not.toContain('manual_entry');
     });
 
     it('una página única que sigue cortada guarda las filas leídas como dudosas', async () => {
@@ -850,6 +966,15 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       ]);
       expect(h.batches(11)[0]).toMatchObject({ status: 'saved', truncated: true });
       expect(h.run().ai_usage.llm_tokens).toBe(900);
+      // The reason travels with every row (kept in raw: revalidation rebuilds
+      // `errors`) and the preview offers «Escribir a mano».
+      for (const row of h.rows(11)) {
+        expect(row.raw.doubt).toEqual({ code: 'ai_truncated_page', message: IMPORT_AI_TRUNCATED_PAGE_REASON });
+        expect(previewOf(h).issues(row)).toEqual([
+          { code: 'ai_truncated_page', message: 'La página tiene más filas de las que se pudieron leer', severity: 'warning' },
+        ]);
+      }
+      expect(previewOf(h).actions([11])).toContain('manual_entry');
       expect(salvageTruncatedJson('{"tables":')).toBeNull();
     });
   });
@@ -874,6 +999,19 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(run.ai_consent.estimate.tokens).toBe(6000);
       expect(run.ai_consent.estimate.tokens_with_margin).toBe(7200);
       expect(h.source(11).pages_pending).toEqual([3, 4]);
+    });
+
+    it('una foto de 10 tiras se compara con el tope por sus 10 tiras, no por una', async () => {
+      const img = await photo(100, 1600);
+      const sources: SourceSeed[] = [{ id: 31, format: 'image', pending: [1], body: img }];
+      const consent = consentFor(sources);
+      consent.estimate = { ...consent.estimate!, by_source: [] };
+      consent.accepted_estimate = { tokens_with_margin: 5_400 };
+      const h = setup(sources, ok(), { consent });
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(0);
+      expect(h.run()).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
     });
 
     it('tras reaceptar, since_consent vuelve a 0 y la lectura sigue', async () => {

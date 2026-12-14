@@ -196,10 +196,40 @@ export const IMPORT_AI_LOW_ROW_CONFIDENCE = 0.3;
 /** Why the rows of a page still cut after splitting are doubtful (§7.2). */
 export const IMPORT_AI_TRUNCATED_PAGE_REASON =
   'La página tiene más filas de las que se pudieron leer';
+/** Why a row with an invented or deformed D8 marker is doubtful (§7.2 E3u). */
+export const IMPORT_AI_UNRECOVERED_VALUE_REASON = 'El valor no se pudo recuperar';
+
+/**
+ * Doubt of a staged row (`raw.doubt`, kept across revalidations and shown as
+ * a warning of the row; the view offers «Escribir a mano» for a cut page).
+ */
+export const IMPORT_AI_ROW_DOUBTS = {
+  truncated_page: { code: 'ai_truncated_page', message: IMPORT_AI_TRUNCATED_PAGE_REASON },
+  unrecovered_value: { code: 'ai_unrecovered_value', message: IMPORT_AI_UNRECOVERED_VALUE_REASON },
+} as const;
+
+/**
+ * A D8 marker (or a piece of one) the batch dictionary could not restore. It
+ * is dropped from the cell: no marker ever reaches `import_*` (E3u).
+ */
+const UNRESTORED_MARKER =
+  /\[\s*(?:DOC|NUM|EMAIL|TEL|NOM)\s*#?\s*\d{0,6}\s*\]?|\b(?:DOC|NUM|EMAIL|TEL|NOM)#\d{1,6}\b/g;
 
 /** Message of a source that failed by a platform AI configuration error. */
 export const IMPORT_AI_CONFIG_ERROR_MESSAGE =
   'No pudimos leer este archivo con IA por un problema de configuración de Vendix. Ya avisamos al equipo; mientras tanto puedes escribirlo a mano.';
+/** Message of a source whose object could not be downloaded or rendered. */
+export const IMPORT_AI_FILE_UNREADABLE_MESSAGE =
+  'No pudimos abrir este archivo para leerlo con IA. Puedes intentarlo de nuevo más tarde o escribirlo a mano.';
+/** Message of a source of a class the generic reader does not read. */
+export const IMPORT_AI_FORMAT_UNSUPPORTED_MESSAGE =
+  'Este tipo de archivo no se puede leer con IA. Puedes escribirlo a mano.';
+
+/** Source failures that a new acceptance would only repeat (not planned again). */
+const FINAL_SOURCE_FAILURES: ReadonlySet<string> = new Set(['heic_unsupported', 'format_unsupported']);
+
+/** Format classes read as free text (E2m): pasted text, .txt and free JSON. */
+const FREE_TEXT_FORMAT_CLASSES: ReadonlySet<string> = new Set(['text', 'json']);
 
 /** Platform alert types (§7.2, §13.5). */
 export const IMPORT_AI_PROVIDER_DOWN_ALERT = 'import_ai_provider_down';
@@ -359,7 +389,7 @@ export function isDataPolicyRefusal(error: unknown): boolean {
 }
 
 const httpCodeOf = (error: unknown): string | null => {
-  const e = error as { errorCode?: unknown; getResponse?: () => unknown };
+  const e = error as { errorCode?: unknown };
   if (typeof e?.errorCode === 'string') return e.errorCode;
   return null;
 };
@@ -473,7 +503,16 @@ interface SourceRow {
   ai_batches: unknown;
 }
 
-type SourceKind = 'pdf' | 'photo' | 'free_text';
+type SourceKind = 'pdf' | 'photo' | 'free_text' | 'unsupported';
+
+type SourceFailureCode = 'heic_unsupported' | 'ai_config_error' | 'file_unreadable' | 'format_unsupported';
+
+/** Download or render failure of a source (never a provider or config error). */
+class SourceUnreadableError extends Error {
+  constructor(readonly original: unknown) {
+    super('IMPORT_SOURCE_UNREADABLE');
+  }
+}
 
 interface SourceState {
   row: SourceRow;
@@ -614,6 +653,8 @@ class ReadJob {
   private readonly sources: SourceState[] = [];
   private readonly preparers = new Map<number, PdfPageRangePreparer>();
   private readonly photos = new Map<number, PreparedReadPage>();
+  /** PDF pages each source got in the plan (after the 50-page cap). */
+  private readonly planned = new Map<number, number[]>();
   private readonly opened: { close(): Promise<void> }[] = [];
   private visionChecked = false;
   private visionError: string | null = null;
@@ -658,6 +699,11 @@ class ReadJob {
     await this.startConsentWindow();
     await this.loadSources();
     await this.recoverOrphans();
+    for (const source of this.sources) {
+      if (source.kind === 'unsupported') {
+        await this.failSource(source, 'format_unsupported', IMPORT_AI_FORMAT_UNSUPPORTED_MESSAGE, false);
+      }
+    }
 
     const queue = this.plan();
     this.pagesToRead = queue.reduce((sum, w) => sum + (w.mode === 'free_text' ? 0 : w.pages.length), 0);
@@ -710,6 +756,12 @@ class ReadJob {
       const split = splitTruncated(item);
       if (split) return split;
     }
+    // A photo's strips are known only once it is prepared (no charge): the
+    // spend cap must compare THEIR estimate, not the one-strip fallback.
+    if (item.source.kind === 'photo' && !item.strips) {
+      const ready = await this.prepareOrFail(item);
+      if (!ready) return [];
+    }
     // (2) Spend cap, with the estimate of THIS batch.
     const usage = await this.readUsage();
     const cap = this.consent.accepted_estimate?.tokens_with_margin ?? this.consent.estimate?.tokens_with_margin ?? 0;
@@ -727,13 +779,20 @@ class ReadJob {
     return this.callAndSave(item, pages, false);
   }
 
-  /** `prepare`, failing the source on HEIC or a configuration error. */
+  /**
+   * `prepare`, failing the source on HEIC, an unreadable object (download or
+   * render: `file_unreadable`, no platform alert) or a configuration error.
+   */
   private async prepareOrFail(item: WorkItem): Promise<PreparedReadPage[] | null> {
     try {
       return await this.prepare(item);
     } catch (error) {
       if (error instanceof HeicUnsupportedError) {
         await this.failSource(item.source, 'heic_unsupported', HEIC_UNSUPPORTED_MESSAGE, false);
+        return null;
+      }
+      if (error instanceof SourceUnreadableError) {
+        await this.failSource(item.source, 'file_unreadable', IMPORT_AI_FILE_UNREADABLE_MESSAGE, false);
         return null;
       }
       const failure = classifyBatchFailure(error);
@@ -756,7 +815,9 @@ class ReadJob {
       .reverse()
       .find((b) => b.dedup_id.startsWith(prefix) && b.pages.join(',') === pages);
     if (last?.status === 'saved') return 'saved';
-    if (last?.status === 'excluded' && last.reason === 'skipped') return 'split';
+    if (last?.status === 'excluded' && (last as ImportAiBatch & { split?: boolean }).split === true) {
+      return 'split';
+    }
     return null;
   }
 
@@ -857,7 +918,8 @@ class ReadJob {
               ...entry,
               status: 'excluded',
               reason: 'skipped',
-            });
+              split: true,
+            } as ImportAiBatch);
             await this.persist(source);
             return split;
           }
@@ -897,6 +959,7 @@ class ReadJob {
   // ─── Planning ─────────────────────────────────────────────────────────────
 
   private async loadSources(): Promise<void> {
+    const failedBefore = await this.finalSourceFailures();
     const rows = (await this.d.prisma.import_sources.findMany({
       where: { run_id: this.runRow.id, storage_status: 'stored' },
       orderBy: { id: 'asc' },
@@ -914,8 +977,16 @@ class ReadJob {
     })) as SourceRow[];
     for (const row of rows) {
       if (!(row.pages_pending ?? []).length) continue;
+      // HEIC or a class we do not read fails the same way again: not re-planned.
+      if (failedBefore.has(row.id)) continue;
       const kind: SourceKind =
-        row.format_class === 'pdf' ? 'pdf' : row.format_class === 'image' ? 'photo' : 'free_text';
+        row.format_class === 'pdf'
+          ? 'pdf'
+          : row.format_class === 'image'
+            ? 'photo'
+            : FREE_TEXT_FORMAT_CLASSES.has(row.format_class ?? '')
+              ? 'free_text'
+              : 'unsupported';
       const batches = asBatches(row.ai_batches);
       this.sources.push({
         row,
@@ -928,6 +999,22 @@ class ReadJob {
         failedSource: false,
       });
     }
+  }
+
+  /** Sources an earlier job failed for good (`error_detail.sources`). */
+  private async finalSourceFailures(): Promise<Set<number>> {
+    const row = (await this.d.prisma.import_runs.findFirst({
+      where: { id: this.runRow.id },
+      select: { error_detail: true },
+    })) as { error_detail: unknown } | null;
+    const list = isRecord(row?.error_detail) && Array.isArray(row!.error_detail.sources)
+      ? (row!.error_detail.sources as unknown[])
+      : [];
+    return new Set(
+      list
+        .filter((s): s is Record<string, unknown> => isRecord(s) && FINAL_SOURCE_FAILURES.has(String(s.code)))
+        .map((s) => Number(s.source_id)),
+    );
   }
 
   /** Pages of `source` the acceptance covers (mode `all` or its ranges). */
@@ -949,6 +1036,7 @@ class ReadJob {
         const room = Math.max(0, IMPORT_LIMITS.maxAiPagesPerRun - pdfPages);
         const take = pages.slice(0, room);
         pdfPages += take.length;
+        if (take.length) this.planned.set(source.row.id, take);
         for (let i = 0; i < take.length; i += IMPORT_LIMITS.aiBatchPages) {
           const group = take.slice(i, i + IMPORT_LIMITS.aiBatchPages);
           items.push({
@@ -969,7 +1057,7 @@ class ReadJob {
           batch: 1,
           estimate: this.estimateOf(source.row.id, [1], IMPORT_AI_TOKENS_PER_STRIP),
         });
-      } else {
+      } else if (source.kind === 'free_text') {
         items.push({ source, pages: [1], mode: 'free_text', batch: 1, estimate: 0 });
       }
     }
@@ -997,7 +1085,8 @@ class ReadJob {
     if (source.kind === 'photo') {
       let photo = this.photos.get(source.row.id);
       if (!photo) {
-        photo = await preparePhotoPage(await this.download(source), this.d.s3, target);
+        const buffer = await this.download(source);
+        photo = await this.unreadableOn(() => preparePhotoPage(buffer, this.d.s3, target));
         this.photos.set(source.row.id, photo);
       }
       if (!item.strips) {
@@ -1013,18 +1102,30 @@ class ReadJob {
     let preparer = this.preparers.get(source.row.id);
     if (!preparer) {
       const buffer = await this.download(source);
-      const pdf = await this.d.documents.openPdf(buffer);
+      const pdf = await this.unreadableOn(() => this.d.documents.openPdf(buffer));
       this.opened.push(pdf);
+      // Only the pages of the plan (50-page cap applied) are ever rendered.
       preparer = new PdfPageRangePreparer(
         this.d.documents,
         this.d.s3,
         pdf,
         target,
-        this.acceptedPages(source),
+        this.planned.get(source.row.id) ?? this.acceptedPages(source),
       );
       this.preparers.set(source.row.id, preparer);
     }
-    return preparer.get(item.pages);
+    const ready = preparer;
+    return this.unreadableOn(() => ready.get(item.pages));
+  }
+
+  /** Runs a file step; any failure but HEIC is `file_unreadable`. */
+  private async unreadableOn<T>(step: () => Promise<T>): Promise<T> {
+    try {
+      return await step();
+    } catch (error) {
+      if (error instanceof HeicUnsupportedError) throw error;
+      throw new SourceUnreadableError(error);
+    }
   }
 
   /** `assertVisionModelLinked` once, before the first batch with images. */
@@ -1049,8 +1150,8 @@ class ReadJob {
   }
 
   private async download(source: SourceState): Promise<Buffer> {
-    if (!source.row.s3_key) throw new Error('IMPORT_SOURCE_WITHOUT_OBJECT');
-    return this.d.s3.downloadFile(source.row.s3_key);
+    if (!source.row.s3_key) throw new SourceUnreadableError(new Error('IMPORT_SOURCE_WITHOUT_OBJECT'));
+    return this.unreadableOn(() => this.d.s3.downloadFile(source.row.s3_key as string));
   }
 
   /** The text (masked, E2m) and images of one batch for the model. */
@@ -1113,10 +1214,18 @@ class ReadJob {
 
   // ─── E3u and staging ──────────────────────────────────────────────────────
 
+  /**
+   * E3u: markers → values. A marker the dictionary does not know (invented or
+   * deformed) is dropped from the value and the row is doubtful.
+   */
   private restoreText(value: unknown, masker: ValueMasker): { value: string; unresolved: boolean } {
     if (value == null) return { value: '', unresolved: false };
     const restored = masker.restore(String(value));
-    return restored;
+    if (!restored.unresolved) return restored;
+    return {
+      value: restored.value.replace(UNRESTORED_MARKER, '').replace(/\s{2,}/g, ' ').trim(),
+      unresolved: true,
+    };
   }
 
   private tableKeyOf(page: number, index: number): string {
@@ -1143,6 +1252,8 @@ class ReadJob {
     const source = item.source;
     const staging = this.runRow as unknown as StagingRunRecord;
     const perPage = new Map<number, number>();
+    /** Rows already staged per page, across all its tables (row_ref is per page). */
+    const pageRows = new Map<number, number>();
     let headerDone = false;
     for (const table of data.tables ?? []) {
       const page = this.pageOf(item, table);
@@ -1159,6 +1270,8 @@ class ReadJob {
       const headers = (table.headers ?? []).map((h) => this.restoreText(h, masker).value);
       const uncertain = new Set((table.uncertain_cells ?? []).map(([r]) => r));
       const base = await this.d.staging.resumeFrom(staging, tableId);
+      if (!pageRows.has(page)) pageRows.set(page, await this.stagedRowsOfPage(source.row.id, page));
+      const pageBase = pageRows.get(page) as number;
       const rows = (table.rows ?? []).map((cells, i) => {
         let unresolved = false;
         const restored = (Array.isArray(cells) ? cells : []).map((cell) => {
@@ -1166,20 +1279,28 @@ class ReadJob {
           if (r.unresolved) unresolved = true;
           return r.value;
         });
-        const rowNumber = base + i + 1;
+        const doubt = truncated
+          ? IMPORT_AI_ROW_DOUBTS.truncated_page
+          : unresolved
+            ? IMPORT_AI_ROW_DOUBTS.unrecovered_value
+            : null;
         return {
-          row_number: rowNumber,
+          row_number: base + i + 1,
           cells: restored,
           page,
-          row_in_page: rowNumber,
+          // Position on the PAGE (every table of the page counts), so two
+          // tables of one page never share a row_ref / group_key.
+          row_in_page: pageBase + i + 1,
           confidence:
             truncated || unresolved
               ? IMPORT_AI_LOW_ROW_CONFIDENCE
               : uncertain.has(i)
                 ? IMPORT_AI_UNCERTAIN_ROW_CONFIDENCE
                 : null,
+          ...(doubt ? { doubt: { ...doubt } } : {}),
         };
       });
+      pageRows.set(page, pageBase + rows.length);
       await this.setTableMeta(tableId, headers, !headerDone ? this.headerOf(data, masker, source.row.id, page) : null);
       headerDone = true;
       if (rows.length) {
@@ -1190,6 +1311,25 @@ class ReadJob {
         );
       }
     }
+  }
+
+  /**
+   * Rows already staged for `page` of the source, in all its tables
+   * (`ai-p<n>`, `ai-p<n>-t2`…). Row numbers are dense per table, so the sum
+   * of their last row numbers is the count.
+   */
+  private async stagedRowsOfPage(sourceId: number, page: number): Promise<number> {
+    const tables = (await this.d.prisma.import_tables.findMany({
+      where: { run_id: this.runRow.id, source_id: sourceId },
+      select: { id: true, table_key: true },
+    })) as { id: bigint; table_key: string }[];
+    const key = new RegExp(`^ai-p${page}(?:-t\\d+)?$`);
+    let total = 0;
+    for (const table of tables) {
+      if (!key.test(table.table_key)) continue;
+      total += await this.d.staging.resumeFrom(this.runRow as unknown as StagingRunRecord, table.id);
+    }
+    return total;
   }
 
   /** `document_header` restored, with the row of the page it came from. */
@@ -1337,7 +1477,14 @@ class ReadJob {
    * loop. The text never leaves this job unmasked (E2m).
    */
   private async expandFreeText(item: WorkItem): Promise<WorkItem[]> {
-    const buffer = await this.download(item.source);
+    let buffer: Buffer;
+    try {
+      buffer = await this.download(item.source);
+    } catch (error) {
+      if (!(error instanceof SourceUnreadableError)) throw error;
+      await this.failSource(item.source, 'file_unreadable', IMPORT_AI_FILE_UNREADABLE_MESSAGE, false);
+      return [];
+    }
     const text = buffer
       .toString('utf8')
       .replace(/^\uFEFF/, '')
@@ -1585,13 +1732,15 @@ class ReadJob {
   }
 
   /**
-   * The source failed as a whole (HEIC, AI configuration): nothing more of
-   * it is asked; the rest of the run goes on (§7.2). Its pages stay pending
-   * («Escribir a mano» removes them, u2-04).
+   * The source failed as a whole (HEIC, unreadable object, class not read,
+   * AI configuration): nothing more of it is asked; the rest of the run goes
+   * on (§7.2). Its pages stay pending («Escribir a mano» removes them,
+   * u2-04); HEIC and `format_unsupported` are not planned again by a later
+   * job, the others are (a fixed config or a transient S3 error).
    */
   private async failSource(
     source: SourceState,
-    code: 'heic_unsupported' | 'ai_config_error',
+    code: SourceFailureCode,
     message: string,
     alert: boolean,
   ): Promise<void> {
@@ -1620,6 +1769,10 @@ class ReadJob {
     }
     if (alert) {
       this.alertOnce(IMPORT_AI_CONFIG_ERROR_ALERT, 'Error de configuración de la IA del importador');
+    } else if (code === 'file_unreadable') {
+      this.d.logger.warn(
+        JSON.stringify({ event: 'import_ai_source_unreadable', store_id: this.runRow.store_id, public_id: this.runRow.public_id }),
+      );
     }
   }
 

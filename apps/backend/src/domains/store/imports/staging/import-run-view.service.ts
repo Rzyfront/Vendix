@@ -187,6 +187,14 @@ export function failedPagesOf(value: unknown): { page: number; code: ImportAiBat
     .map((p) => ({ page: (p as { page: number }).page, code: (p as { code: ImportAiBatchReason }).code }));
 }
 
+/** A saved AI batch whose single page or strip was still cut (u4-02). */
+export function hasTruncatedAiPage(batches: unknown): boolean {
+  return (
+    Array.isArray(batches) &&
+    batches.some((b) => !!b && typeof b === 'object' && (b as { status?: unknown }).status === 'saved' && (b as { truncated?: unknown }).truncated === true)
+  );
+}
+
 /**
  * The read side of the preview: `GET store/imports/:public_id`
  * (`ImportRunView` v2, §3.5 / §14.12), the 200-row page of a table and its
@@ -722,6 +730,11 @@ export class ImportRunViewService {
       out.add('exclude_pages');
       out.add('manual_entry');
     }
+    // A page read by AI that was still cut (§7.2 «Respuesta cortada»): its
+    // rows are doubtful and the person may write the rest by hand.
+    if (this.access.isEditable(run) && sources.some((s) => hasTruncatedAiPage(s.ai_batches))) {
+      out.add('manual_entry');
+    }
     if (run.status === 'partial' && canContinueUntil && canContinueUntil.getTime() > Date.now()) {
       out.add('continue_partial');
     }
@@ -904,7 +917,12 @@ export class ImportRunViewService {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const raw = readRaw(row.raw);
     const values = layoutRow(row.row_ref, raw, layout) ?? {};
-    const issues = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
+    const issues = Array.isArray(row.errors) ? [...(row.errors as ImportRowIssue[])] : [];
+    // The extractor's doubt (AI page still cut, value not recovered, §7.2)
+    // lives in `raw` because revalidation rebuilds `errors`.
+    if (raw.doubt && !issues.some((i) => i.code === raw.doubt!.code)) {
+      issues.push({ code: raw.doubt.code, message: raw.doubt.message, severity: 'warning' });
+    }
     const prior = row.existing_id !== null ? matches.before.get(row.existing_id) : undefined;
     const reactivated = record(raw.before);
     const cells: StagingRowCell[] = columns.map((column) => {
