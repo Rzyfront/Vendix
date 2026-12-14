@@ -152,7 +152,7 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       slots as any,
       reader,
       new ImportAnalysisRunWriter(prisma as any),
-      new ImportProgressPublisher(sse as any),
+      new ImportProgressPublisher(sse as any, prisma as any),
       fastQueue as any,
     );
 
@@ -558,7 +558,7 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
           releaseAnalysisSlot: jest.fn(async () => undefined),
         } as any,
         new ImportAnalysisStubPipeline(),
-        new ImportProgressPublisher(sse as any),
+        new ImportProgressPublisher(sse as any, prisma as any),
         new ImportAnalysisRunWriter(prisma as any),
         new NoImportAiEstimate(),
       );

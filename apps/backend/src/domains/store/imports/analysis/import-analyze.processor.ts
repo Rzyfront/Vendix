@@ -14,7 +14,7 @@ import { ImportRunLimitsService } from '../runs/import-run-limits.service';
 import { ImportRunsService } from '../runs/import-runs.service';
 import { initialImportStageProgress } from '../runs/import-run-state';
 import type { ImportRunRow } from '../runs/import-run.view';
-import { ImportProgressEtaTracker } from '../progress/import-eta-estimator';
+import { ImportProgressCadence } from '../progress/import-progress.cadence';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import {
   ImportAnalysisCancelledError,
@@ -79,9 +79,10 @@ class ImportAnalysisTimeoutError extends Error {
  * after which the run is `failed` with what was reached visible.
  * `VENDIX_PROCESS_ROLE=api` leaves this worker dormant (main.ts).
  *
- * Progress (§5, S6): every report gets its ETA from `ImportProgressEtaTracker`
- * before it is saved, and is published as `import.progress` ONLY to the user
- * that started the run (`run.user_id`), never to the store broadcast.
+ * Progress (§13.1, S6): every report gets its ETA from `ImportProgressCadence`,
+ * is saved at most every 5 s (at once on a new stage) and is published as
+ * `import.progress` ONLY to the user that started the run (`run.user_id`,
+ * read from the run by the publisher), never to the store broadcast.
  */
 @Processor(IMPORT_ANALYZE_QUEUE, {
   concurrency: IMPORT_LIMITS.analyzeQueueConcurrency,
@@ -186,7 +187,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       ? (run.stage_progress as StageProgress[])
       : initialImportStageProgress();
     const controller = new AbortController();
-    const eta = new ImportProgressEtaTracker();
+    const cadence = new ImportProgressCadence();
     let timer: NodeJS.Timeout | undefined;
 
     try {
@@ -217,14 +218,14 @@ export class ImportAnalyzeProcessor extends WorkerHost {
           return !current || current.status !== 'analyzing';
         },
         report: async (progress) => {
-          const estimated = eta.apply(progress);
-          lastProgress = estimated;
-          const saved = await this.runs.saveStageProgress(
-            run.id,
-            'analyzing',
-            estimated,
-          );
-          if (saved) this.publish(run, 'analyzing', estimated);
+          const step = cadence.step(progress);
+          lastProgress = step.progress;
+          // Between writes (§13.1: every 5 s) the stream keeps the screen
+          // live; cancellation is still checked at every stage start.
+          const saved = step.persist
+            ? await this.runs.saveStageProgress(run.id, 'analyzing', step.progress)
+            : true;
+          if (saved) await this.publish(run, 'analyzing', step.progress);
           return saved;
         },
       });
@@ -233,7 +234,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       analysis.catch(() => undefined);
       const result = await Promise.race([analysis, timeout]);
 
-      const finalProgress = eta.apply(result.stage_progress);
+      const finalProgress = cadence.estimate(result.stage_progress);
       const pendingEstimate = await this.estimateIfConsentNeeded(run, result);
       const needsAiReading =
         result.status === 'needs_input' && result.needs_input_reason === 'ai_consent';
@@ -256,14 +257,14 @@ export class ImportAnalyzeProcessor extends WorkerHost {
         // reports; this superseded one leaves without a word.
         const current = await this.runs.findForWorker(run.id);
         if (current && current.revision !== run.revision) return 'skipped';
-        this.publish(run, 'cancelled', lastProgress);
+        await this.publish(run, 'cancelled', lastProgress);
         return 'cancelled';
       }
-      this.publish(run, result.status, finalProgress);
+      await this.publish(run, result.status, finalProgress);
       return 'analyzed';
     } catch (error) {
       if (error instanceof ImportAnalysisCancelledError) {
-        this.publish(run, 'cancelled', lastProgress);
+        await this.publish(run, 'cancelled', lastProgress);
         return 'cancelled';
       }
       if (error instanceof ImportAnalysisUnreadableError) {
@@ -372,7 +373,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
   ): Promise<boolean> {
     const stageProgress = markRunningFailed(progress, message);
     const failed = await this.writer.fail(run, failureCode, stageProgress);
-    if (failed) this.publish(run, 'failed', stageProgress);
+    if (failed) await this.publish(run, 'failed', stageProgress);
     return failed;
   }
 
@@ -381,13 +382,15 @@ export class ImportAnalyzeProcessor extends WorkerHost {
    * subject). An empty progress (run created before any report) falls back to
    * the initial stages so the final status still reaches the user.
    */
-  private publish(
+  private async publish(
     run: ImportRunRow,
     status: ImportRunStatus,
     progress: StageProgress[],
-  ): void {
-    this.progress.publish(
-      { public_id: run.public_id, store_id: run.store_id, user_id: run.user_id },
+  ): Promise<boolean> {
+    // The publisher reads the run by store + public_id and sends to ITS
+    // author; it never throws.
+    return this.progress.publish(
+      { public_id: run.public_id, store_id: run.store_id },
       status,
       progress.length > 0 ? progress : initialImportStageProgress(),
     );

@@ -22,6 +22,8 @@ import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
 import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
 import { ImportApplyLockService, type ImportStoreLockPlan } from './import-apply-lock.service';
+import { ImportProgressPublisher } from '../progress/import-progress.publisher';
+import { ImportProgressCadence } from '../progress/import-progress.cadence';
 import {
   ImportApplyRepository,
   type ImportApplyCountersDelta,
@@ -209,6 +211,10 @@ interface LoadState {
   /** Table whose rows waited for approval (SP21): only they retry with `options.approval`. */
   approvalTableId: string | null;
   stage: StageProgress[];
+  /** ETA and the 5-second persistence of `stage_progress` (§13.1, u2-09). */
+  cadence: ImportProgressCadence;
+  /** `stage` holds a report not written yet (flushed before the job ends). */
+  stageDirty: boolean;
   processed: number;
   total: number;
   delta: ImportApplyCountersDelta;
@@ -273,10 +279,29 @@ export class ImportApplyRunner {
     private readonly signals: ImportApplySignals,
     private readonly clock: ImportApplyClock,
     @Optional() private readonly cascade?: ImportCascadeService,
+    /** u2-09: `import.progress` to the author (absent in unit specs). */
+    @Optional() private readonly progressPublisher?: ImportProgressPublisher,
   ) {}
 
-  /** One execution of a job of `import-apply`. */
+  /**
+   * One execution of a job of `import-apply`. When the job leaves (finished,
+   * chained, queued again, stopped or failed) the author receives the run as
+   * persisted, so the screen leaves «Cargando» without waiting for polling.
+   * A job that does not own the run (`skipped`) says nothing.
+   */
   async execute(data: ImportApplyJobData, jobId: string): Promise<ImportApplyOutcome> {
+    let outcome: ImportApplyOutcome | undefined;
+    try {
+      outcome = await this.executeJob(data, jobId);
+      return outcome;
+    } finally {
+      if (outcome !== 'skipped') {
+        await this.progressPublisher?.publishPersisted({ public_id: data.public_id, store_id: data.store_id });
+      }
+    }
+  }
+
+  private async executeJob(data: ImportApplyJobData, jobId: string): Promise<ImportApplyOutcome> {
     const started = this.clock.now();
     const db = this.tx.base();
     const run = await this.repo.loadRun(db, data.store_id, data.run_id);
@@ -378,6 +403,8 @@ export class ImportApplyRunner {
         started,
         approvalTableId: approvalTableOf(current.error_detail),
         stage: current.stage_progress,
+        cadence: new ImportProgressCadence(() => this.clock.now()),
+        stageDirty: false,
         // Rows an earlier job already passed count as processed, so a
         // resumed or chained load shows its progress over the whole run.
         processed: await this.repo.countPassed(db, run.store_id, run.id, pending.map((p) => ({ id: p.table.id, last_row_id: p.table.cursor.last_row_id }))),
@@ -390,6 +417,7 @@ export class ImportApplyRunner {
       // continuation); otherwise the check runs between pages.
       const early = (await this.signals.cancelRequested(run.public_id)) ? ({ kind: 'cancel' } as const) : null;
       const stop = early ?? (await this.loadTables(plans, state));
+      await this.flushProgress(state);
       if (stop) return await this.exit(state.run, jobId, keys, stop);
       return await this.finish(state, plans);
     } finally {
@@ -1125,10 +1153,15 @@ export class ImportApplyRunner {
     return null;
   }
 
+  /**
+   * The load's bar (§13.1 «Carga»): ETA from the measured speed, written at
+   * most every 5 s (at once on a new table) and sent to the author on every
+   * page (the publisher throttles to 1 event/s).
+   */
   private async progress(state: LoadState, target: ImportTargetKey): Promise<void> {
     const { run } = state;
     try {
-      state.stage = await this.repo.saveProgress(this.tx.base(), run.store_id, run.id, 'applying', state.stage, {
+      const apply: StageProgress = {
         stage: 'apply',
         phase: 'apply',
         status: 'running',
@@ -1145,7 +1178,30 @@ export class ImportApplyRunner {
           skipped: state.delta.skipped,
         },
         message: 'Cargando',
-      });
+      };
+      const step = state.cadence.step([...state.stage.filter((s) => s.stage !== 'apply'), apply]);
+      if (step.persist) {
+        state.stage = await this.repo.saveProgress(this.tx.base(), run.store_id, run.id, 'applying', state.stage, step.progress[step.progress.length - 1]);
+        state.stageDirty = false;
+      } else {
+        state.stage = step.progress;
+        state.stageDirty = true;
+      }
+      await this.progressPublisher?.publish(run, 'applying', state.stage);
+    } catch (error) {
+      this.logger.warn(`[ImportApply] progress run=${run.public_id}: ${(error as Error)?.message}`);
+    }
+  }
+
+  /** Writes the last report the 5-second cadence held back (end of the job). */
+  private async flushProgress(state: LoadState): Promise<void> {
+    if (!state.stageDirty) return;
+    const { run } = state;
+    const apply = state.stage.find((s) => s.stage === 'apply');
+    if (!apply) return;
+    try {
+      state.stage = await this.repo.saveProgress(this.tx.base(), run.store_id, run.id, 'applying', state.stage, apply);
+      state.stageDirty = false;
     } catch (error) {
       this.logger.warn(`[ImportApply] progress run=${run.public_id}: ${(error as Error)?.message}`);
     }

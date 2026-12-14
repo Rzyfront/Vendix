@@ -130,7 +130,7 @@ describe('ImportAnalyzeProcessor', () => {
       service,
       limits as any,
       pipeline,
-      new ImportProgressPublisher(sse as any),
+      new ImportProgressPublisher(sse as any, prisma as any),
       new ImportAnalysisRunWriter(prisma as any),
       estimates,
     );
@@ -779,7 +779,17 @@ describe('ImportAnalyzeProcessor', () => {
       // payload mínimo: sin mensajes, fechas ni ids numéricos
       for (const event of events) {
         expect(Object.keys(event).sort()).toEqual(
-          expect.arrayContaining(['type', 'public_id', 'status', 'stage', 'percent', 'counts']),
+          expect.arrayContaining([
+            'type',
+            'public_id',
+            'status',
+            'needs_input_reason',
+            'stage',
+            'percent',
+            'counters',
+            'eta_range',
+            'message_key',
+          ]),
         );
         expect(event).not.toHaveProperty('message');
         expect(event).not.toHaveProperty('run_id');
@@ -816,8 +826,17 @@ describe('ImportAnalyzeProcessor', () => {
       await processor.process(fakeJob(snapshot()) as any, 't');
 
       const running = progressEvents().find((e) => e.status === 'analyzing' && e.stage === 'validating');
-      expect(running).toMatchObject({ eta_seconds: expect.any(Number), slow: false });
-      expect(progressEvents().at(-1)).toMatchObject({ status: 'needs_input', percent: 100 });
+      expect(running).toMatchObject({
+        eta_range: [expect.any(Number), expect.any(Number)],
+        message_key: 'imports.progress.validating',
+      });
+      expect(progressEvents().at(-1)).toMatchObject({
+        status: 'needs_input',
+        needs_input_reason: 'decisions',
+        percent: 100,
+        eta_range: null,
+        message_key: 'imports.status.needs_input.decisions',
+      });
       expect(runs[0].stage_progress[4]).toMatchObject({ status: 'done', eta_seconds: 0 });
     });
 
