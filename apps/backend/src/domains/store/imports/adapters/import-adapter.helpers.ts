@@ -1,8 +1,16 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import type { BulkImportEntity } from '../../bulk-import/bulk-import.types';
 import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
+import {
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+} from '../common/import-tenant-sql';
+import type { ApplyRowEffect } from '../contracts/import-target-handler.types';
 import type {
+  EffectKind,
   FieldSpec,
   FieldSpecType,
   ImportRowIssue,
@@ -112,4 +120,99 @@ export function contextStoreId(): number | null {
     storeId > 0
     ? storeId
     : null;
+}
+
+// ─── Collateral records (D2, §4.6) ──────────────────────────────────────────
+
+/**
+ * Effect kind of a record a row created (or changed) besides its own entity:
+ * a menu, a section, a dish product, a departure… The runner persists it in
+ * `import_run_effects` (ids only, kept for the whole undo window and beyond,
+ * D15), so the undo finds it without the original file (§4.6, D5).
+ */
+export const COLLATERAL_EFFECT_KIND: EffectKind = 'relation_link';
+
+/** `relation_link` effect pointing at `ref_table`/`ref_id`. */
+export function collateralEffect(
+  refTable: string,
+  refId: number,
+): ApplyRowEffect {
+  return { kind: COLLATERAL_EFFECT_KIND, ref_table: refTable, ref_id: refId };
+}
+
+/** A persisted `relation_link` effect, as the undo reads it. */
+export interface CollateralRef {
+  item_id: number;
+  ref_table: string;
+  ref_id: number;
+}
+
+/** What `loadCollateralRefs` looks for; always one run of one store. */
+export interface CollateralRefFilter {
+  run_id: number;
+  store_id: number;
+  ref_tables: readonly string[];
+  /** Only these items (default: every item of the run). */
+  item_ids?: readonly number[];
+  /** Only these referenced ids (default: any). */
+  ref_ids?: readonly number[];
+}
+
+const positiveId = (value: unknown): number | null => {
+  const id = Number(value);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+};
+
+/**
+ * `relation_link` effects of one run, store explicit (`tenantSql`), read in
+ * the caller's transaction. The result is filtered again in memory, so a
+ * caller can rely on every returned ref matching `filter`.
+ */
+export async function loadCollateralRefs(
+  db: unknown,
+  filter: CollateralRefFilter,
+): Promise<CollateralRef[]> {
+  const itemIds = filter.item_ids?.filter((id) => positiveId(id) !== null);
+  const refIds = filter.ref_ids?.filter((id) => positiveId(id) !== null);
+  if (
+    filter.ref_tables.length === 0 ||
+    (itemIds && itemIds.length === 0) ||
+    (refIds && refIds.length === 0)
+  ) {
+    return [];
+  }
+  const byItem = itemIds
+    ? Prisma.sql`AND f."item_id" = ANY(${itemIds.map(String)}::bigint[])`
+    : Prisma.empty;
+  const byRef = refIds
+    ? Prisma.sql`AND f."ref_id" = ANY(${[...refIds]}::int[])`
+    : Prisma.empty;
+  const rows = await importScopedQueryRaw<
+    { item_id: unknown; ref_table: unknown; ref_id: unknown }[]
+  >(
+    db as Parameters<typeof importScopedQueryRaw>[0],
+    importScopedSql`
+      SELECT f."item_id"::text AS item_id, f."ref_table", f."ref_id"
+        FROM "import_run_effects" f
+       WHERE f."run_id" = ${filter.run_id}
+         AND ${tenantSql({ store_id: filter.store_id }, 'f')}
+         AND f."kind" = ${COLLATERAL_EFFECT_KIND}
+         AND f."ref_table" = ANY(${[...filter.ref_tables]}::text[])
+         AND f."ref_id" IS NOT NULL
+         ${byItem}
+         ${byRef}
+       ORDER BY f."id"`,
+  );
+  const out: CollateralRef[] = [];
+  for (const row of rows ?? []) {
+    const itemId = positiveId(row.item_id);
+    const refId = positiveId(row.ref_id);
+    const refTable = String(row.ref_table);
+    if (itemId === null || refId === null) continue;
+    if (!filter.ref_tables.includes(refTable)) continue;
+    if (itemIds && !itemIds.includes(itemId)) continue;
+    if (refIds && !refIds.includes(refId)) continue;
+    out.push({ item_id: itemId, ref_table: refTable, ref_id: refId });
+  }
+  return out;
 }

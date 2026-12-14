@@ -7,11 +7,11 @@ import type {
 } from '../../bulk-import/bulk-import.types';
 import {
   MenuItemsBulkImportHandler,
-  type MenuItemCollateralIds,
   type MenuItemsApplyRowResult,
 } from '../../bulk-import/handlers/menu-items-bulk-import.handler';
 import type { ImportTenantScope } from '../common/import-tenant-sql';
 import type {
+  ApplyRowEffect,
   ImportValidateScope,
   RevertCtx,
 } from '../contracts/import-target-handler.types';
@@ -35,11 +35,14 @@ import {
   type ImportTargetDependent,
 } from './bulk-import-target.adapter';
 import {
+  collateralEffect,
   contextStoreId,
+  type CollateralRef,
   EXISTING_MATCH_ISSUE_CODES,
   fieldsFromProfile,
   isEmptyValue,
   keyValue,
+  loadCollateralRefs,
   rowError,
   settleValidation,
   toNumberOrNull,
@@ -260,28 +263,53 @@ export const DISH_PRODUCT_DEPENDENTS: readonly ImportTargetDependent[] = [
 
 /** Flags `MenuSectionsService.addItem` promotes to `true`. */
 const VISIBILITY_FLAGS = ['is_sellable', 'available_for_ecommerce'] as const;
+type VisibilityFlag = (typeof VISIBILITY_FLAGS)[number];
+
+/**
+ * `ref_table` of the `relation_link` effects of a created menu item (§4.6,
+ * table `import_run_effects`, ids only). The runner persists them with the
+ * item; the undo reads them back by run, so a collateral is withdrawn by
+ * whichever item of the run empties it (see `revertCreated`).
+ * - `menus` / `menu_sections` / `products`: menu, section and dish product
+ *   the writer created for the row (`MenuItemsApplyRowResult.collateral`).
+ * - `products.is_sellable` / `products.available_for_ecommerce`: the flag of
+ *   an existing dish was `false` right before the page and `addItem`
+ *   promoted it to `true` (`menu-sections.service.ts`, «never demotes»).
+ */
+export const MENU_ITEM_EFFECT_TABLES = {
+  menu: 'menus',
+  section: 'menu_sections',
+  product: 'products',
+  is_sellable: 'products.is_sellable',
+  available_for_ecommerce: 'products.available_for_ecommerce',
+} as const;
+
+const MENU_ITEM_EFFECT_TABLE_LIST: readonly string[] = Object.values(
+  MENU_ITEM_EFFECT_TABLES,
+);
+
+/**
+ * Dependents that carry their own `store_id` (§4.5: the tenant goes in every
+ * predicate the model allows). The others hang from the product, which is
+ * checked to be the store's first.
+ */
+const STORE_SCOPED_DEPENDENTS: ReadonlySet<string> = new Set([
+  'bookings',
+  'production_orders',
+  'recipes',
+  'order_item_options',
+]);
 
 /** Visibility of an existing dish right before the load. */
-export interface DishVisibility {
+interface DishVisibility {
   product_id: number;
   is_sellable: boolean;
   available_for_ecommerce: boolean;
 }
 
-/**
- * `before` of a created menu item (§9.2): what the undo needs to put the store
- * back as it was. The runner persists it as `import_run_items.before`.
- */
-export interface MenuItemImportBefore {
-  /** Existing dish only; `null` when the row created the dish. */
-  dish_visibility: DishVisibility | null;
-  /** Records the writer created for this row; `null` when none. */
-  collateral: MenuItemCollateralIds | null;
-}
-
-/** Row result of the target: the writer's, plus `before` on created rows. */
+/** Row result of the target: the writer's, plus the effects of created rows. */
 export interface MenuItemsImportApplyRowResult extends MenuItemsApplyRowResult {
-  before?: MenuItemImportBefore;
+  effects?: ApplyRowEffect[];
 }
 
 /** `menu_section_items` methods the tenant-filtered undo client keeps. */
@@ -297,6 +325,14 @@ interface PlacementIndex {
   placements: Map<string, number>;
   productsBySku: Map<string, DishProduct>;
   productsByName: Map<string, DishProduct>;
+}
+
+/** Section item as the undo reads it (store-scoped through its section). */
+interface FoundSectionItem {
+  id: number;
+  product_id: number;
+  menu_section_id: number;
+  menu_section: { menu_id: number } | null;
 }
 
 interface DishProduct {
@@ -343,9 +379,7 @@ interface RevertClient {
   menu_sections: CountDeleteDelegate;
   menu_availability_windows: Pick<CountDeleteDelegate, 'count'>;
   menu_section_items: {
-    findMany(
-      args: Record<string, unknown>,
-    ): Promise<{ id: number; product_id: number }[]>;
+    findMany(args: Record<string, unknown>): Promise<FoundSectionItem[]>;
     count(args: Record<string, unknown>): Promise<number>;
     deleteMany(args: Record<string, unknown>): Promise<{ count: number }>;
   };
@@ -377,15 +411,14 @@ const placementKey = (
  *   writer would reject it; lodging units and pure ingredients fail, with the
  *   writer's own rules.
  * - Undo of a created row (D2) removes the dish from the section and
- *   withdraws what the writer created for that row (dish product, section,
- *   menu; ids in the item's `before`), and puts back the visibility flags
- *   `addItem` promoted on an existing dish. See `revertCreated`.
- * - A collateral belongs to one item only (the first created row that used
- *   it). The full undo runs in reverse row order (§9.1), so that item is the
- *   last one reverted and finds the section or menu empty. Undoing that row
- *   alone first keeps a section or menu other rows still use, and a later undo
- *   of those rows does not withdraw it: the ordering belongs to the runner.
- * - Visibility flags: each run knows only its own `before`; when two runs
+ *   withdraws what the run created (dish product, section, menu; `relation_link`
+ *   effects of the run, `MENU_ITEM_EFFECT_TABLES`), and puts back the
+ *   visibility flags `addItem` promoted on an existing dish. See
+ *   `revertCreated`.
+ * - A collateral is recorded on the first created row that used it, but it
+ *   belongs to the run: whichever item of the run leaves it empty withdraws
+ *   it, in any undo order (full or by items, §9.1/§9.5).
+ * - Visibility flags: each run knows only what it promoted; when two runs
  *   place the same existing dish, the second sees the flags the first set.
  */
 export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
@@ -623,13 +656,13 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   // ─── Load capture (D2) ────────────────────────────────────────────────────
 
   /**
-   * Legacy writer, unchanged, plus what the undo needs on each created row
-   * (`before`, persisted by the runner as the item's `before`):
-   * - `dish_visibility`: `is_sellable` / `available_for_ecommerce` of an
-   *   existing dish read right before the page, since `addItem` promotes both
-   *   to `true` (`menu-sections.service.ts`, «never demotes»).
-   * - `collateral`: menu, section and dish product the writer created for the
-   *   row (`MenuItemsApplyRowResult.collateral`).
+   * Legacy writer, unchanged, plus what the undo needs on each created row,
+   * as `relation_link` effects the runner persists in `import_run_effects`
+   * (contract `ApplyRowResult.effects`, §3.5, §4.6):
+   * - the menu, section and dish product the writer created for the row
+   *   (`MenuItemsApplyRowResult.collateral`);
+   * - each visibility flag of an existing dish that was `false` right before
+   *   the page, since `addItem` promotes both to `true`.
    */
   override async applyPage(
     session: BulkImportSessionRecord,
@@ -655,13 +688,45 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
     )) as MenuItemsApplyRowResult[];
     return results.map((result) => {
       if (result.status !== 'created') return result;
+      const effects: ApplyRowEffect[] = [];
+      const collateral = result.collateral;
+      if (collateral?.menu_id !== undefined) {
+        effects.push(
+          collateralEffect(MENU_ITEM_EFFECT_TABLES.menu, collateral.menu_id),
+        );
+      }
+      if (collateral?.section_id !== undefined) {
+        effects.push(
+          collateralEffect(
+            MENU_ITEM_EFFECT_TABLES.section,
+            collateral.section_id,
+          ),
+        );
+      }
+      if (collateral?.product_id !== undefined) {
+        effects.push(
+          collateralEffect(
+            MENU_ITEM_EFFECT_TABLES.product,
+            collateral.product_id,
+          ),
+        );
+      }
       const productId = productIdByRow.get(result.row);
-      const before: MenuItemImportBefore = {
-        dish_visibility:
-          productId !== undefined ? (visibility.get(productId) ?? null) : null,
-        collateral: result.collateral ?? null,
-      };
-      return { ...result, before };
+      const before =
+        productId !== undefined ? visibility.get(productId) : undefined;
+      if (before) {
+        for (const flag of VISIBILITY_FLAGS) {
+          if (!before[flag]) {
+            effects.push(
+              collateralEffect(
+                MENU_ITEM_EFFECT_TABLES[flag],
+                before.product_id,
+              ),
+            );
+          }
+        }
+      }
+      return effects.length > 0 ? { ...result, effects } : result;
     });
   }
 
@@ -688,7 +753,7 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   // ─── Undo (§9.2, §9.3) ────────────────────────────────────────────────────
 
   /**
-   * Base probe (the section item itself), plus the dish product the row
+   * Base probe (the section item itself), plus the dish product the run
    * created: an order, a kitchen ticket, a booking, a production… on it marks
    * the item `used_downstream` (§9.3, «created» → dependents). Menus and
    * sections never block: a foreign dish in them only keeps them. Never
@@ -704,21 +769,66 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       if (storeId === null) return found;
       const flagged = new Set(found.map((f) => f.item_id));
       const tx = ctx.tx as unknown as RevertClient;
-      for (const item of items) {
-        if (
-          flagged.has(item.id) ||
-          item.revert_status === 'reverted' ||
-          item.entity !== this.key ||
-          item.action !== 'created' ||
-          item.store_id !== storeId
-        ) {
-          continue;
-        }
-        const productId = parseBefore(item.before).collateral?.product_id;
-        if (productId === undefined) continue;
-        const use = await this.findDishUse(tx, productId, storeId);
-        if (use) {
-          found.push({ item_id: item.id, reason: 'used_downstream', ref: use });
+      const probed = items.filter(
+        (item) =>
+          !flagged.has(item.id) &&
+          item.revert_status !== 'reverted' &&
+          item.entity === this.key &&
+          item.action === 'created' &&
+          item.store_id === storeId &&
+          item.entity_id !== null,
+      );
+      if (probed.length === 0) return found;
+      const sectionItems = await tx.menu_section_items.findMany({
+        where: {
+          id: { in: probed.map((item) => item.entity_id as number) },
+          menu_section: { store_id: storeId },
+        },
+        select: { id: true, product_id: true },
+      });
+      const productBySectionItem = new Map(
+        sectionItems.map((s) => [Number(s.id), Number(s.product_id)]),
+      );
+      const byRun = new Map<number, ImportRunItemV2[]>();
+      for (const item of probed) {
+        byRun.set(item.run_id, [...(byRun.get(item.run_id) ?? []), item]);
+      }
+      const useByProduct = new Map<
+        number,
+        { ref_table: string; ref_id: number } | null
+      >();
+      for (const [runId, runItems] of byRun) {
+        const productIds = [
+          ...new Set(
+            runItems
+              .map((item) => productBySectionItem.get(item.entity_id as number))
+              .filter((id): id is number => id !== undefined),
+          ),
+        ];
+        const created = await loadCollateralRefs(tx, {
+          run_id: runId,
+          store_id: storeId,
+          ref_tables: [MENU_ITEM_EFFECT_TABLES.product],
+          ref_ids: productIds,
+        });
+        const createdIds = new Set(created.map((ref) => ref.ref_id));
+        for (const item of runItems) {
+          const productId = productBySectionItem.get(item.entity_id as number);
+          if (productId === undefined || !createdIds.has(productId)) continue;
+          if (!useByProduct.has(productId)) {
+            useByProduct.set(
+              productId,
+              await this.findDishUse(tx, productId, storeId),
+            );
+          }
+          const use = useByProduct.get(productId);
+          if (use) {
+            found.push({
+              item_id: item.id,
+              reason: 'used_downstream',
+              ref: use,
+            });
+          }
         }
       }
     } catch (error) {
@@ -730,18 +840,22 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   }
 
   /**
-   * Withdraws everything the row created, in reverse order of creation:
-   * 1. The dish product the row created is checked first: when it is already
-   *    used (orders, kitchen tickets, bookings, productions…) nothing is
-   *    touched and the item is `used_downstream`.
+   * Withdraws everything the run created around this dish, in reverse order
+   * of creation. What the run created comes from its `relation_link`
+   * effects (`MENU_ITEM_EFFECT_TABLES`), read by run and referenced id, so
+   * the item that empties a collateral withdraws it whatever the undo order:
+   * 1. When the dish product was created by the run and is already used
+   *    (orders, kitchen tickets, bookings, productions…), nothing is touched
+   *    and the item is `used_downstream`.
    * 2. The section item is removed (like «quitar del menú»).
-   * 3. The visibility flags of an existing dish go back to what they were
-   *    before the load, when it is left on no menu and they are still the
-   *    ones `addItem` set (a later manual change is kept).
-   * 4. The dish product the row created is archived, when it is on no menu.
-   * 5. The section and the menu the row created are deleted when they are
+   * 3. The visibility flags the run promoted on an existing dish go back to
+   *    `false` when it is left on no menu and they are still the `true`
+   *    `addItem` set (a later manual change is kept).
+   * 4. The dish product the run created is archived, when it is on no menu.
+   * 5. The section and the menu the run created are deleted when they are
    *    empty and have no availability windows (no history of their own,
-   *    §9.1 regla 3); otherwise they stay and the outcome says so.
+   *    §9.1 regla 3); otherwise they stay, and the item that recorded them
+   *    says so.
    * Every write carries the store explicitly: `tx` has no store scope.
    */
   protected override async revertCreated(
@@ -750,13 +864,15 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   ): Promise<RevertOutcome> {
     const client = tx as unknown as RevertClient;
     const storeId = item.store_id;
-    const { dish_visibility: visibility, collateral } = parseBefore(
-      item.before,
-    );
 
     const [found] = await client.menu_section_items.findMany({
       where: { id: item.entity_id, menu_section: { store_id: storeId } },
-      select: { id: true, product_id: true },
+      select: {
+        id: true,
+        product_id: true,
+        menu_section_id: true,
+        menu_section: { select: { menu_id: true } },
+      },
     });
     if (!found) {
       return {
@@ -765,22 +881,27 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
         message: 'El plato ya no está en esa sección.',
       };
     }
+    const productId = Number(found.product_id);
+    const sectionId = Number(found.menu_section_id);
+    const menuId =
+      found.menu_section?.menu_id !== undefined
+        ? Number(found.menu_section.menu_id)
+        : null;
 
-    const createdProductId =
-      collateral?.product_id === found.product_id
-        ? collateral.product_id
-        : undefined;
-    if (
-      collateral?.product_id !== undefined &&
-      createdProductId === undefined
-    ) {
-      // Not expected: the writer stamps the dish of the row's own item.
-      this.logger.warn(
-        `undo of menu_items: item ${item.id} carries created product ${collateral.product_id} but its section item holds ${found.product_id}; the product is left untouched`,
-      );
-    }
-    if (createdProductId !== undefined) {
-      const use = await this.findDishUse(client, createdProductId, storeId);
+    const refs = await loadCollateralRefs(client, {
+      run_id: item.run_id,
+      store_id: storeId,
+      ref_tables: MENU_ITEM_EFFECT_TABLE_LIST,
+      ref_ids: [productId, sectionId, ...(menuId !== null ? [menuId] : [])],
+    });
+    const created = (table: string, id: number): CollateralRef | undefined =>
+      refs.find((ref) => ref.ref_table === table && ref.ref_id === id);
+    const recordedHere = (ref: CollateralRef | undefined): boolean =>
+      ref !== undefined && item.id !== undefined && ref.item_id === item.id;
+
+    const createdProduct = created(MENU_ITEM_EFFECT_TABLES.product, productId);
+    if (createdProduct) {
+      const use = await this.findDishUse(client, productId, storeId);
       if (use) {
         return {
           status: 'blocked',
@@ -803,59 +924,57 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
 
     const notes: string[] = [];
     const placements = await client.menu_section_items.count({
-      where: {
-        product_id: found.product_id,
-        menu_section: { store_id: storeId },
-      },
+      where: { product_id: productId, menu_section: { store_id: storeId } },
     });
 
-    if (createdProductId !== undefined) {
+    if (createdProduct) {
       if (placements === 0) {
         await client.products.updateMany({
           where: {
-            id: createdProductId,
+            id: productId,
             store_id: storeId,
             state: { not: 'archived' },
           },
           data: { state: 'archived', updated_at: new Date() },
         });
-      } else {
+      } else if (recordedHere(createdProduct)) {
         notes.push('El plato creado sigue en otro menú; no se archiva.');
       }
-    } else if (
-      visibility &&
-      visibility.product_id === found.product_id &&
-      placements === 0
-    ) {
-      const restored = await this.restoreVisibility(
-        client,
-        visibility,
-        storeId,
+    } else if (placements === 0) {
+      const promoted = VISIBILITY_FLAGS.filter((flag) =>
+        created(MENU_ITEM_EFFECT_TABLES[flag], productId),
       );
-      if (!restored) {
-        notes.push(
-          'La visibilidad del plato cambió después de la importación; se deja como está.',
+      if (promoted.length > 0) {
+        const restored = await this.restoreVisibility(
+          client,
+          productId,
+          promoted,
+          storeId,
         );
+        if (!restored) {
+          notes.push(
+            'La visibilidad del plato cambió después de la importación; se deja como está.',
+          );
+        }
       }
     }
 
-    if (collateral?.section_id !== undefined) {
-      const kept = await this.removeEmptySection(
-        client,
-        collateral.section_id,
-        storeId,
-      );
-      if (kept)
+    const createdSection = created(MENU_ITEM_EFFECT_TABLES.section, sectionId);
+    if (createdSection) {
+      const kept = await this.removeEmptySection(client, sectionId, storeId);
+      if (kept && recordedHere(createdSection)) {
         notes.push('La sección creada tiene otros platos; se conserva.');
+      }
     }
-    if (collateral?.menu_id !== undefined) {
-      const kept = await this.removeEmptyMenu(
-        client,
-        collateral.menu_id,
-        storeId,
-      );
-      if (kept)
+    const createdMenu =
+      menuId !== null
+        ? created(MENU_ITEM_EFFECT_TABLES.menu, menuId)
+        : undefined;
+    if (createdMenu && menuId !== null) {
+      const kept = await this.removeEmptyMenu(client, menuId, storeId);
+      if (kept && recordedHere(createdMenu)) {
         notes.push('El menú creado tiene otras secciones; se conserva.');
+      }
     }
 
     return notes.length > 0
@@ -864,30 +983,30 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   }
 
   /**
-   * Puts back the flags that were `false` before the load and are still the
-   * `true` that `addItem` wrote. `false` when a flag changed since (someone
-   * hid or re-published the dish): nothing is overwritten.
+   * Puts back to `false` the `promoted` flags that are still the `true` that
+   * `addItem` wrote. `false` when one changed since (someone hid or
+   * re-published the dish): nothing is overwritten.
    */
   private async restoreVisibility(
     client: RevertClient,
-    visibility: DishVisibility,
+    productId: number,
+    promoted: readonly VisibilityFlag[],
     storeId: number,
   ): Promise<boolean> {
     const [current] = await client.products.findMany({
-      where: { id: visibility.product_id, store_id: storeId },
+      where: { id: productId, store_id: storeId },
       select: { id: true, is_sellable: true, available_for_ecommerce: true },
     });
     if (!current) return true;
     const data: Record<string, unknown> = {};
     let changedAfter = false;
-    for (const flag of VISIBILITY_FLAGS) {
-      if (visibility[flag]) continue; // `addItem` never demotes: nothing to undo
+    for (const flag of promoted) {
       if (current[flag] === true) data[flag] = false;
       else changedAfter = true;
     }
     if (Object.keys(data).length > 0) {
       await client.products.updateMany({
-        where: { id: visibility.product_id, store_id: storeId },
+        where: { id: productId, store_id: storeId },
         data: { ...data, updated_at: new Date() },
       });
     }
@@ -967,7 +1086,12 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
         dependent.model
       ];
       const [row] = await delegate.findMany({
-        where: { [dependent.foreignKey]: productId },
+        where: {
+          [dependent.foreignKey]: productId,
+          ...(STORE_SCOPED_DEPENDENTS.has(dependent.model)
+            ? { store_id: storeId }
+            : {}),
+        },
         select: { id: true },
         take: 1,
       });
@@ -1029,41 +1153,6 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   private client(): MenusClient {
     return this.prisma as unknown as MenusClient;
   }
-}
-
-/** `before` of a created menu item (§9.2), as `applyPage` builds it. */
-function parseBefore(value: unknown): MenuItemImportBefore {
-  const empty: MenuItemImportBefore = {
-    dish_visibility: null,
-    collateral: null,
-  };
-  if (!value || typeof value !== 'object') return empty;
-  const raw = value as Record<string, unknown>;
-  const ids = (input: unknown): MenuItemCollateralIds | null => {
-    if (!input || typeof input !== 'object') return null;
-    const source = input as Record<string, unknown>;
-    const out: MenuItemCollateralIds = {};
-    for (const key of ['menu_id', 'section_id', 'product_id'] as const) {
-      const id = Number(source[key]);
-      if (Number.isSafeInteger(id) && id > 0) out[key] = id;
-    }
-    return Object.keys(out).length > 0 ? out : null;
-  };
-  const visibility = (input: unknown): DishVisibility | null => {
-    if (!input || typeof input !== 'object') return null;
-    const source = input as Record<string, unknown>;
-    const id = Number(source.product_id);
-    if (!Number.isSafeInteger(id) || id <= 0) return null;
-    return {
-      product_id: id,
-      is_sellable: source.is_sellable === true,
-      available_for_ecommerce: source.available_for_ecommerce === true,
-    };
-  };
-  return {
-    dish_visibility: visibility(raw.dish_visibility),
-    collateral: ids(raw.collateral),
-  };
 }
 
 const dishDependentLabel = (model: string): string =>

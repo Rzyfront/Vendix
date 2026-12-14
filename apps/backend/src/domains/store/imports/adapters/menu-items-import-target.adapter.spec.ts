@@ -4,6 +4,7 @@ import {
   closeTwoStoreHarness,
   describeTwoStores,
   withTwoStores,
+  type HarnessRun,
   type HarnessStore,
   type TwoStoreHarness,
 } from '../../../../../test/imports/two-store.harness';
@@ -25,8 +26,9 @@ import type {
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import {
   DISH_PRODUCT_DEPENDENTS,
+  MENU_ITEM_EFFECT_TABLES,
   MenuItemsImportTargetAdapter,
-  type MenuItemImportBefore,
+  type MenuItemsImportApplyRowResult,
 } from './menu-items-import-target.adapter';
 import { RecipesImportTargetAdapter } from './recipes-import-target.adapter';
 import { RestaurantImportTargetsRegistrar } from './restaurant-import-targets.registrar';
@@ -86,9 +88,12 @@ function setup() {
       DISH_PRODUCT_DEPENDENTS.map((d) => [d.model, delegate()]),
     ),
     $transaction: jest.fn(),
+    // `import_run_effects` of the run (the undo reads them back by run).
+    $queryRaw: jest.fn().mockResolvedValue([]),
     withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
   } as Record<string, ReturnType<typeof delegate>> & {
     $transaction: jest.Mock;
+    $queryRaw: jest.Mock;
     withoutScope: () => unknown;
   };
   prisma.$transaction.mockImplementation((fn: (tx: unknown) => unknown) =>
@@ -114,6 +119,7 @@ const row = (id: number, data: Record<string, unknown>): ImportStagingRow => ({
 });
 
 const item = (extra: Partial<ImportRunItem> = {}): ImportRunItem => ({
+  id: 900,
   run_id: 1,
   store_id: 1,
   entity: 'menu_items',
@@ -387,7 +393,14 @@ const inStore = <T>(fn: () => Promise<T>, storeId = 10): Promise<T> =>
     fn,
   );
 
-describe('MenuItemsImportTargetAdapter.applyPage — before del deshacer', () => {
+/** `relation_link` effect as `applyPage` reports it. */
+const link = (ref_table: string, ref_id: number) => ({
+  kind: 'relation_link',
+  ref_table,
+  ref_id,
+});
+
+describe('MenuItemsImportTargetAdapter.applyPage — efectos del deshacer', () => {
   it('reports the menu, section and dish the row created, and nothing for the rows that reuse them', async () => {
     const w = realWriter();
     const store = {
@@ -418,17 +431,16 @@ describe('MenuItemsImportTargetAdapter.applyPage — before del deshacer', () =>
         {} as never,
       ),
     );
-    expect(results.map((r) => [r.status, r.before])).toEqual([
+    expect(results.map((r) => [r.status, r.effects])).toEqual([
       [
         'created',
-        {
-          dish_visibility: null,
-          collateral: { menu_id: 20, section_id: 30, product_id: 500 },
-        },
+        [link('menus', 20), link('menu_sections', 30), link('products', 500)],
       ],
       // Same menu and dish, new section (the fake service hands id 30 again).
-      ['created', { dish_visibility: null, collateral: { section_id: 30 } }],
+      ['created', [link('menu_sections', 30)]],
     ]);
+    // Nothing goes to `before`: the contract keeps it for updated rows.
+    expect(results.every((r) => !('before' in r))).toBe(true);
     expect(w.productsService.create).toHaveBeenCalledTimes(1);
   });
 
@@ -460,25 +472,22 @@ describe('MenuItemsImportTargetAdapter.applyPage — before del deshacer', () =>
         {} as never,
       ),
     );
-    expect(results.map((r) => [r.status, r.before ?? null])).toEqual([
+    expect(results.map((r) => [r.status, r.effects ?? null])).toEqual([
       // Row 1 created the menu, the section and the dish, then failed.
       ['failed', null],
       // Row 2 reuses them: it now carries them, so its undo withdraws them.
       [
         'created',
-        {
-          dish_visibility: null,
-          collateral: { menu_id: 20, section_id: 30, product_id: 500 },
-        },
+        [link('menus', 20), link('menu_sections', 30), link('products', 500)],
       ],
       // Already claimed: row 3 only reports the dish it created itself.
-      ['created', { dish_visibility: null, collateral: { product_id: 500 } }],
+      ['created', [link('products', 500)]],
     ]);
     expect(w.menusService.create).toHaveBeenCalledTimes(1);
     expect(w.menuSectionsService.createSection).toHaveBeenCalledTimes(1);
   });
 
-  it('captures the visibility of an existing dish before addItem promotes it', async () => {
+  it('records the visibility flags addItem promotes on an existing dish', async () => {
     const w = realWriter({
       menus: [
         { id: 20, name: 'Carta', sections: [{ id: 30, name: 'Fuertes' }] },
@@ -489,7 +498,7 @@ describe('MenuItemsImportTargetAdapter.applyPage — before del deshacer', () =>
         findMany: jest
           .fn()
           .mockResolvedValue([
-            { id: 9, is_sellable: false, available_for_ecommerce: false },
+            { id: 9, is_sellable: true, available_for_ecommerce: false },
           ]),
       },
     };
@@ -504,17 +513,11 @@ describe('MenuItemsImportTargetAdapter.applyPage — before del deshacer', () =>
         {} as never,
       ),
     );
+    // Only the flag that was `false`: `addItem` never demotes.
     expect(result).toMatchObject({
       status: 'created',
       id: 409,
-      before: {
-        dish_visibility: {
-          product_id: 9,
-          is_sellable: false,
-          available_for_ecommerce: false,
-        },
-        collateral: null,
-      },
+      effects: [link('products.available_for_ecommerce', 9)],
     });
     // Existing menu and section: the writer created nothing.
     expect(result).not.toHaveProperty('collateral');
@@ -524,7 +527,7 @@ describe('MenuItemsImportTargetAdapter.applyPage — before del deshacer', () =>
     });
   });
 
-  it('a failed row gets no before', async () => {
+  it('a failed row gets no effects', async () => {
     const w = realWriter();
     w.menuSectionsService.addItem.mockRejectedValueOnce(new Error('dup'));
     const adapter = new MenuItemsImportTargetAdapter(w.writer, {
@@ -538,21 +541,29 @@ describe('MenuItemsImportTargetAdapter.applyPage — before del deshacer', () =>
       ),
     );
     expect(result.status).toBe('failed');
-    expect(result).not.toHaveProperty('before');
+    expect(result).not.toHaveProperty('effects');
   });
 });
 
 // ─── Undo (F0 path, Prisma falso) ────────────────────────────────────────────
 
-const before = (value: MenuItemImportBefore): Record<string, unknown> =>
-  value as unknown as Record<string, unknown>;
+/** Section item 70 of section 30 (menu 20), holding `product_id`. */
+const placed = (product_id: number) => [
+  { id: 70, product_id, menu_section_id: 30, menu_section: { menu_id: 20 } },
+];
+
+/** `import_run_effects` rows (`relation_link`) as the undo reads them. */
+const runEffects = (...refs: [number, string, number][]) =>
+  refs.map(([item_id, ref_table, ref_id]) => ({
+    item_id: String(item_id),
+    ref_table,
+    ref_id,
+  }));
 
 describe('MenuItemsImportTargetAdapter.revert', () => {
   it('takes the dish out of its section, store-scoped through the section', async () => {
     const { adapter, prisma } = setup();
-    prisma.menu_section_items.findMany.mockResolvedValue([
-      { id: 70, product_id: 9 },
-    ]);
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(9));
     prisma.menu_section_items.count.mockResolvedValue(1);
     await expect(adapter.revert(item())).resolves.toEqual({
       status: 'reverted',
@@ -561,29 +572,36 @@ describe('MenuItemsImportTargetAdapter.revert', () => {
       where: { id: 70, menu_section: { store_id: 1 } },
     });
     expect(prisma.products.updateMany).not.toHaveBeenCalled();
+    expect(prisma.menu_sections.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.menus.deleteMany).not.toHaveBeenCalled();
   });
 
-  it('puts back the visibility flags of an existing dish left on no menu', async () => {
+  it('reads what the run created from import_run_effects, run and store explicit', async () => {
     const { adapter, prisma } = setup();
-    prisma.menu_section_items.findMany.mockResolvedValue([
-      { id: 70, product_id: 9 },
-    ]);
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(9));
+    await adapter.revert(item({ run_id: 77, store_id: 5 }));
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+    const query = prisma.$queryRaw.mock.calls[0][0] as Prisma.Sql;
+    expect(query.sql).toContain('FROM "import_run_effects" f');
+    expect(query.sql).toContain('"f"."store_id" = ');
+    expect(query.values).toEqual(
+      expect.arrayContaining([77, 5, 'relation_link', [9, 30, 20]]),
+    );
+  });
+
+  it('puts back the visibility flags the run promoted on an existing dish left on no menu', async () => {
+    const { adapter, prisma } = setup();
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(9));
+    prisma.$queryRaw.mockResolvedValue(
+      runEffects([900, MENU_ITEM_EFFECT_TABLES.available_for_ecommerce, 9]),
+    );
     prisma.products.findMany.mockResolvedValue([
       { id: 9, is_sellable: true, available_for_ecommerce: true },
     ]);
-    const outcome = await adapter.revert(
-      item({
-        before: before({
-          dish_visibility: {
-            product_id: 9,
-            is_sellable: true,
-            available_for_ecommerce: false,
-          },
-          collateral: null,
-        }),
-      }),
-    );
-    expect(outcome).toEqual({ status: 'reverted' });
+    await expect(adapter.revert(item())).resolves.toEqual({
+      status: 'reverted',
+    });
+    expect(prisma.products.updateMany).toHaveBeenCalledTimes(1);
     expect(prisma.products.updateMany).toHaveBeenCalledWith({
       where: { id: 9, store_id: 1 },
       data: { available_for_ecommerce: false, updated_at: expect.any(Date) },
@@ -592,21 +610,17 @@ describe('MenuItemsImportTargetAdapter.revert', () => {
 
   it('keeps flags someone changed after the load, and keeps them while the dish is on another menu', async () => {
     const { adapter, prisma } = setup();
-    prisma.menu_section_items.findMany.mockResolvedValue([
-      { id: 70, product_id: 9 },
-    ]);
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(9));
+    prisma.$queryRaw.mockResolvedValue(
+      runEffects(
+        [900, MENU_ITEM_EFFECT_TABLES.is_sellable, 9],
+        [900, MENU_ITEM_EFFECT_TABLES.available_for_ecommerce, 9],
+      ),
+    );
     prisma.products.findMany.mockResolvedValue([
       { id: 9, is_sellable: false, available_for_ecommerce: false },
     ]);
-    const hidden = before({
-      dish_visibility: {
-        product_id: 9,
-        is_sellable: false,
-        available_for_ecommerce: false,
-      },
-      collateral: null,
-    });
-    const changed = await adapter.revert(item({ before: hidden }));
+    const changed = await adapter.revert(item());
     expect(changed.status).toBe('reverted');
     expect(changed.message).toContain('cambió después de la importación');
     expect(prisma.products.updateMany).not.toHaveBeenCalled();
@@ -615,7 +629,7 @@ describe('MenuItemsImportTargetAdapter.revert', () => {
     prisma.products.findMany.mockResolvedValue([
       { id: 9, is_sellable: true, available_for_ecommerce: true },
     ]);
-    await expect(adapter.revert(item({ before: hidden }))).resolves.toEqual({
+    await expect(adapter.revert(item())).resolves.toEqual({
       status: 'reverted',
     });
     expect(prisma.products.updateMany).not.toHaveBeenCalled();
@@ -624,9 +638,14 @@ describe('MenuItemsImportTargetAdapter.revert', () => {
   it('withdraws the dish product, section and menu the row created, in reverse order', async () => {
     const { adapter, prisma } = setup();
     const calls: string[] = [];
-    prisma.menu_section_items.findMany.mockResolvedValue([
-      { id: 70, product_id: 500 },
-    ]);
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(500));
+    prisma.$queryRaw.mockResolvedValue(
+      runEffects(
+        [900, 'menus', 20],
+        [900, 'menu_sections', 30],
+        [900, 'products', 500],
+      ),
+    );
     prisma.products.findMany.mockResolvedValue([{ id: 500 }]);
     prisma.menu_sections.findMany.mockResolvedValue([{ id: 30 }]);
     prisma.menus.findMany.mockResolvedValue([{ id: 20 }]);
@@ -646,16 +665,40 @@ describe('MenuItemsImportTargetAdapter.revert', () => {
       calls.push('menu');
       return { count: 1 };
     });
-    const outcome = await adapter.revert(
-      item({
-        before: before({
-          dish_visibility: null,
-          collateral: { menu_id: 20, section_id: 30, product_id: 500 },
-        }),
-      }),
-    );
-    expect(outcome).toEqual({ status: 'reverted' });
+    await expect(adapter.revert(item())).resolves.toEqual({
+      status: 'reverted',
+    });
     expect(calls).toEqual(['item', 'product', 'section', 'menu']);
+    expect(prisma.products.updateMany).toHaveBeenCalledWith({
+      where: { id: 500, store_id: 1, state: { not: 'archived' } },
+      data: { state: 'archived', updated_at: expect.any(Date) },
+    });
+    expect(prisma.menu_sections.deleteMany).toHaveBeenCalledWith({
+      where: { id: 30, store_id: 1 },
+    });
+    expect(prisma.menus.deleteMany).toHaveBeenCalledWith({
+      where: { id: 20, store_id: 1 },
+    });
+  });
+
+  it('undo by items: the item that empties a collateral another item recorded withdraws it', async () => {
+    const { adapter, prisma } = setup();
+    // Item 901 recorded the menu, the section and the dish; it was undone
+    // first, while item 900 still held them. Now 900 leaves them empty.
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(500));
+    prisma.$queryRaw.mockResolvedValue(
+      runEffects(
+        [901, 'menus', 20],
+        [901, 'menu_sections', 30],
+        [901, 'products', 500],
+      ),
+    );
+    prisma.products.findMany.mockResolvedValue([{ id: 500 }]);
+    prisma.menu_sections.findMany.mockResolvedValue([{ id: 30 }]);
+    prisma.menus.findMany.mockResolvedValue([{ id: 20 }]);
+    await expect(adapter.revert(item())).resolves.toEqual({
+      status: 'reverted',
+    });
     expect(prisma.products.updateMany).toHaveBeenCalledWith({
       where: { id: 500, store_id: 1, state: { not: 'archived' } },
       data: { state: 'archived', updated_at: expect.any(Date) },
@@ -670,19 +713,17 @@ describe('MenuItemsImportTargetAdapter.revert', () => {
 
   it('blocks without touching anything when the created dish was already used', async () => {
     const { adapter, prisma } = setup();
-    prisma.menu_section_items.findMany.mockResolvedValue([
-      { id: 70, product_id: 500 },
-    ]);
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(500));
+    prisma.$queryRaw.mockResolvedValue(
+      runEffects(
+        [900, 'menus', 20],
+        [900, 'menu_sections', 30],
+        [900, 'products', 500],
+      ),
+    );
     prisma.products.findMany.mockResolvedValue([{ id: 500 }]);
     prisma.kitchen_ticket_items.findMany.mockResolvedValue([{ id: 8 }]);
-    const outcome = await adapter.revert(
-      item({
-        before: before({
-          dish_visibility: null,
-          collateral: { menu_id: 20, section_id: 30, product_id: 500 },
-        }),
-      }),
-    );
+    const outcome = await adapter.revert(item());
     expect(outcome).toEqual({
       status: 'blocked',
       reason: 'used_downstream',
@@ -694,11 +735,30 @@ describe('MenuItemsImportTargetAdapter.revert', () => {
     expect(prisma.menus.deleteMany).not.toHaveBeenCalled();
   });
 
-  it('keeps a section and a menu that hold something else', async () => {
+  it('probes store-owned dependents with the store, the others through the store’s product', async () => {
     const { adapter, prisma } = setup();
-    prisma.menu_section_items.findMany.mockResolvedValue([
-      { id: 70, product_id: 9 },
-    ]);
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(500));
+    prisma.$queryRaw.mockResolvedValue(runEffects([900, 'products', 500]));
+    prisma.products.findMany.mockResolvedValue([{ id: 500 }]);
+    prisma.bookings.findMany.mockResolvedValue([{ id: 3 }]);
+    await expect(adapter.revert(item())).resolves.toMatchObject({
+      status: 'blocked',
+      reason: 'used_downstream',
+    });
+    expect(prisma.bookings.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { product_id: 500, store_id: 1 } }),
+    );
+    expect(prisma.order_items.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { product_id: 500 } }),
+    );
+  });
+
+  it('keeps a section and a menu that hold something else; only the item that recorded them says so', async () => {
+    const { adapter, prisma } = setup();
+    prisma.menu_section_items.findMany.mockResolvedValue(placed(9));
+    prisma.$queryRaw.mockResolvedValue(
+      runEffects([900, 'menus', 20], [900, 'menu_sections', 30]),
+    );
     prisma.menu_sections.findMany.mockResolvedValue([{ id: 30 }]);
     prisma.menus.findMany.mockResolvedValue([{ id: 20 }]);
     // 1st count: placements of the dish; 2nd: items left in the section.
@@ -706,21 +766,21 @@ describe('MenuItemsImportTargetAdapter.revert', () => {
       .mockResolvedValueOnce(0)
       .mockResolvedValueOnce(2);
     prisma.menu_sections.count.mockResolvedValue(1);
-    const outcome = await adapter.revert(
-      item({
-        before: before({
-          dish_visibility: null,
-          collateral: { menu_id: 20, section_id: 30 },
-        }),
-      }),
-    );
-    expect(outcome).toEqual({
+    await expect(adapter.revert(item())).resolves.toEqual({
       status: 'reverted',
       message:
         'La sección creada tiene otros platos; se conserva. El menú creado tiene otras secciones; se conserva.',
     });
     expect(prisma.menu_sections.deleteMany).not.toHaveBeenCalled();
     expect(prisma.menus.deleteMany).not.toHaveBeenCalled();
+
+    // Another item of the run (recorded by 900) keeps them silently.
+    prisma.menu_section_items.count
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(2);
+    await expect(adapter.revert(item({ id: 901 }))).resolves.toEqual({
+      status: 'reverted',
+    });
   });
 
   it('does nothing when the section item is not the store’s (or is gone)', async () => {
@@ -842,38 +902,78 @@ describeTwoStores(
       return { adapter, as };
     }
 
-    let nextItemId = 1;
-    const asItem = (
-      store: HarnessStore,
-      entityId: number,
-      value: MenuItemImportBefore | undefined,
-    ): ImportRunItemV2 =>
-      ({
-        id: nextItemId++,
-        run_id: 1,
-        store_id: store.store_id,
-        organization_id: store.organization_id,
-        table_id: 1,
-        row_ref: `Hoja1!${nextItemId}`,
+    /**
+     * What the runner does with a row result (§4.6): one `import_run_items`
+     * row and its `effects` in `import_run_effects`, in the same transaction.
+     * The undo then reads them back from the base, as in production.
+     */
+    let seq = 0;
+    const persist = async (
+      h: TwoStoreHarness,
+      run: HarnessRun,
+      result: MenuItemsImportApplyRowResult,
+    ): Promise<ImportRunItemV2> => {
+      seq += 1;
+      const appliedAt = new Date();
+      const id = (await h.insert('import_run_items', {
+        run_id: run.id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        table_id: run.table_id,
+        row_ref: `s1:r${seq}`,
         entity: 'menu_items',
-        entity_id: entityId,
+        entity_id: result.id!,
+        action: 'created',
+        movement: 'create',
+        applied_at: appliedAt,
+      })) as number;
+      for (const effect of result.effects ?? []) {
+        await h.insert('import_run_effects', {
+          run_id: run.id,
+          store_id: run.store_id,
+          organization_id: run.organization_id,
+          item_id: id,
+          kind: effect.kind,
+          ref_table: effect.ref_table,
+          ref_id: effect.ref_id,
+        });
+      }
+      return {
+        id,
+        run_id: run.id,
+        store_id: run.store_id,
+        table_id: String(run.table_id),
+        row_ref: `s1:r${seq}`,
+        entity: 'menu_items',
+        entity_id: result.id!,
         action: 'created',
         movement: 'create',
         group_key: null,
-        undo_mode: 'best_effort',
+        undo_mode: 'exact',
         normalized_row: null,
-        before: (value ?? null) as Record<string, unknown> | null,
+        before: null,
         after: null,
         after_hash: null,
         receipt: null,
-        applied_at: new Date().toISOString(),
+        applied_at: appliedAt.toISOString(),
         revert_status: 'pending',
         revert_reason: null,
         revert_message: null,
         revert_ref: null,
         revert_id: null,
         reverted_at: null,
-      }) as unknown as ImportRunItemV2;
+      } as unknown as ImportRunItemV2;
+    };
+
+    /** Id the row result links in `table` (`relation_link` effect). */
+    const linked = (
+      result: MenuItemsImportApplyRowResult,
+      table: string,
+    ): number => {
+      const effect = result.effects?.find((e) => e.ref_table === table);
+      if (!effect?.ref_id) throw new Error(`no ${table} effect`);
+      return effect.ref_id;
+    };
 
     const ctxOf = (h: TwoStoreHarness): RevertCtx => ({
       tx: h.tx,
@@ -919,22 +1019,16 @@ describeTwoStores(
         );
         expect(results.map((r) => r.status)).toEqual(['created', 'created']);
         const [empanada, limonada] = results;
-        expect(empanada.before?.collateral).toEqual({
-          menu_id: expect.any(Number),
-          section_id: expect.any(Number),
-          product_id: expect.any(Number),
-        });
-        expect(limonada.before).toEqual({
-          dish_visibility: {
-            product_id: lemonade,
-            is_sellable: true,
-            available_for_ecommerce: false,
+        const createdDish = linked(empanada, 'products');
+        const menuId = linked(empanada, 'menus');
+        const sectionId = linked(empanada, 'menu_sections');
+        expect(limonada.effects).toEqual([
+          {
+            kind: 'relation_link',
+            ref_table: 'products.available_for_ecommerce',
+            ref_id: lemonade,
           },
-          collateral: null,
-        });
-        const createdDish = empanada.before!.collateral!.product_id!;
-        const menuId = empanada.before!.collateral!.menu_id!;
-        const sectionId = empanada.before!.collateral!.section_id!;
+        ]);
         // addItem promoted the existing dish.
         expect(
           await count(
@@ -943,9 +1037,10 @@ describeTwoStores(
           ),
         ).toBe(1);
 
+        const run = await h.createRun(h.a);
         const items = [
-          asItem(h.a, empanada.id!, empanada.before),
-          asItem(h.a, limonada.id!, limonada.before),
+          await persist(h, run, empanada),
+          await persist(h, run, limonada),
         ];
         await expect(
           as(() => adapter.laterActivity(items, ctxOf(h))),
@@ -1007,16 +1102,14 @@ describeTwoStores(
             {} as never,
           ),
         );
-        const {
-          product_id: dishId,
-          menu_id: menuId,
-          section_id: sectionId,
-        } = result.before!.collateral!;
+        const dishId = linked(result, 'products');
+        const menuId = linked(result, 'menus');
+        const sectionId = linked(result, 'menu_sections');
         const recipeId = await h.insert('recipes', {
           store_id: h.a.store_id,
-          product_id: dishId!,
+          product_id: dishId,
         });
-        const items = [asItem(h.a, result.id!, result.before)];
+        const items = [await persist(h, await h.createRun(h.a), result)];
 
         await expect(
           as(() => adapter.laterActivity(items, ctxOf(h))),
@@ -1085,23 +1178,16 @@ describeTwoStores(
             {} as never,
           ),
         );
-        const {
-          menu_id: menuId,
-          section_id: sectionId,
-          product_id: dishId,
-        } = result.before!.collateral!;
+        const menuId = linked(result, 'menus');
+        const sectionId = linked(result, 'menu_sections');
+        const dishId = linked(result, 'products');
         await h.insert('menu_section_items', {
-          menu_section_id: sectionId!,
+          menu_section_id: sectionId,
           product_id: soup,
         });
+        const item = await persist(h, await h.createRun(h.a), result);
 
-        const [outcome] = await as(() =>
-          adapter.revert(
-            [asItem(h.a, result.id!, result.before)],
-            [],
-            ctxOf(h),
-          ),
-        );
+        const [outcome] = await as(() => adapter.revert([item], [], ctxOf(h)));
         expect(outcome.status).toBe('reverted');
         expect(
           await count(
@@ -1124,6 +1210,74 @@ describeTwoStores(
       });
     });
 
+    it('undo by items in load order: the last item withdraws the section and the menu the first one recorded', async () => {
+      await withTwoStores(async (h) => {
+        const { adapter, as } = load(h, h.a);
+        const results = await as(() =>
+          adapter.applyPage(
+            {} as never,
+            [
+              prepared(1, {
+                menu_name: 'Carta nueva',
+                section_name: 'Entradas',
+                product_name: 'Empanada',
+                will_create_product: true,
+                base_price: 3000,
+              }),
+              prepared(2, {
+                menu_name: 'Carta nueva',
+                section_name: 'Entradas',
+                product_name: 'Arepa',
+                sku: 'arepa',
+                will_create_product: true,
+                base_price: 2000,
+              }),
+            ],
+            {} as never,
+          ),
+        );
+        const [first, second] = results;
+        const menuId = linked(first, 'menus');
+        const sectionId = linked(first, 'menu_sections');
+        const run = await h.createRun(h.a);
+        const items = [
+          await persist(h, run, first),
+          await persist(h, run, second),
+        ];
+
+        // The item that recorded them goes first: they still hold «Arepa».
+        const [kept] = await as(() => adapter.revert([items[0]], [], ctxOf(h)));
+        expect(kept.status).toBe('reverted');
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM menu_sections WHERE id = ${sectionId}`,
+          ),
+        ).toBe(1);
+
+        const [last] = await as(() => adapter.revert([items[1]], [], ctxOf(h)));
+        expect(last).toMatchObject({ status: 'reverted' });
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM menu_sections WHERE id = ${sectionId}`,
+          ),
+        ).toBe(0);
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM menus WHERE id = ${menuId}`,
+          ),
+        ).toBe(0);
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM products WHERE id IN (${linked(first, 'products')}, ${linked(second, 'products')}) AND state = 'archived'`,
+          ),
+        ).toBe(2);
+      });
+    });
+
     it('two stores: an item of store B is left untouched by the undo of store A', async () => {
       await withTwoStores(async (h) => {
         const b = load(h, h.b);
@@ -1143,8 +1297,8 @@ describeTwoStores(
           ),
         );
         const a = load(h, h.a);
-        // Faulty engine: B's section item stamped as an item of store A.
-        const forged = asItem(h.a, result.id!, result.before);
+        // Faulty engine: B's section item and effects stamped on a run of A.
+        const forged = await persist(h, await h.createRun(h.a), result);
         await expect(
           a.as(() => a.adapter.laterActivity([forged], ctxOf(h))),
         ).resolves.toEqual([{ item_id: forged.id, reason: 'not_found' }]);
@@ -1155,11 +1309,9 @@ describeTwoStores(
           status: 'not_applicable',
           reason: 'not_found',
         });
-        const {
-          menu_id: menuId,
-          section_id: sectionId,
-          product_id: dishId,
-        } = result.before!.collateral!;
+        const menuId = linked(result, 'menus');
+        const sectionId = linked(result, 'menu_sections');
+        const dishId = linked(result, 'products');
         expect(
           await count(
             h,
