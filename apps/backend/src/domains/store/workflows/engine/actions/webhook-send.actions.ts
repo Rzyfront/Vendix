@@ -41,6 +41,9 @@ const DEFAULT_EVENT = 'workflow.webhook';
 const MAX_BODY_CHARS = 200_000;
 const USER_AGENT = 'Vendix-Webhooks/1.0';
 
+/** Event name sent in X-Vendix-Event (a header: no spaces nor control characters). */
+const EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
+
 /**
  * QUI-1225 (F4): `vendix.webhook.send`. POSTs JSON to another system, signed
  * exactly like the store's outbound webhooks (`X-Vendix-Signature` =
@@ -48,9 +51,6 @@ const USER_AGENT = 'Vendix-Webhooks/1.0';
  * Same transport and URL policy as the HTTP node; the delivery id header is
  * the outbox row, so every retry carries the same id.
  */
-/** Event name sent in X-Vendix-Event (a header: no spaces nor control characters). */
-const EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
-
 @Injectable()
 export class WorkflowWebhookSendActions implements WorkflowActionGroup {
   /** Seams for tests: the policy and the signature stay real. */

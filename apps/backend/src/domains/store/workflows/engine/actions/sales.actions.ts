@@ -186,11 +186,6 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     return { record_id: orderId };
   }
 
-  /**
-   * Wompi payment link of the store, single use, without shipping. Without an
-   * amount the customer types it. When Wompi is not configured the service
-   * throws and its message is kept. `record_id` is the link.
-   */
   /** Last second of `day` (YYYY-MM-DD) in the store's time zone, as ISO UTC. */
   private async endOfStoreDay(ctx: WorkflowActionContext, day: string): Promise<string> {
     const tz = await ctx.asPublisher(() =>
@@ -200,6 +195,12 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     return zonedWallClockToUtc(y, m, d, 23, 59, 59, 0, tz).toISOString();
   }
 
+  /**
+   * Wompi payment link of the store, single use, without shipping. Without an
+   * amount the customer types it. When Wompi is not configured the service
+   * throws and its message is kept. `record_id` is the link. The
+   * service rejects a sale of another store (review r1 H3).
+   */
   private async createPaymentLink(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const input = actionInputs('vendix.payment_link.create', ctx.map);
     const name = must(input.text('name', 255), 'name');

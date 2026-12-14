@@ -1569,7 +1569,11 @@ export const WORKFLOW_ACTION_CATALOG = {
   // ---- QUI-1225 (F3): search records. One capability per entity, so each one
   // carries the read permission of its own module (node and AI tool alike).
   // Read only: the rows go to the AI as the tool result and, through
-  // `output`, to declared fields; nothing is written. ----
+  // `output`, to declared fields; nothing is written. Own collections
+  // (ODD S5) are out of this stage: decision noted for Rafael (review r1 H5).
+  // `customer.find` returns contact data of any customer of the store: a
+  // conversation agent (QUI-1215) must decide whether to offer it to a
+  // customer-facing chat or limit its columns (review r1 H9). ----
   "vendix.customer.find": {
     label: "Buscar clientes",
     module: "Clientes",
@@ -1655,7 +1659,14 @@ export const WORKFLOW_ACTION_CATALOG = {
       limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
     },
   },
-  /** QUI-1225 (F3): units of a product, as the stock screen reads them. */
+  /**
+   * QUI-1225 (F3): units of a product, as the stock screen reads them.
+   * There is no "reserve stock" capability on purpose (review r1 H2): a
+   * reservation always belongs to a document (`reservation_type_enum`: order,
+   * transfer, adjustment, layaway, dispatch_note) and no screen reserves units
+   * by themselves; "Vender" and the quotation already hold the units. Decision
+   * noted for Rafael.
+   */
   "vendix.inventory.get_stock": {
     label: "Consultar stock",
     module: "Inventario",
