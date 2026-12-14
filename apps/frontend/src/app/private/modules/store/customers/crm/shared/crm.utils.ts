@@ -239,3 +239,26 @@ export function formatRoas(roas: string | number | null | undefined): string {
   if (!Number.isFinite(n)) return '—';
   return `${n.toLocaleString('es-CO', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}x`;
 }
+
+/** The confirmation modal renders its message as HTML: escape user text. */
+export function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Color of a pipeline stage: its own color, else the one of its kind (won,
+ * lost, open). One rule for the board, the detail and the pipeline manager.
+ */
+export function stageDisplayColor(stage: {
+  color?: string | null;
+  kind?: string | null;
+}): string {
+  if (stage.color) return stage.color;
+  if (stage.kind === 'won') return 'var(--color-success)';
+  if (stage.kind === 'lost') return 'var(--color-error)';
+  return 'var(--color-primary)';
+}

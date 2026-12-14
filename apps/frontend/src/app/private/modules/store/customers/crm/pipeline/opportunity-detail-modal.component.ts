@@ -38,6 +38,7 @@ import {
   crmCanSeeAll,
   formatDateOnly,
   formatDateTime,
+  stageDisplayColor,
   taskCompletedMessage,
 } from '../shared/crm.utils';
 import { OpportunityAttachmentsComponent } from './opportunity-attachments.component';
@@ -516,14 +517,7 @@ export class OpportunityDetailModalComponent {
     const o = this.opportunity();
     return o ? STATUS_LABELS[o.status] : '';
   });
-  protected readonly stageColor = computed(() => {
-    const stage = this.opportunity()?.stage;
-    if (!stage) return 'var(--color-primary)';
-    if (stage.color) return stage.color;
-    if (stage.kind === 'won') return 'var(--color-success)';
-    if (stage.kind === 'lost') return 'var(--color-error)';
-    return 'var(--color-primary)';
-  });
+  protected readonly stageColor = computed(() => stageDisplayColor(this.opportunity()?.stage ?? {}));
   protected readonly customerName = computed(() => {
     const c = this.customer();
     if (!c) return '';

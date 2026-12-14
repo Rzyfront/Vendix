@@ -58,7 +58,14 @@ import {
   CrmTag,
   personName,
 } from '../shared/crm.interface';
-import { crmCanSeeAll, formatDateOnly, formatDateTime } from '../shared/crm.utils';
+import {
+  crmCanSeeAll,
+  escapeHtml,
+  formatDateOnly,
+  formatDateTime,
+  stageDisplayColor,
+} from '../shared/crm.utils';
+import { StoreUserLookupService } from '../../../../../../shared/services/store-user-lookup.service';
 import {
   OpportunityFormModalComponent,
   OpportunityModalAction,
@@ -78,13 +85,17 @@ type PipelineView = 'board' | 'list';
 /** Same breakpoint as the shared mobile search bar (`md`). */
 const MOBILE_QUERY = '(max-width: 767.98px)';
 
-/** The confirmation modal renders its message as HTML: escape user text. */
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
+/** Touch screens of any width (tablets): the whole card must not hijack the scroll. */
+const TOUCH_QUERY = '(hover: none) and (pointer: coarse)';
+
+/** Compact relative date for the last activity of a card («hoy», «hace 3 d»). */
+function relativeDays(iso: string, now: Date = new Date()): string {
+  const days = Math.floor((now.getTime() - new Date(iso).getTime()) / 86_400_000);
+  if (!Number.isFinite(days) || days <= 0) return 'hoy';
+  if (days === 1) return 'ayer';
+  if (days < 30) return `hace ${days} d`;
+  if (days < 365) return `hace ${Math.floor(days / 30)} m`;
+  return `hace ${Math.floor(days / 365)} a`;
 }
 
 const STATUS_LABELS: Record<CrmOpportunity['status'], string> = {
@@ -236,6 +247,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                   type="button"
                   class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md hover:bg-[var(--color-background)]"
                   [class.text-primary]="isPinned()"
+                  [disabled]="pinning()"
                   [attr.aria-pressed]="isPinned()"
                   [attr.aria-label]="isPinned() ? 'Quitar pipeline fijado' : 'Fijar este pipeline'"
                   [title]="isPinned() ? 'Pipeline fijado: se abre al entrar. Clic para quitar' : 'Fijar este pipeline para abrirlo al entrar'"
@@ -259,7 +271,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
               }
             </div>
             @if (!isMobile()) {
-            <div class="inline-flex w-fit rounded-lg border border-[var(--color-border)] p-0.5" role="group" aria-label="Vista">
+            <div class="inline-flex w-fit rounded-xl border border-[var(--color-border)] p-0.5" role="group" aria-label="Vista">
               <button
                 type="button"
                 class="inline-flex h-8 items-center gap-1 rounded-md px-3 text-sm font-semibold"
@@ -378,9 +390,9 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                 >
                   @for (card of stage.opportunities; track card.id) {
                     <article
-                      class="flex shrink-0 cursor-pointer flex-col overflow-hidden rounded-lg border border-[var(--color-border)] bg-surface shadow-sm"
+                      class="flex shrink-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-[var(--color-border)] bg-surface shadow-sm"
                       [style.border-color]="card.is_stale ? 'var(--color-warning)' : null"
-                      [class.cursor-grab]="!isMobile() && canManage()"
+                      [class.cursor-grab]="!touchMode() && canManage()"
                       cdkDrag
                       [cdkDragDisabled]="!canManage()"
                       [cdkDragData]="card"
@@ -388,11 +400,11 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                       (cdkDragEnded)="onDragEnded()"
                       (click)="openDetail(card)"
                     >
-                      @if (isMobile() && hasQuickActions()) {
+                      @if (touchMode() && hasQuickActions()) {
                         <button
                           type="button"
                           cdkDragHandle
-                          class="flex h-6 w-full shrink-0 cursor-grab touch-none select-none items-center justify-center border-b border-[var(--color-border)] bg-[var(--color-background)] active:cursor-grabbing"
+                          class="flex h-11 w-full shrink-0 cursor-grab touch-none select-none items-center justify-center border-b border-[var(--color-border)] bg-[var(--color-background)] active:cursor-grabbing"
                           [attr.aria-label]="'Acciones de ' + card.title"
                           title="Arrastra para mover de etapa. Toca para ver acciones"
                           (click)="openQuickActions(card, $event)"
@@ -402,8 +414,13 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                       }
                       <div class="min-w-0 flex-1 p-2">
                         <div class="flex items-start justify-between gap-1">
-                          <span class="min-w-0 break-words text-xs font-semibold text-[var(--color-text-primary)]">{{ card.title }}</span>
-                          @if (!isMobile() && hasQuickActions()) {
+                          <button
+                            type="button"
+                            class="min-w-0 break-words text-left text-xs font-semibold text-[var(--color-text-primary)] hover:underline"
+                            data-test="card-title"
+                            (click)="$event.stopPropagation(); openDetail(card)"
+                          >{{ card.title }}</button>
+                          @if (!touchMode() && hasQuickActions()) {
                             <button
                               type="button"
                               class="-mr-1 -mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-background)]"
@@ -439,7 +456,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                             <span class="inline-flex items-center -space-x-1" data-test="card-people">
                               @for (person of people(card); track person.id) {
                                 <span
-                                  class="inline-flex h-5 w-5 items-center justify-center rounded-full border border-surface bg-primary/15 text-[10px] font-bold text-primary-on-tint"
+                                  class="inline-flex h-6 w-6 items-center justify-center rounded-full border border-surface bg-primary/15 text-xs font-bold text-primary-on-tint"
                                   [title]="name(person)"
                                 >{{ initials(person) }}</span>
                               }
@@ -459,6 +476,11 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                           @if (card.pending_tasks) {
                             <span class="inline-flex items-center gap-0.5" title="Tareas pendientes" data-test="pending-tasks">
                               <app-icon name="calendar-plus" [size]="11"></app-icon>{{ card.pending_tasks }}
+                            </span>
+                          }
+                          @if (card.last_activity_at) {
+                            <span class="inline-flex items-center gap-0.5" title="Última actividad" data-test="last-activity">
+                              <app-icon name="activity" [size]="11"></app-icon>{{ relative(card.last_activity_at) }}
                             </span>
                           }
                           @if (card.attachments_count) {
@@ -568,9 +590,11 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                             <button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md hover:bg-[var(--color-background)]" aria-label="Editar oportunidad" title="Editar" (click)="openEdit(card)">
                               <app-icon name="pencil" [size]="14"></app-icon>
                             </button>
-                            <button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-error)] hover:bg-[var(--color-background)]" aria-label="Eliminar oportunidad" title="Eliminar" (click)="askDelete(card)">
-                              <app-icon name="trash-2" [size]="14"></app-icon>
-                            </button>
+                            @if (canDelete(card)) {
+                              <button type="button" class="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--color-error)] hover:bg-[var(--color-background)]" aria-label="Eliminar oportunidad" title="Eliminar" (click)="askDelete(card)">
+                                <app-icon name="trash-2" [size]="14"></app-icon>
+                              </button>
+                            }
                           </div>
                         </td>
                       }
@@ -648,6 +672,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         [isOpen]="!!tagsCard()"
         (isOpenChange)="!$event && tagsCard.set(null)"
         [customer]="tagsCard()?.customer ?? null"
+        (saved)="load()"
       ></app-crm-opportunity-tags-modal>
 
       <app-crm-opportunity-form-modal
@@ -668,7 +693,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
       >
         <div class="flex flex-col gap-2">
           <input
-            class="h-10 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm"
+            class="h-10 rounded-xl border border-[var(--color-border)] bg-surface px-3 text-sm"
             placeholder="Elige un motivo o escribe otro"
             maxlength="160"
             aria-label="Motivo de pérdida"
@@ -715,6 +740,7 @@ export class PipelineComponent {
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly scrollDispatcher = inject(ScrollDispatcher);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly staffLookup = inject(StoreUserLookupService);
 
   protected readonly board = signal<CrmBoard | null>(null);
   protected readonly loading = signal(false);
@@ -727,6 +753,12 @@ export class PipelineComponent {
       typeof window.matchMedia === 'function' &&
       window.matchMedia(MOBILE_QUERY).matches,
   );
+  /** Touch device (phone or tablet): the drag tab replaces dragging by the whole card. */
+  protected readonly isTouch = signal(
+    typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia(TOUCH_QUERY).matches,
+  );
   protected readonly pipelineId = signal<number | null>(null);
   protected readonly owner = signal<string>('');
   // QUI-1220 filters (sent to the board as tag_id, source, close_from, close_to, stale).
@@ -736,6 +768,12 @@ export class PipelineComponent {
   protected readonly closeTo = signal('');
   protected readonly staleOnly = signal(false);
   protected readonly tags = signal<CrmTag[]>([]);
+  /** Team members offered by the «Responsable» filter (same staff lookup as the opportunity form). */
+  protected readonly team = signal<{ id: number; name: string }[]>([]);
+  /** True while the pin request is in flight. */
+  protected readonly pinning = signal(false);
+  /** Phones and touch tablets: the drag tab replaces dragging by the whole card. */
+  protected readonly touchMode = computed(() => this.isMobile() || this.isTouch());
   protected readonly quickOpen = signal(false);
   protected readonly quickCard = signal<CrmOpportunity | null>(null);
   protected readonly tagsCard = signal<CrmOpportunity | null>(null);
@@ -782,6 +820,7 @@ export class PipelineComponent {
   protected readonly name = personName;
   protected readonly dateOnly = formatDateOnly;
   protected readonly dateTime = formatDateTime;
+  protected readonly relative = relativeDays;
   protected readonly canSeeAll = computed(() => crmCanSeeAll(this.auth));
   protected readonly canManage = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_pipeline:manage'),
@@ -843,6 +882,7 @@ export class PipelineComponent {
         options: [
           { value: '', label: 'Todo el equipo' },
           { value: 'me', label: 'Mías' },
+          ...this.team().map((person) => ({ value: String(person.id), label: person.name })),
         ],
       });
     }
@@ -943,6 +983,7 @@ export class PipelineComponent {
     });
     afterNextRender(() => {
       void this.loadTags();
+      void this.loadTeam();
       this.watchMobileViewport();
       this.registerPageScroller();
       this.shieldHandlesFromPullToRefresh();
@@ -971,10 +1012,14 @@ export class PipelineComponent {
   /** Keeps `isMobile` in step with the viewport (rotation, resize). */
   private watchMobileViewport(): void {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const query = window.matchMedia(MOBILE_QUERY);
-    const listener = (event: MediaQueryListEvent) => this.isMobile.set(event.matches);
-    query.addEventListener('change', listener);
-    this.destroyRef.onDestroy(() => query.removeEventListener('change', listener));
+    const watch = (query: string, target: { set(value: boolean): void }) => {
+      const list = window.matchMedia(query);
+      const listener = (event: MediaQueryListEvent) => target.set(event.matches);
+      list.addEventListener('change', listener);
+      this.destroyRef.onDestroy(() => list.removeEventListener('change', listener));
+    };
+    watch(MOBILE_QUERY, this.isMobile);
+    watch(TOUCH_QUERY, this.isTouch);
   }
 
   /**
@@ -1028,14 +1073,17 @@ export class PipelineComponent {
 
   async togglePin(): Promise<void> {
     const board = this.board();
-    if (!board) return;
+    if (!board || this.pinning()) return;
     const next = this.isPinned() ? null : board.pipeline.id;
+    this.pinning.set(true);
     try {
       await firstValueFrom(this.crm.pinPipeline(next));
       this.board.update((current) => (current ? { ...current, pinned_pipeline_id: next } : current));
       this.toast.success(next === null ? 'Pipeline desfijado' : 'Pipeline fijado: se abrirá al entrar');
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.pinning.set(false);
     }
   }
 
@@ -1054,6 +1102,16 @@ export class PipelineComponent {
 
   protected sourceLabel(source: CrmOpportunitySource): string {
     return CRM_OPPORTUNITY_SOURCE_LABELS[source] ?? source;
+  }
+
+  private async loadTeam(): Promise<void> {
+    if (!this.canSeeAll()) return;
+    try {
+      const people = await firstValueFrom(this.staffLookup.search('', { mode: 'staff', limit: 20 }));
+      this.team.set(people.map((person) => ({ id: person.id, name: person.name })));
+    } catch {
+      this.team.set([]);
+    }
   }
 
   private async loadTags(): Promise<void> {
@@ -1102,12 +1160,7 @@ export class PipelineComponent {
     return STATUS_LABELS[card.status];
   }
 
-  stageColor(stage: CrmBoardStage): string {
-    if (stage.color) return stage.color;
-    if (stage.kind === 'won') return 'var(--color-success)';
-    if (stage.kind === 'lost') return 'var(--color-error)';
-    return 'var(--color-primary)';
-  }
+  protected readonly stageColor = stageDisplayColor;
 
   async load(): Promise<void> {
     this.loading.set(true);
@@ -1181,7 +1234,16 @@ export class PipelineComponent {
     if (card) this.askDelete(card);
   }
 
+  /** Only the main owner or see-all deletes; an auxiliary owner may not (H1). */
+  canDelete(card: CrmOpportunity): boolean {
+    return this.canSeeAll() || card.owner?.id === this.auth.userId();
+  }
+
   askDelete(card: CrmOpportunity): void {
+    if (!this.canDelete(card)) {
+      this.toast.warning('Solo el responsable principal puede eliminar esta oportunidad');
+      return;
+    }
     this.toDelete.set(card);
   }
 
@@ -1192,21 +1254,8 @@ export class PipelineComponent {
     try {
       await firstValueFrom(this.crm.deleteOpportunity(card.id));
       this.detailOpen.set(false);
-      this.board.update((board) => {
-        if (!board) return board;
-        const amount = Number(card.amount ?? 0);
-        const stages = board.stages.map((stage) => {
-          if (!stage.opportunities.some((row) => row.id === card.id)) return stage;
-          return {
-            ...stage,
-            count: Math.max(0, stage.count - 1),
-            total_amount: String(Math.max(0, Number(stage.total_amount) - amount)),
-            opportunities: stage.opportunities.filter((row) => row.id !== card.id),
-          };
-        });
-        return { ...board, stages };
-      });
       this.toast.success('Oportunidad eliminada');
+      void this.load();
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     }

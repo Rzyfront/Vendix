@@ -254,5 +254,8 @@ describe('OpportunityDetailModalComponent — pending tasks of the customer', ()
     const section = host().querySelector('app-crm-opportunity-attachments') as any;
     expect(section).not.toBeNull();
     expect(section.opportunityId).toBe(50);
+    expect(emitted).not.toHaveBeenCalled();
+    section.dispatchEvent(new CustomEvent('changed'));
+    expect(emitted).toHaveBeenCalledTimes(1);
   });
 });

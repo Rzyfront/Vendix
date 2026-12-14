@@ -11,7 +11,8 @@ const tag = (id: number): CrmTag => ({ id, name: `Tag ${id}`, color: null, group
 describe('OpportunityTagsModalComponent', () => {
   let crm: jasmine.SpyObj<CrmService>;
   let fixture: ComponentFixture<OpportunityTagsModalComponent>;
-  const component = () => fixture.componentInstance as any;
+  const host = () => fixture.nativeElement as HTMLElement;
+  const chips = () => Array.from(host().querySelectorAll('[aria-pressed]')) as HTMLButtonElement[];
 
   beforeEach(async () => {
     crm = jasmine.createSpyObj<CrmService>('CrmService', ['tags', 'memberships', 'setTags']);
@@ -31,14 +32,30 @@ describe('OpportunityTagsModalComponent', () => {
     fixture.componentRef.setInput('isOpen', true);
     fixture.detectChanges();
     await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
   });
 
   it('starts from the customer tags and saves the toggled set with setTags', async () => {
-    expect(component().selected()).toEqual([2]);
-    component().toggle(1);
-    component().toggle(2);
-    await component().save();
+    expect(chips().map((chip) => chip.getAttribute('aria-pressed'))).toEqual(['false', 'true', 'false']);
+    const saved = jasmine.createSpy('saved');
+    fixture.componentInstance.saved.subscribe(saved);
+    chips()[0].click();
+    chips()[1].click();
+    fixture.detectChanges();
+    const footerSave = Array.from(host().querySelectorAll('app-button')).find((button) =>
+      button.textContent?.includes('Guardar'),
+    ) as HTMLElement;
+    footerSave.querySelector('button')!.click();
+    await fixture.whenStable();
     expect(crm.setTags).toHaveBeenCalledWith(7, [1]);
+    expect(saved).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.isOpen()).toBeFalse();
+  });
+
+  it('shows the active tags tinted, not as a solid fill', () => {
+    const active = chips()[1];
+    expect(active.className).toContain('bg-primary/15');
+    expect(active.className).not.toContain('text-white');
   });
 });

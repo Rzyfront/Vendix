@@ -37,8 +37,8 @@ import { CrmPerson, CrmTag, personName } from '../shared/crm.interface';
           @for (tag of catalog(); track tag.id) {
             <button
               type="button"
-              class="rounded-full border px-3 py-1 text-xs font-medium"
-              [class]="isSelected(tag.id) ? 'border-primary bg-primary text-white' : 'border-[var(--color-border)]'"
+              class="inline-flex min-h-11 items-center rounded-full border px-3 text-xs font-medium"
+              [class]="isSelected(tag.id) ? 'border-primary/40 bg-primary/15 text-primary-on-tint' : 'border-[var(--color-border)]'"
               [attr.aria-pressed]="isSelected(tag.id)"
               (click)="toggle(tag.id)"
             >
