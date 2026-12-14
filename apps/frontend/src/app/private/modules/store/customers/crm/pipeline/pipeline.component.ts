@@ -14,7 +14,6 @@ import { RouterLink } from '@angular/router';
 import {
   CdkDrag,
   CdkDragDrop,
-  CdkDragHandle,
   CdkDropList,
   CdkDropListGroup,
 } from '@angular/cdk/drag-drop';
@@ -80,14 +79,12 @@ import { OpportunityTagsModalComponent } from './opportunity-tags-modal.componen
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
+import { CARD_HOLD_MS, CardPressDirective } from './card-press.directive';
 
 type PipelineView = 'board' | 'list';
 
 /** Same breakpoint as the shared mobile search bar (`md`). */
 const MOBILE_QUERY = '(max-width: 767.98px)';
-
-/** Touch screens of any width (tablets): the whole card must not hijack the scroll. */
-const TOUCH_QUERY = '(hover: none) and (pointer: coarse)';
 
 /** Compact relative date for the last activity of a card («hoy», «hace 3 d»). */
 function relativeDays(iso: string, now: Date = new Date()): string {
@@ -98,6 +95,9 @@ function relativeDays(iso: string, now: Date = new Date()): string {
   if (days < 365) return `hace ${Math.floor(days / 30)} m`;
   return `hace ${Math.floor(days / 365)} a`;
 }
+
+/** Avatars shown on a card before the «+N» chip. */
+const MAX_CARD_PEOPLE = 3;
 
 const STATUS_LABELS: Record<CrmOpportunity['status'], string> = {
   open: 'Abierta',
@@ -121,12 +121,12 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
  * drag and drop (`@angular/cdk/drag-drop`) and a list view. Dropping on a
  * "lost" stage asks for the reason first.
  *
- * Desktop: the whole card is the drag surface (no handle) and a «…» button
- * opens the quick actions. Mobile: a slim tab on top of the card is the only
- * `cdkDragHandle`, so touching the rest of the card scrolls the board
- * natively; tapping the tab opens the quick actions. While dragging, CDK
- * auto-scrolls every registered scroll container near the pointer: the stages
- * row (`cdkScrollable`), each column (the drop list itself) and the page.
+ * Cards (QUI-1253, same on desktop and phones): no drag handle. A long press
+ * (`CARD_HOLD_MS`, mouse and finger) picks the whole card up, a short click or
+ * tap opens the opportunity and a swipe scrolls the board natively. The «…»
+ * button opens the actions dropdown and never starts a drag. While dragging,
+ * CDK auto-scrolls every registered scroll container near the pointer: the
+ * stages row (`cdkScrollable`), each column (the drop list itself) and the page.
  */
 @Component({
   selector: 'app-crm-pipeline',
@@ -135,7 +135,6 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     FormsModule,
     RouterLink,
     CdkDrag,
-    CdkDragHandle,
     CdkDropList,
     CdkDropListGroup,
     CdkScrollable,
@@ -162,6 +161,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     TaskFormModalComponent,
     CrmCustomerSegmentsComponent,
     StageSegmentRuleModalComponent,
+    CardPressDirective,
   ],
   styles: [
     `
@@ -169,16 +169,38 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         width: 16rem;
         min-width: 16rem;
       }
+      /* QUI-1253: the long-press menu of the phone never covers a card. */
+      .opp-card {
+        -webkit-touch-callout: none;
+        transition-property: box-shadow, border-color, scale;
+        transition-duration: 160ms;
+      }
+      /* Held long enough: the card lifts before it moves. The scale property, not
+         transform, because CDK positions the preview with an inline transform. */
+      .opp-card.is-armed {
+        scale: 1.02;
+        border-color: var(--color-primary);
+        box-shadow: var(--shadow-md);
+        cursor: grabbing;
+      }
       .cdk-drag-preview {
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.15);
-        border-radius: 0.75rem;
+        scale: 1.02;
+        box-shadow: var(--shadow-lg);
+        cursor: grabbing;
       }
       .cdk-drag-placeholder {
-        opacity: 0.35;
+        opacity: 0.4;
+        border-style: dashed;
       }
       .cdk-drag-animating,
       .cdk-drop-list-dragging .cdk-drag {
         transition: transform 200ms cubic-bezier(0, 0, 0.2, 1);
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .opp-card.is-armed,
+        .cdk-drag-preview {
+          scale: none;
+        }
       }
     `,
   ],
@@ -391,132 +413,163 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
                   (cdkDropListDropped)="onDrop($event)"
                 >
                   @for (card of stage.opportunities; track card.id) {
+                    <!--
+                      QUI-1253: one layout for desktop and phones. Title (2 lines), customer,
+                      amount | close date, then the footer: metrics, and people | channel.
+                      A long press picks the card up (same hold with mouse and finger); a short
+                      click or tap opens it; a swipe scrolls the board; «…» opens the actions.
+                    -->
                     <article
-                      class="flex shrink-0 cursor-pointer flex-col overflow-hidden rounded-xl border border-[var(--color-border)] bg-surface shadow-sm"
+                      class="opp-card flex shrink-0 cursor-pointer select-none flex-col gap-2 rounded-xl border border-border bg-surface p-3 hover:shadow-sm"
                       [style.border-color]="card.is_stale ? 'var(--color-warning)' : null"
-                      [class.cursor-grab]="!touchMode() && canManage()"
+                      data-test="opportunity-card"
                       cdkDrag
+                      appCrmCardPress
+                      [cardPressDisabled]="!canManage()"
                       [cdkDragDisabled]="!canManage()"
+                      [cdkDragStartDelay]="dragHold"
                       [cdkDragData]="card"
                       (cdkDragStarted)="dragging = true"
                       (cdkDragEnded)="onDragEnded()"
                       (click)="openDetail(card)"
                     >
-                      @if (touchMode() && hasQuickActions()) {
+                      <div class="flex items-start gap-1">
                         <button
                           type="button"
-                          cdkDragHandle
-                          class="flex h-11 w-full shrink-0 cursor-grab touch-none select-none items-center justify-center border-b border-[var(--color-border)] bg-[var(--color-background)] active:cursor-grabbing"
-                          [attr.aria-label]="'Acciones de ' + card.title"
-                          title="Arrastra para mover de etapa. Toca para ver acciones"
-                          (click)="openQuickActions(card, $event)"
-                        >
-                          <span class="h-1 w-8 rounded-full bg-[var(--color-text-muted)] opacity-50"></span>
-                        </button>
-                      }
-                      <div class="min-w-0 flex-1 p-2">
-                        <div class="flex items-start justify-between gap-1">
+                          class="min-w-0 flex-1 rounded-md text-left text-sm font-semibold leading-snug text-text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                          data-test="card-title"
+                          [title]="card.title"
+                          (click)="$event.stopPropagation(); openDetail(card)"
+                        ><span class="line-clamp-2 break-words">{{ card.title }}</span></button>
+                        @if (hasQuickActions()) {
+                          <!-- Never starts a press or a drag: it only opens the actions. -->
                           <button
                             type="button"
-                            class="min-w-0 break-words text-left text-xs font-semibold text-[var(--color-text-primary)] hover:underline"
-                            data-test="card-title"
-                            (click)="$event.stopPropagation(); openDetail(card)"
-                          >{{ card.title }}</button>
-                          @if (!touchMode() && hasQuickActions()) {
-                            <button
-                              type="button"
-                              class="-mr-1 -mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--color-text-muted)] hover:bg-[var(--color-background)]"
-                              aria-label="Más acciones"
-                              title="Más acciones"
-                              (click)="openQuickActions(card, $event)"
-                            >
-                              <app-icon name="more-horizontal" [size]="16"></app-icon>
-                            </button>
-                          }
-                        </div>
+                            class="-mr-1 -mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 aria-expanded:bg-primary/10 aria-expanded:text-primary"
+                            aria-label="Más acciones"
+                            title="Más acciones"
+                            aria-haspopup="menu"
+                            [attr.aria-expanded]="quickOpen() && quickCard()?.id === card.id"
+                            data-test="card-menu"
+                            (pointerdown)="$event.stopPropagation()"
+                            (mousedown)="$event.stopPropagation()"
+                            (touchstart)="$event.stopPropagation()"
+                            (click)="openQuickActions(card, $event)"
+                          >
+                            <app-icon name="more-horizontal" [size]="16"></app-icon>
+                          </button>
+                        }
+                      </div>
+                      @if (card.customer) {
                         <a
-                          class="mt-0.5 flex items-center gap-1 truncate text-xs text-[var(--color-text-secondary)] hover:underline"
-                          [routerLink]="['/admin/customers', card.customer?.id]"
+                          class="-mt-1 flex w-fit max-w-full items-center gap-1.5 text-xs text-text-secondary hover:text-text-primary hover:underline"
+                          data-test="card-customer"
+                          [routerLink]="['/admin/customers', card.customer.id]"
                           [queryParams]="{ tab: 'crm' }"
                           (click)="$event.stopPropagation()"
                         >
-                          <app-icon name="user" [size]="11" class="shrink-0"></app-icon>
+                          <app-icon name="user" [size]="12" class="shrink-0"></app-icon>
                           <span class="truncate">{{ name(card.customer) }}</span>
                         </a>
-                        <div class="mt-1 flex flex-wrap items-center justify-between gap-1 text-xs">
-                          <span class="font-semibold text-[var(--color-text-primary)]">
-                            {{ card.amount !== null ? (+card.amount | currency) : 'Sin valor' }}
-                          </span>
-                          @if (card.expected_close_date) {
-                            <span class="inline-flex items-center gap-1 text-[var(--color-text-muted)]" title="Cierre esperado">
-                              <app-icon name="calendar" [size]="11"></app-icon>{{ dateOnly(card.expected_close_date) }}
-                            </span>
-                          }
-                        </div>
-                        <div class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--color-text-muted)]">
-                          @if (people(card).length) {
-                            <span class="inline-flex items-center -space-x-1" data-test="card-people">
-                              @for (person of people(card); track person.id) {
-                                <span
-                                  class="inline-flex h-6 w-6 items-center justify-center rounded-full border border-surface bg-primary/15 text-xs font-bold text-primary-on-tint"
-                                  [title]="name(person)"
-                                >{{ initials(person) }}</span>
-                              }
-                            </span>
-                          }
-                          @if (card.days_in_stage !== undefined) {
-                            <span
-                              class="inline-flex items-center gap-0.5"
-                              [style.color]="card.is_stale ? 'var(--color-warning)' : null"
-                              [class.font-semibold]="card.is_stale"
-                              [title]="card.is_stale ? 'Estancada en esta etapa' : 'Días en esta etapa'"
-                              data-test="days-in-stage"
-                            >
-                              <app-icon [name]="card.is_stale ? 'alert-triangle' : 'clock'" [size]="11"></app-icon>{{ card.days_in_stage }} d
-                            </span>
-                          }
-                          @if (card.pending_tasks) {
-                            <span class="inline-flex items-center gap-0.5" title="Tareas pendientes" data-test="pending-tasks">
-                              <app-icon name="calendar-plus" [size]="11"></app-icon>{{ card.pending_tasks }}
-                            </span>
-                          }
-                          @if (card.last_activity_at) {
-                            <span class="inline-flex items-center gap-0.5" title="Última actividad" data-test="last-activity">
-                              <app-icon name="activity" [size]="11"></app-icon>{{ relative(card.last_activity_at) }}
-                            </span>
-                          }
-                          @if (card.attachments_count) {
-                            <span class="inline-flex items-center gap-0.5" title="Adjuntos" data-test="attachments">
-                              <app-icon name="paperclip" [size]="11"></app-icon>{{ card.attachments_count }}
-                            </span>
-                          }
-                          @if (card.products?.length) {
-                            <span class="inline-flex items-center gap-0.5" title="Productos de interés" data-test="products">
-                              <app-icon name="package" [size]="11"></app-icon>{{ card.products!.length }}
-                            </span>
-                          }
-                          @if (card.source) {
-                            <app-badge variant="neutral" size="xs">{{ sourceLabel(card.source) }}</app-badge>
-                          }
-                          @if (card.quotation) {
-                            <span class="inline-flex items-center gap-0.5">
-                              <app-icon name="file-text" [size]="11"></app-icon>{{ card.quotation.quotation_number }}
-                            </span>
-                          }
-                        </div>
-                        @if (card.next_task; as next) {
-                          <div class="mt-1 flex items-center gap-1 truncate text-xs text-[var(--color-text-secondary)]" data-test="next-task">
-                            <app-icon name="calendar-plus" [size]="11" class="shrink-0"></app-icon>
-                            <span class="truncate">{{ next.title }}</span>
-                            @if (next.due_at) {
-                              <span class="shrink-0 text-[var(--color-text-muted)]">· {{ dateTime(next.due_at) }}</span>
-                            }
-                          </div>
+                      } @else {
+                        <span class="-mt-1 flex items-center gap-1.5 text-xs text-text-secondary" data-test="card-customer">
+                          <app-icon name="user" [size]="12" class="shrink-0"></app-icon>Sin cliente
+                        </span>
+                      }
+                      <div class="flex items-center justify-between gap-2" data-test="card-money">
+                        @if (card.amount !== null) {
+                          <span class="min-w-0 truncate text-sm font-bold text-text-primary" data-test="card-amount">{{ +card.amount | currency }}</span>
+                        } @else {
+                          <span class="min-w-0 truncate text-xs text-text-secondary" data-test="card-amount">Sin valor</span>
                         }
-                        @if (card.status === 'lost' && card.lost_reason) {
-                          <p class="mt-1 text-xs text-[var(--color-error)]">{{ card.lost_reason }}</p>
+                        @if (card.expected_close_date) {
+                          <span
+                            class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-text-secondary"
+                            title="Cierre esperado"
+                            data-test="close-date"
+                          >
+                            <app-icon name="calendar" [size]="12"></app-icon>{{ dateOnly(card.expected_close_date) }}
+                          </span>
                         }
                       </div>
+                      @if (card.next_task; as next) {
+                        <div class="flex min-w-0 items-center gap-1.5 text-xs text-text-secondary" data-test="next-task">
+                          <app-icon name="calendar-plus" [size]="12" class="shrink-0"></app-icon>
+                          <span class="truncate">{{ next.title }}</span>
+                          @if (next.due_at) {
+                            <span class="shrink-0">· {{ dateTime(next.due_at) }}</span>
+                          }
+                        </div>
+                      }
+                      @if (card.status === 'lost' && card.lost_reason) {
+                        <p class="line-clamp-2 text-xs text-error" data-test="lost-reason">{{ card.lost_reason }}</p>
+                      }
+                      @if (hasMetrics(card) || people(card).length || card.source) {
+                        <div class="flex flex-col gap-2 border-t border-border pt-2" data-test="card-footer">
+                          @if (hasMetrics(card)) {
+                            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-secondary" data-test="card-metrics">
+                              @if (card.days_in_stage !== undefined) {
+                                <span
+                                  class="inline-flex items-center gap-1 whitespace-nowrap"
+                                  [style.color]="card.is_stale ? 'var(--color-warning)' : null"
+                                  [class.font-semibold]="card.is_stale"
+                                  [title]="card.is_stale ? 'Estancada en esta etapa' : 'Días en esta etapa'"
+                                  data-test="days-in-stage"
+                                >
+                                  <app-icon [name]="card.is_stale ? 'alert-triangle' : 'clock'" [size]="12"></app-icon>{{ card.days_in_stage }} d
+                                </span>
+                              }
+                              @if (card.last_activity_at) {
+                                <span class="inline-flex items-center gap-1 whitespace-nowrap" title="Última actividad" data-test="last-activity">
+                                  <app-icon name="activity" [size]="12"></app-icon>{{ relative(card.last_activity_at) }}
+                                </span>
+                              }
+                              @if (card.products?.length) {
+                                <span class="inline-flex items-center gap-1 whitespace-nowrap" title="Productos de interés" data-test="products">
+                                  <app-icon name="package" [size]="12"></app-icon>{{ card.products!.length }}
+                                </span>
+                              }
+                              @if (card.pending_tasks) {
+                                <span class="inline-flex items-center gap-1 whitespace-nowrap" title="Tareas pendientes" data-test="pending-tasks">
+                                  <app-icon name="calendar-plus" [size]="12"></app-icon>{{ card.pending_tasks }}
+                                </span>
+                              }
+                              @if (card.attachments_count) {
+                                <span class="inline-flex items-center gap-1 whitespace-nowrap" title="Adjuntos" data-test="attachments">
+                                  <app-icon name="paperclip" [size]="12"></app-icon>{{ card.attachments_count }}
+                                </span>
+                              }
+                              @if (card.quotation) {
+                                <span class="inline-flex min-w-0 items-center gap-1" title="Cotización" data-test="quotation">
+                                  <app-icon name="file-text" [size]="12" class="shrink-0"></app-icon>
+                                  <span class="truncate">{{ card.quotation.quotation_number }}</span>
+                                </span>
+                              }
+                            </div>
+                          }
+                          @if (people(card).length || card.source) {
+                            <div class="flex h-6 items-center justify-between gap-2">
+                              <span class="flex items-center -space-x-1.5" data-test="card-people">
+                                @for (person of visiblePeople(card); track person.id) {
+                                  <span
+                                    class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-primary/15 text-xs font-bold text-primary-on-tint ring-2 ring-surface"
+                                    [title]="name(person)"
+                                  >{{ initials(person) }}</span>
+                                }
+                                @if (hiddenPeople(card); as hidden) {
+                                  <span
+                                    class="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-text-secondary/10 px-1 text-xs font-semibold text-text-secondary ring-2 ring-surface"
+                                    [title]="hidden + ' más'"
+                                  >+{{ hidden }}</span>
+                                }
+                              </span>
+                              @if (card.source) {
+                                <app-badge variant="neutral" size="xs" data-test="card-source">{{ sourceLabel(card.source) }}</app-badge>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
                     </article>
                   } @empty {
                     <p class="px-1 py-4 text-center text-xs text-[var(--color-text-muted)]">Suelta aquí</p>
@@ -659,6 +712,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         [isOpen]="quickOpen()"
         (isOpenChange)="quickOpen.set($event)"
         [opportunity]="quickCard()"
+        [anchor]="quickAnchor()"
         [stages]="stages()"
         [canTask]="canManageTasks()"
         [canSegment]="canSegmentCustomers() && !!quickCard()?.customer"
@@ -756,12 +810,6 @@ export class PipelineComponent {
       typeof window.matchMedia === 'function' &&
       window.matchMedia(MOBILE_QUERY).matches,
   );
-  /** Touch device (phone or tablet): the drag tab replaces dragging by the whole card. */
-  protected readonly isTouch = signal(
-    typeof window !== 'undefined' &&
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia(TOUCH_QUERY).matches,
-  );
   protected readonly pipelineId = signal<number | null>(null);
   private loadRequest = 0;
   protected readonly owner = signal<string>('');
@@ -776,10 +824,12 @@ export class PipelineComponent {
   protected readonly team = signal<{ id: number; name: string }[]>([]);
   /** True while the pin request is in flight. */
   protected readonly pinning = signal(false);
-  /** Phones and touch tablets: the drag tab replaces dragging by the whole card. */
-  protected readonly touchMode = computed(() => this.isMobile() || this.isTouch());
+  /** Long-press hold before a card picks up (CDK `cdkDragStartDelay`, mouse and touch). */
+  protected readonly dragHold = CARD_HOLD_MS;
   protected readonly quickOpen = signal(false);
   protected readonly quickCard = signal<CrmOpportunity | null>(null);
+  /** The «…» button the card actions hang from (and give the focus back to). */
+  protected readonly quickAnchor = signal<HTMLElement | null>(null);
   protected readonly tagsCard = signal<CrmOpportunity | null>(null);
   protected readonly search = signal('');
   protected readonly formOpen = signal(false);
@@ -990,7 +1040,6 @@ export class PipelineComponent {
       void this.loadTeam();
       this.watchMobileViewport();
       this.registerPageScroller();
-      this.shieldHandlesFromPullToRefresh();
     });
   }
 
@@ -1023,21 +1072,6 @@ export class PipelineComponent {
       this.destroyRef.onDestroy(() => list.removeEventListener('change', listener));
     };
     watch(MOBILE_QUERY, this.isMobile);
-    watch(TOUCH_QUERY, this.isTouch);
-  }
-
-  /**
-   * A touch that starts on a drag handle belongs to the drag: keep it from the
-   * layout's pull-to-refresh, which would otherwise reload the page when a card
-   * is dragged down near the top. Passive, so it never delays native scroll.
-   */
-  private shieldHandlesFromPullToRefresh(): void {
-    const host = this.host.nativeElement;
-    const listener = (event: Event) => {
-      if ((event.target as Element | null)?.closest?.('.cdk-drag-handle')) event.stopPropagation();
-    };
-    host.addEventListener('touchstart', listener, { passive: true });
-    this.destroyRef.onDestroy(() => host.removeEventListener('touchstart', listener));
   }
 
   openTask(card: CrmOpportunity): void {
@@ -1097,6 +1131,27 @@ export class PipelineComponent {
     return list.filter((person, index) => list.findIndex((row) => row.id === person.id) === index);
   }
 
+  /** Up to three avatars on a card; the rest goes into a «+N» chip. */
+  protected visiblePeople(card: CrmOpportunity): CrmPerson[] {
+    return this.people(card).slice(0, MAX_CARD_PEOPLE);
+  }
+
+  protected hiddenPeople(card: CrmOpportunity): number {
+    return Math.max(0, this.people(card).length - MAX_CARD_PEOPLE);
+  }
+
+  /** Days in stage, last activity, products, tasks, attachments or quotation: the metrics row. */
+  protected hasMetrics(card: CrmOpportunity): boolean {
+    return (
+      card.days_in_stage !== undefined ||
+      !!card.last_activity_at ||
+      !!card.products?.length ||
+      !!card.pending_tasks ||
+      !!card.attachments_count ||
+      !!card.quotation
+    );
+  }
+
   protected initials(person: CrmPerson): string {
     const letters = [person.first_name, person.last_name]
       .map((part) => part?.trim().charAt(0).toUpperCase() ?? '')
@@ -1129,6 +1184,8 @@ export class PipelineComponent {
   openQuickActions(card: CrmOpportunity, event?: Event): void {
     event?.stopPropagation();
     if (this.dragging) return;
+    const trigger = event?.currentTarget;
+    this.quickAnchor.set(trigger instanceof HTMLElement ? trigger : null);
     this.quickCard.set(card);
     this.quickOpen.set(true);
   }

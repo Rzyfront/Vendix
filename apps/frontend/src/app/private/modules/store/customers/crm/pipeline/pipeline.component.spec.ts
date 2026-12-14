@@ -19,6 +19,7 @@ import { OpportunityTagsModalComponent } from './opportunity-tags-modal.componen
 import { PipelineComponent } from './pipeline.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
+import { CARD_HOLD_MS, CardPressDirective } from './card-press.directive';
 
 const STUBBED_MODALS = [
   OpportunityFormModalComponent,
@@ -43,7 +44,6 @@ const CRM_METHODS = [
 /** Protected members of the board the specs need to read or drive (no public path). */
 interface PipelineInternals {
   isMobile: WritableSignal<boolean>;
-  isTouch: WritableSignal<boolean>;
   view: WritableSignal<string>;
   lostReason: WritableSignal<string>;
   owner(): string;
@@ -451,78 +451,130 @@ describe('PipelineComponent — board cards', () => {
     pageScroller?.remove();
   });
 
-  it('desktop: drags from the whole card with no handle, and shows the «…» button', async () => {
+  for (const mobile of [false, true]) {
+    const device = mobile ? 'phone' : 'desktop';
+
+    it(`${device}: drags the whole card after a ${CARD_HOLD_MS} ms hold, with no handle or drag strip`, async () => {
+      await setup({ mobile });
+      expect(fixture.debugElement.queryAll(By.directive(CdkDragHandle)).length).toBe(0);
+      const drags = fixture.debugElement.queryAll(By.directive(CdkDrag));
+      expect(drags.length).toBe(1);
+      const drag = drags[0].injector.get(CdkDrag);
+      expect(drag.dragStartDelay).toBe(CARD_HOLD_MS);
+      expect(drag.disabled).toBeFalse();
+      expect(drags[0].injector.get(CardPressDirective)).toBeTruthy();
+      expect(host().querySelector('[aria-label^="Acciones de "]')).toBeNull();
+      expect(host().querySelector('.touch-none')).toBeNull();
+    });
+
+    it(`${device}: shows the «…» button, which opens the actions menu`, async () => {
+      await setup({ mobile });
+      const more = host().querySelector('[aria-label="Más acciones"]') as HTMLButtonElement;
+      expect(more).toBeTruthy();
+      expect(more.getAttribute('aria-haspopup')).toBe('menu');
+      expect(more.getAttribute('aria-expanded')).toBe('false');
+      more.click();
+      fixture.detectChanges();
+      expect(component().quickOpen()).toBeTrue();
+      expect(component().detailOpen()).toBeFalse();
+      expect(more.getAttribute('aria-expanded')).toBe('true');
+    });
+  }
+
+  it('«…» never starts a press or a drag: its pointer events stay off the card', async () => {
+    await setup({ mobile: true });
+    const article = host().querySelector('article') as HTMLElement;
+    const more = host().querySelector('[aria-label="Más acciones"]') as HTMLElement;
+    const reached: string[] = [];
+    for (const type of ['pointerdown', 'mousedown', 'touchstart']) article.addEventListener(type, () => reached.push(type));
+    more.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerType: 'touch' }));
+    more.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    const point = new Touch({ identifier: 1, target: more, clientX: 10, clientY: 10 });
+    more.dispatchEvent(new TouchEvent('touchstart', { bubbles: true, touches: [point], changedTouches: [point] }));
+    expect(reached).toEqual([]);
+    host().querySelector<HTMLElement>('[data-test="card-title"]')!.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    expect(reached).toEqual(['mousedown']);
+  });
+
+  it('a short click on the card opens the opportunity; the click that ends a long press does not', async () => {
     await setup();
-    expect(fixture.debugElement.queryAll(By.directive(CdkDragHandle)).length).toBe(0);
-    expect(fixture.debugElement.queryAll(By.directive(CdkDrag)).length).toBe(1);
-    expect(host().querySelector('[aria-label="Más acciones"]')).toBeTruthy();
+    const article = host().querySelector('article') as HTMLElement;
+    const press = (holdMs: number) => {
+      article.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerType: 'mouse', button: 0 }));
+      jasmine.clock().tick(holdMs);
+      fixture.detectChanges();
+      const lifted = article.classList.contains('is-armed');
+      document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, pointerType: 'mouse' }));
+      article.click();
+      return lifted;
+    };
+    jasmine.clock().install();
+    try {
+      expect(press(CARD_HOLD_MS)).toBeTrue();
+      expect(component().detailOpen()).toBeFalse();
+      jasmine.clock().tick(1000);
+      expect(press(100)).toBeFalse();
+      expect(component().detailOpen()).toBeTrue();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('a held card keeps its touch moves from the page pull-to-refresh; a swipe still reaches it', async () => {
+    await setup({ mobile: true });
+    const article = host().querySelector('article') as HTMLElement;
+    const moves: EventTarget[] = [];
+    pageScroller.addEventListener('touchmove', (event) => moves.push(event.target!));
+    const move = () => {
+      const point = new Touch({ identifier: 1, target: article, clientX: 10, clientY: 60 });
+      article.dispatchEvent(new TouchEvent('touchmove', { bubbles: true, touches: [point], changedTouches: [point] }));
+    };
+    jasmine.clock().install();
+    try {
+      article.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true, pointerType: 'touch' }));
+      move();
+      expect(moves.length).toBe(1);
+      jasmine.clock().tick(CARD_HOLD_MS);
+      move();
+      expect(moves.length).toBe(1);
+      document.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true, pointerType: 'touch' }));
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('desktop and phone render the very same card', async () => {
+    await setup({ board: boardWithCard({ days_in_stage: 3, source: 'whatsapp', owner: { id: 4, first_name: 'Ana', last_name: 'Gómez' } }) });
+    const desktop = host().querySelector('article')!.innerHTML;
+    component().isMobile.set(true);
+    fixture.detectChanges();
+    expect(host().querySelector('article')!.innerHTML).toBe(desktop);
   });
 
   it('desktop: «…» opens the quick actions without opening the detail', async () => {
     await setup();
-    (host().querySelector('[aria-label="Más acciones"]') as HTMLButtonElement).click();
+    const more = host().querySelector('[aria-label="Más acciones"]') as HTMLButtonElement;
+    more.click();
     fixture.detectChanges();
     expect(component().quickOpen()).toBeTrue();
     expect(component().quickCard()?.id).toBe(50);
     expect(component().detailOpen()).toBeFalse();
-    const sheet = stub<{ canTask: boolean; canManage: boolean; canAssign: boolean; canTags: boolean }>(
+    const sheet = stub<{ canTask: boolean; canManage: boolean; canAssign: boolean; canTags: boolean; anchor: HTMLElement }>(
       'app-crm-opportunity-quick-actions',
     );
+    // The dropdown hangs from the «…» that was clicked.
+    expect(sheet.anchor).toBe(more);
     expect(sheet.canTask).toBeTrue();
     expect(sheet.canManage).toBeTrue();
     expect(sheet.canAssign).toBeFalse(); // not see-all
     expect(sheet.canTags).toBeFalse(); // no store:customers:update
   });
 
-  it('mobile: only a slim tab on top of the card is the drag handle, a full-height strip is gone', async () => {
-    await setup({ mobile: true });
-    const handles = fixture.debugElement.queryAll(By.directive(CdkDragHandle));
-    expect(handles.length).toBe(1);
-    const handle = handles[0].nativeElement as HTMLElement;
-    expect(handle.getAttribute('aria-label')).toBe('Acciones de Cotización X');
-    expect(handle.classList).toContain('touch-none');
-    expect(handle.classList).toContain('w-full');
-    expect(handle.classList).toContain('h-11');
-    expect(handle.classList).not.toContain('w-11');
-    expect(handles[0].injector.get(CdkDrag)).toBe(
-      fixture.debugElement.query(By.directive(CdkDrag)).injector.get(CdkDrag),
-    );
-    expect(host().querySelector('[aria-label="Más acciones"]')).toBeNull();
-    expect(host().querySelector('select[aria-label="Mover a"]')).toBeNull();
-  });
-
-  it('mobile: tapping the tab (no drag) opens the quick actions, not the detail', async () => {
-    await setup({ mobile: true });
-    (host().querySelector('[cdkDragHandle]') as HTMLElement).click();
-    expect(component().quickOpen()).toBeTrue();
-    expect(component().detailOpen()).toBeFalse();
-  });
-
-  it('keeps a touch on the tab from the page pull-to-refresh, but not a touch elsewhere', async () => {
-    await setup({ mobile: true });
-    const reached: EventTarget[] = [];
-    pageScroller.addEventListener('touchstart', (event) => reached.push(event.target!));
-    const touch = (target: Element) => {
-      const point = new Touch({ identifier: 1, target, clientX: 10, clientY: 10 });
-      target.dispatchEvent(
-        new TouchEvent('touchstart', {
-          bubbles: true,
-          touches: [point],
-          targetTouches: [point],
-          changedTouches: [point],
-        }),
-      );
-    };
-    touch(host().querySelector('[cdkDragHandle]')!);
-    expect(reached.length).toBe(0);
-    touch(host().querySelector('article a')!);
-    expect(reached.length).toBe(1);
-  });
-
-  it('shows neither tab nor «…» without any permission to act on a card', async () => {
+  it('shows no «…» and does not move the card without any permission to act on it', async () => {
     permissions = [];
     await setup({ mobile: true });
-    expect(fixture.debugElement.queryAll(By.directive(CdkDragHandle)).length).toBe(0);
+    expect(host().querySelector('[aria-label="Más acciones"]')).toBeNull();
+    expect(fixture.debugElement.query(By.directive(CdkDrag)).injector.get(CdkDrag).disabled).toBeTrue();
     component().isMobile.set(false);
     fixture.detectChanges();
     expect(host().querySelector('[aria-label="Más acciones"]')).toBeNull();
@@ -742,14 +794,81 @@ describe('PipelineComponent — board cards', () => {
     expect(article.innerHTML).not.toContain('text-[10px]');
   });
 
-  it('touch devices wider than a phone also get the drag tab instead of dragging by the whole card', async () => {
+  it('the title keeps to two lines with an ellipsis and shows the full name on hover', async () => {
+    const long = 'testsareqwerwedasdasdasdasdasdasdasdasdasdasdasdasdasdasdasdasdasdasdasdasdasdasdas';
+    await setup({ board: boardWithCard({ title: long }) });
+    const title = host().querySelector('[data-test="card-title"]') as HTMLButtonElement;
+    expect(title.title).toBe(long);
+    const text = title.querySelector('span') as HTMLElement;
+    expect(text.classList).toContain('line-clamp-2');
+    expect(text.classList).toContain('break-words');
+    expect(text.textContent!.trim()).toBe(long);
+    const article = host().querySelector('article') as HTMLElement;
+    expect(article.scrollWidth).toBeLessThanOrEqual(article.clientWidth + 1);
+  });
+
+  it('amount and close date share one row: amount on the left, date on the right', async () => {
+    await setup({ board: boardWithCard({ expected_close_date: '2026-12-20' }) });
+    const row = host().querySelector('[data-test="card-money"]') as HTMLElement;
+    expect(row.classList).toContain('justify-between');
+    expect(row.children[0].getAttribute('data-test')).toBe('card-amount');
+    expect(row.children[0].textContent).toContain('1000');
+    expect(row.children[1].getAttribute('data-test')).toBe('close-date');
+    expect(row.children[1].classList).toContain('whitespace-nowrap');
+  });
+
+  it('a card without amount says «Sin valor» in the same place', async () => {
+    await setup({ board: boardWithCard({ amount: null }) });
+    expect(host().querySelector('[data-test="card-amount"]')!.textContent!.trim()).toBe('Sin valor');
+  });
+
+  it('the footer lines up the metrics, then the people on the left and the channel on the right', async () => {
+    await setup({
+      board: boardWithCard({
+        days_in_stage: 0,
+        last_activity_at: new Date().toISOString(),
+        products: [
+          { id: 1, name: 'Mesa', sku: null },
+          { id: 2, name: 'Silla', sku: null },
+        ],
+        pending_tasks: 1,
+        attachments_count: 2,
+        source: 'meta_ad',
+        owner: { id: 4, first_name: 'Ana', last_name: 'Gómez' },
+        assignees: [{ id: 5, first_name: 'Luis', last_name: 'Peña' }],
+      }),
+    });
+    const footer = host().querySelector('[data-test="card-footer"]') as HTMLElement;
+    expect(footer.classList).toContain('border-t');
+    const metrics = Array.from(footer.querySelectorAll('[data-test="card-metrics"] > span')).map((item) =>
+      item.getAttribute('data-test'),
+    );
+    expect(metrics).toEqual(['days-in-stage', 'last-activity', 'products', 'pending-tasks', 'attachments']);
+    const people = footer.querySelector('[data-test="card-people"]') as HTMLElement;
+    const row = people.parentElement as HTMLElement;
+    expect(row.classList).toContain('justify-between');
+    expect(row.firstElementChild).toBe(people);
+    expect(row.lastElementChild!.getAttribute('data-test')).toBe('card-source');
+    expect(row.lastElementChild!.textContent).toContain('Anuncio de Meta');
+    expect(people.textContent!.replace(/\s+/g, '')).toBe('AGLP');
+  });
+
+  it('shows three avatars at most and counts the rest', async () => {
+    const person = (id: number, first_name: string) => ({ id, first_name, last_name: 'X' });
+    await setup({
+      board: boardWithCard({
+        owner: person(1, 'Ana'),
+        assignees: [person(2, 'Beto'), person(3, 'Caro'), person(4, 'Dani'), person(5, 'Eva')],
+      }),
+    });
+    const people = host().querySelector('[data-test="card-people"]') as HTMLElement;
+    const chips = Array.from(people.children).map((chip) => chip.textContent!.trim());
+    expect(chips).toEqual(['AX', 'BX', 'CX', '+2']);
+  });
+
+  it('a card with nothing to show below the date has no footer', async () => {
     await setup();
-    expect(fixture.debugElement.queryAll(By.directive(CdkDragHandle)).length).toBe(0);
-    component().isTouch.set(true);
-    fixture.detectChanges();
-    expect(component().isMobile()).toBeFalse();
-    expect(fixture.debugElement.queryAll(By.directive(CdkDragHandle)).length).toBe(1);
-    expect(host().querySelector('[aria-label="Más acciones"]')).toBeNull();
+    expect(host().querySelector('[data-test="card-footer"]')).toBeNull();
   });
 
   it('reloads the board when the tags modal saves', async () => {
