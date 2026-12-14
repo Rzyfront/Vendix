@@ -127,6 +127,24 @@ describe('QUI-1215 B validator — ai_agent «Responder con IA»', () => {
     expect(c.some((x) => x.includes('stages[0].agent.tools[2].fixed.to'))).toBe(true);
   });
 
+  it('QUI-1215 r1 H10: a read tool only «la usa sola» or «no la usa» (the turn ends before an approval); writes may ask', () => {
+    const c = codes(
+      agentFlow({
+        ...base,
+        tools: [
+          { capability: 'vendix.catalog.search_products', mode: 'ask' },
+          { capability: 'vendix.customer.balance', mode: 'ask' },
+          { capability: 'vendix.customer.orders_status', mode: 'off' },
+          { capability: 'vendix.order.create', mode: 'ask' },
+        ],
+      }),
+    );
+    expect(c.filter((x) => x.startsWith('AI_STEP_INVALID'))).toEqual([
+      'AI_STEP_INVALID stages[0].agent.tools[0].mode',
+      'AI_STEP_INVALID stages[0].agent.tools[1].mode',
+    ]);
+  });
+
   it('keeps the read tools out of the canvas: never a node action', () => {
     const cap = workflowCapability('vendix.catalog.search_products')!;
     expect(cap.kind).toBe('read');

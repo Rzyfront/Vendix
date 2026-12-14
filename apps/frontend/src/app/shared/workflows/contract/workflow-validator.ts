@@ -2942,7 +2942,7 @@ function checkAgent(
   if (hist !== undefined && (!isInt(hist) || hist < 1 || hist > L2.max_history)) {
     bad("history_messages", `los mensajes de historial deben ser un entero entre 1 y ${L2.max_history}.`);
   }
-  checkAiTools(raw, path, L, sk, false, c, fields, ctx);
+  checkAiTools(raw, path, L, sk, false, c, fields, ctx, true);
 }
 
 /** P6.1: shape and field rules of an `ai` stage. */
@@ -3095,6 +3095,7 @@ function checkAiTools(
   c: Collector,
   fields?: FieldMap,
   ctx?: WorkflowValidationContext,
+  agent = false,
 ) {
   const bad = (sub: string, message: string) =>
     c.err("AI_STEP_INVALID", `${path}.${sub}`, `${L}: ${message}`, sk);
@@ -3129,6 +3130,14 @@ function checkAiTools(
       bad(`${p}.capability`, `la herramienta "${key}" no existe en el catálogo.`);
     } else if (!cap.ai.enabled) {
       bad(`${p}.capability`, `"${cap.label}" no se puede usar como herramienta de la IA.`);
+    } else if (cap.kind === "read" && cap.scope_input && !agent) {
+      // QUI-1215 r1 H2: the reads of the chat customer take the customer from
+      // the server, which only «Responder con IA» has; elsewhere the AI would
+      // choose whose orders, bookings or balance it reads.
+      bad(
+        `${p}.capability`,
+        `"${cap.label}" solo se puede usar en «Responder con IA», donde el cliente sale del chat.`,
+      );
     } else if (t["fixed"] !== undefined) {
       checkToolFixed(t["fixed"], cap, `${path}.${p}.fixed`, L, sk, c, fields, ctx);
     }
@@ -3136,6 +3145,10 @@ function checkAiTools(
     seen.add(key);
     if (!(WORKFLOW_AI_TOOL_MODES as readonly unknown[]).includes(t["mode"])) {
       bad(`${p}.mode`, `el modo debe ser ${WORKFLOW_AI_TOOL_MODES.join(", ")}.`);
+    } else if (agent && cap && cap.kind === "read" && t["mode"] === "ask") {
+      // QUI-1215 r1 H10: the WhatsApp turn ends before a person approves, so
+      // an approved read would reach nobody.
+      bad(`${p}.mode`, `"${cap.label}" solo consulta datos: en «Responder con IA» la usa sola o no la usa.`);
     }
   });
 }

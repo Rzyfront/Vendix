@@ -42,7 +42,15 @@ export type AiToolCallOutcome =
  * attempts are recorded too ("historial de cada llamada"), outside the call
  * ledger, so the designer can adjust the instructions or the cap.
  */
-export type AiToolRefusal = 'invalid_args' | 'not_offered' | 'cap_reached';
+export type AiToolRefusal = 'invalid_args' | 'not_offered' | 'cap_reached' | 'scope_missing';
+
+/**
+ * Review r1 H2 (QUI-1215): a read of the chat customer (orders, bookings,
+ * balance) runs only with the customer the server injects (the «Responder
+ * con IA» chat), never with one the AI chose.
+ */
+export const SCOPE_MISSING_ERROR =
+  'Esta herramienta solo consulta los datos del cliente del chat y aquí no hay un chat con cliente.';
 
 /** Who decides a pending call (the store owner holds every permission). */
 export interface WorkflowToolApprover {
@@ -115,6 +123,9 @@ const isObj = (v: unknown): v is Record<string, unknown> =>
  * retried run never repeats an `at_most_once` effect: a call marked started
  * without its result is reported as interrupted instead of run again.
  */
+/** A server-injected scope id (the chat customer): a positive integer. */
+const isScopeId = (v: unknown): boolean => typeof v === 'number' && Number.isInteger(v) && v > 0;
+
 @Injectable()
 export class WorkflowCapabilityToolsService {
   private readonly logger = new Logger(WorkflowCapabilityToolsService.name);
@@ -137,7 +148,9 @@ export class WorkflowCapabilityToolsService {
   /**
    * One tool call made by the AI of `stageKey` (instance at that stage entry).
    * QUI-1215: the designer's fixed inputs and the server's `inject` (the chat
-   * customer of an `ai_agent` stage) win over what the AI sent. A read tool
+   * customer of an `ai_agent` stage) win over what the AI sent; a read of
+   * the chat customer refuses to run without that injection (review r1 H2).
+   * A read tool
    * in `auto` runs every time (no effect to protect) and returns its data.
    */
   async call(input: {
@@ -149,6 +162,9 @@ export class WorkflowCapabilityToolsService {
   }): Promise<AiToolCallOutcome> {
     const { instance, stageKey, tool } = input;
     const cap = tool.capability;
+    if (cap.kind === 'read' && cap.scope_input && !isScopeId(input.inject?.[cap.scope_input])) {
+      return { status: 'failed', error: SCOPE_MISSING_ERROR, refused: 'scope_missing' };
+    }
     const parsed = capabilityArgsToMap(cap, input.rawArgs);
     if (!parsed.ok) return { status: 'failed', error: parsed.error, refused: 'invalid_args' };
     const map = { ...parsed.map, ...(tool.fixed ?? {}), ...(input.inject ?? {}) };

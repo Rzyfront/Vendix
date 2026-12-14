@@ -213,6 +213,24 @@ describe('QUI-1225 validator — tools of the AI step', () => {
     expect(errors({ tools: 'vendix.expense.create' }).join()).toContain('AI_STEP_INVALID');
   });
 
+  it('QUI-1215 r1 H2: the reads of the chat customer only belong to «Responder con IA»; writes keep working', () => {
+    for (const key of ['vendix.customer.orders_status', 'vendix.customer.bookings_status', 'vendix.customer.balance']) {
+      expect(errors({ tools: [{ capability: key, mode: 'auto' }] })).toEqual([
+        'AI_STEP_INVALID stages[1].ai.tools[0].capability',
+      ]);
+    }
+    // Customer-scoped writes of QUI-1225 and store reads (also «pide permiso») stay valid here.
+    expect(
+      errors({
+        tools: [
+          { capability: 'vendix.order.create', mode: 'ask' },
+          { capability: 'vendix.customer.add_tag', mode: 'auto' },
+          { capability: 'vendix.catalog.search_products', mode: 'ask' },
+        ],
+      }),
+    ).toEqual([]);
+  });
+
   it('bounds the call cap', () => {
     expect(errors({ max_tool_calls: 0 }).join()).toContain('max_tool_calls');
     expect(errors({ max_tool_calls: 21 }).join()).toContain('max_tool_calls');
