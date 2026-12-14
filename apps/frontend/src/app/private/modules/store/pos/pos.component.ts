@@ -10,6 +10,7 @@ import {
   viewChildren,
   afterNextRender,
 } from '@angular/core';
+import { resolveCustomerParamAction } from './utils/pos-customer-param.util';
 import { FormsModule } from '@angular/forms';
 import type {
   FirePreview,
@@ -4416,6 +4417,19 @@ export class PosComponent {
     const customerId = Number(params.get('customer'));
     if (!Number.isInteger(customerId) || customerId <= 0) return;
     if (params.has('editOrder') || params.has('editQuotation')) return;
+    const action = resolveCustomerParamAction(
+      this.cartService.getCurrentState(),
+      customerId,
+    );
+    if (action !== 'apply') {
+      if (action === 'blocked') {
+        this.toastService.warning(
+          'Hay una venta en curso; termínala o límpiala para atender a este cliente.',
+        );
+      }
+      this.clearCustomerParam();
+      return;
+    }
     this.customerService
       .fetchCustomerById(customerId)
       .pipe(takeUntilDestroyed(this.destroyRef))
@@ -4425,13 +4439,17 @@ export class PosComponent {
         } else {
           this.toastService.warning('No se encontró el cliente en esta tienda.');
         }
-        this.router.navigate([], {
-          relativeTo: this.route,
-          queryParams: { customer: null },
-          queryParamsHandling: 'merge',
-          replaceUrl: true,
-        });
+        this.clearCustomerParam();
       });
+  }
+
+  private clearCustomerParam(): void {
+    this.router.navigate([], {
+      relativeTo: this.route,
+      queryParams: { customer: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    });
   }
 
   private checkLayawayMode(): void {
