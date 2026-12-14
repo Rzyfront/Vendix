@@ -189,6 +189,55 @@ export function importSourceDeleteBackoffHours(attempts: number): number {
   return backoff[Math.min(Math.max(attempts, 1), backoff.length) - 1];
 }
 
+/**
+ * `import_sources.chat_attachment_s3_keys` (§10.2): the S3 keys of a deleted
+ * chat attachment still to purge, with their OWN retry counter. The
+ * original's `delete_attempts` / `updated_at` never count these failures, so
+ * neither backoff nor alert of one moves the other (§11.3 point 4).
+ */
+export interface ImportChatAttachmentKeys {
+  keys: string[];
+  /** Failed purges of these keys. */
+  attempts: number;
+  /**
+   * ISO time of the last failed purge the sweep made; `null` = the row's
+   * `updated_at` (the write that saved the keys, or the first failed purge
+   * right after the attachment's commit).
+   */
+  failed_at: string | null;
+}
+
+/** JSON value of `chat_attachment_s3_keys`. */
+export function importChatAttachmentKeysValue(
+  keys: readonly string[],
+  attempts = 0,
+  failedAt: Date | null = null,
+): { keys: string[]; attempts: number; failed_at: string | null } {
+  return { keys: [...keys], attempts, failed_at: failedAt ? failedAt.toISOString() : null };
+}
+
+/**
+ * Reads `chat_attachment_s3_keys` (also the bare array an earlier build of
+ * this unit wrote: zero attempts). `null` = nothing to purge.
+ */
+export function parseImportChatAttachmentKeys(value: unknown): ImportChatAttachmentKeys | null {
+  const strings = (v: unknown): string[] =>
+    Array.isArray(v) ? v.filter((k): k is string => typeof k === 'string' && k.length > 0) : [];
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) return { keys: strings(value), attempts: 0, failed_at: null };
+  if (typeof value !== 'object') return null;
+  const obj = value as Record<string, unknown>;
+  const attempts = Number(obj.attempts);
+  const failedAt = typeof obj.failed_at === 'string' && !Number.isNaN(Date.parse(obj.failed_at))
+    ? obj.failed_at
+    : null;
+  return {
+    keys: strings(obj.keys),
+    attempts: Number.isSafeInteger(attempts) && attempts > 0 ? attempts : 0,
+    failed_at: failedAt,
+  };
+}
+
 /** Failed attempts that raise one platform alert (§11.3 point 4). */
 export const IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS = 5;
 

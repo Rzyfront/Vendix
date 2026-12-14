@@ -12,6 +12,7 @@ import {
   IMPORT_LOAD_FAILURE_CODE,
   IMPORT_SOURCE_LOAD_EXIT_STATUSES,
   IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX,
+  importChatAttachmentKeysValue,
 } from '../imports/cleanup/import-cleanup.constants';
 import {
   ATTACHABLE_ENTITY_TYPES,
@@ -716,7 +717,10 @@ export class VexiAttachmentsService {
       ];
       await tx.import_sources.updateMany({
         where: { ...tenant, run_id: run.id, origin_ref: originRef },
-        data: { chat_attachment_kept: 'deleted', chat_attachment_s3_keys: keys },
+        data: {
+          chat_attachment_kept: 'deleted',
+          chat_attachment_s3_keys: importChatAttachmentKeysValue(keys),
+        },
       });
       return { deletion: null, keys, runId: run.id };
     });
@@ -742,6 +746,23 @@ export class VexiAttachmentsService {
       this.logger.warn(
         `Imported attachment ${HANDLE_PREFIX}${attachmentId} deleted; its S3 objects are retried by the import sweep: ${(error as Error)?.message}`,
       );
+    }
+    if (objectsPending) {
+      // The first failed purge counts as attempt 1 of the keys' own counter
+      // (the sweep's backoff and alert read it, never `delete_attempts`); its
+      // time is this write's `updated_at`.
+      await db.import_sources
+        .updateMany({
+          where: { ...tenant, run_id: decided.runId, origin_ref: originRef },
+          data: {
+            chat_attachment_s3_keys: importChatAttachmentKeysValue(decided.keys ?? [], 1),
+          },
+        })
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Retry counter of imported attachment ${HANDLE_PREFIX}${attachmentId} not saved (the sweep retries anyway): ${(error as Error)?.message}`,
+          ),
+        );
     }
     return {
       outcome: 'deleted',

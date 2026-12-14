@@ -531,6 +531,50 @@ describe('Borrado del original (D5, u2-06)', () => {
     expect(w.sourceRow(s2.id)).toMatchObject({ storage_status: 'deleted', delete_reason: 'cancelled' });
   });
 
+  it('adjunto ligado de un grupo que espera: no se audita «copia borrada» hasta que la copia de imports/ se borra de verdad', async () => {
+    const w = buildWorld(NOW);
+    const group = '33333333-3333-4333-8333-333333333333';
+    const att = w.attachment(TENANT_A, { linked_entity_type: 'expense', linked_entity_id: 77 });
+    const p1 = w.run(TENANT_A, 'completed', { split_group_id: group, split_part: 1 });
+    const p2 = w.run(TENANT_A, 'ready', { split_group_id: group, split_part: 2 });
+    const s1 = w.source(p1, { origin_ref: `vex_attachment:${att.id}` });
+    w.source(p2, {}, { keyRun: p1, putObjects: false });
+    const copyAudits = () =>
+      w.audit.log.mock.calls.filter(
+        ([entry]: [{ metadata?: { scope?: string } }]) => entry.metadata?.scope === 'imports_copy',
+      );
+
+    await expect(w.disposal.disposeRun(p1.id, p1.store_id, NOW)).resolves.toBe('waiting');
+    // The copy still exists: nothing is decided nor audited, the attachment stays.
+    expect(w.s3.keys(w.prefixOf(p1))).toHaveLength(5);
+    expect(w.sourceRow(s1.id).chat_attachment_kept).toBeNull();
+    expect(copyAudits()).toEqual([]);
+    expect(w.attachmentRow(att.id)).toBeDefined();
+    // The hourly sweep does not decide it either while the group waits.
+    await w.cleanup.sweep(at('2026-12-07T13:00:00.000Z'));
+    expect(w.sourceRow(s1.id).chat_attachment_kept).toBeNull();
+    expect(copyAudits()).toEqual([]);
+
+    w.runRow(p2.id).status = 'cancelled';
+    await w.disposal.onRunFinished(finished(p2, 'cancelled'));
+
+    expect(w.s3.keys(w.prefixOf(p1))).toEqual([]);
+    expect(w.sourceRow(s1.id)).toMatchObject({ storage_status: 'deleted', chat_attachment_kept: 'linked' });
+    expect(w.attachmentRow(att.id)).toBeDefined();
+    expect(copyAudits()).toEqual([
+      [
+        expect.objectContaining({
+          resourceId: p1.id,
+          metadata: expect.objectContaining({
+            chat_attachment_kept: 'linked',
+            linked_entity_type: 'expense',
+            chat_notice: 'El archivo se conserva porque está guardado en un gasto',
+          }),
+        }),
+      ],
+    ]);
+  });
+
   it('grupo de 2 por el barrido: sale la parte 1 → el objeto sigue; sale la parte 2 → se borra y las dos filas quedan deleted', async () => {
     const w = buildWorld(NOW);
     const group = '22222222-2222-4222-8222-222222222222';
@@ -610,7 +654,7 @@ describe('Borrado del original (D5, u2-06)', () => {
     expect(w.attachmentRow(att.id)).toBeUndefined();
     expect(w.sourceRow(sa.id)).toMatchObject({
       chat_attachment_kept: 'deleted',
-      chat_attachment_s3_keys: [att.s3_key, att.derived_text_key],
+      chat_attachment_s3_keys: { keys: [att.s3_key, att.derived_text_key], attempts: 1, failed_at: null },
     });
     expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
 
@@ -786,7 +830,7 @@ describe('Borrado del original (D5, u2-06)', () => {
     expect(w.sourceRow(sa.id).storage_status).toBe('deleted');
   });
 
-  it('las claves del adjunto se reintentan con el backoff del original y al 5.º fallo una alerta del adjunto', async () => {
+  it('las claves del adjunto se reintentan con su propio contador (backoff del original) y al 5.º fallo una alerta del adjunto', async () => {
     const w = buildWorld(NOW);
     const att = w.attachment(TENANT_A);
     const a = w.run(TENANT_A, 'completed');
@@ -816,7 +860,8 @@ describe('Borrado del original (D5, u2-06)', () => {
       w.setNow(new Date(clock));
       await w.cleanup.sweep(new Date(clock));
     }
-    expect(w.sourceRow(sa.id).delete_attempts).toBe(5);
+    expect(w.sourceRow(sa.id).chat_attachment_s3_keys).toMatchObject({ attempts: 5 });
+    expect(w.sourceRow(sa.id).delete_attempts).toBe(0);
     expect(w.alerts.capture).toHaveBeenCalledTimes(1);
     expect(w.alerts.capture).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -894,7 +939,7 @@ describe('Borrado del original (D5, u2-06)', () => {
     expect(w.attachmentRow(att.id)).toBeUndefined();
   });
 
-  it('los fallos previos del original no adelantan la alerta del adjunto: delete_attempts vuelve a 0 al borrar', async () => {
+  it('los fallos del original no adelantan la alerta del adjunto: cada borrado cuenta solo los suyos', async () => {
     const w = buildWorld(NOW);
     const att = w.attachment(TENANT_A);
     const a = w.run(TENANT_A, 'completed');
@@ -911,15 +956,61 @@ describe('Borrado del original (D5, u2-06)', () => {
     await w.cleanup.sweep(NOW);
     expect(w.sourceRow(sa.id)).toMatchObject({
       storage_status: 'deleted',
-      delete_attempts: 0,
+      // The original keeps the count of its own failures.
+      delete_attempts: 4,
       chat_attachment_kept: 'deleted',
+      chat_attachment_s3_keys: expect.objectContaining({ attempts: 1 }),
     });
 
     const later = at('2026-12-07T13:00:01.000Z');
     w.setNow(later);
     await w.cleanup.sweep(later);
-    expect(w.sourceRow(sa.id).delete_attempts).toBe(1);
+    expect(w.sourceRow(sa.id).chat_attachment_s3_keys).toMatchObject({ attempts: 2 });
+    expect(w.sourceRow(sa.id).delete_attempts).toBe(4);
     expect(w.alerts.capture).not.toHaveBeenCalled();
+  });
+
+  it('un reintento de las claves del adjunto no corre el backoff ni el contador del original en delete_failed', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    const a = w.run(TENANT_A, 'completed');
+    // Original failed 50 min ago (attempt 1 → retried 1 h after); the keys
+    // of the already deleted attachment failed 2 h ago (due now).
+    const failedAt = at('2026-12-07T11:10:00.000Z');
+    const sa = w.source(a, {
+      origin_ref: `vex_attachment:${att.id}`,
+      storage_status: 'delete_failed',
+      delete_attempts: 1,
+      chat_attachment_kept: 'deleted',
+      chat_attachment_s3_keys: {
+        keys: [att.s3_key],
+        attempts: 1,
+        failed_at: '2026-12-07T10:00:00.000Z',
+      },
+      updated_at: failedAt,
+    });
+    w.mem.tables.ai_attachments.length = 0;
+    const purge = jest
+      .spyOn(w.attachments, 'purgeImportedAttachmentObjects')
+      .mockRejectedValue(new Error('S3 caído para los adjuntos'));
+
+    await w.cleanup.sweep(NOW);
+    expect(purge).toHaveBeenCalledTimes(1);
+    expect(w.sourceRow(sa.id)).toMatchObject({
+      storage_status: 'delete_failed',
+      delete_attempts: 1,
+      chat_attachment_s3_keys: { keys: [att.s3_key], attempts: 2, failed_at: NOW.toISOString() },
+    });
+    expect(w.sourceRow(sa.id).updated_at).toEqual(failedAt);
+
+    // 1 h after the original's failure it is retried (and deleted), on time.
+    const due = at('2026-12-07T12:10:01.000Z');
+    w.setNow(due);
+    await w.cleanup.sweep(due);
+    expect(w.sourceRow(sa.id).storage_status).toBe('deleted');
+    expect(w.s3.keys(w.prefixOf(a))).toEqual([]);
+    // The keys wait for their own backoff (2 h after their 2nd failure).
+    expect(purge).toHaveBeenCalledTimes(1);
   });
 
   it('un listado incompleto de las claves del adjunto cuenta como intento: backoff y, al 5.º, alerta', async () => {
@@ -952,7 +1043,10 @@ describe('Borrado del original (D5, u2-06)', () => {
     await w.cleanup.sweep(new Date(clock + 60 * 60 * 1000));
 
     expect(spy).toHaveBeenCalledTimes(5);
-    expect(w.sourceRow(sa.id)).toMatchObject({ delete_attempts: 5, chat_attachment_s3_keys: [att.s3_key] });
+    expect(w.sourceRow(sa.id)).toMatchObject({
+      delete_attempts: 0,
+      chat_attachment_s3_keys: { keys: [att.s3_key], attempts: 5 },
+    });
     expect(w.alerts.capture).toHaveBeenCalledTimes(1);
     expect(w.alerts.capture).toHaveBeenCalledWith(
       expect.objectContaining({ details: expect.objectContaining({ what: 'chat_attachment', attempts: 5 }) }),

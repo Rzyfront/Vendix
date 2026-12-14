@@ -193,7 +193,13 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
       objects_pending: true,
     });
     expect(w.attachmentRow(att.id)).toBeUndefined();
-    expect(w.sourceRow(source.id).chat_attachment_s3_keys).toEqual([att.s3_key, att.derived_text_key]);
+    // Own retry counter of the keys: the first failed purge is attempt 1.
+    expect(w.sourceRow(source.id).chat_attachment_s3_keys).toEqual({
+      keys: [att.s3_key, att.derived_text_key],
+      attempts: 1,
+      failed_at: null,
+    });
+    expect(w.sourceRow(source.id).delete_attempts).toBe(0);
   });
 
   it('adjunto ligado solo por stored_file_id (sin linked_entity_type): se conserva como «los documentos de un registro»', async () => {

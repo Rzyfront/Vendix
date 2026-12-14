@@ -14,7 +14,7 @@ import { RequestContextService } from '@common/context/request-context.service';
  * `gt`, `gte`, `startsWith`, `equals`, `OR`, `AND`, `Prisma.AnyNull` /
  * `Prisma.DbNull` as SQL NULL, and the `run` relation of `import_sources`
  * (joined by `run_id` + `store_id`). Data: plain values, `{ increment }`,
- * `Prisma.DbNull`; `updated_at` follows the double's clock.
+ * `Prisma.DbNull`; `updated_at` follows the double's clock unless written.
  */
 
 type Row = Record<string, any>;
@@ -133,7 +133,10 @@ export class MemoryImportDb {
       if (isOperator(value) && 'increment' in value) row[key] = Number(row[key] ?? 0) + Number(value.increment);
       else row[key] = NULLS.has(value) ? null : deepCopy(value);
     }
-    if (table === 'import_sources' || table === 'import_runs') row.updated_at = this.now();
+    // Like Prisma's `@updatedAt`: an explicit value wins over the clock.
+    if ((table === 'import_sources' || table === 'import_runs') && data.updated_at === undefined) {
+      row.updated_at = this.now();
+    }
   }
 
   private rows(table: string, args: Row = {}): Row[] {
