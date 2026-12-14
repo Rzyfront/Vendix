@@ -1271,6 +1271,41 @@
                   placeholder="Instrucciones especiales para la entrega..."
                 ></textarea>
               </div>
+
+              @if (is_authenticated()) {
+                <div class="consent-section">
+                  <div class="consent-row">
+                    <app-toggle
+                      [checked]="contact_consent()"
+                      [ariaLabel]="consentCopy.contact.label"
+                      (changed)="contact_consent.set($event)"
+                    />
+                    <div class="consent-text">
+                      <span class="consent-label">{{
+                        consentCopy.contact.label
+                      }}</span>
+                      <span class="consent-hint">{{
+                        consentCopy.contact.description
+                      }}</span>
+                    </div>
+                  </div>
+                  <div class="consent-row">
+                    <app-toggle
+                      [checked]="smart_ads_consent()"
+                      [ariaLabel]="consentCopy.smartAds.label"
+                      (changed)="smart_ads_consent.set($event)"
+                    />
+                    <div class="consent-text">
+                      <span class="consent-label">{{
+                        consentCopy.smartAds.label
+                      }}</span>
+                      <span class="consent-hint">{{
+                        consentCopy.smartAds.description
+                      }}</span>
+                    </div>
+                  </div>
+                </div>
+              }
             </div>
           </div>
         }

@@ -124,6 +124,11 @@ import {
   GuestCheckoutData,
   GuestCheckoutDataModalComponent,
 } from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
+import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
+import {
+  MARKETING_CONSENT_COPY,
+  MARKETING_CONSENT_DEFAULT,
+} from '../../../../../shared/constants/marketing-consent.constants';
 import { PaymentInstructionsModalComponent } from '../../components/payment-instructions-modal/payment-instructions-modal.component';
 import { LocationPermissionModalComponent } from '../../components/location-permission-modal/location-permission-modal.component';
 import { WhatsappFallbackModalComponent } from '../../components/whatsapp-fallback-modal/whatsapp-fallback-modal.component';
@@ -179,6 +184,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     BookingSlotPickerComponent,
     FulfillmentSlotPickerComponent,
     GuestCheckoutDataModalComponent,
+    ToggleComponent,
     PaymentInstructionsModalComponent,
     CustomerAddressPickerComponent,
     CartPromotionsComponent,
@@ -521,6 +527,10 @@ export class CheckoutComponent implements OnInit {
 
   address_form!: FormGroup;
   readonly notes = signal('');
+  /** QUI-1217: permisos de marketing del comprador (por defecto aceptados). */
+  readonly consentCopy = MARKETING_CONSENT_COPY;
+  readonly contact_consent = signal(MARKETING_CONSENT_DEFAULT);
+  readonly smart_ads_consent = signal(MARKETING_CONSENT_DEFAULT);
   /**
    * Optional coupon code typed by the customer. We only send the raw string
    * to the backend; totals are recomputed there. Empty string = no coupon.
@@ -4320,6 +4330,8 @@ export class CheckoutComponent implements OnInit {
           }
         : {}),
       guest_customer: this.toGuestCustomer(this.guest_checkout_data),
+      contact_consent: this.contact_consent(),
+      smart_ads_consent: this.smart_ads_consent(),
       // Send coupon code as raw string; backend validates and recomputes
       // the total. Frontend never sends a precomputed grand_total.
       coupon_code: this.coupon_code().trim() || undefined,
@@ -4453,6 +4465,12 @@ export class CheckoutComponent implements OnInit {
       return;
     }
     this.guest_checkout_data = data;
+    if (data.contact_consent !== undefined) {
+      this.contact_consent.set(data.contact_consent);
+    }
+    if (data.smart_ads_consent !== undefined) {
+      this.smart_ads_consent.set(data.smart_ads_consent);
+    }
     this.guest_data_decision_made = true;
     if (this.whatsapp_fallback_pending_guest_data) {
       this.whatsapp_fallback_pending_guest_data = false;
@@ -4545,6 +4563,8 @@ export class CheckoutComponent implements OnInit {
         ? { schedule: { ...this.scheduled_slot()! } }
         : {}),
       guest_customer: this.toGuestCustomer(this.guest_checkout_data),
+      contact_consent: this.contact_consent(),
+      smart_ads_consent: this.smart_ads_consent(),
       coupon_code: this.coupon_code().trim() || undefined,
       ...(shippingAddress.shipping_address
         ? { shipping_address: shippingAddress.shipping_address }

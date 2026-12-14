@@ -1786,3 +1786,33 @@ app-address-map-picker {
         }
     }
 }
+
+.consent-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.consent-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.consent-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.consent-label {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-primary);
+}
+
+.consent-hint {
+  font-size: var(--fs-xs);
+  color: var(--color-text-secondary);
+}

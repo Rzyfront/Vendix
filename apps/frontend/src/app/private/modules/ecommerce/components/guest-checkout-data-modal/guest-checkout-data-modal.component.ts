@@ -10,6 +10,11 @@ import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { ModalComponent } from '../../../../../shared/components/modal/modal.component';
 import { InputComponent } from '../../../../../shared/components/input/input.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
+import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
+import {
+  MARKETING_CONSENT_COPY,
+  MARKETING_CONSENT_DEFAULT,
+} from '../../../../../shared/constants/marketing-consent.constants';
 
 export interface GuestCheckoutData {
   first_name?: string;
@@ -18,6 +23,8 @@ export interface GuestCheckoutData {
   phone?: string;
   document_type?: string;
   document_number?: string;
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
 }
 
 @Component({
@@ -29,6 +36,7 @@ export interface GuestCheckoutData {
     ModalComponent,
     InputComponent,
     ButtonComponent,
+    ToggleComponent,
   ],
   template: `
     <app-modal
@@ -104,6 +112,38 @@ export interface GuestCheckoutData {
             />
           </div>
         }
+        <div class="guest-data-consents">
+          <div class="guest-data-consent">
+            <app-toggle
+              [checked]="contactConsent()"
+              [ariaLabel]="consentCopy.contact.label"
+              (changed)="contactConsent.set($event)"
+            />
+            <div class="guest-data-consent-text">
+              <span class="guest-data-consent-label">{{
+                consentCopy.contact.label
+              }}</span>
+              <span class="guest-data-hint">{{
+                consentCopy.contact.description
+              }}</span>
+            </div>
+          </div>
+          <div class="guest-data-consent">
+            <app-toggle
+              [checked]="smartAdsConsent()"
+              [ariaLabel]="consentCopy.smartAds.label"
+              (changed)="smartAdsConsent.set($event)"
+            />
+            <div class="guest-data-consent-text">
+              <span class="guest-data-consent-label">{{
+                consentCopy.smartAds.label
+              }}</span>
+              <span class="guest-data-hint">{{
+                consentCopy.smartAds.description
+              }}</span>
+            </div>
+          </div>
+        </div>
       </form>
 
       <div slot="footer" class="guest-data-actions">
@@ -134,6 +174,30 @@ export interface GuestCheckoutData {
         font-size: var(--fs-xs);
         color: var(--color-text-secondary);
         margin: 0 0 0.5rem;
+      }
+
+      .guest-data-consents {
+        display: flex;
+        flex-direction: column;
+        gap: 0.75rem;
+      }
+
+      .guest-data-consent {
+        display: flex;
+        align-items: flex-start;
+        gap: 0.75rem;
+      }
+
+      .guest-data-consent-text {
+        display: flex;
+        flex-direction: column;
+        gap: 0.125rem;
+      }
+
+      .guest-data-consent-label {
+        font-size: var(--fs-sm);
+        font-weight: var(--fw-semibold);
+        color: var(--color-text-primary);
       }
 
       .guest-data-grid {
@@ -201,6 +265,10 @@ export class GuestCheckoutDataModalComponent {
   readonly requireContact = input<boolean>(false);
   readonly completed = output<GuestCheckoutData | null>();
 
+  readonly consentCopy = MARKETING_CONSENT_COPY;
+  readonly contactConsent = signal(MARKETING_CONSENT_DEFAULT);
+  readonly smartAdsConsent = signal(MARKETING_CONSENT_DEFAULT);
+
   readonly form = new FormGroup({
     first_name: new FormControl('', { nonNullable: true }),
     last_name: new FormControl('', { nonNullable: true }),
@@ -211,6 +279,8 @@ export class GuestCheckoutDataModalComponent {
   });
 
   open(): void {
+    this.contactConsent.set(MARKETING_CONSENT_DEFAULT);
+    this.smartAdsConsent.set(MARKETING_CONSENT_DEFAULT);
     this.firstNameTouched.set(false);
     this.contactTouched.set(false);
     this.isOpen.set(true);
@@ -280,9 +350,13 @@ export class GuestCheckoutDataModalComponent {
       String(val || '').trim(),
     ]);
     const filtered = entries.filter(([, val]) => val.length > 0);
-    const cleaned =
+    const consents = {
+      contact_consent: this.contactConsent(),
+      smart_ads_consent: this.smartAdsConsent(),
+    };
+    const cleaned: GuestCheckoutData | null =
       filtered.length > 0
-        ? (Object.fromEntries(filtered) as GuestCheckoutData)
+        ? { ...(Object.fromEntries(filtered) as GuestCheckoutData), ...consents }
         : null;
 
     this.isOpen.set(false);
