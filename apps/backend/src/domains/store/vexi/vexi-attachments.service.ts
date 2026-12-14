@@ -56,7 +56,12 @@ export interface DeleteImportedAttachmentInput {
 
 /** Outcome of `deleteImportedAttachment` (SP22). */
 export interface ImportedAttachmentDeletion {
-  outcome: 'deleted' | 'kept_linked' | 'not_found';
+  /**
+   * `not_eligible`: the run has not left `applying` (yet), e.g. a `partial`
+   * resumed to `queued` meanwhile — nothing is decided, the caller retries.
+   * `not_found`: no such run, source or attachment for this tenant.
+   */
+  outcome: 'deleted' | 'kept_linked' | 'not_found' | 'not_eligible';
   /** Record the attachment is saved into (`kept_linked`); `stored_file` = only a document. */
   linked_entity_type: string | null;
   linked_entity_id: number | null;
@@ -76,8 +81,10 @@ function attachmentTenantKeyPattern(tenant: ImportedAttachmentTenant): RegExp | 
   );
 }
 
-const notFoundDeletion = (): ImportedAttachmentDeletion => ({
-  outcome: 'not_found',
+const notFoundDeletion = (
+  outcome: 'not_found' | 'not_eligible' = 'not_found',
+): ImportedAttachmentDeletion => ({
+  outcome,
   linked_entity_type: null,
   linked_entity_id: null,
   objects_pending: false,
@@ -651,7 +658,7 @@ export class VexiAttachmentsService {
       const leftApplying =
         (IMPORT_SOURCE_LOAD_EXIT_STATUSES as readonly string[]).includes(run.status) ||
         (run.status === 'failed' && run.failure_code === IMPORT_LOAD_FAILURE_CODE);
-      if (!leftApplying) return { deletion: notFoundDeletion() };
+      if (!leftApplying) return { deletion: notFoundDeletion('not_eligible') };
       // Only for an import that really came from this attachment: without
       // its source row the keys would have nowhere to wait for a retry.
       const source = await tx.import_sources.findFirst({

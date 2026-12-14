@@ -6,6 +6,7 @@ import {
   IMPORT_CLEANUP_STAGING_CHUNK,
   IMPORT_CLEANUP_STAGING_MAX_CHUNKS,
   LEGACY_TEMP_PREFIXES,
+  importChatAttachmentKeptText,
 } from './import-cleanup.constants';
 import { undoWindowCutoff } from '../contracts/import-decisions';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -377,7 +378,14 @@ describe('Borrado del original (D5, u2-06)', () => {
           resourceId: a.id,
           storeId: TENANT_A.store_id,
           organizationId: TENANT_A.organization_id,
-          metadata: expect.objectContaining({ public_id: a.public_id, reason: 'load_finished', sources: 1 }),
+          metadata: expect.objectContaining({
+            public_id: a.public_id,
+            reason: 'load_finished',
+            sources: 1,
+            // §9.3: origen y archivos (nombre enmascarado tal como se guardó, y sha256).
+            origin: 'importer',
+            files: [{ file_name: 'clientes.xlsx', sha256: 'a'.repeat(64) }],
+          }),
         }),
       );
       // La otra tienda, con un run igual, no se toca hasta su propio evento.
@@ -735,12 +743,30 @@ describe('Borrado del original (D5, u2-06)', () => {
     w.source(alive);
     const a = w.run(TENANT_A, 'completed');
     // Anomalía: la fuente de `a` apunta al prefijo de `alive` (p. ej. una parte 2 sin split_group_id).
-    w.source(a, {}, { keyRun: alive, putObjects: false });
+    const sa = w.source(a, {}, { keyRun: alive, putObjects: false });
 
     await expect(w.disposal.disposeRun(a.id, a.store_id, NOW)).resolves.toBe('deleted');
 
     expect(w.s3.keys(w.prefixOf(alive))).toHaveLength(5);
     expect(w.s3.calls.filter((c) => c.startsWith(`list:${w.prefixOf(alive)}`))).toEqual([]);
+    // El registro no afirma un borrado que no ocurrió: conserva la clave y dice por qué.
+    expect(w.sourceRow(sa.id)).toMatchObject({
+      storage_status: 'deleted',
+      delete_reason: 'lifecycle_rule',
+      s3_key: expect.stringContaining(w.prefixOf(alive)),
+    });
+    expect(w.audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        resourceId: a.id,
+        metadata: expect.objectContaining({ scope: 'original', left_to_lifecycle: true }),
+      }),
+    );
+    // Nunca se vuelve a tomar.
+    w.audit.log.mockClear();
+    await expect(w.disposal.disposeRun(a.id, a.store_id, NOW)).resolves.toBe('not_due');
+    await w.cleanup.sweep(at('2026-12-07T13:00:00.000Z'));
+    expect(w.audit.log).not.toHaveBeenCalledWith(expect.objectContaining({ resourceId: a.id }));
+    expect(w.s3.keys(w.prefixOf(alive))).toHaveLength(5);
   });
 
   it('un prefijo enorme no cabe en una pasada: waiting sin fallo y el barrido lo termina pasado el margen', async () => {
@@ -840,5 +866,130 @@ describe('Borrado del original (D5, u2-06)', () => {
     expect(w.sourceRow(sources[50].id).chat_attachment_kept).toBe('deleted');
     expect(w.attachmentRow(950)).toBeUndefined();
     expect(w.sourceRow(sources[0].id).chat_attachment_kept).toBeNull();
+  });
+  it('carrera partial → queued: el adjunto no queda «missing»; se decide cuando el run vuelve a salir de applying', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    const a = w.run(TENANT_A, 'partial');
+    const sa = w.source(a, { origin_ref: `vex_attachment:${att.id}` });
+    const real = w.attachments.deleteImportedAttachment.bind(w.attachments);
+    const spy = jest
+      .spyOn(w.attachments, 'deleteImportedAttachment')
+      .mockImplementationOnce(async (input) => {
+        // Una continuación reanuda el run entre la lectura y la decisión.
+        w.runRow(a.id).status = 'queued';
+        return real(input);
+      });
+
+    await w.disposal.onRunFinished(finished(a, 'partial'));
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(w.sourceRow(sa.id).chat_attachment_kept).toBeNull();
+    expect(w.attachmentRow(att.id)).toBeDefined();
+
+    // Termina la continuación: el barrido decide y borra el adjunto sin vínculo.
+    w.runRow(a.id).status = 'completed';
+    await w.cleanup.sweep(at('2026-12-07T13:00:00.000Z'));
+    expect(w.sourceRow(sa.id).chat_attachment_kept).toBe('deleted');
+    expect(w.attachmentRow(att.id)).toBeUndefined();
+  });
+
+  it('los fallos previos del original no adelantan la alerta del adjunto: delete_attempts vuelve a 0 al borrar', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    const a = w.run(TENANT_A, 'completed');
+    const sa = w.source(a, {
+      origin_ref: `vex_attachment:${att.id}`,
+      storage_status: 'delete_failed',
+      delete_attempts: 4,
+      updated_at: at('2026-12-06T12:00:00.000Z'),
+    });
+    jest
+      .spyOn(w.attachments, 'purgeImportedAttachmentObjects')
+      .mockRejectedValue(new Error('S3 caído para los adjuntos'));
+
+    await w.cleanup.sweep(NOW);
+    expect(w.sourceRow(sa.id)).toMatchObject({
+      storage_status: 'deleted',
+      delete_attempts: 0,
+      chat_attachment_kept: 'deleted',
+    });
+
+    const later = at('2026-12-07T13:00:01.000Z');
+    w.setNow(later);
+    await w.cleanup.sweep(later);
+    expect(w.sourceRow(sa.id).delete_attempts).toBe(1);
+    expect(w.alerts.capture).not.toHaveBeenCalled();
+  });
+
+  it('un listado incompleto de las claves del adjunto cuenta como intento: backoff y, al 5.º, alerta', async () => {
+    const w = buildWorld(NOW);
+    const a = w.run(TENANT_A, 'completed');
+    const att = w.attachment(TENANT_A);
+    const sa = w.source(
+      a,
+      {
+        storage_status: 'deleted',
+        deleted_at: NOW,
+        s3_key: null,
+        origin_ref: `vex_attachment:${att.id}`,
+        chat_attachment_kept: 'deleted',
+        chat_attachment_s3_keys: [att.s3_key],
+      },
+      { putObjects: false },
+    );
+    const spy = jest
+      .spyOn(w.attachments, 'purgeImportedAttachmentObjects')
+      .mockResolvedValue({ complete: false });
+
+    let clock = NOW.getTime();
+    for (const hours of [1, 1, 2, 4, 8]) {
+      clock += hours * 60 * 60 * 1000 + 1;
+      w.setNow(new Date(clock));
+      await w.cleanup.sweep(new Date(clock));
+    }
+    // Dentro del backoff no se reintenta.
+    await w.cleanup.sweep(new Date(clock + 60 * 60 * 1000));
+
+    expect(spy).toHaveBeenCalledTimes(5);
+    expect(w.sourceRow(sa.id)).toMatchObject({ delete_attempts: 5, chat_attachment_s3_keys: [att.s3_key] });
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+    expect(w.alerts.capture).toHaveBeenCalledWith(
+      expect.objectContaining({ details: expect.objectContaining({ what: 'chat_attachment', attempts: 5 }) }),
+    );
+  });
+
+  it('una decisión del adjunto que falla siempre alerta al 5.º intento (una vez) y no queda en silencio', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    const a = w.run(TENANT_A, 'completed');
+    w.source(
+      a,
+      { storage_status: 'deleted', deleted_at: NOW, s3_key: null, origin_ref: `vex_attachment:${att.id}` },
+      { putObjects: false },
+    );
+    jest.spyOn(w.attachments, 'deleteImportedAttachment').mockRejectedValue(new Error('fallo persistente'));
+
+    for (let i = 0; i < 6; i++) await w.cleanup.sweep(new Date(NOW.getTime() + i * 60 * 60 * 1000));
+
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+    expect(w.alerts.capture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        storeId: TENANT_A.store_id,
+        details: expect.objectContaining({ what: 'chat_decision', attempts: 5, run_id: a.id }),
+      }),
+    );
+    expect(w.attachmentRow(att.id)).toBeDefined();
+  });
+
+  it('el texto del adjunto ligado nombra el registro también con el dominio que escribe el puente de API', () => {
+    expect(importChatAttachmentKeptText('expenses')).toBe('El archivo se conserva porque está guardado en un gasto');
+    expect(importChatAttachmentKeptText('purchase_orders')).toBe(
+      'El archivo se conserva porque está guardado en una orden de compra',
+    );
+    expect(importChatAttachmentKeptText('expense')).toBe('El archivo se conserva porque está guardado en un gasto');
+    expect(importChatAttachmentKeptText('desconocido')).toBe(
+      'El archivo se conserva porque está guardado en un registro',
+    );
   });
 });

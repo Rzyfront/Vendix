@@ -108,7 +108,16 @@ export type ImportSourceDeleteReason =
   | 'cancelled'
   | 'expired'
   | 'analysis_failed'
-  | 'max_age';
+  | 'max_age'
+  | 'lifecycle_rule';
+
+/**
+ * `delete_reason` of a source whose stored key pointed outside the prefixes
+ * of the runs being deleted (an anomaly): its object is NOT deleted by the
+ * importer — it may belong to a live run — the row keeps `s3_key` and the
+ * 4-day S3 lifecycle rule removes the object. Never claimed again.
+ */
+export const IMPORT_SOURCE_LIFECYCLE_REASON: ImportSourceDeleteReason = 'lifecycle_rule';
 
 /**
  * `import_sources.chat_attachment_kept`: what happened to the Vex chat
@@ -204,6 +213,14 @@ export const IMPORT_LINKED_RECORD_LABELS: Readonly<Record<string, string>> = {
   expense: 'un gasto',
   product: 'un producto',
   stored_file: 'los documentos de un registro',
+  // `linkTo` from the API bridge writes the catalog domain (route segment).
+  customers: 'un cliente',
+  orders: 'un pedido',
+  purchase_orders: 'una orden de compra',
+  'purchase-orders': 'una orden de compra',
+  suppliers: 'un proveedor',
+  expenses: 'un gasto',
+  products: 'un producto',
 };
 
 /** «El archivo se conserva porque está guardado en <registro>» (SP22). */

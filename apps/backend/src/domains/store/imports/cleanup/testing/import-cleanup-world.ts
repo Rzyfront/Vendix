@@ -48,6 +48,7 @@ export function buildWorld(now: Date) {
       store_id: tenant.store_id,
       organization_id: tenant.organization_id,
       user_id: tenant.user_id,
+      origin: 'importer',
       status,
       needs_input_reason: null,
       failure_code: null,

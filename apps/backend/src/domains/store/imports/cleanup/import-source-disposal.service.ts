@@ -31,6 +31,7 @@ import {
   IMPORT_SOURCE_DELETE_BACKOFF_HOURS,
   IMPORT_SOURCE_DISPOSAL_RUN_BATCH,
   IMPORT_SOURCE_DRAFT_END_STATUSES,
+  IMPORT_SOURCE_LIFECYCLE_REASON,
   IMPORT_SOURCE_LOAD_EXIT_STATUSES,
   IMPORT_SOURCE_PENDING_GRACE_MINUTES,
   IMPORT_CLEANUP_SOURCE_BATCH,
@@ -58,6 +59,8 @@ interface DisposalRun {
   store_id: number;
   organization_id: number;
   user_id: number;
+  /** `importer` / `vex` (§9.3 metadata of every import event). */
+  origin: string | null;
   status: string;
   failure_code: string | null;
   split_group_id: string | null;
@@ -70,6 +73,7 @@ const RUN_SELECT = {
   store_id: true,
   organization_id: true,
   user_id: true,
+  origin: true,
   status: true,
   failure_code: true,
   split_group_id: true,
@@ -81,6 +85,9 @@ interface DisposalSource {
   store_id: number;
   organization_id: number;
   s3_key: string | null;
+  /** Masked at upload (`import_sources.file_name`) and the hash: §9.3 metadata. */
+  file_name: string;
+  sha256: string;
   storage_status: string;
   delete_attempts: number;
   origin_ref: string | null;
@@ -93,6 +100,8 @@ const SOURCE_SELECT = {
   store_id: true,
   organization_id: true,
   s3_key: true,
+  file_name: true,
+  sha256: true,
   storage_status: true,
   delete_attempts: true,
   origin_ref: true,
@@ -183,6 +192,11 @@ const LOAD_EXIT_RUN_FILTER = {
   ],
 };
 
+/** §9.3: files of an import event (masked name as stored, and sha256). */
+function auditFiles(sources: DisposalSource[]): { file_name: string; sha256: string }[] {
+  return sources.map((s) => ({ file_name: s.file_name, sha256: s.sha256 }));
+}
+
 /** Attachment id of `vex_attachment:<id>`, or null. */
 export function importVexAttachmentId(originRef: string | null | undefined): number | null {
   if (!originRef?.startsWith(IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX)) return null;
@@ -230,6 +244,12 @@ export class ImportSourceDisposalService {
   private chatDecisionCursor = 0;
   /** Same for the chat keys whose S3 delete keeps failing. */
   private chatKeysCursor = 0;
+  /**
+   * Consecutive failed decisions per source (in memory: a restart starts
+   * again, the sweep keeps retrying). At every 5 one platform alert, so an
+   * attachment with personal data never stays undecided unnoticed.
+   */
+  private readonly chatDecisionFailures = new Map<number, number>();
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -455,6 +475,7 @@ export class ImportSourceDisposalService {
         `Import sources ${outside.map((s) => s.id).join(',')} (store ${storeId}) point outside their runs' prefix under ${IMPORTS_S3_PREFIX}; left to the S3 lifecycle rule`,
       );
     }
+    const outsideIds = new Set(outside.map((s) => s.id));
 
     let complete = true;
     try {
@@ -478,23 +499,64 @@ export class ImportSourceDisposalService {
     let deleted = 0;
     for (const m of members) {
       const reason: ImportSourceDeleteReason = importSourceDisposalReason(m) ?? 'max_age';
-      const res = await db.import_sources.updateMany({
-        where: { store_id: m.store_id, run_id: m.id, storage_status: 'delete_pending' },
-        data: {
-          storage_status: 'deleted',
-          deleted_at: now,
-          s3_key: null,
-          delete_reason: reason,
-        },
-      });
-      deleted += res.count;
-      if (res.count > 0) {
-        await this.auditDeleted(m, {
-          scope: 'original',
-          reason,
-          sources: res.count,
-          split_group: m.split_group_id !== null,
+      const own = sources.filter((s) => s.run_id === m.id);
+      const purged = own.filter((s) => !outsideIds.has(s.id));
+      const kept = own.filter((s) => outsideIds.has(s.id));
+      if (purged.length > 0) {
+        // `delete_attempts` restarts: the chat keys share the column and
+        // count their own failures from here (§11.3 point 4).
+        const res = await db.import_sources.updateMany({
+          where: {
+            store_id: m.store_id,
+            id: { in: purged.map((s) => s.id) },
+            storage_status: 'delete_pending',
+          },
+          data: {
+            storage_status: 'deleted',
+            deleted_at: now,
+            s3_key: null,
+            delete_reason: reason,
+            delete_attempts: 0,
+          },
         });
+        deleted += res.count;
+        if (res.count > 0) {
+          await this.auditDeleted(m, {
+            scope: 'original',
+            reason,
+            sources: res.count,
+            split_group: m.split_group_id !== null,
+            files: auditFiles(purged),
+          });
+        }
+      }
+      if (kept.length > 0) {
+        // The object was NOT deleted here (it may belong to a live run): the
+        // row keeps its key, says why (`lifecycle_rule`) and is never claimed
+        // again; the 4-day S3 rule removes it. The audit says so too.
+        const res = await db.import_sources.updateMany({
+          where: {
+            store_id: m.store_id,
+            id: { in: kept.map((s) => s.id) },
+            storage_status: 'delete_pending',
+          },
+          data: {
+            storage_status: 'deleted',
+            deleted_at: now,
+            delete_reason: IMPORT_SOURCE_LIFECYCLE_REASON,
+            delete_attempts: 0,
+          },
+        });
+        if (res.count > 0) {
+          await this.auditDeleted(m, {
+            scope: 'original',
+            reason,
+            sources: res.count,
+            split_group: m.split_group_id !== null,
+            left_to_lifecycle: true,
+            files: auditFiles(kept),
+          });
+        }
       }
     }
     return { outcome: 'deleted', deleted, failed: 0 };
@@ -593,6 +655,7 @@ export class ImportSourceDisposalService {
             linked_entity_type: result.linked_entity_type,
             linked_entity_id: result.linked_entity_id,
             chat_notice: importChatAttachmentKeptText(result.linked_entity_type),
+            files: auditFiles([source]),
           });
         }
       } else if (result.outcome === 'deleted') {
@@ -603,15 +666,28 @@ export class ImportSourceDisposalService {
           chat_attachment_kept: 'deleted',
           objects_pending: result.objects_pending,
           chat_notice: importChatAttachmentDeletedText(run.number),
+          files: auditFiles([source]),
         });
+      } else if (result.outcome === 'not_eligible') {
+        // The run moved again (e.g. a `partial` resumed to `queued`) after we
+        // read it: nothing is decided, its next end (or the sweep) decides.
+        this.chatDecisionFailures.delete(source.id);
+        return false;
       } else {
         await mark('missing');
       }
+      this.chatDecisionFailures.delete(source.id);
       return true;
     } catch (error) {
+      const message = (error as Error)?.message ?? String(error);
       this.logger.warn(
-        `Chat attachment of import ${run.public_id} not decided (the sweep retries): ${(error as Error)?.message}`,
+        `Chat attachment of import ${run.public_id} not decided (the sweep retries): ${message}`,
       );
+      const failures = (this.chatDecisionFailures.get(source.id) ?? 0) + 1;
+      this.chatDecisionFailures.set(source.id, failures);
+      if (failures % IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS === 0) {
+        this.raiseAlert(run, source.id, failures, message, 'chat_decision');
+      }
       return false;
     }
   }
@@ -708,8 +784,11 @@ export class ImportSourceDisposalService {
           },
           () => attachments.purgeImportedAttachmentObjects(tenant, keys),
         );
-        // A key with more versions than one call lists stays for the next sweep.
-        if (!result.complete) continue;
+        // A key with more versions than one call lists stays and counts as
+        // an attempt: backoff, and an alert if it never finishes.
+        if (!result.complete) {
+          throw new Error('version listing incomplete, the keys stay for the next attempt');
+        }
         await db.import_sources.updateMany({
           where: { id: row.id, store_id: row.store_id },
           data: { chat_attachment_s3_keys: Prisma.DbNull },
@@ -776,7 +855,9 @@ export class ImportSourceDisposalService {
       action: IMPORT_SOURCE_DELETED_ACTION,
       resource: AUDIT_RESOURCE,
       resourceId: run.id,
-      metadata: { public_id: run.public_id, ...metadata },
+      // §9.3: every import event carries `public_id` and `origin`. The
+      // `entry_point` (§11.5) is not persisted on the run yet.
+      metadata: { public_id: run.public_id, origin: run.origin ?? null, ...metadata },
     });
   }
 
@@ -785,7 +866,7 @@ export class ImportSourceDisposalService {
     sourceId: number,
     attempts: number,
     message: string,
-    what: 'original' | 'chat_attachment',
+    what: 'original' | 'chat_attachment' | 'chat_decision',
   ): void {
     this.alerts?.capture({
       source: 'job',
@@ -795,8 +876,10 @@ export class ImportSourceDisposalService {
       title:
         what === 'original'
           ? 'El importador no logra borrar el archivo original de una importación'
-          : 'El importador no logra borrar el adjunto del chat de una importación',
-      message: `Tras ${attempts} intentos S3 sigue fallando: ${message}`.slice(0, 500),
+          : what === 'chat_attachment'
+            ? 'El importador no logra borrar el adjunto del chat de una importación'
+            : 'El importador no logra decidir qué hacer con el adjunto del chat de una importación',
+      message: `Tras ${attempts} intentos sigue fallando: ${message}`.slice(0, 500),
       details: { source_id: sourceId, run_id: run.id, attempts, what },
       storeId: run.store_id,
       organizationId: run.organization_id,

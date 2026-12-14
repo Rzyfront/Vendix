@@ -208,13 +208,13 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
   });
 
   it.each(['applying', 'cancelled', 'expired', 'ready'])(
-    'un run en %s (no salió de applying) no borra el adjunto aunque se llame directo',
+    'un run en %s (no salió de applying) no borra el adjunto aunque se llame directo: not_eligible, no not_found',
     async (status) => {
       const { w, att, run, input } = setup();
       w.runRow(run.id).status = status;
 
       await expect(w.attachments.deleteImportedAttachment(input)).resolves.toMatchObject({
-        outcome: 'not_found',
+        outcome: 'not_eligible',
       });
       expect(w.attachmentRow(att.id)).toBeDefined();
       expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
