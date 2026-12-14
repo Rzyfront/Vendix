@@ -4,7 +4,8 @@ import { buildReportFilename } from '@common/reports/report-response.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
-import type { ImportTargetKey } from '../contracts/imports-contract';
+import type { FieldSpec, ImportTargetKey } from '../contracts/imports-contract';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import {
@@ -52,6 +53,16 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   linked: 'Vinculado',
 };
 
+/**
+ * State of an imported row from the `revert_status` of its items: every item
+ * reverted → «Deshecho», some → «Deshecho en parte», none → «Vigente».
+ */
+function revertLabel(statuses: readonly string[]): string {
+  const reverted = statuses.filter((s) => s === 'reverted').length;
+  if (reverted === 0) return 'Vigente';
+  return reverted === statuses.length ? 'Deshecho' : 'Deshecho en parte';
+}
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -84,7 +95,9 @@ export function importItemRows(
  * Downloads of a run (§11.1, §11.2, §13.5; u2-08):
  *
  * - «Lo importado» (`export/imported`): one sheet per table with the rows
- *   that were applied, read from `import_run_items.normalized_row`. Only while
+ *   that were applied, read from `import_run_items.normalized_row`, with an
+ *   «Estado» column from `revert_status` (Vigente / Deshecho / Deshecho en
+ *   parte). Only while
  *   `now < undo_until`: at `undo_until` D15 clears those rows, so it answers
  *   409 `IMPORT_UNDO_WINDOW_CLOSED`.
  * - «Filas con error» (`export/errors`): one line per row error of the
@@ -105,7 +118,15 @@ export class ImportReportsService {
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly access: ImportRunAccessService,
+    private readonly registry: ImportTargetRegistry,
   ) {}
+
+  /** Declared type of each field of a target (`date`, `money`, …); empty for an unknown or missing target. */
+  private fieldTypes(targetKey: string | null): ReadonlyMap<string, string> {
+    if (!targetKey) return new Map();
+    const fields = (this.registry.get(targetKey as ImportTargetKey)?.fields ?? []) as readonly FieldSpec[];
+    return new Map(fields.map((f) => [f.key, f.type]));
+  }
 
   async imported(publicId: string, now = new Date()): Promise<ImportReportFile> {
     const run = await this.access.visible(publicId);
@@ -118,7 +139,7 @@ export class ImportReportsService {
     this.assertWindow(run, now);
     const scope = await this.scope(run);
 
-    const byTable = new Map<string, { columns: string[]; seen: Set<string>; rows: Map<string, { ref: string | null; actions: string[]; data: Record<string, unknown> }> }>();
+    const byTable = new Map<string, { columns: string[]; seen: Set<string>; rows: Map<string, { ref: string | null; actions: string[]; reverts: string[]; data: Record<string, unknown> }> }>();
     for (const table of scope.allowed) byTable.set(String(table.id), { columns: [], seen: new Set(), rows: new Map() });
 
     if (scope.allowed.length > 0) {
@@ -131,10 +152,10 @@ export class ImportReportsService {
             table_id: { in: scope.allowed.map((t) => t.id) },
             ...(lastId !== null ? { id: { gt: lastId } } : {}),
           },
-          select: { id: true, table_id: true, row_ref: true, action: true, normalized_row: true },
+          select: { id: true, table_id: true, row_ref: true, action: true, normalized_row: true, revert_status: true },
           orderBy: { id: 'asc' },
           take: IMPORT_REPORT_PAGE_SIZE,
-        })) as { id: bigint; table_id: bigint; row_ref: string | null; action: string; normalized_row: unknown }[];
+        })) as { id: bigint; table_id: bigint; row_ref: string | null; action: string; normalized_row: unknown; revert_status: string }[];
         for (const item of page) {
           const bucket = byTable.get(String(item.table_id));
           if (!bucket || item.normalized_row === null || item.normalized_row === undefined) continue;
@@ -142,10 +163,12 @@ export class ImportReportsService {
             const key = entry.row_ref ?? `item:${String(item.id)}`;
             let row = bucket.rows.get(key);
             if (!row) {
-              row = { ref: entry.row_ref, actions: [], data: {} };
+              row = { ref: entry.row_ref, actions: [], reverts: [], data: {} };
               bucket.rows.set(key, row);
             }
             if (!row.actions.includes(item.action)) row.actions.push(item.action);
+            row.reverts.push(item.revert_status);
+            // Items of one row carry the same normalized row: the first value of a column is kept.
             for (const [column, value] of Object.entries(entry.data)) {
               if (!(column in row.data)) row.data[column] = value;
               if (!bucket.seen.has(column)) {
@@ -165,23 +188,25 @@ export class ImportReportsService {
       const bucket = byTable.get(String(table.id))!;
       if (bucket.rows.size === 0) continue;
       const fileName = scope.fileNames.get(table.source_id);
+      const types = this.fieldTypes(table.target_key);
       const rows: ImportReportCell[][] = [];
       for (const row of bucket.rows.values()) {
         rows.push([
           textCell(importRowLocation(fileName, table.locator, rowNumberOfRef(row.ref))),
           textCell(row.ref),
           textCell(row.actions.map((a) => ACTION_LABELS[a] ?? a).join(', ')),
-          ...bucket.columns.map((column) => toImportReportCell(row.data[column])),
+          textCell(revertLabel(row.reverts)),
+          ...bucket.columns.map((column) => toImportReportCell(row.data[column], types.get(column))),
         ]);
       }
       sheets.push({
         name: targetLabel(table.target_key),
-        headers: ['Ubicación', 'Referencia de fila', 'Acción', ...bucket.columns],
-        widths: [36, 24, 16],
+        headers: ['Ubicación', 'Referencia de fila', 'Acción', 'Estado', ...bucket.columns],
+        widths: [36, 24, 16, 18],
         rows,
       });
     }
-    if (sheets.length === 0) sheets.push({ name: 'Lo importado', headers: ['Ubicación', 'Referencia de fila', 'Acción'], rows: [] });
+    if (sheets.length === 0) sheets.push({ name: 'Lo importado', headers: ['Ubicación', 'Referencia de fila', 'Acción', 'Estado'], rows: [] });
     this.appendNotice(sheets, scope.omittedTargets);
 
     return this.file(run, sheets, `importacion-${run.number}-lo-importado`, scope.omittedTargets);
@@ -192,6 +217,7 @@ export class ImportReportsService {
     this.assertWindow(run, now);
     const scope = await this.scope(run);
     const tableById = new Map(scope.allowed.map((t) => [String(t.id), t]));
+    const typesByTable = new Map(scope.allowed.map((t) => [String(t.id), this.fieldTypes(t.target_key)]));
 
     const rows: ImportReportCell[][] = [];
     if (scope.allowed.length > 0) {
@@ -223,7 +249,7 @@ export class ImportReportsService {
               textCell(location),
               textCell(staged.row_ref),
               textCell(field),
-              field ? toImportReportCell(data[field]) : { kind: 'empty' },
+              field ? toImportReportCell(data[field], typesByTable.get(String(staged.table_id))?.get(field)) : { kind: 'empty' },
               textCell(importRowErrorCode(issue.code)),
               textCell(detail),
               textCell(typeof issue.message === 'string' ? issue.message : null),

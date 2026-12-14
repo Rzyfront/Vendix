@@ -116,6 +116,16 @@ function stagingRows(): Row[] {
   ];
 }
 
+/** Declared field types (only what the report reads): `expiration_date` is a `date` of the adjustments target. */
+const registry = {
+  get: (key: string) =>
+    key === 'inventory_adjustments'
+      ? { fields: [{ key: 'sku', type: 'text' }, { key: 'quantity', type: 'quantity' }, { key: 'expiration_date', type: 'date' }] }
+      : key === 'customers'
+        ? { fields: [{ key: 'name', type: 'text' }, { key: 'email', type: 'email' }] }
+        : undefined,
+};
+
 function setup(over: { run?: Row; items?: Row[]; staging?: Row[] } = {}) {
   const prisma = {
     import_runs: delegate([runRow(over.run)]),
@@ -125,7 +135,7 @@ function setup(over: { run?: Row; items?: Row[]; staging?: Row[] } = {}) {
     import_staging_rows: delegate(over.staging ?? stagingRows()),
   };
   const access = new ImportRunAccessService(prisma as any);
-  const service = new ImportReportsService(prisma as any, access);
+  const service = new ImportReportsService(prisma as any, access, registry as any);
   return { prisma, service };
 }
 
@@ -167,18 +177,59 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     expect(workbook.worksheets.map((s) => s.name)).toEqual(['Clientes', 'Inventario']);
 
     const inventory = rowsOf(workbook, 'Inventario');
-    expect(inventory[0]).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'sku', 'quantity', 'note', 'link']);
+    expect(inventory[0]).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'Estado', 'sku', 'quantity', 'note', 'link']);
     expect(inventory).toHaveLength(3); // header + 2 rows; the item without normalized_row and the other run are left out
-    expect(inventory[1].slice(0, 6)).toEqual(['inventario-****.xlsx · Ajustes · fila 2', '90:s1:2', 'Stock fijado', 'A-1', -5, "'=1+1"]);
+    expect(inventory[1].slice(0, 7)).toEqual(['inventario-****.xlsx · Ajustes · fila 2', '90:s1:2', 'Stock fijado', 'Vigente', 'A-1', -5, "'=1+1"]);
     // A staged string is never re-parsed: '-5' stays the text '-5' (u2-05 writes the typed value).
-    expect(inventory[2]).toEqual(['inventario-****.xlsx · Ajustes · fila 3', '90:s1:3', 'Stock fijado', 'B-2', '-5', "'@SUM(A1)", `'=HYPERLINK("http://x")`]);
+    expect(inventory[2]).toEqual(['inventario-****.xlsx · Ajustes · fila 3', '90:s1:3', 'Stock fijado', 'Vigente', 'B-2', '-5', "'@SUM(A1)", `'=HYPERLINK("http://x")`]);
 
     const sheet = workbook.getWorksheet('Inventario')!;
-    expect(sheet.getCell('E2').type).toBe(ValueType.Number);
-    expect(sheet.getCell('E3').type).toBe(ValueType.String);
-    expect(sheet.getCell('F2').type).toBe(ValueType.String);
+    expect(sheet.getCell('F2').type).toBe(ValueType.Number);
+    expect(sheet.getCell('F3').type).toBe(ValueType.String);
+    expect(sheet.getCell('G2').type).toBe(ValueType.String);
 
-    expect(rowsOf(workbook, 'Clientes')[1]).toEqual(['clientes.xlsx · Hoja1 · fila 2', '91:s1:2', 'Creado', 'Ana', 'ana@x.co']);
+    expect(rowsOf(workbook, 'Clientes')[1]).toEqual(['clientes.xlsx · Hoja1 · fila 2', '91:s1:2', 'Creado', 'Vigente', 'Ana', 'ana@x.co']);
+  });
+
+  it('las filas deshechas (revert_status) se marcan «Deshecho» o «Deshecho en parte»', async () => {
+    const row = (id: bigint, ref: string, action: string, revert_status: string): Row => ({
+      id, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: ref, action, revert_status,
+      normalized_row: { row_ref: ref, data: { sku: `S-${String(id)}` } },
+    });
+    const { service } = setup({
+      items: [
+        row(1n, '90:s1:2', 'created', 'reverted'),
+        row(2n, '90:s1:2', 'stock_set', 'reverted'),
+        row(3n, '90:s1:3', 'created', 'reverted'),
+        row(4n, '90:s1:3', 'stock_set', 'blocked'),
+        row(5n, '90:s1:4', 'stock_set', 'pending'),
+      ],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW));
+    const inventory = rowsOf(await sheetsOf(file.buffer), 'Inventario');
+    expect(inventory.slice(1).map((r) => [r[1], r[2], r[3]])).toEqual([
+      ['90:s1:2', 'Creado, Stock fijado', 'Deshecho'],
+      ['90:s1:3', 'Creado, Stock fijado', 'Deshecho en parte'],
+      ['90:s1:4', 'Stock fijado', 'Vigente'],
+    ]);
+  });
+
+  it('una fecha del normalizador (ISO en JSONB) sale como fecha solo en un campo de tipo date', async () => {
+    const { service } = setup({
+      items: [
+        {
+          id: 1n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '90:s1:2', action: 'stock_set', revert_status: 'pending',
+          normalized_row: { row_ref: '90:s1:2', data: { sku: '2026-12-31', expiration_date: '2026-12-31' } },
+        },
+      ],
+    });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW));
+    const sheet = (await sheetsOf(file.buffer)).getWorksheet('Inventario')!;
+    expect(sheet.getRow(1).getCell(6).value).toBe('expiration_date');
+    expect(sheet.getCell('E2').type).toBe(ValueType.String);
+    expect(sheet.getCell('E2').value).toBe('2026-12-31');
+    expect(sheet.getCell('F2').type).toBe(ValueType.Date);
+    expect((sheet.getCell('F2').value as Date).toISOString()).toBe('2026-12-31T00:00:00.000Z');
   });
 
   it('pasado undo_until responde 409 IMPORT_UNDO_WINDOW_CLOSED', async () => {
@@ -260,7 +311,7 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     expect(rows).toHaveLength(4);
     expect(rows[1].slice(0, 8)).toEqual([
       'Inventario', 'inventario-****.xlsx · Ajustes · fila 5', '77:s1:5', 'sku', `'=HYPERLINK("http://x")`,
-      'IMPORT_ROW_INVALID', 'not_found', 'No existe ese SKU',
+      'IMPORT_ROW_RELATION_MISSING', 'not_found', 'No existe ese SKU',
     ]);
     expect(rows[1][9]).toBe('Con error');
     expect(rows[2].slice(2, 7)).toEqual(['77:s1:5', 'quantity', -5, 'IMPORT_ROW_RELATION_MISSING', 'IMPORT_ROW_RELATION_MISSING']);

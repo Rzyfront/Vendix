@@ -97,9 +97,26 @@ describe('Generador de reportes del importador · celdas (u2-08, §11.2)', () =>
     expect((sheet.getCell('F2').value as Date).toISOString()).toBe('2026-12-14T00:00:00.000Z');
   });
 
-  it('códigos IMPORT_*: los del catálogo se conservan; el resto es IMPORT_ROW_INVALID', () => {
+  it('fecha: un ISO YYYY-MM-DD solo es celda de fecha cuando el campo es de tipo date', () => {
+    expect(toImportReportCell('2026-12-31', 'date')).toEqual({ kind: 'date', value: new Date(Date.UTC(2026, 11, 31)) });
+    expect(toImportReportCell('2026-12-31')).toEqual({ kind: 'text', value: '2026-12-31' });
+    expect(toImportReportCell('2026-12-31', 'text')).toEqual({ kind: 'text', value: '2026-12-31' });
+    expect(toImportReportCell('2026-02-30', 'date')).toEqual({ kind: 'text', value: '2026-02-30' });
+    expect(toImportReportCell('31/12/2026', 'date')).toEqual({ kind: 'text', value: '31/12/2026' });
+    expect(toImportReportCell('=1+1', 'date')).toEqual({ kind: 'text', value: "'=1+1" });
+  });
+
+  it('un tabulador delante de un número con signo sigue siendo disparador', () => {
+    expect(neutralizeReportText('\t-5')).toBe("'\t-5");
+    expect(neutralizeReportText('\r+3')).toBe("'\r+3");
+    expect(neutralizeReportText(' -5 ')).toBe(' -5 ');
+  });
+
+  it('códigos IMPORT_*: los del catálogo se conservan; la lista explícita de relación faltante; el resto es IMPORT_ROW_INVALID', () => {
     expect(importRowErrorCode('IMPORT_ROW_RELATION_MISSING')).toBe('IMPORT_ROW_RELATION_MISSING');
-    expect(importRowErrorCode('relation_not_found')).toBe('IMPORT_ROW_RELATION_MISSING');
+    expect(importRowErrorCode('not_found')).toBe('IMPORT_ROW_RELATION_MISSING');
+    expect(importRowErrorCode('not_found_for_update')).toBe('IMPORT_ROW_INVALID');
+    expect(importRowErrorCode('relation_not_found')).toBe('IMPORT_ROW_INVALID');
     expect(importRowErrorCode('required')).toBe('IMPORT_ROW_INVALID');
     expect(importRowErrorCode('IMPORT_NOT_IN_CATALOG')).toBe('IMPORT_ROW_INVALID');
     expect(importRowErrorCode(undefined)).toBe('IMPORT_ROW_INVALID');

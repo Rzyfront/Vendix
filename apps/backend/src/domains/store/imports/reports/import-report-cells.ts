@@ -11,7 +11,10 @@ import { IMPORT_ERROR_CODES, type ImportErrorCode } from '../contracts/imports-c
  *   formula (`=HYPERLINK(...)` → `'=HYPERLINK(...)`, `-2+3` → `'-2+3`).
  * - Values keep the type the pipeline gave them and are never re-parsed: a
  *   JS number is a numeric cell (`-5` → -5), a `Date` is a date cell, and a
- *   string is ALWAYS a text cell with its exact characters. Re-parsing text
+ *   string is a text cell with its exact characters. The one exception is a
+ *   field the target declares as `date`: the normalizer stores it as ISO
+ *   `YYYY-MM-DD` (JSONB has no date type), so that exact shape is written as
+ *   a date cell (§11.2 «las fechas se escriben con su tipo»). Re-parsing text
  *   would alter it (`+573001234567` → 573001234567, `-0.125` with
  *   `decimal_sep '.'` → -125, `-007` → -7): the normalizer forbids it
  *   (normalize.types.ts, «never re-parse raw»).
@@ -33,9 +36,13 @@ export type ImportReportCell =
   | { kind: 'date'; value: Date }
   | { kind: 'text'; value: string };
 
-/** `-5`, `+573001234567`, `-1.250,50`: a signed literal `parseMoneyCell` reads as a number. */
+/**
+ * `-5`, `+573001234567`, `-1.250,50`: a signed literal `parseMoneyCell` reads
+ * as a number. Only spaces around it are ignored: a tab or carriage return in
+ * front (`\t-5`) is a trigger of its own, so that text is still prefixed.
+ */
 function isSignedNumberText(text: string): boolean {
-  const trimmed = text.trim();
+  const trimmed = text.replace(/^ +| +$/g, '');
   return SIGNED_NUMBER_TEXT.test(trimmed) && parseMoneyCell(trimmed) !== null;
 }
 
@@ -61,8 +68,12 @@ export function neutralizeReportText(text: string): string {
  * numbers, dates as dates, strings as neutralized text with their exact
  * characters (never re-parsed), objects and arrays as their JSON.
  */
-export function toImportReportCell(value: unknown): ImportReportCell {
+export function toImportReportCell(value: unknown, fieldType?: string | null): ImportReportCell {
   if (value === null || value === undefined) return { kind: 'empty' };
+  if (fieldType === 'date' && typeof value === 'string') {
+    const date = isoDateOnly(value);
+    if (date) return { kind: 'date', value: date };
+  }
   if (typeof value === 'number') {
     return Number.isFinite(value)
       ? { kind: 'number', value }
@@ -91,6 +102,15 @@ export function toImportReportCell(value: unknown): ImportReportCell {
   return json === '' ? { kind: 'empty' } : { kind: 'text', value: neutralizeReportText(json) };
 }
 
+/** `YYYY-MM-DD` exactly (the normalizer's date value) as a UTC date; `null` otherwise. */
+function isoDateOnly(text: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text);
+  if (!match) return null;
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day ? date : null;
+}
+
 /** Fixed text of the report (headers, labels): always neutralized. */
 export function textCell(value: string | null | undefined): ImportReportCell {
   if (value === null || value === undefined || value === '') return { kind: 'empty' };
@@ -100,15 +120,24 @@ export function textCell(value: string | null | undefined): ImportReportCell {
 const IMPORT_CODE_SET: ReadonlySet<string> = new Set(IMPORT_ERROR_CODES);
 
 /**
+ * Row issue codes of the adapters that mean «the referenced record does not
+ * exist» (`issue('sku' | 'location' | 'price_tier', 'not_found')`). Explicit
+ * list, never a name heuristic: `not_found_for_update` (the row to update
+ * does not exist) is not a relation and stays `IMPORT_ROW_INVALID`.
+ */
+export const IMPORT_RELATION_MISSING_ISSUE_CODES: readonly string[] = ['not_found'];
+
+/**
  * `IMPORT_*` code of a row issue (§13.5, catalog of u0-03): a code of the
- * catalog is kept; a relation that is missing is `IMPORT_ROW_RELATION_MISSING`; every
- * other row issue (`required`, `duplicate_in_file`, …) is `IMPORT_ROW_INVALID`
- * and keeps its own code as the detail.
+ * catalog is kept; a code of `IMPORT_RELATION_MISSING_ISSUE_CODES` is
+ * `IMPORT_ROW_RELATION_MISSING`; every other row issue (`required`,
+ * `duplicate_in_file`, …) is `IMPORT_ROW_INVALID` and keeps its own code as
+ * the detail.
  */
 export function importRowErrorCode(code: unknown): ImportErrorCode {
   if (typeof code === 'string') {
     if (IMPORT_CODE_SET.has(code)) return code as ImportErrorCode;
-    if (/relation/i.test(code)) return 'IMPORT_ROW_RELATION_MISSING';
+    if (IMPORT_RELATION_MISSING_ISSUE_CODES.includes(code)) return 'IMPORT_ROW_RELATION_MISSING';
   }
   return 'IMPORT_ROW_INVALID';
 }
