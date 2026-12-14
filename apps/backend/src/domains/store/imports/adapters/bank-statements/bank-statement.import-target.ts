@@ -97,10 +97,10 @@ function chosenAccountOf(decisions: unknown): string | undefined {
   return typeof chosen === 'string' ? chosen : undefined;
 }
 
-/** Text of a duplicate row (skipped): the same as the preview shows. */
 /** Target key of the bank-statement tables (`import_tables.target_key`). */
 const BANK_STATEMENT_TARGET_KEY = 'bank_statement';
 
+/** Text of a duplicate row (skipped): the same as the preview shows. */
 export const BANK_STATEMENT_ALREADY_IN_VENDIX = 'Ya estaba en Vendix';
 
 /** Prefix of the ids the importer derives for rows without one. */
@@ -203,11 +203,41 @@ const toId = (value: unknown): number => Number(value);
 export const BANK_STATEMENT_SQL_WHITESPACE = '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+';
 
 /**
- * Ids the legacy parsers derive themselves when the bank gives none (CSV
- * and MT940: the first 16 hex of a sha256). Only these and `NULL` are
- * compared by content with a row without a file id.
+ * Shape of the ids the legacy parsers derive themselves when the bank gives
+ * none (CSV and MT940: the first 16 hex of a sha256). Only a pre-filter:
+ * `isLegacyDerivedBankId` then requires the id to be exactly the hash the
+ * legacy parser would derive from the stored movement, so a real bank id
+ * that merely looks like this (a 16-hex FITID) is never compared by content.
  */
 const LEGACY_DERIVED_ID_PATTERN = '^[0-9a-f]{16}$';
+
+const legacyHash = (raw: string): string => createHash('sha256').update(raw).digest('hex').substring(0, 16);
+
+/**
+ * Whether `externalId` is the id a legacy parser of Bancos derived for this
+ * stored movement (not a real bank id). Mirrors, without editing them,
+ * `CsvStatementParser.generateExternalId` (`date|amount|description`) and
+ * `Mt940StatementParser.generateExternalId` (`date|D/C mark|amount|reference`).
+ * The legacy date is a midnight built by the parser: local (`new Date(y, m, d)`)
+ * or UTC (`new Date('YYYY-MM-DD')`), so both are tried.
+ */
+export function isLegacyDerivedBankId(
+  externalId: string,
+  movement: { date: string; type: 'debit' | 'credit'; amount: string; description: string; reference: string | null },
+): boolean {
+  if (!/^[0-9a-f]{16}$/.test(externalId)) return false;
+  const [y, m, d] = movement.date.split('-').map(Number);
+  const isoDates = [new Date(y, m - 1, d).toISOString(), new Date(Date.UTC(y, m - 1, d)).toISOString()];
+  const amount = Number(movement.amount);
+  const marks = movement.type === 'credit' ? ['C', 'RD'] : ['D', 'RC'];
+  for (const iso of isoDates) {
+    if (legacyHash(`${iso}|${amount}|${movement.description}`) === externalId) return true;
+    for (const mark of marks) {
+      if (legacyHash(`${iso}|${mark}|${amount}|${movement.reference ?? ''}`) === externalId) return true;
+    }
+  }
+  return false;
+}
 
 /**
  * Account of the statement number: the same digits and letters, ignoring
@@ -686,7 +716,8 @@ export class BankStatementImportTarget implements ImportTargetHandler {
    * (date, type, amount, description, reference): how many of each. That is
    * `external_id` NULL (legacy path without a bank id, H17) and also the ids
    * the legacy parsers derive themselves (CSV and MT940 hash their own: 16
-   * hex), so a statement loaded by «Importar extracto» and then by the
+   * hex, and only when it is exactly that hash: `isLegacyDerivedBankId`),
+   * so a statement loaded by «Importar extracto» and then by the
    * importer without a bank id never doubles. Movements with a real bank id
    * (OFX `FITID`, an id column) are NOT compared: a row without id that
    * happens to look like one of them is still a movement of its own. Rows
@@ -706,26 +737,39 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         transaction_date: string;
         type: 'debit' | 'credit';
         amount: string;
+        external_id: string | null;
+        raw_description: string;
+        raw_reference: string | null;
         description: string;
         reference: string;
-        n: number;
       }>(
         db,
         importScopedSql`
           SELECT to_char(t."transaction_date", 'YYYY-MM-DD') AS transaction_date, t."type"::text AS type,
-            t."amount"::text AS amount,
+            t."amount"::text AS amount, t."external_id" AS external_id,
+            t."description" AS raw_description, t."reference" AS raw_reference,
             btrim(regexp_replace(t."description", ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')) AS description,
-            COALESCE(btrim(regexp_replace(t."reference", ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')), '') AS reference,
-            count(*)::int AS n
+            COALESCE(btrim(regexp_replace(t."reference", ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')), '') AS reference
           FROM "bank_transactions" t
           JOIN "bank_accounts" b ON b."id" = t."bank_account_id"
           WHERE ${tenantSql({ organization_id: organizationId }, 'b')}
             AND t."bank_account_id" = ${accountId}
             AND (t."external_id" IS NULL OR t."external_id" ~ ${LEGACY_DERIVED_ID_PATTERN})
-            AND t."transaction_date" = ANY(${dates}::date[])
-          GROUP BY 1, 2, 3, 4, 5`,
+            AND t."transaction_date" = ANY(${dates}::date[])`,
       );
       for (const r of found) {
+        if (
+          r.external_id !== null &&
+          !isLegacyDerivedBankId(r.external_id, {
+            date: r.transaction_date,
+            type: r.type,
+            amount: r.amount,
+            description: r.raw_description,
+            reference: r.raw_reference,
+          })
+        ) {
+          continue;
+        }
         const key = JSON.stringify([
           accountId,
           r.transaction_date,
@@ -734,7 +778,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
           r.description,
           r.reference ?? '',
         ]);
-        out.set(key, (out.get(key) ?? 0) + Number(r.n));
+        out.set(key, (out.get(key) ?? 0) + 1);
       }
     }
     return out;

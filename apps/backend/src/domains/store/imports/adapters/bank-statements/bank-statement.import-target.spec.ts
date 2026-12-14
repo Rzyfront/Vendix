@@ -24,6 +24,7 @@ import {
   BANK_STATEMENT_TRACKED_COLUMNS,
   BankStatementImportTarget,
   bankStatementGeneratedId,
+  isLegacyDerivedBankId,
   tableFilePosition,
   type ParsedBankRow,
 } from './bank-statement.import-target';
@@ -178,6 +179,43 @@ describe('BankStatementImportTarget · reglas de la fila', () => {
     expect(tableFilePosition('ai-p10')).toEqual([10, 1]);
     expect(tableFilePosition('ai-p10-t3')).toEqual([10, 3]);
     expect(tableFilePosition('s1.suppliers')).toEqual([0, 0]);
+  });
+
+  it('id de 16 hex: solo cuenta como de la vía vieja si es el hash que derivan los parsers CSV/MT940 de Bancos', async () => {
+    const factory = bankStatementParserFactory();
+    const csv = await factory.parse(
+      Buffer.from('Fecha;Descripción;Débito;Crédito\n01/12/2026;Pago proveedor;150.000,00;\n02/12/2026;Abono;;80.000,50'),
+      'extracto.csv',
+      {
+        date_column: 'Fecha',
+        description_column: 'Descripción',
+        debit_column: 'Débito',
+        credit_column: 'Crédito',
+        date_format: 'DD/MM/YYYY',
+        decimal_separator: ',',
+      },
+    );
+    const mt940 = await factory.parse(
+      Buffer.from([':20:REF', ':25:123', ':60F:C261130COP0,00', ':61:2612011201D150000,00NTRFREF1', ':86:Pago', ':61:2612021202C2500000,00NTRFREF2', ':86:Abono', ':62F:C261202COP0,00', '-'].join('\n')),
+      'mov.sta',
+    );
+    const stored = (tx: (typeof csv.transactions)[number], date: string) => ({
+      date,
+      type: tx.type,
+      amount: tx.amount.toFixed(2),
+      description: tx.description,
+      reference: tx.reference ?? null,
+    });
+    const dates = ['2026-12-01', '2026-12-02'];
+    for (const parsed of [csv, mt940]) {
+      parsed.transactions.forEach((tx, i) => {
+        expect(isLegacyDerivedBankId(String(tx.external_id), stored(tx, dates[i]))).toBe(true);
+      });
+    }
+    // A real bank id that only looks like the legacy one is not compared by content.
+    expect(isLegacyDerivedBankId('0123456789abcdef', stored(csv.transactions[0], dates[0]))).toBe(false);
+    // The same hash on another movement (other amount) is not the legacy id of this one.
+    expect(isLegacyDerivedBankId(String(csv.transactions[0].external_id), { ...stored(csv.transactions[0], dates[0]), amount: '150001.00' })).toBe(false);
   });
 
   it('el ID derivado es estable y distingue la fila repetida por su ordinal', () => {
@@ -574,6 +612,31 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
         amount: '150000.00',
         type: 'debit',
         external_id: 'FITID-0001',
+      } as never);
+      const run = await h.createRun(h.a);
+      const { results } = await load(
+        h,
+        h.a,
+        run,
+        [staging(1, { transaction_date: '01/12/2026', description: 'Pago proveedor', debit: '150.000' })],
+        { bank_account: String(accountId) },
+      );
+      expect(results.map((r) => r.status)).toEqual(['created']);
+      expect(await transactionsOf(h, accountId)).toHaveLength(2);
+    });
+  });
+
+  it('una fila sin ID igual a un movimiento cuyo ID real del banco tiene 16 hex (no es el hash de la vía vieja) → se crea', async () => {
+    await withTwoStores(async (h) => {
+      const accountId = await account(h, h.a);
+      await h.insert('bank_transactions', {
+        bank_account_id: accountId,
+        store_id: h.a.store_id,
+        transaction_date: new Date('2026-12-01T00:00:00Z'),
+        description: 'Pago proveedor',
+        amount: '150000.00',
+        type: 'debit',
+        external_id: '0123456789abcdef',
       } as never);
       const run = await h.createRun(h.a);
       const { results } = await load(
