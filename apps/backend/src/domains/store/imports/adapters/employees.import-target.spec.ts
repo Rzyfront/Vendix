@@ -1,0 +1,722 @@
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessRun,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
+import { computeImportAfterHash } from './bulk-import-target.adapter';
+import {
+  IMPORT_TARGET_PERMISSIONS,
+  importHandlerPermissionProblems,
+  type ImportProvisioningReceipt,
+  type ImportRunItem,
+  type ImportStagingRow,
+} from '../contracts/imports-contract';
+import type { ApplyCtx } from '../contracts/import-target-handler.types';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import {
+  EMPLOYEE_TRACKED_COLUMNS,
+  EmployeesImportTarget,
+} from './employees.import-target';
+
+/**
+ * u3-06 · empleados con recibo de aprovisionamiento y deshacer de accesos
+ * (odd/tasks/importador-universal.md §5.3.1 «Empleados», §9.3 `provisioned`,
+ * §9.4, §11 «Aprovisionamiento de accesos»; D2, R7, S7, S12, S20).
+ *
+ * Como dueño de una tienda en Vendix, quiero cargar mi planilla de empleados
+ * desde el Importador y, si me equivoco, deshacer la carga para que los
+ * accesos que creó desaparezcan sin quitarle nada a quien ya tenía acceso.
+ *
+ * Pasos en pantalla (cuando exista la UI de O5): Importar → planilla de
+ * empleados (con «Acceso al sistema» y correo) → Cargar → Historial →
+ * «Deshacer». Lo que se ve: el empleado importado queda inactivo y su usuario
+ * nuevo ya no puede entrar; un usuario que ya existía sigue entrando como
+ * antes; si ya se liquidó una nómina con ese empleado o su usuario ya inició
+ * sesión (o creó su contraseña), la fila queda «bloqueada» con el motivo.
+ *
+ * The Postgres block runs the REAL probe of u3-01 and the REAL writes of the
+ * undo inside the two-store harness transaction (always rolled back). The
+ * writer (`EmployeesBulkService`) is covered by its own receipt spec; here it
+ * is a double that records the options it gets.
+ */
+
+const HOUR = 3600 * 1000;
+
+const staging = (
+  id: number,
+  data: Record<string, unknown>,
+  extra: Partial<ImportStagingRow> = {},
+): ImportStagingRow => ({
+  id,
+  table_id: '1',
+  row_ref: `r${id}`,
+  row_number: id,
+  data,
+  action: 'create',
+  status: 'valid',
+  issues: [],
+  ...extra,
+});
+
+const employeeRow = (over: Record<string, unknown> = {}) => ({
+  first_name: 'Ana',
+  last_name: 'Pérez',
+  document_number: '1020',
+  hire_date: '2026-01-02',
+  base_salary: 1800000,
+  ...over,
+});
+
+const CONTEXT = { store_id: 7, organization_id: 3, user_id: 11 };
+
+const withContext = <T>(fn: () => Promise<T>, ctx: object = CONTEXT) =>
+  RequestContextService.runIsolated(ctx as never, fn);
+
+/** Raw client double: answers the employees lookup, nothing else. */
+const rawDouble = (employees: Record<string, unknown>[] = []) => ({
+  $queryRaw: jest.fn(async (query: Prisma.Sql) =>
+    query.sql.includes('FROM "employees"') ? employees : [],
+  ),
+});
+
+// ─── Pure contract checks (always run) ───────────────────────────────────────
+
+describe('EmployeesImportTarget · contract', () => {
+  const target = new EmployeesImportTarget({} as never, {} as never);
+
+  it('declares the §5.5 permissions and the registry accepts it', () => {
+    expect(importHandlerPermissionProblems(target)).toEqual([]);
+    expect(target.requiredPermission).toEqual(IMPORT_TARGET_PERMISSIONS.employees.load);
+    expect(target.revertPermission).toEqual(['store:payroll:employees:update']);
+    const registry = new ImportTargetRegistry();
+    registry.register(target);
+    expect(registry.require('employees')).toBe(target);
+  });
+
+  it('create and update, best effort, low impact (D13), page atomicity', () => {
+    expect(target.movements).toEqual(['create', 'update']);
+    expect(target.undo).toBe('best_effort');
+    expect(target.atomicity).toBe('page');
+    expect(target.impact()).toBe('low');
+    expect(target.dependsOn).toEqual([]);
+  });
+});
+
+describe('EmployeesImportTarget · validateRows', () => {
+  const build = (employees: Record<string, unknown>[] = [], wage = 1423500) => {
+    const raw = rawDouble(employees);
+    const prisma = { withoutScope: () => raw };
+    return new EmployeesImportTarget(prisma as never, {} as never, async () => wage);
+  };
+
+  it('valid new employee → create', async () => {
+    const [v] = await withContext(() =>
+      build().validateRows([staging(1, employeeRow())], { table_id: '1', movement: 'create' }),
+    );
+    expect(v).toMatchObject({ row_id: 1, status: 'valid', action: 'create', existing_id: null, issues: [] });
+  });
+
+  it('missing document, salary and name are errors; excluded rows get no entry', async () => {
+    const out = await withContext(() =>
+      build().validateRows(
+        [
+          staging(1, { first_name: '', document_number: '', base_salary: '' }),
+          staging(2, employeeRow(), { status: 'excluded' }),
+        ],
+        { table_id: '1' },
+      ),
+    );
+    expect(out).toHaveLength(1);
+    expect(out[0].status).toBe('error');
+    expect(out[0].issues.map((i) => [i.field, i.code])).toEqual(
+      expect.arrayContaining([
+        ['document_number', 'required'],
+        ['first_name', 'required'],
+        ['base_salary', 'required'],
+      ]),
+    );
+  });
+
+  it('access to the system requires an email', async () => {
+    const [v] = await withContext(() =>
+      build().validateRows([staging(1, employeeRow({ is_user: 'Sí' }))], { table_id: '1' }),
+    );
+    expect(v.issues).toEqual([
+      expect.objectContaining({ field: 'email', code: 'required', severity: 'error' }),
+    ]);
+  });
+
+  it('the same document twice in the file marks both rows', async () => {
+    const out = await withContext(() =>
+      build().validateRows(
+        [staging(1, employeeRow()), staging(2, employeeRow({ document_type: 'cc' }))],
+        { table_id: '1' },
+      ),
+    );
+    expect(out.map((v) => v.status)).toEqual(['error', 'error']);
+    expect(out[0].issues[0]).toMatchObject({ code: 'duplicate_in_file' });
+  });
+
+  it('salary below the minimum wage is a warning, except fees and apprentices', async () => {
+    const out = await withContext(() =>
+      build().validateRows(
+        [
+          staging(1, employeeRow({ base_salary: '900.000' })),
+          staging(2, employeeRow({ document_number: '2', base_salary: 900000, contract_type: 'Prestación de servicios' })),
+        ],
+        { table_id: '1' },
+      ),
+    );
+    expect(out[0]).toMatchObject({ status: 'warning', action: 'create' });
+    expect(out[0].issues[0]).toMatchObject({ code: 'below_minimum_wage', severity: 'warning' });
+    expect(out[1]).toMatchObject({ status: 'valid', issues: [] });
+  });
+
+  it('unknown contract or frequency labels are errors (the writer would silently default them)', async () => {
+    const [v] = await withContext(() =>
+      build().validateRows(
+        [staging(1, employeeRow({ contract_type: 'obra labor', payment_frequency: 'diaria' }))],
+        { table_id: '1' },
+      ),
+    );
+    expect(v.issues.map((i) => i.field)).toEqual(['contract_type', 'payment_frequency']);
+  });
+
+  it('existing employee of the store: update (and «create» refuses it)', async () => {
+    const existing = [{
+      id: 44, document_type: 'CC', document_number: '1020', first_name: 'Ana', last_name: 'Pérez',
+      hire_date: new Date('2025-01-01'), contract_type: 'fixed_term', base_salary: new Prisma.Decimal('1500000'),
+      payment_frequency: 'biweekly', arl_risk_level: 3, in_store: true,
+    }];
+    const [asUpdate] = await withContext(() =>
+      build(existing).validateRows([staging(1, { document_number: '1020', position: 'Cajera' })], { table_id: '1', movement: 'update' }),
+    );
+    expect(asUpdate).toMatchObject({ status: 'valid', action: 'update', existing_id: 44 });
+    const [asCreate] = await withContext(() =>
+      build(existing).validateRows([staging(1, employeeRow())], { table_id: '1', movement: 'create' }),
+    );
+    expect(asCreate.issues[0]).toMatchObject({ code: 'exists_in_store', severity: 'error' });
+  });
+
+  it('employee of another store of the organization is an error; update without employee too', async () => {
+    const [other] = await withContext(() =>
+      build([{ id: 45, document_type: 'CC', document_number: '1020', in_store: false, hire_date: new Date() }])
+        .validateRows([staging(1, employeeRow())], { table_id: '1' }),
+    );
+    expect(other.issues[0]).toMatchObject({ code: 'other_store' });
+    const [missing] = await withContext(() =>
+      build().validateRows([staging(1, employeeRow())], { table_id: '1', movement: 'update' }),
+    );
+    expect(missing.issues[0]).toMatchObject({ code: 'not_found_for_update' });
+  });
+
+  it('fails closed without a store in the request context', async () => {
+    await expect(build().validateRows([staging(1, employeeRow())], { table_id: '1' })).rejects.toThrow(
+      /request context/,
+    );
+  });
+});
+
+describe('EmployeesImportTarget · applyPage (writer double)', () => {
+  const ctx = (tx: unknown = rawDouble()): ApplyCtx => ({
+    tx: tx as never,
+    snapshot: {
+      run_id: 1, public_id: 'p', store_id: 7, organization_id: 3, user_id: 11,
+      roles: [], permissions: [], request_id: 'r',
+    },
+    run_public_id: '00000000-0000-0000-0000-000000000001',
+  });
+
+  const receipt: ImportProvisioningReceipt = {
+    employee_id: 321, user_id: 900, user_created: true, store_user_created: true, role_ids_added: [41],
+  };
+
+  it("always writes with provisioning 'invite' and the receipt, and maps the outcomes", async () => {
+    const uploadEmployees = jest.fn().mockResolvedValue({
+      results: [
+        { status: 'success', action: 'created', employee: { id: 321 }, receipt, invitation_sent: true },
+        { status: 'success', action: 'created', employee: { id: 322 }, receipt: { ...receipt, employee_id: 322, user_id: null, user_created: false, store_user_created: false, role_ids_added: [] } },
+        { status: 'error', employee: null, message: 'Ya existe un usuario con ese correo electronico en la organizacion.' },
+      ],
+    });
+    const target = new EmployeesImportTarget({} as never, { uploadEmployees } as never);
+    const rows = [
+      staging(1, employeeRow({ is_user: true, email: 'Ana@Tienda.co' })),
+      staging(2, employeeRow({ document_number: '2' })),
+      staging(3, employeeRow({ document_number: '3' })),
+      staging(4, employeeRow({ document_number: '4' }), { action: 'skip' }),
+    ];
+
+    const out = await withContext(() => target.applyPage(rows, ctx()));
+
+    expect(uploadEmployees).toHaveBeenCalledTimes(1);
+    const [payload, user, options] = uploadEmployees.mock.calls[0];
+    expect(options).toEqual({ provisioning: 'invite', receipt: true });
+    expect(user).toEqual({ id: 11, store_id: 7, organization_id: 3 });
+    expect(payload.employees[0]).toMatchObject({
+      first_name: 'Ana', last_name: 'Pérez', document_type: 'CC', document_number: '1020',
+      hire_date: '2026-01-02', contract_type: 'indefinite', base_salary: 1800000,
+      payment_frequency: 'monthly', is_user: true, email: 'ana@tienda.co',
+    });
+    expect(out).toEqual([
+      { row_id: 1n, status: 'created', entity_id: 321, receipt, effects: [{ kind: 'user_provisioning', ref_table: 'users', ref_id: 900 }] },
+      { row_id: 2n, status: 'created', entity_id: 322, receipt: expect.objectContaining({ user_id: null }), effects: [] },
+      { row_id: 3n, status: 'error', error: { code: 'writer_rejected', message: 'Ya existe un usuario con ese correo electronico en la organizacion.' } },
+      { row_id: 4n, status: 'skipped' },
+    ]);
+    // Never a password in what the runner stores.
+    expect(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(/password/i);
+  });
+
+  it('an update keeps the current values the row leaves empty (no writer default overwrites them)', async () => {
+    const uploadEmployees = jest.fn().mockResolvedValue({
+      results: [{ status: 'success', action: 'updated', employee: { id: 44 } }],
+    });
+    const tx = rawDouble([{
+      id: 44, document_type: 'CC', document_number: '1020', first_name: 'Ana', last_name: 'Pérez',
+      hire_date: new Date('2025-01-01T00:00:00Z'), contract_type: 'fixed_term', base_salary: new Prisma.Decimal('1500000'),
+      payment_frequency: 'biweekly', arl_risk_level: 3, in_store: true,
+    }]);
+    const target = new EmployeesImportTarget({} as never, { uploadEmployees } as never);
+
+    const out = await withContext(() =>
+      target.applyPage([staging(1, { document_number: '1020', position: 'Cajera' }, { action: 'update', existing_id: 44 })], ctx(tx)),
+    );
+
+    expect(uploadEmployees.mock.calls[0][0].employees[0]).toMatchObject({
+      first_name: 'Ana', last_name: 'Pérez', hire_date: '2025-01-01', contract_type: 'fixed_term',
+      base_salary: 1500000, payment_frequency: 'biweekly', arl_risk_level: 3, position: 'Cajera',
+    });
+    expect(out).toEqual([{ row_id: 1n, status: 'updated', entity_id: 44 }]);
+  });
+
+  it('a creation whose employee appeared since the preview fails instead of overwriting it', async () => {
+    const uploadEmployees = jest.fn();
+    const tx = rawDouble([{ id: 44, document_type: 'CC', document_number: '1020', in_store: true, hire_date: new Date() }]);
+    const target = new EmployeesImportTarget({} as never, { uploadEmployees } as never);
+
+    const out = await withContext(() => target.applyPage([staging(1, employeeRow())], ctx(tx)));
+
+    expect(uploadEmployees).not.toHaveBeenCalled();
+    expect(out[0]).toMatchObject({ status: 'error', error: { code: 'changed_since_preview' } });
+  });
+
+  it('a whole-batch writer failure fails every row of the chunk', async () => {
+    const uploadEmployees = jest.fn().mockRejectedValue(new Error('Batch size exceeds max'));
+    const target = new EmployeesImportTarget({} as never, { uploadEmployees } as never);
+    const out = await withContext(() =>
+      target.applyPage([staging(1, employeeRow()), staging(2, employeeRow({ document_number: '2' }))], ctx()),
+    );
+    expect(out.map((r) => r.status)).toEqual(['error', 'error']);
+  });
+
+  it("refuses to write when the request context is not the run's store", async () => {
+    const uploadEmployees = jest.fn();
+    const target = new EmployeesImportTarget({} as never, { uploadEmployees } as never);
+    await expect(
+      withContext(() => target.applyPage([staging(1, employeeRow())], ctx()), { store_id: 8, organization_id: 3 }),
+    ).rejects.toThrow(/not the run store/);
+    expect(uploadEmployees).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Postgres (two-store harness) ────────────────────────────────────────────
+
+interface Access {
+  employee_id: number;
+  user_id: number;
+  role_id: number;
+}
+
+describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
+  afterAll(() => closeTwoStoreHarness());
+
+  let seq = 0;
+  const target = new EmployeesImportTarget({} as never, {} as never);
+
+  const one = async <T>(h: TwoStoreHarness, sql: Prisma.Sql) =>
+    (await h.tx.$queryRaw<T[]>(sql))[0];
+
+  const role = (h: TwoStoreHarness) =>
+    h.insert('roles', { name: `employee_${process.pid}_${++seq}`, is_system_role: true }) as Promise<number>;
+
+  const user = (h: TwoStoreHarness, store: HarnessStore, values: Record<string, unknown> = {}) =>
+    h.insert('users', {
+      organization_id: store.organization_id,
+      username: `emp_${process.pid}_${++seq}`,
+      email: `emp_${process.pid}_${seq}@harness.test`,
+      first_name: 'Ana',
+      last_name: 'Pérez',
+      password: 'hash-de-prueba',
+      state: 'pending_verification',
+      ...values,
+    } as never) as Promise<number>;
+
+  const employee = async (h: TwoStoreHarness, store: HarnessStore, userId: number | null) => {
+    const id = (await h.insert('employees', {
+      organization_id: store.organization_id,
+      user_id: userId,
+      employee_code: `E${process.pid}${++seq}`,
+      first_name: 'Ana',
+      last_name: 'Pérez',
+      document_type: 'CC',
+      document_number: `D${process.pid}${seq}`,
+      hire_date: new Date('2026-01-02T00:00:00Z'),
+      contract_type: 'indefinite',
+      base_salary: '1800000',
+      status: 'active',
+    })) as number;
+    await h.insert('employee_stores', { employee_id: id, store_id: store.store_id, is_primary: true });
+    return id;
+  };
+
+  const item = async (
+    h: TwoStoreHarness,
+    run: HarnessRun,
+    values: { entity_id: number; action: 'provisioned' | 'updated'; receipt?: ImportProvisioningReceipt; before?: object; after?: object; after_hash?: string; applied_at?: Date },
+  ): Promise<ImportRunItem> => {
+    const appliedAt = values.applied_at ?? new Date(Date.now() - HOUR);
+    const rowRef = `r${++seq}`;
+    const id = (await h.insert('import_run_items', {
+      run_id: run.id,
+      store_id: run.store_id,
+      organization_id: run.organization_id,
+      table_id: run.table_id,
+      row_ref: rowRef,
+      entity: 'employees',
+      entity_id: values.entity_id,
+      action: values.action,
+      movement: values.action === 'updated' ? 'update' : 'create',
+      undo_mode: 'best_effort',
+      applied_at: appliedAt,
+      receipt: (values.receipt ?? null) as never,
+      before: (values.before ?? null) as never,
+      after: (values.after ?? null) as never,
+      after_hash: values.after_hash ?? null,
+    })) as number;
+    return {
+      id,
+      run_id: run.id,
+      store_id: run.store_id,
+      table_id: String(run.table_id),
+      row_ref: rowRef,
+      entity: 'employees',
+      entity_id: values.entity_id,
+      action: values.action,
+      movement: values.action === 'updated' ? 'update' : 'create',
+      group_key: null,
+      undo_mode: 'best_effort',
+      normalized_row: null,
+      before: (values.before ?? null) as Record<string, unknown> | null,
+      after: (values.after ?? null) as Record<string, unknown> | null,
+      after_hash: values.after_hash ?? null,
+      receipt: values.receipt ?? null,
+      applied_at: appliedAt.toISOString(),
+      revert_status: 'pending',
+      revert_reason: null,
+      revert_message: null,
+      revert_ref: null,
+      revert_id: null,
+      reverted_at: null,
+    };
+  };
+
+  /** A user the run CREATED, with the store membership and role it got. */
+  const createdAccess = async (h: TwoStoreHarness): Promise<Access> => {
+    const roleId = await role(h);
+    const userId = await user(h, h.a);
+    await h.insert('store_users', { store_id: h.a.store_id, user_id: userId });
+    await h.insert('user_roles', { user_id: userId, role_id: roleId, store_id: h.a.store_id });
+    await h.insert('password_reset_tokens', {
+      user_id: userId, token: `tok_${process.pid}_${++seq}`, expires_at: new Date(Date.now() + HOUR), used: false,
+    });
+    return { employee_id: await employee(h, h.a, userId), user_id: userId, role_id: roleId };
+  };
+
+  const ctx = (h: TwoStoreHarness) => ({ tx: h.tx, revert_public_id: 'rev', now: new Date() });
+
+  const state = async (h: TwoStoreHarness, access: Access) => ({
+    employee: (await one<{ status: string }>(h, Prisma.sql`SELECT status::text AS status FROM employees WHERE id = ${access.employee_id}`)).status,
+    link: (await one<{ status: string }>(h, Prisma.sql`SELECT status::text AS status FROM employee_stores WHERE employee_id = ${access.employee_id} AND store_id = ${h.a.store_id}`)).status,
+    user: (await one<{ state: string }>(h, Prisma.sql`SELECT state::text AS state FROM users WHERE id = ${access.user_id}`)).state,
+    store_users: Number((await one<{ n: bigint }>(h, Prisma.sql`SELECT count(*) AS n FROM store_users WHERE user_id = ${access.user_id}`)).n),
+    roles: (await h.tx.$queryRaw<{ role_id: number; store_id: number | null }[]>(Prisma.sql`SELECT role_id, store_id FROM user_roles WHERE user_id = ${access.user_id} ORDER BY id`)),
+    open_tokens: Number((await one<{ n: bigint }>(h, Prisma.sql`SELECT count(*) AS n FROM password_reset_tokens WHERE user_id = ${access.user_id} AND used = false`)).n),
+  });
+
+  it('revert withdraws the access the import created: employee, user, store membership, role and reset link', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([]);
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome).toMatchObject({ item_id: it.id, status: 'reverted' });
+      expect(await state(h, access)).toEqual({
+        employee: 'inactive', link: 'inactive', user: 'inactive', store_users: 0, roles: [], open_tokens: 0,
+      });
+    });
+  });
+
+  it('a user that already existed with access keeps everything (never degraded)', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const roleId = await role(h);
+      const userId = await user(h, h.a, { state: 'active', password: 'su-hash-de-siempre' });
+      await h.insert('store_users', { store_id: h.a.store_id, user_id: userId });
+      await h.insert('user_roles', { user_id: userId, role_id: roleId, store_id: h.a.store_id });
+      const employeeId = await employee(h, h.a, userId);
+      const access = { employee_id: employeeId, user_id: userId, role_id: roleId };
+      const it = await item(h, run, {
+        entity_id: employeeId,
+        action: 'provisioned',
+        receipt: { employee_id: employeeId, user_id: userId, user_created: false, store_user_created: false, role_ids_added: [] },
+      });
+
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome.status).toBe('reverted');
+      expect(await state(h, access)).toEqual({
+        employee: 'inactive', link: 'inactive', user: 'active', store_users: 1,
+        roles: [{ role_id: roleId, store_id: h.a.store_id }], open_tokens: 0,
+      });
+      const password = await one<{ password: string }>(h, Prisma.sql`SELECT password FROM users WHERE id = ${userId}`);
+      expect(password.password).toBe('su-hash-de-siempre');
+    });
+  });
+
+  it('an existing user linked by the run loses only what the run added (store A), not its role in store C', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const previousRole = await role(h);
+      const addedRole = await role(h);
+      const userId = await user(h, h.a, { state: 'active' });
+      await h.insert('store_users', { store_id: h.c.store_id, user_id: userId });
+      await h.insert('user_roles', { user_id: userId, role_id: previousRole, store_id: h.c.store_id });
+      // What the run added in store A.
+      await h.insert('store_users', { store_id: h.a.store_id, user_id: userId });
+      await h.insert('user_roles', { user_id: userId, role_id: addedRole, store_id: h.a.store_id });
+      const employeeId = await employee(h, h.a, userId);
+      const it = await item(h, run, {
+        entity_id: employeeId,
+        action: 'provisioned',
+        receipt: { employee_id: employeeId, user_id: userId, user_created: false, store_user_created: true, role_ids_added: [addedRole] },
+      });
+
+      await target.revert([it], [], ctx(h));
+
+      const s = await state(h, { employee_id: employeeId, user_id: userId, role_id: addedRole });
+      expect(s.user).toBe('active');
+      expect(s.store_users).toBe(1);
+      expect(s.roles).toEqual([{ role_id: previousRole, store_id: h.c.store_id }]);
+      const inC = await one<{ n: bigint }>(h, Prisma.sql`SELECT count(*) AS n FROM store_users WHERE user_id = ${userId} AND store_id = ${h.c.store_id}`);
+      expect(Number(inC.n)).toBe(1);
+    });
+  });
+
+  it('a payroll settled after the import blocks (payroll_settled) and revert leaves the access as it is', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+      const entity = (await h.insert('accounting_entities', {
+        organization_id: h.a.organization_id, name: 'E', scope: 'STORE',
+      })) as number;
+      const payrollRun = (await h.insert('payroll_runs', {
+        organization_id: h.a.organization_id, store_id: h.a.store_id, accounting_entity_id: entity,
+        payroll_number: `N-${process.pid}-${++seq}`, status: 'paid', created_at: new Date(),
+      })) as number;
+      await h.insert('payroll_items', { payroll_run_id: payrollRun, employee_id: access.employee_id, accounting_entity_id: entity, created_at: new Date() });
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([
+        { item_id: it.id, reason: 'payroll_settled', ref: { ref_table: 'payroll_runs', ref_id: payrollRun } },
+      ]);
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome).toMatchObject({ status: 'blocked', reason: 'payroll_settled' });
+      expect(await state(h, access)).toEqual({
+        employee: 'active', link: 'active', user: 'pending_verification', store_users: 1,
+        roles: [{ role_id: access.role_id, store_id: h.a.store_id }], open_tokens: 1,
+      });
+    });
+  });
+
+  it('a login after the import blocks (user_logged_in_after_import) and revert leaves the access as it is', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE users SET last_login = now() WHERE id = ${access.user_id}`);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([
+        { item_id: it.id, reason: 'user_logged_in_after_import', ref: { ref_table: 'users', ref_id: access.user_id } },
+      ]);
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome).toMatchObject({ status: 'blocked', reason: 'user_logged_in_after_import' });
+      expect((await state(h, access)).user).toBe('pending_verification');
+      expect((await state(h, access)).store_users).toBe(1);
+    });
+  });
+
+  it('with invite, setting the password from the reset email counts as the first login', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE password_reset_tokens SET used = true, created_at = now() WHERE user_id = ${access.user_id}`);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+
+      const [signal] = await target.laterActivity([it], ctx(h));
+      expect(signal).toMatchObject({ reason: 'user_logged_in_after_import' });
+    });
+  });
+
+  it('a payroll novelty of the employee blocks as used_downstream', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      const novelty = (await h.insert('payroll_novelties', {
+        organization_id: h.a.organization_id, store_id: h.a.store_id, employee_id: access.employee_id,
+      })) as number;
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([
+        { item_id: it.id, reason: 'used_downstream', ref: { ref_table: 'payroll_novelties', ref_id: novelty } },
+      ]);
+      expect((await target.revert([it], [], ctx(h)))[0].status).toBe('blocked');
+      expect((await state(h, access)).employee).toBe('active');
+    });
+  });
+
+  it('a «created» item with a receipt is probed and undone like «provisioned»', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE users SET last_login = now() WHERE id = ${access.user_id}`);
+      const provisioned = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+      const asCreated = { ...provisioned, action: 'created' as const };
+      expect(await target.laterActivity([asCreated], ctx(h))).toEqual([
+        expect.objectContaining({ reason: 'user_logged_in_after_import' }),
+      ]);
+    });
+  });
+
+  it('an updated employee is restored while unchanged, and blocked once someone edits it', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const employeeId = await employee(h, h.a, null);
+      const applyCtx = {
+        tx: h.tx,
+        snapshot: { run_id: run.id, public_id: run.public_id, store_id: h.a.store_id, organization_id: h.a.organization_id, user_id: h.a.user_id, roles: [], permissions: [], request_id: 'x' },
+        run_public_id: run.public_id,
+      } as ApplyCtx;
+      const fields = ['position', 'base_salary'];
+      const before = (await target.snapshotBefore([employeeId], fields, applyCtx))[employeeId] as Record<string, unknown>;
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET position = 'Cajera', base_salary = 2100000 WHERE id = ${employeeId}`);
+      const after = (await target.captureAfter([employeeId], fields, applyCtx))[employeeId] as Record<string, unknown>;
+      const it = await item(h, run, { entity_id: employeeId, action: 'updated', before, after, after_hash: computeImportAfterHash(after, fields) });
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([]);
+      const [outcome] = await target.revert([it], [], ctx(h));
+      expect(outcome.status).toBe('reverted');
+      const restored = await one<{ position: string | null; base_salary: Prisma.Decimal }>(h, Prisma.sql`SELECT position, base_salary FROM employees WHERE id = ${employeeId}`);
+      expect(restored.position).toBeNull();
+      expect(restored.base_salary.toString()).toBe('1800000');
+
+      // Edited after the import → blocked, untouched.
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET position = 'Cajera', base_salary = 2100000 WHERE id = ${employeeId}`);
+      // A later run (one item per run, entity and action).
+      const again = await item(h, await h.createRun(h.a), { entity_id: employeeId, action: 'updated', before, after, after_hash: computeImportAfterHash(after, fields) });
+      await h.tx.$executeRaw(Prisma.sql`UPDATE employees SET position = 'Supervisora' WHERE id = ${employeeId}`);
+      const [blocked] = await target.revert([again], [], ctx(h));
+      expect(blocked).toMatchObject({ status: 'blocked', reason: 'changed_after_import' });
+      const kept = await one<{ position: string }>(h, Prisma.sql`SELECT position FROM employees WHERE id = ${employeeId}`);
+      expect(kept.position).toBe('Supervisora');
+      expect(EMPLOYEE_TRACKED_COLUMNS).toEqual(expect.arrayContaining(fields));
+    });
+  });
+
+  it('two tenants: an item of store A pointing to an employee of organization B touches nothing', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const userB = await user(h, h.b, { state: 'active' });
+      const employeeB = await employee(h, h.b, userB);
+      const it = await item(h, run, {
+        entity_id: employeeB,
+        action: 'provisioned',
+        receipt: { employee_id: employeeB, user_id: userB, user_created: true, store_user_created: false, role_ids_added: [] },
+      });
+
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome).toMatchObject({ status: 'not_applicable', reason: 'not_found' });
+      const e = await one<{ status: string }>(h, Prisma.sql`SELECT status::text AS status FROM employees WHERE id = ${employeeB}`);
+      const u = await one<{ state: string }>(h, Prisma.sql`SELECT state::text AS state FROM users WHERE id = ${userB}`);
+      expect([e.status, u.state]).toEqual(['active', 'active']);
+    });
+  });
+
+  it('past undo_until every item is window_expired and nothing is written', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a, { undo_until: new Date(Date.now() - HOUR) });
+      const access = await createdAccess(h);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+
+      const [outcome] = await target.revert([it], [], ctx(h));
+      expect(outcome).toMatchObject({ status: 'blocked', reason: 'window_expired' });
+      expect((await state(h, access)).employee).toBe('active');
+    });
+  });
+
+  it('a receipt that is not of the item employee fails closed', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      const other = await employee(h, h.a, null);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: other, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [] },
+      });
+
+      const [outcome] = await target.revert([it], [], ctx(h));
+      expect(outcome.status).toBe('failed');
+      expect((await state(h, access)).user).toBe('pending_verification');
+    });
+  });
+});
