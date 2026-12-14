@@ -5,6 +5,7 @@ import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { CustomersService } from '../../customers.service';
 import { CustomerHistoryService } from '../../history/customer-history.service';
+import { ConsentChanges, recordConsentChanges } from '../../consent/customer-consent';
 import { RFM_DEFINITIONS } from '../../../../../ai-engine/tools/domains/customers.tools';
 import {
   CRM_RFM_PERIOD_DAYS,
@@ -112,7 +113,9 @@ export class CustomerCrmService {
         whatsapp: membership.whatsapp_consent,
         sms: membership.sms_consent,
         email: membership.email_consent,
+        ai_ads: membership.ai_ads_consent,
         updated_at: membership.consent_updated_at,
+        source: membership.consent_source,
       },
       tags,
       open_tasks: openTasks,
@@ -158,19 +161,35 @@ export class CustomerCrmService {
       }
       data.crm_stage_id = dto.stage_id;
     }
+    // QUI-1217: consents go through the shared recorder, which keeps the
+    // full history (who, when, from where) and writes only real changes.
+    const consentChanges: ConsentChanges = {};
     if (dto.consents) {
-      const { whatsapp, sms, email } = dto.consents;
-      if (whatsapp) data.whatsapp_consent = whatsapp;
-      if (sms) data.sms_consent = sms;
-      if (email) data.email_consent = email;
-      if (whatsapp || sms || email) data.consent_updated_at = new Date();
+      const { whatsapp, sms, email, ai_ads } = dto.consents;
+      if (whatsapp) consentChanges.whatsapp = whatsapp;
+      if (sms) consentChanges.sms = sms;
+      if (email) consentChanges.email = email;
+      if (ai_ads) consentChanges.ai_ads = ai_ads;
+    }
+    const changedConsents = await recordConsentChanges(this.prisma, {
+      store_id: viewer.store_id,
+      customer_id: customerId,
+      changes: consentChanges,
+      source: 'crm_profile',
+      actor_user_id: viewer.user_id,
+    });
+    const newValues: Record<string, unknown> = { ...data };
+    for (const kind of changedConsents) {
+      newValues[`${kind}_consent`] = consentChanges[kind];
     }
 
-    if (Object.keys(data).length) {
-      await this.prisma.store_users.updateMany({
-        where: { id: before.id },
-        data,
-      });
+    if (Object.keys(newValues).length) {
+      if (Object.keys(data).length) {
+        await this.prisma.store_users.updateMany({
+          where: { id: before.id },
+          data,
+        });
+      }
       await this.audit.log({
         userId: viewer.user_id,
         storeId: viewer.store_id,
@@ -184,12 +203,39 @@ export class CustomerCrmService {
           whatsapp_consent: before.whatsapp_consent,
           sms_consent: before.sms_consent,
           email_consent: before.email_consent,
+          ai_ads_consent: before.ai_ads_consent,
         },
-        newValues: data as Record<string, unknown>,
+        newValues,
         metadata: { reason: 'crm_profile_update' },
       });
     }
     return this.getProfile(customerId);
+  }
+
+  /**
+   * QUI-1217 (8B): every permission change of the customer in this store,
+   * newest first: which permission, from/to, where it came from and who
+   * made it (null when the customer did it, e.g. replying «BAJA»).
+   */
+  async consentHistory(customerId: number) {
+    this.viewer();
+    await this.membership(customerId);
+    const rows = await this.prisma.crm_consent_events.findMany({
+      where: { customer_id: customerId },
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      take: 200,
+      select: {
+        id: true,
+        consent: true,
+        previous_value: true,
+        new_value: true,
+        source: true,
+        note: true,
+        created_at: true,
+        actor: { select: PERSON_SELECT },
+      },
+    });
+    return rows;
   }
 
   /**
@@ -342,6 +388,8 @@ export class CustomerCrmService {
         whatsapp_consent: true,
         sms_consent: true,
         email_consent: true,
+        ai_ads_consent: true,
+        consent_source: true,
         consent_updated_at: true,
         crm_owner: { select: PERSON_SELECT },
         crm_stage: {

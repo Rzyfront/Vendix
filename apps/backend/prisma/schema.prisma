@@ -322,6 +322,8 @@ model users {
   // CRM (PLAN-CRM §2)
   crm_owned_store_users      store_users[]                @relation("store_users_crm_owner")
   crm_conversations          crm_conversations[]          @relation("crm_conversations_customer")
+  crm_consent_events         crm_consent_events[]         @relation("crm_consent_events_customer")
+  crm_consent_events_actor   crm_consent_events[]         @relation("crm_consent_events_actor")
   crm_assigned_conversations crm_conversations[]          @relation("crm_conversations_assigned")
   crm_sent_messages          crm_messages[]               @relation("crm_messages_sent_by")
   crm_customer_tags          crm_customer_tags[]          @relation("crm_customer_tags_customer")
@@ -396,6 +398,11 @@ model store_users {
   sms_consent         crm_contact_consent_enum @default(unknown)
   email_consent       crm_contact_consent_enum @default(unknown)
   consent_updated_at  DateTime?                @db.Timestamp(6)
+  /// QUI-1217: «Publicidad inteligente a tu medida» (sistemas inteligentes que
+  /// personalizan la publicidad). `unknown` cuenta según UNKNOWN_CONSENT_COUNTS_AS.
+  ai_ads_consent      crm_contact_consent_enum @default(unknown)
+  /// Origen del último cambio de permiso (checkout, pos, customer_form, import…).
+  consent_source      String?                  @db.VarChar(30)
   crm_owner           users?                   @relation("store_users_crm_owner", fields: [crm_owner_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   crm_stage           crm_pipeline_stages?     @relation(fields: [crm_stage_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   /// Data sheet (data collection template) chosen for this customer (QUI-1043).
@@ -1410,6 +1417,7 @@ model stores {
   crm_ad_campaigns                       crm_ad_campaigns[]
   crm_ads                                crm_ads[]
   crm_ad_chats                           crm_ad_chats[]
+  crm_consent_events                     crm_consent_events[]
 
   @@unique([organization_id, slug])
   @@index([onboarding])
@@ -17720,6 +17728,9 @@ model crm_messages {
   /// spam PASS) y coincide con `contact_address`. Nulo en salientes; false se
   /// muestra como «Remitente no verificado».
   sender_verified         Boolean?
+  /// QUI-1217 (9C): el cliente respondió a este mensaje de campaña (cualquier
+  /// mensaje en 72 h o el botón de la plantilla).
+  replied_at              DateTime?                @db.Timestamp(6)
 
   store         stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   conversation  crm_conversations         @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -18273,6 +18284,30 @@ model crm_ad_chats {
   @@unique([ad_id, conversation_id])
   @@index([store_id, first_chat_at])
   @@index([conversation_id])
+}
+
+/// QUI-1217 (8B): historial completo de cambios de permiso de un cliente.
+/// `consent`: whatsapp | sms | email | ai_ads. `source`: checkout,
+/// customer_register, customer_form, pos, invoice, import, crm_profile,
+/// whatsapp_keyword, whatsapp_button, unsubscribe_link.
+model crm_consent_events {
+  id             Int                      @id @default(autoincrement())
+  store_id       Int
+  customer_id    Int?
+  consent        String                   @db.VarChar(20)
+  previous_value crm_contact_consent_enum?
+  new_value      crm_contact_consent_enum
+  source         String                   @db.VarChar(30)
+  actor_user_id  Int?
+  note           String?                  @db.VarChar(200)
+  created_at     DateTime                 @default(now()) @db.Timestamp(6)
+
+  store    stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  customer users? @relation("crm_consent_events_customer", fields: [customer_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  actor    users? @relation("crm_consent_events_actor", fields: [actor_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([store_id, customer_id, created_at])
+  @@index([store_id, created_at])
 }
 
 /// QUI-1199 D9: version history of the templates of a store, one table for

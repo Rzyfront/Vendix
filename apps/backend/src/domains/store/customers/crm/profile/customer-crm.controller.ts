@@ -69,6 +69,12 @@ export class CustomerCrmController {
     );
   }
 
+  @Get('consents/history')
+  @Permissions('store:customers:read')
+  async consentHistory(@Param('customerId', ParseIntPipe) customerId: number) {
+    return this.response.success(await this.service.consentHistory(customerId));
+  }
+
   @Get('timeline')
   @Permissions('store:customers:read')
   async timeline(
