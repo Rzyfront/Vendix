@@ -60,6 +60,35 @@ describe('AgentStatusChipComponent', () => {
     expect(await text(state({ silenced_until: until }))).toContain('IA activa');
   });
 
+  it('H16 · «IA en silencio» turns into «IA activa» on its own when the silence ends', () => {
+    jasmine.clock().install();
+    try {
+      const start = new Date('2026-12-14T10:00:00.000Z');
+      jasmine.clock().mockDate(start);
+      TestBed.configureTestingModule({
+        imports: [AgentStatusChipComponent],
+        providers: [provideZonelessChangeDetection()],
+      });
+      fixture = TestBed.createComponent(AgentStatusChipComponent);
+      fixture.componentRef.setInput(
+        'state',
+        state({ silenced_until: new Date(start.getTime() + 60_000).toISOString() }),
+      );
+      fixture.detectChanges();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.textContent).toContain('IA en silencio');
+      jasmine.clock().tick(59_000);
+      fixture.detectChanges();
+      expect(host.textContent).toContain('IA en silencio');
+      jasmine.clock().tick(1_100);
+      fixture.detectChanges();
+      expect(host.textContent).toContain('IA activa');
+      fixture.destroy();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
   it('without state draws nothing', async () => {
     expect(await text(null)).toBe('');
   });

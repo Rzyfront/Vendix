@@ -32,6 +32,19 @@ export const CHANNEL_META: Record<CrmChannel, { label: string; icon: string }> =
   email: { label: 'Correo', icon: 'mail' },
 };
 
+/**
+ * Epoch ms when the «IA en silencio» of an active chat ends, or null when it
+ * is not silenced at `now` (H16, review r1: the chip re-renders at that time).
+ */
+export function agentSilenceEndsAt(
+  state: CrmAgentStateView | null | undefined,
+  now: number = Date.now(),
+): number | null {
+  if (!state || state.status !== 'active' || !state.silenced_until) return null;
+  const until = Date.parse(state.silenced_until);
+  return !Number.isNaN(until) && until > now ? until : null;
+}
+
 /** QUI-1215 · Chip of the AI state of a chat; null when no AI attends it. */
 export function agentChip(
   state: CrmAgentStateView | null | undefined,
@@ -44,8 +57,7 @@ export function agentChip(
   if (state.status === 'paused') {
     return { label: 'IA en pausa', variant: 'warning', icon: 'pause' };
   }
-  const until = state.silenced_until ? Date.parse(state.silenced_until) : NaN;
-  if (!Number.isNaN(until) && until > now) {
+  if (agentSilenceEndsAt(state, now) !== null) {
     return { label: 'IA en silencio', variant: 'neutral', icon: 'bell-off' };
   }
   return { label: 'IA activa', variant: 'success', icon: 'bot' };

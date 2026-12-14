@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components';
 import { CrmAgentPendingAction } from '../crm-inbox.interface';
 import { CrmInboxService } from '../crm-inbox.service';
@@ -63,16 +63,75 @@ describe('AgentPendingActionsComponent', () => {
 
   const q = (id: string) => host.querySelector(`[data-testid="${id}"]`) as HTMLElement | null;
 
-  it('renders a pulsing «La IA pide permiso» card with label, args summary and time', async () => {
+  it('renders a «La IA pide permiso» card with label, args summary and time; only the icon pulses', async () => {
     await render([action()]);
     const card = q('pending-card')!;
     expect(card.textContent).toContain('La IA pide permiso');
     expect(card.textContent).toContain('Crear pedido');
     expect(card.textContent).toContain('customer: Ana Ruiz');
     expect(card.textContent).toContain('total: 50000');
-    expect(card.className).toContain('animate-pulse');
-    expect(card.className).toContain('motion-reduce:animate-none');
+    expect(card.className).not.toContain('animate-pulse');
+    const pulse = q('pending-pulse')!;
+    expect(pulse.className).toContain('animate-pulse');
+    expect(pulse.className).toContain('motion-reduce:animate-none');
+    expect(card.querySelectorAll('.animate-pulse').length).toBe(1);
     expect(inbox.pendingActions).toHaveBeenCalledWith(3);
+  });
+
+  it('H7 · the live region is always in the DOM and announces the requests', async () => {
+    await render([action(), action({ call_key: 'stage:1:other' })], 0);
+    const live = q('pending-live')!;
+    expect(live.getAttribute('aria-live')).toBe('polite');
+    expect(live.textContent?.trim()).toBe('');
+    fixture.componentRef.setInput('count', 2);
+    await settle();
+    expect(q('pending-live')).toBe(live);
+    expect(live.textContent).toContain('La IA pide permiso para 2 acciones');
+    expect(q('pending-card')!.getAttribute('aria-live')).toBeNull();
+  });
+
+  it('H13 · names the arguments with the catalog labels and keeps unknown keys', async () => {
+    await render([
+      action({
+        capability: 'vendix.crm_task.create',
+        label: 'Crear tarea CRM',
+        args: { due_in_days: 3, extra_note: 'x' },
+      }),
+    ]);
+    const text = q('pending-card')!.textContent ?? '';
+    expect(text).toContain('Vence en (días): 3');
+    expect(text).toContain('extra_note: x');
+  });
+
+  it('H15 · a failed approval shows the error toast and keeps the card', async () => {
+    await render([action()]);
+    inbox.confirmPendingAction.and.returnValue(throwError(() => new Error('boom')));
+    q('approve')!.click();
+    await settle();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(decided).toBe(0);
+    expect(q('pending-card')).not.toBeNull();
+    expect((q('approve') as HTMLButtonElement).disabled).toBeFalse();
+  });
+
+  it('H12/H15 · a double click on «Aprobar» sends one confirmation', async () => {
+    await render([action()]);
+    q('approve')!.click();
+    q('approve')!.click();
+    await settle();
+    expect(inbox.confirmPendingAction).toHaveBeenCalledTimes(1);
+    expect(decided).toBe(1);
+  });
+
+  it('H12/H15 · a double click on «Confirmar rechazo» sends one rejection', async () => {
+    await render([action()]);
+    q('reject')!.click();
+    await settle();
+    q('reject-confirm')!.click();
+    q('reject-confirm')!.click();
+    await settle();
+    expect(inbox.rejectPendingAction).toHaveBeenCalledTimes(1);
   });
 
   it('renders nothing when the count is zero and does not call the API', async () => {
@@ -117,6 +176,7 @@ describe('AgentPendingActionsComponent', () => {
     await render([action({ can_decide: false })]);
     expect((q('approve') as HTMLButtonElement).disabled).toBeTrue();
     expect((q('reject') as HTMLButtonElement).disabled).toBeTrue();
-    expect(q('pending-hint')!.textContent).toContain('Necesitas el permiso store:orders:create');
+    expect(q('pending-hint')!.textContent).toContain('No tienes permiso para aprobar esta acción');
+    expect(q('pending-hint')!.textContent).not.toContain('store:orders:create');
   });
 });

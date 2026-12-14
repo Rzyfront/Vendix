@@ -157,6 +157,7 @@ export type ThreadAction =
                 type="button"
                 class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
                 data-testid="agent-pause"
+                aria-label="Pausar IA"
                 [disabled]="busy() !== null"
                 (click)="action.emit('agent-pause')"
               >
@@ -165,13 +166,14 @@ export type ThreadAction =
                   [spin]="busy() === 'agent-pause'"
                   [size]="12"
                 ></app-icon>
-                Pausar IA
+                <span class="hidden sm:inline">Pausar IA</span>
               </button>
             } @else {
               <button
                 type="button"
                 class="inline-flex h-8 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
                 data-testid="agent-resume"
+                aria-label="Retomar IA"
                 [disabled]="busy() !== null"
                 (click)="action.emit('agent-resume')"
               >
@@ -180,7 +182,7 @@ export type ThreadAction =
                   [spin]="busy() === 'agent-resume'"
                   [size]="12"
                 ></app-icon>
-                Retomar IA
+                <span class="hidden sm:inline">Retomar IA</span>
               </button>
             }
           }

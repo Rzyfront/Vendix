@@ -233,6 +233,19 @@ describe('ConversationThreadComponent AI agent', () => {
     expect(actions).toEqual(['agent-resume']);
   });
 
+  it('H8 · «Pausar IA» / «Retomar IA» hide their text on mobile and keep an aria-label', async () => {
+    await render({ agent_state: agent() });
+    const pause = host.querySelector('[data-testid="agent-pause"]') as HTMLButtonElement;
+    expect(pause.getAttribute('aria-label')).toBe('Pausar IA');
+    expect(pause.querySelector('span.hidden.sm\\:inline')?.textContent?.trim()).toBe('Pausar IA');
+    fixture.componentRef.setInput('conversation', { ...base, agent_state: agent({ status: 'paused' }) });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const resume = host.querySelector('[data-testid="agent-resume"]') as HTMLButtonElement;
+    expect(resume.getAttribute('aria-label')).toBe('Retomar IA');
+    expect(resume.querySelector('span.hidden.sm\\:inline')?.textContent?.trim()).toBe('Retomar IA');
+  });
+
   it('shows «Pasó a una persona» with «Retomar IA»', async () => {
     await render({ agent_state: agent({ status: 'handed_off' }) });
     expect(chip()).toContain('Pasó a una persona');

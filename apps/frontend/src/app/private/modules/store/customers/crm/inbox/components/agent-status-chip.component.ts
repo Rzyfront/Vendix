@@ -1,11 +1,17 @@
-import { Component, computed, input } from '@angular/core';
+import { Component, computed, effect, input, signal } from '@angular/core';
 import { BadgeComponent, IconComponent } from '../../../../../../../shared/components';
 import { CrmAgentStateView } from '../crm-inbox.interface';
-import { agentChip } from '../crm-inbox.utils';
+import { agentChip, agentSilenceEndsAt } from '../crm-inbox.utils';
+
+/** setTimeout keeps delays up to 2^31-1 ms; longer silences re-check every hour. */
+const MAX_TIMER_MS = 3_600_000;
 
 /**
  * QUI-1215 · Chip with the AI state of a chat («IA activa», «IA en pausa»,
  * «Pasó a una persona», «IA en silencio»). Draws nothing without an AI state.
+ * «IA en silencio» ends on its own: a clock signal is refreshed when the
+ * silence expires (H16, review r1); the timer is cleared when the state
+ * changes or the chip is destroyed.
  */
 @Component({
   selector: 'app-crm-agent-status-chip',
@@ -24,5 +30,16 @@ import { agentChip } from '../crm-inbox.utils';
 })
 export class AgentStatusChipComponent {
   readonly state = input<CrmAgentStateView | null | undefined>(null);
-  protected readonly chip = computed(() => agentChip(this.state()));
+  private readonly now = signal(Date.now());
+  protected readonly chip = computed(() => agentChip(this.state(), this.now()));
+
+  constructor() {
+    effect((onCleanup) => {
+      const now = this.now();
+      const endsAt = agentSilenceEndsAt(this.state(), now);
+      if (endsAt === null) return;
+      const timer = setTimeout(() => this.now.set(Date.now()), Math.min(endsAt - now + 1, MAX_TIMER_MS));
+      onCleanup(() => clearTimeout(timer));
+    });
+  }
 }
