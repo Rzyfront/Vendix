@@ -11,12 +11,28 @@ import { WorkflowActionContext, WorkflowActionInputError } from './workflow-acti
 const PUBLIC_URL = 'https://api.example.com/v1/clients';
 const SECRET_VALUE = 'tok_live_9f8e7d6c5b4a';
 
-function build(opts: { secrets?: Record<string, string>; resolver?: Record<string, string[]> } = {}) {
+interface FakeCredential {
+  kind: 'secret' | 'api_key';
+  value: string;
+  meta: { placement: 'header' | 'bearer' | 'query'; param_name?: string; allowed_host: string } | null;
+}
+
+function build(
+  opts: {
+    secrets?: Record<string, string>;
+    resolver?: Record<string, string[]>;
+    credentials?: Record<string, FakeCredential>;
+  } = {},
+) {
   const secrets = {
     resolveMany: jest.fn(async (_store: number, names: readonly string[]) => {
       const out = new Map<string, string>();
       for (const n of names) if (opts.secrets?.[n] !== undefined) out.set(n, opts.secrets[n]);
       return out;
+    }),
+    resolveCredential: jest.fn(async (_store: number, name: string) => {
+      const c = opts.credentials?.[name];
+      return c ? { name, ...c } : null;
     }),
   };
   const actions = new WorkflowHttpActions(secrets as never);
@@ -315,5 +331,104 @@ describe('vendix.http.request', () => {
       ).rejects.toThrow();
       expect(b.sent).toHaveLength(0);
     });
+  });
+});
+
+describe('vendix.http.request con credencial (API key)', () => {
+  const KEY = 'sk_live_abcdef123456';
+  const cred = (
+    meta: FakeCredential['meta'],
+    kind: FakeCredential['kind'] = 'api_key',
+  ): Record<string, FakeCredential> => ({ CRM_KEY: { kind, value: KEY, meta } });
+  const withCred = (map: Record<string, unknown> = {}) => ({ credential: 'CRM_KEY', ...map });
+
+  it('header: la manda con el nombre configurado', async () => {
+    const b = build({ credentials: cred({ placement: 'header', param_name: 'X-Api-Key', allowed_host: 'example.com' }) });
+    await call(b, withCred({ url: 'https://api.example.com/v1' }));
+    expect(b.secrets.resolveCredential).toHaveBeenCalledWith(1, 'CRM_KEY');
+    expect(b.sent).toHaveLength(1);
+    expect(b.sent[0].headers['X-Api-Key']).toBe(KEY);
+  });
+
+  it('bearer: Authorization reemplaza el del flujo', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'api.example.com' }) });
+    await call(b, withCred({ headers: 'authorization: Bearer otro' }));
+    expect(b.sent[0].headers.Authorization).toBe(`Bearer ${KEY}`);
+    expect(Object.keys(b.sent[0].headers).filter((h) => h.toLowerCase() === 'authorization')).toHaveLength(1);
+  });
+
+  it('query: la agrega a la URL codificada', async () => {
+    const b = build({
+      credentials: { CRM_KEY: { kind: 'api_key', value: 'a b&c=d', meta: { placement: 'query', param_name: 'api_key', allowed_host: 'api.example.com' } } },
+    });
+    await call(b, withCred({ url: `${PUBLIC_URL}?page=2` }));
+    const sent = new URL(b.sent[0].url);
+    expect(sent.searchParams.get('page')).toBe('2');
+    expect(sent.searchParams.get('api_key')).toBe('a b&c=d');
+    expect(b.sent[0].url).toContain('api_key=a+b%26c%3Dd');
+  });
+
+  it('un subdominio del dominio permitido es válido', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'example.com' }) });
+    await call(b, withCred({ url: 'https://eu.api.example.com/x' }));
+    expect(b.sent).toHaveLength(1);
+  });
+
+  it('otro dominio se rechaza sin llamar y sin filtrar la clave', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'other.com' }) });
+    const p = call(b, withCred());
+    await expect(p).rejects.toBeInstanceOf(WorkflowActionInputError);
+    await expect(p).rejects.toThrow('solo se puede enviar a other.com');
+    await expect(p).rejects.not.toThrow(KEY);
+    expect(b.sent).toHaveLength(0);
+  });
+
+  it('un dominio parecido (evilapi.com vs api.com) se rechaza', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'api.com' }) });
+    await expect(call(b, withCred({ url: 'https://evilapi.com/x' }))).rejects.toBeInstanceOf(
+      WorkflowActionInputError,
+    );
+    await expect(call(b, withCred({ url: 'https://api.com.evil.io/x' }))).rejects.toBeInstanceOf(
+      WorkflowActionInputError,
+    );
+    expect(b.sent).toHaveLength(0);
+  });
+
+  it('una credencial inexistente o de tipo secret se rechaza', async () => {
+    const none = build();
+    await expect(call(none, withCred())).rejects.toThrow('La credencial "CRM_KEY" no existe');
+    const plain = build({ credentials: cred(null, 'secret') });
+    await expect(call(plain, withCred())).rejects.toThrow('no es una API key');
+    expect(none.sent).toHaveLength(0);
+    expect(plain.sent).toHaveLength(0);
+  });
+
+  it('el valor se enmascara en un error de red, en la respuesta y en los encabezados devueltos', async () => {
+    const b = build({ credentials: cred({ placement: 'header', param_name: 'X-Api-Key', allowed_host: 'example.com' }) });
+    b.actions.transport = jest.fn(async () => ({
+      status: 200,
+      headers: { 'x-echo': KEY },
+      body: JSON.stringify({ echo: KEY }),
+      truncated: false,
+    }));
+    const out = await b.actions.perform(1, { method: 'POST', url: PUBLIC_URL, credential: 'CRM_KEY' });
+    expect(out.secretValues).toContain(KEY);
+    expect(out.headers['x-echo']).not.toContain(KEY);
+    const r = await call(b, withCred({}), { echo: 'body.echo' });
+    expect(JSON.stringify(r)).not.toContain(KEY);
+
+    b.actions.transport = jest.fn(async () => {
+      throw Object.assign(new Error(`boom ${KEY}`), { code: `E_${KEY}` });
+    });
+    const err = await call(b, withCred()).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).not.toContain(KEY);
+  });
+
+  it('sin credencial el comportamiento no cambia (no se consulta)', async () => {
+    const b = build();
+    await call(b, {});
+    expect(b.secrets.resolveCredential).not.toHaveBeenCalled();
+    expect(b.sent[0].headers.Authorization).toBeUndefined();
   });
 });

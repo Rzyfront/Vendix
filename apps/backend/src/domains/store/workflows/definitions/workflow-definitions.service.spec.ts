@@ -177,8 +177,8 @@ describe('WorkflowDefinitionsService', () => {
         ];
         return d;
       };
-      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'CRM_TOKEN', value_enc: 'x' });
-      kit.db.insert('workflow_secrets', { store_id: 2, organization_id: 1, name: 'AJENO', value_enc: 'x' });
+      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'CRM_TOKEN', value_enc: 'x', kind: 'secret' });
+      kit.db.insert('workflow_secrets', { store_id: 2, organization_id: 1, name: 'AJENO', value_enc: 'x', kind: 'secret' });
       const ok = await svc.create({ name: 'Con secreto', key: 'con_secreto', definition: withSecret('CRM_TOKEN') });
       expect((await svc.validate(ok.id)).errors.map((e: any) => e.code)).not.toContain('SECRET_UNKNOWN');
       for (const missing of ['NOPE', 'AJENO']) {

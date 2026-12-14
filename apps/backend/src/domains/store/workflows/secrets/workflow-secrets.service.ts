@@ -1,6 +1,16 @@
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import {
+  WORKFLOW_ALLOWED_HOST_PATTERN,
+  WORKFLOW_API_KEY_PARAM_PATTERN,
+  WORKFLOW_API_KEY_PLACEMENTS,
+  WORKFLOW_SECRET_KINDS,
+  WorkflowApiKeyMeta,
+  WorkflowApiKeyPlacement,
+  WorkflowSecretKind,
+} from '@common/workflows/contract';
+import { Prisma } from '@prisma/client';
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -13,6 +23,8 @@ const PUBLIC_SELECT = {
   id: true,
   name: true,
   description: true,
+  kind: true,
+  meta: true,
   last_used_at: true,
   created_at: true,
   updated_at: true,
@@ -26,6 +38,69 @@ export function secretNamesIn(text: string): Set<string> {
   const names = new Set<string>();
   for (const m of text.matchAll(SECRET_TOKEN)) names.add(m[1]);
   return names;
+}
+
+/** A credential ready for the engine: decrypted value plus its kind and meta. */
+export interface ResolvedCredential {
+  name: string;
+  kind: WorkflowSecretKind;
+  meta: WorkflowApiKeyMeta | null;
+  value: string;
+}
+
+const invalid = (message: string) => new BadRequestException(message);
+
+/**
+ * Validates `kind` + `meta`: `api_key` needs placement, a param name for
+ * header/query and a lowercase public host; `secret` takes no meta.
+ */
+export function normalizeKindMeta(
+  kind: string,
+  meta: unknown,
+): { kind: WorkflowSecretKind; meta: WorkflowApiKeyMeta | null } {
+  if (!(WORKFLOW_SECRET_KINDS as readonly string[]).includes(kind)) {
+    throw invalid('El tipo de credencial no es válido.');
+  }
+  if (kind === 'secret') {
+    if (meta !== undefined && meta !== null) {
+      throw invalid('Un secreto no lleva configuración de API key.');
+    }
+    return { kind: 'secret', meta: null };
+  }
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) {
+    throw invalid('La API key necesita dónde se envía y a qué dominio.');
+  }
+  const m = meta as Record<string, unknown>;
+  const placement = m.placement;
+  if (
+    typeof placement !== 'string' ||
+    !(WORKFLOW_API_KEY_PLACEMENTS as readonly string[]).includes(placement)
+  ) {
+    throw invalid('Elige dónde se envía la API key: encabezado, Bearer o parámetro.');
+  }
+  const out: WorkflowApiKeyMeta = {
+    placement: placement as WorkflowApiKeyPlacement,
+    allowed_host: '',
+  };
+  if (placement === 'bearer') {
+    if (m.param_name !== undefined && m.param_name !== null && m.param_name !== '') {
+      throw invalid('Con Bearer no se indica nombre de encabezado.');
+    }
+  } else {
+    const param = typeof m.param_name === 'string' ? m.param_name.trim() : '';
+    if (!WORKFLOW_API_KEY_PARAM_PATTERN.test(param)) {
+      throw invalid(
+        'El nombre del encabezado o parámetro solo usa letras, números, "-" y "_" (máximo 64).',
+      );
+    }
+    out.param_name = param;
+  }
+  const host = typeof m.allowed_host === 'string' ? m.allowed_host.trim().toLowerCase() : '';
+  if (!WORKFLOW_ALLOWED_HOST_PATTERN.test(host)) {
+    throw invalid('El dominio permitido debe ser un nombre público como api.ejemplo.com (sin https:// ni ruta).');
+  }
+  out.allowed_host = host;
+  return { kind: 'api_key', meta: out };
 }
 
 /**
@@ -71,6 +146,7 @@ export class WorkflowSecretsService {
 
   async create(dto: CreateWorkflowSecretDto) {
     const { store_id, organization_id, user_id } = this.ctx();
+    const km = normalizeKindMeta(dto.kind ?? 'secret', dto.meta);
     try {
       return await this.prisma.workflow_secrets.create({
         data: {
@@ -79,6 +155,8 @@ export class WorkflowSecretsService {
           name: dto.name,
           value_enc: this.encryption.encrypt(dto.value),
           description: dto.description?.trim() || null,
+          kind: km.kind,
+          meta: (km.meta ?? undefined) as never,
           created_by_user_id: user_id,
         },
         select: PUBLIC_SELECT,
@@ -93,8 +171,17 @@ export class WorkflowSecretsService {
 
   async replace(id: number, dto: UpdateWorkflowSecretDto) {
     const { store_id } = this.ctx();
-    await this.require(id, store_id);
+    const current = await this.require(id, store_id);
     const data: Record<string, unknown> = {};
+    if (dto.kind !== undefined || dto.meta !== undefined) {
+      const kind = dto.kind ?? current.kind;
+      const km = normalizeKindMeta(
+        kind,
+        dto.meta !== undefined ? dto.meta : kind === current.kind ? current.meta : undefined,
+      );
+      data.kind = km.kind;
+      data.meta = km.meta ?? Prisma.DbNull;
+    }
     if (dto.value !== undefined) data.value_enc = this.encryption.encrypt(dto.value);
     if (dto.description !== undefined) data.description = dto.description.trim() || null;
     const res = await this.prisma.workflow_secrets.updateMany({
@@ -133,7 +220,9 @@ export class WorkflowSecretsService {
     const out = new Map<string, string>();
     if (names.length === 0) return out;
     const rows = await this.prisma.workflow_secrets.findMany({
-      where: { store_id: storeId, name: { in: [...names] } },
+      // QUI-1225 (F4): an API key is never a `{{secrets.NAME}}` value: it only
+      // travels through the `credential` input, toward its allowed host.
+      where: { store_id: storeId, name: { in: [...names] }, kind: 'secret' },
       select: { id: true, name: true, value_enc: true },
     });
     for (const r of rows as { id: number; name: string; value_enc: string }[]) {
@@ -148,13 +237,44 @@ export class WorkflowSecretsService {
     return out;
   }
 
+  /**
+   * One credential by name for the engine: decrypted value plus kind and meta.
+   * Stamps `last_used_at` like {@link resolveMany}; null when it does not exist.
+   */
+  async resolveCredential(
+    storeId: number,
+    name: string,
+  ): Promise<ResolvedCredential | null> {
+    const row = (await this.prisma.workflow_secrets.findFirst({
+      where: { store_id: storeId, name },
+      select: { id: true, name: true, kind: true, meta: true, value_enc: true },
+    })) as {
+      id: number;
+      name: string;
+      kind: string;
+      meta: unknown;
+      value_enc: string;
+    } | null;
+    if (!row) return null;
+    await this.prisma.workflow_secrets.updateMany({
+      where: { store_id: storeId, id: row.id },
+      data: { last_used_at: new Date() },
+    });
+    return {
+      name: row.name,
+      kind: row.kind === 'api_key' ? 'api_key' : 'secret',
+      meta: row.kind === 'api_key' ? (row.meta as WorkflowApiKeyMeta | null) : null,
+      value: this.encryption.decrypt(row.value_enc),
+    };
+  }
+
   private async require(id: number, storeId: number) {
     const row = await this.prisma.workflow_secrets.findFirst({
       where: { id, store_id: storeId },
-      select: { id: true, name: true },
+      select: { id: true, name: true, kind: true, meta: true },
     });
     if (!row) throw new VendixHttpException(ErrorCodes.WORKFLOW_SECRET_NOT_FOUND);
-    return row as { id: number; name: string };
+    return row as { id: number; name: string; kind: string; meta: unknown };
   }
 
   private async flowsUsing(storeId: number, name: string) {

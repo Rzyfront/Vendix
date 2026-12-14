@@ -15,6 +15,7 @@ import {
 } from '../../webhooks/webhook-transport';
 import {
   SECRET_TOKEN,
+  ResolvedCredential,
   WorkflowSecretsService,
   secretNamesIn,
 } from '../../secrets/workflow-secrets.service';
@@ -35,7 +36,7 @@ export const HTTP_MAX_TIMEOUT_SECONDS = 30;
 export const HTTP_MAX_RESPONSE_BYTES = 1_048_576;
 const HTTP_MAX_HEADERS = 30;
 const HTTP_MAX_BODY_CHARS = 200_000;
-const USER_AGENT = 'Vendix-Flujos/1.0';
+export const USER_AGENT = 'Vendix-Flujos/1.0';
 
 /** Set by the transport itself or hop-by-hop: the flow may not choose them. */
 const FORBIDDEN_HEADERS = new Set([
@@ -126,7 +127,7 @@ const BLOCKED_REASONS = [
   'ambiguous numeric host',
 ];
 
-function blockedError(e: WebhookUrlError): HttpCallError {
+export function blockedError(e: WebhookUrlError): HttpCallError {
   const message = BLOCKED_REASONS.includes(e.reason)
     ? 'Destino bloqueado: dirección privada o de metadatos'
     : `Destino no permitido (${e.reason})`;
@@ -259,6 +260,7 @@ export class WorkflowHttpActions implements WorkflowActionGroup {
     let headersTemplate: string;
     let bodyTemplate: string | undefined;
     let timeoutSeconds: number;
+    let credentialName: string | undefined;
     try {
       i = actionInputs('vendix.http.request', map);
       method = must(i.enum<string>('method'), 'method');
@@ -266,6 +268,7 @@ export class WorkflowHttpActions implements WorkflowActionGroup {
       headersTemplate = i.text('headers', 20_000) ?? '';
       bodyTemplate = i.text('body', HTTP_MAX_BODY_CHARS);
       timeoutSeconds = i.int('timeout_seconds') ?? HTTP_DEFAULT_TIMEOUT_SECONDS;
+      credentialName = i.text('credential', 60);
     } catch (e) {
       if (e instanceof WorkflowActionInputError) {
         throw new HttpCallError('invalid', e.message, false);
@@ -303,6 +306,29 @@ export class WorkflowHttpActions implements WorkflowActionGroup {
     const fill = (text: string) =>
       text.replace(SECRET_TOKEN, (_m, name: string) => values.get(name) ?? '');
     const secretValues = [...values.values()];
+
+    // QUI-1225 (F4): API key credential, placed by the engine and only toward
+    // its allowed host. Its value is masked like any secret value.
+    let credential: ResolvedCredential | null = null;
+    if (credentialName) {
+      credential = await this.secrets.resolveCredential(storeId, credentialName);
+      if (!credential || credential.kind !== 'api_key' || !credential.meta) {
+        throw new HttpCallError(
+          'secret',
+          credential
+            ? `La credencial "${credentialName}" no es una API key. Créala como API key en Integraciones → Secretos.`
+            : `La credencial "${credentialName}" no existe en la tienda. Créala en Integraciones → Secretos.`,
+          false,
+        );
+      }
+      secretValues.push(credential.value);
+      // As a query parameter it travels URL-encoded: mask that form too.
+      const encoded = encodeURIComponent(credential.value);
+      if (encoded !== credential.value) secretValues.push(encoded);
+      if (CONTROL_CHARS.test(credential.value)) {
+        throw new HttpCallError('invalid', 'La API key contiene caracteres de control.', false);
+      }
+    }
 
     const url = fill(urlTemplate);
     const headers: Record<string, string> = {
@@ -343,6 +369,32 @@ export class WorkflowHttpActions implements WorkflowActionGroup {
       if (e instanceof WebhookUrlError) throw blockedError(e);
       throw new HttpCallError('network', 'No se pudo resolver el destino.', true);
     }
+    if (credential?.meta) {
+      // The transport never follows redirects, so the final host is this one.
+      const allowed = credential.meta.allowed_host.toLowerCase();
+      const host = target.hostname.toLowerCase();
+      if (host !== allowed && !host.endsWith(`.${allowed}`)) {
+        throw new HttpCallError(
+          'blocked',
+          `La credencial "${credential.name}" solo se puede enviar a ${allowed}.`,
+          false,
+        );
+      }
+      const { placement, param_name } = credential.meta;
+      if (placement === 'bearer') {
+        for (const h of Object.keys(headers)) {
+          if (h.toLowerCase() === 'authorization') delete headers[h];
+        }
+        headers.Authorization = `Bearer ${credential.value}`;
+      } else if (placement === 'header' && param_name) {
+        for (const h of Object.keys(headers)) {
+          if (h.toLowerCase() === param_name.toLowerCase()) delete headers[h];
+        }
+        headers[param_name] = credential.value;
+      } else if (placement === 'query' && param_name) {
+        target.searchParams.set(param_name, credential.value);
+      }
+    }
 
     // P7.1: one count per real outbound call (the editor's test counts too).
     if (this.limits) {
@@ -351,8 +403,8 @@ export class WorkflowHttpActions implements WorkflowActionGroup {
     }
     // P7.2: a call that uses secrets leaves a trail (names only, never values
     // or the URL); when it cannot be written the call is not made.
-    if (this.audit && names.size > 0) {
-      const used = [...names];
+    if (this.audit && (names.size > 0 || credential)) {
+      const used = [...names, ...(credential ? [credential.name] : [])];
       await this.audit.recordNow({
         action: 'secret.used',
         target_type: 'secret',

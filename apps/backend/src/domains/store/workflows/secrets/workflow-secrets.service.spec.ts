@@ -109,6 +109,22 @@ describe('WorkflowSecretsService', () => {
     expect(db.table('workflow_secrets')).toHaveLength(1);
   });
 
+  it('QUI-1225 · una API key nunca se resuelve como {{secrets.X}} (solo por el campo Credencial)', async () => {
+    await as(1, () => secrets.create({ name: 'S', value: 'vs' }));
+    await as(1, () =>
+      secrets.create({
+        name: 'K',
+        value: 'vk',
+        kind: 'api_key',
+        meta: { placement: 'bearer', allowed_host: 'api.alegra.com' },
+      } as never),
+    );
+    const got = await as(1, () => secrets.resolveMany(1, ['S', 'K']));
+    expect([...got.entries()]).toEqual([['S', 'vs']]);
+    const key = await as(1, () => secrets.resolveCredential(1, 'K'));
+    expect(key).toMatchObject({ kind: 'api_key', value: 'vk', meta: { allowed_host: 'api.alegra.com' } });
+  });
+
   it('resolveMany descifra solo los pedidos de esa tienda y marca last_used_at', async () => {
     await as(1, () => secrets.create({ name: 'A', value: 'va' }));
     await as(1, () => secrets.create({ name: 'B', value: 'vb' }));
@@ -119,5 +135,97 @@ describe('WorkflowSecretsService', () => {
     expect(rows.find((r) => r.store_id === 1 && r.name === 'A')!.last_used_at).toBeInstanceOf(Date);
     expect(rows.find((r) => r.store_id === 1 && r.name === 'B')!.last_used_at ?? null).toBeNull();
     expect(rows.find((r) => r.store_id === 2)!.last_used_at ?? null).toBeNull();
+  });
+
+  describe('kind y meta (api_key)', () => {
+    const meta = { placement: 'header', param_name: 'X-Api-Key', allowed_host: ' API.Ejemplo.com ' };
+
+    it('crea una api_key con meta normalizada y nunca devuelve el valor ni value_enc', async () => {
+      const created = await as(1, () =>
+        secrets.create({ name: 'CRM_KEY', value: 'key_123456', kind: 'api_key', meta }),
+      );
+      expect(created).toMatchObject({
+        name: 'CRM_KEY',
+        kind: 'api_key',
+        meta: { placement: 'header', param_name: 'X-Api-Key', allowed_host: 'api.ejemplo.com' },
+      });
+      expect(JSON.stringify(created)).not.toMatch(/key_123456|value_enc|enc\(/);
+      const list = await as(1, () => secrets.list());
+      expect(list[0]).toMatchObject({ kind: 'api_key' });
+      expect(JSON.stringify(list)).not.toMatch(/key_123456|value_enc|enc\(/);
+    });
+
+    it('por defecto es secret sin meta', async () => {
+      const created = await as(1, () => secrets.create({ name: 'S', value: 'x' }));
+      expect(created).toMatchObject({ kind: 'secret' });
+      expect(created.meta ?? null).toBeNull();
+    });
+
+    it.each([
+      ['sin meta', undefined],
+      ['placement inválido', { placement: 'cookie', allowed_host: 'api.ejemplo.com' }],
+      ['header sin param_name', { placement: 'header', allowed_host: 'api.ejemplo.com' }],
+      ['param_name inválido', { placement: 'query', param_name: 'a b', allowed_host: 'api.ejemplo.com' }],
+      ['host con esquema', { placement: 'bearer', allowed_host: 'https://api.ejemplo.com' }],
+      ['host con ruta', { placement: 'bearer', allowed_host: 'api.ejemplo.com/v1' }],
+      ['host sin punto', { placement: 'bearer', allowed_host: 'localhost' }],
+      ['bearer con param_name', { placement: 'bearer', param_name: 'X', allowed_host: 'api.ejemplo.com' }],
+    ])('rechaza una api_key %s', async (_label, bad) => {
+      await expect(
+        as(1, () => secrets.create({ name: 'K', value: 'x', kind: 'api_key', meta: bad as never })),
+      ).rejects.toMatchObject({ status: 400 });
+      expect(db.table('workflow_secrets')).toHaveLength(0);
+    });
+
+    it('rechaza meta en un secret y un kind desconocido', async () => {
+      await expect(
+        as(1, () => secrets.create({ name: 'K', value: 'x', meta })),
+      ).rejects.toMatchObject({ status: 400 });
+      await expect(
+        as(1, () => secrets.create({ name: 'K', value: 'x', kind: 'otro' })),
+      ).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('al editar cambia kind/meta sin pedir el valor; pasar a api_key exige meta', async () => {
+      const s = await as(1, () => secrets.create({ name: 'K', value: 'v1' }));
+      await expect(
+        as(1, () => secrets.replace(s.id, { kind: 'api_key' })),
+      ).rejects.toMatchObject({ status: 400 });
+      const upd = await as(1, () =>
+        secrets.replace(s.id, {
+          kind: 'api_key',
+          meta: { placement: 'bearer', allowed_host: 'api.ejemplo.com' },
+        }),
+      );
+      expect(upd).toMatchObject({ kind: 'api_key', meta: { placement: 'bearer' } });
+      expect(db.table('workflow_secrets')[0].value_enc).toBe(encryption.encrypt('v1'));
+      const again = await as(1, () => secrets.replace(s.id, { description: 'solo texto' }));
+      expect(again).toMatchObject({ kind: 'api_key', description: 'solo texto' });
+    });
+
+    it('resolveCredential descifra, trae kind y meta, marca last_used_at y respeta la tienda', async () => {
+      await as(1, () =>
+        secrets.create({
+          name: 'K',
+          value: 'key_abc',
+          kind: 'api_key',
+          meta: { placement: 'query', param_name: 'api_key', allowed_host: 'api.ejemplo.com' },
+        }),
+      );
+      await as(1, () => secrets.create({ name: 'S', value: 'plain' }));
+      const k = await as(1, () => secrets.resolveCredential(1, 'K'));
+      expect(k).toEqual({
+        name: 'K',
+        kind: 'api_key',
+        value: 'key_abc',
+        meta: { placement: 'query', param_name: 'api_key', allowed_host: 'api.ejemplo.com' },
+      });
+      expect(db.table('workflow_secrets').find((r) => r.name === 'K')!.last_used_at).toBeInstanceOf(Date);
+      expect(await as(1, () => secrets.resolveCredential(1, 'S'))).toMatchObject({
+        kind: 'secret',
+        meta: null,
+      });
+      expect(await as(2, () => secrets.resolveCredential(2, 'K'))).toBeNull();
+    });
   });
 });

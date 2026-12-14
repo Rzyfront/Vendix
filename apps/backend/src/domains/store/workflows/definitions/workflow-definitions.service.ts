@@ -850,8 +850,9 @@ export class WorkflowDefinitionsService {
     });
     const withMembers = new Set<number>(members.map((m: any) => m.work_group_id));
     // P3.2: `{{secrets.NAME}}` must name a secret of this store (names only).
+    // QUI-1225 (F4): API keys go only through the `credential` input.
     const secrets = await db.workflow_secrets.findMany({
-      where: { store_id: storeId },
+      where: { store_id: storeId, kind: 'secret' },
       select: { name: true },
     });
     // P3.6: custom collections of the store (archived ones no longer validate).

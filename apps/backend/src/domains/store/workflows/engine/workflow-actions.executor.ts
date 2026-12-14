@@ -35,6 +35,9 @@ import { WorkflowConnectorsActions } from './actions/connectors.actions';
 import { WorkflowDocumentSignActions } from './actions/documents-sign.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
 import { WorkflowSalesActions } from './actions/sales.actions';
+import { WorkflowRecordsActions } from './actions/records.actions';
+import { WorkflowCrmActions } from './actions/crm.actions';
+import { WorkflowWebhookSendActions } from './actions/webhook-send.actions';
 
 export interface ActionOutboxRow {
   id: number;
@@ -97,6 +100,9 @@ export class WorkflowActionsExecutor {
     documentSign: WorkflowDocumentSignActions,
     documents: WorkflowDocumentsActions,
     sales: WorkflowSalesActions,
+    records: WorkflowRecordsActions,
+    crm: WorkflowCrmActions,
+    webhookSend: WorkflowWebhookSendActions,
   ) {
     this.handlers = {
       ...people.handlers,
@@ -107,6 +113,9 @@ export class WorkflowActionsExecutor {
       ...documentSign.handlers,
       ...documents.handlers,
       ...sales.handlers,
+      ...records.handlers,
+      ...crm.handlers,
+      ...webhookSend.handlers,
     };
   }
 

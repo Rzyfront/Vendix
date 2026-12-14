@@ -255,7 +255,7 @@ describe('WorkflowConnectorsService.test', () => {
     expect(await inStore(1, () => ok.service.test('dian'))).toMatchObject({ ok: true });
   });
 
-  it.each(['http', 'inbound_webhook', 'email_in'])('%s is tested from its flow (422)', async (key) => {
+  it.each(['http', 'outbound_webhook', 'inbound_webhook', 'email_in'])('%s is tested from its flow (422)', async (key) => {
     const k = build();
     await expect(inStore(1, () => k.service.test(key))).rejects.toMatchObject({
       status: 422,
