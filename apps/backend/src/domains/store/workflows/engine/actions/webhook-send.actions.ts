@@ -48,6 +48,9 @@ const USER_AGENT = 'Vendix-Webhooks/1.0';
  * Same transport and URL policy as the HTTP node; the delivery id header is
  * the outbox row, so every retry carries the same id.
  */
+/** Event name sent in X-Vendix-Event (a header: no spaces nor control characters). */
+const EVENT_NAME = /^[A-Za-z0-9_.:-]{1,100}$/;
+
 @Injectable()
 export class WorkflowWebhookSendActions implements WorkflowActionGroup {
   /** Seams for tests: the policy and the signature stay real. */
@@ -66,6 +69,11 @@ export class WorkflowWebhookSendActions implements WorkflowActionGroup {
     const urlTemplate = must(i.text('url', 2000), 'url');
     const signingName = must(i.text('signing_secret', 60), 'signing_secret');
     const event = i.text('event', 100) ?? DEFAULT_EVENT;
+    if (!EVENT_NAME.test(event)) {
+      throw new WorkflowActionInputError(
+        `El nombre del evento solo usa letras, números, ".", "_", ":" y "-" (recibido "${event.slice(0, 40)}").`,
+      );
+    }
     const bodyTemplate = i.text('body', MAX_BODY_CHARS);
     const storeId = ctx.instance.store_id;
 

@@ -50,6 +50,21 @@ export interface ResolvedCredential {
 
 const invalid = (message: string) => new BadRequestException(message);
 
+/** The new kind/meta sends the stored value somewhere else than before. */
+function redirectsKey(
+  current: { kind: string; meta: unknown },
+  next: { kind: WorkflowSecretKind; meta: WorkflowApiKeyMeta | null },
+): boolean {
+  if (current.kind !== next.kind) return true;
+  if (next.kind !== 'api_key' || !next.meta) return false;
+  const was = (current.meta ?? {}) as Partial<WorkflowApiKeyMeta>;
+  return (
+    was.placement !== next.meta.placement ||
+    (was.param_name ?? '') !== (next.meta.param_name ?? '') ||
+    was.allowed_host !== next.meta.allowed_host
+  );
+}
+
 /**
  * Validates `kind` + `meta`: `api_key` needs placement, a param name for
  * header/query and a lowercase public host; `secret` takes no meta.
@@ -179,6 +194,14 @@ export class WorkflowSecretsService {
         kind,
         dto.meta !== undefined ? dto.meta : kind === current.kind ? current.meta : undefined,
       );
+      // Changing where a stored key may go (its kind, placement or allowed
+      // domain) needs the value again: otherwise anyone who manages flows
+      // could redirect a key they never knew to another destination.
+      if (redirectsKey(current, km) && dto.value === undefined) {
+        throw invalid(
+          'Para cambiar el tipo, dónde va la clave o el dominio permitido, vuelve a escribir el valor.',
+        );
+      }
       data.kind = km.kind;
       data.meta = km.meta ?? Prisma.DbNull;
     }

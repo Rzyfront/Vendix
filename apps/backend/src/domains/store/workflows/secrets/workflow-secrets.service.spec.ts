@@ -186,21 +186,48 @@ describe('WorkflowSecretsService', () => {
       ).rejects.toMatchObject({ status: 400 });
     });
 
-    it('al editar cambia kind/meta sin pedir el valor; pasar a api_key exige meta', async () => {
+    it('al editar, pasar a api_key exige meta y el valor; la descripción sola no los pide', async () => {
       const s = await as(1, () => secrets.create({ name: 'K', value: 'v1' }));
       await expect(
         as(1, () => secrets.replace(s.id, { kind: 'api_key' })),
       ).rejects.toMatchObject({ status: 400 });
-      const upd = await as(1, () =>
-        secrets.replace(s.id, {
+      const meta = { placement: 'bearer', allowed_host: 'api.ejemplo.com' };
+      await expect(
+        as(1, () => secrets.replace(s.id, { kind: 'api_key', meta })),
+      ).rejects.toMatchObject({ status: 400 });
+      const upd = await as(1, () => secrets.replace(s.id, { kind: 'api_key', meta, value: 'v2' }));
+      expect(upd).toMatchObject({ kind: 'api_key', meta: { placement: 'bearer' } });
+      expect(db.table('workflow_secrets')[0].value_enc).toBe(encryption.encrypt('v2'));
+      const again = await as(1, () => secrets.replace(s.id, { description: 'solo texto' }));
+      expect(again).toMatchObject({ kind: 'api_key', description: 'solo texto' });
+    });
+
+    it('nadie redirige una API key sin conocer su valor (dominio, lugar o tipo)', async () => {
+      const k = await as(1, () =>
+        secrets.create({
+          name: 'K',
+          value: 'key_abc',
           kind: 'api_key',
           meta: { placement: 'bearer', allowed_host: 'api.ejemplo.com' },
         }),
       );
-      expect(upd).toMatchObject({ kind: 'api_key', meta: { placement: 'bearer' } });
-      expect(db.table('workflow_secrets')[0].value_enc).toBe(encryption.encrypt('v1'));
-      const again = await as(1, () => secrets.replace(s.id, { description: 'solo texto' }));
-      expect(again).toMatchObject({ kind: 'api_key', description: 'solo texto' });
+      for (const change of [
+        { meta: { placement: 'bearer', allowed_host: 'evil.com' } },
+        { meta: { placement: 'query', param_name: 'k', allowed_host: 'api.ejemplo.com' } },
+        { kind: 'secret' },
+      ]) {
+        await expect(as(1, () => secrets.replace(k.id, change as never))).rejects.toMatchObject({ status: 400 });
+      }
+      // Same settings again: nothing is redirected, no value needed.
+      await expect(
+        as(1, () =>
+          secrets.replace(k.id, { meta: { placement: 'bearer', allowed_host: 'API.ejemplo.com' } } as never),
+        ),
+      ).resolves.toMatchObject({ meta: { allowed_host: 'api.ejemplo.com' } });
+      const moved = await as(1, () =>
+        secrets.replace(k.id, { meta: { placement: 'bearer', allowed_host: 'api.otro.com' }, value: 'key_new' } as never),
+      );
+      expect(moved).toMatchObject({ meta: { allowed_host: 'api.otro.com' } });
     });
 
     it('resolveCredential descifra, trae kind y meta, marca last_used_at y respeta la tienda', async () => {

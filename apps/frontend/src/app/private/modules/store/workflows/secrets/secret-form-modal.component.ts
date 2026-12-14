@@ -96,7 +96,11 @@ const PLACEMENT_OPTIONS: { value: WorkflowApiKeyPlacement; label: string }[] = [
               label="Dominio permitido"
               [required]="true"
               placeholder="api.alegra.com"
-              helperText="La clave solo se envía a este dominio o sus subdominios."
+              [helperText]="
+                secret() && metaChanged(apiKeyMeta())
+                  ? 'Para cambiar dónde va la clave o su dominio, vuelve a escribir el valor.'
+                  : 'La clave solo se envía a este dominio o sus subdominios.'
+              "
               [error]="hostError()"
               [ngModel]="allowedHost()"
               (ngModelChange)="allowedHost.set($event)"
@@ -200,7 +204,7 @@ export class SecretFormModalComponent {
       : undefined;
   }
 
-  private apiKeyMeta(): WorkflowApiKeyMeta | null {
+  apiKeyMeta(): WorkflowApiKeyMeta | null {
     const placement = this.placement();
     const host = this.host();
     if (!WORKFLOW_ALLOWED_HOST_PATTERN.test(host)) return null;
@@ -210,7 +214,7 @@ export class SecretFormModalComponent {
   }
 
   /** The edited API key settings differ from the saved ones. */
-  private metaChanged(meta: WorkflowApiKeyMeta | null): boolean {
+  metaChanged(meta: WorkflowApiKeyMeta | null): boolean {
     const saved = this.secret()?.meta ?? null;
     if (!meta || !saved) return meta !== saved;
     return (
@@ -227,7 +231,8 @@ export class SecretFormModalComponent {
       if (current.kind === 'api_key') {
         const meta = this.apiKeyMeta();
         if (!meta) return false;
-        if (this.metaChanged(meta)) return true;
+        // Sending the key somewhere else asks for its value again (backend rule).
+        if (this.metaChanged(meta)) return this.value() !== '';
       }
       return this.value() !== '' || this.description().trim() !== (current.description ?? '');
     }

@@ -368,6 +368,20 @@ describe('vendix.http.request con credencial (API key)', () => {
     expect(b.sent[0].url).toContain('api_key=a+b%26c%3Dd');
   });
 
+  it('query: las dos formas codificadas de la clave quedan enmascaradas', async () => {
+    const b = build({
+      credentials: { CRM_KEY: { kind: 'api_key', value: 'a b!c', meta: { placement: 'query', param_name: 'k', allowed_host: 'api.example.com' } } },
+    });
+    const out = await b.actions.perform(1, { method: 'GET', url: PUBLIC_URL, credential: 'CRM_KEY' });
+    expect(out.secretValues).toEqual(expect.arrayContaining(['a b!c', 'a%20b!c', 'a+b%21c']));
+  });
+
+  it('header: un encabezado reservado (Host) se rechaza sin llamar', async () => {
+    const b = build({ credentials: cred({ placement: 'header', param_name: 'Host', allowed_host: 'example.com' }) });
+    await expect(call(b, withCred({ url: 'https://api.example.com/v1' }))).rejects.toThrow('encabezado reservado');
+    expect(b.sent).toHaveLength(0);
+  });
+
   it('un subdominio del dominio permitido es válido', async () => {
     const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'example.com' }) });
     await call(b, withCred({ url: 'https://eu.api.example.com/x' }));

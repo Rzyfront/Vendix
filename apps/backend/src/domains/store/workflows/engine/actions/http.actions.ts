@@ -322,9 +322,26 @@ export class WorkflowHttpActions implements WorkflowActionGroup {
         );
       }
       secretValues.push(credential.value);
-      // As a query parameter it travels URL-encoded: mask that form too.
-      const encoded = encodeURIComponent(credential.value);
-      if (encoded !== credential.value) secretValues.push(encoded);
+      // As a query parameter it travels URL-encoded (form encoding: spaces as
+      // "+"); mask both encoded forms too.
+      for (const encoded of [
+        encodeURIComponent(credential.value),
+        new URLSearchParams({ k: credential.value }).toString().slice(2),
+      ]) {
+        if (encoded !== credential.value && !secretValues.includes(encoded)) secretValues.push(encoded);
+      }
+      const param = credential.meta.param_name?.toLowerCase();
+      if (
+        credential.meta.placement === 'header' &&
+        param &&
+        (FORBIDDEN_HEADERS.has(param) || param.startsWith('proxy-'))
+      ) {
+        throw new HttpCallError(
+          'invalid',
+          `La credencial "${credential.name}" usa un encabezado reservado (${credential.meta.param_name}).`,
+          false,
+        );
+      }
       if (CONTROL_CHARS.test(credential.value)) {
         throw new HttpCallError('invalid', 'La API key contiene caracteres de control.', false);
       }

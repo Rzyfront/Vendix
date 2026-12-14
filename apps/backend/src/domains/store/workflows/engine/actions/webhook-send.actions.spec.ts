@@ -101,6 +101,12 @@ describe('vendix.webhook.send', () => {
     },
   );
 
+  it('un nombre de evento con espacios o saltos de línea se rechaza sin enviar', async () => {
+    const b = build();
+    await expect(run(b, { event: 'venta\r\nX-Otro: 1' })).rejects.toBeInstanceOf(WorkflowActionInputError);
+    expect(b.sent).toHaveLength(0);
+  });
+
   it('un secreto de firma que no existe se rechaza sin enviar', async () => {
     const b = build({});
     const p = run(b, {});
