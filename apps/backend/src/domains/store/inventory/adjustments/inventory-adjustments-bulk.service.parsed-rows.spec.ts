@@ -179,6 +179,18 @@ describe('InventoryAdjustmentsBulkService.applyParsedRows', () => {
     expect(mockAdjustments.createAdjustmentInTransaction).not.toHaveBeenCalled();
   });
 
+  it('sin session_id (vacío o en blanco) se rechaza y no escribe: nunca cae en la rama por lotes', async () => {
+    cafe();
+    const rows = [{ __row_number: 14, sku: 'CAFE', quantity_after: 10 }];
+    for (const session of ['', '   ']) {
+      await expect(
+        service.applyParsedRows(rows, dto, session, { emit_accounting: false }),
+      ).rejects.toThrow('applyParsedRows requires a session_id');
+    }
+    expect(mockAdjustments.batchCreateAndCompleteSettled).not.toHaveBeenCalled();
+    expect(mockAdjustments.createAdjustmentInTransaction).not.toHaveBeenCalled();
+  });
+
   it('por defecto anuncia el ajuste a contabilidad tras el commit (igual que la vía vieja)', async () => {
     cafe();
     await service.applyParsedRows(

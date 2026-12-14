@@ -31,6 +31,7 @@ import {
   propagateRevertBlocks,
 } from '../revert/posterior-activity.probe';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { EntryFailuresController } from '../../accounting/auto-entries/entry-failures.controller';
 import {
   INVENTORY_APPROVAL_DECISION,
   INVENTORY_REVERT_MESSAGE_KEYS,
@@ -529,6 +530,34 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
     });
   });
 
+  it('worker killed between emit and mark: the resumed run re-emits the IDENTICAL event (same source_type + source_id, one entry)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `SKU-${uid()}`;
+      await w.product({ sku, cost_price: 10 });
+      const { items } = await w.load('initial_stock', [{ sku, quantity: 12, unit_cost: 15 }]);
+      const snapshot = {
+        store_id: w.store.store_id,
+        organization_id: w.store.organization_id,
+        user_id: w.store.user_id,
+      };
+      await w.as(() => w.target.afterCommit(w.run.public_id, snapshot));
+      // The process died after `emit` and before the `pending` mark committed.
+      await h.tx.$executeRaw(
+        Prisma.sql`UPDATE import_run_effects SET ref_status = 'emit_pending' WHERE item_id = ${items[0].id} AND kind = 'accounting_entry'`,
+      );
+      await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 1 });
+      const adjusted = (w.emitter.emit as jest.Mock).mock.calls.filter((c) => c[0] === 'inventory.adjusted');
+      expect(adjusted).toHaveLength(2);
+      // Byte-identical payload: the listener books `source_type = inventory.adjusted`
+      // with `source_id = adjustment_id`, and auto-entry dedups on that pair.
+      expect(adjusted[1][1]).toEqual(adjusted[0][1]);
+      expect(adjusted[1][1]).toEqual(expect.objectContaining({ adjustment_id: items[0].entity_id, cost_amount: 180 }));
+      // A third resume emits nothing more.
+      await expect(w.as(() => w.target.afterCommit(w.run.public_id, snapshot))).resolves.toEqual({ emitted: 0 });
+    });
+  });
+
   it('D17 «sin asiento»: the effect is skipped_by_decision and nothing is emitted', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);
@@ -575,6 +604,29 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const { results } = await w.load('stock_count', [{ sku, quantity: 4 }]);
       const entry = (results[0].effects ?? []).find((e) => e.kind === 'accounting_entry');
       expect(entry?.ref_status).toBe('emit_pending');
+    });
+  });
+
+  it('preview of two adjustments of the same SKU: the second sees the stock the first leaves (5, -3, -3 → the second is rejected)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `SKU-${uid()}`;
+      const productId = await w.product({ sku });
+      await w.stock(productId, 5, 10);
+      const staging = [2, 3].map((n): ImportStagingRow => ({
+        id: n, table_id: String(w.run.table_id), row_ref: `1:s1:${n}`, row_number: n,
+        data: { sku, quantity: -3 }, action: 'create', status: 'valid', issues: [],
+      }));
+      const validation = await w.as(() => w.target.validateRows(staging, { movement: 'stock_adjustment' } as never));
+      expect(validation.map((v) => v.status)).toEqual(['valid', 'error']);
+      expect(validation[1].issues).toEqual([expect.objectContaining({ code: 'negative_stock' })]);
+      // The load agrees with the preview.
+      const { results } = await w.load('stock_adjustment', [{ sku, quantity: -3 }, { sku, quantity: -3 }]);
+      expect(results.map((r) => [r.status, r.error?.code])).toEqual([
+        ['created', undefined],
+        ['error', 'negative_stock'],
+      ]);
+      expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(2);
     });
   });
 
@@ -656,10 +708,12 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         Prisma.sql`SELECT source_module FROM inventory_movements WHERE product_id = ${productId} ORDER BY id DESC LIMIT 1`,
       );
       expect(movement.source_module).toBe(importRevertSourceModule(revertId));
-      const kardex = await w.one<{ unit_cost: string; total_cost: string }>(
-        Prisma.sql`SELECT unit_cost::text, total_cost::text FROM inventory_transactions
+      const kardex = await w.one<{ unit_cost: string; total_cost: string; notes: string | null }>(
+        Prisma.sql`SELECT unit_cost::text, total_cost::text, notes FROM inventory_transactions
           WHERE product_id = ${productId} ORDER BY id DESC LIMIT 1`,
       );
+      // What the person sees in the kardex row of the compensation.
+      expect(kardex.notes).toContain('Reversión de importación #1');
       expect(num(kardex.unit_cost)).toBe(15);
       expect(num(kardex.total_cost)).toBe(180);
       const valuation = await w.one<{ unit_cost: string; total_value: string; quantity_on_hand: string }>(
@@ -793,6 +847,46 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       );
       expect(num(kardex.unit_cost)).toBe(15);
       expect(num(kardex.total_cost)).toBe(150);
+      // FIFO would value the compensation with the old layer first (4×8 + 6×15
+      // = 12.2): the snapshot carries the cost of the load instead.
+      const valuation = await w.one<{ unit_cost: string; total_value: string; quantity_on_hand: string }>(
+        Prisma.sql`SELECT unit_cost::text, total_value::text, quantity_on_hand::text FROM inventory_valuation_snapshots
+          WHERE product_id = ${productId} ORDER BY id DESC LIMIT 1`,
+      );
+      expect(num(valuation.unit_cost)).toBe(15);
+      expect(num(valuation.quantity_on_hand)).toBe(0);
+      expect(num(valuation.total_value)).toBe(0);
+    });
+  });
+
+  it('FIFO with stock left after the undo: the compensation snapshot = load unit cost and total_value = on hand × restored cost_per_unit', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h, { method: 'fifo' });
+      const sku = `SKU-${uid()}`;
+      const productId = await w.product({ sku, cost_price: 10 });
+      await w.stock(productId, 10, 10);
+      const cheap = await w.layer(productId, 5, 8, 72);
+      const dear = await w.layer(productId, 5, 12, 24);
+      const { items } = await w.load('stock_adjustment', [{ sku, quantity: -4, adjustment_type: 'damage' }]);
+      const entry = (await effectsOf(w, items[0].id)).find((e) => e.kind === 'accounting_entry');
+      // FIFO consumed 4 of the cheap layer: the load cost is 4×8 = 32.
+      expect(Math.abs(num(entry?.amount))).toBe(32);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_effects SET ref_status = 'pending' WHERE item_id = ${items[0].id} AND kind = 'accounting_entry'`);
+      const [outcome] = await w.revert(items);
+      expect(outcome.status).toBe('reverted');
+      const layers = await layersOf(w, productId);
+      expect(layers.find((l) => l.id === cheap)?.quantity_remaining).toBe(5);
+      expect(layers.find((l) => l.id === dear)?.quantity_remaining).toBe(5);
+      const level = await stockOf(w, productId);
+      expect(num(level.quantity_on_hand)).toBe(10);
+      const valuation = await w.one<{ unit_cost: string; total_value: string; quantity_on_hand: string }>(
+        Prisma.sql`SELECT unit_cost::text, total_value::text, quantity_on_hand::text FROM inventory_valuation_snapshots
+          WHERE product_id = ${productId} ORDER BY id DESC LIMIT 1`,
+      );
+      expect(num(valuation.quantity_on_hand)).toBe(10);
+      expect(num(valuation.unit_cost)).toBe(8);
+      expect(num(valuation.total_value)).toBe(10 * num(level.cost_per_unit));
+      expect(num(valuation.total_value)).toBeGreaterThan(0);
     });
   });
 
@@ -885,10 +979,23 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
       const row = await w.one<{ resolved_at: Date | null; resolved_by: unknown }>(
         Prisma.sql`SELECT resolved_at, event_payload->'resolved_by' AS resolved_by FROM accounting_entry_failures WHERE id = ${failure}`,
       );
-      // `entry-failures.controller.ts` refuses to retry a resolved row.
       expect(row.resolved_at).not.toBeNull();
       expect(row.resolved_by).toEqual({ kind: 'import_revert', revert_public_id: revertId });
       expect(w.reversal.revert).not.toHaveBeenCalled();
+      // «Reintentar» on that row (the real controller over the stored row):
+      // nothing is enqueued, so no 1435/3105 entry over compensated stock.
+      const failureService = {
+        findOneForCurrentTenant: jest.fn(async (id: number) =>
+          w.one(Prisma.sql`SELECT id, resolved_at FROM accounting_entry_failures WHERE id = ${id}`),
+        ),
+        enqueueRetry: jest.fn(),
+      };
+      const responses = { success: jest.fn((data: unknown, message: string) => ({ data, message })) };
+      const controller = new EntryFailuresController(failureService as never, responses as never);
+      await expect(controller.retry(failure)).resolves.toEqual(
+        expect.objectContaining({ message: 'Auto-entry failure already resolved' }),
+      );
+      expect(failureService.enqueueRetry).not.toHaveBeenCalled();
     });
   });
 
@@ -1108,6 +1215,49 @@ describeTwoStores('InventoryAdjustmentsImportTarget · Postgres (two stores)', (
         // The approval is used once: the same row again finds no free approval.
         const third = await w.load('stock_count', [{ sku, quantity: 11 }]);
         expect(third.results[0].status).toBe('error');
+      });
+    });
+
+    it('two adjustments of the same SKU and location: each request is built over the stock the previous row leaves, and both apply once approved', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        await governed(w);
+        const sku = `SKU-${uid()}`;
+        const productId = await w.product({ sku });
+        await w.stock(productId, 10, 10);
+        const rows = [stagingRow(w, { sku, quantity: -3 }, 2), stagingRow(w, { sku, quantity: -3 }, 3)];
+        const request = jest.spyOn(w.adjustments, 'requestAdjustmentApprovals');
+        await ask(w, rows, 'stock_adjustment');
+        expect(request).toHaveBeenCalledWith(
+          [
+            expect.objectContaining({ product_id: productId, quantity_after: 7 }),
+            expect.objectContaining({ product_id: productId, quantity_after: 4 }),
+          ],
+          { retry_by_requester: true },
+        );
+        const gates = await gatesOf(w, productId);
+        expect(gates).toHaveLength(2);
+        for (const gate of gates) await decide(w, gate.id, 'approved');
+        const { results } = await w.load('stock_adjustment', [{ sku, quantity: -3 }, { sku, quantity: -3 }]);
+        expect(results.map((r) => r.status)).toEqual(['created', 'created']);
+        expect(num((await stockOf(w, productId)).quantity_on_hand)).toBe(4);
+      });
+    });
+
+    it('a store without flows reads the governance once per page and no per-row gate', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const gateInput = jest.spyOn(w.adjustments, 'adjustmentGateInput');
+        const skus = [`SKU-${uid()}`, `SKU-${uid()}`];
+        for (const sku of skus) {
+          const id = await w.product({ sku });
+          await w.stock(id, 5, 10);
+        }
+        const { results } = await w.load('stock_count', skus.map((sku) => ({ sku, quantity: 8 })));
+        expect(results.map((r) => r.status)).toEqual(['created', 'created']);
+        // The writer receives `approval: free` and never asks; the adapter
+        // asked `operationIsGoverned` once for the page and no row gate.
+        expect(gateInput).not.toHaveBeenCalled();
       });
     });
 

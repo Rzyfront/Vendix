@@ -383,6 +383,15 @@ export class InventoryAdjustmentsBulkService {
    * `options.emit_accounting` (por defecto `true`, igual que la vía vieja):
    * con `false` no se anuncia `inventory.adjusted` tras el commit, es decir,
    * el ajuste queda sin asiento (D17, «Tus saldos ya incluyen el inventario»).
+   *
+   * `session_id` es obligatorio y no vacío: sin él `processRows` caería en la
+   * rama por lotes, que ignora `emit_accounting` y no devuelve `adjustment_id`.
+   *
+   * No marca `source_module`: el adaptador del Importador universal
+   * (`inventory-adjustments.import-target.ts`) llama directo a
+   * `createAdjustmentInTransaction` con la marca `imports:<run>` dentro de la
+   * transacción del runner. Quien use este método para una carga deshacible
+   * debe saber que la sonda de actividad posterior verá su stock como ajeno.
    */
   async applyParsedRows(
     rows: Record<string, unknown>[],
@@ -391,6 +400,9 @@ export class InventoryAdjustmentsBulkService {
     options: { emit_accounting?: boolean } = {},
   ): Promise<BulkAdjustmentUploadResultDto> {
     const store_id = this.requireStoreId();
+    if (typeof session_id !== 'string' || session_id.trim() === '') {
+      throw new BadRequestException('applyParsedRows requires a session_id');
+    }
     if (rows.length === 0) {
       return {
         success: true,

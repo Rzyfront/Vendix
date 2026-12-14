@@ -142,6 +142,8 @@ const OUTBOUND_ONLY_TYPES: ReadonlySet<string> = new Set([
  * «Sí: cargar stock y cartera sin asiento» → the stock is written with no
  * entry and its `accounting_entry` effect stays `skipped_by_decision`.
  */
+// u3-12 (owner of the D17 card) must store exactly this `value`, importing
+// this constant: `imports-contract.ts` only declares the `kind`.
 export const INVENTORY_NO_ENTRY_DECISION = {
   kind: 'opening_includes_subledgers',
   value: 'yes',
@@ -392,6 +394,11 @@ function chosenValue(chosen: unknown): string | null {
 }
 
 /** Lower-case, trimmed, accent-free key used to match locations by name or code. */
+/** Key of one stock position: (product, variant, location). */
+function stockKey(product: ProductRef, locationId: number): string {
+  return `${product.product_id}:${product.variant_id ?? 'base'}:${locationId}`;
+}
+
 function looseKey(value: string): string {
   return value
     .normalize('NFD')
@@ -650,6 +657,26 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
   }
 
   /**
+   * Stock a row of the preview sees: what the previous rows of the file left
+   * for the same (product, variant, location), else the stored stock. The
+   * load reads it inside its transaction after writing those rows, so both
+   * agree (two `-3` over 5 → the second one is rejected in the preview too).
+   */
+  private async runningStock(
+    running: Map<string, number>,
+    db: Pick<Db, '$queryRaw'>,
+    organizationId: number,
+    product: ProductRef,
+    locationId: number,
+  ): Promise<number> {
+    const key = stockKey(product, locationId);
+    const known = running.get(key);
+    if (known !== undefined) return known;
+    const stock = await this.stockOf(db, organizationId, product.product_id, product.variant_id, locationId);
+    return stock?.quantity_on_hand ?? 0;
+  }
+
+  /**
    * The ONE builder of the adjustment of a row. The approval request and the
    * write use the same DTO, so the request found at write time is the one
    * approved (§5.3.2). `initial_stock` over existing stock becomes a
@@ -767,6 +794,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       parsedRows.flatMap((p) => (p.parsed ? [p.parsed.sku] : [])),
     );
     const seen = new Map<string, number>();
+    const running = new Map<string, number>();
     const out: ImportRowValidation[] = [];
     for (const { row, parsed, issues } of [...parsedRows].sort(
       (a, b) => a.row.row_number - b.row.row_number,
@@ -807,8 +835,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         seen.set(key, row.row_number);
       }
       result.existing_id = product.product_id;
-      const stock = await this.stockOf(db, organizationId, product.product_id, product.variant_id, loc.id);
-      const plan = this.plan(parsed, movement, product, loc.id, stock?.quantity_on_hand ?? 0);
+      const current = await this.runningStock(running, db, organizationId, product, loc.id);
+      const plan = this.plan(parsed, movement, product, loc.id, current);
+      if ('dto' in plan) running.set(stockKey(product, loc.id), Number(plan.dto.quantity_after));
       if ('error' in plan) {
         result.issues.push(issue('quantity', 'negative_stock', plan.error));
       } else if ('skip' in plan) {
@@ -863,7 +892,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     dto: CreateAdjustmentDto,
     db: Db,
     storeId: number,
+    governedStore = true,
   ): Promise<ApprovalState> {
+    if (!governedStore) return { state: 'free' };
     const input = await this.gateInputOf(dto, db);
     if (!input) return { state: 'free' };
     const request = { method: GATE_RETRY_BY_REQUESTER, args: [dto] };
@@ -903,6 +934,19 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     return { state: 'missing' };
   }
 
+  /**
+   * Whether ANY flow governs inventory adjustments in the context store. The
+   * gate is per store, so a page asks it once and skips every per-row gate
+   * read when nothing governs (no second-connection reads inside the page
+   * transaction, §13.4 P2028).
+   */
+  private storeIsGoverned(): Promise<boolean> {
+    return operationIsGoverned(
+      this.prisma as unknown as Parameters<typeof operationIsGoverned>[0],
+      'inventory_adjustment.create',
+    );
+  }
+
   /** The DTO of every row that would write, as the load builds it. */
   private async plannedDtos(
     stagingRows: ImportStagingRow[],
@@ -913,20 +957,29 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const organizationId = Number(RequestContextService.getOrganizationId());
     const movement = stockMovement(scope.movement);
     if (!movement) return [];
-    const parsed = stagingRows
+    // Same order as the load (row number), and the stock a row sees is the
+    // one the previous rows of the same (product, variant, location) left:
+    // the DTO requested here is byte for byte the one {@link applyPage}
+    // builds inside its transaction after writing those rows.
+    const parsed = [...stagingRows]
       .filter((r) => r.status !== 'excluded' && r.status !== 'error')
+      .sort((a, b) => a.row_number - b.row_number)
       .map((row) => this.parse(row.data, movement).parsed)
       .filter((p): p is ParsedRow => !!p);
     const catalog = await this.loadCatalog(db, storeId, parsed.map((p) => p.sku));
     const dtos: CreateAdjustmentDto[] = [];
+    const running = new Map<string, number>();
     for (const p of parsed) {
       const product = catalog.products.get(p.sku);
       if (!product || 'error' in product) continue;
       const location = this.resolveLocation(catalog, p.location, scope.decisions?.location).location;
       if (!location) continue;
-      const stock = await this.stockOf(db, organizationId, product.product_id, product.variant_id, location.id);
-      const plan = this.plan(p, movement, product, location.id, stock?.quantity_on_hand ?? 0);
-      if ('dto' in plan) dtos.push(plan.dto);
+      const current = await this.runningStock(running, db, organizationId, product, location.id);
+      const plan = this.plan(p, movement, product, location.id, current);
+      if ('dto' in plan) {
+        running.set(stockKey(product, location.id), Number(plan.dto.quantity_after));
+        dtos.push(plan.dto);
+      }
     }
     return dtos;
   }
@@ -944,6 +997,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     scope: Pick<ImportValidateScope, 'movement' | 'decisions'>,
   ): Promise<InventoryApprovalCard | null> {
     const db = this.prisma.withoutScope() as unknown as Db;
+    if (!(await this.storeIsGoverned())) return null;
     let governed = 0;
     for (const dto of await this.plannedDtos(stagingRows, scope, db)) {
       if (await this.gateInputOf(dto)) governed += 1;
@@ -977,6 +1031,15 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
    * `options.approval`. Throws {@link ImportApprovalRequiredError} while any
    * request is pending; rejected rows fail at load time with «Aprobación
    * rechazada».
+   *
+   * Integration contract (u2-05 / u3-13): the request hash includes the
+   * requester (`RequestContextService.getUserId()`, as `requestApproval`
+   * does), so the load, «Revisar aprobaciones», the reconciler and the undo
+   * must run with the user who created the run / the revert in the request
+   * context. Another user would not find the approved request and would open
+   * a new one. Likewise, if the stock of a row moves between the request and
+   * the load, its DTO changes and the row fails «requiere aprobación»
+   * (fail closed: nothing applies without its own approval).
    */
   async requestApprovals(
     stagingRows: ImportStagingRow[],
@@ -1013,11 +1076,12 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     db: Db,
     storeId: number,
   ): Promise<InventoryApprovalCounts> {
+    const empty = { required: 0, approved: 0, rejected: 0, pending: 0 };
+    if (dtos.length === 0 || !(await this.storeIsGoverned())) return empty;
     const governed: CreateAdjustmentDto[] = [];
     for (const dto of dtos) {
       if (await this.gateInputOf(dto)) governed.push(dto);
     }
-    const empty = { required: 0, approved: 0, rejected: 0, pending: 0 };
     if (governed.length === 0) return empty;
     const before: ApprovalState[] = [];
     for (const dto of governed) before.push(await this.approvalOf(dto, db, storeId));
@@ -1122,6 +1186,8 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const mark = importSourceModule(ctx.run_public_id);
     const results: InventoryApplyRowResult[] = [];
     const seen = new Map<string, number>();
+    const governedStore = await this.storeIsGoverned();
+    let savepoints = 0;
 
     for (const { row, parsed, issues } of parsedRows) {
       const rowId = BigInt(row.id);
@@ -1194,7 +1260,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
       }
       // SP21: the gate is resolved BEFORE writing and never thrown inside the
       // transaction: a governed row needs its approved request.
-      const approval = await this.approvalOf(plan.dto, tx, storeId);
+      const approval = await this.approvalOf(plan.dto, tx, storeId, governedStore);
       if (approval.state === 'rejected') {
         fail('IMPORT_APPROVAL_REJECTED', 'Aprobación rechazada');
         continue;
@@ -1213,7 +1279,11 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
         decided(INVENTORY_NO_ENTRY_DECISION.kind, tableId) !==
           INVENTORY_NO_ENTRY_DECISION.value;
 
-      await tx.$executeRawUnsafe('SAVEPOINT import_stock_row');
+      // Own name per row, prefixed with the handler key: never shadows a
+      // savepoint the runner opened around the page.
+      savepoints += 1;
+      const savepoint = `import_inventory_adjustments_row_${savepoints}`;
+      await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
       try {
         const written = await this.writeRow(tx, {
           organizationId,
@@ -1225,7 +1295,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
           mark,
           emit,
         });
-        await tx.$executeRawUnsafe('RELEASE SAVEPOINT import_stock_row');
+        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
         // §9.2: the movement REALLY applied. The writer may still degrade an
         // initial load to a count difference (`initialLoadFallback`) when
         // stock appeared between the read and the write.
@@ -1246,7 +1316,7 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
           ...(warnings.length > 0 ? { warnings } : {}),
         });
       } catch (error) {
-        await tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT import_stock_row');
+        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
         const message = rowErrorMessage(error);
         if (message === null) throw error;
         fail('write_failed', message);
@@ -1819,6 +1889,10 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     const entryRef = entryRow
       ? { ref: { ref_table: 'accounting_entries', ref_id: toId(entryRow.id) } }
       : {};
+    // `IMPORT_REVERT_BLOCK_REASONS` is closed in the frozen contract and has
+    // no «entry not revertible» reason: the closest is `changed_after_import`
+    // (the entry is no longer what the load booked); the `message_key`
+    // `entry_without_entity` tells the person the real cause.
     if (entryRow && entryRow.accounting_entity_id === null) {
       return this.blocked(item, 'changed_after_import', {
         ...entryRef,
@@ -1954,6 +2028,13 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
             WHERE "id" = ${toId(snapshot.source_id)} AND ${tenantSql(org)}`,
         );
       }
+      if (!snapshot || snapshot.source_id === null) {
+        // `recordValuationSnapshot` left no row (or no kardex link): the
+        // compensation keeps the writer's cost. Observable, not silent.
+        this.logger.warn(
+          `import undo ${ctx.revert_public_id}: no valuation snapshot for compensation #${compensationId}; kardex cost not rewritten`,
+        );
+      }
       if (snapshot) {
         const level = await this.stockOf(tx, organizationId, productId, variantId, locationId);
         const valuation = new Prisma.Decimal(level?.cost_per_unit ?? 0).equals(0)
@@ -1984,6 +2065,9 @@ export class InventoryAdjustmentsImportTarget implements ImportTargetHandler {
     // Step 4: revert the original entry in the same transaction.
     let reversalId: number | null = null;
     if (reversalInput) {
+      // No in-place retry: a P2034 here aborts the item's Serializable
+      // transaction, so the whole item is rolled back and the undo engine
+      // (u3-13) retries the ITEM (up to 3 times), never this call alone.
       const reverted = await withEntryReversalRetry(
         (attempt) => this.reversal.revert(reversalInput, { ...ctx, attempt }),
         { delays_ms: [] },
