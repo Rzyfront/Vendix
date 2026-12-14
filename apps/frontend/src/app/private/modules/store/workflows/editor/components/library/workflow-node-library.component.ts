@@ -16,11 +16,17 @@ import {
   permissionLabel,
 } from './node-library.utils';
 import { WorkflowNodeLibraryService } from './workflow-node-library.service';
+import { WorkflowEditorStore } from '../../workflow-editor.store';
+import { existingTriggerKey, triggerBlockedReason } from './trigger-library.utils';
 
 interface LibraryRow {
   item: LibraryItem;
   state: LibraryItemState;
   favorite: boolean;
+  /** QUI-1252: a trigger the flow already has (a click selects it instead of adding another). */
+  inFlow: boolean;
+  /** QUI-1252: first row of its area inside the category: the sub-header to show above it. */
+  groupHeader: string | null;
 }
 
 interface LibrarySectionView {
@@ -129,6 +135,13 @@ interface LibrarySectionView {
                 }
                 <ul class="flex flex-col gap-0.5">
                   @for (row of section.rows; track row.item.id) {
+                    @if (row.groupHeader; as header) {
+                      <li
+                        class="px-2 pb-0.5 pt-2 text-[11px] font-semibold text-text-secondary"
+                        role="presentation"
+                        [attr.data-testid]="'library-group-' + header"
+                      >{{ header }}</li>
+                    }
                     <li class="flex items-start gap-1" [attr.data-testid]="'library-item-' + row.item.id">
                       <button
                         type="button"
@@ -138,7 +151,7 @@ interface LibrarySectionView {
                         [disabled]="row.state.disabled"
                         [attr.aria-disabled]="row.state.disabled || row.state.locked || null"
                         [attr.draggable]="row.state.disabled || row.state.locked ? 'false' : 'true'"
-                        [attr.aria-label]="'Insertar ' + row.item.label + '. ' + row.item.description"
+                        [attr.aria-label]="(row.inFlow ? 'Ver ' : 'Insertar ') + row.item.label + '. ' + row.item.description"
                         [attr.data-testid]="'library-pick-' + row.item.id"
                         (click)="pick(row)"
                         (dragstart)="onDragStart($event, row)"
@@ -149,6 +162,12 @@ interface LibrarySectionView {
                         <span class="flex min-w-0 flex-col">
                           <span class="truncate text-sm font-medium text-text-primary">{{ row.item.label }}</span>
                           <span class="truncate text-xs text-text-secondary" [title]="row.item.description">{{ row.item.description }}</span>
+                          @if (row.inFlow) {
+                            <span class="flex items-center gap-1 text-[11px] font-medium text-primary" data-testid="library-in-flow">
+                              <app-icon name="check" [size]="11" />
+                              En el flujo
+                            </span>
+                          }
                           @if (row.item.permission; as permission) {
                             <span class="truncate text-[11px] text-text-secondary" [title]="permission" data-testid="library-permission">
                               Permiso: {{ permissionLabel(permission) }}
@@ -190,6 +209,8 @@ export class WorkflowNodeLibraryComponent {
   private readonly aiPlan = inject(WorkflowAiPlanService);
   private readonly paywall = inject(PlanPaywallService);
   private readonly library = inject(WorkflowNodeLibraryService);
+  /** QUI-1252: the flow being edited (absent when the library renders alone, e.g. in its own spec). */
+  private readonly editor = inject(WorkflowEditorStore, { optional: true });
 
   /** The designer picked an item (click). The canvas inserts it after the selected node. */
   readonly picked = output<LibraryItem>();
@@ -203,8 +224,13 @@ export class WorkflowNodeLibraryComponent {
    */
   readonly collapsed = signal(readPanelPref('library', !isWideScreen()));
   readonly permissionLabel = permissionLabel;
-  /** Categories start collapsed (except the ones the designer reaches most). */
-  private readonly expanded = signal<ReadonlySet<string>>(new Set([LIBRARY_FAVORITES_KEY, LIBRARY_RECENT_KEY, 'steps']));
+  /**
+   * Categories start collapsed except the ones the designer reaches most.
+   * QUI-1252: «Disparadores» starts open, so what starts the flow is in sight.
+   */
+  private readonly expanded = signal<ReadonlySet<string>>(
+    new Set([LIBRARY_FAVORITES_KEY, LIBRARY_RECENT_KEY, 'triggers', 'steps']),
+  );
 
   private readonly searching = computed(() => this.query().trim().length > 0);
 
@@ -219,6 +245,7 @@ export class WorkflowNodeLibraryComponent {
       planLocked: (feature: string) =>
         feature in PLAN_FEATURE_SWITCH && this.paywall.featureLock(feature as PlanFeature) !== null,
     };
+    const triggers = this.editor?.draft()?.triggers;
     return buildLibrarySections(this.library.library, this.query(), prefs).map((section) => ({
       key: section.key,
       label: section.label,
@@ -227,11 +254,19 @@ export class WorkflowNodeLibraryComponent {
       count: section.items.length,
       // While searching every section with matches is open.
       expanded: searching || expanded.has(section.key),
-      rows: section.items.map((item) => ({
-        item,
-        state: libraryItemState(item, access),
-        favorite: favorites.has(item.id),
-      })),
+      rows: section.items.map((item, index) => {
+        const previous = section.items[index - 1];
+        const isTrigger = item.source === 'trigger';
+        const blocked = isTrigger ? triggerBlockedReason(triggers, item.ref) : null;
+        return {
+          item,
+          state: blocked ? { disabled: true, locked: false, reason: blocked } : libraryItemState(item, access),
+          favorite: favorites.has(item.id),
+          inFlow: isTrigger && existingTriggerKey(triggers, item.ref) !== null,
+          // Favorites and recents mix categories: no sub-headers there.
+          groupHeader: !section.virtual && item.group && item.group !== previous?.group ? (item.group ?? null) : null,
+        };
+      }),
     }));
   });
 

@@ -10,6 +10,9 @@ import {
   SLOT_COLUMNS,
   STAGE_PALETTE,
   STAGE_TONE,
+  TRIGGER_GUTTER,
+  TRIGGER_NODE_H,
+  TRIGGER_NODE_W,
   clampPoint,
   computeCanvas,
   connectStages,
@@ -23,6 +26,7 @@ import {
   nodeAt,
   outcomesOf,
   positionsForNew,
+  triggerColumn,
   withSwitchBranches,
 } from './canvas.utils';
 
@@ -376,5 +380,36 @@ describe('positionsForNew', () => {
     expect(out[0]).toEqual({ x: 100, y: 80 });
     expect(out[1].x).toBeGreaterThan(100 + CANVAS_NODE_W);
     expect(out[1].y).toBe(80);
+  });
+});
+
+describe('QUI-1252 · columna de disparadores', () => {
+  it('apila los disparadores centrados en la etapa inicial con una flecha a su puerto de entrada', () => {
+    const start = { x: 32, y: 200 };
+    const column = triggerColumn(['manual', 'event:order.created'], start, 300);
+    expect(column.slots.map((s) => s.key)).toEqual(['manual', 'event:order.created']);
+    const top = column.slots[0].y;
+    const bottom = column.slots[1].y + TRIGGER_NODE_H;
+    expect((top + bottom) / 2).toBeCloseTo(start.y + CANVAS_NODE_H / 2, 0);
+    expect(column.slots[0].x + TRIGGER_NODE_W).toBeLessThan(TRIGGER_GUTTER);
+    expect(column.edges.length).toBe(2);
+    // Every arrow ends on the left edge of the start stage, which starts after the gutter.
+    for (const edge of column.edges) {
+      expect(edge.path.endsWith(`${TRIGGER_GUTTER + start.x} ${start.y + CANVAS_NODE_H / 2}`)).toBeTrue();
+    }
+  });
+
+  it('nunca sube del margen superior y agranda el tablero cuando hay muchos disparadores', () => {
+    const keys = Array.from({ length: 8 }, (_, i) => `schedule:${i}`);
+    const column = triggerColumn(keys, { x: 32, y: 32 }, 120);
+    expect(column.slots[0].y).toBeGreaterThanOrEqual(32);
+    expect(column.height).toBeGreaterThan(column.slots[7].y + TRIGGER_NODE_H);
+  });
+
+  it('sin etapa inicial muestra los nodos pero ninguna flecha', () => {
+    const column = triggerColumn(['manual'], null, 300);
+    expect(column.slots.length).toBe(1);
+    expect(column.edges).toEqual([]);
+    expect(column.height).toBe(300);
   });
 });

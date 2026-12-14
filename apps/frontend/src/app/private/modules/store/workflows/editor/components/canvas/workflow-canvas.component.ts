@@ -27,6 +27,8 @@ import { LibraryItem, SWITCH_STAGE_DESCRIPTION, SWITCH_STAGE_NAME } from '../lib
 import { WorkflowNodeLibraryComponent } from '../library/workflow-node-library.component';
 import { WorkflowNodeLibraryService } from '../library/workflow-node-library.service';
 import { StageNodeCardComponent } from '../stage-node-card.component';
+import { FlowTriggerNode, flowTriggerNodes } from '../library/trigger-library.utils';
+import { TriggerNodeCardComponent } from '../trigger-node-card.component';
 import { WORKFLOW_BOARD_STYLES } from './workflow-board.styles';
 import {
   CANVAS_NODE_H,
@@ -35,6 +37,10 @@ import {
   CanvasPoint,
   PALETTE_DRAG_TYPE,
   STAGE_PALETTE,
+  TRIGGER_GUTTER,
+  TRIGGER_NODE_H,
+  TRIGGER_NODE_W,
+  triggerColumn,
   clampPoint,
   computeCanvas,
   connectStages,
@@ -82,7 +88,14 @@ interface PendingConnection {
 @Component({
   selector: 'app-workflow-canvas',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, WorkflowNodeLibraryComponent, ConditionBuilderComponent, StageNodeCardComponent],
+  imports: [
+    ButtonComponent,
+    IconComponent,
+    WorkflowNodeLibraryComponent,
+    ConditionBuilderComponent,
+    StageNodeCardComponent,
+    TriggerNodeCardComponent,
+  ],
   styles: [WORKFLOW_BOARD_STYLES, `
     .node-host.is-dragging {
       z-index: 10;
@@ -119,7 +132,17 @@ interface PendingConnection {
         </div>
       }
 
-      @if (store.selectedStage(); as stage) {
+      @if (selectedTriggerNode(); as trigger) {
+        <div class="flex flex-wrap items-center gap-2" data-testid="canvas-trigger-selection">
+          <span class="min-w-0 truncate text-xs font-semibold text-text-primary">Disparador seleccionado: {{ trigger.entry.label }}</span>
+          @if (trigger.removable) {
+            <app-button variant="outline-danger" size="sm" (clicked)="store.removeTrigger(trigger.key)">
+              <app-icon name="trash-2" [size]="14" slot="icon" />
+              Quitar disparador
+            </app-button>
+          }
+        </div>
+      } @else if (store.selectedStage(); as stage) {
         <div class="flex flex-wrap items-center gap-2" data-testid="canvas-selection">
           <span class="min-w-0 truncate text-xs font-semibold text-text-primary">Paso seleccionado: {{ stage.name }}</span>
           @if (!stage.start) {
@@ -147,9 +170,72 @@ interface PendingConnection {
         (dragover)="onDragOver($event)"
         (drop)="onDrop($event)"
       >
+        <!-- QUI-1252: the flow's triggers, left of the stages, each with an arrow to the start stage. -->
+        <div class="relative flex" [style.width.px]="triggerGutter + model().width" [style.height.px]="boardHeight()">
+          <svg
+            class="pointer-events-none absolute left-0 top-0"
+            aria-hidden="true"
+            [attr.width]="triggerGutter + model().width"
+            [attr.height]="boardHeight()"
+          >
+            <defs>
+              <marker id="wf-trigger-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" stroke-linejoin="round" class="wf-arrow" />
+              </marker>
+              <marker id="wf-trigger-arrow-active" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                <path d="M 1 1 L 9 5 L 1 9 z" stroke-linejoin="round" class="fill-primary" />
+              </marker>
+            </defs>
+            @for (edge of triggers().edges; track edge.key) {
+              <path
+                [attr.d]="edge.path"
+                fill="none"
+                stroke-linecap="round"
+                [class]="edge.key === store.triggerSelection() ? 'stroke-primary' : 'wf-edge'"
+                [attr.stroke-width]="edge.key === store.triggerSelection() ? 2.25 : 1.75"
+                [attr.marker-end]="edge.key === store.triggerSelection() ? 'url(#wf-trigger-arrow-active)' : 'url(#wf-trigger-arrow)'"
+                [attr.data-testid]="'canvas-trigger-edge-' + edge.key"
+              />
+            }
+          </svg>
+
+          <div
+            class="relative shrink-0"
+            role="group"
+            aria-label="Disparadores del flujo"
+            data-testid="canvas-triggers"
+            [style.width.px]="triggerGutter"
+            [style.height.px]="boardHeight()"
+          >
+            @for (slot of triggers().slots; track slot.key) {
+              @if (triggerNodes().get(slot.key); as trigger) {
+                <button
+                  type="button"
+                  class="absolute rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30"
+                  [style.left.px]="slot.x"
+                  [style.top.px]="slot.y"
+                  [style.width.px]="triggerW"
+                  [style.height.px]="triggerH"
+                  [attr.aria-label]="triggerLabel(trigger)"
+                  [attr.aria-pressed]="trigger.key === store.triggerSelection()"
+                  [attr.data-testid]="'canvas-trigger-' + trigger.key"
+                  (click)="selectTrigger(trigger.key)"
+                >
+                  <app-trigger-node-card
+                    class="pointer-events-none"
+                    [label]="trigger.entry.label"
+                    [detail]="trigger.detail"
+                    [icon]="trigger.entry.icon"
+                    [selected]="trigger.key === store.triggerSelection()"
+                  />
+                </button>
+              }
+            }
+          </div>
+
         <div
           #surface
-          class="relative"
+          class="relative shrink-0"
           [style.width.px]="model().width"
           [style.height.px]="model().height"
           data-testid="canvas-surface"
@@ -213,7 +299,7 @@ interface PendingConnection {
               role="button"
               tabindex="0"
               [attr.aria-label]="nodeLabel(node)"
-              [attr.aria-pressed]="node.key === store.selectedKey()"
+              [attr.aria-pressed]="isStageSelected(node.key)"
               [attr.data-testid]="'canvas-node-' + node.key"
               (pointerdown)="onNodeDown($event, node)"
               (pointermove)="onNodeMove($event)"
@@ -227,7 +313,7 @@ interface PendingConnection {
                 [type]="node.type"
                 [start]="!!node.start"
                 [unreachable]="!!node.unreachable"
-                [selected]="node.key === store.selectedKey()"
+                [selected]="isStageSelected(node.key)"
               />
               <span class="port-in pointer-events-none" aria-hidden="true"></span>
               @if (hasOutput(node)) {
@@ -273,6 +359,7 @@ interface PendingConnection {
             </div>
           }
         </div>
+        </div>
       </div>
 
       @if (edgeDetail(); as detail) {
@@ -300,6 +387,9 @@ interface PendingConnection {
       }
 
       <ul class="sr-only" aria-label="Pasos y conexiones del flujo en texto">
+        @for (trigger of triggerList(); track trigger.key) {
+          <li>{{ triggerLabel(trigger) }}</li>
+        }
         @for (node of model().nodes; track node.key) {
           <li>{{ nodeLabel(node) }}</li>
         }
@@ -323,6 +413,9 @@ export class WorkflowCanvasComponent {
 
   readonly nodeW = CANVAS_NODE_W;
   readonly nodeH = CANVAS_NODE_H;
+  readonly triggerW = TRIGGER_NODE_W;
+  readonly triggerH = TRIGGER_NODE_H;
+  readonly triggerGutter = TRIGGER_GUTTER;
   readonly popoverW = POPOVER_W;
 
   private readonly dragPos = signal<(CanvasPoint & { key: string }) | null>(null);
@@ -338,6 +431,20 @@ export class WorkflowCanvasComponent {
   readonly model = computed(() => {
     const draft = this.store.draft();
     return draft ? computeCanvas(draft, this.dragPos()) : { nodes: [], edges: [], width: 0, height: 0 };
+  });
+  /** QUI-1252: trigger nodes of the flow («Inicio manual» first). */
+  readonly triggerList = computed(() => flowTriggerNodes(this.store.draft()?.triggers));
+  readonly triggerNodes = computed(() => new Map(this.triggerList().map((t) => [t.key, t])));
+  readonly triggers = computed(() => {
+    const model = this.model();
+    const start = this.store.draft()?.stages.find((s) => s.start);
+    const node = start ? model.nodes.find((n) => n.key === start.key) : undefined;
+    return triggerColumn(this.triggerList().map((t) => t.key), node ?? null, model.height);
+  });
+  readonly boardHeight = computed(() => Math.max(this.model().height, this.triggers().height));
+  readonly selectedTriggerNode = computed(() => {
+    const key = this.store.triggerSelection();
+    return key ? (this.triggerNodes().get(key) ?? null) : null;
   });
   readonly ariaLabel = computed(
     () => `Lienzo del flujo: ${this.model().nodes.length} pasos y ${this.model().edges.length} conexiones. La lista en texto sigue debajo.`,
@@ -379,6 +486,16 @@ export class WorkflowCanvasComponent {
     return `${node.name} (${STAGE_TYPE_LABEL[node.type]})${node.start ? ', paso inicial' : ''}${node.unreachable ? ', inalcanzable' : ''}`;
   }
 
+  triggerLabel(trigger: FlowTriggerNode): string {
+    const start = this.store.draft()?.stages.find((s) => s.start);
+    return `Disparador: ${trigger.entry.label} (${trigger.detail})${start ? `, inicia en «${start.name}»` : ''}`;
+  }
+
+  /** A selected trigger owns the properties panel: no stage looks selected meanwhile. */
+  isStageSelected(key: string): boolean {
+    return !this.store.triggerSelection() && key === this.store.selectedKey();
+  }
+
   /** Border, tone and selection live in `app-stage-node-card`; the host only reflects dragging. */
   nodeClass(node: CanvasNode): string {
     return this.dragPos()?.key === node.key ? 'is-dragging cursor-grabbing' : 'cursor-grab';
@@ -400,6 +517,11 @@ export class WorkflowCanvasComponent {
    * One item may add several stages (capabilities add a form and an action).
    */
   insertItem(item: LibraryItem, point?: CanvasPoint): void {
+    // QUI-1252: a trigger goes to `triggers[]` (its node is placed by the column), not to the stages.
+    if (item.source === 'trigger') {
+      this.insertTrigger(item);
+      return;
+    }
     if (this.atLimit()) {
       this.toast.error(`Un flujo admite hasta ${WORKFLOW_LIMITS.maxStages} etapas.`);
       return;
@@ -429,9 +551,27 @@ export class WorkflowCanvasComponent {
     if (!point) this.revealNode(added[0].key);
   }
 
+  /** Adds a library trigger, or selects it when the flow already has it. */
+  private insertTrigger(item: LibraryItem): void {
+    const result = this.store.addTrigger(item.ref);
+    if (result.status === 'blocked') {
+      this.toast.error(result.reason);
+      return;
+    }
+    if (result.status === 'added') this.library.recordInsert(item.id);
+    this.cancel();
+  }
+
+  selectTrigger(key: string): void {
+    this.cancel();
+    this.store.selectTrigger(key);
+  }
+
   /** Runs the store edit of an item; false when nothing was inserted. */
   private insertInStore(item: LibraryItem, afterKey: string | null): boolean {
     switch (item.source) {
+      case 'trigger':
+        return false;
       case 'stage': {
         const entry = STAGE_PALETTE.find((e) => e.id === item.ref);
         if (!entry) return false;

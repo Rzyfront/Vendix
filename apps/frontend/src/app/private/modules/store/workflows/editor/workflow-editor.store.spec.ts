@@ -202,3 +202,65 @@ describe('QUI-1225 · insertar nodos de la biblioteca', () => {
     expect(store.capabilityInsertError('vendix.expense.create')).toBeNull();
   });
 });
+
+describe('QUI-1252 · disparadores desde la biblioteca', () => {
+  let store: WorkflowEditorStore;
+
+  beforeEach(() => {
+    const api = {
+      getDefinition: () => of({ id: 7, name: 'Flujo' }),
+      // No `triggers`: the editor and the backend read it as «Inicio manual» only.
+      getDraft: () => of({ definition: definition([avisar, fin]), draft_updated_at: '2026-12-14T00:00:00Z' }),
+      saveDraft: () => of({ draft_updated_at: '2026-12-14T00:00:01Z' }),
+    };
+    TestBed.configureTestingModule({
+      providers: [provideZonelessChangeDetection(), WorkflowEditorStore, { provide: WorkflowsApiService, useValue: api }],
+    });
+    store = TestBed.inject(WorkflowEditorStore);
+    store.load(7);
+  });
+
+  it('agrega «Venta creada» a triggers[] con la misma forma del panel y la deja seleccionada', () => {
+    const result = store.addTrigger('event:order.created');
+    expect(result.status).toBe('added');
+    expect(store.draft()!.triggers).toEqual([{ kind: 'manual' }, { kind: 'event', event: 'order.created' }]);
+    expect(store.triggerSelection()).toBe('event:order.created');
+    expect(store.selectedTriggerNode()?.entry.label).toBe('Venta creada');
+    expect(store.dirty()).toBeTrue();
+  });
+
+  it('un disparador que ya está en el flujo se selecciona sin duplicarlo', () => {
+    store.addTrigger('event:whatsapp.message_received');
+    store.selectTrigger(null);
+    const again = store.addTrigger('event:whatsapp.message_received');
+    expect(again.status).toBe('exists');
+    expect(store.draft()!.triggers!.filter((t) => t.kind === 'event').length).toBe(1);
+    expect(store.triggerSelection()).toBe('event:whatsapp.message_received');
+  });
+
+  it('elegir una etapa cierra el disparador y quitarlo lo saca de triggers[]; el inicio manual se queda', () => {
+    store.addTrigger('webhook');
+    store.selectStage('fin');
+    expect(store.triggerSelection()).toBeNull();
+    store.selectTrigger('webhook');
+    store.removeTrigger('webhook');
+    expect(store.draft()!.triggers).toEqual([{ kind: 'manual' }]);
+    expect(store.triggerSelection()).toBeNull();
+    store.removeTrigger('manual');
+    expect(store.draft()!.triggers).toEqual([{ kind: 'manual' }]);
+  });
+
+  it('«Fecha de un registro» abre su configuración sin escribir un disparador incompleto', () => {
+    const result = store.addTrigger('record_date');
+    expect(result.status).toBe('configure');
+    expect(store.triggerSelection()).toBe('record_date:new');
+    expect(store.draft()!.triggers).toBeUndefined();
+  });
+
+  it('al llegar al máximo de horarios no agrega otro y lo explica', () => {
+    for (let i = 0; i < WORKFLOW_LIMITS.maxSchedules; i++) expect(store.addTrigger('schedule').status).toBe('added');
+    const blocked = store.addTrigger('schedule');
+    expect(blocked).toEqual({ status: 'blocked', reason: `Un flujo admite hasta ${WORKFLOW_LIMITS.maxSchedules} horarios programados.` });
+    expect(store.draft()!.triggers!.filter((t) => t.kind === 'schedule').length).toBe(WORKFLOW_LIMITS.maxSchedules);
+  });
+});
