@@ -869,6 +869,7 @@ export class CheckoutComponent implements OnInit {
    * el paso 1 del checkout (`app-guest-checkout-form`), sin ventana. Se leen
    * al avanzar del paso 1 y otra vez al confirmar.
    */
+  private static readonly GUEST_DATA_MISSING = 'Completa tus datos para continuar.';
   readonly guestForm = viewChild(GuestCheckoutFormComponent);
 
   /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
@@ -4518,7 +4519,7 @@ export class CheckoutComponent implements OnInit {
     const form = this.guestForm();
     if (!form) return true;
     if (!form.validate()) {
-      const message = 'Completa tus datos para continuar.';
+      const message = CheckoutComponent.GUEST_DATA_MISSING;
       if (this.step() !== 1) {
         this.step.set(1);
         this.toast.warning(message, 'Faltan datos');
@@ -4528,6 +4529,9 @@ export class CheckoutComponent implements OnInit {
       return false;
     }
     this.guest_checkout_data = form.value();
+    if (this.error_message() === CheckoutComponent.GUEST_DATA_MISSING) {
+      this.error_message.set('');
+    }
     return true;
   }
 
