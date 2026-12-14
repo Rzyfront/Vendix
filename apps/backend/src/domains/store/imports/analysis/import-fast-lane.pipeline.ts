@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
 import { S3Service } from '@common/services/s3.service';
@@ -48,6 +48,22 @@ const ALL_UNREADABLE_MESSAGE =
   'No pudimos leer ninguno de los archivos. Revisa que no estén dañados y que sean Excel, CSV, PDF, imágenes, JSON, XML, Word, texto o ZIP.';
 const PDF_UNREADABLE_MESSAGE =
   'No pudimos abrir este PDF. Revisa que no esté dañado ni protegido con contraseña.';
+const NO_SOURCES_MESSAGE =
+  'No encontramos archivos guardados para analizar. Vuelve a subirlos.';
+
+/**
+ * A limit refusal of `DocumentPagesService` (`PdfPageLimitError`, a
+ * `BadRequestException` with a Spanish message such as «El PDF excede el
+ * máximo de 500 páginas…»): its own message tells the real cause, unlike the
+ * generic «No pudimos abrir este PDF».
+ */
+function pdfLimitMessage(error: unknown): string | null {
+  if (!(error instanceof BadRequestException)) return null;
+  const message = error.message;
+  return typeof message === 'string' && /\b(excede|máximo)\b/i.test(message)
+    ? message
+    : null;
+}
 
 /**
  * Fast lane (`import-analyze`, §3.2): E0–E2 of every stored source WITHOUT AI
@@ -113,14 +129,24 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       );
       for (const source of sources) {
         await stage.checkpoint();
-        outcomes.push(await this.readSource(source, ctx.signal));
+        outcomes.push(await this.readSource(ctx.run, source, ctx.signal));
         await stage.advance(Number(source.size_bytes));
       }
       await stage.done();
 
       await stage.start('detecting', outcomes.length);
-      if (outcomes.length > 0 && outcomes.every((o) => o.problem)) {
-        throw new ImportAnalysisUnreadableError(ALL_UNREADABLE_MESSAGE);
+      // A run without stored sources has nothing to analyze: never an empty
+      // `ready`.
+      if (outcomes.length === 0) {
+        throw new ImportAnalysisUnreadableError(NO_SOURCES_MESSAGE);
+      }
+      if (outcomes.every((o) => o.problem)) {
+        // One file: its own cause (e.g. the page limit); several: the summary.
+        throw new ImportAnalysisUnreadableError(
+          outcomes.length === 1
+            ? (outcomes[0].problem?.message ?? ALL_UNREADABLE_MESSAGE)
+            : ALL_UNREADABLE_MESSAGE,
+        );
       }
       problems = outcomes.flatMap((o) =>
         o.problem ? [{ source_id: o.source_id, ...o.problem }] : [],
@@ -185,6 +211,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
 
   /** E0 + E1 of one source; the buffer is dropped before the next source. */
   private async readSource(
+    run: ImportAnalysisContext['run'],
     source: FastLaneSourceRow,
     signal: AbortSignal,
   ): Promise<SourceOutcome> {
@@ -228,7 +255,10 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
         this.logger.warn(
           `[ImportFastLane] source=${source.id} PDF not classified: ${(error as Error)?.message ?? error}`,
         );
-        problem = { code: 'file_unreadable', message: PDF_UNREADABLE_MESSAGE };
+        const limit = pdfLimitMessage(error);
+        problem = limit
+          ? { code: 'page_limit', message: limit }
+          : { code: 'file_unreadable', message: PDF_UNREADABLE_MESSAGE };
       }
     } else if (!problem && verification.format === 'image') {
       aiWork = { source_id: source.id, kind: 'photo', pages: [1] };
@@ -240,8 +270,14 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     }
     if (aiWork) data.lane = 'ai';
 
+    // Same statement as the state guard (§13.3): once the run left
+    // `analyzing` (cancelled, failed) or moved to another revision, the job
+    // writes nothing more on its sources.
     await this.prisma.import_sources.updateMany({
-      where: { id: source.id },
+      where: {
+        id: source.id,
+        run: { is: { status: 'analyzing', revision: run.revision } },
+      },
       data,
     });
     return { source_id: source.id, verification, ai_work: aiWork, problem };

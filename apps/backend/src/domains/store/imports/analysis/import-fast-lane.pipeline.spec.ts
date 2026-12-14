@@ -1,3 +1,4 @@
+import { BadRequestException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
@@ -41,9 +42,13 @@ const source = (id: number, file_name: string, mime: string | null, buffer: Buff
   buffer,
 });
 
-function harness(sources: Row[], opts: { planEnabled?: boolean; pages?: string[] } = {}) {
+function harness(
+  sources: Row[],
+  opts: { planEnabled?: boolean; pages?: string[]; classifyError?: Error } = {},
+) {
   const store = () => RequestContextService.getContext()?.store_id;
   const updates: Row[] = [];
+  const wheres: Row[] = [];
   const prisma = {
     import_sources: {
       findMany: jest.fn(async ({ where }: Row) =>
@@ -58,6 +63,7 @@ function harness(sources: Row[], opts: { planEnabled?: boolean; pages?: string[]
       ),
       updateMany: jest.fn(async ({ where, data }: Row) => {
         updates.push({ id: where.id, ...data });
+        wheres.push(where);
         return { count: 1 };
       }),
     },
@@ -71,7 +77,9 @@ function harness(sources: Row[], opts: { planEnabled?: boolean; pages?: string[]
   };
   const modes = opts.pages ?? ['image', 'image', 'image'];
   const pages = {
-    classifyPdfPages: jest.fn(async () => ({
+    classifyPdfPages: jest.fn(async () => {
+      if (opts.classifyError) throw opts.classifyError;
+      return {
       page_count: modes.length,
       page_range: { from: 1, to: modes.length },
       pages: modes.map((mode, i) => ({
@@ -82,7 +90,8 @@ function harness(sources: Row[], opts: { planEnabled?: boolean; pages?: string[]
         width_pt: 612,
         height_pt: 792,
       })),
-    })),
+      };
+    }),
   };
   // The real capabilities service over a fake store pool: whatever the
   // pipeline does with the plan reaches these mocks, so «consume/check no se
@@ -104,7 +113,7 @@ function harness(sources: Row[], opts: { planEnabled?: boolean; pages?: string[]
   );
   const reports: Row[][] = [];
   const ctx = (over: Partial<ImportAnalysisContext> = {}): ImportAnalysisContext => ({
-    run: { id: 1, public_id: 'p', store_id: 7, organization_id: 3, user_id: 42 } as any,
+    run: { id: 1, public_id: 'p', store_id: 7, organization_id: 3, user_id: 42, revision: 2 } as any,
     phase: 'initial',
     signal: new AbortController().signal,
     isCancelled: async () => false,
@@ -118,7 +127,7 @@ function harness(sources: Row[], opts: { planEnabled?: boolean; pages?: string[]
     RequestContextService.runIsolated({ store_id: 7, organization_id: 3, user_id: 42 }, () =>
       pipeline.analyze(ctx(over)),
     );
-  return { analyze, updates, s3, pages, plan, pool, reports };
+  return { analyze, updates, wheres, s3, pages, plan, pool, reports };
 }
 
 describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
@@ -258,12 +267,45 @@ describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
     expect(h.s3.downloadFile).toHaveBeenCalledTimes(1);
   });
 
-  it('solo lee las fuentes de la tienda del contexto', async () => {
+  it('solo lee las fuentes de la tienda del contexto: las de otra tienda no existen y el run no queda en un ready vacío', async () => {
     const foreign = { ...source(40, 'ajeno.csv', 'text/csv', CSV), store_id: 8 };
     const h = harness([foreign]);
-    const result = await h.analyze();
-    expect(result.status).toBe('ready');
+    await expect(h.analyze()).rejects.toBeInstanceOf(ImportAnalysisUnreadableError);
     expect(h.s3.downloadFile).not.toHaveBeenCalled();
     expect(initialImportStageProgress()).toHaveLength(5);
+  });
+
+  it('un run sin fuentes guardadas falla como ilegible con un mensaje en español, nunca ready vacío', async () => {
+    await expect(harness([]).analyze()).rejects.toMatchObject({
+      name: 'ImportAnalysisUnreadableError',
+      userMessage: 'No encontramos archivos guardados para analizar. Vuelve a subirlos.',
+    });
+  });
+
+  it('un PDF de más páginas que el máximo explica el límite, no «dañado o con contraseña»', async () => {
+    const limit = 'El PDF excede el máximo de 500 páginas. Divide el archivo y súbelo por partes.';
+    const h = harness([source(31, 'enorme.pdf', 'application/pdf', PDF_SCAN)], {
+      classifyError: new BadRequestException(limit),
+    });
+    await expect(h.analyze()).rejects.toMatchObject({ userMessage: limit });
+
+    const mixed = await harness(
+      [
+        source(31, 'enorme.pdf', 'application/pdf', PDF_SCAN),
+        source(33, 'productos.csv', 'text/csv', CSV),
+      ],
+      { classifyError: new BadRequestException(limit) },
+    ).analyze();
+    expect(mixed.error_detail).toMatchObject({
+      sources: [{ source_id: 31, code: 'page_limit', message: limit }],
+    });
+  });
+
+  it('las escrituras de import_sources van condicionadas al run en analyzing y en la revisión del job', async () => {
+    const h = harness([source(33, 'productos.csv', 'text/csv', CSV)]);
+    await h.analyze();
+    expect(h.wheres).toEqual([
+      { id: 33, run: { is: { status: 'analyzing', revision: 2 } } },
+    ]);
   });
 });
