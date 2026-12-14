@@ -45,11 +45,15 @@ export class ImportAnalysisRunWriter {
    * moved the run; `false` when it already left `analyzing` (cancelled) or
    * moved to another revision.
    *
-   * AI estimate (§7.2 E2e, §8.3): with `pending_estimate` the run enters
-   * `needs_input/ai_consent` with `ai_consent = { estimate }` — never an
-   * acceptance (`accepted_by`/`accepted_at` are u4-04's) — and only while
-   * `ai_consent` is still NULL, so an existing consent is never overwritten.
-   * Without it (`null`/absent, «sin estimado») `ai_consent` is not touched.
+   * AI estimate (§7.2 E2e, §8.3): entering `needs_input/ai_consent` with
+   * `replace_consent` (the caller decided the stored value is replaceable: a
+   * pending estimate or an acceptance of an earlier analysis), `ai_consent`
+   * becomes `{ estimate: pending_estimate }` — never an acceptance
+   * (`accepted_by`/`accepted_at` are u4-04's) — or NULL «sin estimado», so
+   * an old acceptance never covers what a re-analysis found. The write is a
+   * compare-and-set on the `observed` value: if `ai_consent` changed since
+   * the job read it (an acceptance arrived), it is kept and the run moves
+   * alone. Without `replace_consent`, `ai_consent` is not touched.
    * `import_runs.ai_estimate` is the classifier's K estimate (§4.6,
    * `classifier_estimate`) and is never written by the analysis lanes.
    */
@@ -59,6 +63,7 @@ export class ImportAnalysisRunWriter {
     extra: {
       lane: ImportAnalysisLane;
       pending_estimate?: ImportAiEstimate | null;
+      replace_consent?: { observed: unknown };
     },
   ): Promise<boolean> {
     const reason =
@@ -67,10 +72,15 @@ export class ImportAnalysisRunWriter {
       { status: 'analyzing' },
       { status: result.status, needs_input_reason: reason },
     );
-    const pending =
-      reason === 'ai_consent' && extra.pending_estimate
-        ? ({ estimate: extra.pending_estimate } satisfies ImportAiPendingConsent)
-        : null;
+    const pending = extra.pending_estimate
+      ? ({ estimate: extra.pending_estimate } satisfies ImportAiPendingConsent)
+      : null;
+    const observed = extra.replace_consent?.observed ?? null;
+    const writeConsent =
+      reason === 'ai_consent' &&
+      extra.replace_consent !== undefined &&
+      // NULL → NULL changes nothing.
+      (pending !== null || observed !== null);
     const data: Prisma.import_runsUpdateManyMutationInput = {
       status: result.status,
       needs_input_reason: reason,
@@ -80,18 +90,26 @@ export class ImportAnalysisRunWriter {
         error_detail: result.error_detail as Prisma.InputJsonValue,
       }),
     };
-    if (pending) {
-      const withEstimate = await this.prisma.import_runs.updateMany({
+    if (writeConsent) {
+      const withConsent = await this.prisma.import_runs.updateMany({
         where: {
           id: target.id,
           revision: target.revision,
           status: 'analyzing',
-          ai_consent: { equals: Prisma.DbNull },
+          ai_consent:
+            observed === null
+              ? { equals: Prisma.DbNull }
+              : { equals: observed as Prisma.InputJsonValue },
         },
-        data: { ...data, ai_consent: pending as unknown as Prisma.InputJsonValue },
+        data: {
+          ...data,
+          ai_consent: pending
+            ? (pending as unknown as Prisma.InputJsonValue)
+            : Prisma.DbNull,
+        },
       });
-      if ((withEstimate?.count ?? 0) > 0) return true;
-      // `ai_consent` already holds something: keep it, move the run alone.
+      if ((withConsent?.count ?? 0) > 0) return true;
+      // `ai_consent` changed since the job read it: keep it, move the run alone.
     }
     const updated = await this.prisma.import_runs.updateMany({
       where: { id: target.id, revision: target.revision, status: 'analyzing' },

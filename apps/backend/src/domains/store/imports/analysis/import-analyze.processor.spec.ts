@@ -59,8 +59,10 @@ function fakePrisma(runs: Row[]) {
     row.store_id === store() &&
     Object.entries(where).every(([k, v]) => {
       if (v && typeof v === 'object' && 'in' in v) return v.in.includes(row[k]);
-      if (v && typeof v === 'object' && 'equals' in v && v.equals === Prisma.DbNull) {
-        return row[k] == null;
+      if (v && typeof v === 'object' && 'equals' in v) {
+        return v.equals === Prisma.DbNull
+          ? row[k] == null
+          : JSON.stringify(row[k]) === JSON.stringify(v.equals);
       }
       return row[k] === v;
     });
@@ -507,9 +509,8 @@ describe('ImportAnalyzeProcessor', () => {
       expect(runs[0].ai_estimate).toEqual(classifierEstimate);
     });
 
-    it('un ai_consent previo nunca se sobrescribe: el run avanza y conserva lo que había', async () => {
-      const previous = { estimate: { ...estimateValue, tokens: 1 } };
-      runs[0].ai_consent = previous;
+    it('un estimado pendiente viejo (sin aceptar) se reemplaza por el estimado nuevo', async () => {
+      runs[0].ai_consent = { estimate: { ...estimateValue, tokens: 1 } };
       const estimator = {
         estimate: jest.fn(async () => estimateValue),
       } as unknown as AiEstimatePort;
@@ -521,7 +522,89 @@ describe('ImportAnalyzeProcessor', () => {
 
       expect(result).toEqual({ outcome: 'analyzed' });
       expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
-      expect(runs[0].ai_consent).toBe(previous);
+      expect(runs[0].ai_consent).toEqual({ estimate: estimateValue });
+    });
+
+    it('una aceptación que llega mientras el pase analiza se conserva: el run avanza sin pisarla', async () => {
+      const accepted = {
+        mode: 'all',
+        accepted_by: 42,
+        accepted_at: new Date(Date.now() + 60_000).toISOString(),
+        estimate: estimateValue,
+        accepted_estimate: { tokens_with_margin: 1200 },
+        provider_note: null,
+      };
+      const estimator = {
+        estimate: jest.fn(async () => ({ ...estimateValue, tokens: 5 })),
+      } as unknown as AiEstimatePort;
+
+      const result = await processorWith(
+        new ScriptedPipeline(async (ctx) => {
+          const out = await scannedPdf().analyze(ctx);
+          runs[0].ai_consent = accepted;
+          return out;
+        }),
+        estimator,
+      ).process(fakeJob(snapshot()) as any, 't');
+
+      expect(result).toEqual({ outcome: 'analyzed' });
+      expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(runs[0].ai_consent).toBe(accepted);
+    });
+
+    it('re-análisis de un run que ya leyó con IA (aceptación anterior al pase): corre, pide permiso de nuevo con el estimado nuevo y la aceptación vieja ya no cubre las páginas nuevas', async () => {
+      // «Agregar archivo» (u2-04): `ready → analyzing`, revision + 1, nuevo
+      // pase `initial` encolado DESPUÉS de la aceptación de la lectura anterior.
+      runs[0].status = 'analyzing';
+      runs[0].revision = 1;
+      runs[0].ai_consent = {
+        mode: 'all',
+        accepted_by: 42,
+        accepted_at: '2026-12-13T10:00:00.000Z',
+        estimate: { ...estimateValue, tokens: 1 },
+        accepted_estimate: { tokens_with_margin: 2 },
+        provider_note: null,
+      };
+      const estimator = {
+        estimate: jest.fn(async () => estimateValue),
+      } as unknown as AiEstimatePort;
+
+      const result = await processorWith(scannedPdf(), estimator).process(
+        fakeJob(snapshot({ revision: 1, enqueued_at: '2026-12-13T11:00:00.000Z' })) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'analyzed' });
+      expect(limits.acquireAnalysisSlot).toHaveBeenCalled();
+      expect(runs[0]).toMatchObject({
+        status: 'needs_input',
+        needs_input_reason: 'ai_consent',
+        revision: 1,
+      });
+      expect(runs[0].ai_consent).toEqual({ estimate: estimateValue });
+      expect(hasRegisteredAiConsent(runs[0].ai_consent)).toBe(false);
+    });
+
+    it('re-análisis «sin estimado» con una aceptación anterior: ai_consent queda NULL (sin aceptación)', async () => {
+      runs[0].status = 'analyzing';
+      runs[0].revision = 1;
+      runs[0].ai_consent = {
+        mode: 'all',
+        accepted_by: 42,
+        accepted_at: '2026-12-13T10:00:00.000Z',
+        estimate: estimateValue,
+        accepted_estimate: { tokens_with_margin: 1200 },
+        provider_note: null,
+      };
+
+      const result = await processorWith(scannedPdf()).process(
+        fakeJob(snapshot({ revision: 1, enqueued_at: '2026-12-13T11:00:00.000Z' })) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'analyzed' });
+      expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(runs[0].ai_consent).toBe(Prisma.DbNull);
     });
 
     it('un job de una revisión superada no cierra el run de la revisión nueva ni avisa nada', async () => {
@@ -565,7 +648,7 @@ describe('ImportAnalyzeProcessor', () => {
       }
     });
 
-    it('un primer pase reentregado mientras el carril IA lee (aceptación registrada) se omite sin tocar el run', async () => {
+    it('un primer pase reentregado mientras el carril IA lee (aceptación posterior a su encolado) se omite sin tocar el run', async () => {
       runs[0].status = 'analyzing';
       runs[0].ai_consent = {
         mode: 'all',
@@ -576,7 +659,10 @@ describe('ImportAnalyzeProcessor', () => {
         provider_note: null,
       };
 
-      const result = await processorWith(scannedPdf()).process(fakeJob(snapshot()) as any, 't');
+      const result = await processorWith(scannedPdf()).process(
+        fakeJob(snapshot({ enqueued_at: '2026-12-13T09:59:00.000Z' })) as any,
+        't',
+      );
 
       expect(result).toEqual({ outcome: 'skipped' });
       expect(runs[0].status).toBe('analyzing');

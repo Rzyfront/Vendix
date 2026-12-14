@@ -23,7 +23,7 @@ import {
   type ImportAnalysisResult,
 } from './import-analysis-pipeline';
 import { AiEstimatePort } from './ai-estimate.port';
-import { hasRegisteredAiConsent } from './ai-consent';
+import { hasRegisteredAiConsent, isAiConsentAcceptedBefore } from './ai-consent';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { markRunningFailed } from './import-analysis-progress';
 import {
@@ -131,14 +131,21 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     const data = job.data;
     const phase = data.phase ?? 'initial';
     const run = await this.runs.findForWorker(data.run_id);
+    const consent = (run as AiAwareRunRow | null)?.ai_consent ?? null;
+    // The stored consent belongs to an earlier analysis (or is only a pending
+    // estimate): this initial pass may replace it with its own result.
+    const consentReplaceable =
+      !hasRegisteredAiConsent(consent) ||
+      isAiConsentAcceptedBefore(consent, data.enqueued_at);
     const startable =
       phase === 'after_ai'
         ? run?.status === 'analyzing'
         : run?.status === 'uploaded' ||
-          // A redelivered first pass while the AI lane reads (consent already
-          // accepted) must not reset the run to `needs_input/ai_consent`.
-          (run?.status === 'analyzing' &&
-            !hasRegisteredAiConsent((run as AiAwareRunRow).ai_consent));
+          // A redelivered first pass whose acceptance arrived AFTER it was
+          // enqueued (the AI lane reads for this analysis) must not reset the
+          // run to `needs_input/ai_consent`. A re-analysis enqueued after an
+          // old acceptance (u2-04: `ready → analyzing`, revision + 1) runs.
+          (run?.status === 'analyzing' && consentReplaceable);
     if (
       !run ||
       run.public_id !== data.public_id ||
@@ -237,6 +244,11 @@ export class ImportAnalyzeProcessor extends WorkerHost {
           // `ai_unavailable` never reads with AI: the run stays in the fast lane.
           lane: phase === 'after_ai' || needsAiReading ? 'ai' : 'fast',
           pending_estimate: pendingEstimate,
+          // Only an initial pass owns the consent it found: a stale pending
+          // estimate or an acceptance of an earlier analysis gives way to
+          // this pass's estimate (or to NULL, «sin estimado»).
+          ...(phase === 'initial' &&
+            consentReplaceable && { replace_consent: { observed: consent } }),
         },
       );
       if (!finished) {

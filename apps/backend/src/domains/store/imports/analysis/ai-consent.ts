@@ -34,3 +34,22 @@ export function hasRegisteredAiConsent(
     consent.accepted_at.length > 0
   );
 }
+
+/**
+ * `true` when `value` is a registered acceptance given BEFORE `instant` (an
+ * ISO instant, e.g. the `enqueued_at` of a fast-lane pass). An acceptance
+ * older than the pass belongs to an earlier analysis of the run (the pass is
+ * a re-analysis: «Agregar archivo», «Subir versión corregida», u2-04) and
+ * does not cover what this pass may find; an acceptance given after the pass
+ * was enqueued means the AI lane is reading for THIS analysis. An unreadable
+ * instant is never «before» (the caller keeps the acceptance).
+ */
+export function isAiConsentAcceptedBefore(
+  value: unknown,
+  instant: string,
+): boolean {
+  if (!hasRegisteredAiConsent(value)) return false;
+  const accepted = Date.parse(value.accepted_at);
+  const at = Date.parse(instant);
+  return Number.isFinite(accepted) && Number.isFinite(at) && accepted < at;
+}
