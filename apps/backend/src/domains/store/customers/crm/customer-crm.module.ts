@@ -144,6 +144,7 @@ function loadAIChatModule(): typeof AIChatModule {
     CrmSegmentQueryService,
     WhatsappTemplatesService,
     CrmPipelineService,
+    // QUI-1215: etiquetas y segmentos del cliente para los filtros del disparador de WhatsApp.
     CrmSegmentMembersService,
   ],
 })

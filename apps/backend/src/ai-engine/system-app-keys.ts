@@ -58,6 +58,7 @@ export const SYSTEM_AI_APP_KEYS: ReadonlySet<string> = new Set([
   'workflow_ai_step',
   'workflow_insights_summary',
   'workflow_document_extract',
+  'workflow_wa_agent',
   // Marketing and product content.
   'marketing_ad_image_generator',
   'marketing_ad_prompt_specialist',

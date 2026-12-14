@@ -128,6 +128,11 @@ import { WorkflowInboundHooksService } from './inbound/workflow-inbound-hooks.se
 import { WorkflowInboundPublicController } from './inbound/workflow-inbound-public.controller';
 import { WorkflowInboundReceiverService } from './inbound/workflow-inbound-receiver.service';
 import { WorkflowMailboxReceiverService } from './inbound/workflow-mailbox-receiver.service';
+import { WorkflowWhatsappTriggerService } from './inbound/workflow-whatsapp-trigger.service';
+import { WorkflowWhatsappInboxController } from './inbound/workflow-whatsapp-inbox.controller';
+import { WorkflowWhatsappPendingSignal } from './inbound/workflow-whatsapp-pending.signal';
+import { WorkflowWhatsappAgentActions } from './engine/actions/whatsapp-agent.actions';
+import { CrmAgentModule } from '../customers/crm/agent/crm-agent.module';
 import { WorkflowMailboxService } from './inbound/workflow-mailbox.service';
 import { WORKFLOW_MAILBOX_RECEIVER } from './inbound/workflow-mailbox.types';
 import { WorkflowInstanceDebugController } from './instances/workflow-instance-debug.controller';
@@ -201,6 +206,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowAuditModule,
     // QUI-1094: «Diseñar con Vex» reutiliza el stream SSE de Vex (`AIChatService`).
     AIChatModule,
+    // QUI-1215: chats de WhatsApp (estado de la IA, asignar, notas, envío automático).
+    CrmAgentModule,
   ],
   controllers: [
     WorkflowDefinitionsController,
@@ -214,6 +221,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     // QUI-1094: «Diseñar con Vex» en el editor de flujos.
     WorkflowVexDesignController,
     WorkflowInsightsController,
+    // QUI-1215 (P1 A): aprobar desde el buzón lo que la IA pidió permiso.
+    WorkflowWhatsappInboxController,
     WorkGroupsController,
     DocumentFilesController,
     WorkflowWebhooksController,
@@ -294,6 +303,9 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowWebhookDeliveryService,
     WorkflowWebhooksService,
     WorkflowTriggerFanout,
+    // QUI-1215: disparador de WhatsApp con filtros, prioridad y silencio.
+    WorkflowWhatsappTriggerService,
+    WorkflowWhatsappPendingSignal,
     WorkflowActionsExecutor,
     // P1.2: registro de acciones; P1.3: candado de aprobación; P1.4: vínculos.
     WorkflowPeopleActions,
@@ -309,6 +321,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowDocumentSignActions,
     // P4.1: emitir un documento desde una plantilla.
     WorkflowDocumentsActions,
+    // QUI-1215: pasar el chat a una persona y terminar el turno de la IA.
+    WorkflowWhatsappAgentActions,
     WorkflowSalesActions,
     WorkflowRecordsActions,
     WorkflowCrmActions,

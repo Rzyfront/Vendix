@@ -394,6 +394,8 @@ export class StorePrismaService extends BasePrismaService {
     'crm_ad_chats',
     // QUI-1217 — historial de permisos de contacto (store_id propio NOT NULL).
     'crm_consent_events',
+    // QUI-1215 — estado de la IA de los flujos por chat (store_id propio NOT NULL).
+    'crm_conversation_agent_state',
     // ===== Plantillas unificadas (QUI-1199 D9) =====
     // Historial de versiones de impresión, correo y WhatsApp; `store_id` NOT NULL.
     'template_versions',
@@ -2682,6 +2684,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_consent_events() {
     return this.scoped_client.crm_consent_events;
+  }
+
+  get crm_conversation_agent_state() {
+    return this.scoped_client.crm_conversation_agent_state;
   }
 
   get template_versions() {

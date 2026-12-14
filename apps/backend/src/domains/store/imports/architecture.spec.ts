@@ -724,6 +724,8 @@ const NOT_BULK: Record<string, string> = {
     CHAT_ATTACHMENT,
   'domains/store/withholding-tax/withholding-received-certificates.controller.ts#WithholdingReceivedCertificatesController.upload':
     MEDIA_OR_ATTACHMENT,
+  'domains/store/workflows/definitions/workflow-definitions.controller.ts#WorkflowDefinitionsController.setPriority':
+    SINGLE_RECORD,
   'domains/store/workflows/instances/workflow-instances.controller.ts#WorkflowInstancesController.uploadFile':
     MEDIA_OR_ATTACHMENT,
   'domains/store/workflows/records/workflow-records.controller.ts#WorkflowRecordsController.uploadFile':

@@ -577,5 +577,58 @@ describe('WorkflowDefinitionsService', () => {
       expect((await gated.get(d.id)).status).toBe('archived');
     });
   });
+
+  describe('QUI-1215 · prioridad entre flujos (P4 A)', () => {
+    it('guarda el orden del dueño, lo lista en ese orden y lo deja en la auditoría', async () => {
+      const a = await svc.create({ name: 'A' });
+      const b = await svc.create({ name: 'B' });
+      const c = await svc.create({ name: 'C' });
+      expect(await svc.setTriggerPriority([c.id, a.id])).toEqual([
+        { id: c.id, trigger_priority: 1 },
+        { id: a.id, trigger_priority: 2 },
+      ]);
+      const listed = await svc.list({ sort: 'priority', limit: 10 });
+      expect(listed.data.map((d: any) => [d.id, d.trigger_priority ?? null])).toEqual([
+        [c.id, 1],
+        [a.id, 2],
+        [b.id, null],
+      ]);
+      const audit = kit.db.table('workflow_audit_log').filter((r: any) => r.action === 'definition.priority_changed');
+      expect(audit).toHaveLength(1);
+    });
+
+    it('ordenar solo algunos renumera todo: los listados primero y los que ya tenían lugar detrás, sin repetir (review r1 H5)', async () => {
+      const a = await svc.create({ name: 'A' });
+      const b = await svc.create({ name: 'B' });
+      const c = await svc.create({ name: 'C' });
+      const d = await svc.create({ name: 'D' });
+      await svc.setTriggerPriority([b.id, d.id]);
+      expect(await svc.setTriggerPriority([c.id, a.id])).toEqual([
+        { id: c.id, trigger_priority: 1 },
+        { id: a.id, trigger_priority: 2 },
+        { id: b.id, trigger_priority: 3 },
+        { id: d.id, trigger_priority: 4 },
+      ]);
+      const listed = await svc.list({ sort: 'priority', limit: 10 });
+      expect(listed.data.map((x: any) => [x.id, x.trigger_priority])).toEqual([
+        [c.id, 1],
+        [a.id, 2],
+        [b.id, 3],
+        [d.id, 4],
+      ]);
+      const priorities = kit.db
+        .table('workflow_definitions')
+        .map((r: any) => r.trigger_priority)
+        .filter((v: unknown) => v != null);
+      expect(new Set(priorities).size).toBe(priorities.length);
+    });
+
+    it('rechaza ids de otra tienda o inexistentes sin cambiar nada', async () => {
+      const a = await svc.create({ name: 'A' });
+      expect(await codeOf(svc.setTriggerPriority([a.id, 999]))).toBe('WORKFLOW_DEFINITION_NOT_FOUND');
+      const row = kit.db.table('workflow_definitions').find((d: any) => d.id === a.id);
+      expect(row?.trigger_priority ?? null).toBeNull();
+    });
+  });
 });
 

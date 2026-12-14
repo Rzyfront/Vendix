@@ -46,6 +46,8 @@ export interface ListDefinitionsInput {
   limit?: number;
   search?: string;
   status?: 'draft' | 'active' | 'archived';
+  /** QUI-1215 (P4 A): `priority` = owner's order. */
+  sort?: 'priority';
 }
 
 const LIST_SELECT = {
@@ -59,6 +61,8 @@ const LIST_SELECT = {
   published_version_id: true,
   source_template_key: true,
   is_enabled: true,
+  // QUI-1215 (P4 A): owner's order for the WhatsApp trigger.
+  trigger_priority: true,
   created_by_user_id: true,
   updated_by_user_id: true,
   created_at: true,
@@ -157,7 +161,10 @@ export class WorkflowDefinitionsService {
       this.prisma.workflow_definitions.findMany({
         where,
         select: LIST_SELECT,
-        orderBy: { updated_at: 'desc' },
+        orderBy:
+          input.sort === 'priority'
+            ? [{ trigger_priority: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }]
+            : { updated_at: 'desc' },
         skip: (page - 1) * limit,
         take: limit,
       }),
@@ -553,6 +560,56 @@ export class WorkflowDefinitionsService {
       });
     });
     return this.get(id);
+  }
+
+  /**
+   * QUI-1215 (P4 A): the owner orders the flows; when two match the same
+   * WhatsApp message only the first acts. `ids` in order (first = 1). The
+   * whole order is renumbered so no two flows share a place: the listed
+   * flows first, then the flows that already had a place, keeping their
+   * relative order. Flows that never had one stay unset (last). Every listed
+   * id must be a flow of the store the caller can design.
+   */
+  async setTriggerPriority(ids: number[]) {
+    const { store_id, user_id } = this.ctx();
+    const unique = [...new Set(ids)];
+    const rows = await this.prisma.workflow_definitions.findMany({
+      where: { store_id, id: { in: unique } },
+      select: { id: true },
+    });
+    if (rows.length !== unique.length) {
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_DEFINITION_NOT_FOUND);
+    }
+    for (const id of unique) await this.access.assertCanDesign(id);
+    const ranked: Array<{ id: number; trigger_priority: number | null }> =
+      await this.prisma.workflow_definitions.findMany({
+        where: { store_id, trigger_priority: { not: null }, id: { notIn: unique } },
+        select: { id: true, trigger_priority: true },
+      });
+    const rest = ranked
+      .sort((a, b) => (a.trigger_priority ?? 0) - (b.trigger_priority ?? 0) || a.id - b.id)
+      .map((r) => r.id);
+    const order = [...unique, ...rest];
+    await this.prisma.$transaction(async (tx: WorkflowTx) => {
+      for (const [index, id] of order.entries()) {
+        const listed = index < unique.length;
+        await tx.workflow_definitions.updateMany({
+          where: { id, store_id },
+          data: listed
+            ? { trigger_priority: index + 1, updated_by_user_id: user_id }
+            : { trigger_priority: index + 1 },
+        });
+      }
+      await this.audit.append(tx, {
+        action: 'definition.priority_changed',
+        target_type: 'definition',
+        target_id: unique[0],
+        definition_id: null,
+        summary: `Ordenó la prioridad de ${unique.length} flujo(s)`,
+        details: { ids: unique, ...(rest.length ? { moved_after: rest } : {}) },
+      });
+    });
+    return order.map((id, index) => ({ id, trigger_priority: index + 1 }));
   }
 
   /** Back to `active` when it has a published version, else `draft`. */
