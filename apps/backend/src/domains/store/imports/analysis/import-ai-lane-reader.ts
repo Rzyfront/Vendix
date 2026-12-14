@@ -30,8 +30,8 @@ export type ImportAiLaneReadResult = { outcome: 'read' } | { outcome: 'paused' }
  * accepted pages, D8 masking, `extractWithUsage` batch by batch, charge to
  * the store pool); u4-05 adds the 15-minute chaining and the quota pause.
  *
- * The real reader DOES charge the pool (`AiPoolService.consume`), so it must
- * live outside `analysis/`: architecture.spec.ts forbids `.consume(` in the
+ * The real reader DOES charge the store AI pool (AiPoolService), so it must
+ * live outside `analysis/`: architecture.spec.ts forbids charging calls in the
  * whole import graph of the analysis workers. u4-02 binds it from its own
  * folder (or adjusts that guardrail explicitly).
  */
