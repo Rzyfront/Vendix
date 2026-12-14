@@ -140,6 +140,11 @@ export function defaultAgentState(conversationId: number): CrmAgentStateView {
   };
 }
 
+/** The AI of a flow attended the chat or someone stopped it there. */
+export function agentPresent(state: CrmAgentStateView): boolean {
+  return state.definition_id !== null || state.status !== 'active';
+}
+
 function toView(row: StateRow): CrmAgentStateView {
   return {
     conversation_id: row.conversation_id,
@@ -191,7 +196,13 @@ export class CrmAgentStateService {
     return row ? toView(row) : defaultAgentState(conversationId);
   }
 
-  /** States of several chats of one store (absent = default active). */
+  /**
+   * States of the chats of one store where the AI of a flow is present: a
+   * flow attended it (`definition_id`) or it is stopped (paused, handed off).
+   * A chat without a row, or whose row only records a person writing, is
+   * absent: no flow answers there, so the inbox shows no AI chip nor «Pausar
+   * IA» (review r2 H1). Same rule as the «Atención de la IA» filter.
+   */
   async getMany(
     storeId: number,
     conversationIds: number[],
@@ -201,8 +212,10 @@ export class CrmAgentStateService {
     const rows = (await this.db.crm_conversation_agent_state.findMany({
       where: { store_id: storeId, conversation_id: { in: conversationIds } },
     })) as StateRow[];
-    for (const r of rows) out.set(r.conversation_id, toView(r));
-    for (const id of conversationIds) if (!out.has(id)) out.set(id, defaultAgentState(id));
+    for (const r of rows) {
+      const view = toView(r);
+      if (agentPresent(view)) out.set(r.conversation_id, view);
+    }
     return out;
   }
 

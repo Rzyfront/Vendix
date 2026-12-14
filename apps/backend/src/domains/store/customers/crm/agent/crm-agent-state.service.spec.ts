@@ -32,6 +32,8 @@ function fakePrisma() {
   const state: Row[] = [];
   const conversations: Row[] = [
     { id: 10, store_id: 1, assigned_user_id: null, status: 'open' },
+    { id: 11, store_id: 1, assigned_user_id: null, status: 'open' },
+    { id: 12, store_id: 1, assigned_user_id: null, status: 'open' },
     { id: 20, store_id: 2, assigned_user_id: 5, status: 'open' },
   ];
   let seq = 0;
@@ -155,6 +157,20 @@ describe('CrmAgentStateService (QUI-1215)', () => {
       definition_id: 3,
       last_instance_id: 44,
     });
+  });
+
+  it('lists only the chats a flow attended or someone stopped: an untouched or human-only chat has no AI (review r2 H1)', async () => {
+    const { service } = setup();
+    // 10: a person wrote, no flow ever attended (row exists, still «active»).
+    await service.humanReplied(1, 10);
+    // 11: a flow attended it.
+    await service.recordTurn(1, 11, { definitionId: 3 });
+    // 12: paused by a person before any flow attended it.
+    await service.pause(1, 12, { reason: 'manual', userId: 7 });
+    const many = await service.getMany(1, [10, 11, 12, 99]);
+    expect([...many.keys()].sort()).toEqual([11, 12]);
+    expect(many.get(11)).toMatchObject({ status: 'active', definition_id: 3 });
+    expect(many.get(12)).toMatchObject({ status: 'paused', definition_id: null });
   });
 
   it('never touches a chat of another store', async () => {
