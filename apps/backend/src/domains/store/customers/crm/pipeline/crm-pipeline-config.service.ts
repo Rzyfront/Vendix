@@ -52,12 +52,8 @@ export class CrmPipelineConfigService {
     }
     const archiving = dto.is_archived === true && !current.is_archived;
     if (dto.is_archived !== undefined) data.is_archived = dto.is_archived;
-    if (archiving) {
-      if (current.is_default) throw new VendixHttpException(ErrorCodes.CRM_PIPELINE_010);
-      const open = await this.prisma.crm_opportunities.count({
-        where: { pipeline_id: id, status: 'open' },
-      });
-      if (open) throw new VendixHttpException(ErrorCodes.CRM_PIPELINE_011);
+    if (archiving && current.is_default) {
+      throw new VendixHttpException(ErrorCodes.CRM_PIPELINE_010);
     }
     const makeDefault = dto.is_default === true && !current.is_default;
     if (makeDefault && (dto.is_archived ?? current.is_archived)) {
@@ -77,6 +73,14 @@ export class CrmPipelineConfigService {
             data: { ...data, is_default: true },
           });
         });
+      } else if (archiving) {
+        // Check and write in one statement (H17): an opportunity opened in
+        // between makes it match nothing instead of hiding a live deal.
+        const archived = await this.prisma.crm_pipelines.updateMany({
+          where: { id, opportunities: { none: { status: 'open' } } },
+          data,
+        });
+        if (!archived.count) throw new VendixHttpException(ErrorCodes.CRM_PIPELINE_011);
       } else if (Object.keys(data).length) {
         await this.prisma.crm_pipelines.updateMany({ where: { id }, data });
       }
@@ -214,24 +218,19 @@ export class CrmPipelineConfigService {
     }
     const pipeline = await this.find(pipelineId);
     if (pipeline.is_archived) throw new VendixHttpException(ErrorCodes.CRM_PIPELINE_001);
-    const existing = await this.prisma.crm_pipeline_user_prefs.findFirst({
-      where: { user_id: viewer.user_id },
-      select: { id: true },
+    // Atomic (QUI-1220 H16): two quick clicks never race on (store, user).
+    // `upsert` is not auto-scoped: the key carries the viewer's store.
+    await this.prisma.crm_pipeline_user_prefs.upsert({
+      where: {
+        store_id_user_id: { store_id: viewer.store_id, user_id: viewer.user_id },
+      },
+      create: {
+        store_id: viewer.store_id,
+        user_id: viewer.user_id,
+        pipeline_id: pipelineId,
+      },
+      update: { pipeline_id: pipelineId },
     });
-    if (existing) {
-      await this.prisma.crm_pipeline_user_prefs.updateMany({
-        where: { id: existing.id },
-        data: { pipeline_id: pipelineId },
-      });
-    } else {
-      await this.prisma.crm_pipeline_user_prefs.create({
-        data: {
-          store_id: viewer.store_id,
-          user_id: viewer.user_id,
-          pipeline_id: pipelineId,
-        },
-      });
-    }
     return { pipeline_id: pipelineId };
   }
 

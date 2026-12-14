@@ -46,9 +46,7 @@ function setup(rows: Row[] = [
       groupBy: jest.fn(async (..._args: any[]) => [{ pipeline_id: 1, _count: { _all: 4 } }]),
     },
     crm_pipeline_user_prefs: {
-      findFirst: jest.fn(async (..._args: any[]) => null),
-      create: jest.fn(async (..._args: any[]) => ({ id: 1 })),
-      updateMany: jest.fn(async (..._args: any[]) => ({ count: 1 })),
+      upsert: jest.fn(async (..._args: any[]) => ({ id: 1 })),
       deleteMany: jest.fn(async (..._args: any[]) => ({ count: 1 })),
     },
     $transaction: jest.fn(async (fn: (client: typeof tx) => Promise<unknown>) => fn(tx)),
@@ -113,9 +111,26 @@ describe('CrmPipelineConfigService (QUI-1220)', () => {
 
   it('a pipeline with open opportunities cannot be archived', async () => {
     as('owner');
-    const { service, prisma } = setup();
-    prisma.crm_opportunities.count.mockResolvedValueOnce(2);
+    const { service, prisma, audit } = setup();
+    prisma.crm_pipelines.updateMany.mockResolvedValueOnce({ count: 0 });
     expect(await codeOf(service.update(2, { is_archived: true }))).toBe('CRM_PIPELINE_011');
+    // Check and write are one statement: no open opportunity can slip in between.
+    expect(prisma.crm_pipelines.updateMany).toHaveBeenCalledWith({
+      where: { id: 2, opportunities: { none: { status: 'open' } } },
+      data: { is_archived: true },
+    });
+    expect(audit.log).not.toHaveBeenCalled();
+  });
+
+  it('archives a pipeline without open opportunities', async () => {
+    as('owner');
+    const { service, prisma, audit } = setup();
+    await service.update(2, { is_archived: true });
+    expect(prisma.crm_pipelines.updateMany).toHaveBeenCalledWith({
+      where: { id: 2, opportunities: { none: { status: 'open' } } },
+      data: { is_archived: true },
+    });
+    expect(audit.log).toHaveBeenCalled();
   });
 
   it('an archived pipeline cannot become the default', async () => {
@@ -200,8 +215,11 @@ describe('CrmPipelineConfigService (QUI-1220)', () => {
     as('seller');
     const { service, prisma } = setup();
     expect(await service.pin(2)).toEqual({ pipeline_id: 2 });
-    expect(prisma.crm_pipeline_user_prefs.create).toHaveBeenCalledWith({
-      data: { store_id: STORE, user_id: SELLER, pipeline_id: 2 },
+    // One atomic upsert on (store, user): two quick clicks never collide.
+    expect(prisma.crm_pipeline_user_prefs.upsert).toHaveBeenCalledWith({
+      where: { store_id_user_id: { store_id: STORE, user_id: SELLER } },
+      create: { store_id: STORE, user_id: SELLER, pipeline_id: 2 },
+      update: { pipeline_id: 2 },
     });
     expect(await service.pin(null)).toEqual({ pipeline_id: null });
     expect(prisma.crm_pipeline_user_prefs.deleteMany).toHaveBeenCalledWith({
