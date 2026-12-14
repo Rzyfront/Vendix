@@ -4515,6 +4515,15 @@ export class CheckoutComponent implements OnInit {
   }
 
   /**
+   * QUI-1227: el invitado solo debe dar correo si de verdad agenda (el
+   * servidor lo exige con `bookings`, STATION_BOOKING_014). Tener un servicio
+   * reservable en el carrito sin elegir horario no basta.
+   */
+  guestRequiresEmail(): boolean {
+    return this.cartHasBookableServices && this.bookingSelections().size > 0;
+  }
+
+  /**
    * QUI-1227: valida y guarda los datos del invitado del paso 1. Con sesión
    * no hace nada. Si faltan datos vuelve al paso 1 y señala los campos, en
    * vez de abrir una ventana. Devuelve si se puede seguir.

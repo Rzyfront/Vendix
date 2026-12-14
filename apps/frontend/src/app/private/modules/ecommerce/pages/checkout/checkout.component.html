@@ -100,7 +100,7 @@
         @if (!is_authenticated()) {
           <div class="checkout-guest" [style.display]="step() === 1 ? null : 'none'">
             <app-guest-checkout-form
-              [requireEmail]="cartHasBookableServices"
+              [requireEmail]="guestRequiresEmail()"
               [invoicingEnabled]="invoicingEnabled()"
               (phoneChange)="onGuestPhoneChange($event)"
             />

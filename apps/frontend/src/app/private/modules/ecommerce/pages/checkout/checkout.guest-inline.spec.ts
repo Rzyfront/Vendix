@@ -89,6 +89,18 @@ describe('CheckoutComponent — invitado sin ventana (QUI-1227)', () => {
     expect(h.address_form.get('phone_number').value).toBe('3110000000');
   });
 
+  it('el correo solo es obligatorio si el invitado agenda un horario, no por tener un servicio en el carrito', () => {
+    const { h } = host({});
+    let bookable = true;
+    Object.defineProperty(h, 'cartHasBookableServices', { get: () => bookable });
+    h.bookingSelections = signal(new Map());
+    expect(h.guestRequiresEmail()).toBeFalse();
+    h.bookingSelections.set(new Map([['1', {}]]));
+    expect(h.guestRequiresEmail()).toBeTrue();
+    bookable = false;
+    expect(h.guestRequiresEmail()).toBeFalse();
+  });
+
   it('la plantilla usa el formulario en línea y ya no monta la ventana de invitado', () => {
     const raw = (CheckoutComponent as any).ɵcmp.dependencies;
     const deps: unknown[] = (typeof raw === 'function' ? raw() : raw) ?? [];
