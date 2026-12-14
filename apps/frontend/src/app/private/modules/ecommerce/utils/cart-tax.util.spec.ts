@@ -32,6 +32,22 @@ describe('cartTaxIncluded', () => {
     expect(cartTaxIncluded(c)).toBe(950);
   });
 
+  it('el cupón del checkout también baja el impuesto en la misma proporción', () => {
+    expect(cartTaxIncluded(cart([item(11900, 0.19)]), 5950)).toBe(950);
+  });
+
+  it('cupón sobre una promoción: se descuenta del total ya promocional', () => {
+    const c = cart([item(11900, 0.19)], {
+      promotion_discount: 2975,
+      promotional_subtotal: 8925,
+    });
+    expect(cartTaxIncluded(c, 2975)).toBe(950);
+  });
+
+  it('un cupón mayor que el total deja el impuesto en 0', () => {
+    expect(cartTaxIncluded(cart([item(11900, 0.19)]), 20000)).toBe(0);
+  });
+
   it('carrito vacío o nulo: 0', () => {
     expect(cartTaxIncluded(null)).toBe(0);
     expect(cartTaxIncluded(cart([]))).toBe(0);

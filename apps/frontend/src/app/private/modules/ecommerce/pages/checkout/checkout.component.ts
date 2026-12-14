@@ -880,8 +880,13 @@ export class CheckoutComponent implements OnInit {
     );
   }
 
-  /** Impuestos ya incluidos en los productos del carrito (informativo). */
-  readonly taxIncluded = computed(() => cartTaxIncluded(this.cart()));
+  /**
+   * Impuestos ya incluidos en los productos del carrito (informativo). El
+   * cupón del checkout baja el total y, en la misma proporción, el impuesto.
+   */
+  readonly taxIncluded = computed(() =>
+    cartTaxIncluded(this.cart(), this.couponDiscount()),
+  );
   private guest_checkout_data: GuestCheckoutData | null = null;
   /** Último número del invitado copiado al teléfono de la entrega. */
   private last_guest_phone = '';
