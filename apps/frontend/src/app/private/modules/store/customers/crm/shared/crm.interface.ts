@@ -111,8 +111,11 @@ export interface CustomerCrmProfile {
   open_opportunities: { count: number; amount: string };
   rfm: CrmRfm;
   ad_origin?: CrmAdOrigin | null;
-  /** QUI-1219 · Open receivables balance (cartera `open|partial|overdue`), decimal string. */
-  pending_balance?: string;
+  /**
+   * QUI-1219 · Open receivables balance (cartera `open|partial|overdue`),
+   * decimal string; null when the user lacks `store:accounts_receivable:read`.
+   */
+  pending_balance?: string | null;
   /** QUI-1219 · Next `pending|confirmed` booking from today, or null. */
   next_booking?: CrmNextBooking | null;
 }
@@ -135,7 +138,8 @@ export interface UpdateCustomerCrmProfile {
   consents?: Partial<Record<'whatsapp' | 'sms' | 'email', CrmConsent>>;
 }
 
-export type CrmTimelineType =
+/** Kind of an item of the customer timeline. */
+export type CrmTimelineItemType =
   | 'order'
   | 'payment'
   | 'quotation'
@@ -144,25 +148,30 @@ export type CrmTimelineType =
   | 'task'
   | 'note'
   | 'segment'
-  // QUI-1219 · filters: `email`/`whatsapp` return `message` items of that
-  // channel; `invoice` and `activity` (calls, meetings, visits) are items.
-  | 'email'
-  | 'whatsapp'
+  // QUI-1219 · invoices and logged activities (calls, meetings, visits).
   | 'invoice'
   | 'activity';
+
+/**
+ * Filter of the customer timeline: an item type, or one of the message
+ * channels (QUI-1219): `email`/`whatsapp` return `message` items of that
+ * channel and `other_message` the rest (SMS…). `note` also returns the
+ * internal notes of the Bandeja.
+ */
+export type CrmTimelineFilter = CrmTimelineItemType | 'email' | 'whatsapp' | 'other_message';
 
 /** QUI-1219 · Kind of a CRM note: a plain note or a logged activity. */
 export type CrmNoteKind = 'note' | 'call' | 'meeting' | 'visit' | 'other';
 
 export interface CrmTimelineItem {
-  type: CrmTimelineType;
+  type: CrmTimelineItemType;
   at: string;
   title: string;
   summary: string | null;
   status: string | null;
   amount: string | null;
   currency: string | null;
-  ref: { kind: CrmTimelineType; id: number };
+  ref: { kind: CrmTimelineItemType; id: number };
   actor: CrmPerson | null;
   /** Tasks: `created` (when it was created) or `completed` (with its outcome). */
   event?: 'created' | 'completed';

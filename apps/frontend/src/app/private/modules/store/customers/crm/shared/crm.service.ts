@@ -22,7 +22,7 @@ import {
   CrmTasksQuery,
   CrmTasksToday,
   CrmTimelinePage,
-  CrmTimelineType,
+  CrmTimelineFilter,
   CustomerCrmMemberships,
   CustomerCrmProfile,
   SaveCrmOpportunity,
@@ -77,7 +77,7 @@ export class CrmService {
 
   timeline(
     customerId: number,
-    query: { types?: CrmTimelineType[]; before?: string | null; limit?: number },
+    query: { types?: CrmTimelineFilter[]; before?: string | null; limit?: number },
   ): Observable<CrmTimelinePage> {
     const params = toParams({
       types: query.types?.length ? query.types.join(',') : undefined,

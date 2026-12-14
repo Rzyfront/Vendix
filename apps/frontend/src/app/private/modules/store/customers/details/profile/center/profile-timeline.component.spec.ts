@@ -7,7 +7,7 @@ import {
   CrmNote,
   CrmPerson,
   CrmTimelineItem,
-  CrmTimelineType,
+  CrmTimelineFilter,
 } from '../../../crm/shared/crm.interface';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileTimelineComponent } from './profile-timeline.component';
@@ -37,7 +37,7 @@ describe('CustomerProfileTimelineComponent', () => {
       timelineLoading: signal(false),
       timelineError: signal<string | null>(null),
       nextBefore: signal<string | null>(null),
-      types: signal<CrmTimelineType[]>([]),
+      types: signal<CrmTimelineFilter[]>([]),
       notes: signal<CrmNote[]>([]),
       canUpdate: signal(true),
       setTypes: jasmine.createSpy('setTypes'),
@@ -154,6 +154,7 @@ describe('CustomerProfileTimelineComponent', () => {
       'Notas',
       'Correos',
       'WhatsApp',
+      'Otros mensajes',
       'Llamadas y actividades',
       'Tareas',
       'Pedidos',
@@ -164,8 +165,11 @@ describe('CustomerProfileTimelineComponent', () => {
       'Segmentos',
     ]);
     button('Correos')!.click();
+    button('Otros mensajes')!.click();
     button('Todo')!.click();
     expect(store.toggleType).toHaveBeenCalledWith('email');
+    // r1 H2: SMS and other channels are reachable without «Todo».
+    expect(store.toggleType).toHaveBeenCalledWith('other_message');
     expect(store.setTypes).toHaveBeenCalledWith([]);
   });
 

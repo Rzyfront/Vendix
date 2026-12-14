@@ -12,7 +12,7 @@ import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util
 import {
   CrmNoteKind,
   CrmTimelineItem,
-  CrmTimelineType,
+  CrmTimelineFilter,
   personName,
 } from '../../../crm/shared/crm.interface';
 import { CRM_TIMELINE_META, formatDateTime, timelineStatusLabel } from '../../../crm/shared/crm.utils';
@@ -26,11 +26,17 @@ import { CustomerProfileStore } from '../customer-profile.store';
 const CHIP =
   'inline-flex h-8 max-w-full items-center gap-1 rounded-full border px-3 text-xs font-semibold';
 
-/** Filters offered, in order (`message` is covered by Correos, WhatsApp and Notas). */
-const FILTER_TYPES: CrmTimelineType[] = [
+/**
+ * Filters offered, in order. Messages are split by channel: Correos, WhatsApp,
+ * Notas (with the Bandeja internal notes) and Otros mensajes (SMS…), so every
+ * message is reachable by some filter. PQR is not offered: support tickets
+ * are not linked to a customer nor a store (QUI-1219, see PARA RAFAEL).
+ */
+const FILTER_TYPES: CrmTimelineFilter[] = [
   'note',
   'email',
   'whatsapp',
+  'other_message',
   'activity',
   'task',
   'order',
@@ -203,7 +209,7 @@ export class CustomerProfileTimelineComponent {
   protected readonly storeDateTime = (value: string) =>
     formatStoreDateTime(value, this.settings.timezone());
 
-  protected meta(type: CrmTimelineType) {
+  protected meta(type: CrmTimelineFilter) {
     return CRM_TIMELINE_META[type];
   }
 

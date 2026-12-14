@@ -1,27 +1,54 @@
-import { provideZonelessChangeDetection, signal } from '@angular/core';
-import { TestBed } from '@angular/core/testing';
+import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
 import { of } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components';
 import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
+import { PaymentLinkModalComponent } from '../../../crm/inbox/components/payment-link-modal.component';
+import { TaskFormModalComponent } from '../../../crm/shared/task-form-modal.component';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileActionsComponent } from './profile-actions-bar.component';
+import { CustomerProfileEmailModalComponent } from './profile-email-modal.component';
+import { CustomerProfileNoteModalComponent } from './profile-note-modal.component';
+import { CustomerProfileWhatsappModalComponent } from './profile-whatsapp-modal.component';
 
 type ActionsState = {
-  openNote(mode: 'note' | 'activity'): void;
   noteMode: () => string;
   noteOpen: () => boolean;
-  goToPos(kind: 'order' | 'quotation' | 'booking'): void;
-  openPaymentLink(): Promise<void>;
+  emailOpen: () => boolean;
+  taskOpen: () => boolean;
   linkOpen: () => boolean;
-  hasPhone: () => boolean;
-  hasEmail: () => boolean;
 };
 
-/** QUI-1219 S2 · Quick actions: POS shortcuts carry the customer; payment link opens the conversation first. */
+interface Perms {
+  canUpdate: boolean;
+  canMessage: boolean;
+  canManageTasks: boolean;
+  canUsePos: boolean;
+  canQuote: boolean;
+}
+
+const ALL: Perms = {
+  canUpdate: true,
+  canMessage: true,
+  canManageTasks: true,
+  canUsePos: true,
+  canQuote: true,
+};
+
+/**
+ * QUI-1219 S2 · Quick actions, rendered: what each permission shows, the
+ * disabled states without phone or email and what each action opens.
+ */
 describe('CustomerProfileActionsComponent', () => {
-  function setup(customer: Record<string, unknown> = { email: 'a@x.co', phone: '3001112233' }) {
+  let fixture: ComponentFixture<CustomerProfileActionsComponent>;
+
+  async function setup(
+    perms: Partial<Perms> = {},
+    customer: Record<string, unknown> = { email: 'a@x.co', phone: '3001112233' },
+  ) {
+    const p = { ...ALL, ...perms };
     const router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true) };
     const toast = { info: jasmine.createSpy('info'), error: jasmine.createSpy('error') };
     const crm = { openConversation: jasmine.createSpy('openConversation').and.returnValue(of({ id: 9 })) };
@@ -29,12 +56,16 @@ describe('CustomerProfileActionsComponent', () => {
     const store = {
       customerId: signal(5),
       customer: signal(customer),
-      canUpdate: signal(true),
-      canMessage: signal(true),
-      canManageTasks: signal(true),
+      canUpdate: signal(p.canUpdate),
+      canMessage: signal(p.canMessage),
+      canManageTasks: signal(p.canManageTasks),
+      canUsePos: signal(p.canUsePos),
+      canQuote: signal(p.canQuote),
       formCustomer: signal({ id: 5, first_name: 'Ana', last_name: null }),
+      afterInteraction: jasmine.createSpy('afterInteraction'),
+      afterTaskSaved: jasmine.createSpy('afterTaskSaved'),
     };
-    TestBed.configureTestingModule({
+    await TestBed.configureTestingModule({
       imports: [CustomerProfileActionsComponent],
       providers: [
         provideZonelessChangeDetection(),
@@ -44,47 +75,127 @@ describe('CustomerProfileActionsComponent', () => {
         { provide: CrmService, useValue: crm },
         { provide: CrmInboxService, useValue: inbox },
       ],
-    });
-    TestBed.overrideComponent(CustomerProfileActionsComponent, { set: { imports: [], template: '' } });
-    const fixture = TestBed.createComponent(CustomerProfileActionsComponent);
+    })
+      .overrideComponent(CustomerProfileActionsComponent, {
+        remove: {
+          imports: [
+            PaymentLinkModalComponent,
+            TaskFormModalComponent,
+            CustomerProfileEmailModalComponent,
+            CustomerProfileNoteModalComponent,
+            CustomerProfileWhatsappModalComponent,
+          ],
+        },
+        add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+      })
+      .compileComponents();
+    fixture = TestBed.createComponent(CustomerProfileActionsComponent);
+    fixture.detectChanges();
+    await fixture.whenStable();
     return { router, toast, crm, inbox, state: fixture.componentInstance as unknown as ActionsState };
   }
 
-  it('opens the note modal in note or activity mode', () => {
-    const { state } = setup();
-    state.openNote('activity');
-    expect(state.noteMode()).toBe('activity');
-    expect(state.noteOpen()).toBeTrue();
+  const host = () => fixture.nativeElement as HTMLElement;
+  const q = (testId: string) => host().querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+  /** The native button of an action (app-button wraps one). */
+  const btn = (testId: string) =>
+    (q(testId)?.tagName === 'BUTTON' ? q(testId) : q(testId)?.querySelector('button')) as HTMLButtonElement | null;
+
+  async function openMore(): Promise<void> {
+    (q('action-more')!.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    await fixture.whenStable();
+  }
+
+  it('with every permission shows every action and the «Más» options', async () => {
+    await setup();
+    for (const id of ['action-note', 'action-email', 'action-whatsapp', 'action-task', 'action-activity']) {
+      expect(q(id)).withContext(id).not.toBeNull();
+    }
+    await openMore();
+    for (const id of ['action-order', 'action-quotation', 'action-booking', 'action-payment-link']) {
+      expect(q(id)).withContext(id).not.toBeNull();
+    }
   });
 
-  it('order and quotation open the POS with the customer', () => {
-    const { router, state } = setup();
-    state.goToPos('order');
-    state.goToPos('quotation');
+  it('hides each action without its permission', async () => {
+    await setup({ canUpdate: false, canMessage: false, canManageTasks: false });
+    for (const id of ['action-note', 'action-email', 'action-whatsapp', 'action-task', 'action-activity']) {
+      expect(q(id)).withContext(id).toBeNull();
+    }
+  });
+
+  describe('r1 H3 · «Más» respects POS and quotation permissions', () => {
+    it('without POS access hides order, quotation and booking', async () => {
+      await setup({ canUsePos: false, canQuote: false });
+      await openMore();
+      expect(q('action-order')).toBeNull();
+      expect(q('action-quotation')).toBeNull();
+      expect(q('action-booking')).toBeNull();
+      expect(q('action-payment-link')).not.toBeNull();
+    });
+
+    it('POS access without quotations hides only the quotation', async () => {
+      await setup({ canQuote: false });
+      await openMore();
+      expect(q('action-order')).not.toBeNull();
+      expect(q('action-booking')).not.toBeNull();
+      expect(q('action-quotation')).toBeNull();
+    });
+
+    it('hides «Más» when none of its options is allowed', async () => {
+      await setup({ canUsePos: false, canQuote: false, canMessage: false });
+      expect(q('action-more')).toBeNull();
+    });
+  });
+
+  it('disables email and WhatsApp (and the payment link) without email or phone', async () => {
+    await setup({}, { email: null, phone: null });
+    expect(btn('action-email')!.disabled).toBeTrue();
+    expect(q('action-email')!.getAttribute('title')).toBe('El cliente no tiene correo registrado');
+    expect(btn('action-whatsapp')!.disabled).toBeTrue();
+    await openMore();
+    expect(btn('action-payment-link')!.disabled).toBeTrue();
+  });
+
+  it('opens the note modal in note or activity mode, and the task and email modals', async () => {
+    const { state } = await setup();
+    btn('action-activity')!.click();
+    expect(state.noteMode()).toBe('activity');
+    expect(state.noteOpen()).toBeTrue();
+    btn('action-task')!.click();
+    expect(state.taskOpen()).toBeTrue();
+    btn('action-email')!.click();
+    expect(state.emailOpen()).toBeTrue();
+  });
+
+  it('order and quotation open the POS with the customer', async () => {
+    const { router } = await setup();
+    await openMore();
+    btn('action-order')!.click();
+    await openMore();
+    btn('action-quotation')!.click();
     expect(router.navigate.calls.allArgs()).toEqual([
       [['/admin/pos'], { queryParams: { customer: 5 } }],
       [['/admin/pos'], { queryParams: { mode: 'quotation', customer: 5 } }],
     ]);
   });
 
-  it('booking opens the POS and tells the person to add the service', () => {
-    const { router, toast, state } = setup();
-    state.goToPos('booking');
+  it('booking opens the POS and tells the person to add the service', async () => {
+    const { router, toast } = await setup();
+    await openMore();
+    btn('action-booking')!.click();
     expect(toast.info).toHaveBeenCalledOnceWith('Agrega el servicio para agendar la reserva.');
     expect(router.navigate).toHaveBeenCalledOnceWith(['/admin/pos'], { queryParams: { customer: 5 } });
   });
 
   it('payment link opens the WhatsApp conversation before the modal', async () => {
-    const { crm, inbox, state } = setup();
-    await state.openPaymentLink();
+    const { crm, inbox, state } = await setup();
+    await openMore();
+    btn('action-payment-link')!.click();
+    await new Promise<void>((resolve) => setTimeout(resolve));
     expect(crm.openConversation).toHaveBeenCalledOnceWith(5);
     expect(inbox.get).toHaveBeenCalledOnceWith(9);
     expect(state.linkOpen()).toBeTrue();
-  });
-
-  it('knows when the customer has no phone or email', () => {
-    const { state } = setup({ email: null, phone: null });
-    expect(state.hasPhone()).toBeFalse();
-    expect(state.hasEmail()).toBeFalse();
   });
 });

@@ -20,7 +20,7 @@ import {
   CrmTag,
   CrmTask,
   CrmTimelineItem,
-  CrmTimelineType,
+  CrmTimelineFilter,
   CustomerCrmMemberships,
   CustomerCrmProfile,
   UpdateCustomerCrmProfile,
@@ -47,7 +47,8 @@ export interface CustomerProfileIndicators {
   last_order_date: string | null;
   last_order_total: number | null;
   total_orders: number;
-  pending_balance: number;
+  /** Null when the user can't read Cartera (`store:accounts_receivable:read`). */
+  pending_balance: number | null;
   next_booking: CustomerCrmProfile['next_booking'];
 }
 
@@ -90,7 +91,7 @@ export class CustomerProfileStore {
   readonly timelineLoading = signal(false);
   readonly timelineError = signal<string | null>(null);
   readonly nextBefore = signal<string | null>(null);
-  readonly types = signal<CrmTimelineType[]>([]);
+  readonly types = signal<CrmTimelineFilter[]>([]);
   readonly opportunities = signal<CrmOpportunity[]>([]);
   readonly boardLoading = signal(false);
   readonly boardSaving = signal(false);
@@ -127,6 +128,17 @@ export class CustomerProfileStore {
   /** Writing to the customer (WhatsApp, email, payment link) = sending from the Bandeja. */
   readonly canMessage = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_inbox:manage'),
+  );
+  /** «Crear pedido» / «Crear reserva» open the POS (`store:pos:access`). */
+  readonly canUsePos = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:pos:access'),
+  );
+  /** «Crear cotización» = the POS in quotation mode, which creates a quotation. */
+  readonly canQuote = computed(
+    () =>
+      this.auth.isOwner() ||
+      (this.auth.hasPermission('store:pos:access') &&
+        this.auth.hasPermission('store:quotations:create')),
   );
   /** Sin atajo por owner: `platform:crm_link:read` es de sistema (solo Vendix Platform). */
   readonly canSeeVendixAccount = computed(() => canSeeVendixAccount(this.auth));
@@ -168,7 +180,9 @@ export class CustomerProfileStore {
           ? Number(customer.last_order_total)
           : null,
       total_orders: Number(customer.total_orders ?? 0),
-      pending_balance: Number(profile?.pending_balance ?? 0),
+      // The API omits the balance (null) without Cartera permission.
+      pending_balance:
+        profile && profile.pending_balance == null ? null : Number(profile?.pending_balance ?? 0),
       next_booking: profile?.next_booking ?? null,
     };
   });
@@ -177,9 +191,21 @@ export class CustomerProfileStore {
   private timelineRequest = 0;
 
   // ── Load ────────────────────────────────────────────────
-  /** Loads everything of a customer; a new id discards the previous state. */
+  /**
+   * Loads everything of a customer; a new id discards the previous state:
+   * responses in flight for the previous customer are ignored (sequence
+   * counters bumped) and the timeline filters start over.
+   */
   load(customerId: number): void {
+    ++this.timelineRequest;
+    ++this.emailsSeq;
     this.customerId.set(customerId);
+    this.error.set(null);
+    this.timelineError.set(null);
+    this.timelineLoading.set(false);
+    this.emailsError.set(null);
+    this.types.set([]);
+    this.nextBefore.set(null);
     this.customer.set(null);
     this.profile.set(null);
     this.timeline.set([]);
@@ -285,9 +311,12 @@ export class CustomerProfileStore {
     if (!id || this.saving()) return;
     this.saving.set(true);
     try {
-      this.profile.set(await firstValueFrom(this.crm.updateProfile(id, body)));
+      const profile = await firstValueFrom(this.crm.updateProfile(id, body));
+      if (id !== this.customerId()) return;
+      this.profile.set(profile);
       this.toast.success('Cliente actualizado');
     } catch (error) {
+      if (id !== this.customerId()) return;
       this.toast.error(parseApiError(error).userMessage);
       // Re-read so the controls show the stored value again.
       this.refreshProfile();
@@ -382,6 +411,7 @@ export class CustomerProfileStore {
     this.saving.set(true);
     try {
       const tags = await firstValueFrom(this.crm.setTags(id, tagIds));
+      if (id !== this.customerId()) return;
       this.profile.update((profile) => (profile ? { ...profile, tags } : profile));
       // A tag can make the customer match a rule segment.
       void this.loadMemberships();
@@ -409,7 +439,8 @@ export class CustomerProfileStore {
     if (!id || this.segmentSaving()) return false;
     this.segmentSaving.set(true);
     try {
-      this.memberships.set(await firstValueFrom(this.crm.addToSegment(id, segmentId)));
+      const row = await firstValueFrom(this.crm.addToSegment(id, segmentId));
+      if (id === this.customerId()) this.memberships.set(row);
       this.toast.success('Cliente agregado al segmento');
       return true;
     } catch (error) {
@@ -425,7 +456,8 @@ export class CustomerProfileStore {
     if (!id || this.segmentSaving()) return;
     this.segmentSaving.set(true);
     try {
-      this.memberships.set(await firstValueFrom(this.crm.removeFromSegment(id, segmentId)));
+      const row = await firstValueFrom(this.crm.removeFromSegment(id, segmentId));
+      if (id === this.customerId()) this.memberships.set(row);
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     } finally {
@@ -472,7 +504,9 @@ export class CustomerProfileStore {
         }),
       );
       this.toast.success(input.kind && input.kind !== 'note' ? 'Actividad registrada' : 'Nota guardada');
-      this.notes.set(await firstValueFrom(this.crm.notes(id)));
+      const notes = await firstValueFrom(this.crm.notes(id));
+      if (id !== this.customerId()) return true;
+      this.notes.set(notes);
       void this.loadTimeline(true);
       return true;
     } catch (error) {
@@ -488,19 +522,20 @@ export class CustomerProfileStore {
     if (!id) return;
     try {
       await firstValueFrom(this.crm.updateNote(id, note.id, { is_pinned: !note.is_pinned }));
-      this.notes.set(await firstValueFrom(this.crm.notes(id)));
+      const notes = await firstValueFrom(this.crm.notes(id));
+      if (id === this.customerId()) this.notes.set(notes);
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     }
   }
 
   // ── Timeline ────────────────────────────────────────────
-  setTypes(types: CrmTimelineType[]): void {
+  setTypes(types: CrmTimelineFilter[]): void {
     this.types.set(types);
     void this.loadTimeline(true);
   }
 
-  toggleType(type: CrmTimelineType): void {
+  toggleType(type: CrmTimelineFilter): void {
     const current = this.types();
     this.setTypes(current.includes(type) ? current.filter((t) => t !== type) : [...current, type]);
   }
@@ -551,10 +586,11 @@ export class CustomerProfileStore {
       this.tasks.set(page.data);
       this.tasksTotal.set(page.total);
     } catch {
+      if (id !== this.customerId()) return;
       this.tasks.set([]);
       this.tasksTotal.set(0);
     } finally {
-      this.tasksLoading.set(false);
+      if (id === this.customerId()) this.tasksLoading.set(false);
     }
   }
 
@@ -612,9 +648,9 @@ export class CustomerProfileStore {
           .filter((opportunity) => opportunity.status !== 'lost'),
       );
     } catch {
-      this.opportunities.set([]);
+      if (id === this.customerId()) this.opportunities.set([]);
     } finally {
-      this.boardLoading.set(false);
+      if (id === this.customerId()) this.boardLoading.set(false);
     }
   }
 

@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal } from '@angular/core';
+import { Component, computed, inject, linkedSignal, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   BadgeComponent,
@@ -18,6 +18,9 @@ import { CrmTag } from '../../../crm/shared/crm.interface';
 import { CrmTagsManagerModalComponent } from '../../../crm/shared/crm-tags-manager-modal.component';
 import { compareCrmTags } from '../../../crm/shared/crm-tags.constants';
 import { CustomerProfileStore } from '../customer-profile.store';
+
+/** Selector value of «Sin etapa» (stage ids start at 1). */
+const NO_STAGE = 0;
 
 /** Same chip as the tags of the CRM panel, so every screen matches. */
 const TAG_CHIP =
@@ -98,19 +101,41 @@ const TAG_CHIP =
               </div>
             </div>
 
-            <!-- Follow-up stage -->
+            <!-- Follow-up stage: editable with customers:update + crm_pipeline:read (the options) -->
             <div class="w-full lg:w-64 lg:shrink-0">
-              <app-selector
-                label="Estado de seguimiento"
-                placeholder="Sin etapa"
-                size="sm"
-                [options]="store.stageOptions()"
-                [disabled]="!store.canUpdate() || store.saving()"
-                [ngModel]="store.profile()?.stage?.id ?? ''"
-                (ngModelChange)="onStageChange($event)"
-              ></app-selector>
+              @if (canEditStage()) {
+                <app-selector
+                  label="Estado de seguimiento"
+                  placeholder="Sin etapa"
+                  size="sm"
+                  [options]="stageSelectOptions()"
+                  [disabled]="store.saving()"
+                  [ngModel]="stageModel()"
+                  (ngModelChange)="onStageChange($event)"
+                ></app-selector>
+              } @else {
+                <div class="flex flex-col gap-1" data-testid="stage-readonly">
+                  <span class="text-xs font-semibold text-text-secondary">Estado de seguimiento</span>
+                  <span class="text-sm font-semibold text-text-primary">
+                    {{ store.profile()?.stage?.name || 'Sin etapa' }}
+                  </span>
+                </div>
+              }
             </div>
           </div>
+
+          @if (store.error()) {
+            <div
+              class="flex items-center justify-between gap-2 rounded-xl border border-error/30 bg-error/5 px-3 py-1.5 text-sm text-error"
+              role="alert"
+              data-testid="crm-error"
+            >
+              <span class="truncate">No pudimos cargar el CRM del cliente. {{ store.error() }}</span>
+              <app-button variant="ghost" size="sm" [loading]="store.loading()" (clicked)="store.reload()">
+                Reintentar
+              </app-button>
+            </div>
+          }
 
           <!-- Tags -->
           <div class="flex flex-col gap-2">
@@ -223,17 +248,19 @@ const TAG_CHIP =
                 <dt class="text-xs font-semibold text-text-secondary">Pedidos</dt>
                 <dd class="text-sm font-bold text-text-primary">{{ ind.total_orders }}</dd>
               </div>
-              <div class="flex min-w-0 flex-col gap-0.5">
-                <dt class="text-xs font-semibold text-text-secondary">Saldo pendiente</dt>
-                <dd
-                  class="truncate text-sm font-bold"
-                  [class.text-error]="ind.pending_balance > 0"
-                  [class.text-text-primary]="ind.pending_balance <= 0"
-                  data-testid="pending-balance"
-                >
-                  {{ ind.pending_balance | currency }}
-                </dd>
-              </div>
+              @if (ind.pending_balance !== null) {
+                <div class="flex min-w-0 flex-col gap-0.5">
+                  <dt class="text-xs font-semibold text-text-secondary">Saldo pendiente</dt>
+                  <dd
+                    class="truncate text-sm font-bold"
+                    [class.text-error]="ind.pending_balance > 0"
+                    [class.text-text-primary]="ind.pending_balance <= 0"
+                    data-testid="pending-balance"
+                  >
+                    {{ ind.pending_balance | currency }}
+                  </dd>
+                </div>
+              }
               <div class="col-span-2 flex min-w-0 flex-col gap-0.5 sm:col-span-1">
                 <dt class="text-xs font-semibold text-text-secondary">Próxima reserva</dt>
                 <dd class="truncate text-sm font-bold text-text-primary" data-testid="next-booking">
@@ -273,6 +300,22 @@ export class CustomerProfileHeaderComponent {
 
   protected readonly tags = computed(() => this.store.profile()?.tags ?? []);
 
+  /** The options come from the pipelines, readable only with `crm_pipeline:read`. */
+  protected readonly canEditStage = computed(
+    () => this.store.canUpdate() && this.store.canReadPipeline(),
+  );
+  /** «Sin etapa» (0) is selectable, so the stage can be cleared. */
+  protected readonly stageSelectOptions = computed<SelectorOption[]>(() => [
+    { value: NO_STAGE, label: 'Sin etapa' },
+    ...this.store.stageOptions(),
+  ]);
+  /**
+   * Value shown by the selector. Follows the stored stage and is reset to it
+   * after every change, so a rejected change does not stay on screen even
+   * when the profile comes back with the same stage.
+   */
+  protected readonly stageModel = linkedSignal<number>(() => this.storedStage());
+
   protected readonly documentLine = computed(() => {
     const customer = this.store.customer();
     if (!customer?.document_number) return '';
@@ -299,8 +342,15 @@ export class CustomerProfileHeaderComponent {
     return formatDateOnlyUTC(value);
   }
 
-  protected onStageChange(value: string | number | null): void {
-    void this.store.setStage(value ? +value : null);
+  protected async onStageChange(value: string | number | null): Promise<void> {
+    const stageId = value ? +value : null;
+    this.stageModel.set(stageId ?? NO_STAGE);
+    await this.store.setStage(stageId);
+    this.stageModel.set(this.storedStage());
+  }
+
+  private storedStage(): number {
+    return this.store.profile()?.stage?.id ?? NO_STAGE;
   }
 
   protected async onTagPick(value: string | number | null): Promise<void> {

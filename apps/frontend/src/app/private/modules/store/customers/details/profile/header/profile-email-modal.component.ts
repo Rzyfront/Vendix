@@ -1,4 +1,5 @@
 import { Component, computed, effect, inject, model, signal, untracked } from '@angular/core';
+import { DomSanitizer, SafeHtml } from '@angular/platform-browser';
 import { RouterLink } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
@@ -10,6 +11,8 @@ import {
 } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { templatesUrl } from '../../../../../../../shared/constants/templates-module.constant';
+import { TemplatesApiService } from '../../../../settings/templates/shared/templates-api.service';
+import type { TemplateEmailPreview } from '../../../../settings/templates/shared/templates.model';
 import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmSegmentsService } from '../../../crm/shared/crm-segments.service';
 import type { CampaignEmailTemplate } from '../../../crm/shared/crm-segments.interface';
@@ -17,8 +20,12 @@ import { CustomerProfileStore } from '../customer-profile.store';
 
 /**
  * Quick action «Correo» of the customer profile (QUI-1219 S2): picks a
- * template of the email library and sends it to the customer's email. The
- * send lands in «Correos enviados», the inbox and the timeline.
+ * template of the email library, previews it (same render as Plantillas,
+ * with sample data) and sends it to the customer's email. The send lands in
+ * «Correos enviados», the inbox and the timeline.
+ *
+ * The preview iframe keeps `sandbox=""` (no scripts, opaque origin): it is
+ * what makes trusting the rendered HTML for `srcdoc` safe.
  */
 @Component({
   selector: 'app-customer-profile-email-modal',
@@ -82,6 +89,29 @@ import { CustomerProfileStore } from '../customer-profile.store';
               </li>
             }
           </ul>
+          @if (selectedId() !== null) {
+            <section class="flex flex-col gap-2" aria-label="Vista previa" data-testid="email-preview">
+              <p class="text-xs font-semibold text-text-secondary">Vista previa con datos de ejemplo</p>
+              @if (previewLoading()) {
+                <div class="flex h-48 items-center justify-center rounded-xl border border-border" role="status">
+                  <app-spinner size="sm"></app-spinner>
+                </div>
+              } @else if (previewError(); as message) {
+                <p class="text-sm text-error" role="alert">{{ message }}</p>
+              } @else if (preview(); as rendered) {
+                <p class="truncate text-sm text-text-primary" data-testid="preview-subject">
+                  <span class="text-text-secondary">Asunto:</span> {{ rendered.subject }}
+                </p>
+                <iframe
+                  title="Vista previa del correo"
+                  sandbox=""
+                  class="block h-64 w-full rounded-xl border border-border bg-surface"
+                  data-testid="preview-frame"
+                  [srcdoc]="previewHtml()"
+                ></iframe>
+              }
+            </section>
+          }
           <a class="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline" [routerLink]="templatesRoute">
             <app-icon name="external-link" [size]="12"></app-icon>
             Gestionar plantillas
@@ -109,6 +139,8 @@ export class CustomerProfileEmailModalComponent {
   private readonly crm = inject(CrmService);
   private readonly segments = inject(CrmSegmentsService);
   private readonly toast = inject(ToastService);
+  private readonly templatesApi = inject(TemplatesApiService);
+  private readonly sanitizer = inject(DomSanitizer);
 
   readonly isOpen = model(false);
 
@@ -118,6 +150,14 @@ export class CustomerProfileEmailModalComponent {
   protected readonly loadError = signal<string | null>(null);
   protected readonly selectedId = signal<number | null>(null);
   protected readonly sending = signal(false);
+  protected readonly preview = signal<TemplateEmailPreview | null>(null);
+  protected readonly previewLoading = signal(false);
+  protected readonly previewError = signal<string | null>(null);
+  /** Only safe because the iframe is `sandbox=""` (see the class comment). */
+  protected readonly previewHtml = computed<SafeHtml>(() =>
+    this.sanitizer.bypassSecurityTrustHtml(this.preview()?.body_html ?? ''),
+  );
+  private previewSeq = 0;
 
   protected readonly recipient = computed(() => this.store.customer()?.email ?? '');
   protected readonly emailOptedOut = computed(
@@ -134,11 +174,33 @@ export class CustomerProfileEmailModalComponent {
   }
 
   protected select(template: CampaignEmailTemplate): void {
+    if (this.selectedId() === template.id) return;
     this.selectedId.set(template.id);
+    void this.loadPreview(template.id);
+  }
+
+  /** The last template picked wins over a preview still loading. */
+  private async loadPreview(templateId: number): Promise<void> {
+    const seq = ++this.previewSeq;
+    this.preview.set(null);
+    this.previewError.set(null);
+    this.previewLoading.set(true);
+    try {
+      const rendered = await firstValueFrom(this.templatesApi.emailPreview(templateId));
+      if (seq === this.previewSeq) this.preview.set(rendered);
+    } catch (error) {
+      if (seq === this.previewSeq) this.previewError.set(parseApiError(error).userMessage);
+    } finally {
+      if (seq === this.previewSeq) this.previewLoading.set(false);
+    }
   }
 
   protected async load(): Promise<void> {
+    ++this.previewSeq;
     this.selectedId.set(null);
+    this.preview.set(null);
+    this.previewError.set(null);
+    this.previewLoading.set(false);
     this.loading.set(true);
     this.loadError.set(null);
     try {

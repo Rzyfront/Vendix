@@ -2,6 +2,7 @@ import { Component, computed, inject, signal, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import { firstValueFrom } from 'rxjs';
 import {
+  ButtonComponent,
   DropdownComponent,
   IconComponent,
   ToastService,
@@ -18,8 +19,6 @@ import { CustomerProfileNoteModalComponent } from './profile-note-modal.componen
 import { CustomerProfileWhatsappModalComponent } from './profile-whatsapp-modal.component';
 import { openCustomerConversation } from './open-customer-conversation';
 
-const ACTION =
-  'inline-flex h-9 shrink-0 items-center gap-2 rounded-xl border border-border bg-surface px-3 text-sm font-semibold text-text-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50';
 const MENU_ITEM =
   'flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50';
 
@@ -33,6 +32,7 @@ const MENU_ITEM =
   selector: 'app-customer-profile-actions',
   standalone: true,
   imports: [
+    ButtonComponent,
     DropdownComponent,
     IconComponent,
     PaymentLinkModalComponent,
@@ -48,79 +48,88 @@ const MENU_ITEM =
       aria-label="Acciones rápidas"
     >
       @if (store.canUpdate()) {
-        <button type="button" [class]="action" data-testid="action-note" (click)="openNote('note')">
-          <app-icon name="sticky-note" [size]="16"></app-icon>
+        <app-button variant="outline" size="sm" data-testid="action-note" (clicked)="openNote('note')">
+          <app-icon slot="icon" name="sticky-note" [size]="16"></app-icon>
           Nota
-        </button>
+        </app-button>
       }
       @if (store.canMessage()) {
-        <button
-          type="button"
-          [class]="action"
+        <app-button
+          variant="outline"
+          size="sm"
           data-testid="action-email"
           [disabled]="!hasEmail()"
           [attr.title]="hasEmail() ? null : 'El cliente no tiene correo registrado'"
-          (click)="emailOpen.set(true)"
+          (clicked)="emailOpen.set(true)"
         >
-          <app-icon name="mail" [size]="16"></app-icon>
+          <app-icon slot="icon" name="mail" [size]="16"></app-icon>
           Correo
-        </button>
-        <button
-          type="button"
-          [class]="action"
+        </app-button>
+        <app-button
+          variant="outline"
+          size="sm"
           data-testid="action-whatsapp"
           [disabled]="!hasPhone()"
           [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
-          (click)="whatsappOpen.set(true)"
+          (clicked)="whatsappOpen.set(true)"
         >
-          <app-icon name="message-circle" [size]="16"></app-icon>
+          <app-icon slot="icon" name="message-circle" [size]="16"></app-icon>
           WhatsApp
-        </button>
+        </app-button>
       }
       @if (store.canManageTasks()) {
-        <button type="button" [class]="action" data-testid="action-task" (click)="taskOpen.set(true)">
-          <app-icon name="check-square" [size]="16"></app-icon>
+        <app-button variant="outline" size="sm" data-testid="action-task" (clicked)="taskOpen.set(true)">
+          <app-icon slot="icon" name="check-square" [size]="16"></app-icon>
           Tarea
-        </button>
+        </app-button>
       }
       @if (store.canUpdate()) {
-        <button type="button" [class]="action" data-testid="action-activity" (click)="openNote('activity')">
-          <app-icon name="phone" [size]="16"></app-icon>
+        <app-button variant="outline" size="sm" data-testid="action-activity" (clicked)="openNote('activity')">
+          <app-icon slot="icon" name="phone" [size]="16"></app-icon>
           Llamada o actividad
-        </button>
+        </app-button>
       }
-      <app-dropdown align="left">
-        <span dropdown-trigger class="inline-flex items-center gap-2">
-          <app-icon name="more-horizontal" [size]="16"></app-icon>
-          Más
-        </span>
-        <button type="button" role="menuitem" [class]="menuItem" data-testid="action-order" (click)="goToPos('order')">
-          <app-icon name="shopping-cart" [size]="16"></app-icon>
-          Crear pedido
-        </button>
-        <button type="button" role="menuitem" [class]="menuItem" data-testid="action-quotation" (click)="goToPos('quotation')">
-          <app-icon name="file-text" [size]="16"></app-icon>
-          Crear cotización
-        </button>
-        <button type="button" role="menuitem" [class]="menuItem" data-testid="action-booking" (click)="goToPos('booking')">
-          <app-icon name="calendar" [size]="16"></app-icon>
-          Crear reserva
-        </button>
-        @if (store.canMessage()) {
-          <button
-            type="button"
-            role="menuitem"
-            [class]="menuItem"
-            data-testid="action-payment-link"
-            [disabled]="!hasPhone() || openingLink()"
-            [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
-            (click)="openPaymentLink()"
-          >
-            <app-icon name="link" [size]="16"></app-icon>
-            Link de pago
-          </button>
-        }
-      </app-dropdown>
+      @if (hasMoreActions()) {
+        <app-dropdown align="left" data-testid="action-more">
+          <span dropdown-trigger class="inline-flex items-center gap-2">
+            <app-icon name="more-horizontal" [size]="16"></app-icon>
+            Más
+          </span>
+          @if (store.canUsePos()) {
+            <button dropdown-item type="button" role="menuitem" [class]="menuItem" data-testid="action-order" (click)="goToPos('order')">
+              <app-icon name="shopping-cart" [size]="16"></app-icon>
+              Crear pedido
+            </button>
+          }
+          @if (store.canQuote()) {
+            <button dropdown-item type="button" role="menuitem" [class]="menuItem" data-testid="action-quotation" (click)="goToPos('quotation')">
+              <app-icon name="file-text" [size]="16"></app-icon>
+              Crear cotización
+            </button>
+          }
+          @if (store.canUsePos()) {
+            <button dropdown-item type="button" role="menuitem" [class]="menuItem" data-testid="action-booking" (click)="goToPos('booking')">
+              <app-icon name="calendar" [size]="16"></app-icon>
+              Crear reserva
+            </button>
+          }
+          @if (store.canMessage()) {
+            <button
+              dropdown-item
+              type="button"
+              role="menuitem"
+              [class]="menuItem"
+              data-testid="action-payment-link"
+              [disabled]="!hasPhone() || openingLink()"
+              [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
+              (click)="openPaymentLink()"
+            >
+              <app-icon name="link" [size]="16"></app-icon>
+              Link de pago
+            </button>
+          }
+        </app-dropdown>
+      }
     </div>
 
     <app-customer-profile-note-modal [(isOpen)]="noteOpen" [mode]="noteMode()"></app-customer-profile-note-modal>
@@ -153,7 +162,6 @@ export class CustomerProfileActionsComponent {
 
   private readonly dropdown = viewChild(DropdownComponent);
 
-  protected readonly action = ACTION;
   protected readonly menuItem = MENU_ITEM;
 
   protected readonly noteOpen = signal(false);
@@ -167,6 +175,10 @@ export class CustomerProfileActionsComponent {
 
   protected readonly hasEmail = computed(() => !!this.store.customer()?.email);
   protected readonly hasPhone = computed(() => !!this.store.customer()?.phone);
+  /** «Más» only shows when the person can use at least one of its options. */
+  protected readonly hasMoreActions = computed(
+    () => this.store.canUsePos() || this.store.canQuote() || this.store.canMessage(),
+  );
 
   protected openNote(mode: 'note' | 'activity'): void {
     this.noteMode.set(mode);

@@ -1,7 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
-import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
@@ -34,9 +33,9 @@ describe('CustomerProfileWhatsappModalComponent', () => {
     const store = {
       customerId: signal(5),
       displayName: signal('Carla Ruiz'),
+      canMessage: signal(opts.owner ?? true),
       afterInteraction: jasmine.createSpy('afterInteraction'),
     };
-    const auth = { isOwner: () => opts.owner ?? true, hasPermission: () => false };
     TestBed.configureTestingModule({
       imports: [CustomerProfileWhatsappModalComponent],
       providers: [
@@ -44,7 +43,6 @@ describe('CustomerProfileWhatsappModalComponent', () => {
         { provide: CustomerProfileStore, useValue: store },
         { provide: CrmService, useValue: crm },
         { provide: CrmInboxService, useValue: inbox },
-        { provide: AuthFacade, useValue: auth },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
       ],
     });
@@ -89,7 +87,7 @@ describe('CustomerProfileWhatsappModalComponent', () => {
     expect(inbox.get).toHaveBeenCalledTimes(2);
   });
 
-  it('cannot reply without the inbox manage permission', () => {
+  it('cannot reply without the inbox manage permission (same rule as the store)', () => {
     const { state } = setup({ owner: false });
     expect(state.canReply()).toBeFalse();
   });

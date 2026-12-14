@@ -9,7 +9,7 @@ import {
   CrmTaskMoveSkipReason,
   CrmTaskStatus,
   CrmTimelineItem,
-  CrmTimelineType,
+  CrmTimelineFilter,
   personName,
 } from './crm.interface';
 
@@ -45,7 +45,7 @@ export const CRM_CONSENT_LABELS: Record<CrmConsent, string> = {
 };
 
 export const CRM_TIMELINE_META: Record<
-  CrmTimelineType,
+  CrmTimelineFilter,
   { label: string; icon: string }
 > = {
   order: { label: 'Pedidos', icon: 'shopping-cart' },
@@ -58,6 +58,7 @@ export const CRM_TIMELINE_META: Record<
   segment: { label: 'Segmentos', icon: 'users' },
   email: { label: 'Correos', icon: 'mail' },
   whatsapp: { label: 'WhatsApp', icon: 'message-circle' },
+  other_message: { label: 'Otros mensajes', icon: 'message-square' },
   invoice: { label: 'Facturas', icon: 'receipt' },
   activity: { label: 'Llamadas y actividades', icon: 'phone' },
 };

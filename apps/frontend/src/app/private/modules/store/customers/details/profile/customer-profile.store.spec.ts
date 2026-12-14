@@ -30,6 +30,8 @@ describe('CustomerProfileStore', () => {
   let store: CustomerProfileStore;
   let crm: jasmine.SpyObj<CrmService>;
   let toast: jasmine.SpyObj<ToastService>;
+  let owner: boolean;
+  let granted: string[] | null;
 
   const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
 
@@ -45,7 +47,10 @@ describe('CustomerProfileStore', () => {
       'timeline',
       'customerEmails',
       'completeTask',
+      'updateProfile',
     ]);
+    owner = true;
+    granted = null;
     crm.profile.and.returnValue(of({ customer: CARLA }) as never);
     crm.notes.and.returnValue(of([]));
     crm.tags.and.returnValue(of([]));
@@ -69,7 +74,11 @@ describe('CustomerProfileStore', () => {
         { provide: ToastService, useValue: toast },
         {
           provide: AuthFacade,
-          useValue: { isOwner: () => true, hasPermission: () => true, userId: () => 7 },
+          useValue: {
+            isOwner: () => owner,
+            hasPermission: (code: string) => granted === null || granted.includes(code),
+            userId: () => 7,
+          },
         },
       ],
     });
@@ -176,6 +185,88 @@ describe('CustomerProfileStore', () => {
       expect(crm.timeline.calls.count()).toBeGreaterThan(timelines);
       expect(crm.board.calls.count()).toBeGreaterThan(boards);
       expect(store.completingId()).toBeNull();
+    });
+  });
+
+  describe('r1 H6 · switching customers', () => {
+    type Page = { data: CrmTimelineItem[]; meta: { has_more: boolean; next_before: string | null } };
+
+    it('a timeline answer of the previous customer is not painted while the new profile loads', async () => {
+      const slowA = new Subject<Page>();
+      crm.timeline.and.returnValue(slowA.asObservable());
+      store.load(5);
+      await flush();
+      store.setTypes(['order']);
+      await flush();
+
+      const profileB = new Subject<never>();
+      crm.profile.and.returnValue(profileB.asObservable());
+      store.load(6);
+      slowA.next({ data: [timelineItem('Pedido de A')], meta: { has_more: true, next_before: 'x' } });
+      slowA.complete();
+      await flush();
+
+      expect(store.timeline()).toEqual([]);
+      expect(store.nextBefore()).toBeNull();
+      // Filters do not travel from one customer to the next.
+      expect(store.types()).toEqual([]);
+    });
+
+    it('a profile change answered after switching does not overwrite the new customer', async () => {
+      store.load(5);
+      await flush();
+      const answer = new Subject<unknown>();
+      crm.updateProfile.and.returnValue(answer.asObservable() as never);
+      const pending = store.setStage(3);
+
+      const profileB = new Subject<never>();
+      crm.profile.and.returnValue(profileB.asObservable());
+      store.load(6);
+      answer.next({ customer: CARLA, stage: { id: 3 } });
+      answer.complete();
+      await pending;
+
+      expect(store.profile()).toBeNull();
+      expect(toast.success).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('r1 H8 · pending balance', () => {
+    it('is null when the API omits it (no Cartera permission)', async () => {
+      crm.profile.and.returnValue(of({ customer: CARLA, pending_balance: null }) as never);
+      store.load(5);
+      await flush();
+      expect(store.indicators()?.pending_balance).toBeNull();
+    });
+
+    it('is a number when the API sends it', async () => {
+      crm.profile.and.returnValue(of({ customer: CARLA, pending_balance: '1500.50' }) as never);
+      store.load(5);
+      await flush();
+      expect(store.indicators()?.pending_balance).toBe(1500.5);
+    });
+  });
+
+  describe('r1 H3 · POS shortcuts permissions', () => {
+    it('without POS access neither order nor quotation is offered', () => {
+      owner = false;
+      granted = ['store:quotations:create'];
+      expect(store.canUsePos()).toBeFalse();
+      expect(store.canQuote()).toBeFalse();
+    });
+
+    it('POS access alone allows the order but not the quotation', () => {
+      owner = false;
+      granted = ['store:pos:access'];
+      expect(store.canUsePos()).toBeTrue();
+      expect(store.canQuote()).toBeFalse();
+    });
+
+    it('POS access plus quotations:create allows both', () => {
+      owner = false;
+      granted = ['store:pos:access', 'store:quotations:create'];
+      expect(store.canUsePos()).toBeTrue();
+      expect(store.canQuote()).toBeTrue();
     });
   });
 });

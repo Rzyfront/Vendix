@@ -7,7 +7,6 @@ import {
   ModalComponent,
   SpinnerComponent,
 } from '../../../../../../../shared/components';
-import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
@@ -58,11 +57,6 @@ import { openCustomerConversation } from './open-customer-conversation';
             <app-icon name="clock" [size]="14"></app-icon>
             <span>{{ windowLine() }}</span>
           </p>
-          @if (!canReply()) {
-            <p class="text-sm text-warning" role="status" data-testid="cannot-reply">
-              No tienes permiso para enviar mensajes desde la Bandeja.
-            </p>
-          }
           <app-crm-message-composer
             [conversation]="conv"
             [canReply]="canReply()"
@@ -85,7 +79,6 @@ export class CustomerProfileWhatsappModalComponent {
   protected readonly store = inject(CustomerProfileStore);
   private readonly crm = inject(CrmService);
   private readonly inbox = inject(CrmInboxService);
-  private readonly auth = inject(AuthFacade);
   private readonly settings = inject(StoreSettingsFacade);
 
   readonly isOpen = model(false);
@@ -95,10 +88,8 @@ export class CustomerProfileWhatsappModalComponent {
   protected readonly loading = signal(false);
   protected readonly error = signal<string | null>(null);
 
-  /** Same rule as the inbox screen. */
-  protected readonly canReply = computed(
-    () => this.auth.hasPermission('store:crm_inbox:manage') || this.auth.isOwner(),
-  );
+  /** Same rule as the inbox screen (the modal only mounts with it, kept for the composer). */
+  protected readonly canReply = this.store.canMessage;
 
   protected readonly windowLine = computed(() => {
     const conv = this.conversation();
