@@ -131,7 +131,10 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
   /**
    * QUI-1225 (F1): receives every pending unit (ordered − received, in the
    * line's own unit, as the reception screen does) through the same service.
-   * Nothing pending is a business rejection, never a fake success.
+   * Nothing pending is a business rejection, never a fake success. A pending
+   * line of a serialized product is rejected too: the flow has no serials and
+   * the service would fill the pool with placeholder serials (QUI-431), so
+   * those receptions stay on the reception screen.
    */
   private async receivePurchaseOrder(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const input = actionInputs('vendix.purchase_order.receive', ctx.map);
@@ -141,14 +144,31 @@ export class WorkflowPurchasingActions implements WorkflowActionGroup {
     const notes = input.text('notes', 500);
     await ctx.asPublisher(async () => {
       const order = (await this.purchaseOrders.findOne(id)) as {
-        purchase_order_items?: { id: number; quantity_ordered: number; quantity_received: number }[];
+        purchase_order_items?: {
+          id: number;
+          quantity_ordered: number;
+          quantity_received: number;
+          products?: { name?: string | null; requires_serial_numbers?: boolean | null } | null;
+        }[];
       };
-      const items = (order.purchase_order_items ?? [])
+      const pending = (order.purchase_order_items ?? [])
         .map((line) => ({
-          id: line.id,
-          quantity_received: Number(line.quantity_ordered) - Number(line.quantity_received ?? 0),
+          line,
+          quantity: Number(line.quantity_ordered) - Number(line.quantity_received ?? 0),
         }))
-        .filter((line) => line.quantity_received > 0);
+        .filter(({ quantity }) => quantity > 0);
+      const serialized = pending
+        .filter(({ line }) => line.products?.requires_serial_numbers === true)
+        .map(({ line }) => line.products?.name ?? `#${line.id}`);
+      if (serialized.length > 0) {
+        throw new WorkflowActionInputError(
+          `Purchase order ${id} has serialized products pending (${serialized.join(', ')}): receive them on the reception screen with their serial numbers`,
+        );
+      }
+      const items = pending.map(({ line, quantity }) => ({
+        id: line.id,
+        quantity_received: quantity,
+      }));
       if (items.length === 0) {
         throw new WorkflowActionInputError(
           `Purchase order ${id} has no pending units to receive`,

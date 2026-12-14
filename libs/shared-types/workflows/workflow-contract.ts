@@ -1277,8 +1277,9 @@ export const WORKFLOW_ACTION_CATALOG = {
   /**
    * QUI-1225 (F1): receives every pending unit of an approved (or partial)
    * purchase order through the same service as the reception screen: moves
-   * stock and costs. Serialized lines still need their serials (the service
-   * rejects them).
+   * stock and costs. A pending line of a serialized product is rejected by
+   * the handler (the flow has no serials and the service would create
+   * placeholder serials): those receptions stay on the reception screen.
    */
   "vendix.purchase_order.receive": {
     label: "Recibir orden de compra",
@@ -1287,7 +1288,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     idempotency: "at_most_once",
     category: "purchasing",
     description:
-      "Recibe en bodega todo lo pendiente de una orden de compra aprobada: suma el stock y actualiza costos.",
+      "Recibe en bodega todo lo pendiente de una orden de compra aprobada: suma el stock y actualiza costos. Los productos con número de serie se reciben en la pantalla de recepción.",
     icon: "package-check",
     kind: "write",
     inputs: {
