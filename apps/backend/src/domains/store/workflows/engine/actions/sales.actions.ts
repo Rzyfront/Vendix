@@ -4,7 +4,11 @@ import { OrdersService } from '../../../orders/orders.service';
 import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { RegisterArPaymentInput } from '../../../accounts-receivable/dto/register-ar-payment.dto';
-import { resolveVariantEffectivePrice } from '../../../taxes/utils/final-price.util';
+import {
+  ProductLike,
+  VariantLike,
+  resolveVariantEffectivePrice,
+} from '../../../taxes/utils/final-price.util';
 import {
   WorkflowActionContext,
   WorkflowActionGroup,
@@ -14,6 +18,7 @@ import {
   actionInputs,
   must,
   returnedId,
+  validated,
 } from './workflow-action.types';
 
 const PAYMENT_MIN_AMOUNT = 0.01;
@@ -26,12 +31,12 @@ const PRICE_SELECT = {
   service_duration_minutes: true,
 } as const;
 
-interface PricedRow {
-  is_on_sale: boolean | null;
-  sale_price: unknown;
-  service_pricing_type: string | null;
-  service_duration_minutes: number | null;
-}
+/**
+ * Rows read with PRICE_SELECT (the scoped client is untyped). Prices arrive as
+ * Prisma decimals; the shelf-price ladder reads them with `Number()`.
+ */
+type ProductRow = ProductLike & { name: string };
+type VariantRow = VariantLike & { name: string | null };
 
 /**
  * QUI-1225 (F1, decision 25 of Rafael): concrete ERP functions as nodes and
@@ -70,7 +75,12 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       const line = await this.productLine(productId, variantId);
       const unitPrice = declaredPrice ?? line.shelfPrice;
       const total = Math.round(quantity * unitPrice * 100) / 100;
-      const dto = {
+      // A declared price is an edited price, as in the POS: the order keeps the
+      // mark and the flow as its reason, and the orders service applies the
+      // same rule as `POST /store/orders` (product allows editing its price and
+      // the publisher holds `store:pos:price_override`). A price equal to the
+      // shelf price is not an edit: the service drops the mark.
+      const dto = validated(CreateOrderDto, {
         ...(customerId !== undefined && { customer_id: customerId }),
         ...(notes && { notes }),
         subtotal: total,
@@ -83,10 +93,18 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
             quantity,
             unit_price: unitPrice,
             total_price: total,
+            ...(declaredPrice !== undefined && {
+              is_price_overridden: true,
+              price_override_reason: `Precio indicado por el flujo ${ctx.instance.reference}`,
+            }),
           },
         ],
-      } as unknown as CreateOrderDto;
-      return this.orders.create(dto, { id: ctx.actingUserId });
+      });
+      return this.orders.create(
+        dto,
+        { id: ctx.actingUserId },
+        { enforcePriceOverridePermission: true },
+      );
     });
     return { record_id: returnedId(created, 'Order service') };
   }
@@ -99,23 +117,24 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const product = (await this.prisma.products.findFirst({
       where: { id: productId },
       select: { name: true, base_price: true, product_type: true, ...PRICE_SELECT },
-    })) as (PricedRow & { name: string; base_price: unknown; product_type: string | null }) | null;
+    })) as ProductRow | null;
     if (!product) {
       throw new WorkflowActionInputError(`"product_id" ${productId} is not a product of the store`);
     }
-    let variant: (PricedRow & { name: string | null; price_override: unknown }) | null = null;
+    let variant: VariantRow | null = null;
     if (variantId !== undefined) {
-      variant = (await this.prisma.product_variants.findFirst({
+      const found = (await this.prisma.product_variants.findFirst({
         where: { id: variantId, product_id: productId },
         select: { name: true, price_override: true, ...PRICE_SELECT },
-      })) as typeof variant;
-      if (!variant) {
+      })) as VariantRow | null;
+      if (!found) {
         throw new WorkflowActionInputError(
           `"product_variant_id" ${variantId} is not a variant of product ${productId}`,
         );
       }
+      variant = found;
     }
-    const shelfPrice = resolveVariantEffectivePrice(variant as never, product as never);
+    const shelfPrice = resolveVariantEffectivePrice(variant, product);
     const name = variant?.name ? `${product.name} - ${variant.name}` : product.name;
     return { name, shelfPrice: Math.round(shelfPrice * 100) / 100 };
   }

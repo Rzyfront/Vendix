@@ -1,3 +1,5 @@
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 import {
   WORKFLOW_ACTION_CATALOG,
   WorkflowActionInputSpec,
@@ -57,6 +59,41 @@ export interface WorkflowActionGroup {
 
 /** Wrong input: retrying cannot fix it, so it fails at once (`action_failed`). */
 export class WorkflowActionInputError extends Error {}
+
+/**
+ * The global ValidationPipe does not run for a flow, so the DTO the UI route
+ * would receive is validated here with the same decorators.
+ */
+export function validated<T extends object>(
+  cls: new () => T,
+  plain: Record<string, unknown>,
+): T {
+  const dto = plainToInstance(cls, plain, { enableImplicitConversion: true });
+  const errors = validateSync(dto, {
+    whitelist: true,
+    forbidNonWhitelisted: true,
+  });
+  if (errors.length) {
+    const reasons = errors
+      .flatMap(collectConstraints)
+      .join('; ');
+    throw new WorkflowActionInputError(reasons || 'Invalid input');
+  }
+  return dto;
+}
+
+/** Messages of a validation error and of its nested children (DTO arrays). */
+function collectConstraints(error: {
+  constraints?: Record<string, string>;
+  children?: Array<{ constraints?: Record<string, string>; children?: unknown[] }>;
+}): string[] {
+  return [
+    ...Object.values(error.constraints ?? {}),
+    ...(error.children ?? []).flatMap((child) =>
+      collectConstraints(child as Parameters<typeof collectConstraints>[0]),
+    ),
+  ];
+}
 
 const POSITIVE_INT = /^\d{1,12}$/;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;

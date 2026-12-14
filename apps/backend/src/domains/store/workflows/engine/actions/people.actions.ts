@@ -1,6 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { plainToInstance } from 'class-transformer';
-import { validateSync } from 'class-validator';
 import { WorkflowAssigneeDef } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { CustomersService } from '../../../customers/customers.service';
@@ -27,6 +25,7 @@ import {
   actionInputs,
   must,
   returnedId,
+  validated,
 } from './workflow-action.types';
 
 const DAY_MS = 86_400_000;
@@ -38,28 +37,6 @@ function defined<T extends object>(data: T): Partial<T> {
   return Object.fromEntries(
     Object.entries(data).filter(([, v]) => v !== undefined),
   ) as Partial<T>;
-}
-
-/**
- * The global ValidationPipe does not run for a flow, so the DTO the UI route
- * would receive is validated here with the same decorators.
- */
-function validated<T extends object>(
-  cls: new () => T,
-  plain: Record<string, unknown>,
-): T {
-  const dto = plainToInstance(cls, plain, { enableImplicitConversion: true });
-  const errors = validateSync(dto, {
-    whitelist: true,
-    forbidNonWhitelisted: true,
-  });
-  if (errors.length) {
-    const reasons = errors
-      .flatMap((e) => Object.values(e.constraints ?? {}))
-      .join('; ');
-    throw new WorkflowActionInputError(reasons || 'Invalid input');
-  }
-  return dto;
 }
 
 /** Supplier code the UI form would ask for; generated because the registry has none. */

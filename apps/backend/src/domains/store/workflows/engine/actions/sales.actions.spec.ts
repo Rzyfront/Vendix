@@ -1,5 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { WorkflowInstanceRow } from '../workflow-engine.types';
+import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
 import { WorkflowSalesActions } from './sales.actions';
 import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
 
@@ -104,7 +105,10 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
           ],
         },
         { id: 5 },
+        { enforcePriceOverridePermission: true },
       );
+      expect(orders.create.mock.calls[0][0]).toBeInstanceOf(CreateOrderDto);
+      expect(orders.create.mock.calls[0][0].items[0].is_price_overridden).toBeUndefined();
       expectPublisherContext(0);
       expectPublisherContext(1);
     });
@@ -124,6 +128,34 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
         total_amount: 90000,
         items: [{ unit_price: 45000, total_price: 90000 }],
       });
+    });
+
+    it('marks a declared price as an edited price of the flow and lets the domain apply the POS override rule', async () => {
+      await run('vendix.order.create', { product_id: '7', quantity: '2', unit_price: '45000' });
+      const [dto, user, options] = orders.create.mock.calls[0];
+      expect(dto.items[0]).toMatchObject({
+        unit_price: 45000,
+        is_price_overridden: true,
+        price_override_reason: 'Precio indicado por el flujo FLU-000001',
+      });
+      expect(user).toEqual({ id: 5 });
+      expect(options).toEqual({ enforcePriceOverridePermission: true });
+    });
+
+    it('rejects an order the orders DTO would reject (validated like the screen route)', async () => {
+      prisma.products.findFirst.mockResolvedValueOnce({
+        name: 'x'.repeat(300),
+        base_price: '1000',
+        product_type: 'physical',
+        is_on_sale: false,
+        sale_price: null,
+        service_pricing_type: null,
+        service_duration_minutes: null,
+      });
+      await expect(run('vendix.order.create', { product_id: '7', quantity: '1' })).rejects.toBeInstanceOf(
+        WorkflowActionInputError,
+      );
+      expect(orders.create).not.toHaveBeenCalled();
     });
 
     it('rejects a product of another store or a variant of another product (no sale)', async () => {
