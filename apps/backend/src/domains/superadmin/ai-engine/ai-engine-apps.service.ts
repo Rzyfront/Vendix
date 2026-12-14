@@ -23,6 +23,70 @@ import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { isSystemAppKey } from '../../../ai-engine/system-app-keys';
 import { CreateAIAppDto, UpdateAIAppDto, AIAppQueryDto } from './dto';
 
+/**
+ * Importador universal §8.2 / §3.4 regla 10 (D14, u4-02): apps that send full
+ * images to the provider and ask it not to retain them. Only OpenRouter
+ * serializes that request (`providerPreferences` → `provider`), so these apps
+ * may only be saved with OpenRouter configs (primary and fallback). The other
+ * apps are not affected. `import_classifier` is NOT here: it calls its own
+ * endpoint outside the engine and its no-retention is best effort.
+ */
+export const AI_APPS_REQUIRING_RETENTION_PROVIDER: ReadonlySet<string> = new Set([
+  'import_document_extract',
+]);
+
+/**
+ * D14 endpoint check, stricter than u1-02's `isOpenRouterProviderConfig`
+ * (which also accepts a provider NAMED OpenRouter, or any URL containing
+ * `openrouter.ai`): the request only reaches OpenRouter — the one gateway
+ * that honors `provider.data_collection` — when `base_url` is an
+ * `openrouter.ai` host. A config named «OpenRouter» without `base_url` goes to
+ * the SDK default (api.openai.com), and `https://openrouter.ai.example.com`
+ * is someone else's host: both are refused. Only the OpenAI-compatible
+ * provider serializes `provider.data_collection` (`providerRouting`); the
+ * Anthropic-compatible one drops it, so `sdk_type` must be
+ * `openai_compatible` as well (when the caller knows it).
+ */
+export function isRetentionOpenRouterConfig(config: {
+  base_url?: string | null;
+  sdk_type?: string | null;
+}): boolean {
+  if (config.sdk_type !== undefined && config.sdk_type !== 'openai_compatible') return false;
+  const raw = (config.base_url ?? '').trim();
+  if (!raw) return false;
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === 'https:' && (host === 'openrouter.ai' || host.endsWith('.openrouter.ai'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 422 `AI_APP_RETENTION_PROVIDER_REQUIRED` when an app of
+ * {@link AI_APPS_REQUIRING_RETENTION_PROVIDER} would point to a config that is
+ * not OpenRouter. A missing config is left to the existing validations.
+ */
+export async function assertRetentionProviderConfigs(
+  prisma: Pick<GlobalPrismaService, 'ai_engine_configs'>,
+  appKey: string | null | undefined,
+  configIds: Array<number | null | undefined>,
+): Promise<void> {
+  if (!appKey || !AI_APPS_REQUIRING_RETENTION_PROVIDER.has(appKey)) return;
+  for (const id of configIds) {
+    if (!id) continue;
+    const config = await prisma.ai_engine_configs.findUnique({
+      where: { id },
+      select: { provider: true, base_url: true, sdk_type: true },
+    });
+    if (!config) continue;
+    if (!isRetentionOpenRouterConfig({ base_url: config.base_url, sdk_type: config.sdk_type ?? null })) {
+      throw new VendixHttpException(ErrorCodes.AI_APP_RETENTION_PROVIDER_REQUIRED);
+    }
+  }
+}
+
 const DEFAULT_TEXT_TEST_MESSAGE =
   'Responde brevemente "OK" para confirmar que la aplicación funciona.';
 
@@ -140,6 +204,11 @@ export class AIEngineAppsService {
       dto.config_id,
       effectiveModelType,
     );
+
+    await assertRetentionProviderConfigs(this.prisma, dto.key, [
+      dto.config_id,
+      dto.fallback_config_id,
+    ]);
 
     return this.prisma.ai_engine_applications.create({
       data: {
@@ -338,6 +407,14 @@ export class AIEngineAppsService {
     ) {
       throw new VendixHttpException(ErrorCodes.AI_APP_005);
     }
+
+    // D14: the effective key and configs after this update (u4-02).
+    await assertRetentionProviderConfigs(this.prisma, dto.key ?? existing.key, [
+      dto.config_id !== undefined ? dto.config_id : existing.config_id,
+      dto.fallback_config_id !== undefined
+        ? dto.fallback_config_id
+        : (existing as { fallback_config_id?: number | null }).fallback_config_id,
+    ]);
 
     const updated = await this.prisma.ai_engine_applications.update({
       where: { id },

@@ -5,6 +5,7 @@ import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { StageProgress } from '../contracts/imports-contract';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
+import { writeNativePageTexts } from '../extract/document/page-range.preparer';
 import { pdfTextLaneOutcome } from '../extract/document/pdf-text-table.extractor';
 import { importRunRowLimit } from '../extract/tabular/tabular-limits';
 import {
@@ -210,6 +211,34 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
   }
 
   /** E0 + E1 of one source; the buffer is dropped before the next source. */
+  /**
+   * E1 (§7.2, u4-02): native text of each page for the page viewer (u4-06),
+   * without rendering. Best effort: a failed write never makes the PDF
+   * unreadable (the viewer then shows no text for that page).
+   */
+  private async storeNativeTexts(
+    run: ImportAnalysisContext['run'],
+    sourceId: number,
+    pages: readonly { page_number: number; text: string }[],
+  ): Promise<void> {
+    try {
+      await writeNativePageTexts(
+        this.s3,
+        {
+          organization_id: run.organization_id,
+          store_id: run.store_id,
+          public_id: run.public_id,
+          source_id: sourceId,
+        },
+        pages,
+      );
+    } catch (error) {
+      this.logger.warn(
+        `[ImportFastLane] source=${sourceId} page texts not stored: ${(error as Error)?.name ?? 'Error'}`,
+      );
+    }
+  }
+
   private async readSource(
     run: ImportAnalysisContext['run'],
     source: FastLaneSourceRow,
@@ -251,6 +280,7 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
         if (imagePages.length) {
           aiWork = { source_id: source.id, kind: 'pdf_image_pages', pages: imagePages };
         }
+        await this.storeNativeTexts(run, source.id, classified.pages);
       } catch (error) {
         this.logger.warn(
           `[ImportFastLane] source=${source.id} PDF not classified: ${(error as Error)?.message ?? error}`,

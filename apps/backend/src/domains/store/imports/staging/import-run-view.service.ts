@@ -14,6 +14,7 @@ import {
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
+  IMPORT_SOURCE_ERROR_CODES,
   IMPORT_TARGET_MOVEMENTS,
   importCanLoad,
   importRunRequestId,
@@ -36,6 +37,7 @@ import {
   type ImportRunCounters,
   type ImportRunFailureCode,
   type ImportRunView,
+  type ImportSourceErrorCode,
   type ImportSourceView,
   type ImportTableCounts,
   type ImportTableView,
@@ -188,6 +190,34 @@ export function failedPagesOf(value: unknown): { page: number; code: ImportAiBat
     .map((p) => ({ page: (p as { page: number }).page, code: (p as { code: ImportAiBatchReason }).code }));
 }
 
+/** A saved AI batch whose single page or strip was still cut (u4-02). */
+export function hasTruncatedAiPage(batches: unknown): boolean {
+  return (
+    Array.isArray(batches) &&
+    batches.some((b) => !!b && typeof b === 'object' && (b as { status?: unknown }).status === 'saved' && (b as { truncated?: unknown }).truncated === true)
+  );
+}
+
+/**
+ * Sources the AI reader failed as a whole (u4-02: HEIC, unreadable object,
+ * class not read, AI configuration), from `import_runs.error_detail.sources`.
+ */
+export function sourceFailuresOf(errorDetail: unknown): Map<number, ImportSourceErrorCode> {
+  const out = new Map<number, ImportSourceErrorCode>();
+  const sources =
+    errorDetail && typeof errorDetail === 'object' && Array.isArray((errorDetail as { sources?: unknown }).sources)
+      ? ((errorDetail as { sources: unknown[] }).sources)
+      : [];
+  for (const s of sources) {
+    if (!s || typeof s !== 'object') continue;
+    const { source_id, code } = s as { source_id?: unknown; code?: unknown };
+    if (Number.isInteger(source_id) && (IMPORT_SOURCE_ERROR_CODES as readonly unknown[]).includes(code)) {
+      out.set(source_id as number, code as ImportSourceErrorCode);
+    }
+  }
+  return out;
+}
+
 /**
  * The read side of the preview: `GET store/imports/:public_id`
  * (`ImportRunView` v2, §3.5 / §14.12), the 200-row page of a table and its
@@ -306,7 +336,7 @@ export class ImportRunViewService {
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
       decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
-      sources: sources.map((s) => this.sourceView(s)),
+      sources: sources.map((s) => this.sourceView(s, sourceFailuresOf(run.error_detail))),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
     };
@@ -677,7 +707,7 @@ export class ImportRunViewService {
     return fields.length ? { fields } : null;
   }
 
-  private sourceView(s: StagingSourceRecord): ImportSourceView {
+  private sourceView(s: StagingSourceRecord, failures: Map<number, ImportSourceErrorCode>): ImportSourceView {
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
@@ -691,7 +721,11 @@ export class ImportRunViewService {
       pages_done: s.pages_done,
       pages_unread: [...(s.pages_pending ?? [])],
       pages_failed_ai: failedPagesOf(s.pages_failed_ai),
-      status: s.storage_status,
+      // A source the AI reader failed as a whole shows why (§7.2); the
+      // run offers «Escribir a mano» (`actionsOf`).
+      ...(failures.has(s.id)
+        ? { status: 'failed', error: { code: failures.get(s.id) as ImportSourceErrorCode } }
+        : { status: s.storage_status }),
       ...(rows > IMPORT_MAX_ROWS
         ? {
             row_limit: {
@@ -743,6 +777,17 @@ export class ImportRunViewService {
     if (this.access.isEditable(run) && sources.some((s) => failedPagesOf(s.pages_failed_ai).length > 0)) {
       if (aiPlanEnabled) out.add('retry_pages');
       out.add('exclude_pages');
+      out.add('manual_entry');
+    }
+    // A page read by AI that was still cut (§7.2 «Respuesta cortada»): its
+    // rows are doubtful and the person may write the rest by hand.
+    if (this.access.isEditable(run) && sources.some((s) => hasTruncatedAiPage(s.ai_batches))) {
+      out.add('manual_entry');
+    }
+    // A source the AI reader failed as a whole (HEIC, unreadable…): its
+    // pages can be written by hand (IMPORT_SOURCE_ERROR_CODES).
+    const failedSources = sourceFailuresOf(run.error_detail);
+    if (this.access.isEditable(run) && sources.some((s) => failedSources.has(s.id))) {
       out.add('manual_entry');
     }
     if (run.status === 'partial' && canContinueUntil && canContinueUntil.getTime() > Date.now()) {
@@ -927,7 +972,12 @@ export class ImportRunViewService {
     const layout = compileLayout(readLayoutOps(table.layout_ops));
     const raw = readRaw(row.raw);
     const values = layoutRow(row.row_ref, raw, layout) ?? {};
-    const issues = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
+    const issues = Array.isArray(row.errors) ? [...(row.errors as ImportRowIssue[])] : [];
+    // The extractor's doubt (AI page still cut, value not recovered, §7.2)
+    // lives in `raw` because revalidation rebuilds `errors`.
+    if (raw.doubt && !issues.some((i) => i.code === raw.doubt!.code)) {
+      issues.push({ code: raw.doubt.code, message: raw.doubt.message, severity: 'warning' });
+    }
     const prior = row.existing_id !== null ? matches.before.get(row.existing_id) : undefined;
     const reactivated = record(raw.before);
     const cells: StagingRowCell[] = columns.map((column) => {

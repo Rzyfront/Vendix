@@ -22,11 +22,19 @@ import type {
  * («Se reactivará», §9.4). `layout_dropped` marks a row removed by a layout
  * op (`header_row` / `drop_rows`), so it comes back when the op is removed.
  */
+/** Why an extractor doubts a row (AI page still cut, value not recovered). */
+export interface StagingRowDoubt {
+  code: string;
+  message: string;
+}
+
 export interface StagingRaw {
   cells: string[];
   edits?: Record<string, string>;
   before?: Record<string, unknown>;
   layout_dropped?: boolean;
+  /** Set by the extractor; survives revalidation (only `errors` is rebuilt). */
+  doubt?: StagingRowDoubt;
 }
 
 // ─── import_tables.column_map ───────────────────────────────────────────────
@@ -179,6 +187,8 @@ export interface StagingRunRecord {
   split_group_id: string | null;
   split_part: number | null;
   stage_progress: unknown;
+  /** `{ sources: [{ source_id, code, message }] }` from the AI reader (u4-02). */
+  error_detail?: unknown;
   created_at: Date;
   updated_at: Date;
 }

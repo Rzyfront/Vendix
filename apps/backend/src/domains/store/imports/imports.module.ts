@@ -18,13 +18,15 @@ import { ImportAnalysisPipeline } from './analysis/import-analysis-pipeline';
 import { ImportFastLanePipeline } from './analysis/import-fast-lane.pipeline';
 import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
 import { AiEstimatePort } from './analysis/ai-estimate.port';
+import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
 import { AiConsentService } from './ai/ai-consent.service';
 import { ImportAiController } from './ai/import-ai.controller';
 import { ImportAiCostEstimator } from './ai/import-ai-cost-estimator';
 import {
-  ImportAiLaneReader,
-  PendingImportAiLaneReader,
-} from './analysis/import-ai-lane-reader';
+  GenericDocumentExtractor,
+  ImportAiReadPause,
+  StateImportAiReadPause,
+} from './extract/document/generic-document.extractor';
 import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
@@ -50,8 +52,9 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   `runIsolated`: `import-analyze` (fast: E0–E2 and stages 4–7, never AI)
  *   and `import-analyze-ai` (AI reading, enqueued only by
  *   `ImportAiLaneDispatcher` once `ai_consent` exists). `AiEstimatePort`
- *   is `ImportAiCostEstimator` (u4-04); `ImportAiLaneReader` is a
- *   placeholder until u4-02 binds its reader.
+ *   is `ImportAiCostEstimator` (u4-04); `ImportAiLaneReader` is the
+ *   generic document reader of u4-02 (`extract/document/`), and
+ *   `ImportAiReadPause` only moves the run until u4-05 binds the full pause.
  * - u4-04: `POST …/ai-read` (`ImportAiController`, `AiConsentService`) and
  *   the live `ai_consent` of the run view.
  * - u2-04: staging, decisions and the editable preview API
@@ -97,7 +100,8 @@ import { ImportReportsService } from './reports/import-reports.service';
     { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
     { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
     AiConsentService,
-    { provide: ImportAiLaneReader, useClass: PendingImportAiLaneReader },
+    { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
+    { provide: ImportAiReadPause, useClass: StateImportAiReadPause },
     ...IMPORT_STAGING_PROVIDERS,
     ImportApplyRepository,
     ImportApplyLockService,
