@@ -1,0 +1,1114 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+// The real module pulls the email stack; the reader only needs `capture`.
+jest.mock('../../../../common/platform-alerts/platform-alert.service', () => ({
+  PlatformAlertService: class PlatformAlertService {},
+}));
+// Only the class token: the top-up balance is a fake below.
+jest.mock('../../subscriptions/services/ai-topup.service', () => ({
+  AiTopupService: class AiTopupService {},
+}));
+
+import { randomUUID } from 'node:crypto';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { DelayedError } from 'bullmq';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { AiConsentService } from '../ai/ai-consent.service';
+import { ImportAiController } from '../ai/import-ai.controller';
+import { ImportAiCostEstimator } from '../ai/import-ai-cost-estimator';
+import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
+import { FakeRedis } from '../apply/import-apply.fakes-spec';
+import {
+  importAiResumeJobId,
+  importAiResumeNowJobId,
+  importRunRequestId,
+  type ImportAiConsent,
+  type StageProgress,
+} from '../contracts/imports-contract';
+import {
+  GenericDocumentExtractor,
+  type GenericExtractResult,
+} from '../extract/document/generic-document.extractor';
+import { buildImportProgressEvent } from '../progress/import-progress.event';
+import { ImportRunOutcomesService } from '../runs/import-run-outcomes.service';
+import { ImportRunAccessService } from '../staging/import-run-access.service';
+import { ImportRunViewService } from '../staging/import-run-view.service';
+import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
+import { ImportStagingWriterService } from '../staging/import-staging-writer.service';
+import {
+  MemoryDb,
+  MemoryStagingRepository,
+  asUser,
+  fakeRegistry,
+  memoryPrisma,
+} from '../staging/testing/staging-memory.double';
+import { AiPauseService, resumeAcceptedEstimate } from './ai-pause.service';
+import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
+import { ImportAiLaneSlotsService } from './import-ai-lane-slots.service';
+import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
+import { ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
+
+/**
+ * u4-05 · pausa y reanudación por agotamiento de la cuota de IA (§8.5, §8.5.1).
+ *
+ * Como dueño de una tienda en el importador universal, quiero que cuando se
+ * acaba mi saldo de IA a mitad de un PDF la lectura se pause sin perder lo
+ * leído y pueda reanudarla (ahora tras una recarga, o a la hora en que vuelve
+ * el saldo si cabe en la vida del borrador), para no pagar dos veces ni
+ * empezar de cero.
+ *
+ * Pasos: subir un PDF escaneado de 40 páginas → aceptar «Leer todo» → el
+ * saldo se acaba en el lote 10 → la tarjeta dice «Leímos 18 de 40 páginas» y
+ * ofrece «Comprar recarga», «Reanudar a las <hora>» (si cabe), «Continuar con
+ * lo leído» y «Escribir a mano» → comprar una recarga → «Reanudar ahora» lee
+ * solo las páginas 19–40.
+ *
+ * Criterios observables: las páginas 1–18 quedan en staging y 19–40
+ * pendientes; con la ventana semanal agotada no aparece «Reanudar a las
+ * <hora>»; con un plan de tope 0 solo «Seguir sin IA» y «Escribir a mano»;
+ * ningún lote guardado se vuelve a pedir ni se cobra a otra tienda.
+ *
+ * Harness: the real reader (u4-02), the real AI-lane worker, dispatcher,
+ * consent service, run view and controller over the in-memory staging; a
+ * store-scoped Prisma double, a BullMQ queue double (ids, delays, retained
+ * jobs, `moveToDelayed`) and a per-store AI pool double that charges the
+ * store of the async context (as the AI engine does).
+ */
+
+const ORG = 10;
+const STORE_A = 1;
+const STORE_B = 2;
+const AUTHOR_A = { store_id: STORE_A, organization_id: ORG, user_id: 100, permissions: ['store:imports:use'] };
+const AUTHOR_B = { store_id: STORE_B, organization_id: ORG, user_id: 200, permissions: ['store:imports:use'] };
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+/** Tokens the fake model spends per batch of 2 pages (75 per page). */
+const BATCH = 150;
+const PAGE_ESTIMATE = 4_500;
+
+type Author = typeof AUTHOR_A;
+
+const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+// ─── Model answer (one row per page) ────────────────────────────────────────
+
+function pagesOf(opts: { messages: { content: unknown }[] }): number[] {
+  const parts = (opts.messages[0].content as { type: string; text?: string }[]) ?? [];
+  const text = parts.find((p) => p.type === 'text')?.text ?? '';
+  const m = /Páginas de este lote: ([\d, ]+)/.exec(text);
+  return m ? m[1].split(',').map((x) => Number(x.trim())) : [1];
+}
+
+function priceListAnswer(opts: { messages: { content: unknown }[] }): GenericExtractResult {
+  return {
+    document_kind: 'list',
+    document_header: [],
+    tables: pagesOf(opts).map((page) => ({ page, headers: ['Producto', 'Precio'], rows: [[`Producto pág ${page}`, '12.500']] })),
+    warnings: [],
+  };
+}
+
+// ─── Doubles ────────────────────────────────────────────────────────────────
+
+/** Store scope of `StorePrismaService` (store of the async context) over the memory rows. */
+function storeScoped(base: any): any {
+  const scope = (delegate: any) => {
+    const withStore = (args: any = {}) => {
+      const store = RequestContextService.getContext()?.store_id;
+      return store == null ? args : { ...args, where: { AND: [args.where ?? {}, { store_id: store }] } };
+    };
+    return {
+      ...delegate,
+      findFirst: (a?: any) => delegate.findFirst(withStore(a)),
+      findMany: (a?: any) => delegate.findMany(withStore(a)),
+      count: (a?: any) => delegate.count(withStore(a)),
+      updateMany: (a: any) => delegate.updateMany(withStore(a)),
+      deleteMany: (a?: any) => delegate.deleteMany(withStore(a)),
+    };
+  };
+  return { ...base, import_runs: scope(base.import_runs), import_sources: scope(base.import_sources), withoutScope: () => base };
+}
+
+/** BullMQ 5 job double: state, delay, `moveToDelayed`, `updateData`, `remove`. */
+class FakeJob {
+  state: 'waiting' | 'delayed' | 'active' | 'completed' | 'failed' = 'waiting';
+  runAt = 0;
+  moves = 0;
+  returnvalue: any = undefined;
+  failedReason: string | null = null;
+  constructor(
+    private readonly queue: FakeQueue,
+    readonly id: string,
+    readonly name: string,
+    public data: any,
+  ) {}
+  async getState() {
+    return this.state;
+  }
+  async remove() {
+    if (this.state === 'active') throw new Error(`Job ${this.id} is locked`);
+    this.queue.jobs.delete(this.id);
+    this.queue.removed.push(this.id);
+  }
+  async updateData(data: any) {
+    this.data = data;
+  }
+  async moveToDelayed(timestamp: number) {
+    this.state = 'delayed';
+    this.runAt = timestamp;
+    this.moves += 1;
+  }
+}
+
+/** BullMQ 5 queue double: custom ids without «:», retained jobs swallow a same-id `add`. */
+class FakeQueue {
+  readonly jobs = new Map<string, FakeJob>();
+  readonly added: FakeJob[] = [];
+  readonly removed: string[] = [];
+  async add(name: string, data: any, opts: { jobId: string; delay?: number }) {
+    if (opts.jobId.includes(':')) throw new Error('Custom Id cannot contain :');
+    const existing = this.jobs.get(opts.jobId);
+    if (existing) return existing;
+    const job = new FakeJob(this, opts.jobId, name, data);
+    job.state = opts.delay ? 'delayed' : 'waiting';
+    job.runAt = Date.now() + (opts.delay ?? 0);
+    this.jobs.set(job.id, job);
+    this.added.push(job);
+    return job;
+  }
+  async getJob(id: string) {
+    return this.jobs.get(id);
+  }
+  due(now = Date.now()): FakeJob[] {
+    return [...this.jobs.values()].filter((j) => (j.state === 'waiting' || j.state === 'delayed') && j.runAt <= now);
+  }
+}
+
+/** Redis double for the per-store AI readers (`ACQUIRE_SLOT` semantics). */
+function slotRedis() {
+  const sets = new Map<string, Map<string, number>>();
+  return {
+    sets,
+    eval: jest.fn(async (_script: string, _n: number, key: string, member: string, max: string, now: string, ttl: string) => {
+      const set = sets.get(key) ?? new Map<string, number>();
+      sets.set(key, set);
+      for (const [m, until] of set) if (until <= Number(now)) set.delete(m);
+      if (!set.has(member) && set.size >= Number(max)) return 0;
+      set.set(member, Number(now) + Number(ttl) * 1000);
+      return 1;
+    }),
+    zrem: jest.fn(async (key: string, member: string) => (sets.get(key)?.delete(member) ? 1 : 0)),
+  };
+}
+
+interface StorePool {
+  /** Monthly cap: 0 = a plan without AI. */
+  planCap: number;
+  /** Tokens left in the window that runs out. */
+  free: number;
+  window: 'window' | 'week';
+  resetsAt: Date;
+  topup: number;
+  suspended: boolean;
+}
+
+function build() {
+  const db = new MemoryDb();
+  const base = memoryPrisma(db);
+  const prisma = storeScoped(base);
+  const repo = new MemoryStagingRepository(db);
+  const access = new ImportRunAccessService(prisma);
+  const decisions = new ImportStagingDecisionsService(prisma);
+
+  // Per-store AI pool: `check` / `getStatus` as AiPoolService, charging the
+  // store of the async context (the AI engine charges `getStoreId()`).
+  const pools = new Map<number, StorePool>();
+  const poolOf = (storeId: number): StorePool => {
+    let p = pools.get(storeId);
+    if (!p) {
+      p = { planCap: 5_000_000, free: 1_000_000, window: 'window', resetsAt: new Date(Date.now() + 3 * HOUR), topup: 0, suspended: false };
+      pools.set(storeId, p);
+    }
+    return p;
+  };
+  const charges: { store_id: number; tokens: number; from: 'plan' | 'topup' }[] = [];
+  const charge = (storeId: number, tokens: number) => {
+    const p = poolOf(storeId);
+    const fromPlan = Math.min(Math.max(0, p.free), tokens);
+    p.free -= fromPlan;
+    if (fromPlan) charges.push({ store_id: storeId, tokens: fromPlan, from: 'plan' });
+    const rest = tokens - fromPlan;
+    // A plan without AI never spends a top-up (ai-pool.service.ts).
+    if (rest > 0 && p.planCap > 0) {
+      p.topup -= rest;
+      charges.push({ store_id: storeId, tokens: rest, from: 'topup' });
+    }
+  };
+  const windowCap = 1_000_000;
+  const poolFake = {
+    check: jest.fn(async (storeId: number) => {
+      const p = poolOf(storeId);
+      const blocked = { key: p.window, resets_at: p.resetsAt.toISOString(), tokens_cap: windowCap, tokens_used: windowCap };
+      if (p.planCap <= 0) {
+        return { allowed: false, source: 'plan', status: 'blocked', blockedBy: { key: 'month', resets_at: null, tokens_cap: 0, tokens_used: 0 } };
+      }
+      if (p.free > 0) return { allowed: true, source: 'plan', status: 'ok', blockedBy: null };
+      if (p.topup > 0) return { allowed: true, source: 'topup', status: 'topup', blockedBy: blocked, topupTokens: p.topup };
+      return { allowed: false, source: 'plan', status: 'blocked', blockedBy: blocked };
+    }),
+    getStatus: jest.fn(async (storeId: number) => {
+      const p = poolOf(storeId);
+      if (p.planCap <= 0) {
+        return {
+          windows: [
+            { key: 'window', tokens_cap: 0, tokens_used: 0, resets_at: null },
+            { key: 'week', tokens_cap: 0, tokens_used: 0, resets_at: null },
+            { key: 'month', tokens_cap: 0, tokens_used: 0, resets_at: null },
+          ],
+        };
+      }
+      const left = Math.max(0, p.free);
+      return {
+        windows: [
+          {
+            key: 'window',
+            tokens_cap: windowCap,
+            tokens_used: p.window === 'window' ? windowCap - left : 0,
+            resets_at: (p.window === 'window' ? p.resetsAt : new Date(Date.now() + 5 * HOUR)).toISOString(),
+          },
+          {
+            key: 'week',
+            tokens_cap: windowCap,
+            tokens_used: p.window === 'week' ? windowCap - left : 0,
+            resets_at: (p.window === 'week' ? p.resetsAt : new Date(Date.now() + 7 * DAY)).toISOString(),
+          },
+          { key: 'month', tokens_cap: p.planCap, tokens_used: 0, resets_at: new Date(Date.now() + 30 * DAY).toISOString() },
+        ],
+      };
+    }),
+  };
+  const topups = { getActiveBalance: jest.fn(async (storeId: number) => ({ tokens: Math.max(0, poolOf(storeId).topup), next_expires_at: null })) };
+
+  // S3: the stored originals (a deleted original is `objectExistsStrict` false).
+  const objects = new Map<string, Buffer>();
+  const s3 = {
+    downloadFile: jest.fn(async (key: string) => objects.get(key) as Buffer),
+    putObjectEncrypted: jest.fn(async (key: string, body: Buffer) => {
+      objects.set(key, body);
+      return { versionId: null };
+    }),
+    objectExistsStrict: jest.fn(async (key: string) => objects.has(key)),
+  };
+  const documents = {
+    openPdf: jest.fn(async () => ({ close: jest.fn(async () => undefined), page_count: 500 })),
+    prepareForAi: jest.fn(async (_file: unknown, o: { pageRange: { from: number; to: number } }) => {
+      const pages = [];
+      for (let n = o.pageRange.from; n <= o.pageRange.to; n++) {
+        pages.push({ page_number: n, mode: 'image', text: '', image: `data:image/jpeg;base64,${Buffer.from(`jpeg-${n}`).toString('base64')}` });
+      }
+      return { source: 'pdf', pages, page_count: 500, unreadable_pages: [], page_range: o.pageRange };
+    }),
+  };
+
+  // The model: one row per page; charges the context's store per batch.
+  const calls: { store_id: number; request_id: string | undefined; range: string | undefined }[] = [];
+  const hooksOfCall: { before?: (n: number) => Promise<void> | void } = {};
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const extraction = {
+    extractWithUsage: jest.fn(async (o: any) => {
+      const ctx = RequestContextService.getContext();
+      const storeId = Number(ctx?.store_id);
+      if (poolOf(storeId).suspended) {
+        throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_004, undefined, { gate: 'state', subscription_state: 'suspended' });
+      }
+      calls.push({ store_id: storeId, request_id: ctx?.request_id, range: o.variables?.page_range });
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await hooksOfCall.before?.(calls.length);
+        await new Promise((r) => setImmediate(r));
+        charge(storeId, BATCH);
+        return {
+          data: priceListAnswer(o),
+          usage: { promptTokens: 90, completionTokens: 60, totalTokens: BATCH, calls: 1 },
+        };
+      } finally {
+        inFlight -= 1;
+      }
+    }),
+  };
+  const aiEngine = { assertVisionModelLinked: jest.fn(async () => undefined) };
+
+  const queue = new FakeQueue();
+  const dispatcher = new ImportAiLaneDispatcher(prisma, queue as any);
+  const capabilities = new ImportPlanCapabilitiesService(poolFake as any);
+  const hooks = { afterMove: jest.fn(async () => undefined) };
+  const pause = new AiPauseService(prisma, dispatcher, poolFake as any, capabilities, s3 as any, hooks as any);
+  const runWriter = new ImportAnalysisRunWriter(prisma);
+  const staging = new ImportStagingWriterService(
+    prisma,
+    repo as never,
+    { tenantOf: (r: { store_id: number; organization_id: number }) => ({ store_id: r.store_id, organization_id: r.organization_id }) } as never,
+    {} as never,
+    { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined) } as never,
+  );
+  const reader = new GenericDocumentExtractor(
+    prisma,
+    s3 as never,
+    documents as never,
+    extraction as never,
+    aiEngine as never,
+    poolFake as never,
+    staging,
+    runWriter,
+    pause,
+    { capture: jest.fn() } as never,
+    undefined,
+    { sleep: async () => undefined },
+  );
+  const redis = slotRedis();
+  const slots = new ImportAiLaneSlotsService(redis as any);
+  const runs = {
+    findForWorker: (id: number) => prisma.import_runs.findFirst({ where: { id } }),
+    confirmAnalysisStopped: jest.fn(async () => false),
+  };
+  const progress = { publish: jest.fn(async () => true), publishPersisted: jest.fn(async () => true) };
+  const fastLane = { add: jest.fn(async () => undefined) };
+  const processor = new ImportAnalyzeAiProcessor(
+    runs as any,
+    slots,
+    reader,
+    runWriter,
+    progress as any,
+    fastLane as any,
+    pause,
+  );
+  const globalPrisma = {
+    ai_engine_applications: { findFirst: jest.fn(async () => ({ config: { provider: 'openai', base_url: null } })) },
+  };
+  const estimator = new ImportAiCostEstimator(prisma, s3 as any, poolFake as any);
+  const consent = new AiConsentService(
+    prisma,
+    globalPrisma as any,
+    access,
+    decisions,
+    dispatcher,
+    estimator,
+    poolFake as any,
+    topups as any,
+    pause,
+  );
+  const view = new ImportRunViewService(prisma, repo as any, fakeRegistry([]), decisions, access, capabilities, consent, pause);
+  const response = { success: (data: unknown, message: string) => ({ success: true, data, message }) };
+  const controller = new ImportAiController(consent, response as any, access, pause);
+
+  return {
+    db,
+    prisma,
+    poolOf,
+    charges,
+    charge,
+    calls,
+    hooksOfCall,
+    inFlight: () => inFlight,
+    maxInFlight: () => maxInFlight,
+    objects,
+    s3,
+    queue,
+    dispatcher,
+    pause,
+    hooks,
+    processor,
+    progress,
+    fastLane,
+    redis,
+    consent,
+    view,
+    access,
+    controller,
+  };
+}
+
+type World = ReturnType<typeof build>;
+
+/** An analysis run with one scanned PDF of `pages` pages and «Leer todo» accepted. */
+function seedReading(w: World, author: Author, pages: number, over: Record<string, unknown> = {}) {
+  const created = new Date();
+  const run = w.db.insert('import_runs', {
+    public_id: randomUUID(),
+    store_id: author.store_id,
+    organization_id: ORG,
+    user_id: author.user_id,
+    number: 7,
+    origin: 'importer',
+    context: null,
+    status: 'analyzing',
+    needs_input_reason: null,
+    revision: 3,
+    ai_pause_seq: 0,
+    ai_resets_at: null,
+    ai_resume_job_id: null,
+    ai_usage: { classifier_calls: 0 },
+    error_detail: null,
+    stage_progress: [],
+    counters: {},
+    created_at: created,
+    expires_at: new Date(created.getTime() + 24 * HOUR),
+    confirmed_revision: null,
+    completed_at: null,
+    undo_until: null,
+    close_reason: null,
+    failure_code: null,
+    split_group_id: null,
+    split_part: null,
+    row_count: null,
+  });
+  const key = `imports/${ORG}/${author.store_id}/${run.public_id}/sha`;
+  w.objects.set(key, Buffer.from('%PDF-1.7'));
+  const source = w.db.insert('import_sources', {
+    run_id: run.id,
+    store_id: author.store_id,
+    organization_id: ORG,
+    sha256: 'a'.repeat(64),
+    file_name: 'lista.pdf',
+    size_bytes: BigInt(1000),
+    format_class: 'pdf',
+    mime: 'application/pdf',
+    storage_status: 'stored',
+    s3_key: key,
+    lane: 'ai',
+    pages_total: pages,
+    page_count: pages,
+    page_modes: range(1, pages).map((n) => ({ n, mode: 'image' })),
+    pages_done: 0,
+    pages_pending: range(1, pages),
+    pages_failed_ai: null,
+    ai_batches: null,
+    row_count_estimate: null,
+    origin_ref: null,
+  });
+  const tokens = pages * PAGE_ESTIMATE;
+  const consent: ImportAiConsent = {
+    mode: 'all',
+    accepted_by: author.user_id,
+    accepted_at: new Date(created.getTime() - 60_000).toISOString(),
+    estimate: {
+      tokens,
+      tokens_with_margin: Math.ceil(tokens * 1.2),
+      plan_month_percent: 1,
+      by_source: [{ source_id: source.id, pages: range(1, pages).map((n) => ({ n, mode: 'image', tokens: PAGE_ESTIMATE })) }],
+    },
+    accepted_estimate: { tokens_with_margin: Math.ceil(tokens * 1.2) },
+    provider_note: null,
+  };
+  const row = w.db.rows('import_runs', { id: run.id })[0];
+  row.ai_consent = consent;
+  Object.assign(row, over);
+  return { run: row, source };
+}
+
+const runRow = (w: World, run: { id: number }) => w.db.rows('import_runs', { id: run.id })[0];
+const sourceRow = (w: World, source: { id: number }) => w.db.rows('import_sources', { id: source.id })[0];
+const stagedRows = (w: World, run: { id: number }) => w.db.rows('import_staging_rows', { run_id: run.id });
+
+/** Runs one job as the BullMQ worker would (DelayedError keeps it delayed). */
+async function runJob(w: World, job: FakeJob): Promise<FakeJob> {
+  job.state = 'active';
+  try {
+    job.returnvalue = await w.processor.process(job as any, 'token');
+    job.state = 'completed';
+  } catch (error) {
+    if (error instanceof DelayedError) {
+      if (job.state === 'active') job.state = 'delayed';
+    } else {
+      job.state = 'failed';
+      job.failedReason = (error as Error).message;
+    }
+  }
+  return job;
+}
+
+/** Processes every due job until the queue is quiet. */
+async function drain(w: World, max = 60): Promise<void> {
+  for (let i = 0; i < max; i++) {
+    const due = w.queue.due();
+    if (!due.length) return;
+    await runJob(w, due[0]);
+  }
+  throw new Error('the queue did not settle');
+}
+
+/** «Leer todo» was accepted: the AI lane is queued (the only door). */
+async function startReading(w: World, author: Author, run: { id: number }) {
+  const queued = await asUser(author, () => w.dispatcher.enqueue(run.id));
+  expect(queued).toMatchObject({ enqueued: true });
+  return w.queue.jobs.get((queued as { job_id: string }).job_id) as FakeJob;
+}
+
+async function viewOf(w: World, author: Author, run: { id: number }) {
+  return asUser(author, async () => w.view.view(await w.access.reload(run as any)));
+}
+
+async function resume(w: World, author: Author, run: { public_id: string }, body: { revision: number; at_reset?: boolean }) {
+  return asUser(author, () => w.controller.aiResume(run.public_id, body as any));
+}
+
+async function expectCode(promise: Promise<unknown>, code: string): Promise<any> {
+  let caught: unknown;
+  try {
+    await promise;
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(VendixHttpException);
+  const response = (caught as VendixHttpException).getResponse() as any;
+  expect(response.error_code ?? (caught as any).errorCode).toBe(code);
+  return response;
+}
+
+const rangesRead = (w: World, run: { public_id: string }) =>
+  w.calls.filter((c) => c.request_id === importRunRequestId(run.public_id)).map((c) => c.range);
+
+/** Batches of 2 pages: '1-2', '3-4', … */
+const batchesOf = (from: number, to: number) => range(0, (to - from + 1) / 2 - 1).map((i) => `${from + 2 * i}-${from + 2 * i + 1}`);
+
+// ─── Specs ──────────────────────────────────────────────────────────────────
+
+describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () => {
+  afterEach(() => jest.useRealTimers());
+
+  describe('procesador con pool simulado: el saldo se acaba en el lote 10 de 40 páginas', () => {
+    it('ventana diaria: «Leímos 18 de 40 páginas», 1–18 en staging, 19–40 pendientes, ai_quota con resets_at y «Reanudar a las <hora>»', async () => {
+      const w = build();
+      const resetsAt = new Date(Date.now() + 3 * HOUR);
+      Object.assign(w.poolOf(STORE_A), { free: 9 * BATCH, window: 'window', resetsAt });
+      const { run, source } = seedReading(w, AUTHOR_A, 40);
+      const job = await startReading(w, AUTHOR_A, run);
+      await drain(w);
+
+      expect(job.state).toBe('completed');
+      expect(job.returnvalue).toEqual({ outcome: 'paused' });
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 18));
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
+      expect(runRow(w, run).ai_resets_at).toEqual(resetsAt);
+      expect(sourceRow(w, source).pages_pending).toEqual(range(19, 40));
+      expect(stagedRows(w, run)).toHaveLength(18);
+
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.sources[0]).toMatchObject({ pages_done: 18, pages_total: 40 });
+      expect(view.needs_input_reason).toBe('ai_quota');
+      expect(view.available_actions).toEqual(['buy_topup', 'resume_at_reset', 'continue_partial', 'manual_entry']);
+      // §13.1: the author's bell on entering ai_quota (the hook of u2-07).
+      expect(w.hooks.afterMove).toHaveBeenCalledWith(
+        expect.objectContaining({
+          run_id: run.id,
+          store_id: STORE_A,
+          from: { status: 'analyzing' },
+          to: { status: 'needs_input', needs_input_reason: 'ai_quota' },
+        }),
+      );
+    });
+
+    it('ventana semanal agotada (vuelve después del vencimiento): sin «Reanudar a las <hora>», con las otras tres acciones; el borrador se extiende hasta 72 h', async () => {
+      const w = build();
+      const resetsAt = new Date(Date.now() + 5 * DAY);
+      Object.assign(w.poolOf(STORE_A), { free: 9 * BATCH, window: 'week', resetsAt });
+      const { run } = seedReading(w, AUTHOR_A, 40);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+
+      const row = runRow(w, run);
+      expect(row).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
+      expect(row.ai_resets_at).toEqual(resetsAt);
+      expect(row.expires_at).toEqual(new Date(row.created_at.getTime() + 72 * HOUR));
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.available_actions).toEqual(['buy_topup', 'continue_partial', 'manual_entry']);
+      expect(view.available_actions).not.toContain('resume_at_reset');
+      // «Reanudar a las <hora>» by API is refused too: the renewal does not fit.
+      await expectCode(resume(w, AUTHOR_A, run, { revision: row.revision, at_reset: true }), 'IMPORT_RUN_STATE_CONFLICT');
+    });
+
+    it('plan con tope 0: ai_unavailable sin resets_at ni porcentaje, solo «Seguir sin IA» y «Escribir a mano»; nunca gasta recarga', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { planCap: 0, topup: 900_000 });
+      const { run } = seedReading(w, AUTHOR_A, 4);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+
+      expect(w.calls).toHaveLength(0);
+      expect(w.charges).toHaveLength(0);
+      const row = runRow(w, run);
+      expect(row).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_unavailable', ai_pause_seq: 0, ai_resets_at: null });
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.available_actions).toEqual(['skip_ai', 'manual_entry']);
+      expect(view.ai_consent?.percent_of_available ?? null).toBeNull();
+      expect(view.ai_consent).not.toHaveProperty('resets_at');
+      // Without AI there is nothing to resume (D20: no plan-change CTA either).
+      await expectCode(resume(w, AUTHOR_A, run, { revision: row.revision }), 'IMPORT_RUN_STATE_CONFLICT');
+    });
+  });
+
+  describe('POST …/ai-resume', () => {
+    it('ventana semanal agotada → recarga → «Reanudar ahora» pasa a analyzing y lee solo las páginas 19–40; ningún lote guardado se vuelve a pedir', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 9 * BATCH, window: 'week', resetsAt: new Date(Date.now() + 5 * DAY) });
+      const { run, source } = seedReading(w, AUTHOR_A, 40);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      const revision = runRow(w, run).revision;
+
+      // check.allowed = false → 409 with the renewal; nothing moves.
+      const still = await expectCode(resume(w, AUTHOR_A, run, { revision }), 'IMPORT_AI_QUOTA_STILL_PAUSED');
+      expect(still.details).toMatchObject({ resets_at: w.poolOf(STORE_A).resetsAt.toISOString() });
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota' });
+
+      // A top-up: «Reanudar ahora» is offered and nothing resumes by itself.
+      w.poolOf(STORE_A).topup = 100_000;
+      expect((await viewOf(w, AUTHOR_A, run)).available_actions).toEqual(['resume_now', 'continue_partial', 'manual_entry']);
+      expect(w.queue.due()).toHaveLength(0);
+
+      const answer = await resume(w, AUTHOR_A, run, { revision });
+      expect(answer.data).toEqual({ revision, status: 'analyzing', needs_input_reason: null });
+      expect(runRow(w, run)).toMatchObject({ status: 'analyzing', ai_resume_job_id: importAiResumeNowJobId(run.public_id, 1) });
+      await drain(w);
+
+      expect(rangesRead(w, run)).toEqual([...batchesOf(1, 18), ...batchesOf(19, 40)]);
+      expect(new Set(rangesRead(w, run)).size).toBe(20);
+      expect(sourceRow(w, source).pages_pending).toEqual([]);
+      expect(stagedRows(w, run)).toHaveLength(40);
+      expect(w.charges.filter((c) => c.from === 'topup').reduce((s, c) => s + c.tokens, 0)).toBe(11 * BATCH);
+      // Back to the fast lane (stages 4–7) with the same tenant.
+      expect(w.fastLane.add).toHaveBeenCalledTimes(1);
+    });
+
+    it('otra persona de la tienda recibe 403 y otra tienda 404: solo quien inició el run reanuda', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH });
+      const { run } = seedReading(w, AUTHOR_A, 8);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      w.poolOf(STORE_A).topup = 10_000;
+      const revision = runRow(w, run).revision;
+      const colleague = { ...AUTHOR_A, user_id: 101, permissions: ['store:imports:use', 'store:imports:read'] };
+      await expectCode(resume(w, colleague, run, { revision }), 'IMPORT_RUN_AUTHOR_ONLY');
+      await expectCode(resume(w, AUTHOR_B, run, { revision }), 'IMPORT_RUN_NOT_FOUND');
+      await expectCode(resume(w, AUTHOR_A, run, { revision: revision - 1 }), 'IMPORT_RUN_REVISION_CONFLICT');
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota' });
+    });
+  });
+
+  describe('dos tiendas', () => {
+    it('una recarga de la tienda A tras un ai-scan de B reanuda solo runs de A, el cobro va solo a la tienda del run y la reanudación de A no lee páginas de B', async () => {
+      const w = build();
+      for (const store of [STORE_A, STORE_B]) {
+        Object.assign(w.poolOf(store), { free: 2 * BATCH, window: 'week', resetsAt: new Date(Date.now() + 5 * DAY) });
+      }
+      const a = seedReading(w, AUTHOR_A, 10);
+      const b = seedReading(w, AUTHOR_B, 10);
+      await startReading(w, AUTHOR_A, a.run);
+      await startReading(w, AUTHOR_B, b.run);
+      await drain(w);
+      expect(runRow(w, a.run).needs_input_reason).toBe('ai_quota');
+      expect(runRow(w, b.run).needs_input_reason).toBe('ai_quota');
+      const callsBefore = w.calls.length;
+
+      // B spends with an ai-scan; A buys a top-up. Nothing resumes by itself.
+      w.charge(STORE_B, 500);
+      w.poolOf(STORE_A).topup = 10_000;
+      const chargesBefore = w.charges.length;
+      expect(w.queue.due()).toHaveLength(0);
+      expect(runRow(w, a.run).status).toBe('needs_input');
+      expect(runRow(w, b.run).status).toBe('needs_input');
+
+      // B is still exhausted (A's top-up is A's): 409.
+      await expectCode(resume(w, AUTHOR_B, b.run, { revision: runRow(w, b.run).revision }), 'IMPORT_AI_QUOTA_STILL_PAUSED');
+      // A cannot touch B's run (another store → 404).
+      await expectCode(resume(w, AUTHOR_A, b.run, { revision: runRow(w, b.run).revision }), 'IMPORT_RUN_NOT_FOUND');
+
+      await resume(w, AUTHOR_A, a.run, { revision: runRow(w, a.run).revision });
+      await drain(w);
+
+      const resumed = w.calls.slice(callsBefore);
+      expect(resumed.map((c) => c.range)).toEqual(batchesOf(5, 10));
+      expect(resumed.every((c) => c.store_id === STORE_A && c.request_id === importRunRequestId(a.run.public_id))).toBe(true);
+      expect(w.charges.slice(chargesBefore).every((c) => c.store_id === STORE_A)).toBe(true);
+      expect(sourceRow(w, a.source).pages_pending).toEqual([]);
+      expect(sourceRow(w, b.source).pages_pending).toEqual(range(5, 10));
+      expect(runRow(w, b.run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota' });
+      expect(stagedRows(w, b.run)).toHaveLength(4);
+    });
+  });
+
+  describe('plazo del carril IA con reloj simulado', () => {
+    it('una lectura de 50 páginas que pasa los 15 min se encadena (moveToDelayed) y termina sin failed ni doble cobro', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+      const w = build();
+      // Each batch takes 70 s: the deadline (15 min) arrives during batch 13.
+      w.hooksOfCall.before = () => {
+        jest.advanceTimersByTime(70_000);
+      };
+      const { run, source } = seedReading(w, AUTHOR_A, 50);
+      const job = await startReading(w, AUTHOR_A, run);
+
+      await runJob(w, job);
+      expect(job.state).toBe('delayed');
+      expect(job.moves).toBe(1);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 26));
+      expect(sourceRow(w, source).pages_pending).toEqual(range(27, 50));
+      expect(runRow(w, run).status).toBe('analyzing');
+      // The slot is given back while the job waits.
+      expect(w.redis.zrem).toHaveBeenCalled();
+
+      await drain(w);
+      expect(job.state).toBe('completed');
+      expect(job.returnvalue).toEqual({ outcome: 'read' });
+      expect(job.moves).toBe(1);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 50));
+      expect(w.charges.reduce((s, c) => s + c.tokens, 0)).toBe(25 * BATCH);
+      expect(sourceRow(w, source).pages_pending).toEqual([]);
+      expect(runRow(w, run).status).toBe('analyzing');
+      expect(runRow(w, run).failure_code).toBeNull();
+      expect(w.fastLane.add).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('bloqueo por estado de la suscripción', () => {
+    it('tienda suspended → needs_input(subscription_state) con «Ir a mi suscripción», sin «Comprar recarga» ni ai_quota; «Seguir sin IA» sale a revisión', async () => {
+      const w = build();
+      w.hooksOfCall.before = (n) => {
+        if (n === 2) w.poolOf(STORE_A).suspended = true;
+      };
+      const { run, source } = seedReading(w, AUTHOR_A, 8);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+
+      const row = runRow(w, run);
+      expect(row).toMatchObject({ status: 'needs_input', needs_input_reason: 'subscription_state', ai_pause_seq: 0, ai_resets_at: null });
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.available_actions).toEqual(['go_to_subscription', 'skip_ai']);
+      expect(view.available_actions).not.toContain('buy_topup');
+      await expectCode(resume(w, AUTHOR_A, run, { revision: row.revision }), 'IMPORT_RUN_STATE_CONFLICT');
+
+      const skipped = await asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { mode: 'skip', revision: row.revision } as any));
+      expect(skipped.data).toMatchObject({ status: 'ready', needs_input_reason: null });
+      expect(sourceRow(w, source).pages_pending).toEqual([]);
+    });
+  });
+
+  describe('(l) semáforo por tienda: como máximo 2 runs leen con IA a la vez', () => {
+    it('tres runs de la misma tienda en E3: el tercero espera «En cola» (30 s) hasta que uno libera el semáforo', async () => {
+      const w = build();
+      const runs = [seedReading(w, AUTHOR_A, 4), seedReading(w, AUTHOR_A, 4), seedReading(w, AUTHOR_A, 4)];
+      const jobs = [];
+      for (const r of runs) jobs.push(await startReading(w, AUTHOR_A, r.run));
+
+      let release!: () => void;
+      const gate = new Promise<void>((r) => (release = r));
+      w.hooksOfCall.before = () => gate;
+      const first = runJob(w, jobs[0]);
+      const second = runJob(w, jobs[1]);
+      for (let i = 0; i < 50 && w.inFlight() < 2; i++) await new Promise((r) => setImmediate(r));
+      expect(w.inFlight()).toBe(2);
+
+      const before = Date.now();
+      await runJob(w, jobs[2]);
+      expect(jobs[2].state).toBe('delayed');
+      expect(jobs[2].runAt).toBeGreaterThanOrEqual(before + 30_000);
+      expect(rangesRead(w, runs[2].run)).toEqual([]);
+      const waiting = runRow(w, runs[2].run);
+      const event = buildImportProgressEvent({ public_id: waiting.public_id, status: 'analyzing', stage_progress: waiting.stage_progress });
+      expect(event.message_key).toBe('imports.progress.queued');
+      expect((waiting.stage_progress as StageProgress[])[0]).toMatchObject({ stage: 'reading', unit: 'pages', status: 'pending', message: 'En cola' });
+      expect(w.progress.publish).toHaveBeenCalledWith(expect.objectContaining({ public_id: waiting.public_id }), 'analyzing', expect.any(Array));
+
+      w.hooksOfCall.before = undefined;
+      release();
+      await Promise.all([first, second]);
+      expect(w.maxInFlight()).toBe(2);
+
+      jobs[2].runAt = Date.now();
+      await drain(w);
+      expect(jobs[2].state).toBe('completed');
+      expect(jobs[2].moves).toBe(1);
+      expect(rangesRead(w, runs[2].run)).toEqual(['1-2', '3-4']);
+      expect(w.maxInFlight()).toBe(2);
+    });
+  });
+
+  describe('regla única de la reanudación (§8.5.1)', () => {
+    it('reanudar tras leer 18 de 40: accepted_estimate = estimado de las 22 pendientes y since_consent = 0; accepted_by/accepted_at no cambian', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 9 * BATCH });
+      const { run } = seedReading(w, AUTHOR_A, 40);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      const before = runRow(w, run).ai_consent as ImportAiConsent;
+      expect(runRow(w, run).ai_usage.since_consent).toBe(9 * BATCH);
+
+      w.poolOf(STORE_A).topup = 100_000;
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision });
+      const after = runRow(w, run);
+      // Observed 75 tokens per page in the 9 saved batches: ⌈22 × 75 × 1,2⌉.
+      expect(after.ai_consent.accepted_estimate).toEqual({ tokens_with_margin: Math.ceil(22 * 75 * 1.2) });
+      expect(after.ai_usage.since_consent).toBe(0);
+      expect(after.ai_consent.accepted_by).toBe(before.accepted_by);
+      expect(after.ai_consent.accepted_at).toBe(before.accepted_at);
+      // The reader prices each pending batch on the same base as the new cap.
+      const pending = after.ai_consent.estimate.by_source[0].pages.filter((p: { n: number }) => p.n >= 19);
+      expect(pending.every((p: { tokens: number }) => p.tokens === 75)).toBe(true);
+
+      await drain(w);
+      expect(runRow(w, run).status).toBe('analyzing');
+      expect(rangesRead(w, run)).toHaveLength(20);
+    });
+
+    it('sin lotes guardados toma el desglose guardado de ai_consent.estimate', () => {
+      const consent = {
+        estimate: {
+          tokens: 0,
+          tokens_with_margin: 0,
+          plan_month_percent: null,
+          by_source: [{ source_id: 5, pages: [{ n: 1, mode: 'image' as const, tokens: 4_000 }, { n: 2, mode: 'image' as const, tokens: 5_000 }] }],
+        },
+      };
+      expect(resumeAcceptedEstimate(consent, [{ id: 5, pages_pending: [2], ai_batches: null }]).tokens_with_margin).toBe(6_000);
+    });
+
+    it('«Reanudar a las <hora>»: un job diferido al resets_at; al llegar la renovación pasa la barrera, recalcula sobre lo pendiente y lee 19–40', async () => {
+      const w = build();
+      const resetsAt = new Date(Date.now() + 3 * HOUR);
+      Object.assign(w.poolOf(STORE_A), { free: 9 * BATCH, resetsAt });
+      const { run } = seedReading(w, AUTHOR_A, 40);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+
+      const answer = await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true });
+      expect(answer.data).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', resume_at: resetsAt.toISOString() });
+      const deferred = w.queue.jobs.get(importAiResumeJobId(run.public_id, 1)) as FakeJob;
+      expect(deferred.state).toBe('delayed');
+      expect(deferred.runAt).toBeGreaterThanOrEqual(resetsAt.getTime() - 1_000);
+      expect(runRow(w, run).ai_resume_job_id).toBe(deferred.id);
+      expect(w.queue.due()).toHaveLength(0);
+
+      // The renewal arrives.
+      w.poolOf(STORE_A).free = 1_000_000;
+      deferred.runAt = Date.now();
+      await drain(w);
+      expect(deferred.state).toBe('completed');
+      expect(deferred.returnvalue).toEqual({ outcome: 'read' });
+      expect(rangesRead(w, run)).toEqual([...batchesOf(1, 18), ...batchesOf(19, 40)]);
+      expect(runRow(w, run).ai_consent.accepted_estimate).toEqual({ tokens_with_margin: Math.ceil(22 * 75 * 1.2) });
+    });
+  });
+
+  describe('ids de job y barrera por ai_pause_seq', () => {
+    it('el jobId cumple ^[^:]+$; dos pausas en un mismo run se reanudan las dos; «Reanudar ahora» borra el job diferido', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH });
+      const { run, source } = seedReading(w, AUTHOR_A, 20);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      expect(runRow(w, run).ai_pause_seq).toBe(1);
+
+      // Pause 1: «Reanudar a las <hora>», then a top-up and «Reanudar ahora».
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true });
+      const p1 = importAiResumeJobId(run.public_id, 1);
+      expect(w.queue.jobs.get(p1)?.state).toBe('delayed');
+      w.poolOf(STORE_A).topup = 3 * BATCH;
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision });
+      expect(w.queue.jobs.has(p1)).toBe(false);
+      expect(w.queue.removed).toContain(p1);
+      await drain(w);
+
+      // The top-up runs out: pause 2 of the same run (same revision).
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 2 });
+      expect(sourceRow(w, source).pages_pending).toEqual(range(11, 20));
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true });
+      const p2 = w.queue.jobs.get(importAiResumeJobId(run.public_id, 2)) as FakeJob;
+      w.poolOf(STORE_A).free = 1_000_000;
+      p2.runAt = Date.now();
+      await drain(w);
+
+      expect(p2.returnvalue).toEqual({ outcome: 'read' });
+      expect(sourceRow(w, source).pages_pending).toEqual([]);
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 20));
+      const ids = w.queue.added.map((j) => j.id);
+      expect(ids).toEqual(
+        expect.arrayContaining([p1, importAiResumeNowJobId(run.public_id, 1), importAiResumeJobId(run.public_id, 2)]),
+      );
+      for (const id of ids) expect(id).toMatch(/^[^:]+$/);
+    });
+
+    it('un job diferido de una pausa ya reanudada no lee (barrera): otro actor ganó', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH });
+      const { run } = seedReading(w, AUTHOR_A, 8);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true });
+      const deferred = w.queue.jobs.get(importAiResumeJobId(run.public_id, 1)) as FakeJob;
+      w.poolOf(STORE_A).topup = 10_000;
+      // The deferred job is already active: «Reanudar ahora» cannot remove it.
+      deferred.state = 'active';
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision });
+      expect(w.queue.jobs.has(deferred.id)).toBe(true);
+      const callsBefore = w.calls.length;
+      deferred.state = 'waiting';
+      deferred.runAt = Date.now();
+      await runJob(w, deferred);
+      expect(deferred.returnvalue).toEqual({ outcome: 'skipped' });
+      expect(w.calls.length).toBe(callsBefore);
+    });
+  });
+
+  describe('§8.5 d: un job de reanudación que no puede leer no llama a la IA y deja resume_error', () => {
+    it('original borrado → resume_error source_deleted, sin llamada; solo «Continuar con lo leído» y «Escribir a mano»', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH });
+      const { run, source } = seedReading(w, AUTHOR_A, 8);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true });
+      const deferred = w.queue.jobs.get(importAiResumeJobId(run.public_id, 1)) as FakeJob;
+
+      w.objects.delete(sourceRow(w, source).s3_key);
+      w.poolOf(STORE_A).free = 1_000_000;
+      deferred.runAt = Date.now();
+      const callsBefore = w.calls.length;
+      await drain(w);
+
+      expect(deferred.returnvalue).toEqual({ outcome: 'resume_refused' });
+      expect(w.calls.length).toBe(callsBefore);
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota' });
+      expect(runRow(w, run).ai_consent.resume_error).toBe('source_deleted');
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.ai_consent?.resume_error).toBe('source_deleted');
+      expect(view.available_actions).toEqual(['continue_partial', 'manual_entry']);
+
+      // «Continuar con lo leído»: the pages read stay, the rest is excluded.
+      const done = await asUser(AUTHOR_A, () =>
+        w.controller.aiRead(run.public_id, { mode: 'skip', revision: runRow(w, run).revision } as any),
+      );
+      expect(done.data).toMatchObject({ status: 'ready' });
+      expect(stagedRows(w, run)).toHaveLength(4);
+    });
+
+    it('borrador vencido → resume_error draft_expired; run fuera de ai_quota → el job no lee', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 2 * BATCH });
+      const expired = seedReading(w, AUTHOR_A, 8);
+      const cancelled = seedReading(w, AUTHOR_A, 8);
+      for (const r of [expired, cancelled]) await startReading(w, AUTHOR_A, r.run);
+      await drain(w);
+      for (const r of [expired, cancelled]) {
+        await resume(w, AUTHOR_A, r.run, { revision: runRow(w, r.run).revision, at_reset: true });
+      }
+      runRow(w, expired.run).expires_at = new Date(Date.now() - 1_000);
+      Object.assign(runRow(w, cancelled.run), { status: 'cancelled', needs_input_reason: null });
+      w.poolOf(STORE_A).free = 1_000_000;
+      const callsBefore = w.calls.length;
+      for (const r of [expired, cancelled]) {
+        (w.queue.jobs.get(importAiResumeJobId(r.run.public_id, 1)) as FakeJob).runAt = Date.now();
+      }
+      await drain(w);
+
+      expect(w.calls.length).toBe(callsBefore);
+      expect(w.queue.jobs.get(importAiResumeJobId(expired.run.public_id, 1))?.returnvalue).toEqual({ outcome: 'resume_refused' });
+      expect(runRow(w, expired.run).ai_consent.resume_error).toBe('draft_expired');
+      expect(w.queue.jobs.get(importAiResumeJobId(cancelled.run.public_id, 1))?.returnvalue).toEqual({ outcome: 'skipped' });
+      expect(runRow(w, cancelled.run).status).toBe('cancelled');
+    });
+  });
+
+  describe('ai_consent con saldo 0 (§8.4 punto 2)', () => {
+    function seedConsentCard(w: World, created = new Date()) {
+      const { run, source } = seedReading(w, AUTHOR_A, 6, { status: 'needs_input', needs_input_reason: 'ai_consent', created_at: created });
+      const row = runRow(w, run);
+      // A pending estimate only: no acceptance yet.
+      const pending = { ...row.ai_consent };
+      delete pending.accepted_by;
+      delete pending.accepted_at;
+      delete pending.accepted_estimate;
+      row.ai_consent = pending;
+      return { run: row, source };
+    }
+
+    it('available_actions incluye read_at_reset y no read_range (N = 0); «Leer cuando vuelva tu saldo» registra la aceptación y espera en ai_quota con su job diferido', async () => {
+      const w = build();
+      const resetsAt = new Date(Date.now() + 3 * HOUR);
+      Object.assign(w.poolOf(STORE_A), { free: 0, resetsAt });
+      const { run } = seedConsentCard(w);
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.available_actions).toContain('read_at_reset');
+      expect(view.available_actions).not.toContain('read_range');
+      expect(view.available_actions).not.toContain('read_all');
+      expect(view.available_actions).toEqual(['read_at_reset', 'buy_topup', 'skip_ai', 'manual_entry']);
+
+      const revision = run.revision;
+      // Without the flag the balance at 0 still answers 409 (u4-04).
+      await expectCode(
+        asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { mode: 'all', revision } as any)),
+        'IMPORT_AI_QUOTA_STILL_PAUSED',
+      );
+      const answer = await asUser(AUTHOR_A, () =>
+        w.controller.aiRead(run.public_id, { mode: 'all', revision, at_reset: true } as any),
+      );
+      expect(answer.data).toEqual({ revision: revision + 1, status: 'needs_input', needs_input_reason: 'ai_quota' });
+      expect(answer.message).toBe('Leeremos cuando vuelva tu saldo de IA');
+      const row = runRow(w, run);
+      expect(row).toMatchObject({ needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
+      expect(row.ai_consent).toMatchObject({ mode: 'all', accepted_by: AUTHOR_A.user_id });
+      expect(row.ai_resets_at).toEqual(resetsAt);
+      const deferred = w.queue.jobs.get(importAiResumeJobId(run.public_id, 1)) as FakeJob;
+      expect(deferred.state).toBe('delayed');
+      expect(row.ai_resume_job_id).toBe(deferred.id);
+      expect(w.calls).toHaveLength(0);
+
+      w.poolOf(STORE_A).free = 1_000_000;
+      deferred.runAt = Date.now();
+      await drain(w);
+      expect(deferred.returnvalue).toEqual({ outcome: 'read' });
+      expect(rangesRead(w, run)).toEqual(batchesOf(1, 6));
+    });
+
+    it('si el saldo vuelve después del vencimiento: sin read_at_reset y ai-read at_reset → 409', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 0, window: 'week', resetsAt: new Date(Date.now() + 5 * DAY) });
+      const { run } = seedConsentCard(w);
+      const view = await viewOf(w, AUTHOR_A, run);
+      expect(view.available_actions).not.toContain('read_at_reset');
+      expect(view.available_actions).toEqual(['buy_topup', 'skip_ai', 'manual_entry']);
+      await expectCode(
+        asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { mode: 'all', revision: run.revision, at_reset: true } as any)),
+        'IMPORT_RUN_STATE_CONFLICT',
+      );
+      expect(runRow(w, run).needs_input_reason).toBe('ai_consent');
+    });
+  });
+
+  describe('campana import_needs_review por pausa (u2-07)', () => {
+    it('cada entrada a ai_quota avisa a quien inició el run, también dos pausas en la misma revisión', async () => {
+      const w = build();
+      const outcomeDb = { import_runs: { findFirst: (args: any) => w.db.rows('import_runs', args.where)[0] ?? null } };
+      const dispatcher = { notify: jest.fn(async () => []) };
+      const outcomes = new ImportRunOutcomesService({ withoutScope: () => outcomeDb } as any, dispatcher as any, new EventEmitter2(), new FakeRedis() as any);
+      const pause = new AiPauseService(w.prisma, w.dispatcher, { getStatus: async () => null } as any, { forStore: async () => ({ ai_plan_enabled: true }) } as any, undefined, outcomes);
+      const { run } = seedReading(w, AUTHOR_A, 4);
+      const target = { id: run.id, revision: run.revision };
+      const info = { resets_at: new Date(Date.now() + HOUR).toISOString(), stage_progress: [] };
+
+      expect(await asUser(AUTHOR_A, () => pause.pause(target, 'ai_quota', info))).toBe(true);
+      Object.assign(runRow(w, run), { status: 'analyzing', needs_input_reason: null });
+      expect(await asUser(AUTHOR_A, () => pause.pause(target, 'ai_quota', info))).toBe(true);
+
+      expect(dispatcher.notify).toHaveBeenCalledTimes(2);
+      const keys = (dispatcher.notify.mock.calls as any[]).map((c) => c[0].dedupe_key);
+      expect(keys).toEqual([
+        `import_needs_review:${run.public_id}:${run.revision}:ai_quota:p1`,
+        `import_needs_review:${run.public_id}:${run.revision}:ai_quota:p2`,
+      ]);
+      expect((dispatcher.notify.mock.calls as any[])[0][0]).toMatchObject({ store_id: STORE_A, user_ids: [AUTHOR_A.user_id], type: 'import_needs_review' });
+    });
+  });
+});
