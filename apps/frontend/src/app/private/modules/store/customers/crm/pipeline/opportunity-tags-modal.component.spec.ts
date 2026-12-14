@@ -1,9 +1,9 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { CrmService } from '../shared/crm.service';
-import { CrmTag } from '../shared/crm.interface';
+import { CrmTag, CustomerCrmMemberships } from '../shared/crm.interface';
 import { OpportunityTagsModalComponent } from './opportunity-tags-modal.component';
 
 const tag = (id: number): CrmTag => ({ id, name: `Tag ${id}`, color: null, group_name: null, description: null });
@@ -57,5 +57,59 @@ describe('OpportunityTagsModalComponent', () => {
     const active = chips()[1];
     expect(active.className).toContain('bg-primary/15');
     expect(active.className).not.toContain('text-white');
+  });
+
+  const flush = async () => {
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  };
+  const saveButton = () =>
+    (Array.from(host().querySelectorAll('app-button')).find((button) =>
+      button.textContent?.includes('Guardar'),
+    ) as HTMLElement).querySelector('button') as HTMLButtonElement;
+  const reopen = async (customerId: number) => {
+    fixture.componentRef.setInput('isOpen', false);
+    fixture.detectChanges();
+    fixture.componentRef.setInput('customer', { id: customerId, first_name: 'Otro', last_name: 'Cliente' });
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+  };
+
+  it('does not save when the tags of the customer could not be loaded', async () => {
+    crm.memberships.and.returnValue(throwError(() => new Error('offline')));
+    await reopen(8);
+    await flush();
+    expect(host().querySelector('[data-testid="tags-load-error"]')).not.toBeNull();
+    expect(chips().length).toBe(0);
+    expect(saveButton().disabled).toBeTrue();
+    await fixture.componentInstance.save();
+    expect(crm.setTags).not.toHaveBeenCalled();
+  });
+
+  it('retries the load after a failure and then saves for that customer', async () => {
+    crm.memberships.and.returnValue(throwError(() => new Error('offline')));
+    await reopen(8);
+    await flush();
+    crm.memberships.and.returnValue(of([{ customer_id: 8, tags: [tag(3)], segments: [] }]));
+    (host().querySelector('[data-testid="tags-load-error"] app-button button') as HTMLButtonElement).click();
+    await flush();
+    expect(chips().map((chip) => chip.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true']);
+    await fixture.componentInstance.save();
+    expect(crm.setTags).toHaveBeenCalledWith(8, [3]);
+  });
+
+  it('ignores a late answer of the previous customer', async () => {
+    const slow = new Subject<CustomerCrmMemberships[]>();
+    crm.memberships.and.returnValues(slow.asObservable(), of([{ customer_id: 9, tags: [tag(1)], segments: [] }]));
+    await reopen(8);
+    await reopen(9);
+    await flush();
+    slow.next([{ customer_id: 8, tags: [tag(2), tag(3)], segments: [] }]);
+    slow.complete();
+    await flush();
+    expect(chips().map((chip) => chip.getAttribute('aria-pressed'))).toEqual(['true', 'false', 'false']);
+    await fixture.componentInstance.save();
+    expect(crm.setTags).toHaveBeenCalledWith(9, [1]);
   });
 });

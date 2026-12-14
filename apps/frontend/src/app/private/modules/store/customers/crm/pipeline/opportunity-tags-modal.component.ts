@@ -30,6 +30,11 @@ import { CrmPerson, CrmTag, personName } from '../shared/crm.interface';
     >
       @if (loading()) {
         <div class="flex justify-center py-6"><app-spinner></app-spinner></div>
+      } @else if (loadFailed()) {
+        <div class="flex flex-col items-start gap-3" data-testid="tags-load-error">
+          <p class="text-sm text-[var(--color-text-secondary)]">No pudimos cargar las etiquetas del cliente.</p>
+          <app-button variant="outline" size="sm" (clicked)="retry()">Reintentar</app-button>
+        </div>
       } @else if (!catalog().length) {
         <p class="text-sm text-[var(--color-text-muted)]">La tienda aún no tiene etiquetas creadas.</p>
       } @else {
@@ -49,7 +54,7 @@ import { CrmPerson, CrmTag, personName } from '../shared/crm.interface';
       }
       <div slot="footer" class="flex justify-end gap-3">
         <app-button variant="outline" size="md" [disabled]="saving()" (clicked)="isOpen.set(false)">Cancelar</app-button>
-        <app-button variant="primary" size="md" [disabled]="loading()" [loading]="saving()" (clicked)="save()">Guardar</app-button>
+        <app-button variant="primary" size="md" [disabled]="!canSave()" [loading]="saving()" (clicked)="save()">Guardar</app-button>
       </div>
     </app-modal>
   `,
@@ -66,6 +71,18 @@ export class OpportunityTagsModalComponent {
   protected readonly selected = signal<number[]>([]);
   protected readonly loading = signal(false);
   protected readonly saving = signal(false);
+  /** Set when the current customer's tags could not be read: saving would overwrite them blindly. */
+  protected readonly loadFailed = signal(false);
+  /** Customer whose tags are on screen; save only ever writes that customer. */
+  private readonly loadedFor = signal<number | null>(null);
+  private request = 0;
+  protected readonly canSave = computed(
+    () =>
+      !this.loading() &&
+      !this.loadFailed() &&
+      this.loadedFor() !== null &&
+      this.loadedFor() === this.customer()?.id,
+  );
   protected readonly canClose = () => !this.saving();
   protected readonly subtitle = computed(() => personName(this.customer()));
 
@@ -85,7 +102,17 @@ export class OpportunityTagsModalComponent {
     this.selected.update((ids) => (ids.includes(id) ? ids.filter((row) => row !== id) : [...ids, id]));
   }
 
+  protected retry(): void {
+    void this.load(this.customer());
+  }
+
+  /** Every opening starts clean and only the latest request may fill the modal. */
   private async load(customer: CrmPerson | null): Promise<void> {
+    const request = ++this.request;
+    this.selected.set([]);
+    this.catalog.set([]);
+    this.loadedFor.set(null);
+    this.loadFailed.set(false);
     if (!customer) return;
     this.loading.set(true);
     try {
@@ -93,20 +120,24 @@ export class OpportunityTagsModalComponent {
         firstValueFrom(this.crm.tags()),
         firstValueFrom(this.crm.memberships([customer.id])),
       ]);
+      if (request !== this.request) return;
       this.catalog.set(tags);
       this.selected.set(
         (memberships.find((row) => row.customer_id === customer.id)?.tags ?? []).map((tag) => tag.id),
       );
+      this.loadedFor.set(customer.id);
     } catch (error) {
+      if (request !== this.request) return;
+      this.loadFailed.set(true);
       this.toast.error(parseApiError(error).userMessage);
     } finally {
-      this.loading.set(false);
+      if (request === this.request) this.loading.set(false);
     }
   }
 
   async save(): Promise<void> {
     const customer = this.customer();
-    if (!customer || this.saving()) return;
+    if (!customer || this.saving() || !this.canSave()) return;
     this.saving.set(true);
     try {
       await firstValueFrom(this.crm.setTags(customer.id, this.selected()));
