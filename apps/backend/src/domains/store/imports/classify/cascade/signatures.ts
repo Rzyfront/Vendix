@@ -169,6 +169,25 @@ const HEADER_SIGNATURES: readonly {
   },
 ];
 
+/**
+ * Header shapes that name their kind without doubt, so they win over the
+ * scoring of supported targets: a sales export by lines (Código, Producto,
+ * Cantidad, Valor unitario…) also looks like Products, but a CUFE or an
+ * invoice number with its date and total is a sales invoice, and unsupported
+ * data «never goes to another module by resemblance» (IMPORT_UNSUPPORTED_KINDS).
+ * Supplier or receivable words keep it out (received invoices, AR balances).
+ */
+export function decisiveHeaderSignature(headers: readonly string[]): SignatureKind | null {
+  const h = new HeaderSet(headers);
+  if (h.has('proveedor', 'supplier', 'saldo', 'vencimiento', 'pendiente', 'por cobrar')) return null;
+  const invoice =
+    h.has('cufe') ||
+    (h.has('factura', 'no factura', 'numero factura', 'factura de venta', 'prefijo') &&
+      h.has('total', 'valor total', 'subtotal', 'iva', 'total factura') &&
+      h.has(...DATE));
+  return invoice ? { outcome: 'unsupported', kind: 'historical_sales', via: 'headers' } : null;
+}
+
 /** Header shape of a deferred or unsupported kind, or `null`. */
 export function headerSignature(headers: readonly string[]): SignatureKind | null {
   const set = new HeaderSet(headers);

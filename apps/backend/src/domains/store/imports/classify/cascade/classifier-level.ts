@@ -211,8 +211,10 @@ const PLATFORM_FAILURES: ReadonlySet<ClassifierDegradation> = new Set<Classifier
 /**
  * `ok`: answers usable (and charged). `platform`: the provider failed, no
  * charge, K stops for the run (D3). `refused`: this call's answer is unusable
- * (request refused without I/O, an invalid answer or a model refusal): no
- * charge, only this table goes to U; the cascade stops K after repeated ones.
+ * (request refused without I/O, an invalid answer or a model refusal): only
+ * this table goes to U; the cascade stops K after repeated ones. A refused
+ * call that reached the provider (`requests > 0`) is still charged (D1); one
+ * refused before any I/O is not.
  * `turn_cap` counts as the platform: the profile's per-turn limit is the
  * provider configuration, never a plan limit.
  */

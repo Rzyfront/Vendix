@@ -1,5 +1,5 @@
 import { decisionStatus } from './decision-rule';
-import { formatSignature, headerSignature } from './signatures';
+import { decisiveHeaderSignature, formatSignature, headerSignature } from './signatures';
 
 /** u2-02 · R signatures (§3.3) and the confidence × impact rule. */
 
@@ -30,6 +30,20 @@ describe('firmas del nivel R', () => {
     });
     expect(headerSignature(['Número', 'CUFE', 'Valor'])).toMatchObject({ kind: 'historical_sales' });
     expect(headerSignature(['Cliente', 'Factura', 'Fecha', 'Total', 'Vencimiento'])).toBeNull();
+  });
+
+  it('firmas decisivas (ganan al puntaje): CUFE o número de factura + fecha + total; no comprobante, proveedor ni cartera', () => {
+    expect(decisiveHeaderSignature(['Factura', 'Fecha', 'Código', 'Producto', 'Cantidad', 'Valor unitario', 'Total', 'CUFE'])).toMatchObject({
+      outcome: 'unsupported',
+      kind: 'historical_sales',
+    });
+    expect(decisiveHeaderSignature(['Prefijo', 'Número', 'Fecha', 'Referencia', 'Cantidad', 'IVA', 'Total'])).toMatchObject({
+      kind: 'historical_sales',
+    });
+    expect(decisiveHeaderSignature(['Comprobante', 'Fecha', 'SKU', 'Cantidad', 'Total'])).toBeNull();
+    expect(decisiveHeaderSignature(['Proveedor', 'Factura', 'Fecha', 'Total', 'CUFE'])).toBeNull();
+    expect(decisiveHeaderSignature(['Cliente', 'Factura', 'Fecha', 'Total', 'Saldo'])).toBeNull();
+    expect(decisiveHeaderSignature(['Nombre', 'SKU', 'Precio', 'IVA', 'Cantidad'])).toBeNull();
   });
 
   it('otros no soportados y diferidos por encabezados', () => {

@@ -100,12 +100,16 @@ describe('MappingCacheService', () => {
     expect(row).toMatchObject({ store_id: 11, organization_id: 5 });
   });
 
-  it('el segundo análisis del mismo archivo acierta por hash y mueve hits / last_used_at', async () => {
+  it('el segundo análisis del mismo archivo acierta por hash; solo touch (acierto aplicado) mueve hits / last_used_at', async () => {
     const { prisma, cache } = service();
     await remember(cache, 11, HEADERS, FIELDS);
-    const hit = await cache.lookup({ store_id: 11, headers: HEADERS, format: 'sheet', requiredGroupsFor }, new Date('2026-12-14T00:00:00Z'));
+    const before = prisma.rows[0].last_used_at.toISOString();
+    const hit = await cache.lookup({ store_id: 11, headers: HEADERS, format: 'sheet', requiredGroupsFor });
     expect(hit).toMatchObject({ target_key: 'products', movement: 'upsert', entry_id: prisma.rows[0].id });
     expect([...hit!.columns]).toEqual([...FIELDS]);
+    expect(prisma.rows[0].hits).toBe(0);
+    expect(prisma.rows[0].last_used_at.toISOString()).toBe(before);
+    await cache.touch(11, hit!.entry_id, new Date('2026-12-14T00:00:00Z'));
     expect(prisma.rows[0].hits).toBe(1);
     expect(prisma.rows[0].last_used_at.toISOString()).toBe('2026-12-14T00:00:00.000Z');
   });

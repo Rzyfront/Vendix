@@ -837,6 +837,8 @@ describe('ImportCascadeService · nivel C (caché de la tienda)', () => {
     const rows = [['Nombre', 'Zeta x', 'Yy w', 'Qq v'], ['Uno', 'a', 'b', 'c'], ['Dos', 'd', 'e', 'f']];
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
     expect(table(result, 's1').target.decided_by).not.toBe('cache');
+    // A discarded hit is not use: the entry keeps aging toward the 180-day purge.
+    expect(cachePrisma.rows[0].hits).toBe(0);
   });
 
   it('segunda subida del mismo Excel (ya confirmado) → «Recordado», 0 llamadas; la caché no guarda ningún encabezado en claro', async () => {
@@ -864,6 +866,7 @@ describe('ImportCascadeService · nivel C (caché de la tienda)', () => {
     ]);
     expect(t.notices.map((n) => n.key)).toContain(IMPORT_CASCADE_NOTICES.remembered);
     expect(t.cache_hit?.entry_id).toBe(cachePrisma.rows[0].id);
+    expect(cachePrisma.rows[0].hits).toBe(1);
   });
 });
 
@@ -954,6 +957,22 @@ describe('ImportCascadeService · tipos diferidos (SP4)', () => {
   });
 });
 
+describe('ImportCascadeService · tabla pendiente de L con destino de R', () => {
+  it('un movimiento de alto impacto no se decide por regla sin tarjeta (D13): queda para L', async () => {
+    const OFX = 'OFXHEADER:100\nDATA:OFXSGML\nVERSION:102\n<OFX><BANKMSGSRSV1>';
+    const high: CascadeTargetSpec = { ...BANK_SPEC, impact: () => 'high' };
+    const h = harness({ deferredKinds: {}, extraSpecs: [high] });
+    const result = await h.service.classify({
+      ...RUN,
+      tables: [{ table_id: 'p1', source_id: 2, table_key: 'p1', locator: 'x', format: 'bank', table: null, head_text: OFX }],
+    });
+    const t = table(result, 'p1');
+    expect(t).toMatchObject({ status: 'pending_ai', target: { key: 'bank_statement', decided_by: 'rule' } });
+    expect(t.movement).toMatchObject({ kind: null, decided_by: null });
+    expect(cascadeCanConfirm(result.tables)).toBe(false);
+  });
+});
+
 describe('ImportCascadeService · datos que Vendix no importa', () => {
   it('exportación de ventas históricas de Siigo → unsupported «Ventas históricas», sin IA y fuera de can_confirm', async () => {
     const h = harness({ respond: oddResponder });
@@ -969,6 +988,31 @@ describe('ImportCascadeService · datos que Vendix no importa', () => {
       expect.objectContaining({ kind: 'target', status: 'resolved', suggested_by: 'rule', chosen: 'unsupported:historical_sales' }),
     ]);
     expect(IMPORT_UNSUPPORTED_LABELS[t.unsupported_kind!]).toBe('Ventas históricas');
+    expect(h.http).not.toHaveBeenCalled();
+    expect(cascadeCanConfirm(result.tables)).toBe(true);
+  });
+
+  it('exportación de ventas POR LÍNEAS (parece Productos) → unsupported por su CUFE o su número de factura, no Productos', async () => {
+    const h = harness({ respond: oddResponder });
+    const byCufe = [
+      ['Factura', 'Fecha', 'Código', 'Producto', 'Cantidad', 'Valor unitario', 'Total', 'CUFE'],
+      ['FV-1', '01/12/2026', 'P-1', 'Camisa', '2', '50000', '100000', 'abc123'],
+      ['FV-2', '02/12/2026', 'P-2', 'Pantalón', '1', '80000', '80000', 'def456'],
+    ];
+    const byPrefix = [
+      ['Prefijo', 'Número', 'Fecha', 'Referencia', 'Descripción', 'Cantidad', 'Precio unitario', 'IVA', 'Total'],
+      ['FV', '1', '01/12/2026', 'P-1', 'Camisa', '2', '50000', '19000', '119000'],
+      ['FV', '2', '02/12/2026', 'P-2', 'Pantalón', '1', '80000', '15200', '95200'],
+    ];
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', byCufe), sheet('s2', byPrefix), sheet('s3', PRODUCT_TEMPLATE)] });
+    for (const id of ['s1', 's2']) {
+      const t = table(result, id);
+      expect(t).toMatchObject({ status: 'unsupported', unsupported_kind: 'historical_sales', column_map: [] });
+      expect(t.decisions).toEqual([
+        expect.objectContaining({ kind: 'target', status: 'resolved', suggested_by: 'rule', chosen: 'unsupported:historical_sales' }),
+      ]);
+    }
+    expect(table(result, 's3').target).toMatchObject({ key: 'products', decided_by: 'rule' });
     expect(h.http).not.toHaveBeenCalled();
     expect(cascadeCanConfirm(result.tables)).toBe(true);
   });
@@ -1028,6 +1072,15 @@ describe('ImportCascadeService · formateo asistido (D19) y a mano (D20)', () =>
       ['Talla', 'variant_size'],
       ['Precio', 'base_price'],
     ]);
+  });
+
+  it('si la tabla ya trae una columna «Talla», la parte nueva del split entra igual en column_map con otro nombre', async () => {
+    const h = harness({ respond: (id) => (id.startsWith('fmt_') ? { choice: 'split', confidence: 0.9 } : undefined) });
+    const rows = SHIRTS.map((r, i) => [r[0], i === 0 ? 'Talla' : 'Única', r[1]]);
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    const t = table(result, 's1');
+    expect(t.format_ops).toEqual([expect.objectContaining({ op: 'split', column_index: 0, into: ['Producto', 'Talla'] })]);
+    expect(t.column_map).toContainEqual(expect.objectContaining({ column: 'Talla (2)', column_index: null, split_of: 0 }));
   });
 
   it('con tope 0 no hay llamada y la misma partición elegida a mano da la misma op', async () => {

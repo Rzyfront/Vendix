@@ -23,6 +23,7 @@ import {
   SUPPLIER_NAME_HEADERS,
   findHeader,
   formatSignature,
+  decisiveHeaderSignature,
   headerSignature,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
@@ -287,8 +288,10 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   // words, so it only decides when no supported target explains the table:
   // a customers list with «Segmento» or an employees sheet with «Centro de
   // costos» stays in its module (D11: classified by its content).
+  // Except the decisive shapes (a CUFE, an invoice number with date and
+  // total): those win even over a strong candidate.
   const supported = candidates.some(isStrongCandidate);
-  const headerSig = supported ? null : headerSignature(headers);
+  const headerSig = decisiveHeaderSignature(headers) ?? (supported ? null : headerSignature(headers));
   if (headerSig?.outcome === 'unsupported')
     return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers' };
   if (headerSig?.outcome === 'deferrable') {

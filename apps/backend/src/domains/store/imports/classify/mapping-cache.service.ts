@@ -181,11 +181,12 @@ export class MappingCacheService {
 
   /**
    * Looks the table up in the store cache. `null` = miss (no entry, or the
-   * best entry lacks a required field of its target in this file). On a hit
-   * the entry's `hits` and `last_used_at` move. Never throws: a cache failure
-   * is a miss.
+   * best entry lacks a required field of its target in this file). Read
+   * only: the caller calls `touch` once it actually applies the hit, so an
+   * entry the cascade discards still ages toward the 180-day purge. Never
+   * throws: a cache failure is a miss.
    */
-  async lookup(input: MappingCacheLookupInput, now = new Date()): Promise<MappingCacheHit | null> {
+  async lookup(input: MappingCacheLookupInput): Promise<MappingCacheHit | null> {
     if (!isStoreId(input.store_id) || input.headers.length === 0) return null;
     try {
       const storeKey = mappingCacheStoreKey(this.secret(), input.store_id);
@@ -225,11 +226,6 @@ export class MappingCacheService {
         if (!best || columns.size > best.columns.size) best = { row, decision, columns };
       }
       if (!best) return null;
-
-      await this.prisma.import_mapping_cache.updateMany({
-        where: { id: best.row.id, store_id: input.store_id },
-        data: { hits: { increment: 1 }, last_used_at: now },
-      });
       return {
         entry_id: best.row.id,
         target_key: best.decision.target_key,
@@ -240,6 +236,22 @@ export class MappingCacheService {
     } catch (err) {
       this.logger.warn(`IMPORT_MAPPING_CACHE_LOOKUP_FAILED store=${input.store_id}: ${(err as Error)?.message}`);
       return null;
+    }
+  }
+
+  /**
+   * Marks an applied hit as used: `hits` and `last_used_at` move (the purge
+   * reads `last_used_at`). Never throws: a failure only ages the entry.
+   */
+  async touch(storeId: number, entryId: number, now = new Date()): Promise<void> {
+    if (!isStoreId(storeId)) return;
+    try {
+      await this.prisma.import_mapping_cache.updateMany({
+        where: { id: entryId, store_id: storeId },
+        data: { hits: { increment: 1 }, last_used_at: now },
+      });
+    } catch (err) {
+      this.logger.warn(`IMPORT_MAPPING_CACHE_TOUCH_FAILED store=${storeId}: ${(err as Error)?.message}`);
     }
   }
 

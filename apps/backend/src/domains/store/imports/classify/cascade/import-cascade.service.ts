@@ -289,7 +289,10 @@ export class ImportCascadeService {
         // Mandatory L work (§3.3): classified with the first accepted batch.
         if (rule.target) {
           result.target = { key: rule.target, decided_by: byPerson ? 'user' : 'rule', confidence: rule.confidence };
-          result.movement = { ...result.movement, kind: rule.movement ?? null, decided_by: rule.movement ? 'rule' : null, confidence: 1 };
+          // A high-impact movement always asks (D13): L classifies it with its batch.
+          const spec = specs.find((s) => s.key === rule.target);
+          const movement = rule.movement && spec?.impact(rule.movement) !== 'high' ? rule.movement : null;
+          result.movement = { ...result.movement, kind: movement, decided_by: movement ? 'rule' : null, confidence: movement ? 1 : null };
         }
         result.status = 'pending_ai';
         results.push(result);
@@ -444,9 +447,11 @@ export class ImportCascadeService {
         state.set(column.index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
     }
     const headers = columns.map((c) => c.header);
+    // `findHeader` returns the array position; the column keeps its own index.
+    const indexAt = (position: number) => (position >= 0 ? columns[position].index : -1);
     const supplierColumns = {
-      name: findHeader(headers, SUPPLIER_NAME_HEADERS),
-      document: findHeader(headers, SUPPLIER_DOCUMENT_HEADERS),
+      name: indexAt(findHeader(headers, SUPPLIER_NAME_HEADERS)),
+      document: indexAt(findHeader(headers, SUPPLIER_DOCUMENT_HEADERS)),
     };
     const w: WorkTable = {
       input,
@@ -558,6 +563,8 @@ export class ImportCascadeService {
       w.state.set(index, { field, decided_by: 'cache', confidence: 1 });
     }
     w.cacheHit = hit;
+    // Only an applied hit counts as use (180-day purge «sin uso»).
+    await this.cache.touch(input.store_id, hit.entry_id);
   }
 
   // ─── K ────────────────────────────────────────────────────────────────────
@@ -984,7 +991,7 @@ export class ImportCascadeService {
         const op = status === 'resolved' ? formatOpForChoice(doubt, k.value) : null;
         if (op) {
           formatOps.push(op);
-          if (op.op === 'split') this.addSplitColumn(columnMap, op, spec, result.decisions);
+          if (op.op === 'split') this.addSplitColumn(columnMap, op, spec, highTarget, result.decisions);
         } else if (status === 'open') {
           result.doubtful_columns.push(doubt.header);
         }
@@ -1048,10 +1055,15 @@ export class ImportCascadeService {
     columnMap: CascadeColumnDecision[],
     op: Extract<CascadeFormatOp, { op: 'split' }>,
     spec: CascadeTargetSpec | undefined,
+    highTarget: boolean,
     decisions: CascadeDecisionDraft[],
   ): void {
-    const header = op.into[1];
-    if (!header || columnMap.some((c) => c.column === header)) return;
+    const part = op.into[1];
+    if (!part) return;
+    // A header already in the table («Talla» next to «Camisa roja talla M»)
+    // still gets its own column, under a distinct name.
+    let header = part;
+    for (let n = 2; columnMap.some((c) => c.column === header); n++) header = `${part} (${n})`;
     const used = new Set(columnMap.map((c) => c.field).filter(Boolean) as string[]);
     const synonyms: Record<string, string[]> = {};
     for (const field of spec?.fields ?? []) {
@@ -1065,13 +1077,33 @@ export class ImportCascadeService {
       ? { ...base, field, confidence: RULE_SYNONYM_CONFIDENCE, decided_by: 'rule' }
       : { ...base, field: null, confidence: null, decided_by: 'user' };
     columnMap.splice(at + 1, 0, entry);
+    const splitAt = splitOf !== undefined && splitOf !== null ? { split_of: splitOf } : {};
+    // Same rule as every other column: stock inside a non-inventory table asks (D13).
+    if (field && spec && !highTarget && STOCK_FIELDS.has(field)) {
+      decisions.push({
+        kind: 'column_movement',
+        column: header,
+        column_index: null,
+        ...splitAt,
+        impact: 'high',
+        status: 'open',
+        options: [
+          ...STOCK_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+          { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
+        ],
+        suggested: null,
+        suggested_by: null,
+        chosen: null,
+        chosen_by: null,
+      });
+    }
     if (!field && spec) {
       decisions.push({
         kind: 'column',
         column: header,
         column_index: null,
-        ...(splitOf !== undefined && splitOf !== null ? { split_of: splitOf } : {}),
-        impact: 'low',
+        ...splitAt,
+        impact: highTarget ? 'high' : 'low',
         status: 'open',
         options: [
           ...spec.fields.map((f) => ({ value: f.key, label: f.label })),
@@ -1105,18 +1137,19 @@ export class ImportCascadeService {
     const nameField = fields.has('name') ? 'name' : null;
     if (!nameField) return null;
     const documentField = ['tax_id', 'document_number'].find((f) => fields.has(f)) ?? null;
+    const headerOf = (index: number) => w.columns.find((c) => c.index === index)!.header;
     const columnMap: CascadeColumnDecision[] = [];
     const matchBy: string[] = [];
     const fromColumns: string[] = [];
     if (document >= 0 && documentField) {
-      columnMap.push({ column_index: document, column: w.columns[document].header, field: documentField, confidence: 1, decided_by: 'rule' });
+      columnMap.push({ column_index: document, column: headerOf(document), field: documentField, confidence: 1, decided_by: 'rule' });
       matchBy.push(documentField);
-      fromColumns.push(w.columns[document].header);
+      fromColumns.push(headerOf(document));
     }
     {
-      columnMap.push({ column_index: name, column: w.columns[name].header, field: nameField, confidence: 1, decided_by: 'rule' });
+      columnMap.push({ column_index: name, column: headerOf(name), field: nameField, confidence: 1, decided_by: 'rule' });
       matchBy.push(nameField);
-      fromColumns.push(w.columns[name].header);
+      fromColumns.push(headerOf(name));
     }
     const movement = defaultMovement(suppliers) ?? null;
     return {
