@@ -47,7 +47,7 @@ export const LIBRARY_FAVORITES_KEY = '__favorites';
 export const LOGIC_SWITCH_ID = 'logic:switch';
 export const SWITCH_STAGE_NAME = 'Switch';
 export const SWITCH_STAGE_DESCRIPTION =
-  'Agrega una transición por cada condición: en la pestaña Transiciones, cada salida lleva su condición y la última queda como «si no».';
+  'En la pestaña Transiciones, cada salida lleva su condición y su destino; la última, sin condición, es el «si no».';
 
 const CATEGORY_ICON: Record<string, string> = {
   triggers: 'zap',
@@ -131,7 +131,7 @@ function stageItems(): LibraryItem[] {
     ref: LOGIC_SWITCH_ID,
     category: 'logic',
     label: 'Switch (varias condiciones)',
-    description: 'Una salida por condición: agrega una transición por cada caso',
+    description: 'Una salida por condición más un «si no»: crea dos ejemplos para completar',
     icon: 'git-branch',
     permission: null,
     planFeature: null,
@@ -273,6 +273,74 @@ export function buildLibrarySections(library: NodeLibrary, query: string, prefs:
   return sections;
 }
 
+// ─── Permission labels ────────────────────────────────────────────────
+
+/** Readable names of the permissions the catalog nodes require (the key stays in `title`). */
+const PERMISSION_LABEL: Record<string, string> = {
+  'invoicing:write': 'Emitir facturas',
+  'store:accounts_payable:payment': 'Pagar cuentas por pagar',
+  'store:accounts_receivable:payment': 'Cobrar cartera',
+  'store:crm_campaigns:send': 'Enviar campañas de CRM',
+  'store:crm_tasks:manage': 'Gestionar tareas de CRM',
+  'store:customers:create': 'Crear clientes',
+  'store:customers:update': 'Editar clientes',
+  'store:expenses:approve': 'Aprobar gastos',
+  'store:expenses:create': 'Crear gastos',
+  'store:expenses:pay': 'Pagar gastos',
+  'store:inventory:adjustments:create': 'Crear ajustes de inventario',
+  'store:inventory:suppliers:create': 'Crear proveedores',
+  'store:inventory:suppliers:update': 'Editar proveedores',
+  'store:orders:create': 'Crear órdenes de venta',
+  'store:orders:order_flow:create': 'Avanzar el flujo de órdenes',
+  'store:orders:purchase_orders:approve': 'Aprobar órdenes de compra',
+  'store:orders:purchase_orders:cancel': 'Anular órdenes de compra',
+  'store:orders:purchase_orders:create': 'Crear órdenes de compra',
+  'store:orders:purchase_orders:pay': 'Pagar órdenes de compra',
+  'store:orders:purchase_orders:receive': 'Recibir órdenes de compra',
+  'store:payroll:employees:create': 'Crear empleados',
+  'store:payroll:employees:update': 'Editar empleados',
+  'store:reservations:create': 'Crear reservas',
+  'store:reservations:update': 'Editar reservas',
+  'store:stock-transfers:create': 'Crear traslados de inventario',
+  'store:workflows:manage': 'Administrar flujos',
+};
+
+const PERMISSION_VERB: Record<string, string> = {
+  create: 'Crear',
+  update: 'Editar',
+  delete: 'Eliminar',
+  read: 'Ver',
+  manage: 'Administrar',
+  approve: 'Aprobar',
+  cancel: 'Anular',
+  pay: 'Pagar',
+  payment: 'Registrar pagos',
+  receive: 'Recibir',
+  send: 'Enviar',
+  use: 'Usar',
+  write: 'Escribir',
+};
+
+/**
+ * Readable Spanish name of a permission key: the known ones of the catalog,
+ * otherwise «Verbo (módulo)» derived from the key (`store:whatsapp_agents:manage`
+ * → «Administrar (whatsapp agents)»).
+ */
+export function permissionLabel(key: string): string {
+  const known = PERMISSION_LABEL[key];
+  if (known) return known;
+  const parts = key.split(':').filter((p) => p && p !== 'store');
+  if (parts.length === 0) return key;
+  const action = parts[parts.length - 1];
+  const module = parts.slice(0, -1).join(' ').replace(/[_-]+/g, ' ').trim();
+  const verb = PERMISSION_VERB[action];
+  if (!verb) {
+    const text = parts.join(' ').replace(/[_-]+/g, ' ');
+    return text.charAt(0).toUpperCase() + text.slice(1);
+  }
+  return module ? `${verb} (${module})` : verb;
+}
+
 // ─── Disabled reasons ─────────────────────────────────────────────────
 
 export interface LibraryAccess {
@@ -293,7 +361,7 @@ export interface LibraryItemState {
 
 export function libraryItemState(item: LibraryItem, access: LibraryAccess): LibraryItemState {
   if (item.permission && !access.hasPermission(item.permission)) {
-    return { disabled: true, locked: false, reason: `Te falta el permiso ${item.permission}.` };
+    return { disabled: true, locked: false, reason: `Te falta el permiso «${permissionLabel(item.permission)}».` };
   }
   if (item.aiNode && !access.aiNodesEnabled) {
     return { disabled: false, locked: true, reason: 'Requiere el plan IA Business.' };

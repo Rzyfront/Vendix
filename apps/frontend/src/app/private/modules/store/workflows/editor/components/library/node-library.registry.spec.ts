@@ -1,3 +1,13 @@
+import {
+  Component,
+  EnvironmentInjector,
+  createComponent,
+  createEnvironmentInjector,
+  inject,
+  provideZonelessChangeDetection,
+} from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { WorkflowStageDef } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import {
   WorkflowNodeLibraryExtension,
@@ -12,6 +22,7 @@ import {
   buildNodeLibrary,
   libraryItemState,
 } from './node-library.utils';
+import { NODE_LIBRARY_STORAGE, WorkflowNodeLibraryService } from './workflow-node-library.service';
 
 class FakePanel {}
 
@@ -55,7 +66,7 @@ describe('node library extension registry (QUI-1225, D4)', () => {
     const item = library.items.find((i) => i.id === 'ext:fake.reply')!;
     const state = libraryItemState(item, { hasPermission: () => false, aiNodesEnabled: true, planLocked: () => false });
     expect(state.disabled).toBeTrue();
-    expect(state.reason).toBe('Te falta el permiso store:fake:use.');
+    expect(state.reason).toBe('Te falta el permiso «Usar (fake)».');
   });
 
   it('a node in an unknown category still appears, under a category named after its key', () => {
@@ -88,5 +99,38 @@ describe('node library extension registry (QUI-1225, D4)', () => {
       multi: true,
       useValue: fake,
     });
+  });
+});
+
+/** Stands for the editor page: it provides the library service at component level. */
+@Component({ standalone: true, template: '', providers: [WorkflowNodeLibraryService] })
+class EditorHostComponent {
+  readonly library = inject(WorkflowNodeLibraryService);
+}
+
+describe('node library extension registered in a lazy route (QUI-1225, H8)', () => {
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: NODE_LIBRARY_STORAGE, useValue: null },
+        { provide: AuthFacade, useValue: { user: () => null, userId: () => null } },
+      ],
+    });
+  });
+
+  it('the editor-level service sees an extension provided only in a child (route) injector', () => {
+    const route = createEnvironmentInjector(
+      [provideWorkflowNodeLibraryExtension(fake)],
+      TestBed.inject(EnvironmentInjector),
+    );
+    const host = createComponent(EditorHostComponent, { environmentInjector: route });
+    expect(host.instance.library.find('ext:fake.reply')?.label).toBe('Responder con agente');
+    host.destroy();
+    route.destroy();
+  });
+
+  it('is not a root singleton (a root instance would miss route-level extensions)', () => {
+    expect(TestBed.inject(WorkflowNodeLibraryService, null)).toBeNull();
   });
 });

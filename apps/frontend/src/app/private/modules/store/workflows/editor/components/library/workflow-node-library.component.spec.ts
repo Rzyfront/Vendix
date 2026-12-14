@@ -7,20 +7,24 @@ import { WORKFLOW_NODE_LIBRARY_EXTENSIONS } from './node-library.registry';
 import { LibraryItem, LibraryStorage } from './node-library.utils';
 import { WorkflowNodeLibraryComponent } from './workflow-node-library.component';
 import { NODE_LIBRARY_STORAGE, WorkflowNodeLibraryService } from './workflow-node-library.service';
+import { PANEL_PREFS_KEY } from '../../editor-panels';
 
 describe('WorkflowNodeLibraryComponent (QUI-1225)', () => {
   let fixture: ComponentFixture<WorkflowNodeLibraryComponent>;
   let picked: LibraryItem[];
   let data: Record<string, string>;
   let allowAi: jasmine.Spy;
-  async function render(aiEnabled = true) {
+  async function render(aiEnabled = true, libraryCollapsed?: boolean) {
     data = {};
+    localStorage.removeItem(PANEL_PREFS_KEY);
+    if (libraryCollapsed !== undefined) localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify({ library: libraryCollapsed }));
     allowAi = jasmine.createSpy('allowAiNode').and.returnValue(false);
     const storage: LibraryStorage = { getItem: (k) => data[k] ?? null, setItem: (k, v) => (data[k] = v) };
     await TestBed.configureTestingModule({
       imports: [WorkflowNodeLibraryComponent],
       providers: [
         provideZonelessChangeDetection(),
+        WorkflowNodeLibraryService,
         { provide: NODE_LIBRARY_STORAGE, useValue: storage },
         {
           provide: AuthFacade,
@@ -88,8 +92,11 @@ describe('WorkflowNodeLibraryComponent (QUI-1225)', () => {
     await render();
     await search('vender');
     const row = q('library-item-cap:vendix.order.create')!;
-    expect(row.textContent).toContain('Permiso: ');
-    expect(row.querySelector('[data-testid="library-reason"]')?.textContent).toContain('Te falta el permiso');
+    const permission = row.querySelector<HTMLElement>('[data-testid="library-permission"]')!;
+    expect(permission.textContent?.trim()).toBe('Permiso: Crear órdenes de venta');
+    expect(permission.title).toBe('store:orders:create');
+    expect(row.textContent).not.toContain('Permiso: store:');
+    expect(row.querySelector('[data-testid="library-reason"]')?.textContent).toBe('Te falta el permiso «Crear órdenes de venta».');
     const button = q('library-pick-cap:vendix.order.create') as HTMLButtonElement;
     expect(button.disabled).toBeTrue();
     button.click();
@@ -130,5 +137,27 @@ describe('WorkflowNodeLibraryComponent (QUI-1225)', () => {
     service.recordInsert('wait');
     expect(service.prefs().recents).toEqual(['wait', 'form']);
     expect(JSON.parse(data['vendix.workflows.library.3.8']).recents).toEqual(['wait', 'form']);
+  });
+
+  it('each category header shows its icon', async () => {
+    await render();
+    expect(q('library-category-icon-sales')).not.toBeNull();
+    expect(q('library-category-icon-logic')).not.toBeNull();
+  });
+
+  it('on desktop the library folds to a rail and unfolds again, remembering the choice', async () => {
+    await render(true, false);
+    expect(q('node-library-rail')).toBeNull();
+    q('node-library-collapse')!.click();
+    await fixture.whenStable();
+    expect(q('node-library-rail')).not.toBeNull();
+    expect(q('node-library')!.classList).toContain('lg:hidden');
+    expect((fixture.nativeElement as HTMLElement).classList).not.toContain('lg:w-72');
+    expect(JSON.parse(localStorage.getItem(PANEL_PREFS_KEY)!).library).toBeTrue();
+    q('node-library-rail')!.click();
+    await fixture.whenStable();
+    expect(q('node-library-rail')).toBeNull();
+    expect((fixture.nativeElement as HTMLElement).classList).toContain('lg:w-72');
+    localStorage.removeItem(PANEL_PREFS_KEY);
   });
 });

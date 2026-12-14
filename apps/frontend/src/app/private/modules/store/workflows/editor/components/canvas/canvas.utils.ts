@@ -390,8 +390,12 @@ export function connectStages(
  * first to last) to `stages`, optionally right after `afterKey`:
  * - the selected stage has exactly one transition: it is spliced
  *   (selected → first … last → its previous target);
- * - otherwise a transition selected → first is added with its first outcome
- *   (nothing is connected when the stage has no outcome, e.g. `end`);
+ * - otherwise, when its first outcome has exactly one default (no `when`)
+ *   transition, that one is spliced the same way, so no existing route is
+ *   shadowed; when that outcome has no default yet, a transition
+ *   selected → first is added as its default;
+ * - in any other case (several defaults, at the transition limit, no outcome
+ *   such as `end`) nothing is connected: see `insertedAfter` to warn about it;
  * - without `afterKey` (or an unknown one) the stages are only appended.
  */
 export function insertStagesAfter(
@@ -408,19 +412,65 @@ export function insertStagesAfter(
 
   let nextSelected: WorkflowStageDef = selected;
   let nextLast: WorkflowStageDef = last;
-  if (current.length === 1) {
-    const [previous] = current;
-    nextSelected = { ...selected, transitions: [{ ...previous, to: first.key }] };
+  const splice = (at: number) => {
+    const previous = current[at];
+    nextSelected = {
+      ...selected,
+      transitions: current.map((t, i) => (i === at ? { ...previous, to: first.key } : t)),
+    };
     const outcome = stageOutcomes(last)[0];
     if (outcome && !(last.transitions ?? []).length) {
       nextLast = { ...last, transitions: [{ on: outcome, to: previous.to }] };
     }
+  };
+  if (current.length === 1) {
+    splice(0);
   } else {
     const outcome = outcomesOf(selected)[0];
-    const connected = outcome ? connectStages(selected, outcome, first.key) : null;
-    if (connected) nextSelected = { ...selected, transitions: connected.transitions };
+    const defaults = current.map((t, i) => ({ t, i })).filter((o) => o.t.on === outcome && !o.t.when);
+    if (defaults.length === 1) {
+      splice(defaults[0].i);
+    } else if (outcome && defaults.length === 0) {
+      const connected = connectStages(selected, outcome, first.key);
+      if (connected) nextSelected = { ...selected, transitions: connected.transitions };
+    }
   }
   return appended.map((s) => (s === selected ? nextSelected : s === last ? nextLast : s));
+}
+
+/**
+ * QUI-1225 · After an insertion right after `afterKey`: true when the selected
+ * stage now leads to `firstKey`. False means the new stages were left
+ * unconnected (see `insertStagesAfter`) and the designer should be told.
+ */
+export function insertedAfter(
+  stages: readonly WorkflowStageDef[],
+  afterKey: string,
+  firstKey: string,
+): boolean {
+  const selected = stages.find((s) => s.key === afterKey);
+  return !!selected?.transitions?.some((t) => t.to === firstKey);
+}
+
+/**
+ * QUI-1225 · «Switch» of the library: two example conditional exits plus the
+ * «si no» (default, last) on the first outcome of `stage`. The example exits
+ * have no destination and an empty condition, so the validator marks them as
+ * incomplete until the designer fills them in. A default the insertion
+ * already spliced (towards the previous target) is kept as the «si no».
+ */
+export function withSwitchBranches(stage: WorkflowStageDef): WorkflowStageDef {
+  const outcome = stageOutcomes(stage)[0];
+  if (!outcome) return stage;
+  const current = stage.transitions ?? [];
+  const others = current.filter((t) => t.on !== outcome);
+  const own = current.filter((t) => t.on === outcome);
+  const fallback = own.find((t) => !t.when) ?? { on: outcome, to: '' };
+  const example = (): WorkflowTransitionDef => ({ on: outcome, to: '', when: { all: [] } });
+  return {
+    ...stage,
+    transitions: [...own.filter((t) => t.when), example(), example(), fallback, ...others],
+  };
 }
 
 /**

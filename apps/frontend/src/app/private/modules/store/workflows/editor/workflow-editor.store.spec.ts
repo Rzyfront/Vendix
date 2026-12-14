@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
-import { WorkflowDefinitionV1, WorkflowStageDef } from '../../../../../shared/workflows/contract/workflow-contract';
+import { WORKFLOW_LIMITS, WorkflowDefinitionV1, WorkflowStageDef } from '../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowsApiService } from '../services/workflows-api.service';
 import { WorkflowEditorStore } from './workflow-editor.store';
 import { WHATSAPP_TEMPLATE_ACTION } from './workflow-editor.utils';
@@ -157,5 +157,48 @@ describe('QUI-1225 · insertar nodos de la biblioteca', () => {
     expect(stage.name).toBe('Switch');
     expect(stage.type).toBe('automatic');
     expect(stage.description).toBe('Una transición por condición.');
+  });
+
+  it('el Switch crea dos salidas condicionadas incompletas y el «si no» hacia el destino anterior, y abre Transiciones', () => {
+    const key = store.addStage('automatic', undefined, { afterKey: 'inicio', name: 'Switch', switchBranches: true });
+    const stage = store.draft()!.stages.find((s) => s.key === key)!;
+    expect(stage.transitions).toEqual([
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: 'fin' },
+    ]);
+    expect(store.draft()!.stages.find((s) => s.key === 'inicio')!.transitions).toEqual([{ on: 'submit', to: key }]);
+    expect(store.selectedKey()).toBe(key);
+    expect(store.activeTab()).toBe('transitions');
+    const codes = store.issues().filter((i) => i.stage_key === key).map((i) => i.code);
+    expect(codes).toContain('TRANSITION_TARGET_UNKNOWN');
+    expect(codes).toContain('SHAPE_INVALID');
+  });
+
+  it('capabilityInsertError explica el límite de etapas y addCapability no inserta', () => {
+    const filler = Array.from({ length: WORKFLOW_LIMITS.maxStages - 3 }, (_, i) => ({
+      key: `e${i}`,
+      name: `E${i}`,
+      type: 'automatic',
+    })) as unknown as WorkflowStageDef[];
+    store.replaceDraft(definition([inicio, fin, ...filler]));
+    expect(store.capabilityInsertError('vendix.expense.create')).toBe(
+      `Este nodo agrega 2 etapas y un flujo admite hasta ${WORKFLOW_LIMITS.maxStages}.`,
+    );
+    const before = store.draft();
+    expect(store.addCapability('vendix.expense.create', 'inicio')).toBe('');
+    expect(store.draft()).toBe(before);
+  });
+
+  it('capabilityInsertError explica el límite de campos', () => {
+    const fields = Array.from({ length: WORKFLOW_LIMITS.maxFields }, (_, i) => ({ key: `c${i}`, type: 'text', label: `C${i}` }));
+    store.replaceDraft({ ...definition([inicio, fin]), fields } as unknown as WorkflowDefinitionV1);
+    expect(store.capabilityInsertError('vendix.expense.create')).toMatch(
+      new RegExp(`^Este nodo agrega \\d+ campos y un flujo admite hasta ${WORKFLOW_LIMITS.maxFields}\\.$`),
+    );
+  });
+
+  it('capabilityInsertError es null cuando cabe', () => {
+    expect(store.capabilityInsertError('vendix.expense.create')).toBeNull();
   });
 });

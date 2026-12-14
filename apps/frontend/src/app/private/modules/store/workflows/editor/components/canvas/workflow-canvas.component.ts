@@ -38,6 +38,7 @@ import {
   clampPoint,
   computeCanvas,
   connectStages,
+  insertedAfter,
   setTransitionWhen,
   dropPosition,
   edgeId,
@@ -108,7 +109,7 @@ interface PendingConnection {
   `],
   template: `
     <div class="flex flex-col gap-3 lg:flex-row lg:items-start" data-testid="workflow-canvas" (keydown.escape)="cancel()">
-      <app-workflow-node-library class="lg:w-72 lg:shrink-0" (picked)="insertItem($event)" />
+      <app-workflow-node-library (picked)="insertItem($event)" />
 
       <div class="flex min-w-0 flex-1 flex-col gap-3">
       @if (armedName(); as name) {
@@ -408,8 +409,16 @@ export class WorkflowCanvasComponent {
     const frozen = missingPositions(model);
     const afterKey = point ? null : this.store.selectedKey();
     if (!this.insertInStore(item, afterKey)) return;
-    const added = (this.store.draft()?.stages ?? []).filter((s) => !before.has(s.key));
+    const stages = this.store.draft()?.stages ?? [];
+    const added = stages.filter((s) => !before.has(s.key));
     if (added.length === 0) return;
+    // QUI-1225: a step whose exits cannot take the new one without shadowing a route keeps them as they were.
+    const anchor = afterKey ? stages.find((s) => s.key === afterKey) : undefined;
+    if (anchor && anchor.type !== 'end' && !insertedAfter(stages, anchor.key, added[0].key)) {
+      this.toast.warning(
+        `«${added[0].name}» quedó sin conectar porque «${anchor.name}» ya tiene varias salidas. Conéctalo en la pestaña Transiciones.`,
+      );
+    }
     const spots = positionsForNew(model.nodes, added.length, point);
     const placed = Object.fromEntries(added.map((s, i) => [s.key, spots[i]]));
     this.store.setStagePositions({ ...frozen, ...placed });
@@ -435,9 +444,16 @@ export class WorkflowCanvasComponent {
           afterKey,
           name: SWITCH_STAGE_NAME,
           description: SWITCH_STAGE_DESCRIPTION,
+          switchBranches: true,
         });
-      case 'capability':
+      case 'capability': {
+        const error = this.store.capabilityInsertError(item.ref);
+        if (error) {
+          this.toast.error(error);
+          return false;
+        }
         return !!this.store.addCapability(item.ref, afterKey);
+      }
       case 'extension':
         return !!this.library.extensionNode(item.ref)?.insert({ store: this.store, afterKey });
     }

@@ -7,6 +7,11 @@ import type { WorkflowEditorStore } from '../../workflow-editor.store';
  * example the WhatsApp agent, QUI-1215) registers its own categories and nodes
  * with `provideWorkflowNodeLibraryExtension(...)`; they show up in the library
  * like the built-in ones (search, favorites, disabled reasons, drag and click).
+ *
+ * Where to register: in `app.config` or in the `providers` of any route that
+ * renders the workflow editor (lazy routes included). The editor page provides
+ * `WorkflowNodeLibraryService` itself, so it reads the extensions through the
+ * injector of the route it is rendered in.
  */
 
 export interface WorkflowNodeLibraryCategory {

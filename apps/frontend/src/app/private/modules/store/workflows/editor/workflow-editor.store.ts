@@ -16,7 +16,7 @@ import {
 } from '../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../services/workflows-api.service';
 import { toWorkflowError } from '../utils/workflow-errors.util';
-import { insertStagesAfter } from './components/canvas/canvas.utils';
+import { insertStagesAfter, withSwitchBranches } from './components/canvas/canvas.utils';
 import {
   EditorTab,
   STAGE_TYPE_LABEL,
@@ -304,11 +304,14 @@ export class WorkflowEditorStore {
    * `aiTask` (QUI-1094): an AI node of the palette, an `ai` stage preset with that task.
    * `options.afterKey` (QUI-1225): inserts the stage right after that stage (see `insertStagesAfter`);
    * `name` / `description` preset a library node such as «Switch».
+   * `switchBranches`: the «Switch» of the library; the stage gets two example
+   * conditional exits plus the «si no» (see `withSwitchBranches`) and the
+   * Transiciones tab opens to complete them.
    */
   addStage(
     type: WorkflowStageType,
     aiTask?: WorkflowAiTask,
-    options: { afterKey?: string | null; name?: string; description?: string } = {},
+    options: { afterKey?: string | null; name?: string; description?: string; switchBranches?: boolean } = {},
   ): string {
     const draft = this.draft();
     if (!draft) return '';
@@ -331,30 +334,45 @@ export class WorkflowEditorStore {
         : {}),
       ...config,
     };
-    this.commit((d) => ({
-      ...d,
-      stages: insertStagesAfter(d.stages, options.afterKey ?? null, [stage]),
-    }));
-    this.selectStage(key, 'general');
+    this.commit((d) => {
+      const stages = insertStagesAfter(d.stages, options.afterKey ?? null, [stage]);
+      return {
+        ...d,
+        stages: options.switchBranches ? stages.map((s) => (s.key === key ? withSwitchBranches(s) : s)) : stages,
+      };
+    });
+    this.selectStage(key, options.switchBranches ? 'transitions' : 'general');
     return key;
+  }
+
+  /**
+   * QUI-1225: why a library capability cannot be inserted now (the flow
+   * would exceed its stage or field limit), or null when it fits.
+   */
+  capabilityInsertError(capabilityKey: string): string | null {
+    const draft = this.draft();
+    const pair = draft ? buildCapabilityStagePair(draft, capabilityKey) : null;
+    if (!draft || !pair) return null;
+    if (draft.stages.length + pair.stages.length > WORKFLOW_LIMITS.maxStages) {
+      return `Este nodo agrega ${pair.stages.length} etapas y un flujo admite hasta ${WORKFLOW_LIMITS.maxStages}.`;
+    }
+    if (draft.fields.length + pair.fields.length > WORKFLOW_LIMITS.maxFields) {
+      return `Este nodo agrega ${pair.fields.length} campos y un flujo admite hasta ${WORKFLOW_LIMITS.maxFields}.`;
+    }
+    return null;
   }
 
   /**
    * QUI-1225: inserts a library capability as «formulario → acción» (see
    * `buildCapabilityStagePair`) in ONE edit, optionally right after
    * `afterKey`, selects its first stage and returns that key ('' for an
-   * unknown capability or when the flow limits would be exceeded).
+   * unknown capability or when the flow limits would be exceeded; ask
+   * `capabilityInsertError` for the reason to show).
    */
   addCapability(capabilityKey: string, afterKey: string | null = null): string {
     const draft = this.draft();
     const pair = draft ? buildCapabilityStagePair(draft, capabilityKey) : null;
-    if (!draft || !pair) return '';
-    if (
-      draft.stages.length + pair.stages.length > WORKFLOW_LIMITS.maxStages ||
-      draft.fields.length + pair.fields.length > WORKFLOW_LIMITS.maxFields
-    ) {
-      return '';
-    }
+    if (!draft || !pair || this.capabilityInsertError(capabilityKey)) return '';
     this.commit((d) => ({
       ...d,
       fields: [...d.fields, ...pair.fields],

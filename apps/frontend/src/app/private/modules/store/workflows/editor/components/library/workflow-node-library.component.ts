@@ -4,6 +4,7 @@ import { PlanPaywallService } from '../../../../../../../core/services/plan-payw
 import { PLAN_FEATURE_SWITCH, type PlanFeature } from '../../../../../../../shared/constants/plan-modules';
 import { IconComponent, InputsearchComponent } from '../../../../../../../shared/components/index';
 import { WorkflowAiPlanService } from '../../../services/workflow-ai-plan.service';
+import { EDITOR_PANEL_STYLES, isWideScreen, readPanelPref, writePanelPref } from '../../editor-panels';
 import { PALETTE_DRAG_TYPE, STAGE_TONE } from '../canvas/canvas.utils';
 import {
   LIBRARY_FAVORITES_KEY,
@@ -12,6 +13,7 @@ import {
   LibraryItemState,
   buildLibrarySections,
   libraryItemState,
+  permissionLabel,
 } from './node-library.utils';
 import { WorkflowNodeLibraryService } from './workflow-node-library.service';
 
@@ -42,8 +44,39 @@ interface LibrarySectionView {
   selector: 'app-workflow-node-library',
   standalone: true,
   imports: [IconComponent, InputsearchComponent],
+  styles: EDITOR_PANEL_STYLES,
+  host: { '[class]': "collapsed() ? 'block lg:shrink-0' : 'block lg:w-72 lg:shrink-0'" },
   template: `
-    <aside class="flex flex-col gap-2" aria-label="Biblioteca de nodos" data-testid="node-library">
+    @if (collapsed()) {
+      <button
+        type="button"
+        class="panel-rail"
+        aria-label="Mostrar biblioteca de nodos"
+        title="Mostrar biblioteca de nodos"
+        data-testid="node-library-rail"
+        (click)="toggleCollapsed()"
+      >
+        <app-icon name="panel-left-open" [size]="16" />
+        <span class="panel-rail-label">Biblioteca</span>
+      </button>
+    }
+    <aside class="flex flex-col gap-2" [class]="collapsed() ? 'lg:hidden' : ''" aria-label="Biblioteca de nodos" data-testid="node-library">
+      <div class="hidden items-center justify-between gap-2 lg:flex">
+        <span class="flex items-center gap-2 text-sm font-semibold text-text-primary">
+          <app-icon name="layout-grid" [size]="16" />
+          Biblioteca de nodos
+        </span>
+        <button
+          type="button"
+          class="panel-toggle"
+          aria-label="Contraer biblioteca de nodos"
+          title="Contraer biblioteca de nodos"
+          data-testid="node-library-collapse"
+          (click)="toggleCollapsed()"
+        >
+          <app-icon name="panel-left-close" [size]="16" />
+        </button>
+      </div>
       <button
         type="button"
         class="flex h-10 items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3 text-sm font-semibold text-text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 lg:hidden"
@@ -86,6 +119,7 @@ interface LibrarySectionView {
                 (click)="toggleSection(section.key)"
               >
                 <app-icon [name]="section.expanded ? 'chevron-down' : 'chevron-right'" [size]="14" />
+                <app-icon [name]="section.icon" [size]="14" [attr.data-testid]="'library-category-icon-' + section.key" />
                 <span class="min-w-0 flex-1 truncate">{{ section.label }}</span>
                 <span class="text-[11px] font-medium normal-case">{{ section.count }}</span>
               </button>
@@ -115,11 +149,13 @@ interface LibrarySectionView {
                         <span class="flex min-w-0 flex-col">
                           <span class="truncate text-sm font-medium text-text-primary">{{ row.item.label }}</span>
                           <span class="truncate text-xs text-text-secondary" [title]="row.item.description">{{ row.item.description }}</span>
-                          @if (row.item.permission) {
-                            <span class="truncate text-[11px] text-text-secondary">Permiso: {{ row.item.permission }}</span>
+                          @if (row.item.permission; as permission) {
+                            <span class="truncate text-[11px] text-text-secondary" [title]="permission" data-testid="library-permission">
+                              Permiso: {{ permissionLabel(permission) }}
+                            </span>
                           }
                           @if (row.state.reason; as reason) {
-                            <span class="text-[11px] text-warning" data-testid="library-reason">{{ reason }}</span>
+                            <span class="text-[11px] text-warning" [title]="row.item.permission ?? ''" data-testid="library-reason">{{ reason }}</span>
                           }
                         </span>
                       </button>
@@ -161,6 +197,12 @@ export class WorkflowNodeLibraryComponent {
   readonly query = signal('');
   /** Mobile: the panel opens above the canvas. */
   readonly open = signal(false);
+  /**
+   * Desktop (lg+): the library folds to a rail like the other editor panels.
+   * Below 2xl it starts folded so the canvas keeps its room next to Propiedades.
+   */
+  readonly collapsed = signal(readPanelPref('library', !isWideScreen()));
+  readonly permissionLabel = permissionLabel;
   /** Categories start collapsed (except the ones the designer reaches most). */
   private readonly expanded = signal<ReadonlySet<string>>(new Set([LIBRARY_FAVORITES_KEY, LIBRARY_RECENT_KEY, 'steps']));
 
@@ -192,6 +234,11 @@ export class WorkflowNodeLibraryComponent {
       })),
     }));
   });
+
+  toggleCollapsed(): void {
+    this.collapsed.update((v) => !v);
+    writePanelPref('library', this.collapsed());
+  }
 
   setQuery(value: string): void {
     this.query.set(value ?? '');

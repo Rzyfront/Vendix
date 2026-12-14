@@ -5,7 +5,8 @@ import { ScrollableTab } from '../../../../../../shared/components/scrollable-ta
 import { WorkflowIssueView } from '../../interfaces/workflow.interfaces';
 import { WorkflowEditorStore } from '../workflow-editor.store';
 import { EditorTab, STAGE_TYPE_LABEL, tabForIssue, tabsForStage } from '../workflow-editor.utils';
-import { WORKFLOW_NODE_LIBRARY_EXTENSIONS, extensionPanelsFor } from './library/node-library.registry';
+import { extensionPanelsFor } from './library/node-library.registry';
+import { WorkflowNodeLibraryService } from './library/workflow-node-library.service';
 import { StageActionsTabComponent } from './tabs/stage-actions-tab.component';
 import { StageConfigTabComponent } from './tabs/stage-config-tab.component';
 import { StageGuardsTabComponent } from './tabs/stage-guards-tab.component';
@@ -83,10 +84,11 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
 })
 export class StagePropertiesComponent {
   protected readonly store = inject(WorkflowEditorStore);
-  private readonly extensions = inject(WORKFLOW_NODE_LIBRARY_EXTENSIONS, { optional: true });
+  /** Same extensions as the library (the editor provides the service; see `WorkflowNodeLibraryService`). */
+  private readonly library = inject(WorkflowNodeLibraryService);
   readonly extensionPanels = computed(() => {
     const stage = this.store.selectedStage();
-    return stage ? extensionPanelsFor(this.extensions, stage) : [];
+    return stage ? extensionPanelsFor(this.library.extensions, stage) : [];
   });
   readonly tabs = computed<ScrollableTab[]>(() => {
     const stage = this.store.selectedStage();

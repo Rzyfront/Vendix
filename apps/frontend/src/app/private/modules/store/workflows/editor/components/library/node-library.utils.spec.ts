@@ -15,6 +15,7 @@ import {
   libraryItemState,
   libraryStorageKey,
   normalizeSearchText,
+  permissionLabel,
   readLibraryPrefs,
   recordRecent,
   toggleFavorite,
@@ -124,10 +125,10 @@ describe('node-library.utils · disabled reasons', () => {
     expect(libraryItemState(sell, allowAll)).toEqual({ disabled: false, locked: false, reason: null });
   });
 
-  it('without the permission it is disabled and names the missing permission', () => {
+  it('without the permission it is disabled and names the missing permission in readable Spanish', () => {
     const state = libraryItemState(sell, { ...allowAll, hasPermission: () => false });
     expect(state.disabled).toBeTrue();
-    expect(state.reason).toBe(`Te falta el permiso ${sell.permission}.`);
+    expect(state.reason).toBe('Te falta el permiso «Crear órdenes de venta».');
   });
 
   it('an AI node without the plan switch is locked (click opens the paywall), not disabled', () => {
@@ -193,5 +194,21 @@ describe('node-library.utils · recents and favorites', () => {
     const long = Array.from({ length: 20 }, (_, i) => `i${i}`);
     const storage = memoryStorage({ [key]: JSON.stringify({ recents: long, favorites: [] }) });
     expect(readLibraryPrefs(storage, key).recents.length).toBe(LIBRARY_RECENTS_MAX);
+  });
+});
+
+describe('node-library.utils · permission labels (QUI-1225 · H6)', () => {
+  it('names the permissions of the catalog nodes in Spanish, never as the technical key', () => {
+    expect(permissionLabel('store:orders:create')).toBe('Crear órdenes de venta');
+    expect(permissionLabel('store:accounts_receivable:payment')).toBe('Cobrar cartera');
+    const keys = new Set(library.items.map((i) => i.permission).filter((p): p is string => !!p));
+    for (const key of keys) {
+      expect(permissionLabel(key)).not.toContain(':');
+    }
+  });
+
+  it('derives a readable label for an unknown key', () => {
+    expect(permissionLabel('store:whatsapp_agents:manage')).toBe('Administrar (whatsapp agents)');
+    expect(permissionLabel('store:loyalty:redeem')).toBe('Loyalty redeem');
   });
 });

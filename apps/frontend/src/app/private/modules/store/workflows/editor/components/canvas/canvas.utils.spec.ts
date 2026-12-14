@@ -17,11 +17,13 @@ import {
   dropPosition,
   edgeId,
   insertStagesAfter,
+  insertedAfter,
   missingPositions,
   nextFreePosition,
   nodeAt,
   outcomesOf,
   positionsForNew,
+  withSwitchBranches,
 } from './canvas.utils';
 
 function def(stages: WorkflowStageDef[]): WorkflowDefinitionV1 {
@@ -257,7 +259,7 @@ describe('insertStagesAfter (QUI-1225 · insertar después del nodo seleccionado
     expect(out[2].transitions).toBeUndefined();
   });
 
-  it('adds a transition (keeping the others) when the selected stage has several', () => {
+  it('splices the single default of the first outcome when the selected stage has several exits (no shadowed route)', () => {
     const sel: WorkflowStageDef = {
       ...a,
       type: 'approval',
@@ -267,8 +269,57 @@ describe('insertStagesAfter (QUI-1225 · insertar después del nodo seleccionado
       ],
     };
     const out = insertStagesAfter([sel, z], 'a', [auto]);
-    expect(out[0].transitions?.map((t) => `${t.on}>${t.to}`)).toEqual(['approve>n2', 'approve>z', 'reject>z']);
+    expect(out[0].transitions?.map((t) => `${t.on}>${t.to}`)).toEqual(['approve>n2', 'reject>z']);
+    expect(out[2].transitions).toEqual([{ on: 'auto', to: 'z' }]);
+    expect(insertedAfter(out, 'a', 'n2')).toBeTrue();
+  });
+
+  it('keeps the conditional exits of the outcome and splices only its default', () => {
+    const when = { all: [{ field: 'monto', op: 'gt' as const, value: 5 }] };
+    const sel: WorkflowStageDef = {
+      ...a,
+      type: 'approval',
+      transitions: [
+        { on: 'approve', to: 'g', when },
+        { on: 'approve', to: 'z' },
+        { on: 'reject', to: 'z' },
+      ],
+    };
+    const out = insertStagesAfter([sel, z], 'a', [form, auto]);
+    expect(out[0].transitions).toEqual([
+      { on: 'approve', to: 'g', when },
+      { on: 'approve', to: 'n1' },
+      { on: 'reject', to: 'z' },
+    ]);
+    expect(out[3].transitions).toEqual([{ on: 'auto', to: 'z' }]);
+  });
+
+  it('adds the default of the first outcome when that outcome has only other exits', () => {
+    const sel: WorkflowStageDef = {
+      ...a,
+      type: 'approval',
+      transitions: [
+        { on: 'reject', to: 'z' },
+        { on: 'reject', to: 'a', when: { all: [{ field: 'x', op: 'is_true' as const }] } },
+      ],
+    };
+    const out = insertStagesAfter([sel, z], 'a', [auto]);
+    expect(out[0].transitions?.map((t) => `${t.on}>${t.to}`)).toEqual(['reject>z', 'reject>a', 'approve>n2']);
+  });
+
+  it('leaves the new stages unconnected (and insertedAfter says so) when the outcome has no single default', () => {
+    const sel: WorkflowStageDef = {
+      ...a,
+      type: 'approval',
+      transitions: [
+        { on: 'approve', to: 'z' },
+        { on: 'approve', to: 'a' },
+      ],
+    };
+    const out = insertStagesAfter([sel, z], 'a', [auto]);
+    expect(out[0]).toBe(sel);
     expect(out[2].transitions).toBeUndefined();
+    expect(insertedAfter(out, 'a', 'n2')).toBeFalse();
   });
 
   it('only appends without a selection, an unknown key or an end stage', () => {
@@ -284,6 +335,32 @@ describe('insertStagesAfter (QUI-1225 · insertar después del nodo seleccionado
     insertStagesAfter(input, 'a', [form, auto]);
     expect(a.transitions).toEqual([{ on: 'submit', to: 'z' }]);
     expect(input.length).toBe(2);
+  });
+});
+
+describe('withSwitchBranches (QUI-1225 · Switch de la biblioteca)', () => {
+  const sw: WorkflowStageDef = { key: 'sw', name: 'Switch', type: 'automatic' };
+
+  it('adds two incomplete conditional exits and an empty «si no» last', () => {
+    expect(withSwitchBranches(sw).transitions).toEqual([
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: '' },
+    ]);
+  });
+
+  it('keeps a spliced default as the «si no»', () => {
+    const spliced = { ...sw, transitions: [{ on: 'auto', to: 'z' }] };
+    expect(withSwitchBranches(spliced).transitions).toEqual([
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: 'z' },
+    ]);
+  });
+
+  it('leaves a stage without outcomes untouched', () => {
+    const end: WorkflowStageDef = { key: 'f', name: 'F', type: 'end', outcome: 'completed' };
+    expect(withSwitchBranches(end)).toBe(end);
   });
 });
 

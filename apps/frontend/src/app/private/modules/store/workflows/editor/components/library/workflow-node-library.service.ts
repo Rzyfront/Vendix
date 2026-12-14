@@ -34,8 +34,13 @@ export const NODE_LIBRARY_STORAGE = new InjectionToken<LibraryStorage | null>('N
  * QUI-1225 · State of the node library: the catalog (built-in plus registered
  * extensions) and the viewer's recents and favorites, kept per user and store
  * in browser storage.
+ *
+ * Provided by the editor page (`WorkflowEditorPageComponent.providers`), not
+ * in root: a component-level provider resolves `WORKFLOW_NODE_LIBRARY_EXTENSIONS`
+ * through the injector of the route that renders the editor, so extensions
+ * registered in a lazy route's `providers` show up too.
  */
-@Injectable({ providedIn: 'root' })
+@Injectable()
 export class WorkflowNodeLibraryService {
   private readonly auth = inject(AuthFacade);
   private readonly storage = inject(NODE_LIBRARY_STORAGE);
