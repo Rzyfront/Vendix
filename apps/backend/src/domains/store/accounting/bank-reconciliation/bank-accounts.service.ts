@@ -564,10 +564,16 @@ export class BankAccountsService {
    * one after the other and none overwrites the other's balance; unlike
    * `FOR UPDATE` it does not conflict with the `FOR KEY SHARE` the inserted
    * transactions' FK takes, so two concurrent loads cannot deadlock) and
-   * read only by the
-   * organization of the context, not by the store visibility of `findOne`:
-   * the caller already checked the account when it loaded, and an undo by
-   * another user or the worker must still be able to recalculate it.
+   * read only by the organization of the context, not by the store
+   * visibility of `findOne`: the caller already checked the account when it
+   * loaded, and an undo by another user or the worker must still be able to
+   * recalculate it.
+   *
+   * Restricted use: pass `tx` ONLY with an account id the caller already
+   * validated for the store (through `findOne`/`findAll` or the import run
+   * that loaded it). The `tx` branch does not check store visibility by
+   * itself; a request-driven caller with an id from user input must call
+   * `findOne` first (or call this without `tx`).
    */
   async updateBalance(
     bank_account_id: number,

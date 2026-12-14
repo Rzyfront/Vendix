@@ -59,6 +59,15 @@ import { BANK_STATEMENT_IMPORT_FIELDS, BANK_STATEMENT_UNREADABLE_PREFIX } from '
  * PDF with text (u4-01) and scans or photos (u4-02) do NOT come through
  * here: they reach the same handler through the general pipeline, whose
  * tables R recognises by the same headers.
+ *
+ * Reach of the CSV branch: a plain `.csv` is taken first by
+ * `CsvStreamExtractor` (the detector never classes a CSV as `bank`), so a
+ * bank CSV normally reaches `bank_statement` by its headers in the general
+ * pipeline (spec «CSV de banco por el pipeline general»). The CSV branch
+ * here only serves a source with a statement extension or classed `bank`
+ * whose content is a CSV (a bank that exports its CSV as `.sta`, for
+ * example); it is kept because the scope asks the extractor to recognise
+ * it, and it parses with the same `CsvStatementParser` as Bancos.
  */
 
 export type BankStatementFormat = 'ofx' | 'mt940' | 'csv';
