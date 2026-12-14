@@ -1,0 +1,437 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  DestroyRef,
+  computed,
+  effect,
+  inject,
+  input,
+  output,
+  signal,
+  untracked,
+} from '@angular/core';
+import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { of } from 'rxjs';
+import { finalize, map, startWith, switchMap } from 'rxjs/operators';
+
+import {
+  AddressFormFieldsComponent,
+  ButtonComponent,
+  DocumentIdentityFieldsComponent,
+  IconComponent,
+  InputComponent,
+  SelectorComponent,
+  SpinnerComponent,
+  ToggleComponent,
+  type AddressPayload,
+  type DocumentIdentityValue,
+  type SelectorOption,
+} from '../../../../../../shared/components';
+import {
+  TAX_REGIMES,
+  getTaxRegimeLabel,
+} from '../../../../../../shared/constants/tax-regime.constants';
+import { CustomersService } from '../../../customers/services/customers.service';
+import type {
+  PersonType,
+  PosCustomer,
+  PosCustomerAddress,
+  TaxRegime,
+} from '../../models/customer.model';
+import { PosCustomerService } from '../../services/pos-customer.service';
+import {
+  addressPayloadFrom,
+  billingAddressFromSaved,
+  buildQuickEditPayload,
+  quickEditBillingAddressDto,
+  quickEditErrorMessage,
+  quickEditErrors,
+  quickEditValueFrom,
+  quickEditVerificationDigit,
+  type CustomerQuickEditValue,
+} from '../../utils/customer-quick-edit.util';
+
+interface QuickEditFormControls {
+  person_type: FormControl<PersonType | ''>;
+  first_name: FormControl<string>;
+  last_name: FormControl<string>;
+  legal_name: FormControl<string>;
+  identity: FormControl<DocumentIdentityValue>;
+  email: FormControl<string>;
+  phone: FormControl<string>;
+  tax_regime: FormControl<TaxRegime | ''>;
+  is_withholding_agent: FormControl<boolean>;
+}
+
+/**
+ * QUI-1255 — Edición rápida inline del cliente dentro del checkout del POS.
+ *
+ * Muestra arriba los datos principales (nombre o razón social, tipo y número de
+ * documento, correo, teléfono) y debajo dos desplegables opcionales plegados:
+ * «Datos fiscales» (tipo de persona, régimen tributario, agente retenedor) y
+ * «Dirección de facturación» (reutilizando `app-address-form-fields` con
+ * `type='billing'`). Al guardar persiste vía `PATCH /store/customers/:id/quick-edit`
+ * (y `/store/addresses` solo si la dirección cambió) y emite el cliente
+ * actualizado para refrescar la venta en curso sin reiniciar el checkout.
+ */
+@Component({
+  selector: 'app-pos-customer-quick-edit',
+  standalone: true,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    ReactiveFormsModule,
+    AddressFormFieldsComponent,
+    ButtonComponent,
+    DocumentIdentityFieldsComponent,
+    IconComponent,
+    InputComponent,
+    SelectorComponent,
+    SpinnerComponent,
+    ToggleComponent,
+  ],
+  templateUrl: './pos-customer-quick-edit.component.html',
+  styleUrls: ['./pos-customer-quick-edit.component.scss'],
+})
+export class PosCustomerQuickEditComponent {
+  private readonly posCustomerService = inject(PosCustomerService);
+  private readonly customersService = inject(CustomersService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly customer = input.required<PosCustomer>();
+  readonly saved = output<PosCustomer>();
+  readonly cancelled = output<void>();
+
+  readonly personTypeOptions: SelectorOption[] = [
+    { value: '', label: 'Sin especificar' },
+    { value: 'NATURAL', label: 'Persona natural' },
+    { value: 'JURIDICA', label: 'Persona jurídica' },
+  ];
+
+  readonly taxRegimeOptions: SelectorOption[] = [
+    { value: '', label: 'Sin declarar' },
+    ...TAX_REGIMES.map((opt) => ({ value: opt.value, label: opt.label })),
+  ];
+
+  readonly form = new FormGroup<QuickEditFormControls>({
+    person_type: new FormControl<PersonType | ''>('', { nonNullable: true }),
+    first_name: new FormControl('', { nonNullable: true }),
+    last_name: new FormControl('', { nonNullable: true }),
+    legal_name: new FormControl('', { nonNullable: true }),
+    identity: new FormControl<DocumentIdentityValue>(
+      { documentType: '', documentNumber: '' },
+      { nonNullable: true },
+    ),
+    email: new FormControl('', { nonNullable: true }),
+    phone: new FormControl('', { nonNullable: true }),
+    tax_regime: new FormControl<TaxRegime | ''>('', { nonNullable: true }),
+    is_withholding_agent: new FormControl(false, { nonNullable: true }),
+  });
+
+  private readonly formValue = toSignal(
+    this.form.valueChanges.pipe(startWith(this.form.getRawValue())),
+    { initialValue: this.form.getRawValue() },
+  );
+
+  /** Snapshot base usado para calcular el diff del PATCH y las validaciones. */
+  private readonly baselineCustomer = signal<PosCustomer | null>(null);
+
+  /** Desplegables opcionales: ambos cerrados por defecto para mantener el formulario compacto. */
+  readonly fiscalOpen = signal(false);
+  readonly billingAddressOpen = signal(false);
+  /** Monta `app-address-form-fields` solo cuando el cajero abre el desplegable (evita llamadas DANE innecesarias). */
+  readonly billingAddressMounted = signal(false);
+
+  readonly loadingFullProfile = signal(false);
+  readonly saving = signal(false);
+  readonly submitted = signal(false);
+  readonly submitError = signal<string | null>(null);
+
+  /** Dirección fiscal guardada en DB (llega desde `GET /store/customers/:id`). */
+  readonly existingBillingAddress = signal<PosCustomerAddress | null>(null);
+  readonly initialBillingAddress = computed<AddressPayload | null>(() =>
+    addressPayloadFrom(this.existingBillingAddress()),
+  );
+  readonly currentBillingAddress = signal<AddressPayload | null>(null);
+  readonly billingAddressValid = signal(false);
+  readonly addressShowErrors = signal(false);
+
+  readonly isJuridica = computed<boolean>(
+    () => (this.formValue().person_type ?? '') === 'JURIDICA',
+  );
+
+  readonly computedDv = computed<string | null>(() => {
+    const id = this.formValue().identity;
+    return id ? quickEditVerificationDigit(id) : null;
+  });
+
+  readonly fieldErrors = computed(() => {
+    const base = this.baselineCustomer() ?? this.customer();
+    return quickEditErrors(base, this.currentFormValue());
+  });
+
+  /** Resumen compacto en la cabecera del desplegable «Datos fiscales». */
+  readonly fiscalSummary = computed<string>(() => {
+    const v = this.currentFormValue();
+    const parts: string[] = [];
+    if (v.person_type === 'JURIDICA') parts.push('Jurídica');
+    else if (v.person_type === 'NATURAL') parts.push('Natural');
+    if (v.tax_regime) parts.push(getTaxRegimeLabel(v.tax_regime));
+    if (v.is_withholding_agent) parts.push('Agente retenedor');
+    return parts.join(' · ') || 'Opcional';
+  });
+
+  /** Resumen compacto en la cabecera del desplegable «Dirección de facturación». */
+  readonly billingAddressSummary = computed<string>(() => {
+    const draft = this.billingAddressMounted()
+      ? this.currentBillingAddress()
+      : null;
+    const addr = draft?.address_line1?.trim()
+      ? draft
+      : this.initialBillingAddress();
+    if (!addr?.address_line1?.trim()) return 'Opcional';
+    return [addr.address_line1.trim(), addr.city?.trim()]
+      .filter(Boolean)
+      .join(', ');
+  });
+
+  readonly billingAddressChanged = computed<boolean>(() => {
+    if (!this.billingAddressMounted()) return false;
+    return !this.billingAddressesEqual(
+      this.initialBillingAddress(),
+      this.currentBillingAddress(),
+    );
+  });
+
+  constructor() {
+    let hydratedId: number | null = null;
+    effect(() => {
+      const c = this.customer();
+      untracked(() => {
+        if (hydratedId === c.id) return;
+        hydratedId = c.id;
+        this.resetForCustomer(c);
+        this.hydrateFromServer(c);
+      });
+    });
+  }
+
+  toggleFiscal(): void {
+    this.fiscalOpen.update((v) => !v);
+  }
+
+  toggleBillingAddress(): void {
+    const next = !this.billingAddressOpen();
+    this.billingAddressOpen.set(next);
+    if (next) this.billingAddressMounted.set(true);
+  }
+
+  onBillingAddressChange(payload: AddressPayload): void {
+    this.currentBillingAddress.set(payload);
+  }
+
+  onBillingAddressValid(valid: boolean): void {
+    this.billingAddressValid.set(valid);
+    if (valid) this.addressShowErrors.set(false);
+  }
+
+  visibleError(
+    field: 'first_name' | 'legal_name' | 'document' | 'email' | 'phone',
+  ): string {
+    const msg = this.fieldErrors()[field];
+    if (!msg) return '';
+    if (this.submitted()) return msg;
+    const control =
+      field === 'document' ? this.form.controls.identity : this.form.controls[field];
+    return control.touched || control.dirty ? msg : '';
+  }
+
+  onCancel(): void {
+    if (this.saving()) return;
+    this.cancelled.emit();
+  }
+
+  onSubmit(): void {
+    if (this.saving()) return;
+    this.submitted.set(true);
+    this.submitError.set(null);
+
+    const base = this.baselineCustomer() ?? this.customer();
+    const value = this.currentFormValue();
+    const errors = quickEditErrors(base, value);
+    if (Object.keys(errors).length > 0) {
+      this.form.markAllAsTouched();
+      return;
+    }
+
+    const saveAddress = this.billingAddressChanged();
+    const billingDraft = this.currentBillingAddress();
+    if (saveAddress && (!this.billingAddressValid() || !billingDraft)) {
+      this.addressShowErrors.set(true);
+      this.billingAddressOpen.set(true);
+      return;
+    }
+
+    const payload = buildQuickEditPayload(base, value);
+    const existingAddress = this.existingBillingAddress();
+    let savedCustomer: PosCustomer | null = null;
+
+    this.saving.set(true);
+    this.posCustomerService
+      .quickEditCustomer(base.id, payload, base)
+      .pipe(
+        switchMap((updated) => {
+          savedCustomer = {
+            ...updated,
+            billing_address: existingAddress ?? updated.billing_address ?? null,
+          };
+          if (!saveAddress || !billingDraft) {
+            return of(savedCustomer);
+          }
+          const isNew = !existingAddress?.id;
+          const dto = quickEditBillingAddressDto(billingDraft, base.id, isNew);
+          const req$ = isNew
+            ? this.customersService.createCustomerAddress(dto)
+            : this.customersService.updateCustomerAddress(existingAddress.id, dto);
+          return req$.pipe(
+            map((savedAddr): PosCustomer => {
+              const billing = billingAddressFromSaved(savedAddr, billingDraft);
+              return {
+                ...savedCustomer!,
+                billing_address: billing,
+              };
+            }),
+          );
+        }),
+        finalize(() => this.saving.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe({
+        next: (finalCustomer) => {
+          this.existingBillingAddress.set(finalCustomer.billing_address ?? null);
+          this.baselineCustomer.set(finalCustomer);
+          this.saved.emit(finalCustomer);
+        },
+        error: (err) => {
+          if (savedCustomer) {
+            // Los datos principales sí persistieron; actualizamos la base para
+            // que reintentar solo guarde la dirección de facturación.
+            this.baselineCustomer.set(savedCustomer);
+            this.submitError.set(
+              'Se guardaron los datos del cliente, pero no se pudo guardar la dirección de facturación. Revisa la dirección e intenta de nuevo.',
+            );
+            this.billingAddressOpen.set(true);
+            return;
+          }
+          this.submitError.set(quickEditErrorMessage(err));
+        },
+      });
+  }
+
+  private currentFormValue(): CustomerQuickEditValue {
+    const raw = this.formValue();
+    return {
+      person_type: raw.person_type ?? '',
+      first_name: raw.first_name ?? '',
+      last_name: raw.last_name ?? '',
+      legal_name: raw.legal_name ?? '',
+      identity: raw.identity ?? { documentType: '', documentNumber: '' },
+      email: raw.email ?? '',
+      phone: raw.phone ?? '',
+      tax_regime: raw.tax_regime ?? '',
+      is_withholding_agent: Boolean(raw.is_withholding_agent),
+    };
+  }
+
+  private resetForCustomer(c: PosCustomer): void {
+    this.baselineCustomer.set(c);
+    this.existingBillingAddress.set(c.billing_address ?? null);
+    this.currentBillingAddress.set(null);
+    this.billingAddressValid.set(false);
+    this.addressShowErrors.set(false);
+    this.fiscalOpen.set(false);
+    this.billingAddressOpen.set(false);
+    this.billingAddressMounted.set(false);
+    this.submitted.set(false);
+    this.submitError.set(null);
+
+    const initial = quickEditValueFrom(c);
+    this.form.reset(initial, { emitEvent: true });
+  }
+
+  private hydrateFromServer(c: PosCustomer): void {
+    this.loadingFullProfile.set(true);
+    this.posCustomerService
+      .fetchCustomerById(c.id)
+      .pipe(
+        finalize(() => this.loadingFullProfile.set(false)),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((full) => {
+        if (!full || this.customer().id !== c.id) return;
+        const merged: PosCustomer = {
+          ...full,
+          addresses: full.addresses?.length ? full.addresses : c.addresses,
+          preferred_address_id: c.preferred_address_id,
+        };
+        this.baselineCustomer.set(merged);
+        this.existingBillingAddress.set(merged.billing_address ?? null);
+
+        // Solo completamos controles que el cajero aún no tocó.
+        const fresh = quickEditValueFrom(merged);
+        const controls = this.form.controls;
+        if (!controls.person_type.dirty) {
+          controls.person_type.setValue(fresh.person_type);
+        }
+        if (!controls.first_name.dirty) {
+          controls.first_name.setValue(fresh.first_name);
+        }
+        if (!controls.last_name.dirty) {
+          controls.last_name.setValue(fresh.last_name);
+        }
+        if (!controls.legal_name.dirty) {
+          controls.legal_name.setValue(fresh.legal_name);
+        }
+        if (!controls.identity.dirty) {
+          controls.identity.setValue(fresh.identity);
+        }
+        if (!controls.email.dirty) {
+          controls.email.setValue(fresh.email);
+        }
+        if (!controls.phone.dirty) {
+          controls.phone.setValue(fresh.phone);
+        }
+        if (!controls.tax_regime.dirty) {
+          controls.tax_regime.setValue(fresh.tax_regime);
+        }
+        if (!controls.is_withholding_agent.dirty) {
+          controls.is_withholding_agent.setValue(fresh.is_withholding_agent);
+        }
+      });
+  }
+
+  private billingAddressesEqual(
+    a: AddressPayload | null,
+    b: AddressPayload | null,
+  ): boolean {
+    const norm = (s: string | null | undefined) => (s ?? '').trim();
+    const isEmpty = (p: AddressPayload | null) =>
+      !p ||
+      (!norm(p.address_line1) &&
+        !norm(p.address_line2) &&
+        !norm(p.city) &&
+        !norm(p.state_province) &&
+        !norm(p.postal_code));
+    if (isEmpty(a) && isEmpty(b)) return true;
+    if (!a || !b) return false;
+    return (
+      norm(a.address_line1) === norm(b.address_line1) &&
+      norm(a.address_line2) === norm(b.address_line2) &&
+      norm(a.city) === norm(b.city) &&
+      norm(a.state_province) === norm(b.state_province) &&
+      norm(a.country_code || 'CO') === norm(b.country_code || 'CO') &&
+      norm(a.postal_code) === norm(b.postal_code) &&
+      norm(a.municipality_code) === norm(b.municipality_code)
+    );
+  }
+}
