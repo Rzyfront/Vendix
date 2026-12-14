@@ -233,7 +233,7 @@ export interface ImportApplyRowError {
   code: string;
   message: string;
   field?: string;
-  /** Present when the row failed for a permission (403). */
+  /** HTTP status of the cause: a permission (403) or a rejected approval (409). */
   http_status?: number;
 }
 
@@ -263,6 +263,13 @@ export type ImportApplyOutcome =
   | 'cancelled';
 
 /** The 403 a table gets when the person lost its «Cargar» permission. */
+/** Rows whose approval request was rejected (SP21): the gate said no. */
+export const IMPORT_APPLY_APPROVAL_REJECTED: ImportApplyRowError = {
+  code: 'WORKFLOW_APPROVAL_REJECTED',
+  message: 'La aprobación de estas filas fue rechazada.',
+  http_status: 409,
+};
+
 export const IMPORT_APPLY_FORBIDDEN: ImportApplyRowError = {
   code: 'SYS_FORBIDDEN_001',
   message: 'No tienes permiso para cargar esta tabla.',

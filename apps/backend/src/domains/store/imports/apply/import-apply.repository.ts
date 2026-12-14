@@ -310,6 +310,42 @@ export class ImportApplyRepository {
     });
   }
 
+  /**
+   * Loadable rows a previous job already passed (`id <= apply_cursor`), so a
+   * resumed or chained load shows its progress over the whole run.
+   */
+  async countPassed(
+    db: ImportApplyDb,
+    storeId: number,
+    runId: number,
+    tables: readonly { id: bigint; last_row_id: string | null }[],
+  ): Promise<number> {
+    let passed = 0;
+    for (const t of tables) {
+      if (!t.last_row_id) continue;
+      passed += await db.import_staging_rows.count({
+        where: tenantWhere(store(storeId), {
+          run_id: runId,
+          table_id: t.id,
+          excluded: false,
+          status: { in: LOADABLE_ROW_STATUSES },
+          id: { lte: BigInt(t.last_row_id) },
+        }),
+      });
+    }
+    return passed;
+  }
+
+  /** Of `storeIds`, those of the run's organization (an organization run never leaves it). */
+  async storesOfOrganization(db: ImportApplyDb, organizationId: number, storeIds: readonly number[]): Promise<Set<number>> {
+    if (storeIds.length === 0) return new Set();
+    const rows = await db.stores.findMany({
+      where: { id: { in: [...storeIds] }, organization_id: organizationId },
+      select: { id: true },
+    });
+    return new Set(rows.map((r) => r.id));
+  }
+
   /** Row actions present in a table (its movements when none was chosen). */
   async rowActions(
     db: ImportApplyDb,

@@ -35,6 +35,7 @@ import {
   ImportApplyTransactions,
 } from './import-apply.ports';
 import {
+  IMPORT_APPLY_APPROVAL_REJECTED,
   IMPORT_APPLY_FORBIDDEN,
   importAfterColumns,
   importItemActionOf,
@@ -56,9 +57,18 @@ export interface ImportApplyTablePlan {
   handler: ImportApplyHandler | null;
   atomicity: 'page' | 'table';
   apply_order: number;
-  /** The person no longer holds the «Cargar» permission of a movement. */
+  /**
+   * The person no longer holds the «Cargar» permission of a movement (in the
+   * run's store or in a store an organization run writes), or the handler
+   * declared a store outside the run's organization.
+   */
   forbidden: boolean;
+  /** Organization run (u3-19): other stores the table writes (`affectedStoreIds`). */
+  affected_store_ids: number[];
 }
+
+/** Bound of the per-process cache of `affectedStoreIds` between queued retries. */
+const AFFECTED_STORES_CACHE_MAX = 256;
 
 /** Rows of `needs_input(approval)` kept in `error_detail` (the rest is counted). */
 const APPROVAL_ROW_IDS_CAP = 1000;
@@ -87,6 +97,29 @@ class ImportTableRejectedError extends Error {
   constructor(readonly errors: { row_id: bigint; error: ImportApplyRowError }[]) {
     super(`import table rejected: ${errors.length} row(s) with errors`);
     this.name = 'ImportTableRejectedError';
+  }
+}
+
+/**
+ * A handler (`snapshotBefore` / `applyPage` / `captureAfter`) threw: the
+ * writer rejected the page. Anything else thrown inside a page transaction
+ * (the runner's own SQL, the database) is infrastructure, never row data.
+ */
+class ImportHandlerPageError extends Error {
+  constructor(readonly original: unknown) {
+    super((original as Error)?.message ?? String(original));
+    this.name = 'ImportHandlerPageError';
+  }
+}
+
+/** Runs a handler call, tagging what it throws as the handler's (see above). */
+async function handlerCall<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    // Transient errors keep their shape for `withRetry`; approvals are stops.
+    if (isTransientApplyError(error) || isImportApprovalRequiredError(error)) throw error;
+    throw new ImportHandlerPageError(error);
   }
 }
 
@@ -200,6 +233,15 @@ interface LoadState {
  *   cursor is saved, locks renewed and kept, and the SAME job is moved back
  *   to the queue (`moveToDelayed` in the processor): it never depends on the
  *   `Queue` connection, which Nest may close before the worker on SIGTERM.
+ *   A table with `atomicity: 'table'` is ONE transaction and is never cut:
+ *   a SIGTERM in the middle of it (deploy, `--stop-timeout 60`) kills the
+ *   process, the transaction rolls back whole and the reconciler (u2-07)
+ *   leaves the run `partial`; «Continuar» loads that table again from its
+ *   cursor (nothing of it was written).
+ * - **Errors**: only what a handler throws is row data (its page's rows get
+ *   the error); the runner's SQL or the database failing is `apply_infra`.
+ * - **Organization runs** (u3-19): `affectedStoreIds` must stay inside the
+ *   run's organization, and «Cargar» is re-read in each affected store.
  * - **Owner**: every page transaction re-checks `apply_job_id`; a job that
  *   lost the run rolls back its page and releases nothing.
  *
@@ -209,6 +251,8 @@ interface LoadState {
 @Injectable()
 export class ImportApplyRunner {
   private readonly logger = new Logger(ImportApplyRunner.name);
+  /** `affectedStoreIds` per run, table and cursor (see `affectedStores`). */
+  private readonly affectedCache = new Map<string, number[]>();
 
   constructor(
     private readonly repo: ImportApplyRepository,
@@ -243,6 +287,7 @@ export class ImportApplyRunner {
       await this.lockPlans(db, run, plans),
       run.context?.scope === 'organization' ? run.organization_id : undefined,
     );
+    await this.recheckAffectedStores(db, run, data, plans);
     // A chained job keeps every key the run took, also those of the tables
     // already applied (they are released together when the run ends).
     const keys =
@@ -257,7 +302,18 @@ export class ImportApplyRunner {
       const got = await this.locks.acquireAll(run.public_id, keys);
       if (!got.acquired) return this.waitInQueue(run, data, jobId);
       const now = new Date(this.clock.now());
-      if (!(await this.repo.claimApplying(db, run.store_id, run.id, jobId, now))) {
+      let claimed: boolean;
+      try {
+        claimed = await this.repo.claimApplying(db, run.store_id, run.id, jobId, now);
+      } catch (error) {
+        // The database failed between the locks and the claim: never leave
+        // the keys taken for 70 min with the run still `queued` (they would
+        // block the legacy uploads of the store). Same rule as a lost race.
+        const after = await this.repo.loadRun(db, run.store_id, run.id).catch(() => null);
+        if (after?.status !== 'applying') await this.locks.release(run.public_id, keys);
+        throw error;
+      }
+      if (!claimed) {
         // Lost the race for the run: free the keys unless another job of
         // this run is loading with them now (same value import:<public_id>).
         const now2 = await this.repo.loadRun(db, run.store_id, run.id);
@@ -283,6 +339,7 @@ export class ImportApplyRunner {
     try {
       const loaded = await this.repo.loadRun(db, run.store_id, run.id);
       const current = loaded ?? run;
+      const pending = plans.filter((p) => p.table.status !== 'applied' && p.table.status !== 'failed');
       const state: LoadState = {
         run: current,
         data,
@@ -291,13 +348,10 @@ export class ImportApplyRunner {
         started,
         approvalTableId: approvalTableOf(current.error_detail),
         stage: current.stage_progress,
-        processed: 0,
-        total: await this.repo.countLoadable(
-          db,
-          run.store_id,
-          run.id,
-          plans.filter((p) => p.table.status !== 'applied' && p.table.status !== 'failed').map((p) => p.table.id),
-        ),
+        // Rows an earlier job already passed count as processed, so a
+        // resumed or chained load shows its progress over the whole run.
+        processed: await this.repo.countPassed(db, run.store_id, run.id, pending.map((p) => ({ id: p.table.id, last_row_id: p.table.cursor.last_row_id }))),
+        total: await this.repo.countLoadable(db, run.store_id, run.id, pending.map((p) => p.table.id)),
         delta: emptyDelta(),
       };
       await this.reemitPending(plans, state);
@@ -345,7 +399,15 @@ export class ImportApplyRunner {
       const forbidden = handler
         ? !(await this.canLoad(db, run, table, handler, granted))
         : false;
-      plans.push({ table, target: table.target_key, handler, atomicity, apply_order: table.apply_order ?? index + 1, forbidden });
+      plans.push({
+        table,
+        target: table.target_key,
+        handler,
+        atomicity,
+        apply_order: table.apply_order ?? index + 1,
+        forbidden,
+        affected_store_ids: [],
+      });
     }
     if (plans.some((p) => p.table.apply_order === null || p.table.atomicity !== p.atomicity)) {
       await this.repo.saveTablePlan(
@@ -411,22 +473,82 @@ export class ImportApplyRunner {
     }
     const out: ImportStoreLockPlan[] = [{ store_id: run.store_id, targets: [...own] }];
     if (run.context?.scope !== 'organization') return out;
+    const declared = new Map<ImportApplyTablePlan, number[]>();
     for (const p of plans) {
       if (!p.handler?.affectedStoreIds || p.table.status === 'applied' || p.table.status === 'failed') continue;
-      const stores = new Set<number>();
-      let after = p.table.cursor.last_row_id;
-      for (;;) {
-        const rows = await this.repo.pageRows(db, run.store_id, run.id, p.table.id, after, IMPORT_LIMITS.validatePageSize);
-        if (rows.length === 0) break;
-        for (const id of await p.handler.affectedStoreIds(rows)) stores.add(id);
-        after = maxId(rows);
-        if (rows.length < IMPORT_LIMITS.validatePageSize) break;
+      declared.set(p, (await this.affectedStores(db, run, p)).filter((id) => id !== run.store_id));
+    }
+    // Tenancy: a store outside the run's organization is never locked nor
+    // written; its table is denied (403) like a missing permission.
+    const all = [...new Set([...declared.values()].flat())];
+    const orgStores = await this.repo.storesOfOrganization(db, run.organization_id, all);
+    for (const [p, stores] of declared) {
+      if (stores.some((id) => !orgStores.has(id))) {
+        this.logger.warn(`[ImportApply] run=${run.public_id} table=${p.table.id} declares a store outside organization ${run.organization_id}`);
+        p.forbidden = true;
+        continue;
       }
-      for (const storeId of stores) {
-        if (storeId !== run.store_id) out.push({ store_id: storeId, targets: targetsOf(p) });
-      }
+      p.affected_store_ids = stores;
+      for (const storeId of stores) out.push({ store_id: storeId, targets: targetsOf(p) });
     }
     return out;
+  }
+
+  /**
+   * `affectedStoreIds` over the rows still ahead of the table. A queued run
+   * retries every 30 s with the same confirmed rows, so the answer is cached
+   * per run, table and cursor (bounded, per process).
+   */
+  private async affectedStores(db: ImportApplyDb, run: ImportApplyRunRow, p: ImportApplyTablePlan): Promise<number[]> {
+    const key = `${run.public_id}:${p.table.id}:${p.table.cursor.last_row_id ?? ''}`;
+    const cached = this.affectedCache.get(key);
+    if (cached) return cached;
+    const stores = new Set<number>();
+    let after = p.table.cursor.last_row_id;
+    for (;;) {
+      const rows = await this.repo.pageRows(db, run.store_id, run.id, p.table.id, after, IMPORT_LIMITS.validatePageSize);
+      if (rows.length === 0) break;
+      for (const id of await (p.handler as ImportApplyHandler).affectedStoreIds!(rows)) stores.add(id);
+      after = maxId(rows);
+      if (rows.length < IMPORT_LIMITS.validatePageSize) break;
+    }
+    const out = [...stores].sort((a, b) => a - b);
+    if (this.affectedCache.size >= AFFECTED_STORES_CACHE_MAX) {
+      const oldest = this.affectedCache.keys().next().value;
+      if (oldest !== undefined) this.affectedCache.delete(oldest);
+    }
+    this.affectedCache.set(key, out);
+    return out;
+  }
+
+  /**
+   * Organization run (u3-19): «Cargar» is re-read in EVERY store a table
+   * writes, not only in the store the run was opened from (§5.5). A store
+   * where the person lacks it denies the table (403); the rest goes on.
+   */
+  private async recheckAffectedStores(
+    db: ImportApplyDb,
+    run: ImportApplyRunRow,
+    data: ImportApplyJobData,
+    plans: readonly ImportApplyTablePlan[],
+  ): Promise<void> {
+    const byStore = new Map<number, readonly string[] | 'all'>();
+    for (const p of plans) {
+      if (!p.handler || p.forbidden || p.affected_store_ids.length === 0) continue;
+      if (p.table.target_key === null) continue;
+      for (const storeId of p.affected_store_ids) {
+        let granted = byStore.get(storeId);
+        if (granted === undefined) {
+          granted = await this.permissions.current(data, storeId);
+          byStore.set(storeId, granted);
+        }
+        const table = p.table as ImportApplyTableRow & { target_key: ImportTargetKey };
+        if (!(await this.canLoad(db, run, table, p.handler, granted))) {
+          p.forbidden = true;
+          break;
+        }
+      }
+    }
   }
 
   // ─── Queue ──────────────────────────────────────────────────────────────
@@ -620,19 +742,26 @@ export class ImportApplyRunner {
         if (isImportApprovalRequiredError(error) && error.status === 'pending') {
           return approvalStop(plan.table.id, error, rows);
         }
-        if (isTransientApplyError(error) || handler.undo !== 'exact') {
-          this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id}: ${(error as Error)?.message}`);
+        const rejected = isImportApprovalRequiredError(error) && error.status === 'rejected';
+        // Only a page the writer itself rejected (or whose approval was
+        // rejected) is row data; the runner's SQL or the database failing is
+        // infrastructure, and a best-effort writer may have half-written.
+        if (!rejected && (!(error instanceof ImportHandlerPageError) || handler.undo !== 'exact')) {
+          const cause = error instanceof ImportHandlerPageError ? error.original : error;
+          this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} infra: ${(cause as Error)?.message}`, (cause as Error)?.stack);
           return { kind: 'infra', code: 'apply_infra' };
         }
-        // A deterministic failure of the page (data the writer rejects as a
-        // whole): its rows get the error and the load goes on.
+        // A deterministic failure of the page: its rows get the error and
+        // the load goes on.
         this.logger.warn(`[ImportApply] run=${run.public_id} table=${plan.table.id} page failed: ${(error as Error)?.message}`);
+        const rowError: ImportApplyRowError = rejected
+          ? IMPORT_APPLY_APPROVAL_REJECTED
+          : { code: 'IMPORT_ROW_INVALID', message: 'No se pudo cargar esta fila.' };
         try {
           page = await this.tx.run(async (tx) => {
             await this.assertOwner(tx, state);
             const next: ImportApplyCursor = { ...cursor, last_row_id: maxId(rows), pages_seen: cursor.pages_seen + 1 };
-            const message = 'No se pudo cargar esta fila.';
-            await this.repo.markRowErrors(tx, run.store_id, run.id, rows.map((r) => ({ row_id: BigInt(r.id), error: { code: 'IMPORT_ROW_INVALID', message } })));
+            await this.repo.markRowErrors(tx, run.store_id, run.id, rows.map((r) => ({ row_id: BigInt(r.id), error: rowError })));
             const delta = { ...emptyDelta(), errors: rows.length };
             await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { cursor: next });
             await this.repo.addCounters(tx, run.store_id, run.id, delta);
@@ -703,26 +832,34 @@ export class ImportApplyRunner {
       return null;
     } catch (error) {
       if (error instanceof ImportApplyOwnershipLostError) return { kind: 'lost' };
-      if (error instanceof ImportTableRejectedError) {
+      // A rejected approval fails the table like a row error: nothing of it remains.
+      const rejected =
+        error instanceof ImportTableRejectedError
+          ? error
+          : isImportApprovalRequiredError(error) && error.status === 'rejected'
+            ? new ImportTableRejectedError(current.map((r) => ({ row_id: BigInt(r.id), error: IMPORT_APPLY_APPROVAL_REJECTED })))
+            : null;
+      if (rejected) {
         try {
           await this.tx.run(async (tx) => {
             await this.assertOwner(tx, state);
-            await this.repo.markRowErrors(tx, run.store_id, run.id, error.errors);
+            await this.repo.markRowErrors(tx, run.store_id, run.id, rejected.errors);
             await this.repo.saveTable(tx, run.store_id, run.id, plan.table.id, { status: 'failed' });
-            await this.repo.addCounters(tx, run.store_id, run.id, { ...emptyDelta(), errors: error.errors.length });
+            await this.repo.addCounters(tx, run.store_id, run.id, { ...emptyDelta(), errors: rejected.errors.length });
           }, IMPORT_LIMITS.tx.applyPage);
         } catch (failure) {
           if (failure instanceof ImportApplyOwnershipLostError) return { kind: 'lost' };
           throw failure;
         }
-        state.delta.errors += error.errors.length;
+        state.delta.errors += rejected.errors.length;
         plan.table.status = 'failed';
         return null;
       }
       if (isImportApprovalRequiredError(error) && error.status === 'pending') {
         return approvalStop(plan.table.id, error, current);
       }
-      this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} (all or nothing): ${(error as Error)?.message}`);
+      const cause = error instanceof ImportHandlerPageError ? error.original : error;
+      this.logger.error(`[ImportApply] run=${run.public_id} table=${plan.table.id} (all or nothing): ${(cause as Error)?.message}`, (cause as Error)?.stack);
       return { kind: 'infra', code: 'apply_infra' };
     }
   }
@@ -759,8 +896,8 @@ export class ImportApplyRunner {
     };
     const fields = handler.fields.map((f) => f.key);
     const updateIds = [...new Set(rows.filter((r) => r.action === 'update' && r.existing_id).map((r) => Number(r.existing_id)))];
-    const before = updateIds.length > 0 ? await handler.snapshotBefore(updateIds, fields, ctx) : {};
-    const results = (await handler.applyPage(rows, ctx)) as ImportApplyRowResult[];
+    const before = updateIds.length > 0 ? await handlerCall(() => handler.snapshotBefore(updateIds, fields, ctx)) : {};
+    const results = (await handlerCall(() => handler.applyPage(rows, ctx))) as ImportApplyRowResult[];
     // `after` of every written entity, read by the handler of ITS target: a
     // price change that a table of another target makes on a product merges
     // into the product's item with the product's columns (§4.2 rule 4).
@@ -783,7 +920,7 @@ export class ImportApplyRunner {
     for (const [entity, ids] of byEntity) {
       const reader = readers.get(entity) as ImportApplyHandler;
       const columns = reader === handler ? fields : reader.fields.map((f) => f.key);
-      after.set(entity, ((await reader.captureAfter([...ids], columns, ctx)) ?? {}) as Record<number, object>);
+      after.set(entity, ((await handlerCall(() => reader.captureAfter([...ids], columns, ctx))) ?? {}) as Record<number, object>);
     }
 
     const byId = new Map(rows.map((r) => [String(r.id), r]));

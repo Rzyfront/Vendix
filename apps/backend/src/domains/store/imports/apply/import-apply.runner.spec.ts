@@ -1,4 +1,6 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import * as fs from 'fs';
+import * as path from 'path';
 import {
   closeTwoStoreHarness,
   describeTwoStores,
@@ -24,6 +26,7 @@ import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
 import { ImportApprovalRequiredError } from '../adapters/inventory-adjustments.import-target';
+import { ImportCascadeService } from '../classify/cascade/import-cascade.service';
 import { ImportApplyLockService, importApplyOrgLockKey } from './import-apply-lock.service';
 import { ImportApplyRepository } from './import-apply.repository';
 import { ImportApplyRunner } from './import-apply.runner';
@@ -60,6 +63,22 @@ import type {
  */
 
 const JOB = 'import-apply-spec-l1';
+
+/**
+ * The partial indexes of the import tables live only in the migration SQL
+ * (Prisma cannot express them), so a schema built with `prisma migrate diff`
+ * (as the CI Postgres lane does) lacks the arbiter of the items merge
+ * (`ON CONFLICT … WHERE action IN (…)`). Each test creates them from the REAL
+ * migration inside its harness transaction (rolled back with it).
+ */
+const IMPORT_PARTIAL_INDEXES: string[] = (
+  fs
+    .readFileSync(
+      path.resolve(__dirname, '../../../../../prisma/migrations/20270315090000_import_gateway_tables_v2/migration.sql'),
+      'utf8',
+    )
+    .match(/CREATE (?:UNIQUE )?INDEX IF NOT EXISTS "import_[^"]+"[^;]*WHERE[^;]*;/g) ?? []
+);
 
 interface Env {
   h: TwoStoreHarness;
@@ -170,7 +189,13 @@ function widgetHandler(env: Pick<Env, 'order'>, key: ImportTargetKey, options: H
   } as ImportApplyHandler;
 }
 
-async function makeEnv(h: TwoStoreHarness, handlers: (env: Pick<Env, 'order'>) => ImportApplyHandler[]): Promise<Env> {
+async function makeEnv(
+  h: TwoStoreHarness,
+  handlers: (env: Pick<Env, 'order'>) => ImportApplyHandler[],
+  extra: { repo?: ImportApplyRepository; cascade?: Pick<ImportCascadeService, 'rememberConfirmed'> } = {},
+): Promise<Env> {
+  expect(IMPORT_PARTIAL_INDEXES.some((sql) => sql.includes('import_run_items_run_entity_created_updated_key'))).toBe(true);
+  for (const sql of IMPORT_PARTIAL_INDEXES) await h.tx.$executeRawUnsafe(sql);
   await h.tx.$executeRawUnsafe(`CREATE TEMP TABLE IF NOT EXISTS spec_widgets (
     id serial PRIMARY KEY, store_id int NOT NULL, sku text NOT NULL, name text, price numeric,
     stock_quantity int NOT NULL DEFAULT 0, source_module text, updated_at timestamptz NOT NULL DEFAULT now())`);
@@ -184,13 +209,14 @@ async function makeEnv(h: TwoStoreHarness, handlers: (env: Pick<Env, 'order'>) =
   const signals = new ManualSignals();
   const clock = new FakeClock();
   const runner = new ImportApplyRunner(
-    new ImportApplyRepository(),
+    extra.repo ?? new ImportApplyRepository(),
     locks,
     registry,
     new SavepointTransactions(h.tx),
     perms,
     signals,
     clock,
+    extra.cascade as ImportCascadeService | undefined,
   );
   return { h, registry, redis, locks, legacy, perms, signals, clock, runner, order };
 }
@@ -543,8 +569,8 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       expect(await count(h, `spec_widgets WHERE sku LIKE 'A-%'`)).toBe(0);
       expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%'`)).toBe(2);
       await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products', 'inventory_adjustments'] }]));
-      const [adjTable] = await h.tx.$queryRawUnsafe<any[]>(`SELECT apply_cursor FROM import_tables WHERE id = $1`, tables[0]);
-      expect(adjTable.apply_cursor).toMatchObject({ pages_done: 1 });
+      const [productsTable] = await h.tx.$queryRawUnsafe<any[]>(`SELECT apply_cursor FROM import_tables WHERE id = $1`, tables[0]);
+      expect(productsTable.apply_cursor).toMatchObject({ pages_done: 1 });
 
       // Approved («Revisar aprobaciones» / reconciler): needs_input → queued + new job.
       pending = false;
@@ -716,6 +742,9 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       const row = await runRow(h, run.id);
       expect(row.status).toBe('completed');
       expect(new Date(row.completed_at).getTime()).toBe(firstDone.getTime());
+      // Progress over the whole run: the row of the first load counts as processed.
+      const apply = (row.stage_progress as any[]).find((p) => p.stage === 'apply');
+      expect(apply).toMatchObject({ done: 3, total: 3 });
       await allLocksFree(env, keys);
     });
   });
@@ -850,6 +879,174 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       expect(all[0].after.price).toBe('77');
       expect(all[0].after_hash).toBe(computeImportAfterHash(all[0].after, Object.keys(all[0].after)));
       expect(all[0].normalized_row).toHaveLength(2);
+    });
+  });
+
+  it('run de organización: sin «Cargar» en la tienda C afectada → 403 para la tabla y nada escrito', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'org_inventory_adjustments', { affectedStoreIds: async () => [h.c.store_id] }),
+      ]);
+      // Full permissions where the run was opened (A), none in C.
+      env.perms.byStore.set(h.c.store_id, ['store:customers:create']);
+      const { run, tables, job } = await setupRun(
+        h,
+        h.a,
+        [{ target: 'org_inventory_adjustments', movement: 'stock_adjustment', rows: skus('O', 2) }],
+        { context: { module: 'org_inventory_adjustments', scope: 'organization' } },
+      );
+      expect(await env.runner.execute(job, JOB)).toBe('failed');
+      expect(env.order).toEqual([]);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'O-%'`)).toBe(0);
+      const rows = await h.tx.$queryRawUnsafe<any[]>(`SELECT status, errors FROM import_staging_rows WHERE table_id = $1`, tables[0]);
+      for (const r of rows) {
+        expect(r.errors).toEqual(expect.arrayContaining([expect.objectContaining({ http_status: 403 })]));
+      }
+      expect((await runRow(h, run.id)).status).toBe('failed');
+    });
+  });
+
+  it('run de organización: un handler que declara una tienda de otra organización → 403, sin tomar sus llaves', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'org_inventory_adjustments', { affectedStoreIds: async () => [h.b.store_id] }),
+      ]);
+      // A legacy job in B: if the runner tried to lock B it would stay queued.
+      await env.legacy.acquire(h.b.store_id, 'inventory_adjustments', 77);
+      const { tables, job } = await setupRun(
+        h,
+        h.a,
+        [{ target: 'org_inventory_adjustments', movement: 'stock_adjustment', rows: skus('O', 2) }],
+        { context: { module: 'org_inventory_adjustments', scope: 'organization' } },
+      );
+      expect(await env.runner.execute(job, JOB)).toBe('failed');
+      expect(env.order).toEqual([]);
+      expect(await env.redis.get(bulkJobLockKey(h.b.store_id, 'inventory_adjustments'))).toBe('77');
+      const rows = await h.tx.$queryRawUnsafe<any[]>(`SELECT errors FROM import_staging_rows WHERE table_id = $1`, tables[0]);
+      for (const r of rows) {
+        expect(r.errors).toEqual(expect.arrayContaining([expect.objectContaining({ http_status: 403 })]));
+      }
+    });
+  });
+
+  it('un error del propio runner (SQL de ítems/efectos) es infraestructura: apply_infra, sin marcar filas ni escribir', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => {
+        const handler = widgetHandler(e, 'products');
+        const apply = handler.applyPage.bind(handler);
+        // ref_table is VARCHAR(40): the runner's INSERT of effects fails in the database.
+        handler.applyPage = async (rows, ctx) =>
+          ((await apply(rows, ctx)) as ImportApplyRowResult[]).map((r) => ({
+            ...r,
+            effects: [{ kind: 'relation_link', ref_table: 'x'.repeat(60), ref_id: r.entity_id ?? null }],
+          })) as any;
+        return [handler];
+      });
+      const { run, tables, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 2) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('ready');
+      const row = await runRow(h, run.id);
+      expect(row.error_detail).toMatchObject({ code: 'apply_infra' });
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%'`)).toBe(0);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(0);
+      expect(await count(h, `import_staging_rows WHERE table_id = $1 AND status = 'error'`, tables[0])).toBe(0);
+      await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]));
+    });
+  });
+
+  it('una página que el writer rechaza entera sí es dato: sus filas reciben el error y la carga sigue', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'customers', {
+          onPage: () => {
+            throw new Error('writer rejected the page');
+          },
+        }),
+        widgetHandler(e, 'products'),
+      ]);
+      const { run, tables, job } = await setupRun(h, h.a, [
+        { target: 'customers', rows: skus('C', 2) },
+        { target: 'products', rows: skus('P', 2) },
+      ]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(await count(h, `import_staging_rows WHERE table_id = $1 AND status = 'error'`, tables[0])).toBe(2);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(2);
+    });
+  });
+
+  it('aprobación rechazada: las filas muestran «La aprobación de estas filas fue rechazada.» (409), no un error genérico', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'inventory_adjustments', {
+          onPage: () => {
+            throw new ImportApprovalRequiredError('rejected', 2, 0, 9);
+          },
+        }),
+      ]);
+      const { tables, job } = await setupRun(h, h.a, [{ target: 'inventory_adjustments', movement: 'stock_count', rows: skus('A', 2) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('failed');
+      const rows = await h.tx.$queryRawUnsafe<any[]>(`SELECT errors FROM import_staging_rows WHERE table_id = $1`, tables[0]);
+      expect(rows).toHaveLength(2);
+      for (const r of rows) {
+        expect(r.errors).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ code: 'WORKFLOW_APPROVAL_REJECTED', http_status: 409, message: 'La aprobación de estas filas fue rechazada.' }),
+          ]),
+        );
+      }
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'A-%'`)).toBe(0);
+    });
+  });
+
+  it('si la base falla entre tomar los locks y reclamar el run, suelta las llaves y el run sigue en cola', async () => {
+    await withTwoStores(async (h) => {
+      class FailingClaim extends ImportApplyRepository {
+        override async claimApplying(): Promise<boolean> {
+          throw new Error('Connection terminated unexpectedly');
+        }
+      }
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')], { repo: new FailingClaim() });
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
+      await expect(env.runner.execute(job, JOB)).rejects.toThrow('Connection terminated');
+      await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]));
+      expect(await env.locks.heldKeys(run.public_id)).toEqual([]);
+      expect((await runRow(h, run.id)).status).toBe('queued');
+      // The legacy upload of products is not blocked.
+      expect((await env.legacy.acquire(h.a.store_id, 'products', 5)).acquired).toBe(true);
+    });
+  });
+
+  it('etapa 10: al completar, la caché de mapeos aprende las tablas aplicadas (rememberConfirmed)', async () => {
+    await withTwoStores(async (h) => {
+      const cascade = { rememberConfirmed: jest.fn(async () => undefined) };
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')], { cascade });
+      const { run, tables, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
+      await h.tx.$executeRawUnsafe(`UPDATE import_sources SET format_class = 'sheet' WHERE run_id = $1`, run.id);
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET column_map = $1::jsonb WHERE id = $2`,
+        JSON.stringify([
+          { column_index: 0, header: 'Código', field: 'sku' },
+          { column_index: 1, header: 'Precio', field: 'price' },
+        ]),
+        tables[0],
+      );
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(cascade.rememberConfirmed).toHaveBeenCalledTimes(1);
+      expect(cascade.rememberConfirmed).toHaveBeenCalledWith({
+        store_id: h.a.store_id,
+        organization_id: h.a.organization_id,
+        tables: [
+          {
+            headers: ['Código', 'Precio'],
+            format: 'sheet',
+            target_key: 'products',
+            movement: null,
+            column_map: [
+              { column_index: 0, field: 'sku' },
+              { column_index: 1, field: 'price' },
+            ],
+          },
+        ],
+      });
     });
   });
 

@@ -33,9 +33,11 @@ export abstract class ImportApplyQueuePort {
 /**
  * The permissions the person who started the run holds NOW (§5.5: re-read
  * in the worker, not trusted from the job snapshot). `'all'` = super admin.
+ * `storeId` (default: the run's store) re-reads them in another store an
+ * organization run writes (`affectedStoreIds`, u3-19).
  */
 export abstract class ImportApplyPermissionsReader {
-  abstract current(snapshot: ImportJobSnapshot): Promise<readonly string[] | 'all'>;
+  abstract current(snapshot: ImportJobSnapshot, storeId?: number): Promise<readonly string[] | 'all'>;
 }
 
 /** Cooperative stops: deploy (SIGTERM) and «Descartar» (§13.3). */

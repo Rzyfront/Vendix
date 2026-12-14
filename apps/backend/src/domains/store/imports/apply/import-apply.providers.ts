@@ -86,10 +86,10 @@ export class PrismaImportApplyPermissions extends ImportApplyPermissionsReader {
     super();
   }
 
-  async current(snapshot: ImportJobSnapshot): Promise<readonly string[] | 'all'> {
+  async current(snapshot: ImportJobSnapshot, storeId?: number): Promise<readonly string[] | 'all'> {
     const db = this.prisma.withoutScope();
     const roles = await db.user_roles.findMany({
-      where: buildActiveUserRolesWhere(snapshot.user_id, snapshot.store_id),
+      where: buildActiveUserRolesWhere(snapshot.user_id, storeId ?? snapshot.store_id),
       select: {
         roles: {
           select: {

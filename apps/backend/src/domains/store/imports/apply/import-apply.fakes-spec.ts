@@ -177,12 +177,14 @@ export class SavepointTransactions extends ImportApplyTransactions {
 }
 
 export class FixedPermissions extends ImportApplyPermissionsReader {
+  /** Permissions in another store (organization runs); default `granted`. */
+  readonly byStore = new Map<number, readonly string[] | 'all'>();
   constructor(public granted: readonly string[] | 'all') {
     super();
   }
-  async current(_snapshot: ImportJobSnapshot): Promise<readonly string[] | 'all'> {
-    void _snapshot;
-    return this.granted;
+  async current(snapshot: ImportJobSnapshot, storeId?: number): Promise<readonly string[] | 'all'> {
+    const store = storeId ?? snapshot.store_id;
+    return this.byStore.get(store) ?? this.granted;
   }
 }
 
