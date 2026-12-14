@@ -1435,24 +1435,19 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
       person_type: formData.personType || undefined,
       is_withholding_agent: formData.isWithholdingAgent ?? false };
 
-    // QUI-1217 — alta: siempre ambos permisos; edición: solo los tocados.
+    // QUI-1217 — solo viajan los permisos tocados, al crear y al editar: un
+    // interruptor sin tocar deja el valor guardado o «sin dato» (decisión 7C).
     const consentControls = this.customerForm.controls;
-    if (this.customer()) {
-      if (consentControls['contact_consent'].dirty) {
-        customerData.contact_consent = !!formData.contact_consent;
-      }
-      if (consentControls['smart_ads_consent'].dirty) {
-        customerData.smart_ads_consent = !!formData.smart_ads_consent;
-      }
-      if (
-        customerData.contact_consent !== undefined ||
-        customerData.smart_ads_consent !== undefined
-      ) {
-        customerData.consent_source = 'pos';
-      }
-    } else {
+    if (consentControls['contact_consent'].dirty) {
       customerData.contact_consent = !!formData.contact_consent;
+    }
+    if (consentControls['smart_ads_consent'].dirty) {
       customerData.smart_ads_consent = !!formData.smart_ads_consent;
+    }
+    if (
+      customerData.contact_consent !== undefined ||
+      customerData.smart_ads_consent !== undefined
+    ) {
       customerData.consent_source = 'pos';
     }
 

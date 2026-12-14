@@ -295,8 +295,10 @@ describe('CustomerModalComponent', () => {
       // La tarifa preferencial solo viaja si la ficha de clientes la muestra.
       expect(Object.keys(saved).sort()).toEqual(
         Object.keys(component.form.getRawValue())
-          .filter((key) => key !== 'price_tier_id')
-          .concat('consent_source')
+          .filter(
+            (key) =>
+              !['price_tier_id', 'contact_consent', 'smart_ads_consent'].includes(key),
+          )
           .sort(),
       );
       expect(Object.keys(saved).sort()).toEqual(
@@ -314,9 +316,6 @@ describe('CustomerModalComponent', () => {
           'person_type',
           'is_withholding_agent',
           'fiscal_responsibilities',
-          'contact_consent',
-          'smart_ads_consent',
-          'consent_source',
         ].sort(),
       );
       expect(saved.email).toBe('maria@ejemplo.com');
@@ -324,17 +323,35 @@ describe('CustomerModalComponent', () => {
   });
 
   describe('permisos de comunicación', () => {
-    it('crear envía ambos permisos en true y el origen', async () => {
+    it('crear sin tocar los permisos los muestra encendidos pero no los envía (queda «sin dato», decisión 7C)', async () => {
       await open();
       fillNaturalBasics();
       component.form.patchValue({ phone: '3001234567' });
       const saves: CreateCustomerRequest[] = [];
       component.save.subscribe((d) => saves.push(d));
 
+      expect(component.form.controls['contact_consent'].value).toBeTrue();
       component.onSubmit();
 
-      expect(saves[0].contact_consent).toBeTrue();
-      expect(saves[0].smart_ads_consent).toBeTrue();
+      expect('contact_consent' in saves[0]).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect('consent_source' in saves[0]).toBeFalse();
+    });
+
+    it('crear con un permiso apagado envía solo ese permiso y el origen', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567' });
+      const contact = component.form.controls['contact_consent'];
+      contact.setValue(false);
+      contact.markAsDirty();
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      component.onSubmit();
+
+      expect(saves[0].contact_consent).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
       expect(saves[0].consent_source).toBe('customer_form');
     });
 

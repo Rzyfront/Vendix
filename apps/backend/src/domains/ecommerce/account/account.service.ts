@@ -26,6 +26,7 @@ import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { resolvePrintsVatBreakdownForPrint } from '../../store/print-formats/services/print-vat-breakdown.resolver';
 import { lateUnavailableBookingIds } from '../../store/reservations/late-payment-bookings.events';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
+import { permissionsFromRow } from '../../store/customers/consent/customer-consent';
 
 @Injectable()
 export class AccountService {
@@ -125,6 +126,13 @@ export class AccountService {
         addresses: {
           orderBy: { is_primary: 'desc' },
         },
+        // QUI-1217: the buyer's saved permissions in this store, so checkout
+        // shows the real state instead of a default.
+        store_users: {
+          where: { store_id: RequestContextService.getStoreId() ?? -1 },
+          select: { whatsapp_consent: true, ai_ads_consent: true },
+          take: 1,
+        },
       },
     });
 
@@ -132,7 +140,12 @@ export class AccountService {
       throw new VendixHttpException(ErrorCodes.ECOM_ACCOUNT_001);
     }
 
-    return user;
+    const { store_users, ...profile } = user;
+    const link = store_users[0];
+    return {
+      ...profile,
+      ...(link ? permissionsFromRow(link) : {}),
+    };
   }
 
   async updateProfile(dto: UpdateProfileDto) {

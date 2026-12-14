@@ -26,17 +26,15 @@ describe('GuestCheckoutDataModalComponent · permisos', () => {
     component.open();
   });
 
-  it('envía ambos permisos aceptados por defecto junto con los datos', () => {
+  it('sin tocar los interruptores no envía permisos: el cliente queda «sin dato» (decisión 7C)', () => {
     component.form.patchValue({ first_name: 'Ana', phone: '3001234567' });
     component.continueWithData();
+    expect(component.contactConsent.value()).toBeTrue();
     expect(emitted[0]).toEqual(
-      jasmine.objectContaining({
-        first_name: 'Ana',
-        phone: '3001234567',
-        contact_consent: true,
-        smart_ads_consent: true,
-      }),
+      jasmine.objectContaining({ first_name: 'Ana', phone: '3001234567' }),
     );
+    expect(emitted[0]).not.toEqual(jasmine.objectContaining({ contact_consent: jasmine.anything() }));
+    expect(emitted[0]).not.toEqual(jasmine.objectContaining({ smart_ads_consent: jasmine.anything() }));
   });
 
   it('respeta los permisos que el invitado desmarca', () => {
@@ -48,9 +46,10 @@ describe('GuestCheckoutDataModalComponent · permisos', () => {
     expect(emitted[0]?.smart_ads_consent).toBeFalse();
   });
 
-  it('al reabrir el modal los permisos vuelven al valor por defecto', () => {
+  it('al reabrir el modal los permisos vuelven al valor por defecto y sin tocar', () => {
     component.contactConsent.set(false);
     component.open();
-    expect(component.contactConsent()).toBeTrue();
+    expect(component.contactConsent.value()).toBeTrue();
+    expect(component.contactConsent.touched()).toBeFalse();
   });
 });

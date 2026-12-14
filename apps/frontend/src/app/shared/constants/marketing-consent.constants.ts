@@ -1,3 +1,5 @@
+import { signal } from '@angular/core';
+
 /**
  * QUI-1217 · The two customer permissions asked wherever a customer is created
  * or edited (admin, POS, checkout, sign-up, import). One wording for every
@@ -5,9 +7,39 @@
  * payload; the backend keeps the full history.
  *
  * Decision 7C (Rafael): customers with no answer count as accepted, so new
- * forms start with both permissions ON.
+ * forms start with both permissions ON. This only drives what the toggle
+ * shows: a toggle nobody touched is not sent, so the customer stays «sin
+ * dato» and the backend switch `UNKNOWN_CONSENT_COUNTS_AS` keeps deciding.
  */
 export const MARKETING_CONSENT_DEFAULT = true;
+
+/**
+ * A permission toggle that remembers whether the person changed it. Only a
+ * changed toggle is sent (`payload()`): an untouched one leaves the saved
+ * value as is, so an unsubscribed customer is never opted back in by a
+ * pre-checked box.
+ */
+export class ConsentToggle {
+  readonly value = signal(MARKETING_CONSENT_DEFAULT);
+  readonly touched = signal(false);
+
+  /** The person flipped the toggle. */
+  set(value: boolean): void {
+    this.value.set(value);
+    this.touched.set(true);
+  }
+
+  /** Shows a saved (or default) value without counting it as an answer. */
+  reset(value: boolean = MARKETING_CONSENT_DEFAULT): void {
+    this.value.set(value);
+    this.touched.set(false);
+  }
+
+  /** The answer to send, or `undefined` when the person did not change it. */
+  payload(): boolean | undefined {
+    return this.touched() ? this.value() : undefined;
+  }
+}
 
 export const MARKETING_CONSENT_COPY = {
   contact: {
@@ -37,7 +69,6 @@ export const CONSENT_SOURCE_LABELS: Record<string, string> = {
   customer_register: 'Registro en la tienda en línea',
   customer_form: 'Formulario de clientes',
   pos: 'Punto de venta',
-  invoice: 'Factura',
   import: 'Importación',
   crm_profile: 'Ficha CRM',
   whatsapp_keyword: 'Respondió una palabra de baja por WhatsApp',

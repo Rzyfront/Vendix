@@ -34,7 +34,6 @@ export const CONSENT_SOURCES = [
   'customer_register',
   'customer_form',
   'pos',
-  'invoice',
   'import',
   'crm_profile',
   'whatsapp_keyword',

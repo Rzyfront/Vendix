@@ -1276,7 +1276,7 @@
                 <div class="consent-section">
                   <div class="consent-row">
                     <app-toggle
-                      [checked]="contact_consent()"
+                      [checked]="contact_consent.value()"
                       [ariaLabel]="consentCopy.contact.label"
                       (changed)="contact_consent.set($event)"
                     />
@@ -1291,7 +1291,7 @@
                   </div>
                   <div class="consent-row">
                     <app-toggle
-                      [checked]="smart_ads_consent()"
+                      [checked]="smart_ads_consent.value()"
                       [ariaLabel]="consentCopy.smartAds.label"
                       (changed)="smart_ads_consent.set($event)"
                     />

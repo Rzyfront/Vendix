@@ -13,7 +13,7 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
 import {
   MARKETING_CONSENT_COPY,
-  MARKETING_CONSENT_DEFAULT,
+  ConsentToggle,
 } from '../../../../../shared/constants/marketing-consent.constants';
 
 export interface GuestCheckoutData {
@@ -115,7 +115,7 @@ export interface GuestCheckoutData {
         <div class="guest-data-consents">
           <div class="guest-data-consent">
             <app-toggle
-              [checked]="contactConsent()"
+              [checked]="contactConsent.value()"
               [ariaLabel]="consentCopy.contact.label"
               (changed)="contactConsent.set($event)"
             />
@@ -130,7 +130,7 @@ export interface GuestCheckoutData {
           </div>
           <div class="guest-data-consent">
             <app-toggle
-              [checked]="smartAdsConsent()"
+              [checked]="smartAdsConsent.value()"
               [ariaLabel]="consentCopy.smartAds.label"
               (changed)="smartAdsConsent.set($event)"
             />
@@ -266,8 +266,9 @@ export class GuestCheckoutDataModalComponent {
   readonly completed = output<GuestCheckoutData | null>();
 
   readonly consentCopy = MARKETING_CONSENT_COPY;
-  readonly contactConsent = signal(MARKETING_CONSENT_DEFAULT);
-  readonly smartAdsConsent = signal(MARKETING_CONSENT_DEFAULT);
+  /** Only the toggles the guest changes are sent (QUI-1217). */
+  readonly contactConsent = new ConsentToggle();
+  readonly smartAdsConsent = new ConsentToggle();
 
   readonly form = new FormGroup({
     first_name: new FormControl('', { nonNullable: true }),
@@ -279,8 +280,8 @@ export class GuestCheckoutDataModalComponent {
   });
 
   open(): void {
-    this.contactConsent.set(MARKETING_CONSENT_DEFAULT);
-    this.smartAdsConsent.set(MARKETING_CONSENT_DEFAULT);
+    this.contactConsent.reset();
+    this.smartAdsConsent.reset();
     this.firstNameTouched.set(false);
     this.contactTouched.set(false);
     this.isOpen.set(true);
@@ -350,10 +351,11 @@ export class GuestCheckoutDataModalComponent {
       String(val || '').trim(),
     ]);
     const filtered = entries.filter(([, val]) => val.length > 0);
-    const consents = {
-      contact_consent: this.contactConsent(),
-      smart_ads_consent: this.smartAdsConsent(),
-    };
+    const consents: Pick<GuestCheckoutData, 'contact_consent' | 'smart_ads_consent'> = {};
+    const contact = this.contactConsent.payload();
+    const smartAds = this.smartAdsConsent.payload();
+    if (contact !== undefined) consents.contact_consent = contact;
+    if (smartAds !== undefined) consents.smart_ads_consent = smartAds;
     const cleaned: GuestCheckoutData | null =
       filtered.length > 0
         ? { ...(Object.fromEntries(filtered) as GuestCheckoutData), ...consents }

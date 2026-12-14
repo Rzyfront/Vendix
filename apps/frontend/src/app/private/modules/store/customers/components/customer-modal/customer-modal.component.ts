@@ -1356,23 +1356,18 @@ export class CustomerModalComponent {
     }
     const customer = this.customer();
 
-    // Permisos: al crear siempre viajan ambos con su origen; al editar solo
-    // el que la persona tocó (abrir y guardar no registra una respuesta falsa).
+    // Permisos: solo viaja el que la persona tocó, al crear y al editar. Un
+    // interruptor sin tocar deja el valor guardado (o «sin dato», que decide
+    // la decisión 7C en el backend) y no registra una respuesta falsa.
     const contactCtrl = this.form.controls['contact_consent'];
     const adsCtrl = this.form.controls['smart_ads_consent'];
     delete data.contact_consent;
     delete data.smart_ads_consent;
-    if (customer) {
-      if (contactCtrl.dirty) {
-        data.contact_consent = !!contactCtrl.value;
-        data.consent_source = 'customer_form';
-      }
-      if (adsCtrl.dirty) {
-        data.smart_ads_consent = !!adsCtrl.value;
-        data.consent_source = 'customer_form';
-      }
-    } else {
+    if (contactCtrl.dirty) {
       data.contact_consent = !!contactCtrl.value;
+      data.consent_source = 'customer_form';
+    }
+    if (adsCtrl.dirty) {
       data.smart_ads_consent = !!adsCtrl.value;
       data.consent_source = 'customer_form';
     }
