@@ -1,13 +1,11 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
-import { of, throwError } from 'rxjs';
+import { of } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components';
-import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { CrmInboxService, CrmQuickRepliesService } from '../crm-inbox.service';
 import { CrmConversation, CrmQuickReply } from '../crm-inbox.interface';
 import { filterQuickReplies, insertQuickReply, slashToken } from '../crm-quick-replies.utils';
-import { QuotationsService } from '../../../../quotations/services/quotations.service';
 import { MessageComposerComponent } from './message-composer.component';
 
 const REPLIES: CrmQuickReply[] = [
@@ -39,11 +37,11 @@ function conversation(overrides: Partial<CrmConversation> = {}): CrmConversation
 
 /**
  * QUI-1218 · Composer of the inbox: «/» opens the store's quick replies and
- * inserts the chosen one with the conversation's data; payment link and
- * quotation buttons respect the 24 h WhatsApp window.
+ * inserts the chosen one with the conversation's data. QUI-1254: it no longer
+ * offers the payment link nor the quotation; reply and internal note stay.
  */
 describe('MessageComposerComponent · respuestas rápidas', () => {
-  function setup(options: { conversation?: CrmConversation; permissions?: string[] } = {}) {
+  function setup(options: { conversation?: CrmConversation } = {}) {
     const version = signal(0);
     const quickReplies = {
       version: version.asReadonly(),
@@ -56,25 +54,8 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
         ),
     };
     const inbox = {
-      send: jasmine.createSpy('send'),
-      addNote: jasmine.createSpy('addNote'),
-      shareQuotation: jasmine
-        .createSpy('shareQuotation')
-        .and.returnValue(of({ quotation_id: 40, message: { id: 900 } })),
-    };
-    const quotations = {
-      createQuotation: jasmine
-        .createSpy('createQuotation')
-        .and.returnValue(of({ id: 40, quotation_number: 'COT-0040' })),
-    };
-    const permissions = options.permissions ?? [
-      'store:crm_inbox:manage',
-      'store:quotations:create',
-      'store:quotations:update',
-    ];
-    const auth = {
-      hasPermission: (permission: string) => permissions.includes(permission),
-      isOwner: () => false,
+      send: jasmine.createSpy('send').and.returnValue(of({ id: 800, channel: 'whatsapp' })),
+      addNote: jasmine.createSpy('addNote').and.returnValue(of({ id: 801, channel: 'internal_note' })),
     };
     const toast = {
       success: jasmine.createSpy('success'),
@@ -88,8 +69,6 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
         provideZonelessChangeDetection(),
         { provide: CrmQuickRepliesService, useValue: quickReplies },
         { provide: CrmInboxService, useValue: inbox },
-        { provide: QuotationsService, useValue: quotations },
-        { provide: AuthFacade, useValue: auth },
         { provide: ToastService, useValue: toast },
       ],
     });
@@ -101,7 +80,7 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
       TestBed.createComponent(MessageComposerComponent);
     fixture.componentRef.setInput('conversation', options.conversation ?? conversation());
     fixture.componentRef.setInput('canReply', true);
-    return { fixture, quickReplies, inbox, quotations, toast, host: fixture.nativeElement as HTMLElement };
+    return { fixture, quickReplies, inbox, toast, host: fixture.nativeElement as HTMLElement };
   }
 
   async function settle(fixture: ComponentFixture<unknown>) {
@@ -194,114 +173,71 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
     expect(options(host).map((o) => o.textContent ?? '')[0]).toContain('/hola');
   });
 
-  it('outside the 24 h window the payment link and quotation buttons open the template picker', async () => {
-    const { fixture, toast, host } = setup({ conversation: conversation({ window_open: false }) });
+  const button = (host: HTMLElement, label: string) =>
+    host.querySelector(`button[aria-label="${label}"]`) as HTMLButtonElement | null;
+
+  it('replying offers no payment link nor quotation, only the template and the send button', async () => {
+    const { fixture, host } = setup();
     await settle(fixture);
-    const component = fixture.componentInstance as unknown as {
-      templateOpen: () => boolean;
-      paymentOpen: () => boolean;
-      quotationOpen: () => boolean;
-    };
-    const payment = host.querySelector('[data-testid="payment-link-button"]') as HTMLButtonElement;
-    const quotation = host.querySelector('[data-testid="quotation-button"]') as HTMLButtonElement;
-    expect(payment.disabled).toBeFalse();
-    expect(quotation.disabled).toBeFalse();
-    expect(host.textContent).toContain('usa una plantilla aprobada');
 
-    payment.click();
-    await settle(fixture);
-    expect(component.templateOpen()).toBeTrue();
-    expect(component.paymentOpen()).toBeFalse();
-    expect(toast.info).toHaveBeenCalledWith(jasmine.stringContaining('usa una plantilla aprobada'), undefined, 5000);
-
-    (fixture.componentInstance as unknown as { templateOpen: { set(v: boolean): void } }).templateOpen.set(false);
-    quotation.click();
-    await settle(fixture);
-    expect(component.templateOpen()).toBeTrue();
-    expect(component.quotationOpen()).toBeFalse();
-  });
-
-  it('inside the window both buttons are available; quotation needs its permission', async () => {
-    const withQuotes = setup();
-    await settle(withQuotes.fixture);
-    const payment = withQuotes.host.querySelector('[data-testid="payment-link-button"]') as HTMLButtonElement;
-    expect(payment.disabled).toBeFalse();
-    expect(withQuotes.host.querySelector('[data-testid="quotation-button"]')).not.toBeNull();
-
-    TestBed.resetTestingModule();
-    const seller = setup({ permissions: ['store:crm_inbox:manage'] });
-    await settle(seller.fixture);
-    expect(seller.host.querySelector('[data-testid="payment-link-button"]')).not.toBeNull();
-    expect(seller.host.querySelector('[data-testid="quotation-button"]')).toBeNull();
-  });
-
-  it('creating a quotation without permission to send it (update) hides the button', async () => {
-    const { fixture, host } = setup({
-      permissions: ['store:crm_inbox:manage', 'store:quotations:create'],
-    });
-    await settle(fixture);
+    expect(host.querySelector('[data-testid="payment-link-button"]')).toBeNull();
     expect(host.querySelector('[data-testid="quotation-button"]')).toBeNull();
+    expect(button(host, 'Enviar link de pago')).toBeNull();
+    expect(button(host, 'Enviar cotización')).toBeNull();
+    expect(host.querySelector('app-crm-payment-link-modal')).toBeNull();
+    expect(host.querySelector('app-quotation-form-modal')).toBeNull();
+    expect(button(host, 'Enviar plantilla')).not.toBeNull();
+    expect(button(host, 'Enviar mensaje')).not.toBeNull();
   });
 
-  it('a conversation without customer disables the quotation button with the reason', async () => {
-    const { fixture, host } = setup({ conversation: conversation({ customer: null }) });
+  it('outside the 24 h window the footer points to the template, without the payment link or quotation', async () => {
+    const { fixture, host } = setup({ conversation: conversation({ window_open: false }) });
     await settle(fixture);
-    const quotation = host.querySelector('[data-testid="quotation-button"]') as HTMLButtonElement;
-    expect(quotation.disabled).toBeTrue();
-    expect(quotation.title).toBe('Vincula un cliente a la conversación para enviarle una cotización');
-    const payment = host.querySelector('[data-testid="payment-link-button"]') as HTMLButtonElement;
-    expect(payment.disabled).toBeFalse();
+
+    expect(host.textContent).toContain('Usa «Enviar plantilla» para escribirle.');
+    expect(host.textContent).not.toContain('link de pago');
+    expect(host.textContent).not.toContain('cotización');
+    expect(host.querySelector('[data-testid="payment-link-button"]')).toBeNull();
+    expect(host.querySelector('[data-testid="quotation-button"]')).toBeNull();
+    expect(button(host, 'Enviar plantilla')?.disabled).toBeFalse();
   });
 
-  type QuotationHost = { createAndShareQuotation(dto: unknown): Promise<void>; quotationOpen: () => boolean };
-  const QUOTE_DTO = { customer_id: 7, items: [{ product_id: 1, quantity: 2, unit_price: 1000 }] };
-
-  it('a quotation created from the chat is shared with the conversation', async () => {
-    const { fixture, inbox, quotations, toast } = setup();
-    await settle(fixture);
+  it('a reply still goes out with its text and its request id', async () => {
+    const { fixture, inbox, host } = setup();
     const sent = jasmine.createSpy('sent');
     fixture.componentInstance.sent.subscribe(sent);
+    await type(fixture, '  Hola Ana  ');
 
-    await (fixture.componentInstance as unknown as QuotationHost).createAndShareQuotation(QUOTE_DTO);
+    button(host, 'Enviar mensaje')!.click();
+    await settle(fixture);
 
-    expect(quotations.createQuotation).toHaveBeenCalledOnceWith(jasmine.objectContaining({ customer_id: 7 }));
-    expect(inbox.shareQuotation).toHaveBeenCalledOnceWith(5, 40, jasmine.any(String));
-    expect(toast.success).toHaveBeenCalledOnceWith('Cotización COT-0040 enviada');
-    expect(sent).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 900 }));
+    expect(inbox.send).toHaveBeenCalledOnceWith(5, {
+      body: 'Hola Ana',
+      client_request_id: jasmine.any(String),
+    });
+    expect(inbox.addNote).not.toHaveBeenCalled();
+    expect(sent).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 800 }));
+    expect(textarea(host).value).toBe('');
   });
 
-  it('a quotation created but not shared says so and keeps the modal closed', async () => {
-    const { fixture, inbox, toast } = setup();
+  it('an internal note is still saved as a note, never sent to the customer', async () => {
+    const { fixture, inbox, host } = setup();
+    const sent = jasmine.createSpy('sent');
+    fixture.componentInstance.sent.subscribe(sent);
     await settle(fixture);
-    inbox.shareQuotation.and.returnValue(throwError(() => new Error('boom')));
-    const component = fixture.componentInstance as unknown as QuotationHost;
+    (Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) =>
+      tab.textContent?.includes('Nota interna'),
+    ) as HTMLButtonElement).click();
+    await type(fixture, 'Pidió envío a Medellín');
 
-    await component.createAndShareQuotation(QUOTE_DTO);
-
-    expect(toast.success).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledOnceWith(
-      jasmine.stringMatching(/^La cotización COT-0040 se creó, pero no se pudo enviar/),
-    );
-    expect(component.quotationOpen()).toBeFalse();
-  });
-
-  it('a quotation shared but left in draft warns instead of confirming', async () => {
-    const { fixture, inbox, toast } = setup();
+    expect(button(host, 'Enviar plantilla')).toBeNull();
+    expect(host.querySelector('[data-testid="payment-link-button"]')).toBeNull();
+    button(host, 'Guardar nota')!.click();
     await settle(fixture);
-    inbox.shareQuotation.and.returnValue(of({ quotation_id: 40, quotation_sent: false, message: { id: 900 } }));
-    await (fixture.componentInstance as unknown as QuotationHost).createAndShareQuotation(QUOTE_DTO);
-    expect(toast.success).not.toHaveBeenCalled();
-    expect(toast.warning).toHaveBeenCalledOnceWith(
-      'La cotización COT-0040 llegó al chat, pero sigue en borrador: márcala como enviada en Cotizaciones.',
-    );
-  });
 
-  it('a quotation without products is not created', async () => {
-    const { fixture, quotations, toast } = setup();
-    await settle(fixture);
-    await (fixture.componentInstance as unknown as QuotationHost).createAndShareQuotation({ items: [] });
-    expect(quotations.createQuotation).not.toHaveBeenCalled();
-    expect(toast.error).toHaveBeenCalledOnceWith('La cotización necesita al menos un producto.');
+    expect(inbox.addNote).toHaveBeenCalledOnceWith(5, 'Pidió envío a Medellín');
+    expect(inbox.send).not.toHaveBeenCalled();
+    expect(sent).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 801 }));
   });
 });
 
