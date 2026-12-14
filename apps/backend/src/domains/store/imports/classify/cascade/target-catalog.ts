@@ -1,0 +1,157 @@
+import { Injectable, Optional } from '@nestjs/common';
+import {
+  BULK_ENTITY_PROFILES,
+  type EntityColumnProfile,
+} from '../../../bulk-import/services/bulk-column-mapper.service';
+import {
+  IMPORT_MOVEMENT_CATALOG,
+  IMPORT_TARGET_KEYS,
+  IMPORT_TARGET_MOVEMENTS,
+  type FieldSpec,
+  type FieldSpecType,
+  type ImportTargetKey,
+  type MovementKind,
+} from '../../contracts/imports-contract';
+import { ImportTargetRegistry } from '../../registry/import-target-registry';
+
+/**
+ * What the cascade knows about one importable target: its fields (with the
+ * synonyms R matches), the field groups that must be present (cache miss
+ * rule, R confidence) and its movements with their impact.
+ */
+export interface CascadeTargetSpec {
+  key: ImportTargetKey;
+  fields: readonly FieldSpec[];
+  /** Each inner array is an OR group: at least one field of every group. */
+  required_groups: readonly (readonly string[])[];
+  movements: readonly MovementKind[];
+  /** `high` = stock and accounting (D13, §3.3): K never decides there. */
+  impact(movement: MovementKind): 'low' | 'high';
+}
+
+/**
+ * Targets that specialize a more general one: a menu item is a product
+ * listed in a menu and a service is a product of type service. In R a
+ * specialized target only competes when it explains a column the general
+ * target cannot (e.g. «Menú», «Sección», «Servicio», «Duración»); a plain
+ * «Nombre · SKU · Precio» list is the general target, not a tie.
+ */
+export const IMPORT_TARGET_SPECIALIZES: Partial<Record<ImportTargetKey, ImportTargetKey>> = {
+  menu_items: 'products',
+  services: 'products',
+};
+
+/**
+ * Port of the targets the cascade may choose. Every table is classified
+ * against ALL of them: the context hint never filters (D11).
+ */
+export abstract class CascadeTargetCatalog {
+  abstract list(): readonly CascadeTargetSpec[];
+
+  get(key: ImportTargetKey): CascadeTargetSpec | undefined {
+    return this.list().find((spec) => spec.key === key);
+  }
+}
+
+/** Movement impact when the target has no handler yet (D13: stock and accounting). */
+export function defaultMovementImpact(movement: MovementKind): 'low' | 'high' {
+  return IMPORT_MOVEMENT_CATALOG[movement]?.vex_handoff ? 'high' : 'low';
+}
+
+const CONTENT_HINT_TYPES: Readonly<Record<string, FieldSpecType>> = {
+  money: 'money',
+  integer: 'integer',
+  code: 'string',
+  email: 'email',
+  phone: 'phone',
+  date: 'date',
+  text: 'text',
+};
+
+function capitalize(text: string): string {
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+}
+
+/**
+ * FieldSpecs of a legacy mapper profile (`bulk-column-mapper.service.ts`,
+ * the R source named by §3.3) for a target whose v2 handler is not
+ * registered yet. Its handler, once registered, replaces it.
+ */
+export function fieldsFromBulkProfile(profile: EntityColumnProfile): FieldSpec[] {
+  const required = new Set(
+    profile.requiredGroups.filter((group) => group.length === 1).map((g) => g[0]),
+  );
+  return Object.entries(profile.synonyms).map(([key, synonyms]) => ({
+    key,
+    label: capitalize(synonyms[0] ?? key.replace(/_/g, ' ')),
+    type: CONTENT_HINT_TYPES[profile.contentHints[key] ?? ''] ?? 'string',
+    required: required.has(key),
+    synonyms: [...synonyms],
+  }));
+}
+
+function requiredGroupsOf(fields: readonly FieldSpec[]): string[][] {
+  return fields.filter((field) => field.required).map((field) => [field.key]);
+}
+
+function isTargetKey(value: unknown): value is ImportTargetKey {
+  return typeof value === 'string' && (IMPORT_TARGET_KEYS as readonly string[]).includes(value);
+}
+
+/**
+ * Catalog backed by the target registry: every registered handler (v2 or the
+ * F0 adapters that still coexist, D4) plus, for targets whose handler is not
+ * registered yet, the legacy mapper profile of the same entity, so R and K
+ * can already recognise them (§3.3).
+ */
+@Injectable()
+export class RegistryCascadeTargetCatalog extends CascadeTargetCatalog {
+  constructor(@Optional() private readonly registry?: ImportTargetRegistry) {
+    super();
+  }
+
+  list(): readonly CascadeTargetSpec[] {
+    const specs = new Map<ImportTargetKey, CascadeTargetSpec>();
+    for (const handler of this.registry?.list() ?? []) {
+      const fields = handler.fields ?? [];
+      if (!isTargetKey(handler.key) || fields.length === 0) continue;
+      const impactOf = (handler as { impact?: (m: MovementKind) => 'low' | 'high' }).impact;
+      specs.set(handler.key, {
+        key: handler.key,
+        fields,
+        required_groups: requiredGroupsOf(fields),
+        movements: [...handler.movements],
+        impact: (movement) =>
+          typeof impactOf === 'function'
+            ? impactOf.call(handler, movement)
+            : defaultMovementImpact(movement),
+      });
+    }
+    for (const [entity, profile] of Object.entries(BULK_ENTITY_PROFILES)) {
+      if (!isTargetKey(entity) || specs.has(entity)) continue;
+      specs.set(entity, {
+        key: entity,
+        fields: fieldsFromBulkProfile(profile),
+        required_groups: profile.requiredGroups.map((group) => [...group]),
+        movements: [...IMPORT_TARGET_MOVEMENTS[entity]],
+        impact: defaultMovementImpact,
+      });
+    }
+    // Catalogue order: deterministic tie-breaks.
+    return IMPORT_TARGET_KEYS.filter((key) => specs.has(key)).map((key) => specs.get(key)!);
+  }
+}
+
+/** Fixed catalog (specs and tools): the given specs, in catalogue order. */
+export class StaticCascadeTargetCatalog extends CascadeTargetCatalog {
+  private readonly specs: readonly CascadeTargetSpec[];
+
+  constructor(specs: readonly CascadeTargetSpec[]) {
+    super();
+    this.specs = IMPORT_TARGET_KEYS.flatMap((key) => specs.filter((s) => s.key === key));
+  }
+
+  list(): readonly CascadeTargetSpec[] {
+    return this.specs;
+  }
+}

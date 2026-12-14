@@ -1,0 +1,61 @@
+import { decisionStatus } from './decision-rule';
+import { formatSignature, headerSignature } from './signatures';
+
+/** u2-02 · R signatures (§3.3) and the confidence × impact rule. */
+
+describe('firmas del nivel R', () => {
+  it('formatos estándar: OFX, MT940 y UBL por su contenido', () => {
+    expect(formatSignature('text', 'OFXHEADER:100\nDATA:OFXSGML')).toMatchObject({ kind: 'bank_statement', via: 'format' });
+    expect(formatSignature('text', '<OFX><SIGNONMSGSRSV1>')).toMatchObject({ kind: 'bank_statement' });
+    expect(formatSignature('text', ':20:REF123\n:25:CUENTA\n:61:2612011201C100,00')).toMatchObject({ kind: 'bank_statement' });
+    expect(
+      formatSignature('xml', '<Invoice xmlns="urn:oasis:names:specification:ubl:schema:xsd:Invoice-2">'),
+    ).toMatchObject({ kind: 'received_documents_xml' });
+    expect(formatSignature('sheet', 'Nombre,Precio')).toBeNull();
+  });
+
+  it('CSV bancario por encabezados, sin confundirlo con asientos ni cartera', () => {
+    expect(headerSignature(['Fecha', 'Descripción', 'Débito', 'Crédito', 'Saldo'])).toMatchObject({
+      outcome: 'deferrable',
+      kind: 'bank_statement',
+    });
+    expect(headerSignature(['Fecha', 'Cuenta', 'Descripción', 'Débito', 'Crédito'])).toBeNull();
+    expect(headerSignature(['Cliente', 'Factura', 'Fecha', 'Concepto', 'Total', 'Saldo'])).toBeNull();
+  });
+
+  it('ventas históricas (con CUFE o factura + total + fecha) son unsupported; la cartera no', () => {
+    expect(headerSignature(['Factura', 'Fecha', 'Cliente', 'Total'])).toMatchObject({
+      outcome: 'unsupported',
+      kind: 'historical_sales',
+    });
+    expect(headerSignature(['Número', 'CUFE', 'Valor'])).toMatchObject({ kind: 'historical_sales' });
+    expect(headerSignature(['Cliente', 'Factura', 'Fecha', 'Total', 'Vencimiento'])).toBeNull();
+  });
+
+  it('otros no soportados y diferidos por encabezados', () => {
+    expect(headerSignature(['Activo fijo', 'Valor', 'Vida útil'])).toMatchObject({ kind: 'fixed_assets' });
+    expect(headerSignature(['Cotización', 'Cliente', 'Total'])).toMatchObject({ kind: 'quotes' });
+    expect(headerSignature(['Centro de costo', 'Nombre'])).toMatchObject({ kind: 'cost_centers' });
+    expect(headerSignature(['Habitación', 'Tipo', 'Capacidad'])).toMatchObject({ kind: 'rooms' });
+    expect(headerSignature(['SKU', 'Serial'])).toMatchObject({ kind: 'serial_numbers' });
+    expect(headerSignature(['Tipo de gasto', 'Valor', 'Fecha'])).toMatchObject({ kind: 'expenses' });
+    // Supplier bank data is not «cuentas bancarias de la empresa».
+    expect(headerSignature(['Razón social', 'NIT', 'Banco', 'Número de cuenta'])).toBeNull();
+    expect(headerSignature(['Nombre', 'SKU', 'Precio'])).toBeNull();
+  });
+});
+
+describe('regla confianza × impacto (§3.3)', () => {
+  it('bajo impacto: ≥ 0,5 resuelta; < 0,5 o sin sugerencia abierta; null según la señal determinista', () => {
+    expect(decisionStatus({ confidence: 0.9, impact: 'low', suggested: true })).toBe('resolved');
+    expect(decisionStatus({ confidence: 0.6, impact: 'low', suggested: true })).toBe('resolved');
+    expect(decisionStatus({ confidence: 0.4, impact: 'low', suggested: true })).toBe('open');
+    expect(decisionStatus({ confidence: 0.9, impact: 'low', suggested: false })).toBe('open');
+    expect(decisionStatus({ confidence: null, impact: 'low', suggested: true, matchesDeterministic: true })).toBe('resolved');
+    expect(decisionStatus({ confidence: null, impact: 'low', suggested: true })).toBe('open');
+  });
+
+  it('alto impacto: siempre abierta', () => {
+    expect(decisionStatus({ confidence: 0.99, impact: 'high', suggested: true, matchesDeterministic: true })).toBe('open');
+  });
+});

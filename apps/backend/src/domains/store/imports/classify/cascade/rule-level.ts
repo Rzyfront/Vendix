@@ -1,0 +1,337 @@
+/**
+ * R · Rules (§3.3): Vendix templates, source-system profiles (u2-12, D19),
+ * standard formats (OFX, MT940, UBL), header shapes of deferred and
+ * unsupported data, and the synonym matching of the mapper
+ * (`mapColumnsBySynonyms`, the one `bulk-column-mapper.service.ts` uses).
+ * Nothing leaves Vendix and nothing is charged. Pure.
+ *
+ * The context hint (`?context=`) only breaks a tie between targets that
+ * score the same: every target is scored, none is filtered out (D11).
+ */
+import { headerKey, mapColumnsBySynonyms } from '@common/ai-ingest/sheets/column-mapper';
+import type {
+  ImportDeferredKind,
+  ImportDeferredKindEntry,
+  ImportFormatOp,
+  ImportTargetKey,
+  ImportUnsupportedKind,
+  MovementKind,
+} from '../../contracts/imports-contract';
+import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
+import type { CascadeTableInput } from './cascade.types';
+import {
+  SUPPLIER_DOCUMENT_HEADERS,
+  SUPPLIER_NAME_HEADERS,
+  findHeader,
+  formatSignature,
+  headerSignature,
+} from './signatures';
+import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
+import { IMPORT_TARGET_SPECIALIZES, type CascadeTargetSpec } from './target-catalog';
+
+/** `source_system` of a table recognised as a Vendix template. */
+export const VENDIX_TEMPLATE_SYSTEM = 'vendix_template';
+
+/** R decides a target alone at or above this share of mapped columns… */
+export const RULE_MIN_COVERAGE = 0.5;
+/** …and only with this lead over the second target (else: tie → hint or K). */
+export const RULE_MIN_MARGIN = 0.15;
+/** Confidence of a synonym match (same as the mapper, `source: 'synonym'`). */
+export const RULE_SYNONYM_CONFIDENCE = 0.95;
+
+export interface RuleCandidate {
+  key: ImportTargetKey;
+  score: number;
+  coverage: number;
+  required_ok: boolean;
+  /** Column index → field, by synonyms. */
+  columns: Map<number, string>;
+  /** Column indexes matched by an exact label / synonym (not a word inside). */
+  exact: Set<number>;
+  /** Set when a specialized target explains nothing its general target does not. */
+  dominated_by?: ImportTargetKey;
+}
+
+export type RuleOutcome =
+  | {
+      kind: 'deferred';
+      deferred_kind: ImportDeferredKind;
+      entry: ImportDeferredKindEntry;
+      via: 'format' | 'headers' | 'profile';
+      profile?: SourceProfile;
+    }
+  | {
+      kind: 'unsupported';
+      unsupported_kind: ImportUnsupportedKind;
+      via: 'format' | 'headers' | 'profile';
+      profile?: SourceProfile;
+    }
+  | {
+      kind: 'target';
+      /** Target R decided, or `null` when it is for C / K / U. */
+      target: ImportTargetKey | null;
+      decided_by: 'rule' | 'context' | null;
+      confidence: number | null;
+      source_system?: string;
+      profile?: SourceProfile;
+      movement?: MovementKind;
+      /** Column index → field decided by R (for `target`). */
+      columns: Map<number, string>;
+      /** Columns matched exactly (confidence 1). */
+      exact: Set<number>;
+      format_ops: ImportFormatOp[];
+      /** Every target scored, best first (K reads the top ones). */
+      candidates: RuleCandidate[];
+    };
+
+export interface RuleLevelOptions {
+  catalog: readonly CascadeTargetSpec[];
+  profiles?: ImportSourceProfileRegistry | null;
+  deferredKinds: Readonly<Partial<Record<ImportDeferredKind, ImportDeferredKindEntry>>>;
+  contextHint?: ImportTargetKey | null;
+}
+
+function hasData(index: number, rows: readonly NormalizedRow[]): boolean {
+  return rows.some((row) => (row.cells[index]?.raw ?? '').trim() !== '');
+}
+
+/**
+ * What a recognised KIND means today: deferred while its key is in the list,
+ * the target itself once its unit removed the key (if the catalog has it).
+ */
+function deferrableOutcome(
+  kind: ImportDeferredKind,
+  via: 'format' | 'headers' | 'profile',
+  options: RuleLevelOptions,
+): RuleOutcome | null {
+  const entry = options.deferredKinds[kind];
+  if (entry) return { kind: 'deferred', deferred_kind: kind, entry, via };
+  return null;
+}
+
+function synonymsOf(spec: CascadeTargetSpec): Record<string, string[]> {
+  const out: Record<string, string[]> = {};
+  for (const field of spec.fields) {
+    out[field.key] = [...new Set([...(field.synonyms ?? []), field.label, field.key.replace(/_/g, ' ')])];
+  }
+  return out;
+}
+
+function score(
+  spec: CascadeTargetSpec,
+  columns: readonly NormalizedColumn[],
+  rows: readonly NormalizedRow[],
+): RuleCandidate {
+  // Supplier columns of a products table derive the suppliers table: they
+  // are explained, not unmapped (§5.3.1).
+  const headers0 = columns.map((c) => c.header);
+  const derivedOut =
+    spec.key === 'products'
+      ? new Set(
+          [findHeader(headers0, SUPPLIER_NAME_HEADERS), findHeader(headers0, SUPPLIER_DOCUMENT_HEADERS)]
+            .filter((i) => i >= 0)
+            .map((i) => columns[i].index),
+        )
+      : new Set<number>();
+  const withData = columns.filter((c) => hasData(c.index, rows) && !derivedOut.has(c.index));
+  const headers = withData.map((c) => c.header);
+  const byHeader = new Map(withData.map((c) => [c.header, c.index]));
+  const synonyms = synonymsOf(spec);
+  const mapping = mapColumnsBySynonyms(headers, synonyms);
+  const mapped = new Map<number, string>();
+  const exact = new Set<number>();
+  for (const [header, field] of mapping) {
+    const index = byHeader.get(header);
+    if (index === undefined) continue;
+    mapped.set(index, field);
+    const label = headerKey(header);
+    if (synonyms[field].some((s) => headerKey(s) === label)) exact.add(index);
+  }
+  const fieldsMapped = new Set(mapped.values());
+  const required_ok = spec.required_groups.every((group) => group.some((f) => fieldsMapped.has(f)));
+  const coverage = withData.length ? mapped.size / withData.length : 0;
+  const scoreValue = coverage + (required_ok && mapped.size > 0 ? 0.25 : 0) + exact.size * 0.001;
+  return { key: spec.key, score: scoreValue, coverage, required_ok, columns: mapped, exact };
+}
+
+/** Every column of the table equals a field label or key of the target. */
+function isVendixTemplate(spec: CascadeTargetSpec, columns: readonly NormalizedColumn[]): boolean {
+  if (columns.length === 0) return false;
+  const labels = new Set(
+    spec.fields.flatMap((f) => [headerKey(f.label), headerKey(f.key.replace(/_/g, ' '))]),
+  );
+  return columns.every((c) => labels.has(headerKey(c.header)));
+}
+
+function profileFormatOps(
+  formats: NonNullable<SourceProfile['sheets'][number]['formats']>,
+  columns: readonly NormalizedColumn[],
+): ImportFormatOp[] {
+  const ops: ImportFormatOp[] = [];
+  for (const column of columns) {
+    if (
+      formats.date_order &&
+      column.semantic === 'date' &&
+      (column.date_ambiguous || column.date_order !== formats.date_order)
+    )
+      ops.push({ op: 'date_order', column: column.header, order: formats.date_order });
+    if (formats.decimal_separator && column.decimal_ambiguous)
+      ops.push({ op: 'decimal_separator', column: column.header, separator: formats.decimal_separator });
+  }
+  return ops;
+}
+
+/** Default movement R picks when the table did not say (low impact first). */
+export function defaultMovement(spec: CascadeTargetSpec): MovementKind | undefined {
+  const movements = spec.movements;
+  if (movements.length === 1) return movements[0];
+  if (movements.includes('upsert')) return 'upsert';
+  if (movements.includes('create')) return 'create';
+  return movements[0];
+}
+
+/**
+ * Level R for one table. Never throws; an empty catalog simply leaves the
+ * table for C / K / U.
+ */
+export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): RuleOutcome {
+  const formatSig = formatSignature(input.format, input.head_text);
+  if (formatSig) {
+    if (formatSig.outcome === 'unsupported')
+      return { kind: 'unsupported', unsupported_kind: formatSig.kind, via: 'format' };
+    const deferred = deferrableOutcome(formatSig.kind, 'format', options);
+    if (deferred) return deferred;
+    const spec = options.catalog.find((s) => s.key === formatSig.kind);
+    if (spec && !input.table)
+      return {
+        kind: 'target',
+        target: spec.key,
+        decided_by: 'rule',
+        confidence: 1,
+        movement: defaultMovement(spec),
+        columns: new Map(),
+        exact: new Set(),
+        format_ops: [],
+        candidates: [],
+      };
+  }
+
+  const table = input.table;
+  const empty: RuleOutcome = {
+    kind: 'target',
+    target: null,
+    decided_by: null,
+    confidence: null,
+    columns: new Map(),
+    exact: new Set(),
+    format_ops: [],
+    candidates: [],
+  };
+  if (!table || table.columns.length === 0) return empty;
+  const headers = table.columns.map((c) => c.header);
+
+  // 1. Source-system profiles (D19).
+  const match = options.profiles?.match(headers, input.sheet_name) ?? null;
+  if (match) {
+    const { profile, sheet } = match;
+    if (sheet.unsupported)
+      return { kind: 'unsupported', unsupported_kind: sheet.unsupported, via: 'profile', profile };
+    if (sheet.deferred) {
+      const deferred = deferrableOutcome(sheet.deferred, 'profile', options);
+      if (deferred) return { ...deferred, profile } as RuleOutcome;
+    }
+    const targetKey = sheet.target ?? (sheet.deferred as ImportTargetKey | undefined);
+    const spec = options.catalog.find((s) => s.key === targetKey);
+    if (spec) {
+      const known = new Set(spec.fields.map((f) => f.key));
+      const columns = new Map([...match.columns].filter(([, field]) => known.has(field)));
+      return {
+        kind: 'target',
+        target: spec.key,
+        decided_by: 'rule',
+        confidence: 1,
+        source_system: profile.system,
+        profile,
+        movement: sheet.movement ?? defaultMovement(spec),
+        columns,
+        exact: new Set(columns.keys()),
+        format_ops: sheet.formats ? profileFormatOps(sheet.formats, table.columns) : [],
+        candidates: [],
+      };
+    }
+  }
+
+  // 2. Header shapes of unsupported / deferred data.
+  const headerSig = headerSignature(headers);
+  if (headerSig?.outcome === 'unsupported')
+    return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers' };
+  if (headerSig?.outcome === 'deferrable') {
+    const deferred = deferrableOutcome(headerSig.kind, 'headers', options);
+    if (deferred) return deferred;
+  }
+
+  // 3. Vendix templates and synonyms over EVERY target (D11: no filter).
+  const candidates = options.catalog
+    .map((spec) => score(spec, table.columns, table.rows))
+    .filter((c) => c.columns.size > 0);
+  for (const candidate of candidates) {
+    const general = IMPORT_TARGET_SPECIALIZES[candidate.key];
+    const base = general ? candidates.find((c) => c.key === general) : undefined;
+    if (base && [...candidate.columns.keys()].every((index) => base.columns.has(index))) {
+      candidate.dominated_by = base.key;
+    }
+  }
+  // Dominated candidates go last: still offered to K, never a tie in R.
+  candidates.sort((a, b) => Number(!!a.dominated_by) - Number(!!b.dominated_by) || b.score - a.score);
+  if (candidates.length === 0) return empty;
+
+  for (const candidate of candidates) {
+    const spec = options.catalog.find((s) => s.key === candidate.key)!;
+    if (candidate.required_ok && isVendixTemplate(spec, table.columns)) {
+      return {
+        kind: 'target',
+        target: spec.key,
+        decided_by: 'rule',
+        confidence: 1,
+        source_system: VENDIX_TEMPLATE_SYSTEM,
+        movement: defaultMovement(spec),
+        columns: candidate.columns,
+        exact: new Set(candidate.columns.keys()),
+        format_ops: [],
+        candidates,
+      };
+    }
+  }
+
+  const [best, second] = candidates.filter((c) => !c.dominated_by);
+  if (!best) return { ...empty, candidates } as RuleOutcome;
+  const strong = (c: RuleCandidate) => !c.dominated_by && c.required_ok && c.coverage >= RULE_MIN_COVERAGE;
+  let winner: RuleCandidate | null = null;
+  let decidedBy: 'rule' | 'context' | null = null;
+  if (strong(best) && (!second || best.score - second.score >= RULE_MIN_MARGIN)) {
+    winner = best;
+    decidedBy = 'rule';
+  } else if (options.contextHint) {
+    // Tie: the hint breaks it among the targets that score like the best one.
+    const tied = candidates.filter((c) => strong(c) && best.score - c.score < RULE_MIN_MARGIN);
+    const hinted = tied.find((c) => c.key === options.contextHint);
+    if (hinted) {
+      winner = hinted;
+      decidedBy = 'context';
+    }
+  }
+  if (!winner) return { ...empty, candidates } as RuleOutcome;
+
+  const spec = options.catalog.find((s) => s.key === winner!.key)!;
+  return {
+    kind: 'target',
+    target: winner.key,
+    decided_by: decidedBy,
+    confidence: Math.round(Math.min(1, winner.coverage) * 100) / 100,
+    movement: defaultMovement(spec),
+    columns: winner.columns,
+    exact: winner.exact,
+    format_ops: [],
+    candidates,
+  };
+}
