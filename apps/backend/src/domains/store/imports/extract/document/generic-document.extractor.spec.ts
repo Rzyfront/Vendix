@@ -25,6 +25,7 @@ import {
 } from '../../staging/testing/staging-memory.double';
 import {
   GenericDocumentExtractor,
+  IMPORT_DOCUMENT_KIND_TO_IMPORT_KIND,
   IMPORT_AI_CONFIG_ERROR_ALERT,
   IMPORT_AI_UNEXPECTED_ERROR_ALERT,
   IMPORT_AI_LOW_ROW_CONFIDENCE,
@@ -1248,6 +1249,29 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(excluded!.pages).toEqual(pages(3, 40));
       expect(h.source(11).pages_pending).toEqual([]);
       expect(h.tables()[0]).toMatchObject({ status: 'deferred', deferred_kind: 'bank_statement' });
+    });
+
+    it('un tipo de IMPORT_UNSUPPORTED_KINDS en el primer lote: tabla unsupported, resto excluded, sin más llamadas', async () => {
+      // No document_kind maps to an unsupported kind today (§7.2: the cut is a
+      // mechanism for a future kind); the mapping is widened only in this test.
+      const mapping = IMPORT_DOCUMENT_KIND_TO_IMPORT_KIND as Record<string, string>;
+      mapping.statement = 'quotes';
+      try {
+        const quote = ok(300, () => ({
+          document_kind: 'statement',
+          tables: [{ page: 1, headers: ['Ítem', 'Valor'], rows: [['Servicio', '1.000']] }],
+        }));
+        const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 6) }], [quote, ok(), ok()]);
+        await h.reader.read(h.ctx());
+
+        expect(h.calls).toHaveLength(1);
+        expect(h.tables()[0]).toMatchObject({ status: 'unsupported', unsupported_kind: 'quotes' });
+        expect(h.rows(11)).toEqual([]);
+        expect(h.batches(11).find((b) => b.status === 'excluded')!.pages).toEqual(pages(3, 6));
+        expect(h.source(11).pages_pending).toEqual([]);
+      } finally {
+        delete mapping.statement;
+      }
     });
   });
 
