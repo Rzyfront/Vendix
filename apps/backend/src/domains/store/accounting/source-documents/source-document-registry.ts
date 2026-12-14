@@ -239,6 +239,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   cash_register_closed: doc('Cierre de caja', null),
   cash_register_movement: doc('Movimiento de caja', null),
   ar_write_off: doc('Castigo de cartera', null),
+  // u3-21 (Q23 = B): abono registrado en Cartera; `source_id` = ar_payments.id.
+  ar_payment: doc('Pago de cartera (CxC)', null),
   ap_payment: doc('Pago a proveedor', null),
   ap_write_off: doc('Castigo de cuenta por pagar', null),
   stock_transfer: doc('Traslado de inventario', null),

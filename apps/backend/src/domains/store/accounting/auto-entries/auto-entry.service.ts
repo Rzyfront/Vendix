@@ -2342,9 +2342,13 @@ export class AutoEntryService {
     return tz ?? AutoEntryService.DEFAULT_TIMEZONE;
   }
 
-  private async resolveEntryDate(store_id?: number): Promise<Date> {
+  private async resolveEntryDate(
+    store_id?: number,
+    /** Instante a convertir al día local de la tienda (por defecto, ahora). */
+    at: Date = new Date(),
+  ): Promise<Date> {
     const timezone = await this.resolveStoreTimezone(store_id);
-    const now = new Date();
+    const now = at;
     try {
       const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: timezone,
@@ -2900,6 +2904,8 @@ export class AutoEntryService {
       'layaway.cancelled': 'auto_payment',
       'dispatch_route.closed': 'adjustment',
       ar_write_off: 'adjustment',
+      // u3-21 (Q23 = B) — abono registrado en Cartera (sin `payment_id`).
+      ar_payment: 'auto_payment',
       ap_payment: 'auto_purchase',
       ap_write_off: 'adjustment',
       commission: 'auto_expense',
@@ -10449,6 +10455,210 @@ export class AutoEntryService {
       lines,
       user_id: data.user_id,
     });
+  }
+
+  // ===== ACCOUNTS RECEIVABLE PAYMENTS (u3-21 · Q23 = B) =====
+
+  /**
+   * Orígenes de CxC cuyo débito a la cartera siempre está en contabilidad: la
+   * CxC de apertura importada trae su asiento de apertura (o el balance
+   * inicial de D17 ya incluye la cartera).
+   */
+  private static readonly AR_PAYMENT_ALWAYS_POSTED_ORIGINS: ReadonlySet<string> =
+    new Set(['import_opening_receivable']);
+
+  /** Orígenes que son una venta: asientan si la venta ya está reconocida. */
+  private static readonly AR_PAYMENT_SALE_ORIGINS: ReadonlySet<string> = new Set([
+    'credit_sale',
+    'order',
+  ]);
+
+  /**
+   * Medios que la propia pantalla de Cartera ofrece y que entran a Bancos por
+   * el fallback documentado de `resolveCashBankKey` (cheque): no dejan el
+   * aviso de «medio de pago no reconocido», que aquí sería falso.
+   */
+  private static readonly AR_PAYMENT_BANK_METHODS: ReadonlySet<string> = new Set([
+    'check',
+  ]);
+
+  /**
+   * ar.payment_registered: DR Caja/Banco → CR Cuentas por Cobrar.
+   *
+   * Abono registrado en Cartera (`ar_payments` sin `payment_id`). El abono con
+   * `payment_id` ya lo contabilizó su carril (`payment.received`,
+   * `installment_payment.received` o `credit_sale.initial_payment_received`)
+   * y nunca llega aquí: el servicio de cartera solo emite el evento sin
+   * `payment_id`.
+   *
+   * Mismas cuentas que el abono POS de cuota (`onInstallmentPaymentReceived`):
+   * caja/banco por `resolveCashBankKey(payment_method)` y la cartera por la
+   * llave canónica del grupo de CxC (`payment.received.accounts_receivable`),
+   * resuelta en el motor (`resolveAccountLine` → `resolveForPosting`, con la
+   * transitoria y su aviso si la cuenta no valida). Así la anulación de la
+   * venta a crédito revierte igual un abono manual y uno POS.
+   *
+   * Solo se asienta si el origen de la CxC tiene su débito en contabilidad;
+   * si no, queda una fila `SKIPPED_ORIGIN_UNPOSTED` en el informe de asientos
+   * no generados y el abono sigue registrado. Idempotente por
+   * `('ar_payment', ar_payments.id)` (chequeo de `postAutoEntry` + índice
+   * `accounting_entries_source_entity_uq`). La fecha del asiento es la del
+   * abono en la zona horaria de la tienda.
+   */
+  async onArPaymentRegistered(data: {
+    ar_id: number;
+    ar_payment_id: number;
+    organization_id: number;
+    store_id: number;
+    customer_id: number;
+    amount: number;
+    payment_method?: string | null;
+    payment_date?: Date | string | null;
+    /** Origen de la CxC (`accounts_receivable.source_type`). */
+    source_type: string;
+    source_id?: number | null;
+    document_number?: string | null;
+    user_id?: number;
+  }) {
+    const amount = Number(data.amount);
+    if (!(amount > 0)) {
+      await this.entry_failure_service.recordSkip({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source_type: 'ar_payment',
+        source_id: data.ar_payment_id,
+        cause: 'SKIPPED_ZERO_AMOUNT',
+        detail: `El abono #${data.ar_payment_id} de la CxC #${data.ar_id} no tiene monto positivo (${data.amount}).`,
+        event_payload: data,
+      });
+      return null;
+    }
+
+    const origin = await this.resolveArPaymentOrigin(data);
+    if (!origin.posted) {
+      await this.entry_failure_service.recordSkip({
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        source_type: 'ar_payment',
+        source_id: data.ar_payment_id,
+        cause: 'SKIPPED_ORIGIN_UNPOSTED',
+        detail: origin.detail,
+        event_payload: data,
+      });
+      return null;
+    }
+
+    const doc_ref = data.document_number ? ` - Doc ${data.document_number}` : '';
+    const payment_method = data.payment_method?.trim() || undefined;
+    const silent_bank =
+      !!payment_method &&
+      AutoEntryService.AR_PAYMENT_BANK_METHODS.has(payment_method.toLowerCase());
+    const cash_bank_key = this.resolveCashBankKey(
+      payment_method,
+      silent_bank
+        ? undefined
+        : {
+            organization_id: data.organization_id,
+            store_id: data.store_id,
+            source_type: 'ar_payment',
+            source_id: data.ar_payment_id,
+          },
+    );
+    const customer_third_party: AutoEntryThirdParty = {
+      id: data.customer_id,
+      type: 'customer',
+    };
+
+    const lines = await Promise.all([
+      this.resolveAccountLine(
+        data.organization_id,
+        cash_bank_key,
+        `Pago de cartera (CxC)${doc_ref}`,
+        amount,
+        0,
+        data.store_id,
+      ),
+      this.resolveAccountLine(
+        data.organization_id,
+        'payment.received.accounts_receivable',
+        `Recaudo CxC${doc_ref} #${data.ar_id}`,
+        0,
+        amount,
+        data.store_id,
+        customer_third_party,
+      ),
+    ]);
+
+    const payment_instant = data.payment_date ? new Date(data.payment_date) : null;
+    const entry_date =
+      payment_instant && !Number.isNaN(payment_instant.getTime())
+        ? await this.resolveEntryDate(data.store_id, payment_instant)
+        : undefined;
+
+    return this.createAutoEntry({
+      source_type: 'ar_payment',
+      source_id: data.ar_payment_id,
+      organization_id: data.organization_id,
+      store_id: data.store_id,
+      ...(entry_date ? { entry_date } : {}),
+      description: `Pago de cartera (CxC)${doc_ref} #${data.ar_id}`,
+      lines,
+      user_id: data.user_id,
+    });
+  }
+
+  /**
+   * ¿El débito a la cartera de esta CxC está en contabilidad? Lecturas sin
+   * scope con `organization_id` y `store_id` explícitos (el evento corre fuera
+   * de la petición). Venta (`credit_sale`/`order`): mismo criterio que la
+   * rama «con factura» de `payment.received` (`resolvePaymentInvoiceBranch`).
+   */
+  private async resolveArPaymentOrigin(data: {
+    ar_id: number;
+    organization_id: number;
+    store_id: number;
+    source_type: string;
+    source_id?: number | null;
+  }): Promise<{ posted: boolean; detail: string }> {
+    if (AutoEntryService.AR_PAYMENT_ALWAYS_POSTED_ORIGINS.has(data.source_type)) {
+      return { posted: true, detail: '' };
+    }
+    if (AutoEntryService.AR_PAYMENT_SALE_ORIGINS.has(data.source_type) && data.source_id) {
+      const db = this.prisma.withoutScope();
+      const branch = await resolvePaymentInvoiceBranch(
+        {
+          invoices: {
+            findFirst: (args: { where: Record<string, unknown>; select?: unknown }) =>
+              db.invoices.findFirst({
+                ...args,
+                where: {
+                  ...args.where,
+                  organization_id: data.organization_id,
+                  store_id: data.store_id,
+                },
+              } as Prisma.invoicesFindFirstArgs),
+          },
+          withoutScope: () => db,
+        },
+        { order_id: data.source_id, organization_id: data.organization_id },
+      );
+      if (branch.has_invoice) return { posted: true, detail: '' };
+      return {
+        posted: false,
+        detail:
+          `La CxC #${data.ar_id} nace de la venta #${data.source_id}, que no tiene asiento de venta ` +
+          `a crédito (credit_sale.created) contabilizado ni factura vigente: asentar el abono ` +
+          `acreditaría una cartera que contabilidad nunca debitó. El abono quedó registrado en ` +
+          `Cartera sin asiento; contabiliza primero la venta y registra el cobro con un asiento manual.`,
+      };
+    }
+    return {
+      posted: false,
+      detail:
+        `La CxC #${data.ar_id} tiene origen «${data.source_type}», cuyo débito a la cartera no se ` +
+        `puede comprobar en contabilidad. El abono quedó registrado en Cartera sin asiento; ` +
+        `si corresponde, regístralo con un asiento manual.`,
+    };
   }
 
   // ===== ACCOUNTS PAYABLE =====

@@ -1,0 +1,449 @@
+import { matchesWhere } from '../../../../testing/prisma-where-matcher';
+import { AutoEntryService } from './auto-entry.service';
+
+/**
+ * u3-21 (Q23 = B) — Como dueño o contador de una tienda en Contabilidad →
+ * Cartera, quiero que cada abono que registro a una cuenta por cobrar quede
+ * asentado (DR caja/banco / CR cartera con el cliente como tercero), para que
+ * el saldo de clientes del mayor sea igual a lo que Cartera dice que me deben.
+ *
+ * Las cuentas salen SIEMPRE por llave a través del motor (`resolveForPosting`):
+ * caja/banco por `resolveCashBankKey(payment_method)` y la cartera por la llave
+ * canónica del grupo de CxC `payment.received.accounts_receivable`.
+ */
+
+const CODES: Record<string, string> = {
+  'payment.received.cash': '110505',
+  'payment.received.bank': '111005',
+  'payment.received.accounts_receivable': '130505',
+  // Miembro del grupo de CxC: en el motor resuelve la misma cuenta canónica.
+  'installment_payment.received.accounts_receivable': '130505',
+};
+
+const ORG = 7;
+const STORE = 3;
+
+const baseEvent = {
+  ar_id: 50,
+  ar_payment_id: 900,
+  organization_id: ORG,
+  store_id: STORE,
+  customer_id: 21,
+  amount: 300000,
+  payment_method: 'cash',
+  payment_date: new Date('2026-12-14T03:30:00Z'), // 13-dic 22:30 en Bogotá
+  source_type: 'credit_sale',
+  source_id: 42,
+  document_number: 'ORD-42',
+  user_id: 9,
+};
+
+type Row = Record<string, any>;
+
+/** Servicio con el motor espiado (`createAutoEntry`) para leer las líneas. */
+function buildSpied(opts: {
+  creditSalePosted?: boolean;
+  realInvoice?: boolean;
+  codes?: Record<string, string>;
+} = {}) {
+  const codes = opts.codes ?? CODES;
+  const mapping = {
+    resolveForPosting: jest.fn(async (_o: number, key: string) =>
+      codes[key] ? { account_code: codes[key], origin: 'default' } : null,
+    ),
+  };
+  const invoicesFindFirst = jest.fn(async () => (opts.realInvoice ? { id: 77 } : null));
+  const entriesFindFirst = jest.fn(async () => (opts.creditSalePosted ? { id: 5 } : null));
+  const unscoped = {
+    invoices: { findFirst: invoicesFindFirst },
+    accounting_entries: { findFirst: entriesFindFirst },
+    stores: { findUnique: jest.fn(async () => ({ timezone: 'America/Bogota' })) },
+  };
+  const prisma = {
+    withoutScope: () => unscoped,
+    store_payment_methods: {
+      findUnique: jest.fn(async () => ({ system_payment_method: { name: 'cash' } })),
+    },
+  };
+  const failures = { recordFailure: jest.fn(), recordSkip: jest.fn() };
+  const service = new AutoEntryService(
+    prisma as any,
+    mapping as any,
+    { resolveAccountingEntityForFiscal: jest.fn() } as any,
+    {
+      isAreaEnabled: jest.fn().mockResolvedValue(true),
+      isSubflowEnabled: jest.fn().mockResolvedValue(true),
+    } as any,
+    failures as any,
+  );
+  const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
+  return { service, create, failures, mapping, invoicesFindFirst, entriesFindFirst };
+}
+
+const argOf = (create: jest.SpyInstance, call = 0) => create.mock.calls[call][0] as Row;
+const linesOf = (create: jest.SpyInstance, call = 0) =>
+  (argOf(create, call).lines as Row[]).filter(Boolean);
+
+describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Cartera (u3-21)', () => {
+  describe('cuentas por llave', () => {
+    it('efectivo: DR caja (payment.received.cash) / CR cartera con el cliente como tercero', async () => {
+      const { service, create, mapping } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered(baseEvent);
+
+      const arg = argOf(create);
+      expect(arg).toEqual(
+        expect.objectContaining({
+          source_type: 'ar_payment',
+          source_id: 900,
+          organization_id: ORG,
+          store_id: STORE,
+          description: 'Pago de cartera (CxC) - Doc ORD-42 #50',
+          user_id: 9,
+        }),
+      );
+      expect(linesOf(create)).toEqual([
+        expect.objectContaining({ account_code: '110505', debit_amount: 300000, credit_amount: 0 }),
+        expect.objectContaining({
+          account_code: '130505',
+          debit_amount: 0,
+          credit_amount: 300000,
+          third_party: { id: 21, type: 'customer' },
+          mapping: { key: 'payment.received.accounts_receivable', origin: 'default' },
+        }),
+      ]);
+      // Solo el motor resuelve cuentas, y por llave.
+      expect(mapping.resolveForPosting.mock.calls.map((c) => c[1]).sort()).toEqual([
+        'payment.received.accounts_receivable',
+        'payment.received.cash',
+      ]);
+      expect(mapping.resolveForPosting).toHaveBeenCalledWith(ORG, 'payment.received.cash', STORE);
+    });
+
+    it('transferencia: DR la cuenta de banco del medio de pago (payment.received.bank)', async () => {
+      const { service, create, failures } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'bank_transfer' });
+
+      expect(linesOf(create)[0]).toEqual(
+        expect.objectContaining({ account_code: '111005', debit_amount: 300000 }),
+      );
+      expect(failures.recordSkip).not.toHaveBeenCalled();
+    });
+
+    it('sin medio de pago: DR caja, como el resto del motor', async () => {
+      const { service, create } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered({ ...baseEvent, payment_method: null });
+
+      expect(linesOf(create)[0]).toEqual(
+        expect.objectContaining({ account_code: '110505', debit_amount: 300000 }),
+      );
+    });
+
+    it('cheque (opción de Cartera): Bancos sin aviso de medio no reconocido', async () => {
+      const { service, create, failures } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'check' });
+
+      expect(linesOf(create)[0]).toEqual(expect.objectContaining({ account_code: '111005' }));
+      expect(failures.recordSkip).not.toHaveBeenCalled();
+    });
+
+    it('medio desconocido: Bancos con el aviso del motor en la bandeja', async () => {
+      const { service, create, failures } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'trueque' });
+      await new Promise((r) => setImmediate(r));
+
+      expect(linesOf(create)[0]).toEqual(expect.objectContaining({ account_code: '111005' }));
+      expect(failures.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+          source_id: 900,
+          organization_id: ORG,
+        }),
+      );
+    });
+
+    it('fecha del asiento = día del abono en la zona horaria de la tienda', async () => {
+      const { service, create } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered(baseEvent);
+
+      expect(argOf(create).entry_date).toEqual(new Date(Date.UTC(2026, 11, 13)));
+    });
+
+    it('mismas cuentas que el abono POS de cuota de la misma venta (paridad para la anulación)', async () => {
+      const { service, create } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered(baseEvent);
+      await service.onInstallmentPaymentReceived({
+        credit_id: 42,
+        installment_id: 1,
+        payment_id: 901,
+        amount: 300000,
+        store_id: STORE,
+        organization_id: ORG,
+        store_payment_method_id: 1,
+        credit_number: 'ORD-42',
+        installment_number: 1,
+        customer_id: 21,
+        order_id: 42,
+      });
+
+      const shape = (call: number) =>
+        linesOf(create, call).map((l) => [l.account_code, l.debit_amount, l.credit_amount]);
+      expect(shape(0)).toEqual(shape(1));
+      expect(shape(0)).toEqual([
+        ['110505', 300000, 0],
+        ['130505', 0, 300000],
+      ]);
+    });
+  });
+
+  describe('solo se asienta si el origen de la CxC tiene su débito en contabilidad', () => {
+    it('venta a crédito con credit_sale.created posted: asienta', async () => {
+      const { service, create, entriesFindFirst } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered(baseEvent);
+
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(entriesFindFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organization_id: ORG,
+            source_type: 'credit_sale.created',
+            source_id: 42,
+            status: 'posted',
+          }),
+        }),
+      );
+    });
+
+    it('venta con factura vigente: asienta; la factura se busca con org y tienda explícitas', async () => {
+      const { service, create, invoicesFindFirst } = buildSpied({ realInvoice: true });
+
+      await service.onArPaymentRegistered({ ...baseEvent, source_type: 'order' });
+
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(invoicesFindFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            order_id: 42,
+            organization_id: ORG,
+            store_id: STORE,
+          }),
+        }),
+      );
+    });
+
+    it('venta a crédito sin credit_sale.created ni factura: sin asiento y fila SKIPPED_ORIGIN_UNPOSTED', async () => {
+      const { service, create, failures } = buildSpied();
+
+      const result = await service.onArPaymentRegistered(baseEvent);
+
+      expect(result).toBeNull();
+      expect(create).not.toHaveBeenCalled();
+      expect(failures.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          organization_id: ORG,
+          store_id: STORE,
+          source_type: 'ar_payment',
+          source_id: 900,
+          cause: 'SKIPPED_ORIGIN_UNPOSTED',
+        }),
+      );
+      expect(failures.recordFailure).not.toHaveBeenCalled();
+    });
+
+    it('CxC de apertura importada: asienta siempre, sin buscar la venta', async () => {
+      const { service, create, invoicesFindFirst, entriesFindFirst } = buildSpied();
+
+      await service.onArPaymentRegistered({
+        ...baseEvent,
+        source_type: 'import_opening_receivable',
+        source_id: 1234,
+      });
+
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(invoicesFindFirst).not.toHaveBeenCalled();
+      expect(entriesFindFirst).not.toHaveBeenCalled();
+    });
+
+    it.each(['manual', 'dispatch_route'])(
+      'origen «%s» sin débito comprobable: sin asiento y fila SKIPPED_ORIGIN_UNPOSTED',
+      async (source_type) => {
+        const { service, create, failures } = buildSpied({ creditSalePosted: true });
+
+        await service.onArPaymentRegistered({ ...baseEvent, source_type, source_id: 3 });
+
+        expect(create).not.toHaveBeenCalled();
+        expect(failures.recordSkip).toHaveBeenCalledWith(
+          expect.objectContaining({ cause: 'SKIPPED_ORIGIN_UNPOSTED', source_id: 900 }),
+        );
+      },
+    );
+
+    it('monto no positivo: sin asiento y fila SKIPPED_ZERO_AMOUNT', async () => {
+      const { service, create, failures } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered({ ...baseEvent, amount: 0 });
+
+      expect(create).not.toHaveBeenCalled();
+      expect(failures.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({ cause: 'SKIPPED_ZERO_AMOUNT', source_type: 'ar_payment' }),
+      );
+    });
+  });
+});
+
+/**
+ * Motor REAL (`createAutoEntry` → `postAutoEntry`) sobre una base falsa que
+ * aplica los filtros que construye el servicio.
+ */
+function buildEngine(opts: { closedPeriod?: boolean; codes?: Record<string, string> } = {}) {
+  const tables: Record<string, Row[]> = {
+    fiscal_periods: opts.closedPeriod
+      ? [
+          {
+            id: 1,
+            organization_id: ORG,
+            accounting_entity_id: null,
+            name: '2026-12',
+            status: 'closed',
+            start_date: new Date(Date.UTC(2026, 11, 1)),
+            end_date: new Date(Date.UTC(2026, 11, 31, 23, 59, 59)),
+          },
+        ]
+      : [],
+    accounting_entries: [],
+    accounting_entry_lines: [],
+    chart_of_accounts: [
+      { id: 1, organization_id: ORG, accounting_entity_id: null, code: '110505' },
+      { id: 2, organization_id: ORG, accounting_entity_id: null, code: '111005' },
+      { id: 3, organization_id: ORG, accounting_entity_id: null, code: '130505' },
+    ],
+    invoices: [],
+    stores: [{ id: STORE, timezone: 'America/Bogota' }],
+  };
+  let seq = 100;
+  const model = (name: string) => ({
+    findFirst: async ({ where }: Row = {}) =>
+      tables[name].filter((r) => matchesWhere(r, where))[0] ?? null,
+    findUnique: async ({ where }: Row = {}) =>
+      tables[name].filter((r) => matchesWhere(r, where))[0] ?? null,
+    findMany: async ({ where }: Row = {}) => tables[name].filter((r) => matchesWhere(r, where)),
+    create: async ({ data }: Row) => {
+      const row = { id: ++seq, ...data };
+      tables[name].push(row);
+      return { ...row };
+    },
+    createMany: async ({ data }: Row) => {
+      for (const d of data as Row[]) tables[name].push({ id: ++seq, ...d });
+      return { count: (data as Row[]).length };
+    },
+    updateMany: async () => ({ count: 0 }),
+  });
+  const client: Row = Object.fromEntries(Object.keys(tables).map((n) => [n, model(n)]));
+  client.withoutScope = () => client;
+  client.$transaction = async (cb: (tx: unknown) => Promise<unknown>) => cb(client);
+
+  const codes = opts.codes ?? CODES;
+  const mapping = {
+    resolveForPosting: jest.fn(async (_o: number, key: string) =>
+      codes[key] ? { account_code: codes[key], origin: 'default' } : null,
+    ),
+  };
+  const failures = { recordFailure: jest.fn(), recordSkip: jest.fn() };
+  const service = new AutoEntryService(
+    client as any,
+    mapping as any,
+    {
+      resolveAccountingEntityForFiscal: jest.fn(async () => ({
+        id: 35,
+        organization_id: ORG,
+        scope: 'STORE',
+        store_id: STORE,
+      })),
+    } as any,
+    { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
+    failures as any,
+  );
+  const source_documents = (service as any).source_documents;
+  jest.spyOn(source_documents, 'describeForWrite').mockResolvedValue({});
+  jest.spyOn(source_documents, 'thirdPartyIdentities').mockResolvedValue(new Map());
+  return { service, tables, failures };
+}
+
+const openingEvent = { ...baseEvent, source_type: 'import_opening_receivable', source_id: 1234 };
+
+describe('AutoEntryService.onArPaymentRegistered — motor real (u3-21)', () => {
+  it('crea un asiento «Pago» (auto_payment) con source ar_payment / ar_payments.id', async () => {
+    const { service, tables, failures } = buildEngine();
+
+    await service.onArPaymentRegistered(openingEvent);
+
+    expect(failures.recordFailure).not.toHaveBeenCalled();
+    expect(tables.accounting_entries).toHaveLength(1);
+    expect(tables.accounting_entries[0]).toEqual(
+      expect.objectContaining({
+        organization_id: ORG,
+        store_id: STORE,
+        accounting_entity_id: 35,
+        entry_type: 'auto_payment',
+        source_type: 'ar_payment',
+        source_id: 900,
+        entry_date: new Date(Date.UTC(2026, 11, 13)),
+      }),
+    );
+  });
+
+  it('reintentar el evento no duplica el asiento (idempotente por ar_payments.id)', async () => {
+    const { service, tables } = buildEngine();
+
+    const first = await service.onArPaymentRegistered(openingEvent);
+    const second = await service.onArPaymentRegistered(openingEvent);
+
+    expect(tables.accounting_entries).toHaveLength(1);
+    expect((second as Row).id).toBe((first as Row).id);
+  });
+
+  it('un segundo abono (otro ar_payments.id) es un segundo asiento', async () => {
+    const { service, tables } = buildEngine();
+
+    await service.onArPaymentRegistered(openingEvent);
+    await service.onArPaymentRegistered({ ...openingEvent, ar_payment_id: 901, amount: 700000 });
+
+    expect(tables.accounting_entries.map((e) => e.source_id)).toEqual([900, 901]);
+  });
+
+  it('periodo cerrado: rechaza, registra la falla y no crea asiento', async () => {
+    const { service, tables, failures } = buildEngine({ closedPeriod: true });
+
+    await expect(service.onArPaymentRegistered(openingEvent)).rejects.toThrow(/closed/);
+
+    expect(tables.accounting_entries).toHaveLength(0);
+    expect(failures.recordFailure).toHaveBeenCalledWith(
+      expect.objectContaining({ source_type: 'ar_payment', source_id: 900 }),
+      expect.any(Error),
+    );
+  });
+
+  it('llave de cartera sin cuenta imputable: sin asiento y falla SKIPPED_MISSING_MAPPING registrada', async () => {
+    const { 'payment.received.accounts_receivable': _drop, ...codes } = CODES;
+    const { service, tables, failures } = buildEngine({ codes });
+
+    const result = await service.onArPaymentRegistered(openingEvent);
+
+    expect(result).toBeNull();
+    expect(tables.accounting_entries).toHaveLength(0);
+    expect(failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source_type: 'ar_payment',
+        source_id: 900,
+        cause: 'SKIPPED_MISSING_MAPPING',
+      }),
+    );
+  });
+});

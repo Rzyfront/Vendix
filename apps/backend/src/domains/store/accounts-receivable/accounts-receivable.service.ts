@@ -404,6 +404,12 @@ export class AccountsReceivableService {
       return { payment, ar: updated_ar };
     });
 
+    // u3-21 (Q23 = B) — only a manual abono (no POS payment) gets its journal
+    // entry here; with `payment_id` its payment lane already posted it.
+    if (!dto.payment_id) {
+      this.emitArPaymentRegistered(ar, result.payment, user_id);
+    }
+
     // A manual abono (no POS payment) that settles a credit sale completes the
     // credit. With `payment_id` the POS lane (`registerCreditPayment`) owns the
     // event, so it is never emitted twice.
@@ -417,6 +423,51 @@ export class AccountsReceivableService {
     }
 
     return result;
+  }
+
+  /**
+   * `ar.payment_registered` after the commit (same pattern as
+   * `ap.payment_registered`). The accounting listener posts DR cash/bank /
+   * CR receivable. Never throws: the abono is already saved.
+   */
+  private emitArPaymentRegistered(
+    ar: {
+      id: number;
+      store_id: number;
+      organization_id: number;
+      customer_id: number;
+      source_type: string;
+      source_id: number | null;
+      document_number: string | null;
+    },
+    payment: {
+      id: number;
+      amount: Prisma.Decimal | number;
+      payment_method: string | null;
+      payment_date: Date;
+    },
+    user_id: number,
+  ): void {
+    try {
+      this.event_emitter.emit('ar.payment_registered', {
+        ar_id: ar.id,
+        ar_payment_id: payment.id,
+        organization_id: ar.organization_id,
+        store_id: ar.store_id,
+        customer_id: ar.customer_id,
+        amount: Number(payment.amount),
+        payment_method: payment.payment_method,
+        payment_date: payment.payment_date,
+        source_type: ar.source_type,
+        source_id: ar.source_id,
+        document_number: ar.document_number,
+        user_id,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `ar.payment_registered not emitted for AR #${ar.id} payment #${payment.id}: ${(error as Error).message}`,
+      );
+    }
   }
 
   /** `credit.completed` for a credit sale paid in full from Cuentas por Cobrar. Never throws. */

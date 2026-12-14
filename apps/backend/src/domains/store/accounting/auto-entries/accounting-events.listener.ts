@@ -2613,6 +2613,65 @@ export class AccountingEventsListener {
     }
   }
 
+  // ===== ACCOUNTS RECEIVABLE PAYMENTS (u3-21 · Q23 = B) =====
+
+  /**
+   * Abono registrado en Cartera (sin `payment_id`). Mismo flujo contable que
+   * el castigo de CxC y el pago de CxP (`ar_ap`); con el flujo apagado no hay
+   * asiento ni error. Un fallo nunca vuelve al usuario: el abono ya quedó
+   * guardado y `createAutoEntry` deja la fila en el informe de fallas.
+   */
+  @OnEvent('ar.payment_registered')
+  async handleArPaymentRegistered(event: {
+    ar_id: number;
+    ar_payment_id: number;
+    organization_id: number;
+    store_id: number;
+    customer_id: number;
+    amount: number;
+    payment_method?: string | null;
+    payment_date?: Date | string | null;
+    source_type: string;
+    source_id?: number | null;
+    document_number?: string | null;
+    user_id?: number;
+  }) {
+    try {
+      if (
+        !(await this.isFlowEnabled(
+          event.store_id,
+          'ar_ap',
+          event.organization_id,
+        ))
+      )
+        return;
+      const entry = await this.auto_entry_service.onArPaymentRegistered({
+        ar_id: event.ar_id,
+        ar_payment_id: event.ar_payment_id,
+        organization_id: event.organization_id,
+        store_id: event.store_id,
+        customer_id: event.customer_id,
+        amount: Number(event.amount),
+        payment_method: event.payment_method,
+        payment_date: event.payment_date,
+        source_type: event.source_type,
+        source_id: event.source_id,
+        document_number: event.document_number,
+        user_id: event.user_id,
+      });
+      this.logger.log(
+        entry
+          ? `Auto-entry created for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}`
+          : `Auto-entry skipped for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}`,
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to create auto-entry for ar.payment_registered AR #${event.ar_id} payment #${event.ar_payment_id}: ${error.message}`,
+        error.stack,
+      );
+    }
+  }
+
   // ===== ACCOUNTS PAYABLE =====
 
   @OnEvent('ap.payment_registered')
