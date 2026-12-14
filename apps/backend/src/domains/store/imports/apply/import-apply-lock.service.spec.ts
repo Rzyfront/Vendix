@@ -10,7 +10,7 @@ import {
   importLockValue,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
-import { ImportApplyLockService, importApplyHeldKey } from './import-apply-lock.service';
+import { ImportApplyLockService, importApplyHeldKey, importApplyOrgLockKey } from './import-apply-lock.service';
 import { FakeRedis } from './import-apply.fakes-spec';
 
 /**
@@ -20,7 +20,8 @@ import { FakeRedis } from './import-apply.fakes-spec';
  * `BULK_JOB_ALREADY_ACTIVE`. Uses the REAL `BulkUploadJobLockService` and
  * `BulkUploadJobsService` over an in-memory Redis with the scripts' semantics;
  * `IMPORT_APPLY_REDIS_URL=redis://localhost:6379/15` runs the same cases on a
- * real Redis (the Lua scripts themselves).
+ * real Redis (the Lua scripts themselves). The «Backend Importador» CI job
+ * sets it with a Redis service, so CI always executes the real scripts.
  */
 
 const RUN = '11111111-1111-4111-8111-111111111111';
@@ -41,6 +42,7 @@ describe.each(backends)('ImportApplyLockService (%s)', (_name, make) => {
   const base = 900_000_000 + Math.floor(Math.random() * 1_000_000);
   const A = base + 1;
   const C = base + 3;
+  const ORG = base + 9;
   const used: string[] = [];
 
   beforeEach(() => {
@@ -58,6 +60,7 @@ describe.each(backends)('ImportApplyLockService (%s)', (_name, make) => {
         ]),
         importApplyHeldKey(RUN),
         importApplyHeldKey(OTHER_RUN),
+        importApplyOrgLockKey(ORG),
         ...used,
       ];
       await redis.del(...keys);
@@ -213,5 +216,40 @@ describe.each(backends)('ImportApplyLockService (%s)', (_name, make) => {
     ]);
     expect((await locks.acquireAll(RUN, keys)).acquired).toBe(true);
     for (const key of keys) expect(await redis.get(key)).toBe(importLockValue(RUN));
+  });
+  it('releaseRun suelta también las llaves registradas que el job encadenado ya no calcula', async () => {
+    const all = locks.keysFor([{ store_id: A, targets: ['products', 'customers'] }]);
+    await locks.acquireAll(RUN, all);
+    // The chained job only computes the keys of the tables still ahead.
+    const ahead = locks.keysFor([{ store_id: A, targets: ['products'] }]);
+    expect(await locks.renewAll(RUN, ahead)).toBe(0);
+    expect(await locks.releaseRun(RUN, ahead)).toBe(all.length);
+    for (const key of all) expect(await redis.get(key)).toBeNull();
+    expect(await locks.heldKeys(RUN)).toEqual([]);
+  });
+
+  it('releaseRun no toca la llave con el logId de un job viejo ni la de otro run', async () => {
+    await legacy.acquire(A, 'customers', 42);
+    const keys = locks.keysFor([{ store_id: A, targets: ['products'] }]);
+    await locks.acquireAll(RUN, keys);
+    await locks.acquireAll(OTHER_RUN, [importLegacyLockKey(C, 'products')]);
+    await locks.releaseRun(RUN, [...keys, bulkJobLockKey(A, 'customers'), importLegacyLockKey(C, 'products')]);
+    expect(await redis.get(bulkJobLockKey(A, 'customers'))).toBe('42');
+    expect(await redis.get(importLegacyLockKey(C, 'products'))).toBe(importLockValue(OTHER_RUN));
+  });
+
+  it('organización: la llave de organización (bodega central) va al final y bloquea a otro run de la misma organización', async () => {
+    const keys = locks.keysFor([{ store_id: A, targets: ['org_inventory_adjustments'] }], ORG);
+    expect(keys[keys.length - 1]).toBe(importApplyOrgLockKey(ORG));
+    expect((await locks.acquireAll(RUN, keys)).acquired).toBe(true);
+    const other = locks.keysFor([{ store_id: C, targets: ['org_inventory_adjustments'] }], ORG);
+    expect(await locks.acquireAll(OTHER_RUN, other)).toEqual({
+      acquired: false,
+      key: importApplyOrgLockKey(ORG),
+      holder: importLockValue(RUN),
+    });
+    expect(await redis.get(importApplyLockKey(C))).toBeNull();
+    expect(await locks.releaseAllForRun(RUN, { organization_id: ORG })).toBe(keys.length);
+    expect(await redis.get(importApplyOrgLockKey(ORG))).toBeNull();
   });
 });

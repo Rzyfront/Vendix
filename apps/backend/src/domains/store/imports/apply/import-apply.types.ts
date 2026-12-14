@@ -39,13 +39,19 @@ export const IMPORT_APPLY_QUEUE_CONCURRENCY = 4;
 export const IMPORT_APPLY_LOCK_DURATION_MS =
   IMPORT_LIMITS.tx.accountingTable.timeout + 60_000;
 
+/**
+ * Delay before a chained job (the same job, `moveToDelayed`) runs again: lets
+ * a deploy's new worker take it; the locks (TTL 70 min) cover the gap.
+ */
+export const IMPORT_APPLY_CHAIN_DELAY_MS = 1_000;
+
 /** Why a job of the load queue exists. */
 export type ImportApplyJobKind =
   /** «Importar»: `ready → queued`. */
   | 'confirm'
   /** «Continuar» of a `partial`, or an approved `needs_input(approval)`. */
   | 'continue'
-  /** Chained by the previous job at 55 min or on SIGTERM (run stays `applying`). */
+  /** The same job moved back to the queue at 55 min or on SIGTERM (run stays `applying`). */
   | 'chain';
 
 /** Data of a job of `import-apply`: the tenant snapshot plus the chain state. */

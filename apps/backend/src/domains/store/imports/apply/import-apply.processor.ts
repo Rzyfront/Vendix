@@ -6,6 +6,7 @@ import { IMPORT_APPLY_QUEUE } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { ImportApplyRunner } from './import-apply.runner';
 import {
+  IMPORT_APPLY_CHAIN_DELAY_MS,
   IMPORT_APPLY_LOCK_DURATION_MS,
   IMPORT_APPLY_QUEUE_CONCURRENCY,
   type ImportApplyJobData,
@@ -23,6 +24,11 @@ import {
  * - One load or undo per store: the store lock of C5, not the concurrency.
  * - `queued` (a lock is taken): `moveToDelayed` every 30 s with the attempt
  *   counted in the job data, cap `queuedMaxAttempts` (the runner decides).
+ * - `chained` (55 min or SIGTERM, §3.2): the SAME job goes back to the queue
+ *   with `moveToDelayed` (kind `chain`), keeping `apply_job_id` and the
+ *   locks. It uses the worker's own connection, which `Worker.close()` keeps
+ *   open until the active job settles, so a deploy never loses the chain
+ *   (a separate `Queue.add` could hit a queue Nest already closed).
  * `VENDIX_PROCESS_ROLE=api` leaves this worker dormant (main.ts).
  */
 @Processor(IMPORT_APPLY_QUEUE, {
@@ -58,6 +64,12 @@ export class ImportApplyProcessor extends WorkerHost {
     if (outcome === 'queued') {
       await job.updateData({ ...data, queued_attempts: (data.queued_attempts ?? 0) + 1 });
       await job.moveToDelayed(Date.now() + IMPORT_LIMITS.queuedRetryDelayMs, token);
+      throw new DelayedError();
+    }
+    if (outcome === 'chained') {
+      this.logger.log(`[ImportApply] run=${data.public_id} job=${job.id} → chained`);
+      await job.updateData({ ...data, kind: 'chain', queued_attempts: 0, enqueued_at: new Date().toISOString() });
+      await job.moveToDelayed(Date.now() + IMPORT_APPLY_CHAIN_DELAY_MS, token);
       throw new DelayedError();
     }
     this.logger.log(`[ImportApply] run=${data.public_id} job=${job.id} → ${outcome}`);

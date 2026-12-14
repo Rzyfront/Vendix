@@ -376,6 +376,26 @@ export class ImportApplyRepository {
       ? Prisma.sql`("run_id", "entity", "entity_id") WHERE "action" IN ('created', 'updated')`
       : Prisma.sql`("run_id", "entity", "entity_id", "action")`;
     const normalized = [item.normalized_row];
+    // A `price_set` on an entity that already has its created/updated item
+    // in this run merges into it (§4.2 rule 4): no second item.
+    if (item.action === 'price_set' && item.entity_id !== null) {
+      const merged = await importScopedQueryRaw<{ id: bigint }[]>(
+        tx,
+        importScopedSql`UPDATE "import_run_items" AS i SET
+            "after" = COALESCE(${jsonb(item.after)}, i."after"),
+            "after_hash" = COALESCE(${item.after_hash}::text, i."after_hash"),
+            "normalized_row" = CASE
+              WHEN COALESCE(i."normalized_row", '[]'::jsonb) @> ${jsonb(normalized)}
+                THEN i."normalized_row"
+              ELSE COALESCE(i."normalized_row", '[]'::jsonb) || ${jsonb(normalized)}
+            END
+          WHERE i."run_id" = ${run.id} AND i."entity" = ${item.entity}
+            AND i."entity_id" = ${item.entity_id}::int AND i."action" IN ('created', 'updated')
+            AND ${tenantSql(scope, 'i')}
+          RETURNING i."id"`,
+      );
+      if (merged[0]) return BigInt(merged[0].id);
+    }
     // INSERT … SELECT with explicit casts: the EXISTS on the run in its store
     // is the tenant predicate, so an item never lands on another store's run.
     const selectList = Prisma.sql`${run.id}::int, ${run.store_id}::int,
@@ -580,21 +600,6 @@ export class ImportApplyRepository {
         RETURNING "id"`,
     );
     return touched.length > 0;
-  }
-
-  /** Hands the run to the chained job (compare-and-set on the owner). */
-  async handOver(
-    db: ImportApplyDb,
-    storeId: number,
-    runId: number,
-    fromJob: string,
-    toJob: string,
-  ): Promise<boolean> {
-    const moved = await db.import_runs.updateMany({
-      where: tenantWhere(store(storeId), { id: runId, status: 'applying', apply_job_id: fromJob }),
-      data: { apply_job_id: toJob },
-    });
-    return moved.count > 0;
   }
 
   /** Progress of the load (stage `apply`), keeping the analysis stages. */

@@ -1,8 +1,8 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
-import { BULK_JOB_TYPES } from '../../bulk-uploads/bulk-upload-job.types';
 import {
+  IMPORT_LEGACY_LOCK_TYPES,
   importApplyLockKey,
   importApplyLockKeys,
   importLegacyLockKey,
@@ -17,6 +17,17 @@ import { IMPORT_LIMITS } from '../contracts/import-decisions';
  */
 export const importApplyHeldKey = (publicId: string): string =>
   `import:apply:held:${publicId}`;
+
+/**
+ * Organization lock of an organization-scope run (u3-19; C5 point 4 and the
+ * «Locks» row of §5.3.2: «la central con clave de organización»). The
+ * central warehouse has no store (`store_id = null`), so it is guarded by
+ * this key: two organization runs of the same organization never write the
+ * central at once. No legacy job uses it (the legacy organization
+ * adjustments are synchronous and only the probe covers them, R-K3).
+ */
+export const importApplyOrgLockKey = (organizationId: number): string =>
+  `bulk-upload:active:org:${organizationId}:import`;
 
 /**
  * All or nothing (C5 point 2). KEYS = lock keys in the fixed order + the
@@ -90,7 +101,9 @@ export type ImportLockAcquireResult =
   | { acquired: false; key: string; holder: string };
 
 /** Every legacy type a run could ever hold (for `releaseAllForRun` hints). */
-const ALL_LEGACY_TYPES: readonly string[] = [...BULK_JOB_TYPES];
+const ALL_LEGACY_TYPES: readonly string[] = [
+  ...new Set(Object.values(IMPORT_LEGACY_LOCK_TYPES).flatMap((types) => [...(types ?? [])])),
+].sort();
 
 /**
  * Locks of the load and the undo (C5 in §2.2, the one source of the lock
@@ -116,9 +129,10 @@ export class ImportApplyLockService {
   /**
    * Lock keys of a run in the fixed order: stores ascending, and per store
    * the store lock followed by the legacy types its targets write
-   * (`IMPORT_LEGACY_LOCK_TYPES`, from u0-03).
+   * (`IMPORT_LEGACY_LOCK_TYPES`, from u0-03). An organization-scope run
+   * passes its `organization_id`: the organization key goes last.
    */
-  keysFor(plans: readonly ImportStoreLockPlan[]): string[] {
+  keysFor(plans: readonly ImportStoreLockPlan[], organizationId?: number): string[] {
     const byStore = new Map<number, Set<ImportTargetKey>>();
     for (const plan of plans) {
       if (!Number.isSafeInteger(plan.store_id) || plan.store_id <= 0) continue;
@@ -130,7 +144,15 @@ export class ImportApplyLockService {
     for (const storeId of [...byStore.keys()].sort((a, b) => a - b)) {
       keys.push(...importApplyLockKeys(storeId, [...(byStore.get(storeId) ?? [])]));
     }
+    if (organizationId !== undefined && Number.isSafeInteger(organizationId) && organizationId > 0) {
+      keys.push(importApplyOrgLockKey(organizationId));
+    }
     return keys;
+  }
+
+  /** Keys the run registered when it acquired them (`import:apply:held:<id>`). */
+  async heldKeys(publicId: string): Promise<string[]> {
+    return (await this.redis.smembers(importApplyHeldKey(publicId))) ?? [];
   }
 
   async acquireAll(
@@ -165,6 +187,18 @@ export class ImportApplyLockService {
     return Number(lost ?? 0);
   }
 
+  /**
+   * Exit of `applying` (C5 point 3): compare-and-delete of `keys` AND of
+   * every key the run registered. A chained job or a continuation computes
+   * its keys without the tables already applied, so their keys are only
+   * found through the registry; without it they would stay taken until the
+   * TTL (70 min) after the run ended.
+   */
+  async releaseRun(publicId: string, keys: readonly string[]): Promise<number> {
+    const all = new Set<string>([...keys, ...(await this.heldKeys(publicId))]);
+    return this.release(publicId, [...all]);
+  }
+
   /** Compare-and-delete of `keys`; returns how many were ours and got deleted. */
   async release(publicId: string, keys: readonly string[]): Promise<number> {
     if (keys.length === 0) return 0;
@@ -184,14 +218,21 @@ export class ImportApplyLockService {
    * with `import:<public_id>`: a key held by a legacy job's `logId` or by
    * another run is never touched. The reconciler of u2-07 calls it in the
    * same pass that leaves a run `partial` (interrupted). `store_ids` adds the
-   * keys of those stores in case the registry expired.
+   * keys of those stores in case the registry expired; `organization_id`,
+   * the organization key of an organization-scope run.
    */
   async releaseAllForRun(
     publicId: string,
-    options: { store_ids?: readonly number[] } = {},
+    options: { store_ids?: readonly number[]; organization_id?: number } = {},
   ): Promise<number> {
-    const held = await this.redis.smembers(importApplyHeldKey(publicId));
-    const keys = new Set<string>(held ?? []);
+    const keys = new Set<string>(await this.heldKeys(publicId));
+    if (
+      options.organization_id !== undefined &&
+      Number.isSafeInteger(options.organization_id) &&
+      options.organization_id > 0
+    ) {
+      keys.add(importApplyOrgLockKey(options.organization_id));
+    }
     for (const storeId of options.store_ids ?? []) {
       if (!Number.isSafeInteger(storeId) || storeId <= 0) continue;
       keys.add(importApplyLockKey(storeId));

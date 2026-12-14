@@ -12,12 +12,10 @@ import {
 import {
   ImportApplyClock,
   ImportApplyPermissionsReader,
-  ImportApplyQueuePort,
   ImportApplySignals,
   ImportApplyTransactions,
 } from './import-apply.ports';
 import type { ImportApplyDb } from './import-apply.repository';
-import type { ImportApplyJobData } from './import-apply.types';
 
 interface Entry {
   value: string | Set<string>;
@@ -175,13 +173,6 @@ export class SavepointTransactions extends ImportApplyTransactions {
       await this.tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${sp}`);
       throw error;
     }
-  }
-}
-
-export class RecordingQueue extends ImportApplyQueuePort {
-  readonly jobs: { data: ImportApplyJobData; jobId: string }[] = [];
-  async enqueue(data: ImportApplyJobData, jobId: string): Promise<void> {
-    this.jobs.push({ data, jobId });
   }
 }
 

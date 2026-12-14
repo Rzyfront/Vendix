@@ -24,7 +24,7 @@ import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
 import { ImportApprovalRequiredError } from '../adapters/inventory-adjustments.import-target';
-import { ImportApplyLockService } from './import-apply-lock.service';
+import { ImportApplyLockService, importApplyOrgLockKey } from './import-apply-lock.service';
 import { ImportApplyRepository } from './import-apply.repository';
 import { ImportApplyRunner } from './import-apply.runner';
 import {
@@ -32,7 +32,6 @@ import {
   FakeRedis,
   FixedPermissions,
   ManualSignals,
-  RecordingQueue,
   SavepointTransactions,
 } from './import-apply.fakes-spec';
 import type {
@@ -71,7 +70,6 @@ interface Env {
   perms: FixedPermissions;
   signals: ManualSignals;
   clock: FakeClock;
-  queue: RecordingQueue;
   runner: ImportApplyRunner;
   order: string[];
 }
@@ -185,18 +183,16 @@ async function makeEnv(h: TwoStoreHarness, handlers: (env: Pick<Env, 'order'>) =
   const perms = new FixedPermissions('all');
   const signals = new ManualSignals();
   const clock = new FakeClock();
-  const queue = new RecordingQueue();
   const runner = new ImportApplyRunner(
     new ImportApplyRepository(),
     locks,
     registry,
     new SavepointTransactions(h.tx),
-    queue,
     perms,
     signals,
     clock,
   );
-  return { h, registry, redis, locks, legacy, perms, signals, clock, queue, runner, order };
+  return { h, registry, redis, locks, legacy, perms, signals, clock, runner, order };
 }
 
 interface TableSpec {
@@ -538,6 +534,12 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       let row = await runRow(h, run.id);
       expect(row).toMatchObject({ status: 'needs_input', needs_input_reason: 'approval' });
       expect(row.error_detail.approval).toMatchObject({ table_id: String(tables[1]), required: 3, approved: 1, pending: 2 });
+      // The rows held back by the approval (the page that threw).
+      const held = await h.tx.$queryRawUnsafe<{ id: string }[]>(
+        `SELECT id::text AS id FROM import_staging_rows WHERE table_id = $1 ORDER BY id`,
+        tables[1],
+      );
+      expect(row.error_detail.approval.row_ids).toEqual(held.map((r) => r.id));
       expect(await count(h, `spec_widgets WHERE sku LIKE 'A-%'`)).toBe(0);
       expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%'`)).toBe(2);
       await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products', 'inventory_adjustments'] }]));
@@ -551,6 +553,7 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
         run.id,
       );
       expect(await env.runner.execute({ ...job, kind: 'continue' }, 'import-apply-spec-r2')).toBe('completed');
+      // Only the table that waited retries with options.approval.
       expect(seen).toEqual([false, true]);
       expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%'`)).toBe(2);
       expect(await count(h, `spec_widgets WHERE sku LIKE 'A-%'`)).toBe(3);
@@ -592,19 +595,15 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
 
       expect(await env.runner.execute(job, JOB)).toBe('chained');
       let row = await runRow(h, run.id);
+      // Same job, same owner: the processor moves it back to the queue.
       expect(row.status).toBe('applying');
-      expect(env.queue.jobs).toHaveLength(1);
-      const next = env.queue.jobs[0];
-      expect(next.jobId).toMatch(/^import-apply-[0-9a-f-]{36}-c[0-9a-z]+$/);
-      expect(next.jobId.length).toBeLessThanOrEqual(64);
-      expect(next.data).toMatchObject({ kind: 'chain', run_id: run.id, queued_attempts: 0 });
-      expect(row.apply_job_id).toBe(next.jobId);
+      expect(row.apply_job_id).toBe(JOB);
       for (const key of keys) expect(await env.redis.get(key)).toBe(importLockValue(run.public_id));
       expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(200);
-      // A late redelivery of the first job never writes (entrance barrier).
-      expect(await env.runner.execute(job, JOB)).toBe('skipped');
+      // A stale job of the run never writes (entrance barrier).
+      expect(await env.runner.execute(job, 'import-apply-otro')).toBe('skipped');
 
-      expect(await env.runner.execute(next.data, next.jobId)).toBe('completed');
+      expect(await env.runner.execute({ ...job, kind: 'chain' }, JOB)).toBe('completed');
       row = await runRow(h, run.id);
       expect(row.status).toBe('completed');
       expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(250);
@@ -631,10 +630,9 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       expect((await runRow(h, run.id)).status).toBe('applying');
       expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(100);
 
-      // The new worker (no SIGTERM) takes the chained job.
+      // The new worker (no SIGTERM) takes the same job again.
       env.signals.shutdown = false;
-      const next = env.queue.jobs[0];
-      expect(await env.runner.execute(next.data, next.jobId)).toBe('completed');
+      expect(await env.runner.execute({ ...job, kind: 'chain' }, JOB)).toBe('completed');
       const row = await runRow(h, run.id);
       expect(row.status).toBe('completed');
       expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(230);
@@ -730,10 +728,13 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
         widgetHandler(e, 'org_inventory_adjustments', {
           affectedStoreIds: async () => [h.c.store_id, h.a.store_id],
           onPage: async () => {
-            const keys = envRef!.locks.keysFor([
-              { store_id: h.a.store_id, targets: ['org_inventory_adjustments'] },
-              { store_id: h.c.store_id, targets: ['org_inventory_adjustments'] },
-            ]);
+            const keys = envRef!.locks.keysFor(
+              [
+                { store_id: h.a.store_id, targets: ['org_inventory_adjustments'] },
+                { store_id: h.c.store_id, targets: ['org_inventory_adjustments'] },
+              ],
+              h.a.organization_id,
+            );
             held.push(await Promise.all(keys.map((k) => envRef!.redis.get(k))));
           },
         }),
@@ -753,9 +754,102 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       await env.legacy.release(h.c.store_id, 'inventory_adjustments', 77);
       expect(await env.runner.execute({ ...job, queued_attempts: 1 }, JOB)).toBe('completed');
       expect(held).toHaveLength(1);
-      expect(held[0]).toHaveLength(6);
+      // 3 keys per store + the organization key of the central warehouse.
+      expect(held[0]).toHaveLength(7);
       expect(held[0].every((v) => v === importLockValue(run.public_id))).toBe(true);
       expect(await env.redis.get(bulkJobLockKey(h.c.store_id, 'inventory_adjustments'))).toBeNull();
+      expect(await env.redis.get(importApplyOrgLockKey(h.a.organization_id))).toBeNull();
+    });
+  });
+
+  it('encadenado con dos tablas: conserva la llave de la tabla ya aplicada y al terminar no queda ninguna llave del run', async () => {
+    await withTwoStores(async (h) => {
+      let envRef: Env | null = null;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products'),
+        widgetHandler(e, 'customers', { onPage: () => envRef?.clock.advance(60 * 60_000) }),
+      ]);
+      envRef = env;
+      const { run, job } = await setupRun(h, h.a, [
+        { target: 'products', rows: skus('P', 2) },
+        { target: 'customers', rows: skus('C', 2) },
+      ]);
+      const customersKey = bulkJobLockKey(h.a.store_id, 'customers');
+      // customers loads first (§5.4); the chain happens before products.
+      expect(await env.runner.execute(job, JOB)).toBe('chained');
+      expect(await env.redis.get(customersKey)).toBe(importLockValue(run.public_id));
+
+      expect(await env.runner.execute({ ...job, kind: 'chain' }, JOB)).toBe('completed');
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(4);
+      await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products', 'customers'] }]));
+      expect(await env.locks.heldKeys(run.public_id)).toEqual([]);
+    });
+  });
+
+  it('un job que pierde el run a mitad de la carga deshace su página, no escribe más y no suelta los locks del nuevo dueño', async () => {
+    await withTwoStores(async (h) => {
+      let pages = 0;
+      let runId = 0;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products', {
+          onPage: async () => {
+            pages += 1;
+            // The reconciler left it partial and «Continuar» gave it to another job.
+            if (pages === 1) {
+              await h.tx.$executeRawUnsafe(`UPDATE import_runs SET apply_job_id = 'import-apply-spec-r9' WHERE id = $1`, runId);
+            }
+          },
+        }),
+      ]);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('W', 250) }]);
+      runId = run.id;
+      const keys = env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]);
+      expect(await env.runner.execute(job, JOB)).toBe('skipped');
+      expect(pages).toBe(1);
+      // The first page committed before the owner changed; the second never wrote.
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(100);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'W-%'`)).toBe(100);
+      const row = await runRow(h, run.id);
+      expect(row).toMatchObject({ status: 'applying', apply_job_id: 'import-apply-spec-r9' });
+      for (const key of keys) expect(await env.redis.get(key)).toBe(importLockValue(run.public_id));
+    });
+  });
+
+  it('price_set desde una tabla de otro destino se fusiona en el ítem created del producto con su after', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => {
+        const prices = widgetHandler(e, 'price_tier_overrides');
+        prices.applyPage = async (rows: ImportStagingRow[], ctx: ApplyCtx) => {
+          const out: ImportApplyRowResult[] = [];
+          for (const row of rows) {
+            const data = row.data as { sku: string; price?: string };
+            const [found] = await ctx.tx.$queryRawUnsafe<{ id: number }[]>(
+              `UPDATE spec_widgets SET price = $1::numeric WHERE sku = $2 AND store_id = $3 RETURNING id`,
+              data.price ?? '0',
+              data.sku,
+              ctx.snapshot.store_id,
+            );
+            out.push({ row_id: BigInt(row.id), status: 'updated', entity: 'products', entity_id: found.id, item_action: 'price_set' });
+          }
+          return out;
+        };
+        // Its own reader must not be used for a product's after.
+        prices.captureAfter = async () => {
+          throw new Error('captureAfter of the wrong target');
+        };
+        return [widgetHandler(e, 'products'), prices];
+      });
+      const { run, job } = await setupRun(h, h.a, [
+        { target: 'products', rows: [{ sku: 'X-1', price: '100' }] },
+        { target: 'price_tier_overrides', rows: [{ sku: 'X-1', price: '77', action: 'update' }] },
+      ]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const all = await items(h, run.id);
+      expect(all).toHaveLength(1);
+      expect(all[0]).toMatchObject({ action: 'created', entity: 'products' });
+      expect(all[0].after.price).toBe('77');
+      expect(all[0].after_hash).toBe(computeImportAfterHash(all[0].after, Object.keys(all[0].after)));
+      expect(all[0].normalized_row).toHaveLength(2);
     });
   });
 
