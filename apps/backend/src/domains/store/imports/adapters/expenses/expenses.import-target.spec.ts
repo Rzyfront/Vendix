@@ -21,6 +21,7 @@ import {
 import type { ApplyCtx, RevertCtx } from '../../contracts/import-target-handler.types';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { ImportRunViewService } from '../../staging/import-run-view.service';
 import {
   EXPENSE_REVERT_MESSAGES,
   EXPENSE_TRACKED_COLUMNS,
@@ -302,6 +303,55 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
       expenseDocumentHeaderOf({ document_header: [{ key: 'Proveedor', value: 'X' }], column_map: [] }),
     ).toBeNull();
     expect(expenseDocumentHeaderOf({ document_header: null, column_map: [] })).toBeNull();
+    // A report whose rows carry a date column nobody mapped stays a list (it asks for the column).
+    expect(
+      expenseDocumentHeaderOf({
+        document_header: readerHeader,
+        column_map: [{ column_index: 0, header: 'Fecha', field: null }, { column_index: 1, header: 'Valor', field: 'amount' }],
+      }),
+    ).toBeNull();
+    expect(
+      expenseDocumentHeaderOf({
+        document_header: readerHeader,
+        column_map: [{ column_index: 0, header: 'Descripción', field: 'description' }, { column_index: 1, header: 'Valor', field: 'amount' }],
+      }),
+    ).not.toBeNull();
+  });
+
+  it('«Cargar» (can_confirm of the preview) opens for a receipt: date and total come from «Datos del documento», not from a column', () => {
+    const target = new ExpensesImportTarget({} as never, {} as never, {} as never);
+    const view = new ImportRunViewService(
+      {} as never,
+      {} as never,
+      { get: (key: string) => (key === 'expenses' ? target : undefined) } as never,
+      {} as never,
+      {} as never,
+      {} as never,
+    );
+    const receiptLines = [
+      { column_index: 0, header: 'Descripción', field: 'description' },
+      { column_index: 1, header: 'Cant.', field: 'quantity' },
+      { column_index: 2, header: 'Valor', field: 'amount' },
+    ];
+    const table = (data: { document_header: unknown; column_map: unknown }) =>
+      ({ id: 7n, source_id: 1, table_key: 'ai-p1', target_key: 'expenses', status: 'ready', ...data }) as never;
+    const canConfirm = (t: never) =>
+      view.canConfirm(
+        { status: 'ready', context: {} } as never,
+        [t],
+        [{ id: 1, pages_failed_ai: null }] as never,
+        [],
+        new Map([['7', { total: 2, create: 2, update: 0, skip: 0, error: 0, warning: 0, excluded: 0 }]]),
+      );
+
+    const receipt = { document_header: readerHeader, column_map: receiptLines };
+    expect(target.headerCoveredFields(receipt)).toEqual(['expense_date', 'amount']);
+    expect(view.headerCovered(table(receipt))).toEqual(new Set(['expense_date', 'amount']));
+    expect(canConfirm(table(receipt))).toBe(true);
+    // Without a header the same lines are a list: the date column is still required.
+    const list = { document_header: null, column_map: receiptLines };
+    expect(target.headerCoveredFields(list)).toEqual([]);
+    expect(canConfirm(table(list))).toBe(false);
   });
 
   it('header + 2 lines → one expense: date d/m/a, total «$ 25.000», the lines as items, supplier as description', () => {
@@ -312,7 +362,15 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
       { id: 4, issues: [] },
     );
     expect(fold.head_row_id).toBe(11);
-    expect([...fold.issues.values()].flat()).toEqual([]);
+    expect(fold.issues.get(11)).toEqual([]);
+    // Revisar does not count two expenses: the other line says it folds.
+    expect(fold.issues.get(12)).toEqual([
+      expect.objectContaining({
+        code: 'document_line',
+        severity: 'warning',
+        message: 'Se carga como línea del gasto del documento (lo lleva la primera línea)',
+      }),
+    ]);
     expect(fold.dto).toEqual({
       amount: 25000,
       expense_date: '2026-12-05',
@@ -345,7 +403,7 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
     const fromLines = foldExpenseDocument({ date: '2026-12-05' }, [line(1, { description: 'A', amount: 10 }), line(2, { description: 'B', amount: 5 })], noCategory);
     expect(fromLines.dto).toMatchObject({ amount: 15 });
     expect(fromLines.issues.get(1)).toEqual([expect.objectContaining({ code: 'document_total_from_lines', severity: 'warning' })]);
-    expect(fromLines.issues.get(2)).toEqual([]);
+    expect(fromLines.issues.get(2)).toEqual([expect.objectContaining({ code: 'document_line', severity: 'warning' })]);
     const mismatch = foldExpenseDocument({ date: '2026-12-05', total: '20' }, [line(1, { description: 'A', amount: 10 })], noCategory);
     expect(mismatch.dto).toMatchObject({ amount: 20 });
     expect(mismatch.issues.get(1)).toEqual([expect.objectContaining({ code: 'lines_total_mismatch', severity: 'warning' })]);
@@ -608,6 +666,7 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
       })) as number;
       const { name } = (await h.tx.expense_categories.findFirstOrThrow({ where: { id: categoryId } }));
 
+      await h.tx.$executeRawUnsafe('SAVEPOINT spec_page');
       const { results, ids, after } = await load(w, [
         {
           expense_date: '2026-12-01',
@@ -638,6 +697,13 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
       expect(after[ids[0]]).toMatchObject({ state: 'pending', amount: '100000', category_id: categoryId });
       // No approval request: the store does not govern expenses.
       expect(await count(h, Prisma.sql`SELECT count(*) AS n FROM workflow_approval_gates WHERE store_id = ${w.store.store_id}`)).toBe(0);
+
+      // The trigger lives in the page transaction: a page that rolls back takes it away.
+      await h.tx.$executeRawUnsafe('ROLLBACK TO SAVEPOINT spec_page');
+      expect(await expenseOf(h, ids[0])).toBeNull();
+      expect(
+        await count(h, Prisma.sql`SELECT count(*) AS n FROM workflow_outbox WHERE store_id = ${w.store.store_id} AND kind = 'business_event'`),
+      ).toBe(0);
     });
   });
 
@@ -729,9 +795,10 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
       );
       const scope = { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' as const };
       const validations = await w.as(() => w.target.validateRows(rows, scope));
+      // The second line warns that it folds into the first (Revisar counts one expense).
       expect(validations.map((v) => [v.status, v.action])).toEqual([
         ['valid', 'create'],
-        ['valid', 'create'],
+        ['warning', 'create'],
       ]);
       await persistValidations(w, validations);
 
@@ -759,7 +826,10 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
     });
   });
 
-  it('a receipt without a date: every line in error with the hint; once assigned in «Datos del documento», it loads', async () => {
+  // The staging step (`PATCH …/header` → `revalidateTable`, which calls
+  // `validateRows` and persists the result) is pinned in
+  // import-staging.service.spec.ts; here the adapter side of that step.
+  it('a receipt without a date: every line in error with the hint; revalidated with the date assigned in «Datos del documento», it loads', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);
       const detected = [{ key: 'Total', value: '12000', row_ref: '1:p1:f1' }];

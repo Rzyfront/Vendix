@@ -54,8 +54,11 @@ import { contextStoreId } from '../import-adapter.helpers';
  *   and total from the header (what the person assigned in «Datos del
  *   documento» wins over what was detected), each row one `expense_items`
  *   line. The first loadable row carries the expense; the other rows are
- *   folded into it (`skipped`). Any line in error keeps the whole document
- *   out of the load.
+ *   folded into it (`skipped`, with a warning in Revisar). Any line in error
+ *   keeps the whole document out of the load. A table with an unmapped date
+ *   column stays a list. In document mode `headerCoveredFields` tells the
+ *   preview that date and total come from the header, so «Cargar» does not
+ *   ask for a date column (the fold enforces them on every line).
  * - Writes through the SAME writer as the expenses screen,
  *   `ExpensesService.create(dto, { tx })` (C1, D4): the expense, its items
  *   and the `expense.created` trigger go into the runner's page transaction
@@ -506,10 +509,28 @@ function mapsField(columnMap: unknown, field: string): boolean {
   return Array.isArray(columnMap) && columnMap.some((entry) => asRecord(entry).field === field);
 }
 
+/** Header keys that name the expense date (its synonyms and label). */
+const DATE_COLUMN_KEYS: ReadonlySet<string> = new Set(
+  EXPENSE_IMPORT_FIELDS.filter((f) => f.key === 'expense_date').flatMap((f) => [f.label, ...f.synonyms].map(headerKey)),
+);
+
+/** An unmapped column whose header names a date (the rows carry their own). */
+function hasUnmappedDateColumn(columnMap: unknown): boolean {
+  return (
+    Array.isArray(columnMap) &&
+    columnMap.some((entry) => {
+      const column = asRecord(entry);
+      const header = text(column.header);
+      return !column.field && header !== null && DATE_COLUMN_KEYS.has(headerKey(header));
+    })
+  );
+}
+
 /**
  * Document mode (see the file header): a header with a date or a total and
- * no column mapped to the date. A list whose rows carry their own date (a
- * PDF report with a «Fecha:» line on top) stays one expense per row.
+ * no column mapped to the date nor left unmapped with a date header. A list
+ * whose rows carry their own date (a PDF report with a «Fecha:» line on top)
+ * stays one expense per row, and asks for its date column.
  */
 export function expenseDocumentHeaderOf(table: {
   document_header: unknown;
@@ -518,8 +539,16 @@ export function expenseDocumentHeaderOf(table: {
   const header = readExpenseDocumentHeader(table.document_header);
   if (!header || (!header.date && !header.total)) return null;
   if (mapsField(table.column_map, 'expense_date')) return null;
+  if (hasUnmappedDateColumn(table.column_map)) return null;
   return header;
 }
+
+/**
+ * Required fields a document supplies (handler hook of the preview): in
+ * document mode the date and the total come from «Datos del documento»
+ * (or the total from the lines) and the fold enforces them on every line.
+ */
+export const EXPENSE_DOCUMENT_COVERED_FIELDS: readonly string[] = ['expense_date', 'amount'];
 
 /** Outcome of folding one document (header + lines) into one expense. */
 export interface ExpenseDocumentFold {
@@ -627,6 +656,16 @@ export function foldExpenseDocument(
     }
   }
   if (headRowId !== null) issues.get(headRowId)!.push(...headWarnings);
+  // Revisar must not count N expenses: the other lines say they fold.
+  for (const row of lineRows) {
+    if (row.id === headRowId) continue;
+    const own = issues.get(row.id)!;
+    if (!own.some((i) => i.severity === 'error')) {
+      own.push(
+        issue(undefined, 'document_line', 'Se carga como línea del gasto del documento (lo lleva la primera línea)', 'warning'),
+      );
+    }
+  }
 
   const loadable = linesOk && documentErrors.length === 0 && expenseDate !== null && total !== null;
   if (!loadable) return { head_row_id: headRowId, issues, dto: null };
@@ -690,6 +729,11 @@ export class ExpensesImportTarget implements ImportTargetHandler {
   /** D13 / SP30: born `pending` and without entry, so not high impact. */
   impact(): 'low' {
     return 'low';
+  }
+
+  /** A receipt (document mode) takes its date and total from its header. */
+  headerCoveredFields(table: { document_header: unknown; column_map: unknown }): readonly string[] {
+    return expenseDocumentHeaderOf(table) ? EXPENSE_DOCUMENT_COVERED_FIELDS : [];
   }
 
   // ── Parsing and catalog ────────────────────────────────────────────────────
@@ -985,7 +1029,15 @@ export class ExpensesImportTarget implements ImportTargetHandler {
         await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
         return { id: toId(created.id) };
       } catch (error) {
-        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        try {
+          await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        } catch (rollbackError) {
+          // The transaction is gone: the writer's error is the one to report.
+          this.logger.error(
+            `expenses import: rollback to ${savepoint} failed: ${(rollbackError as Error)?.message ?? rollbackError}`,
+          );
+          throw error;
+        }
         const message = writerErrorMessage(error);
         if (message === null) throw error;
         return { message };
