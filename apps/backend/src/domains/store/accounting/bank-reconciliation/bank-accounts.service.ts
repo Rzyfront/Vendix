@@ -554,15 +554,25 @@ export class BankAccountsService {
     });
   }
 
-  async updateBalance(bank_account_id: number) {
+  /**
+   * Recalculates `current_balance` = opening + credits − debits. With `tx`
+   * (universal importer, u3-14) the sums and the update run inside that
+   * transaction, so they see its uncommitted rows; the account is still
+   * resolved with `findOne` (visibility of the request context).
+   */
+  async updateBalance(
+    bank_account_id: number,
+    tx?: Prisma.TransactionClient,
+  ) {
     const account = await this.findOne(bank_account_id);
+    const db = tx ?? this.prisma;
 
-    const credits = await this.prisma.bank_transactions.aggregate({
+    const credits = await db.bank_transactions.aggregate({
       where: { bank_account_id, type: 'credit' as any },
       _sum: { amount: true },
     });
 
-    const debits = await this.prisma.bank_transactions.aggregate({
+    const debits = await db.bank_transactions.aggregate({
       where: { bank_account_id, type: 'debit' as any },
       _sum: { amount: true },
     });
@@ -572,7 +582,7 @@ export class BankAccountsService {
     const opening = Number(account.opening_balance);
     const current_balance = opening + credit_total - debit_total;
 
-    await this.prisma.bank_accounts.update({
+    await db.bank_accounts.update({
       where: { id: bank_account_id },
       data: { current_balance },
     });
