@@ -10,7 +10,7 @@ import {
   viewChildren,
   afterNextRender,
 } from '@angular/core';
-import { resolveCustomerParamAction } from './utils/pos-customer-param.util';
+import { applyCustomerParam } from './utils/pos-customer-param.util';
 import { FormsModule } from '@angular/forms';
 import type {
   FirePreview,
@@ -4410,37 +4410,22 @@ export class PosComponent {
    * QUI-1219 · `?customer=<id>` (from the customer profile: «Crear pedido»,
    * «Crear cotización», «Crear reserva») starts the sale with that customer
    * selected. Ignored while editing an order or a quotation, which bring their
-   * own customer. The param is dropped afterwards so a reload never re-applies it.
+   * own customer. The cart is checked again when the customer arrives (the
+   * saved cart may be recovered meanwhile) and the param is always dropped.
    */
   private checkCustomerParam(): void {
     const params = this.route.snapshot.queryParamMap;
     const customerId = Number(params.get('customer'));
     if (!Number.isInteger(customerId) || customerId <= 0) return;
     if (params.has('editOrder') || params.has('editQuotation')) return;
-    const action = resolveCustomerParamAction(
-      this.cartService.getCurrentState(),
-      customerId,
-    );
-    if (action !== 'apply') {
-      if (action === 'blocked') {
-        this.toastService.warning(
-          'Hay una venta en curso; termínala o límpiala para atender a este cliente.',
-        );
-      }
-      this.clearCustomerParam();
-      return;
-    }
-    this.customerService
-      .fetchCustomerById(customerId)
-      .pipe(takeUntilDestroyed(this.destroyRef))
-      .subscribe((customer) => {
-        if (customer) {
-          this.onCustomerSelected(customer);
-        } else {
-          this.toastService.warning('No se encontró el cliente en esta tienda.');
-        }
-        this.clearCustomerParam();
-      });
+    applyCustomerParam<PosCustomer>(customerId, {
+      getCartState: () => this.cartService.getCurrentState(),
+      fetchCustomer: (id) =>
+        this.customerService.fetchCustomerById(id).pipe(takeUntilDestroyed(this.destroyRef)),
+      selectCustomer: (customer) => this.onCustomerSelected(customer),
+      warn: (message) => this.toastService.warning(message),
+      clearParam: () => this.clearCustomerParam(),
+    });
   }
 
   private clearCustomerParam(): void {
