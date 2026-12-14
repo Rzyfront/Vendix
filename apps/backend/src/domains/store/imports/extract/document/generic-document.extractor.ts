@@ -779,7 +779,7 @@ class ReadJob {
 
     const queue = this.plan();
     this.pagesToRead = queue.reduce((sum, w) => sum + (w.mode === 'free_text' ? 0 : w.pages.length), 0);
-    await this.reportProgress();
+    await this.reportProgress(queue[0]?.source.row.id);
 
     while (queue.length) {
       const item = queue.shift() as WorkItem;
@@ -1069,7 +1069,7 @@ class ReadJob {
     this.markPagesDone(item);
     await this.persist(source);
     await this.clearStaleFailure(source);
-    await this.reportProgress();
+    await this.reportProgress(source.row.id);
     return [];
   }
 
@@ -1656,7 +1656,7 @@ class ReadJob {
     // Nothing more of this source is asked.
     source.failedSource = true;
     await this.persist(source);
-    await this.reportProgress();
+    await this.reportProgress(source.row.id);
   }
 
   /** The item's pages leave `pages_pending` once their LAST part is saved. */
@@ -2151,7 +2151,13 @@ class ReadJob {
     }
   }
 
-  private async reportProgress(): Promise<void> {
+  /**
+   * The `reading` stage of the whole lane (pages read / to read of the run),
+   * with the source in progress (u2-09: `import.progress.source_id`). Per
+   * source «página N de M» comes from `import_sources.pages_done`, already
+   * persisted (`persist`) before each report.
+   */
+  private async reportProgress(sourceId?: number): Promise<void> {
     const reading: StageProgress = {
       stage: 'reading',
       phase: 'analysis',
@@ -2159,6 +2165,7 @@ class ReadJob {
       unit: 'pages',
       done: this.pagesRead,
       total: this.pagesToRead,
+      ...(sourceId !== undefined && { source_id: sourceId }),
       message: 'Leyendo con IA',
     };
     const others = this.progress.filter((p) => p.stage !== 'reading');

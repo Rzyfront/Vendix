@@ -374,6 +374,35 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.source(11).pages_done).toBe(4);
     });
 
+    it('u2-09: cada reporte de la etapa reading lleva el source_id de la fuente en curso y las páginas leídas del run', async () => {
+      const h = setup(
+        [
+          { id: 11, format: 'pdf', pending: [1, 2] },
+          { id: 12, format: 'pdf', pending: [1, 2] },
+        ],
+        ok(),
+      );
+      const reports: { source_id?: number; done: number; total: number }[] = [];
+      await h.reader.read({
+        ...h.ctx(),
+        report: async (progress) => {
+          const reading = progress.find((p) => p.stage === 'reading');
+          if (reading) {
+            reports.push({ source_id: reading.source_id, done: reading.done, total: reading.total });
+          }
+          return true;
+        },
+      });
+
+      expect(reports).toEqual([
+        { source_id: 11, done: 0, total: 4 },
+        { source_id: 11, done: 2, total: 4 },
+        { source_id: 12, done: 4, total: 4 },
+      ]);
+      // «Página N de M» por fuente (§14, u5-02) sale de la fuente, escrita antes de cada reporte.
+      expect([h.source(11).pages_done, h.source(12).pages_done]).toEqual([2, 2]);
+    });
+
     it('dos tablas en una misma página: cada fila tiene su propio row_ref (y group_key), también al leerse por partes', async () => {
       const twoTables = (): GenericExtractResult => ({
         document_kind: 'invoice',
