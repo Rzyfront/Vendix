@@ -337,17 +337,34 @@ describe('PosVariantSelectorComponent — rediseño QUI-1211', () => {
     const fixture = await render([variant(1, ['M'], 8), variant(2, ['L'], 8)]);
     document.body.appendChild(fixture.nativeElement);
     const dialog = el(fixture).querySelector<HTMLElement>('[role="dialog"]')!;
-    const anchors = el(fixture).querySelectorAll<HTMLElement>('.cdk-focus-trap-anchor');
-    expect(anchors.length).toBe(2);
+    const close = dialog.querySelector<HTMLElement>('[data-testid="variant-selector-close"]')!;
+    const last = optionByText(fixture, 'L');
+    const press = (shiftKey: boolean): KeyboardEvent => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'Tab',
+        shiftKey,
+        bubbles: true,
+        cancelable: true,
+      });
+      (document.activeElement ?? document.body).dispatchEvent(event);
+      return event;
+    };
 
-    // Shift+Tab desde la X cae en el ancla de inicio: vuelve al último elemento.
-    anchors[0].focus();
-    expect(document.activeElement).toBe(optionByText(fixture, 'L'));
-    // Tab desde el último cae en el ancla final: vuelve a la X.
-    anchors[1].focus();
-    expect(document.activeElement).toBe(
-      dialog.querySelector('[data-testid="variant-selector-close"]'),
-    );
+    // Shift+Tab desde la X (primer elemento): vuelve al último elemento.
+    close.focus();
+    expect(press(true).defaultPrevented).toBeTrue();
+    expect(document.activeElement).toBe(last);
+    // Tab desde el último: vuelve a la X.
+    expect(press(false).defaultPrevented).toBeTrue();
+    expect(document.activeElement).toBe(close);
+    // En medio del diálogo, Tab sigue su curso normal.
+    optionByText(fixture, 'M').focus();
+    expect(press(false).defaultPrevented).toBeFalse();
+    // Si el foco quedó fuera del diálogo, Tab lo regresa adentro.
+    document.body.focus();
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(press(false).defaultPrevented).toBeTrue();
+    expect(document.activeElement).toBe(close);
     fixture.nativeElement.remove();
   });
 

@@ -11,7 +11,6 @@ import {
   output,
   viewChild,
 } from '@angular/core';
-import { CdkTrapFocus } from '@angular/cdk/a11y';
 import { BadgeComponent, IconComponent } from '../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { Product, PosProductVariant } from '../../services/pos-product.service';
@@ -52,7 +51,6 @@ interface VariantView {
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [
-    CdkTrapFocus,
     BadgeComponent,
     IconComponent,
     CurrencyPipe,
@@ -60,6 +58,7 @@ interface VariantView {
   ],
   host: {
     '(document:keydown.escape)': 'onClose()',
+    '(document:keydown)': 'onTrapFocus($event)',
   },
   template: `
     <div
@@ -75,7 +74,7 @@ interface VariantView {
         role="dialog"
         aria-modal="true"
         aria-labelledby="pos-variant-selector-title"
-        cdkTrapFocus
+        #dialog
         data-testid="variant-selector-dialog"
         (click)="$event.stopPropagation()"
       >
@@ -249,11 +248,13 @@ export class PosVariantSelectorComponent {
 
   private readonly closeButton =
     viewChild<ElementRef<HTMLButtonElement>>('closeButton');
+  private readonly dialog = viewChild<ElementRef<HTMLElement>>('dialog');
+  private readonly document = inject(DOCUMENT);
 
   constructor() {
     // Remember who opened the dialog (product card, search box) so focus goes
     // back there instead of <body>: on <body>, Enter would open checkout (R7).
-    const document = inject(DOCUMENT);
+    const document = this.document;
     const opener = document.activeElement;
     inject(DestroyRef).onDestroy(() => {
       if (
@@ -266,6 +267,34 @@ export class PosVariantSelectorComponent {
     });
     // Keyboard users land on the dialog (Escape / Enter work without hunting).
     afterNextRender(() => this.closeButton()?.nativeElement.focus());
+  }
+
+  /**
+   * Keeps Tab / Shift+Tab inside the dialog (same approach as `app-modal`).
+   * Hand-rolled on purpose: `CdkTrapFocus` (`@angular/cdk/a11y`) pushed the
+   * production AOT build over the compiler worker heap limit (OOM in CI).
+   */
+  onTrapFocus(event: KeyboardEvent): void {
+    if (event.key !== 'Tab') return;
+    const dialog = this.dialog()?.nativeElement;
+    if (!dialog) return;
+    const focusables = Array.from(
+      dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ).filter((element) => element.getClientRects().length > 0);
+    if (focusables.length === 0) {
+      event.preventDefault();
+      return;
+    }
+    const first = focusables[0];
+    const last = focusables[focusables.length - 1];
+    const active = this.document.activeElement;
+    const inside = active instanceof HTMLElement && dialog.contains(active);
+    if (event.shiftKey ? active === first || !inside : active === last || !inside) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
   }
 
   readonly productImage = computed<string | null>(() => {
