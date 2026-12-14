@@ -4,6 +4,7 @@ import { randomUUID } from 'crypto';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { PlatformAlertService } from '../../../../../common/platform-alerts/platform-alert.service';
+import type { PlatformAlertSeverity } from '../../../../../common/platform-alerts/platform-alert.types';
 import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
 import type {
   AIMessage,
@@ -236,6 +237,8 @@ const FREE_TEXT_FORMAT_CLASSES: ReadonlySet<string> = new Set(['text', 'json']);
 /** Platform alert types (§7.2, §13.5). */
 export const IMPORT_AI_PROVIDER_DOWN_ALERT = 'import_ai_provider_down';
 export const IMPORT_AI_CONFIG_ERROR_ALERT = 'import_ai_config_error';
+/** Any other exception of a batch: the source fails, without a config alert. */
+export const IMPORT_AI_UNEXPECTED_ERROR_ALERT = 'import_ai_unexpected_error';
 
 /**
  * Provider refusal because no endpoint of the model honors
@@ -414,6 +417,8 @@ export type BatchFailureKind =
   | { kind: 'provider_error' }
   | { kind: 'rate_limited' }
   | { kind: 'config'; code: string }
+  /** Not a known AI failure (a bug, an infrastructure error inside the engine). */
+  | { kind: 'unexpected'; name: string }
   | { kind: 'pause'; reason: 'ai_quota' | 'subscription_state'; resets_at: string | null };
 
 export function classifyBatchFailure(error: unknown): BatchFailureKind {
@@ -438,8 +443,11 @@ export function classifyBatchFailure(error: unknown): BatchFailureKind {
   }
   if (code === 'AI_APP_004') return { kind: 'rate_limited' };
   if (code && CONFIG_ERROR_CODES.has(code)) return { kind: 'config', code };
-  // Default row: any other exception is a configuration failure of the source.
-  return { kind: 'config', code: code ?? 'unknown' };
+  // Default row: the source fails and the run goes on (§7.2, «excepción
+  // desconocida → fuente failed»), but it is not reported as a configuration
+  // error: only the error's class name goes to the alert (never its message).
+  const name = error instanceof Error ? error.constructor.name : typeof error;
+  return { kind: 'unexpected', name: code ? `${name}:${code}` : name };
 }
 
 // ─── Pause port (u4-05 binds the full pause: resume job, extension) ─────────
@@ -527,6 +535,12 @@ interface SourceState {
   hasSaved: boolean;
   /** The source failed as a whole (HEIC, configuration): nothing more is asked. */
   failedSource: boolean;
+  /**
+   * An earlier job left a retryable failure of this source in
+   * `error_detail.sources` (`ai_config_error`, `file_unreadable`): it is
+   * removed as soon as a batch of the source is saved.
+   */
+  staleFailure: boolean;
 }
 
 /** One unit of work: pages of a PDF, strips of a photo or a text chunk. */
@@ -853,6 +867,10 @@ class ReadJob {
         await this.failSource(item.source, 'ai_config_error', IMPORT_AI_CONFIG_ERROR_MESSAGE, true);
         return null;
       }
+      if (failure.kind === 'unexpected') {
+        await this.failSource(item.source, 'ai_config_error', IMPORT_AI_CONFIG_ERROR_MESSAGE, failure.name);
+        return null;
+      }
       throw error;
     }
   }
@@ -940,6 +958,13 @@ class ReadJob {
           await this.failSource(source, 'ai_config_error', IMPORT_AI_CONFIG_ERROR_MESSAGE, true);
           this.consecutiveProviderErrors = 0;
           return [];
+        case 'unexpected':
+          // Same outcome as a configuration error (the source stops, the run
+          // goes on), with its own non-critical alert.
+          entry.status = 'failed';
+          await this.failSource(source, 'ai_config_error', IMPORT_AI_CONFIG_ERROR_MESSAGE, failure.name);
+          this.consecutiveProviderErrors = 0;
+          return [];
         case 'rate_limited':
           if (!retriedRateLimit) {
             source.batches.splice(source.batches.indexOf(entry), 1);
@@ -1008,6 +1033,7 @@ class ReadJob {
     if (truncatedRows) (entry as BatchEntry).truncated = true;
     this.markPagesDone(item);
     await this.persist(source);
+    await this.clearStaleFailure(source);
     await this.reportProgress();
     return [];
   }
@@ -1015,7 +1041,7 @@ class ReadJob {
   // ─── Planning ─────────────────────────────────────────────────────────────
 
   private async loadSources(): Promise<void> {
-    const failedBefore = await this.finalSourceFailures();
+    const { final: failedBefore, retryable: retryableBefore } = await this.sourceFailuresBefore();
     const rows = (await this.d.prisma.import_sources.findMany({
       where: { run_id: this.runRow.id, storage_status: 'stored' },
       orderBy: { id: 'asc' },
@@ -1053,24 +1079,31 @@ class ReadJob {
         done: row.pages_done ?? 0,
         hasSaved: batches.some((b) => b.status === 'saved'),
         failedSource: false,
+        staleFailure: retryableBefore.has(row.id),
       });
     }
   }
 
-  /** Sources an earlier job failed for good (`error_detail.sources`). */
-  private async finalSourceFailures(): Promise<Set<number>> {
+  /**
+   * Source failures an earlier job left in `error_detail.sources`: `final`
+   * ones (HEIC, class not read) are not planned again; `retryable` ones are,
+   * and are cleared once the source reads well.
+   */
+  private async sourceFailuresBefore(): Promise<{ final: Set<number>; retryable: Set<number> }> {
     const row = (await this.d.prisma.import_runs.findFirst({
       where: { id: this.runRow.id },
       select: { error_detail: true },
     })) as { error_detail: unknown } | null;
-    const list = isRecord(row?.error_detail) && Array.isArray(row!.error_detail.sources)
+    const list = (isRecord(row?.error_detail) && Array.isArray(row!.error_detail.sources)
       ? (row!.error_detail.sources as unknown[])
-      : [];
-    return new Set(
-      list
-        .filter((s): s is Record<string, unknown> => isRecord(s) && FINAL_SOURCE_FAILURES.has(String(s.code)))
-        .map((s) => Number(s.source_id)),
-    );
+      : []
+    ).filter((s): s is Record<string, unknown> => isRecord(s));
+    const final = new Set<number>();
+    const retryable = new Set<number>();
+    for (const s of list) {
+      (FINAL_SOURCE_FAILURES.has(String(s.code)) ? final : retryable).add(Number(s.source_id));
+    }
+    return { final, retryable };
   }
 
   /** Pages of `source` the acceptance covers (mode `all` or its ranges). */
@@ -1133,18 +1166,17 @@ class ReadJob {
 
   private async prepare(item: WorkItem): Promise<PreparedReadPage[]> {
     const source = item.source;
-    // Free text too: the check refuses an unlinked app (`config_id` null),
-    // which would otherwise fall to the platform default provider (D14).
-    await this.assertVision();
-    if (item.mode === 'free_text') return [{ page: 1, images: [], text: item.text ?? '' }];
     const target = { ...this.tenant, source_id: source.row.id };
     if (source.kind === 'photo') {
+      // The photo is decoded first (no charge, no call): a HEIC the binary
+      // cannot read is `heic_unsupported` even when the app is misconfigured.
       let photo = this.photos.get(source.row.id);
       if (!photo) {
         const buffer = await this.download(source);
         photo = await this.unreadableOn(() => preparePhotoPage(buffer, this.d.s3, target));
         this.photos.set(source.row.id, photo);
       }
+      await this.assertVision();
       if (!item.strips) {
         item.strips = photo.images.map((_, i) => i);
         if (photo.images.length > 1) item.mode = 'strip';
@@ -1155,6 +1187,10 @@ class ReadJob {
       }
       return [{ page: 1, images: item.strips.map((i) => photo!.images[i]), text: '' }];
     }
+    // Free text too: the check refuses an unlinked app (`config_id` null),
+    // which would otherwise fall to the platform default provider (D14).
+    await this.assertVision();
+    if (item.mode === 'free_text') return [{ page: 1, images: [], text: item.text ?? '' }];
     let preparer = this.preparers.get(source.row.id);
     if (!preparer) {
       const buffer = await this.download(source);
@@ -1974,20 +2010,58 @@ class ReadJob {
     source: SourceState,
     code: SourceFailureCode,
     message: string,
-    alert: boolean,
+    alert: boolean | string,
   ): Promise<void> {
     source.failedSource = true;
+    source.staleFailure = false;
     await this.persist(source);
+    await this.updateSourceFailures((others) => [
+      ...others,
+      { source_id: source.row.id, code, message },
+    ], source.row.id);
+    if (alert === true) {
+      this.alertOnce(IMPORT_AI_CONFIG_ERROR_ALERT, 'Error de configuración de la IA del importador');
+    } else if (typeof alert === 'string') {
+      this.alertOnce(IMPORT_AI_UNEXPECTED_ERROR_ALERT, 'Error inesperado en la lectura con IA del importador', {
+        severity: 'warning',
+        error_name: alert,
+      });
+    } else if (code === 'file_unreadable') {
+      this.d.logger.warn(
+        JSON.stringify({ event: 'import_ai_source_unreadable', store_id: this.runRow.store_id, public_id: this.runRow.public_id }),
+      );
+    }
+  }
+
+  /**
+   * A later job read the source that an earlier one failed with a retryable
+   * code: its entry leaves `error_detail.sources`, so the view stops showing
+   * the source `failed` with «Escribir a mano».
+   */
+  private async clearStaleFailure(source: SourceState): Promise<void> {
+    if (!source.staleFailure) return;
+    source.staleFailure = false;
+    await this.updateSourceFailures((others) => others, source.row.id);
+  }
+
+  /**
+   * Rewrites `error_detail.sources` (CAS on the whole JSON): drops the entry
+   * of `sourceId` and lets `next` add what it needs.
+   */
+  private async updateSourceFailures(
+    next: (others: unknown[]) => unknown[],
+    sourceId: number,
+  ): Promise<void> {
     for (let attempt = 0; attempt < USAGE_CAS_TRIES; attempt++) {
       const row = (await this.d.prisma.import_runs.findFirst({
         where: { id: this.runRow.id },
         select: { error_detail: true },
       })) as { error_detail: unknown } | null;
-      if (!row) break;
+      if (!row) return;
       const detail = isRecord(row.error_detail) ? { ...row.error_detail } : {};
       const list = Array.isArray(detail.sources) ? [...(detail.sources as unknown[])] : [];
-      const others = list.filter((s) => !(isRecord(s) && s.source_id === source.row.id));
-      detail.sources = [...others, { source_id: source.row.id, code, message }];
+      const others = list.filter((s) => !(isRecord(s) && s.source_id === sourceId));
+      detail.sources = next(others);
       const updated = await this.d.prisma.import_runs.updateMany({
         where: {
           id: this.runRow.id,
@@ -1997,34 +2071,39 @@ class ReadJob {
         },
         data: { error_detail: json(detail) },
       });
-      if ((updated?.count ?? 0) > 0) break;
-    }
-    if (alert) {
-      this.alertOnce(IMPORT_AI_CONFIG_ERROR_ALERT, 'Error de configuración de la IA del importador');
-    } else if (code === 'file_unreadable') {
-      this.d.logger.warn(
-        JSON.stringify({ event: 'import_ai_source_unreadable', store_id: this.runRow.store_id, public_id: this.runRow.public_id }),
-      );
+      if ((updated?.count ?? 0) > 0) return;
     }
   }
 
   private readonly alerted = new Set<string>();
 
   /** Platform alert with `store_id` and `public_id` only (no page data). */
-  private alertOnce(errorType: string, title: string): void {
+  private alertOnce(
+    errorType: string,
+    title: string,
+    extra: { severity?: PlatformAlertSeverity; error_name?: string } = {},
+  ): void {
     if (this.alerted.has(errorType)) return;
     this.alerted.add(errorType);
     this.d.logger.warn(
-      JSON.stringify({ event: errorType, store_id: this.runRow.store_id, public_id: this.runRow.public_id }),
+      JSON.stringify({
+        event: errorType,
+        store_id: this.runRow.store_id,
+        public_id: this.runRow.public_id,
+        ...(extra.error_name ? { error_name: extra.error_name } : {}),
+      }),
     );
     try {
       this.d.alerts?.capture({
         source: 'job',
         process: `cola import-analyze-ai · ${IMPORT_DOCUMENT_EXTRACT_APP_KEY}`,
         errorType,
-        severity: 'critical',
+        severity: extra.severity ?? 'critical',
         title,
-        details: { public_id: this.runRow.public_id },
+        details: {
+          public_id: this.runRow.public_id,
+          ...(extra.error_name ? { error_name: extra.error_name } : {}),
+        },
         storeId: this.runRow.store_id,
         organizationId: this.runRow.organization_id,
         groupKey: [errorType, this.runRow.public_id].join('|'),

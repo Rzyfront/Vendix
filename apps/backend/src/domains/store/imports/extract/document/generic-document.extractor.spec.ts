@@ -26,6 +26,7 @@ import {
 import {
   GenericDocumentExtractor,
   IMPORT_AI_CONFIG_ERROR_ALERT,
+  IMPORT_AI_UNEXPECTED_ERROR_ALERT,
   IMPORT_AI_LOW_ROW_CONFIDENCE,
   IMPORT_AI_PROVIDER_DOWN_ALERT,
   IMPORT_AI_TRUNCATED_PAGE_REASON,
@@ -801,11 +802,36 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
           { id: 11, format: 'pdf', pending: [1, 2] },
           { id: 12, format: 'pdf', pending: [1, 2] },
         ],
-        [async () => { throw new Error('boom'); }, ok()],
+        [async () => { throw new TypeError('fetch failed: Juan Pérez'); }, ok()],
       );
       await h.reader.read(h.ctx());
       expect(h.run().error_detail.sources[0]).toMatchObject({ source_id: 11, code: 'ai_config_error' });
       expect(h.batches(12).map((b) => b.status)).toEqual(['saved']);
+      // Its own non-critical alert, never the configuration one, and only the
+      // error's class name (its message may carry page data).
+      expect(h.alerts.capture.mock.calls.map((c) => c[0].errorType)).toEqual([IMPORT_AI_UNEXPECTED_ERROR_ALERT]);
+      expect(h.alerts.capture.mock.calls[0][0]).toMatchObject({
+        severity: 'warning',
+        details: { public_id: PUBLIC_ID, error_name: 'TypeError' },
+      });
+      expect(JSON.stringify(h.alerts.capture.mock.calls)).not.toContain('Juan');
+    });
+
+    it('una fuente fallida por un error relanzable que luego se lee bien deja de verse failed', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok());
+      h.s3.downloadFile.mockRejectedValueOnce(new Error('S3 SlowDown'));
+      await h.reader.read(h.ctx());
+      expect(h.run().error_detail.sources).toEqual([
+        expect.objectContaining({ source_id: 11, code: 'file_unreadable' }),
+      ]);
+
+      // A later job (resume, new acceptance) reads it well.
+      await h.reader.read(h.ctx());
+      expect(h.batches(11).map((b) => b.status)).toEqual(['saved']);
+      expect(h.run().error_detail.sources).toEqual([]);
+      const preview = previewOf(h);
+      expect(preview.source(11).status).not.toBe('failed');
+      expect(preview.actions([11])).not.toContain('manual_entry');
     });
 
     it('límite de llamadas: un reintento a los 30 s y, si vuelve a fallar, failed rate_limited', async () => {
@@ -840,6 +866,19 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       await h.reader.read(h.ctx());
       expect(h.s3.downloadFile).not.toHaveBeenCalled();
       expect(h.calls).toHaveLength(0);
+    });
+
+    it('HEIC con la app sin modelo de visión: sigue siendo heic_unsupported, no un error de configuración', async () => {
+      const heic = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic'), Buffer.alloc(32)]);
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: heic }], ok());
+      h.aiEngine.assertVisionModelLinked.mockRejectedValue(new VendixHttpException(ErrorCodes.AI_VISION_001));
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(0);
+      expect(h.run().error_detail.sources).toEqual([
+        expect.objectContaining({ source_id: 31, code: 'heic_unsupported' }),
+      ]);
+      expect(h.alerts.capture).not.toHaveBeenCalled();
     });
 
     it('el original no se puede descargar: fuente failed con file_unreadable, sin alerta de configuración, y el run sigue', async () => {
@@ -1310,16 +1349,18 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
       try {
         const configs = [
-          { id: 4, provider: 'MiniMax', base_url: 'https://api.minimax.io/v1', settings: { supports_vision: true } },
-          { id: 5, provider: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', settings: {} },
-          { id: 6, provider: 'Gateway', base_url: 'https://openrouter.ai/api/v1', settings: { supports_vision: true } },
+          { id: 3, provider: 'OpenRouter', sdk_type: 'anthropic_compatible', base_url: 'https://openrouter.ai/api/v1', settings: { supports_vision: true } },
+          { id: 4, provider: 'MiniMax', sdk_type: 'openai_compatible', base_url: 'https://api.minimax.io/v1', settings: { supports_vision: true } },
+          { id: 5, provider: 'OpenRouter', sdk_type: 'openai_compatible', base_url: 'https://openrouter.ai/api/v1', settings: {} },
+          { id: 6, provider: 'Gateway', sdk_type: 'openai_compatible', base_url: 'https://openrouter.ai/api/v1', settings: { supports_vision: true } },
         ];
         await expect(linkImportDocumentExtractVisionConfig(client(null, configs))).resolves.toBe(6);
         expect(update).toHaveBeenCalledWith({ where: { key: 'import_document_extract' }, data: { config_id: 6 } });
 
         update.mockClear();
         await expect(linkImportDocumentExtractVisionConfig(client(9, configs))).resolves.toBeNull();
-        await expect(linkImportDocumentExtractVisionConfig(client(null, configs.slice(0, 2)))).resolves.toBeNull();
+        // anthropic_compatible drops provider.data_collection: never linked.
+        await expect(linkImportDocumentExtractVisionConfig(client(null, configs.slice(0, 3)))).resolves.toBeNull();
         expect(update).not.toHaveBeenCalled();
       } finally {
         log.mockRestore();
