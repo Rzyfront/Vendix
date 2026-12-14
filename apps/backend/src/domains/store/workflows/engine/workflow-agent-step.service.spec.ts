@@ -83,6 +83,9 @@ function setup(opts: {
       ),
     },
     withoutScope: () => ({ stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) } }),
+    store_settings: {
+      findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
+    },
   };
   const states = [...(opts.states ?? [{ status: 'active', replies_count: 0, silenced_until: null }])];
   const agentState: any = {
@@ -178,6 +181,20 @@ describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => 
     expect(input.messages[0].role).toBe('system');
     expect(input.messages[0].content).toContain(RULES);
     expect(input.messages[1]).toEqual({ role: 'user', content: '¿Tienen camisas talla M?' });
+  });
+
+  it("tells the AI the current date and time in the store's timezone, not UTC (review r2 H7)", async () => {
+    jest.useFakeTimers({ now: new Date('2026-12-14T15:05:00Z'), doNotFake: ['nextTick', 'setImmediate'] });
+    try {
+      const t = setup({});
+      await t.service.execute(row);
+      const system = t.ai.run.mock.calls[0][0].messages[0].content as string;
+      // 15:05 UTC is 10:05 in Bogotá (UTC-5), Monday 14 December 2026.
+      expect(system).toContain('Fecha y hora actual: lunes 14/12/2026 10:05 (America/Bogota)');
+      expect(system).not.toContain('2026-12-14T15:05');
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('never sends free text with the 24-hour window closed (the AI is not even called)', async () => {

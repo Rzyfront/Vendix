@@ -101,6 +101,26 @@ export interface AgentPromptContext {
 }
 
 /**
+ * «Fecha y hora actual» of the prompt in the store's timezone (review r2 H7):
+ * the AI answers «¿están abiertos ahora?» against the owner's schedule, so it
+ * reads the local weekday, date and 24-hour time, plus the zone.
+ */
+export function agentNowText(date: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('es-CO', {
+    timeZone,
+    weekday: 'long',
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
+  return `${get('weekday')} ${get('day')}/${get('month')}/${get('year')} ${get('hour')}:${get('minute')} (${timeZone})`;
+}
+
+/**
  * Instructions of the turn: the frame of every agent (security and the
  * WhatsApp style), then the owner's rules and resources word for word. No
  * goal or tone of our own (Rafael R2): those come from the rules.

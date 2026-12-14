@@ -8,6 +8,10 @@ import {
   findStage,
 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  resolveStoreTimezone,
+} from '../../../../common/utils/store-timezone.util';
 import { MessagingService } from '../../../../messaging/messaging.service';
 import {
   CRM_AI_ORIGIN_KEY,
@@ -41,6 +45,7 @@ import {
   HANDOFF_CAPABILITY,
   NO_CUSTOMER_ERROR,
   agentInstructions,
+  agentNowText,
   agentResolutionKey,
   awaitsReply,
   historyMessages,
@@ -234,7 +239,7 @@ export class WorkflowAgentStepService {
           storeName: store?.name ?? null,
           customerName,
           customerIdentified: !!chat.customer_id,
-          now: new Date().toISOString(),
+          now: agentNowText(new Date(), await this.storeTimezone(storeId)),
         }),
       },
       ...history,
@@ -410,6 +415,15 @@ export class WorkflowAgentStepService {
   }
 
   /** Customer messages newer than `afterId`, oldest first (same shape as the history). */
+  /** The store's timezone (column first); Bogotá when it can't be read. */
+  private async storeTimezone(storeId: number): Promise<string> {
+    try {
+      return await resolveStoreTimezone(this.prisma, storeId);
+    } catch {
+      return DEFAULT_STORE_TIMEZONE;
+    }
+  }
+
   private async newerInbound(storeId: number, conversationId: number, afterId: number): Promise<HistoryRow[]> {
     return (await this.prisma.crm_messages.findMany({
       where: { store_id: storeId, conversation_id: conversationId, direction: 'inbound', id: { gt: afterId } },
