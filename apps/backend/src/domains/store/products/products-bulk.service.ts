@@ -27,7 +27,7 @@ import {
   ProductState,
 } from './dto';
 import { generateSlug, slugLookupCandidates } from '@common/utils/slug.util';
-import { toTitleCase } from '@common/utils/format.util';
+import { resolveBrand, resolveCategory } from './utils/catalog-refs';
 import { Prisma } from '@prisma/client';
 import { parseMoneyCell } from '@common/money-kernel';
 import { buildReportBuffer } from '@common/reports/report-builder';
@@ -4469,64 +4469,18 @@ export class ProductsBulkService {
     name: string,
     storeId: number,
   ): Promise<number> {
-    const normalizedName = name.trim().toLowerCase();
-    if (!normalizedName) return 0;
-
-    const existing = await this.prisma.brands.findFirst({
-      where: {
-        store_id: storeId,
-        name: { equals: normalizedName, mode: 'insensitive' },
-      },
-    });
-
-    if (existing) return existing.id;
-
-    const titleCaseName = toTitleCase(name.trim());
-    const created = await this.prisma.brands.create({
-      data: {
-        store_id: storeId,
-        name: titleCaseName,
-        slug: generateSlug(titleCaseName),
-        description: 'Creada automáticamente por carga masiva',
-        state: 'active',
-      },
-    });
-    return created.id;
+    // Shared with the universal importer (`utils/catalog-refs.ts`, H21).
+    return (await resolveBrand(this.prisma, storeId, name))?.id ?? 0;
   }
 
   private async findOrCreateCategory(
     name: string,
     storeId: number,
   ): Promise<number> {
-    // Normalize: trim + lowercase for slug/search
-    const normalizedName = name.trim().toLowerCase();
-    if (!normalizedName) return 0;
-
-    const slug = generateSlug(normalizedName);
-
-    // Category is unique by store_id + slug. Older imports saved accented
-    // names without their letters ("lcteos"): match those too (S23).
-    const existing = await this.prisma.categories.findFirst({
-      where: {
-        store_id: storeId,
-        slug: { in: slugLookupCandidates(normalizedName) },
-      },
-    });
-
-    if (existing) return existing.id;
-
-    // Create category with Title Case
-    const titleCaseName = toTitleCase(name.trim());
-    const created = await this.prisma.categories.create({
-      data: {
-        name: titleCaseName,
-        slug: slug,
-        store_id: storeId,
-        description: 'Creada automáticamente por carga masiva',
-        state: 'active',
-      },
-    });
-    return created.id;
+    // Category is unique by store_id + slug; older imports saved accented
+    // names without their letters ("lcteos") and match too (S23). Shared
+    // with the universal importer (`utils/catalog-refs.ts`, H21).
+    return (await resolveCategory(this.prisma, storeId, name))?.id ?? 0;
   }
 
   // --- Validaciones y Helpers ---
