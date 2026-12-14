@@ -232,14 +232,14 @@ export function buildEmailBaseTemplates(brand: EmailBrand = {}): readonly EmailB
     },
     {
       id: 'invoice',
-      name: 'Factura de compra',
+      name: 'Comprobante de compra',
       description: 'Comprobante de la compra con número, fecha, productos, forma de pago, saldo y total.',
       icon: 'receipt',
-      subject: 'Tu factura de la orden {{order.number}}',
+      subject: 'Tu comprobante de la orden {{order.number}}',
       mjml: document(`
       <mj-section background-color="#ffffff" padding="16px 0">
         <mj-column>
-          <mj-text font-size="22px" line-height="30px" font-weight="bold" color="#111827" padding="8px 24px">Factura de tu compra</mj-text>
+          <mj-text font-size="22px" line-height="30px" font-weight="bold" color="#111827" padding="8px 24px">Comprobante de tu compra</mj-text>
           ${text('Hola {{customer.full_name|cliente}}, este es el comprobante de tu compra en {{store.name}}.')}
           <mj-divider border-width="1px" border-color="#e5e7eb" padding="8px 24px"></mj-divider>
           <mj-text font-size="14px" line-height="24px" color="#333333" padding="8px 24px"><strong>Orden:</strong> {{order.number}}<br><strong>Fecha:</strong> {{order.date}}<br><strong>Cliente:</strong> {{customer.full_name}} · {{customer.document_number}}<br><strong>Productos ({{order.items_count}}):</strong> {{order.items_summary}}<br><strong>Forma de pago:</strong> {{order.payment_method}}<br><strong>Saldo pendiente:</strong> {{order.balance_due}}</mj-text>

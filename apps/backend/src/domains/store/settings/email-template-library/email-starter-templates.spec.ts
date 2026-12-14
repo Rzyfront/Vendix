@@ -85,7 +85,7 @@ describe('Cada plantilla de partida de correo: crear, editar, guardar, previsual
     );
   });
 
-  // QUI-1222 adds «Factura de compra» to the starting points.
+  // QUI-1222 adds «Comprobante de compra» (id `invoice`) to the starting points.
   it('the editor offers the seven starting points', () => {
     expect(EMAIL_BASE_TEMPLATES.map((t) => t.id)).toEqual([
       'blank',
