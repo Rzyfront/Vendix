@@ -273,15 +273,100 @@ describe('PosVariantSelectorComponent — rediseño QUI-1211', () => {
     ).toBeNull();
   });
 
-  it('lista en celular y grilla de tarjetas desde tablet', async () => {
+  it('lista en celular y grilla de tarjetas desde tablet (768 px, el corte de celular del POS)', async () => {
     const fixture = await render([variant(1, ['M'], 8)]);
     const container = el(fixture).querySelector<HTMLElement>(
       '[data-testid="variant-selector-options"]',
     )!;
 
     expect(container.classList).toContain('flex-col');
-    expect(container.classList).toContain('sm:grid');
-    expect(container.classList).toContain('sm:grid-cols-2');
+    expect(container.classList).toContain('md:grid');
+    expect(container.classList).toContain('md:grid-cols-2');
     expect(container.classList).toContain('lg:grid-cols-3');
+    expect(container.className).not.toContain('sm:');
+    expect(
+      el(fixture).querySelector('[data-testid="variant-selector-dialog"]')!.className,
+    ).toContain('md:max-w-2xl');
+  });
+
+  it('en celular las insignias van bajo el nombre y solo el precio queda fijo a la derecha', async () => {
+    allowNegativeStock.set(true);
+    const fixture = await render([variant(2, ['XL', 'Rojo'], 0)]);
+    const option = optionByText(fixture, 'XL / Rojo');
+    const info = option.querySelector<HTMLElement>('[data-testid="variant-option-info"]')!;
+    const price = option.querySelector<HTMLElement>('[data-testid="variant-option-price"]')!;
+
+    expect(info.classList).toContain('min-w-0');
+    expect(info.textContent).toContain('Agotado');
+    expect(info.textContent).toContain('Sobreventa');
+    expect(price.textContent).not.toContain('Agotado');
+    expect(price.textContent).toContain('$59500');
+  });
+
+  it('en oferta el precio va en color neutro, tachando el anterior, con la insignia «Oferta»', async () => {
+    const fixture = await render([
+      variant(1, ['M'], 8, {
+        is_on_sale: true,
+        sale_price: 40000,
+        final_price: 47600,
+        regular_final_price: 59500,
+      }),
+    ]);
+    const option = optionByText(fixture, 'M');
+    const price = option.querySelector<HTMLElement>('[data-testid="variant-option-price"]')!;
+
+    expect(option.querySelector('[data-testid="variant-option-badges"]')!.textContent)
+      .toContain('Oferta');
+    expect(price.querySelector('.line-through')!.textContent).toContain('$59500');
+    expect(price.querySelector('.text-error')).toBeNull();
+  });
+
+  it('cada variante se anuncia con su nombre, precio y stock, más la instrucción', async () => {
+    const fixture = await render([variant(1, ['M'], 8)]);
+    const option = optionByText(fixture, 'M');
+
+    expect(option.hasAttribute('aria-label')).toBeFalse();
+    expect(option.getAttribute('aria-describedby')).toBe('pos-variant-selector-hint');
+    expect(el(fixture).querySelector('#pos-variant-selector-hint')!.textContent)
+      .toContain('Toca una variante para agregarla al carrito');
+    expect(option.textContent).toContain('$59500');
+    expect(option.textContent).toContain('8 disp.');
+  });
+
+  it('el foco no se escapa del diálogo con Tab ni con Shift+Tab', async () => {
+    const fixture = await render([variant(1, ['M'], 8), variant(2, ['L'], 8)]);
+    document.body.appendChild(fixture.nativeElement);
+    const dialog = el(fixture).querySelector<HTMLElement>('[role="dialog"]')!;
+    const anchors = el(fixture).querySelectorAll<HTMLElement>('.cdk-focus-trap-anchor');
+    expect(anchors.length).toBe(2);
+
+    // Shift+Tab desde la X cae en el ancla de inicio: vuelve al último elemento.
+    anchors[0].focus();
+    expect(document.activeElement).toBe(optionByText(fixture, 'L'));
+    // Tab desde el último cae en el ancla final: vuelve a la X.
+    anchors[1].focus();
+    expect(document.activeElement).toBe(
+      dialog.querySelector('[data-testid="variant-selector-close"]'),
+    );
+    fixture.nativeElement.remove();
+  });
+
+  it('al cerrarse devuelve el foco a quien lo abrió (no al body)', async () => {
+    const opener = document.createElement('button');
+    opener.textContent = 'Camiseta';
+    document.body.appendChild(opener);
+    opener.focus();
+
+    const fixture = await render([variant(1, ['M'], 8)]);
+    document.body.appendChild(fixture.nativeElement);
+    fixture.nativeElement
+      .querySelector('[data-testid="variant-selector-close"]')
+      .focus();
+    expect(document.activeElement).not.toBe(opener);
+
+    fixture.destroy();
+
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
   });
 });
