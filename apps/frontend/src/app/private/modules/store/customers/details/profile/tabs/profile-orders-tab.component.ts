@@ -142,7 +142,11 @@ export class ProfileOrdersTabComponent {
     });
   }
 
+  /** Only the latest page request may write state (H15). */
+  private loadSeq = 0;
+
   load(): void {
+    const seq = ++this.loadSeq;
     this.loading.set(true);
     this.error.set(null);
     this.ordersService
@@ -150,12 +154,14 @@ export class ProfileOrdersTabComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          if (seq !== this.loadSeq) return;
           this.orders.set(res.data ?? []);
           this.total.set(res.pagination?.total ?? 0);
           this.totalPages.set(res.pagination?.totalPages ?? 0);
           this.loading.set(false);
         },
         error: () => {
+          if (seq !== this.loadSeq) return;
           this.orders.set([]);
           this.error.set('No se pudieron cargar los pedidos.');
           this.loading.set(false);

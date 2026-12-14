@@ -200,7 +200,11 @@ export class ProfileBookingsTabComponent {
     });
   }
 
+  /** Only the latest page request may write state (H15). */
+  private loadSeq = 0;
+
   load(): void {
+    const seq = ++this.loadSeq;
     const query: BookingQuery = {
       customer_id: this.customerId(),
       page: this.page(),
@@ -215,12 +219,14 @@ export class ProfileBookingsTabComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          if (seq !== this.loadSeq) return;
           this.bookings.set(res.data ?? []);
           this.total.set(res.meta?.total ?? 0);
           this.totalPages.set(res.meta?.totalPages ?? 0);
           this.loading.set(false);
         },
         error: () => {
+          if (seq !== this.loadSeq) return;
           this.bookings.set([]);
           this.error.set('No se pudieron cargar las reservas.');
           this.loading.set(false);

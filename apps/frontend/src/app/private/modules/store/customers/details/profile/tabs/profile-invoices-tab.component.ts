@@ -152,7 +152,11 @@ export class ProfileInvoicesTabComponent {
     });
   }
 
+  /** Only the latest page request may write state (H15). */
+  private loadSeq = 0;
+
   load(): void {
+    const seq = ++this.loadSeq;
     const query: CustomerInvoiceQuery = {
       customer_id: this.customerId(),
       page: this.page(),
@@ -165,12 +169,14 @@ export class ProfileInvoicesTabComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
+          if (seq !== this.loadSeq) return;
           this.invoices.set(res.data ?? []);
           this.total.set(res.meta?.total ?? 0);
           this.totalPages.set(res.meta?.totalPages ?? 0);
           this.loading.set(false);
         },
         error: () => {
+          if (seq !== this.loadSeq) return;
           this.invoices.set([]);
           this.error.set('No se pudieron cargar las facturas.');
           this.loading.set(false);

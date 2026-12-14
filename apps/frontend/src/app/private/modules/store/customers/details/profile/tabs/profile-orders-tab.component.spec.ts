@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of, throwError } from 'rxjs';
+import { of, throwError, Subject } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { OrdersService } from '../../../../orders/services/orders.service';
 import { ProfileOrdersTabComponent } from './profile-orders-tab.component';
@@ -58,5 +58,19 @@ describe('ProfileOrdersTabComponent', () => {
   it('shows the error state', async () => {
     await create(throwError(() => new Error('boom')));
     expect(fixture.nativeElement.textContent).toContain('No se pudieron cargar los pedidos.');
+  });
+
+  it('ignores a stale page response that arrives after a newer one (H15)', async () => {
+    await create(of({ data: [], pagination: { total: 0, page: 1, limit: 10, totalPages: 0 } }));
+    const component = fixture.componentInstance;
+    const older = new Subject<unknown>();
+    const newer = new Subject<unknown>();
+    getOrdersByCustomer.and.returnValues(older, newer);
+    component.onPageChange(2);
+    component.onPageChange(3);
+    newer.next({ data: [{ id: 2, order_number: "ORD-2" }], pagination: { total: 2, page: 3, limit: 10, totalPages: 3 } });
+    older.next({ data: [{ id: 1, order_number: "ORD-1" }], pagination: { total: 1, page: 2, limit: 10, totalPages: 3 } });
+    expect(component.orders().map((row: { id: number }) => row.id)).toEqual([2]);
+    expect(component.total()).toBe(2);
   });
 });

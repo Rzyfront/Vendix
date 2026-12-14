@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ReservationsService } from '../../../../reservations/services/reservations.service';
 import { CustomerHistoryService } from '../../../services/customer-history.service';
@@ -73,5 +73,19 @@ describe('ProfileBookingsTabComponent', () => {
     await create({ allowed: false });
     expect(getReservations).not.toHaveBeenCalled();
     expect(fixture.nativeElement.textContent).toContain('No tienes acceso a reservas.');
+  });
+
+  it('ignores a stale page response that arrives after a newer one (H15)', async () => {
+    await create({ allowed: true });
+    const component = fixture.componentInstance;
+    const older = new Subject<unknown>();
+    const newer = new Subject<unknown>();
+    getReservations.and.returnValues(older, newer);
+    component.onPageChange(2);
+    component.onPageChange(3);
+    newer.next({ data: [{ id: 2 }], meta: { total: 2, page: 3, limit: 10, totalPages: 3 } });
+    older.next({ data: [{ id: 1 }], meta: { total: 1, page: 2, limit: 10, totalPages: 3 } });
+    expect(component.bookings().map((row: { id: number }) => row.id)).toEqual([2]);
+    expect(component.total()).toBe(2);
   });
 });
