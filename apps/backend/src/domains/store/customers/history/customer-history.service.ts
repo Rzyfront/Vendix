@@ -87,6 +87,11 @@ export interface CrmTimelineOptions {
   limit: number;
   /** Seller/cashier: only messages and tasks assigned to them (DECISIONES §6). */
   viewer: { user_id: number; can_see_all: boolean };
+  /**
+   * QUI-1219 r5 H3: invoices only for whoever can read Facturación
+   * (`invoicing:read`), like the profile's Facturas tab. Absent = no invoices.
+   */
+  can_read_invoices?: boolean;
 }
 
 const TIMELINE_PERSON = { id: true, first_name: true, last_name: true } as const;
@@ -644,7 +649,7 @@ export class CustomerHistoryService {
             )
         : none,
       // QUI-1219: invoices of the customer, at their issue date (always set).
-      types.has('invoice')
+      types.has('invoice') && options.can_read_invoices
         ? this.prisma.invoices
             .findMany({
               where: {

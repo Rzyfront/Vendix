@@ -466,7 +466,20 @@ describe('CustomerCrmService', () => {
         can_see_all: false,
         can_see_all_tasks: false,
       },
+      can_read_invoices: false,
     });
+  });
+
+  it('r5 H3: invoices reach the timeline only with invoicing:read', async () => {
+    as('seller', {
+      permissions: ['store:customers:read', 'invoicing:read'],
+    });
+    const { service, history } = setup();
+    await service.timeline(CUSTOMER, { types: ['invoice'] });
+    expect(history.getCrmTimeline).toHaveBeenCalledWith(
+      CUSTOMER,
+      expect.objectContaining({ can_read_invoices: true }),
+    );
   });
 
   describe('QUI-1219 · indicadores del encabezado y actividades', () => {

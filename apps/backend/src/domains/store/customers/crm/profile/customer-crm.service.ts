@@ -43,6 +43,7 @@ const OPEN_RECEIVABLE_STATUSES = ['open', 'partial', 'overdue'];
 const UPCOMING_BOOKING_STATUSES = ['pending', 'confirmed'] as const;
 /** Permission to read the accounts receivable (the header balance needs it). */
 const RECEIVABLE_READ_PERMISSION = 'store:accounts_receivable:read';
+const INVOICING_READ_PERMISSION = 'invoicing:read';
 
 /** `YYYY-MM-DD` of `now` in `timeZone`, as a UTC midnight Date for `@db.Date`. */
 export function businessDay(now: Date, timeZone = DEFAULT_STORE_TIMEZONE): Date {
@@ -73,7 +74,7 @@ export class CustomerCrmService {
     const viewer = this.viewer();
     const membership = await this.membership(customerId);
     const now = new Date();
-    // H8: the balance needs the receivables permission (same bypass as the guard).
+    // H8: the balance needs the receivables permission (see `canRead`).
     const canReadBalance = this.canReadReceivables();
     // H12: «próxima reserva» starts at the business day in the store zone.
     const timezone = await resolveStoreTimezone(this.prisma, viewer.store_id);
@@ -339,6 +340,7 @@ export class CustomerCrmService {
       before: query.before ? new Date(query.before) : undefined,
       limit: query.limit ?? 20,
       viewer,
+      can_read_invoices: this.canRead(INVOICING_READ_PERMISSION),
     });
   }
 
@@ -436,11 +438,22 @@ export class CustomerCrmService {
   }
 
   private canReadReceivables(): boolean {
+    return this.canRead(RECEIVABLE_READ_PERMISSION);
+  }
+
+  /**
+   * Data of another module shown inside the profile (balance, invoices).
+   * Super admin: the same bypass as `PermissionsGuard`. Owner: the shortcut
+   * the whole customer CRM uses (the frontend's `isOwner()`), which the guard
+   * does not have; in practice the owner role holds these permissions anyway
+   * (r5 H14). Anyone else needs the module's read permission.
+   */
+  private canRead(permission: string): boolean {
     const context = RequestContextService.getContext();
     return (
       !!context?.is_super_admin ||
       !!context?.is_owner ||
-      !!context?.permissions?.includes(RECEIVABLE_READ_PERMISSION)
+      !!context?.permissions?.includes(permission)
     );
   }
 

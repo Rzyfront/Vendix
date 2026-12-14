@@ -216,7 +216,12 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
 
   it('the first page puts no created_at filter on any source', async () => {
     const { service, prisma } = setup();
-    await service.getCrmTimeline(CUSTOMER, { limit: 20, viewer: owner });
+    // Every source, invoices included (r5 H3: they need invoicing:read).
+    await service.getCrmTimeline(CUSTOMER, {
+      limit: 20,
+      viewer: owner,
+      can_read_invoices: true,
+    });
     for (const table of Object.values(prisma)) {
       const where = (table.findMany as jest.Mock).mock.calls[0][0].where;
       expect(where).not.toHaveProperty('created_at');
@@ -627,6 +632,7 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
         types: ['invoice'],
         limit: 20,
         viewer: owner,
+        can_read_invoices: true,
       });
       expect(result.data).toEqual([
         {
@@ -647,6 +653,7 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
         limit: 20,
         before: at('2026-10-21T00:00:00Z'),
         viewer: owner,
+        can_read_invoices: true,
       });
       expect(prisma.invoices.findMany).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -667,11 +674,23 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
         types: ['invoice'],
         limit: 20,
         viewer: owner,
+        can_read_invoices: true,
       });
       expect(result.data.map((item) => item.title)).toEqual([
         'Nota crédito NC-1',
         'Factura (borrador)',
       ]);
+    });
+
+    it('r5 H3: without invoicing:read no invoice is read, even when asked for', async () => {
+      const { service, prisma } = setup([], [], { invoices: [invoice] });
+      const result = await service.getCrmTimeline(CUSTOMER, {
+        types: ['invoice'],
+        limit: 20,
+        viewer: owner,
+      });
+      expect(result.data).toEqual([]);
+      expect(prisma.invoices.findMany).not.toHaveBeenCalled();
     });
   });
 });
