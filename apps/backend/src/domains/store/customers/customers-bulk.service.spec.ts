@@ -707,3 +707,111 @@ describe('CustomersBulkService — u0-06 characterization', () => {
     });
   });
 });
+
+describe('CustomersBulkService — QUI-1217 permisos de clientes que ya existen', () => {
+  const create = jest.fn();
+  const findByDocumentInOrganization = jest.fn();
+  const addCustomerLocation = jest.fn();
+  const recordCustomerConsent = jest.fn();
+  const findFirst = jest.fn();
+  let service: CustomersBulkService;
+
+  const conflict = (id: number) =>
+    new VendixHttpException(ErrorCodes.SYS_CONFLICT_001, 'dup', {
+      kind: 'document',
+      value: '1023456789',
+      type: 'CC',
+      existing_customer_id: id,
+    });
+
+  beforeEach(() => {
+    [create, findByDocumentInOrganization, addCustomerLocation, recordCustomerConsent, findFirst].forEach((m) =>
+      m.mockReset(),
+    );
+    findByDocumentInOrganization.mockResolvedValue(null);
+    addCustomerLocation.mockResolvedValue({ address: { id: 1 }, created: true });
+    recordCustomerConsent.mockResolvedValue(undefined);
+    findFirst.mockResolvedValue({ id: 900 });
+    service = new CustomersBulkService(
+      { store_users: { findFirst } } as any,
+      {
+        create,
+        findByDocumentInOrganization,
+        recordCustomerConsent,
+        resolveDuplicateStoreFilter: jest.fn().mockResolvedValue(null),
+      } as any,
+      { addCustomerLocation } as any,
+    );
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ store_id: 1, organization_id: 7 } as any);
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  const upload = (customers: any[]) => service.uploadCustomers({ customers } as any);
+
+  it('a row of an existing customer of the store with «No» records the opt-out instead of failing', async () => {
+    create.mockRejectedValueOnce(conflict(55));
+    const result = await upload([
+      { first_name: 'Ana', document_number: '1023456789', document_type: 'CC', row_number: 2, contact_consent: 'No' },
+    ]);
+    expect(findFirst).toHaveBeenCalledWith({ where: { store_id: 1, user_id: 55 }, select: { id: true } });
+    expect(recordCustomerConsent).toHaveBeenCalledWith(1, 55, { contact_consent: false }, 'import');
+    expect(result.results[0]).toMatchObject({
+      status: 'warning',
+      message: 'El cliente ya existía: se actualizaron sus permisos de contacto',
+      row_number: 2,
+    });
+    expect(result).toMatchObject({ failed: 0, successful: 1, warnings: 1 });
+  });
+
+  it('a customer of another store is never touched: the row keeps duplicate_document', async () => {
+    findFirst.mockResolvedValue(null);
+    create.mockRejectedValueOnce(conflict(55));
+    const result = await upload([
+      { first_name: 'Ana', document_number: '1023456789', document_type: 'CC', row_number: 2, contact_consent: 'No' },
+    ]);
+    expect(recordCustomerConsent).not.toHaveBeenCalled();
+    expect(result.failed).toBe(1);
+    expect(result.results[0].row_error?.code).toBe('duplicate_document');
+  });
+
+  it('a failure recording the permission keeps duplicate_document and does not stop the file', async () => {
+    recordCustomerConsent.mockRejectedValueOnce(new Error('db down'));
+    create.mockRejectedValueOnce(conflict(55)).mockImplementationOnce(async (_s, d) => ({ id: 101, ...d }));
+    const result = await upload([
+      { first_name: 'Ana', document_number: '1023456789', document_type: 'CC', row_number: 2, contact_consent: 'No' },
+      { first_name: 'Luis', document_number: '1023457', document_type: 'CC', row_number: 3 },
+    ]);
+    expect(result.results.map((r) => r.status)).toEqual(['error', 'success']);
+  });
+
+  it('an existing customer row with address applies its permissions and adds the location', async () => {
+    findByDocumentInOrganization.mockResolvedValue({ id: 55 });
+    const result = await upload([
+      {
+        first_name: 'Ana',
+        document_number: '1023456789',
+        document_type: 'CC',
+        row_number: 2,
+        address_line_1: 'Calle 10 # 20-30',
+        city: 'Medellín',
+        smart_ads_consent: 'Sí',
+      },
+    ]);
+    expect(recordCustomerConsent).toHaveBeenCalledWith(1, 55, { smart_ads_consent: true }, 'import');
+    expect(addCustomerLocation).toHaveBeenCalledWith(55, expect.anything());
+    expect(result.results[0].status).toBe('location_added');
+  });
+
+  it('without permission cells an existing customer row behaves as before', async () => {
+    create.mockRejectedValueOnce(conflict(55));
+    const result = await upload([
+      { first_name: 'Ana', document_number: '1023456789', document_type: 'CC', row_number: 2 },
+    ]);
+    expect(findFirst).not.toHaveBeenCalled();
+    expect(recordCustomerConsent).not.toHaveBeenCalled();
+    expect(result.results[0].row_error?.code).toBe('duplicate_document');
+  });
+});
