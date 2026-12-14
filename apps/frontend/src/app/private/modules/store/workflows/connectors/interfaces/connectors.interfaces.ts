@@ -13,7 +13,11 @@ export type ConnectorKey =
   | 'telegram'
   | 'google_sheets'
   | 'email_api'
-  | 'smtp';
+  | 'smtp'
+  // QUI-1225 (F6): second batch.
+  | 'alegra'
+  | 'envia'
+  | 'mercadopago';
 
 export type ConnectorState = 'connected' | 'not_connected' | 'available';
 
@@ -81,6 +85,8 @@ export interface ExternalConnectorTestBody {
   provider?: 'resend' | 'sendgrid';
   smtp_user?: string;
   smtp_port?: number;
+  /** Envía: production or sandbox. */
+  environment?: 'production' | 'sandbox';
 }
 
 export type ConnectorTestBody = WhatsappTestBody | ExternalConnectorTestBody;

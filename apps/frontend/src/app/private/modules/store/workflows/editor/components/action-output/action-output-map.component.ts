@@ -49,7 +49,26 @@ const PATH_OPTIONS: Partial<Record<WorkflowActionOutputKind, PathOption[]>> = {
     { value: 'status', label: 'Estado' },
     { value: 'paid', label: 'Pagado (sí/no)' },
     { value: 'amount', label: 'Valor' },
-    { value: 'transaction_id', label: 'Transacción de Wompi' },
+    { value: 'transaction_id', label: 'Transacción' },
+  ],
+  // QUI-1225 (F6, batch 2): Alegra, Envía.
+  external_record: [
+    { value: 'id', label: 'Id' },
+    { value: 'number', label: 'Número' },
+    { value: 'total', label: 'Total' },
+  ],
+  shipping_quote: [
+    { value: 'price', label: 'Precio' },
+    { value: 'carrier', label: 'Transportadora' },
+    { value: 'service', label: 'Servicio' },
+    { value: 'days', label: 'Días de entrega' },
+  ],
+  shipping_guide: [
+    { value: 'tracking_number', label: 'Número de guía' },
+    { value: 'tracking_url', label: 'Link de rastreo' },
+    { value: 'label_url', label: 'Etiqueta (PDF)' },
+    { value: 'price', label: 'Precio' },
+    { value: 'carrier', label: 'Transportadora' },
   ],
 };
 

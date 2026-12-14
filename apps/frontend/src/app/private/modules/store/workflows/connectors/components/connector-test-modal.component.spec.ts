@@ -103,4 +103,22 @@ describe('ConnectorTestModalComponent (external connectors)', () => {
     c.run();
     expect(api.test).toHaveBeenCalledWith('wompi', undefined);
   });
+
+  it('QUI-1225 F6 batch 2: Alegra and Mercado Pago test the API key; Envía also sends its environment', () => {
+    const alegra = open('alegra');
+    expect(alegra.runLabel()).toBe('Probar conexión');
+    expect(alegra.setupHint()).toContain('api.alegra.com');
+    alegra.run();
+    expect(api.test).toHaveBeenCalledWith('alegra', {});
+    const mp = open('mercadopago');
+    mp.credential.set('MP');
+    mp.run();
+    expect(api.test).toHaveBeenCalledWith('mercadopago', { credential: 'MP' });
+    const envia = open('envia');
+    envia.run();
+    expect(api.test).toHaveBeenCalledWith('envia', { environment: 'production' });
+    envia.enviaEnvironment.set('sandbox');
+    envia.run();
+    expect(api.test).toHaveBeenCalledWith('envia', { environment: 'sandbox' });
+  });
 });

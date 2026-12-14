@@ -61,6 +61,10 @@ describe('ActionMapEditorComponent', () => {
       'vendix.telegram.send_message',
       'vendix.google_sheets.append_row',
       'vendix.email_api.send',
+      // QUI-1225 (F6, batch 2).
+      'vendix.alegra.create_invoice',
+      'vendix.envia.create_guide',
+      'vendix.mercadopago.payment_link',
     ] as const) {
       const el = render(action, {});
       const picker = el.querySelector('[data-testid="stored-credential-picker"]');
