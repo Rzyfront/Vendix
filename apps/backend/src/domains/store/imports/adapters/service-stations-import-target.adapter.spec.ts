@@ -82,6 +82,8 @@ function setup() {
     booking_series: delegate(),
     service_allocations: delegate(),
     service_sessions: delegate(),
+    booking_reschedule_requests: delegate(),
+    service_providers: delegate(),
     import_staging_rows: delegate(),
     $transaction: jest.fn(),
     withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
@@ -216,6 +218,34 @@ describe('ServiceStationsImportTargetAdapter (service-stations/apply)', () => {
       status: 'blocked',
       message: 'Ya se usó en atenciones; no se archiva.',
     });
+  });
+
+  it('keeps a created station a reschedule request or a provider points at', async () => {
+    const { stations, prisma } = setup();
+    prisma.service_stations.findMany.mockResolvedValue([{ id: 7 }]);
+    prisma.booking_reschedule_requests.count.mockResolvedValue(1);
+    await expect(
+      stations.revert(item({ entity: 'service_stations' })),
+    ).resolves.toMatchObject({
+      status: 'blocked',
+      message: 'Ya se usó en solicitudes de reprogramación; no se archiva.',
+    });
+    expect(prisma.booking_reschedule_requests.count).toHaveBeenCalledWith({
+      where: { requested_station_id: 7 },
+    });
+
+    prisma.booking_reschedule_requests.count.mockResolvedValue(0);
+    prisma.service_providers.count.mockResolvedValue(1);
+    await expect(
+      stations.revert(item({ entity: 'service_stations' })),
+    ).resolves.toMatchObject({
+      status: 'blocked',
+      message: 'Ya se usó en profesionales; no se archiva.',
+    });
+    expect(prisma.service_providers.count).toHaveBeenCalledWith({
+      where: { default_station_id: 7 },
+    });
+    expect(prisma.service_stations.updateMany).not.toHaveBeenCalled();
   });
 
   it('registers on the registry as a v0 adapter with the station permission', () => {

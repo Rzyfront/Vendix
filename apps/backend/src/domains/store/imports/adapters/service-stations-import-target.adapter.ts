@@ -177,6 +177,18 @@ export const SERVICE_STATIONS_IMPORT_TARGET_CONFIG: BulkImportTargetAdapterConfi
         foreignKey: 'station_id',
         label: 'reservas recurrentes',
       },
+      // A reschedule request asking for the station, and a provider whose
+      // default station it is, would point at an inactive station.
+      {
+        model: 'booking_reschedule_requests',
+        foreignKey: 'requested_station_id',
+        label: 'solicitudes de reprogramación',
+      },
+      {
+        model: 'service_providers',
+        foreignKey: 'default_station_id',
+        label: 'profesionales',
+      },
     ],
   };
 
