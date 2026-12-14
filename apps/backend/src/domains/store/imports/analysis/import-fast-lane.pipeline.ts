@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, Optional } from '@nestjs/common';
 import type { Prisma } from '@prisma/client';
 import { DocumentPagesService } from '@common/ai-ingest/documents/document-pages.service';
 import { S3Service } from '@common/services/s3.service';
@@ -18,6 +18,7 @@ import {
   initialImportStageProgress,
   type ImportAnalysisStageKey,
 } from '../runs/import-run-state';
+import { ImportSplitStage, type ImportSplitOutcome } from '../split/import-split.rules';
 import type { ImportAiWork } from './ai-estimate.port';
 import {
   ImportAnalysisCancelledError,
@@ -100,6 +101,8 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
     private readonly s3: S3Service,
     private readonly pages: DocumentPagesService,
     private readonly plan: ImportPlanCapabilitiesService,
+    /** u2-10: «Dividir en 2» cuts when stage 5 closes (§12.1). */
+    @Optional() private readonly split?: ImportSplitStage,
   ) {
     super();
   }
@@ -160,24 +163,61 @@ export class ImportFastLanePipeline extends ImportAnalysisPipeline {
       await stage.skip('detecting');
     }
 
+    const rowLimit =
+      ctx.phase === 'initial'
+        ? importRunRowLimit(
+            outcomes.map(({ verification: v }) =>
+              v.row_count_estimate == null
+                ? null
+                : { rows: v.row_count_estimate, atLeast: v.row_count_lower_bound },
+            ),
+          )
+        : undefined;
+    // With «Dividir» asked, the cut waits for the AI reading (L) of the run
+    // and counts its rows (§12.1 point 5).
+    const aiPending = ctx.phase === 'initial' && outcomes.some((o) => o.ai_work !== null);
+    let split: ImportSplitOutcome = { kind: 'not_requested' };
     for (const key of ['classifying', 'relating', 'validating'] as const) {
       await stage.start(key, 0);
+      if (key === 'relating' && this.split) {
+        split = await this.split.closeStructure(ctx.run, {
+          ai_pending: aiPending,
+          estimated_rows: rowLimit?.rows ?? 0,
+        });
+      }
       await stage.done();
     }
 
-    if (ctx.phase === 'after_ai') {
-      return { status: 'ready', stage_progress: progress };
+    if (split.kind === 'row_limit') {
+      // Cut impossible: blocking `row_limit` card, original kept (§12.1 point 4).
+      return {
+        status: 'needs_input',
+        needs_input_reason: 'decisions',
+        stage_progress: progress,
+        error_detail: {
+          ...(problems.length ? { sources: problems } : {}),
+          row_limit: split.row_limit,
+        },
+      };
     }
-    const detail = problems.length ? { sources: problems } : undefined;
+    if (ctx.phase === 'after_ai') {
+      return {
+        status: 'ready',
+        stage_progress: progress,
+        ...(split.kind === 'split' && { error_detail: { row_limit: split.row_limit } }),
+      };
+    }
+    const detail =
+      split.kind === 'split'
+        ? { ...(problems.length ? { sources: problems } : {}), row_limit: split.row_limit }
+        : problems.length
+          ? { sources: problems }
+          : undefined;
 
-    const rowLimit = importRunRowLimit(
-      outcomes.map(({ verification: v }) =>
-        v.row_count_estimate == null
-          ? null
-          : { rows: v.row_count_estimate, atLeast: v.row_count_lower_bound },
-      ),
-    );
-    if (rowLimit) {
+    // «Dividir» asked and splittable: the cut ran (or waits for L) instead.
+    const splitHandles =
+      split.kind === 'split' || (split.kind === 'waiting_ai' && rowLimit?.can_split === null);
+    if (rowLimit && !splitHandles) {
       return {
         status: 'needs_input',
         needs_input_reason: 'decisions',

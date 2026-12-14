@@ -31,6 +31,9 @@ import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
+import { ImportSplitController } from './split/import-split.controller';
+import { ImportSplitStage } from './split/import-split.rules';
+import { ImportSplitService } from './split/import-split.service';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 import { ImportApplyLauncher } from './staging/import-apply-launcher';
@@ -100,7 +103,7 @@ import { ImportReportsService } from './reports/import-reports.service';
       { name: IMPORT_APPLY_QUEUE },
     ),
   ],
-  controllers: [ImportsController, ImportReportsController, ImportAiController],
+  controllers: [ImportsController, ImportReportsController, ImportAiController, ImportSplitController],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,
@@ -129,6 +132,8 @@ import { ImportReportsService } from './reports/import-reports.service';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ImportSplitService,
+    { provide: ImportSplitStage, useExisting: ImportSplitService },
   ],
   exports: [
     ImportTargetRegistry,

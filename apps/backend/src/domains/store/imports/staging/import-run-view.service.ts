@@ -36,6 +36,7 @@ import {
   type ImportRunActionId,
   type ImportRunCounters,
   type ImportRunFailureCode,
+  type ImportRunStatus,
   type ImportRunView,
   type ImportSourceErrorCode,
   type ImportSourceView,
@@ -49,6 +50,7 @@ import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
+import { IMPORT_SPLIT_PREVIOUS_DONE } from '../split/import-split.rules';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingTenant } from './import-staging.repository';
@@ -290,6 +292,7 @@ export class ImportRunViewService {
       );
     }
 
+    const split = run.split_group_id ? await this.splitOf(run) : undefined;
     return {
       public_id: run.public_id,
       number: run.number,
@@ -299,8 +302,9 @@ export class ImportRunViewService {
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
       available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null) : [],
       revision: run.revision,
-      // While an edit is still writing its staging the preview is not whole (§7.6).
-      can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
+      // While an edit is still writing its staging the preview is not whole (§7.6);
+      // part 2 of «Dividir» waits until part 1 ends (§12.1).
+      can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run) && !split?.blocked_by_part,
       missing_permissions: missingPermissions,
       close_reason: (run.close_reason as ImportRunView['close_reason']) ?? null,
       expires_at: expiresAt.toISOString(),
@@ -317,7 +321,7 @@ export class ImportRunViewService {
       can_continue_until: toIso(canContinueUntil),
       detail_level: run.undo_until && run.undo_until.getTime() < now ? 'summary' : 'full',
       context_hint: isImportTargetKey(ctx.module) ? ctx.module : null,
-      ...(run.split_group_id ? { split: await this.splitOf(run) } : {}),
+      ...(split ? { split } : {}),
       ai_plan_enabled: plan.ai_plan_enabled,
       ai_consent: ai
         ? ai.ai_consent
@@ -336,7 +340,7 @@ export class ImportRunViewService {
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
       decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
-      sources: sources.map((s) => this.sourceView(s, sourceFailuresOf(run.error_detail))),
+      sources: sources.map((s) => this.sourceView(s, sourceFailuresOf(run.error_detail), run.error_detail)),
       tables: tableViews,
       relations: await this.relations(run, tenant, tables, decisions),
     };
@@ -716,7 +720,13 @@ export class ImportRunViewService {
     return fields.length ? { fields } : null;
   }
 
-  private sourceView(s: StagingSourceRecord, failures: Map<number, ImportSourceErrorCode>): ImportSourceView {
+  private sourceView(
+    s: StagingSourceRecord,
+    failures: Map<number, ImportSourceErrorCode>,
+    errorDetail?: unknown,
+  ): ImportSourceView {
+    // u2-10 decides `can_split` when stage 5 closes (true: split; false: card).
+    const decided = record(record(errorDetail).row_limit).can_split;
     const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
       ? (s.format_class as ImportFormatClass)
       : ('sheet' as ImportFormatClass);
@@ -741,8 +751,12 @@ export class ImportRunViewService {
               rows,
               max: IMPORT_MAX_ROWS,
               split_max: IMPORT_SPLIT_MAX_ROWS,
-              can_split: rows > IMPORT_SPLIT_MAX_ROWS ? false : null,
-              ...(rows > IMPORT_SPLIT_MAX_ROWS ? { reason: 'over_split_max' } : {}),
+              can_split: rows > IMPORT_SPLIT_MAX_ROWS ? false : typeof decided === 'boolean' ? decided : null,
+              ...(rows > IMPORT_SPLIT_MAX_ROWS
+                ? { reason: 'over_split_max' }
+                : decided === false && typeof record(record(errorDetail).row_limit).reason === 'string'
+                  ? { reason: record(record(errorDetail).row_limit).reason as string }
+                  : {}),
             },
           }
         : {}),
@@ -810,11 +824,17 @@ export class ImportRunViewService {
       where: { split_group_id: run.split_group_id, id: { not: run.id } },
       select: { public_id: true, number: true, split_part: true, status: true },
     })) as { public_id: string; number: number; split_part: number | null; status: string }[];
+    const part = run.split_part === 2 ? 2 : 1;
+    const previous = part === 2 ? siblings.find((s) => s.split_part === 1) : undefined;
     return {
       group_id: run.split_group_id as string,
-      part: run.split_part === 2 ? 2 : 1,
+      part,
       total: 2,
       requested: true,
+      // «Carga primero la parte 1» (§12.1, the rule of `assertConfirmOrder`).
+      ...(previous && !IMPORT_SPLIT_PREVIOUS_DONE.includes(previous.status as ImportRunStatus)
+        ? { blocked_by_part: 1 as const }
+        : {}),
       siblings: siblings.map((s) => ({
         public_id: s.public_id,
         number: s.number,

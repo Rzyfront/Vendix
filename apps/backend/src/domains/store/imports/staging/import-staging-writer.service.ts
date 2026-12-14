@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import {
   IMPORT_LIMITS,
   IMPORT_MAX_ROWS,
+  IMPORT_SPLIT_MAX_ROWS,
   importStagingBudgetOutcome,
 } from '../contracts/import-decisions';
 import {
@@ -166,7 +167,15 @@ export class ImportStagingWriterService {
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
     const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
-    if (rows <= IMPORT_MAX_ROWS) {
+    // «Dividir» already asked (u2-10): the cut at stage 5 takes these rows.
+    const split = rows > IMPORT_MAX_ROWS && rows <= IMPORT_SPLIT_MAX_ROWS
+      ? ((await this.prisma.import_runs.findFirst({
+          where: { id: run.id },
+          select: { split_group_id: true, split_part: true },
+        })) as { split_group_id: string | null; split_part: number | null } | null)
+      : null;
+    const splitAsked = !!split?.split_group_id && split.split_part === 1;
+    if (rows <= IMPORT_MAX_ROWS || splitAsked) {
       // Back under the cap (split, reduced file): an old card no longer holds.
       await this.decisions.obsolete(run.id, null, 'row_limit');
       return false;

@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Optional,
   Param,
   Patch,
   Post,
@@ -52,6 +53,7 @@ import { ImportRunAccessService } from './staging/import-run-access.service';
 import { ImportRunLifecycleService } from './staging/import-run-lifecycle.service';
 import { ImportRunViewService } from './staging/import-run-view.service';
 import { ImportStagingService } from './staging/import-staging.service';
+import { ImportSplitService } from './split/import-split.service';
 
 const ID = /^\d{1,18}$/;
 
@@ -98,6 +100,7 @@ export class ImportsController {
     private readonly staging: ImportStagingService,
     private readonly lifecycle: ImportRunLifecycleService,
     private readonly control: ImportRunControlService,
+    @Optional() private readonly split?: ImportSplitService,
   ) {}
 
   // ─── Run ────────────────────────────────────────────────────────────────
@@ -150,6 +153,7 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async confirm(@Param('public_id') publicId: string, @Body() dto: ConfirmImportRunDto) {
+    await this.split?.assertConfirmOrder(publicId, dto?.revision);
     return this.responseService.success(await this.lifecycle.confirm(publicId, dto), 'Importación confirmada');
   }
 
@@ -174,6 +178,7 @@ export class ImportsController {
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async analyze(@Param('public_id') publicId: string, @Body() dto: RevisionDto) {
+    await this.split?.assertAnalyzeRowLimit(publicId);
     return this.responseService.success(await this.lifecycle.analyze(publicId, dto), 'Análisis en curso');
   }
 
