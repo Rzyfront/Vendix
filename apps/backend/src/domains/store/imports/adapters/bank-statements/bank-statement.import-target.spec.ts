@@ -24,6 +24,7 @@ import {
   BANK_STATEMENT_TRACKED_COLUMNS,
   BankStatementImportTarget,
   bankStatementGeneratedId,
+  tableFilePosition,
   type ParsedBankRow,
 } from './bank-statement.import-target';
 
@@ -168,6 +169,15 @@ describe('BankStatementImportTarget · reglas de la fila', () => {
     expect(parse(data).parsed).toBeUndefined();
     expect(parse(data).issues).toEqual([expect.objectContaining({ field: 'description', code: 'unreadable_line', severity: 'error' })]);
     expect(parse({ ...data, description: 'Pago proveedor' }).parsed).toMatchObject({ description: 'Pago proveedor', amount: 5000, type: 'debit' });
+  });
+
+  it('posición de la tabla en el archivo: hoja, página y tabla de la página (u4-01 y u4-02)', () => {
+    expect(tableFilePosition('s2')).toEqual([2, 1]);
+    expect(tableFilePosition('p3')).toEqual([3, 1]);
+    expect(tableFilePosition('p3t2')).toEqual([3, 2]);
+    expect(tableFilePosition('ai-p10')).toEqual([10, 1]);
+    expect(tableFilePosition('ai-p10-t3')).toEqual([10, 3]);
+    expect(tableFilePosition('s1.suppliers')).toEqual([0, 0]);
   });
 
   it('el ID derivado es estable y distingue la fila repetida por su ordinal', () => {
@@ -613,6 +623,67 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
     });
   });
 
+  it('PDF de dos páginas: la misma fila sin ID al final de la pág. 1 y al inicio de la pág. 2 → 2 creadas con IDs distintos; reimportar (en otro orden) → 0', async () => {
+    await withTwoStores(async (h) => {
+      const accountId = await account(h, h.a);
+      const decisions = { bank_account: String(accountId) };
+      const row = { transaction_date: '05/12/2026', description: 'COSTO TRANSFERENCIA', debit: '7.500' };
+      /** u4-01 stages one table per page (`p1`, `p2`) of the same source. */
+      const pdfRun = async () => {
+        const run = await h.createRun(h.a);
+        await h.tx.$executeRaw(
+          Prisma.sql`UPDATE import_tables SET table_key = 'p1', target_key = 'bank_statement'
+            WHERE id = ${run.table_id} AND run_id = ${run.id}`,
+        );
+        const [{ source_id }] = await h.tx.$queryRaw<{ source_id: number }[]>(
+          Prisma.sql`SELECT source_id FROM import_tables WHERE id = ${run.table_id} AND run_id = ${run.id}`,
+        );
+        const page2 = (await h.insert('import_tables', {
+          run_id: run.id,
+          store_id: run.store_id,
+          organization_id: run.organization_id,
+          source_id,
+          table_key: 'p2',
+          target_key: 'bank_statement',
+        })) as number;
+        return { run, page1: run.table_id, page2 };
+      };
+      const stagingRow = async (run: HarnessRun, tableId: number, n: number) => {
+        const id = (await h.insert('import_staging_rows', {
+          run_id: run.id,
+          store_id: run.store_id,
+          organization_id: run.organization_id,
+          table_id: tableId,
+          row_ref: `p${n}:${n}`,
+          row_number: n,
+          data: row,
+          action: 'create',
+          status: 'valid',
+        })) as number;
+        return { ...staging(id, row), table_id: String(tableId), row_number: n };
+      };
+
+      const first = await pdfRun();
+      const r1 = await stagingRow(first.run, first.page1, 9);
+      const r2 = await stagingRow(first.run, first.page2, 1);
+      const p1 = await load(h, h.a, first.run, [r1], decisions);
+      const p2 = await load(h, h.a, first.run, [r2], decisions);
+      expect([...p1.results, ...p2.results].map((r) => r.status)).toEqual(['created', 'created']);
+      const created = await transactionsOf(h, accountId);
+      expect(created).toHaveLength(2);
+      expect(new Set(created.map((t) => t.external_id)).size).toBe(2);
+
+      // Same file again; page 2 is staged (and loaded) before page 1.
+      const again = await pdfRun();
+      const b2 = await stagingRow(again.run, again.page2, 1);
+      const b1 = await stagingRow(again.run, again.page1, 9);
+      const q2 = await load(h, h.a, again.run, [b2], decisions);
+      const q1 = await load(h, h.a, again.run, [b1], decisions);
+      expect([...q2.results, ...q1.results].map((r) => r.status)).toEqual(['skipped', 'skipped']);
+      expect(await transactionsOf(h, accountId)).toHaveLength(2);
+    });
+  });
+
   it('deshacer borra las no conciliadas y deja el saldo de antes; una conciliada → entry_reconciled y su saldo se queda', async () => {
     await withTwoStores(async (h) => {
       const accountId = await account(h, h.a);
@@ -841,6 +912,38 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
       expect(chosen.results.map((r) => r.status)).toEqual(['created']);
       expect(await transactionsOf(h, second)).toHaveLength(2);
       expect(await transactionsOf(h, first)).toHaveLength(1);
+    });
+  });
+
+  it('el número del extracto no es el de la cuenta elegida → aviso (no bloquea); un número enmascarado que coincide al final → sin aviso', async () => {
+    await withTwoStores(async (h) => {
+      await account(h, h.a, { account_number: '001-234567-89' });
+      const second = await account(h, h.a, { account_number: '0009876543' });
+      const run = await h.createRun(h.a);
+      const row = (n: number, statement_account: string) => staging(n, { ...ROWS[n - 1], statement_account });
+      const preview = await withStore(h.a, () =>
+        target(h).validateRows([row(1, '00123456789'), row(2, '****9876543')], {
+          table_id: String(run.table_id),
+          run_id: run.id,
+          decisions: { bank_account: String(second) } as never,
+        }),
+      );
+      expect(preview.map((v) => [v.status, v.action, v.issues.map((i) => [i.code, i.severity])])).toEqual([
+        ['valid', 'create', [['statement_account_mismatch', 'warning']]],
+        ['valid', 'create', []],
+      ]);
+      expect(preview[0].issues[0].message).toContain('00123456789');
+    });
+  });
+
+  it('tarjeta con una cuenta inactiva de la tienda → error «no está activa» y sin escrituras', async () => {
+    await withTwoStores(async (h) => {
+      await account(h, h.a);
+      const inactive = await account(h, h.a, { status: 'inactive' });
+      const run = await h.createRun(h.a);
+      const { results } = await load(h, h.a, run, [staging(2, ROWS[1])], { bank_account: String(inactive) });
+      expect(results.map((r) => [r.status, r.error?.code])).toEqual([['error', 'inactive']]);
+      expect(await transactionsOf(h, inactive)).toHaveLength(0);
     });
   });
 });

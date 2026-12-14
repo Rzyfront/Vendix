@@ -98,6 +98,9 @@ function chosenAccountOf(decisions: unknown): string | undefined {
 }
 
 /** Text of a duplicate row (skipped): the same as the preview shows. */
+/** Target key of the bank-statement tables (`import_tables.target_key`). */
+const BANK_STATEMENT_TARGET_KEY = 'bank_statement';
+
 export const BANK_STATEMENT_ALREADY_IN_VENDIX = 'Ya estaba en Vendix';
 
 /** Prefix of the ids the importer derives for rows without one. */
@@ -222,6 +225,25 @@ function accountByStatementNumber(candidates: readonly AccountRef[], statementNu
 
 const statementKey = (value: string): string => accountKey(value).replace(/^0+/, '');
 
+/**
+ * Warning when the statement's own number (OFX `ACCTID`, MT940 `:25:`)
+ * is not the account the row goes to (chosen by the card, the column or
+ * the only account): high impact (D13), the person sees it before loading.
+ * A masked number («****6789») only has to match the end of the account.
+ */
+function statementAccountMismatch(row: { parsed: ParsedBankRow; account: AccountRef }): ImportRowIssue | null {
+  const statement = row.parsed.statement_account;
+  if (!statement) return null;
+  const key = statementKey(statement);
+  if (key.length < 4 || statementKey(row.account.account_number).endsWith(key)) return null;
+  return issue(
+    'bank_account',
+    'statement_account_mismatch',
+    `El extracto es de la cuenta ${statement} y lo vas a cargar en «${row.account.name}» (${row.account.account_number}); revisa que sea la cuenta correcta`,
+    'warning',
+  );
+}
+
 function rowsOf<T>(db: unknown, query: ImportScopedSql): Promise<T[]> {
   return importScopedQueryRaw<T[]>(db as RawClient, query);
 }
@@ -291,6 +313,28 @@ export function bankStatementGeneratedId(accountId: number, row: ParsedBankRow, 
     .update(JSON.stringify([accountId, row.date, signed, row.description, row.reference ?? '', ordinal]))
     .digest('hex');
   return `${BANK_STATEMENT_GENERATED_ID_PREFIX}${digest}`;
+}
+
+/** Place of a row in its file: page or sheet, table of the page, row number. */
+type FilePosition = number[];
+
+/**
+ * (page or sheet, table of the page) of a table by its opaque key: `s<n>`
+ * (sheet), `p<n>` / `p<n>t<k>` (PDF text, u4-01), `ai-p<n>` / `ai-p<n>-t<k>`
+ * (read by AI, u4-02). An unknown key goes first; ties keep the row id.
+ */
+export function tableFilePosition(tableKey: string): [number, number] {
+  const match = /^(?:ai-)?[a-z](\d+)(?:-?t(\d+))?$/.exec(tableKey);
+  if (!match) return [0, 0];
+  return [Number(match[1]), match[2] ? Number(match[2]) : 1];
+}
+
+function compareFilePositions(a: FilePosition, b: FilePosition): number {
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const d = (a[i] ?? 0) - (b[i] ?? 0);
+    if (d !== 0) return d;
+  }
+  return 0;
 }
 
 /** Run, table and tenant a set of rows is planned for. */
@@ -515,9 +559,14 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         name: string;
         account_number: string;
         can_edit?: boolean;
+        status?: string;
       };
       if (account.can_edit === false) {
         return { issue: issue('bank_account', 'bank_account_org_managed', ErrorCodes.BANK_ACCOUNT_ORG_MANAGED.devMessage) };
+      }
+      // Same rule as the catalog: only active accounts take movements here.
+      if (!candidate && account.status !== undefined && account.status !== 'active') {
+        return { issue: issue('bank_account', 'inactive', `La cuenta «${account.name}» no está activa; actívala en Bancos o elige otra`) };
       }
       return candidate ? { account: candidate } : { account: { id: toId(account.id), name: account.name, account_number: account.account_number } };
     } catch (error) {
@@ -531,10 +580,13 @@ export class BankStatementImportTarget implements ImportTargetHandler {
 
   /**
    * Ordinal of every row without a file id among the identical rows of the
-   * table (1-based, in row order): the given rows plus every OTHER row of
-   * the same table that comes before the last of them in the staging (any
-   * status: the ordinal is a property of the file, so reloading it gives
-   * the same ids). Without a run only the given rows count.
+   * FILE (1-based, in file order): the given rows plus every OTHER row of
+   * the bank-statement tables of the same source (a PDF or a scan is one
+   * table per page, `p<n>` / `ai-p<n>`) that comes before them, ordered by
+   * (page, table of the page, row number). Any status: the ordinal is a
+   * property of the file, so reloading it gives the same ids, and two equal
+   * movements on both sides of a page break never share one. Without a run
+   * only the given rows count.
    */
   private async ordinals(
     db: unknown,
@@ -544,38 +596,66 @@ export class BankStatementImportTarget implements ImportTargetHandler {
   ): Promise<Map<number, number>> {
     const pending = planned.filter((p) => p.parsed.file_external_id === null);
     if (pending.length === 0) return new Map();
-    const timeline: Array<{ id: number; key: string; own: boolean }> = pending.map((p) => ({
+    type Entry = { id: number; position: FilePosition; key: string; own: boolean };
+    let ownTable: { table_key: string; source_id: number } | undefined;
+    if (target.runId !== null) {
+      [ownTable] = await rowsOf<{ table_key: string; source_id: number }>(
+        db,
+        importScopedSql`
+          SELECT t."table_key", t."source_id"
+          FROM "import_tables" t
+          WHERE ${tenantSql({ store_id: target.storeId }, 't')}
+            AND t."run_id" = ${target.runId} AND t."id"::text = ${target.tableId}`,
+      );
+    }
+    const ownTablePosition = ownTable ? tableFilePosition(ownTable.table_key) : [0, 0];
+    const timeline: Entry[] = pending.map((p) => ({
       id: p.row.id,
+      // Without a run the given rows keep their staging order.
+      position: ownTable ? [...ownTablePosition, p.row.row_number] : [0, 0, p.row.id],
       key: tupleKey(p.account.id, p.parsed),
       own: true,
     }));
-    if (target.runId !== null) {
-      const maxId = Math.max(...pending.map((p) => p.row.id));
-      const ownIds = planned.map((p) => String(p.row.id));
+    if (target.runId !== null && ownTable) {
+      const ownIds = new Set(planned.map((p) => p.row.id));
+      const byId = new Map(timeline.map((e) => [e.id, e]));
       const descriptions = [...new Set(pending.map((p) => p.parsed.description))];
-      const others = await rowsOf<{ id: string; data: Record<string, unknown> | null }>(
+      const others = await rowsOf<{
+        id: string;
+        row_number: number;
+        table_key: string;
+        data: Record<string, unknown> | null;
+      }>(
         db,
         importScopedSql`
-          SELECT s."id"::text AS id, s."data"
+          SELECT s."id"::text AS id, s."row_number", t."table_key", s."data"
           FROM "import_staging_rows" s
+          JOIN "import_tables" t ON t."id" = s."table_id" AND t."run_id" = s."run_id"
           WHERE ${tenantSql({ store_id: target.storeId }, 's')}
-            AND s."run_id" = ${target.runId} AND s."table_id"::text = ${target.tableId}
-            AND s."id" < ${maxId} AND s."id"::text <> ALL(${ownIds}::text[])
-            AND btrim(regexp_replace(s."data"->>'description', ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')) = ANY(${descriptions}::text[])
-          ORDER BY s."id"`,
+            AND s."run_id" = ${target.runId} AND t."source_id" = ${ownTable.source_id}
+            AND (t."id"::text = ${target.tableId} OR t."target_key" = ${BANK_STATEMENT_TARGET_KEY})
+            AND btrim(regexp_replace(s."data"->>'description', ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')) = ANY(${descriptions}::text[])`,
       );
       for (const row of others) {
+        const id = Number(row.id);
+        const position: FilePosition = [...tableFilePosition(row.table_key), Number(row.row_number)];
+        if (ownIds.has(id)) {
+          // The given rows take their place in the file from the staging.
+          const own = byId.get(id);
+          if (own) own.position = position;
+          continue;
+        }
         const data = row.data ?? {};
         const parsed = this.parse(data).parsed;
         if (!parsed || parsed.file_external_id !== null) continue;
         const account = await resolveOther(data);
         if (!account) continue;
-        timeline.push({ id: Number(row.id), key: tupleKey(account.id, parsed), own: false });
+        timeline.push({ id, position, key: tupleKey(account.id, parsed), own: false });
       }
     }
     const counts = new Map<string, number>();
     const out = new Map<number, number>();
-    for (const entry of timeline.sort((a, b) => a.id - b.id)) {
+    for (const entry of timeline.sort((a, b) => compareFilePositions(a.position, b.position) || a.id - b.id)) {
       const next = (counts.get(entry.key) ?? 0) + 1;
       counts.set(entry.key, next);
       if (entry.own) out.set(entry.id, next);
@@ -781,7 +861,8 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         };
       }
       seen.set(key, row);
-      return { row_id: row.id, status: 'valid', action: 'create', existing_id: null, issues: [] };
+      const mismatch = statementAccountMismatch(plannedRow);
+      return { row_id: row.id, status: 'valid', action: 'create', existing_id: null, issues: mismatch ? [mismatch] : [] };
     });
   }
 

@@ -16,7 +16,7 @@ import type {
   ExtractorInput,
   ImportSourceMeta,
 } from '../../contracts/import-target-handler.types';
-import type { ImportTargetKey, RawTableChunk } from '../../contracts/imports-contract';
+import type { RawTableChunk } from '../../contracts/imports-contract';
 import { readWholeSource } from './byte-source';
 import {
   IMPORT_EXTRACT_CHUNK_ROWS,
@@ -60,9 +60,6 @@ import { BANK_STATEMENT_IMPORT_FIELDS, BANK_STATEMENT_UNREADABLE_PREFIX } from '
  * here: they reach the same handler through the general pipeline, whose
  * tables R recognises by the same headers.
  */
-
-/** Target this extractor's tables are for (hint of the run, never a filter). */
-export const BANK_STATEMENT_TARGET_HINT: ImportTargetKey = 'bank_statement';
 
 export type BankStatementFormat = 'ofx' | 'mt940' | 'csv';
 
