@@ -348,6 +348,7 @@ const BACK_ROUTE = templatesUrl('email');
                   [mjml]="initialMjml()"
                   [brandColor]="brandColor()"
                   [brandFont]="brandFont()"
+                  [brandLogo]="brandLogo()"
                   [readOnly]="!canEdit()"
                   (changed)="onDesignChanged($event)"
                   (compiled)="onDesignCompiled($event)"
@@ -501,10 +502,9 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected readonly canEdit = computed(() => this.canManage());
   /** The gallery bases in the colors and font of the store's appearance settings (D94). */
   protected readonly baseTemplates = computed(() => {
-    const branding = this.settingsFacade.branding();
     return buildEmailBaseTemplates({
-      color: branding?.['primary_color'] as string | undefined,
-      fontFamily: (branding?.['font_primary'] ?? branding?.['fonts']?.primary) as string | undefined,
+      color: this.brandColor() ?? undefined,
+      fontFamily: this.brandFont() ?? undefined,
     });
   });
 
@@ -514,9 +514,18 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   );
 
   /** Font of the store: the designer blocks take it, as the gallery bases (QUI-1222 S9). */
-  protected readonly brandFont = computed(() => {
-    const branding = this.settingsFacade.branding();
-    return ((branding?.['font_primary'] ?? branding?.['fonts']?.primary) as string | undefined) ?? null;
+  // The typography lives in `settings.fonts`, next to `branding` (not inside it): r2 H1.
+  protected readonly brandFont = computed(() => this.settingsFacade.fonts()?.primary || null);
+
+  /**
+   * Logo of the store for the canvas (r2 H3). The login hands the store with a
+   * signed logo URL; `branding.logo_url` may be a bare S3 key, so it counts only
+   * when it is already a URL.
+   */
+  protected readonly brandLogo = computed(() => {
+    const store = this.auth.userStore() as { logo_url?: string | null } | null;
+    const candidates = [store?.logo_url, this.settingsFacade.branding()?.['logo_url'] as string | null | undefined];
+    return candidates.find((url): url is string => !!url && /^https?:\/\//i.test(url)) ?? null;
   });
 
   protected readonly templateId = signal<number | null>(null);
@@ -920,9 +929,8 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   });
 
   private draftKey(): string | null {
-    const store = this.auth.userStore?.() as { id?: number } | null | undefined;
-    const user = this.auth.userId?.();
-    return emailDraftKey(store?.id, user, this.templateId());
+    const store = this.auth.userStore() as { id?: number } | null;
+    return emailDraftKey(store?.id, this.auth.userId(), this.templateId());
   }
 
   /** After opening a template: a different draft of a previous session is offered back. */
@@ -1187,6 +1195,10 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       }
       this.toast.success('Plantilla guardada.');
       if (!id && response.data) {
+        // The draft of «nueva plantilla» belongs to the template just created, even with
+        // edits made while saving: those go on as the draft of its id (r2 H2).
+        const newKey = this.draftKey();
+        if (newKey) clearEmailDraft(newKey);
         // The first save gives the template its address without a navigation: the
         // designer and the Vex conversation stay as they are (D100).
         this.templateId.set(response.data.id);

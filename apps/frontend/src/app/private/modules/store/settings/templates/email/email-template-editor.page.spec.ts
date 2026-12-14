@@ -57,6 +57,7 @@ class FakeDesignerComponent {
   readonly readOnly = input(false);
   readonly brandColor = input<string | null>(null);
   readonly brandFont = input<string | null>(null);
+  readonly brandLogo = input<string | null>(null);
   readonly focused = output<void>();
   readonly changed = output<EmailDesignerChange>();
   readonly compiled = output<EmailDesignerChange>();
@@ -139,6 +140,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   let isAdmin: boolean;
   let requireFeature: jasmine.Spy;
   let branding: Record<string, unknown> | null;
+  let fonts: { primary?: string } | null;
+  let userStore: { id: number; logo_url?: string | null };
 
   // Protected members are read through this view, as the old editor spec did.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -210,13 +213,13 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
           provide: TemplateVariablesService,
           useValue: { validate, catalog: () => of({ channel: 'email', groups: [] }) },
         },
-        { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled, branding: () => branding } },
+        { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled, branding: () => branding, fonts: () => fonts } },
         { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: AuthFacade,
           useValue: {
             isOwner: () => false,
-            userStore: () => ({ id: 7 }),
+            userStore: () => userStore,
             userId: () => 3,
             isAdmin: () => isAdmin,
             hasPermission: (p: string) => permissions.includes(p),
@@ -246,6 +249,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     vexEnabled = true;
     isAdmin = true;
     branding = null;
+    fonts = null;
+    userStore = { id: 7 };
   });
 
   afterEach(() => fixture?.destroy());
@@ -705,7 +710,9 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   });
 
   it('H9 (D94): la galería usa el color y la tipografía de la tienda, y el verde fijo solo sin configuración', async () => {
-    branding = { primary_color: '#7C3AED', font_primary: 'Poppins' };
+    // Real shape: the typography is `settings.fonts`, a sibling of `branding` (r2 H1).
+    branding = { primary_color: '#7C3AED' };
+    fonts = { primary: 'Poppins, sans-serif' };
     await setup({});
     byTestId('base-promotion')!.click();
     await settle();
@@ -716,6 +723,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     TestBed.resetTestingModule();
 
     branding = null;
+    fonts = null;
     await setup({});
     byTestId('base-promotion')!.click();
     await settle();
@@ -1248,9 +1256,30 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     });
 
     it('el diseñador recibe la tipografía de la tienda', async () => {
-      branding = { primary_color: '#0044aa', font_primary: 'Montserrat' };
+      branding = { primary_color: '#0044aa' };
+      fonts = { primary: 'Montserrat, sans-serif' };
       await setup();
-      expect(FakeDesignerComponent.last!.brandFont()).toBe('Montserrat');
+      expect(FakeDesignerComponent.last!.brandFont()).toBe('Montserrat, sans-serif');
+    });
+
+    it('r2 H3: el diseñador recibe el logo firmado de la tienda y no una clave S3 suelta', async () => {
+      userStore = { id: 7, logo_url: 'https://s3.example.com/logo.png?sig=1' };
+      branding = { logo_url: 'stores/7/logo.png' };
+      await setup();
+      expect(FakeDesignerComponent.last!.brandLogo()).toBe('https://s3.example.com/logo.png?sig=1');
+      fixture.destroy();
+      TestBed.resetTestingModule();
+
+      userStore = { id: 7 };
+      await setup();
+      expect(FakeDesignerComponent.last!.brandLogo()).toBeNull();
+    });
+
+    it('r2 H1: una tipografía dentro de branding no es la de la tienda (solo cuenta settings.fonts)', async () => {
+      branding = { primary_color: '#0044aa', font_primary: 'Montserrat' };
+      fonts = null;
+      await setup();
+      expect(FakeDesignerComponent.last!.brandFont()).toBeNull();
     });
 
     it('guarda un borrador mientras hay cambios y lo ofrece al volver a abrir la plantilla', async () => {
@@ -1314,6 +1343,37 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       expect(byTestId('email-editor-draft-offer')).toBeNull();
       expect(JSON.parse(localStorage.getItem(DRAFT_KEY_5)!).subject).toBe('Lo que escribo ahora');
       expect(byTestId('email-editor-draft-saved')?.textContent).toContain('Borrador guardado');
+    });
+
+    /**
+     * Revisión r2 H2 · Como encargado de marketing que crea una plantilla y
+     * sigue escribiendo mientras corre el primer guardado, quiero que «Nueva
+     * plantilla» no me ofrezca después ese trabajo como borrador, para no
+     * duplicar una plantilla que ya existe.
+     */
+    it('el primer guardado borra el borrador «nueva» aunque se siga escribiendo mientras guarda (r2 H2)', async () => {
+      const NEW_KEY = 'vx:email-template-draft:7:3:new';
+      await setup({});
+      byTestId('base-promotion')!.click();
+      await settle();
+      await settle();
+      page().onName('Promo');
+      await settle(1600);
+      expect(localStorage.getItem(NEW_KEY)).not.toBeNull();
+
+      const response = new Subject<ReturnType<typeof detail>>();
+      service.create.and.returnValue(response.asObservable() as never);
+      const saving = page().save();
+      await afterDebounce();
+      page().onSubject('Escrito durante el guardado');
+      response.next(detail({ id: 9 }));
+      response.complete();
+      expect(await saving).toBeTrue();
+      await settle(1600);
+
+      expect(page().hasUnsavedChanges()).toBeTrue();
+      expect(localStorage.getItem(NEW_KEY)).toBeNull();
+      expect(JSON.parse(localStorage.getItem('vx:email-template-draft:7:3:9')!).subject).toBe('Escrito durante el guardado');
     });
 
     it('un borrador igual a lo guardado no se ofrece', async () => {
