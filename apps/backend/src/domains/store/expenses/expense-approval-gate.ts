@@ -37,7 +37,9 @@ export async function expenseApprovalGateInput(
   });
   if (!expense) return null;
   const userId = RequestContextService.getUserId();
-  const requester = userId
+  // With `db`, the requester's name is read only inside the organization of
+  // the context; without one, it is not read at all (fail closed).
+  const requester = userId && (!db || organizationId)
     ? await reader.users.findFirst({
         where: {
           id: userId,

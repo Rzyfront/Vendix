@@ -33,8 +33,6 @@ export interface ExpenseWriteOptions {
   tx?: Prisma.TransactionClient;
 }
 
-let gateSavepoints = 0;
-
 /**
  * `requestApproval` takes a root client and opens its own `$transaction` for
  * the new gate and its outbox row. Inside the caller's transaction that
@@ -42,18 +40,40 @@ let gateSavepoints = 0;
  * expense, and a unique violation of a concurrent opener (the gate retries
  * on it) rolls back only the savepoint, leaving the caller's transaction
  * usable.
+ *
+ * Only the interactive (callback) form is supported: the array form, or any
+ * transaction option (isolation, timeout), cannot be honoured inside the
+ * caller's transaction, so it fails loudly instead of being ignored. If the
+ * ROLLBACK TO SAVEPOINT itself fails (the caller's transaction is already
+ * aborted), the original error is the one that propagates.
+ *
+ * Exported for its unit spec (u3-15).
  */
-function transactionGateRoot(tx: Prisma.TransactionClient) {
-  const nested = async <T>(fn: (db: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
-    gateSavepoints += 1;
-    const savepoint = `expense_gate_${gateSavepoints}`;
+export function transactionGateRoot(tx: Prisma.TransactionClient) {
+  // Savepoint names only need to be unique inside this transaction.
+  let savepoints = 0;
+  const nested = async <T>(
+    fn: (db: Prisma.TransactionClient) => Promise<T>,
+    ...rest: unknown[]
+  ): Promise<T> => {
+    if (typeof fn !== 'function' || rest.some((arg) => arg !== undefined)) {
+      throw new Error(
+        'transactionGateRoot only supports $transaction(callback) without options inside the caller transaction',
+      );
+    }
+    savepoints += 1;
+    const savepoint = `expense_gate_${savepoints}`;
     await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
     try {
       const result = await fn(tx);
       await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
       return result;
     } catch (error) {
-      await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+      try {
+        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+      } catch {
+        // The original failure is the meaningful one.
+      }
       throw error;
     }
   };

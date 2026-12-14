@@ -13,6 +13,7 @@ import {
   enforceApproval,
 } from '../../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from '../expense-approval-gate';
+import type { ExpenseWriteOptions } from '../expenses.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 
 type ExpenseState =
@@ -236,7 +237,7 @@ export class ExpenseFlowService {
    * data that may still roll back. Any other state is a 409 and writes
    * nothing. Without `tx`, it behaves exactly as before.
    */
-  async cancel(id: number, options: { tx?: Prisma.TransactionClient } = {}) {
+  async cancel(id: number, options: ExpenseWriteOptions = {}) {
     if (options.tx) return this.cancelPendingInTransaction(id, options.tx);
     const expense = await this.getExpense(id);
     const context = this.getContext();
