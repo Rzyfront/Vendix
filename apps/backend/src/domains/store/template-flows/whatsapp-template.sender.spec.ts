@@ -116,9 +116,12 @@ describe('WhatsappTemplateSender', () => {
     expect(created).toHaveLength(0);
   });
 
-  it('sends a MARKETING template only with an explicit opt-in', async () => {
+  it('sends a MARKETING template with opt-in or no data (decision 7C), never without a customer', async () => {
     const unknown = setup({ row: template({ category: 'MARKETING' }), consent: 'unknown' });
-    expect(await unknown.sender.send(request())).toMatchObject({ sent: false, reason: 'no_marketing_consent' });
+    expect(await unknown.sender.send(request())).toMatchObject({ sent: true });
+
+    const noCustomer = setup({ row: template({ category: 'MARKETING' }), consent: null });
+    expect(await noCustomer.sender.send(request())).toMatchObject({ sent: false, reason: 'no_marketing_consent' });
 
     const optedIn = setup({ row: template({ category: 'MARKETING' }), consent: 'opted_in' });
     expect(await optedIn.sender.send(request())).toMatchObject({ sent: true });

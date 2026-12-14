@@ -15,6 +15,7 @@ import {
   WA_TEMPLATE_TOKENS,
   waTemplateToken,
 } from '../templates/whatsapp-templates';
+import { consentGranted } from '../../consent/customer-consent';
 
 export const CAMPAIGN_CHANNELS = ['whatsapp', 'sms', 'email'] as const;
 export type CampaignChannel = (typeof CAMPAIGN_CHANNELS)[number];
@@ -54,8 +55,15 @@ export interface CampaignRecipient {
 
 export interface CampaignAudience {
   eligible: CampaignRecipient[];
-  /** Opted out of the channel, or (WhatsApp marketing) not explicitly opted in. */
+  /** Opted out of the channel, or (WhatsApp marketing) without a valid «sí». */
   excluded_no_consent: number;
+  /** QUI-1217: part of `excluded_no_consent` that unsubscribed (said no or «BAJA»). */
+  excluded_opted_out: number;
+  /**
+   * QUI-1217: part of `excluded_no_consent` with no recorded answer. Always 0
+   * while UNKNOWN_CONSENT_COUNTS_AS is `opted_in` (decision 7C).
+   */
+  excluded_unknown: number;
   excluded_no_address: number;
   /** Second customer with the same phone or email: each address gets one message. */
   excluded_duplicate: number;
@@ -64,7 +72,8 @@ export interface CampaignAudience {
 /**
  * Who a campaign may reach (PLAN-CRM §6, Ley 1581): an `opted_out` customer
  * is never a recipient, whatever segment they are in; WhatsApp marketing
- * further needs an explicit `opted_in`. Evaluated again when the campaign is
+ * further needs a «sí» (`opted_in`, or `unknown` under decision 7C,
+ * UNKNOWN_CONSENT_COUNTS_AS). Evaluated again when the campaign is
  * dispatched and once more, per message, by `MessagingService`.
  */
 export function buildAudience(
@@ -75,13 +84,18 @@ export function buildAudience(
   const audience: CampaignAudience = {
     eligible: [],
     excluded_no_consent: 0,
+    excluded_opted_out: 0,
+    excluded_unknown: 0,
     excluded_no_address: 0,
     excluded_duplicate: 0,
   };
   const seen = new Set<string>();
   for (const row of rows) {
-    if (!hasMarketingConsent(channel, consentOf(row, channel))) {
+    const consent = consentOf(row, channel);
+    if (!hasMarketingConsent(channel, consent)) {
       audience.excluded_no_consent += 1;
+      if (consent === 'opted_out') audience.excluded_opted_out += 1;
+      else audience.excluded_unknown += 1;
       continue;
     }
     const address = addressOf(row, channel, defaultCountryCode);
@@ -125,7 +139,8 @@ export function hasMarketingConsent(
   channel: CampaignChannel,
   consent: string | null | undefined,
 ): boolean {
-  if (channel === 'whatsapp') return consent === 'opted_in';
+  // QUI-1217 decision 7C: `unknown` follows UNKNOWN_CONSENT_COUNTS_AS.
+  if (channel === 'whatsapp') return consentGranted(consent);
   return consent !== 'opted_out';
 }
 
