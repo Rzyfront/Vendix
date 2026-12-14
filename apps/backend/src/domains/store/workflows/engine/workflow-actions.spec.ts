@@ -14,6 +14,7 @@ import { WorkflowPeopleActions } from './actions/people.actions';
 import { WorkflowPurchasingActions } from './actions/purchasing.actions';
 import { WorkflowOperationsActions } from './actions/operations.actions';
 import { WorkflowDocumentSignActions } from './actions/documents-sign.actions';
+import { WorkflowWhatsappAgentActions } from './actions/whatsapp-agent.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
 import { WorkflowSalesActions } from './actions/sales.actions';
 import { WorkflowConnectorsActions } from './actions/connectors.actions';
@@ -271,6 +272,7 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       new WorkflowDocumentSignActions({} as any, {} as any),
       new WorkflowDocumentsActions({} as any),
       new WorkflowSalesActions({} as any, {} as any, {} as any),
+      new WorkflowWhatsappAgentActions({} as any, {} as any, {} as any, {} as any, {} as any),
     );
     expect([...real.registered()].sort()).toEqual([...WORKFLOW_VENDIX_ACTIONS].sort());
   });
@@ -411,6 +413,8 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       'vendix.customer.update',
       'vendix.employee.update',
       'vendix.supplier.update',
+      // QUI-1215: ending the AI turn only sets the chat state again.
+      'vendix.whatsapp.end_turn',
     ]);
     for (const money of [
       'vendix.order.register_payment',

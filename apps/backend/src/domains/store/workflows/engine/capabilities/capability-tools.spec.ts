@@ -244,6 +244,27 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     await expect(call('ask')).resolves.toMatchObject({ status: 'done', record_id: 77 });
   });
 
+  it('QUI-1215 (review r1 H6): asking, approving and rejecting tell the WhatsApp inbox, once per change', async () => {
+    const signal = { changed: jest.fn().mockResolvedValue(undefined) };
+    (kit.capabilityTools as any).pendingSignal = signal;
+    const first = (await call('ask')) as { call_key: string };
+    await call('ask');
+    expect(signal.changed).toHaveBeenCalledTimes(1);
+    expect(signal.changed).toHaveBeenLastCalledWith(instance().store_id, instance().id);
+    await kit.capabilityTools.confirmPending(instance().id, first.call_key, approver());
+    expect(signal.changed).toHaveBeenCalledTimes(2);
+
+    const other = (await call('ask', JSON.stringify({ amount: 1, expense_date: '2026-12-13', description: 'Otro' }))) as {
+      call_key: string;
+    };
+    expect(signal.changed).toHaveBeenCalledTimes(3);
+    await kit.capabilityTools.rejectPending(instance().id, other.call_key, approver(), 'No');
+    expect(signal.changed).toHaveBeenCalledTimes(4);
+    // An auto call never waits for a person: no signal.
+    await call('auto', JSON.stringify({ amount: 2, expense_date: '2026-12-13', description: 'Auto' }));
+    expect(signal.changed).toHaveBeenCalledTimes(4);
+  });
+
   it('ask → confirm needs the capability permission (the owner holds all)', async () => {
     const pending = (await call('ask')) as { call_key: string };
     const denied = kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver([]));

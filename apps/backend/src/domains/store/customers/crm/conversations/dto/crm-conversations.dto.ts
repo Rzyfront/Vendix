@@ -36,6 +36,9 @@ const toInt = ({ value }: { value: unknown }) =>
     ? undefined
     : Number(value);
 
+/** QUI-1215 · Filter «Atendidos por IA» of the inbox list. */
+export const CRM_CONVERSATION_AI_FILTERS = ['attended', 'active', 'paused', 'handed_off'] as const;
+
 export class CrmConversationsQueryDto {
   @IsOptional()
   @IsIn(CRM_CONVERSATION_STATUSES)
@@ -60,6 +63,14 @@ export class CrmConversationsQueryDto {
   @IsString()
   @MaxLength(100)
   q?: string;
+
+  /**
+   * QUI-1215 · Chats of the AI of the flows: `attended` (a flow answered),
+   * or the AI state `active`, `paused` or `handed_off`.
+   */
+  @IsOptional()
+  @IsIn(CRM_CONVERSATION_AI_FILTERS)
+  ai?: (typeof CRM_CONVERSATION_AI_FILTERS)[number];
 
   /*
    * QUI-1198 · Email filters (plan S1.6). Each one keeps the conversations

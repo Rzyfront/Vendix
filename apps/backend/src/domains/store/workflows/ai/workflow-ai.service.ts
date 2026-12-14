@@ -19,6 +19,8 @@ import { SubscriptionAccessService } from '../../subscriptions/services/subscrip
 export const WORKFLOW_AI_STEP_APP_KEY = 'workflow_ai_step';
 /** Keep in sync with `prisma/seeds/workflow-insights-summary.application.ts`. */
 export const WORKFLOW_INSIGHTS_APP_KEY = 'workflow_insights_summary';
+/** QUI-1215 · Keep in sync with `prisma/seeds/workflow-wa-agent.application.ts`. */
+export const WORKFLOW_WA_AGENT_APP_KEY = 'workflow_wa_agent';
 
 // QUI-1094: `vex_design` = turns of «Diseñar con Vex» in the flow editor.
 export const WORKFLOW_AI_PURPOSES = [
@@ -27,6 +29,8 @@ export const WORKFLOW_AI_PURPOSES = [
   'document_read',
   'insights_summary',
   'vex_design',
+  // QUI-1215: WhatsApp nodes of the flows (hand-off summary, AI answers).
+  'wa_agent',
 ] as const;
 export type WorkflowAiPurpose = (typeof WORKFLOW_AI_PURPOSES)[number];
 

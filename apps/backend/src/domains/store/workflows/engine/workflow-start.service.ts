@@ -86,7 +86,22 @@ function coerceMapped(type: WorkflowFieldType, raw: string): unknown {
  * schedule, email, record date) is refused and the owners are told once a
  * month; `exempt` (approval gates, subflow children) counts and never stops.
  */
-type StartLimitMode = 'person' | 'outsider' | 'system' | 'exempt';
+/**
+ * `uncounted` (QUI-1215, P2 A): a WhatsApp turn of the AI is not a flow
+ * request of the plan; it only spends the store's AI tokens.
+ */
+type StartLimitMode = 'person' | 'outsider' | 'system' | 'exempt' | 'uncounted';
+
+/**
+ * Stage types that answer with the store's AI tokens (`ai_agent` is the
+ * «Responder con IA» node of QUI-1215 etapa B).
+ */
+const AI_STAGE_TYPES: ReadonlySet<string> = new Set(['ai', 'ai_agent']);
+
+/** QUI-1215: the flow has a stage that runs on the store's AI tokens. */
+export function hasAiStage(definition: WorkflowDefinitionV1): boolean {
+  return (definition.stages ?? []).some((stage) => AI_STAGE_TYPES.has(String(stage.type)));
+}
 
 /** `start` inside the engine transaction. */
 @Injectable()
@@ -124,7 +139,7 @@ export class WorkflowStartService {
    * Replays never get here: they return before any write.
    */
   private async countStart(tx: WorkflowTx, ctx: WorkflowCallContext, mode: StartLimitMode): Promise<void> {
-    if (!this.limits) return;
+    if (!this.limits || mode === 'uncounted') return;
     const use = await this.limits.consume(ctx.store_id, 'monthly_instances', {
       tx,
       enforce: mode !== 'exempt',
@@ -491,7 +506,22 @@ export class WorkflowStartService {
         false,
       ),
       idempotencyKey: input.idempotencyKey,
-      started: { via: 'event', event: input.event },
+      started: {
+        via: 'event',
+        event: input.event,
+        // QUI-1215: the chat of the turn, so the hand-off and end-turn actions
+        // and the inbox find it from the request (never from the AI's text).
+        ...(input.event === 'whatsapp.message_received' &&
+        Number.isInteger(Number(input.eventContext.conversation_id)) &&
+        Number(input.eventContext.conversation_id) > 0
+          ? { conversation_id: Number(input.eventContext.conversation_id) }
+          : {}),
+      },
+      // P2 A: the AI turn spends store tokens, not flow requests. A WhatsApp
+      // flow without AI keeps counting like any other system start (review r1 H1).
+      ...(input.event === 'whatsapp.message_received' && hasAiStage(definition)
+        ? { limit: 'uncounted' as const }
+        : {}),
     });
   }
 

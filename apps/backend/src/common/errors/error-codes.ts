@@ -10199,6 +10199,18 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Escribe un mensaje o elige una plantilla.',
   },
+  // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
+  CRM_AGENT_UNAVAILABLE: {
+    code: 'CRM_AGENT_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'La IA de los flujos no está disponible en este momento. Intenta de nuevo.',
+  },
+  // QUI-1215: pausar o retomar la IA solo aplica a chats de WhatsApp.
+  CRM_AGENT_WHATSAPP_ONLY: {
+    code: 'CRM_AGENT_WHATSAPP_ONLY',
+    httpStatus: 422,
+    devMessage: 'La IA de los flujos solo atiende chats de WhatsApp.',
+  },
   // WhatsApp solo admite texto libre dentro de las 24 h desde el último
   // mensaje del cliente; fuera de ella solo plantillas aprobadas.
   CRM_WINDOW_CLOSED: {

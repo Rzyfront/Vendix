@@ -1685,6 +1685,65 @@ export const WORKFLOW_ACTION_CATALOG = {
       product_id: inId("Producto (para los datos)", false),
     },
   },
+  /**
+   * QUI-1215: hands the WhatsApp chat that started the request to a person
+   * (user, role or group; empty = stays unassigned for the team), leaves the
+   * summary as an internal note and stops the AI in that chat until a person
+   * resumes it. The conversation always comes from the request, never from
+   * an input. As an AI tool, the AI writes the summary.
+   */
+  "vendix.whatsapp.handoff": {
+    label: "Pasar el chat a una persona",
+    module: "Comunicación",
+    permission: "store:crm_inbox:assign",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "Pasa el chat de WhatsApp a una persona del equipo con un resumen de lo hablado y la IA deja de responder en ese chat.",
+    icon: "user-check",
+    kind: "write",
+    ai: {
+      description:
+        "Pasa el chat a una persona del equipo cuando no sabes la respuesta, el cliente lo pide o está molesto. Escribe en summary un resumen breve de lo hablado y lo que necesita el cliente.",
+    },
+    inputs: {
+      to: { label: "Asignar a", type: "assignee" },
+      summary: inText("Resumen para el asesor"),
+      summary_mode: {
+        label: "Resumen",
+        type: "enum",
+        values: ["auto", "none"],
+      },
+      customer_message: inText("Aviso al cliente (solo con la ventana de 24 h abierta)"),
+    },
+  },
+  /**
+   * QUI-1215: ends the AI turn in the chat that started the request: waits
+   * for the next customer message, keeps quiet some minutes, or keeps quiet
+   * until a person resumes it.
+   */
+  "vendix.whatsapp.end_turn": {
+    label: "Terminar el turno de la IA",
+    module: "Comunicación",
+    permission: "store:crm_inbox:manage",
+    idempotency: "replay_safe",
+    category: "communication",
+    description: "Termina el turno de la IA en el chat de WhatsApp sin responder más.",
+    icon: "x-octagon",
+    kind: "write",
+    ai: {
+      description:
+        "Termina tu turno en el chat cuando la conversación ya quedó resuelta o no debes responder más.",
+    },
+    inputs: {
+      mode: {
+        label: "Después",
+        type: "enum",
+        values: ["wait_next", "silence_minutes", "until_resumed"],
+      },
+      minutes: { label: "Minutos de silencio", type: "int", min: 1, max: 10080 },
+    },
+  },
   /** P3.3: issues the electronic invoice of a sale to the DIAN (Vendix module). */
   "vendix.invoice.emit_order": {
     label: "Emitir factura electrónica DIAN de una venta",
@@ -2297,6 +2356,8 @@ export type WorkflowTriggerDef =
       kind: "event";
       event: WorkflowTriggerEvent;
       map?: Record<string, string>;
+      /** QUI-1215: `whatsapp.message_received` only (chat filters and silence). */
+      whatsapp?: WorkflowWhatsappTriggerDef;
     }
   /**
    * P2.10: starts the flow as actor `system` on a 5-field cron expression
@@ -2327,6 +2388,72 @@ export type WorkflowTriggerDef =
       days_before: number;
       map?: Record<string, string>;
     };
+
+/**
+ * QUI-1215: when the AI of a flow keeps quiet after a person of the store
+ * writes in the chat: never, for some minutes, or until a person resumes it.
+ */
+export const WORKFLOW_WHATSAPP_HUMAN_SILENCE = ["off", "minutes", "until_resumed"] as const;
+export type WorkflowWhatsappHumanSilence = (typeof WORKFLOW_WHATSAPP_HUMAN_SILENCE)[number];
+
+/** QUI-1215: limits of the WhatsApp trigger settings. */
+export const WORKFLOW_WHATSAPP_LIMITS = {
+  max_ids: 50,
+  max_keywords: 30,
+  max_keyword_length: 60,
+  max_debounce_seconds: 120,
+  max_silence_minutes: 10080,
+  /** Default silence after a person writes (Rafael's example: «callar 2 h»). */
+  default_human_silence_minutes: 120,
+} as const;
+
+/** Hours of a WhatsApp trigger, in the store's time zone. */
+export interface WorkflowWhatsappHoursDef {
+  /** `inside`: acts only inside the hours; `outside`: only outside them. */
+  mode: "inside" | "outside";
+  /** Days of the week the hours apply to (0 = Sunday … 6 = Saturday). */
+  days: number[];
+  /** `HH:MM` (24 h). `to` earlier than `from` crosses midnight. */
+  from: string;
+  to: string;
+}
+
+/**
+ * QUI-1215: in which chats the flow acts and when its AI keeps quiet. Every
+ * filter is optional and all the given ones must hold. A chat without a
+ * linked customer never matches a tag or segment filter.
+ */
+export interface WorkflowWhatsappTriggerDef {
+  /** Only chats nobody of the store is assigned to. */
+  only_unassigned?: boolean;
+  /** Only chats assigned to one of these users. */
+  assigned_to_user_ids?: number[];
+  /** The customer has at least one of these CRM tags (ids). */
+  tags_any?: number[];
+  /** The customer has every one of these CRM tags (ids). */
+  tags_all?: number[];
+  /** The customer is a member of at least one of these CRM segments (ids). */
+  segments_any?: number[];
+  /** The message contains one of these words (case and accents ignored). */
+  keywords?: string[];
+  /** Only the customer's first message in the chat. */
+  first_message_only?: boolean;
+  /** Business hours filter (inside / outside). */
+  hours?: WorkflowWhatsappHoursDef;
+  /** Also act when the customer asks to stop (STOP / baja). Default false. */
+  include_opt_out?: boolean;
+  /** Waits this many seconds and answers the last of several quick messages. */
+  debounce_seconds?: number;
+  silence?: {
+    /** After a person writes in the chat. Default `minutes` (120). */
+    after_human_reply?: WorkflowWhatsappHumanSilence;
+    after_human_minutes?: number;
+    /** Keep quiet while the chat is assigned to someone. */
+    when_assigned?: boolean;
+    /** A message with one of these words pauses the AI in the chat until a person resumes it. */
+    keywords?: string[];
+  };
+}
 
 /** P3.3: variables of an inbound email (`{{email.<key>}}`). */
 export const WORKFLOW_EMAIL_TOKENS: readonly WorkflowCatalogToken[] = [
@@ -2469,6 +2596,43 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
               map: {
                 type: "object",
                 additionalProperties: { type: "string", maxLength: 500 },
+              },
+              whatsapp: {
+                description: "QUI-1215: only with event whatsapp.message_received.",
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  only_unassigned: { type: "boolean" },
+                  assigned_to_user_ids: { type: "array", items: { type: "integer", minimum: 1 } },
+                  tags_any: { type: "array", items: { type: "integer", minimum: 1 } },
+                  tags_all: { type: "array", items: { type: "integer", minimum: 1 } },
+                  segments_any: { type: "array", items: { type: "integer", minimum: 1 } },
+                  keywords: { type: "array", items: { type: "string", minLength: 1, maxLength: 60 } },
+                  first_message_only: { type: "boolean" },
+                  hours: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mode", "days", "from", "to"],
+                    properties: {
+                      mode: { enum: ["inside", "outside"] },
+                      days: { type: "array", items: { type: "integer", minimum: 0, maximum: 6 } },
+                      from: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" },
+                      to: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" },
+                    },
+                  },
+                  include_opt_out: { type: "boolean" },
+                  debounce_seconds: { type: "integer", minimum: 0, maximum: 120 },
+                  silence: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                      after_human_reply: { enum: [...WORKFLOW_WHATSAPP_HUMAN_SILENCE] },
+                      after_human_minutes: { type: "integer", minimum: 1, maximum: 10080 },
+                      when_assigned: { type: "boolean" },
+                      keywords: { type: "array", items: { type: "string", minLength: 1, maxLength: 60 } },
+                    },
+                  },
+                },
               },
             },
           },

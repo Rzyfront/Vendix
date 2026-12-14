@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import {
   WORKFLOW_ACTION_CATALOG,
   WorkflowDefinitionV1,
@@ -34,6 +34,7 @@ import { DEFAULT_STORE_TIMEZONE } from './workflow-stage.service';
 import { WorkflowConnectorsActions } from './actions/connectors.actions';
 import { WorkflowDocumentSignActions } from './actions/documents-sign.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
+import { WorkflowWhatsappAgentActions } from './actions/whatsapp-agent.actions';
 import { WorkflowSalesActions } from './actions/sales.actions';
 
 export interface ActionOutboxRow {
@@ -97,6 +98,8 @@ export class WorkflowActionsExecutor {
     documentSign: WorkflowDocumentSignActions,
     documents: WorkflowDocumentsActions,
     sales: WorkflowSalesActions,
+    // QUI-1215: optional so the specs that wire the executor by hand keep working.
+    @Optional() whatsappAgent?: WorkflowWhatsappAgentActions,
   ) {
     this.handlers = {
       ...people.handlers,
@@ -107,6 +110,7 @@ export class WorkflowActionsExecutor {
       ...documentSign.handlers,
       ...documents.handlers,
       ...sales.handlers,
+      ...(whatsappAgent?.handlers ?? {}),
     };
   }
 
