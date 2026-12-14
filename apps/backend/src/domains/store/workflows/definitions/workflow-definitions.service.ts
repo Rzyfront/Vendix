@@ -596,11 +596,14 @@ export class WorkflowDefinitionsService {
 
   /**
    * QUI-1215 (P4 A): the owner orders the flows; when two match the same
-   * WhatsApp message only the first acts. `ids` in order (first = 1). The
-   * whole order is renumbered so no two flows share a place: the listed
-   * flows first, then the flows that already had a place, keeping their
-   * relative order. Flows that never had one stay unset (last). Every listed
-   * id must be a flow of the store the caller can design.
+   * WhatsApp message only the first acts. `ids` in the new order. Review r4
+   * H3: a flow that is not listed (the caller may not design it, or it does
+   * not listen to WhatsApp) keeps its place; the listed flows are reordered
+   * only among the places they already held, and the ones that never had a
+   * place take new ones after them. The whole order is renumbered 1..n so no
+   * two flows share a place (review r1 H5); flows never ranked nor listed
+   * stay unset (last). Every listed id must be a flow of the store the
+   * caller can design.
    */
   async setTriggerPriority(ids: number[]) {
     const { store_id, user_id } = this.ctx();
@@ -615,16 +618,23 @@ export class WorkflowDefinitionsService {
     for (const id of unique) await this.access.assertCanDesign(id);
     const ranked: Array<{ id: number; trigger_priority: number | null }> =
       await this.prisma.workflow_definitions.findMany({
-        where: { store_id, trigger_priority: { not: null }, id: { notIn: unique } },
+        where: { store_id, trigger_priority: { not: null } },
         select: { id: true, trigger_priority: true },
       });
-    const rest = ranked
+    const listedSet = new Set(unique);
+    const current = ranked
       .sort((a, b) => (a.trigger_priority ?? 0) - (b.trigger_priority ?? 0) || a.id - b.id)
       .map((r) => r.id);
-    const order = [...unique, ...rest];
+    const rankedSet = new Set(current);
+    // Current order with the never-ranked listed flows appended; then the
+    // listed places are refilled in the caller's order.
+    const slots = [...current, ...unique.filter((id) => !rankedSet.has(id))];
+    const queue = [...unique];
+    const order = slots.map((id) => (listedSet.has(id) ? queue.shift()! : id));
+    const rest = order.filter((id) => !listedSet.has(id));
     await this.prisma.$transaction(async (tx: WorkflowTx) => {
       for (const [index, id] of order.entries()) {
-        const listed = index < unique.length;
+        const listed = listedSet.has(id);
         await tx.workflow_definitions.updateMany({
           where: { id, store_id },
           data: listed
@@ -638,7 +648,7 @@ export class WorkflowDefinitionsService {
         target_id: unique[0],
         definition_id: null,
         summary: `Ordenó la prioridad de ${unique.length} flujo(s)`,
-        details: { ids: unique, ...(rest.length ? { moved_after: rest } : {}) },
+        details: { ids: unique, ...(rest.length ? { kept: rest } : {}) },
       });
     });
     return order.map((id, index) => ({ id, trigger_priority: index + 1 }));
