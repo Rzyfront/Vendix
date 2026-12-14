@@ -61,7 +61,8 @@ const PATH_OPTIONS: Partial<Record<WorkflowActionOutputKind, PathOption[]>> = {
         <ng-content />
       </div>
       @for (row of rows(); track $index; let i = $index) {
-        <div class="flex items-end gap-2" data-testid="action-output-row">
+        <!-- Stacked on mobile, one row from sm up. -->
+        <div class="flex flex-col gap-2 sm:flex-row sm:items-end" data-testid="action-output-row">
           <div class="min-w-0 flex-1">
             <app-selector
               size="sm"
@@ -107,7 +108,7 @@ const PATH_OPTIONS: Partial<Record<WorkflowActionOutputKind, PathOption[]>> = {
               />
             </div>
           }
-          <app-button variant="outline-danger" size="xsm" ariaLabel="Quitar salida" (clicked)="removeRow(i)">
+          <app-button class="self-end" variant="outline-danger" size="xsm" ariaLabel="Quitar salida" (clicked)="removeRow(i)">
             <app-icon name="trash-2" [size]="12" slot="icon" />
           </app-button>
         </div>

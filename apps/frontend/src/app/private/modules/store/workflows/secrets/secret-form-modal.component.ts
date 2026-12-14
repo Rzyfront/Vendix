@@ -4,11 +4,13 @@ import { FormsModule } from '@angular/forms';
 import { ButtonComponent, InputComponent, ModalComponent, SelectorComponent } from '../../../../../shared/components/index';
 import {
   WORKFLOW_ALLOWED_HOST_PATTERN,
+  WORKFLOW_API_KEY_MIN_LENGTH,
   WORKFLOW_API_KEY_PARAM_PATTERN,
   WORKFLOW_SECRET_NAME_PATTERN,
   WorkflowApiKeyMeta,
   WorkflowApiKeyPlacement,
   WorkflowSecretKind,
+  isSharedHostSuffix,
 } from '../../../../../shared/workflows/contract/workflow-contract';
 import { toWorkflowError } from '../utils/workflow-errors.util';
 import { WorkflowSecretsApiService } from './workflow-secrets-api.service';
@@ -69,6 +71,7 @@ const PLACEMENT_OPTIONS: { value: WorkflowApiKeyPlacement; label: string }[] = [
           type="password"
           [required]="!secret()"
           [maxlength]="maxValue"
+          [error]="valueError()"
           [helperText]="secret() ? 'Déjalo vacío para conservar el valor actual.' : 'Se guarda cifrado y no se vuelve a mostrar.'"
           [ngModel]="value()"
           (ngModelChange)="value.set($event)"
@@ -99,7 +102,7 @@ const PLACEMENT_OPTIONS: { value: WorkflowApiKeyPlacement; label: string }[] = [
               [helperText]="
                 secret() && metaChanged(apiKeyMeta())
                   ? 'Para cambiar dónde va la clave o su dominio, vuelve a escribir el valor.'
-                  : 'La clave solo se envía a este dominio o sus subdominios.'
+                  : 'La clave se envía solo a este dominio y a sus subdominios (p. ej. eu.api.ejemplo.com).'
               "
               [error]="hostError()"
               [ngModel]="allowedHost()"
@@ -190,24 +193,37 @@ export class SecretFormModalComponent {
     return this.allowedHost().trim().toLowerCase();
   }
 
-  paramError(): string | undefined {
+  readonly paramError = computed((): string | undefined => {
     const param = this.paramName().trim();
     return param !== '' && !WORKFLOW_API_KEY_PARAM_PATTERN.test(param)
       ? 'Usa letras, números, - y _ (máximo 64).'
       : undefined;
-  }
+  });
 
-  hostError(): string | undefined {
+  readonly hostError = computed((): string | undefined => {
     const host = this.host();
-    return host !== '' && !WORKFLOW_ALLOWED_HOST_PATTERN.test(host)
-      ? 'Escribe solo el dominio, sin https:// ni ruta. Ejemplo: api.alegra.com'
+    if (host === '') return undefined;
+    if (!WORKFLOW_ALLOWED_HOST_PATTERN.test(host)) {
+      return 'Escribe solo el dominio, sin https:// ni ruta. Ejemplo: api.alegra.com';
+    }
+    // Mirror of the backend rule: a shared suffix would send the key to any site under it.
+    return isSharedHostSuffix(host)
+      ? 'Ese dominio es compartido por muchos sitios (p. ej. github.io o com.co): escribe el dominio exacto del servicio, como api.ejemplo.com.'
       : undefined;
-  }
+  });
+
+  /** A typed API key shorter than the backend minimum (mirror of its message). */
+  readonly valueError = computed((): string | undefined => {
+    const value = this.value();
+    return this.kind() === 'api_key' && value !== '' && value.length < WORKFLOW_API_KEY_MIN_LENGTH
+      ? `La API key debe tener al menos ${WORKFLOW_API_KEY_MIN_LENGTH} caracteres.`
+      : undefined;
+  });
 
   apiKeyMeta(): WorkflowApiKeyMeta | null {
     const placement = this.placement();
     const host = this.host();
-    if (!WORKFLOW_ALLOWED_HOST_PATTERN.test(host)) return null;
+    if (!WORKFLOW_ALLOWED_HOST_PATTERN.test(host) || isSharedHostSuffix(host)) return null;
     if (placement === 'bearer') return { placement, allowed_host: host };
     const param = this.paramName().trim();
     return WORKFLOW_API_KEY_PARAM_PATTERN.test(param) ? { placement, param_name: param, allowed_host: host } : null;
@@ -224,8 +240,8 @@ export class SecretFormModalComponent {
     );
   }
 
-  canSubmit(): boolean {
-    if (this.busy()) return false;
+  readonly canSubmit = computed((): boolean => {
+    if (this.busy() || this.valueError()) return false;
     const current = this.secret();
     if (current) {
       if (current.kind === 'api_key') {
@@ -238,7 +254,7 @@ export class SecretFormModalComponent {
     }
     if (this.kind() === 'api_key' && !this.apiKeyMeta()) return false;
     return WORKFLOW_SECRET_NAME_PATTERN.test(this.name()) && this.value() !== '';
-  }
+  });
 
   submit(): void {
     if (!this.canSubmit()) return;

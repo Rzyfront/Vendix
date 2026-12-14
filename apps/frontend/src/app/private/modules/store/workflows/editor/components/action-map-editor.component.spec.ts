@@ -47,7 +47,9 @@ describe('ActionMapEditorComponent', () => {
     const el = render('vendix.webhook.send', { url: 'https://h.example.com', signing_secret: 'FIRMA' });
     const picker = el.querySelector('[data-testid="stored-credential-picker"]');
     expect(picker).not.toBeNull();
-    expect(picker?.textContent).toContain('Secreto de firma (nombre guardado) *');
+    // Required: the selector draws its own single asterisk (review r2 H13).
+    expect(picker?.textContent).toContain('Secreto de firma (nombre guardado)*');
+    expect(picker?.textContent?.match(/\*/g)?.length).toBe(1);
     const emitted: unknown[] = [];
     fixture.componentInstance.mapChange.subscribe((m) => emitted.push(m));
     fixture.componentInstance.setValue('signing_secret', undefined);

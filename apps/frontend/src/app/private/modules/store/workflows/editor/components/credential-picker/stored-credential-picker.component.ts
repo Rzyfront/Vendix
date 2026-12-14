@@ -8,19 +8,22 @@ export const NO_CREDENTIAL = '__none__';
 
 /**
  * Options of a selector of stored credentials by name: an empty choice, the
- * names of the right kind and, when the flow names one that no longer exists,
- * that name marked so the designer sees it instead of a silent blank.
+ * names of the right kind and the name the flow already uses when it is not in
+ * the list, so the designer sees it instead of a silent blank. That name is
+ * marked «(ya no existe)» only once the list `loaded`: before it arrives, or
+ * when it fails, its absence proves nothing.
  */
 export function storedCredentialOptions(
   names: readonly string[],
   current: string,
   emptyLabel: string,
+  loaded: boolean,
 ): { value: string; label: string }[] {
   return [
     { value: NO_CREDENTIAL, label: emptyLabel },
     ...names.map((name) => ({ value: name, label: name })),
     ...(current !== NO_CREDENTIAL && !names.includes(current)
-      ? [{ value: current, label: `${current} (ya no existe)` }]
+      ? [{ value: current, label: loaded ? `${current} (ya no existe)` : current }]
       : []),
   ];
 }
@@ -38,15 +41,16 @@ export function storedCredentialOptions(
     <div class="flex flex-col gap-1" data-testid="stored-credential-picker">
       <app-selector
         size="sm"
-        [label]="label()"
+        [label]="selectorLabel()"
+        [required]="required()"
         [options]="options()"
         [value]="selected()"
         (valueChange)="choose($event)"
       />
       <p class="text-xs text-text-secondary">
         @if (loadError()) {
-          No pudimos cargar tus secretos.
-        } @else if (names().length === 0) {
+          {{ kind() === 'api_key' ? 'No pudimos cargar tus credenciales.' : 'No pudimos cargar tus secretos.' }}
+        } @else if (loaded() && names().length === 0) {
           {{ kind() === 'api_key' ? 'Aún no tienes API keys' : 'Aún no tienes secretos' }}: créalos en Integraciones → Secretos.
         } @else {
           {{ helper() }}
@@ -68,6 +72,13 @@ export class StoredCredentialPickerComponent implements OnInit {
 
   readonly names = signal<string[]>([]);
   readonly loadError = signal(false);
+  /** The list arrived: only then a missing saved name is known to be gone. */
+  readonly loaded = signal(false);
+
+  /** `app-selector` draws its own asterisk when required; drop the one callers add to the label. */
+  readonly selectorLabel = computed(() =>
+    this.required() ? this.label().replace(/\s*\*\s*$/, '') : this.label(),
+  );
 
   readonly selected = computed(() => {
     const value = this.value();
@@ -77,7 +88,8 @@ export class StoredCredentialPickerComponent implements OnInit {
     storedCredentialOptions(
       this.names(),
       this.selected(),
-      this.required() ? 'Elige un secreto' : 'Sin credencial',
+      this.required() ? (this.kind() === 'api_key' ? 'Elige una API key' : 'Elige un secreto') : 'Sin credencial',
+      this.loaded(),
     ),
   );
 
@@ -86,12 +98,14 @@ export class StoredCredentialPickerComponent implements OnInit {
       .list()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (rows) =>
+        next: (rows) => {
           this.names.set(
             rows
               .filter((row) => (this.kind() === 'api_key') === (row.kind === 'api_key'))
               .map((row) => row.name),
-          ),
+          );
+          this.loaded.set(true);
+        },
         error: () => this.loadError.set(true),
       });
   }

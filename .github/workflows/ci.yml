@@ -1198,6 +1198,7 @@ jobs:
           --include='**/core/interceptors/subscription-paywall.interceptor.spec.ts'
           --include='**/core/services/subscription-access.service.spec.ts'
           --include='**/workflows/components/workflow-access-panel/workflow-access-panel.component.spec.ts'
+          --include='**/workflows/editor/components/http-action/http-action-editor.component.spec.ts'
           --include='**/workflows/editor/components/http-action/http-action-test.component.spec.ts'
           --include='**/workflows/pages/audit-page/audit-page.component.spec.ts'
           --include='**/workflows/pages/export-page/export-page.component.spec.ts'

@@ -72,7 +72,7 @@ const NONE = NO_CREDENTIAL;
         <p class="text-xs text-text-secondary">
           @if (secretsError()) {
             No pudimos cargar tus credenciales.
-          } @else if (apiKeyNames().length === 0) {
+          } @else if (secretsLoaded() && apiKeyNames().length === 0) {
             Aún no tienes API keys: créalas en Integraciones → Secretos.
           } @else {
             Se agrega sola al pedido; el valor nunca aparece en el flujo.
@@ -144,7 +144,7 @@ const NONE = NO_CREDENTIAL;
         }
         @if (secretsError()) {
           <span class="text-xs text-text-secondary">No pudimos cargar tus secretos.</span>
-        } @else if (secretNames().length === 0) {
+        } @else if (secretsLoaded() && secretNames().length === 0) {
           <span class="text-xs text-text-secondary">Aún no tienes secretos: créalos en Integraciones → Secretos.</span>
         }
       </div>
@@ -172,6 +172,8 @@ export class HttpActionEditorComponent implements OnInit {
 
   readonly secretNames = signal<string[]>([]);
   readonly secretsError = signal(false);
+  /** The secrets list arrived: only then a missing saved credential is known to be gone. */
+  readonly secretsLoaded = signal(false);
   readonly apiKeyNames = signal<string[]>([]);
 
   readonly tokens = computed(() => actionTokenOptions(this.fields()));
@@ -180,7 +182,7 @@ export class HttpActionEditorComponent implements OnInit {
     return typeof value === 'string' && value !== '' ? value : NONE;
   });
   readonly credentialOptions = computed(() =>
-    storedCredentialOptions(this.apiKeyNames(), this.credential(), 'Sin credencial'),
+    storedCredentialOptions(this.apiKeyNames(), this.credential(), 'Sin credencial', this.secretsLoaded()),
   );
   readonly method = computed(() => {
     const value = this.map()['method'];
@@ -199,6 +201,7 @@ export class HttpActionEditorComponent implements OnInit {
         next: (secrets) => {
           this.secretNames.set(secrets.filter((s) => s.kind !== 'api_key').map((s) => s.name));
           this.apiKeyNames.set(secrets.filter((s) => s.kind === 'api_key').map((s) => s.name));
+          this.secretsLoaded.set(true);
         },
         error: () => this.secretsError.set(true),
       });

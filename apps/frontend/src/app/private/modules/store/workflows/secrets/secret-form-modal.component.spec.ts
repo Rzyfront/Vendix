@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { isSignal, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
@@ -76,7 +76,7 @@ describe('SecretFormModalComponent (QUI-1225)', () => {
     const c = open(null);
     c.kind.set('api_key');
     c.name.set('CRM_KEY');
-    c.value.set('v');
+    c.value.set('crm_key_1');
     c.allowedHost.set('https://x.com');
     expect(c.hostError()).toBeTruthy();
     expect(c.canSubmit()).toBeFalse();
@@ -107,5 +107,63 @@ describe('SecretFormModalComponent (QUI-1225)', () => {
     expect(c.canSubmit()).toBeTrue();
     c.submit();
     expect(api.replace).toHaveBeenCalledOnceWith(7, { description: 'Alegra producción' });
+  });
+
+  it('H9: an API key shorter than 8 characters shows the backend message and blocks Crear', () => {
+    const c = open(null);
+    c.kind.set('api_key');
+    c.setPlacement('bearer');
+    c.name.set('ALEGRA_KEY');
+    c.allowedHost.set('api.alegra.com');
+    c.value.set('1234567');
+    expect(c.valueError()).toBe('La API key debe tener al menos 8 caracteres.');
+    expect(c.canSubmit()).toBeFalse();
+    c.submit();
+    expect(api.create).not.toHaveBeenCalled();
+    c.value.set('12345678');
+    expect(c.valueError()).toBeUndefined();
+    expect(c.canSubmit()).toBeTrue();
+    // A plain secret keeps accepting short values.
+    c.kind.set('secret');
+    c.value.set('x');
+    expect(c.valueError()).toBeUndefined();
+  });
+
+  it('H10: a shared domain such as github.io or com.co is rejected with the backend message', () => {
+    const c = open(null);
+    c.kind.set('api_key');
+    c.setPlacement('bearer');
+    c.name.set('ALEGRA_KEY');
+    c.value.set('sk_live_1');
+    c.allowedHost.set('GitHub.io');
+    expect(c.hostError()).toBe(
+      'Ese dominio es compartido por muchos sitios (p. ej. github.io o com.co): escribe el dominio exacto del servicio, como api.ejemplo.com.',
+    );
+    expect(c.canSubmit()).toBeFalse();
+    c.allowedHost.set('com.co');
+    expect(c.canSubmit()).toBeFalse();
+    c.allowedHost.set('mi-crm.github.io');
+    expect(c.hostError()).toBeUndefined();
+    expect(c.canSubmit()).toBeTrue();
+  });
+
+  it('H10: the allowed domain explains that subdomains also receive the key', () => {
+    const c = open(null);
+    c.kind.set('api_key');
+    fixture.detectChanges();
+    const text = (fixture.nativeElement as HTMLElement).querySelector('[data-testid="api-key-meta"]')?.textContent ?? '';
+    expect(text).toContain('La clave se envía solo a este dominio y a sus subdominios (p. ej. eu.api.ejemplo.com).');
+  });
+
+  it('H13: field errors and the submit state are computed signals', () => {
+    const c = open(null);
+    expect(isSignal(c.paramError)).toBeTrue();
+    expect(isSignal(c.hostError)).toBeTrue();
+    expect(isSignal(c.canSubmit)).toBeTrue();
+    c.kind.set('api_key');
+    c.paramName.set('mal nombre');
+    expect(c.paramError()).toBeTruthy();
+    c.paramName.set('X-API-Key');
+    expect(c.paramError()).toBeUndefined();
   });
 });

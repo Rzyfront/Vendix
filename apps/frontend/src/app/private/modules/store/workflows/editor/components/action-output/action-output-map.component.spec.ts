@@ -51,4 +51,12 @@ describe('ActionOutputMapComponent (QUI-1225)', () => {
     c.removeRow(0);
     expect(emitted.at(-1)).toBeUndefined();
   });
+
+  it('a mapping row stacks its controls on mobile and lines them up from sm', () => {
+    render('stock', { cantidad: 'available' });
+    const row: HTMLElement = fixture.nativeElement.querySelector('[data-testid="action-output-row"]');
+    expect(row.classList).toContain('flex-col');
+    expect(row.classList).toContain('sm:flex-row');
+    expect(row.classList).not.toContain('items-end');
+  });
 });
