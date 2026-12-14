@@ -215,6 +215,114 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(buttonByText('Quitar archivo', step())).toBeDefined();
   });
 
+  it('«Quitar archivo» del único archivo descarta el borrador y vuelve a Subir con la pista y el return', async () => {
+    const view = importRunViewFixture({
+      context_hint: 'products',
+      sources: [importSourceFixture({ row_limit: { rows: 140_000, max: 50_000, split_max: 100_000, can_split: false } })],
+    });
+    await harness.navigateByUrl(`/admin/settings/imports/${view.public_id}?return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft`);
+    (await next(`${BASE}/${view.public_id}`)).flush(ok(view));
+    await render();
+    buttonByText('Quitar archivo', step())!.click();
+    const cancel = await next({ method: 'POST', url: `${BASE}/${view.public_id}/cancel` });
+    cancel.flush(ok({ ...view, status: 'cancelled' }));
+    await render();
+    expect(router.url).toBe(
+      '/admin/settings/imports/new?context=products&return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft',
+    );
+    expect(store().view()).toBeNull();
+    expect(step().textContent).not.toContain('filas');
+    expect(step().querySelector('button[aria-label="Quitar la pista Desde: Productos"]')).not.toBeNull();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
+  it('«Quitar archivo» con 2 archivos quita solo ese y el banner se va', async () => {
+    const big = importSourceFixture({
+      source_id: 1,
+      file_name: 'productos.xlsx',
+      row_limit: { rows: 140_000, max: 50_000, split_max: 100_000, can_split: false },
+    });
+    const other = importSourceFixture({ source_id: 2, file_name: 'conteo.jpg', format: 'image' });
+    const view = importRunViewFixture({ sources: [big, other] });
+    await openRun(view);
+    buttonByText('Quitar archivo', step())!.click();
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1` })).flush(ok(null));
+    (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(ok({ ...view, sources: [other] }));
+    await render();
+    expect(http.match({ method: 'POST', url: `${BASE}/${view.public_id}/cancel` }).length).toBe(0);
+    expect(step().textContent).not.toContain('es más de lo que podemos dividir');
+    expect(step().textContent).not.toContain('productos.xlsx');
+    expect(step().textContent).toContain('conteo.jpg');
+    expect(buttonByText('Analizar 1 archivo', step())).toBeDefined();
+  });
+
+  it('si quitar un archivo falla, avisa «No pudimos quitar el archivo» y lo deja', async () => {
+    const big = importSourceFixture({
+      source_id: 1,
+      row_limit: { rows: 140_000, max: 50_000, split_max: 100_000, can_split: false },
+    });
+    const view = importRunViewFixture({ sources: [big, importSourceFixture({ source_id: 2, file_name: 'b.xlsx' })] });
+    await openRun(view);
+    buttonByText('Quitar archivo', step())!.click();
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/1` })).flush(
+      { message: 'x' },
+      { status: 404, statusText: 'Not Found' },
+    );
+    await render();
+    expect(toastError).toHaveBeenCalledWith('No pudimos quitar el archivo; intenta de nuevo');
+    expect(step().textContent).toContain('es más de lo que podemos dividir');
+  });
+
+  it('la «x» de un archivo guardado con otro al lado lo quita de la importación', async () => {
+    const view = importRunViewFixture({
+      sources: [importSourceFixture({ source_id: 1 }), importSourceFixture({ source_id: 2, file_name: 'b.xlsx' })],
+    });
+    await openRun(view);
+    (step().querySelector('button[aria-label="Quitar b.xlsx"]') as HTMLButtonElement).click();
+    (await next({ method: 'DELETE', url: `${BASE}/${view.public_id}/sources/2` })).flush(ok(null));
+    (await next({ method: 'GET', url: `${BASE}/${view.public_id}` })).flush(
+      ok({ ...view, sources: [importSourceFixture({ source_id: 1 })] }),
+    );
+    await render();
+    expect(step().textContent).not.toContain('b.xlsx');
+  });
+
+  it('importación ajena en Borrador: sin zona de carga, «Pegar texto», «x», acciones de avisos ni «Analizar»', async () => {
+    await openRun(
+      importRunViewFixture({
+        actor: { name: 'Ana', is_me: false },
+        context_hint: 'products',
+        sources: [
+          importSourceFixture({ source_id: 1, duplicate_of: { loaded_at: '2026-12-04T15:00:00.000Z', via: 'template' } }),
+        ],
+      }),
+    );
+    expect(root().textContent).toContain('Importación de Ana');
+    expect(step().querySelector('app-import-dropzone')).toBeNull();
+    expect(buttonByText('Pegar texto', step())).toBeUndefined();
+    expect(step().querySelector('button[aria-label="Quitar productos_siigo.xlsx"]')).toBeNull();
+    expect(buttonByText('Analizar igual', step())).toBeUndefined();
+    expect(buttonByText('Analizar 1 archivo', step())).toBeUndefined();
+    expect(step().querySelector('button[aria-label^="Quitar la pista"]')).toBeNull();
+    expect(step().textContent).toContain('Desde: Productos');
+    expect(step().textContent).toContain('Este archivo ya se cargó el 4 dic. por Carga con plantilla');
+  });
+
+  it('un error de archivo con código desconocido dice qué pasó y qué hacer', async () => {
+    await openRun(
+      importRunViewFixture({
+        sources: [
+          importSourceFixture({
+            error: { code: 'nuevo_codigo' as never },
+          }),
+        ],
+      }),
+    );
+    expect(step().textContent).toContain(
+      'No pudimos usar este archivo: quítalo y vuelve a subirlo, o escribe sus datos a mano',
+    );
+  });
+
   it('con row_limit pendiente «Analizar» lleva al banner y no analiza', async () => {
     const view = importRunViewFixture({
       sources: [importSourceFixture({ row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: null } })],

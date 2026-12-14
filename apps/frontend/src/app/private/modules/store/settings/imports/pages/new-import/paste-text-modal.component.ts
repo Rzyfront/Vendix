@@ -32,11 +32,7 @@ import { IMPORT_UPLOAD_COPY, importThousands as thousands } from '../../constant
         [placeholder]="copy.pasteModalPlaceholder"
         [rows]="10"
       />
-      <p
-        class="mt-2 text-xs tabular-nums"
-        [class.text-text-secondary]="!overLimit()"
-        [class.text-error]="overLimit()"
-      >
+      <p class="mt-2 text-xs tabular-nums" [class.text-text-secondary]="!overLimit()" [class.text-error]="overLimit()">
         {{ counter() }}
       </p>
       <!-- P7: one announcement when the limit is passed, not one per keystroke. -->
@@ -54,15 +50,15 @@ export class ImportPasteTextModalComponent {
 
   readonly copy = IMPORT_UPLOAD_COPY;
   readonly text = new FormControl<string>('', { nonNullable: true });
-  private readonly value = toSignal(this.text.valueChanges, { initialValue: this.text.value });
+  private readonly value = toSignal(this.text.valueChanges, {
+    initialValue: this.text.value,
+  });
 
   readonly empty = computed(() => this.value().trim().length === 0);
   readonly overLimit = computed(() => this.value().length > IMPORT_LIMITS.freeTextMaxChars);
   /** Stable while typing: it only changes when the text passes the limit or goes back under it. */
   readonly limitAnnouncement = computed(() =>
-    this.overLimit()
-      ? this.copy.pasteCounter(thousands(IMPORT_LIMITS.freeTextMaxChars), thousands(IMPORT_LIMITS.freeTextMaxChars))
-      : '',
+    this.overLimit() ? this.copy.pasteOverLimit(thousands(IMPORT_LIMITS.freeTextMaxChars)) : '',
   );
   readonly counter = computed(() =>
     this.copy.pasteCounter(thousands(this.value().length), thousands(IMPORT_LIMITS.freeTextMaxChars)),

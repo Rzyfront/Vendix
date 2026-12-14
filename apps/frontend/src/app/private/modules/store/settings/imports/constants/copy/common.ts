@@ -173,6 +173,18 @@ export const IMPORT_UPLOAD_COPY = {
   pasteModalLabel: 'Texto a importar',
   pasteModalPlaceholder: 'Pega aquí tu lista, tabla o texto',
   pasteCounter: (used: string, max: string): string => `${used} de ${max} caracteres`,
+  pasteOverLimit: (max: string): string =>
+    `Tu texto pasa de ${max} caracteres: al analizarlo te propondremos dividirlo`,
+  formatWords: {
+    sheet: 'Excel',
+    csv: 'CSV',
+    pdf: 'PDF',
+    photos: 'fotos',
+    json: 'JSON',
+    text: 'texto',
+  },
+  formatsJoin: (words: readonly string[]): string =>
+    words.length <= 1 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} o ${words[words.length - 1]}`,
   pasteAdd: 'Agregar texto',
   pasteCancel: 'Cancelar',
   pastedFileName: (n: number): string => `texto-pegado-${n}.txt`,
@@ -190,24 +202,64 @@ export const IMPORT_FILE_ERROR_COPY = {
   format: 'Este formato no se puede leer: expórtalo a PDF o Excel y vuelve a subirlo',
   tooBig: (max: string): string => `Pesa más de ${max}: divídelo o reduce su tamaño y vuelve a subirlo`,
   tooMany: (max: number): string => `Ya tienes ${max} archivos en esta importación: quita uno para agregar otro`,
-  runTooBig: (max: string): string =>
-    `Entre todos tus archivos pasarías de ${max}: sube este en otra importación`,
+  runTooBig: (max: string): string => `Entre todos tus archivos pasarías de ${max}: sube este en otra importación`,
   empty: 'Este archivo está vacío: revisa que tenga datos y vuelve a subirlo',
 } as const;
 
 /** Source errors reported by the server (`sources[].error.code`). */
 export const IMPORT_SOURCE_ERROR_COPY: Readonly<Record<ImportSourceErrorCode, string>> = {
-  heic_unsupported:
-    'No podemos leer fotos HEIC: tómala de nuevo en JPG o escribe sus datos a mano',
+  heic_unsupported: 'No podemos leer fotos HEIC: tómala de nuevo en JPG o escribe sus datos a mano',
   file_unreadable:
     'No podemos leer este archivo: está dañado o protegido con contraseña. Expórtalo de nuevo y vuelve a subirlo',
   format_unsupported: IMPORT_FILE_ERROR_COPY.format,
   ai_config_error: 'No pudimos leer este documento por un problema nuestro; ya lo estamos revisando',
 };
 
+/** A source error code this screen does not know yet: still says what happened and what to do. */
+export const IMPORT_SOURCE_ERROR_FALLBACK =
+  'No pudimos usar este archivo: quítalo y vuelve a subirlo, o escribe sus datos a mano';
+
+/** Labels of «Descargar plantilla» (§14.4). */
+export const IMPORT_TEMPLATE_LABELS = {
+  products: 'Productos',
+  services: 'Servicios',
+  customers: 'Clientes',
+  employees: 'Empleados',
+  inventory_adjustments: 'Ajustes de inventario',
+} as const;
+
+/** Text of the status badge (§14.3); variant and icon live in `import-status-badge.ts`. */
+export const IMPORT_STATUS_BADGE_LABELS = {
+  needs_input: {
+    decisions: 'Requiere tu decisión',
+    ai_consent: 'Esperando tu permiso para usar IA',
+    ai_quota: 'IA en pausa',
+    ai_unavailable: 'Sin saldo de IA',
+    subscription_state: 'Suscripción inactiva',
+    approval: 'Esperando aprobación',
+  },
+  status: {
+    uploaded: 'Borrador',
+    analyzing: 'Analizando',
+    ready: 'Lista para cargar',
+    queued: 'Esperando turno',
+    applying: 'Cargando',
+    completed: 'Completada',
+    partial: 'Cargada en parte',
+    reverting: 'Deshaciendo',
+    partially_reverted: 'Deshecha en parte',
+    reverted: 'Deshecha',
+    failed: 'Falló',
+    cancelled: 'Descartada',
+    expired: 'Vencida',
+  },
+} as const;
+
 /** «73.412»: thousands with a dot, also for 4 digits («1.240», §14.9). */
 export const importThousands = (value: number): string =>
-  Math.round(value).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  Math.round(value)
+    .toString()
+    .replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 
 /** «2,1 MB» · «840 KB». */
 export const importFileSize = (bytes: number): string => {

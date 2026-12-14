@@ -1,4 +1,5 @@
 import type { ImportTargetKey } from '../../../../../../shared/constants/imports-contract';
+import { IMPORT_TEMPLATE_LABELS } from './copy/common';
 
 /**
  * «Descargar plantilla» of the importer (ODD §2.4, §14.4): each entry points to
@@ -18,13 +19,7 @@ export interface ImportTemplateEntry {
   file_name: string;
 }
 
-export const IMPORT_TEMPLATE_LABELS = {
-  products: 'Productos',
-  services: 'Servicios',
-  customers: 'Clientes',
-  employees: 'Empleados',
-  inventory_adjustments: 'Ajustes de inventario',
-} as const;
+export { IMPORT_TEMPLATE_LABELS };
 
 export type ImportTemplateLabelKey = keyof typeof IMPORT_TEMPLATE_LABELS;
 
@@ -65,7 +60,5 @@ export const IMPORT_TEMPLATES: readonly ImportTemplateEntry[] = [
 ];
 
 /** Template of a module, or `null` when it has none. */
-export const importTemplateFor = (
-  target: ImportTargetKey | null | undefined,
-): ImportTemplateEntry | null =>
+export const importTemplateFor = (target: ImportTargetKey | null | undefined): ImportTemplateEntry | null =>
   (target && IMPORT_TEMPLATES.find((entry) => entry.target === target)) || null;

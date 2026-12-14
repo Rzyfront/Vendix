@@ -95,7 +95,11 @@ export class ImportRunApi {
       .pipe(map((res) => res.data));
   }
 
-  /** Removes the «Desde: <módulo>» hint (`context_hint: null`). */
+  /**
+   * Removes the «Desde: <módulo>» hint (`context_hint: null`, §14.4). Pending
+   * backend endpoint: no unit of the ODD owns `PATCH store/imports/:public_id`
+   * yet (u5-01 BLOQUEO).
+   */
   patch(publicId: string, body: { context_hint: null }): Observable<ImportRunView> {
     return this.http
       .patch<ApiEnvelope<ImportRunView>>(`${this.base}/${encodeURIComponent(publicId)}`, body)
@@ -124,7 +128,11 @@ export class ImportRunApi {
       .pipe(map((res) => res.data));
   }
 
-  /** «Quitar archivo» of a file already stored in the import. */
+  /**
+   * «Quitar archivo» of a file already stored in the import (2+ files; with one
+   * the store discards the draft with `cancel`). Pending backend endpoint: the
+   * ODD does not assign `DELETE …/sources/:source_id` to any unit yet (u5-01 BLOQUEO).
+   */
   removeSource(publicId: string, sourceId: number): Observable<unknown> {
     return this.http.delete(`${this.base}/${encodeURIComponent(publicId)}/sources/${sourceId}`);
   }

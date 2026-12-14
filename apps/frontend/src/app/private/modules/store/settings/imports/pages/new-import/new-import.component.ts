@@ -1,12 +1,4 @@
-import {
-  ChangeDetectionStrategy,
-  Component,
-  ElementRef,
-  computed,
-  inject,
-  signal,
-  viewChild,
-} from '@angular/core';
+import { ChangeDetectionStrategy, Component, ElementRef, computed, inject, signal, viewChild } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
@@ -21,6 +13,7 @@ import { ImportDropzoneComponent } from '../../components/import-dropzone/import
 import { ImportProgressBarComponent } from '../../components/import-progress-bar/import-progress-bar.component';
 import {
   IMPORT_SOURCE_ERROR_COPY,
+  IMPORT_SOURCE_ERROR_FALLBACK,
   IMPORT_TARGET_LABELS,
   IMPORT_UPLOAD_COPY,
   importFileSize,
@@ -34,6 +27,7 @@ import {
   importTemplateFor,
 } from '../../constants/import-templates';
 import { ImportRunApi } from '../../services/import-run.api';
+import { isForeignImport } from '../../state/import-run-screen';
 import { ImportRunStore, importFormatOf } from '../../state/import-run.store';
 import { ImportPasteTextModalComponent } from './paste-text-modal.component';
 
@@ -102,25 +96,36 @@ const shortDate = (iso: string): string => {
 
       @if (hint(); as target) {
         <div>
-          <button
-            type="button"
-            class="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-medium text-primary-on-tint transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
-            [attr.aria-label]="copy.removeContextHint(targetLabel(target))"
-            [disabled]="store.busy() === 'hint'"
-            (click)="store.removeContextHint()"
-          >
-            <app-icon [name]="targetIcon(target)" [size]="14" aria-hidden="true" />
-            <span>{{ copy.contextHint(targetLabel(target)) }}</span>
-            <app-icon name="x" [size]="14" aria-hidden="true" />
-          </button>
+          @if (canEdit()) {
+            <button
+              type="button"
+              class="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-medium text-primary-on-tint transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              [attr.aria-label]="copy.removeContextHint(targetLabel(target))"
+              [disabled]="store.busy() === 'hint'"
+              (click)="store.removeContextHint()"
+            >
+              <app-icon [name]="targetIcon(target)" [size]="14" aria-hidden="true" />
+              <span>{{ copy.contextHint(targetLabel(target)) }}</span>
+              <app-icon name="x" [size]="14" aria-hidden="true" />
+            </button>
+          } @else {
+            <span
+              class="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-medium text-primary-on-tint"
+            >
+              <app-icon [name]="targetIcon(target)" [size]="14" aria-hidden="true" />
+              <span>{{ copy.contextHint(targetLabel(target)) }}</span>
+            </span>
+          }
         </div>
       }
 
-      <app-import-dropzone
-        [disabled]="store.busy() === 'create'"
-        [pasteEnabled]="!pasteOpen()"
-        (filesSelected)="store.addFiles($event)"
-      />
+      @if (canEdit()) {
+        <app-import-dropzone
+          [disabled]="store.busy() === 'create'"
+          [pasteEnabled]="!pasteOpen()"
+          (filesSelected)="store.addFiles($event)"
+        />
+      }
 
       @if (lines().length === 0) {
         <ul class="flex flex-col gap-1 text-xs text-text-secondary sm:flex-row sm:gap-4">
@@ -131,26 +136,28 @@ const shortDate = (iso: string): string => {
       }
 
       <div class="flex flex-wrap items-start gap-2">
-        <app-button variant="outline" size="sm" (clicked)="pasteOpen.set(true)">
-          <app-icon slot="icon" name="clipboard" [size]="14" />
-          {{ copy.pasteText }}
-        </app-button>
-        <span class="md:hidden">
-          <app-button variant="outline" size="sm" (clicked)="openCamera()">
-            <app-icon slot="icon" name="camera" [size]="14" />
-            {{ copy.takePhoto }}
+        @if (canEdit()) {
+          <app-button variant="outline" size="sm" (clicked)="pasteOpen.set(true)">
+            <app-icon slot="icon" name="clipboard" [size]="14" />
+            {{ copy.pasteText }}
           </app-button>
-        </span>
-        <input
-          #camera
-          type="file"
-          accept="image/*"
-          capture="environment"
-          class="hidden"
-          tabindex="-1"
-          aria-hidden="true"
-          (change)="onCamera($event)"
-        />
+          <span class="md:hidden">
+            <app-button variant="outline" size="sm" (clicked)="openCamera()">
+              <app-icon slot="icon" name="camera" [size]="14" />
+              {{ copy.takePhoto }}
+            </app-button>
+          </span>
+          <input
+            #camera
+            type="file"
+            accept="image/*"
+            capture="environment"
+            class="hidden"
+            tabindex="-1"
+            aria-hidden="true"
+            (change)="onCamera($event)"
+          />
+        }
         @if (directTemplate(); as template) {
           <app-button variant="outline" size="sm" (clicked)="download(template)">
             <app-icon slot="icon" name="download" [size]="14" />
@@ -204,20 +211,24 @@ const shortDate = (iso: string): string => {
                     [label]="line.name"
                   />
                 }
-                <button
-                  type="button"
-                  class="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
-                  [attr.aria-label]="copy.removeFile(line.name)"
-                  (click)="remove(line)"
-                >
-                  <app-icon name="x" [size]="16" aria-hidden="true" />
-                </button>
+                @if (canEdit()) {
+                  <button
+                    type="button"
+                    class="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                    [attr.aria-label]="copy.removeFile(line.name)"
+                    (click)="remove(line)"
+                  >
+                    <app-icon name="x" [size]="16" aria-hidden="true" />
+                  </button>
+                }
               </div>
               @if (line.error) {
                 <p class="mt-1 pl-6 text-xs text-error">{{ line.error }}</p>
               }
               @if (line.noAi) {
-                <p class="mt-1 pl-6 text-xs text-text-secondary">{{ copy.noAiPlan }}</p>
+                <p class="mt-1 pl-6 text-xs text-text-secondary">
+                  {{ copy.noAiPlan }}
+                </p>
               }
             </li>
           }
@@ -229,35 +240,39 @@ const shortDate = (iso: string): string => {
           <div tabindex="-1" class="focus:outline-none" [attr.data-row-limit]="source.source_id">
             <app-alert-banner tone="token" variant="warning" icon="alert-triangle">
               {{ rowLimitText(limit) }}
-              <div bannerActions class="mt-2 flex flex-wrap gap-2">
-                @if (canSplit(limit)) {
-                  <app-button
-                    variant="outline"
-                    size="sm"
-                    [loading]="store.busy() === 'split'"
-                    (clicked)="store.split()"
-                  >
-                    <app-icon slot="icon" name="scissors" [size]="14" />
-                    {{ copy.split }}
+              @if (canEdit()) {
+                <div bannerActions class="mt-2 flex flex-wrap gap-2">
+                  @if (canSplit(limit)) {
+                    <app-button
+                      variant="outline"
+                      size="sm"
+                      [loading]="store.busy() === 'split'"
+                      (clicked)="store.split()"
+                    >
+                      <app-icon slot="icon" name="scissors" [size]="14" />
+                      {{ copy.split }}
+                    </app-button>
+                  }
+                  <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
+                    {{ copy.removeSourceFile }}
                   </app-button>
-                }
-                <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
-                  {{ copy.removeSourceFile }}
-                </app-button>
-              </div>
+                </div>
+              }
             </app-alert-banner>
           </div>
         } @else if (source.duplicate_of; as duplicate) {
           <app-alert-banner tone="token" variant="info" icon="alert-circle">
             {{ copy.duplicateOf(dateOf(duplicate.loaded_at), duplicate.via) }}
-            <div bannerActions class="mt-2 flex flex-wrap gap-2">
-              <app-button variant="outline" size="sm" (clicked)="onAnalyze()">
-                {{ copy.analyzeAnyway }}
-              </app-button>
-              <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
-                {{ copy.remove }}
-              </app-button>
-            </div>
+            @if (canEdit()) {
+              <div bannerActions class="mt-2 flex flex-wrap gap-2">
+                <app-button variant="outline" size="sm" (clicked)="onAnalyze()">
+                  {{ copy.analyzeAnyway }}
+                </app-button>
+                <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
+                  {{ copy.remove }}
+                </app-button>
+              </div>
+            }
           </app-alert-banner>
         }
       }
@@ -283,7 +298,9 @@ const shortDate = (iso: string): string => {
       }
     </div>
 
-    <app-import-paste-text-modal [(isOpen)]="pasteOpen" (submitted)="store.addText($event)" />
+    @if (canEdit()) {
+      <app-import-paste-text-modal [(isOpen)]="pasteOpen" (submitted)="store.addText($event)" />
+    }
   `,
 })
 export class NewImportComponent {
@@ -291,7 +308,7 @@ export class NewImportComponent {
   private readonly api = inject(ImportRunApi);
   private readonly toast = inject(ToastService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
-  private readonly camera = viewChild.required<ElementRef<HTMLInputElement>>('camera');
+  private readonly camera = viewChild<ElementRef<HTMLInputElement>>('camera');
   private readonly templateMenu = viewChild(DropdownComponent);
 
   readonly copy = IMPORT_UPLOAD_COPY;
@@ -299,6 +316,12 @@ export class NewImportComponent {
   readonly pasteOpen = signal(false);
 
   readonly hint = this.store.contextHint;
+
+  /** Someone else's draft: only its author acts on it (§14.3); the shell shows «Importación de <nombre>». */
+  readonly canEdit = computed(() => {
+    const view = this.store.view();
+    return !view || !isForeignImport(view);
+  });
 
   /** With a module hint: its template downloads directly (none → no link). */
   readonly directTemplate = computed(() => importTemplateFor(this.hint()));
@@ -338,7 +361,9 @@ export class NewImportComponent {
    */
   readonly analyzeCount = computed(() => {
     const view = this.store.view();
-    if (!view || view.status !== 'uploaded' || this.store.uploading() || this.store.autoStarting()) return 0;
+    if (!view || !this.canEdit() || view.status !== 'uploaded' || this.store.uploading() || this.store.autoStarting()) {
+      return 0;
+    }
     return view.sources.filter((source) => !source.error).length;
   });
 
@@ -388,7 +413,7 @@ export class NewImportComponent {
   }
 
   openCamera(): void {
-    this.camera().nativeElement.click();
+    this.camera()?.nativeElement.click();
   }
 
   onCamera(event: Event): void {
@@ -416,7 +441,7 @@ export class NewImportComponent {
       icon: format ? FORMAT_ICONS[format] : 'file-text',
       uploading: false,
       percent: 100,
-      error: source.error ? IMPORT_SOURCE_ERROR_COPY[source.error.code] ?? null : null,
+      error: source.error ? (IMPORT_SOURCE_ERROR_COPY[source.error.code] ?? IMPORT_SOURCE_ERROR_FALLBACK) : null,
       noAi: noAiPlan && !!format && AI_READ_FORMATS.includes(format),
       localId: null,
       sourceId: source.source_id,

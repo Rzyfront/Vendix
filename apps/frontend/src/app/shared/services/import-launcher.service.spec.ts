@@ -85,4 +85,10 @@ describe('return del importador: validación (u5-01, §2.4)', () => {
     expect(buildImportReturn(parse('/admin/products?status=draft&search=ana'))).toBe('/admin/products?status=draft');
     expect(buildImportReturn(parse('/pos'))).toBeNull();
   });
+
+  it('un segmento con ? codificado no parte el return', () => {
+    const value = buildImportReturn(parse('/admin/catalog/a%3Fb?status=draft'));
+    expect(value).toBe('/admin/catalog/a%3Fb?status=draft');
+    expect(parseImportReturn(value, parse)).toEqual({ route: '/admin/catalog/a?b', queryParams: { status: 'draft' } });
+  });
 });

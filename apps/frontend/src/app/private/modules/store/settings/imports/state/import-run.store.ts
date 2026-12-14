@@ -15,11 +15,7 @@ import {
   isImportTargetKey,
 } from '../../../../../../shared/constants/imports-contract';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
-import {
-  IMPORT_FILE_ERROR_COPY,
-  IMPORT_UPLOAD_COPY,
-  IMPORT_COMMON_COPY,
-} from '../constants/copy/common';
+import { IMPORT_FILE_ERROR_COPY, IMPORT_UPLOAD_COPY, IMPORT_COMMON_COPY } from '../constants/copy/common';
 import { IMPORTS_BASE_ROUTE, isValidImportReturn } from '../constants/import-return';
 import { ImportRunApi, importFileExtension } from '../services/import-run.api';
 import { ImportProgressSse } from '../services/import-progress.sse';
@@ -118,7 +114,13 @@ export class ImportRunStore {
     returnTo: string | null;
     from: string | null;
     conversation: string | null;
-  }>({ context: null, movement: null, returnTo: null, from: null, conversation: null });
+  }>({
+    context: null,
+    movement: null,
+    returnTo: null,
+    from: null,
+    conversation: null,
+  });
 
   readonly view = this.viewSig.asReadonly();
   readonly loadState = this.loadStateSig.asReadonly();
@@ -151,6 +153,9 @@ export class ImportRunStore {
   private pollTimer: ReturnType<typeof setTimeout> | null = null;
   private pollStep = 0;
   private streamOpen = false;
+  /** Consecutive stream drops and whether the last backup poll answered (§14.6 «SSE caído»). */
+  private streamFailures = 0;
+  private pollAnswered = true;
   private readonly uploads = new Map<number, Subscription>();
 
   constructor() {
@@ -208,15 +213,17 @@ export class ImportRunStore {
     }
   }
 
-  /** Re-reads the server view; a failure keeps the last one on screen. */
-  async refresh(): Promise<void> {
+  /** Re-reads the server view; a failure keeps the last one on screen. `true` when the server answered. */
+  async refresh(): Promise<boolean> {
     const current = this.viewSig();
-    if (!current) return;
+    if (!current) return false;
     try {
       this.setView(await firstValueFrom(this.api.get(current.public_id)));
       this.loadStateSig.set('ready');
+      return true;
     } catch {
       // The next poll or the stream tries again.
+      return false;
     }
   }
 
@@ -240,7 +247,9 @@ export class ImportRunStore {
       return;
     }
 
-    const results = await Promise.all(accepted.map(({ file, entry }) => this.uploadOne(view.public_id, file, entry.id)));
+    const results = await Promise.all(
+      accepted.map(({ file, entry }) => this.uploadOne(view.public_id, file, entry.id)),
+    );
     const batchClean = !batchHasReject && results.every(Boolean);
     // A clean batch hides «Analizar N archivos» until it knows whether it starts alone.
     if (batchClean) this.autoStartingSig.set(true);
@@ -281,7 +290,8 @@ export class ImportRunStore {
 
   /**
    * «Quitar» / «Quitar archivo» of a stored file. When it is the only file of
-   * the import, the draft is discarded and «Subir» starts empty again.
+   * the import, the draft is discarded and «Subir» starts empty again, keeping
+   * the «Desde: <módulo>» hint and the `return`.
    */
   async removeSource(sourceId: number): Promise<void> {
     const view = this.viewSig();
@@ -289,9 +299,10 @@ export class ImportRunStore {
     const others = view.sources.filter((source) => source.source_id !== sourceId);
     try {
       if (others.length === 0 && view.status === 'uploaded') {
+        // Read before `goToNew` resets the view: on `:public_id` the hint lives only there.
+        const context = this.contextHint();
         await firstValueFrom(this.api.cancel(view.public_id));
-        this.reset();
-        await this.goToNew();
+        await this.goToNew(context);
         return;
       }
       await firstValueFrom(this.api.removeSource(view.public_id, sourceId));
@@ -313,7 +324,11 @@ export class ImportRunStore {
     this.busySig.set('analyze');
     try {
       const started = await firstValueFrom(this.api.analyze(view.public_id, view.revision));
-      this.patchView({ status: started.status, revision: started.revision, needs_input_reason: null });
+      this.patchView({
+        status: started.status,
+        revision: started.revision,
+        needs_input_reason: null,
+      });
       this.filesSig.set([]);
       void this.refresh();
     } catch (error) {
@@ -370,7 +385,11 @@ export class ImportRunStore {
   async removeContextHint(): Promise<void> {
     const view = this.viewSig();
     if (!view) {
-      this.entrySig.update((entry) => ({ ...entry, context: null, movement: null }));
+      this.entrySig.update((entry) => ({
+        ...entry,
+        context: null,
+        movement: null,
+      }));
       await this.router.navigate([], {
         queryParams: { context: null, movement: null },
         queryParamsHandling: 'merge',
@@ -430,7 +449,8 @@ export class ImportRunStore {
       if (!format || !accepted_ext) error = IMPORT_FILE_ERROR_COPY.format;
       else if (file.size === 0) error = IMPORT_FILE_ERROR_COPY.empty;
       else if (file.size > maxBytesOf(format)) error = IMPORT_FILE_ERROR_COPY.tooBig(megabytes(maxBytesOf(format)));
-      else if (count >= IMPORT_LIMITS.maxFilesPerRun) error = IMPORT_FILE_ERROR_COPY.tooMany(IMPORT_LIMITS.maxFilesPerRun);
+      else if (count >= IMPORT_LIMITS.maxFilesPerRun)
+        error = IMPORT_FILE_ERROR_COPY.tooMany(IMPORT_LIMITS.maxFilesPerRun);
       else if (bytes + file.size > IMPORT_LIMITS.maxBytesPerRun)
         error = IMPORT_FILE_ERROR_COPY.runTooBig(megabytes(IMPORT_LIMITS.maxBytesPerRun));
 
@@ -462,7 +482,12 @@ export class ImportRunStore {
     try {
       const view = await firstValueFrom(
         this.api.create(
-          entry.context ? { module: entry.context, ...(entry.movement ? { movement: entry.movement } : {}) } : null,
+          entry.context
+            ? {
+                module: entry.context,
+                ...(entry.movement ? { movement: entry.movement } : {}),
+              }
+            : null,
         ),
       );
       this.setView(view);
@@ -491,7 +516,12 @@ export class ImportRunStore {
       const subscription = this.api.upload(publicId, file).subscribe({
         next: (progress) => {
           if (progress.kind === 'progress') update({ percent: progress.percent });
-          else update({ status: 'uploaded', percent: 100, source_id: progress.source_id });
+          else
+            update({
+              status: 'uploaded',
+              percent: 100,
+              source_id: progress.source_id,
+            });
         },
         error: () => {
           this.uploads.delete(fileId);
@@ -530,13 +560,16 @@ export class ImportRunStore {
     this.watcher = this.sse.watch(view.public_id).subscribe((signal) => {
       if (signal.kind === 'open') {
         this.streamOpen = true;
+        this.streamFailures = 0;
+        this.pollAnswered = true;
         this.connectionLostSig.set(false);
         this.clearPoll();
         // Whatever happened while disconnected.
         void this.refresh();
       } else if (signal.kind === 'error') {
         this.streamOpen = false;
-        this.connectionLostSig.set(signal.failures >= IMPORT_SSE_FAILURES_BEFORE_NOTICE);
+        this.streamFailures = signal.failures;
+        this.updateConnectionLost();
         if (!this.pollTimer) this.schedulePoll();
       } else {
         this.onProgress(signal.event);
@@ -573,7 +606,8 @@ export class ImportRunStore {
 
   private async poll(): Promise<void> {
     const before = this.viewSig();
-    await this.refresh();
+    this.pollAnswered = await this.refresh();
+    this.updateConnectionLost();
     const after = this.viewSig();
     if (!after || !this.watchedKey || this.streamOpen) return;
     const changed =
@@ -582,6 +616,16 @@ export class ImportRunStore {
       before?.message_key !== after.message_key;
     this.pollStep = changed ? 0 : this.pollStep + 1;
     if (IMPORT_IN_FLIGHT_STATUSES.includes(after.status)) this.schedulePoll();
+  }
+
+  /**
+   * «Perdimos la conexión; seguimos intentando» only when the stream dropped
+   * 3 times AND the backup polling does not answer either (§14.6 «SSE caído»).
+   */
+  private updateConnectionLost(): void {
+    this.connectionLostSig.set(
+      !this.streamOpen && this.streamFailures >= IMPORT_SSE_FAILURES_BEFORE_NOTICE && !this.pollAnswered,
+    );
   }
 
   private clearPoll(): void {
@@ -594,6 +638,8 @@ export class ImportRunStore {
     this.watcher = null;
     this.watchedKey = null;
     this.streamOpen = false;
+    this.streamFailures = 0;
+    this.pollAnswered = true;
     this.clearPoll();
     this.connectionLostSig.set(false);
   }

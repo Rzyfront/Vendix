@@ -4,6 +4,7 @@ import type {
   ImportRunStatus,
   NeedsInputReason,
 } from '../../../../../../../shared/constants/imports-contract';
+import { IMPORT_STATUS_BADGE_LABELS } from '../../constants/copy/common';
 
 /** What the badge needs from `ImportRunView` (also the history rows and Vex block). */
 export interface ImportStatusBadgeInput {
@@ -25,28 +26,28 @@ const badge = (label: string, variant: BadgeVariant, icon: string): ImportStatus
 });
 
 const NEEDS_INPUT_BADGES: Readonly<Record<NeedsInputReason, ImportStatusBadge>> = {
-  decisions: badge('Requiere tu decisión', 'warning', 'help-circle'),
-  ai_consent: badge('Esperando tu permiso para usar IA', 'warning', 'sparkles'),
-  ai_quota: badge('IA en pausa', 'warning', 'pause'),
-  ai_unavailable: badge('Sin saldo de IA', 'neutral', 'sparkles'),
-  subscription_state: badge('Suscripción inactiva', 'error', 'lock'),
-  approval: badge('Esperando aprobación', 'warning', 'shield-alert'),
+  decisions: badge(IMPORT_STATUS_BADGE_LABELS.needs_input.decisions, 'warning', 'help-circle'),
+  ai_consent: badge(IMPORT_STATUS_BADGE_LABELS.needs_input.ai_consent, 'warning', 'sparkles'),
+  ai_quota: badge(IMPORT_STATUS_BADGE_LABELS.needs_input.ai_quota, 'warning', 'pause'),
+  ai_unavailable: badge(IMPORT_STATUS_BADGE_LABELS.needs_input.ai_unavailable, 'neutral', 'sparkles'),
+  subscription_state: badge(IMPORT_STATUS_BADGE_LABELS.needs_input.subscription_state, 'error', 'lock'),
+  approval: badge(IMPORT_STATUS_BADGE_LABELS.needs_input.approval, 'warning', 'shield-alert'),
 };
 
 const STATUS_BADGES: Readonly<Record<Exclude<ImportRunStatus, 'needs_input'>, ImportStatusBadge>> = {
-  uploaded: badge('Borrador', 'neutral', 'upload-cloud'),
-  analyzing: badge('Analizando', 'info', 'loader-2'),
-  ready: badge('Lista para cargar', 'success', 'check'),
-  queued: badge('Esperando turno', 'info', 'hourglass'),
-  applying: badge('Cargando', 'info', 'loader-2'),
-  completed: badge('Completada', 'success', 'check-circle'),
-  partial: badge('Cargada en parte', 'warning', 'alert-triangle'),
-  reverting: badge('Deshaciendo', 'info', 'loader-2'),
-  partially_reverted: badge('Deshecha en parte', 'warning', 'rotate-ccw'),
-  reverted: badge('Deshecha', 'neutral', 'rotate-ccw'),
-  failed: badge('Falló', 'error', 'x-circle'),
-  cancelled: badge('Descartada', 'neutral', 'ban'),
-  expired: badge('Vencida', 'neutral', 'clock'),
+  uploaded: badge(IMPORT_STATUS_BADGE_LABELS.status.uploaded, 'neutral', 'upload-cloud'),
+  analyzing: badge(IMPORT_STATUS_BADGE_LABELS.status.analyzing, 'info', 'loader-2'),
+  ready: badge(IMPORT_STATUS_BADGE_LABELS.status.ready, 'success', 'check'),
+  queued: badge(IMPORT_STATUS_BADGE_LABELS.status.queued, 'info', 'hourglass'),
+  applying: badge(IMPORT_STATUS_BADGE_LABELS.status.applying, 'info', 'loader-2'),
+  completed: badge(IMPORT_STATUS_BADGE_LABELS.status.completed, 'success', 'check-circle'),
+  partial: badge(IMPORT_STATUS_BADGE_LABELS.status.partial, 'warning', 'alert-triangle'),
+  reverting: badge(IMPORT_STATUS_BADGE_LABELS.status.reverting, 'info', 'loader-2'),
+  partially_reverted: badge(IMPORT_STATUS_BADGE_LABELS.status.partially_reverted, 'warning', 'rotate-ccw'),
+  reverted: badge(IMPORT_STATUS_BADGE_LABELS.status.reverted, 'neutral', 'rotate-ccw'),
+  failed: badge(IMPORT_STATUS_BADGE_LABELS.status.failed, 'error', 'x-circle'),
+  cancelled: badge(IMPORT_STATUS_BADGE_LABELS.status.cancelled, 'neutral', 'ban'),
+  expired: badge(IMPORT_STATUS_BADGE_LABELS.status.expired, 'neutral', 'clock'),
 };
 
 /** Fallback for a `needs_input` without a known reason (never blank). */

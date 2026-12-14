@@ -62,9 +62,9 @@ export function pickImportReturnParams(params: Params): Params {
   return picked;
 }
 
-const primaryPath = (tree: UrlTree): string => {
+const primaryPath = (tree: UrlTree, encode = false): string => {
   const segments = tree.root.children['primary']?.segments ?? [];
-  return '/' + segments.map((segment) => segment.path).join('/');
+  return '/' + segments.map((segment) => (encode ? encodeURIComponent(segment.path) : segment.path)).join('/');
 };
 
 /**
@@ -73,7 +73,8 @@ const primaryPath = (tree: UrlTree): string => {
  * the result is not a valid panel route.
  */
 export function buildImportReturn(tree: UrlTree): string | null {
-  const path = primaryPath(tree);
+  // Encoded again: a segment with `?` or `#` must not split the value.
+  const path = primaryPath(tree, true);
   const params = pickImportReturnParams(tree.queryParams);
   const query = new URLSearchParams(params as Record<string, string>).toString();
   const value = query ? `${path}?${query}` : path;

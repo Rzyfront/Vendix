@@ -14,25 +14,30 @@ import { IMPORT_LIMITS } from '../../../../../../../shared/constants/import-deci
 import { IMPORT_UPLOAD_COPY } from '../../constants/copy/common';
 
 /** Words of the formats line, each shown only when one of its extensions is accepted. */
-const FORMAT_WORDS: readonly { word: string; extensions: readonly string[]; mobile: boolean }[] = [
-  { word: 'Excel', extensions: ['xlsx', 'xls', 'ods'], mobile: true },
-  { word: 'CSV', extensions: ['csv', 'tsv'], mobile: true },
-  { word: 'PDF', extensions: ['pdf'], mobile: true },
-  { word: 'fotos', extensions: ['png', 'jpg', 'jpeg', 'webp', 'heic'], mobile: true },
-  { word: 'JSON', extensions: ['json'], mobile: false },
-  { word: 'texto', extensions: ['txt'], mobile: false },
+const FORMAT_WORDS: readonly {
+  word: keyof typeof IMPORT_UPLOAD_COPY.formatWords;
+  extensions: readonly string[];
+  mobile: boolean;
+}[] = [
+  { word: 'sheet', extensions: ['xlsx', 'xls', 'ods'], mobile: true },
+  { word: 'csv', extensions: ['csv', 'tsv'], mobile: true },
+  { word: 'pdf', extensions: ['pdf'], mobile: true },
+  {
+    word: 'photos',
+    extensions: ['png', 'jpg', 'jpeg', 'webp', 'heic'],
+    mobile: true,
+  },
+  { word: 'json', extensions: ['json'], mobile: false },
+  { word: 'text', extensions: ['txt'], mobile: false },
 ];
-
-const joinWords = (words: readonly string[]): string =>
-  words.length <= 1 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} o ${words[words.length - 1]}`;
 
 /** «Excel, CSV, PDF, fotos, JSON o texto · hasta 10 archivos», built from `IMPORT_LIMITS` (§12.1). */
 export function importFormatsLine(mobile = false): string {
   const accepted = IMPORT_LIMITS.acceptedExtensions;
   const words = FORMAT_WORDS.filter(
     (entry) => (!mobile || entry.mobile) && entry.extensions.some((ext) => accepted.includes(ext)),
-  ).map((entry) => entry.word);
-  const formats = joinWords(words);
+  ).map((entry) => IMPORT_UPLOAD_COPY.formatWords[entry.word]);
+  const formats = IMPORT_UPLOAD_COPY.formatsJoin(words);
   return mobile ? formats : `${formats} · ${IMPORT_UPLOAD_COPY.maxFiles(IMPORT_LIMITS.maxFilesPerRun)}`;
 }
 
@@ -71,7 +76,7 @@ const isEditable = (target: EventTarget | null): boolean => {
       type="button"
       [class]="zoneClasses()"
       [attr.aria-describedby]="formatsId"
-      [disabled]="disabled()"
+      [attr.aria-disabled]="disabled() ? 'true' : null"
       (click)="openPicker()"
       (dragenter)="onDragOver($event)"
       (dragover)="onDragOver($event)"
@@ -103,7 +108,11 @@ const isEditable = (target: EventTarget | null): boolean => {
   `,
 })
 export class ImportDropzoneComponent {
-  /** Turned off while the import is being created. */
+  /**
+   * Turned off while the import is being created. Uses `aria-disabled` plus a
+   * guard, not `disabled`: a disabled button gets no drag events, so a drop
+   * there would let the browser open the file and leave the panel.
+   */
   readonly disabled = input<boolean>(false);
   /** Ctrl/Cmd+V is ignored while a modal of the page has its own field. */
   readonly pasteEnabled = input<boolean>(true);
@@ -119,7 +128,8 @@ export class ImportDropzoneComponent {
     () =>
       'flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed px-4 py-8 text-center ' +
       'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 md:py-10 ' +
-      (this.dragOver() ? 'border-primary/25 bg-primary/10' : 'border-border bg-surface'),
+      (this.dragOver() ? 'border-primary/25 bg-primary/10' : 'border-border bg-surface') +
+      (this.disabled() ? ' cursor-wait opacity-60' : ''),
   );
 
   private readonly picker = viewChild.required<ElementRef<HTMLInputElement>>('picker');

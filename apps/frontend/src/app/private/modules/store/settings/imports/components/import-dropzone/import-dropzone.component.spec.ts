@@ -67,4 +67,23 @@ describe('ImportDropzone (u5-01, §14.4)', () => {
     expect(emitted[0].map((file) => file.name)).toEqual(['a.csv', 'b.pdf']);
     expect(button.textContent).not.toContain('Suelta para subir');
   });
+
+  it('mientras se crea la importación, soltar no emite y el navegador no abre el archivo', () => {
+    const { fixture, emitted, el } = setup();
+    fixture.componentRef.setInput('disabled', true);
+    fixture.detectChanges();
+    const button = el.querySelector('button')!;
+    // `aria-disabled`, not `disabled`: a disabled button gets no drag events.
+    expect(button.disabled).toBeFalse();
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    const data = new DataTransfer();
+    data.items.add(new File(['a,b'], 'a.csv', { type: 'text/csv' }));
+    const over = new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true });
+    const drop = new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true });
+    button.dispatchEvent(over);
+    button.dispatchEvent(drop);
+    expect(over.defaultPrevented).toBeTrue();
+    expect(drop.defaultPrevented).toBeTrue();
+    expect(emitted.length).toBe(0);
+  });
 });
