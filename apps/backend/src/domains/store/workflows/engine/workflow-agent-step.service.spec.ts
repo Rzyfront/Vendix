@@ -61,6 +61,8 @@ function setup(opts: {
   renew?: number[];
   sendError?: Error;
   priorCalls?: unknown[];
+  /** An outbound message newer than the history the turn read (review r4 H2). */
+  answeredAfter?: { id: number } | null;
 }) {
   const stage = opts.stage ?? makeStage();
   const chat =
@@ -77,10 +79,18 @@ function setup(opts: {
   const prisma: any = {
     crm_conversations: { findFirst: jest.fn().mockResolvedValue(chat) },
     crm_messages: {
-      findMany: jest.fn().mockImplementation(async (args: { where: { id?: unknown } }) =>
+      findMany: jest.fn().mockImplementation(async (args: { where: any; take?: number }) => {
         // The history read (newest first), then the checks for newer customer messages.
-        args.where.id ? (newer.shift() ?? []) : [...(opts.messages ?? [inbound('¿Tienen camisas talla M?')])].reverse(),
-      ),
+        if (args.where.id) return newer.shift() ?? [];
+        // Honors the filters the turn asks for: internal notes, outbound messages that never left.
+        const rows = (opts.messages ?? [inbound('¿Tienen camisas talla M?')]).filter(
+          (m: any) =>
+            !(args.where.channel?.not && m.channel === args.where.channel.not) &&
+            !(args.where.NOT && m.direction === args.where.NOT.direction && m.status === args.where.NOT.status),
+        );
+        return [...rows].reverse().slice(0, args.take ?? rows.length);
+      }),
+      findFirst: jest.fn().mockResolvedValue(opts.answeredAfter ?? null),
     },
     withoutScope: () => ({ stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) } }),
     store_settings: {
@@ -130,6 +140,7 @@ function setup(opts: {
       ),
     call: jest.fn().mockResolvedValue(opts.toolOutcome ?? { status: 'done', record_id: null, data: { orders: [] } }),
     priorCalls: jest.fn().mockResolvedValue(opts.priorCalls ?? []),
+    recordRefused: jest.fn().mockResolvedValue(undefined),
   };
   const renewals = [...(opts.renew ?? [1])];
   const redis: any = {
@@ -616,5 +627,150 @@ describe('QUI-1215 B · agent logic', () => {
       ['store:orders:read'],
     );
     expect(props(plain).customer_id).toBeDefined();
+  });
+
+describe('review r4 fixes', () => {
+  const ok = (content: string, toolCalls?: unknown[]) => ({
+    status: 'success',
+    content,
+    json: null,
+    model: 'm',
+    tokens: { prompt: 1, completion: 1, total: 2 },
+    ...(toolCalls ? { toolCalls } : {}),
+  });
+  const call = (id: string, name: string, args = '{}') => ({ id, type: 'function', function: { name, arguments: args } });
+
+  it('H1: the retry after a failed enqueue answers: the outbound that never left is not the last word', async () => {
+    // First attempt: the queue rejects the reply, the slot goes back, the outbox retries.
+    const first = setup({ messages: [{ id: 10, ...inbound('hola') }], sendError: new Error('queue down') });
+    await expect(first.service.execute(row)).rejects.toThrow('queue down');
+    expect(first.agentState.releaseReply).toHaveBeenCalledWith(5, 31);
+    // Retry: the failed outbound row is in the chat, the customer still waits.
+    const retry = setup({
+      messages: [
+        { id: 10, ...inbound('hola') },
+        { id: 11, ...outbound('Sí, la camisa azul talla M cuesta $50.000.'), status: 'failed' },
+      ],
+    });
+    await retry.service.execute(row);
+    expect(retry.prisma.crm_messages.findMany.mock.calls[0][0].where).toMatchObject({
+      NOT: { direction: 'outbound', status: 'failed' },
+    });
+    expect(retry.conversations.sendAutomatic).toHaveBeenCalledTimes(1);
+    expect(retry.settled[0]).toMatchObject({ outcome: 'replied' });
+  });
+
+  it('H11: internal notes do not eat the configured history', async () => {
+    const t = setup({
+      stage: makeStage({ history_messages: 2 }),
+      messages: [
+        { id: 1, ...inbound('busco camisas') },
+        { id: 2, ...outbound('¿De qué talla?') },
+        { id: 3, direction: 'outbound', channel: 'internal_note', body: 'nota del equipo' },
+        { id: 4, ...inbound('talla M') },
+      ],
+    });
+    await t.service.execute(row);
+    expect(t.prisma.crm_messages.findMany.mock.calls[0][0].where.channel).toEqual({ not: 'internal_note' });
+    const msgs = t.ai.run.mock.calls[0][0].messages;
+    expect(msgs.slice(1)).toEqual([
+      { role: 'assistant', content: '¿De qué talla?' },
+      { role: 'user', content: 'talla M' },
+    ]);
+  });
+
+  it('H2: a person wrote while the AI was thinking: the AI reply is discarded', async () => {
+    const t = setup({
+      states: [
+        { status: 'active', replies_count: 0, silenced_until: null, human_replied_at: null },
+        { status: 'active', replies_count: 0, silenced_until: null, human_replied_at: null },
+        { status: 'active', replies_count: 0, silenced_until: null, human_replied_at: new Date() },
+      ],
+    });
+    await t.service.execute(row);
+    expect(t.agentState.claimReply).not.toHaveBeenCalled();
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'discarded_human_replied' });
+  });
+
+  it('H2: the chat got assigned during the turn and the flow keeps quiet when assigned', async () => {
+    const t = setup({});
+    jest.spyOn(t.service as any, 'load').mockResolvedValue({
+      instance,
+      definition: {
+        name: 'Atención WA',
+        fields: [],
+        triggers: [{ kind: 'event', event: 'whatsapp.message_received', whatsapp: { silence: { when_assigned: true } } }],
+      },
+      stage: makeStage(),
+      conversationId: 31,
+    });
+    const chat = await t.prisma.crm_conversations.findFirst();
+    t.prisma.crm_conversations.findFirst
+      .mockResolvedValueOnce(chat) // the chat read
+      .mockResolvedValueOnce({ assigned_user_id: null }) // silence check before the AI
+      .mockResolvedValueOnce({ assigned_user_id: 8 }); // silence check before sending
+    await t.service.execute(row);
+    expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+    expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'discarded_assigned' });
+  });
+
+  it('H2: someone answered after the history the turn read: nothing is sent', async () => {
+    const t = setup({ messages: [{ id: 10, ...inbound('hola') }], answeredAfter: { id: 12 } });
+    await t.service.execute(row);
+    expect(t.prisma.crm_messages.findFirst.mock.calls[0][0].where).toMatchObject({
+      direction: 'outbound',
+      id: { gt: 10 },
+    });
+    expect(t.agentState.claimReply).not.toHaveBeenCalled();
+    expect(t.settled[0]).toMatchObject({ outcome: 'no_reply', reason: 'discarded_answered' });
+  });
+
+  it('H4: calls that never ran are recorded in the history of calls', async () => {
+    const stage = makeStage({
+      tools: [{ capability: 'vendix.customer.orders_status', mode: 'auto' }],
+      max_tool_calls: 1,
+    });
+    const t = setup({
+      stage,
+      aiResults: [
+        ok('', [call('c1', 'nope__tool'), call('c2', 'nope__other')]),
+        ok('Te paso con una persona.'),
+      ],
+    });
+    await t.service.execute(row);
+    expect(t.tools.call).not.toHaveBeenCalled();
+    expect(t.tools.recordRefused).toHaveBeenCalledWith(
+      expect.objectContaining({ round: 1, index: 0, reason: 'not_offered', toolName: 'nope__tool' }),
+    );
+    expect(t.tools.recordRefused).toHaveBeenCalledWith(
+      expect.objectContaining({ round: 1, index: 1, reason: 'cap_reached', toolName: 'nope__other' }),
+    );
+  });
+
+  it('H4: a refusal the catalog returns (invalid arguments) is recorded too', async () => {
+    const stage = makeStage({ tools: [{ capability: 'vendix.customer.orders_status', mode: 'auto' }] });
+    const name = offeredCapabilityTools(stage.agent!, ['store:orders:read'], { conversation: true })[0].definition
+      .function.name;
+    const t = setup({
+      stage,
+      toolOutcome: { status: 'failed', error: 'JSON inválido', refused: 'invalid_args' },
+      aiResults: [ok('', [call('c1', name, '{roto')]), ok('¿Me confirmas el número de pedido?')],
+    });
+    await t.service.execute(row);
+    expect(t.tools.recordRefused).toHaveBeenCalledWith(
+      expect.objectContaining({ reason: 'invalid_args', rawArgs: '{roto', capability: 'vendix.customer.orders_status' }),
+    );
+  });
+
+  it('H9: the lock is renewed after the model answers and before any tool runs', async () => {
+    const stage = makeStage({ tools: [{ capability: 'vendix.order.create', mode: 'auto' }] });
+    const name = offeredCapabilityTools(stage.agent!, ['store:orders:create', 'store:products:read'], {
+      conversation: true,
+    })[0].definition.function.name;
+    const t = setup({ stage, renew: [1, 0], aiResults: [ok('', [call('c1', name)])] });
+    await expect(t.service.execute(row)).rejects.toBeInstanceOf(AgentChatBusyError);
+    expect(t.ai.run).toHaveBeenCalledTimes(1);
+    expect(t.tools.call).not.toHaveBeenCalled();
   });
 });

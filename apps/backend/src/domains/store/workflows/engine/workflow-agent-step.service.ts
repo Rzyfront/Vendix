@@ -28,6 +28,7 @@ import {
   WorkflowAiService,
 } from '../ai/workflow-ai.service';
 import { conversationOfInstance } from '../inbound/workflow-whatsapp-conversation';
+import { silenceReason, whatsappConfigOf } from '../inbound/workflow-whatsapp-trigger.service';
 import {
   maxToolCalls,
   offeredCapabilityTools,
@@ -123,6 +124,22 @@ export class AgentChatBusyError extends WorkflowBusyError {
   }
 }
 
+/**
+ * Messages a turn reads: never internal notes (they are dropped anyway and
+ * would eat the configured history, review r4 H11) nor an outbound message
+ * that never left (enqueue failed): a retried turn must still see the
+ * customer waiting and answer (review r4 H1).
+ */
+const READABLE_MESSAGES = {
+  channel: { not: 'internal_note' },
+  NOT: { direction: 'outbound', status: 'failed' },
+};
+
+/** Id of the newest message among `rows` (0 when unknown). */
+function lastMessageId(rows: readonly HistoryRow[]): number {
+  return rows.reduce((max, r) => ((r.id ?? 0) > max ? (r.id ?? 0) : max), 0);
+}
+
 /** Id of the newest customer message among `rows` (0 when unknown). */
 function lastInboundId(rows: readonly HistoryRow[]): number {
   return rows.reduce((max, r) => (r.direction === 'inbound' && (r.id ?? 0) > max ? (r.id ?? 0) : max), 0);
@@ -206,7 +223,7 @@ export class WorkflowAgentStepService {
     })) as AgentChat | null;
     if (!chat || chat.channel !== 'whatsapp') return { outcome: 'error', reason: 'no_conversation' };
 
-    const blocked = await this.blockedReason(storeId, conversationId);
+    const blocked = await this.blockedReason(loaded, conversationId);
     if (blocked) return { outcome: 'no_reply', reason: blocked };
     const cap = repliesCap(agent);
     const state = await this.agentState.get(storeId, conversationId);
@@ -216,13 +233,14 @@ export class WorkflowAgentStepService {
     }
 
     const rows = (await this.prisma.crm_messages.findMany({
-      where: { store_id: storeId, conversation_id: conversationId },
+      where: { store_id: storeId, conversation_id: conversationId, ...READABLE_MESSAGES },
       orderBy: { id: 'desc' },
       take: historySize(agent),
       select: { id: true, direction: true, channel: true, body: true, template_name: true, media: true },
     })) as HistoryRow[];
     const history = historyMessages([...rows].reverse());
     let seenInbound = lastInboundId(rows);
+    const seenMessage = lastMessageId(rows);
     // The last word is the store's (a person or an earlier turn answered).
     if (!awaitsReply(history)) return { outcome: 'no_reply', reason: 'already_answered' };
 
@@ -299,6 +317,9 @@ export class WorkflowAgentStepService {
         input.toolChoice = allowTools ? 'auto' : 'none';
       }
       const result = await this.ai.run(input);
+      // Review r4 H9: the model may take long; keep (or lose) the chat before
+      // any «la usa sola» write or the reply, never with an expired lock.
+      await lock.renew();
       if (result.status === 'skipped_quota') {
         return { outcome: 'limit', reason: 'no_tokens', tokens, tool_calls: calls };
       }
@@ -320,36 +341,59 @@ export class WorkflowAgentStepService {
           messages.push(...historyMessages(newer));
           continue;
         }
-        await lock.renew();
-        return this.reply(loaded, chat, cap, replyText(result.content), {
+        return this.reply(loaded, chat, cap, seenMessage, replyText(result.content), {
           tokens,
           tool_calls: calls,
           model,
         });
       }
       messages.push({ role: 'assistant', content: result.content ?? '', tool_calls: requested });
-      for (const call of requested) {
+      for (const [index, call] of requested.entries()) {
         const toolName = call.function?.name ?? '';
+        const rawArgs = call.function?.arguments ?? '';
         const tool = offered.find((o) => o.definition.function.name === toolName);
         let outcome: AiToolCallOutcome;
         if (calls >= toolCap) {
-          outcome = { status: 'failed', error: 'Se alcanzó el tope de llamadas a herramientas de este turno.' };
+          outcome = {
+            status: 'failed',
+            error: 'Se alcanzó el tope de llamadas a herramientas de este turno.',
+            refused: 'cap_reached',
+          };
         } else if (!tool || !this.tools) {
           calls += 1;
-          outcome = { status: 'failed', error: 'Esa herramienta no está disponible en este paso.' };
+          outcome = {
+            status: 'failed',
+            error: 'Esa herramienta no está disponible en este paso.',
+            refused: 'not_offered',
+          };
         } else if (tool.capability.scope_input && !chat.customer_id) {
           calls += 1;
-          outcome = { status: 'failed', error: NO_CUSTOMER_ERROR };
+          outcome = { status: 'failed', error: NO_CUSTOMER_ERROR, refused: 'scope_missing' };
         } else {
           calls += 1;
           outcome = await this.tools.call({
             instance,
             stageKey: stage.key,
             tool,
-            rawArgs: call.function?.arguments ?? '',
+            rawArgs,
             ...(tool.capability.scope_input
               ? { inject: { [tool.capability.scope_input]: chat.customer_id } }
               : {}),
+          });
+        }
+        // Review r4 H4: every call the AI asked for leaves its trace in the
+        // history, also the ones that never ran (as the AI step does).
+        if (outcome.status === 'failed' && outcome.refused && this.tools) {
+          await this.tools.recordRefused({
+            instance,
+            stageKey: stage.key,
+            round,
+            index,
+            reason: outcome.refused,
+            toolName,
+            rawArgs,
+            error: outcome.error,
+            capability: tool?.capability.key ?? null,
           });
         }
         if (outcome.status === 'done' && tool && !outcome.repeated) {
@@ -368,20 +412,34 @@ export class WorkflowAgentStepService {
 
   /**
    * Sends the answer only if nothing changed while the AI was thinking: the
-   * AI is still active in the chat (a person did not pause or take it), the
-   * 24-hour window is open and the conversation still has replies left.
+   * AI may still talk in the chat by the flow's silence rules (a person did
+   * not pause, take, get assigned or write in it), nobody else answered
+   * after the history the turn read (review r4 H2), the 24-hour window is
+   * open and the conversation still has replies left.
    */
   private async reply(
     loaded: LoadedAgentStep,
     chat: AgentChat,
     cap: number,
+    seenMessage: number,
     text: string,
     spent: Pick<AgentResolution, 'tokens' | 'tool_calls' | 'model'>,
   ): Promise<AgentResolution> {
     const { instance, definition } = loaded;
     if (!text) return { outcome: 'no_reply', reason: 'empty_answer', ...spent };
-    const blocked = await this.blockedReason(instance.store_id, chat.id);
+    const blocked = await this.blockedReason(loaded, chat.id);
     if (blocked) return { outcome: 'no_reply', reason: `discarded_${blocked}`, ...spent };
+    const answered = await this.prisma.crm_messages.findFirst({
+      where: {
+        store_id: instance.store_id,
+        conversation_id: chat.id,
+        direction: 'outbound',
+        id: { gt: seenMessage },
+        ...READABLE_MESSAGES,
+      },
+      select: { id: true },
+    });
+    if (answered) return { outcome: 'no_reply', reason: 'discarded_answered', ...spent };
     const fresh = await this.prisma.crm_conversations.findFirst({
       where: { id: chat.id, store_id: instance.store_id },
       select: { last_inbound_at: true },
@@ -461,13 +519,23 @@ export class WorkflowAgentStepService {
     })) as HistoryRow[];
   }
 
-  /** Why the AI must keep quiet in the chat now, or null when it may talk. */
-  private async blockedReason(storeId: number, conversationId: number): Promise<string | null> {
+  /**
+   * Why the AI must keep quiet in the chat now, or null when it may talk:
+   * the same rule the WhatsApp trigger applies (chat state plus the flow's
+   * «cuándo calla la IA»: assigned chat, a person wrote), review r4 H2.
+   */
+  private async blockedReason(loaded: LoadedAgentStep, conversationId: number): Promise<string | null> {
+    const storeId = loaded.instance.store_id;
     const state = await this.agentState.get(storeId, conversationId);
-    if (state.status === 'paused') return 'paused';
-    if (state.status === 'handed_off') return 'handed_off';
-    if (state.silenced_until && new Date(state.silenced_until).getTime() > Date.now()) return 'silenced';
-    return null;
+    const conversation = await this.prisma.crm_conversations.findFirst({
+      where: { id: conversationId, store_id: storeId },
+      select: { assigned_user_id: true },
+    });
+    return silenceReason(whatsappConfigOf(loaded.definition) ?? {}, {
+      agent: state,
+      assigned_user_id: (conversation as { assigned_user_id?: number | null } | null)?.assigned_user_id ?? null,
+      now: new Date(),
+    });
   }
 
   /**
