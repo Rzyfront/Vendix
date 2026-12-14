@@ -244,6 +244,29 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     await expect(call('ask')).resolves.toMatchObject({ status: 'done', record_id: 77 });
   });
 
+  it('review r1 H4 · ask: an approved read asked again is looked up again, never a pending nobody can approve', async () => {
+    const READ = workflowCapability('vendix.product.find')!;
+    const readTool = offeredCapabilityTools(
+      { tools: [{ capability: READ.key, mode: 'ask' }] },
+      [READ.permission],
+    )[0];
+    const ask = () =>
+      kit.capabilityTools.call({
+        instance: instance(),
+        stageKey: 'inicio',
+        tool: readTool,
+        rawArgs: JSON.stringify({ search: 'cafe' }),
+      });
+    kit.capabilityExecutor.runCapability.mockResolvedValue({ record_id: null, data: { count: 1 } });
+    const pending = (await ask()) as { status: string; call_key: string };
+    expect(pending.status).toBe('pending_approval');
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+    await kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver([READ.permission]));
+    await expect(ask()).resolves.toEqual({ status: 'done', record_id: null, data: { count: 1 } });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(2);
+    expect(await kit.capabilityTools.listPending(instance().id)).toEqual([]);
+  });
+
   it('ask → confirm needs the capability permission (the owner holds all)', async () => {
     const pending = (await call('ask')) as { call_key: string };
     const denied = kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver([]));

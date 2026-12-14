@@ -139,11 +139,16 @@ export class WorkflowCapabilityToolsService {
     const callKey = toolCallKey(instance, cap.key, map);
     const ledger = await this.ledger(instance, callKey);
     const done = this.find(ledger, callKey, 'done');
-    // QUI-1225 (F3): a read (search, stock) changes nothing and its rows are
-    // never stored, so it is looked up again instead of answered from the
-    // ledger without data.
-    if (done && cap.kind !== 'read') {
-      return { status: 'done', record_id: recordIdOf(done), repeated: true };
+    if (done) {
+      if (cap.kind !== 'read') {
+        return { status: 'done', record_id: recordIdOf(done), repeated: true };
+      }
+      // QUI-1225 (F3): a read (search, stock) changes nothing and its rows are
+      // never stored, so it is looked up again instead of answered from the
+      // ledger without data. In mode `ask` the done entry IS the approval of
+      // these arguments (review r1 H4): it runs again directly, never back to
+      // a pending entry `listPending` already counts as closed.
+      return this.runLedgered(instance, stageKey, cap, map, callKey, ledger, SYSTEM, 'auto');
     }
 
     if (tool.mode === 'ask') {
