@@ -1,0 +1,2202 @@
+import { Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { RequestContextService } from '@common/context/request-context.service';
+import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import type { BulkImportEntityHandler } from '../../bulk-import/bulk-import.types';
+import {
+  buildProductTree,
+  toBulkProductPayload,
+  type ParsedProductNode,
+  type ProductTreeParsers,
+  type ProductTreeRawRow,
+  type StoreProductRef,
+} from '../../bulk-import/handlers/product-tree.util';
+import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
+import type { ProductsBulkService } from '../../products/products-bulk.service';
+import { cleanupVariantForeignKeys } from '../../products/services/product-variant.service';
+import {
+  resolveBrand,
+  resolveCategory,
+  type CatalogRef,
+} from '../../products/utils/catalog-refs';
+import {
+  importScopedExecuteRaw,
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+  type ImportScopedSql,
+  type ImportTenantScope,
+} from '../common/import-tenant-sql';
+import type {
+  ApplyCtx,
+  ApplyRowResult,
+  ImportTargetHandler,
+  ImportValidateScope,
+  RevertCtx,
+} from '../contracts/import-target-handler.types';
+import {
+  IMPORT_TARGET_MOVEMENTS,
+  IMPORT_TARGET_PERMISSIONS,
+  type FieldSpec,
+  type FieldSpecType,
+  type ImportRowIssue,
+  type ImportRowValidation,
+  type ImportRunEffect,
+  type ImportRunItem,
+  type ImportStagingRow,
+  type LaterActivity,
+  type MovementKind,
+  type RelationSpec,
+  type RevertOutcome,
+} from '../contracts/imports-contract';
+import {
+  PRODUCT_VARIANT_ENTITY_TABLE,
+  PROBE_VARIANT_ENTITY,
+  PosteriorActivityProbe,
+  mergeLaterActivity,
+  type ProbeDependent,
+  type ProbeEntityTable,
+} from '../revert/posterior-activity.probe';
+import {
+  VARIANT_REFERENCING_TABLES,
+  type VariantReference,
+} from '../revert/variant-references';
+import {
+  BulkImportTargetAdapter,
+  computeImportAfterHash,
+  type BulkImportTargetAdapterConfig,
+} from './bulk-import-target.adapter';
+
+/**
+ * Products target of the universal importer (odd/tasks/importador-universal.md
+ * §5.3.1 «Productos», «Variantes», «Categorías y marcas», «Impuestos de
+ * producto», «Precios», «Variante en producto ajeno», «Reactivar lo que un
+ * deshacer desactivó»; unit u3-03, rescue of f0-07). Covers R4, R5, R8, D2.
+ *
+ * Como dueño de una tienda que migra su catálogo con el Importador, quiero
+ * cargar productos con sus variantes, precios, categorías, marcas e impuestos
+ * desde un archivo para no digitarlos; y si me equivoco, deshacer la carga y
+ * que todo quede como estaba (D2), sin perder ventas ni órdenes que ya usen
+ * lo importado.
+ *
+ * Writer (C1): `ProductsBulkService.uploadProducts`, the same one the legacy
+ * paths use, untouched. It opens its own transactions (`undo: 'best_effort'`),
+ * so the runner records the items after it writes (§3.5, §13.4). It is called
+ * WITHOUT `initialLoad`, `allowVariantStock` nor `stock_quantity`: the writer
+ * never runs `applyInitialLoadAdjustment`. The «Cantidad» column becomes one
+ * stock row per product or variant row ({@link stockRows}) that the runner
+ * loads with the adapter of u3-05 (`inventory_adjustments`), same `group_key`,
+ * `source_module = importSourceModule(run.public_id)` (§5.3.1, §5.4).
+ *
+ * Variants follow the writer's tree (`buildProductTree`, pure function shared
+ * with the legacy handler): explicit `parent_sku` (parent in the file or in
+ * the store), A (contiguous variant rows), B («S; M; L» in one cell) and C
+ * (one row per combination under a repeated name). The preview and the load
+ * build the SAME tree ({@link previewTree}).
+ *
+ * Integration contract with the runner (u2-05) and the undo engine (u3-13),
+ * beyond the frozen handler contract (same approach as u3-05):
+ * 1. {@link prepareReferences}`(rows, ctx)` runs BEFORE the page, in its own
+ *    transaction that commits before {@link applyPage}: it creates (or
+ *    reactivates) the categories and brands of the page with
+ *    `resolveCategory`/`resolveBrand` in `ctx.tx` and returns one item per
+ *    record it wrote (`exact`). It also reactivates a product a previous
+ *    import undo archived. The writer runs outside `ctx.tx` and only sees
+ *    committed rows, so they must be committed first.
+ * 2. {@link applyPage} resolves those references by name (they must exist and
+ *    be active), calls the writer with the ids, and returns per row the items
+ *    it wrote ({@link ProductsApplyRowResult.items}: the product, and each
+ *    variant as `product_variants`), with `before`, `after` and `after_hash`
+ *    already captured, and the row's `group_key` (row_ref of its head row).
+ *    A page must hold whole groups (the runner pages by `group_key`).
+ * 3. {@link stockRows} turns the «Cantidad» of the applied rows into rows of
+ *    the u3-05 target, emitted by the runner after the products.
+ *
+ * Undo (§9.3, D2), inside the undo engine's transaction:
+ * - product created → archived (the whole tree goes with it), unless sold,
+ *   ordered, quoted, dispatched, reserved or moved by others; product updated
+ *   → price, data, categories and taxes restored while `after_hash` holds;
+ * - variant of a product the run created → nothing to write: the parent is
+ *   archived with its tree (a used variant blocks the whole tree);
+ * - variant the run ADDED to a foreign product: (1) stock loaded by the run →
+ *   never deleted, u3-05 compensates it to 0 and it stays
+ *   `blocked/used_downstream` («XL quedó en 0; elimínala desde el producto si
+ *   ya no la necesitas»); (2) any row outside the run in the tables of
+ *   `variant-references.ts` → `blocked/used_downstream`; (3) otherwise it is
+ *   deleted in the item's transaction with `cleanupVariantForeignKeys`;
+ * - category or brand created → archived unless a foreign product uses it;
+ *   reactivated → archived again while nobody changed its state.
+ */
+
+// ─── Fields and relations ──────────────────────────────────────────────────
+
+interface ProductFieldDef {
+  key: string;
+  label: string;
+  type: FieldSpecType;
+  required?: boolean;
+  max_length?: number;
+  examples?: string[];
+  description?: string;
+  extra_synonyms?: string[];
+}
+
+/**
+ * Fields of the products target. Keys are the writer's canonical keys
+ * (`BULK_ENTITY_PROFILES.products`), so the preview, the tree and the writer
+ * read the same names; synonyms come from that same profile.
+ */
+const PRODUCT_FIELD_DEFS: readonly ProductFieldDef[] = [
+  { key: 'name', label: 'Nombre', type: 'string', required: true, max_length: 255, examples: ['Camiseta básica'] },
+  { key: 'sku', label: 'SKU', type: 'string', max_length: 100, examples: ['CAM-001'] },
+  { key: 'barcode', label: 'Código de barras', type: 'string', max_length: 64, examples: ['7701234567890'] },
+  { key: 'base_price', label: 'Precio de venta', type: 'money', required: true, examples: ['45000'] },
+  { key: 'cost_price', label: 'Costo', type: 'money', examples: ['28000'] },
+  { key: 'stock_quantity', label: 'Cantidad', type: 'integer', examples: ['12'], description: 'Lo que diga la tarjeta «¿Qué es la columna Cantidad?»: stock inicial, conteo o ajuste. Se carga como movimiento de inventario, no en el producto.' },
+  { key: 'brand_name', label: 'Marca', type: 'reference', max_length: 100 },
+  { key: 'category_names', label: 'Categorías', type: 'reference', description: 'Varias separadas por coma.' },
+  { key: 'description', label: 'Descripción', type: 'text' },
+  { key: 'product_type', label: 'Tipo de producto', type: 'string', description: '«Servicio» crea un servicio; cualquier otro valor, un producto físico.' },
+  { key: 'track_inventory', label: 'Controla inventario', type: 'boolean' },
+  { key: 'is_on_sale', label: 'En oferta', type: 'boolean' },
+  { key: 'sale_price', label: 'Precio de oferta', type: 'money' },
+  { key: 'tax_category_names', label: 'Impuestos', type: 'reference', description: 'Varios separados por coma; deben existir en la tienda.' },
+  { key: 'weight', label: 'Peso', type: 'number' },
+  { key: 'supplier_name', label: 'Proveedor', type: 'reference', max_length: 255, extra_synonyms: ['proveedor', 'proveedores', 'supplier', 'vendor'] },
+  { key: 'parent_sku', label: 'SKU padre', type: 'string', max_length: 100, description: 'Convierte la fila en variante del producto con ese SKU.' },
+  { key: 'row_type', label: 'Tipo de fila', type: 'string' },
+  { key: 'variant_size', label: 'Talla', type: 'string' },
+  { key: 'variant_color', label: 'Color', type: 'string' },
+  { key: 'variant_diameter', label: 'Diámetro', type: 'string' },
+  { key: 'variant_material', label: 'Material', type: 'string' },
+  { key: 'attr_name_1', label: 'Atributo 1', type: 'string' },
+  { key: 'attr_value_1', label: 'Valor atributo 1', type: 'string' },
+  { key: 'attr_name_2', label: 'Atributo 2', type: 'string' },
+  { key: 'attr_value_2', label: 'Valor atributo 2', type: 'string' },
+  { key: 'attr_name_3', label: 'Atributo 3', type: 'string' },
+  { key: 'attr_value_3', label: 'Valor atributo 3', type: 'string' },
+];
+
+export const PRODUCTS_IMPORT_FIELDS: readonly FieldSpec[] = PRODUCT_FIELD_DEFS.map(
+  ({ extra_synonyms, required, ...def }) => ({
+    ...def,
+    required: required ?? false,
+    synonyms: [
+      ...new Set([
+        ...((BULK_ENTITY_PROFILES.products.synonyms as Record<string, string[]>)[def.key] ?? []),
+        ...(extra_synonyms ?? []),
+      ]),
+    ],
+  }),
+);
+
+/**
+ * References of a product row (§2.2, §4.3). Categories and brands are created
+ * after the preview shows «Se creará…» (`ask_create`); taxes must exist. The
+ * supplier column forms the derived `suppliers` table (u2-04 / u3-04); the
+ * product–supplier link itself arrives later (e2-07).
+ */
+export const PRODUCTS_IMPORT_RELATIONS: readonly RelationSpec[] = [
+  { field: 'category_names', target: 'categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'ask_create' },
+  { field: 'brand_name', target: 'brands', target_field: 'name', cardinality: 'many_to_one', on_missing: 'ask_create' },
+  { field: 'tax_category_names', target: 'tax_categories', target_field: 'name', cardinality: 'many_to_many', on_missing: 'error' },
+  { field: 'supplier_name', target: 'suppliers', target_field: 'name', cardinality: 'many_to_one', on_missing: 'create' },
+];
+
+/** Movements of the products target (u0-03 catalogue). */
+export const PRODUCTS_IMPORT_MOVEMENTS: readonly MovementKind[] =
+  IMPORT_TARGET_MOVEMENTS.products;
+
+/** Fields a `price_update` row changes (the writer never rewrites the cost of an existing product). */
+const PRICE_FIELDS = ['base_price', 'sale_price', 'is_on_sale'] as const;
+
+/** Variation above which a price change warns (§5.3.1 «Precios»). */
+export const PRODUCTS_PRICE_CHANGE_WARN_RATIO = 0.5;
+
+/** Writer chunk (same as the legacy handler). */
+const WRITER_CHUNK = 100;
+
+/** `row_type` values of a contiguous variant (writer's list, via `headerKey`). */
+const VARIANT_AXIS_FIELDS = ['variant_size', 'variant_color', 'variant_diameter', 'variant_material'] as const;
+const VARIANT_ATTR_INDEXES = [1, 2, 3] as const;
+
+/** Columns of `products` the import writes and the undo restores (never stock nor cost). */
+export const PRODUCT_TRACKED_COLUMNS = [
+  'name',
+  'barcode',
+  'base_price',
+  'sale_price',
+  'is_on_sale',
+  'description',
+  'brand_id',
+  'weight',
+  'product_type',
+  'track_inventory',
+  'state',
+] as const;
+
+/** Relation lists of a product the import writes and the undo restores. */
+const CATEGORY_LIST_KEY = 'category_ids';
+const TAX_LIST_KEY = 'tax_categories';
+
+/** Columns of `product_variants` the import writes and the undo restores. */
+export const VARIANT_TRACKED_COLUMNS = [
+  'sku',
+  'name',
+  'barcode',
+  'price_override',
+  'is_on_sale',
+  'sale_price',
+  'attributes',
+  'image_id',
+] as const;
+
+/** Staging field → `products` column. */
+const PRODUCT_FIELD_COLUMN: Readonly<Record<string, string>> = {
+  name: 'name',
+  barcode: 'barcode',
+  base_price: 'base_price',
+  sale_price: 'sale_price',
+  is_on_sale: 'is_on_sale',
+  description: 'description',
+  brand_name: 'brand_id',
+  weight: 'weight',
+  product_type: 'product_type',
+  track_inventory: 'track_inventory',
+};
+
+/** Copy keys of the undo outcomes (the history screen renders them, §14.9). */
+export const PRODUCTS_REVERT_MESSAGE_KEYS = {
+  variant_zeroed: 'imports.revert.products.variant_zeroed',
+  variant_used: 'imports.revert.products.variant_used',
+  variant_with_parent: 'imports.revert.products.variant_with_parent',
+  variant_deleted: 'imports.revert.products.variant_deleted',
+  product_archived: 'imports.revert.products.archived',
+  product_restored: 'imports.revert.products.restored',
+  reference_archived: 'imports.revert.products.reference_archived',
+  changed_after_import: 'imports.revert.products.changed_after_import',
+  used_downstream: 'imports.revert.products.used_downstream',
+} as const;
+
+/** «XL quedó en 0; elimínala desde el producto si ya no la necesitas». */
+export const variantZeroedMessage = (label: string): string =>
+  `${label} quedó en 0; elimínala desde el producto si ya no la necesitas`;
+
+/** Undo outcome of this target: the contract plus the visible text. */
+export interface ProductsRevertOutcome extends RevertOutcome {
+  message?: string;
+}
+
+// ─── Integration types (runner u2-05, undo engine u3-13) ────────────────────
+
+/** Entities of the items this target records. */
+export type ProductsItemEntity =
+  | 'products'
+  | 'categories'
+  | 'brands'
+  | typeof PROBE_VARIANT_ENTITY;
+
+/** One `import_run_items` row the runner records for this target. */
+export interface ProductsImportItem {
+  entity: ProductsItemEntity;
+  entity_id: number;
+  action: 'created' | 'updated';
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown>;
+  after_hash: string;
+}
+
+/** Result of one staging row: the frozen contract plus what the runner records. */
+export interface ProductsApplyRowResult extends ApplyRowResult {
+  /** `row_ref` of the head row of the row's product group. */
+  group_key?: string;
+  /** Items of the row, in write order (product first, then its variants). */
+  items?: ProductsImportItem[];
+  /** Shown on the row (e.g. what the writer ignored). */
+  warnings?: string[];
+  /**
+   * SKU that carries the row's «Cantidad»: the row's own variant, or the
+   * product when it has no variants; absent when the row's quantity has no
+   * single owner (a B row with several variants from one cell).
+   */
+  stock_sku?: string;
+}
+
+/** One item written by {@link ProductsImportTargetAdapter.prepareReferences}. */
+export interface ProductsReferenceItem extends ProductsImportItem {
+  /** Staging rows that use it (their `group_key` is the item's when one). */
+  row_ids: number[];
+  group_key: string | null;
+}
+
+/** A row for the u3-05 stock target, built from the «Cantidad» column. */
+export interface ProductsStockRow {
+  /** Source staging row: the runner keeps its `row_ref` and `group_key`. */
+  row_id: number;
+  row_ref: string;
+  group_key: string;
+  data: { sku: string; quantity: number; unit_cost?: number };
+}
+
+/** One product group of the preview: what the writer will build. */
+export interface ProductsPreviewGroup {
+  /** Staging row of the product (head of the group). */
+  head_row_id: number;
+  group_key: string;
+  row_ids: number[];
+  node: ParsedProductNode;
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+type Db = Prisma.TransactionClient;
+
+const isEmpty = (value: unknown): boolean =>
+  value === null ||
+  value === undefined ||
+  (typeof value === 'string' && value.trim() === '');
+
+const filled = (data: Record<string, unknown>, field: string): boolean =>
+  !isEmpty(data[field]);
+
+const keyValue = (value: unknown): string | null =>
+  isEmpty(value) ? null : String(value).trim().toLowerCase();
+
+const text = (value: unknown): string | null =>
+  isEmpty(value) ? null : String(value).trim();
+
+const toNumber = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const parsed = Number(value.trim());
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/** Names of a comma separated cell (the writer's split). */
+const splitNames = (value: unknown): string[] =>
+  isEmpty(value)
+    ? []
+    : String(value)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+const issue = (
+  field: string | undefined,
+  code: string,
+  message: string,
+  severity: 'error' | 'warning' = 'error',
+): ImportRowIssue => ({ ...(field ? { field } : {}), code, message, severity });
+
+/** A staging value as the string the tree reads (`mapped`). */
+const mappedValue = (value: unknown): string =>
+  value === null || value === undefined
+    ? ''
+    : typeof value === 'boolean'
+      ? value
+        ? 'si'
+        : 'no'
+      : String(value);
+
+const toMapped = (data: Record<string, unknown>): Record<string, string> => {
+  const out: Record<string, string> = {};
+  for (const [key, value] of Object.entries(data)) {
+    const v = mappedValue(value);
+    if (v !== '') out[key] = v;
+  }
+  return out;
+};
+
+const hasVariantSignals = (data: Record<string, unknown>): boolean =>
+  filled(data, 'parent_sku') ||
+  filled(data, 'row_type') ||
+  VARIANT_AXIS_FIELDS.some((f) => filled(data, f)) ||
+  VARIANT_ATTR_INDEXES.some((n) => filled(data, `attr_name_${n}`) && filled(data, `attr_value_${n}`));
+
+/** Status and action derived from the issues (the base rule). */
+function settle(validation: ImportRowValidation): ImportRowValidation {
+  const hasError = validation.issues.some((i) => i.severity === 'error');
+  const hasWarning = validation.issues.some((i) => i.severity === 'warning');
+  return {
+    ...validation,
+    status: hasError ? 'error' : hasWarning ? 'warning' : 'valid',
+    action: hasError
+      ? 'error'
+      : validation.action === 'error'
+        ? validation.existing_id != null
+          ? 'update'
+          : 'create'
+        : validation.action,
+  };
+}
+
+/** JSON-safe, canonical copy (Decimal/Date via `toJSON`, sorted keys). */
+function jsonSafe(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'bigint') return value.toString();
+  if (Array.isArray(value)) return value.map(jsonSafe);
+  if (typeof value === 'object') {
+    const withJson = value as { toJSON?: () => unknown };
+    if (typeof withJson.toJSON === 'function') return jsonSafe(withJson.toJSON());
+    const source = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(source)
+        .sort()
+        .map((key) => [key, jsonSafe(source[key])]),
+    );
+  }
+  return value;
+}
+
+const pick = (
+  values: Record<string, unknown>,
+  keys: readonly string[],
+): Record<string, unknown> =>
+  Object.fromEntries(keys.map((key) => [key, values[key] ?? null]));
+
+const hashOf = (values: Record<string, unknown>): string =>
+  computeImportAfterHash(values, Object.keys(values));
+
+/** Message of a writer or database error, without internals. */
+function errorMessage(error: unknown, fallback: string): string {
+  const message = (error as { message?: unknown })?.message;
+  return typeof message === 'string' && message.trim() !== '' ? message : fallback;
+}
+
+function rows<T>(db: Pick<Db, '$queryRaw'>, query: ImportScopedSql): Promise<T[]> {
+  return importScopedQueryRaw<T[]>(db, query);
+}
+
+/** Variant label of a message: its attribute values («XL»), else SKU or name. */
+function variantLabel(variant: { attributes?: unknown; sku?: unknown; name?: unknown }): string {
+  const attrs = variant.attributes;
+  if (attrs && typeof attrs === 'object' && !Array.isArray(attrs)) {
+    const values = Object.values(attrs as Record<string, unknown>)
+      .map((v) => (v === null || v === undefined ? '' : String(v).trim()))
+      .filter(Boolean);
+    if (values.length > 0) return values.join(' ');
+  }
+  return text(variant.sku) ?? text(variant.name) ?? 'La variante';
+}
+
+/** Product of the store as the tree sees it (parent of explicit variants). */
+interface StoreProductRow {
+  id: number;
+  sku: string | null;
+  name: string;
+  base_price: unknown;
+  has_multiple_price_tiers: boolean | null;
+}
+
+// ─── Probe specs ─────────────────────────────────────────────────────────────
+
+const PRODUCTS_ENTITY_TABLE: ProbeEntityTable = { table: 'products', tenant: 'store_id' };
+const CATEGORIES_ENTITY_TABLE: ProbeEntityTable = { table: 'categories', tenant: 'store_id' };
+const BRANDS_ENTITY_TABLE: ProbeEntityTable = { table: 'brands', tenant: 'store_id' };
+
+/**
+ * Rows that make a product the run CREATED «already used» (§5.3.1
+ * «Posterior»: sales, purchase orders, dispatch notes, quotations,
+ * reservations, foreign movements). Stock the run itself loaded is not a use:
+ * its movements carry the run mark and u3-05 compensates them.
+ */
+const PRODUCT_DEPENDENTS: readonly ProbeDependent[] = [
+  { table: 'order_items', column: 'product_id', tenant: 'none' },
+  { table: 'sales_order_items', column: 'product_id', tenant: 'none' },
+  { table: 'purchase_order_items', column: 'product_id', tenant: 'none', ref_column: 'purchase_order_id', own_items: { entity: 'purchase_orders', column: 'purchase_order_id' } },
+  { table: 'dispatch_note_items', column: 'product_id', tenant: 'none' },
+  { table: 'quotation_items', column: 'product_id', tenant: 'none' },
+  { table: 'invoice_items', column: 'product_id', tenant: 'none' },
+  { table: 'layaway_items', column: 'product_id', tenant: 'none' },
+  { table: 'return_order_items', column: 'product_id', tenant: 'none' },
+  { table: 'stock_transfer_items', column: 'product_id', tenant: 'none' },
+  { table: 'stock_reservations', column: 'product_id', tenant: 'organization_id', where: `d."status" = 'active'` },
+  { table: 'bookings', column: 'product_id', tenant: 'store_id' },
+  { table: 'recipes', column: 'product_id', tenant: 'store_id', own_items: { entity: 'recipes', column: 'id' } },
+  { table: 'inventory_movements', column: 'product_id', tenant: 'organization_id', source_module_column: 'source_module' },
+];
+
+/** A product of the run (alive after this undo) is not a «foreign» use. */
+const OWN_PRODUCT_ROW = { entity: 'products', column: 'product_id' } as const;
+
+/** A category the run created is used by a product outside the run. */
+const CATEGORY_DEPENDENTS: readonly ProbeDependent[] = [
+  { table: 'product_categories', column: 'category_id', ref_column: 'product_id', tenant: 'none', own_items: OWN_PRODUCT_ROW },
+];
+
+/** A brand the run created is used by a product outside the run. */
+const BRAND_DEPENDENTS: readonly ProbeDependent[] = [
+  { table: 'products', column: 'brand_id', tenant: 'store_id', where: `d."state" <> 'archived'`, own_items: { entity: 'products', column: 'id' } },
+];
+
+/** Stock traces of a variant: they only count for a variant of a foreign product. */
+const VARIANT_STOCK_TRACE_TABLES: ReadonlySet<string> = new Set([
+  'stock_levels',
+  'inventory_movements',
+  'inventory_batches',
+  'inventory_adjustments',
+  'inventory_cost_layers',
+  'inventory_transactions',
+  'inventory_valuation_snapshots',
+]);
+
+/**
+ * Variant of a product the run created: stock the run loaded does not block
+ * (the product is archived with its tree and u3-05 compensates the stock);
+ * every other reference does, plus movements outside the run.
+ */
+const CREATED_TREE_VARIANT_REFERENCES: readonly VariantReference[] =
+  VARIANT_REFERENCING_TABLES.filter((ref) => !VARIANT_STOCK_TRACE_TABLES.has(ref.table));
+const CREATED_TREE_VARIANT_MOVEMENTS: readonly ProbeDependent[] = [
+  { table: 'inventory_movements', column: 'product_variant_id', tenant: 'organization_id', source_module_column: 'source_module' },
+];
+
+const STOCK_EFFECT_KINDS = ['inventory_adjustment', 'inventory_movement'];
+
+// ─── Validation (rescue of f0-07 over the base adapter) ─────────────────────
+
+/** Validator config: the base resolves existing products by SKU like the writer. */
+const VALIDATOR_CONFIG: BulkImportTargetAdapterConfig = {
+  key: 'products',
+  movements: PRODUCTS_IMPORT_MOVEMENTS,
+  fields: PRODUCTS_IMPORT_FIELDS,
+  relations: PRODUCTS_IMPORT_RELATIONS,
+  // SKU and barcode detect duplicates in the file; only the SKU finds an
+  // existing product (the writer looks products up by SKU).
+  matchKeys: [['sku'], ['barcode']],
+  matchColumns: { sku: 'sku' },
+  // The writer ignores archived products (QUI-1097).
+  matchWhere: { state: { not: 'archived' } },
+  model: 'products',
+  columns: [...PRODUCT_TRACKED_COLUMNS],
+  archive: () => ({ state: 'archived' }),
+  dependents: [],
+};
+
+/** Store and run of the validated rows, from a scoped read. */
+interface StagingAnchor {
+  storeId: number;
+  runId: number;
+}
+
+/** A staging row of the table, as the tree reads it. */
+interface TableRow {
+  id: number;
+  row_number: number;
+  row_ref: string;
+  data: Record<string, unknown>;
+}
+
+/** Where a row sits in the tree. */
+type TreeRole =
+  | { kind: 'product'; group: ProductsPreviewGroup }
+  | { kind: 'variant'; group: ProductsPreviewGroup }
+  | { kind: 'store_variant'; group: ProductsPreviewGroup; parent_id: number; parent_sku: string }
+  | { kind: 'orphan'; node: ParsedProductNode };
+
+/**
+ * Builds the product groups of `rows` with the writer's tree. `rows` must be
+ * whole groups, in sheet order; the tree reads them by position, so its
+ * `row_number` is the position (staging row numbers may repeat across
+ * sources of one table).
+ */
+function buildGroups(
+  tableRows: readonly TableRow[],
+  storeProducts: ReadonlyMap<string, StoreProductRef>,
+  parsers: ProductTreeParsers,
+): { groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> } {
+  const ordered = [...tableRows].sort((a, b) => a.row_number - b.row_number || a.id - b.id);
+  const byPosition = new Map<number, TableRow>();
+  const raw: ProductTreeRawRow[] = ordered.map((row, i) => {
+    byPosition.set(i + 1, row);
+    return { row_number: i + 1, mapped: toMapped(row.data) };
+  });
+  const { nodes } = buildProductTree(raw, storeProducts, parsers);
+  const groups: ProductsPreviewGroup[] = [];
+  const roles = new Map<number, TreeRole>();
+  for (const node of nodes) {
+    if (node.is_orphan_variant) {
+      const row = byPosition.get(node.row_number);
+      if (row) roles.set(row.id, { kind: 'orphan', node });
+      continue;
+    }
+    const memberPositions = node.store_parent_id
+      ? node.source_rows
+      : [node.row_number, ...node.source_rows.filter((n) => n !== node.row_number)];
+    const members = [...new Set(memberPositions)]
+      .map((n) => byPosition.get(n))
+      .filter((row): row is TableRow => row !== undefined);
+    if (members.length === 0) continue;
+    const head = members[0];
+    const group: ProductsPreviewGroup = {
+      head_row_id: head.id,
+      group_key: head.row_ref,
+      row_ids: members.map((row) => row.id),
+      node: {
+        ...node,
+        // Positions back to sheet rows.
+        row_number: head.row_number,
+        source_rows: members.map((row) => row.row_number),
+        variants: node.variants.map((v) => ({
+          ...v,
+          row_number: byPosition.get(v.row_number)?.row_number ?? v.row_number,
+        })),
+      },
+    };
+    groups.push(group);
+    for (const row of members) {
+      if (node.store_parent_id) {
+        roles.set(row.id, {
+          kind: 'store_variant',
+          group,
+          parent_id: node.store_parent_id,
+          parent_sku: node.sku,
+        });
+      } else {
+        roles.set(row.id, { kind: row.id === head.id ? 'product' : 'variant', group });
+      }
+    }
+  }
+  return { groups, roles };
+}
+
+/**
+ * Row validation of the products target: the base adapter (fields, in-file
+ * duplicates by SKU or barcode, existing products by SKU like the writer)
+ * plus the writer's variant tree and its rules (f0-07 rescue, ported to the
+ * v2 decisions).
+ */
+class ProductsRowValidator extends BulkImportTargetAdapter {
+  constructor(
+    handler: BulkImportEntityHandler,
+    prisma: StorePrismaService,
+    private readonly parsers: ProductTreeParsers,
+  ) {
+    super(handler, prisma, VALIDATOR_CONFIG);
+  }
+
+  /** Same rules and messages as the writer's dry run. */
+  protected override validateRowData(
+    row: ImportStagingRow,
+    scope: ImportValidateScope,
+  ): ImportRowIssue[] {
+    const issues: ImportRowIssue[] = [];
+    const negative = (field: string, code: string, message: string) => {
+      const value = toNumber(row.data[field]);
+      if (value !== null && value < 0) issues.push(issue(field, code, message));
+    };
+    negative('base_price', 'invalid_price', 'El precio de venta debe ser un número mayor o igual a 0.');
+    negative('sale_price', 'invalid_price', 'El precio de oferta debe ser un número mayor o igual a 0.');
+    negative('cost_price', 'invalid_cost', 'El costo no puede ser negativo.');
+    negative('stock_quantity', 'invalid_stock', 'La cantidad en inventario no puede ser negativa.');
+    if (scope.movement === 'price_update') {
+      if (!PRICE_FIELDS.some((f) => filled(row.data, f))) {
+        issues.push(issue('base_price', 'price_required', 'La fila no trae un precio para actualizar.'));
+      }
+      if (filled(row.data, 'cost_price')) {
+        issues.push(
+          issue('cost_price', 'cost_not_updated', 'El costo de un producto existente no se cambia desde el catálogo: entra con una compra o un ajuste de inventario.', 'warning'),
+        );
+      }
+    }
+    return issues;
+  }
+
+  override async refineValidations(
+    validations: ImportRowValidation[],
+    rows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    if (scope.movement === 'price_update') {
+      // A price row only needs the SKU and a price (checked in validateRowData).
+      validations = validations.map((v) =>
+        v.issues.some((i) => i.code === 'required' && (i.field === 'name' || i.field === 'base_price'))
+          ? settle({
+              ...v,
+              issues: v.issues.filter((i) => !(i.code === 'required' && (i.field === 'name' || i.field === 'base_price'))),
+            })
+          : v,
+      );
+    }
+    const rowById = new Map(rows.map((row) => [row.id, row]));
+    const active = validations
+      .filter((v) => v.action !== 'skip')
+      .map((v) => rowById.get(v.row_id))
+      .filter((row): row is ImportStagingRow => row !== undefined);
+    if (active.length === 0) return validations;
+
+    const anchor = await this.loadAnchor(rows.map((row) => row.id), scope);
+    const tree = await this.tree(active, rows, scope, anchor);
+    const barcodeIssues = await this.findBarcodesInUse(
+      active.filter((row) => {
+        const role = tree.roles.get(row.id);
+        return !role || role.kind === 'product';
+      }),
+      validations,
+    );
+    const references = await this.referenceIssues(active, anchor);
+    const reactivations = await this.productReactivations(
+      active.filter((row) => !tree.roles.get(row.id) || tree.roles.get(row.id)?.kind === 'product'),
+      validations,
+      anchor,
+    );
+    const prices =
+      scope.movement === 'price_update'
+        ? await this.currentPrices(validations.map((v) => v.existing_id))
+        : new Map<number, { base_price: number; sale_price: number | null }>();
+
+    return validations.map((validation) => {
+      if (validation.action === 'skip') return validation;
+      const row = rowById.get(validation.row_id);
+      if (!row) return validation;
+      const role = tree.roles.get(row.id);
+      const extra: ImportRowIssue[] = [];
+
+      if (role?.kind === 'orphan') {
+        return settle({ ...validation, existing_id: null, issues: [...this.variantIssues(validation), this.orphanIssue(row)] });
+      }
+      if (role?.kind === 'variant' || role?.kind === 'store_variant') {
+        if (scope.movement === 'price_update') {
+          return settle({
+            ...validation,
+            issues: [
+              ...this.variantIssues(validation),
+              issue('parent_sku', 'variant_price_update', 'Para cambiar el precio de una variante usa «Actualizar» con su producto.'),
+            ],
+          });
+        }
+        const inStore = role.kind === 'store_variant';
+        return settle({
+          ...validation,
+          existing_id: inStore ? role.parent_id : null,
+          action: inStore ? 'update' : 'create',
+          issues: [
+            ...this.variantIssues(validation),
+            ...(references.get(row.id) ?? []),
+            ...(inStore
+              ? [
+                  issue(
+                    'parent_sku',
+                    'variant_added_to_store_product',
+                    `La variante se agrega o actualiza en el producto existente «${role.parent_sku}». Al deshacer la importación se quita solo si nadie la usó.`,
+                    'warning',
+                  ),
+                ]
+              : []),
+          ],
+        });
+      }
+
+      if (!filled(row.data, 'sku')) {
+        // The writer needs a SKU to find or create the product.
+        extra.push(issue('sku', 'required', 'El campo «SKU» es obligatorio para un producto.'));
+      }
+      const barcode = barcodeIssues.get(row.id);
+      if (barcode) extra.push(barcode);
+      extra.push(...(references.get(row.id) ?? []));
+      const reactivation = reactivations.get(row.id);
+      if (reactivation) extra.push(reactivation);
+      if (filled(row.data, 'supplier_name')) {
+        extra.push(
+          issue('supplier_name', 'supplier_link_pending', 'El vínculo producto–proveedor llega en una próxima entrega.', 'warning'),
+        );
+      }
+      if (scope.movement === 'price_update') {
+        if (validation.existing_id == null) {
+          extra.push(issue('sku', 'not_found_for_update', 'No existe un producto con este SKU para actualizar su precio.'));
+        } else {
+          extra.push(...this.priceChangeIssues(row, prices.get(validation.existing_id)));
+        }
+      }
+      return extra.length > 0
+        ? settle({ ...validation, issues: [...validation.issues, ...extra] })
+        : validation;
+    });
+  }
+
+  /**
+   * The writer's tree of the table, or an empty one when no row of the table
+   * can be a variant (then every row is a product). Loaded rows count with
+   * their current, possibly edited, data.
+   */
+  async tree(
+    active: ImportStagingRow[],
+    loaded: ImportStagingRow[],
+    scope: ImportValidateScope,
+    anchor: StagingAnchor | null,
+  ): Promise<{ groups: ProductsPreviewGroup[]; roles: Map<number, TreeRole> }> {
+    const empty = { groups: [], roles: new Map<number, TreeRole>() };
+    const local = loaded.some((row) => hasVariantSignals(row.data));
+    if (!local && !(anchor && (await this.tableHasVariantSignals(anchor, scope)))) {
+      return empty;
+    }
+    const tableRows = anchor ? await this.loadTableRows(anchor, scope) : [];
+    const current = new Map(loaded.map((row) => [row.id, row]));
+    const activeIds = new Set(active.map((row) => row.id));
+    const merged: TableRow[] = [];
+    const seen = new Set<number>();
+    for (const row of tableRows) {
+      seen.add(row.id);
+      const edited = current.get(row.id);
+      if (edited && !activeIds.has(row.id)) continue;
+      merged.push(edited ? { ...row, data: edited.data, row_number: edited.row_number } : row);
+    }
+    for (const row of active) {
+      if (!seen.has(row.id)) {
+        merged.push({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data });
+      }
+    }
+    const storeProducts = await this.storeParents(merged);
+    return buildGroups(merged, storeProducts, this.parsers);
+  }
+
+  /** Non-archived store products whose SKU some row names as its parent. */
+  async storeParents(tableRows: readonly TableRow[]): Promise<Map<string, StoreProductRef>> {
+    const skus = [
+      ...new Set(
+        tableRows.map((row) => keyValue(row.data.parent_sku)).filter((s): s is string => s !== null),
+      ),
+    ];
+    const out = new Map<string, StoreProductRef>();
+    if (skus.length === 0) return out;
+    const found = (await this.prisma.products.findMany({
+      where: {
+        state: { not: 'archived' },
+        OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })),
+      },
+      select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
+    })) as StoreProductRow[];
+    for (const p of found) {
+      const sku = keyValue(p.sku);
+      if (sku && !out.has(sku)) {
+        out.set(sku, {
+          id: p.id,
+          sku: String(p.sku),
+          name: p.name,
+          base_price: Number(p.base_price ?? 0),
+          has_multiple_price_tiers: Boolean(p.has_multiple_price_tiers),
+        });
+      }
+    }
+    return out;
+  }
+
+  private variantIssues(validation: ImportRowValidation): ImportRowIssue[] {
+    // A variant inherits name and price and is not matched as a product.
+    return validation.issues.filter(
+      (i) =>
+        i.code !== 'not_found_for_update' &&
+        i.code !== 'exists_in_store' &&
+        !(i.code === 'required' && (i.field === 'name' || i.field === 'base_price')),
+    );
+  }
+
+  private orphanIssue(row: ImportStagingRow): ImportRowIssue {
+    return filled(row.data, 'parent_sku')
+      ? issue('parent_sku', 'orphan_variant', `El SKU padre «${String(row.data.parent_sku).trim()}» no está en el archivo ni en la tienda. Corrige el SKU padre, quítalo para crear la fila como producto o excluye la fila; nunca se inventa el padre.`)
+      : issue('row_type', 'orphan_variant', 'La fila es una variante, pero no hay un producto antes de ella en el archivo. Corrígela o exclúyela; nunca se inventa el padre.');
+  }
+
+  private priceChangeIssues(
+    row: ImportStagingRow,
+    current: { base_price: number; sale_price: number | null } | undefined,
+  ): ImportRowIssue[] {
+    if (!current) return [];
+    const out: ImportRowIssue[] = [];
+    const check = (field: 'base_price' | 'sale_price', label: string) => {
+      const next = this.parsers.parseMoney(row.data[field]);
+      const before = current[field];
+      if (next === null || before === null || before <= 0) return;
+      if (Math.abs(next - before) / before > PRODUCTS_PRICE_CHANGE_WARN_RATIO) {
+        out.push(issue(field, 'price_change', `El ${label} cambia más de la mitad: de ${before} a ${next}.`, 'warning'));
+      }
+    };
+    check('base_price', 'precio de venta');
+    check('sale_price', 'precio de oferta');
+    return out;
+  }
+
+  private async currentPrices(
+    ids: (number | null | undefined)[],
+  ): Promise<Map<number, { base_price: number; sale_price: number | null }>> {
+    const wanted = [...new Set(ids.filter((id): id is number => typeof id === 'number'))];
+    if (wanted.length === 0) return new Map();
+    const found = (await this.prisma.products.findMany({
+      where: { id: { in: wanted } },
+      select: { id: true, base_price: true, sale_price: true },
+    })) as { id: number; base_price: unknown; sale_price: unknown }[];
+    return new Map(
+      found.map((p) => [
+        p.id,
+        { base_price: Number(p.base_price), sale_price: p.sale_price === null ? null : Number(p.sale_price) },
+      ]),
+    );
+  }
+
+  /**
+   * Category, brand and tax references of the rows: a tax that does not
+   * exist is an error; a category or brand that will be created, reactivated
+   * (archived by an import undo) or needs the `reactivate_inactive` card
+   * (archived by a person) is shown on the row.
+   */
+  private async referenceIssues(
+    active: ImportStagingRow[],
+    anchor: StagingAnchor | null,
+  ): Promise<Map<number, ImportRowIssue[]>> {
+    const out = new Map<number, ImportRowIssue[]>();
+    if (!anchor) return out;
+    const add = (rowId: number, i: ImportRowIssue) => out.set(rowId, [...(out.get(rowId) ?? []), i]);
+    const taxes = await this.prisma.withoutScope().$queryRaw<{ name: string }[]>(Prisma.sql`
+      SELECT t."name" FROM "tax_categories" t
+      WHERE t."archived_at" IS NULL
+        AND (t."store_id" = ${anchor.storeId}
+          OR t."organization_id" = (SELECT s."organization_id" FROM "stores" s WHERE s."id" = ${anchor.storeId}))`);
+    const taxNames = new Set(taxes.map((t) => headerKey(t.name)));
+    const catalog = this.prisma.withoutScope() as unknown as Db;
+    const seen = new Map<string, CatalogRef | null>();
+    const lookup = async (kind: 'categories' | 'brands', name: string) => {
+      const key = `${kind}:${headerKey(name)}`;
+      if (!seen.has(key)) {
+        seen.set(
+          key,
+          kind === 'categories'
+            ? await resolveCategory(catalog, anchor.storeId, name, { findOnly: true })
+            : await resolveBrand(catalog, anchor.storeId, name, { findOnly: true }),
+        );
+      }
+      return seen.get(key) ?? null;
+    };
+    const undoArchived = await undoArchivedIds(catalog, anchor.storeId);
+    for (const row of active) {
+      for (const name of splitNames(row.data.tax_category_names)) {
+        if (!taxNames.has(headerKey(name))) {
+          add(row.id, issue('tax_category_names', 'tax_not_found', `El impuesto «${name}» no existe en la tienda: créalo en Impuestos o corrige el nombre.`));
+        }
+      }
+      const refs: { kind: 'categories' | 'brands'; field: string; noun: string; names: string[] }[] = [
+        { kind: 'categories', field: 'category_names', noun: 'categoría', names: splitNames(row.data.category_names) },
+        { kind: 'brands', field: 'brand_name', noun: 'marca', names: text(row.data.brand_name) ? [String(text(row.data.brand_name))] : [] },
+      ];
+      for (const ref of refs) {
+        for (const name of ref.names) {
+          const found = await lookup(ref.kind, name);
+          if (!found) {
+            add(row.id, issue(ref.field, 'will_create_reference', `Se creará la ${ref.noun} «${name}».`, 'warning'));
+          } else if (found.state !== 'active') {
+            add(
+              row.id,
+              undoArchived[ref.kind].has(found.id)
+                ? issue(ref.field, 'will_reactivate', `Se reactivará la ${ref.noun} «${found.name}» (la archivó el deshacer de una importación).`, 'warning')
+                : issue(ref.field, 'reactivate_inactive', `La ${ref.noun} «${found.name}» está archivada: decide si reactivarla u omitir la fila.`, 'warning'),
+            );
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  /**
+   * Rows whose SKU has no live product but one archived by an import undo:
+   * the load reactivates it instead of creating another (u3-03). A product
+   * archived by a person stays archived and the writer creates a new one
+   * (QUI-1097, H23).
+   */
+  private async productReactivations(
+    active: ImportStagingRow[],
+    validations: ImportRowValidation[],
+    anchor: StagingAnchor | null,
+  ): Promise<Map<number, ImportRowIssue>> {
+    const out = new Map<number, ImportRowIssue>();
+    if (!anchor) return out;
+    const existing = new Map(validations.map((v) => [v.row_id, v.existing_id]));
+    const candidates = active.filter((row) => existing.get(row.id) == null && keyValue(row.data.sku) !== null);
+    if (candidates.length === 0) return out;
+    const db = this.prisma.withoutScope() as unknown as Db;
+    const found = await reactivableProducts(
+      db,
+      anchor.storeId,
+      candidates.map((row) => keyValue(row.data.sku) as string),
+    );
+    for (const row of candidates) {
+      const hit = found.get(keyValue(row.data.sku) as string);
+      if (hit) {
+        out.set(
+          row.id,
+          issue('sku', 'will_reactivate', `Se reactivará el producto que archivó el deshacer de la importación #${hit.run_number}.`, 'warning'),
+        );
+      }
+    }
+    return out;
+  }
+
+  private async tableHasVariantSignals(anchor: StagingAnchor, scope: ImportValidateScope): Promise<boolean> {
+    const filledSql = (field: string) => Prisma.sql`coalesce(btrim(r."data" ->> ${field}::text), '') <> ''`;
+    const [found] = await rows<{ yes: boolean }>(
+      this.prisma.withoutScope() as unknown as Db,
+      importScopedSql`
+        SELECT EXISTS (
+          SELECT 1 FROM "import_staging_rows" r
+          WHERE ${tenantSql({ store_id: anchor.storeId }, 'r')} AND r."run_id" = ${anchor.runId}
+            AND r."table_id"::text = ${scope.table_id} AND r."status" <> 'excluded'
+            AND (${Prisma.join(
+              [
+                filledSql('parent_sku'),
+                filledSql('row_type'),
+                ...VARIANT_AXIS_FIELDS.map(filledSql),
+                ...VARIANT_ATTR_INDEXES.map((n) => Prisma.sql`(${filledSql(`attr_name_${n}`)} AND ${filledSql(`attr_value_${n}`)})`),
+              ],
+              ' OR ',
+            )})
+        ) AS yes`,
+    );
+    return found?.yes === true;
+  }
+
+  /** Every active row of the table (whole groups), in sheet order. */
+  private async loadTableRows(anchor: StagingAnchor, scope: ImportValidateScope): Promise<TableRow[]> {
+    const found = await rows<{ id: bigint | number; row_number: number; row_ref: string; data: Record<string, unknown> }>(
+      this.prisma.withoutScope() as unknown as Db,
+      importScopedSql`
+        SELECT r."id", r."row_number", r."row_ref", r."data"
+        FROM "import_staging_rows" r
+        WHERE ${tenantSql({ store_id: anchor.storeId }, 'r')} AND r."run_id" = ${anchor.runId}
+          AND r."table_id"::text = ${scope.table_id}
+          AND r."status" <> 'excluded' AND coalesce(r."action", '') <> 'skip'
+        ORDER BY r."row_number", r."id"`,
+    );
+    return found.map((r) => ({
+      id: Number(r.id),
+      row_number: Number(r.row_number),
+      row_ref: r.row_ref,
+      data: r.data ?? {},
+    }));
+  }
+
+  /** Store and run of the rows, read with the store scope. */
+  async loadAnchor(rowIds: number[], scope: ImportValidateScope): Promise<StagingAnchor | null> {
+    if (rowIds.length === 0) return null;
+    const [anchor] = (await this.prisma.import_staging_rows.findMany({
+      where: {
+        id: { in: rowIds.map((id) => BigInt(id)) },
+        table_id: BigInt(scope.table_id),
+        ...(scope.run_id !== undefined ? { run_id: scope.run_id } : {}),
+      },
+      select: { run_id: true, store_id: true },
+      take: 1,
+    })) as { run_id: number | bigint; store_id: number | bigint }[];
+    return anchor ? { storeId: Number(anchor.store_id), runId: Number(anchor.run_id) } : null;
+  }
+
+  /**
+   * Writer's `BARCODE_IN_USE`: the barcode belongs to a product, variant or
+   * sales presentation of the store other than the product the row updates.
+   */
+  private async findBarcodesInUse(
+    candidates: ImportStagingRow[],
+    validations: ImportRowValidation[],
+  ): Promise<Map<number, ImportRowIssue>> {
+    const result = new Map<number, ImportRowIssue>();
+    const barcodeOf = (data: Record<string, unknown>) => text(data.barcode);
+    const barcodes = [...new Set(candidates.map((r) => barcodeOf(r.data)).filter((b): b is string => b !== null))];
+    if (barcodes.length === 0) return result;
+    const [products, variants, presentations] = (await Promise.all([
+      this.prisma.products.findMany({
+        where: { barcode: { in: barcodes }, state: { not: 'archived' } },
+        select: { id: true, barcode: true, name: true },
+      }),
+      this.prisma.product_variants.findMany({
+        where: { barcode: { in: barcodes }, products: { state: { not: 'archived' } } },
+        select: { product_id: true, barcode: true, products: { select: { name: true } } },
+      }),
+      this.prisma.product_price_tier_assignments.findMany({
+        where: { barcode: { in: barcodes } },
+        select: { product_id: true, barcode: true, product: { select: { name: true, state: true } } },
+      }),
+    ])) as [
+      { id: number; barcode: string | null; name: string }[],
+      { product_id: number; barcode: string | null; products: { name: string } | null }[],
+      { product_id: number; barcode: string | null; product: { name: string; state: string } | null }[],
+    ];
+    const rank = { product: 0, variant: 1, presentation: 2 } as const;
+    const owners = new Map<string, { kind: keyof typeof rank; productId: number; name: string | null; archived: boolean }>();
+    const add = (barcode: string | null, owner: { kind: keyof typeof rank; productId: number; name: string | null; archived: boolean }) => {
+      if (!barcode) return;
+      const current = owners.get(barcode);
+      if (!current || rank[owner.kind] < rank[current.kind]) owners.set(barcode, owner);
+    };
+    for (const p of products) add(p.barcode, { kind: 'product', productId: p.id, name: p.name, archived: false });
+    for (const v of variants) add(v.barcode, { kind: 'variant', productId: v.product_id, name: v.products?.name ?? null, archived: false });
+    for (const t of presentations) add(t.barcode, { kind: 'presentation', productId: t.product_id, name: t.product?.name ?? null, archived: t.product?.state === 'archived' });
+    const existingByRow = new Map(validations.map((v) => [v.row_id, v.existing_id]));
+    for (const row of candidates) {
+      const barcode = barcodeOf(row.data);
+      const owner = barcode === null ? undefined : owners.get(barcode);
+      if (!owner || owner.productId === existingByRow.get(row.id)) continue;
+      const where = owner.kind === 'variant' ? 'una variante' : owner.kind === 'presentation' ? 'una presentación de venta' : 'otro producto';
+      const ownerName = owner.name ? ` del producto ${owner.archived ? 'archivado ' : ''}"${owner.name}"` : '';
+      result.set(row.id, issue('barcode', 'barcode_in_use', `El código de barras ya está en uso por ${where}${ownerName} de esta tienda`));
+    }
+    return result;
+  }
+}
+
+// ─── Shared reads ────────────────────────────────────────────────────────────
+
+/** Ids of categories, brands and products a previous import undo archived. */
+async function undoArchivedIds(
+  db: Pick<Db, '$queryRaw'>,
+  storeId: number,
+  entities: readonly ('categories' | 'brands')[] = ['categories', 'brands'],
+): Promise<Record<'categories' | 'brands', Set<number>>> {
+  const found = await rows<{ entity: string; entity_id: number }>(
+    db,
+    importScopedSql`
+      SELECT DISTINCT i."entity", i."entity_id"::int AS entity_id
+      FROM "import_run_items" i
+      WHERE ${tenantSql({ store_id: storeId }, 'i')}
+        AND i."entity" = ANY(${[...entities]}::text[])
+        AND i."action" = 'created' AND i."revert_status" = 'reverted'
+        AND i."entity_id" IS NOT NULL`,
+  );
+  const out = { categories: new Set<number>(), brands: new Set<number>() };
+  for (const row of found) out[row.entity as 'categories' | 'brands']?.add(Number(row.entity_id));
+  return out;
+}
+
+/**
+ * Lower-cased SKU → product archived by an import undo (and only by it) with
+ * no live product holding that SKU: the import reactivates it.
+ */
+async function reactivableProducts(
+  db: Pick<Db, '$queryRaw'>,
+  storeId: number,
+  skus: string[],
+): Promise<Map<string, { id: number; run_number: number }>> {
+  const wanted = [...new Set(skus)];
+  if (wanted.length === 0) return new Map();
+  const found = await rows<{ sku: string; id: number; run_number: number }>(
+    db,
+    importScopedSql`
+      SELECT DISTINCT ON (lower(btrim(p."sku"))) lower(btrim(p."sku")) AS sku, p."id", r."number"::int AS run_number
+      FROM "products" p
+      JOIN "import_run_items" i ON i."entity" = 'products' AND i."entity_id" = p."id"
+        AND i."action" = 'created' AND i."revert_status" = 'reverted' AND i."store_id" = p."store_id"
+      JOIN "import_runs" r ON r."id" = i."run_id" AND r."store_id" = p."store_id"
+      WHERE ${tenantSql({ store_id: storeId }, 'p')} AND p."state" = 'archived'
+        AND lower(btrim(p."sku")) = ANY(${wanted}::text[])
+        AND NOT EXISTS (
+          SELECT 1 FROM "products" live
+          WHERE live."store_id" = p."store_id" AND live."state" <> 'archived' AND live."id" <> p."id"
+            AND (lower(btrim(live."sku")) = lower(btrim(p."sku"))
+              OR live."slug" = p."slug"
+              OR (p."barcode" IS NOT NULL AND live."barcode" = p."barcode")))
+      ORDER BY lower(btrim(p."sku")), p."id" DESC`,
+  );
+  return new Map(found.map((r) => [r.sku, { id: Number(r.id), run_number: Number(r.run_number) }]));
+}
+
+/** Snapshot of products: tracked columns plus their category and tax lists. */
+async function readProducts(
+  db: Db,
+  storeId: number,
+  ids: number[],
+): Promise<Map<number, Record<string, unknown>>> {
+  const wanted = [...new Set(ids)];
+  if (wanted.length === 0) return new Map();
+  const found = (await db.products.findMany({
+    where: { id: { in: wanted }, store_id: storeId },
+    select: {
+      id: true,
+      sku: true,
+      ...Object.fromEntries(PRODUCT_TRACKED_COLUMNS.map((c) => [c, true])),
+      product_categories: { select: { category_id: true } },
+      product_tax_assignments: { select: { tax_category_id: true, is_inclusive: true } },
+    } as Prisma.productsSelect,
+  })) as unknown as (Record<string, unknown> & {
+    id: number;
+    product_categories: { category_id: number }[];
+    product_tax_assignments: { tax_category_id: number; is_inclusive: boolean }[];
+  })[];
+  return new Map(
+    found.map((p) => {
+      const values: Record<string, unknown> = {};
+      for (const column of PRODUCT_TRACKED_COLUMNS) values[column] = jsonSafe(p[column]);
+      values.sku = p.sku ?? null;
+      values[CATEGORY_LIST_KEY] = p.product_categories.map((c) => c.category_id).sort((a, b) => a - b);
+      values[TAX_LIST_KEY] = p.product_tax_assignments
+        .map((t) => ({ is_inclusive: Boolean(t.is_inclusive), tax_category_id: t.tax_category_id }))
+        .sort((a, b) => a.tax_category_id - b.tax_category_id);
+      return [p.id, values];
+    }),
+  );
+}
+
+/** Snapshot of variants of the store (through their product). */
+async function readVariants(
+  db: Db,
+  storeId: number,
+  where: { ids?: number[]; productIds?: number[] },
+): Promise<Map<number, Record<string, unknown> & { product_id: number }>> {
+  const ids = [...new Set(where.ids ?? [])];
+  const productIds = [...new Set(where.productIds ?? [])];
+  if (ids.length === 0 && productIds.length === 0) return new Map();
+  const found = (await db.product_variants.findMany({
+    where: {
+      products: { store_id: storeId },
+      OR: [
+        ...(ids.length > 0 ? [{ id: { in: ids } }] : []),
+        ...(productIds.length > 0 ? [{ product_id: { in: productIds } }] : []),
+      ],
+    },
+    select: {
+      id: true,
+      product_id: true,
+      ...Object.fromEntries(VARIANT_TRACKED_COLUMNS.map((c) => [c, true])),
+    } as Prisma.product_variantsSelect,
+  })) as unknown as (Record<string, unknown> & { id: number; product_id: number })[];
+  return new Map(
+    found.map((v) => {
+      const values: Record<string, unknown> & { product_id: number } = { product_id: v.product_id };
+      for (const column of VARIANT_TRACKED_COLUMNS) values[column] = jsonSafe(v[column]);
+      return [v.id, values];
+    }),
+  );
+}
+
+// ─── Adapter ─────────────────────────────────────────────────────────────────
+
+export class ProductsImportTargetAdapter implements ImportTargetHandler {
+  private readonly logger = new Logger(ProductsImportTargetAdapter.name);
+  private readonly validator: ProductsRowValidator;
+
+  readonly key = 'products' as const;
+  readonly movements = PRODUCTS_IMPORT_MOVEMENTS;
+  readonly fields = PRODUCTS_IMPORT_FIELDS;
+  readonly relations = PRODUCTS_IMPORT_RELATIONS;
+  // §2.1 etapa 8: proveedores → productos (load order; the link is e2-07).
+  readonly dependsOn = ['suppliers'] as const;
+  readonly matchKeys = [['sku'], ['barcode']] as const;
+  readonly requiredPermission = IMPORT_TARGET_PERMISSIONS.products.load;
+  readonly revertPermission = IMPORT_TARGET_PERMISSIONS.products.revert as readonly string[];
+  readonly atomicity = 'page' as const;
+  // `uploadProducts` does not take `tx` (§5.3.1 «Modo»).
+  readonly undo = 'best_effort' as const;
+
+  constructor(
+    handler: BulkImportEntityHandler,
+    private readonly prisma: StorePrismaService,
+    private readonly writer: Pick<ProductsBulkService, 'uploadProducts'>,
+    private readonly parsers: ProductTreeParsers,
+  ) {
+    this.validator = new ProductsRowValidator(handler, prisma, parsers);
+  }
+
+  /** D13: only stock and accounting are high impact; the quantity column has its own card. */
+  impact(): 'low' {
+    return 'low';
+  }
+
+  // ── Preview (§4.2) ─────────────────────────────────────────────────────────
+
+  validateRows(rows: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportRowValidation[]> {
+    return this.validator.validateRows(rows, scope);
+  }
+
+  /**
+   * Product groups of `rows` exactly as the writer will build them (same
+   * `buildProductTree`): the head row of each group is its `group_key`.
+   * `rows` must be whole groups (a table or a page of whole groups).
+   */
+  async previewTree(rows: ImportStagingRow[]): Promise<ProductsPreviewGroup[]> {
+    const tableRows = rows
+      .filter((row) => row.status !== 'excluded' && row.action !== 'skip')
+      .map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
+    const storeProducts = await this.validator.storeParents(tableRows);
+    return buildGroups(tableRows, storeProducts, this.parsers).groups;
+  }
+
+  // ── Load ───────────────────────────────────────────────────────────────────
+
+  /**
+   * Step 1 of the load (contract above): creates or reactivates, inside
+   * `ctx.tx`, the categories and brands the page names, and reactivates the
+   * products a previous import undo archived. Returns one item per record it
+   * wrote. The runner commits this transaction before {@link applyPage}.
+   *
+   * - A category or brand that does not exist is created (`created`).
+   * - One archived by an import undo is reactivated (`updated`, `before`
+   *   keeps `state`); one archived by a person only with the resolved card
+   *   `reactivate_inactive = 'reactivate'` (otherwise the rows fail at load).
+   */
+  async prepareReferences(
+    stagingRows: ImportStagingRow[],
+    ctx: ApplyCtx,
+    decisions: ImportValidateScope['decisions'] = {},
+  ): Promise<ProductsReferenceItem[]> {
+    const storeId = ctx.snapshot.store_id;
+    this.assertTenant(ctx);
+    const loadable = stagingRows.filter((row) => row.action !== 'skip' && row.action !== 'error' && row.status !== 'excluded' && row.status !== 'error');
+    if (loadable.length === 0) return [];
+    const items = new Map<string, ProductsReferenceItem>();
+    const undoArchived = await undoArchivedIds(ctx.tx, storeId);
+    const reactivatePerson = decisions?.reactivate_inactive === 'reactivate';
+    const groupOf = (row: ImportStagingRow) => row.group_key ?? row.row_ref;
+
+    const touch = (key: string, row: ImportStagingRow, make: () => ProductsReferenceItem) => {
+      const existing = items.get(key);
+      if (existing) {
+        if (!existing.row_ids.includes(row.id)) existing.row_ids.push(row.id);
+        return;
+      }
+      items.set(key, make());
+    };
+
+    for (const row of loadable) {
+      const refs: { kind: 'categories' | 'brands'; names: string[] }[] = [
+        { kind: 'categories', names: splitNames(row.data.category_names) },
+        { kind: 'brands', names: text(row.data.brand_name) ? [String(text(row.data.brand_name))] : [] },
+      ];
+      for (const ref of refs) {
+        for (const name of ref.names) {
+          const resolve = ref.kind === 'categories' ? resolveCategory : resolveBrand;
+          const found = await resolve(ctx.tx, storeId, name, { findOnly: true });
+          if (!found) {
+            const created = (await resolve(ctx.tx, storeId, name, {
+              description: 'Creada automáticamente por el importador',
+            })) as CatalogRef;
+            const after = { name: created.name, state: 'active' };
+            touch(`${ref.kind}:${created.id}`, row, () => ({
+              entity: ref.kind,
+              entity_id: created.id,
+              action: 'created',
+              before: null,
+              after,
+              after_hash: hashOf(after),
+              row_ids: [row.id],
+              group_key: groupOf(row),
+            }));
+            continue;
+          }
+          if (found.state === 'active' || items.has(`${ref.kind}:${found.id}`)) {
+            const known = items.get(`${ref.kind}:${found.id}`);
+            if (known && !known.row_ids.includes(row.id)) known.row_ids.push(row.id);
+            continue;
+          }
+          if (!undoArchived[ref.kind].has(found.id) && !reactivatePerson) continue;
+          await importScopedExecuteRaw(
+            ctx.tx,
+            importScopedSql`UPDATE ${Prisma.raw(ref.kind === 'categories' ? '"categories"' : '"brands"')}
+              SET "state" = 'active'::${Prisma.raw(ref.kind === 'categories' ? 'category_state_enum' : 'brand_state_enum')}
+              WHERE "id" = ${found.id} AND ${tenantSql({ store_id: storeId })}`,
+          );
+          const after = { state: 'active' };
+          touch(`${ref.kind}:${found.id}`, row, () => ({
+            entity: ref.kind,
+            entity_id: found.id,
+            action: 'updated',
+            before: { state: found.state },
+            after,
+            after_hash: hashOf(after),
+            row_ids: [row.id],
+            group_key: groupOf(row),
+          }));
+        }
+      }
+    }
+
+    // Products archived by an import undo: reactivated, not duplicated.
+    const productRows = loadable.filter((row) => !hasVariantSignals(row.data) || !filled(row.data, 'parent_sku'));
+    const reactivable = await reactivableProducts(
+      ctx.tx,
+      storeId,
+      productRows.map((row) => keyValue(row.data.sku)).filter((s): s is string => s !== null),
+    );
+    const archivedSnapshots = await readProducts(ctx.tx, storeId, [...reactivable.values()].map((p) => p.id));
+    for (const row of productRows) {
+      const sku = keyValue(row.data.sku);
+      const hit = sku ? reactivable.get(sku) : undefined;
+      if (!hit || items.has(`products:${hit.id}`)) continue;
+      await importScopedExecuteRaw(
+        ctx.tx,
+        importScopedSql`UPDATE "products" SET "state" = 'active'::product_state_enum, "updated_at" = now()
+          WHERE "id" = ${hit.id} AND "state" = 'archived' AND ${tenantSql({ store_id: storeId })}`,
+      );
+      const after = { state: 'active' };
+      items.set(`products:${hit.id}`, {
+        entity: 'products',
+        entity_id: hit.id,
+        action: 'updated',
+        // Whole snapshot: the page then writes over this product without an
+        // item of its own (one item per record and run), and the undo puts
+        // it back archived with the data it had.
+        before: { ...pick(archivedSnapshots.get(hit.id) ?? {}, [...PRODUCT_TRACKED_COLUMNS, CATEGORY_LIST_KEY, TAX_LIST_KEY]), state: 'archived' },
+        after,
+        after_hash: hashOf(after),
+        row_ids: [row.id],
+        group_key: groupOf(row),
+      });
+    }
+    return [...items.values()];
+  }
+
+  /**
+   * Step 2: writes the page with the writer (no stock, no initial load) and
+   * returns per row the items it wrote, with `before`/`after`/`after_hash`.
+   */
+  async applyPage(stagingRows: ImportStagingRow[], ctx: ApplyCtx): Promise<ProductsApplyRowResult[]> {
+    const { tx, snapshot } = ctx;
+    const storeId = snapshot.store_id;
+    this.assertTenant(ctx);
+    const movement = await this.tableMovement(tx, ctx, stagingRows);
+    const results = new Map<number, ProductsApplyRowResult>();
+    const loadable: ImportStagingRow[] = [];
+    for (const row of stagingRows) {
+      const rowId = BigInt(row.id);
+      if (row.action === 'skip' || row.status === 'excluded') {
+        results.set(row.id, { row_id: rowId, status: 'skipped' });
+      } else if (row.action === 'error' || row.status === 'error') {
+        results.set(row.id, { row_id: rowId, status: 'error', error: { code: 'invalid_row', message: 'La fila tiene errores; corrígela en Revisar' } });
+      } else if (!movement) {
+        results.set(row.id, { row_id: rowId, status: 'error', error: { code: 'movement_required', message: 'La tabla no tiene un movimiento de productos válido (crear, actualizar, crear y actualizar o precios)' } });
+      } else {
+        loadable.push(row);
+      }
+    }
+
+    if (loadable.length > 0 && movement) {
+      const tableRows = loadable.map((row) => ({ id: row.id, row_number: row.row_number, row_ref: row.row_ref, data: row.data }));
+      const storeParents = await this.storeParentsIn(tx, storeId, tableRows);
+      const { groups, roles } = buildGroups(tableRows, storeParents, this.parsers);
+      for (const row of loadable) {
+        const role = roles.get(row.id);
+        if (role?.kind === 'orphan') {
+          results.set(row.id, { row_id: BigInt(row.id), status: 'error', error: { code: 'orphan_variant', field: 'parent_sku', message: 'La variante no tiene su producto en el archivo ni en la tienda; nunca se inventa el padre.' } });
+        }
+      }
+      const rowById = new Map(loadable.map((row) => [row.id, row]));
+      const written = await this.writeGroups(
+        groups.filter((g) => g.row_ids.every((id) => !results.has(id))),
+        rowById,
+        movement,
+        ctx,
+      );
+      for (const [rowId, result] of written) results.set(rowId, result);
+    }
+    return stagingRows.map(
+      (row) =>
+        results.get(row.id) ?? {
+          row_id: BigInt(row.id),
+          status: 'error',
+          error: { code: 'not_in_group', message: 'La fila no quedó en ningún producto del archivo.' },
+        },
+    );
+  }
+
+  /**
+   * Step 3: one row of the u3-05 stock target per applied row with a
+   * «Cantidad» (the product, or the variant of the row). The runner emits
+   * them after the products, same `group_key`, with the movement chosen in
+   * the `column_movement` card. The quantity goes to the row's variant, or
+   * to the product when it has no variants; a pattern B row (several variants
+   * from one cell) has no single owner and the writer never spreads it: not
+   * emitted.
+   */
+  stockRows(stagingRows: ImportStagingRow[], results: ProductsApplyRowResult[]): ProductsStockRow[] {
+    const byRow = new Map(results.map((r) => [Number(r.row_id), r]));
+    const out: ProductsStockRow[] = [];
+    for (const row of stagingRows) {
+      const result = byRow.get(row.id);
+      if (!result || (result.status !== 'created' && result.status !== 'updated')) continue;
+      const quantity = this.parsers.parseInteger(row.data.stock_quantity);
+      if (quantity === null) continue;
+      const sku = text(result.stock_sku);
+      if (!sku) continue;
+      const unitCost = this.parsers.parseMoney(row.data.cost_price);
+      out.push({
+        row_id: row.id,
+        row_ref: row.row_ref,
+        group_key: result.group_key ?? row.row_ref,
+        data: { sku, quantity, ...(unitCost !== null ? { unit_cost: unitCost } : {}) },
+      });
+    }
+    return out;
+  }
+
+  // ── Capture (contract) ─────────────────────────────────────────────────────
+
+  /** Tracked columns and lists of `ids` (products), inside `ctx.tx` with the store explicit. */
+  async snapshotBefore(ids: number[], fields: string[], ctx: ApplyCtx): Promise<Record<number, object>> {
+    return this.captureProducts(ids, fields, ctx);
+  }
+
+  async captureAfter(ids: number[], fields: string[], ctx: ApplyCtx): Promise<Record<number, object>> {
+    return this.captureProducts(ids, fields, ctx);
+  }
+
+  private async captureProducts(ids: number[], fields: string[], ctx: ApplyCtx): Promise<Record<number, object>> {
+    const keys = this.trackedKeys(fields);
+    const found = await readProducts(ctx.tx, ctx.snapshot.store_id, ids);
+    const out: Record<number, object> = {};
+    for (const [id, values] of found) out[id] = pick(values, keys);
+    return out;
+  }
+
+  /** Staging fields (or columns) → tracked keys of a product. */
+  private trackedKeys(fields: readonly string[]): string[] {
+    const keys = new Set<string>();
+    for (const field of fields) {
+      if (field === 'category_names' || field === CATEGORY_LIST_KEY) keys.add(CATEGORY_LIST_KEY);
+      else if (field === 'tax_category_names' || field === TAX_LIST_KEY) keys.add(TAX_LIST_KEY);
+      else {
+        const column = PRODUCT_FIELD_COLUMN[field] ?? field;
+        if ((PRODUCT_TRACKED_COLUMNS as readonly string[]).includes(column)) keys.add(column);
+      }
+    }
+    return [...keys];
+  }
+
+  // ── Undo (§9.3) ────────────────────────────────────────────────────────────
+
+  async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    return (await this.assess(items, ctx)).blocks;
+  }
+
+  async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<ProductsRevertOutcome[]> {
+    const { probe, blocks, facts } = await this.assess(items, ctx);
+    const blockOf = new Map(blocks.map((b) => [b.item_id, b]));
+    const outcomes: ProductsRevertOutcome[] = [];
+    // Reverse order: variants and updates before the records they hang from.
+    for (const item of [...items].sort((a, b) => b.id - a.id)) {
+      if (item.revert_status === 'reverted') {
+        outcomes.push({ item_id: item.id, status: 'reverted', reason: 'already_reverted', message_key: 'import_revert.already_reverted' });
+        continue;
+      }
+      const block = blockOf.get(item.id);
+      if (block || !probe) {
+        outcomes.push(this.blockedOutcome(item, block, facts));
+        continue;
+      }
+      outcomes.push(await this.revertOne(item, ctx, facts, probe.run.store_id));
+    }
+    const byId = new Map(outcomes.map((o) => [o.item_id, o]));
+    return items.map((item) => byId.get(item.id) as ProductsRevertOutcome);
+  }
+
+  /** Facts of the items read once per call (ids only). */
+  private async loadFacts(items: ImportRunItem[], ctx: RevertCtx, storeId: number, runId: number): Promise<RevertFacts> {
+    const variantIds = items.filter((i) => i.entity === PROBE_VARIANT_ENTITY && i.entity_id !== null).map((i) => i.entity_id as number);
+    const variants = await readVariants(ctx.tx, storeId, { ids: variantIds });
+    const parentIds = [...new Set([...variants.values()].map((v) => v.product_id))];
+    const createdParents = new Set<number>();
+    if (parentIds.length > 0) {
+      const found = await rows<{ entity_id: number }>(
+        ctx.tx,
+        importScopedSql`SELECT DISTINCT i."entity_id"::int AS entity_id FROM "import_run_items" i
+          WHERE ${tenantSql({ store_id: storeId }, 'i')} AND i."run_id" = ${runId}
+            AND i."entity" = 'products' AND i."action" = 'created'
+            AND i."entity_id" = ANY(${parentIds}::int[])`,
+      );
+      for (const r of found) createdParents.add(Number(r.entity_id));
+    }
+    const stocked = new Set<number>();
+    if (variantIds.length > 0) {
+      const found = await rows<{ variant_id: number }>(
+        ctx.tx,
+        importScopedSql`SELECT DISTINCT f."variant_id"::int AS variant_id FROM "import_run_effects" f
+          WHERE ${tenantSql({ store_id: storeId }, 'f')} AND f."run_id" = ${runId}
+            AND f."kind" = ANY(${STOCK_EFFECT_KINDS}::text[])
+            AND f."variant_id" = ANY(${variantIds}::int[])`,
+      );
+      for (const r of found) stocked.add(Number(r.variant_id));
+    }
+    return { variants, createdParents, stocked };
+  }
+
+  private async assess(
+    items: ImportRunItem[],
+    ctx: RevertCtx,
+  ): Promise<{ probe: PosteriorActivityProbe | null; blocks: LaterActivity[]; facts: RevertFacts }> {
+    const empty: RevertFacts = { variants: new Map(), createdParents: new Set(), stocked: new Set() };
+    const probe = await PosteriorActivityProbe.open(items, ctx);
+    if (!probe) {
+      return { probe, blocks: items.map((item) => ({ item_id: item.id, reason: 'not_found' as const })), facts: empty };
+    }
+    const storeId = probe.run.store_id;
+    const probed = probe.probed(items);
+    const facts = await this.loadFacts(probed, ctx, storeId, probe.run.run_id);
+    const of = (entity: string, action?: string) =>
+      probed.filter((i) => i.entity === entity && (action === undefined || i.action === action) && i.entity_id !== null);
+    const unknown = probed
+      .filter(
+        (i) =>
+          !['products', 'categories', 'brands', PROBE_VARIANT_ENTITY].includes(i.entity) ||
+          (i.action !== 'created' && i.action !== 'updated') ||
+          i.entity_id === null,
+      )
+      .map((i) => ({ item_id: i.id, reason: 'not_found' as const }));
+
+    const variants = of(PROBE_VARIANT_ENTITY);
+    const variantGone = variants
+      .filter((i) => !facts.variants.has(i.entity_id as number))
+      .map((i) => ({ item_id: i.id, reason: 'not_found' as const }));
+    const createdVariants = variants.filter((i) => i.action === 'created' && facts.variants.has(i.entity_id as number));
+    const inCreatedTree = createdVariants.filter((i) => facts.createdParents.has(facts.variants.get(i.entity_id as number)!.product_id));
+    const onForeign = createdVariants.filter((i) => !facts.createdParents.has(facts.variants.get(i.entity_id as number)!.product_id));
+    const targets = (list: ImportRunItem[]) => list.map((i) => ({ item_id: i.id, variant_id: i.entity_id as number }));
+
+    const blocks = mergeLaterActivity(
+      probe.outOfRun(items),
+      unknown,
+      probe.windowExpired(items),
+      await probe.notFound(of('products'), PRODUCTS_ENTITY_TABLE),
+      await probe.notFound(of('categories'), CATEGORIES_ENTITY_TABLE),
+      await probe.notFound(of('brands'), BRANDS_ENTITY_TABLE),
+      variantGone,
+      // Variant on a foreign product: any row outside the run, its own stock included (§5.3.1 rule 1-2).
+      await probe.variantReferences(targets(onForeign)),
+      // Variant of a product the run created: falls with the tree; only foreign uses block.
+      await probe.variantReferences(targets(inCreatedTree), CREATED_TREE_VARIANT_REFERENCES),
+      await probe.createdDependents(inCreatedTree, { entity_table: PRODUCT_VARIANT_ENTITY_TABLE, dependents: CREATED_TREE_VARIANT_MOVEMENTS }),
+      await probe.createdDependents(of('products', 'created'), { entity_table: PRODUCTS_ENTITY_TABLE, dependents: PRODUCT_DEPENDENTS }),
+      await probe.createdDependents(of('categories', 'created'), { entity_table: CATEGORIES_ENTITY_TABLE, dependents: CATEGORY_DEPENDENTS }),
+      await probe.createdDependents(of('brands', 'created'), { entity_table: BRANDS_ENTITY_TABLE, dependents: BRAND_DEPENDENTS }),
+      await this.changedAfterImport(probed, ctx, storeId, facts),
+    );
+    return { probe, blocks, facts };
+  }
+
+  /**
+   * C9: the values the run wrote (columns and, for products, the category and
+   * tax lists) must still hash to `after_hash`; otherwise
+   * `changed_after_import`. A variant the run added that got an image after
+   * the import also counts (the import never sets one).
+   */
+  private async changedAfterImport(
+    items: ImportRunItem[],
+    ctx: RevertCtx,
+    storeId: number,
+    facts: RevertFacts,
+  ): Promise<LaterActivity[]> {
+    const found: LaterActivity[] = [];
+    const products = items.filter((i) => i.entity === 'products' && i.entity_id !== null);
+    const current = await readProducts(ctx.tx, storeId, products.map((i) => i.entity_id as number));
+    const refs = items.filter((i) => (i.entity === 'categories' || i.entity === 'brands') && i.entity_id !== null);
+    const refState = new Map<string, Record<string, unknown>>();
+    for (const entity of ['categories', 'brands'] as const) {
+      const ids = refs.filter((i) => i.entity === entity).map((i) => i.entity_id as number);
+      if (ids.length === 0) continue;
+      const delegate = (entity === 'categories' ? ctx.tx.categories : ctx.tx.brands) as unknown as {
+        findMany(args: unknown): Promise<{ id: number; name: string; state: string }[]>;
+      };
+      for (const r of await delegate.findMany({ where: { id: { in: ids }, store_id: storeId }, select: { id: true, name: true, state: true } })) {
+        refState.set(`${entity}:${r.id}`, { name: r.name, state: r.state });
+      }
+    }
+    for (const item of items) {
+      if (item.entity_id === null) continue;
+      let values: Record<string, unknown> | undefined;
+      if (item.entity === 'products') values = current.get(item.entity_id);
+      else if (item.entity === PROBE_VARIANT_ENTITY) values = facts.variants.get(item.entity_id);
+      else if (item.entity === 'categories' || item.entity === 'brands') values = refState.get(`${item.entity}:${item.entity_id}`);
+      else continue;
+      if (!values) continue; // not_found comes from the ownership probe
+      if (item.entity === PROBE_VARIANT_ENTITY && item.action === 'created' && values.image_id !== null && values.image_id !== undefined) {
+        found.push({ item_id: item.id, reason: 'changed_after_import' });
+        continue;
+      }
+      const keys = Object.keys(item.after ?? {});
+      if (!item.after_hash || keys.length === 0 || hashOf(pick(values, keys)) !== item.after_hash) {
+        found.push({ item_id: item.id, reason: 'changed_after_import' });
+      }
+    }
+    return found;
+  }
+
+  private blockedOutcome(item: ImportRunItem, block: LaterActivity | undefined, facts: RevertFacts): ProductsRevertOutcome {
+    const reason = block?.reason ?? 'not_found';
+    if (reason === 'not_found') {
+      return { item_id: item.id, status: 'not_applicable', reason, message_key: 'import_revert.not_found' };
+    }
+    const variant = item.entity === PROBE_VARIANT_ENTITY && item.entity_id !== null ? facts.variants.get(item.entity_id) : undefined;
+    const zeroed =
+      reason === 'used_downstream' &&
+      variant !== undefined &&
+      item.action === 'created' &&
+      !facts.createdParents.has(variant.product_id) &&
+      facts.stocked.has(item.entity_id as number);
+    if (zeroed) {
+      return {
+        item_id: item.id,
+        status: 'blocked',
+        reason,
+        ...(block?.ref ? { ref: block.ref } : {}),
+        message_key: PRODUCTS_REVERT_MESSAGE_KEYS.variant_zeroed,
+        message: variantZeroedMessage(variantLabel(variant)),
+      };
+    }
+    return {
+      item_id: item.id,
+      status: 'blocked',
+      reason,
+      ...(block?.ref ? { ref: block.ref } : {}),
+      message_key:
+        reason === 'changed_after_import'
+          ? PRODUCTS_REVERT_MESSAGE_KEYS.changed_after_import
+          : variant
+            ? PRODUCTS_REVERT_MESSAGE_KEYS.variant_used
+            : `import_revert.${reason}`,
+    };
+  }
+
+  private async revertOne(item: ImportRunItem, ctx: RevertCtx, facts: RevertFacts, storeId: number): Promise<ProductsRevertOutcome> {
+    const id = item.entity_id as number;
+    const store: ImportTenantScope = { store_id: storeId };
+    const done = (key: string, extra: Partial<ProductsRevertOutcome> = {}): ProductsRevertOutcome => ({
+      item_id: item.id,
+      status: 'reverted',
+      message_key: key,
+      ...extra,
+    });
+
+    if (item.entity === PROBE_VARIANT_ENTITY) {
+      const variant = facts.variants.get(id);
+      if (!variant) return { item_id: item.id, status: 'not_applicable', reason: 'not_found', message_key: 'import_revert.not_found' };
+      if (item.action === 'updated') {
+        await this.restoreVariant(ctx.tx, storeId, id, item.before ?? {});
+        return done(PRODUCTS_REVERT_MESSAGE_KEYS.product_restored);
+      }
+      if (facts.createdParents.has(variant.product_id)) {
+        // The parent is archived with its whole tree (§5.3.1, H22).
+        return done(PRODUCTS_REVERT_MESSAGE_KEYS.variant_with_parent);
+      }
+      // §5.3.1 «Variante en producto ajeno» rule 3: no stock and no row anywhere.
+      await cleanupVariantForeignKeys(ctx.tx, id);
+      const deleted = await importScopedExecuteRaw(
+        ctx.tx,
+        importScopedSql`DELETE FROM "product_variants" v USING "products" p
+          WHERE v."id" = ${id} AND p."id" = v."product_id" AND ${tenantSql(store, 'p')}`,
+      );
+      return deleted > 0
+        ? done(PRODUCTS_REVERT_MESSAGE_KEYS.variant_deleted)
+        : { item_id: item.id, status: 'not_applicable', reason: 'not_found', message_key: 'import_revert.not_found' };
+    }
+
+    if (item.entity === 'categories' || item.entity === 'brands') {
+      const table = item.entity === 'categories' ? '"categories"' : '"brands"';
+      const enumType = item.entity === 'categories' ? 'category_state_enum' : 'brand_state_enum';
+      const state = item.action === 'created' ? 'archived' : String(item.before?.state ?? 'archived');
+      await importScopedExecuteRaw(
+        ctx.tx,
+        importScopedSql`UPDATE ${Prisma.raw(table)} SET "state" = ${state}::${Prisma.raw(enumType)}
+          WHERE "id" = ${id} AND ${tenantSql(store)}`,
+      );
+      return done(PRODUCTS_REVERT_MESSAGE_KEYS.reference_archived);
+    }
+
+    // products
+    if (item.action === 'created') {
+      await importScopedExecuteRaw(
+        ctx.tx,
+        importScopedSql`UPDATE "products" SET "state" = 'archived'::product_state_enum, "updated_at" = now()
+          WHERE "id" = ${id} AND ${tenantSql(store)}`,
+      );
+      return done(PRODUCTS_REVERT_MESSAGE_KEYS.product_archived);
+    }
+    await this.restoreProduct(ctx.tx, storeId, id, item.before ?? {});
+    return done(PRODUCTS_REVERT_MESSAGE_KEYS.product_restored);
+  }
+
+  /** Restores the columns and lists of `before` (the hash already matched). */
+  private async restoreProduct(tx: Db, storeId: number, id: number, before: Record<string, unknown>): Promise<void> {
+    const data: Record<string, unknown> = {};
+    for (const column of PRODUCT_TRACKED_COLUMNS) {
+      if (column in before) data[column] = before[column];
+    }
+    if (Object.keys(data).length > 0) {
+      await tx.products.updateMany({ where: { id, store_id: storeId }, data: { ...data, updated_at: new Date() } as Prisma.productsUpdateManyMutationInput });
+    }
+    if (Array.isArray(before[CATEGORY_LIST_KEY])) {
+      const ids = (before[CATEGORY_LIST_KEY] as unknown[]).map(Number);
+      await tx.product_categories.deleteMany({ where: { product_id: id, products: { store_id: storeId }, category_id: { notIn: ids } } });
+      if (ids.length > 0) {
+        await tx.product_categories.createMany({ data: ids.map((category_id) => ({ product_id: id, category_id })), skipDuplicates: true });
+      }
+    }
+    if (Array.isArray(before[TAX_LIST_KEY])) {
+      const list = before[TAX_LIST_KEY] as { tax_category_id: number; is_inclusive: boolean }[];
+      await tx.product_tax_assignments.deleteMany({ where: { product_id: id, products: { store_id: storeId } } });
+      if (list.length > 0) {
+        await tx.product_tax_assignments.createMany({
+          data: list.map((t) => ({ product_id: id, tax_category_id: Number(t.tax_category_id), is_inclusive: Boolean(t.is_inclusive) })),
+        });
+      }
+    }
+  }
+
+  private async restoreVariant(tx: Db, storeId: number, id: number, before: Record<string, unknown>): Promise<void> {
+    const data: Record<string, unknown> = {};
+    for (const column of VARIANT_TRACKED_COLUMNS) {
+      if (!(column in before)) continue;
+      const value = before[column];
+      data[column] = column === 'attributes' && value === null ? Prisma.DbNull : value;
+    }
+    if (Object.keys(data).length === 0) return;
+    await tx.product_variants.updateMany({
+      where: { id, products: { store_id: storeId } },
+      data: { ...data, updated_at: new Date() } as Prisma.product_variantsUpdateManyMutationInput,
+    });
+  }
+
+  // ── Load internals ─────────────────────────────────────────────────────────
+
+  /** The writer reads the tenant from the request context: it must be the run's. */
+  private assertTenant(ctx: ApplyCtx): void {
+    const context = RequestContextService.asyncLocalStorage.getStore();
+    if (context?.store_id !== ctx.snapshot.store_id || context?.organization_id !== ctx.snapshot.organization_id) {
+      throw new Error(`products import: request context store ${String(context?.store_id)} is not the run store ${ctx.snapshot.store_id}`);
+    }
+  }
+
+  /** Movement of the page's table (`import_tables.movement`), or `null` when foreign. */
+  private async tableMovement(tx: Db, ctx: ApplyCtx, stagingRows: ImportStagingRow[]): Promise<MovementKind | null> {
+    const tableIds = [...new Set(stagingRows.map((r) => String(r.table_id)))];
+    if (tableIds.length !== 1) return null;
+    const store: ImportTenantScope = { store_id: ctx.snapshot.store_id };
+    const [found] = await rows<{ movement: string | null }>(
+      tx,
+      importScopedSql`SELECT t."movement" FROM "import_tables" t
+        JOIN "import_runs" r ON r."id" = t."run_id" AND ${tenantSql(store, 'r')}
+        WHERE t."id"::text = ${tableIds[0]} AND r."public_id" = ${ctx.run_public_id}::uuid AND ${tenantSql(store, 't')}`,
+    );
+    const movement = found?.movement ?? null;
+    return movement && (this.movements as readonly string[]).includes(movement) ? (movement as MovementKind) : null;
+  }
+
+  private async storeParentsIn(tx: Db, storeId: number, tableRows: TableRow[]): Promise<Map<string, StoreProductRef>> {
+    const skus = [...new Set(tableRows.map((r) => keyValue(r.data.parent_sku)).filter((s): s is string => s !== null))];
+    const out = new Map<string, StoreProductRef>();
+    if (skus.length === 0) return out;
+    const found = (await tx.products.findMany({
+      where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+      select: { id: true, sku: true, name: true, base_price: true, has_multiple_price_tiers: true },
+    })) as StoreProductRow[];
+    for (const p of found) {
+      const sku = keyValue(p.sku);
+      if (sku && !out.has(sku)) {
+        out.set(sku, { id: p.id, sku: String(p.sku), name: p.name, base_price: Number(p.base_price ?? 0), has_multiple_price_tiers: Boolean(p.has_multiple_price_tiers) });
+      }
+    }
+    return out;
+  }
+
+  /** Active category/brand id for `name`, or an error message (prepare did not run, or archived). */
+  private async referenceId(
+    tx: Db,
+    storeId: number,
+    kind: 'categories' | 'brands',
+    name: string,
+  ): Promise<number | string> {
+    const found =
+      kind === 'categories'
+        ? await resolveCategory(tx, storeId, name, { findOnly: true })
+        : await resolveBrand(tx, storeId, name, { findOnly: true });
+    const noun = kind === 'categories' ? 'categoría' : 'marca';
+    if (!found) return `La ${noun} «${name}» no se creó antes de la carga; vuelve a revisar la tabla.`;
+    if (found.state !== 'active') return `La ${noun} «${found.name}» está archivada: reactívala o quítala de la fila.`;
+    return found.id;
+  }
+
+  private async taxIds(tx: Db, storeId: number, organizationId: number, names: string[]): Promise<Map<string, number>> {
+    if (names.length === 0) return new Map();
+    const found = (await tx.tax_categories.findMany({
+      where: { archived_at: null, OR: [{ store_id: storeId }, { organization_id: organizationId }] },
+      select: { id: true, name: true, store_id: true },
+      orderBy: { id: 'asc' },
+    })) as { id: number; name: string; store_id: number | null }[];
+    const out = new Map<string, number>();
+    // A store tax wins over an organization tax with the same name.
+    for (const t of [...found].sort((a, b) => Number(b.store_id !== null) - Number(a.store_id !== null))) {
+      const key = headerKey(t.name);
+      if (!out.has(key)) out.set(key, t.id);
+    }
+    return out;
+  }
+
+  /** Products that already have an item of this run (reactivated by {@link prepareReferences}). */
+  private async itemizedProducts(ctx: ApplyCtx, ids: number[]): Promise<Set<number>> {
+    if (ids.length === 0) return new Set();
+    const found = await rows<{ entity_id: number }>(
+      ctx.tx,
+      importScopedSql`SELECT DISTINCT i."entity_id"::int AS entity_id FROM "import_run_items" i
+        JOIN "import_runs" r ON r."id" = i."run_id" AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 'r')}
+        WHERE ${tenantSql({ store_id: ctx.snapshot.store_id }, 'i')} AND r."public_id" = ${ctx.run_public_id}::uuid
+          AND i."entity" = 'products' AND i."entity_id" = ANY(${ids}::int[])`,
+    );
+    return new Set(found.map((r) => Number(r.entity_id)));
+  }
+
+  /** Writer payload of a group, without stock nor initial load. */
+  private async payloadOf(
+    group: ProductsPreviewGroup,
+    head: ImportStagingRow,
+    movement: MovementKind,
+    existing: Record<string, unknown> | undefined,
+    ctx: ApplyCtx,
+  ): Promise<{ payload?: Record<string, unknown>; error?: { code: string; field?: string; message: string } }> {
+    const storeId = ctx.snapshot.store_id;
+    const raw = toBulkProductPayload(group.node);
+    const payload: Record<string, unknown> = { ...raw };
+    delete payload.stock_quantity;
+    delete payload.brand_name;
+    delete payload.category_names;
+    delete payload.tax_category_names;
+    if (Array.isArray(payload.variants)) {
+      payload.variants = (payload.variants as Record<string, unknown>[]).map((v) => {
+        const { stock_quantity: _stock, ...rest } = v;
+        return rest;
+      });
+    }
+
+    if (movement === 'price_update') {
+      if (!existing) return { error: { code: 'not_found_for_update', field: 'sku', message: 'No existe un producto con este SKU para actualizar su precio.' } };
+      const price: Record<string, unknown> = { sku: group.node.sku, name: existing.name };
+      price.base_price = filled(head.data, 'base_price') ? group.node.base_price : Number(existing.base_price);
+      if (group.node.sale_price !== undefined) price.sale_price = group.node.sale_price;
+      if (group.node.is_on_sale !== undefined) price.is_on_sale = group.node.is_on_sale;
+      return { payload: price };
+    }
+    if (group.node.store_parent_id) {
+      // Only adds or updates variants of a store product: the parent keeps its data.
+      return { payload: { sku: group.node.sku, name: group.node.name, base_price: group.node.base_price, variants: payload.variants } };
+    }
+
+    const brand = text(head.data.brand_name);
+    if (brand) {
+      const id = await this.referenceId(ctx.tx, storeId, 'brands', brand);
+      if (typeof id === 'string') return { error: { code: 'reference_missing', field: 'brand_name', message: id } };
+      payload.brand_id = id;
+    }
+    const categories = splitNames(head.data.category_names);
+    if (categories.length > 0) {
+      const ids: number[] = [];
+      for (const name of categories) {
+        const id = await this.referenceId(ctx.tx, storeId, 'categories', name);
+        if (typeof id === 'string') return { error: { code: 'reference_missing', field: 'category_names', message: id } };
+        ids.push(id);
+      }
+      payload.category_ids = [...new Set(ids)];
+    }
+    const taxes = splitNames(head.data.tax_category_names);
+    if (taxes.length > 0) {
+      const byName = await this.taxIds(ctx.tx, storeId, ctx.snapshot.organization_id, taxes);
+      const ids: number[] = [];
+      for (const name of taxes) {
+        const id = byName.get(headerKey(name));
+        if (id === undefined) return { error: { code: 'tax_not_found', field: 'tax_category_names', message: `El impuesto «${name}» no existe en la tienda.` } };
+        ids.push(id);
+      }
+      payload.tax_category_ids = [...new Set(ids)];
+    }
+    if (existing) {
+      // The catalog never rewrites the cost of an existing product (writer).
+      delete payload.cost_price;
+    }
+    return { payload };
+  }
+
+  /** Writes the groups with the writer and builds the row results. */
+  private async writeGroups(
+    groups: ProductsPreviewGroup[],
+    rowById: Map<number, ImportStagingRow>,
+    movement: MovementKind,
+    ctx: ApplyCtx,
+  ): Promise<Map<number, ProductsApplyRowResult>> {
+    const out = new Map<number, ProductsApplyRowResult>();
+    const storeId = ctx.snapshot.store_id;
+    const fail = (group: ProductsPreviewGroup, error: { code: string; field?: string; message: string }) => {
+      for (const rowId of group.row_ids) out.set(rowId, { row_id: BigInt(rowId), status: 'error', group_key: group.group_key, error });
+    };
+
+    // Existing products (live, by SKU) and their variants, before the writer.
+    const skus = [...new Set(groups.map((g) => keyValue(g.node.sku)).filter((s): s is string => s !== null))];
+    const liveBySku = new Map<string, number>();
+    if (skus.length > 0) {
+      const live = (await ctx.tx.products.findMany({
+        where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+        select: { id: true, sku: true },
+      })) as { id: number; sku: string | null }[];
+      for (const p of live) {
+        const sku = keyValue(p.sku);
+        if (sku && !liveBySku.has(sku)) liveBySku.set(sku, p.id);
+      }
+    }
+    const beforeProducts = await readProducts(ctx.tx, storeId, [...liveBySku.values()]);
+    const itemized = await this.itemizedProducts(ctx, [...liveBySku.values()]);
+    const beforeVariants = await readVariants(ctx.tx, storeId, { productIds: [...liveBySku.values()] });
+
+    const pending: { group: ProductsPreviewGroup; payload: Record<string, unknown>; existingId: number | null }[] = [];
+    for (const group of groups) {
+      const head = rowById.get(group.head_row_id) as ImportStagingRow;
+      const existingId = group.node.store_parent_id ?? liveBySku.get(keyValue(group.node.sku) ?? '') ?? null;
+      if (movement === 'create' && existingId !== null && !group.node.store_parent_id) {
+        fail(group, { code: 'exists_in_store', field: 'sku', message: 'Ya existe un producto con este SKU; elige «Crear y actualizar» para actualizarlo.' });
+        continue;
+      }
+      if ((movement === 'update' || movement === 'price_update') && existingId === null) {
+        fail(group, { code: 'not_found_for_update', field: 'sku', message: 'No existe un producto con este SKU para actualizar.' });
+        continue;
+      }
+      const prepared = await this.payloadOf(group, head, movement, existingId !== null ? beforeProducts.get(existingId) : undefined, ctx);
+      if (prepared.error) {
+        fail(group, prepared.error);
+        continue;
+      }
+      pending.push({ group, payload: prepared.payload as Record<string, unknown>, existingId });
+    }
+
+    const user = { id: ctx.snapshot.user_id, store_id: storeId, organization_id: ctx.snapshot.organization_id };
+    for (let i = 0; i < pending.length; i += WRITER_CHUNK) {
+      const chunk = pending.slice(i, i + WRITER_CHUNK);
+      let results: { status: string; action?: string; product?: { id?: number } | null; message?: string; error_code?: string }[];
+      try {
+        // No `initialLoad`, no `allowVariantStock`: the writer never touches stock (§5.3.1).
+        const res = await this.writer.uploadProducts({ products: chunk.map((p) => p.payload) as never }, user);
+        results = res.results;
+      } catch (error) {
+        const message = errorMessage(error, 'No se pudo registrar el lote de productos');
+        for (const { group } of chunk) fail(group, { code: 'writer_failed', message });
+        continue;
+      }
+      for (const [j, { group, existingId }] of chunk.entries()) {
+        const written = results[j];
+        if (!written || written.status !== 'success' || written.product?.id === undefined) {
+          fail(group, {
+            code: written?.error_code ?? (written?.status === 'skipped' ? 'skipped' : 'writer_failed'),
+            message: written?.message || 'El servicio de productos no guardó la fila.',
+          });
+          continue;
+        }
+        const productId = Number(written.product.id);
+        const rowResults = await this.groupResults(group, productId, existingId, rowById, beforeProducts, beforeVariants, movement, ctx, itemized.has(productId));
+        for (const [rowId, result] of rowResults) out.set(rowId, result);
+      }
+    }
+    return out;
+  }
+
+  /** Items of one written group, with `before`, `after` and `after_hash`. */
+  private async groupResults(
+    group: ProductsPreviewGroup,
+    productId: number,
+    existingId: number | null,
+    rowById: Map<number, ImportStagingRow>,
+    beforeProducts: Map<number, Record<string, unknown>>,
+    beforeVariants: Map<number, Record<string, unknown> & { product_id: number }>,
+    movement: MovementKind,
+    ctx: ApplyCtx,
+    alreadyItemized = false,
+  ): Promise<Map<number, ProductsApplyRowResult>> {
+    const storeId = ctx.snapshot.store_id;
+    const out = new Map<number, ProductsApplyRowResult>();
+    const [afterProduct] = [...(await readProducts(ctx.tx, storeId, [productId])).values()];
+    const afterVariants = await readVariants(ctx.tx, storeId, { productIds: [productId] });
+    const variantIdBySku = new Map<string, number>();
+    for (const [id, v] of afterVariants) {
+      const sku = keyValue(v.sku);
+      if (sku) variantIdBySku.set(sku, id);
+    }
+    const head = rowById.get(group.head_row_id) as ImportStagingRow;
+    const before = existingId !== null ? beforeProducts.get(existingId) : undefined;
+    const productCreated = existingId === null || existingId !== productId;
+
+    const productItem = (): ProductsImportItem | null => {
+      if (!afterProduct || group.node.store_parent_id || alreadyItemized) return null;
+      if (productCreated) {
+        const after = pick(afterProduct, ['sku', ...PRODUCT_TRACKED_COLUMNS, CATEGORY_LIST_KEY, TAX_LIST_KEY]);
+        return { entity: 'products', entity_id: productId, action: 'created', before: null, after, after_hash: hashOf(after) };
+      }
+      const touched =
+        movement === 'price_update'
+          ? this.trackedKeys(PRICE_FIELDS.filter((f) => filled(head.data, f)))
+          : this.trackedKeys(Object.keys(head.data).filter((f) => filled(head.data, f)));
+      const keys = [...new Set(touched)];
+      const after = pick(afterProduct, keys);
+      return {
+        entity: 'products',
+        entity_id: productId,
+        action: 'updated',
+        before: before ? pick(before, keys) : null,
+        after,
+        after_hash: hashOf(after),
+      };
+    };
+
+    const variantItem = (sku: string): ProductsImportItem | null => {
+      const id = variantIdBySku.get(sku.toLowerCase());
+      if (id === undefined) return null;
+      const after = pick(afterVariants.get(id) as Record<string, unknown>, VARIANT_TRACKED_COLUMNS);
+      const prior = beforeVariants.get(id);
+      if (!prior) return { entity: PROBE_VARIANT_ENTITY as ProductsItemEntity, entity_id: id, action: 'created', before: null, after, after_hash: hashOf(after) };
+      return {
+        entity: PROBE_VARIANT_ENTITY as ProductsItemEntity,
+        entity_id: id,
+        action: 'updated',
+        before: pick(prior, VARIANT_TRACKED_COLUMNS),
+        after,
+        after_hash: hashOf(after),
+      };
+    };
+
+    const ignoredWarnings = (row: ImportStagingRow): string[] => {
+      const w: string[] = [];
+      if (!productCreated && filled(row.data, 'cost_price') && row.id === head.id) {
+        w.push('Se ignoró el costo y se conservó el del producto existente.');
+      }
+      return w;
+    };
+
+    for (const rowId of group.row_ids) {
+      const row = rowById.get(rowId) as ImportStagingRow;
+      const items: ProductsImportItem[] = [];
+      if (rowId === head.id) {
+        const p = productItem();
+        if (p) items.push(p);
+      }
+      for (const variant of group.node.variants) {
+        if (variant.row_number !== row.row_number || !variant.sku) continue;
+        const v = variantItem(variant.sku);
+        if (v) items.push(v);
+      }
+      const rowVariants = group.node.variants.filter((v) => v.row_number === row.row_number && v.sku);
+      const stockSku =
+        rowVariants.length === 1
+          ? rowVariants[0].sku
+          : group.node.variants.length === 0 && rowId === head.id && !group.node.store_parent_id
+            ? text(afterProduct?.sku)
+            : null;
+      const main = items[0];
+      const reactivated = rowId === head.id && alreadyItemized;
+      out.set(rowId, {
+        row_id: BigInt(rowId),
+        status: main ? (main.action === 'created' ? 'created' : 'updated') : reactivated ? 'updated' : 'skipped',
+        ...(main ? { entity_id: main.entity_id } : reactivated ? { entity_id: productId } : {}),
+        group_key: group.group_key,
+        items,
+        ...(stockSku ? { stock_sku: stockSku } : {}),
+        ...(ignoredWarnings(row).length > 0 ? { warnings: ignoredWarnings(row) } : {}),
+      });
+    }
+    return out;
+  }
+}
+
+/** Per-call facts of the undo (read once). */
+interface RevertFacts {
+  variants: Map<number, Record<string, unknown> & { product_id: number }>;
+  /** Products this run created (parents whose tree falls with them). */
+  createdParents: Set<number>;
+  /** Variants the run loaded stock on (stock effects of the run). */
+  stocked: Set<number>;
+}
