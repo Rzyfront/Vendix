@@ -59,6 +59,13 @@ const PALETTE_HINT: Record<WorkflowStageType, string> = {
   end: 'Cierra la solicitud',
 };
 
+/**
+ * MIME type of a library item being dragged onto the canvas. The payload is
+ * the item id: a palette id (`wait`, `ai:draft`), `cap:<capability key>`,
+ * `logic:switch` or `ext:<extension node id>`.
+ */
+export const PALETTE_DRAG_TYPE = 'application/x-vendix-stage-type';
+
 export interface PaletteEntry {
   /** Unique id of the entry (drag payload): the type, or `ai:<task>`. */
   id: string;
@@ -376,4 +383,114 @@ export function connectStages(
   const index = lastIsDefault ? lastOfOutcome : lastOfOutcome >= 0 ? lastOfOutcome + 1 : current.length;
   const transitions = [...current.slice(0, index), { on: outcome, to }, ...current.slice(index)];
   return { transitions, index };
+}
+
+/**
+ * QUI-1225 · Stages after adding `added` (already chained among themselves,
+ * first to last) to `stages`, optionally right after `afterKey`:
+ * - the selected stage has exactly one transition: it is spliced
+ *   (selected → first … last → its previous target);
+ * - otherwise, when its first outcome has exactly one default (no `when`)
+ *   transition, that one is spliced the same way, so no existing route is
+ *   shadowed; when that outcome has no default yet, a transition
+ *   selected → first is added as its default;
+ * - in any other case (several defaults, at the transition limit, no outcome
+ *   such as `end`) nothing is connected: see `insertedAfter` to warn about it;
+ * - without `afterKey` (or an unknown one) the stages are only appended.
+ */
+export function insertStagesAfter(
+  stages: readonly WorkflowStageDef[],
+  afterKey: string | null,
+  added: readonly WorkflowStageDef[],
+): WorkflowStageDef[] {
+  const appended = [...stages, ...added];
+  const selected = afterKey ? stages.find((s) => s.key === afterKey) : undefined;
+  if (!selected || added.length === 0) return appended;
+  const first = added[0];
+  const last = added[added.length - 1];
+  const current = selected.transitions ?? [];
+
+  let nextSelected: WorkflowStageDef = selected;
+  let nextLast: WorkflowStageDef = last;
+  const splice = (at: number) => {
+    const previous = current[at];
+    nextSelected = {
+      ...selected,
+      transitions: current.map((t, i) => (i === at ? { ...previous, to: first.key } : t)),
+    };
+    const outcome = stageOutcomes(last)[0];
+    if (outcome && !(last.transitions ?? []).length) {
+      nextLast = { ...last, transitions: [{ on: outcome, to: previous.to }] };
+    }
+  };
+  if (current.length === 1) {
+    splice(0);
+  } else {
+    const outcome = outcomesOf(selected)[0];
+    const defaults = current.map((t, i) => ({ t, i })).filter((o) => o.t.on === outcome && !o.t.when);
+    if (defaults.length === 1) {
+      splice(defaults[0].i);
+    } else if (outcome && defaults.length === 0) {
+      const connected = connectStages(selected, outcome, first.key);
+      if (connected) nextSelected = { ...selected, transitions: connected.transitions };
+    }
+  }
+  return appended.map((s) => (s === selected ? nextSelected : s === last ? nextLast : s));
+}
+
+/**
+ * QUI-1225 · After an insertion right after `afterKey`: true when the selected
+ * stage now leads to `firstKey`. False means the new stages were left
+ * unconnected (see `insertStagesAfter`) and the designer should be told.
+ */
+export function insertedAfter(
+  stages: readonly WorkflowStageDef[],
+  afterKey: string,
+  firstKey: string,
+): boolean {
+  const selected = stages.find((s) => s.key === afterKey);
+  return !!selected?.transitions?.some((t) => t.to === firstKey);
+}
+
+/**
+ * QUI-1225 · «Switch» of the library: two example conditional exits plus the
+ * «si no» (default, last) on the first outcome of `stage`. The example exits
+ * have no destination and an empty condition, so the validator marks them as
+ * incomplete until the designer fills them in. A default the insertion
+ * already spliced (towards the previous target) is kept as the «si no».
+ */
+export function withSwitchBranches(stage: WorkflowStageDef): WorkflowStageDef {
+  const outcome = stageOutcomes(stage)[0];
+  if (!outcome) return stage;
+  const current = stage.transitions ?? [];
+  const others = current.filter((t) => t.on !== outcome);
+  const own = current.filter((t) => t.on === outcome);
+  const fallback = own.find((t) => !t.when) ?? { on: outcome, to: '' };
+  const example = (): WorkflowTransitionDef => ({ on: outcome, to: '', when: { all: [] } });
+  return {
+    ...stage,
+    transitions: [...own.filter((t) => t.when), example(), example(), fallback, ...others],
+  };
+}
+
+/**
+ * Canvas positions for `count` new nodes: the first at `point` (a drop) or the
+ * next free slot, the rest to its right (drop) or in the next free slots.
+ */
+export function positionsForNew(
+  existing: readonly CanvasPoint[],
+  count: number,
+  point?: CanvasPoint,
+): CanvasPoint[] {
+  const placed: CanvasPoint[] = [];
+  for (let i = 0; i < count; i++) {
+    const next =
+      point && i > 0
+        ? clampPoint({ x: point.x + i * (CANVAS_NODE_W + SLOT_GAP_X), y: point.y })
+        : point && i === 0
+          ? clampPoint(point)
+          : nextFreePosition([...existing, ...placed]);
+    placed.push(next);
+  }
+  return placed;
 }

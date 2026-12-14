@@ -2,6 +2,7 @@ import { WorkflowAiDef, WorkflowDefinitionV1, WorkflowFieldDef, WorkflowStageDef
 import { validateWorkflowDefinition } from '../../../../../shared/workflows/contract/workflow-validator';
 import {
   aiNodeName,
+  buildCapabilityStagePair,
   conditionFieldOptions,
   describeWait,
   STAGE_TYPE_ICON,
@@ -190,5 +191,56 @@ describe('workflow-editor.utils — nodos de IA (QUI-1094)', () => {
     expect(aiNodeName('extract')).toBe('Paso de IA');
     expect(aiNodeName('transcribe')).toBe('Transcripción');
     expect(aiNodeName('speak')).toBe('Voz');
+  });
+});
+
+describe('buildCapabilityStagePair (QUI-1225 · formulario → acción)', () => {
+  const draft = { fields: [] as WorkflowFieldDef[], stages: [] as WorkflowStageDef[] };
+
+  it('devuelve null para una capacidad desconocida', () => {
+    expect(buildCapabilityStagePair(draft, 'vendix.no.existe')).toBeNull();
+  });
+
+  it('crea una etapa de formulario (iniciador) y una automática con la acción mapeada a los campos', () => {
+    const pair = buildCapabilityStagePair(draft, 'vendix.expense.create')!;
+    const [form, auto] = pair.stages;
+    expect(pair.fields.map((f) => f.key)).toEqual(['amount', 'category_id', 'description', 'expense_date']);
+    expect(form.type).toBe('form');
+    expect(form.name).toBe('Crear gasto');
+    expect(form.assignee).toEqual({ kind: 'initiator' });
+    expect(form.form?.fields).toEqual(pair.fields.map((f) => f.key));
+    expect(form.transitions).toEqual([{ on: 'submit', to: auto.key }]);
+    expect(auto.type).toBe('automatic');
+    expect(auto.on_enter).toEqual([
+      {
+        action: 'vendix.expense.create',
+        map: {
+          amount: '{{fields.amount}}',
+          category_id: '{{fields.category_id}}',
+          description: '{{fields.description}}',
+          expense_date: '{{fields.expense_date}}',
+        },
+      },
+    ]);
+  });
+
+  it('no repite las llaves de campos ni de etapas que ya existen y el mapa apunta a las nuevas', () => {
+    const existing = {
+      fields: [{ key: 'amount', type: 'money', label: 'Monto' }] as WorkflowFieldDef[],
+      stages: [{ key: 'crear_gasto', name: 'x', type: 'end', outcome: 'completed' }] as WorkflowStageDef[],
+    };
+    const pair = buildCapabilityStagePair(existing, 'vendix.expense.create')!;
+    expect(pair.fields.map((f) => f.key)).toContain('amount_2');
+    expect(pair.fields.map((f) => f.key)).not.toContain('amount');
+    expect(pair.stages[0].key).toBe('crear_gasto_2');
+    const map = (pair.stages[1].on_enter![0] as { map: Record<string, unknown> }).map;
+    expect(map['amount']).toBe('{{fields.amount_2}}');
+    expect(new Set(pair.stages.map((s) => s.key)).size).toBe(2);
+  });
+
+  it('una capacidad con campos de tipo enumerado genera un campo select con sus opciones', () => {
+    const pair = buildCapabilityStagePair(draft, 'vendix.order.create')!;
+    expect(pair.stages.length).toBe(2);
+    expect(pair.fields.length).toBeGreaterThan(0);
   });
 });

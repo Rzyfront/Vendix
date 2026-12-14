@@ -21,4 +21,8 @@ export const CAPABILITY_VEX_EQUIVALENTS: Partial<Record<WorkflowVendixActionName
   'vendix.booking.confirm': 'transition_booking',
   'vendix.invoice.create_from_order': 'create_invoice_from_order',
   'vendix.invoice.emit_order': 'send_invoice_dian',
+  'vendix.order.create': 'create_order',
+  'vendix.receivable.register_payment': 'collect_receivable',
+  'vendix.purchase_order.receive': 'approve_receive_purchase_order',
+  'vendix.booking.create': 'manage_bookings',
 };

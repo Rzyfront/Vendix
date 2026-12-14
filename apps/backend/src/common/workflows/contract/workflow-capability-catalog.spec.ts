@@ -8,6 +8,7 @@ import {
   WORKFLOW_EVENT_TOKENS,
   WORKFLOW_SCHEMA_V1,
   WORKFLOW_VENDIX_ACTIONS,
+  capabilityFormFields,
   capabilityOfToolName,
   capabilityToolName,
   validateWorkflowDefinition,
@@ -74,6 +75,53 @@ describe('QUI-1225 — unique capability catalog (node + AI tool)', () => {
     const expense = workflowCapability('vendix.expense.create');
     expect(expense?.scope).toBe('store');
     expect(expense?.scope_input).toBeNull();
+  });
+
+  it('F1: sells, collects receivables, receives purchases and books as nodes and AI tools (decision 25)', () => {
+    const expected = {
+      'vendix.order.create': ['sales', 'store:orders:create'],
+      'vendix.receivable.register_payment': ['receivables', 'store:accounts_receivable:payment'],
+      'vendix.purchase_order.receive': ['purchasing', 'store:orders:purchase_orders:receive'],
+      'vendix.booking.create': ['bookings', 'store:reservations:create'],
+    } as const;
+    for (const [key, [category, permission]] of Object.entries(expected)) {
+      const capability = workflowCapability(key);
+      expect({ key, category: capability?.category, permission: capability?.permission }).toEqual({
+        key,
+        category,
+        permission,
+      });
+      expect(capability?.kind).toBe('write');
+      expect(capability?.idempotency).toBe('at_most_once');
+      expect(capability?.ai.enabled).toBe(true);
+      expect(capabilityOfToolName(capability!.ai.tool_name)?.key).toBe(key);
+    }
+    expect(workflowCapability('vendix.order.create')?.scope).toBe('conversation_customer');
+    expect(workflowCapability('vendix.booking.create')?.scope).toBe('conversation_customer');
+  });
+
+  it('P4 A: generates the step form fields from the capability inputs', () => {
+    expect(capabilityFormFields('vendix.order.create')).toEqual([
+      { key: 'product_id', type: 'number', label: 'Producto', required: true, help: 'Número (id) del registro en Vendix.' },
+      { key: 'quantity', type: 'number', label: 'Cantidad', required: true },
+      { key: 'product_variant_id', type: 'number', label: 'Variante', help: 'Número (id) del registro en Vendix.' },
+      { key: 'unit_price', type: 'money', label: 'Precio unitario (vacío: el de la tienda)' },
+      { key: 'customer_id', type: 'number', label: 'Cliente', help: 'Número (id) del registro en Vendix.' },
+      { key: 'notes', type: 'text', label: 'Notas' },
+    ]);
+    const adjust = capabilityFormFields('vendix.inventory.adjust');
+    expect(adjust.find((f) => f.key === 'adjustment_type')).toMatchObject({
+      type: 'select',
+      required: true,
+      options: expect.arrayContaining([{ value: 'damage', label: 'damage' }]),
+    });
+    // An assignee input is configured on the action, never asked in the form.
+    expect(capabilityFormFields('vendix.crm_task.create').map((f) => f.key)).toEqual([
+      'title',
+      'description',
+      'due_in_days',
+    ]);
+    expect(capabilityFormFields('vendix.nope')).toEqual([]);
   });
 
   it('adds tools in "ask" mode by default (Rafael P5 B)', () => {

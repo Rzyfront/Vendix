@@ -34,6 +34,7 @@ import { DEFAULT_STORE_TIMEZONE } from './workflow-stage.service';
 import { WorkflowConnectorsActions } from './actions/connectors.actions';
 import { WorkflowDocumentSignActions } from './actions/documents-sign.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
+import { WorkflowSalesActions } from './actions/sales.actions';
 
 export interface ActionOutboxRow {
   id: number;
@@ -95,6 +96,7 @@ export class WorkflowActionsExecutor {
     connectors: WorkflowConnectorsActions,
     documentSign: WorkflowDocumentSignActions,
     documents: WorkflowDocumentsActions,
+    sales: WorkflowSalesActions,
   ) {
     this.handlers = {
       ...people.handlers,
@@ -104,6 +106,7 @@ export class WorkflowActionsExecutor {
       ...connectors.handlers,
       ...documentSign.handlers,
       ...documents.handlers,
+      ...sales.handlers,
     };
   }
 

@@ -32,7 +32,7 @@ describe('WorkflowPeopleActions', () => {
   const suppliers = { create: svc(21), update: svc(22) };
   const employees = { create: svc(31), update: svc(32) };
   const crmTasks = { create: svc(77) };
-  const reservations = { confirm: svc(41) };
+  const reservations = { confirm: svc(41), create: svc(42) };
   let actions: WorkflowPeopleActions;
 
   const run = (
@@ -88,6 +88,7 @@ describe('WorkflowPeopleActions', () => {
     expect(Object.keys(actions.handlers).sort()).toEqual(
       [
         'vendix.booking.confirm',
+        'vendix.booking.create',
         'vendix.crm_task.create',
         'vendix.customer.add_tag',
         'vendix.customer.create',
@@ -282,6 +283,44 @@ describe('WorkflowPeopleActions', () => {
         WorkflowActionInputError,
       );
       expect(reservations.confirm).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1225: crea la reserva por ReservationsService como quien publicó', async () => {
+      const result = await run('vendix.booking.create', {
+        product_id: '8',
+        date: '2026-12-20',
+        start_time: '09:30',
+        end_time: '10:30',
+        customer_id: '12',
+        provider_id: '3',
+      });
+      expect(result).toEqual({ record_id: 42 });
+      expect(reservations.create).toHaveBeenCalledTimes(1);
+      expect({ ...reservations.create.mock.calls[0][0] }).toEqual({
+        product_id: 8,
+        date: '2026-12-20',
+        start_time: '09:30',
+        end_time: '10:30',
+        customer_id: 12,
+        provider_id: 3,
+        notes: expect.stringContaining('Agendada por el flujo'),
+      });
+      expect(seen[0]).toMatchObject({ user_id: 9, store_id: 1 });
+    });
+
+    it('QUI-1225: una hora mal escrita o una fecha vacía fallan sin llamar al servicio', async () => {
+      const base = { product_id: '8', date: '2026-12-20', start_time: '09:30', end_time: '10:30' };
+      for (const map of [
+        { ...base, start_time: '9:30' },
+        { ...base, end_time: '25:00' },
+        { ...base, date: '' },
+        { ...base, product_id: '' },
+      ]) {
+        await expect(run('vendix.booking.create', map)).rejects.toBeInstanceOf(
+          WorkflowActionInputError,
+        );
+      }
+      expect(reservations.create).not.toHaveBeenCalled();
     });
   });
 

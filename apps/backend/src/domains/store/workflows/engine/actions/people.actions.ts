@@ -1,6 +1,4 @@
 import { Injectable } from '@nestjs/common';
-import { plainToInstance } from 'class-transformer';
-import { validateSync } from 'class-validator';
 import { WorkflowAssigneeDef } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { CustomersService } from '../../../customers/customers.service';
@@ -16,6 +14,7 @@ import { EmployeesService } from '../../../payroll/employees/employees.service';
 import { CreateEmployeeDto } from '../../../payroll/employees/dto/create-employee.dto';
 import { UpdateEmployeeDto } from '../../../payroll/employees/dto/update-employee.dto';
 import { ReservationsService } from '../../../reservations/reservations.service';
+import { CreateBookingDto } from '../../../reservations/dto/create-booking.dto';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
 import {
   WorkflowActionContext,
@@ -26,38 +25,18 @@ import {
   actionInputs,
   must,
   returnedId,
+  validated,
 } from './workflow-action.types';
 
 const DAY_MS = 86_400_000;
 const MAX_DUE_IN_DAYS = 365;
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** Drops the inputs the flow left empty so a partial update never blanks a field. */
 function defined<T extends object>(data: T): Partial<T> {
   return Object.fromEntries(
     Object.entries(data).filter(([, v]) => v !== undefined),
   ) as Partial<T>;
-}
-
-/**
- * The global ValidationPipe does not run for a flow, so the DTO the UI route
- * would receive is validated here with the same decorators.
- */
-function validated<T extends object>(
-  cls: new () => T,
-  plain: Record<string, unknown>,
-): T {
-  const dto = plainToInstance(cls, plain, { enableImplicitConversion: true });
-  const errors = validateSync(dto, {
-    whitelist: true,
-    forbidNonWhitelisted: true,
-  });
-  if (errors.length) {
-    const reasons = errors
-      .flatMap((e) => Object.values(e.constraints ?? {}))
-      .join('; ');
-    throw new WorkflowActionInputError(reasons || 'Invalid input');
-  }
-  return dto;
 }
 
 /** Supplier code the UI form would ask for; generated because the registry has none. */
@@ -91,6 +70,7 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     'vendix.employee.update': (ctx) => this.updateEmployee(ctx),
     'vendix.crm_task.create': (ctx) => this.createCrmTask(ctx),
     'vendix.booking.confirm': (ctx) => this.confirmBooking(ctx),
+    'vendix.booking.create': (ctx) => this.createBooking(ctx),
   };
 
   private async createCustomer(
@@ -227,6 +207,37 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     );
     await ctx.asPublisher(() => this.employees.update(employeeId, dto));
     return { record_id: employeeId };
+  }
+
+  /**
+   * QUI-1225 (F1): books a service through the agenda's service (it checks
+   * availability and applies its own rules). `record_id` is the booking.
+   */
+  private async createBooking(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.booking.create', ctx.map);
+    const startTime = must(i.text('start_time', 5), 'start_time');
+    const endTime = must(i.text('end_time', 5), 'end_time');
+    for (const [key, value] of [['start_time', startTime], ['end_time', endTime]] as const) {
+      if (!HH_MM.test(value)) {
+        throw new WorkflowActionInputError(`"${key}" must be a time HH:mm (got "${value}")`);
+      }
+    }
+    const customerId = i.id('customer_id');
+    const providerId = i.id('provider_id');
+    const variantId = i.id('product_variant_id');
+    const notes = i.text('notes', 500);
+    const dto = validated(CreateBookingDto, {
+      product_id: must(i.id('product_id'), 'product_id'),
+      date: must(i.date('date'), 'date'),
+      start_time: startTime,
+      end_time: endTime,
+      ...(customerId !== undefined && { customer_id: customerId }),
+      ...(providerId !== undefined && { provider_id: providerId }),
+      ...(variantId !== undefined && { product_variant_id: variantId }),
+      notes: notes ?? `Agendada por el flujo ${ctx.instance.reference}`,
+    });
+    const created = await ctx.asPublisher(() => this.reservations.create(dto));
+    return { record_id: returnedId(created, 'Booking service') };
   }
 
   private async confirmBooking(

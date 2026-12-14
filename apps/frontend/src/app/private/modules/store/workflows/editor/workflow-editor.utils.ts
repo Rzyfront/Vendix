@@ -1,5 +1,9 @@
 import {
   OPS_BY_FIELD_TYPE,
+  WorkflowActionDef,
+  WorkflowActionMapValue,
+  capabilityFormFields,
+  workflowCapability,
   WorkflowAiTask,
   WORKFLOW_KEY_PATTERN,
   WorkflowEndOutcome,
@@ -694,4 +698,65 @@ export function withUniqueTemplateNodeKeys<T>(value: T, newKey: () => string = n
     },
     newKey,
   );
+}
+
+// ─── QUI-1225 · Library node «formulario → acción» ─────────────────────
+
+export interface CapabilityStagePair {
+  /** New flow fields (keys already unique against the draft). */
+  fields: WorkflowFieldDef[];
+  /** The form stage (when the capability has inputs) followed by the automatic stage, chained. */
+  stages: WorkflowStageDef[];
+}
+
+/**
+ * The stages a library capability inserts: a `form` stage asking for its
+ * inputs (initiator) and an `automatic` stage running the capability with
+ * `map` = each input → `{{fields.<key>}}`. A capability without form inputs
+ * (none, or only assignee inputs) inserts just the automatic stage. Null for
+ * an unknown capability. Pure: the caller commits it in one edit.
+ */
+export function buildCapabilityStagePair(
+  draft: Pick<WorkflowDefinitionV1, 'fields' | 'stages'>,
+  capabilityKey: string,
+): CapabilityStagePair | null {
+  const capability = workflowCapability(capabilityKey);
+  if (!capability) return null;
+
+  const takenFields = new Set(draft.fields.map((f) => f.key));
+  const fields: WorkflowFieldDef[] = [];
+  const map: Record<string, WorkflowActionMapValue> = {};
+  for (const field of capabilityFormFields(capabilityKey)) {
+    const key = uniqueKey(field.key, takenFields, 'campo');
+    takenFields.add(key);
+    fields.push({ ...field, key });
+    map[field.key] = `{{fields.${key}}}`;
+  }
+
+  const takenStages = new Set(draft.stages.map((s) => s.key));
+  const formKey = fields.length > 0 ? uniqueKey(capability.label, takenStages, 'etapa') : '';
+  if (formKey) takenStages.add(formKey);
+  const autoName = fields.length > 0 ? `${capability.label} (acción)` : capability.label;
+  const autoKey = uniqueKey(autoName, takenStages, 'etapa');
+
+  const action = { action: capability.key, map } as WorkflowActionDef;
+  const automatic: WorkflowStageDef = {
+    key: autoKey,
+    name: autoName,
+    type: 'automatic',
+    description: capability.description,
+    on_enter: [action],
+  };
+  if (fields.length === 0) return { fields, stages: [automatic] };
+
+  const form: WorkflowStageDef = {
+    key: formKey,
+    name: capability.label,
+    type: 'form',
+    description: capability.description,
+    assignee: { kind: 'initiator' },
+    form: { fields: fields.map((f) => f.key) },
+    transitions: [{ on: 'submit', to: autoKey }],
+  };
+  return { fields, stages: [form, automatic] };
 }

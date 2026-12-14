@@ -17,15 +17,15 @@ import {
 import {
   WORKFLOW_LIMITS,
   WorkflowConditionGroup,
-  WorkflowAiTask,
   WorkflowStageDef,
-  WorkflowStageType,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowAiPlanService } from '../../../services/workflow-ai-plan.service';
 import { WorkflowEditorStore } from '../../workflow-editor.store';
 import { STAGE_TYPE_LABEL, outcomeText, removeAt } from '../../workflow-editor.utils';
 import { ConditionBuilderComponent } from '../condition-builder.component';
-import { CanvasPaletteComponent, PALETTE_DRAG_TYPE } from './canvas-palette.component';
+import { LibraryItem, SWITCH_STAGE_DESCRIPTION, SWITCH_STAGE_NAME } from '../library/node-library.utils';
+import { WorkflowNodeLibraryComponent } from '../library/workflow-node-library.component';
+import { WorkflowNodeLibraryService } from '../library/workflow-node-library.service';
 import { StageNodeCardComponent } from '../stage-node-card.component';
 import { WORKFLOW_BOARD_STYLES } from './workflow-board.styles';
 import {
@@ -33,11 +33,12 @@ import {
   CANVAS_NODE_W,
   CanvasNode,
   CanvasPoint,
-  PaletteEntry,
+  PALETTE_DRAG_TYPE,
   STAGE_PALETTE,
   clampPoint,
   computeCanvas,
   connectStages,
+  insertedAfter,
   setTransitionWhen,
   dropPosition,
   edgeId,
@@ -45,6 +46,7 @@ import {
   nextFreePosition,
   nodeAt,
   outcomesOf,
+  positionsForNew,
 } from './canvas.utils';
 
 /** Pointer travel (px) under which a press on an output port counts as a tap. */
@@ -80,7 +82,7 @@ interface PendingConnection {
 @Component({
   selector: 'app-workflow-canvas',
   standalone: true,
-  imports: [ButtonComponent, IconComponent, CanvasPaletteComponent, ConditionBuilderComponent, StageNodeCardComponent],
+  imports: [ButtonComponent, IconComponent, WorkflowNodeLibraryComponent, ConditionBuilderComponent, StageNodeCardComponent],
   styles: [WORKFLOW_BOARD_STYLES, `
     .node-host.is-dragging {
       z-index: 10;
@@ -106,9 +108,10 @@ interface PendingConnection {
     }
   `],
   template: `
-    <div class="flex flex-col gap-3" data-testid="workflow-canvas" (keydown.escape)="cancel()">
-      <app-canvas-palette [disabled]="atLimit()" [aiLocked]="!aiPlan.aiNodesEnabled()" (add)="addEntry($event)" />
+    <div class="flex flex-col gap-3 lg:flex-row lg:items-start" data-testid="workflow-canvas" (keydown.escape)="cancel()">
+      <app-workflow-node-library (picked)="insertItem($event)" />
 
+      <div class="flex min-w-0 flex-1 flex-col gap-3">
       @if (armedName(); as name) {
         <div class="flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/10 p-2 text-xs text-text-primary" role="status" data-testid="canvas-armed">
           Toca el paso de destino para conectarlo desde «{{ name }}».
@@ -304,6 +307,7 @@ interface PendingConnection {
           <li>{{ edge.text }}</li>
         }
       </ul>
+      </div>
     </div>
   `,
 })
@@ -311,6 +315,7 @@ export class WorkflowCanvasComponent {
   protected readonly store = inject(WorkflowEditorStore);
   private readonly dialog = inject(DialogService);
   private readonly toast = inject(ToastService);
+  private readonly library = inject(WorkflowNodeLibraryService);
   private readonly injector = inject(Injector);
   /** QUI-1094: plan switch «Nodos de IA en flujos». */
   protected readonly aiPlan = inject(WorkflowAiPlanService);
@@ -389,28 +394,69 @@ export class WorkflowCanvasComponent {
 
   // ─── Adding steps ───────────────────────────────────────────────────
 
-  /** Adds a step: at `point` when dropped, else at the next free grid slot. */
-  /** A palette entry: AI nodes go through the plan gate (paywall). */
-  addEntry(entry: PaletteEntry, point?: CanvasPoint): void {
-    if (entry.aiTask && !this.aiPlan.allowAiNode()) return;
-    this.addAt(entry.type, point, entry.aiTask);
-  }
-
-  addAt(type: WorkflowStageType, point?: CanvasPoint, aiTask?: WorkflowAiTask): void {
+  /**
+   * Inserts a library item. A click (no `point`) goes after the selected stage
+   * and lands in the next free slot; a drop goes at the pointer, unconnected.
+   * One item may add several stages (capabilities add a form and an action).
+   */
+  insertItem(item: LibraryItem, point?: CanvasPoint): void {
     if (this.atLimit()) {
       this.toast.error(`Un flujo admite hasta ${WORKFLOW_LIMITS.maxStages} etapas.`);
       return;
     }
+    const before = new Set((this.store.draft()?.stages ?? []).map((s) => s.key));
     const model = this.model();
     const frozen = missingPositions(model);
-    const position = clampPoint(point ?? nextFreePosition(model.nodes));
-    const key = this.store.addStage(type, aiTask);
-    if (!key) return;
-    this.store.setStagePositions({ ...frozen, [key]: position });
+    const afterKey = point ? null : this.store.selectedKey();
+    if (!this.insertInStore(item, afterKey)) return;
+    const stages = this.store.draft()?.stages ?? [];
+    const added = stages.filter((s) => !before.has(s.key));
+    if (added.length === 0) return;
+    // QUI-1225: a step whose exits cannot take the new one without shadowing a route keeps them as they were.
+    const anchor = afterKey ? stages.find((s) => s.key === afterKey) : undefined;
+    if (anchor && anchor.type !== 'end' && !insertedAfter(stages, anchor.key, added[0].key)) {
+      this.toast.warning(
+        `«${added[0].name}» quedó sin conectar porque «${anchor.name}» ya tiene varias salidas. Conéctalo en la pestaña Transiciones.`,
+      );
+    }
+    const spots = positionsForNew(model.nodes, added.length, point);
+    const placed = Object.fromEntries(added.map((s, i) => [s.key, spots[i]]));
+    this.store.setStagePositions({ ...frozen, ...placed });
+    this.library.recordInsert(item.id);
     this.selectedEdge.set(null);
     // A tapped step lands in the next free slot, which may be scrolled out of
     // a narrow canvas: bring it into view once it is rendered.
-    if (!point) this.revealNode(key);
+    if (!point) this.revealNode(added[0].key);
+  }
+
+  /** Runs the store edit of an item; false when nothing was inserted. */
+  private insertInStore(item: LibraryItem, afterKey: string | null): boolean {
+    switch (item.source) {
+      case 'stage': {
+        const entry = STAGE_PALETTE.find((e) => e.id === item.ref);
+        if (!entry) return false;
+        // QUI-1094: AI nodes go through the plan gate (paywall).
+        if (entry.aiTask && !this.aiPlan.allowAiNode()) return false;
+        return !!this.store.addStage(entry.type, entry.aiTask, { afterKey });
+      }
+      case 'switch':
+        return !!this.store.addStage('automatic', undefined, {
+          afterKey,
+          name: SWITCH_STAGE_NAME,
+          description: SWITCH_STAGE_DESCRIPTION,
+          switchBranches: true,
+        });
+      case 'capability': {
+        const error = this.store.capabilityInsertError(item.ref);
+        if (error) {
+          this.toast.error(error);
+          return false;
+        }
+        return !!this.store.addCapability(item.ref, afterKey);
+      }
+      case 'extension':
+        return !!this.library.extensionNode(item.ref)?.insert({ store: this.store, afterKey });
+    }
   }
 
   private revealNode(key: string): void {
@@ -432,11 +478,10 @@ export class WorkflowCanvasComponent {
   }
 
   onDrop(event: DragEvent): void {
-    const raw = event.dataTransfer?.getData(PALETTE_DRAG_TYPE);
-    const entry = STAGE_PALETTE.find((e) => e.id === raw);
-    if (!entry) return;
+    const item = this.library.find(event.dataTransfer?.getData(PALETTE_DRAG_TYPE));
+    if (!item) return;
     event.preventDefault();
-    this.addEntry(entry, dropPosition(this.local(event)));
+    this.insertItem(item, dropPosition(this.local(event)));
   }
 
   // ─── Moving steps ───────────────────────────────────────────────────
