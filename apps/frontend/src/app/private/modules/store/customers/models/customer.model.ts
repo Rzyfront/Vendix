@@ -1,3 +1,5 @@
+import type { CustomerConsentSource } from '../../../../../shared/constants/marketing-consent.constants';
+
 /** Régimen tributario del cliente (clasificación fiscal "el QUIEN"). Anexo 19. */
 export type TaxRegime =
     | 'COMUN'
@@ -27,6 +29,9 @@ export interface Customer {
     is_withholding_agent?: boolean;
     /** Tarifa preferencial del cliente en esta tienda (`null` = sin tarifa). */
     price_tier_id?: number | null;
+    /** Permisos de comunicación vigentes (QUI-1217). */
+    contact_consent?: boolean;
+    smart_ads_consent?: boolean;
     created_at?: string;
     updated_at?: string;
     /**
@@ -124,6 +129,10 @@ export interface CreateCustomerRequest {
     is_withholding_agent?: boolean;
     /** Tarifa preferencial del cliente en esta tienda (`null` = sin tarifa). */
     price_tier_id?: number | null;
+    /** Ausente = sin cambio. */
+    contact_consent?: boolean;
+    smart_ads_consent?: boolean;
+    consent_source?: CustomerConsentSource;
 }
 
 /** Fuente pública que resolvió la identidad externa. */

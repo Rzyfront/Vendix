@@ -174,6 +174,17 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     return { created, closed: () => closed };
   };
 
+  it('alta: envía ambos permisos en true y consent_source pos', () => {
+    service.createCustomer.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+
+    save();
+
+    const payload = service.createCustomer.calls.mostRecent().args[0];
+    expect(payload.contact_consent).toBeTrue();
+    expect(payload.smart_ads_consent).toBeTrue();
+    expect(payload.consent_source).toBe('pos');
+  });
+
   it('409 por correo: toast con el mensaje del backend y error duplicate en el correo', () => {
     service.createCustomer.and.returnValue(
       throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),

@@ -82,6 +82,17 @@ describe('CustomerModalComponent', () => {
       last_name: 'Rodríguez',
     });
   };
+  const fillValidAdvanced = async () => {
+    component.switchToAdvanced();
+    fillNaturalBasics();
+    component.form.patchValue({ email: 'maria@ejemplo.com', phone: '' });
+    component.form.patchValue({ document_type: 'CC' });
+    await settle();
+    component.form.patchValue({ document_number: '1020304050' });
+    await settle();
+    expect(component.form.valid).toBeTrue();
+  };
+
 
   beforeEach(async () => {
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']);
@@ -239,16 +250,6 @@ describe('CustomerModalComponent', () => {
   });
 
   describe('onSubmit en modo completo', () => {
-    const fillValidAdvanced = async () => {
-      component.switchToAdvanced();
-      fillNaturalBasics();
-      component.form.patchValue({ email: 'maria@ejemplo.com', phone: '' });
-      component.form.patchValue({ document_type: 'CC' });
-      await settle();
-      component.form.patchValue({ document_number: '1020304050' });
-      await settle();
-      expect(component.form.valid).toBeTrue();
-    };
 
     it('sin dirección válida no emite save', async () => {
       await open();
@@ -295,6 +296,7 @@ describe('CustomerModalComponent', () => {
       expect(Object.keys(saved).sort()).toEqual(
         Object.keys(component.form.getRawValue())
           .filter((key) => key !== 'price_tier_id')
+          .concat('consent_source')
           .sort(),
       );
       expect(Object.keys(saved).sort()).toEqual(
@@ -312,9 +314,86 @@ describe('CustomerModalComponent', () => {
           'person_type',
           'is_withholding_agent',
           'fiscal_responsibilities',
+          'contact_consent',
+          'smart_ads_consent',
+          'consent_source',
         ].sort(),
       );
       expect(saved.email).toBe('maria@ejemplo.com');
+    });
+  });
+
+  describe('permisos de comunicación', () => {
+    it('crear envía ambos permisos en true y el origen', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567' });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      component.onSubmit();
+
+      expect(saves[0].contact_consent).toBeTrue();
+      expect(saves[0].smart_ads_consent).toBeTrue();
+      expect(saves[0].consent_source).toBe('customer_form');
+    });
+
+    const existing = {
+      id: 7,
+      email: 'maria@ejemplo.com',
+      first_name: 'María',
+      last_name: 'Rodríguez',
+      phone: '3001234567',
+      person_type: 'NATURAL',
+      document_type: 'CC',
+      document_number: '1020304050',
+      contact_consent: false,
+      smart_ads_consent: true,
+    } as Customer;
+
+    const stubAddressSave = () => {
+      const service = TestBed.inject(CustomersService) as jasmine.SpyObj<CustomersService>;
+      service.createCustomerAddress.and.returnValue(of({ id: 1 }));
+      service.updateCustomerAddress.and.returnValue(of({ id: 1 }));
+    };
+
+    it('editar sin tocar los toggles no envía campos de permiso', async () => {
+      stubAddressSave();
+      await open({ customer: existing });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      expect(component.form.controls['contact_consent'].value).toBeFalse();
+      expect(component.form.controls['smart_ads_consent'].value).toBeTrue();
+      await fillValidAdvanced();
+      component.addressValid.set(true);
+      component.addressPayload.set(ADDRESS);
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect('contact_consent' in saves[0]).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect('consent_source' in saves[0]).toBeFalse();
+    });
+
+    it('editar y cambiar un permiso envía solo ese permiso con su origen', async () => {
+      stubAddressSave();
+      await open({ customer: existing });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+      const contact = component.form.controls['contact_consent'];
+      contact.setValue(true);
+      contact.markAsDirty();
+      await fillValidAdvanced();
+      component.addressValid.set(true);
+      component.addressPayload.set(ADDRESS);
+
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect(saves[0].contact_consent).toBeTrue();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect(saves[0].consent_source).toBe('customer_form');
     });
   });
 

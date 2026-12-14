@@ -31,12 +31,17 @@ import {
   ToastService,
   DialogService,
   AlertBannerComponent,
+  SettingToggleComponent,
   type AddressPayload } from '../../../../../shared/components';
 import {
   DOCUMENT_TYPES,
   findDocumentType,
   DocumentTypeOption,
 } from '../../../../../shared/constants/document-types';
+import {
+  MARKETING_CONSENT_COPY,
+  MARKETING_CONSENT_DEFAULT,
+} from '../../../../../shared/constants/marketing-consent.constants';
 import { computeNitDv } from '../../../../../shared/utils/nit.util';
 import {
   buildCustomerEstablishmentRows,
@@ -94,6 +99,7 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
     IconComponent,
     InputsearchComponent,
     ToggleComponent,
+    SettingToggleComponent,
     AlertBannerComponent,
     CustomerModalComponent
 ],
@@ -532,6 +538,19 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                   ></app-toggle>
                 </div>
               </div>
+              <!-- QUI-1217 — permisos de comunicación y publicidad inteligente. -->
+              <div class="pt-1">
+                <app-setting-toggle
+                  formControlName="contact_consent"
+                  [label]="consentCopy.contact.label"
+                  [description]="consentCopy.contact.description"
+                ></app-setting-toggle>
+                <app-setting-toggle
+                  formControlName="smart_ads_consent"
+                  [label]="consentCopy.smartAds.label"
+                  [description]="consentCopy.smartAds.description"
+                ></app-setting-toggle>
+              </div>
             </form>
             <!-- QUI-461b — atajo desde el 409: usar el cliente que ya existe. -->
             <ng-template #useExistingCustomerNotice>
@@ -716,6 +735,7 @@ export class PosCustomerModalComponent {
   readonly customerCreated = output<PosCustomer>();
   readonly customerUpdated = output<PosCustomer>();
 
+  readonly consentCopy = MARKETING_CONSENT_COPY;
   customerForm: FormGroup;
   readonly loading = signal(false);
   /** Name of the existing customer behind a `duplicate` field error. */
@@ -1094,7 +1114,10 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
       // Razón social (JURIDICA). Validators reales los pone
       // `applyPersonTypeValidators()` según person_type — ver constructor.
       legalName: ['', [Validators.maxLength(255)]],
-      isWithholdingAgent: [false] });
+      isWithholdingAgent: [false],
+      // QUI-1217 — nonNullable: reset() vuelve al valor por defecto (aceptado).
+      contact_consent: this.fb.nonNullable.control(MARKETING_CONSENT_DEFAULT),
+      smart_ads_consent: this.fb.nonNullable.control(MARKETING_CONSENT_DEFAULT) });
   }
 
   /**
@@ -1270,7 +1293,11 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
         // patch nunca traía legal_name, así que el submit salía sin razón
         // social (root cause del incidente Óptica Panorama SAS).
         legalName: this.customer()!.legal_name || '',
-        isWithholdingAgent: this.customer()!.is_withholding_agent ?? false });
+        isWithholdingAgent: this.customer()!.is_withholding_agent ?? false,
+        contact_consent:
+          this.customer()!.contact_consent ?? MARKETING_CONSENT_DEFAULT,
+        smart_ads_consent:
+          this.customer()!.smart_ads_consent ?? MARKETING_CONSENT_DEFAULT });
     }
   }
 
@@ -1407,6 +1434,27 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
       tax_regime: formData.taxRegime || undefined,
       person_type: formData.personType || undefined,
       is_withholding_agent: formData.isWithholdingAgent ?? false };
+
+    // QUI-1217 — alta: siempre ambos permisos; edición: solo los tocados.
+    const consentControls = this.customerForm.controls;
+    if (this.customer()) {
+      if (consentControls['contact_consent'].dirty) {
+        customerData.contact_consent = !!formData.contact_consent;
+      }
+      if (consentControls['smart_ads_consent'].dirty) {
+        customerData.smart_ads_consent = !!formData.smart_ads_consent;
+      }
+      if (
+        customerData.contact_consent !== undefined ||
+        customerData.smart_ads_consent !== undefined
+      ) {
+        customerData.consent_source = 'pos';
+      }
+    } else {
+      customerData.contact_consent = !!formData.contact_consent;
+      customerData.smart_ads_consent = !!formData.smart_ads_consent;
+      customerData.consent_source = 'pos';
+    }
 
     if (this.customer()) {
       // Update existing customer
