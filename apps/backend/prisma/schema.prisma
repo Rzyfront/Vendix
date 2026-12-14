@@ -1425,6 +1425,7 @@ model stores {
   crm_ads                                crm_ads[]
   crm_ad_chats                           crm_ad_chats[]
   crm_consent_events                     crm_consent_events[]
+  crm_conversation_agent_states          crm_conversation_agent_state[]
 
   @@unique([organization_id, slug])
   @@index([onboarding])
@@ -17664,6 +17665,7 @@ model crm_conversations {
   assigned_user  users?           @relation("crm_conversations_assigned", fields: [assigned_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages       crm_messages[]
   tasks          crm_tasks[]
+  agent_state    crm_conversation_agent_state?
 
   @@unique([store_id, channel, contact_address])
   @@index([store_id, status, last_message_at(sort: Desc)])
@@ -18389,6 +18391,45 @@ model crm_ad_chats {
   @@index([conversation_id])
 }
 
+/// QUI-1215: estado de la IA de los flujos en un chat (una fila por
+/// conversación, se crea con el primer cambio). `status`: active | paused |
+/// handed_off. El tope de respuestas (P3 A) vuelve a cero cuando una persona
+/// retoma la IA o el chat se cierra.
+model crm_conversation_agent_state {
+  id                 Int       @id @default(autoincrement())
+  store_id           Int
+  conversation_id    Int       @unique
+  status             String    @default("active") @db.VarChar(20)
+  /// manual | keyword | end_turn | handoff
+  pause_reason       String?   @db.VarChar(30)
+  /// Sin FK: quien pausó puede salir de la tienda y el estado se conserva.
+  paused_by_user_id  Int?
+  paused_at          DateTime? @db.Timestamp(6)
+  /// La IA calla hasta esta fecha (terminar turno con minutos).
+  silenced_until     DateTime? @db.Timestamp(6)
+  /// Último mensaje que escribió una persona de la tienda en el chat.
+  human_replied_at   DateTime? @db.Timestamp(6)
+  /// Última vez que una persona retomó la IA.
+  resumed_at         DateTime? @db.Timestamp(6)
+  replies_count      Int       @default(0)
+  /// Tope vigente de respuestas de la IA en la conversación (lo fija el nodo).
+  replies_cap        Int?
+  /// Último flujo y solicitud que atendieron el chat (sin FK: históricos).
+  definition_id      Int?
+  last_instance_id   Int?
+  handoff_summary    String?   @db.Text
+  handoff_to_user_id Int?
+  handed_off_at      DateTime? @db.Timestamp(6)
+  row_version        Int       @default(0)
+  created_at         DateTime  @default(now()) @db.Timestamp(6)
+  updated_at         DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store        stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  conversation crm_conversations @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, status])
+}
+
 /// QUI-1217 (8B): historial completo de cambios de permiso de un cliente.
 /// `consent`: whatsapp | sms | email | ai_ads. `source`: checkout,
 /// customer_register, customer_form, pos, import, crm_profile,
@@ -18519,6 +18560,10 @@ model workflow_definitions {
   source_template_key  String?                         @db.VarChar(80)
   /// P2.11: apagado = no inicia solicitudes nuevas; las vivas siguen.
   is_enabled           Boolean                         @default(true)
+  /// QUI-1215 (P4 A): orden que fija el dueño en la lista de flujos. Si dos
+  /// flujos coinciden con el mismo mensaje de WhatsApp actúa solo el primero
+  /// (menor número; nulo va al final, luego el más antiguo).
+  trigger_priority     Int?
   /// P7.3: per-flow and per-stage permissions. NULL = open (everyone with the
   /// module permission). Shape: { design, view, stages: { [key]: { act } } }.
   access               Json?

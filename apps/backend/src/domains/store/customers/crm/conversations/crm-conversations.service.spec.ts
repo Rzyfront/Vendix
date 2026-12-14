@@ -153,7 +153,7 @@ function conversation(overrides: Row): Row {
 const SMS_CONVERSATION = () =>
   conversation({ id: 6, store_id: STORE_A, channel: 'sms', contact_address: '+573007778899' });
 
-function setup() {
+function setup(agentState?: Record<string, jest.Mock>) {
   const people = new Map<number, Row>(
     [
       person(OWNER_A, ['owner']),
@@ -249,6 +249,7 @@ function setup() {
     audit as never,
     redis as never,
     smsSpend as never,
+    agentState as never,
   );
   return { service, prisma, outbound, events, live, redis, redisStore, audit, smsSpend };
 }
@@ -900,6 +901,101 @@ describe('CrmConversationsService', () => {
       as('ownerA');
       await expect(service.assign(2, userId)).rejects.toMatchObject({ errorCode: 'CRM_INBOX_002' });
       expect(prisma.crm_conversations.rows[1].assigned_user_id).toBeNull();
+    });
+  });
+
+  describe('QUI-1215 · IA de los flujos en el chat', () => {
+    const agentMock = () => {
+      const view = (status: string) => ({ conversation_id: 1, status, replies_count: 0 });
+      return {
+        get: jest.fn(async () => view('active')),
+        getMany: jest.fn(async (_store: number, ids: number[]) => new Map(ids.map((id) => [id, { ...view('active'), conversation_id: id }]))),
+        pause: jest.fn(async () => view('paused')),
+        resume: jest.fn(async () => view('active')),
+        humanReplied: jest.fn().mockResolvedValue(undefined),
+        resetOnClose: jest.fn().mockResolvedValue(undefined),
+      };
+    };
+
+    it('lista y detalle traen el estado de la IA de cada chat', async () => {
+      const agent = agentMock();
+      const { service } = setup(agent);
+      as('ownerA');
+      const list = await service.list({});
+      expect(list.data.every((c: any) => c.agent_state?.status === 'active')).toBe(true);
+      expect(agent.getMany).toHaveBeenCalledWith(STORE_A, expect.any(Array));
+      expect((await service.findOne(1)).agent_state).toMatchObject({ status: 'active' });
+    });
+
+    it('pausar y retomar: con la tienda y la persona del contexto, solo sobre chats visibles', async () => {
+      const agent = agentMock();
+      const { service } = setup(agent);
+      as('ownerA');
+      await service.pauseAgent(2);
+      expect(agent.pause).toHaveBeenCalledWith(STORE_A, 2, { reason: 'manual', userId: OWNER_A });
+      await service.resumeAgent(2);
+      expect(agent.resume).toHaveBeenCalledWith(STORE_A, 2, OWNER_A);
+      as('sellerA');
+      await expect(service.pauseAgent(3)).rejects.toMatchObject(NOT_FOUND);
+      as('ownerB');
+      await expect(service.resumeAgent(1)).rejects.toMatchObject(NOT_FOUND);
+      expect(agent.resume).toHaveBeenCalledTimes(1);
+    });
+
+    it('un asesor que escribe por WhatsApp queda registrado para el silencio de la IA', async () => {
+      const agent = agentMock();
+      const { service } = setup(agent);
+      as('ownerA');
+      await service.send(2, { body: 'Hola, te ayudo', client_request_id: 'req-agent-0001' });
+      expect(agent.humanReplied).toHaveBeenCalledWith(STORE_A, 2);
+    });
+
+    it('cerrar el chat reinicia el contador de la IA (P3 A)', async () => {
+      const agent = agentMock();
+      const { service } = setup(agent);
+      as('ownerA');
+      await service.close(2);
+      expect(agent.resetOnClose).toHaveBeenCalledWith(STORE_A, 2);
+    });
+
+    it('los mensajes de la IA llevan is_ai; los demás no', async () => {
+      const { service, prisma } = setup();
+      as('ownerA');
+      prisma.crm_messages.rows.push({
+        id: 103, store_id: STORE_A, conversation_id: 1, direction: 'outbound', channel: 'whatsapp', status: 'sent',
+        body: 'Sí hay stock', media: null, origin: 'flow', origin_key: 'wa_agent', is_automatic: true, created_at: new Date(),
+      });
+      const { data } = await service.messages(1, {});
+      expect(data.find((m: any) => m.id === 103)?.is_ai).toBe(true);
+      expect(data.find((m: any) => m.id === 100)?.is_ai).toBe(false);
+    });
+
+    it('envío automático: dentro de la ventana se encola marcado como IA; fuera, nunca sale texto libre', async () => {
+      const { service, prisma, outbound } = setup();
+      as('ownerA');
+      const id = await service.sendAutomatic(2, ' Te paso con una persona ', { origin_name: 'Atención' });
+      const row = prisma.crm_messages.rows.find((m) => m.id === id);
+      expect(row).toMatchObject({
+        body: 'Te paso con una persona', origin: 'flow', origin_key: 'wa_agent', is_automatic: true,
+        status: 'queued', store_id: STORE_A,
+      });
+      expect(row?.sent_by_user_id).toBeUndefined();
+      expect(outbound.enqueue).toHaveBeenCalledWith(id, { source: 'flow:whatsapp-agent' });
+      const before = prisma.crm_messages.rows.length;
+      await expect(service.sendAutomatic(4, 'hola', { origin_name: null })).resolves.toBeNull();
+      await expect(service.sendAutomatic(6, 'hola', { origin_name: null })).resolves.toBeNull();
+      expect(prisma.crm_messages.rows.length).toBe(before);
+    });
+
+    it('asignar desde un flujo: valida al asesor, audita y avisa', async () => {
+      const { service, prisma, audit, events } = setup();
+      as('ownerA');
+      await expect(service.assignAsSystem(2, CUSTOMER_A, OWNER_A)).rejects.toMatchObject({ errorCode: 'CRM_INBOX_002' });
+      await expect(service.assignAsSystem(2, SELLER_A, OWNER_A)).resolves.toBe(true);
+      expect(prisma.crm_conversations.rows.find((c) => c.id === 2)?.assigned_user_id).toBe(SELLER_A);
+      expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ userId: OWNER_A, resourceId: 2 }));
+      expect(events.publish).toHaveBeenCalledWith(expect.objectContaining({ conversation_id: 2, assigned_user_id: SELLER_A }));
+      await expect(service.assignAsSystem(50, SELLER_A, OWNER_A)).resolves.toBe(false);
     });
   });
 });

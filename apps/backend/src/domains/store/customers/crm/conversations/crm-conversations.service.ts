@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import Redis from 'ioredis';
 import { Observable, filter } from 'rxjs';
@@ -34,6 +34,10 @@ import {
   resolveInboxViewer,
 } from './crm-inbox-viewer';
 import {
+  CrmAgentStateService,
+  CrmAgentStateView,
+} from '../agent/crm-agent-state.service';
+import {
   emailAttachmentDescription,
   emailNoticeLabel,
 } from '../../../../../email/outbound-log/email-notice-label';
@@ -47,6 +51,17 @@ export interface CrmBusinessRef {
 const WHATSAPP_WINDOW_MS = 24 * 60 * 60 * 1000;
 const SEND_IDEMPOTENCY_TTL_SECONDS = 24 * 60 * 60;
 const PREVIEW_LENGTH = 120;
+
+/** QUI-1215 · `origin_key` of the messages the AI of a flow sends in a chat. */
+export const CRM_AI_ORIGIN_KEY = 'wa_agent';
+
+/** QUI-1215 · Who sent an automatic message of a flow (shown in the inbox). */
+export interface CrmAutomaticSender {
+  /** Flow name shown as the message origin. */
+  origin_name: string | null;
+  /** `wa_agent` (the AI of the flow) or another stable key. */
+  origin_key?: string;
+}
 
 const PROVIDER_BY_CHANNEL: Record<string, string> = {
   whatsapp: 'meta_cloud',
@@ -121,6 +136,8 @@ export class CrmConversationsService {
     private readonly audit: AuditService,
     @Inject(REDIS_CLIENT) private readonly redis: Redis,
     private readonly smsSpend: SmsSpendService,
+    // QUI-1215: optional so the inbox specs that wire the service by hand keep working.
+    @Optional() private readonly agentState?: CrmAgentStateService,
   ) {}
 
   async list(query: CrmConversationsQueryDto) {
@@ -146,8 +163,10 @@ export class CrmConversationsService {
     const previews = await Promise.all(
       rows.map((row) => this.lastMessage(row.id)),
     );
+    const agents = await this.agentStates(viewer.store_id, rows.map((row) => row.id));
     const data = rows.map((row, index) => ({
       ...this.toConversation(row),
+      agent_state: agents.get(row.id) ?? null,
       last_message_preview: previews[index],
     }));
     return { data, total, page, limit };
@@ -177,8 +196,40 @@ export class CrmConversationsService {
   }
 
   async findOne(id: number) {
-    const row = await this.findVisible(this.viewer(), id);
-    return this.toConversation(row);
+    const viewer = this.viewer();
+    const row = await this.findVisible(viewer, id);
+    const agents = await this.agentStates(viewer.store_id, [row.id]);
+    return { ...this.toConversation(row), agent_state: agents.get(row.id) ?? null };
+  }
+
+  /**
+   * QUI-1215 · A person stops the AI of the flows in this chat (R10): it does
+   * not answer until someone resumes it.
+   */
+  async pauseAgent(id: number): Promise<CrmAgentStateView> {
+    const viewer = this.viewer();
+    await this.findVisible(viewer, id);
+    return this.requireAgent().pause(viewer.store_id, id, {
+      reason: 'manual',
+      userId: viewer.user_id,
+    });
+  }
+
+  /**
+   * QUI-1215 · A person gives the chat back to the AI: active again, without
+   * silence, and the reply counter starts over (P3 A).
+   */
+  async resumeAgent(id: number): Promise<CrmAgentStateView> {
+    const viewer = this.viewer();
+    await this.findVisible(viewer, id);
+    return this.requireAgent().resume(viewer.store_id, id, viewer.user_id);
+  }
+
+  /** QUI-1215 · State of the AI in the chat (default active, never touched). */
+  async agentStateOf(id: number): Promise<CrmAgentStateView> {
+    const viewer = this.viewer();
+    await this.findVisible(viewer, id);
+    return this.requireAgent().get(viewer.store_id, id);
   }
 
   async messages(id: number, query: CrmMessagesQueryDto) {
@@ -290,7 +341,116 @@ export class CrmConversationsService {
 
     const queued = message as MessageRow;
     await this.publishMessage(conversation, queued.id, 'queued');
+    // QUI-1215: a person wrote in the chat, so the AI keeps quiet as the flow
+    // says (best effort: the message is already queued).
+    if (conversation.channel === 'whatsapp') {
+      await this.agentState
+        ?.humanReplied(viewer.store_id, id)
+        .catch((error: Error) =>
+          this.logger.warn(`Could not record the person's reply in ${id}: ${error.message}`),
+        );
+    }
     return this.toMessage(queued);
+  }
+
+  /**
+   * QUI-1215 · Free text of a flow in a WhatsApp chat (the AI's answer or the
+   * hand-off notice). Runs inside the store context without a user. Never
+   * sends free text outside the 24-hour window (Meta's rule, R11): returns
+   * null and stores nothing. The message is marked automatic and, for the
+   * AI, with `origin_key` `wa_agent` (the inbox badge «IA»).
+   */
+  async sendAutomatic(
+    conversationId: number,
+    body: string,
+    sender: CrmAutomaticSender,
+  ): Promise<number | null> {
+    const text = body.trim();
+    const conversation = await this.prisma.crm_conversations.findFirst({
+      where: { id: conversationId },
+      include: CONVERSATION_INCLUDE,
+    });
+    if (!conversation || conversation.channel !== 'whatsapp' || !text) return null;
+    if (!this.messaging.isWindowOpen(conversation.last_inbound_at)) return null;
+    const now = new Date();
+    const created = await this.prisma.crm_messages.create({
+      data: {
+        store_id: conversation.store_id,
+        conversation_id: conversation.id,
+        direction: 'outbound',
+        channel: 'whatsapp',
+        status: 'queued',
+        body: text.slice(0, 4096),
+        provider: PROVIDER_BY_CHANNEL.whatsapp,
+        origin: 'flow',
+        origin_key: (sender.origin_key ?? CRM_AI_ORIGIN_KEY).slice(0, 80),
+        origin_name: sender.origin_name ? sender.origin_name.slice(0, 160) : null,
+        is_automatic: true,
+        created_at: now,
+      },
+      select: { id: true },
+    });
+    await this.prisma.crm_conversations.updateMany({
+      where: { id: conversation.id },
+      data: { last_message_at: now },
+    });
+    try {
+      await this.outbound.enqueue(created.id, { source: 'flow:whatsapp-agent' });
+    } catch (error) {
+      this.logger.error(
+        `Could not queue automatic message ${created.id} of conversation ${conversation.id}: ${(error as Error)?.message}`,
+      );
+      await this.markNotQueued(created.id);
+      throw error;
+    }
+    await this.publishMessage(conversation, created.id, 'queued');
+    return created.id;
+  }
+
+  /**
+   * QUI-1215 · The flow hands the chat to a person (or leaves it unassigned
+   * for the team). Runs inside the store context without a user; the
+   * assignee must be active staff who can open the inbox. Audited as the
+   * flow's publisher when known.
+   */
+  async assignAsSystem(
+    conversationId: number,
+    assignedUserId: number | null,
+    actingUserId: number | null,
+  ): Promise<boolean> {
+    const conversation = await this.prisma.crm_conversations.findFirst({
+      where: { id: conversationId },
+      include: CONVERSATION_INCLUDE,
+    });
+    if (!conversation) return false;
+    if (assignedUserId !== null && !(await this.isActiveStaff(assignedUserId))) {
+      throw new VendixHttpException(ErrorCodes.CRM_INBOX_002);
+    }
+    const previous = conversation.assigned_user_id;
+    if (previous === assignedUserId) return true;
+    await this.prisma.crm_conversations.updateMany({
+      where: { id: conversationId },
+      data: { assigned_user_id: assignedUserId },
+    });
+    await this.audit.log({
+      ...(actingUserId ? { userId: actingUserId } : {}),
+      storeId: conversation.store_id,
+      action: 'UPDATE',
+      resource: 'crm_conversations',
+      resourceId: conversationId,
+      oldValues: { assigned_user_id: previous },
+      newValues: { assigned_user_id: assignedUserId },
+      metadata: { reason: 'workflow_whatsapp_handoff' },
+    });
+    await this.events.publish({
+      type: 'crm.conversation',
+      store_id: conversation.store_id,
+      conversation_id: conversationId,
+      assigned_user_id: assignedUserId,
+      previous_assigned_user_id: previous,
+      status: conversation.status,
+    });
+    return true;
   }
 
   private async markNotQueued(messageId: number): Promise<void> {
@@ -391,11 +551,18 @@ export class CrmConversationsService {
   async close(id: number) {
     const conversation = await this.findVisible(this.viewer(), id);
     if (conversation.status === 'closed') return this.toConversation(conversation);
-    return this.updateConversation(conversation, {
+    const closed = await this.updateConversation(conversation, {
       status: 'closed',
       closed_at: new Date(),
       snoozed_until: null,
     });
+    // QUI-1215 (P3 A): closing restarts the AI reply counter of the chat.
+    await this.agentState
+      ?.resetOnClose(conversation.store_id, conversation.id)
+      .catch((error: Error) =>
+        this.logger.warn(`Could not reset the AI state of ${conversation.id}: ${error.message}`),
+      );
+    return closed;
   }
 
   async reopen(id: number) {
@@ -467,6 +634,20 @@ export class CrmConversationsService {
     return resolveInboxViewer();
   }
 
+  private requireAgent(): CrmAgentStateService {
+    if (!this.agentState) throw new VendixHttpException(ErrorCodes.CRM_INBOX_004);
+    return this.agentState;
+  }
+
+  /** QUI-1215 · AI state of each listed chat (empty when not wired). */
+  private async agentStates(
+    storeId: number,
+    ids: number[],
+  ): Promise<Map<number, CrmAgentStateView>> {
+    if (!this.agentState) return new Map();
+    return this.agentState.getMany(storeId, ids);
+  }
+
   private visibility(
     viewer: InboxViewer,
   ): Prisma.crm_conversationsWhereInput {
@@ -479,6 +660,12 @@ export class CrmConversationsService {
   ): Promise<Prisma.crm_conversationsWhereInput> {
     const and: Prisma.crm_conversationsWhereInput[] = [this.visibility(viewer)];
     if (query.status) and.push({ status: query.status });
+    // QUI-1215 · «Atendidos por IA»: chats a flow attended, or in one AI state.
+    if (query.ai === 'attended') {
+      and.push({ agent_state: { is: { definition_id: { not: null } } } });
+    } else if (query.ai) {
+      and.push({ agent_state: { is: { status: query.ai } } });
+    }
     if (query.channel) and.push({ channel: query.channel });
     if (query.assigned === 'me') {
       and.push({ assigned_user_id: viewer.user_id });
@@ -730,6 +917,8 @@ export class CrmConversationsService {
       template_key: row.template_key,
       notice_label: emailNoticeLabel(row.origin_key),
       is_automatic: row.is_automatic,
+      // QUI-1215 · Sent by the AI of a flow (badge «IA»).
+      is_ai: row.origin === 'flow' && row.origin_key === CRM_AI_ORIGIN_KEY,
       content_protected: row.content_protected,
       status_reason: statusReasonText(row),
       has_attachments: row.attachments.length > 0,
