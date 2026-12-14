@@ -1,64 +1,42 @@
 import type { Routes } from '@angular/router';
 
-import { ModuleTabsShellComponent } from '../../../../../shared/components/module-tabs-shell/module-tabs-shell.component';
-import type { ModuleTab } from '../../../../../shared/components/module-tabs-shell/module-tab.model';
+import { IMPORT_COMMON_COPY } from './constants/copy/common';
+import { ImportsShellComponent } from './pages/imports-shell/imports-shell.component';
 
-/** Absolute base path of the universal importer (ODD §10.1). */
-export const IMPORTS_BASE_ROUTE = '/admin/settings/imports';
-
-/** The two importer tabs, in order. Routes are absolute (shell contract). */
-export const IMPORTS_TABS: readonly ModuleTab[] = [
-  {
-    id: 'new',
-    label: 'Nueva importación',
-    shortLabel: 'Nueva',
-    icon: 'upload',
-    route: `${IMPORTS_BASE_ROUTE}/new`,
-  },
-  {
-    id: 'history',
-    label: 'Historial',
-    icon: 'history',
-    route: `${IMPORTS_BASE_ROUTE}/history`,
-  },
-];
+export { IMPORTS_BASE_ROUTE, IMPORTS_HISTORY_ROUTE } from './constants/import-return';
+export { IMPORTS_TABS } from './pages/imports-shell/imports-shell.component';
 
 /**
- * `/admin/settings/imports` — shell of the universal importer (T0.2).
+ * `/admin/settings/imports` — «Importación inteligente» (ODD §14.2, §14.11).
  *
- * F0 only ships the frame: «Nueva importación» is a placeholder until the
- * upload flow lands (f1-11+), and «Historial» temporarily reuses the bulk
- * upload history page (replaced by the importer history in f1-20).
+ * `new` and `:public_id` paint the same run shell (Subir before the import
+ * exists; any state after); the steps are not routes. Each screen unit
+ * replaces the one-line stub its route or step loads. Visibility (§16.1):
+ * nothing mounts these routes until u5-05 does it in O5.
  */
 export const IMPORTS_ROUTES: Routes = [
   {
     path: '',
-    component: ModuleTabsShellComponent,
-    data: {
-      moduleTitle: 'Importador',
-      moduleIcon: 'upload',
-      moduleBackRoute: '/admin/settings/general',
-      moduleTabs: IMPORTS_TABS,
-    },
+    component: ImportsShellComponent,
     children: [
       { path: '', pathMatch: 'full', redirectTo: 'new' },
       {
         path: 'new',
-        title: 'Nueva importación - Vendix',
+        title: IMPORT_COMMON_COPY.pageTitleNew,
         loadComponent: () =>
-          import('./pages/new-import-placeholder.component').then(
-            (c) => c.NewImportPlaceholderComponent,
-          ),
+          import('./pages/run/run-shell/run-shell.component').then((c) => c.RunShellComponent),
       },
       {
         path: 'history',
-        title: 'Historial de importaciones - Vendix',
-        // The shell already renders the sticky header with the tabs.
-        data: { embedded: true },
+        title: IMPORT_COMMON_COPY.pageTitleHistory,
         loadComponent: () =>
-          import('../../bulk-uploads/pages/bulk-upload-history-page.component').then(
-            (c) => c.BulkUploadHistoryPageComponent,
-          ),
+          import('./pages/history/history-page.component').then((c) => c.ImportHistoryPageComponent),
+      },
+      {
+        path: ':public_id',
+        title: IMPORT_COMMON_COPY.pageTitleRun,
+        loadComponent: () =>
+          import('./pages/run/run-shell/run-shell.component').then((c) => c.RunShellComponent),
       },
     ],
   },

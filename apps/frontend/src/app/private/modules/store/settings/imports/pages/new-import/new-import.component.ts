@@ -1,0 +1,431 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { firstValueFrom } from 'rxjs';
+
+import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
+import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
+import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
+import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import type { ImportFormatClass, ImportSourceView } from '../../../../../../../shared/constants/imports-contract';
+import { downloadBlob } from '../../../../../../../shared/utils/download-blob.util';
+import { ImportDropzoneComponent } from '../../components/import-dropzone/import-dropzone.component';
+import { ImportProgressBarComponent } from '../../components/import-progress-bar/import-progress-bar.component';
+import {
+  IMPORT_SOURCE_ERROR_COPY,
+  IMPORT_TARGET_LABELS,
+  IMPORT_UPLOAD_COPY,
+  importFileSize,
+  importThousands,
+} from '../../constants/copy/common';
+import { IMPORT_TARGET_ICONS } from '../../constants/import-target-icons';
+import {
+  IMPORT_TEMPLATES,
+  IMPORT_TEMPLATE_LABELS,
+  type ImportTemplateEntry,
+  importTemplateFor,
+} from '../../constants/import-templates';
+import { ImportRunApi } from '../../services/import-run.api';
+import { ImportRunStore, importFormatOf } from '../../state/import-run.store';
+import { ImportPasteTextModalComponent } from './paste-text-modal.component';
+
+/** One line of the file list: a stored file or one still local. */
+interface UploadLine {
+  key: string;
+  name: string;
+  size: string;
+  icon: string;
+  uploading: boolean;
+  percent: number;
+  error: string | null;
+  noAi: boolean;
+  localId: number | null;
+  sourceId: number | null;
+}
+
+const FORMAT_ICONS: Readonly<Record<ImportFormatClass, string>> = {
+  sheet: 'file-spreadsheet',
+  pdf: 'file-text',
+  image: 'image',
+  json: 'file-text',
+  text: 'file-text',
+  xml: 'file-text',
+  zip: 'folder-open',
+  bank: 'file-text',
+};
+
+/** Photos, scans and free text are read with AI (§14.4 «Plan sin IA»). */
+const AI_READ_FORMATS: readonly ImportFormatClass[] = ['image', 'text'];
+
+const shortDate = (iso: string): string => {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  const day = date.getDate();
+  const month = date.toLocaleDateString('es-CO', { month: 'short' }).replace('.', '');
+  return `${day} ${month}.`;
+};
+
+/**
+ * Screen «Subir» (ODD §14.4; R3, D6, D10, D11, D19): drop zone, file list
+ * with its notices, «Pegar texto», «Tomar foto», «Descargar plantilla» and
+ * the «Desde: <módulo>» hint. The analysis starts on its own when the batch
+ * has no notice; otherwise «Analizar N archivos» is the primary.
+ */
+@Component({
+  selector: 'app-import-upload-step',
+  standalone: true,
+  imports: [
+    AlertBannerComponent,
+    ButtonComponent,
+    ExpandableCardComponent,
+    IconComponent,
+    ImportDropzoneComponent,
+    ImportProgressBarComponent,
+    ImportPasteTextModalComponent,
+  ],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block' },
+  template: `
+    <div class="flex flex-col gap-3 md:gap-4">
+      <h1 tabindex="-1" class="text-lg font-bold text-text-primary focus:outline-none md:text-xl">
+        {{ copy.title }}
+      </h1>
+
+      @if (hint(); as target) {
+        <div>
+          <button
+            type="button"
+            class="inline-flex min-h-8 items-center gap-1.5 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-medium text-primary-on-tint transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+            [attr.aria-label]="copy.removeContextHint(targetLabel(target))"
+            [disabled]="store.busy() === 'hint'"
+            (click)="store.removeContextHint()"
+          >
+            <app-icon [name]="targetIcon(target)" [size]="14" aria-hidden="true" />
+            <span>{{ copy.contextHint(targetLabel(target)) }}</span>
+            <app-icon name="x" [size]="14" aria-hidden="true" />
+          </button>
+        </div>
+      }
+
+      <app-import-dropzone
+        [disabled]="store.busy() === 'create'"
+        [pasteEnabled]="!pasteOpen()"
+        (filesSelected)="store.addFiles($event)"
+      />
+
+      @if (lines().length === 0) {
+        <ul class="flex flex-col gap-1 text-xs text-text-secondary sm:flex-row sm:gap-4">
+          @for (example of copy.examples; track example) {
+            <li>{{ example }}</li>
+          }
+        </ul>
+      }
+
+      <div class="flex flex-wrap items-start gap-2">
+        <app-button variant="outline" size="sm" (clicked)="pasteOpen.set(true)">
+          <app-icon slot="icon" name="clipboard" [size]="14" />
+          {{ copy.pasteText }}
+        </app-button>
+        <span class="md:hidden">
+          <app-button variant="outline" size="sm" (clicked)="openCamera()">
+            <app-icon slot="icon" name="camera" [size]="14" />
+            {{ copy.takePhoto }}
+          </app-button>
+        </span>
+        <input
+          #camera
+          type="file"
+          accept="image/*"
+          capture="environment"
+          class="hidden"
+          tabindex="-1"
+          aria-hidden="true"
+          (change)="onCamera($event)"
+        />
+        @if (directTemplate(); as template) {
+          <app-button variant="outline" size="sm" (clicked)="download(template)">
+            <app-icon slot="icon" name="download" [size]="14" />
+            {{ copy.downloadTemplate }}
+          </app-button>
+        } @else if (showTemplateMenu()) {
+          <div class="relative" (keydown.escape)="templateMenuOpen.set(false)">
+            <button
+              type="button"
+              class="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-sm font-medium text-text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+              aria-controls="import-template-menu"
+              [attr.aria-expanded]="templateMenuOpen()"
+              (click)="templateMenuOpen.set(!templateMenuOpen())"
+            >
+              <app-icon name="download" [size]="14" aria-hidden="true" />
+              {{ copy.downloadTemplate }}
+              <app-icon name="chevron-down" [size]="14" aria-hidden="true" />
+            </button>
+            @if (templateMenuOpen()) {
+              <ul
+                id="import-template-menu"
+                class="absolute left-0 z-20 mt-1 min-w-48 rounded-xl border border-border bg-surface p-1 shadow-lg"
+                [attr.aria-label]="copy.downloadTemplate"
+              >
+                @for (template of templates; track template.target) {
+                  <li>
+                    <button
+                      type="button"
+                      class="w-full rounded-md px-3 py-2 text-left text-sm text-text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                      (click)="download(template)"
+                    >
+                      {{ templateLabel(template) }}
+                    </button>
+                  </li>
+                }
+              </ul>
+            }
+          </div>
+        }
+      </div>
+
+      @if (lines().length > 0) {
+        <ul class="flex flex-col gap-2" [attr.aria-label]="copy.title">
+          @for (line of lines(); track line.key) {
+            <li class="rounded-xl border border-border bg-surface p-3">
+              <div class="flex items-center gap-2">
+                <app-icon
+                  [name]="line.error ? 'alert-circle' : line.icon"
+                  [size]="16"
+                  [class]="line.error ? 'text-error' : 'text-text-secondary'"
+                  aria-hidden="true"
+                />
+                <span class="min-w-0 flex-1 truncate text-sm text-text-primary">
+                  {{ line.name }}
+                  @if (line.size) {
+                    <span class="text-xs text-text-secondary"> · {{ line.size }}</span>
+                  }
+                </span>
+                @if (line.uploading) {
+                  <app-import-progress-bar
+                    class="w-24 md:w-40"
+                    [compact]="true"
+                    [percent]="line.percent"
+                    [valueText]="copy.uploading(line.percent)"
+                    [label]="line.name"
+                  />
+                }
+                <button
+                  type="button"
+                  class="inline-flex h-8 w-8 items-center justify-center rounded-md text-text-secondary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                  [attr.aria-label]="copy.removeFile(line.name)"
+                  (click)="remove(line)"
+                >
+                  <app-icon name="x" [size]="16" aria-hidden="true" />
+                </button>
+              </div>
+              @if (line.error) {
+                <p class="mt-1 pl-6 text-xs text-error">{{ line.error }}</p>
+              }
+              @if (line.noAi) {
+                <p class="mt-1 pl-6 text-xs text-text-secondary">{{ copy.noAiPlan }}</p>
+              }
+            </li>
+          }
+        </ul>
+      }
+
+      @for (source of noticeSources(); track source.source_id) {
+        @if (source.row_limit; as limit) {
+          <div tabindex="-1" class="focus:outline-none" [attr.data-row-limit]="source.source_id">
+            <app-alert-banner tone="token" variant="warning" icon="alert-triangle">
+              {{ rowLimitText(limit) }}
+              <div bannerActions class="mt-2 flex flex-wrap gap-2">
+                @if (canSplit(limit)) {
+                  <app-button
+                    variant="outline"
+                    size="sm"
+                    [loading]="store.busy() === 'split'"
+                    (clicked)="store.split()"
+                  >
+                    <app-icon slot="icon" name="scissors" [size]="14" />
+                    {{ copy.split }}
+                  </app-button>
+                }
+                <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
+                  {{ copy.removeSourceFile }}
+                </app-button>
+              </div>
+            </app-alert-banner>
+          </div>
+        } @else if (source.duplicate_of; as duplicate) {
+          <app-alert-banner tone="token" variant="info" icon="alert-circle">
+            {{ copy.duplicateOf(dateOf(duplicate.loaded_at), duplicate.via) }}
+            <div bannerActions class="mt-2 flex flex-wrap gap-2">
+              <app-button variant="outline" size="sm" (clicked)="store.analyze()">
+                {{ copy.analyzeAnyway }}
+              </app-button>
+              <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
+                {{ copy.remove }}
+              </app-button>
+            </div>
+          </app-alert-banner>
+        }
+      }
+
+      <app-expandable-card>
+        <span slot="header" class="text-sm font-semibold text-text-primary">{{ copy.otherSystemTitle }}</span>
+        <p class="text-sm text-text-secondary">{{ copy.otherSystemBody }}</p>
+      </app-expandable-card>
+
+      @if (analyzeCount() > 0) {
+        <div class="flex justify-end">
+          <app-button
+            variant="primary"
+            [fullWidth]="true"
+            customClasses="sm:w-auto"
+            [loading]="store.busy() === 'analyze'"
+            (clicked)="onAnalyze()"
+          >
+            {{ copy.analyze(analyzeCount()) }}
+            <app-icon name="arrow-right" [size]="16" class="ml-1" aria-hidden="true" />
+          </app-button>
+        </div>
+      }
+    </div>
+
+    <app-import-paste-text-modal [(isOpen)]="pasteOpen" (submitted)="store.addText($event)" />
+  `,
+})
+export class NewImportComponent {
+  readonly store = inject(ImportRunStore);
+  private readonly api = inject(ImportRunApi);
+  private readonly toast = inject(ToastService);
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+  private readonly camera = viewChild.required<ElementRef<HTMLInputElement>>('camera');
+
+  readonly copy = IMPORT_UPLOAD_COPY;
+  readonly templates = IMPORT_TEMPLATES;
+  readonly pasteOpen = signal(false);
+  readonly templateMenuOpen = signal(false);
+
+  readonly hint = this.store.contextHint;
+
+  /** With a module hint: its template downloads directly (none → no link). */
+  readonly directTemplate = computed(() => importTemplateFor(this.hint()));
+  readonly showTemplateMenu = computed(() => this.hint() === null);
+
+  readonly noticeSources = computed(() =>
+    (this.store.view()?.sources ?? []).filter((source) => !!source.row_limit || !!source.duplicate_of),
+  );
+
+  readonly lines = computed<UploadLine[]>(() => {
+    const view = this.store.view();
+    const noAiPlan = view?.ai_plan_enabled === false;
+    const stored = view?.sources ?? [];
+    const storedIds = new Set(stored.map((source) => source.source_id));
+    const fromServer = stored.map((source) => this.sourceLine(source, noAiPlan));
+    const local = this.store
+      .files()
+      .filter((file) => file.source_id === null || !storedIds.has(file.source_id))
+      .map<UploadLine>((file) => ({
+        key: `local-${file.id}`,
+        name: file.name,
+        size: importFileSize(file.size),
+        icon: file.format ? FORMAT_ICONS[file.format] : 'file-text',
+        uploading: file.status === 'uploading',
+        percent: file.percent,
+        error: file.error,
+        noAi: noAiPlan && !!file.format && AI_READ_FORMATS.includes(file.format),
+        localId: file.id,
+        sourceId: file.source_id,
+      }));
+    return [...fromServer, ...local];
+  });
+
+  /** «Analizar N archivos»: stored files in `uploaded`, once nothing is uploading. */
+  readonly analyzeCount = computed(() => {
+    const view = this.store.view();
+    if (!view || view.status !== 'uploaded' || this.store.uploading()) return 0;
+    return view.sources.filter((source) => !source.error).length;
+  });
+
+  targetLabel(target: keyof typeof IMPORT_TARGET_LABELS): string {
+    return IMPORT_TARGET_LABELS[target];
+  }
+
+  targetIcon(target: keyof typeof IMPORT_TARGET_ICONS): string {
+    return IMPORT_TARGET_ICONS[target];
+  }
+
+  templateLabel(template: ImportTemplateEntry): string {
+    return IMPORT_TEMPLATE_LABELS[template.label_key];
+  }
+
+  dateOf(iso: string): string {
+    return shortDate(iso);
+  }
+
+  canSplit(limit: NonNullable<ImportSourceView['row_limit']>): boolean {
+    return limit.can_split !== false && limit.rows <= limit.split_max;
+  }
+
+  rowLimitText(limit: NonNullable<ImportSourceView['row_limit']>): string {
+    const rows = importThousands(limit.rows);
+    const max = importThousands(limit.max);
+    return this.canSplit(limit) ? this.copy.rowLimit(rows, max) : this.copy.rowLimitTooBig(rows, max);
+  }
+
+  /** The primary is never disabled by something pending: it takes the person there (P1). */
+  onAnalyze(): void {
+    if (this.store.rowLimitPending()) {
+      const banner = this.host.nativeElement.querySelector<HTMLElement>('[data-row-limit]');
+      banner?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      banner?.focus();
+      return;
+    }
+    void this.store.analyze();
+  }
+
+  remove(line: UploadLine): void {
+    if (line.localId !== null) void this.store.removeFile(line.localId);
+    else if (line.sourceId !== null) void this.store.removeSource(line.sourceId);
+  }
+
+  openCamera(): void {
+    this.camera().nativeElement.click();
+  }
+
+  onCamera(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const files = Array.from(input.files ?? []);
+    input.value = '';
+    void this.store.addFiles(files);
+  }
+
+  async download(template: ImportTemplateEntry): Promise<void> {
+    this.templateMenuOpen.set(false);
+    try {
+      downloadBlob(await firstValueFrom(this.api.downloadTemplate(template)), template.file_name);
+    } catch {
+      this.toast.error(this.copy.downloadTemplateError);
+    }
+  }
+
+  private sourceLine(source: ImportSourceView, noAiPlan: boolean): UploadLine {
+    const format = source.format ?? importFormatOf(source.file_name);
+    return {
+      key: `source-${source.source_id}`,
+      name: source.file_name,
+      size: source.size ? importFileSize(source.size) : '',
+      icon: format ? FORMAT_ICONS[format] : 'file-text',
+      uploading: false,
+      percent: 100,
+      error: source.error ? IMPORT_SOURCE_ERROR_COPY[source.error.code] ?? null : null,
+      noAi: noAiPlan && !!format && AI_READ_FORMATS.includes(format),
+      localId: null,
+      sourceId: source.source_id,
+    };
+  }
+}

@@ -1,0 +1,130 @@
+import { ChangeDetectionStrategy, Component, computed, inject } from '@angular/core';
+import { toSignal } from '@angular/core/rxjs-interop';
+import { NavigationEnd, Router, RouterOutlet, type UrlTree } from '@angular/router';
+import { filter, map } from 'rxjs';
+
+import {
+  StickyHeaderComponent,
+  type StickyHeaderTab,
+} from '../../../../../../../shared/components/sticky-header/sticky-header.component';
+import { importStatusBadge } from '../../components/import-status-badge/import-status-badge';
+import { IMPORT_COMMON_COPY } from '../../constants/copy/common';
+import {
+  IMPORTS_BASE_ROUTE,
+  IMPORTS_HISTORY_ROUTE,
+  type ImportReturnTarget,
+  parseImportReturn,
+} from '../../constants/import-return';
+import { IMPORT_CLOSING_STATUSES } from '../../state/import-run-screen';
+import { ImportRunStore } from '../../state/import-run.store';
+
+/** Where the person is inside the importer. */
+export type ImportsSection = 'new' | 'history' | 'run';
+
+/** The two tabs of the header, in order (§14.2). */
+export const IMPORTS_TABS: readonly StickyHeaderTab[] = [
+  {
+    id: 'new',
+    label: IMPORT_COMMON_COPY.tabNew,
+    shortLabel: IMPORT_COMMON_COPY.tabNewShort,
+    icon: 'upload-cloud',
+    route: `${IMPORTS_BASE_ROUTE}/new`,
+  },
+  {
+    id: 'history',
+    label: IMPORT_COMMON_COPY.tabHistory,
+    icon: 'history',
+    route: IMPORTS_HISTORY_ROUTE,
+  },
+];
+
+export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree): ImportsSection {
+  const segments = parseUrl(url).root.children['primary']?.segments.map((segment) => segment.path) ?? [];
+  const base = IMPORTS_BASE_ROUTE.split('/').filter(Boolean);
+  const child = segments[base.length];
+  if (child === 'history') return 'history';
+  if (child === undefined || child === 'new') return 'new';
+  return 'run';
+}
+
+/**
+ * Shell of «Importación inteligente» (ODD §14.2; replaces the F0
+ * `app-module-tabs-shell`, which fixed title, icon and back arrow from the
+ * route and marked the first tab when none matched). Header with the status
+ * badge, the active tab by state and the back arrow to the `return` list,
+ * split into route + query params; without a valid return, the history.
+ * Provides the import state, so it survives `new` → `:public_id`.
+ */
+@Component({
+  selector: 'app-imports-shell',
+  standalone: true,
+  imports: [RouterOutlet, StickyHeaderComponent],
+  providers: [ImportRunStore],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { class: 'block w-full' },
+  template: `
+    <section class="flex min-h-full w-full flex-col gap-4">
+      <app-sticky-header
+        [title]="copy.moduleTitle"
+        icon="upload-cloud"
+        variant="glass"
+        [showBackButton]="true"
+        [backRoute]="back().route"
+        [backQueryParams]="back().queryParams"
+        [tabs]="tabs"
+        [activeTab]="activeTab()"
+        [tabsAriaLabel]="copy.tabsAriaLabel"
+        [badgeText]="badge()?.label ?? ''"
+        [badgeVariant]="badge()?.variant ?? null"
+        [badgeIcon]="badge()?.icon ?? ''"
+        [badgeOnMobile]="true"
+      />
+      <div class="w-full px-1 pb-4 md:px-0">
+        <router-outlet />
+      </div>
+    </section>
+  `,
+})
+export class ImportsShellComponent {
+  private readonly router = inject(Router);
+  readonly store = inject(ImportRunStore);
+
+  readonly copy = IMPORT_COMMON_COPY;
+  readonly tabs = [...IMPORTS_TABS];
+
+  private readonly url = toSignal(
+    this.router.events.pipe(
+      filter((event): event is NavigationEnd => event instanceof NavigationEnd),
+      map((event) => event.urlAfterRedirects),
+    ),
+    { initialValue: this.router.url },
+  );
+
+  readonly section = computed(() => importsSectionOf(this.url(), (url) => this.router.parseUrl(url)));
+
+  /** The run of the current URL (none on `new` and `history`). */
+  private readonly view = computed(() => (this.section() === 'run' ? this.store.view() : null));
+
+  readonly activeTab = computed(() => {
+    const section = this.section();
+    if (section !== 'run') return section;
+    const status = this.view()?.status;
+    return status && IMPORT_CLOSING_STATUSES.includes(status) ? 'history' : 'new';
+  });
+
+  readonly badge = computed(() => {
+    const view = this.view();
+    return view ? importStatusBadge(view) : null;
+  });
+
+  /** `return` of the URL, else the one this visit kept; invalid → history. */
+  readonly back = computed<ImportReturnTarget>(() => {
+    const fromUrl = this.router.parseUrl(this.url()).queryParams['return'];
+    const parse = (url: string) => this.router.parseUrl(url);
+    const kept = this.section() === 'history' ? null : this.store.returnTo();
+    return (
+      parseImportReturn(fromUrl, parse) ??
+      parseImportReturn(kept, parse) ?? { route: IMPORTS_HISTORY_ROUTE, queryParams: {} }
+    );
+  });
+}

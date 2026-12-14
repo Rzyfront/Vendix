@@ -4,46 +4,48 @@ import { Router, provideRouter } from '@angular/router';
 
 import { IMPORTS_BASE_ROUTE, IMPORTS_ROUTES, IMPORTS_TABS } from './imports.routes';
 import { BULK_UPLOADS_LEGACY_REDIRECT } from './imports-legacy-redirect';
-import { ModuleTabsShellComponent } from '../../../../../shared/components/module-tabs-shell/module-tabs-shell.component';
+import { ImportsShellComponent } from './pages/imports-shell/imports-shell.component';
+import { RunShellComponent } from './pages/run/run-shell/run-shell.component';
+import { ImportHistoryPageComponent } from './pages/history/history-page.component';
 
 @Component({ standalone: true, template: '' })
 class StubComponent {}
 
-describe('Importador — rutas (T0.2)', () => {
-  it('cuelga del shell con pestañas Nueva importación e Historial, en ese orden', () => {
-    const shell = IMPORTS_ROUTES[0];
-    expect(shell.component).toBe(ModuleTabsShellComponent);
-    expect(shell.data?.['moduleTitle']).toBe('Importador');
-    expect(IMPORTS_TABS.map((tab) => [tab.label, tab.route])).toEqual([
-      ['Nueva importación', `${IMPORTS_BASE_ROUTE}/new`],
-      ['Historial', `${IMPORTS_BASE_ROUTE}/history`],
+const child = (path: string) => IMPORTS_ROUTES[0].children!.find((route) => route.path === path)!;
+const load = (path: string) => (child(path).loadComponent as () => Promise<unknown>)();
+
+describe('Importación inteligente — rutas (u5-01, §14.11)', () => {
+  it('cuelga del shell propio con new, history y :public_id perezosas', () => {
+    expect(IMPORTS_ROUTES[0].component).toBe(ImportsShellComponent);
+    expect(IMPORTS_ROUTES[0].children!.map((route) => route.path)).toEqual(['', 'new', 'history', ':public_id']);
+    expect(child('').redirectTo).toBe('new');
+    for (const path of ['new', 'history', ':public_id']) {
+      expect(child(path).loadComponent).withContext(path).toEqual(jasmine.any(Function));
+      expect(child(path).component).withContext(path).toBeUndefined();
+    }
+  });
+
+  it('new y :public_id cargan el run-shell; history su página (stub de u5-05)', async () => {
+    expect(await load('new')).toBe(RunShellComponent);
+    expect(await load(':public_id')).toBe(RunShellComponent);
+    expect(await load('history')).toBe(ImportHistoryPageComponent);
+  });
+
+  it('pestañas «Nueva importación» e «Historial», en ese orden', () => {
+    expect(IMPORTS_TABS.map((tab) => [tab.id, tab.label, tab.route])).toEqual([
+      ['new', 'Nueva importación', `${IMPORTS_BASE_ROUTE}/new`],
+      ['history', 'Historial', `${IMPORTS_BASE_ROUTE}/history`],
     ]);
-    expect(shell.children?.map((child) => child.path)).toEqual(['', 'new', 'history']);
-    expect(shell.children?.[0].redirectTo).toBe('new');
   });
 
-  it('Historial reutiliza la página actual de cargas, sin su propia cabecera', async () => {
-    const history = IMPORTS_ROUTES[0].children!.find((child) => child.path === 'history')!;
-    expect(history.data?.['embedded']).toBeTrue();
-    const loaded = await (history.loadComponent as () => Promise<unknown>)();
-    const { BulkUploadHistoryPageComponent } = await import(
-      '../../bulk-uploads/pages/bulk-upload-history-page.component'
-    );
-    expect(loaded).toBe(BulkUploadHistoryPageComponent);
-  });
-
-  it('/admin/settings/bulk-uploads redirige a /admin/settings/imports/history', async () => {
+  it('/admin/settings/bulk-uploads sigue redirigiendo al historial', async () => {
     TestBed.configureTestingModule({
       providers: [
         provideRouter([
           {
             path: 'admin/settings',
             children: [
-              {
-                path: 'imports',
-                component: StubComponent,
-                children: [{ path: 'history', component: StubComponent }],
-              },
+              { path: 'imports', component: StubComponent, children: [{ path: 'history', component: StubComponent }] },
               BULK_UPLOADS_LEGACY_REDIRECT,
             ],
           },
