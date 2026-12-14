@@ -638,6 +638,25 @@ export class ImportApplyRepository {
     return touched.length > 0;
   }
 
+  /**
+   * Owner barrier INSIDE a business transaction (§3.2, §13.4): a read, never
+   * a write. `FOR KEY SHARE` keeps the row from being deleted but does not
+   * conflict with the non-key `UPDATE` of the heartbeat timer, so an
+   * accounting table of 10 min keeps beating from its own connection. A
+   * moved run (`moveRun` compare-and-sets `apply_job_id`) fails this check on
+   * the next page and at the end of the table.
+   */
+  async isOwner(db: ImportApplyDb, storeId: number, runId: number, jobId: string): Promise<boolean> {
+    const owned = await importScopedQueryRaw<{ id: number }[]>(
+      db,
+      importScopedSql`SELECT "id" FROM "import_runs"
+        WHERE "id" = ${runId} AND ${tenantSql(store(storeId))}
+          AND "status" = 'applying' AND "apply_job_id" = ${jobId}
+        FOR KEY SHARE`,
+    );
+    return owned.length > 0;
+  }
+
   /** Progress of the load (stage `apply`), keeping the analysis stages. */
   async saveProgress(
     db: ImportApplyDb,

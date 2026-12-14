@@ -404,8 +404,18 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       );
       expect(failed.status).toBe('error');
       expect(failed.errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'IMPORT_ROW_INVALID', stage: 'apply' })]));
+      // The other 4 rows were not loaded either: each says why (all or nothing).
+      const others = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT status, errors FROM import_staging_rows WHERE table_id = $1 AND row_number <> 3`,
+        tables[0],
+      );
+      expect(others).toHaveLength(4);
+      for (const r of others) {
+        expect(r.status).toBe('error');
+        expect(r.errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'IMPORT_TABLE_ROLLED_BACK' })]));
+      }
       expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%' AND store_id = $1`, h.a.store_id)).toBe(2);
-      expect((await runRow(h, run.id)).counters).toMatchObject({ created: 2, errors: 1 });
+      expect((await runRow(h, run.id)).counters).toMatchObject({ created: 2, errors: 5 });
     });
   });
 
@@ -1057,6 +1067,159 @@ describeTwoStores('ImportApplyRunner · Postgres', () => {
       expect(await env.runner.execute(job, 'import-apply-otro')).toBe('skipped');
       expect((await runRow(h, run.id)).status).toBe('queued');
       expect(env.order).toEqual([]);
+    });
+  });
+  it('tabla contable de varias páginas: la barrera de dueño dentro de la transacción solo lee; el latido se escribe fuera (§13.4)', async () => {
+    await withTwoStores(async (h) => {
+      const repo = new ImportApplyRepository();
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'chart_of_accounts', { atomicity: 'table' })], { repo });
+      // Depth of the business transactions the runner opens.
+      const txs = (env.runner as any).tx as SavepointTransactions;
+      let depth = 0;
+      const run0 = txs.run.bind(txs);
+      jest.spyOn(txs, 'run').mockImplementation(async (fn: any, options: any) => {
+        depth += 1;
+        try {
+          return await run0(fn, options);
+        } finally {
+          depth -= 1;
+        }
+      });
+      const touchesInTx: number[] = [];
+      const ownerReadsInTx: number[] = [];
+      const touch0 = repo.touch.bind(repo);
+      jest.spyOn(repo, 'touch').mockImplementation(async (...args: Parameters<ImportApplyRepository['touch']>) => {
+        if (depth > 0) touchesInTx.push(depth);
+        return touch0(...args);
+      });
+      const isOwner0 = repo.isOwner.bind(repo);
+      jest.spyOn(repo, 'isOwner').mockImplementation(async (...args: Parameters<ImportApplyRepository['isOwner']>) => {
+        if (depth > 0) ownerReadsInTx.push(depth);
+        return isOwner0(...args);
+      });
+      const { run, job } = await setupRun(h, h.a, [{ target: 'chart_of_accounts', movement: 'chart_upsert', rows: skus('PUC', 230) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      // No write on import_runs inside the long transaction: the row is never
+      // locked, so the heartbeat timer (own connection) is never blocked.
+      expect(touchesInTx).toEqual([]);
+      // 3 pages + the last barrier right before the commit of the table.
+      expect(ownerReadsInTx.length).toBeGreaterThanOrEqual(4);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(230);
+    });
+  });
+
+  it('un job que perdió el run (reconciliador) no vuelve a tomar las llaves que se soltaron', async () => {
+    await withTwoStores(async (h) => {
+      let pages = 0;
+      let publicId = '';
+      let runId = 0;
+      const env0: { locks?: ImportApplyLockService } = {};
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products', {
+          onPage: async () => {
+            pages += 1;
+            if (pages === 1) {
+              // u2-07 in the same pass: partial (interrupted) + releaseAllForRun.
+              await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'partial', apply_job_id = NULL WHERE id = $1`, runId);
+              await env0.locks!.releaseAllForRun(publicId, { store_ids: [h.a.store_id] });
+            }
+          },
+        }),
+      ]);
+      env0.locks = env.locks;
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('W', 150) }]);
+      runId = run.id;
+      publicId = run.public_id;
+      expect(await env.runner.execute(job, JOB)).toBe('skipped');
+      expect(pages).toBe(1);
+      await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]));
+      expect(await env.locks.heldKeys(run.public_id)).toEqual([]);
+    });
+  });
+
+  it("un writer exacto de una tabla contable que lanza es dato: la tabla queda failed con todas sus filas marcadas y el run sigue", async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'chart_of_accounts', {
+          atomicity: 'table',
+          onPage: () => {
+            throw new Error('El balance supera el máximo de un asiento');
+          },
+        }),
+        widgetHandler(e, 'products'),
+      ]);
+      const { run, tables, job } = await setupRun(h, h.a, [
+        { target: 'chart_of_accounts', movement: 'chart_upsert', rows: skus('PUC', 3) },
+        { target: 'products', rows: skus('P', 2) },
+      ]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(await count(h, `import_staging_rows WHERE table_id = $1 AND status = 'error'`, tables[0])).toBe(3);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'PUC-%'`)).toBe(0);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%'`)).toBe(2);
+      expect((await runRow(h, run.id)).counters).toMatchObject({ created: 2, errors: 3 });
+    });
+  });
+
+  it('aprobación rechazada en una tabla contable de varias páginas: todas sus filas quedan con el 409, no solo la última página', async () => {
+    await withTwoStores(async (h) => {
+      let pages = 0;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'chart_of_accounts', {
+          atomicity: 'table',
+          onPage: () => {
+            pages += 1;
+            if (pages === 2) throw new ImportApprovalRequiredError('rejected', 150, 0, 9);
+          },
+        }),
+      ]);
+      const { tables, job } = await setupRun(h, h.a, [{ target: 'chart_of_accounts', movement: 'chart_upsert', rows: skus('PUC', 150) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('failed');
+      expect(await count(h, `import_staging_rows WHERE table_id = $1 AND errors @> '[{"code":"WORKFLOW_APPROVAL_REJECTED"}]'`, tables[0])).toBe(150);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'PUC-%'`)).toBe(0);
+    });
+  });
+
+  it('las llaves solo cubren tablas que se van a escribir: una tabla sin handler no deja el run en cola por su carga vieja', async () => {
+    await withTwoStores(async (h) => {
+      // `customers` has no handler: it ends «todavía no se puede cargar».
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
+      await env.legacy.acquire(h.a.store_id, 'customers', 55);
+      const { run, job } = await setupRun(h, h.a, [
+        { target: 'products', rows: skus('P', 2) },
+        { target: 'customers', rows: skus('C', 2) },
+      ]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(2);
+      expect(await env.redis.get(bulkJobLockKey(h.a.store_id, 'customers'))).toBe('55');
+    });
+  });
+
+  it('orden total: una tabla sin apply_order (agregada después) va detrás de las ya ordenadas, sin importar su destino', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products'), widgetHandler(e, 'customers')]);
+      const { tables, job } = await setupRun(h, h.a, [
+        { target: 'products', rows: skus('P', 1) },
+        { target: 'customers', rows: skus('C', 1) },
+      ]);
+      // products was already planned (order 1); customers came later.
+      await h.tx.$executeRawUnsafe(`UPDATE import_tables SET apply_order = 1 WHERE id = $1`, tables[0]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(env.order).toEqual(['products', 'customers']);
+      const plan = await h.tx.$queryRawUnsafe<any[]>(`SELECT id, apply_order FROM import_tables WHERE id = ANY($1::bigint[]) ORDER BY apply_order`, tables);
+      expect(plan.map((t) => [Number(t.id), t.apply_order])).toEqual([
+        [tables[0], 1],
+        [tables[1], 2],
+      ]);
+    });
+  });
+
+  it('el contexto de la página trae source_module = importSourceModule(run.public_id)', async () => {
+    await withTwoStores(async (h) => {
+      const seen: string[] = [];
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products', { onPage: (_rows, ctx) => void seen.push(ctx.source_module) })]);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(seen).toEqual([importSourceModule(run.public_id)]);
     });
   });
 });

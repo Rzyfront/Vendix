@@ -125,6 +125,12 @@ export type ImportApplyHandler = ImportTargetHandler & ImportApplyHandlerHooks;
  * (§5.3.2): the handler resolves each row's approved request there.
  */
 export interface ImportApplyPageCtx extends ApplyCtx {
+  /**
+   * `source_module` every movement of this run carries
+   * (`importSourceModule(run_public_id)`, u0-03): the one source handlers use
+   * for the mark the undo and the posterior-activity probe look for.
+   */
+  source_module: string;
   options: {
     /** `true` when the run resumes after an approval wait. */
     approval: boolean;
@@ -262,7 +268,6 @@ export type ImportApplyOutcome =
   | 'ready'
   | 'cancelled';
 
-/** The 403 a table gets when the person lost its «Cargar» permission. */
 /** Rows whose approval request was rejected (SP21): the gate said no. */
 export const IMPORT_APPLY_APPROVAL_REJECTED: ImportApplyRowError = {
   code: 'WORKFLOW_APPROVAL_REJECTED',
@@ -270,6 +275,22 @@ export const IMPORT_APPLY_APPROVAL_REJECTED: ImportApplyRowError = {
   http_status: 409,
 };
 
+/**
+ * Rows of an all-or-nothing table (§5.3.4) that were valid but not loaded
+ * because another row of the table failed: nothing of the table remains.
+ */
+export const IMPORT_APPLY_TABLE_ROLLED_BACK: ImportApplyRowError = {
+  code: 'IMPORT_TABLE_ROLLED_BACK',
+  message: 'No se cargó: esta tabla se carga completa o nada, y otra fila tuvo error.',
+};
+
+/** Rows of an all-or-nothing table whose writer rejected the whole table. */
+export const IMPORT_APPLY_TABLE_FAILED: ImportApplyRowError = {
+  code: 'IMPORT_ROW_INVALID',
+  message: 'No se pudo cargar esta tabla.',
+};
+
+/** The 403 a table gets when the person lost its «Cargar» permission. */
 export const IMPORT_APPLY_FORBIDDEN: ImportApplyRowError = {
   code: 'SYS_FORBIDDEN_001',
   message: 'No tienes permiso para cargar esta tabla.',

@@ -79,6 +79,8 @@ export class BullImportApplyQueue extends ImportApplyQueuePort {
  * Permissions of the run's author NOW, with the same rules as the session
  * (`JwtStrategy`): active role assignments of the store (org-wide or of this
  * store, `buildActiveUserRolesWhere`) and only `active` permission rows.
+ * The user's `state` is not read: the session (`JwtStrategy`) does not read
+ * it either, and the worker must not be stricter or looser than the API.
  */
 @Injectable()
 export class PrismaImportApplyPermissions extends ImportApplyPermissionsReader {
@@ -104,7 +106,8 @@ export class PrismaImportApplyPermissions extends ImportApplyPermissionsReader {
     for (const r of roles) {
       for (const rp of r.roles?.role_permissions ?? []) {
         const p = rp.permissions;
-        if (p?.name && (p.status === undefined || p.status === null || String(p.status) === 'active')) {
+        // Same rule as `PermissionsGuard`: only `active` permission rows count.
+        if (p?.name && String(p.status) === 'active') {
           names.add(p.name);
         }
       }
