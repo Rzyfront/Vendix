@@ -1,8 +1,10 @@
+import { signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { ActivatedRoute, convertToParamMap, provideRouter, Router } from '@angular/router';
 import { of, Subject, throwError } from 'rxjs';
 
 import { DialogService, ToastService } from '../../../../../../../shared/components/index';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { ProductsService } from '../../../../products/services/products.service';
 import { UomService } from '../../../../inventory/services/uom.service';
@@ -96,6 +98,17 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
           useValue: jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']),
         },
         { provide: DialogService, useValue: { confirm: () => Promise.resolve(true) } },
+        // app-input and the currency pipe read it; the real one needs HttpClient + NgRx.
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencySymbol: signal('$'),
+            currencyFormatStyle: () => 'comma_dot',
+            currencyDecimals: () => 0,
+            loadCurrency: () => undefined,
+            format: (v: number) => `$${v}`,
+          },
+        },
       ],
     });
     spyOn(TestBed.inject(Router), 'navigate').and.returnValue(Promise.resolve(true));
