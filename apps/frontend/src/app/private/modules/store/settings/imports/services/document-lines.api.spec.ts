@@ -11,7 +11,9 @@ import {
   clearDocumentLinesHandoff,
   documentLinesErrorMessage,
   documentLinesHandOffWarning,
+  ImportDocumentLine,
   documentLinesNotice,
+  mergeDocumentLines,
   readDocumentLinesHandoff,
 } from './document-lines.api';
 
@@ -48,25 +50,77 @@ describe('document-lines.api (u5-20)', () => {
         { row_ref: 'S1!A29', label: 'Tornillo 3/8' },
         { row_ref: 'S1!A30', label: 'REF-999' },
       ]);
-      expect(notice).toEqual([
-        {
-          key: 'unmatched',
-          title: '2 líneas sin producto',
-          hint: DOCUMENT_LINES_COPY.unmatchedHint,
-          labels: ['Tornillo 3/8', 'REF-999'],
-        },
+      expect(notice).toEqual({
+        title: '2 líneas sin producto',
+        hint: DOCUMENT_LINES_COPY.unmatchedHint,
+        labels: ['Tornillo 3/8', 'REF-999'],
+      });
+    });
+
+    it('singular', () => {
+      expect(documentLinesNotice([{ row_ref: 'r', label: 'Tuerca' }])?.title).toBe('1 línea sin producto');
+    });
+
+    it('is null when every line entered', () => {
+      expect(documentLinesNotice([])).toBeNull();
+    });
+  });
+
+  describe('mergeDocumentLines', () => {
+    const line = (over: Partial<ImportDocumentLine>): ImportDocumentLine => ({
+      product_id: 1,
+      sku: 'A-1',
+      name: 'Tornillo',
+      quantity: 1,
+      ...over,
+    });
+
+    it('keeps distinct products and variants as they come', () => {
+      const lines = [
+        line({ product_id: 1, quantity: 2, unit_cost: 100 }),
+        line({ product_id: 1, product_variant_id: 9, quantity: 3 }),
+        line({ product_id: 2, quantity: 4, unit_cost: 50 }),
+      ];
+      expect(mergeDocumentLines(lines)).toEqual({ lines, merged: 0 });
+    });
+
+    it('the same product twice adds its quantities, at the cost weighted by quantity', () => {
+      const result = mergeDocumentLines([
+        line({ product_id: 7, product_variant_id: 70, quantity: 2, unit_cost: 1000 }),
+        line({ product_id: 8, quantity: 1, unit_cost: 5 }),
+        line({ product_id: 7, product_variant_id: 70, quantity: 1, unit_cost: 1300 }),
+      ]);
+      expect(result.merged).toBe(1);
+      expect(result.lines).toEqual([
+        line({ product_id: 7, product_variant_id: 70, quantity: 3, unit_cost: 1100 }),
+        line({ product_id: 8, quantity: 1, unit_cost: 5 }),
       ]);
     });
 
-    it('singular and the group of lines without SKU', () => {
-      const notice = documentLinesNotice([{ row_ref: 'r', label: 'Tuerca' }], ['Arandela']);
-      expect(notice.map((g) => g.title)).toEqual(['1 línea sin producto', '1 línea sin SKU en tu catálogo']);
-      expect(notice[1].labels).toEqual(['Arandela']);
+    it('the cost averages only the lines that bring one; none when no line has it', () => {
+      expect(
+        mergeDocumentLines([line({ quantity: 2, unit_cost: 10 }), line({ quantity: 5 }), line({ quantity: 1, unit_cost: 13 })])
+          .lines,
+      ).toEqual([line({ quantity: 8, unit_cost: 11 })]);
+      const unpriced = mergeDocumentLines([line({ quantity: 2 }), line({ quantity: 3 })]).lines;
+      expect(unpriced).toEqual([line({ quantity: 5 })]);
+      expect('unit_cost' in unpriced[0]).toBeFalse();
     });
 
-    it('is empty when every line entered', () => {
-      expect(documentLinesNotice([], [])).toEqual([]);
+    it('rounds the average cost to cents', () => {
+      expect(
+        mergeDocumentLines([line({ quantity: 1, unit_cost: 10 }), line({ quantity: 2, unit_cost: 10.01 })]).lines[0]
+          .unit_cost,
+      ).toBe(10.01);
     });
+  });
+
+  it('loaded says when repeated lines were added up', () => {
+    expect(DOCUMENT_LINES_COPY.loaded(28)).toBe('28 líneas de la importación cargadas');
+    expect(DOCUMENT_LINES_COPY.loaded(1)).toBe('1 línea de la importación cargada');
+    expect(DOCUMENT_LINES_COPY.loaded(28, 1)).toBe(
+      '28 líneas de la importación cargadas; las repetidas del mismo producto se sumaron en una.',
+    );
   });
 
   describe('error texts', () => {

@@ -15,15 +15,16 @@ import { DispatchNotesService } from '../../dispatch-notes/services/dispatch-not
 import { VexiUiHostRegistry } from '../../../../../core/services/vexi-ui-host.registry';
 import { BulkUploadLogService } from '../../bulk-uploads/services/bulk-upload-log.service';
 import { UomService } from '../services/uom.service';
-import { documentLinesToPopBulkRows } from './components/pop-bulk-data-modal.component';
 import {
   DOCUMENT_LINES_COPY,
   DocumentLinesApi,
   ImportDocumentLine,
   ImportDocumentLines,
 } from '../../settings/imports/services/document-lines.api';
-import type { AddToPopCartRequest } from './interfaces/pop-cart.interface';
-import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import type { AddToPopCartRequest, PopCartItem, PopCartState } from './interfaces/pop-cart.interface';
+import { cartToPurchaseOrderRequest } from './interfaces/pop-order.interface';
+import { AlertBannerComponent } from '../../../../../shared/components/alert-banner/alert-banner.component';
+import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 
 const PUBLIC_ID = '3f2b8c1e-9a4d-4c2e-8f1a-0b6d7e5c4a21';
 const HANDOFF = { public_id: PUBLIC_ID, table_id: '42' };
@@ -68,7 +69,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
   /**
    * `render: false` runs the entry points without the template (like
    * `pop.component.spec.ts`); `render: true` mounts the real template with
-   * its child components ignored (only `app-icon`).
+   * its child components ignored (only the shared banner and button).
    */
   function createFixture(render = false): ComponentFixture<PopComponent> {
     TestBed.configureTestingModule({
@@ -97,7 +98,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
     TestBed.overrideComponent(
       PopComponent,
       render
-        ? { set: { imports: [IconComponent], schemas: [NO_ERRORS_SCHEMA] } }
+        ? { set: { imports: [AlertBannerComponent, ButtonComponent], schemas: [NO_ERRORS_SCHEMA] } }
         : { set: { template: '', imports: [] } },
     );
     const fixture = TestBed.createComponent(PopComponent);
@@ -133,8 +134,17 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
     routeId = null;
   });
 
+  /** The order the cart would send for these requests (regular lines). */
+  function orderItemsOf(requests: AddToPopCartRequest[]) {
+    const items = requests.map(
+      (req, i) => ({ ...req, id: `i${i}`, is_prebulk: !!req.is_prebulk }) as unknown as PopCartItem,
+    );
+    const state = { items, has_vat: false, orderDate: new Date(), summary: { subtotal: 0, tax_amount: 0, total: 0 } };
+    return cartToPurchaseOrderRequest(state as unknown as PopCartState, 1).items;
+  }
+
   describe('con ?import_run&table', () => {
-    it('carga las 28 líneas emparejadas al carrito por la carga de hoy', async () => {
+    it('carga las 28 líneas al carrito como líneas de su producto del catálogo (por id)', async () => {
       const component = create();
       await component.ngOnInit();
 
@@ -142,18 +152,78 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(cart.addPrebulkItems).toHaveBeenCalledTimes(1);
       const requests = addedRequests();
       expect(requests.length).toBe(28);
-      // Same shape as a matched row of `pop-bulk-data-modal` (prebulk keyed by code).
-      expect(requests[0]).toEqual(
-        jasmine.objectContaining({
-          quantity: 1,
-          unit_cost: 1000,
-          is_prebulk: true,
-          product: jasmine.objectContaining({ id: 0, name: 'Producto 1', code: 'SKU-1', cost: 1000 }),
-          prebulk_data: jasmine.objectContaining({ name: 'Producto 1', code: 'SKU-1' }),
+      // Like a product the invoice scanner matched: regular line, not «nuevo».
+      expect(requests[0]).toEqual({
+        product: { id: 100, name: 'Producto 1', code: 'SKU-1', cost: 1000, price: 0, stock: 0, is_active: true },
+        quantity: 1,
+        unit_cost: 1000,
+      });
+      expect(requests.every((req) => !req.is_prebulk && !req.prebulk_data)).toBeTrue();
+      expect(requests[27]).toEqual(jasmine.objectContaining({ quantity: 28, unit_cost: 1027 }));
+      expect(toast.success).toHaveBeenCalledWith('28 líneas de la importación cargadas');
+    });
+
+    it('un producto sin SKU emparejado por código de barras entra por su id: la OC no crea otro', async () => {
+      // Catálogo: «Leche 1L» id 55 sin SKU; el archivo trae el código del
+      // proveedor, que no existe en el catálogo.
+      api.lines.and.returnValue(
+        of({
+          lines: [
+            { product_id: 55, sku: 'PROV-881', name: 'Leche 1L', quantity: 12, unit_cost: 3200 },
+            { product_id: 56, sku: null, name: 'Pan', quantity: 2 },
+          ],
+          unmatched: [],
         }),
       );
-      expect(requests[27].quantity).toBe(28);
-      expect(toast.success).toHaveBeenCalledWith('28 líneas de la importación cargadas');
+      const component = create();
+      await component.ngOnInit();
+
+      const requests = addedRequests();
+      expect(requests.map((req) => req.product.id)).toEqual([55, 56]);
+      expect(component.importLinesNotice()).toBeNull();
+      const order = orderItemsOf(requests);
+      expect(order[0]).toEqual(jasmine.objectContaining({ product_id: 55, quantity: 12, unit_price: 3200 }));
+      expect(order[1]).toEqual(jasmine.objectContaining({ product_id: 56, quantity: 2, unit_price: 0 }));
+      // Without the fields of a new product, the server never creates one.
+      for (const item of order) {
+        expect(item.product_name).toBeUndefined();
+        expect(item.sku).toBeUndefined();
+        expect(item.barcode).toBeUndefined();
+      }
+    });
+
+    it('la variante viaja con la línea', async () => {
+      api.lines.and.returnValue(
+        of({ lines: [{ product_id: 5, product_variant_id: 8, sku: 'CAM-M', name: 'Camisa', quantity: 2, unit_cost: 9000 }], unmatched: [] }),
+      );
+      const component = create();
+      await component.ngOnInit();
+
+      const [request] = addedRequests();
+      expect(request.variant).toEqual({ id: 8, sku: 'CAM-M' });
+      expect(orderItemsOf([request])[0]).toEqual(jasmine.objectContaining({ product_id: 5, product_variant_id: 8 }));
+    });
+
+    it('las líneas repetidas del mismo producto se suman en una, al costo ponderado', async () => {
+      api.lines.and.returnValue(
+        of({
+          lines: [
+            { product_id: 7, sku: 'T-7', name: 'Tornillo', quantity: 2, unit_cost: 1000 },
+            { product_id: 8, sku: 'T-8', name: 'Tuerca', quantity: 1, unit_cost: 50 },
+            { product_id: 7, sku: 'T-7', name: 'Tornillo', quantity: 1, unit_cost: 1300 },
+          ],
+          unmatched: [],
+        }),
+      );
+      const component = create();
+      await component.ngOnInit();
+
+      const requests = addedRequests();
+      expect(requests.map((req) => [req.product.id, req.quantity, req.unit_cost])).toEqual([
+        [7, 3, 1100],
+        [8, 1, 50],
+      ]);
+      expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(3, 1));
     });
 
     it('muestra «2 líneas sin producto» con su etiqueta', async () => {
@@ -161,12 +231,11 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       await component.ngOnInit();
 
       const notice = component.importLinesNotice();
-      expect(notice.length).toBe(1);
-      expect(notice[0].title).toBe('2 líneas sin producto');
-      expect(notice[0].labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
+      expect(notice?.title).toBe('2 líneas sin producto');
+      expect(notice?.labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
 
       component.dismissImportLinesNotice();
-      expect(component.importLinesNotice()).toEqual([]);
+      expect(component.importLinesNotice()).toBeNull();
     });
 
     it('al tomarlas cierra la importación (handed-off) y quita los parámetros de la URL', async () => {
@@ -179,6 +248,16 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
         queryParamsHandling: 'merge',
         replaceUrl: true,
       }));
+    });
+
+    it('si el carrito no las acepta, no cierra la importación', async () => {
+      cart.addPrebulkItems.and.returnValue(throwError(() => new Error('cart')));
+      const component = create();
+      await component.ngOnInit();
+
+      expect(api.handedOff).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+      expect(toast.error).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.placeError);
     });
 
     it('no las anota en el registro de cargas masivas (su rastro es la importación)', async () => {
@@ -203,7 +282,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(toast.error).toHaveBeenCalledWith('Necesitas permiso para crear órdenes de compra o remisiones.');
       expect(cart.addPrebulkItems).not.toHaveBeenCalled();
       expect(api.handedOff).not.toHaveBeenCalled();
-      expect(component.importLinesNotice()).toEqual([]);
+      expect(component.importLinesNotice()).toBeNull();
       expect(router.navigate).toHaveBeenCalledTimes(1);
     });
 
@@ -231,13 +310,27 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(api.handedOff).not.toHaveBeenCalled();
     });
 
-    it('en una orden existente (/pop/:id) no toma las líneas', async () => {
+    it('solo líneas sin producto: las nombra y cierra la importación sin tocar el carrito', async () => {
+      api.lines.and.returnValue(of({ lines: [], unmatched: [{ row_ref: 'S1!A2', label: 'REF-1' }] }));
+      const component = create();
+      await component.ngOnInit();
+
+      expect(component.importLinesNotice()?.labels).toEqual(['REF-1']);
+      expect(cart.addPrebulkItems).not.toHaveBeenCalled();
+      expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
+    });
+
+    it('en una orden existente (/pop/:id) no toma las líneas: lo dice y limpia la URL', async () => {
       routeId = '15';
       const component = create();
       await component.ngOnInit();
 
       expect(api.lines).not.toHaveBeenCalled();
       expect(cart.addPrebulkItems).not.toHaveBeenCalled();
+      expect(toast.warning).toHaveBeenCalledOnceWith(DOCUMENT_LINES_COPY.existingOrder);
+      expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({
+        queryParams: { import_run: null, table: null },
+      }));
     });
   });
 
@@ -256,10 +349,15 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
 
       expect(host.textContent).toContain('2 líneas sin producto');
       expect(host.textContent).toContain(DOCUMENT_LINES_COPY.unmatchedHint);
-      const labels = Array.from(host.querySelectorAll('[role="status"] li')).map((li) => li.textContent?.trim());
+      const labels = Array.from(host.querySelectorAll('app-alert-banner [role="alert"] li')).map((li) =>
+        li.textContent?.trim(),
+      );
       expect(labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
 
-      host.querySelector<HTMLButtonElement>('button[aria-label="Cerrar aviso"]')!.click();
+      const dismiss = Array.from(host.querySelectorAll<HTMLButtonElement>('app-alert-banner button')).find(
+        (button) => button.textContent?.trim() === DOCUMENT_LINES_COPY.dismiss,
+      );
+      dismiss!.click();
       await fixture.whenStable();
       fixture.detectChanges();
       expect(host.textContent).not.toContain('2 líneas sin producto');
@@ -284,7 +382,7 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
       expect(api.handedOff).not.toHaveBeenCalled();
       expect(cart.addPrebulkItems).not.toHaveBeenCalled();
       expect(router.navigate).not.toHaveBeenCalled();
-      expect(component.importLinesNotice()).toEqual([]);
+      expect(component.importLinesNotice()).toBeNull();
     });
 
     it('parámetros mal formados se ignoran', async () => {
@@ -321,48 +419,5 @@ describe('PopComponent — líneas del Importador (u5-20)', () => {
         },
       ]);
     });
-  });
-});
-
-describe('documentLinesToPopBulkRows (u5-20)', () => {
-  it('cada línea emparejada queda como una fila emparejada de la carga de hoy', () => {
-    const rows = documentLinesToPopBulkRows([
-      { product_id: 5, product_variant_id: 8, sku: ' V-1 ', name: 'Camisa M', quantity: 2, unit_cost: 9000 },
-      { product_id: 6, sku: 'P-2', name: null, quantity: 1 },
-    ]);
-    expect(rows.items).toEqual([
-      {
-        name: 'Camisa M',
-        sku: 'V-1',
-        unit_cost: 9000,
-        cost_price: 9000,
-        quantity: 2,
-        stock_quantity: 2,
-        product_id: 5,
-        product_variant_id: 8,
-        will_create: false,
-      },
-      {
-        name: 'P-2',
-        sku: 'P-2',
-        unit_cost: 0,
-        cost_price: 0,
-        quantity: 1,
-        stock_quantity: 1,
-        product_id: 6,
-        product_variant_id: null,
-        will_create: false,
-      },
-    ]);
-    expect(rows.without_code).toEqual([]);
-  });
-
-  it('un producto sin SKU en el catálogo no entra (el carrito lo identifica por código) y se nombra', () => {
-    const rows = documentLinesToPopBulkRows([
-      { product_id: 7, sku: null, name: 'Arandela', quantity: 3 },
-      { product_id: 8, sku: '  ', name: null, quantity: 1 },
-    ]);
-    expect(rows.items).toEqual([]);
-    expect(rows.without_code).toEqual(['Arandela', 'Producto 8']);
   });
 });

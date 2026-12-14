@@ -111,9 +111,14 @@ export class DispatchNotesComponent {
     this.is_modal_open.set(true);
   }
 
+  /**
+   * u5-20 — cerrar el asistente sin crear deja `?import_run&table`: la
+   * importación ya quedó entregada al paso «Ítems y bodega», así que
+   * «Nueva remisión» las vuelve a traer (el servidor relee una importación
+   * entregada) en vez de perderlas. Salir de la lista las suelta.
+   */
   onWizardOpenChange(isOpen: boolean): void {
     this.is_modal_open.set(isOpen);
-    if (!isOpen) this.releaseImportHandoff();
   }
 
   onDispatchNoteCreated(): void {
@@ -122,9 +127,9 @@ export class DispatchNotesComponent {
   }
 
   /**
-   * u5-20 — las líneas ya se usaron (remisión creada) o se dejaron (asistente
-   * cerrado): sin `?import_run`, «Crear otra» o una nueva apertura empiezan
-   * como hoy y una recarga no las vuelve a traer.
+   * u5-20 — la remisión ya se creó con las líneas: sin `?import_run`,
+   * «Crear otra» o una nueva apertura empiezan como hoy y una recarga no las
+   * vuelve a traer.
    */
   private releaseImportHandoff(): void {
     if (!readDocumentLinesHandoff(this.route.snapshot.queryParams)) return;

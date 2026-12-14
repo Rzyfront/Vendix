@@ -16,13 +16,15 @@ import {
 } from '@angular/forms';
 import { ActivatedRoute, Router } from '@angular/router';
 import { Observable, Subscription, firstValueFrom, forkJoin, of } from 'rxjs';
-import { catchError, map } from 'rxjs/operators';
+import { catchError, map, switchMap } from 'rxjs/operators';
 // Solo tipos: el runtime de xlsx (7,2 MB) entra por `await import` dentro del
 // handler, que es el unico camino que lo necesita.
 import type * as XLSX from 'xlsx';
 
 import {
   AiReviewAckComponent,
+  AlertBannerComponent,
+  ButtonComponent,
   EmptyStateComponent,
   IconComponent,
   InputComponent,
@@ -53,12 +55,14 @@ import { WizardStepSectionComponent } from './wizard-step-section.component';
 import {
   DOCUMENT_LINES_COPY,
   DocumentLinesApi,
-  DocumentLinesNoticeGroup,
+  DocumentLinesNotice,
   ImportDocumentLine,
+  ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
   documentLinesErrorMessage,
   documentLinesHandOffWarning,
   documentLinesNotice,
+  mergeDocumentLines,
   readDocumentLinesHandoff,
 } from '../../../settings/imports/services/document-lines.api';
 
@@ -146,6 +150,8 @@ interface PendingLink {
     WizardStepSectionComponent,
     AiReviewAckComponent,
     AiJobProgressComponent,
+    AlertBannerComponent,
+    ButtonComponent,
   ],
   template: `
     <div class="space-y-4">
@@ -390,41 +396,20 @@ interface PendingLink {
             <span class="text-xs text-[var(--color-text-muted)]">{{ importLinesCopy.loading }}</span>
           </div>
         }
-        @if (importLinesNotice().length > 0) {
-          <div
-            role="status"
-            class="rounded-lg p-2 text-xs"
-            style="background: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));"
-          >
-            <div class="flex items-start gap-1.5">
-              <div class="flex-1 min-w-0 space-y-1.5">
-                @for (group of importLinesNotice(); track group.key) {
-                  <div>
-                    <div class="flex items-center gap-1.5 font-semibold text-[var(--color-warning)]">
-                      <app-icon name="alert-triangle" [size]="13"></app-icon>
-                      {{ group.title }}
-                    </div>
-                    <p class="mt-0.5 text-[var(--color-text-secondary)]">{{ group.hint }}</p>
-                    <ul
-                      class="mt-0.5 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto text-[var(--color-text-muted)] break-words"
-                    >
-                      @for (label of group.labels; track $index) {
-                        <li>{{ label }}</li>
-                      }
-                    </ul>
-                  </div>
-                }
-              </div>
-              <button
-                type="button"
-                class="p-1 rounded-md shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-elevated)] transition-colors"
-                [attr.aria-label]="importLinesCopy.dismiss"
-                (click)="importLinesNotice.set([])"
-              >
-                <app-icon name="x" [size]="13"></app-icon>
-              </button>
+        @if (importLinesNotice(); as notice) {
+          <app-alert-banner variant="warning" tone="token" icon="alert-triangle" [heading]="notice.title">
+            <p>{{ notice.hint }}</p>
+            <ul class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto break-words">
+              @for (label of notice.labels; track $index) {
+                <li>{{ label }}</li>
+              }
+            </ul>
+            <div bannerActions class="mt-2">
+              <app-button variant="ghost" size="sm" (clicked)="importLinesNotice.set(null)">
+                {{ importLinesCopy.dismiss }}
+              </app-button>
             </div>
-          </div>
+          </app-alert-banner>
         }
 
         <!-- ═══ POR VINCULAR ═══ -->
@@ -718,8 +703,8 @@ export class ItemPickerStepComponent {
   // --- Líneas del Importador (u5-20, `?import_run&table`) ---
   readonly importLinesCopy = DOCUMENT_LINES_COPY;
   readonly importLinesLoading = signal(false);
-  /** «2 líneas sin producto» con su etiqueta; vacío sin `?import_run`. */
-  readonly importLinesNotice = signal<DocumentLinesNoticeGroup[]>([]);
+  /** «2 líneas sin producto» con su etiqueta; `null` sin `?import_run`. */
+  readonly importLinesNotice = signal<DocumentLinesNotice | null>(null);
 
   // --- Manual search state ---
   readonly searchResults = signal<Product[]>([]);
@@ -1082,13 +1067,16 @@ export class ItemPickerStepComponent {
   /**
    * `?import_run&table` llega de «Llevar a la remisión» (u3-16): las líneas
    * emparejadas entran como las del escaneo de hoy (producto ya vinculado),
-   * las que no tienen producto quedan en el aviso con su etiqueta y la
-   * importación se cierra (`handed-off`, 0 escrituras del Importador). La
-   * remisión la crea la persona con el flujo de hoy.
+   * las repetidas del mismo producto se suman en una (el paso lleva una línea
+   * por producto), una línea sin costo toma el precio del catálogo como la
+   * carga de Excel de hoy, las que no tienen producto quedan en el aviso con
+   * su etiqueta y la importación se cierra (`handed-off`, 0 escrituras del
+   * Importador). La remisión la crea la persona con el flujo de hoy.
    *
-   * Con ítems ya en el paso (volver a él) solo se repite el aviso; cambiar el
-   * tipo vacía los ítems y las trae otra vez. Las cargas del Importador no van
-   * al registro de cargas masivas: su rastro es la importación. Sin los
+   * Con ítems ya en el paso (volver a él) solo se repite el aviso y se vuelve
+   * a pedir el cierre (idempotente: reintenta uno que falló); cambiar el tipo
+   * vacía los ítems y las trae otra vez. Las cargas del Importador no van al
+   * registro de cargas masivas: su rastro es la importación. Sin los
    * parámetros, el paso es el de hoy (D4).
    */
   private takeImportedLines(): void {
@@ -1098,24 +1086,34 @@ export class ItemPickerStepComponent {
     this.importLinesLoading.set(true);
     this.documentLinesApi
       .lines(handoff)
-      .pipe(takeUntilDestroyed(this.destroyRef))
+      .pipe(
+        switchMap((view) => {
+          if (!placeLines) return of({ view, lines: [] as ImportDocumentLine[], merged: 0 });
+          const merged = mergeDocumentLines(view.lines);
+          return this.withCatalogPrices(merged.lines).pipe(
+            map((lines) => ({ view, lines, merged: merged.merged })),
+          );
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
       .subscribe({
-        next: (view) => {
+        next: ({ view, lines, merged }) => {
           this.importLinesLoading.set(false);
           this.importLinesNotice.set(documentLinesNotice(view.unmatched));
-          if (!placeLines) return;
-          if (view.lines.length === 0 && view.unmatched.length === 0) {
+          const isEmpty = view.lines.length === 0 && view.unmatched.length === 0;
+          if (!placeLines) {
+            if (!isEmpty) this.handOffImport(handoff);
+            return;
+          }
+          if (isEmpty) {
             this.toast.warning(DOCUMENT_LINES_COPY.empty);
             return;
           }
-          const before = this.wizardService.items().length;
-          this.ingest(view.lines.map(documentLineSuggestion), { autoMatchBySku: false });
-          const added = this.wizardService.items().length - before;
-          if (added > 0) this.toast.success(DOCUMENT_LINES_COPY.loaded(added));
-          // Sin atarlo al paso: salir de él no debe cancelar el cierre.
-          firstValueFrom(this.documentLinesApi.handedOff(handoff)).catch((err: unknown) =>
-            this.toast.warning(documentLinesHandOffWarning(err)),
-          );
+          if (lines.length > 0) {
+            this.ingest(lines.map(documentLineSuggestion), { autoMatchBySku: false });
+            this.toast.success(DOCUMENT_LINES_COPY.loaded(view.lines.length, merged));
+          }
+          this.handOffImport(handoff);
         },
         error: (err: unknown) => {
           this.importLinesLoading.set(false);
@@ -1123,6 +1121,41 @@ export class ItemPickerStepComponent {
           this.toast.error(documentLinesErrorMessage(err, DOCUMENT_LINES_COPY.readError));
         },
       });
+  }
+
+  /**
+   * Lines without cost take the catalog price, as the Excel load of this step
+   * does today (`itemFromProduct`): the product is looked up by its SKU and
+   * must be the one the server matched; else the line stays without cost (0,
+   * like an unpriced scan line).
+   */
+  private withCatalogPrices(lines: ImportDocumentLine[]): Observable<ImportDocumentLine[]> {
+    const unpriced = lines.filter((line) => line.unit_cost == null && !!line.sku?.trim());
+    if (unpriced.length === 0) return of(lines);
+    return forkJoin(
+      unpriced.map((line) =>
+        this.runSearch(line.sku!.trim()).pipe(
+          map((products) => {
+            const product = products.find((p) => Number(p.id) === line.product_id);
+            const price = product ? Number(product.final_price || product.price) || 0 : null;
+            return [line, price] as const;
+          }),
+        ),
+      ),
+    ).pipe(
+      map((found) => {
+        const prices = new Map<ImportDocumentLine, number>();
+        for (const [line, price] of found) if (price != null) prices.set(line, price);
+        return lines.map((line) => (prices.has(line) ? { ...line, unit_cost: prices.get(line) } : line));
+      }),
+    );
+  }
+
+  /** Sin atarlo al paso: salir de él no debe cancelar el cierre. */
+  private handOffImport(handoff: ImportDocumentLinesHandoff): void {
+    firstValueFrom(this.documentLinesApi.handedOff(handoff)).catch((err: unknown) =>
+      this.toast.warning(documentLinesHandOffWarning(err)),
+    );
   }
 
   // ==========================================================================

@@ -79,54 +79,88 @@ const lineCount = (count: number): string => (count === 1 ? '1 línea' : `${coun
 export const DOCUMENT_LINES_COPY = {
   unmatchedTitle: (count: number): string => `${lineCount(count)} sin producto`,
   unmatchedHint: 'No las encontramos en tu catálogo: agrégalas a mano.',
-  withoutCodeTitle: (count: number): string => `${lineCount(count)} sin SKU en tu catálogo`,
-  withoutCodeHint: 'La orden identifica cada producto por su SKU: agrégalas a mano.',
-  loaded: (count: number): string =>
-    count === 1 ? '1 línea de la importación cargada' : `${count} líneas de la importación cargadas`,
+  loaded: (count: number, merged = 0): string => {
+    const loaded =
+      count === 1 ? '1 línea de la importación cargada' : `${count} líneas de la importación cargadas`;
+    return merged > 0 ? `${loaded}; las repetidas del mismo producto se sumaron en una.` : loaded;
+  },
   loading: 'Cargando las líneas de la importación…',
   empty: 'La importación no trae líneas para cargar.',
   readError: 'No pudimos traer las líneas de la importación.',
+  placeError: 'No pudimos cargar las líneas de la importación en la orden.',
   handOffError: 'Las líneas quedaron cargadas, pero la importación no se pudo cerrar.',
+  existingOrder: 'Las líneas de la importación solo se cargan en una orden de compra nueva.',
   dispatchHint:
     'Elige un traslado, una devolución o una recepción de compra: las líneas de la importación se cargan en «Ítems y bodega».',
   dismiss: 'Cerrar aviso',
 } as const;
 
-/** One block of the notice: title with the count, a hint and each label. */
-export interface DocumentLinesNoticeGroup {
-  key: 'unmatched' | 'without_code';
+/** The notice of the lines that did not enter the assistant. */
+export interface DocumentLinesNotice {
   title: string;
   hint: string;
   labels: string[];
 }
 
-/**
- * The notice of the lines that did not enter the assistant: «2 líneas sin
- * producto» with each label, and (POP only) lines whose product has no SKU.
- * Empty when every line entered.
- */
+/** «2 líneas sin producto» with each label; `null` when every line entered. */
 export function documentLinesNotice(
   unmatched: readonly ImportDocumentLineUnmatched[],
-  withoutCode: readonly string[] = [],
-): DocumentLinesNoticeGroup[] {
-  const groups: DocumentLinesNoticeGroup[] = [];
-  if (unmatched.length > 0) {
-    groups.push({
-      key: 'unmatched',
-      title: DOCUMENT_LINES_COPY.unmatchedTitle(unmatched.length),
-      hint: DOCUMENT_LINES_COPY.unmatchedHint,
-      labels: unmatched.map((row) => row.label),
+): DocumentLinesNotice | null {
+  if (unmatched.length === 0) return null;
+  return {
+    title: DOCUMENT_LINES_COPY.unmatchedTitle(unmatched.length),
+    hint: DOCUMENT_LINES_COPY.unmatchedHint,
+    labels: unmatched.map((row) => row.label),
+  };
+}
+
+const roundMoney = (value: number): number => Math.round(value * 100) / 100;
+
+/**
+ * One line per product and variant, in the order of their first appearance:
+ * repeated lines (same SKU in two rows of the document) add their
+ * quantities, so no quantity is lost in an assistant that keeps one line per
+ * product. The cost is the average weighted by quantity of the lines that
+ * bring one (the document keeps its total), and none when no line has it.
+ * `merged` counts the lines folded into another.
+ */
+export function mergeDocumentLines(lines: readonly ImportDocumentLine[]): {
+  lines: ImportDocumentLine[];
+  merged: number;
+} {
+  const groups = new Map<string, ImportDocumentLine[]>();
+  for (const line of lines) {
+    const key = `${line.product_id}:${line.product_variant_id ?? ''}`;
+    const group = groups.get(key);
+    if (group) group.push(line);
+    else groups.set(key, [line]);
+  }
+  const merged: ImportDocumentLine[] = [];
+  for (const group of groups.values()) {
+    const [first] = group;
+    if (group.length === 1) {
+      merged.push(first);
+      continue;
+    }
+    const quantity = group.reduce((sum, line) => sum + line.quantity, 0);
+    const priced = group.filter((line) => line.unit_cost != null);
+    const pricedQuantity = priced.reduce((sum, line) => sum + line.quantity, 0);
+    merged.push({
+      product_id: first.product_id,
+      ...(first.product_variant_id != null ? { product_variant_id: first.product_variant_id } : {}),
+      sku: first.sku,
+      name: first.name,
+      quantity,
+      ...(priced.length > 0 && pricedQuantity > 0
+        ? {
+            unit_cost: roundMoney(
+              priced.reduce((sum, line) => sum + line.quantity * (line.unit_cost as number), 0) / pricedQuantity,
+            ),
+          }
+        : {}),
     });
   }
-  if (withoutCode.length > 0) {
-    groups.push({
-      key: 'without_code',
-      title: DOCUMENT_LINES_COPY.withoutCodeTitle(withoutCode.length),
-      hint: DOCUMENT_LINES_COPY.withoutCodeHint,
-      labels: [...withoutCode],
-    });
-  }
-  return groups;
+  return { lines: merged, merged: lines.length - merged.length };
 }
 
 /** Business message of the server, else `fallback` (never the browser's jargon). */

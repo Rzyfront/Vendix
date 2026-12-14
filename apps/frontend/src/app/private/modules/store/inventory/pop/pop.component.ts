@@ -105,21 +105,23 @@ import type { PurchaseOrderStatus } from '../interfaces';
 import {
   PopBulkImport,
   PopBulkImportSummary,
-  documentLinesToPopBulkRows,
 } from './components/pop-bulk-data-modal.component';
 import { BulkUploadLogService } from '../../bulk-uploads/services/bulk-upload-log.service';
 import {
   DOCUMENT_LINES_COPY,
   DocumentLinesApi,
-  DocumentLinesNoticeGroup,
+  DocumentLinesNotice,
+  ImportDocumentLine,
   ImportDocumentLinesHandoff,
   clearDocumentLinesHandoff,
   documentLinesErrorMessage,
   documentLinesHandOffWarning,
   documentLinesNotice,
+  mergeDocumentLines,
   readDocumentLinesHandoff,
 } from '../../settings/imports/services/document-lines.api';
-import { IconComponent } from '../../../../../shared/components/icon/icon.component';
+import { AlertBannerComponent } from '../../../../../shared/components/alert-banner/alert-banner.component';
+import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
@@ -162,6 +164,32 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
 }
 
 /**
+ * u5-20 — a line of «Llevar a la orden de compra» (u3-16) as a cart line of
+ * the catalog product (and variant) the server matched, by its id, like a
+ * product the invoice scanner matched today. Nothing re-resolves it by its
+ * code, so saving the order never creates a product. Without cost the line
+ * enters at 0, as a bulk row without «Precio Compra» does today.
+ */
+function documentLineCartRequest(line: ImportDocumentLine): AddToPopCartRequest {
+  const unit_cost = line.unit_cost ?? 0;
+  const code = line.sku ?? '';
+  return {
+    product: {
+      id: line.product_id,
+      name: line.name || code || `Producto ${line.product_id}`,
+      code,
+      cost: unit_cost,
+      price: 0,
+      stock: 0,
+      is_active: true,
+    },
+    ...(line.product_variant_id != null ? { variant: { id: line.product_variant_id, sku: code } } : {}),
+    quantity: line.quantity,
+    unit_cost,
+  };
+}
+
+/**
  * POP (Point of Purchase) Main Component
  * Purchase order creation interface similar to POS
  */
@@ -184,51 +212,34 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
     PopOrderConfirmationModalComponent,
     InvoiceScannerModalComponent,
     PopBulkProgressComponent,
-    IconComponent,
+    AlertBannerComponent,
+    ButtonComponent,
   ],
   template: `
     <div
       class="h-full flex flex-col gap-4 overflow-hidden bg-[var(--color-background)]"
     >
       <!-- u5-20 — líneas de «Llevar al asistente» que no entraron al carrito -->
-      @if (importLinesNotice().length > 0) {
-        <div
-          role="status"
-          class="flex-none rounded-card border p-3 text-sm"
-          style="border-color: color-mix(in srgb, var(--color-warning) 40%, var(--color-border)); background: color-mix(in srgb, var(--color-warning) 8%, var(--color-surface));"
+      @if (importLinesNotice(); as notice) {
+        <app-alert-banner
+          class="flex-none"
+          variant="warning"
+          tone="token"
+          icon="alert-triangle"
+          [heading]="notice.title"
         >
-          <div class="flex items-start gap-2">
-            <app-icon
-              name="alert-triangle"
-              [size]="16"
-              color="var(--color-warning)"
-              class="shrink-0 mt-0.5"
-            ></app-icon>
-            <div class="flex-1 min-w-0 space-y-2">
-              @for (group of importLinesNotice(); track group.key) {
-                <div>
-                  <p class="font-semibold text-[var(--color-text-primary)]">{{ group.title }}</p>
-                  <p class="text-xs text-[var(--color-text-secondary)]">{{ group.hint }}</p>
-                  <ul
-                    class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto text-xs text-[var(--color-text-muted)] break-words"
-                  >
-                    @for (label of group.labels; track $index) {
-                      <li>{{ label }}</li>
-                    }
-                  </ul>
-                </div>
-              }
-            </div>
-            <button
-              type="button"
-              class="p-1 rounded-md shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-elevated)] transition-colors"
-              [attr.aria-label]="importLinesCopy.dismiss"
-              (click)="dismissImportLinesNotice()"
-            >
-              <app-icon name="x" [size]="14"></app-icon>
-            </button>
+          <p>{{ notice.hint }}</p>
+          <ul class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto break-words">
+            @for (label of notice.labels; track $index) {
+              <li>{{ label }}</li>
+            }
+          </ul>
+          <div bannerActions class="mt-2">
+            <app-button variant="ghost" size="sm" (clicked)="dismissImportLinesNotice()">
+              {{ importLinesCopy.dismiss }}
+            </app-button>
           </div>
-        </div>
+        </app-alert-banner>
       }
 
       <!-- Main Content Container with Shadow/Card styling like POS -->
@@ -479,9 +490,9 @@ export class PopComponent implements OnInit, OnDestroy {
   readonly importLinesCopy = DOCUMENT_LINES_COPY;
   /**
    * u5-20 — líneas de «Llevar al asistente» que no entraron al carrito
-   * («2 líneas sin producto» con su etiqueta). Vacío sin `?import_run`.
+   * («2 líneas sin producto» con su etiqueta). `null` sin `?import_run`.
    */
-  readonly importLinesNotice = signal<DocumentLinesNoticeGroup[]>([]);
+  readonly importLinesNotice = signal<DocumentLinesNotice | null>(null);
   /**
    * PASO 1 — Acción diferida. Cuando el usuario dispara guardar/crear/recibir
    * sin proveedor+bodega, la recordamos, abrimos el config modal y la
@@ -958,19 +969,28 @@ export class PopComponent implements OnInit, OnDestroy {
     }
 
     // u5-20 — `?import_run&table` llega de «Llevar a la orden de compra» del
-    // Importador. Solo en una orden nueva; sin los parámetros, POP es el de hoy.
+    // Importador. Sin los parámetros, POP es el de hoy (D4).
     const handoff = readDocumentLinesHandoff(params);
-    if (handoff && !this.orderId) {
-      this.takeImportedLines(handoff);
+    if (handoff) {
+      if (this.orderId) {
+        // Una orden existente no las recibe (`handoff_url` siempre apunta a
+        // una orden nueva): se dice y se limpia la URL.
+        void clearDocumentLinesHandoff(this.router, this.route);
+        this.toastService.warning(DOCUMENT_LINES_COPY.existingOrder);
+      } else {
+        this.takeImportedLines(handoff);
+      }
     }
   }
 
   /**
-   * u5-20 — toma las líneas de una importación (u3-16): las emparejadas entran
-   * al carrito por el mismo camino que la carga masiva de hoy, las demás quedan
-   * en el aviso con su etiqueta y la importación se cierra (`handed-off`, 0
-   * escrituras del Importador). La OC la guarda la persona con el flujo de hoy.
-   * No se anota en el registro de cargas masivas: su rastro es la importación.
+   * u5-20 — toma las líneas de una importación (u3-16): cada una entra al
+   * carrito como una línea de su producto del catálogo (por su id, con su
+   * variante; las repetidas se suman), las que no tienen producto quedan en el
+   * aviso con su etiqueta y la importación se cierra (`handed-off`, 0
+   * escrituras del Importador). La OC la guarda la persona con el flujo de
+   * hoy. No se anota en el registro de cargas masivas: su rastro es la
+   * importación.
    */
   private takeImportedLines(handoff: ImportDocumentLinesHandoff): void {
     // Se resuelve solo con `?import_run`: sin él POP no crea nada nuevo (D4).
@@ -982,24 +1002,30 @@ export class PopComponent implements OnInit, OnDestroy {
         next: (view) => {
           // El carrito persiste: sin los parámetros, recargar no las repite.
           void clearDocumentLinesHandoff(this.router, this.route);
-          const rows = documentLinesToPopBulkRows(view.lines);
-          const { requests } = this.bulkRowsToCartRequests(rows.items);
-          this.importLinesNotice.set(documentLinesNotice(view.unmatched, rows.without_code));
-          if (requests.length === 0 && view.unmatched.length === 0 && rows.without_code.length === 0) {
-            this.toastService.warning(DOCUMENT_LINES_COPY.empty);
+          this.importLinesNotice.set(documentLinesNotice(view.unmatched));
+          if (view.lines.length === 0) {
+            if (view.unmatched.length === 0) {
+              this.toastService.warning(DOCUMENT_LINES_COPY.empty);
+            } else {
+              this.handOffImport(api, handoff);
+            }
             return;
           }
-          if (requests.length > 0) {
-            this.popCartService
-              .addPrebulkItems(requests)
-              .pipe(takeUntilDestroyed(this.destroyRef))
-              .subscribe();
-            this.toastService.success(DOCUMENT_LINES_COPY.loaded(requests.length));
-          }
-          // Sin atarlo a la pantalla: salir de POP no debe cancelar el cierre.
-          firstValueFrom(api.handedOff(handoff)).catch((err: unknown) =>
-            this.toastService.warning(documentLinesHandOffWarning(err)),
-          );
+          const merged = mergeDocumentLines(view.lines);
+          // Alta en lote del carrito (un solo cálculo del resumen); las líneas
+          // regulares se suman a la misma línea del producto, como hoy.
+          this.popCartService
+            .addPrebulkItems(merged.lines.map(documentLineCartRequest))
+            .pipe(takeUntilDestroyed(this.destroyRef))
+            .subscribe({
+              next: () => {
+                this.toastService.success(
+                  DOCUMENT_LINES_COPY.loaded(view.lines.length, merged.merged),
+                );
+                this.handOffImport(api, handoff);
+              },
+              error: () => this.toastService.error(DOCUMENT_LINES_COPY.placeError),
+            });
         },
         error: (err: unknown) => {
           void clearDocumentLinesHandoff(this.router, this.route);
@@ -1010,8 +1036,15 @@ export class PopComponent implements OnInit, OnDestroy {
       });
   }
 
+  /** Sin atarlo a la pantalla: salir de POP no debe cancelar el cierre. */
+  private handOffImport(api: DocumentLinesApi, handoff: ImportDocumentLinesHandoff): void {
+    firstValueFrom(api.handedOff(handoff)).catch((err: unknown) =>
+      this.toastService.warning(documentLinesHandOffWarning(err)),
+    );
+  }
+
   dismissImportLinesNotice(): void {
-    this.importLinesNotice.set([]);
+    this.importLinesNotice.set(null);
   }
 
   @HostListener('window:resize')
@@ -1640,39 +1673,6 @@ export class PopComponent implements OnInit, OnDestroy {
     const items = event?.items ?? [];
     if (items.length === 0) return;
 
-    const { requests, createdRows } = this.bulkRowsToCartRequests(items);
-
-    this.pendingBulkUploads.push({
-      ...event.summary,
-      valid_rows: items.length,
-      loaded_rows: requests.length,
-      created_rows: createdRows,
-    });
-
-    if (requests.length > 0) {
-      this.popCartService
-        .addPrebulkItems(requests)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe();
-      this.toastService.success(
-        `Se importaron ${requests.length} productos al carrito`,
-      );
-    } else {
-      this.toastService.warning(
-        'No se encontraron productos válidos en el archivo (requiere nombre y SKU o código de barras)',
-      );
-    }
-  }
-
-  /**
-   * Filas de la carga masiva → líneas del carrito (la usan la carga de hoy y,
-   * desde u5-20, las líneas que entrega el Importador). La fila sin nombre o
-   * sin código se omite.
-   */
-  private bulkRowsToCartRequests(items: readonly object[]): {
-    requests: AddToPopCartRequest[];
-    createdRows: number;
-  } {
     // Se acumulan y se agregan de una vez: un solo set del carrito y un solo
     // cálculo de resumen (fila por fila era O(N²) con 10.000 filas).
     const requests: AddToPopCartRequest[] = [];
@@ -1863,7 +1863,26 @@ export class PopComponent implements OnInit, OnDestroy {
         });
     });
 
-    return { requests, createdRows };
+    this.pendingBulkUploads.push({
+      ...event.summary,
+      valid_rows: items.length,
+      loaded_rows: requests.length,
+      created_rows: createdRows,
+    });
+
+    if (requests.length > 0) {
+      this.popCartService
+        .addPrebulkItems(requests)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe();
+      this.toastService.success(
+        `Se importaron ${requests.length} productos al carrito`,
+      );
+    } else {
+      this.toastService.warning(
+        'No se encontraron productos válidos en el archivo (requiere nombre y SKU o código de barras)',
+      );
+    }
   }
 
   onPrebulkAdded(event: {

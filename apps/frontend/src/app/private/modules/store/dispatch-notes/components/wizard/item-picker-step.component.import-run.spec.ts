@@ -10,7 +10,7 @@ import { PosProductService } from '../../../pos/services/pos-product.service';
 import { DispatchNotesService } from '../../services/dispatch-notes.service';
 import { LocationsService } from '../../../inventory/services/locations.service';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
-import { IconComponent, ToastService } from '../../../../../../shared/components';
+import { AlertBannerComponent, ButtonComponent, IconComponent, ToastService } from '../../../../../../shared/components';
 import {
   DOCUMENT_LINES_COPY,
   DocumentLinesApi,
@@ -58,7 +58,8 @@ let queryParams: Params;
 /**
  * Real wizard state, API simulated. `render: false` runs the step without its
  * template; `render: true` mounts the real template with its child
- * components ignored (only `app-icon` and a plain `currency` pipe).
+ * components ignored (only the icon, the shared banner and button, and a
+ * plain `currency` pipe).
  */
 function setup(render: boolean): void {
   api = {
@@ -98,7 +99,12 @@ function setup(render: boolean): void {
   TestBed.overrideComponent(
     ItemPickerStepComponent,
     render
-      ? { set: { imports: [IconComponent, PlainCurrencyPipe], schemas: [NO_ERRORS_SCHEMA] } }
+      ? {
+          set: {
+            imports: [IconComponent, AlertBannerComponent, ButtonComponent, PlainCurrencyPipe],
+            schemas: [NO_ERRORS_SCHEMA],
+          },
+        }
       : { set: { template: '', imports: [] } },
   );
   wizard = TestBed.inject(DispatchNoteWizardService);
@@ -135,19 +141,60 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
           unit_price: 1000,
         }),
       );
-      // Without cost the line enters at 0, as an unpriced scan line does today.
+      // Without cost it looks up the catalog price, like the Excel load; a
+      // product the catalog does not return leaves it at 0.
+      expect(products.searchProducts).toHaveBeenCalledOnceWith(
+        jasmine.objectContaining({ search: 'SKU-28' }),
+        1,
+        8,
+      );
       expect(items[27]).toEqual(jasmine.objectContaining<WizardItem>({ product_id: 127, unit_price: 0 }));
-      expect(products.searchProducts).not.toHaveBeenCalled();
       expect(toast.success).toHaveBeenCalledWith('28 líneas de la importación cargadas');
+    });
+
+    it('una línea sin costo toma el precio del catálogo del mismo producto, como la carga de Excel de hoy', () => {
+      products.searchProducts.and.returnValue(
+        of({
+          products: [
+            { id: 999, sku: 'SKU-28', name: 'Otro', final_price: 1 },
+            { id: 127, sku: 'SKU-28', name: 'Producto 28', final_price: 4500, price: 4000 },
+          ],
+        }),
+      );
+      create();
+
+      expect(wizard.items()[27]).toEqual(jasmine.objectContaining<WizardItem>({ product_id: 127, unit_price: 4500 }));
+      // The lines with cost keep theirs.
+      expect(wizard.items()[1].unit_price).toBe(1001);
+    });
+
+    it('las líneas repetidas del mismo producto se suman en un ítem, al costo ponderado', () => {
+      api.lines.and.returnValue(
+        of({
+          lines: [
+            { product_id: 7, product_variant_id: 70, sku: 'T-7', name: 'Tornillo', quantity: 2, unit_cost: 1000 },
+            { product_id: 8, sku: 'T-8', name: 'Tuerca', quantity: 1, unit_cost: 50 },
+            { product_id: 7, product_variant_id: 70, sku: 'T-7', name: 'Tornillo', quantity: 1, unit_cost: 1300 },
+          ],
+          unmatched: [],
+        }),
+      );
+      create();
+
+      expect(wizard.items().map((i) => [i.product_id, i.product_variant_id, i.dispatched_quantity, i.unit_price])).toEqual([
+        [7, 70, 3, 1100],
+        [8, undefined, 1, 50],
+      ]);
+      expect(toast.success).toHaveBeenCalledWith(DOCUMENT_LINES_COPY.loaded(3, 1));
+      expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
     });
 
     it('muestra «2 líneas sin producto» con su etiqueta', () => {
       const step = create();
 
       const notice = step.importLinesNotice();
-      expect(notice.length).toBe(1);
-      expect(notice[0].title).toBe('2 líneas sin producto');
-      expect(notice[0].labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
+      expect(notice?.title).toBe('2 líneas sin producto');
+      expect(notice?.labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
       expect(step.importLinesLoading()).toBeFalse();
       // Not «por vincular»: the server gives no quantity for them.
       expect(step.pendingLinks()).toEqual([]);
@@ -163,14 +210,18 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       expect(router.navigate).not.toHaveBeenCalled();
     });
 
-    it('volver al paso con los ítems ya cargados no los repite: solo el aviso', () => {
+    it('volver al paso con los ítems ya cargados no los repite: el aviso y el cierre otra vez', () => {
       create();
       api.handedOff.calls.reset();
-      create();
+      products.searchProducts.calls.reset();
+      const again = create();
 
       expect(api.lines).toHaveBeenCalledTimes(2);
       expect(wizard.items().length).toBe(28);
-      expect(api.handedOff).not.toHaveBeenCalled();
+      expect(again.importLinesNotice()?.title).toBe('2 líneas sin producto');
+      expect(products.searchProducts).not.toHaveBeenCalled();
+      // Idempotent on the server: retries a close that failed the first time.
+      expect(api.handedOff).toHaveBeenCalledOnceWith(HANDOFF);
     });
 
     it('cambiar el tipo vacía los ítems y las vuelve a traer', () => {
@@ -235,7 +286,7 @@ describe('ItemPickerStepComponent — líneas del Importador (u5-20)', () => {
       expect(api.lines).not.toHaveBeenCalled();
       expect(api.handedOff).not.toHaveBeenCalled();
       expect(wizard.items()).toEqual([]);
-      expect(step.importLinesNotice()).toEqual([]);
+      expect(step.importLinesNotice()).toBeNull();
       expect(step.importLinesLoading()).toBeFalse();
       expect(router.navigate).not.toHaveBeenCalled();
     });
@@ -264,11 +315,16 @@ describe('ItemPickerStepComponent — aviso en pantalla (u5-20)', () => {
 
     expect(host.textContent).toContain('2 líneas sin producto');
     expect(host.textContent).toContain(DOCUMENT_LINES_COPY.unmatchedHint);
-    const labels = Array.from(host.querySelectorAll('[role="status"] li')).map((li) => li.textContent?.trim());
+    const labels = Array.from(host.querySelectorAll('app-alert-banner [role="alert"] li')).map((li) =>
+      li.textContent?.trim(),
+    );
     expect(labels).toEqual(['Tornillo sin catálogo', 'REF-999']);
     expect(host.textContent).toContain('Producto 28');
 
-    host.querySelector<HTMLButtonElement>('button[aria-label="Cerrar aviso"]')!.click();
+    const dismiss = Array.from(host.querySelectorAll<HTMLButtonElement>('app-alert-banner button')).find(
+      (button) => button.textContent?.trim() === DOCUMENT_LINES_COPY.dismiss,
+    );
+    dismiss!.click();
     await fixture.whenStable();
     fixture.detectChanges();
     expect(host.textContent).not.toContain('2 líneas sin producto');

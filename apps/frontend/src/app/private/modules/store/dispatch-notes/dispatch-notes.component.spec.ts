@@ -65,16 +65,15 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
-  it('cerrar el asistente deja las líneas: quita los parámetros (reabrir empieza como hoy)', () => {
+  it('cerrar el asistente sin crear conserva los parámetros: «Nueva remisión» vuelve a traer las líneas', () => {
     const component = create({ import_run: PUBLIC_ID, table: '42' });
     component.onWizardOpenChange(false);
 
     expect(component.is_modal_open()).toBeFalse();
-    expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({
-      queryParams: { import_run: null, table: null },
-      queryParamsHandling: 'merge',
-      replaceUrl: true,
-    }));
+    expect(router.navigate).not.toHaveBeenCalled();
+    component.openCreateModal();
+    expect(component.is_modal_open()).toBeTrue();
+    expect(toast.info).toHaveBeenCalledTimes(1);
   });
 
   it('crear la remisión libera los parámetros («Crear otra» no repite las líneas)', () => {
@@ -82,7 +81,11 @@ describe('DispatchNotesComponent — ?import_run (u5-20)', () => {
     spyOn(component, 'refreshData');
     component.onDispatchNoteCreated();
 
-    expect(router.navigate).toHaveBeenCalledTimes(1);
+    expect(router.navigate).toHaveBeenCalledOnceWith([], jasmine.objectContaining({
+      queryParams: { import_run: null, table: null },
+      queryParamsHandling: 'merge',
+      replaceUrl: true,
+    }));
     expect(component.refreshData).toHaveBeenCalled();
   });
 

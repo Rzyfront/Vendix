@@ -29,7 +29,6 @@ import {
   CheckBulkPurchaseLineResult,
 } from '../../services/purchase-orders.service';
 import { BulkUploadLogService } from '../../../bulk-uploads/services/bulk-upload-log.service';
-import type { ImportDocumentLine } from '../../../settings/imports/services/document-lines.api';
 import {
   applyBulkLineMatch,
   bulkRowBasicErrors,
@@ -55,59 +54,6 @@ export interface PopBulkImportSummary {
 export interface PopBulkImport {
   items: object[];
   summary: PopBulkImportSummary;
-}
-
-/** A row of today's load already matched with a catalog product. */
-export interface PopMatchedBulkRow {
-  name: string;
-  sku: string;
-  unit_cost: number;
-  cost_price: number;
-  quantity: number;
-  stock_quantity: number;
-  product_id: number;
-  product_variant_id: number | null;
-  will_create: false;
-}
-
-export interface PopDocumentLineRows {
-  /** Same keys `confirmImport` emits for a matched row. */
-  items: PopMatchedBulkRow[];
-  /** Labels of lines whose catalog product has no SKU (the cart keys a line by its code). */
-  without_code: string[];
-}
-
-/**
- * u5-20 — lines of «Llevar al asistente» (`GET …/document-lines`, u3-16) as
- * rows of this modal's load, so POP adds them through the same path as an
- * Excel matched with `bulk/check-lines`: existing product, its code (SKU of
- * the catalog), quantity and cost. Without cost the line enters at 0, as a
- * file without «Precio Compra» does today.
- */
-export function documentLinesToPopBulkRows(lines: readonly ImportDocumentLine[]): PopDocumentLineRows {
-  const items: PopMatchedBulkRow[] = [];
-  const without_code: string[] = [];
-  for (const line of lines) {
-    const sku = line.sku?.trim() ?? '';
-    const name = line.name?.trim() || sku;
-    if (!sku) {
-      without_code.push(name || `Producto ${line.product_id}`);
-      continue;
-    }
-    const unit_cost = line.unit_cost ?? 0;
-    items.push({
-      name,
-      sku,
-      unit_cost,
-      cost_price: unit_cost,
-      quantity: line.quantity,
-      stock_quantity: line.quantity,
-      product_id: line.product_id,
-      product_variant_id: line.product_variant_id ?? null,
-      will_create: false,
-    });
-  }
-  return { items, without_code };
 }
 
 interface AnalyzedItem {
