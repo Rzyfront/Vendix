@@ -555,16 +555,24 @@ export class BankAccountsService {
   }
 
   /**
-   * Recalculates `current_balance` = opening + credits − debits. With `tx`
-   * (universal importer, u3-14) the sums and the update run inside that
-   * transaction, so they see its uncommitted rows; the account is still
-   * resolved with `findOne` (visibility of the request context).
+   * Recalculates `current_balance` = opening + credits − debits.
+   *
+   * Without `tx` it is the same as always (account through `findOne`).
+   * With `tx` (universal importer, u3-14) everything runs inside that
+   * transaction: the account row is locked first (`FOR UPDATE`, so two
+   * loads or an undo on the same account recalculate one after the other
+   * and none overwrites the other's balance) and read only by the
+   * organization of the context, not by the store visibility of `findOne`:
+   * the caller already checked the account when it loaded, and an undo by
+   * another user or the worker must still be able to recalculate it.
    */
   async updateBalance(
     bank_account_id: number,
     tx?: Prisma.TransactionClient,
   ) {
-    const account = await this.findOne(bank_account_id);
+    const account = tx
+      ? await this.lockForBalance(bank_account_id, tx)
+      : await this.findOne(bank_account_id);
     const db = tx ?? this.prisma;
 
     const credits = await db.bank_transactions.aggregate({
@@ -588,5 +596,28 @@ export class BankAccountsService {
     });
 
     return current_balance;
+  }
+
+  /** Account row of the context's organization, locked in `tx`. */
+  private async lockForBalance(
+    bank_account_id: number,
+    tx: Prisma.TransactionClient,
+  ): Promise<{ opening_balance: Prisma.Decimal | number | string }> {
+    const organization_id = this.getContext().organization_id;
+    if (!organization_id) {
+      throw new VendixHttpException(
+        ErrorCodes.ORG_CONTEXT_001,
+        'Se requiere contexto de organización para operar cuentas bancarias.',
+      );
+    }
+    const locked = await tx.$queryRaw<
+      Array<{ opening_balance: Prisma.Decimal | number | string }>
+    >`SELECT "opening_balance" FROM "bank_accounts"
+      WHERE "id" = ${bank_account_id} AND "organization_id" = ${organization_id}
+      FOR UPDATE`;
+    if (locked.length === 0) {
+      throw new VendixHttpException(ErrorCodes.BANK_ACCOUNT_NOT_FOUND);
+    }
+    return locked[0];
   }
 }
