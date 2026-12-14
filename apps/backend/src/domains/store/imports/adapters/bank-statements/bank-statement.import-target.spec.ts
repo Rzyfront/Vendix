@@ -458,6 +458,30 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
     });
   });
 
+  it('movimiento viejo con espacios raros (NBSP, tabulación) en la descripción → igual se reconoce', async () => {
+    await withTwoStores(async (h) => {
+      const accountId = await account(h, h.a);
+      await h.insert('bank_transactions', {
+        bank_account_id: accountId,
+        store_id: h.a.store_id,
+        transaction_date: new Date('2026-12-01T00:00:00Z'),
+        description: ' Pago\u00a0 proveedor\t',
+        amount: '150000.00',
+        type: 'debit',
+        external_id: null,
+      } as never);
+      const run = await h.createRun(h.a);
+      const { results } = await load(
+        h,
+        h.a,
+        run,
+        [staging(1, { transaction_date: '01/12/2026', description: 'Pago proveedor', debit: '150.000' })],
+        { bank_account: String(accountId) },
+      );
+      expect(results.map((r) => r.status)).toEqual(['skipped']);
+    });
+  });
+
   it('dos filas iguales sin ID en páginas distintas → 2 creadas con IDs distintos; reimportar → 0', async () => {
     await withTwoStores(async (h) => {
       const accountId = await account(h, h.a);

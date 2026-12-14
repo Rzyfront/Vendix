@@ -603,7 +603,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
           WHERE ${tenantSql({ store_id: target.storeId }, 's')}
             AND s."run_id" = ${target.runId} AND s."table_id"::text = ${target.tableId}
             AND s."id" < ${maxId} AND s."id"::text <> ALL(${ownIds}::text[])
-            AND regexp_replace(btrim(s."data"->>'description'), '\\s+', ' ', 'g') = ANY(${descriptions}::text[])
+            AND btrim(regexp_replace(s."data"->>'description', '[\\s\u00a0]+', ' ', 'g')) = ANY(${descriptions}::text[])
           ORDER BY s."id"`,
       );
       for (const row of others) {
@@ -673,8 +673,8 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         importScopedSql`
           SELECT to_char(t."transaction_date", 'YYYY-MM-DD') AS transaction_date, t."type"::text AS type,
             t."amount"::text AS amount,
-            regexp_replace(btrim(t."description"), '\\s+', ' ', 'g') AS description,
-            COALESCE(regexp_replace(btrim(t."reference"), '\\s+', ' ', 'g'), '') AS reference,
+            btrim(regexp_replace(t."description", '[\\s\u00a0]+', ' ', 'g')) AS description,
+            COALESCE(btrim(regexp_replace(t."reference", '[\\s\u00a0]+', ' ', 'g')), '') AS reference,
             count(*)::int AS n
           FROM "bank_transactions" t
           JOIN "bank_accounts" b ON b."id" = t."bank_account_id"
