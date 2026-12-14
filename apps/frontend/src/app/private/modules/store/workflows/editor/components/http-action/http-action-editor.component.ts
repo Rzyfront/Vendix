@@ -19,10 +19,11 @@ import {
 import { WorkflowSecretsApiService } from '../../../secrets/workflow-secrets-api.service';
 import { actionTokenOptions } from '../../workflow-editor-triggers.utils';
 import { ActionOutputMapComponent } from '../action-output/action-output-map.component';
+import { NO_CREDENTIAL, storedCredentialOptions } from '../credential-picker/stored-credential-picker.component';
 import { HttpActionTestComponent } from './http-action-test.component';
 import { HttpTextKey, appendToken } from './http-action.utils';
 
-const NONE = '__none__';
+const NONE = NO_CREDENTIAL;
 
 /** Editor of the `vendix.http.request` action: request, secrets, response mapping and test. */
 @Component({
@@ -178,15 +179,9 @@ export class HttpActionEditorComponent implements OnInit {
     const value = this.map()['credential'];
     return typeof value === 'string' && value !== '' ? value : NONE;
   });
-  readonly credentialOptions = computed(() => {
-    const current = this.credential();
-    const names = this.apiKeyNames();
-    return [
-      { value: NONE, label: 'Sin credencial' },
-      ...names.map((name) => ({ value: name, label: name })),
-      ...(current !== NONE && !names.includes(current) ? [{ value: current, label: `${current} (ya no existe)` }] : []),
-    ];
-  });
+  readonly credentialOptions = computed(() =>
+    storedCredentialOptions(this.apiKeyNames(), this.credential(), 'Sin credencial'),
+  );
   readonly method = computed(() => {
     const value = this.map()['method'];
     return typeof value === 'string' && value !== '' ? value : NONE;

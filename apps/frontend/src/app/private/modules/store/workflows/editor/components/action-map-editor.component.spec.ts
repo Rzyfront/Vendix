@@ -43,6 +43,17 @@ describe('ActionMapEditorComponent', () => {
       list: () => of([{ id: 12, name: 'Bienvenida' }]),
     });
 
+  it('review r1 H6: «Enviar webhook» chooses its signing secret among the stored secrets (no free text)', () => {
+    const el = render('vendix.webhook.send', { url: 'https://h.example.com', signing_secret: 'FIRMA' });
+    const picker = el.querySelector('[data-testid="stored-credential-picker"]');
+    expect(picker).not.toBeNull();
+    expect(picker?.textContent).toContain('Secreto de firma (nombre guardado) *');
+    const emitted: unknown[] = [];
+    fixture.componentInstance.mapChange.subscribe((m) => emitted.push(m));
+    fixture.componentInstance.setValue('signing_secret', undefined);
+    expect(emitted.at(-1)).toEqual({ url: 'https://h.example.com' });
+  });
+
   it('the send-template node uses the shared <app-template-assignment> with its switch (scope workflow_node)', () => {
     registerEmail();
     fixture = TestBed.createComponent(ActionMapEditorComponent);

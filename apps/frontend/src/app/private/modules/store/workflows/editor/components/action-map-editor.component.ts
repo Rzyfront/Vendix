@@ -26,6 +26,7 @@ import {
 } from '../workflow-editor.utils';
 import { ActionOutputMapComponent } from './action-output/action-output-map.component';
 import { AssigneeEditorComponent } from './assignee-editor.component';
+import { StoredCredentialPickerComponent } from './credential-picker/stored-credential-picker.component';
 import { HttpActionEditorComponent } from './http-action/http-action-editor.component';
 
 const LITERAL = '__literal__';
@@ -58,6 +59,7 @@ interface MapKey {
     HttpActionEditorComponent,
     ActionOutputMapComponent,
     TemplateAssignmentComponent,
+    StoredCredentialPickerComponent,
   ],
   template: `
     <div class="flex flex-col gap-3" data-testid="action-map">
@@ -99,6 +101,15 @@ interface MapKey {
               <p class="text-xs text-text-secondary">Guarda el flujo para elegir la plantilla de este nodo.</p>
             }
           </div>
+        } @else if (isSigningSecret(key)) {
+          <app-stored-credential-picker
+            kind="secret"
+            [label]="label(key)"
+            [required]="key.spec.required === true"
+            helper="Firma cada envío; el receptor la verifica con el mismo secreto."
+            [value]="literalText(key.name) || undefined"
+            (valueChange)="setValue(key.name, $event)"
+          />
         } @else if (key.spec.type === 'enum') {
           <app-selector
             size="sm"
@@ -192,6 +203,11 @@ export class ActionMapEditorComponent {
       if (typeof current === 'string' && NODE_KEY_PATTERN.test(current)) return;
       untracked(() => this.setValue('node_key', newNodeKey()));
     });
+  }
+
+  /** «Enviar webhook»: its signing secret is chosen among the stored secrets (review r1 H6). */
+  isSigningSecret(key: MapKey): boolean {
+    return this.action() === 'vendix.webhook.send' && key.name === 'signing_secret';
   }
 
   isTemplateNode(key: MapKey): boolean {

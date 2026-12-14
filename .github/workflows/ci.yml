@@ -1022,6 +1022,8 @@ jobs:
           --include='**/workflows/components/instance-debugger/instance-debugger.utils.spec.ts'
           --include='**/workflows/components/new-definition-modal.component.spec.ts'
           --include='**/workflows/editor/components/action-output/action-output-map.component.spec.ts'
+          --include='**/workflows/editor/components/credential-picker/stored-credential-picker.component.spec.ts'
+          --include='**/workflows/secrets/secret-form-modal.component.spec.ts'
           --include='**/workflows/editor/components/action-test/action-test-button.component.spec.ts'
           --include='**/workflows/editor/components/action-test/action-test.utils.spec.ts'
           --include='**/workflows/editor/components/canvas/canvas.utils.spec.ts'
