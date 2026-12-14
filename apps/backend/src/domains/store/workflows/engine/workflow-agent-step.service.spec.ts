@@ -1,4 +1,4 @@
-import { WorkflowAgentDef, WorkflowStageDef } from '@common/workflows/contract';
+import { WorkflowAgentDef, WorkflowStageDef, workflowCapability } from '@common/workflows/contract';
 import { offeredCapabilityTools } from './capabilities/capability-tools';
 import {
   AgentChatBusyError,
@@ -110,6 +110,7 @@ function setup(opts: {
   ];
   const ai: any = { run: jest.fn().mockImplementation(async () => aiResults.shift()) };
   const conversations: any = {
+    addSystemNote: jest.fn().mockResolvedValue(1),
     sendAutomatic: opts.sendError
       ? jest.fn().mockRejectedValue(opts.sendError)
       : jest.fn().mockResolvedValue(opts.sentId === undefined ? 901 : opts.sentId),
@@ -311,6 +312,42 @@ describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => 
     const offered = t.ai.run.mock.calls[0][0].tools[0].function.parameters.properties;
     expect(offered.customer_id).toBeUndefined();
     expect(t.settled[0].outcome).toBe('replied');
+  });
+
+  it('a write the AI makes on its own leaves an internal note in the chat; reads and replays do not (review r2 H11)', async () => {
+    const stage = makeStage({
+      tools: [
+        { capability: 'vendix.order.create', mode: 'auto' },
+        { capability: 'vendix.customer.orders_status', mode: 'auto' },
+      ],
+    });
+    const call = (id: string, name: string) => ({ id, type: 'function', function: { name, arguments: '{}' } });
+    const results = (calls: unknown[]) => [
+      { status: 'success', content: '', json: null, model: 'm', tokens: { prompt: 1, completion: 1, total: 2 }, toolCalls: calls },
+      { status: 'success', content: 'Listo, tu pedido quedó creado.', json: null, model: 'm', tokens: { prompt: 1, completion: 1, total: 2 } },
+    ];
+    const label = workflowCapability('vendix.order.create')!.label;
+
+    const t = setup({
+      stage,
+      aiResults: results([call('c1', 'order__create'), call('c2', 'customer__orders_status')]),
+      toolOutcome: { status: 'done', record_id: 123 },
+    });
+    await t.service.execute(row);
+    expect(t.conversations.addSystemNote).toHaveBeenCalledTimes(1);
+    expect(t.conversations.addSystemNote).toHaveBeenCalledWith(
+      31,
+      `La IA usó «${label}» sin pedir permiso (registro #123).`,
+    );
+
+    // A retried call that the ledger already had (repeated) writes no second note.
+    const replay = setup({
+      stage,
+      aiResults: results([call('c1', 'order__create')]),
+      toolOutcome: { status: 'done', record_id: 123, repeated: true },
+    });
+    await replay.service.execute(row);
+    expect(replay.conversations.addSystemNote).not.toHaveBeenCalled();
   });
 
   it('a customer tool in a chat without a linked customer returns "no identificado" and never runs', async () => {

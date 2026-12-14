@@ -351,6 +351,9 @@ export class WorkflowAgentStepService {
               : {}),
           });
         }
+        if (outcome.status === 'done' && tool && !outcome.repeated) {
+          await this.noteWrite(chat.id, tool.capability, outcome.record_id);
+        }
         if (outcome.status === 'done' && tool?.capability.key === HANDOFF_CAPABILITY) {
           return { outcome: 'handoff', reason: 'tool_handoff', tokens, tool_calls: calls, model };
         }
@@ -415,6 +418,30 @@ export class WorkflowAgentStepService {
   }
 
   /** Customer messages newer than `afterId`, oldest first (same shape as the history). */
+  /**
+   * Review r2 H11: what the AI writes on its own («la usa sola») leaves an
+   * internal note in the chat, so the advisor sees it in the inbox. Reads,
+   * replays of an earlier attempt (`repeated`) and the hand-off / end-of-turn
+   * tools (they write their own note or none) leave nothing. Best effort.
+   */
+  private async noteWrite(
+    conversationId: number,
+    capability: { key: string; kind: string; label: string },
+    recordId: number | null,
+  ): Promise<void> {
+    if (capability.kind !== 'write') return;
+    if (capability.key === HANDOFF_CAPABILITY || capability.key === END_TURN_CAPABILITY) return;
+    const ref = recordId ? ` (registro #${recordId})` : '';
+    try {
+      await this.conversations.addSystemNote(
+        conversationId,
+        `La IA usó «${capability.label}» sin pedir permiso${ref}.`,
+      );
+    } catch (e) {
+      this.logger.warn(`AI write note failed in conversation ${conversationId}: ${(e as Error).message}`);
+    }
+  }
+
   /** The store's timezone (column first); Bogotá when it can't be read. */
   private async storeTimezone(storeId: number): Promise<string> {
     try {
