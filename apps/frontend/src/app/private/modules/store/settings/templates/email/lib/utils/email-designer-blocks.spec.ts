@@ -87,4 +87,34 @@ describe('buildDesignerBlocks (r5 H18)', () => {
     const header = buildDesignerBlocks(null).find((block) => block.id === 'vx-header')!;
     expect(wrapDesignerBlock(header)).toBe(header.content);
   });
+  /**
+   * Revisión r1 H2 · Como dueño de tienda, quiero que el precio del producto
+   * salga con el color de mi marca y el pie con letra pequeña, para que los
+   * bloques se vean como se diseñaron (el parser se queda con el primer
+   * atributo repetido y perdía los del bloque).
+   */
+  it('ningún bloque repite atributos y cada uno conserva sus propios estilos (r1 H2)', () => {
+    const blocks = buildDesignerBlocks({ color: '#0044aa', fontFamily: 'Open Sans' });
+    for (const block of blocks) {
+      for (const tag of block.content.match(/<mj-[a-z-]+\s[^>]*>/g) ?? []) {
+        const names = [...tag.matchAll(/\s([a-z-]+)="/g)].map((match) => match[1]);
+        expect(new Set(names).size).withContext(`${block.id}: ${tag}`).toBe(names.length);
+      }
+    }
+    const parse = (id: string) =>
+      new DOMParser().parseFromString(blocks.find((block) => block.id === id)!.content, 'text/html');
+    const productTexts = parse('vx-product').querySelectorAll('mj-text');
+    expect(productTexts[1].getAttribute('color')).toBe('#0044aa');
+    expect(productTexts[1].getAttribute('align')).toBe('center');
+    const couponTexts = parse('vx-coupon').querySelectorAll('mj-text');
+    expect(couponTexts[2].getAttribute('font-size')).toBe('13px');
+    expect(couponTexts[2].getAttribute('color')).toBe('#4b5563');
+    const footerTexts = parse('vx-footer').querySelectorAll('mj-text');
+    expect(footerTexts[0].getAttribute('font-size')).toBe('12px');
+    expect(footerTexts[0].getAttribute('line-height')).toBe('20px');
+    expect(footerTexts[0].getAttribute('color')).toBe('#374151');
+    expect(footerTexts[1].getAttribute('font-size')).toBe('11px');
+    expect(footerTexts[1].getAttribute('font-family')).toBe('Open Sans, Arial, Helvetica, sans-serif');
+    expect(parse('vx-product').querySelector('mj-button')!.getAttribute('padding')).toBe('4px 0 8px');
+  });
 });

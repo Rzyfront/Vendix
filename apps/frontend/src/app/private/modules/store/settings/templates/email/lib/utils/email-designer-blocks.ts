@@ -53,6 +53,15 @@ export function wrapDesignerBlock(block: Pick<DesignerBlock, 'level' | 'content'
     : `<mj-section background-color="#ffffff" padding="8px 24px"><mj-column>${block.content}</mj-column></mj-section>`;
 }
 
+type MjAttributes = Record<string, string>;
+
+/** `{ align: 'center' }` → ` align="center"`, one entry per name. */
+function attrs(values: MjAttributes): string {
+  return Object.entries(values)
+    .map(([name, value]) => ` ${name}="${value}"`)
+    .join('');
+}
+
 /**
  * Palette of the designer (QUI-1131, QUI-1222 S5): MJML blocks labelled in
  * plain Spanish. As the base templates (`buildEmailBaseTemplates`), the
@@ -68,12 +77,25 @@ export function buildDesignerBlocks(brandInput?: string | null | DesignerBrand):
   const brandSoft = tint(brand, 0.9);
   const brandLine = tint(brand, 0.6);
   const font = designerFontStack(brandOptions.fontFamily);
-  const fontAttr = font ? ` font-family="${font}"` : '';
+  const fontAttrs: MjAttributes = font ? { 'font-family': font } : {};
+  const fontAttr = attrs(fontAttrs);
 
-  const text = (content: string, extra = '') =>
-    `<mj-text${fontAttr} font-size="15px" line-height="24px" color="#333333"${extra}>${content}</mj-text>`;
-  const button = (label: string, href: string, extra = '') =>
-    `<mj-button${fontAttr} href="${href}" background-color="${brand}" color="${brandText}" border-radius="6px" font-size="15px" font-weight="bold"${extra}>${label}</mj-button>`;
+  // Defaults and overrides are merged by name and written once: with a
+  // repeated attribute the HTML parser of GrapesJS keeps the first one, so the
+  // block's own color or size would be lost (r1 H2).
+  const text = (content: string, overrides: MjAttributes = {}) =>
+    `<mj-text${attrs({ ...fontAttrs, 'font-size': '15px', 'line-height': '24px', color: '#333333', ...overrides })}>${content}</mj-text>`;
+  const button = (label: string, href: string, overrides: MjAttributes = {}) =>
+    `<mj-button${attrs({
+      ...fontAttrs,
+      href,
+      'background-color': brand,
+      color: brandText,
+      'border-radius': '6px',
+      'font-size': '15px',
+      'font-weight': 'bold',
+      ...overrides,
+    })}>${label}</mj-button>`;
 
   return [
     {
@@ -156,7 +178,7 @@ export function buildDesignerBlocks(brandInput?: string | null | DesignerBrand):
       icon: 'package',
       category: 'Tienda',
       level: 'section',
-      content: `<mj-section background-color="#ffffff" padding="16px 24px"><mj-column><mj-image src="{{product.image_url}}" alt="{{product.name}}" width="280px" padding="8px 0"></mj-image>${text('<strong>{{product.name}}</strong>', ' align="center" padding="4px 0"')}${text('{{product.price}}', ` align="center" color="${brand}" padding="0 0 8px"`)}${button('Ver producto', '{{product.url}}', ' padding="4px 0 8px"')}</mj-column></mj-section>`,
+      content: `<mj-section background-color="#ffffff" padding="16px 24px"><mj-column><mj-image src="{{product.image_url}}" alt="{{product.name}}" width="280px" padding="8px 0"></mj-image>${text('<strong>{{product.name}}</strong>', { align: 'center', padding: '4px 0' })}${text('{{product.price}}', { align: 'center', color: brand, padding: '0 0 8px' })}${button('Ver producto', '{{product.url}}', { padding: '4px 0 8px' })}</mj-column></mj-section>`,
     },
     {
       id: 'vx-coupon',
@@ -165,7 +187,7 @@ export function buildDesignerBlocks(brandInput?: string | null | DesignerBrand):
       icon: 'ticket',
       category: 'Tienda',
       level: 'section',
-      content: `<mj-section background-color="#ffffff" padding="16px 24px"><mj-column>${text('{{promotion.discount}} de descuento con el código', ' align="center"')}<mj-text${fontAttr} align="center" font-size="28px" line-height="36px" font-weight="bold" letter-spacing="4px" color="${brand}" container-background-color="${brandSoft}" padding="16px 24px">{{promotion.code}}</mj-text>${text('Válido hasta el {{promotion.valid_until}}.', ' align="center" color="#4b5563" font-size="13px"')}${button('Usar mi cupón', '{{promotion.url}}', ' padding="8px 0"')}</mj-column></mj-section>`,
+      content: `<mj-section background-color="#ffffff" padding="16px 24px"><mj-column>${text('{{promotion.discount}} de descuento con el código', { align: 'center' })}<mj-text${fontAttr} align="center" font-size="28px" line-height="36px" font-weight="bold" letter-spacing="4px" color="${brand}" container-background-color="${brandSoft}" padding="16px 24px">{{promotion.code}}</mj-text>${text('Válido hasta el {{promotion.valid_until}}.', { align: 'center', color: '#4b5563', 'font-size': '13px' })}${button('Usar mi cupón', '{{promotion.url}}', { padding: '8px 0' })}</mj-column></mj-section>`,
     },
     {
       id: 'vx-footer',
@@ -174,7 +196,7 @@ export function buildDesignerBlocks(brandInput?: string | null | DesignerBrand):
       icon: 'panel-bottom',
       category: 'Tienda',
       level: 'section',
-      content: `<mj-section background-color="${brandSoft}" padding="24px"><mj-column>${text('<strong>{{store.name}}</strong><br>{{store.address}}<br>{{store.phone}} · {{store.email}}<br><a href="{{store.url}}" style="color:#374151;">{{store.url}}</a>', ' align="center" font-size="12px" line-height="20px" color="#374151"')}${text('Recibes este correo porque eres cliente de {{store.name}}.', ' align="center" font-size="11px" line-height="18px" color="#4b5563" padding="8px 0 0"')}</mj-column></mj-section>`,
+      content: `<mj-section background-color="${brandSoft}" padding="24px"><mj-column>${text('<strong>{{store.name}}</strong><br>{{store.address}}<br>{{store.phone}} · {{store.email}}<br><a href="{{store.url}}" style="color:#374151;">{{store.url}}</a>', { align: 'center', 'font-size': '12px', 'line-height': '20px', color: '#374151' })}${text('Recibes este correo porque eres cliente de {{store.name}}.', { align: 'center', 'font-size': '11px', 'line-height': '18px', color: '#4b5563', padding: '8px 0 0' })}</mj-column></mj-section>`,
     },
     {
       id: 'vx-social',
