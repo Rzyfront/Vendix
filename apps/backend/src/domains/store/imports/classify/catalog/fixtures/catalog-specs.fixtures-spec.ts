@@ -11,10 +11,17 @@
  *   adapter (it does not exist yet);
  * - `OPENING_BALANCES_SPEC` follows the trial-balance layout of §6.3 until
  *   u3-10 publishes its adapter.
- * A placeholder only fills a key the real catalog lacks; when its unit
- * registers the real target, rerun `source-profile-catalog.spec.ts` («cada
- * campo mapeado existe…») and delete the placeholder.
+ * A placeholder only fills a key the real catalog lacks. It is NOT replaced
+ * automatically: `catalogForSpecs` builds the real catalog without an
+ * `ImportTargetRegistry`, so a v2 handler registered later never shows up in
+ * it. The tripwire is `placeholderKeysWithRealHandler` («ningún destino de
+ * relleno tiene ya un handler real» in `source-profile-catalog.spec.ts`): it
+ * fails as soon as production code declares a handler for a placeholder key.
+ * Handoff to u3-09 / u3-10: publish exactly the keys these placeholders use
+ * (or update the Siigo / World Office profiles), then delete the placeholder.
  */
+import { readFileSync, readdirSync, statSync } from 'fs';
+import { join, relative } from 'path';
 import { CUSTOMER_IMPORT_FIELDS } from '../../../adapters/party/customers-import-target.adapter';
 import {
   RegistryCascadeTargetCatalog,
@@ -64,15 +71,43 @@ export const OPENING_BALANCES_SPEC: CascadeTargetSpec = {
   impact: () => 'high',
 };
 
+/** Targets written by this unit while their real handler does not exist. */
+export const PLACEHOLDER_TARGET_SPECS: readonly CascadeTargetSpec[] = [CHART_OF_ACCOUNTS_SPEC, OPENING_BALANCES_SPEC];
+
 /**
- * The catalog of today plus the targets above, ONLY for the keys it still
- * lacks: once u3-04 / u3-09 / u3-10 register their real target, the real one
- * wins and «cada campo mapeado existe en su destino» checks the profiles
- * against it (a key drift fails there instead of hiding behind the marker).
+ * Production files (`src/`, specs and this catalog excluded) that declare an
+ * import target handler for a placeholder key (`key: 'opening_balances'`,
+ * `readonly key = 'chart_of_accounts'`). Non-empty means the real target
+ * exists: the placeholder must go and the profiles be checked against it.
+ */
+export function placeholderKeysWithRealHandler(srcRoot: string): string[] {
+  const keys = PLACEHOLDER_TARGET_SPECS.map((s) => s.key).join('|');
+  const declares = new RegExp(`\\bkey\\s*(?::|=)\\s*['"\`](${keys})['"\`]`);
+  const hits: string[] = [];
+  const walk = (dir: string): void => {
+    for (const name of readdirSync(dir)) {
+      const path = join(dir, name);
+      if (statSync(path).isDirectory()) {
+        if (name !== 'node_modules' && path !== __dirname && path !== join(__dirname, '..')) walk(path);
+      } else if (name.endsWith('.ts') && !/spec\.ts$/.test(name)) {
+        const match = declares.exec(readFileSync(path, 'utf8'));
+        if (match) hits.push(`${relative(srcRoot, path)}: ${match[1]}`);
+      }
+    }
+  };
+  walk(srcRoot);
+  return hits;
+}
+
+/**
+ * The catalog of today (handlers are NOT included: no registry is passed)
+ * plus the targets above, only for the keys it lacks. A real handler for a
+ * placeholder key does not replace it here: `placeholderKeysWithRealHandler`
+ * is what catches that.
  */
 export function catalogForSpecs(): StaticCascadeTargetCatalog {
   const base = new RegistryCascadeTargetCatalog().list();
-  const missing = [CUSTOMERS_SPEC, CHART_OF_ACCOUNTS_SPEC, OPENING_BALANCES_SPEC].filter(
+  const missing = [CUSTOMERS_SPEC, ...PLACEHOLDER_TARGET_SPECS].filter(
     (e) => !base.some((s) => s.key === e.key),
   );
   return new StaticCascadeTargetCatalog([...base, ...missing]);

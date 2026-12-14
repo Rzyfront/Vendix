@@ -5,7 +5,8 @@ import type { NormalizedTable } from '../../normalize/normalize.types';
 import { ruleLevel } from '../cascade/rule-level';
 import { IMPORT_IGNORE_COLUMN } from '../cascade/target-labels';
 import { ImportSourceProfileRegistry } from '../cascade/source-profiles';
-import { catalogForSpecs } from './fixtures/catalog-specs.fixtures-spec';
+import { join } from 'path';
+import { catalogForSpecs, placeholderKeysWithRealHandler } from './fixtures/catalog-specs.fixtures-spec';
 import {
   ALEGRA_CONTACTS_WITH_TYPE,
   ALEGRA_PRODUCTS,
@@ -131,6 +132,13 @@ describe('catálogo de perfiles de origen · contrato', () => {
         });
       }
     }
+  });
+
+  it('ningún destino de relleno (PUC, saldos iniciales) tiene ya un handler real: si aparece, se borra el relleno y los perfiles se validan contra el real', () => {
+    // «cada campo mapeado existe…» compares chart_of_accounts / opening_balances
+    // against placeholders of this unit; this tripwire fails the day u3-09 /
+    // u3-10 (or anyone) declare the real handler, so a key drift cannot hide.
+    expect(placeholderKeysWithRealHandler(join(__dirname, '../../../../..'))).toEqual([]);
   });
 
   it('una definición mal formada (firma sin columna declarada, campo repetido) falla al compilar', () => {
