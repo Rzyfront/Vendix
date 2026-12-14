@@ -37,6 +37,9 @@ export function toolBlockedReason(
   capability: WorkflowCapability,
   hasPermission: (permission: string) => boolean,
 ): string | null {
+  // H6 (review r2): a saved tool whose capability stopped being an AI tool
+  // warns here instead of only at publish time.
+  if (!capability.ai.enabled) return 'Ya no se puede usar como herramienta de la IA: quítala.';
   return hasPermission(capability.permission)
     ? null
     : `Requiere el permiso ${capability.permission}: si quien publica no lo tiene, la IA no la usará.`;

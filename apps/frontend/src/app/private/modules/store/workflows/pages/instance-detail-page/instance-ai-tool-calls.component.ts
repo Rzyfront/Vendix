@@ -22,6 +22,7 @@ import {
 } from '../../../../../../shared/components/index';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
+import { workflowCapability } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { AiToolCallDecision, AiToolPendingCall } from '../../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { apiErrorMessage } from '../../utils/workflow-errors.util';
@@ -59,7 +60,7 @@ const ARG_VALUE_MAX = 80;
                 <dl class="flex flex-col gap-1 text-xs" data-testid="ai-tool-call-args">
                   @for (row of argRows(call); track row.key) {
                     <div class="flex min-w-0 gap-1">
-                      <dt class="shrink-0 text-text-secondary">{{ row.key }}:</dt>
+                      <dt class="shrink-0 text-text-secondary">{{ row.label }}:</dt>
                       <dd class="min-w-0 break-words text-text-primary">{{ row.value }}</dd>
                     </div>
                   }
@@ -163,10 +164,12 @@ export class InstanceAiToolCallsComponent {
     });
   }
 
-  argRows(call: AiToolPendingCall): { key: string; value: string }[] {
+  /** H3 (review r2): each argument with the label of the function's input. */
+  argRows(call: AiToolPendingCall): { key: string; label: string; value: string }[] {
+    const inputs = workflowCapability(call.capability)?.inputs ?? {};
     return Object.entries(call.args ?? {})
       .filter(([, value]) => value !== undefined && value !== null && value !== '')
-      .map(([key, value]) => ({ key, value: this.argText(value) }));
+      .map(([key, value]) => ({ key, label: inputs[key]?.label ?? key, value: this.argText(value) }));
   }
 
   dateText(value: string): string {

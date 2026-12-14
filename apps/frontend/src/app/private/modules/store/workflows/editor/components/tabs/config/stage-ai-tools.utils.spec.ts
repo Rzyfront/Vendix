@@ -55,6 +55,11 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
     expect(aiToolRows(ai, none)[0].blockedReason).toContain('store:expenses:create');
   });
 
+  it('H6 r2 · a saved tool that is no longer an AI tool says so', () => {
+    const ai: WorkflowAiDef = { ...BASE, tools: [{ capability: 'vendix.whatsapp.send_template', mode: 'auto' }] };
+    expect(aiToolRows(ai, all)[0].blockedReason).toBe('Ya no se puede usar como herramienta de la IA: quítala.');
+  });
+
   it('offers to add only the AI tools not added yet, by category, with the missing permission', () => {
     const options = addableToolOptions(withTool(BASE, 'vendix.expense.create'), none);
     const values = options.map((o) => o.value);

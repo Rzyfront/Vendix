@@ -14,7 +14,7 @@ const CALL: AiToolPendingCall = {
   capability: 'vendix.expense.create',
   label: 'Crear gasto',
   permission: 'store:expenses:create',
-  args: { description: 'Taxi', amount: 12000, empty: '' },
+  args: { description: 'Taxi', amount: 12000, empty: '', extra_key: 'x' },
   requested_at: '2026-12-13T15:00:00.000Z',
   can_decide: true,
 };
@@ -64,7 +64,12 @@ describe('InstanceAiToolCallsComponent (QUI-1225)', () => {
     const row = el().querySelector('[data-testid="ai-tool-call"]');
     expect(row?.textContent).toContain('Crear gasto');
     const args = row?.querySelector('[data-testid="ai-tool-call-args"]')?.textContent ?? '';
-    expect(args).toContain('description:');
+    // H3 r2: the labels of the function's inputs, never internal keys.
+    expect(args).toContain('Descripción:');
+    expect(args).toContain('Monto:');
+    expect(args).not.toContain('description:');
+    expect(args).not.toContain('amount:');
+    expect(args).toContain('extra_key:');
     expect(args).toContain('Taxi');
     expect(args).toContain('12000');
     expect(args).not.toContain('empty');
