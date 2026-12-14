@@ -11,12 +11,17 @@ import { CustomerProfileStore } from './profile/customer-profile.store';
  * QUI-1219 — the profile shell: one store load per customer, the sticky-header
  * tabs swap only the center zone (legacy `?tab=crm` / `?tab=ubicaciones` land
  * on Seguimiento), tabs follow the module permissions, and the gym deep-link
- * keeps showing only for `gym` stores (H0.6).
+ * keeps showing only for `gym` stores (H0.6). QUI-1250 — the sticky bar never
+ * repeats «Activo» nor the name the header already shows.
  */
 describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
   const industries = signal<string[]>([]);
   const permissions = signal<string[]>([]);
-  let store: { load: jasmine.Spy; customer: WritableSignal<null>; displayName: () => string };
+  let store: {
+    load: jasmine.Spy;
+    customer: WritableSignal<Record<string, unknown> | null>;
+    displayName: () => string;
+  };
   let router: { navigate: jasmine.Spy };
 
   beforeEach(() => {
@@ -89,13 +94,27 @@ describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
     expect(router.navigate).toHaveBeenCalledWith(['/admin/memberships/members/profile', 7]);
   });
 
-  it('the data column folds and unfolds from the header', () => {
-    const component = createWithStoreProvided({ id: '7' });
-    expect(component.sideCollapsed()).toBeFalse();
-    component.onHeaderAction('toggle-side');
-    expect(component.sideCollapsed()).toBeTrue();
-    component.onHeaderAction('toggle-side');
-    expect(component.sideCollapsed()).toBeFalse();
+  describe('QUI-1250 S6 · sticky bar without duplicates', () => {
+    it('reads «Cliente» while the header shows the name, and the name once it scrolls away', () => {
+      const component = createWithStoreProvided({ id: '7' });
+      store.customer.set({ id: 7, state: 'active' });
+      expect(component.barTitle()).toBe('Cliente');
+      component.identityInView.set(false);
+      expect(component.barTitle()).toBe('Ana Gómez');
+      component.identityInView.set(true);
+      expect(component.barTitle()).toBe('Cliente');
+    });
+
+    it('says «Cliente» while the customer is loading, even with the header out of view', () => {
+      const component = createWithStoreProvided({ id: '7' });
+      component.identityInView.set(false);
+      expect(component.barTitle()).toBe('Cliente');
+    });
+
+    it('carries no «Ocultar datos» action (two columns, the data panel stays)', () => {
+      const component = createWithStoreProvided({ id: '7' });
+      expect(component.headerActions()).toEqual([]);
+    });
   });
 
   describe('viewport (H9)', () => {
@@ -121,11 +140,8 @@ describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
       expect(component.isDesktop()).toBeTrue();
     });
 
-    it('offers the fold action only on desktop and removes the listener on destroy', () => {
-      const component = createWithStoreProvided({ id: '7' });
-      expect(component.headerActions().some((a) => a.id === 'toggle-side')).toBeTrue();
-      handler!({ matches: false });
-      expect(component.headerActions().some((a) => a.id === 'toggle-side')).toBeFalse();
+    it('removes the listener on destroy', () => {
+      createWithStoreProvided({ id: '7' });
       TestBed.resetTestingModule();
       expect(removed).toHaveBeenCalled();
     });

@@ -2,8 +2,8 @@ import {
   Component,
   DestroyRef,
   ElementRef,
-  afterNextRender,
   computed,
+  effect,
   inject,
   signal,
   viewChild,
@@ -11,7 +11,6 @@ import {
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
-import { IconComponent } from '../../../../../shared/components';
 import {
   StickyHeaderActionButton,
   StickyHeaderComponent,
@@ -21,7 +20,6 @@ import { RecordDocumentsComponent } from '../../../../../shared/components/recor
 import { CustomerProfileStore } from './profile/customer-profile.store';
 import { canReadProfileInvoices, offersProfileBookings } from './profile/profile-access';
 import { CustomerProfileHeaderComponent } from './profile/header/profile-header.component';
-import { CustomerProfileActionsComponent } from './profile/header/profile-actions-bar.component';
 import { CustomerProfileSidebarComponent } from './profile/sidebar/profile-sidebar.component';
 import { CustomerProfileFollowUpComponent } from './profile/center/profile-follow-up.component';
 import { CustomerProfileTimelineComponent } from './profile/center/profile-timeline.component';
@@ -48,16 +46,21 @@ const PROFILE_TABS: readonly CustomerProfileTab[] = [
   'documentos',
 ];
 
-/** Below `lg` the profile is a single column (header, actions, timeline, groups). */
+/** Below `lg` the profile is a single column (header, then the tab, then the data). */
 const DESKTOP_QUERY = '(min-width: 1024px)';
 
 /**
- * Customer profile (QUI-1219), a HubSpot-like record: compact header with the
- * follow-up stage and the indicators, the quick actions, and three zones on
- * desktop (data | follow-up | summary). The sticky-header tabs only swap the
- * center zone (Seguimiento, Pedidos, Facturas, Cartera, Reservas, Documentos);
- * header, actions, data and summary stay. On a phone: header and actions on
- * top, then the center, then the collapsible data groups and the summary.
+ * Customer profile (QUI-1219, compacted in QUI-1250), a HubSpot-like record:
+ * ONE header card with identity, contact, stage, «Editar», quick actions and
+ * the indicator strip; below it TWO columns on desktop: the tab content
+ * (Seguimiento, Pedidos, Facturas, Cartera, Reservas, Documentos) and one
+ * data panel with collapsible sections. What the header shows (contact,
+ * totals, last contact, origin) is not repeated below. On a phone: header,
+ * then the tab content, then the data panel (folded).
+ *
+ * The sticky bar is navigation only: back, tabs and a title that reads
+ * «Cliente» while the header is on screen and the customer's name once it
+ * scrolls away (no second «Activo», no duplicated name).
  *
  * All the state lives in {@link CustomerProfileStore}, provided here so every
  * zone shares one load. Legacy links (`?tab=crm`, `?tab=ubicaciones`) land on
@@ -68,11 +71,9 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
   standalone: true,
   providers: [CustomerProfileStore],
   imports: [
-    IconComponent,
     StickyHeaderComponent,
     RecordDocumentsComponent,
     CustomerProfileHeaderComponent,
-    CustomerProfileActionsComponent,
     CustomerProfileSidebarComponent,
     CustomerProfileFollowUpComponent,
     CustomerProfileTimelineComponent,
@@ -85,13 +86,10 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
   template: `
     <div class="w-full">
       <app-sticky-header
-        title="Cliente"
-        [subtitle]="store.customer() ? store.displayName() : 'Cargando...'"
+        [title]="barTitle()"
         icon="user"
         [showBackButton]="true"
         backRoute="/admin/customers/all"
-        [badgeText]="stateBadge()"
-        [badgeColor]="store.customer()?.state === 'active' ? 'green' : 'red'"
         [actions]="headerActions()"
         [tabs]="visibleTabs()"
         [activeTab]="activeTab()"
@@ -101,30 +99,12 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
       ></app-sticky-header>
 
       @if (customerId(); as id) {
-        <div
-          class="flex flex-col gap-3 md:gap-4"
-          [style.--profile-actions-top]="headerHeight() + 'px'"
-          data-testid="profile-column"
-        >
+        <div class="flex flex-col gap-3" data-testid="profile-column">
           <app-customer-profile-header></app-customer-profile-header>
-          <app-customer-profile-actions></app-customer-profile-actions>
 
-          <div class="grid grid-cols-1 gap-3 md:gap-4 lg:grid-cols-12">
-            <aside
-              class="order-2 flex flex-col gap-3 lg:order-1 lg:col-span-3"
-              [class.hidden]="isDesktop() && sideCollapsed()"
-              aria-label="Datos del cliente"
-              data-testid="profile-side"
-            >
-              <app-customer-profile-sidebar
-                [collapsedByDefault]="!isDesktop()"
-              ></app-customer-profile-sidebar>
-            </aside>
-
+          <div class="grid grid-cols-1 items-start gap-3 lg:grid-cols-12">
             <section
-              class="order-1 flex min-w-0 flex-col gap-3 md:gap-4 lg:order-2"
-              [class.lg:col-span-6]="!sideCollapsed()"
-              [class.lg:col-span-9]="sideCollapsed()"
+              class="flex min-w-0 flex-col gap-3 lg:col-span-8"
               [attr.aria-label]="centerLabel()"
               data-testid="profile-center"
             >
@@ -151,14 +131,23 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
               }
             </section>
 
+            <!--
+              One panel, not a stack of cards: its sections draw a top hairline
+              each; the -mt-px wrapper tucks the first one under the panel border.
+            -->
             <aside
-              class="order-3 flex flex-col gap-3 md:gap-4 lg:col-span-3"
-              aria-label="Resumen del cliente"
-              data-testid="profile-summary"
+              class="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface lg:col-span-4"
+              aria-label="Datos del cliente"
+              data-testid="profile-side"
             >
-              <app-customer-profile-summary
-                [collapsedByDefault]="!isDesktop()"
-              ></app-customer-profile-summary>
+              <div class="-mt-px">
+                <app-customer-profile-sidebar
+                  [collapsedByDefault]="!isDesktop()"
+                ></app-customer-profile-sidebar>
+                <app-customer-profile-summary
+                  [collapsedByDefault]="!isDesktop()"
+                ></app-customer-profile-summary>
+              </div>
             </aside>
           </div>
         </div>
@@ -175,16 +164,21 @@ export class CustomerDetailsComponent {
 
   readonly customerId = signal<number | null>(null);
   readonly activeTab = signal<CustomerProfileTab>('seguimiento');
-  /** Desktop only: the data column folds so the follow-up gets the room. */
-  readonly sideCollapsed = signal(false);
-  /** Follows the viewport: the fold only applies on desktop. */
+  /** Follows the viewport: on a phone the data sections start folded. */
   readonly isDesktop = signal(true);
-  /**
-   * Height of the sticky header (it wraps on a phone and carries the tabs):
-   * the quick actions stick right below it (r5 H2).
-   */
-  readonly headerHeight = signal(0);
+  /** Whether the profile header (with the name) is on screen. */
+  readonly identityInView = signal(true);
   private readonly stickyHeader = viewChild(StickyHeaderComponent, { read: ElementRef });
+  private readonly profileHeader = viewChild(CustomerProfileHeaderComponent, { read: ElementRef });
+
+  /**
+   * «Cliente» while the header shows the name; the name once the header
+   * scrolls under the bar, so the person always knows whose record it is
+   * without the name being printed twice on screen (QUI-1250 S6).
+   */
+  readonly barTitle = computed(() =>
+    this.identityInView() || !this.store.customer() ? 'Cliente' : this.store.displayName(),
+  );
 
   private readonly can = (permission: string) =>
     this.authFacade.isOwner() || this.authFacade.hasPermission(permission);
@@ -218,11 +212,6 @@ export class CustomerDetailsComponent {
     () => this.profileTabs.find((tab) => tab.id === this.activeTab())?.label ?? 'Seguimiento',
   );
 
-  protected readonly stateBadge = computed(() => {
-    const state = this.store.customer()?.state;
-    return state === 'active' ? 'Activo' : state === 'inactive' ? 'Inactivo' : '';
-  });
-
   // Deep-link to the member profile (Membership Suite). Only shown for
   // `gym`-industry stores; the destination page is also gated by the
   // store:memberships:read permission and the memberships panel_ui
@@ -240,23 +229,11 @@ export class CustomerDetailsComponent {
       : [],
   );
 
-  readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
-    ...(this.isDesktop() && this.customerId() != null
-      ? [
-          {
-            id: 'toggle-side',
-            label: this.sideCollapsed() ? 'Mostrar datos' : 'Ocultar datos',
-            icon: this.sideCollapsed() ? 'panel-left-open' : 'panel-left-close',
-            variant: 'ghost' as const,
-          },
-        ]
-      : []),
-    ...this.gymProfileActions(),
-  ]);
+  readonly headerActions = computed<StickyHeaderActionButton[]>(() => this.gymProfileActions());
 
   constructor() {
     this.watchViewport();
-    afterNextRender(() => this.watchHeaderHeight());
+    this.watchIdentity();
     this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
       this.activeTab.set(this.resolveTab(params.get('tab')));
     });
@@ -279,14 +256,26 @@ export class CustomerDetailsComponent {
     this.destroyRef.onDestroy(() => query.removeEventListener('change', onChange));
   }
 
-  private watchHeaderHeight(): void {
-    const element = this.stickyHeader()?.nativeElement as HTMLElement | undefined;
-    if (!element) return;
-    this.headerHeight.set(element.offsetHeight);
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => this.headerHeight.set(element.offsetHeight));
-    observer.observe(element);
-    this.destroyRef.onDestroy(() => observer.disconnect());
+  /**
+   * Watches the profile header against the viewport minus the sticky bar: it
+   * counts as out of view once it has fully scrolled under the bar. Without
+   * IntersectionObserver (tests, old browsers) the title stays «Cliente».
+   */
+  private watchIdentity(): void {
+    effect((onCleanup) => {
+      const element = this.profileHeader()?.nativeElement as HTMLElement | undefined;
+      if (!element || typeof IntersectionObserver === 'undefined') {
+        this.identityInView.set(true);
+        return;
+      }
+      const barHeight = (this.stickyHeader()?.nativeElement as HTMLElement | undefined)?.offsetHeight ?? 0;
+      const observer = new IntersectionObserver(
+        ([entry]) => this.identityInView.set(entry?.isIntersecting ?? true),
+        { rootMargin: `-${barHeight}px 0px 0px 0px`, threshold: 0 },
+      );
+      observer.observe(element);
+      onCleanup(() => observer.disconnect());
+    });
   }
 
   /** Unknown or legacy values (`crm`, `ubicaciones`, `info`) open Seguimiento. */
@@ -309,10 +298,6 @@ export class CustomerDetailsComponent {
   }
 
   onHeaderAction(actionId: string): void {
-    if (actionId === 'toggle-side') {
-      this.sideCollapsed.update((collapsed) => !collapsed);
-      return;
-    }
     if (actionId === 'gym-profile' && this.customerId() != null) {
       this.router.navigate(['/admin/memberships/members/profile', this.customerId()]);
     }

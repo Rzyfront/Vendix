@@ -1,7 +1,6 @@
-import { Component, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
+import { Component, computed, effect, inject, output, signal, untracked, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import {
-  ButtonComponent,
   DropdownComponent,
   IconComponent,
   ToastService,
@@ -25,21 +24,34 @@ import { openCustomerConversation } from './open-customer-conversation';
 const MENU_ITEM =
   'flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50';
 
+/** Contact chip (phone, email, WhatsApp): 32 px pill, same family as the CRM tag chips. */
+const CONTACT_CHIP =
+  'inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-sm text-text-primary hover:border-primary/25 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20';
+
+/** «Agregar teléfono / correo»: dashed pill, like «+ Etiqueta». */
+const ADD_CHIP =
+  'inline-flex h-8 shrink-0 items-center gap-1 rounded-full border border-dashed border-border px-3 text-xs font-semibold text-text-secondary hover:bg-primary/5 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20';
+
+/** Quick action chip (Nota, Tarea, Registro de actividad): compact, never a big button row. */
+const ACTION_CHIP =
+  'inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-xs font-semibold text-text-secondary hover:border-primary/25 hover:bg-primary/5 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20';
+
 /**
- * Quick actions of the customer profile (QUI-1219 S2): note, email, WhatsApp,
- * task, call or activity and «Más» (order, quotation, booking, payment link).
- * It owns the modals each action opens; everything it does lands in the
- * timeline through the `CustomerProfileStore`.
+ * Contact chips and quick actions of the customer profile (QUI-1219 S2,
+ * QUI-1250 S2/S3). Lives INSIDE the profile header: its host has no box, so
+ * the contact row and the actions row are items of the header layout, which
+ * orders them (phone: identity → contact → indicators → actions; desktop:
+ * contact and actions share one line). The email and WhatsApp chips ARE the
+ * «Correo» and «WhatsApp» actions (one element each, never twice). It owns
+ * the modals each action opens; everything it does lands in the timeline
+ * through the `CustomerProfileStore`. «Agregar teléfono / correo» asks the
+ * header to open «Editar» (`editRequested`).
  */
 @Component({
   selector: 'app-customer-profile-actions',
   standalone: true,
-  // No box of its own: the toolbar sticks along the whole profile (its
-  // containing block is the page column) while the modals stay outside the
-  // sticky layer, so the header never paints over them (r5 H2).
   host: { class: 'contents' },
   imports: [
-    ButtonComponent,
     DropdownComponent,
     IconComponent,
     PaymentLinkModalComponent,
@@ -49,72 +61,112 @@ const MENU_ITEM =
     CustomerProfileWhatsappModalComponent,
   ],
   template: `
+    <!-- Contact: what exists is a clickable chip; what is missing, a short «Agregar». -->
+    <div
+      class="order-2 flex min-w-0 basis-full flex-wrap items-center gap-1.5 lg:flex-1 lg:basis-0"
+      role="group"
+      aria-label="Contacto del cliente"
+      data-testid="contact-chips"
+    >
+      @if (phone(); as phone) {
+        <a
+          [href]="'tel:' + phoneHref()"
+          [class]="contactChip"
+          [attr.title]="'Llamar al ' + phone"
+          data-testid="contact-phone"
+        >
+          <app-icon name="phone" [size]="14" class="shrink-0 text-primary"></app-icon>
+          <span class="whitespace-nowrap">{{ phone }}</span>
+        </a>
+      } @else if (store.canUpdate()) {
+        <button type="button" [class]="addChip" data-testid="add-phone" (click)="editRequested.emit()">
+          <app-icon name="plus" [size]="12"></app-icon>
+          Agregar teléfono
+        </button>
+      }
+
+      @if (email(); as email) {
+        @if (store.canMessage()) {
+          <button
+            type="button"
+            [class]="contactChip"
+            [attr.title]="'Escribir un correo a ' + email"
+            data-testid="action-email"
+            (click)="emailOpen.set(true)"
+          >
+            <app-icon name="mail" [size]="14" class="shrink-0 text-primary"></app-icon>
+            <span class="truncate">{{ email }}</span>
+          </button>
+        } @else {
+          <a
+            [href]="'mailto:' + email"
+            [class]="contactChip"
+            [attr.title]="'Escribir un correo a ' + email"
+            data-testid="contact-email"
+          >
+            <app-icon name="mail" [size]="14" class="shrink-0 text-primary"></app-icon>
+            <span class="truncate">{{ email }}</span>
+          </a>
+        }
+      } @else if (store.canUpdate()) {
+        <button type="button" [class]="addChip" data-testid="add-email" (click)="editRequested.emit()">
+          <app-icon name="plus" [size]="12"></app-icon>
+          Agregar correo
+        </button>
+      }
+
+      @if (phone() && store.canMessage()) {
+        <button
+          type="button"
+          [class]="contactChip"
+          title="Escribir por WhatsApp desde la Bandeja"
+          data-testid="action-whatsapp"
+          (click)="whatsappOpen.set(true)"
+        >
+          <app-icon name="message-circle" [size]="14" class="shrink-0 text-primary"></app-icon>
+          WhatsApp
+        </button>
+      }
+    </div>
+
     <!--
       «Más» sits outside the scrolling row: an overflow-x container also clips
       vertically, and the dropdown panel is absolute (no overlay), so inside
       the row its options were cut off (r2 H1).
     -->
-    <!--
-      «Siempre visible» (r5 H2): sticks right under the sticky header, whose
-      height the profile publishes as --profile-actions-top.
-    -->
     <div
-      class="sticky top-[var(--profile-actions-top,0px)] z-10 flex items-center gap-2 bg-background py-1"
+      class="order-4 flex min-w-0 basis-full items-center gap-1.5 lg:order-2 lg:basis-auto"
       role="toolbar"
       aria-label="Acciones rápidas"
       data-testid="actions-toolbar"
     >
       <div
-        class="-mx-1 flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1"
+        class="-mx-1 flex min-w-0 flex-1 flex-nowrap items-center gap-1.5 overflow-x-auto px-1 py-0.5"
         data-testid="actions-scroll"
       >
         @if (store.canUpdate()) {
-          <app-button variant="outline" size="sm" data-testid="action-note" (clicked)="openNote('note')">
-            <app-icon slot="icon" name="sticky-note" [size]="16"></app-icon>
+          <button type="button" [class]="actionChip" data-testid="action-note" (click)="openNote('note')">
+            <app-icon name="sticky-note" [size]="14"></app-icon>
             Nota
-          </app-button>
-        }
-        @if (store.canMessage()) {
-          <app-button
-            variant="outline"
-            size="sm"
-            data-testid="action-email"
-            [disabled]="!hasEmail()"
-            [attr.title]="hasEmail() ? null : 'El cliente no tiene correo registrado'"
-            (clicked)="emailOpen.set(true)"
-          >
-            <app-icon slot="icon" name="mail" [size]="16"></app-icon>
-            Correo
-          </app-button>
-          <app-button
-            variant="outline"
-            size="sm"
-            data-testid="action-whatsapp"
-            [disabled]="!hasPhone()"
-            [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
-            (clicked)="whatsappOpen.set(true)"
-          >
-            <app-icon slot="icon" name="message-circle" [size]="16"></app-icon>
-            WhatsApp
-          </app-button>
+          </button>
         }
         @if (store.canManageTasks()) {
-          <app-button variant="outline" size="sm" data-testid="action-task" (clicked)="taskOpen.set(true)">
-            <app-icon slot="icon" name="check-square" [size]="16"></app-icon>
+          <button type="button" [class]="actionChip" data-testid="action-task" (click)="taskOpen.set(true)">
+            <app-icon name="check-square" [size]="14"></app-icon>
             Tarea
-          </app-button>
+          </button>
         }
         @if (store.canUpdate()) {
-          <app-button variant="outline" size="sm" data-testid="action-activity" (clicked)="openNote('activity')">
-            <app-icon slot="icon" name="phone" [size]="16"></app-icon>
-            Llamada o actividad
-          </app-button>
+          <button type="button" [class]="actionChip" data-testid="action-activity" (click)="openNote('activity')">
+            <app-icon name="notebook-pen" [size]="14"></app-icon>
+            Registro de actividad
+          </button>
         }
       </div>
       @if (hasMoreActions()) {
-        <app-dropdown align="right" class="shrink-0 pb-1" data-testid="action-more">
-          <span dropdown-trigger class="inline-flex items-center gap-2">
-            <app-icon name="more-horizontal" [size]="16"></app-icon>
+        <app-dropdown align="right" size="sm" class="shrink-0" data-testid="action-more">
+          <span dropdown-trigger class="inline-flex items-center gap-1.5">
+            <app-icon name="more-horizontal" [size]="14"></app-icon>
             Más
           </span>
           @if (store.canUsePos()) {
@@ -154,25 +206,32 @@ const MENU_ITEM =
       }
     </div>
 
-    <app-customer-profile-note-modal [(isOpen)]="noteOpen" [mode]="noteMode()"></app-customer-profile-note-modal>
-    @if (store.canMessage()) {
-      <app-customer-profile-email-modal [(isOpen)]="emailOpen"></app-customer-profile-email-modal>
-      <app-customer-profile-whatsapp-modal [(isOpen)]="whatsappOpen"></app-customer-profile-whatsapp-modal>
-      @if (linkConversation(); as conversation) {
-        <app-crm-payment-link-modal
-          [(isOpen)]="linkOpen"
-          [conversation]="conversation"
-          (sent)="store.afterInteraction()"
-        ></app-crm-payment-link-modal>
+    <!--
+      Out of the flex flow (absolute, no size): empty modal hosts used to be
+      flex items and each added a gap, the empty band under the actions (F6).
+      The modals themselves are fixed overlays.
+    -->
+    <div class="absolute" data-testid="profile-modals">
+      <app-customer-profile-note-modal [(isOpen)]="noteOpen" [mode]="noteMode()"></app-customer-profile-note-modal>
+      @if (store.canMessage()) {
+        <app-customer-profile-email-modal [(isOpen)]="emailOpen"></app-customer-profile-email-modal>
+        <app-customer-profile-whatsapp-modal [(isOpen)]="whatsappOpen"></app-customer-profile-whatsapp-modal>
+        @if (linkConversation(); as conversation) {
+          <app-crm-payment-link-modal
+            [(isOpen)]="linkOpen"
+            [conversation]="conversation"
+            (sent)="store.afterInteraction()"
+          ></app-crm-payment-link-modal>
+        }
       }
-    }
-    @if (store.canManageTasks()) {
-      <app-crm-task-form-modal
-        [(isOpen)]="taskOpen"
-        [fixedCustomer]="store.formCustomer()"
-        (saved)="store.afterTaskSaved()"
-      ></app-crm-task-form-modal>
-    }
+      @if (store.canManageTasks()) {
+        <app-crm-task-form-modal
+          [(isOpen)]="taskOpen"
+          [fixedCustomer]="store.formCustomer()"
+          (saved)="store.afterTaskSaved()"
+        ></app-crm-task-form-modal>
+      }
+    </div>
   `,
 })
 export class CustomerProfileActionsComponent {
@@ -185,6 +244,12 @@ export class CustomerProfileActionsComponent {
   private readonly dropdown = viewChild(DropdownComponent);
 
   protected readonly menuItem = MENU_ITEM;
+  protected readonly contactChip = CONTACT_CHIP;
+  protected readonly addChip = ADD_CHIP;
+  protected readonly actionChip = ACTION_CHIP;
+
+  /** «Agregar teléfono / correo»: the header opens «Editar» (customer form). */
+  readonly editRequested = output<void>();
 
   protected readonly noteOpen = signal(false);
   protected readonly noteMode = signal<'note' | 'activity'>('note');
@@ -195,8 +260,11 @@ export class CustomerProfileActionsComponent {
   protected readonly linkConversation = signal<CrmConversation | null>(null);
   protected readonly openingLink = signal(false);
 
-  protected readonly hasEmail = computed(() => !!this.store.customer()?.email);
-  protected readonly hasPhone = computed(() => !!this.store.customer()?.phone);
+  protected readonly phone = computed(() => this.store.customer()?.phone?.trim() || '');
+  protected readonly email = computed(() => this.store.customer()?.email?.trim() || '');
+  protected readonly hasPhone = computed(() => !!this.phone());
+  /** `tel:` keeps only digits and the leading plus (spaces and dashes break some dialers). */
+  protected readonly phoneHref = computed(() => this.phone().replace(/[^\d+]/g, ''));
   /** «Más» only shows when the person can use at least one of its options. */
   protected readonly hasMoreActions = computed(
     () => this.store.canUsePos() || this.store.canQuote() || this.store.canMessage(),

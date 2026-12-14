@@ -44,16 +44,26 @@ export interface TaskCompleter {
   complete(task: CrmTask): Promise<CrmTask | null>;
 }
 
-/** Indicators of the profile header (QUI-1219 S1), in one line. */
+/** Indicators of the profile header strip (QUI-1219 S1, QUI-1250 S4). */
 export interface CustomerProfileIndicators {
   total_spend: number;
   last_order_date: string | null;
   last_order_total: number | null;
   total_orders: number;
+  /**
+   * Total spend / orders. Both come from the same aggregate of `findOne`
+   * (count and sum of the same valid orders), so the average is exact.
+   * Null without orders.
+   */
+  average_ticket: number | null;
   /** Null when the user can't read Cartera (`store:accounts_receivable:read`). */
   pending_balance: number | null;
   /** `undefined` while the CRM profile is unknown (loading or failed). */
   next_booking: CustomerCrmProfile['next_booking'] | undefined;
+  /** When the customer was created in the store; null when unknown. */
+  customer_since: string | null;
+  /** Last contact registered by the CRM; null when never or unknown. */
+  last_contact_at: string | null;
 }
 
 /**
@@ -202,14 +212,19 @@ export class CustomerProfileStore {
     const customer = this.customer();
     if (!customer) return null;
     const profile = this.profile();
+    const totalSpend = Number(customer.total_spend ?? 0);
+    const totalOrders = Number(customer.total_orders ?? 0);
     return {
-      total_spend: Number(customer.total_spend ?? 0),
+      total_spend: totalSpend,
       last_order_date: customer.last_order_date ?? null,
       last_order_total:
         customer.last_order_date && customer.last_order_total != null
           ? Number(customer.last_order_total)
           : null,
-      total_orders: Number(customer.total_orders ?? 0),
+      total_orders: totalOrders,
+      average_ticket: totalOrders > 0 ? totalSpend / totalOrders : null,
+      customer_since: customer.created_at ?? null,
+      last_contact_at: profile?.last_contact_at ?? null,
       // The API omits the balance (null) without Cartera permission; without
       // a profile (loading or failed) it is unknown, never «$0» (r2 H10).
       pending_balance: profile?.pending_balance == null ? null : Number(profile.pending_balance),
