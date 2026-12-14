@@ -40,6 +40,27 @@ interface InvoiceDataRequestCustomerData {
   document_number?: string | null;
   email?: string | null;
   phone?: string | null;
+  /** Razón social; solo se guarda con NIT (QUI-1227). */
+  legal_name?: string | null;
+}
+
+/**
+ * QUI-1227: the guest gave their invoice data at checkout («Agregar datos de
+ * facturación»): document type and number. Then the order is invoiced to that
+ * data instead of Consumidor Final.
+ */
+export function hasCheckoutInvoiceData(
+  data?: InvoiceDataRequestCustomerData | null,
+): boolean {
+  return !!data?.document_type?.trim() && !!data?.document_number?.trim();
+}
+
+/** Razón social only for a NIT: a CC/CE/PP/TI holder is a natural person. */
+export function legalNameForDocument(
+  data?: InvoiceDataRequestCustomerData | null,
+): string | null {
+  if (data?.document_type?.trim().toUpperCase() !== 'NIT') return null;
+  return data.legal_name?.trim().slice(0, 255) || null;
 }
 
 /**
@@ -96,8 +117,19 @@ export class InvoiceDataRequestsService {
     orderId: number,
     invoiceId?: number,
     customerData?: InvoiceDataRequestCustomerData | null,
+    /**
+     * QUI-1227: the buyer already sent their invoice data at checkout. The
+     * request is born `completed` (data received; the order's invoice is
+     * built from it, see `buildDeclaredAcquirer`), so the «Datos de factura»
+     * link does not ask again and nothing reprocesses or credits the invoice.
+     */
+    options: { buyer_sent_data?: boolean } = {},
   ) {
     const token = uuidv4();
+    const buyer_sent =
+      options.buyer_sent_data === true && hasCheckoutInvoiceData(customerData);
+    const legal_name = buyer_sent ? legalNameForDocument(customerData) : null;
+    const now = new Date();
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + 30); // 30-day expiry
 
@@ -113,7 +145,9 @@ export class InvoiceDataRequestsService {
         document_number: customerData?.document_number || null,
         email: normalizeEmail(customerData?.email ?? '') || null,
         phone: customerData?.phone || null,
-        status: 'pending',
+        ...(legal_name ? { legal_name } : {}),
+        status: buyer_sent ? 'completed' : 'pending',
+        ...(buyer_sent ? { submitted_at: now, processed_at: now } : {}),
         expires_at: expiresAt,
       },
     });
@@ -123,7 +157,7 @@ export class InvoiceDataRequestsService {
       request_id: request.id,
       order_id: orderId,
       token,
-      status: 'pending',
+      status: request.status,
     } as InvoiceDataRequestEvent);
 
     // F3 (roku-shop-checkout-tarifa-detalle-orden) — el token es la

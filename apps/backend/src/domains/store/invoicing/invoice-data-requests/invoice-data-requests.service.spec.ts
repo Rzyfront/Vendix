@@ -158,6 +158,81 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
       ([args]: any[]) => args.data?.status === 'completed',
     );
 
+  describe('createRequest — QUI-1227 datos de facturación del checkout', () => {
+    const withCreate = () => {
+      const create = jest
+        .fn()
+        .mockImplementation(({ data }) => Promise.resolve({ id: 9, ...data }));
+      return { create, ...createService({ invoice_data_requests: { create } }) };
+    };
+    const nit = {
+      first_name: 'Ana',
+      phone: '3001234567',
+      email: 'compras@acme.co',
+      document_type: 'NIT',
+      document_number: '900123456',
+      legal_name: 'ACME SAS',
+    };
+
+    it('con documento, nace completada con la razón social (sin pedir datos otra vez)', async () => {
+      const { service, create, event_emitter } = withCreate();
+      await service.createRequest(STORE_ID, ORDER_ID, undefined, nit, { buyer_sent_data: true });
+
+      const data = create.mock.calls[0][0].data;
+      expect(data).toMatchObject({
+        status: 'completed',
+        legal_name: 'ACME SAS',
+        document_type: 'NIT',
+        document_number: '900123456',
+      });
+      expect(data.submitted_at).toBeInstanceOf(Date);
+      expect(data.processed_at).toBeInstanceOf(Date);
+      expect(event_emitter.emit).toHaveBeenCalledWith(
+        'invoice_data_request.created',
+        expect.objectContaining({ status: 'completed' }),
+      );
+      // Nunca dispara la conversión a nominativa (no hay factura que acreditar).
+      expect(event_emitter.emit).not.toHaveBeenCalledWith(
+        'invoice_data_request.submitted',
+        expect.anything(),
+      );
+    });
+
+    it('la razón social solo se guarda con NIT', async () => {
+      const { service, create } = withCreate();
+      await service.createRequest(
+        STORE_ID,
+        ORDER_ID,
+        undefined,
+        { ...nit, document_type: 'CC', last_name: 'Gil' },
+        { buyer_sent_data: true },
+      );
+      const data = create.mock.calls[0][0].data;
+      expect(data.status).toBe('completed');
+      expect(data).not.toHaveProperty('legal_name');
+    });
+
+    it('sin documento sigue pendiente (Consumidor final, enlace «Datos de factura»)', async () => {
+      const { service, create } = withCreate();
+      await service.createRequest(
+        STORE_ID,
+        ORDER_ID,
+        undefined,
+        { first_name: 'Ana', phone: '3001234567' },
+        { buyer_sent_data: true },
+      );
+      const data = create.mock.calls[0][0].data;
+      expect(data.status).toBe('pending');
+      expect(data).not.toHaveProperty('submitted_at');
+    });
+
+    it('sin la opción (POS) queda pendiente aunque traiga documento', async () => {
+      const { service, create } = withCreate();
+      await service.createRequest(STORE_ID, ORDER_ID, undefined, nit);
+      expect(create.mock.calls[0][0].data.status).toBe('pending');
+    });
+  });
+
   it('aborts silently when another worker already claimed the request (CAS count 0)', async () => {
     const { service, prisma, invoicing } = createService({
       invoice_data_requests: {

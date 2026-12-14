@@ -120,10 +120,9 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
 import { isFreeServiceOnlyOrder } from '../../../../../shared/utils/free-service.util';
 import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
-import {
-  GuestCheckoutData,
-  GuestCheckoutDataModalComponent,
-} from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
+import { GuestCheckoutData } from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
+import { GuestCheckoutFormComponent } from '../../components/guest-checkout-form/guest-checkout-form.component';
+import { cartTaxIncluded } from '../../utils/cart-tax.util';
 import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
 import {
   MARKETING_CONSENT_COPY,
@@ -184,7 +183,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     SelectorComponent,
     BookingSlotPickerComponent,
     FulfillmentSlotPickerComponent,
-    GuestCheckoutDataModalComponent,
+    GuestCheckoutFormComponent,
     ToggleComponent,
     PaymentInstructionsModalComponent,
     CustomerAddressPickerComponent,
@@ -865,15 +864,32 @@ export class CheckoutComponent implements OnInit {
   // originating product-card has already routed via the mesa chokepoint.
   private tableContext = inject(TableContextService);
   private booking_service = inject(EcommerceBookingService);
-  readonly guestDataModal = viewChild(GuestCheckoutDataModalComponent);
-  private guest_data_decision_made = false;
-  private guest_checkout_data: GuestCheckoutData | null = null;
   /**
-   * `true` when the guest-data modal was opened FROM the WhatsApp-fallback
-   * confirm (guest without prior data), so `onGuestDataCompleted` routes to
-   * `submitWhatsappFallbackOrder()` instead of the normal `placeOrder()`.
+   * QUI-1227 (decisión 12): los datos del comprador sin cuenta se piden en
+   * el paso 1 del checkout (`app-guest-checkout-form`), sin ventana. Se leen
+   * al avanzar del paso 1 y otra vez al confirmar.
    */
-  private whatsapp_fallback_pending_guest_data = false;
+  private static readonly GUEST_DATA_MISSING = 'Completa tus datos para continuar.';
+  readonly guestForm = viewChild(GuestCheckoutFormComponent);
+
+  /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
+  showTaxBreakdown(): boolean {
+    return (
+      this.tenant_facade.getCurrentDomainConfig()?.customConfig?.ecommerce
+        ?.checkout?.show_tax_breakdown === true
+    );
+  }
+
+  /**
+   * Impuestos ya incluidos en los productos del carrito (informativo). El
+   * cupón del checkout baja el total y, en la misma proporción, el impuesto.
+   */
+  readonly taxIncluded = computed(() =>
+    cartTaxIncluded(this.cart(), this.couponDiscount()),
+  );
+  private guest_checkout_data: GuestCheckoutData | null = null;
+  /** Último número del invitado copiado al teléfono de la entrega. */
+  private last_guest_phone = '';
 
   /**
    * Pending timer for an AUTOMATIC map-scroll request (owner decision
@@ -3436,6 +3452,9 @@ export class CheckoutComponent implements OnInit {
 
   // Override nextStep to load shipping if moving from Step 1
   async nextStep(): Promise<void> {
+    // QUI-1227: el invitado deja nombre y número en el paso 1 (sin ventana).
+    if (this.step() === 1 && !this.collectGuestData()) return;
+
     // Paso 1 delivery-first (solo carritos con físicos): primero el modo de
     // entrega; domicilio pide dirección y cotiza; recoger autocotiza el retiro.
     if (this.step() === 1 && !this.cartHasOnlyServices) {
@@ -4282,10 +4301,7 @@ export class CheckoutComponent implements OnInit {
       return;
     }
 
-    if (!this.is_authenticated() && !this.guest_data_decision_made) {
-      this.guestDataModal()?.open();
-      return;
-    }
+    if (!this.collectGuestData()) return;
 
     this.is_submitting.set(true);
     this.error_message.set('');
@@ -4453,12 +4469,6 @@ export class CheckoutComponent implements OnInit {
           const msg = extractApiErrorMessage(err);
           this.error_message.set(msg);
           this.toast.error(msg, 'Error al procesar el pedido');
-          // La decisión guest que llevó a un pedido fallido se deshace: al
-          // pulsar "Finalizar" de nuevo el modal vuelve a abrirse en vez de
-          // reintentar a ciegas contra el mismo 400 (auditoría D.3).
-          if (!this.is_authenticated()) {
-            this.guest_data_decision_made = false;
-          }
         },
       });
   }
@@ -4504,28 +4514,53 @@ export class CheckoutComponent implements OnInit {
     return payload;
   }
 
-  onGuestDataCompleted(data: GuestCheckoutData | null): void {
-    // `null` = el invitado canceló el modal: se aborta, sin reintentar solo.
-    // Al pulsar "Finalizar" de nuevo el modal vuelve a abrirse.
-    if (!data) {
-      this.whatsapp_fallback_pending_guest_data = false;
-      return;
+  /**
+   * QUI-1227: el invitado solo debe dar correo si de verdad agenda (el
+   * servidor lo exige con `bookings`, STATION_BOOKING_014). Tener un servicio
+   * reservable en el carrito sin elegir horario no basta.
+   */
+  guestRequiresEmail(): boolean {
+    return this.cartHasBookableServices && this.bookingSelections().size > 0;
+  }
+
+  /**
+   * QUI-1227: valida y guarda los datos del invitado del paso 1. Con sesión
+   * no hace nada. Si faltan datos vuelve al paso 1 y señala los campos, en
+   * vez de abrir una ventana. Devuelve si se puede seguir.
+   */
+  collectGuestData(): boolean {
+    if (this.is_authenticated()) return true;
+    const form = this.guestForm();
+    if (!form) return true;
+    if (!form.validate()) {
+      const message = CheckoutComponent.GUEST_DATA_MISSING;
+      if (this.step() !== 1) {
+        this.step.set(1);
+        this.toast.warning(message, 'Faltan datos');
+      }
+      this.error_message.set(message);
+      setTimeout(() => focusFirstInvalid(this.host, { scroll: true }));
+      return false;
     }
-    this.guest_checkout_data = data;
-    // El modal del invitado solo trae los permisos que el invitado cambió.
-    if (data.contact_consent !== undefined) {
-      this.contact_consent.set(data.contact_consent);
+    this.guest_checkout_data = form.value();
+    if (this.error_message() === CheckoutComponent.GUEST_DATA_MISSING) {
+      this.error_message.set('');
     }
-    if (data.smart_ads_consent !== undefined) {
-      this.smart_ads_consent.set(data.smart_ads_consent);
+    return true;
+  }
+
+  /**
+   * Prellena el teléfono de la entrega con el número del invitado mientras
+   * el comprador no haya escrito otro ahí (no se le pide dos veces).
+   */
+  onGuestPhoneChange(phone: string): void {
+    const control = this.address_form?.get('phone_number');
+    if (!control) return;
+    const current = String(control.value ?? '');
+    if (!current || current === this.last_guest_phone) {
+      control.setValue(phone);
     }
-    this.guest_data_decision_made = true;
-    if (this.whatsapp_fallback_pending_guest_data) {
-      this.whatsapp_fallback_pending_guest_data = false;
-      this.submitWhatsappFallbackOrder();
-      return;
-    }
-    this.placeOrder();
+    this.last_guest_phone = phone;
   }
 
   // ========== WHATSAPP LOCATION FALLBACK HANDLERS ===
@@ -4553,10 +4588,8 @@ export class CheckoutComponent implements OnInit {
       return;
     }
 
-    if (!this.is_authenticated() && !this.guest_data_decision_made) {
-      this.whatsapp_fallback_pending_guest_data = true;
+    if (!this.collectGuestData()) {
       this.show_whatsapp_fallback_modal.set(false);
-      this.guestDataModal()?.open();
       return;
     }
 
@@ -4656,9 +4689,6 @@ export class CheckoutComponent implements OnInit {
         this.whatsapp_fallback_submitting.set(false);
         const msg = extractApiErrorMessage(err);
         this.toast.error(msg, 'Error al procesar el pedido');
-        if (!this.is_authenticated()) {
-          this.guest_data_decision_made = false;
-        }
       },
     });
   }
@@ -4939,6 +4969,7 @@ export class CheckoutComponent implements OnInit {
       phone: data.phone,
       document_type: data.document_type,
       document_number: data.document_number,
+      legal_name: data.legal_name,
     };
   }
 

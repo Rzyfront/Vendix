@@ -249,6 +249,11 @@
     padding: 2rem;
 }
 
+// QUI-1227: datos del invitado encima del paso 1 (sin ventana).
+.checkout-guest {
+    margin-bottom: 1.5rem;
+}
+
 .checkout-section {
     h2 {
         font-size: var(--fs-lg);
@@ -1748,8 +1753,8 @@ app-address-map-picker {
     color: var(--color-text-secondary);
 }
 
-// Botonera fija abajo en móvil/tablet, como el footer del carrito
-// (app-cart-mobile-footer): Volver/Continuar siempre visibles sin bajar
+// Botonera fija abajo en móvil/tablet, como la barra del carrito
+// (app-cart-bar): Volver/Continuar siempre visibles sin bajar
 // hasta el resumen. Mismo breakpoint (1023px) y z-index (40).
 @media (max-width: 1023px) {
     .checkout-page {

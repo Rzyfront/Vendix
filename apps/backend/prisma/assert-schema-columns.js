@@ -541,6 +541,9 @@ const REQUIRED_COLUMNS = [
   'subscription_plans.is_api_plan',
   // Ticket B agenda híbrida (20270220090000): todo SELECT de products la nombra.
   'products.booking_slot_capacity',
+  // QUI-1227 (20270321120000): todo SELECT de invoice_data_requests la nombra
+  // (checkout sin cuenta, facturación y el enlace «Datos de factura»).
+  'invoice_data_requests.legal_name',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */

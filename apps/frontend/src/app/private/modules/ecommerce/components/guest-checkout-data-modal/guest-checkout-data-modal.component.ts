@@ -21,6 +21,8 @@ export interface GuestCheckoutData {
   phone?: string;
   document_type?: string;
   document_number?: string;
+  /** QUI-1227: razón social (solo desde «Agregar datos de facturación»). */
+  legal_name?: string;
   contact_consent?: boolean;
   smart_ads_consent?: boolean;
 }

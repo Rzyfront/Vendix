@@ -106,6 +106,12 @@ import {
 import { MenuAvailabilityCheckerService } from '../../store/menus/menu-availability-checker.service';
 import { assertCanChargeVat } from '@common/helpers/vat-responsibility.helper';
 import { CheckoutIdempotencyService } from './checkout-idempotency.service';
+import { normalizeNit } from '@common/utils/nit.util';
+import {
+  DOCUMENT_TYPE_INVALID_MESSAGE,
+  DOCUMENT_TYPE_RULES,
+  isValidDocumentType,
+} from '@common/constants/document-types';
 import { ShippingTaxService } from '../../store/shipping/services/shipping-tax.service';
 import { ShippingDistanceService } from '../../store/shipping/services/shipping-distance.service';
 import { isPlanSale, planLineName, type PlanVariantFields } from '../../store/reservations/service-plans/service-plan-pricing.util';
@@ -1327,6 +1333,7 @@ export class CheckoutService {
     phone?: string | null;
     document_type?: string | null;
     document_number?: string | null;
+    legal_name?: string | null;
   }) {
     if (!customer) return null;
 
@@ -1335,11 +1342,83 @@ export class CheckoutService {
       last_name: customer.last_name?.trim() || null,
       email: customer.email?.trim() || null,
       phone: customer.phone?.trim() || null,
-      document_type: customer.document_type?.trim() || null,
-      document_number: customer.document_number?.trim() || null,
+      // QUI-1227: `identification_type_enum` is uppercase.
+      document_type: customer.document_type?.trim().toUpperCase() || null,
+      document_number: CheckoutService.normalizeGuestDocumentNumber(
+        customer.document_type,
+        customer.document_number,
+      ),
+      legal_name: customer.legal_name?.trim() || null,
     };
 
     return Object.values(normalized).some(Boolean) ? normalized : null;
+  }
+
+  /**
+   * QUI-1227: the number a guest typed, as the customer and the invoice
+   * request store it — no spaces or dots, uppercase. A NIT written with its
+   * DV (`900.123.456-8`, the usual way in Colombia) keeps only the number when
+   * the DV is right, like `toGuestDocumentColumns`; with a wrong DV the guion
+   * stays so `assertGuestCustomerData` rejects it instead of guessing.
+   */
+  private static normalizeGuestDocumentNumber(
+    type: string | null | undefined,
+    raw: string | null | undefined,
+  ): string | null {
+    const cleaned = raw?.trim().toUpperCase().replace(/[\s.]/g, '') || null;
+    if (!cleaned || type?.trim().toUpperCase() !== 'NIT') return cleaned;
+    if (!cleaned.includes('-')) return cleaned;
+    const nit = normalizeNit(cleaned);
+    return nit.provided_dv !== null && !nit.dv_mismatch ? nit.number : cleaned;
+  }
+
+  /**
+   * QUI-1227 (decisión 12): a guest order or booking needs a name and a
+   * number; the storefront asks for both inside the checkout, this 400 is the
+   * defence for any other API client. When the buyer adds invoice data
+   * («Agregar datos de facturación») it must be enough for an invoice in their
+   * name — a document type of `identification_type_enum`, a number with the
+   * shape of that type (a NIT without its DV), a razón social for a NIT or a
+   * last name otherwise, and the email the invoice is sent to — so the sale
+   * never falls silently to Consumidor Final, never fails creating the
+   * customer, and never leaves an invoice the fiscal validator blocks.
+   */
+  static assertGuestCustomerData(
+    guest: {
+      first_name?: string | null;
+      last_name?: string | null;
+      phone?: string | null;
+      email?: string | null;
+      document_type?: string | null;
+      document_number?: string | null;
+      legal_name?: string | null;
+    } | null,
+    options: { phone_checked_by_booking?: boolean } = {},
+  ): void {
+    const fail = (message: string): never => {
+      throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_001, message);
+    };
+    if (!guest?.first_name) fail('El nombre es obligatorio para comprar sin registro');
+    if (!guest?.phone && !options.phone_checked_by_booking) fail('El número es obligatorio para comprar sin registro');
+    if (!guest?.document_number) return;
+    const type = guest.document_type?.toUpperCase();
+    if (!type) fail('Elige el tipo de documento para la factura a tu nombre');
+    if (!isValidDocumentType(type)) return fail(DOCUMENT_TYPE_INVALID_MESSAGE);
+    const number = guest.document_number.toUpperCase().replace(/[\s.]/g, '');
+    if (type === 'NIT' && number.includes('-')) {
+      fail('El dígito de verificación no corresponde a ese NIT: escríbelo sin el guion ni el último número');
+    }
+    const rule = DOCUMENT_TYPE_RULES[type];
+    if (!rule.regex.test(number)) {
+      fail(`El número de documento no es válido para ${rule.label}`);
+    }
+    if (type === 'NIT' && !guest.legal_name) {
+      fail('La razón social es obligatoria para facturar a un NIT');
+    }
+    if (type !== 'NIT' && !guest.last_name) {
+      fail('El apellido es obligatorio para la factura a tu nombre');
+    }
+    if (!guest.email) fail('Escribe el correo donde te llega la factura');
   }
 
   /**
@@ -1480,16 +1559,21 @@ export class CheckoutService {
       phone?: string | null;
       document_type?: string | null;
       document_number?: string | null;
+      legal_name?: string | null;
     } | null,
   ): Promise<{ invoice_data_token: string; invoice_id: number | null } | null> {
     const store_id = RequestContextService.getStoreId();
     if (!store_id) return null;
 
+    // QUI-1227: with «Agregar datos de facturación» the request is born as
+    // sent, BEFORE the invoice is built, so the invoice goes to that data
+    // from the start (never a Consumidor Final one to credit later).
     const request = await this.invoiceDataRequestsService.createRequest(
       store_id,
       orderId,
       undefined,
       guestCustomer,
+      { buyer_sent_data: true },
     );
     const invoice_id = await this.createInvoiceIfConfigured(orderId);
 
@@ -2091,15 +2175,12 @@ export class CheckoutService {
     const user_id = RequestContextService.getUserId();
     const is_guest = !user_id;
     const guest_customer = this.normalizeGuestCustomer(dto.guest_customer);
-
-    // La venta guest exige como mínimo el nombre (el resto es opcional). El
-    // storefront lo pide en el modal de datos; este 400 es la defensa en
-    // profundidad para clientes que llamen a la API directamente.
-    if (is_guest && !guest_customer?.first_name) {
-      throw new VendixHttpException(
-        ErrorCodes.ECOM_CHECKOUT_001,
-        'El nombre es obligatorio para comprar sin registro',
-      );
+    // A booking's missing phone keeps its own error (STATION_BOOKING_014,
+    // below), which also asks for the email.
+    if (is_guest) {
+      CheckoutService.assertGuestCustomerData(guest_customer, {
+        phone_checked_by_booking: !!dto.bookings?.length,
+      });
     }
 
     const store_id_ctx = RequestContextService.getStoreId();
@@ -2986,9 +3067,11 @@ export class CheckoutService {
     // What the visitor typed stays on the order and its bookings: a guest
     // checkout never rewrites the matched customer's profile.
     const guest_contact = is_guest ? toGuestContactColumns(guest_customer) : null;
-    // The typed document stays on the order only as contact data (bookings
-    // have no document). A guest order is always invoiced to Consumidor Final
-    // (`is_guest_checkout`), even when linked to an existing customer.
+    // The typed document also stays on the order as contact data (bookings
+    // have no document). A guest order is invoiced to Consumidor Final
+    // (`is_guest_checkout`), even when linked to an existing customer, unless
+    // the buyer added invoice data: then `createGuestOrderArtifacts` records
+    // it as sent and the invoice goes to that data (QUI-1227).
     const guest_document = is_guest ? toGuestDocumentColumns(guest_customer) : null;
     // Every scheduled booking (station or not) reserves before order/payment
     // creation: a scheduled sale cannot exist without its slot, so any
@@ -3599,6 +3682,7 @@ export class CheckoutService {
     const user_id = RequestContextService.getUserId();
     const is_guest = !user_id;
     const guest_customer = this.normalizeGuestCustomer(dto.guest_customer);
+    if (is_guest) CheckoutService.assertGuestCustomerData(guest_customer);
 
     const wa_store_id_ctx = RequestContextService.getStoreId();
     let resolved_customer_id: number | null = user_id ?? null;
