@@ -139,9 +139,12 @@ export interface NormalizedColumn {
    * Numeric columns of a `sheetjs` source whose written figures are all in
    * the en-US form SheetJS renders and at least one can only be en-US
    * («1,234.56», «0.125», «1.5»): `.` is the decimal separator, and those figures reach `parseMoneyCell` as numbers, like a
-   * native value. Unset: the text goes to `parseMoneyCell` as written.
+   * native value. `,`: a source-system profile declared it as the decimal
+   * separator (D19); figures in the «4.500,50» / «320,125» form are read with
+   * it (`.` as thousands) and reach `parseMoneyCell` as numbers.
+   * Unset: the text goes to `parseMoneyCell` as written.
    */
-  decimal_separator?: '.';
+  decimal_separator?: '.' | ',';
   /** `money` columns: ISO currency when the header or the values say it. */
   currency?: string;
   /** `quantity` columns: dominant unit («kg», «und», «lt»…). */

@@ -313,7 +313,7 @@ export interface ColumnSemantics {
   date_ambiguous?: boolean;
   decimal_ambiguous?: boolean;
   percent_scale_mixed?: boolean;
-  decimal_separator?: '.';
+  decimal_separator?: '.' | ',';
   currency?: string;
   unit?: string;
   embedded_unit?: true;
@@ -436,8 +436,10 @@ export function inferColumnSemantics(
     // SheetJS rendered the figures in en-US whatever the system writes.
     semantics.decimal_separator = '.';
   } else if (declared?.decimal_separator) {
-    // The system's separator is known: never ambiguous, never asked.
-    if (declared.decimal_separator === '.') semantics.decimal_separator = '.';
+    // The system's separator is known: the cell reader applies it (`,` as
+    // decimal, `.` as thousands, or the strict en-US form), so the column is
+    // never ambiguous and never asked.
+    semantics.decimal_separator = declared.decimal_separator;
   } else if (evidence === 'ambiguous' || isDecimalAmbiguous(written)) {
     semantics.decimal_ambiguous = true;
   }

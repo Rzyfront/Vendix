@@ -671,6 +671,27 @@ describe('tipo semántico por columna al normalizador (column_semantics de u1-05
     expect(rendered.rows.map((r) => r.cells[0].value)).toEqual(['2024-03-15', '2023-11-28']);
   });
 
+  it('coma decimal declarada: «320,125», «0,125» y «1234,567» se leen con la coma como decimal, nunca como miles', () => {
+    const rows = [
+      ['Costo', 'Cantidad'],
+      ['4.500,50', '0,125'],
+      ['320,125', '12,5'],
+      ['1234,567', '5.000'],
+    ];
+    const column_semantics = {
+      [headerKey('Costo')]: { semantic: 'money' as const, decimal_separator: ',' as const },
+      [headerKey('Cantidad')]: { semantic: 'number' as const, decimal_separator: ',' as const },
+    };
+    const [typed] = normalizer.normalize({ table_key: 's1', locator: 'Hoja1', rows, column_semantics });
+    expect(typed.columns[0].decimal_ambiguous).toBeUndefined();
+    expect(typed.rows.map((r) => [r.cells[0].value, r.cells[1].value])).toEqual([
+      [4500.5, 0.125],
+      [320.125, 12.5],
+      [1234.567, 5000],
+    ]);
+    expect(typed.rows.every((r) => r.cells.every((c) => !c.issue))).toBe(true);
+  });
+
   it('en las fixtures la inferencia propia del normalizador coincide con el tipo declarado (aviso de declaraciones erradas)', () => {
     // Without column_semantics: a declaration that disagrees with what the
     // normalizer infers on its own fixture shows up here.
