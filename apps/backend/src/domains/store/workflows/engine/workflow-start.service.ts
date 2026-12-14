@@ -92,6 +92,17 @@ function coerceMapped(type: WorkflowFieldType, raw: string): unknown {
  */
 type StartLimitMode = 'person' | 'outsider' | 'system' | 'exempt' | 'uncounted';
 
+/**
+ * Stage types that answer with the store's AI tokens (`ai_agent` is the
+ * «Responder con IA» node of QUI-1215 etapa B).
+ */
+const AI_STAGE_TYPES: ReadonlySet<string> = new Set(['ai', 'ai_agent']);
+
+/** QUI-1215: the flow has a stage that runs on the store's AI tokens. */
+export function hasAiStage(definition: WorkflowDefinitionV1): boolean {
+  return (definition.stages ?? []).some((stage) => AI_STAGE_TYPES.has(String(stage.type)));
+}
+
 /** `start` inside the engine transaction. */
 @Injectable()
 export class WorkflowStartService {
@@ -506,7 +517,11 @@ export class WorkflowStartService {
           ? { conversation_id: Number(input.eventContext.conversation_id) }
           : {}),
       },
-      ...(input.event === 'whatsapp.message_received' ? { limit: 'uncounted' as const } : {}),
+      // P2 A: the AI turn spends store tokens, not flow requests. A WhatsApp
+      // flow without AI keeps counting like any other system start (review r1 H1).
+      ...(input.event === 'whatsapp.message_received' && hasAiStage(definition)
+        ? { limit: 'uncounted' as const }
+        : {}),
     });
   }
 
