@@ -338,6 +338,10 @@ describe('imports contracts v2 · máquina de estados (§13.2)', () => {
     ['applying → partial with nothing applied', at('applying'), at('partial'), {}, 'nothing_applied'],
     ['completed → reverted without replaced', at('completed'), at('reverted'), { completed_at: DONE }, 'replace_reason_required'],
     ['partial → completed without close reason', at('partial'), at('completed'), { completed_at: DONE }, 'close_reason_required'],
+    ['ready → completed handed off to an assistant (u3-16)', at('ready'), at('completed'), { close_reason: 'handed_off' }, true],
+    ['ready → completed without close reason', at('ready'), at('completed'), {}, 'close_reason_required'],
+    ['ready → completed closed by the person (only handed_off)', at('ready'), at('completed'), { close_reason: 'user_closed' }, 'close_reason_required'],
+    ['partial → completed handed off (only ready hands off)', at('partial'), at('completed'), { completed_at: DONE, close_reason: 'handed_off' }, 'close_reason_required'],
     ['uploaded → failed without failure_code', at('uploaded'), at('failed'), {}, 'failure_code_required'],
     ['applying → failed with pages applied', at('applying'), at('failed'), { pages_done: 2, failure_code: 'apply_nothing_applied' }, 'pages_already_applied'],
     ['needs_input without reason', at('needs_input'), at('ready'), {}, 'unknown_position'],
@@ -353,6 +357,10 @@ describe('imports contracts v2 · máquina de estados (§13.2)', () => {
     expect(checkImportRunTransition(at('applying'), at('partial'), ctx({ pages_done: 2 }))).toEqual({ ok: true, sets_completion: true });
     expect(checkImportRunTransition(at('applying'), at('completed'), ctx({ pages_done: 2 }))).toEqual({ ok: true, sets_completion: true });
     expect(checkImportRunTransition(at('applying'), at('partial'), ctx({ pages_done: 5, completed_at: DONE }))).toEqual({ ok: true, sets_completion: false });
+  });
+
+  it('a hand-off to an assistant fixes the completion (import.run.finished, D5) with 0 pages', () => {
+    expect(checkImportRunTransition(at('ready'), at('completed'), ctx({ close_reason: 'handed_off' }))).toEqual({ ok: true, sets_completion: true });
   });
 
   it('queued with pages applied and no completed_at fixes the completion on partial', () => {
@@ -423,7 +431,8 @@ describe('imports contracts v2 · máquina de estados (§13.2)', () => {
     'needs_input:ai_unavailable': ['ready', 'needs_input:decisions', 'cancelled', 'expired'],
     'needs_input:subscription_state': ['ready', 'needs_input:decisions', 'analyzing', 'cancelled', 'expired'],
     'needs_input:approval': ['queued', 'partial', 'cancelled', 'expired'],
-    ready: ['queued', 'analyzing', 'needs_input:decisions', 'cancelled', 'expired'],
+    // `completed`: document lines handed to an assistant (u3-16, `handed_off`).
+    ready: ['queued', 'analyzing', 'needs_input:decisions', 'cancelled', 'expired', 'completed'],
     queued: ['applying', 'ready', 'cancelled', 'partial'],
     applying: ['completed', 'partial', 'failed', 'ready', 'cancelled', 'needs_input:approval'],
     partial: ['queued', 'reverting', 'completed', 'partially_reverted', 'reverted'],
@@ -472,6 +481,7 @@ describe('imports contracts v2 · máquina de estados (§13.2)', () => {
           { completed_at: DONE, pages_done: 1 },
           { completed_at: DONE, pages_done: 1, revert_reason: 'replaced' },
           { completed_at: DONE, pages_done: 1, close_reason: 'auto_closed' },
+          { close_reason: 'handed_off' },
         ];
         const ok = candidates.some((c) => checkImportRunTransition(position(from), position(to), ctx(c)).ok);
         expect({ edge: `${from} → ${to}`, ok }).toEqual({ edge: `${from} → ${to}`, ok: true });

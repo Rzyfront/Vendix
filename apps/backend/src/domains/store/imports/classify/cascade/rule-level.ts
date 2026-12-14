@@ -27,7 +27,7 @@ import {
   headerSignature,
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
-import { IMPORT_TARGET_SPECIALIZES, type CascadeTargetSpec } from './target-catalog';
+import { IMPORT_TARGET_SIGNAL_FIELDS, IMPORT_TARGET_SPECIALIZES, type CascadeTargetSpec } from './target-catalog';
 import { IMPORT_IGNORE_COLUMN } from './target-labels';
 
 /** `source_system` of a table recognised as a Vendix template. */
@@ -51,6 +51,12 @@ export interface RuleCandidate {
   exact: Set<number>;
   /** Set when a specialized target explains nothing its general target does not. */
   dominated_by?: ImportTargetKey;
+  /**
+   * Set when the target needs a signal column ({@link IMPORT_TARGET_SIGNAL_FIELDS})
+   * the table lacks and the context does not name it: offered to K, never a
+   * winner, a tie or a template in R.
+   */
+  missing_signal?: true;
 }
 
 export type RuleOutcome =
@@ -156,9 +162,14 @@ function score(
   return { key: spec.key, score: scoreValue, coverage, required_ok, columns: mapped, exact };
 }
 
+/** A candidate R never picks alone: dominated or without its signal column. */
+function isDemoted(c: RuleCandidate): boolean {
+  return !!c.dominated_by || !!c.missing_signal;
+}
+
 /** A target R could decide alone: its required fields and half the columns. */
 function isStrongCandidate(c: RuleCandidate): boolean {
-  return !c.dominated_by && c.required_ok && c.coverage >= RULE_MIN_COVERAGE;
+  return !isDemoted(c) && c.required_ok && c.coverage >= RULE_MIN_COVERAGE;
 }
 
 /** Every column of the table equals a field label or key of the target. */
@@ -285,8 +296,14 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
       candidate.dominated_by = base.key;
     }
   }
-  // Dominated candidates go last: still offered to K, never a tie in R.
-  candidates.sort((a, b) => Number(!!a.dominated_by) - Number(!!b.dominated_by) || b.score - a.score);
+  for (const candidate of candidates) {
+    const signal = IMPORT_TARGET_SIGNAL_FIELDS[candidate.key];
+    if (!signal || options.contextHint === candidate.key) continue;
+    const mapped = new Set(candidate.columns.values());
+    if (!signal.some((field) => mapped.has(field))) candidate.missing_signal = true;
+  }
+  // Demoted candidates go last: still offered to K, never a tie in R.
+  candidates.sort((a, b) => Number(isDemoted(a)) - Number(isDemoted(b)) || b.score - a.score);
 
   // 3. Header shapes of unsupported / deferred data. A shape is a few loose
   // words, so it only decides when no supported target explains the table:
@@ -304,25 +321,32 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   }
   if (candidates.length === 0) return empty;
 
-  for (const candidate of candidates) {
+  const templateCandidates = candidates.filter((candidate) => {
+    if (isDemoted(candidate) || !candidate.required_ok) return false;
     const spec = options.catalog.find((s) => s.key === candidate.key)!;
-    if (candidate.required_ok && isVendixTemplate(spec, table.columns)) {
-      return {
-        kind: 'target',
-        target: spec.key,
-        decided_by: 'rule',
-        confidence: 1,
-        source_system: VENDIX_TEMPLATE_SYSTEM,
-        movement: defaultMovement(spec),
-        columns: candidate.columns,
-        exact: new Set(candidate.columns.keys()),
-        format_ops: [],
-        candidates,
-      };
-    }
+    return isVendixTemplate(spec, table.columns);
+  });
+  const templateMatch =
+    templateCandidates.length > 1 && options.contextHint
+      ? templateCandidates.find((c) => c.key === options.contextHint) ?? templateCandidates[0]
+      : templateCandidates[0];
+  if (templateMatch) {
+    const spec = options.catalog.find((s) => s.key === templateMatch.key)!;
+    return {
+      kind: 'target',
+      target: spec.key,
+      decided_by: templateCandidates.length > 1 && options.contextHint === spec.key ? 'context' : 'rule',
+      confidence: 1,
+      source_system: VENDIX_TEMPLATE_SYSTEM,
+      movement: defaultMovement(spec),
+      columns: templateMatch.columns,
+      exact: new Set(templateMatch.columns.keys()),
+      format_ops: [],
+      candidates,
+    };
   }
 
-  const [best, second] = candidates.filter((c) => !c.dominated_by);
+  const [best, second] = candidates.filter((c) => !isDemoted(c));
   if (!best) return { ...empty, candidates } as RuleOutcome;
   const strong = isStrongCandidate;
   let winner: RuleCandidate | null = null;
