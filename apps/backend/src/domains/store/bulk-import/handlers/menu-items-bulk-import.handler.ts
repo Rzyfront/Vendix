@@ -34,6 +34,24 @@ function requireNumericId(value: number | undefined | null, label: string): numb
 }
 
 /**
+ * Records this writer created for one row besides the section item itself
+ * (universal importer, D2): the row that first needed a menu, a section or a
+ * new dish reports its id, so its undo can withdraw it. Rows that reuse a
+ * record created earlier in the session report nothing for it.
+ */
+export interface MenuItemCollateralIds {
+  menu_id?: number;
+  section_id?: number;
+  product_id?: number;
+}
+
+/** Row result of this writer: the shared shape plus the additive collaterals. */
+export interface MenuItemsApplyRowResult extends BulkImportApplyRowResult {
+  /** Present only on `created` rows that created something along the way. */
+  collateral?: MenuItemCollateralIds;
+}
+
+/**
  * Menu items & sections bulk import handler (F2).
  *
  * Validates dishes, sections and menus with the exact same rules as
@@ -361,8 +379,8 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
     _session: BulkImportSessionRecord,
     rows: BulkPreparedRow[],
     _options: BulkImportApplyOptions,
-  ): Promise<BulkImportApplyRowResult[]> {
-    const out: BulkImportApplyRowResult[] = [];
+  ): Promise<MenuItemsApplyRowResult[]> {
+    const out: MenuItemsApplyRowResult[] = [];
 
     // Cache resolved menu IDs and section IDs across rows in the page
     const existingMenus = await this.prisma.menus.findMany({
@@ -388,6 +406,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
 
     for (const row of rows) {
       const d = row.data as Record<string, any>;
+      const collateral: MenuItemCollateralIds = {};
       try {
         const menuKey = String(d.menu_name).trim().toLowerCase();
         let menuId = menuByName.get(menuKey) ?? 0;
@@ -408,6 +427,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           });
           menuId = requireNumericId(createdMenu?.id, 'menú');
           menuByName.set(menuKey, menuId);
+          collateral.menu_id = menuId;
         }
 
         const secKey = `${menuId}|${String(d.section_name).trim().toLowerCase()}`;
@@ -419,6 +439,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           );
           sectionId = requireNumericId(createdSec?.id, 'sección del menú');
           sectionByKey.set(secKey, sectionId);
+          collateral.section_id = sectionId;
         }
 
         let productId = d.product_id as number | null;
@@ -448,6 +469,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           } as any);
           productId = requireNumericId(createdProd?.id, 'plato');
           dishIdByKey.set(dishKey, productId);
+          collateral.product_id = productId;
         }
 
         if (!productId) {
@@ -469,6 +491,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           status: 'created',
           id: added?.id ?? productId,
           label: `${d.menu_name} / ${d.section_name} / ${d.product_name}`,
+          ...(Object.keys(collateral).length > 0 ? { collateral } : {}),
         });
       } catch (err: any) {
         out.push({
