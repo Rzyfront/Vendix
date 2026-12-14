@@ -27,6 +27,7 @@ import {
   ConfirmationModalComponent,
   EmptyStateComponent,
   IconComponent,
+  InputComponent,
   InputsearchComponent,
   ListSearchBarComponent,
   ModalComponent,
@@ -143,6 +144,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
     CardComponent,
     ConfirmationModalComponent,
     CurrencyPipe,
+    InputComponent,
     EmptyStateComponent,
     IconComponent,
     InputsearchComponent,
@@ -692,20 +694,21 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         size="sm"
       >
         <div class="flex flex-col gap-2">
-          <input
-            class="h-10 rounded-xl border border-[var(--color-border)] bg-surface px-3 text-sm"
+          <app-input
+            label="Motivo de pérdida"
             placeholder="Elige un motivo o escribe otro"
-            maxlength="160"
-            aria-label="Motivo de pérdida"
+            [maxlength]="160"
             [ngModel]="lostReason()"
-            (ngModelChange)="lostReason.set($event)"
+            (ngModelChange)="lostReason.set($event ?? '')"
             (keydown.enter)="confirmLose()"
-          />
-          <div class="flex flex-wrap gap-1">
+          ></app-input>
+          <div class="flex flex-wrap gap-1" role="group" aria-label="Motivos sugeridos">
             @for (reason of lostReasons(); track reason) {
               <button
                 type="button"
-                class="rounded-full border border-[var(--color-border)] px-2.5 py-1 text-xs hover:bg-[var(--color-background)]"
+                class="inline-flex min-h-11 items-center rounded-full border px-3 text-xs font-medium"
+                [class]="lostReason() === reason ? 'border-primary/40 bg-primary/15 text-primary-on-tint' : 'border-[var(--color-border)] hover:bg-[var(--color-background)]'"
+                [attr.aria-pressed]="lostReason() === reason"
                 (click)="lostReason.set(reason)"
               >
                 {{ reason }}
@@ -760,6 +763,7 @@ export class PipelineComponent {
       window.matchMedia(TOUCH_QUERY).matches,
   );
   protected readonly pipelineId = signal<number | null>(null);
+  private loadRequest = 0;
   protected readonly owner = signal<string>('');
   // QUI-1220 filters (sent to the board as tag_id, source, close_from, close_to, stale).
   protected readonly tagId = signal<number | null>(null);
@@ -1162,14 +1166,19 @@ export class PipelineComponent {
 
   protected readonly stageColor = stageDisplayColor;
 
+  /**
+   * Only the latest request paints the board. Once a board is on screen it stays
+   * on that pipeline (the pinned/default one the backend picked on entry), so
+   * unpinning or filtering never jumps to another pipeline.
+   */
   async load(): Promise<void> {
+    const request = ++this.loadRequest;
     this.loading.set(true);
     this.error.set(null);
     try {
-      this.board.set(
-        await firstValueFrom(
+      const board = await firstValueFrom(
           this.crm.board({
-            pipeline_id: this.pipelineId() ?? undefined,
+            pipeline_id: this.pipelineId() ?? this.board()?.pipeline?.id ?? undefined,
             owner: this.owner() || undefined,
             q: this.search().trim() || undefined,
             tag_id: this.tagId() ?? undefined,
@@ -1178,13 +1187,15 @@ export class PipelineComponent {
             close_to: this.closeTo() || undefined,
             stale: this.staleOnly() ? 'true' : undefined,
           }),
-        ),
       );
+      if (request !== this.loadRequest) return;
+      this.board.set(board);
     } catch (error) {
+      if (request !== this.loadRequest) return;
       this.error.set(parseApiError(error).userMessage);
       if (this.board()) this.toast.error(parseApiError(error).userMessage);
     } finally {
-      this.loading.set(false);
+      if (request === this.loadRequest) this.loading.set(false);
     }
   }
 

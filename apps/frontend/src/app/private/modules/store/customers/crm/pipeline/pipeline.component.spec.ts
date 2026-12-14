@@ -66,6 +66,7 @@ interface PipelineInternals {
   onQuickOwner(ownerId: number | null): void;
   moveTo(card: CrmOpportunity, stageId: number): void;
   confirmLose(): Promise<void>;
+  load(): Promise<void>;
 }
 
 const staffLookup = (people: { id: number; name: string }[] = []) => ({
@@ -200,7 +201,7 @@ describe('PipelineComponent — header selector, filters and pin', () => {
     });
     await fixture.whenStable();
     expect(crm.board).toHaveBeenCalledWith({
-      pipeline_id: undefined,
+      pipeline_id: 1,
       owner: 'me',
       q: undefined,
       tag_id: 3,
@@ -236,6 +237,37 @@ describe('PipelineComponent — header selector, filters and pin', () => {
     pin().click();
     await fixture.whenStable();
     expect(crm.pinPipeline).toHaveBeenCalledWith(null);
+  });
+
+  it('stays on the shown pipeline after unpinning it and filtering (no jump to the default)', async () => {
+    const pinnedBoard: CrmBoard = { ...board(2), pipeline: { id: 2, name: 'Pipeline 2', is_default: false }, pinned_pipeline_id: 2 };
+    await setup(2);
+    // Entry without pipeline_id: the backend answered with the pinned pipeline 2.
+    crm.board.and.returnValue(of(pinnedBoard));
+    await component().load();
+    fixture.detectChanges();
+    const pin = fixture.nativeElement.querySelector('[aria-label="Quitar pipeline fijado"]') as HTMLButtonElement;
+    pin.click();
+    await fixture.whenStable();
+    expect(crm.pinPipeline).toHaveBeenCalledWith(null);
+    crm.board.calls.reset();
+    const dropdown = fixture.debugElement.query(By.directive(OptionsDropdownComponent)).componentInstance as OptionsDropdownComponent;
+    dropdown.filterChange.emit({ stale: 'true' });
+    await fixture.whenStable();
+    expect(crm.board).toHaveBeenCalledWith(jasmine.objectContaining({ pipeline_id: 2, stale: 'true' }));
+  });
+
+  it('paints only the latest board answer when an older one arrives late', async () => {
+    await setup(2);
+    const slow = new Subject<CrmBoard>();
+    const fresh: CrmBoard = { ...board(2), pipeline: { id: 2, name: 'Pipeline 2', is_default: false } };
+    crm.board.and.returnValues(slow.asObservable(), of(fresh));
+    const first = component().load();
+    await component().load();
+    slow.next(board(2));
+    slow.complete();
+    await first;
+    expect((component() as unknown as { board(): CrmBoard }).board().pipeline.id).toBe(2);
   });
 
   it('disables the pin button while the request is in flight, so a double click sends one request', async () => {
@@ -654,6 +686,24 @@ describe('PipelineComponent — board cards', () => {
     component().lostReason.set('Sin stock');
     await component().confirmLose();
     expect(crm.moveOpportunity).toHaveBeenCalledWith(50, { stage_id: 11, lost_reason: 'Sin stock' });
+  });
+
+  it('the lost modal uses the shared input and marks the picked reason', async () => {
+    await setup({
+      board: boardWithCard({}, { pipeline: { id: 1, name: 'Ventas', is_default: true, lost_reasons: ['Sin stock', 'Muy caro'] } }),
+    });
+    component().moveTo(card(), 11);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(host().querySelector('app-input[label="Motivo de pérdida"]')).not.toBeNull();
+    const chips = Array.from(host().querySelectorAll('[aria-label="Motivos sugeridos"] button')) as HTMLButtonElement[];
+    expect(chips.map((chip) => chip.textContent?.trim())).toEqual(['Sin stock', 'Muy caro']);
+    chips[1].click();
+    fixture.detectChanges();
+    expect(component().lostReason()).toBe('Muy caro');
+    expect(chips[1].getAttribute('aria-pressed')).toBe('true');
+    expect(chips[0].getAttribute('aria-pressed')).toBe('false');
   });
 
   it('falls back to the default lost reasons when the pipeline has none', async () => {
