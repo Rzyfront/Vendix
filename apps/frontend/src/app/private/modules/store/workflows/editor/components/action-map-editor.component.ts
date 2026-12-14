@@ -30,6 +30,14 @@ import { StoredCredentialPickerComponent } from './credential-picker/stored-cred
 import { HttpActionEditorComponent } from './http-action/http-action-editor.component';
 
 const LITERAL = '__literal__';
+
+/** QUI-1225 (F6): actions whose `credential` input is a stored API key of the connector. */
+const CONNECTOR_CREDENTIAL_ACTIONS: ReadonlySet<WorkflowVendixActionName> = new Set<WorkflowVendixActionName>([
+  'vendix.telegram.send_message',
+  'vendix.google_sheets.append_row',
+  'vendix.email_api.send',
+  'vendix.smtp.send',
+]);
 const NONE = '__none__';
 
 const TYPE_HINT: Partial<Record<WorkflowActionInputSpec['type'], string>> = {
@@ -107,6 +115,16 @@ interface MapKey {
             [label]="label(key)"
             [required]="key.spec.required === true"
             helper="Firma cada envío; el receptor la verifica con el mismo secreto."
+            [value]="literalText(key.name) || undefined"
+            (valueChange)="setValue(key.name, $event)"
+          />
+        } @else if (isConnectorCredential(key)) {
+          <app-stored-credential-picker
+            kind="api_key"
+            [label]="label(key)"
+            [required]="key.spec.required === true"
+            emptyLabel="Automática (la única API key de este servicio)"
+            helper="La llave solo se envía al dominio del servicio; su valor nunca aparece en el flujo."
             [value]="literalText(key.name) || undefined"
             (valueChange)="setValue(key.name, $event)"
           />
@@ -208,6 +226,14 @@ export class ActionMapEditorComponent {
   /** «Enviar webhook»: its signing secret is chosen among the stored secrets (review r1 H6). */
   isSigningSecret(key: MapKey): boolean {
     return this.action() === 'vendix.webhook.send' && key.name === 'signing_secret';
+  }
+
+  /**
+   * QUI-1225 (F6): the API key of an external connector (Telegram, Google
+   * Sheets, Resend/SendGrid, SMTP) is chosen among the stored ones, never typed.
+   */
+  isConnectorCredential(key: MapKey): boolean {
+    return key.name === 'credential' && CONNECTOR_CREDENTIAL_ACTIONS.has(this.action());
   }
 
   isTemplateNode(key: MapKey): boolean {

@@ -68,6 +68,8 @@ export class StoredCredentialPickerComponent implements OnInit {
   readonly value = input<string | undefined>(undefined);
   readonly required = input(false);
   readonly helper = input('El valor nunca aparece en el flujo.');
+  /** QUI-1225 (F6): label of the empty choice when it means something (e.g. «Automática»). */
+  readonly emptyLabel = input<string | null>(null);
   readonly valueChange = output<string | undefined>();
 
   readonly names = signal<string[]>([]);
@@ -88,7 +90,11 @@ export class StoredCredentialPickerComponent implements OnInit {
     storedCredentialOptions(
       this.names(),
       this.selected(),
-      this.required() ? (this.kind() === 'api_key' ? 'Elige una API key' : 'Elige un secreto') : 'Sin credencial',
+      this.required()
+        ? this.kind() === 'api_key'
+          ? 'Elige una API key'
+          : 'Elige un secreto'
+        : (this.emptyLabel() ?? 'Sin credencial'),
       this.loaded(),
     ),
   );

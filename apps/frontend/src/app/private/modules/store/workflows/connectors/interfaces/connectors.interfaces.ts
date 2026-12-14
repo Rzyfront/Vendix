@@ -7,7 +7,13 @@ export type ConnectorKey =
   | 'email_out'
   | 'email_in'
   | 'whatsapp'
-  | 'dian';
+  | 'dian'
+  // QUI-1225 (F6): first batch of external connectors.
+  | 'wompi'
+  | 'telegram'
+  | 'google_sheets'
+  | 'email_api'
+  | 'smtp';
 
 export type ConnectorState = 'connected' | 'not_connected' | 'available';
 
@@ -65,3 +71,16 @@ export interface WhatsappTestBody {
   language?: string;
   params?: string;
 }
+
+/**
+ * QUI-1225 (F6): body of the «Probar» of an external connector. Only checks
+ * the credential: nothing real is sent.
+ */
+export interface ExternalConnectorTestBody {
+  credential?: string;
+  provider?: 'resend' | 'sendgrid';
+  smtp_user?: string;
+  smtp_port?: number;
+}
+
+export type ConnectorTestBody = WhatsappTestBody | ExternalConnectorTestBody;

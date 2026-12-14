@@ -44,6 +44,13 @@ const PATH_OPTIONS: Partial<Record<WorkflowActionOutputKind, PathOption[]>> = {
     { value: 'url', label: 'Link' },
     { value: 'id', label: 'Id del link' },
   ],
+  // QUI-1225 (F6): «Consultar pago de Wompi».
+  payment_status: [
+    { value: 'status', label: 'Estado' },
+    { value: 'paid', label: 'Pagado (sí/no)' },
+    { value: 'amount', label: 'Valor' },
+    { value: 'transaction_id', label: 'Transacción de Wompi' },
+  ],
 };
 
 /**
