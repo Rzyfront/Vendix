@@ -3,6 +3,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
+  AccountNatureEnum,
   CreateAccountDto,
   natureForAccount,
 } from './dto/create-account.dto';
@@ -17,7 +18,22 @@ import { Prisma } from '@prisma/client';
 import { codePrefixesWhere } from './code-prefixes.util';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { ImportAccountsDto } from './dto/import-accounts.dto';
-import { planAccountImport } from './account-import.util';
+import { planAccountImport, type ImportAccountRow } from './account-import.util';
+
+/** One row of {@link ChartOfAccountsService.importAccountsForEntity}. */
+export interface ImportAccountForEntityRow extends ImportAccountRow {
+  /** Explicit nature; wins over the one `planAccountImport` derives. */
+  nature?: AccountNatureEnum | 'debit' | 'credit';
+}
+
+export interface ImportAccountsForEntityResult {
+  created: number;
+  skipped: number;
+  /** Created accounts, parents before children. */
+  created_accounts: Array<{ id: number; code: string }>;
+  /** Codes the plan already had (left untouched). */
+  skipped_codes: string[];
+}
 
 /** Mapping states in which the engine does not post to the configured account. */
 const BLOCKING_MAPPING_STATUSES: ReadonlySet<string> = new Set([
@@ -379,8 +395,52 @@ export class ChartOfAccountsService {
   async importAccounts(dto: ImportAccountsDto) {
     const context = this.getContext();
     const accountingEntity = await this.resolveEntity();
-    const existing = await this.prisma.chart_of_accounts.findMany({
-      where: { accounting_entity_id: accountingEntity.id },
+    const result = await this.importAccountsForEntity(
+      accountingEntity.id,
+      dto.accounts,
+      { organization_id: context.organization_id! },
+    );
+    return { created: result.created, skipped: result.skipped };
+  }
+
+  /**
+   * u3-09 — {@link importAccounts} for one accounting entity, callable from
+   * the importer's worker (no request context) and inside its transaction
+   * (CONTRATO-CONTABLE §4b, approved by Perla). Same plan, same validation,
+   * same all-or-nothing write:
+   * - `tx`: every read and write runs in the caller's transaction and no
+   *   other one is opened (Prisma does not nest); without it, one transaction
+   *   of its own, as `importAccounts`.
+   * - `organization_id`: the caller already knows it (the request context in
+   *   `importAccounts`); otherwise it is read from the entity.
+   * - A row may carry an explicit `nature`: it wins over the derived one (the
+   *   importer resolves type and nature by its own precedence, §6.2).
+   * Returns the id of each created account so the importer can record it.
+   */
+  async importAccountsForEntity(
+    accounting_entity_id: number,
+    accounts: readonly ImportAccountForEntityRow[],
+    options: { tx?: Prisma.TransactionClient; organization_id?: number } = {},
+  ): Promise<ImportAccountsForEntityResult> {
+    const { tx } = options;
+    const read = tx ?? (options.organization_id === undefined ? this.prisma.withoutScope() : this.prisma);
+    let organization_id = options.organization_id;
+    if (organization_id === undefined) {
+      const entity = await (tx ?? this.prisma.withoutScope()).accounting_entities.findFirst({
+        where: { id: accounting_entity_id },
+        select: { organization_id: true },
+      });
+      if (!entity) {
+        throw new VendixHttpException(
+          ErrorCodes.ACC_FIND_001,
+          `La entidad contable ${accounting_entity_id} no existe.`,
+        );
+      }
+      organization_id = entity.organization_id;
+    }
+
+    const existing = await read.chart_of_accounts.findMany({
+      where: { accounting_entity_id },
       select: {
         id: true,
         code: true,
@@ -391,7 +451,7 @@ export class ChartOfAccountsService {
         nature: true,
       },
     });
-    const plan = planAccountImport(dto.accounts, existing);
+    const plan = planAccountImport(accounts, existing);
     if (plan.errors.length > 0) {
       const n = plan.errors.length;
       throw new VendixHttpException(
@@ -403,34 +463,56 @@ export class ChartOfAccountsService {
       );
     }
 
+    // An explicit nature of the row wins over the derived one (u3-09).
+    const explicit_nature = new Map<string, AccountNatureEnum>();
+    for (const row of accounts) {
+      if (row.nature) explicit_nature.set(String(row.code ?? '').trim(), row.nature as AccountNatureEnum);
+    }
     const ids = new Map<string, number>(existing.map((a) => [a.code, a.id]));
-    await this.prisma.$transaction(
-      async (tx: Prisma.TransactionClient) => {
-        for (const account of plan.creates) {
-          const created = await tx.chart_of_accounts.create({
-            data: {
-              code: account.code,
-              name: account.name,
-              account_type: account.account_type as any,
-              nature: account.nature as any,
-              parent_id: account.parent_code
-                ? (ids.get(account.parent_code) ?? null)
-                : null,
-              level: account.level,
-              is_active: true,
-              accepts_entries: account.accepts_entries,
-              organization_id: context.organization_id!,
-              accounting_entity_id: accountingEntity.id,
-            },
-            select: { id: true },
-          });
-          ids.set(account.code, created.id);
-        }
-      },
-      { timeout: 120_000 },
-    );
+    const created_accounts: Array<{ id: number; code: string }> = [];
+    const write = async (client: Prisma.TransactionClient) => {
+      for (const account of plan.creates) {
+        const created = await client.chart_of_accounts.create({
+          data: {
+            code: account.code,
+            name: account.name,
+            account_type: account.account_type as any,
+            nature: (explicit_nature.get(account.code) ?? account.nature) as any,
+            parent_id: account.parent_code
+              ? (ids.get(account.parent_code) ?? null)
+              : null,
+            level: account.level,
+            is_active: true,
+            accepts_entries: account.accepts_entries,
+            organization_id: organization_id!,
+            accounting_entity_id,
+          },
+          select: { id: true },
+        });
+        ids.set(account.code, created.id);
+        created_accounts.push({ id: created.id, code: account.code });
+      }
+    };
+    if (tx) {
+      await write(tx);
+    } else {
+      // `importAccounts`: the store-scoped client, as before; the worker
+      // without `tx`: the unscoped one (no request context).
+      const owner = read as unknown as {
+        $transaction(
+          fn: (inner: Prisma.TransactionClient) => Promise<void>,
+          options: { timeout: number },
+        ): Promise<void>;
+      };
+      await owner.$transaction(write, { timeout: 120_000 });
+    }
 
-    return { created: plan.creates.length, skipped: plan.skipped.length };
+    return {
+      created: plan.creates.length,
+      skipped: plan.skipped.length,
+      created_accounts,
+      skipped_codes: plan.skipped,
+    };
   }
 
   async update(id: number, update_dto: UpdateAccountDto) {
