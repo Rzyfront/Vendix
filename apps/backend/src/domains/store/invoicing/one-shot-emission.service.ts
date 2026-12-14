@@ -275,6 +275,7 @@ export class OneShotEmissionService {
           take: 1,
           select: {
             status: true,
+            legal_name: true,
             document_type: true,
             document_number: true,
             first_name: true,

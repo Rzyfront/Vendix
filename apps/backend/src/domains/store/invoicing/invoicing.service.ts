@@ -3339,28 +3339,36 @@ export class InvoicingService {
       opts = { ...opts, force_final_consumer: true };
     }
     const invoiceDataRequest = order.invoice_data_requests?.[0];
-    const declaredAcquirer = opts?.force_final_consumer
-      ? {}
-      : buildDeclaredAcquirer(order).input;
-    const acquirerRail = resolveAcquirerRail(declaredAcquirer);
+    const declared = opts?.force_final_consumer
+      ? null
+      : buildDeclaredAcquirer(order);
+    const acquirerRail = resolveAcquirerRail(declared?.input ?? {});
+    // Ficha fiscal (correo, DV, responsabilidades, tipo de persona) solo
+    // cuando el titular ES el cliente: con los datos que el comprador envió
+    // (`guest_request`), el cliente vinculado por correo o teléfono no aporta
+    // nada (QUI-1227).
+    const fromCustomer = declared?.source === 'customer' ? order.users : null;
+    const fromRequest =
+      declared?.source === 'guest_request' ? invoiceDataRequest : null;
     return {
       customer_name: acquirerRail.identity.name,
       // Nunca `undefined`: el carril consumidor final persiste el número oficial
       // `222222222222` (ver `resolveAcquirerRail`).
       customer_tax_id: acquirerRail.identity.document_number,
       customer_document_type: acquirerRail.identity.document_type,
-      customer_email: opts?.force_final_consumer ? null : (order.users?.email ?? invoiceDataRequest?.email ?? null),
-      customer_phone: opts?.force_final_consumer ? null : (order.users?.phone ?? invoiceDataRequest?.phone ?? null),
-      customer_verification_digit: opts?.force_final_consumer
+      customer_email: !declared
         ? null
-        : (order.users?.verification_digit ?? null),
-      customer_fiscal_responsibilities:
-        !opts?.force_final_consumer && order.users?.fiscal_responsibilities?.length
-          ? order.users.fiscal_responsibilities
-          : undefined,
-      customer_person_type: opts?.force_final_consumer
-        ? undefined
-        : (order.users?.person_type ?? undefined),
+        : (fromCustomer?.email ?? invoiceDataRequest?.email ?? null),
+      customer_phone: !declared
+        ? null
+        : (fromCustomer?.phone ?? invoiceDataRequest?.phone ?? null),
+      customer_verification_digit: fromCustomer?.verification_digit ?? null,
+      customer_fiscal_responsibilities: fromCustomer?.fiscal_responsibilities?.length
+        ? fromCustomer.fiscal_responsibilities
+        : undefined,
+      customer_person_type:
+        fromCustomer?.person_type ??
+        (fromRequest?.legal_name?.trim() ? 'JURIDICA' : undefined),
     };
   }
 

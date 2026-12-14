@@ -200,7 +200,8 @@ describe('OrdersBulkInvoicingService', () => {
             is_guest_checkout: true,
             payments: [],
             state: 'created',
-            invoice_data_requests: [{ status: 'completed' }],
+            // `processRequest` linked the customer that owns this document.
+            invoice_data_requests: [{ status: 'completed', document_number: '1020304050' }],
           }),
         ],
       });

@@ -13527,6 +13527,9 @@ model invoice_data_requests {
   token           String                           @unique @db.VarChar(64)
   first_name      String?                          @db.VarChar(100)
   last_name       String?                          @db.VarChar(100)
+  /// Razón social de una empresa (solo con NIT) que dio sus datos de
+  /// facturación en el checkout sin cuenta (QUI-1227).
+  legal_name      String?                          @db.VarChar(255)
   document_type   String?                          @db.VarChar(50)
   document_number String?                          @db.VarChar(50)
   email           String?                          @db.VarChar(255)

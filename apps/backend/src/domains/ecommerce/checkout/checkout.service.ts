@@ -1482,16 +1482,21 @@ export class CheckoutService {
       phone?: string | null;
       document_type?: string | null;
       document_number?: string | null;
+      legal_name?: string | null;
     } | null,
   ): Promise<{ invoice_data_token: string; invoice_id: number | null } | null> {
     const store_id = RequestContextService.getStoreId();
     if (!store_id) return null;
 
+    // QUI-1227: with «Agregar datos de facturación» the request is born as
+    // sent, BEFORE the invoice is built, so the invoice goes to that data
+    // from the start (never a Consumidor Final one to credit later).
     const request = await this.invoiceDataRequestsService.createRequest(
       store_id,
       orderId,
       undefined,
       guestCustomer,
+      { buyer_sent_data: true },
     );
     const invoice_id = await this.createInvoiceIfConfigured(orderId);
 
@@ -2988,9 +2993,11 @@ export class CheckoutService {
     // What the visitor typed stays on the order and its bookings: a guest
     // checkout never rewrites the matched customer's profile.
     const guest_contact = is_guest ? toGuestContactColumns(guest_customer) : null;
-    // The typed document stays on the order only as contact data (bookings
-    // have no document). A guest order is always invoiced to Consumidor Final
-    // (`is_guest_checkout`), even when linked to an existing customer.
+    // The typed document also stays on the order as contact data (bookings
+    // have no document). A guest order is invoiced to Consumidor Final
+    // (`is_guest_checkout`), even when linked to an existing customer, unless
+    // the buyer added invoice data: then `createGuestOrderArtifacts` records
+    // it as sent and the invoice goes to that data (QUI-1227).
     const guest_document = is_guest ? toGuestDocumentColumns(guest_customer) : null;
     // Every scheduled booking (station or not) reserves before order/payment
     // creation: a scheduled sale cannot exist without its slot, so any
