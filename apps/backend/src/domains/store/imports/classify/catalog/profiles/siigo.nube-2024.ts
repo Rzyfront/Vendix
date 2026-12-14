@@ -33,12 +33,18 @@ export const SIIGO_NUBE_2024: SourceProfileDefinition = {
       ],
     },
     {
+      // Siigo's «Terceros» mixes customers, suppliers and employees. R can
+      // only pick one target per table (no row split by type yet): it lands
+      // as customers, the most common migration; the person can «Cambiar»
+      // the target in Revisar and undo for 7 days (D2). Decision recorded in
+      // the u2-12 report for the product owner.
       name: 'Terceros',
       target: 'customers',
       required_headers: ['Tipo de identificación', 'Identificación', 'Nombre tercero', 'Tipo de régimen IVA'],
       columns: [
         { header: 'Tipo de identificación', field: 'document_type', semantic: 'text' },
-        { header: 'Identificación', field: 'document_number', semantic: 'document', document_kind: 'nit' },
+        // CC, CE and NIT in the same column («Tipo de identificación» says which).
+        { header: 'Identificación', field: 'document_number', semantic: 'document' },
         { header: 'Nombre tercero', field: 'full_name', semantic: 'person_name' },
         { header: 'Tipo de persona', field: 'person_type', semantic: 'text' },
         { header: 'Tipo de régimen IVA', semantic: 'text' },
@@ -46,7 +52,7 @@ export const SIIGO_NUBE_2024: SourceProfileDefinition = {
         { header: 'Teléfono', field: 'phone', semantic: 'phone' },
         { header: 'Dirección', field: 'address_line_1', semantic: 'address' },
         { header: 'Ciudad', field: 'city', semantic: 'city' },
-        { header: 'Departamento', field: 'state', semantic: 'city' },
+        { header: 'Departamento', field: 'state', semantic: 'text' },
         { header: 'Fecha de creación', semantic: 'date' },
       ],
     },
@@ -57,7 +63,9 @@ export const SIIGO_NUBE_2024: SourceProfileDefinition = {
       columns: [
         { header: 'Código cuenta contable', field: 'code', semantic: 'account_code' },
         { header: 'Nombre cuenta contable', field: 'name', semantic: 'text' },
-        { header: 'Nivel', field: 'account_type', semantic: 'text' },
+        // «Nivel» is the PUC hierarchy (Clase, Grupo, Cuenta, Subcuenta,
+        // Auxiliar), NOT the account type: no field, it goes on to C/K.
+        { header: 'Nivel', semantic: 'text' },
         { header: 'Naturaleza', field: 'nature', semantic: 'text' },
         { header: 'Transaccional', field: 'accepts_entries', semantic: 'boolean' },
         { header: 'Activa', field: 'is_active', semantic: 'boolean' },

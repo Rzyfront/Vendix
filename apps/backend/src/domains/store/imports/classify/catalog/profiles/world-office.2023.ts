@@ -42,6 +42,8 @@ export const WORLD_OFFICE_2023: SourceProfileDefinition = {
       ],
     },
     {
+      // Mixed customers / suppliers list: lands as customers (one target per
+      // table, same note as Siigo and Alegra).
       name: 'Terceros',
       target: 'customers',
       required_headers: ['Identificación', 'Dígito de verificación', 'Primer nombre', 'Primer apellido'],

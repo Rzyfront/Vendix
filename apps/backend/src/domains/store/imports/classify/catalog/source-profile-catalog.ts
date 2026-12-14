@@ -7,6 +7,7 @@
  * its line in `IMPORT_SOURCE_PROFILE_DEFINITIONS`; the cascade stays as is.
  */
 import { Injectable, OnModuleInit } from '@nestjs/common';
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
 import {
   ImportSourceProfileRegistry,
@@ -66,7 +67,14 @@ export function sourceProfileDefinitionOf(
     (d) => d.system === match.profile.system && d.version === match.profile.version,
   );
   if (!definition) return null;
-  const index = match.profile.sheets.indexOf(match.sheet);
+  // Same object when the registry holds the compiled profile; otherwise the
+  // sheet with the same signature (a profile compiled again from the file).
+  let index = match.profile.sheets.indexOf(match.sheet);
+  if (index < 0) {
+    const signature = (headers: readonly string[]) => headers.map((h) => headerKey(h)).join('|');
+    const wanted = signature(match.sheet.required_headers);
+    index = definition.sheets.findIndex((s) => signature(s.required_headers) === wanted);
+  }
   const sheet = index >= 0 ? definition.sheets[index] : undefined;
   return sheet ? { definition, sheet } : null;
 }
@@ -74,7 +82,9 @@ export function sourceProfileDefinitionOf(
 /**
  * Semantic type per column of a recognised table (what the normalizer must
  * read in each column the profile knows). Empty when no built-in profile
- * recognises the headers.
+ * recognises the headers. Published contract with no production consumer
+ * yet: wiring it needs a per-column type input in `TableNormalizer` (u1-05)
+ * and the call in the analysis lane (u2-03/u2-04); see the u2-12 BLOQUEO.
  */
 export function sourceProfileHintsFor(
   registry: ImportSourceProfileRegistry,
@@ -104,7 +114,8 @@ export function sourceSystemDetectedTextFor(label: string, target: ImportTargetK
 /**
  * Fills `ImportSourceProfileRegistry` with the built-in profiles at boot.
  * Goes in the module that provides `IMPORT_CASCADE_PROVIDERS` (the analysis
- * lane, u2-03), next to them.
+ * lane, u2-03), next to them. Without it the registry stays empty in
+ * production and R recognises no export (pending, u2-12 report).
  */
 @Injectable()
 export class ImportSourceProfileCatalog implements OnModuleInit {

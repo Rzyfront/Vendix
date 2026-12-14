@@ -3,13 +3,20 @@
  * sistemas de origen», u2-12). One versioned file per system and export
  * layout (`profiles/<system>.<version>.ts`) declares its sheets with the
  * header → field mapping AND the semantic type of each column (dates, money,
- * NIT with DV, PUC codes…), so the normalizer of u1-05 reads every known
- * column the way that system writes it.
+ * NIT with DV, PUC codes…).
  *
  * `compileSourceProfile` turns a definition into the `SourceProfile` that
- * `ImportSourceProfileRegistry.registerSourceProfile` (u2-02) stores; the
- * semantic types stay here, read with `sourceProfileColumnHints`. Pure data:
- * no AI, no I/O, no business writes.
+ * `ImportSourceProfileRegistry.registerSourceProfile` (u2-02) stores: the
+ * mapping and the export formats (`date_order`, `decimal_separator`), which
+ * R turns into `format` ops for the ambiguous columns.
+ *
+ * The semantic type per column stays here, read with
+ * `sourceProfileColumnHints`. It is the contract for the normalizer, NOT yet
+ * applied: `TableNormalizer` (u1-05) has no per-column type input and the
+ * cascade (u2-02) carries no type op, both outside this unit. Until that
+ * channel exists the normalizer infers each column from its header and
+ * values (BLOQUEO recorded in the u2-12 report). Pure data: no AI, no I/O,
+ * no business writes.
  */
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type {
@@ -148,8 +155,9 @@ export function compileSourceProfile(definition: SourceProfileDefinition): Sourc
 }
 
 /**
- * Semantic type per column of a table a profile sheet recognised: what the
- * normalizer of u1-05 must read in each column (dates in the system's order,
+ * Semantic type per column of a table a profile sheet recognised (contract
+ * pending its consumer, see the file header): what the normalizer of u1-05
+ * must read in each column (dates in the system's order,
  * money with its decimal separator, NIT with DV, PUC codes as text). Columns
  * the profile does not declare are absent (they go on to C/K).
  */

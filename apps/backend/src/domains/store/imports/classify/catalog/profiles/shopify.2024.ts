@@ -2,7 +2,10 @@ import type { SourceProfileDefinition } from '../source-profile-definition';
 
 /**
  * Shopify (2024): «products_export.csv» and «customers_export.csv» from the
- * admin. English headers, dot decimals, ISO dates.
+ * admin. English headers, dot decimals, ISO dates. Known limit: the export
+ * writes variant and image rows of a product with «Title» empty, grouped by
+ * «Handle»; R does not group by «Handle», so those rows arrive without a
+ * product name.
  */
 export const SHOPIFY_2024: SourceProfileDefinition = {
   system: 'shopify',
@@ -24,7 +27,9 @@ export const SHOPIFY_2024: SourceProfileDefinition = {
         { header: 'Tags', semantic: 'text' },
         { header: 'Published', semantic: 'boolean' },
         { header: 'Option1 Name', semantic: 'text' },
-        { header: 'Option1 Value', field: 'variant_size', semantic: 'size' },
+        // The axis of Option1 is in «Option1 Name» (Size, Color, or «Title» with
+        // «Default Title» for a simple product): never assumed to be a size.
+        { header: 'Option1 Value', semantic: 'text' },
         { header: 'Variant SKU', field: 'sku', semantic: 'sku' },
         { header: 'Variant Grams', field: 'weight', semantic: 'number' },
         { header: 'Variant Price', field: 'base_price', semantic: 'money' },

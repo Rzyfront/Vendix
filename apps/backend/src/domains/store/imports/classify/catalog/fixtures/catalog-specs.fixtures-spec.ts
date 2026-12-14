@@ -3,7 +3,11 @@
  * (registered handlers + legacy mapper profiles), the customers adapter of
  * u3-04 and the accounting targets whose handlers land in O3. Field keys of
  * `chart_of_accounts` are the ones of its adapter (u3-09); the ones of
- * `opening_balances` follow the trial-balance layout of §6.3 (u3-10).
+ * `opening_balances` follow the trial-balance layout of §6.3 and are a
+ * PLACEHOLDER until u3-10 publishes its adapter: u3-10 must replace
+ * `OPENING_BALANCES_SPEC` with its real `fields` and rerun
+ * `source-profile-catalog.spec.ts` («cada campo mapeado existe…»), or R
+ * would drop the profile mapping of those columns silently.
  */
 import { CUSTOMER_IMPORT_FIELDS } from '../../../adapters/party/customers-import-target.adapter';
 import {

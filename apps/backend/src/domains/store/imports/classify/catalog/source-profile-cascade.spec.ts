@@ -166,6 +166,36 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
     expect(cascadeCanConfirm(result.tables)).toBe(false);
   });
 
+  it('una columna que el perfil no conoce (y solo esa) sigue a K; con tope 0 queda en «Elige tú»', async () => {
+    const withExtra: SourceExportFixture = {
+      ...SIIGO_NUBE_PRODUCTS,
+      rows: SIIGO_NUBE_PRODUCTS.rows.map((row, i) =>
+        i < 2 ? row : [...row, i === 2 ? 'Ubicación en bodega' : `Estante ${i}`],
+      ),
+    };
+    const extraOf = (t: CascadeTableResult) => t.column_map.find((c) => c.column === 'Ubicación en bodega')!;
+
+    // Pool open: R decides the table and the known columns; K is asked only
+    // for the unknown one.
+    const open = harness();
+    const withAi = table(await open.service.classify({ ...RUN, tables: [input('s1', withExtra)] }), 's1');
+    expect(open.http).toHaveBeenCalledTimes(1);
+    expect(withAi.target).toMatchObject({ key: 'products', decided_by: 'rule' });
+    expect(withAi.column_map.filter((c) => c.decided_by === 'rule')).toHaveLength(10);
+    expect(extraOf(withAi).decided_by).not.toBe('rule');
+
+    // Cap 0: same table and columns, the unknown one is a «Elige tú» card.
+    const paused = harness({ paused: true });
+    const capped = table(await paused.service.classify({ ...RUN, tables: [input('s1', withExtra)] }), 's1');
+    expect(paused.http).not.toHaveBeenCalled();
+    expect(capped.target).toMatchObject({ key: 'products', decided_by: 'rule', confidence: 1 });
+    expect(capped.column_map.filter((c) => c.decided_by === 'rule')).toHaveLength(10);
+    expect(extraOf(capped)).toMatchObject({ field: null, decided_by: 'user' });
+    expect(capped.decisions).toEqual([
+      expect.objectContaining({ kind: 'column', column: 'Ubicación en bodega', status: 'open', suggested: null }),
+    ]);
+  });
+
   it('con tope 0 un perfil reconocido no pierde nada (D20): mismo resultado que con IA', async () => {
     const open = await harness().service.classify({ ...RUN, tables: [input('s1', SIIGO_NUBE_PRODUCTS)] });
     const paused = harness({ paused: true });

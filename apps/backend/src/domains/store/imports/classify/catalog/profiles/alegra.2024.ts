@@ -13,13 +13,18 @@ export const ALEGRA_2024: SourceProfileDefinition = {
   source: 'Plantillas públicas de importación de contactos e ítems de Alegra Colombia (centro de ayuda), 2024',
   sheets: [
     {
+      // «Contactos» mixes customers and suppliers («Tipo de contacto»). R
+      // picks one target per table (no row split by type yet): customers, the
+      // most common migration; «Cambiar» in Revisar and undo for 7 days (D2)
+      // cover a suppliers file. Decision recorded in the u2-12 report.
       name: 'Terceros',
       target: 'customers',
       required_headers: ['Tipo de identificación', 'Número de identificación', 'Nombre o razón social'],
       any_headers: ['Correo', 'Teléfono 1', 'Celular'],
       columns: [
         { header: 'Tipo de identificación', field: 'document_type', semantic: 'text' },
-        { header: 'Número de identificación', field: 'document_number', semantic: 'document', document_kind: 'nit' },
+        // CC, CE and NIT in the same column («Tipo de identificación» says which).
+        { header: 'Número de identificación', field: 'document_number', semantic: 'document' },
         { header: 'DV', field: 'verification_digit', semantic: 'text' },
         { header: 'Nombre o razón social', field: 'full_name', semantic: 'person_name' },
         { header: 'Tipo de persona', field: 'person_type', semantic: 'text' },
@@ -29,7 +34,8 @@ export const ALEGRA_2024: SourceProfileDefinition = {
         { header: 'Celular', semantic: 'phone' },
         { header: 'Dirección', field: 'address_line_1', semantic: 'address' },
         { header: 'Municipio', field: 'city', semantic: 'city' },
-        { header: 'Departamento', field: 'state', semantic: 'city' },
+        { header: 'Departamento', field: 'state', semantic: 'text' },
+        // Cliente / Proveedor: no customers field (see the sheet note).
         { header: 'Tipo de contacto', semantic: 'text' },
       ],
     },

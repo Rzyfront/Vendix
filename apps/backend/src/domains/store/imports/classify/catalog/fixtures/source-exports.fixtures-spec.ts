@@ -69,6 +69,30 @@ export const SIIGO_NUBE_TRIAL_BALANCE: SourceExportFixture = {
   ],
 };
 
+/** «Catálogo de cuentas» of Siigo Nube: «Nivel» is the PUC hierarchy. */
+export const SIIGO_NUBE_CHART: SourceExportFixture = {
+  profile: 'siigo@nube-2024',
+  sheet: 'Catálogo de cuentas',
+  rows: [
+    ['Código cuenta contable', 'Nombre cuenta contable', 'Nivel', 'Naturaleza', 'Transaccional', 'Activa'],
+    ['1', 'Activo', 'Clase', 'Débito', 'No', 'Sí'],
+    ['11', 'Disponible', 'Grupo', 'Débito', 'No', 'Sí'],
+    ['1105', 'Caja', 'Cuenta', 'Débito', 'No', 'Sí'],
+    ['110505', 'Caja general', 'Subcuenta', 'Débito', 'Sí', 'Sí'],
+  ],
+};
+
+export const SIIGO_PYME_THIRD_PARTIES: SourceExportFixture = {
+  profile: 'siigo@pyme-8',
+  sheet: 'Terceros',
+  rows: [
+    ['Listado de terceros'],
+    ['Nit', 'Sucursal', 'Nombre tercero', 'Dirección', 'Ciudad', 'Teléfono 1', 'E-mail'],
+    ['900123456', '000', 'Comercializadora Andina SAS', 'Cra 7 # 12-34', 'Bogotá', '6015550101', 'compras@andina.example'],
+    ['800765432', '001', 'Distribuciones del Norte SAS', 'Cl 50 # 40-10', 'Medellín', '6045550102', 'pagos@norte.example'],
+  ],
+};
+
 export const SIIGO_PYME_PRODUCTS: SourceExportFixture = {
   profile: 'siigo@pyme-8',
   sheet: 'Productos',
@@ -97,6 +121,18 @@ export const ALEGRA_THIRD_PARTIES: SourceExportFixture = {
     ['NIT', '901555222', '9', 'Servicios Integrales del Café SAS', 'Persona jurídica', 'contacto@cafe.example', '6065550103', 'Manizales'],
     ['NIT', '830044781', '4', 'Ferretería La Escuadra SAS', 'Persona jurídica', 'ventas@escuadra.example', '6015550104', 'Bogotá'],
     ['NIT', '860512330', '3', 'Papelería Central SAS', 'Persona jurídica', 'info@central.example', '6025550105', 'Cali'],
+  ],
+};
+
+/** Alegra «Contactos» with «Tipo de contacto» (customers and suppliers mixed). */
+export const ALEGRA_CONTACTS_WITH_TYPE: SourceExportFixture = {
+  profile: 'alegra@2024',
+  sheet: 'Terceros',
+  rows: [
+    ['Tipo de identificación', 'Número de identificación', 'DV', 'Nombre o razón social', 'Correo', 'Tipo de contacto'],
+    ['NIT', '901555222', '9', 'Servicios Integrales del Café SAS', 'contacto@cafe.example', 'Cliente'],
+    ['CC', '1020304050', '', 'Laura Martínez', 'laura@correo.example', 'Cliente'],
+    ['NIT', '830044781', '4', 'Ferretería La Escuadra SAS', 'ventas@escuadra.example', 'Proveedor'],
   ],
 };
 
@@ -132,6 +168,26 @@ export const WORLD_OFFICE_CHART: SourceExportFixture = {
     ['11', 'Disponible', 'Débito', 'No', 'No'],
     ['1105', 'Caja', 'Débito', 'No', 'No'],
     ['110505', 'Caja general', 'Débito', 'Sí', 'No'],
+  ],
+};
+
+export const WORLD_OFFICE_THIRD_PARTIES: SourceExportFixture = {
+  profile: 'world_office@2023',
+  sheet: 'Terceros',
+  rows: [
+    ['Tipo identificación', 'Identificación', 'Dígito de verificación', 'Primer nombre', 'Primer apellido', 'Razón social', 'Ciudad', 'Email'],
+    ['NIT', '900123456', '8', '', '', 'Comercializadora Andina SAS', 'Bogotá', 'compras@andina.example'],
+    ['CC', '52987654', '', 'Carlos', 'Rodríguez', '', 'Cali', 'carlos@correo.example'],
+  ],
+};
+
+export const WORLD_OFFICE_INVENTORY: SourceExportFixture = {
+  profile: 'world_office@2023',
+  sheet: 'Inventario',
+  rows: [
+    ['Código', 'Descripción', 'Grupo de inventario', 'Precio de venta', 'Costo'],
+    ['0101', 'Arroz blanco', 'Abarrotes', '4.500,50', '3.100,25'],
+    ['0102', 'Fríjol cargamanto', 'Abarrotes', '12.900,00', '9.800,75'],
   ],
 };
 
@@ -220,11 +276,16 @@ export const SOURCE_EXPORT_FIXTURES: readonly SourceExportFixture[] = [
   SIIGO_NUBE_PRODUCTS,
   SIIGO_NUBE_THIRD_PARTIES,
   SIIGO_NUBE_TRIAL_BALANCE,
+  SIIGO_NUBE_CHART,
   SIIGO_PYME_PRODUCTS,
+  SIIGO_PYME_THIRD_PARTIES,
   ALEGRA_THIRD_PARTIES,
+  ALEGRA_CONTACTS_WITH_TYPE,
   ALEGRA_PRODUCTS,
   WORLD_OFFICE_TRIAL_BALANCE,
   WORLD_OFFICE_CHART,
+  WORLD_OFFICE_THIRD_PARTIES,
+  WORLD_OFFICE_INVENTORY,
   LOGGRO_PRODUCTS,
   LOGGRO_CUSTOMERS,
   SHOPIFY_PRODUCTS,

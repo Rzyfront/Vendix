@@ -18,7 +18,8 @@ export const SQUARE_2024: SourceProfileDefinition = {
       columns: [
         { header: 'Token', semantic: 'text' },
         { header: 'Item Name', field: 'name', semantic: 'product_name' },
-        { header: 'Variation Name', field: 'variant_size', semantic: 'size' },
+        // «Regular» for a one-variation item; never assumed to be a size axis.
+        { header: 'Variation Name', semantic: 'text' },
         { header: 'SKU', field: 'sku', semantic: 'sku' },
         { header: 'Description', field: 'description', semantic: 'text' },
         { header: 'Category', field: 'category_names', semantic: 'category' },

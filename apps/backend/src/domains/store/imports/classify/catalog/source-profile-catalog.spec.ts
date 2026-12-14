@@ -6,6 +6,7 @@ import { ruleLevel } from '../cascade/rule-level';
 import { ImportSourceProfileRegistry } from '../cascade/source-profiles';
 import { catalogForSpecs } from './fixtures/catalog-specs.fixtures-spec';
 import {
+  ALEGRA_CONTACTS_WITH_TYPE,
   ALEGRA_PRODUCTS,
   ALEGRA_THIRD_PARTIES,
   LOGGRO_CUSTOMERS,
@@ -13,15 +14,19 @@ import {
   OWN_EXCEL,
   SHOPIFY_CUSTOMERS,
   SHOPIFY_PRODUCTS,
+  SIIGO_NUBE_CHART,
   SIIGO_NUBE_PRODUCTS,
   SIIGO_NUBE_THIRD_PARTIES,
   SIIGO_NUBE_TRIAL_BALANCE,
   SIIGO_PYME_PRODUCTS,
+  SIIGO_PYME_THIRD_PARTIES,
   SOURCE_EXPORT_FIXTURES,
   SQUARE_CUSTOMERS,
   SQUARE_PRODUCTS,
   WOOCOMMERCE_PRODUCTS,
   WORLD_OFFICE_CHART,
+  WORLD_OFFICE_INVENTORY,
+  WORLD_OFFICE_THIRD_PARTIES,
   WORLD_OFFICE_TRIAL_BALANCE,
   type SourceExportFixture,
 } from './fixtures/source-exports.fixtures-spec';
@@ -161,6 +166,15 @@ describe('catálogo de perfiles de origen · contrato', () => {
     }
   });
 
+  it('la definición de un perfil compilado de nuevo (otra copia del objeto) se resuelve por su firma', () => {
+    const copy = new ImportSourceProfileRegistry();
+    copy.registerSourceProfile(compileSourceProfile(IMPORT_SOURCE_PROFILE_DEFINITIONS[0]));
+    const table = normalize(SIIGO_NUBE_CHART);
+    const match = copy.match(table.columns.map((c) => c.header))!;
+    expect(PROFILES.list()[0].sheets).not.toContain(match.sheet);
+    expect(sourceProfileDefinitionOf(match)?.sheet.name).toBe('Catálogo de cuentas');
+  });
+
   it('el registrador Nest llena el registro al arrancar el módulo', () => {
     const r = new ImportSourceProfileRegistry();
     new ImportSourceProfileCatalog(r).onModuleInit();
@@ -219,6 +233,38 @@ describe('perfil Siigo', () => {
     expect(r.cell('Saldo final', 1).value).toBe(1100000);
   });
 
+  it('Siigo Nube · Catálogo de cuentas: «Nivel» es jerarquía, nunca el tipo de cuenta', () => {
+    const r = expectRecognised(SIIGO_NUBE_CHART, 'chart_of_accounts');
+    expect(r.fields).toEqual({
+      'Código cuenta contable': 'code',
+      'Nombre cuenta contable': 'name',
+      // «Clase», «Grupo», «Subcuenta» are not an account type: no field, C/K.
+      Nivel: null,
+      Naturaleza: 'nature',
+      Transaccional: 'accepts_entries',
+      Activa: 'is_active',
+    });
+    expect([...r.outcome.columns.values()]).not.toContain('account_type');
+    expect(r.cell('Código cuenta contable', 0).value).toBe('1');
+    expect(r.cell('Código cuenta contable', 3).value).toBe('110505');
+  });
+
+  it('Siigo Pyme 8 · Terceros: NIT, sucursal y datos de contacto', () => {
+    const r = expectRecognised(SIIGO_PYME_THIRD_PARTIES, 'customers');
+    expect(r.fields).toEqual({
+      Nit: 'document_number',
+      Sucursal: 'location_name',
+      'Nombre tercero': 'full_name',
+      Dirección: 'address_line_1',
+      Ciudad: 'city',
+      'Teléfono 1': 'phone',
+      'E-mail': 'email',
+    });
+    expect(r.table.rows).toHaveLength(2);
+    expect(r.cell('Nit', 0).value).toBe('900123456');
+    expect(r.cell('E-mail', 1).value).toBe('pagos@norte.example');
+  });
+
   it('versión: Siigo Pyme 8 y Siigo Nube 2024 son dos layouts del mismo sistema, cada uno con su mapeo', () => {
     const pyme = expectRecognised(SIIGO_PYME_PRODUCTS, 'products');
     const nube = classify(SIIGO_NUBE_PRODUCTS);
@@ -254,6 +300,14 @@ describe('perfil Alegra', () => {
     });
     expect(r.cell('Número de identificación', 0).document).toMatchObject({ kind: 'nit', number: '901555222', dv: '9' });
     expect(r.cell('Correo', 1).value).toBe('ventas@escuadra.example');
+  });
+
+  it('Contactos con «Tipo de contacto»: van a clientes y la columna de tipo sigue a C/K (decisión documentada)', () => {
+    const r = expectRecognised(ALEGRA_CONTACTS_WITH_TYPE, 'customers');
+    expect(r.fields['Tipo de contacto']).toBeNull();
+    // A mixed column: a CC is not read as a NIT.
+    expect(r.cell('Número de identificación', 1).document?.kind).not.toBe('nit');
+    expect(r.cell('Número de identificación', 0).document).toMatchObject({ kind: 'nit', number: '901555222' });
   });
 
   it('Productos: precio base y costo con coma decimal', () => {
@@ -292,6 +346,38 @@ describe('perfil World Office', () => {
     expect(['account_code', 'sku']).toContain(r.table.columns.find((c) => c.header === 'Código')!.semantic);
     expect(r.cell('Código', 2).value).toBe('110505');
     expect(r.cell('Código', 0).value).toBe('11');
+  });
+});
+
+describe('perfil World Office · listados', () => {
+  it('Terceros: identificación con DV en su columna, nombres o razón social', () => {
+    const r = expectRecognised(WORLD_OFFICE_THIRD_PARTIES, 'customers');
+    expect(r.fields).toEqual({
+      'Tipo identificación': 'document_type',
+      Identificación: 'document_number',
+      'Dígito de verificación': 'verification_digit',
+      'Primer nombre': 'first_name',
+      'Primer apellido': 'last_name',
+      'Razón social': 'legal_name',
+      Ciudad: 'city',
+      Email: 'email',
+    });
+    expect(r.cell('Identificación', 0).value).toBe('900123456');
+    expect(r.cell('Primer nombre', 1).value).toBe('Carlos');
+  });
+
+  it('Inventario → productos: código con ceros a la izquierda y montos con coma decimal', () => {
+    const r = expectRecognised(WORLD_OFFICE_INVENTORY, 'products');
+    expect(r.fields).toEqual({
+      Código: 'sku',
+      Descripción: 'name',
+      'Grupo de inventario': 'category_names',
+      'Precio de venta': 'base_price',
+      Costo: 'cost_price',
+    });
+    expect(r.cell('Código', 0).value).toBe('0101');
+    expect(r.cell('Precio de venta', 0).value).toBe(4500.5);
+    expect(r.cell('Costo', 1).value).toBe(9800.75);
   });
 });
 
@@ -363,7 +449,8 @@ describe('perfil Square', () => {
     expect(r.fields).toEqual({
       Token: null,
       'Item Name': 'name',
-      'Variation Name': 'variant_size',
+      // «Regular» / «Mediano»: not assumed to be a size axis.
+      'Variation Name': null,
       SKU: 'sku',
       Category: 'category_names',
       Price: 'base_price',
@@ -380,14 +467,33 @@ describe('perfil Square', () => {
     expect(r.cell('Creation Date', 1).value).toBe('2026-01-15');
     expect(date.date_ambiguous).toBeFalsy();
   });
+
+  it('Clientes con fechas ambiguas (todas ≤ 12): R emite la operación m/d/a del perfil', () => {
+    const rows = [
+      ['Reference ID', 'First Name', 'Surname', 'Email Address', 'Creation Date'],
+      ['C-001', 'Laura', 'Martínez', 'laura@correo.example', '03/04/2026'],
+      ['C-002', 'Carlos', 'Rodríguez', 'carlos@correo.example', '05/06/2026'],
+    ];
+    const r = classify({ profile: 'square@2024', sheet: 'Clientes', rows });
+    const date = r.table.columns.find((c) => c.header === 'Creation Date')!;
+    // The store locale reads d/m/a; the profile says m/d/a (US export).
+    expect(date.date_ambiguous).toBe(true);
+    expect(r.outcome.format_ops).toContainEqual({
+      op: 'date_order',
+      column: 'Creation Date',
+      column_index: date.index,
+      order: 'mdy',
+    });
+  });
 });
 
-describe('formatos del perfil hacia el normalizador (tipo semántico por columna)', () => {
-  it('cada columna conocida trae su tipo semántico, orden de fecha y separador decimal', () => {
+describe('tipo semántico por columna (contrato publicado, sin consumidor aún: BLOQUEO u1-05 / u2-03)', () => {
+  it('sourceProfileHintsFor: cada columna conocida trae su tipo semántico, orden de fecha y separador decimal', () => {
     const table = normalize(SIIGO_NUBE_THIRD_PARTIES);
     const hints = sourceProfileHintsFor(PROFILES, table.columns.map((c) => c.header));
     const at = (header: string) => hints.get(table.columns.find((c) => c.header === header)!.index);
-    expect(at('Identificación')).toEqual({ field: 'document_number', semantic: 'document', document_kind: 'nit' });
+    // Mixed CC / CE / NIT column: no document kind forced.
+    expect(at('Identificación')).toEqual({ field: 'document_number', semantic: 'document' });
     expect(at('Fecha de creación')).toEqual({ field: null, semantic: 'date', date_order: 'dmy' });
     const shop = normalize(SHOPIFY_PRODUCTS);
     const shopHints = sourceProfileHintsFor(PROFILES, shop.columns.map((c) => c.header));
@@ -398,9 +504,10 @@ describe('formatos del perfil hacia el normalizador (tipo semántico por columna
     });
   });
 
-  it('el normalizador lee como el perfil dice: documentos, cuentas, fechas y montos de cada fixture', () => {
-    // The normalizer infers the type from the header; it must READ the
-    // column the way the profile declares (same family of types).
+  it('en las fixtures la inferencia propia del normalizador coincide con el tipo declarado (no lo impone el perfil)', () => {
+    // The profile does NOT drive the normalizer yet (no per-column type
+    // input in u1-05): this only checks the declarations agree with what the
+    // normalizer infers on each fixture, so a wrong declaration shows up.
     const compatible: Record<string, readonly string[]> = {
       document: ['document'],
       account_code: ['account_code', 'sku'],
@@ -442,13 +549,12 @@ describe('formatos del perfil hacia el normalizador (tipo semántico por columna
     const date = r.table.columns.find((c) => c.header === 'Fecha de registro')!;
     expect(date.date_ambiguous).toBe(true);
     // The profile says d/m/a (Loggro): R carries the op; nobody asks K.
-    if (date.date_order !== 'dmy') {
-      expect(r.outcome.format_ops).toContainEqual(
-        expect.objectContaining({ op: 'date_order', column_index: date.index, order: 'dmy' }),
-      );
-    } else {
-      expect(r.outcome.format_ops).toContainEqual(expect.objectContaining({ op: 'date_order', order: 'dmy' }));
-    }
+    expect(r.outcome.format_ops).toContainEqual({
+      op: 'date_order',
+      column: 'Fecha de registro',
+      column_index: date.index,
+      order: 'dmy',
+    });
   });
 });
 
