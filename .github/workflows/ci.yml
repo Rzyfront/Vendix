@@ -884,6 +884,11 @@ jobs:
     # Estimación: build medido ~3 min + Karma <=2 min, menos el setup duplicado.
     # Se conserva el subconjunto zoneless ya acotado, nunca la suite global.
     timeout-minutes: 10
+    # El build AOT de producción supera el heap por defecto de Node desde
+    # #1871 («Worker terminated due to reaching memory limit: JS heap out of
+    # memory» en todos los PR). Mismo tope que los demás jobs.
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
