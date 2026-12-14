@@ -13,7 +13,7 @@ import {
   IMPORT_DOCUMENT_EXTRACT_F0_PROMPT,
   linkImportDocumentExtractVisionConfig,
 } from '../../../../../../prisma/seeds/import-ai.application';
-import { isSplitAiBatch, type ImportAiConsent, type ImportAiBatch } from '../../contracts/imports-contract';
+import { isSplitAiBatch, type ImportAiConsent, type ImportAiBatch, type StageProgress } from '../../contracts/imports-contract';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import type { ImportAiLaneReadContext } from '../../analysis/import-ai-lane-reader';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
@@ -374,7 +374,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.source(11).pages_done).toBe(4);
     });
 
-    it('u2-09: cada reporte de la etapa reading lleva el source_id de la fuente en curso y las páginas leídas del run', async () => {
+    it('u2-09: cada reporte de la etapa reading lleva el source_id de la fuente en curso, las páginas leídas del run y la página N de M de la fuente', async () => {
       const h = setup(
         [
           { id: 11, format: 'pdf', pending: [1, 2] },
@@ -382,22 +382,24 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         ],
         ok(),
       );
-      const reports: { source_id?: number; done: number; total: number }[] = [];
+      const reports: Pick<StageProgress, 'source_id' | 'done' | 'total' | 'pages_done' | 'pages_total'>[] = [];
       await h.reader.read({
         ...h.ctx(),
         report: async (progress) => {
           const reading = progress.find((p) => p.stage === 'reading');
           if (reading) {
-            reports.push({ source_id: reading.source_id, done: reading.done, total: reading.total });
+            const { source_id, done, total, pages_done, pages_total } = reading;
+            reports.push({ source_id, done, total, pages_done, pages_total });
           }
           return true;
         },
       });
 
+      // done/total = páginas del carril (porcentaje); pages_done/pages_total = «página N de M» de la fuente.
       expect(reports).toEqual([
-        { source_id: 11, done: 0, total: 4 },
-        { source_id: 11, done: 2, total: 4 },
-        { source_id: 12, done: 4, total: 4 },
+        { source_id: 11, done: 0, total: 4, pages_done: 0, pages_total: 2 },
+        { source_id: 11, done: 2, total: 4, pages_done: 2, pages_total: 2 },
+        { source_id: 12, done: 4, total: 4, pages_done: 2, pages_total: 2 },
       ]);
       // «Página N de M» por fuente (§14, u5-02) sale de la fuente, escrita antes de cada reporte.
       expect([h.source(11).pages_done, h.source(12).pages_done]).toEqual([2, 2]);

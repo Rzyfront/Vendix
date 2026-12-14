@@ -201,7 +201,8 @@ export function importProgressMessageKey(
 /**
  * Builds the `import.progress` payload (§13.1): `public_id`, status, reason,
  * stage, integer percentage, the run counters (`ai_tokens` feeds «IA
- * usada»), the ETA range, the text key and the source/table in progress.
+ * usada»), the ETA range, the text key, the source/table in progress and,
+ * in the AI lane, that source's pages read / to read («página N de M»).
  * Built field by field on purpose — the stage `message` (it may name a file),
  * timestamps, row values and any extra key never travel.
  */
@@ -235,6 +236,21 @@ export function buildImportProgressEvent(
   };
   if (stage && isId(stage.source_id)) event.source_id = stage.source_id;
   if (stage && isImportTargetKey(stage.target)) event.target = stage.target;
+  // AI lane: «Leyendo la página N de M» of the source in progress, live.
+  if (
+    stage &&
+    event.source_id !== undefined &&
+    stage.stage === 'reading' &&
+    stage.unit === 'pages' &&
+    isId(stage.pages_total) &&
+    typeof stage.pages_done === 'number' &&
+    Number.isInteger(stage.pages_done) &&
+    stage.pages_done >= 0 &&
+    stage.pages_done <= stage.pages_total
+  ) {
+    event.pages_done = stage.pages_done;
+    event.pages_total = stage.pages_total;
+  }
   return event;
 }
 

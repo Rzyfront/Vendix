@@ -1803,6 +1803,9 @@ export interface StageProgress {
   total: number | null;
   /** Source in progress (AI lane page by page, u2-09); never its file name. */
   source_id?: number;
+  /** AI lane: pages of that source read / to read in this job («página N de M»). */
+  pages_done?: number;
+  pages_total?: number;
   target?: ImportTargetKey;
   counts?: ImportRowCounts;
   eta_seconds?: number | null;
@@ -1833,6 +1836,9 @@ export interface ImportProgressEvent {
   message_key: string;
   source_id?: number;
   target?: ImportTargetKey;
+  /** AI lane (`imports.progress.reading_ai`): pages of `source_id` read / to read («Leyendo la página N de M»). */
+  pages_done?: number;
+  pages_total?: number;
 }
 
 /** New `notification_type_enum` values (u1-01), only to the run's author. */

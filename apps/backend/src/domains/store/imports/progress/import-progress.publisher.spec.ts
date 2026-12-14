@@ -150,13 +150,35 @@ describe('buildImportProgressEvent (v2)', () => {
     expect(event).not.toHaveProperty('target');
   });
 
-  it('carril IA: «Leyendo la página N de M» con su clave y porcentaje por página', () => {
+  it('carril IA: «Leyendo la página N de M» llega por el stream con las páginas de la fuente en curso', () => {
     const event = buildImportProgressEvent({
       public_id: PUBLIC_A,
       status: 'analyzing',
-      stage_progress: [stage({ stage: 'reading', unit: 'pages', done: 12, total: 40, source_id: 5 })],
+      stage_progress: [
+        stage({ stage: 'reading', unit: 'pages', done: 12, total: 40, source_id: 5, pages_done: 3, pages_total: 12 }),
+      ],
     });
-    expect(event).toMatchObject({ message_key: 'imports.progress.reading_ai', percent: 30, source_id: 5 });
+    // percent = páginas del carril (12 de 40); N de M = páginas de ESA fuente (3 de 12).
+    expect(event).toMatchObject({
+      message_key: 'imports.progress.reading_ai',
+      percent: 30,
+      source_id: 5,
+      pages_done: 3,
+      pages_total: 12,
+    });
+  });
+
+  it('carril IA: sin fuente, fuera del carril o con páginas inválidas no viaja «N de M»', () => {
+    const build = (s: StageProgress) =>
+      buildImportProgressEvent({ public_id: PUBLIC_A, status: 'analyzing', stage_progress: [s] });
+    const noSource = build(stage({ stage: 'reading', unit: 'pages', pages_done: 1, pages_total: 2 }));
+    const notAi = build(stage({ stage: 'reading', unit: 'bytes', source_id: 5, pages_done: 1, pages_total: 2 }));
+    const over = build(stage({ stage: 'reading', unit: 'pages', source_id: 5, pages_done: 3, pages_total: 2 }));
+    const zero = build(stage({ stage: 'reading', unit: 'pages', source_id: 5, pages_done: 0, pages_total: 0 }));
+    for (const event of [noSource, notAi, over, zero]) {
+      expect(event).not.toHaveProperty('pages_done');
+      expect(event).not.toHaveProperty('pages_total');
+    }
   });
 
   it('etapas visibles: análisis, precarga, carga y deshacer tienen su clave', () => {

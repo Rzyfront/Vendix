@@ -735,6 +735,8 @@ class ReadJob {
   private batchIndex = 0;
   private pagesToRead = 0;
   private pagesRead = 0;
+  /** Pages of each source this job reads / has read («página N de M», u2-09). */
+  private readonly sourcePages = new Map<number, { done: number; total: number }>();
   private progress: StageProgress[];
 
   constructor(
@@ -779,6 +781,12 @@ class ReadJob {
 
     const queue = this.plan();
     this.pagesToRead = queue.reduce((sum, w) => sum + (w.mode === 'free_text' ? 0 : w.pages.length), 0);
+    for (const w of queue) {
+      if (w.mode === 'free_text') continue;
+      const pages = this.sourcePages.get(w.source.row.id) ?? { done: 0, total: 0 };
+      pages.total += w.pages.length;
+      this.sourcePages.set(w.source.row.id, pages);
+    }
     await this.reportProgress(queue[0]?.source.row.id);
 
     while (queue.length) {
@@ -1667,7 +1675,11 @@ class ReadJob {
     const done = item.pages.filter((p) => source.pending.includes(p));
     source.pending = source.pending.filter((p) => !item.pages.includes(p));
     source.done += done.length;
-    if (item.mode !== 'free_text') this.pagesRead += done.length;
+    if (item.mode !== 'free_text') {
+      this.pagesRead += done.length;
+      const pages = this.sourcePages.get(source.row.id);
+      if (pages) pages.done = Math.min(pages.total, pages.done + done.length);
+    }
   }
 
   private async failBatch(entry: ImportAiBatch, item: WorkItem, reason: ImportAiBatchReason): Promise<void> {
@@ -2152,12 +2164,13 @@ class ReadJob {
   }
 
   /**
-   * The `reading` stage of the whole lane (pages read / to read of the run),
-   * with the source in progress (u2-09: `import.progress.source_id`). Per
-   * source «página N de M» comes from `import_sources.pages_done`, already
-   * persisted (`persist`) before each report.
+   * The `reading` stage of the whole lane (pages read / to read of the run:
+   * the percentage), with the source in progress and ITS pages read / to
+   * read in this job (u2-09: `import.progress.source_id`, `pages_done`,
+   * `pages_total` → «Leyendo la página N de M» live on the stream).
    */
   private async reportProgress(sourceId?: number): Promise<void> {
+    const pages = sourceId !== undefined ? this.sourcePages.get(sourceId) : undefined;
     const reading: StageProgress = {
       stage: 'reading',
       phase: 'analysis',
@@ -2166,6 +2179,7 @@ class ReadJob {
       done: this.pagesRead,
       total: this.pagesToRead,
       ...(sourceId !== undefined && { source_id: sourceId }),
+      ...(pages && pages.total > 0 && { pages_done: pages.done, pages_total: pages.total }),
       message: 'Leyendo con IA',
     };
     const others = this.progress.filter((p) => p.stage !== 'reading');
