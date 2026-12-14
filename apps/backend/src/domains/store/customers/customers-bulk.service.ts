@@ -121,6 +121,8 @@ export class CustomersBulkService {
       'Código DANE',
       'País',
       'Teléfono Sede',
+      'Permiso Comunicación',
+      'Publicidad Inteligente',
     ];
 
     // Cada columna es texto (ejemplos). `key === header` para que las filas de
@@ -231,6 +233,8 @@ export class CustomersBulkService {
         'Código DANE': '05001',
         País: 'CO',
         'Teléfono Sede': '6041234567',
+        'Permiso Comunicación': 'Sí',
+        'Publicidad Inteligente': 'Sí',
       },
       {
         Correo: '',
@@ -250,6 +254,8 @@ export class CustomersBulkService {
         'Código DANE': '11001',
         País: 'CO',
         'Teléfono Sede': '6017654321',
+        'Permiso Comunicación': 'No',
+        'Publicidad Inteligente': 'No',
       },
     ];
 
@@ -339,6 +345,18 @@ export class CustomersBulkService {
       {
         Campo: 'Teléfono Sede',
         Descripción: 'Teléfono de contacto de la ubicación',
+        Obligatorio: 'No',
+      },
+      {
+        Campo: 'Permiso Comunicación',
+        Descripción:
+          'Sí / No · El cliente acepta recibir novedades y promociones por WhatsApp, SMS y correo. Vacío = sin dato.',
+        Obligatorio: 'No',
+      },
+      {
+        Campo: 'Publicidad Inteligente',
+        Descripción:
+          'Sí / No · El cliente acepta que sistemas inteligentes personalicen la publicidad que recibe. Vacío = sin dato.',
         Obligatorio: 'No',
       },
       { Campo: '', Descripción: '', Obligatorio: '' },
@@ -732,6 +750,14 @@ export class CustomersBulkService {
     if (customer.verification_digit?.trim()) {
       dto.verification_digit = customer.verification_digit.trim();
     }
+    // QUI-1217: permissions from the file (empty cell = unchanged / no data).
+    if (typeof customer.contact_consent === 'boolean') {
+      dto.contact_consent = customer.contact_consent;
+    }
+    if (typeof customer.smart_ads_consent === 'boolean') {
+      dto.smart_ads_consent = customer.smart_ads_consent;
+    }
+    dto.consent_source = 'import';
     return dto as unknown as Parameters<CustomersService['create']>[1];
   }
 

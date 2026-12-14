@@ -99,6 +99,15 @@ export class CustomersController {
       req.user.store_id,
       dto,
     );
+    // QUI-1217: the permissions the cashier captured (absent = unchanged).
+    if (result.customer?.id) {
+      await this.customersService.recordCustomerConsent(
+        req.user.store_id,
+        result.customer.id,
+        dto,
+        dto.consent_source ?? 'pos',
+      );
+    }
     return this.responseService.success(
       result,
       result.was_created

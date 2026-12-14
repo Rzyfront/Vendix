@@ -199,6 +199,21 @@ describe('CustomersBulkService — ubicaciones por cliente', () => {
     expect(result.results[0].row_error?.code).toBe('missing_legal_name');
   });
 
+  it('QUI-1217: «Sí»/«No» permission cells reach create as booleans; empty cells change nothing', async () => {
+    await upload([
+      { first_name: 'Ana', document_number: '1023456', document_type: 'CC', row_number: 2, contact_consent: 'Sí', smart_ads_consent: 'No' } as never,
+      { first_name: 'Luis', document_number: '1023457', document_type: 'CC', row_number: 3, contact_consent: '' } as never,
+    ]);
+    expect(create).toHaveBeenNthCalledWith(
+      1,
+      1,
+      expect.objectContaining({ contact_consent: true, smart_ads_consent: false, consent_source: 'import' }),
+    );
+    const second = create.mock.calls[1][1];
+    expect(second).not.toHaveProperty('contact_consent');
+    expect(second).not.toHaveProperty('smart_ads_consent');
+  });
+
   it('behaves exactly as before for old-template rows (no new columns)', async () => {
     const result = await upload([
       { email: 'a@mail.com', first_name: 'Ana', last_name: 'G', document_number: '1023456', document_type: 'CC', phone: '300', row_number: 2 },
@@ -210,6 +225,7 @@ describe('CustomersBulkService — ubicaciones por cliente', () => {
       document_number: '1023456',
       document_type: 'CC',
       phone: '300',
+      consent_source: 'import',
     });
     expect(addCustomerLocation).not.toHaveBeenCalled();
     expect(findByDocumentInOrganization).not.toHaveBeenCalled();
@@ -383,6 +399,7 @@ describe('CustomersBulkService — u0-06 characterization', () => {
         document_number: '1023456',
         document_type: 'CC',
         phone: '300',
+        consent_source: 'import',
       });
       expect(addCustomerLocation).not.toHaveBeenCalled();
       expect(result).toEqual({
@@ -412,6 +429,7 @@ describe('CustomersBulkService — u0-06 characterization', () => {
         document_number: '',
         document_type: 'CC',
         phone: undefined,
+        consent_source: 'import',
       });
     });
 

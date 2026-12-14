@@ -4,6 +4,7 @@ import {
   IsBoolean,
   IsEmail,
   IsEnum,
+  IsIn,
   IsInt,
   IsNotEmpty,
   IsOptional,
@@ -14,6 +15,10 @@ import {
   ValidateIf,
 } from 'class-validator';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import {
+  CUSTOMER_FORM_CONSENT_SOURCES,
+  type CustomerFormConsentSource,
+} from '../consent/customer-consent';
 import { Transform } from 'class-transformer';
 import {
   identification_type_enum,
@@ -195,4 +200,28 @@ export class CreateCustomerDto {
   @IsInt()
   @Min(1)
   price_tier_id?: number | null;
+
+  @ApiPropertyOptional({
+    description:
+      'QUI-1217 · «Permiso para comunicarnos contigo» (WhatsApp, SMS y correo). Ausente = sin cambio.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  contact_consent?: boolean;
+
+  @ApiPropertyOptional({
+    description:
+      'QUI-1217 · «Publicidad inteligente a tu medida». Ausente = sin cambio.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  smart_ads_consent?: boolean;
+
+  @ApiPropertyOptional({
+    description: 'QUI-1217 · Dónde se capturó el permiso (historial).',
+    enum: CUSTOMER_FORM_CONSENT_SOURCES,
+  })
+  @IsOptional()
+  @IsIn(CUSTOMER_FORM_CONSENT_SOURCES)
+  consent_source?: CustomerFormConsentSource;
 }
