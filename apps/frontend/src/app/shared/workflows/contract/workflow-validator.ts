@@ -2376,8 +2376,12 @@ function checkVendixAction(
         continue;
       }
       const credentialKind = NAMED_CREDENTIAL_INPUTS[name]?.[key];
-      if (credentialKind && !value.includes("{{") && value.trim() !== "") {
+      // A credential is chosen by its literal name: never from instance data
+      // (a public form could pick another key), and so publishing checks its
+      // kind and `flowsUsing` sees it before it is deleted.
+      if (credentialKind && value.trim() !== "") {
         checkNamedCredential(value.trim(), credentialKind, vp, L, sk, ctx, c);
+        if (credentialKind === "api_key") checkCredentialTransport(map, vp, L, sk, c);
         continue;
       }
       // The HTTP body is usually JSON: its braces are content, not tokens.
@@ -2439,6 +2443,15 @@ function checkNamedCredential(
   ctx: WorkflowValidationContext,
   c: Collector,
 ) {
+  if (value.includes("{{")) {
+    c.err(
+      "SECRET_UNKNOWN",
+      vp,
+      `${L}: la credencial se elige por su nombre; no admite tokens {{...}}.`,
+      sk,
+    );
+    return;
+  }
   if (!WORKFLOW_SECRET_NAME_PATTERN.test(value)) {
     c.err(
       "SECRET_UNKNOWN",
@@ -2456,6 +2469,28 @@ function checkNamedCredential(
       kind === "api_key"
         ? `${L}: la credencial "${value}" no existe en la tienda o no es una API key.`
         : `${L}: el secreto de firma "${value}" no existe en la tienda o es una API key.`,
+      sk,
+    );
+  }
+}
+
+/**
+ * An API key only travels over https (the runtime blocks it too): a literal
+ * `http://` URL with a credential fails at publish instead of at run time.
+ */
+function checkCredentialTransport(
+  map: Json,
+  vp: string,
+  L: string,
+  sk: string | undefined,
+  c: Collector,
+) {
+  const url = map["url"];
+  if (isStr(url) && /^\s*http:\/\//i.test(url)) {
+    c.err(
+      "MAP_INVALID",
+      vp,
+      `${L}: la credencial solo se envía por https; cambia la URL a https://.`,
       sk,
     );
   }

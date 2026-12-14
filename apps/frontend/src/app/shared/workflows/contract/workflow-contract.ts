@@ -1833,7 +1833,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     idempotency: "at_most_once",
     category: "sales",
     description:
-      "Genera un link de pago de Wompi por un valor, opcionalmente atado a una venta, para enviarlo al cliente.",
+      "Genera un link de pago de Wompi por un valor, opcionalmente atado a una venta (con venta: por defecto su saldo pendiente y nunca más que él), para enviarlo al cliente.",
     icon: "link",
     kind: "write",
     output: "payment_link",
@@ -1876,7 +1876,8 @@ export const WORKFLOW_ACTION_CATALOG = {
     permission: "store:reservations:update",
     idempotency: "at_most_once",
     category: "bookings",
-    description: "Mueve una reserva pendiente o confirmada a otra fecha y hora disponibles.",
+    description:
+      "Mueve una reserva pendiente o confirmada a otra fecha y hora disponibles. Si la tienda exige aprobar los cambios de horario, deja una solicitud pendiente y la reserva no se mueve.",
     icon: "calendar-clock",
     kind: "write",
     inputs: {
@@ -2380,6 +2381,28 @@ export const WORKFLOW_API_KEY_PARAM_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
 /** Allowed host of an API key: a public DNS name (no scheme, port or path). */
 export const WORKFLOW_ALLOWED_HOST_PATTERN =
   /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** Shortest API key accepted: shorter values could not be masked reliably. */
+export const WORKFLOW_API_KEY_MIN_LENGTH = 8;
+
+/**
+ * Shared domains where anyone gets a subdomain (public suffixes and hosting
+ * platforms): as allowed host, the "or a subdomain" rule would send the key
+ * to any tenant of them. Not exhaustive; the editor also explains the rule.
+ */
+export const WORKFLOW_SHARED_HOST_SUFFIXES: readonly string[] = [
+  "com.co", "net.co", "org.co", "edu.co", "gov.co", "co.uk", "com.mx", "com.ar",
+  "com.br", "com.pe", "com.ec", "com.ve", "github.io", "gitlab.io", "pages.dev",
+  "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "web.app",
+  "firebaseapp.com", "appspot.com", "azurewebsites.net", "cloudfront.net",
+  "amazonaws.com", "onrender.com", "fly.dev", "ngrok.io", "ngrok-free.app",
+  "blogspot.com", "wordpress.com", "glitch.me", "repl.co",
+];
+
+/** True when `host` is one of the shared domains (only an exact match). */
+export function isSharedHostSuffix(host: string): boolean {
+  return WORKFLOW_SHARED_HOST_SUFFIXES.includes(host.trim().toLowerCase());
+}
 
 /** How a connector reaches the outside (what its connection page shows). */
 export type WorkflowConnectionKind =

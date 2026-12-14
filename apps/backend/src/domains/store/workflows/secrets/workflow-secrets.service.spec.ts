@@ -113,7 +113,7 @@ describe('WorkflowSecretsService', () => {
     const key = await as(1, () =>
       secrets.create({
         name: 'ALEGRA_KEY',
-        value: 'x',
+        value: 'x_123456',
         kind: 'api_key',
         meta: { placement: 'bearer', allowed_host: 'api.alegra.com' },
       } as never),
@@ -143,7 +143,7 @@ describe('WorkflowSecretsService', () => {
     await as(1, () =>
       secrets.create({
         name: 'K',
-        value: 'vk',
+        value: 'vk_12345',
         kind: 'api_key',
         meta: { placement: 'bearer', allowed_host: 'api.alegra.com' },
       } as never),
@@ -151,7 +151,7 @@ describe('WorkflowSecretsService', () => {
     const got = await as(1, () => secrets.resolveMany(1, ['S', 'K']));
     expect([...got.entries()]).toEqual([['S', 'vs']]);
     const key = await as(1, () => secrets.resolveCredential(1, 'K'));
-    expect(key).toMatchObject({ kind: 'api_key', value: 'vk', meta: { allowed_host: 'api.alegra.com' } });
+    expect(key).toMatchObject({ kind: 'api_key', value: 'vk_12345', meta: { allowed_host: 'api.alegra.com' } });
   });
 
   it('resolveMany descifra solo los pedidos de esa tienda y marca last_used_at', async () => {
@@ -206,6 +206,31 @@ describe('WorkflowSecretsService', () => {
       expect(db.table('workflow_secrets')).toHaveLength(0);
     });
 
+    it('review r2 H9/H10 · una API key corta o hacia un dominio compartido se rechaza; un secreto corto sigue valiendo', async () => {
+      const meta = { placement: 'bearer', allowed_host: 'api.ejemplo.com' };
+      await expect(
+        as(1, () => secrets.create({ name: 'K', value: 'corta12', kind: 'api_key', meta } as never)),
+      ).rejects.toThrow('La API key debe tener al menos 8 caracteres.');
+      for (const allowed_host of ['github.io', 'com.co', 'AMAZONAWS.com']) {
+        await expect(
+          as(1, () =>
+            secrets.create({ name: 'K', value: 'key_12345', kind: 'api_key', meta: { placement: 'bearer', allowed_host } } as never),
+          ),
+        ).rejects.toThrow('Ese dominio es compartido por muchos sitios');
+      }
+      // A subdomain of a shared domain names one tenant: allowed.
+      await expect(
+        as(1, () =>
+          secrets.create({ name: 'K', value: 'key_12345', kind: 'api_key', meta: { placement: 'bearer', allowed_host: 'mi-app.github.io' } } as never),
+        ),
+      ).resolves.toMatchObject({ meta: { allowed_host: 'mi-app.github.io' } });
+      const plain = await as(1, () => secrets.create({ name: 'S', value: 'x' }));
+      // Replacing the value of an API key checks the length too.
+      const k = await as(1, () => secrets.create({ name: 'K2', value: 'key_12345', kind: 'api_key', meta } as never));
+      await expect(as(1, () => secrets.replace(k.id, { value: 'abc' }))).rejects.toThrow('al menos 8');
+      await expect(as(1, () => secrets.replace(plain.id, { value: 'y' }))).resolves.toBeTruthy();
+    });
+
     it('rechaza meta en un secret y un kind desconocido', async () => {
       await expect(
         as(1, () => secrets.create({ name: 'K', value: 'x', meta })),
@@ -224,9 +249,9 @@ describe('WorkflowSecretsService', () => {
       await expect(
         as(1, () => secrets.replace(s.id, { kind: 'api_key', meta })),
       ).rejects.toMatchObject({ status: 400 });
-      const upd = await as(1, () => secrets.replace(s.id, { kind: 'api_key', meta, value: 'v2' }));
+      const upd = await as(1, () => secrets.replace(s.id, { kind: 'api_key', meta, value: 'v2_12345' }));
       expect(upd).toMatchObject({ kind: 'api_key', meta: { placement: 'bearer' } });
-      expect(db.table('workflow_secrets')[0].value_enc).toBe(encryption.encrypt('v2'));
+      expect(db.table('workflow_secrets')[0].value_enc).toBe(encryption.encrypt('v2_12345'));
       const again = await as(1, () => secrets.replace(s.id, { description: 'solo texto' }));
       expect(again).toMatchObject({ kind: 'api_key', description: 'solo texto' });
     });
@@ -235,7 +260,7 @@ describe('WorkflowSecretsService', () => {
       const k = await as(1, () =>
         secrets.create({
           name: 'K',
-          value: 'key_abc',
+          value: 'key_abcd',
           kind: 'api_key',
           meta: { placement: 'bearer', allowed_host: 'api.ejemplo.com' },
         }),
@@ -254,7 +279,7 @@ describe('WorkflowSecretsService', () => {
         ),
       ).resolves.toMatchObject({ meta: { allowed_host: 'api.ejemplo.com' } });
       const moved = await as(1, () =>
-        secrets.replace(k.id, { meta: { placement: 'bearer', allowed_host: 'api.otro.com' }, value: 'key_new' } as never),
+        secrets.replace(k.id, { meta: { placement: 'bearer', allowed_host: 'api.otro.com' }, value: 'key_new1' } as never),
       );
       expect(moved).toMatchObject({ meta: { allowed_host: 'api.otro.com' } });
     });
@@ -263,7 +288,7 @@ describe('WorkflowSecretsService', () => {
       await as(1, () =>
         secrets.create({
           name: 'K',
-          value: 'key_abc',
+          value: 'key_abcd',
           kind: 'api_key',
           meta: { placement: 'query', param_name: 'api_key', allowed_host: 'api.ejemplo.com' },
         }),
@@ -273,7 +298,7 @@ describe('WorkflowSecretsService', () => {
       expect(k).toEqual({
         name: 'K',
         kind: 'api_key',
-        value: 'key_abc',
+        value: 'key_abcd',
         meta: { placement: 'query', param_name: 'api_key', allowed_host: 'api.ejemplo.com' },
       });
       expect(db.table('workflow_secrets').find((r) => r.name === 'K')!.last_used_at).toBeInstanceOf(Date);

@@ -156,6 +156,33 @@ describe('P3 validator — HTTP node, secrets and output (P3.2)', () => {
   });
 });
 
+describe('QUI-1225 review r2 — named credentials (H3, H8)', () => {
+  const step = (action: string, map: Record<string, unknown>) => flow({}, { on_enter: [{ action, map }] });
+  const errs = (d: any, ctx?: any) => validateWorkflowDefinition(d, ctx).errors.map((e) => `${e.code} ${e.message}`);
+
+  it('a credential or signing secret cannot come from a template (literal name only)', () => {
+    const http = step('vendix.http.request', { method: 'GET', url: 'https://api.alegra.com/x', credential: '{{fields.nombre}}' });
+    const hook = step('vendix.webhook.send', { url: 'https://hooks.example.com/x', signing_secret: '{{fields.nombre}}' });
+    for (const d of [http, hook]) {
+      expect(errs(d, { secretNames: ['FIRMA'], apiKeyNames: ['ALEGRA_KEY'] })).toEqual([
+        expect.stringMatching(/^SECRET_UNKNOWN .*la credencial se elige por su nombre; no admite tokens/),
+      ]);
+    }
+  });
+
+  it('an API key with a literal http:// URL fails at publish; https and a templated URL pass', () => {
+    const http = (url: string) => step('vendix.http.request', { method: 'GET', url, credential: 'ALEGRA_KEY' });
+    const ctx = { apiKeyNames: ['ALEGRA_KEY'] };
+    expect(errs(http('http://api.alegra.com/x'), ctx)).toEqual([
+      expect.stringMatching(/^MAP_INVALID .*la credencial solo se envía por https/),
+    ]);
+    expect(errs(http('https://api.alegra.com/x'), ctx)).toEqual([]);
+    expect(errs(http('{{fields.nombre}}'), ctx)).toEqual([]);
+    // Without a credential http:// stays allowed (previous behaviour).
+    expect(codes(step('vendix.http.request', { method: 'GET', url: 'http://api.example.com/x' }))).toEqual([]);
+  });
+});
+
 describe('QUI-1225 validator — output of searches, stock and payment links', () => {
   const act = (action: string, map: Record<string, unknown>, output: Record<string, string>) =>
     flow({}, { on_enter: [{ action, map, output }] });

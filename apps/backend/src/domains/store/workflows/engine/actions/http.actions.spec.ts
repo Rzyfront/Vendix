@@ -5,6 +5,7 @@ import {
   HttpCallError,
   WorkflowHttpActions,
   mapResponseOutput,
+  maskSecrets,
 } from './http.actions';
 import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
 
@@ -397,6 +398,15 @@ describe('vendix.http.request con credencial (API key)', () => {
     expect(b.sent).toHaveLength(0);
   });
 
+  it('review r2 H3: por http:// la clave no sale (ni en el dominio permitido)', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'example.com' }) });
+    const p = call(b, withCred({ url: 'http://api.example.com/x' }));
+    await expect(p).rejects.toBeInstanceOf(WorkflowActionInputError);
+    await expect(p).rejects.toThrow('La credencial "CRM_KEY" solo se envía por https.');
+    await expect(p).rejects.not.toThrow(KEY);
+    expect(b.sent).toHaveLength(0);
+  });
+
   it('un dominio parecido (evilapi.com vs api.com) se rechaza', async () => {
     const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'api.com' }) });
     await expect(call(b, withCred({ url: 'https://evilapi.com/x' }))).rejects.toBeInstanceOf(
@@ -444,5 +454,30 @@ describe('vendix.http.request con credencial (API key)', () => {
     await call(b, {});
     expect(b.secrets.resolveCredential).not.toHaveBeenCalled();
     expect(b.sent[0].headers.Authorization).toBeUndefined();
+  });
+});
+
+describe('maskSecrets (review r2 H9)', () => {
+  it('masks raw, URL-encoded (upper and lower hex), form-encoded and JSON-escaped forms', () => {
+    const v = 'k/y "x"+z';
+    const echoed = [
+      v,
+      encodeURIComponent(v),
+      encodeURIComponent(v).replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase()),
+      new URLSearchParams({ k: v }).toString().slice(2),
+      JSON.stringify(v).slice(1, -1),
+    ].join(' | ');
+    expect(maskSecrets(echoed, [v])).toBe(['••••', '••••', '••••', '••••', '••••'].join(' | '));
+  });
+
+  it('masks the first characters of a value left at the end of a truncated body', () => {
+    expect(maskSecrets('{"token":"sk_live_12', ['sk_live_123456'])).toBe('{"token":"••••');
+    // Fewer than 4 characters of it, or text that is not its start, stay.
+    expect(maskSecrets('total: sk_', ['sk_live_123456'])).toBe('total: sk_');
+    expect(maskSecrets('end live_12', ['sk_live_123456'])).toBe('end live_12');
+  });
+
+  it('leaves values shorter than 4 characters alone (would garble ordinary text)', () => {
+    expect(maskSecrets('abc abc', ['abc'])).toBe('abc abc');
   });
 });

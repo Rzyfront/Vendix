@@ -3,6 +3,8 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
   WORKFLOW_ALLOWED_HOST_PATTERN,
+  WORKFLOW_API_KEY_MIN_LENGTH,
+  isSharedHostSuffix,
   WORKFLOW_API_KEY_PARAM_PATTERN,
   WORKFLOW_API_KEY_PLACEMENTS,
   WORKFLOW_SECRET_KINDS,
@@ -128,8 +130,24 @@ export function normalizeKindMeta(
   if (!WORKFLOW_ALLOWED_HOST_PATTERN.test(host)) {
     throw invalid('El dominio permitido debe ser un nombre público como api.ejemplo.com (sin https:// ni ruta).');
   }
+  if (isSharedHostSuffix(host)) {
+    throw invalid(
+      'Ese dominio es compartido por muchos sitios (p. ej. github.io o com.co): escribe el dominio exacto del servicio, como api.ejemplo.com.',
+    );
+  }
   out.allowed_host = host;
   return { kind: 'api_key', meta: out };
+}
+
+/**
+ * An API key shorter than {@link WORKFLOW_API_KEY_MIN_LENGTH} could not be
+ * masked reliably in what the HTTP node echoes (masking skips very short
+ * values so it does not garble ordinary text). Plain secrets keep any length.
+ */
+function assertApiKeyLength(kind: string, value: string | undefined): void {
+  if (kind === 'api_key' && value !== undefined && value.length < WORKFLOW_API_KEY_MIN_LENGTH) {
+    throw invalid(`La API key debe tener al menos ${WORKFLOW_API_KEY_MIN_LENGTH} caracteres.`);
+  }
 }
 
 /**
@@ -176,6 +194,7 @@ export class WorkflowSecretsService {
   async create(dto: CreateWorkflowSecretDto) {
     const { store_id, organization_id, user_id } = this.ctx();
     const km = normalizeKindMeta(dto.kind ?? 'secret', dto.meta);
+    assertApiKeyLength(km.kind, dto.value);
     try {
       return await this.prisma.workflow_secrets.create({
         data: {
@@ -219,6 +238,7 @@ export class WorkflowSecretsService {
       data.kind = km.kind;
       data.meta = km.meta ?? Prisma.DbNull;
     }
+    assertApiKeyLength((data.kind as string | undefined) ?? current.kind, dto.value);
     if (dto.value !== undefined) data.value_enc = this.encryption.encrypt(dto.value);
     if (dto.description !== undefined) data.description = dto.description.trim() || null;
     const res = await this.prisma.workflow_secrets.updateMany({

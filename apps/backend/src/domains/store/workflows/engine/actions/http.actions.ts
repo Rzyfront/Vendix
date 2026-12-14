@@ -81,11 +81,41 @@ export interface HttpCallOutcome extends OutboundHttpResponse {
   secretValues: string[];
 }
 
-/** Replaces every secret value in `text` with a mask. */
+/** Shortest value masked: shorter ones would garble ordinary text. */
+const MASK_MIN_LENGTH = 4;
+
+/**
+ * Forms a secret value takes when a service echoes it: raw, URL-encoded
+ * (upper and lower-case hex, form encoding) and escaped inside JSON.
+ */
+function maskVariants(v: string): string[] {
+  const encoded = encodeURIComponent(v);
+  const out = new Set<string>([
+    v,
+    encoded,
+    encoded.replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase()),
+    new URLSearchParams({ k: v }).toString().slice(2),
+    JSON.stringify(v).slice(1, -1),
+  ]);
+  return [...out].filter((x) => x.length >= MASK_MIN_LENGTH).sort((a, b) => b.length - a.length);
+}
+
+/**
+ * Replaces every secret value in `text` with a mask, in each of its echoed
+ * forms. A body cut to the size limit may end in the first characters of a
+ * value: that trailing prefix is masked too.
+ */
 export function maskSecrets(text: string, values: readonly string[]): string {
   let out = text;
-  for (const v of values) {
-    if (v.length >= 4) out = out.split(v).join('••••');
+  const variants = values.flatMap(maskVariants);
+  for (const v of variants) out = out.split(v).join('••••');
+  for (const v of variants) {
+    for (let k = v.length - 1; k >= MASK_MIN_LENGTH; k--) {
+      if (out.endsWith(v.slice(0, k))) {
+        out = `${out.slice(0, out.length - k)}••••`;
+        break;
+      }
+    }
   }
   return out;
 }
@@ -387,6 +417,15 @@ export class WorkflowHttpActions implements WorkflowActionGroup {
       throw new HttpCallError('network', 'No se pudo resolver el destino.', true);
     }
     if (credential?.meta) {
+      // A key only travels encrypted: over http anyone on the path reads it
+      // (header, Bearer or query alike). Also from «Probar esta acción».
+      if (target.protocol !== 'https:') {
+        throw new HttpCallError(
+          'blocked',
+          `La credencial "${credential.name}" solo se envía por https.`,
+          false,
+        );
+      }
       // The transport never follows redirects, so the final host is this one.
       const allowed = credential.meta.allowed_host.toLowerCase();
       const host = target.hostname.toLowerCase();
