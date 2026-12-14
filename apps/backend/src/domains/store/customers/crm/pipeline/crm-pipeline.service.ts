@@ -7,6 +7,7 @@ import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { StoreBootstrapHelper } from '../../../../../common/helpers/store-bootstrap.helper';
 import {
   CrmViewer,
+  crmTaskVisibility,
   isActiveStoreStaff,
   isStoreCustomer,
   opportunityOwnedBy,
@@ -285,7 +286,7 @@ export class CrmPipelineService {
       orderBy: [{ status: 'asc' }, { updated_at: 'desc' }],
       take: BOARD_LIMIT,
     });
-    const activity = await this.activityOf(rows);
+    const activity = await this.activityOf(viewer, rows);
     const now = new Date();
     let cards = rows
       .map((row) => this.toOpportunity(row, activity.get(row.id), now))
@@ -359,7 +360,7 @@ export class CrmPipelineService {
    */
   async detail(viewer: CrmViewer, id: number) {
     const row = await this.findVisible(viewer, id);
-    const activity = await this.activityOf([row]);
+    const activity = await this.activityOf(viewer, [row]);
     return this.toOpportunity(row, activity.get(row.id));
   }
 
@@ -879,8 +880,12 @@ export class CrmPipelineService {
    * Pending tasks (of the opportunity, or of its customer without an
    * opportunity), the next one by due date, and the last activity: the
    * latest of the opportunity's own update and its tasks' updates.
+   * Tasks of the opportunity are shown to whoever sees the opportunity; the
+   * customer's loose tasks follow the task visibility of the viewer, so a
+   * seller never reads another seller's task through a card.
    */
   private async activityOf(
+    viewer: CrmViewer,
     rows: { id: number; customer_id: number; updated_at: Date }[],
   ): Promise<Map<number, CardActivity>> {
     const result = new Map<number, CardActivity>();
@@ -893,7 +898,12 @@ export class CrmPipelineService {
           status: 'pending',
           OR: [
             { opportunity_id: { in: ids } },
-            { opportunity_id: null, customer_id: { in: customerIds } },
+            {
+              AND: [
+                { opportunity_id: null, customer_id: { in: customerIds } },
+                crmTaskVisibility(viewer),
+              ],
+            },
           ],
         },
         select: { id: true, title: true, due_at: true, opportunity_id: true, customer_id: true },
@@ -1182,7 +1192,9 @@ export class CrmPipelineService {
 
   /**
    * An auxiliary owner may only leave the opportunity (remove themselves);
-   * changing anyone else's place is the main owner's or see-all's call.
+   * removing others is the main owner's or see-all's call. Adding teammates
+   * is narrower still: without see-all only the viewer themselves may be
+   * added ({@link assertAssignees}), the same rule as the main owner.
    */
   private assertAssigneeChange(
     viewer: CrmViewer,

@@ -57,6 +57,23 @@ export function opportunityVisibility(
   return viewer.can_see_all ? {} : opportunityOwnedBy(viewer.user_id);
 }
 
+/**
+ * Tasks a viewer reaches: `can_see_all_tasks` reaches every one; anyone else
+ * the ones assigned to them, created by them or where they give support. One
+ * rule for the Tareas screen, the Agenda and the board's next task.
+ */
+export function crmTaskVisibility(viewer: CrmViewer): Prisma.crm_tasksWhereInput {
+  return viewer.can_see_all_tasks
+    ? {}
+    : {
+        OR: [
+          { assigned_user_id: viewer.user_id },
+          { created_by_user_id: viewer.user_id },
+          { supporters: { some: { user_id: viewer.user_id } } },
+        ],
+      };
+}
+
 /** Main owner or auxiliary owner of the opportunity. */
 export function opportunityOwnedBy(
   userId: number,

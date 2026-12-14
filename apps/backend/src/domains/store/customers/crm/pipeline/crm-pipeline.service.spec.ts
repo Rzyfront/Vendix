@@ -692,6 +692,39 @@ describe('CrmPipelineService · QUI-1220 board and opportunity data', () => {
     });
   });
 
+  it('the next task of a seller only reads loose customer tasks they can see', async () => {
+    as('seller');
+    const ctx = setup();
+    await ctx.service.board({});
+    const where = ctx.prisma.crm_tasks.findMany.mock.calls[0][0].where;
+    expect(where).toEqual({
+      status: 'pending',
+      OR: [
+        { opportunity_id: { in: expect.any(Array) } },
+        {
+          AND: [
+            { opportunity_id: null, customer_id: { in: [CUSTOMER] } },
+            {
+              OR: [
+                { assigned_user_id: SELLER },
+                { created_by_user_id: SELLER },
+                { supporters: { some: { user_id: SELLER } } },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('whoever sees all the tasks reads every loose customer task for the next task', async () => {
+    as('owner');
+    const ctx = setup();
+    await ctx.service.board({});
+    const loose = ctx.prisma.crm_tasks.findMany.mock.calls[0][0].where.OR[1];
+    expect(loose).toEqual({ AND: [{ opportunity_id: null, customer_id: { in: [CUSTOMER] } }, {}] });
+  });
+
   it('filters by tag, source and close date range', async () => {
     as('owner');
     const ctx = setup();
