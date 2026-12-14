@@ -50,26 +50,40 @@ const isStatus = (v: unknown): v is CrmAgentStatus =>
  * `ai_tool_call_pending` closed by `ai_tool_called` / `ai_tool_call_rejected`
  * with the same `call_key`), for active requests whose `started` event
  * carries the chat. Every table is filtered by the store.
+ *
+ * Starts from the store's ACTIVE requests (index `(store_id, status, …)`) and
+ * reaches their events by `instance_id` (unique `(instance_id, seq)`), so the
+ * cost follows the open requests, not the store's whole event history
+ * (review r2 H3). The CTEs are materialized to keep that order.
  */
 export function pendingActionsSql(storeId: number, conversationIds: number[]): Prisma.Sql {
   const keys = conversationIds.map(String);
   return Prisma.sql`
-    SELECT (s.payload->>'conversation_id')::int AS conversation_id, COUNT(*)::int AS pending
-    FROM workflow_instance_events p
-    JOIN workflow_instances i
-      ON i.id = p.instance_id AND i.store_id = ${storeId} AND i.status = 'active'
-    JOIN workflow_instance_events s
-      ON s.instance_id = i.id AND s.store_id = ${storeId} AND s.type = 'started'
-    WHERE p.store_id = ${storeId}
-      AND p.type = 'ai_tool_call_pending'
-      AND s.payload->>'conversation_id' = ANY(${keys}::text[])
-      AND NOT EXISTS (
-        SELECT 1 FROM workflow_instance_events c
-        WHERE c.store_id = ${storeId}
-          AND c.instance_id = p.instance_id
-          AND c.type IN ('ai_tool_called', 'ai_tool_call_rejected')
-          AND c.payload->>'call_key' = p.payload->>'call_key'
-      )
+    WITH active AS MATERIALIZED (
+      SELECT i.id
+      FROM workflow_instances i
+      WHERE i.store_id = ${storeId} AND i.status = 'active'
+    ),
+    chats AS MATERIALIZED (
+      SELECT s.instance_id, (s.payload->>'conversation_id')::int AS conversation_id
+      FROM active a
+      JOIN workflow_instance_events s
+        ON s.instance_id = a.id AND s.store_id = ${storeId} AND s.type = 'started'
+      WHERE s.payload->>'conversation_id' = ANY(${keys}::text[])
+    )
+    SELECT ch.conversation_id, COUNT(*)::int AS pending
+    FROM chats ch
+    JOIN workflow_instance_events p
+      ON p.instance_id = ch.instance_id
+     AND p.store_id = ${storeId}
+     AND p.type = 'ai_tool_call_pending'
+    WHERE NOT EXISTS (
+      SELECT 1 FROM workflow_instance_events c
+      WHERE c.instance_id = p.instance_id
+        AND c.store_id = ${storeId}
+        AND c.type IN ('ai_tool_called', 'ai_tool_call_rejected')
+        AND c.payload->>'call_key' = p.payload->>'call_key'
+    )
     GROUP BY 1`;
 }
 

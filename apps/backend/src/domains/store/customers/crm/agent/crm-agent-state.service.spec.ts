@@ -173,11 +173,21 @@ describe('CrmAgentStateService (QUI-1215)', () => {
 
     it('the SQL filters every table by the store and closes a call approved or rejected', () => {
       const sql = pendingActionsSql(7, [10, 11]);
-      expect(sql.values).toEqual([7, 7, 7, ['10', '11'], 7]);
+      expect(sql.values).toEqual([7, 7, ['10', '11'], 7, 7]);
       expect(sql.sql).toContain("i.status = 'active'");
       expect(sql.sql).toContain("p.type = 'ai_tool_call_pending'");
       expect(sql.sql).toContain("c.type IN ('ai_tool_called', 'ai_tool_call_rejected')");
       expect(sql.sql).toContain("c.payload->>'call_key' = p.payload->>'call_key'");
+    });
+
+    it('starts from the active requests of the store, never from its whole event history (review r2 H3)', () => {
+      const sql = pendingActionsSql(7, [10]).sql;
+      // Active requests first, then their events joined by instance.
+      expect(sql).toMatch(/WITH active AS MATERIALIZED \(\s*SELECT i\.id\s+FROM workflow_instances i/);
+      expect(sql).toContain('FROM active a');
+      expect(sql).toContain('ON s.instance_id = a.id');
+      expect(sql).toContain('ON p.instance_id = ch.instance_id');
+      expect(sql).not.toMatch(/FROM workflow_instance_events p\b/);
     });
 
     it('publishes the new count of the chat to the inbox; a chat of another store publishes nothing', async () => {
