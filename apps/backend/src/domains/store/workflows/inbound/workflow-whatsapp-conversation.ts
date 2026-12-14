@@ -34,16 +34,26 @@ export async function conversationOfInstance(
   return positive((payload as Record<string, unknown>).conversation_id);
 }
 
-/** Active requests of the store that a message of this chat started. */
+/** Days a completed turn keeps its pending approvals in the inbox (P1 A). */
+export const PENDING_COMPLETED_DAYS = 7;
+
+/**
+ * Requests of the store that a message of this chat started and may still
+ * hold a call waiting for approval: the active ones and, since a WhatsApp
+ * turn completes in seconds while its «pide permiso» call waits for a
+ * person (QUI-1215 B), the ones completed in the last `PENDING_COMPLETED_DAYS`.
+ */
 export async function activeInstancesOfConversation(
   db: StartedEventsClient,
   storeId: number,
   conversationId: number,
+  now = new Date(),
 ): Promise<number[]> {
+  const since = new Date(now.getTime() - PENDING_COMPLETED_DAYS * 24 * 60 * 60 * 1000);
   const rows = await db.workflow_instances.findMany({
     where: {
       store_id: storeId,
-      status: 'active',
+      OR: [{ status: 'active' }, { status: 'completed', completed_at: { gt: since } }],
       events: {
         some: {
           type: 'started',

@@ -48,7 +48,8 @@ const isStatus = (v: unknown): v is CrmAgentStatus =>
 /**
  * Pending AI tool calls per chat (QUI-1225 ledger in the request timeline:
  * `ai_tool_call_pending` closed by `ai_tool_called` / `ai_tool_call_rejected`
- * with the same `call_key`), for active requests whose `started` event
+ * with the same `call_key`), for active (or recently completed, QUI-1215 B)
+ * requests whose `started` event
  * carries the chat. Every table is filtered by the store.
  *
  * Starts from the store's ACTIVE requests (index `(store_id, status, …)`) and
@@ -56,13 +57,27 @@ const isStatus = (v: unknown): v is CrmAgentStatus =>
  * cost follows the open requests, not the store's whole event history
  * (review r2 H3). The CTEs are materialized to keep that order.
  */
+/**
+ * QUI-1215 B (P1 A): a WhatsApp turn finishes in seconds while its «pide
+ * permiso» call waits for a person, so the requests that already completed
+ * keep their pending calls visible (and decidable) in the inbox this long.
+ */
+export const PENDING_COMPLETED_DAYS = 7;
+
 export function pendingActionsSql(storeId: number, conversationIds: number[]): Prisma.Sql {
   const keys = conversationIds.map(String);
   return Prisma.sql`
     WITH active AS MATERIALIZED (
       SELECT i.id
       FROM workflow_instances i
-      WHERE i.store_id = ${storeId} AND i.status = 'active'
+      WHERE i.store_id = ${storeId}
+        AND (
+          i.status = 'active'
+          OR (
+            i.status = 'completed'
+            AND i.completed_at > NOW() - (${PENDING_COMPLETED_DAYS} * INTERVAL '1 day')
+          )
+        )
     ),
     chats AS MATERIALIZED (
       SELECT s.instance_id, (s.payload->>'conversation_id')::int AS conversation_id

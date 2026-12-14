@@ -44,20 +44,24 @@ function as(permissions: string[], user = 3, extra: Record<string, unknown> = {}
 describe('QUI-1215 · approvals of the AI from the WhatsApp inbox (P1 A)', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('lists the pending calls of every active request of the chat, oldest first', async () => {
+  it('lists the pending calls of every active (or recently completed) request of the chat, oldest first', async () => {
     const { controller, db, toolCalls } = setup();
     as(['store:crm_inbox:read', 'store:crm_inbox:assign']);
     const res: any = await controller.pending(5);
     expect(res.data.map((c: any) => c.instance_id)).toEqual([41, 40]);
-    expect(db.workflow_instances.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          store_id: STORE,
-          status: 'active',
-          events: { some: { type: 'started', payload: { path: ['conversation_id'], equals: 5 } } },
-        }),
-      }),
-    );
+    // QUI-1215 B: a WhatsApp turn completes in seconds while its «pide permiso»
+    // call waits for a person, so completed turns of the last 7 days count too.
+    const where = (db.workflow_instances.findMany.mock.calls[0] as unknown as [{ where: any }])[0].where;
+    expect(where).toMatchObject({
+      store_id: STORE,
+      events: { some: { type: 'started', payload: { path: ['conversation_id'], equals: 5 } } },
+    });
+    expect(where.OR[0]).toEqual({ status: 'active' });
+    expect(where.OR[1].status).toBe('completed');
+    const since: Date = where.OR[1].completed_at.gt;
+    const days = (Date.now() - since.getTime()) / 86_400_000;
+    expect(days).toBeGreaterThan(6.99);
+    expect(days).toBeLessThan(7.01);
     expect(toolCalls.listPending).toHaveBeenCalledWith(40, {
       userId: 3,
       permissions: ['store:crm_inbox:read', 'store:crm_inbox:assign'],

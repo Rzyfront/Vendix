@@ -1,4 +1,4 @@
-import { CrmAgentStateService, pendingActionsSql } from './crm-agent-state.service';
+import { PENDING_COMPLETED_DAYS, CrmAgentStateService, pendingActionsSql } from './crm-agent-state.service';
 
 type Row = Record<string, any>;
 
@@ -173,8 +173,11 @@ describe('CrmAgentStateService (QUI-1215)', () => {
 
     it('the SQL filters every table by the store and closes a call approved or rejected', () => {
       const sql = pendingActionsSql(7, [10, 11]);
-      expect(sql.values).toEqual([7, 7, ['10', '11'], 7, 7]);
+      // store, days a completed turn keeps its pending calls (QUI-1215 B), store, chats, store, store.
+      expect(sql.values).toEqual([7, PENDING_COMPLETED_DAYS, 7, ['10', '11'], 7, 7]);
       expect(sql.sql).toContain("i.status = 'active'");
+      expect(sql.sql).toContain("i.status = 'completed'");
+      expect(sql.sql).toContain('i.completed_at > NOW()');
       expect(sql.sql).toContain("p.type = 'ai_tool_call_pending'");
       expect(sql.sql).toContain("c.type IN ('ai_tool_called', 'ai_tool_call_rejected')");
       expect(sql.sql).toContain("c.payload->>'call_key' = p.payload->>'call_key'");
