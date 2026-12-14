@@ -98,14 +98,33 @@ describe('StageAgentConfigComponent (QUI-1215)', () => {
     expect(stage.agent && 'history_messages' in stage.agent).toBeFalse();
   });
 
-  it('adds a tool in «Pide permiso», and marks read tools as «Solo consulta»', async () => {
+  it('H16 · leaving the reply cap empty shows the saved value again on blur', async () => {
+    await render({ ...STAGE, agent: { ...defaultAgent(), replies_cap: 7 } });
+    const host = fixture.debugElement.query(
+      (d) => d.name === 'app-input' && d.componentInstance.label?.() === 'Tope de respuestas por conversación',
+    );
+    const box = host.nativeElement.querySelector('input') as HTMLInputElement;
+    expect(box.value).toBe('7');
+    box.value = '';
+    box.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(box.value).toBe('');
+    box.dispatchEvent(new Event('blur'));
+    await fixture.whenStable();
+    expect(stage.agent?.replies_cap).toBe(7);
+    expect(box.value).toBe('7');
+  });
+
+  it('marks read tools as «Solo consulta» and offers them only «La usa sola» / «No la usa» (H10)', async () => {
     await render();
     const tools = el().querySelector('app-stage-ai-tools');
     expect(tools).not.toBeNull();
-    fixture.componentInstance.setTools({ tools: [{ capability: 'vendix.catalog.search_products', mode: 'ask' }] });
-    expect(stage.agent?.tools).toEqual([{ capability: 'vendix.catalog.search_products', mode: 'ask' }]);
+    fixture.componentInstance.setTools({ tools: [{ capability: 'vendix.catalog.search_products', mode: 'auto' }] });
+    expect(stage.agent?.tools).toEqual([{ capability: 'vendix.catalog.search_products', mode: 'auto' }]);
     await fixture.whenStable();
     expect(el().querySelector('[data-testid="ai-tool-read-only"]')?.textContent).toContain('Solo consulta');
+    const selector = fixture.debugElement.query((d) => d.name === 'app-selector' && d.componentInstance.label?.() === 'Modo');
+    expect(selector.componentInstance.options().map((o: { label: string }) => o.label)).toEqual(['La usa sola', 'No la usa']);
   });
 
   it('handoff shows «Asignar a» and writes fixed.to', async () => {

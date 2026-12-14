@@ -116,22 +116,27 @@ const BUILTIN_CATEGORIES: LibraryCategory[] = [
     note: 'Los disparadores (manual, formulario público, evento, horario, webhook, correo) se configuran en el panel «Disparadores», debajo del lienzo.',
   },
   { key: 'steps', label: 'Pasos', icon: CATEGORY_ICON['steps'], order: 1 },
-  ...WORKFLOW_CAPABILITY_CATEGORIES.filter((c) => c.key !== 'triggers').map((c, index) => ({
-    key: c.key as string,
-    label: c.label as string,
-    icon: CATEGORY_ICON[c.key] ?? 'puzzle',
-    order: 2 + index,
-  })),
+  ...WORKFLOW_CAPABILITY_CATEGORIES.filter((c) => c.key !== 'triggers').flatMap((c, index): LibraryCategory[] => {
+    const category: LibraryCategory = {
+      key: c.key as string,
+      label: c.label as string,
+      icon: CATEGORY_ICON[c.key] ?? 'puzzle',
+      order: 2 + index,
+    };
+    // «Agente de WhatsApp» goes right after «Comunicación» (orders are 2..n; extensions start at 100).
+    return c.key === 'communication'
+      ? [
+          category,
+          {
+            key: WHATSAPP_AGENT_CATEGORY,
+            label: 'Agente de WhatsApp',
+            icon: CATEGORY_ICON[WHATSAPP_AGENT_CATEGORY],
+            order: category.order + 0.5,
+          },
+        ]
+      : [category];
+  }),
 ];
-
-// «Agente de WhatsApp» goes right after «Comunicación» (orders are 2..n; extensions start at 100).
-const COMMUNICATION_ORDER = BUILTIN_CATEGORIES.find((c) => c.key === 'communication')?.order ?? 2;
-BUILTIN_CATEGORIES.push({
-  key: WHATSAPP_AGENT_CATEGORY,
-  label: 'Agente de WhatsApp',
-  icon: CATEGORY_ICON[WHATSAPP_AGENT_CATEGORY],
-  order: COMMUNICATION_ORDER + 0.5,
-});
 
 const EXTENSION_ORDER_BASE = 100;
 

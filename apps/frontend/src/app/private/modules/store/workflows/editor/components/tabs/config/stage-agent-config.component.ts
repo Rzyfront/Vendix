@@ -1,5 +1,5 @@
 import { Component, computed, inject, input } from '@angular/core';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgModel } from '@angular/forms';
 import { InputComponent, TextareaComponent } from '../../../../../../../../shared/components/index';
 import {
   WORKFLOW_AGENT_LIMITS,
@@ -76,6 +76,7 @@ export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string
 
       <app-stage-ai-tools
         [ai]="agent()"
+        [conversation]="true"
         callsLabel="Tope de llamadas a herramientas por turno"
         (aiChange)="setTools($event)"
       />
@@ -99,7 +100,9 @@ export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string
         [required]="true"
         helperText="Vuelve a cero cuando un asesor retoma la IA o el chat se cierra y se reabre."
         [ngModel]="agent().replies_cap"
+        #capModel="ngModel"
         (ngModelChange)="setCap($event)"
+        (inputBlur)="restoreCap(capModel)"
       />
 
       <section class="flex flex-col gap-2 rounded-xl border border-border p-3" data-testid="agent-outputs">
@@ -187,5 +190,14 @@ export class StageAgentConfigComponent {
     const value = toWholeNumber(raw);
     if (value === undefined) return;
     this.patch({ replies_cap: Math.min(this.maxCap, Math.max(1, value)) });
+  }
+
+  /**
+   * H16 (review r1): when the person leaves the box empty (or out of range),
+   * it shows the saved value again, so the screen matches what is saved.
+   */
+  restoreCap(model: NgModel): void {
+    const saved = this.agent().replies_cap;
+    if (model.value !== saved) model.control.setValue(saved);
   }
 }

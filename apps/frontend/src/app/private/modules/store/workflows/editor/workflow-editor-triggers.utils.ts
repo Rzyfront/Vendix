@@ -165,7 +165,8 @@ export const WHATSAPP_DAY_OPTIONS: readonly { value: number; label: string }[] =
   { value: 0, label: 'Dom' },
 ];
 
-export const WHATSAPP_SILENCE_OPTIONS: readonly { value: WorkflowWhatsappHumanSilence; label: string }[] = [
+/** Mutable on purpose: `app-selector` takes `SelectorOption[]` (AOT strictTemplates rejects readonly). */
+export const WHATSAPP_SILENCE_OPTIONS: { value: WorkflowWhatsappHumanSilence; label: string }[] = [
   { value: 'off', label: 'No calla' },
   { value: 'minutes', label: 'Calla N minutos' },
   { value: 'until_resumed', label: 'Calla hasta que una persona la retome' },

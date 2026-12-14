@@ -16,6 +16,7 @@ import { toWholeNumber } from '../../../workflow-editor.utils';
 import { AssigneeEditorComponent } from '../../assignee-editor.component';
 import {
   AI_TOOL_MODE_OPTIONS,
+  AiToolsContext,
   AiToolsHolder,
   HANDOFF_CAPABILITY,
   addableToolOptions,
@@ -71,11 +72,17 @@ import {
           <app-selector
             label="Modo"
             size="sm"
-            [options]="modeOptions"
+            placeholder="Elige un modo"
+            [options]="row.modeOptions"
             [value]="row.mode"
             [helpText]="modeHint(row.mode)"
             (valueChange)="setMode(row.capability.key, $event)"
           />
+          @if (row.mode === null) {
+            <p class="text-xs text-warning" data-testid="ai-tool-mode-invalid">
+              Las consultas no piden permiso: elige «La usa sola» o «No la usa».
+            </p>
+          }
           @if (row.capability.key === handoffCapability) {
             <div class="flex flex-col gap-2" data-testid="ai-tool-handoff-assignee">
               <app-assignee-editor
@@ -108,7 +115,7 @@ import {
           searchPlaceholder="Buscar por nombre o categoría"
           [options]="addOptions()"
           [value]="null"
-          helpText="Llega en «Pide permiso»; cámbiala a «La usa sola» si quieres que la IA la haga directamente."
+          [helpText]="addHint()"
           (valueChange)="add($event)"
         />
       }
@@ -135,33 +142,46 @@ export class StageAiToolsComponent {
   readonly aiChange = output<AiToolsHolder>();
   /** Label of the call cap: «por ejecución» (AI step) or «por turno» (QUI-1215). */
   readonly callsLabel = input('Tope de llamadas por ejecución');
+  /**
+   * True only in «Responder con IA» (QUI-1215): enables the tools «del cliente
+   * del chat», whose customer the server fixes (H2, review r1).
+   */
+  readonly conversation = input(false);
   readonly handoffCapability = HANDOFF_CAPABILITY;
 
-  readonly modeOptions = AI_TOOL_MODE_OPTIONS.map((o) => ({ value: o.value, label: o.label }));
   readonly maxCalls = WORKFLOW_LIMITS.maxAiToolCalls;
   readonly defaultCalls = WORKFLOW_LIMITS.defaultAiToolCalls;
 
   private readonly hasPermission = (permission: string): boolean =>
     this.auth.isOwner() || this.auth.hasPermission(permission);
 
-  readonly rows = computed(() => aiToolRows(this.ai(), this.hasPermission));
-  readonly addOptions = computed(() => addableToolOptions(this.ai(), this.hasPermission));
+  private readonly context = computed<AiToolsContext>(() => ({ conversation: this.conversation() }));
+  readonly rows = computed(() => aiToolRows(this.ai(), this.hasPermission, this.context()));
+  readonly addOptions = computed(() => addableToolOptions(this.ai(), this.hasPermission, this.context()));
   readonly canAdd = computed(
     () => this.addOptions().length > 0 && (this.ai().tools?.length ?? 0) < WORKFLOW_LIMITS.maxAiTools,
   );
 
-  modeHint(mode: string): string {
+  readonly addHint = computed(() =>
+    this.conversation()
+      ? 'Las que cambian datos llegan en «Pide permiso» y las consultas en «La usa sola»; puedes cambiar el modo después.'
+      : 'Llega en «Pide permiso»; cámbiala a «La usa sola» si quieres que la IA la haga directamente.',
+  );
+
+  modeHint(mode: string | null): string {
     return AI_TOOL_MODE_OPTIONS.find((o) => o.value === mode)?.hint ?? '';
   }
 
   add(value: string | number | null): void {
     if (value === null || value === '') return;
-    this.aiChange.emit(withTool(this.ai(), String(value)));
+    this.aiChange.emit(withTool(this.ai(), String(value), this.context()));
   }
 
   setMode(capability: string, value: string | number | null): void {
     const mode = WORKFLOW_AI_TOOL_MODES.find((m) => m === value);
-    if (mode) this.aiChange.emit(withToolMode(this.ai(), capability, mode));
+    if (!mode) return;
+    const next = withToolMode(this.ai(), capability, mode, this.context());
+    if (next !== this.ai()) this.aiChange.emit(next);
   }
 
   remove(capability: string): void {
