@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
   checkImportRunTransition,
@@ -22,6 +22,7 @@ import {
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
 import { isStagingTableReplaced } from '../staging/staging.types';
+import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
 import type {
   ImportApplyCursor,
   ImportApplyRowEffect,
@@ -156,6 +157,12 @@ const jsonb = (value: unknown): Prisma.Sql =>
 
 @Injectable()
 export class ImportApplyRepository {
+  /**
+   * Post-move seam of u2-07 (bell, `import.run.finished`, cancel key).
+   * Optional: the runner specs build the repository without it.
+   */
+  constructor(@Optional() private readonly hooks?: ImportRunTransitionHooks) {}
+
   async loadRun(
     db: ImportApplyDb,
     storeId: number,
@@ -716,6 +723,14 @@ export class ImportApplyRepository {
         ...(check.sets_completion ? { completed_at: now, undo_until: importUndoUntil(now) } : {}),
       },
     });
-    return moved.count > 0;
+    if (moved.count === 0) return false;
+    await this.hooks?.afterMove({
+      run_id: run.id,
+      store_id: run.store_id,
+      from: { status: from.status, needs_input_reason: from.needs_input_reason ?? null },
+      to: { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
+      sets_completion: check.sets_completion,
+    });
+    return true;
   }
 }

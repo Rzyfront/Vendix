@@ -376,7 +376,11 @@ export class ImportApplyRunner {
         delta: emptyDelta(),
       };
       await this.reemitPending(plans, state);
-      const stop = await this.loadTables(plans, state);
+      // «Descartar» that arrived before the first page of this job (u2-07,
+      // §13.3): nothing written yet → `cancelled` (or `partial` for a
+      // continuation); otherwise the check runs between pages.
+      const early = (await this.signals.cancelRequested(run.public_id)) ? ({ kind: 'cancel' } as const) : null;
+      const stop = early ?? (await this.loadTables(plans, state));
       if (stop) return await this.exit(state.run, jobId, keys, stop);
       return await this.finish(state, plans);
     } finally {

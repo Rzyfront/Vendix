@@ -44,6 +44,7 @@ import {
   SetRelationDto,
 } from './dto/import-staging.dto';
 import { ImportRunsService } from './runs/import-runs.service';
+import { ImportRunControlService } from './runs/import-run-control.service';
 import { ImportRunAccessService } from './staging/import-run-access.service';
 import { ImportRunLifecycleService } from './staging/import-run-lifecycle.service';
 import { ImportRunViewService } from './staging/import-run-view.service';
@@ -85,6 +86,7 @@ export class ImportsController {
     private readonly views: ImportRunViewService,
     private readonly staging: ImportStagingService,
     private readonly lifecycle: ImportRunLifecycleService,
+    private readonly control: ImportRunControlService,
   ) {}
 
   // ─── Run ────────────────────────────────────────────────────────────────
@@ -107,14 +109,29 @@ export class ImportsController {
     return this.responseService.success(await this.views.view(await this.access.visible(publicId)));
   }
 
-  @ApiOperation({ summary: 'Descartar una importación en análisis o en vista previa' })
+  @ApiOperation({
+    summary:
+      'Descartar una importación: inmediata antes de la carga; en carga para al final de la página (§13.3)',
+  })
   @Post(':public_id/cancel')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async cancel(@Param('public_id') publicId: string) {
     const run = await this.access.authored(publicId);
-    await this.runs.cancel(publicId);
-    return this.responseService.success(await this.views.view(await this.access.reload(run)), 'Importación cancelada');
+    const outcome = await this.control.cancel(publicId);
+    return this.responseService.success(
+      await this.views.view(await this.access.reload(run)),
+      outcome === 'requested' ? 'La carga se detendrá al terminar la página en curso' : 'Importación cancelada',
+    );
+  }
+
+  @ApiOperation({ summary: 'Reintentar filas con error: crea un run hijo con esas filas (§13.5)' })
+  @Post(':public_id/retry-errors')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async retryErrors(@Param('public_id') publicId: string) {
+    await this.access.authored(publicId);
+    return this.responseService.success(await this.control.retryErrors(publicId), 'Importación de reintento creada');
   }
 
   @ApiOperation({ summary: 'Confirmar la importación (congela la revisión)' })

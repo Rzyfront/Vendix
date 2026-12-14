@@ -25,6 +25,7 @@ describe('ImportsController', () => {
     'confirm',
     'extend',
     'continue',
+    'retryErrors',
     'analyze',
     'uploadUrl',
     'uploadSmall',
@@ -71,7 +72,7 @@ describe('ImportsController', () => {
   it('crea el run con origen «ui» y el contexto del botón, ignorando cualquier otro origen', async () => {
     const runs = { create: jest.fn(async () => ({ public_id: 'p' })) };
     const response = { success: jest.fn((data: unknown) => ({ success: true, data })) };
-    const controller = new ImportsController(runs as any, response as any, {} as any, {} as any, {} as any, {} as any);
+    const controller = new ImportsController(runs as any, response as any, {} as any, {} as any, {} as any, {} as any, {} as any);
 
     await controller.create({ context: { module: 'customers' } } as any);
 
@@ -86,13 +87,14 @@ describe('ImportsController', () => {
     const setup = () => {
       const db = new MemoryDb();
       const access = new ImportRunAccessService(memoryPrisma(db));
-      const runs = { cancel: jest.fn(async () => ({})) };
+      const runs = {};
+      const control = { cancel: jest.fn(async () => 'moved') };
       const views = {
         view: jest.fn(async (run: any) => ({ public_id: run.public_id, status: run.status })),
         decisionsOf: jest.fn(async (run: any) => ({ revision: run.revision ?? 0, decisions: [{ id: '7', kind: 'column_movement' }] })),
       };
       const response = { success: jest.fn((data: unknown) => ({ success: true, data })) };
-      const controller = new ImportsController(runs as any, response as any, access, views as any, {} as any, {} as any);
+      const controller = new ImportsController(runs as any, response as any, access, views as any, {} as any, {} as any, control as any);
       const run = db.insert('import_runs', {
         public_id: randomUUID(),
         ...STORE_A,
@@ -101,23 +103,23 @@ describe('ImportsController', () => {
         status: 'ready',
         created_at: new Date(),
       });
-      return { controller, runs, views, run };
+      return { controller, control, views, run };
     };
 
     it('descartar (cancel) por otro usuario de la tienda → 403 y no cancela', async () => {
-      const { controller, runs, run } = setup();
+      const { controller, control, run } = setup();
       const error = await asUser({ ...STORE_A, user_id: 200, permissions: ['store:imports:use', 'store:imports:read'] }, () =>
         controller.cancel(run.public_id),
       ).catch((e) => e);
       expect(error).toBeInstanceOf(VendixHttpException);
       expect(error.getStatus()).toBe(403);
-      expect(runs.cancel).not.toHaveBeenCalled();
+      expect(control.cancel).not.toHaveBeenCalled();
     });
 
     it('el autor descarta y recibe la vista', async () => {
-      const { controller, runs, run } = setup();
+      const { controller, control, run } = setup();
       const res: any = await asUser({ ...STORE_A, user_id: 100 }, () => controller.cancel(run.public_id));
-      expect(runs.cancel).toHaveBeenCalledWith(run.public_id);
+      expect(control.cancel).toHaveBeenCalledWith(run.public_id);
       expect(res.data.public_id).toBe(run.public_id);
     });
 
