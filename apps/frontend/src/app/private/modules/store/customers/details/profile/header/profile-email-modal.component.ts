@@ -183,6 +183,20 @@ export class CustomerProfileEmailModalComponent {
     effect(() => {
       if (this.isOpen()) untracked(() => void this.load());
     });
+    // The route reuses this component across customers: never send the
+    // template picked for the previous customer to the new one (r5 H5).
+    let shownFor = this.store.customerId();
+    effect(() => {
+      const customerId = this.store.customerId();
+      if (customerId === shownFor) return;
+      shownFor = customerId;
+      untracked(() => {
+        this.isOpen.set(false);
+        ++this.previewSeq;
+        this.selectedId.set(null);
+        this.preview.set(null);
+      });
+    });
   }
 
   protected select(template: CampaignEmailTemplate): void {

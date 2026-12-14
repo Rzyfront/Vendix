@@ -4,6 +4,7 @@ import { By } from '@angular/platform-browser';
 import { SelectorComponent } from '../../../../../../../shared/components';
 import { provideRouter } from '@angular/router';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 import { OpportunityFormModalComponent } from '../../../crm/pipeline/opportunity-form-modal.component';
 import {
@@ -115,6 +116,7 @@ describe('CustomerProfileFollowUpComponent', () => {
           useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) },
         },
         { provide: AuthFacade, useValue: { userId: () => 7 } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => timezone } },
       ],
     })
       .overrideComponent(CustomerProfileFollowUpComponent, {
@@ -128,8 +130,11 @@ describe('CustomerProfileFollowUpComponent', () => {
     await settle();
   }
 
+  let timezone = 'America/Bogota';
+
   beforeEach(() => {
     store = buildStore();
+    timezone = 'America/Bogota';
   });
 
   describe('Oportunidades abiertas: nueva oportunidad', () => {
@@ -246,6 +251,22 @@ describe('CustomerProfileFollowUpComponent', () => {
       await render();
 
       expect(text()).toContain('Viene de «Primera llamada»');
+    });
+
+    it('r5 H6 · the due date is shown in the store time zone, not the browser one', async () => {
+      timezone = 'Asia/Tokyo';
+      const due = '2026-11-02T20:30:00Z';
+      store.tasks.set([task({ due_at: due })]);
+      await render();
+
+      const expected = new Intl.DateTimeFormat('es-CO', {
+        timeZone: 'Asia/Tokyo',
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(new Date(due));
+      expect(text()).toContain(expected);
     });
 
     it('completing a task hands it to the store with the outcome modal', async () => {

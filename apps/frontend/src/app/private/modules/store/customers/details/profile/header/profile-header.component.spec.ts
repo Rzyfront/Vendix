@@ -33,6 +33,7 @@ describe('CustomerProfileHeaderComponent', () => {
       canReadPipeline?: boolean;
       error?: string | null;
       pendingBalance?: number | null;
+      nextBooking?: null | undefined;
     } = {},
   ) {
     const customer = signal<Record<string, unknown> | null>({
@@ -69,7 +70,7 @@ describe('CustomerProfileHeaderComponent', () => {
         last_order_total: null,
         total_orders: 2,
         pending_balance: opts.pendingBalance === undefined ? 50 : opts.pendingBalance,
-        next_booking: null,
+        next_booking: 'nextBooking' in opts ? opts.nextBooking : null,
       }),
       tagCatalog: signal([
         { id: 1, name: 'VIP', group_name: null },
@@ -193,5 +194,17 @@ describe('CustomerProfileHeaderComponent', () => {
     state.onManagerOpenChange(false);
     expect(store.applyTagCatalog).toHaveBeenCalledOnceWith([]);
     expect(store.afterTagsManaged).toHaveBeenCalledTimes(1);
+  });
+
+  describe('r5 H11 · next booking', () => {
+    it('says «Sin reservas» only when the API says there is none', async () => {
+      await setup({ nextBooking: null });
+      expect(q('next-booking')?.textContent?.trim()).toBe('Sin reservas');
+    });
+
+    it('shows «—» while it is unknown (loading or CRM failed)', async () => {
+      await setup({ nextBooking: undefined });
+      expect(q('next-booking')?.textContent?.trim()).toBe('—');
+    });
   });
 });

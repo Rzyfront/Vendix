@@ -1,4 +1,13 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import {
+  Component,
+  DestroyRef,
+  ElementRef,
+  afterNextRender,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
@@ -10,6 +19,7 @@ import {
 } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import { RecordDocumentsComponent } from '../../../../../shared/components/record-documents/record-documents.component';
 import { CustomerProfileStore } from './profile/customer-profile.store';
+import { canReadProfileInvoices, offersProfileBookings } from './profile/profile-access';
 import { CustomerProfileHeaderComponent } from './profile/header/profile-header.component';
 import { CustomerProfileActionsComponent } from './profile/header/profile-actions-bar.component';
 import { CustomerProfileSidebarComponent } from './profile/sidebar/profile-sidebar.component';
@@ -91,7 +101,11 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
       ></app-sticky-header>
 
       @if (customerId(); as id) {
-        <div class="flex flex-col gap-3 md:gap-4">
+        <div
+          class="flex flex-col gap-3 md:gap-4"
+          [style.--profile-actions-top]="headerHeight() + 'px'"
+          data-testid="profile-column"
+        >
           <app-customer-profile-header></app-customer-profile-header>
           <app-customer-profile-actions></app-customer-profile-actions>
 
@@ -142,7 +156,9 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
               aria-label="Resumen del cliente"
               data-testid="profile-summary"
             >
-              <app-customer-profile-summary></app-customer-profile-summary>
+              <app-customer-profile-summary
+                [collapsedByDefault]="!isDesktop()"
+              ></app-customer-profile-summary>
             </aside>
           </div>
         </div>
@@ -163,6 +179,12 @@ export class CustomerDetailsComponent {
   readonly sideCollapsed = signal(false);
   /** Follows the viewport: the fold only applies on desktop. */
   readonly isDesktop = signal(true);
+  /**
+   * Height of the sticky header (it wraps on a phone and carries the tabs):
+   * the quick actions stick right below it (r5 H2).
+   */
+  readonly headerHeight = signal(0);
+  private readonly stickyHeader = viewChild(StickyHeaderComponent, { read: ElementRef });
 
   private readonly can = (permission: string) =>
     this.authFacade.isOwner() || this.authFacade.hasPermission(permission);
@@ -183,13 +205,9 @@ export class CustomerDetailsComponent {
         case 'pedidos':
           return this.can('store:orders:read');
         case 'facturas':
-          return this.can('invoicing:read');
+          return canReadProfileInvoices(this.authFacade);
         case 'reservas':
-          return (
-            this.can('store:reservations:read') ||
-            this.authFacade.storeIndustries().includes('service') ||
-            this.authFacade.isHospitality()
-          );
+          return offersProfileBookings(this.authFacade);
         default:
           return true;
       }
@@ -238,6 +256,7 @@ export class CustomerDetailsComponent {
 
   constructor() {
     this.watchViewport();
+    afterNextRender(() => this.watchHeaderHeight());
     this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
       this.activeTab.set(this.resolveTab(params.get('tab')));
     });
@@ -258,6 +277,16 @@ export class CustomerDetailsComponent {
     const onChange = (event: MediaQueryListEvent) => this.isDesktop.set(event.matches);
     query.addEventListener('change', onChange);
     this.destroyRef.onDestroy(() => query.removeEventListener('change', onChange));
+  }
+
+  private watchHeaderHeight(): void {
+    const element = this.stickyHeader()?.nativeElement as HTMLElement | undefined;
+    if (!element) return;
+    this.headerHeight.set(element.offsetHeight);
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => this.headerHeight.set(element.offsetHeight));
+    observer.observe(element);
+    this.destroyRef.onDestroy(() => observer.disconnect());
   }
 
   /** Unknown or legacy values (`crm`, `ubicaciones`, `info`) open Seguimiento. */

@@ -48,6 +48,16 @@ export const WINDOW_CLOSED_LINK_HINT =
   'Fuera de la ventana de 24 h el link de pago y la cotización no se envían como texto libre: usa una plantilla aprobada.';
 
 /**
+ * WhatsApp outside its 24 h window: only approved templates can go out.
+ * Shared with the customer profile «Link de pago» (QUI-1219 r5 H17).
+ */
+export function isWhatsappWindowClosed(
+  conversation: Pick<CrmConversation, 'channel' | 'window_open'>,
+): boolean {
+  return conversation.channel === 'whatsapp' && !conversation.window_open;
+}
+
+/**
  * Reply box of a conversation: free text, WhatsApp template or internal note.
  *
  * Each draft keeps one `client_request_id` until it is accepted, so a double
@@ -294,10 +304,7 @@ export class MessageComposerComponent {
   /** Only the id: a refreshed copy of the same conversation keeps the draft. */
   private readonly conversationId = computed(() => this.conversation().id);
 
-  protected readonly windowClosed = computed(() => {
-    const conversation = this.conversation();
-    return conversation.channel === 'whatsapp' && !conversation.window_open;
-  });
+  protected readonly windowClosed = computed(() => isWhatsappWindowClosed(this.conversation()));
 
   protected readonly canUseTemplates = computed(
     () => this.conversation().channel === 'whatsapp',

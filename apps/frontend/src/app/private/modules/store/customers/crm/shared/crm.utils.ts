@@ -89,6 +89,17 @@ export function formatDateTime(iso: string | null | undefined): string {
   });
 }
 
+/**
+ * The look of `formatDateTime` (day, short month, time) for
+ * `formatStoreDateTime`: same text, in the store time zone (QUI-1219 r5 H6).
+ */
+export const CRM_SHORT_DATE_TIME: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
+};
+
 /** Date-only (`YYYY-MM-DD`) shown without a timezone shift. */
 export function formatDateOnly(value: string | null | undefined): string {
   if (!value) return '';

@@ -32,6 +32,7 @@ describe('CustomerProfileStore', () => {
   let toast: jasmine.SpyObj<ToastService>;
   let owner: boolean;
   let granted: string[] | null;
+  let segmentsApi: { segments: () => unknown; createSegment: jasmine.Spy };
 
   const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
 
@@ -50,6 +51,9 @@ describe('CustomerProfileStore', () => {
       'updateProfile',
       'createNote',
       'updateNote',
+      'createTag',
+      'setTags',
+      'addToSegment',
     ]);
     owner = true;
     granted = null;
@@ -63,12 +67,16 @@ describe('CustomerProfileStore', () => {
     crm.timeline.and.returnValue(of({ data: [], meta: { has_more: false, next_before: null } }));
     crm.customerEmails.and.returnValue(of({ data: [], total: 0 }));
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
+    segmentsApi = {
+      segments: () => of([]),
+      createSegment: jasmine.createSpy('createSegment'),
+    };
 
     TestBed.configureTestingModule({
       providers: [
         CustomerProfileStore,
         { provide: CrmService, useValue: crm },
-        { provide: CrmSegmentsService, useValue: { segments: () => of([]) } },
+        { provide: CrmSegmentsService, useValue: segmentsApi },
         {
           provide: CustomersService,
           useValue: { getCustomer: () => of({ id: 5, first_name: 'Carla' }) },
@@ -345,7 +353,7 @@ describe('CustomerProfileStore', () => {
   describe('r2 H2 · managing email templates', () => {
     it('a seller with only crm_inbox:manage cannot manage templates', () => {
       owner = false;
-      granted = ['store:crm_inbox:manage'];
+      granted = ['store:crm_inbox:manage', 'store:crm_inbox:read'];
       expect(store.canMessage()).toBeTrue();
       expect(store.canManageEmailTemplates()).toBeFalse();
     });
@@ -358,5 +366,98 @@ describe('CustomerProfileStore', () => {
       expect(store.canManageEmailTemplates()).toBeTrue();
     });
   });
-});
 
+  describe('r5 H4 · writes after switching customers', () => {
+    it('a tag created for A is never given to B', async () => {
+      store.load(5);
+      await flush();
+      const created = new Subject<{ id: number; name: string }>();
+      crm.createTag.and.returnValue(created.asObservable() as never);
+      const pending = store.createTag('Mayorista');
+
+      store.load(6);
+      created.next({ id: 30, name: 'Mayorista' });
+      created.complete();
+
+      await expectAsync(pending).toBeResolvedTo(false);
+      expect(crm.setTags).not.toHaveBeenCalled();
+    });
+
+    it('a segment created for A is never added to B', async () => {
+      store.load(5);
+      await flush();
+      const created = new Subject<{ id: number; name: string }>();
+      segmentsApi.createSegment.and.returnValue(created.asObservable());
+      const pending = store.createSegment('Frecuentes');
+
+      store.load(6);
+      created.next({ id: 40, name: 'Frecuentes' });
+      created.complete();
+
+      await expectAsync(pending).toBeResolvedTo(false);
+      expect(crm.addToSegment).not.toHaveBeenCalled();
+    });
+
+    it('a slow write of A neither disables B nor shows A\'s error on B', async () => {
+      store.load(5);
+      await flush();
+      const answer = new Subject<never>();
+      crm.addToSegment.and.returnValue(answer.asObservable());
+      const pending = store.addToSegment(40);
+      expect(store.segmentSaving()).toBeTrue();
+
+      store.load(6);
+      expect(store.segmentSaving()).toBeFalse();
+      expect(store.saving()).toBeFalse();
+      expect(store.completingId()).toBeNull();
+
+      answer.error(new Error('boom'));
+      await expectAsync(pending).toBeResolvedTo(false);
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(store.segmentSaving()).toBeFalse();
+    });
+
+    it('a note of A that fails after switching shows no error on B', async () => {
+      store.load(5);
+      await flush();
+      const answer = new Subject<never>();
+      crm.createNote.and.returnValue(answer.asObservable());
+      const pending = store.addNote({ body: 'Llamar' });
+      store.load(6);
+      expect(store.savingNote()).toBeFalse();
+      answer.error(new Error('boom'));
+      await expectAsync(pending).toBeResolvedTo(false);
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('r5 H9 · messaging needs reading the Bandeja', () => {
+    it('manage without read does not offer WhatsApp or payment link', () => {
+      owner = false;
+      granted = ['store:crm_inbox:manage'];
+      expect(store.canMessage()).toBeFalse();
+    });
+
+    it('manage plus read does', () => {
+      owner = false;
+      granted = ['store:crm_inbox:manage', 'store:crm_inbox:read'];
+      expect(store.canMessage()).toBeTrue();
+    });
+  });
+
+  describe('r5 H11 · next booking', () => {
+    it('is unknown (undefined) while the CRM profile has not loaded', async () => {
+      crm.profile.and.returnValue(new Subject<never>() as never);
+      store.load(5);
+      await flush();
+      expect(store.indicators()?.next_booking).toBeUndefined();
+    });
+
+    it('is null when the profile says there is none', async () => {
+      crm.profile.and.returnValue(of({ customer: CARLA, next_booking: null }) as never);
+      store.load(5);
+      await flush();
+      expect(store.indicators()?.next_booking).toBeNull();
+    });
+  });
+});

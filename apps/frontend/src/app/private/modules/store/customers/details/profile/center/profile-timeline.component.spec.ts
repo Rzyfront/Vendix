@@ -41,6 +41,8 @@ describe('CustomerProfileTimelineComponent', () => {
       types: signal<CrmTimelineFilter[]>([]),
       notes: signal<CrmNote[]>([]),
       canUpdate: signal(true),
+      canReadInvoices: signal(true),
+      offersBookings: signal(true),
       setTypes: jasmine.createSpy('setTypes'),
       toggleType: jasmine.createSpy('toggleType'),
       togglePin: jasmine.createSpy('togglePin'),
@@ -174,6 +176,19 @@ describe('CustomerProfileTimelineComponent', () => {
     // r1 H2: SMS and other channels are reachable without «Todo».
     expect(store.toggleType).toHaveBeenCalledWith('other_message');
     expect(store.setTypes).toHaveBeenCalledWith([]);
+  });
+
+  it('r5 H3 · «Facturas» and «Reservas» follow the rules of their tabs', async () => {
+    store.canReadInvoices.set(false);
+    store.offersBookings.set(false);
+    await render();
+
+    const labels = Array.from(host().querySelectorAll('[role="group"] button')).map((b) =>
+      b.textContent?.trim(),
+    );
+    expect(labels).not.toContain('Facturas');
+    expect(labels).not.toContain('Reservas');
+    expect(labels).toContain('Pedidos');
   });
 
   it('shows pinned notes above the list and lets the person unpin them', async () => {

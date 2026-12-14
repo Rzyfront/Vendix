@@ -19,6 +19,7 @@ type ActionsState = {
   emailOpen: () => boolean;
   taskOpen: () => boolean;
   linkOpen: () => boolean;
+  linkConversation: () => unknown;
   whatsappOpen: () => boolean;
 };
 
@@ -252,5 +253,30 @@ describe('CustomerProfileActionsComponent', () => {
     await new Promise<void>((resolve) => setTimeout(resolve));
     expect(state.linkOpen()).toBeFalse();
     expect(state.whatsappOpen()).toBeFalse();
+  });
+
+  it('r5 H5 · the payment link of the previous customer is unmounted on switching', async () => {
+    const { store, state } = await setup();
+    await openMore();
+    btn('action-payment-link')!.click();
+    await new Promise<void>((resolve) => setTimeout(resolve));
+    expect(state.linkOpen()).toBeTrue();
+
+    store.customerId.set(6);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    expect(state.linkOpen()).toBeFalse();
+    expect(state.linkConversation()).toBeNull();
+  });
+
+  it('r5 H2 · the toolbar sticks under the header and the modals stay out of the sticky layer', async () => {
+    await setup();
+    const toolbar = q('actions-toolbar')!;
+    expect(toolbar.classList).toContain('sticky');
+    expect(toolbar.classList).toContain('top-[var(--profile-actions-top,0px)]');
+    // The host has no box, so the toolbar sticks along the whole profile column.
+    expect(host().classList).toContain('contents');
+    expect(toolbar.querySelector('app-customer-profile-note-modal, app-modal')).toBeNull();
   });
 });

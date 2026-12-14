@@ -93,6 +93,18 @@ export class CustomerProfileNoteModalComponent {
     effect(() => {
       if (this.isOpen()) untracked(() => this.reset());
     });
+    // The route reuses this component across customers: a draft written for
+    // the previous customer is never saved on the new one (r5 H5).
+    let shownFor = this.store.customerId();
+    effect(() => {
+      const customerId = this.store.customerId();
+      if (customerId === shownFor) return;
+      shownFor = customerId;
+      untracked(() => {
+        this.isOpen.set(false);
+        this.reset();
+      });
+    });
   }
 
   protected async save(): Promise<void> {

@@ -15,7 +15,11 @@ import {
   CrmTimelineFilter,
   personName,
 } from '../../../crm/shared/crm.interface';
-import { CRM_TIMELINE_META, timelineStatusLabel } from '../../../crm/shared/crm.utils';
+import {
+  CRM_SHORT_DATE_TIME,
+  CRM_TIMELINE_META,
+  timelineStatusLabel,
+} from '../../../crm/shared/crm.utils';
 import {
   CustomerSectionComponent,
   CustomerSectionEmptyComponent,
@@ -29,8 +33,10 @@ const CHIP =
 /**
  * Filters offered, in order. Messages are split by channel: Correos, WhatsApp,
  * Notas (with the Bandeja internal notes) and Otros mensajes (SMS…), so every
- * message is reachable by some filter. PQR is not offered: support tickets
- * are not linked to a customer nor a store (QUI-1219, see PARA RAFAEL).
+ * message is reachable by some filter. «Facturas» and «Reservas» follow the
+ * rules of their tabs (r5 H3). PQR is not offered: `support_tickets` belongs
+ * to a store but has no link to a customer, only the requester's email
+ * (QUI-1219, see PARA RAFAEL).
  */
 const FILTER_TYPES: CrmTimelineFilter[] = [
   'note',
@@ -67,14 +73,6 @@ const MESSAGE_ICON: Record<string, string> = {
   internal_note: 'sticky-note',
 };
 
-/** Same look as `formatDateTime` of the CRM (day, short month, time). */
-const SHORT_DATE_TIME: Intl.DateTimeFormatOptions = {
-  day: 'numeric',
-  month: 'short',
-  hour: 'numeric',
-  minute: '2-digit',
-};
-
 /**
  * Center zone of the profile (QUI-1219 S4), bottom: the unified timeline with
  * its filters and the pinned notes. State lives in the shared CustomerProfileStore.
@@ -103,7 +101,7 @@ const SHORT_DATE_TIME: Intl.DateTimeFormatOptions = {
         >
           Todo
         </button>
-        @for (type of filterTypes; track type) {
+        @for (type of filterTypes(); track type) {
           <button
             type="button"
             [class]="filterChip(store.types().includes(type))"
@@ -218,7 +216,13 @@ export class CustomerProfileTimelineComponent {
   protected readonly store = inject(CustomerProfileStore);
   private readonly settings = inject(StoreSettingsFacade);
 
-  protected readonly filterTypes = FILTER_TYPES;
+  protected readonly filterTypes = computed(() =>
+    FILTER_TYPES.filter(
+      (type) =>
+        (type !== 'invoice' || this.store.canReadInvoices()) &&
+        (type !== 'booking' || this.store.offersBookings()),
+    ),
+  );
   protected readonly pinnedNotes = computed(() => this.store.notes().filter((note) => note.is_pinned));
   /** Notes already pinned: the timeline offers «Fijar» on the others (r2 H7). */
   protected readonly pinnedIds = computed(() => new Set(this.pinnedNotes().map((note) => note.id)));
@@ -230,7 +234,7 @@ export class CustomerProfileTimelineComponent {
    * never disagree for someone browsing from another zone.
    */
   protected readonly dateTime = (value: string) =>
-    formatStoreDateTime(value, this.settings.timezone(), SHORT_DATE_TIME);
+    formatStoreDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
   protected readonly timelineStatus = timelineStatusLabel;
   /** Store time zone (QUI-1221: due date of a task in the activity). */
   protected readonly storeDateTime = (value: string) =>

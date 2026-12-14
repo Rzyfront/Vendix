@@ -14,7 +14,7 @@ type EmailState = {
   templates: () => unknown[];
   canSend: () => boolean;
   emailOptedOut: () => boolean;
-  selectedId: { set(v: number | null): void };
+  selectedId: { set(v: number | null): void; (): number | null };
   load(): Promise<void>;
   select(template: { id: number }): void;
   preview: () => TemplateEmailPreview | null;
@@ -173,5 +173,17 @@ describe('CustomerProfileEmailModalComponent', () => {
       expect(find('manage-templates')).not.toBeNull();
     });
   });
-});
 
+  it('r5 H5 · switching customer closes the modal and forgets the template picked', async () => {
+    const { fixture, store, state } = setup();
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    state.selectedId.set(3);
+    store.customerId.set(6);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance.isOpen()).toBeFalse();
+    expect(state.selectedId()).toBeNull();
+  });
+});

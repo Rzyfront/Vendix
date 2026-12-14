@@ -31,6 +31,7 @@ import {
 import { crmCanSeeAll, taskCompletedMessage } from '../../crm/shared/crm.utils';
 import { canSeeVendixAccount } from '../../../platform-crm/platform-crm.interface';
 import type { CrmEmailListItem } from '../../crm/inbox/crm-inbox.interface';
+import { canReadProfileInvoices, offersProfileBookings } from './profile-access';
 
 export const TIMELINE_PAGE = 20;
 /** Pending follow-ups listed in the profile; the rest live in Tareas. */
@@ -51,7 +52,8 @@ export interface CustomerProfileIndicators {
   total_orders: number;
   /** Null when the user can't read Cartera (`store:accounts_receivable:read`). */
   pending_balance: number | null;
-  next_booking: CustomerCrmProfile['next_booking'];
+  /** `undefined` while the CRM profile is unknown (loading or failed). */
+  next_booking: CustomerCrmProfile['next_booking'] | undefined;
 }
 
 /**
@@ -140,7 +142,11 @@ export class CustomerProfileStore {
   );
   /** Writing to the customer (WhatsApp, email, payment link) = sending from the Bandeja. */
   readonly canMessage = computed(
-    () => this.auth.isOwner() || this.auth.hasPermission('store:crm_inbox:manage'),
+    () =>
+      this.auth.isOwner() ||
+      // Opening the chat reads it from the Bandeja (`inbox.get`, needs
+      // `read`) before sending (needs `manage`) (r5 H9).
+      (this.auth.hasPermission('store:crm_inbox:manage') && this.canReadInbox()),
   );
   /** Creating or editing library templates (same rule as Plantillas, r2 H2). */
   readonly canManageEmailTemplates = computed(
@@ -160,6 +166,10 @@ export class CustomerProfileStore {
       (this.auth.hasPermission('store:pos:access') &&
         this.auth.hasPermission('store:quotations:create')),
   );
+  /** Facturas tab and the «Facturas» timeline filter (r5 H3). */
+  readonly canReadInvoices = computed(() => canReadProfileInvoices(this.auth));
+  /** Reservas tab and the «Reservas» timeline filter (r5 H3). */
+  readonly offersBookings = computed(() => offersProfileBookings(this.auth));
   /** Sin atajo por owner: `platform:crm_link:read` es de sistema (solo Vendix Platform). */
   readonly canSeeVendixAccount = computed(() => canSeeVendixAccount(this.auth));
 
@@ -203,7 +213,9 @@ export class CustomerProfileStore {
       // The API omits the balance (null) without Cartera permission; without
       // a profile (loading or failed) it is unknown, never «$0» (r2 H10).
       pending_balance: profile?.pending_balance == null ? null : Number(profile.pending_balance),
-      next_booking: profile?.next_booking ?? null,
+      // `undefined` = unknown (profile loading or failed), shown as «—»;
+      // `null` = the API says there is no upcoming booking (r5 H11).
+      next_booking: profile ? (profile.next_booking ?? null) : undefined,
     };
   });
 
@@ -237,6 +249,14 @@ export class CustomerProfileStore {
     this.emailsTotal.set(0);
     this.memberships.set(null);
     this.notes.set([]);
+    // A slow write of the previous customer must not leave this one's
+    // controls disabled; its `finally` only touches its own customer (r5 H4).
+    this.saving.set(false);
+    this.segmentSaving.set(false);
+    this.boardSaving.set(false);
+    this.completingId.set(null);
+    this.customerSaving.set(false);
+    this.savingNote.set(false);
     void this.loadCustomer();
     void this.reload();
   }
@@ -267,13 +287,15 @@ export class CustomerProfileStore {
       await firstValueFrom(this.customersApi.updateCustomer(id, data));
       this.toast.success('Cliente actualizado');
       // `findOne` carries the purchase summary and addresses the PATCH omits.
-      await this.loadCustomer();
+      if (id === this.customerId()) await this.loadCustomer();
       return true;
     } catch (error) {
-      this.toast.error(translateCustomerError(error, 'No se pudo actualizar el cliente'));
+      if (id === this.customerId()) {
+        this.toast.error(translateCustomerError(error, 'No se pudo actualizar el cliente'));
+      }
       return false;
     } finally {
-      this.customerSaving.set(false);
+      if (id === this.customerId()) this.customerSaving.set(false);
     }
   }
 
@@ -360,7 +382,7 @@ export class CustomerProfileStore {
       // Re-read so the controls show the stored value again.
       this.refreshProfile();
     } finally {
-      this.saving.set(false);
+      if (id === this.customerId()) this.saving.set(false);
     }
   }
 
@@ -384,32 +406,37 @@ export class CustomerProfileStore {
   }
 
   // ── Tags ────────────────────────────────────────────────
-  addTag(tagId: number): Promise<void> {
+  addTag(tagId: number, customerId = this.customerId()): Promise<void> {
+    if (customerId !== this.customerId()) return Promise.resolve();
     const ids = (this.profile()?.tags ?? []).map((tag) => tag.id);
-    return this.saveTags([...ids, tagId]);
+    return this.saveTags(customerId, [...ids, tagId]);
   }
 
   removeTag(tagId: number): Promise<void> {
     const ids = (this.profile()?.tags ?? []).map((tag) => tag.id);
-    return this.saveTags(ids.filter((id) => id !== tagId));
+    return this.saveTags(this.customerId(), ids.filter((id) => id !== tagId));
   }
 
   /** Creates the tag and adds it to the customer; true when done. */
   async createTag(name: string): Promise<boolean> {
+    const id = this.customerId();
     const trimmed = name.trim();
-    if (!trimmed || this.saving()) return false;
+    if (!id || !trimmed || this.saving()) return false;
     this.saving.set(true);
     let created: CrmTag;
     try {
       created = await firstValueFrom(this.crm.createTag({ name: trimmed }));
       this.tagCatalog.update((rows) => [...rows, created]);
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (id === this.customerId()) this.toast.error(parseApiError(error).userMessage);
       return false;
     } finally {
-      this.saving.set(false);
+      if (id === this.customerId()) this.saving.set(false);
     }
-    await this.addTag(created.id);
+    // The user moved to another customer meanwhile: the tag stays in the
+    // catalog and is never given to the new customer (r5 H4).
+    if (id !== this.customerId()) return false;
+    await this.addTag(created.id, id);
     return true;
   }
 
@@ -449,9 +476,8 @@ export class CustomerProfileStore {
     void this.loadMemberships();
   }
 
-  private async saveTags(tagIds: number[]): Promise<void> {
-    const id = this.customerId();
-    if (!id || this.saving()) return;
+  private async saveTags(id: number | null, tagIds: number[]): Promise<void> {
+    if (!id || id !== this.customerId() || this.saving()) return;
     this.saving.set(true);
     try {
       const tags = await firstValueFrom(this.crm.setTags(id, tagIds));
@@ -460,9 +486,9 @@ export class CustomerProfileStore {
       // A tag can make the customer match a rule segment.
       void this.loadMemberships();
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (id === this.customerId()) this.toast.error(parseApiError(error).userMessage);
     } finally {
-      this.saving.set(false);
+      if (id === this.customerId()) this.saving.set(false);
     }
   }
 
@@ -478,20 +504,21 @@ export class CustomerProfileStore {
     }
   }
 
-  async addToSegment(segmentId: number): Promise<boolean> {
-    const id = this.customerId();
-    if (!id || this.segmentSaving()) return false;
+  async addToSegment(segmentId: number, customerId = this.customerId()): Promise<boolean> {
+    const id = customerId;
+    if (!id || id !== this.customerId() || this.segmentSaving()) return false;
     this.segmentSaving.set(true);
     try {
       const row = await firstValueFrom(this.crm.addToSegment(id, segmentId));
-      if (id === this.customerId()) this.memberships.set(row);
+      if (id !== this.customerId()) return false;
+      this.memberships.set(row);
       this.toast.success('Cliente agregado al segmento');
       return true;
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (id === this.customerId()) this.toast.error(parseApiError(error).userMessage);
       return false;
     } finally {
-      this.segmentSaving.set(false);
+      if (id === this.customerId()) this.segmentSaving.set(false);
     }
   }
 
@@ -503,16 +530,17 @@ export class CustomerProfileStore {
       const row = await firstValueFrom(this.crm.removeFromSegment(id, segmentId));
       if (id === this.customerId()) this.memberships.set(row);
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (id === this.customerId()) this.toast.error(parseApiError(error).userMessage);
     } finally {
-      this.segmentSaving.set(false);
+      if (id === this.customerId()) this.segmentSaving.set(false);
     }
   }
 
   /** A segment created here is manual: it holds the customers added by hand. */
   async createSegment(name: string): Promise<boolean> {
+    const id = this.customerId();
     const trimmed = name.trim();
-    if (!trimmed || this.segmentSaving()) return false;
+    if (!id || !trimmed || this.segmentSaving()) return false;
     this.segmentSaving.set(true);
     let created: CrmSegment;
     try {
@@ -521,12 +549,13 @@ export class CustomerProfileStore {
       );
       this.segmentCatalog.update((rows) => [...rows, created]);
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (id === this.customerId()) this.toast.error(parseApiError(error).userMessage);
       return false;
     } finally {
-      this.segmentSaving.set(false);
+      if (id === this.customerId()) this.segmentSaving.set(false);
     }
-    return this.addToSegment(created.id);
+    // Same rule as `createTag`: never add the new segment to another customer.
+    return this.addToSegment(created.id, id);
   }
 
   // ── Notes and activities ────────────────────────────────
@@ -549,10 +578,10 @@ export class CustomerProfileStore {
       );
       this.toast.success(input.kind && input.kind !== 'note' ? 'Actividad registrada' : 'Nota guardada');
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (id === this.customerId()) this.toast.error(parseApiError(error).userMessage);
       return false;
     } finally {
-      this.savingNote.set(false);
+      if (id === this.customerId()) this.savingNote.set(false);
     }
     // Saved: refreshing is best effort. A failed reload must not leave the
     // modal open, or a retry would save the note twice (r2 H10).
@@ -659,6 +688,7 @@ export class CustomerProfileStore {
    * without a completer it completes directly.
    */
   async completeTask(task: CrmTask, completer?: TaskCompleter | null): Promise<void> {
+    const id = this.customerId();
     if (this.completingId()) return;
     this.completingId.set(task.id);
     try {
@@ -674,9 +704,9 @@ export class CustomerProfileStore {
       this.refreshProfile();
       void this.loadTimeline(true);
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (id === this.customerId()) this.toast.error(parseApiError(error).userMessage);
     } finally {
-      this.completingId.set(null);
+      if (id === this.customerId()) this.completingId.set(null);
     }
   }
 
@@ -733,6 +763,7 @@ export class CustomerProfileStore {
 
   /** Same request the Pipeline screen sends when a card is dragged. */
   async moveOpportunity(opportunity: CrmOpportunity, stageId: number): Promise<void> {
+    const id = this.customerId();
     if (!stageId || stageId === opportunity.stage_id || this.boardSaving()) return;
     this.boardSaving.set(true);
     try {
@@ -740,10 +771,11 @@ export class CustomerProfileStore {
       this.toast.success('Etapa actualizada');
       this.afterBoardChange();
     } catch (error) {
+      if (id !== this.customerId()) return;
       this.toast.error(parseApiError(error).userMessage);
       void this.loadBoard();
     } finally {
-      this.boardSaving.set(false);
+      if (id === this.customerId()) this.boardSaving.set(false);
     }
   }
 

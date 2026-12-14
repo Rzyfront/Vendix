@@ -14,6 +14,7 @@ type NoteState = {
 describe('CustomerProfileNoteModalComponent', () => {
   function setup(mode: 'note' | 'activity', result = true) {
     const store = {
+      customerId: signal<number | null>(5),
       savingNote: signal(false),
       addNote: jasmine.createSpy('addNote').and.resolveTo(result),
     };
@@ -59,5 +60,17 @@ describe('CustomerProfileNoteModalComponent', () => {
     state.body.set('   ');
     await state.save();
     expect(store.addNote).not.toHaveBeenCalled();
+  });
+
+  it('r5 H5 · switching customer closes the modal and drops the draft', async () => {
+    const { fixture, store, state } = setup('note');
+    fixture.detectChanges();
+    await fixture.whenStable();
+    state.body.set('Nota para Ana');
+    store.customerId.set(6);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(fixture.componentInstance.isOpen()).toBeFalse();
+    expect(state.body()).toBe('');
   });
 });

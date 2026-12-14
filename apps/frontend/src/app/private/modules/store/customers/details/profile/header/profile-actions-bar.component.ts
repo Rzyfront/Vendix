@@ -1,4 +1,4 @@
-import { Component, computed, inject, signal, viewChild } from '@angular/core';
+import { Component, computed, effect, inject, signal, untracked, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
 import {
   ButtonComponent,
@@ -11,7 +11,10 @@ import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
 import type { CrmConversation } from '../../../crm/inbox/crm-inbox.interface';
 import { PaymentLinkModalComponent } from '../../../crm/inbox/components/payment-link-modal.component';
-import { WINDOW_CLOSED_LINK_HINT } from '../../../crm/inbox/components/message-composer.component';
+import {
+  isWhatsappWindowClosed,
+  WINDOW_CLOSED_LINK_HINT,
+} from '../../../crm/inbox/components/message-composer.component';
 import { TaskFormModalComponent } from '../../../crm/shared/task-form-modal.component';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileEmailModalComponent } from './profile-email-modal.component';
@@ -31,6 +34,10 @@ const MENU_ITEM =
 @Component({
   selector: 'app-customer-profile-actions',
   standalone: true,
+  // No box of its own: the toolbar sticks along the whole profile (its
+  // containing block is the page column) while the modals stay outside the
+  // sticky layer, so the header never paints over them (r5 H2).
+  host: { class: 'contents' },
   imports: [
     ButtonComponent,
     DropdownComponent,
@@ -47,7 +54,16 @@ const MENU_ITEM =
       vertically, and the dropdown panel is absolute (no overlay), so inside
       the row its options were cut off (r2 H1).
     -->
-    <div class="flex items-center gap-2" role="toolbar" aria-label="Acciones rápidas">
+    <!--
+      «Siempre visible» (r5 H2): sticks right under the sticky header, whose
+      height the profile publishes as --profile-actions-top.
+    -->
+    <div
+      class="sticky top-[var(--profile-actions-top,0px)] z-10 flex items-center gap-2 bg-background py-1"
+      role="toolbar"
+      aria-label="Acciones rápidas"
+      data-testid="actions-toolbar"
+    >
       <div
         class="-mx-1 flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1"
         data-testid="actions-scroll"
@@ -186,6 +202,21 @@ export class CustomerProfileActionsComponent {
     () => this.store.canUsePos() || this.store.canQuote() || this.store.canMessage(),
   );
 
+  constructor() {
+    // The route reuses this component across customers: the payment link
+    // of the previous customer never stays mounted (r5 H5).
+    let shownFor = this.store.customerId();
+    effect(() => {
+      const customerId = this.store.customerId();
+      if (customerId === shownFor) return;
+      shownFor = customerId;
+      untracked(() => {
+        this.linkOpen.set(false);
+        this.linkConversation.set(null);
+      });
+    });
+  }
+
   protected openNote(mode: 'note' | 'activity'): void {
     this.noteMode.set(mode);
     this.noteOpen.set(true);
@@ -215,7 +246,7 @@ export class CustomerProfileActionsComponent {
       const conversation = await openCustomerConversation(this.crm, this.inbox, customerId);
       // The person moved to another customer meanwhile: drop it (r2 H9).
       if (customerId !== this.store.customerId()) return;
-      if (conversation.channel === 'whatsapp' && !conversation.window_open) {
+      if (isWhatsappWindowClosed(conversation)) {
         this.toast.info(WINDOW_CLOSED_LINK_HINT, undefined, 5000);
         this.whatsappOpen.set(true);
         return;

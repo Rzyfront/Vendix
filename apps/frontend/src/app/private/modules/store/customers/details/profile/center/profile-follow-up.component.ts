@@ -11,7 +11,14 @@ import {
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { CrmOpportunity, CrmTask, personName } from '../../../crm/shared/crm.interface';
-import { formatDateTime, isTaskSupporter, supportLine, taskMoveLine } from '../../../crm/shared/crm.utils';
+import {
+  CRM_SHORT_DATE_TIME,
+  isTaskSupporter,
+  supportLine,
+  taskMoveLine,
+} from '../../../crm/shared/crm.utils';
+import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { TaskCompleteModalComponent } from '../../../crm/shared/task-complete-modal.component';
 import { TaskFormModalComponent } from '../../../crm/shared/task-form-modal.component';
 import { OpportunityFormModalComponent } from '../../../crm/pipeline/opportunity-form-modal.component';
@@ -219,6 +226,7 @@ import { CustomerProfileStore } from '../customer-profile.store';
 export class CustomerProfileFollowUpComponent {
   protected readonly store = inject(CustomerProfileStore);
   private readonly auth = inject(AuthFacade);
+  private readonly settings = inject(StoreSettingsFacade);
 
   /** Asks the outcome (and whether to move the opportunity) when completing. */
   private readonly completer = viewChild(TaskCompleteModalComponent);
@@ -251,7 +259,9 @@ export class CustomerProfileFollowUpComponent {
   protected readonly pendingStage = signal<Record<number, number>>({});
 
   protected readonly name = personName;
-  protected readonly dateTime = formatDateTime;
+  /** Store time zone, like the timeline that shows the same task (r5 H6). */
+  protected readonly dateTime = (value: string) =>
+    formatStoreDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
   protected readonly moveLine = taskMoveLine;
   protected readonly supportLine = supportLine;
   /** "Apoyo" badge: the viewer helps with the task without owning it. */

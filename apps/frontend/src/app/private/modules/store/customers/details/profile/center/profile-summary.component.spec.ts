@@ -81,19 +81,19 @@ describe('CustomerProfileSummaryComponent', () => {
 
   const host = () => fixture.nativeElement as HTMLElement;
   const section = () =>
-    Array.from(host().querySelectorAll('app-customer-section')).find(
+    Array.from(host().querySelectorAll('app-customer-profile-side-group')).find(
       (node) => node.getAttribute('title') === 'Correos enviados',
     ) as HTMLElement | undefined;
   const links = () => Array.from(section()!.querySelectorAll('a')) as HTMLAnchorElement[];
 
-  async function render(): Promise<void> {
+  async function render(collapsedByDefault = false): Promise<void> {
     await TestBed.configureTestingModule({
       imports: [CustomerProfileSummaryComponent],
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: CustomerProfileStore, useValue: store },
-        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => timezone } },
         {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) },
@@ -106,13 +106,17 @@ describe('CustomerProfileSummaryComponent', () => {
       })
       .compileComponents();
     fixture = TestBed.createComponent(CustomerProfileSummaryComponent);
+    fixture.componentRef.setInput('collapsedByDefault', collapsedByDefault);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
   }
 
+  let timezone = 'America/Bogota';
+
   beforeEach(() => {
     store = buildStore();
+    timezone = 'America/Bogota';
   });
 
   describe('Resumen CRM y RFM', () => {
@@ -231,6 +235,44 @@ describe('CustomerProfileSummaryComponent', () => {
       await render();
 
       expect(section()).toBeUndefined();
+    });
+  });
+
+  describe('r5', () => {
+    it('H7 · on a phone every summary group starts folded and opens on tap', async () => {
+      await render(true);
+      const groups = Array.from(host().querySelectorAll('app-customer-profile-side-group'));
+      expect(groups.length).toBeGreaterThanOrEqual(3);
+      for (const group of groups) {
+        expect(group.querySelector('button')!.getAttribute('aria-expanded')).toBe('false');
+      }
+      groups[0].querySelector('button')!.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(groups[0].querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
+    });
+
+    it('H7 · on desktop the groups start open', async () => {
+      await render(false);
+      const groups = Array.from(host().querySelectorAll('app-customer-profile-side-group'));
+      for (const group of groups) {
+        expect(group.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
+      }
+    });
+
+    it('H6 · the last contact is shown in the store time zone', async () => {
+      timezone = 'Asia/Tokyo';
+      const last = '2026-11-02T20:30:00Z';
+      store.profile.set({ ...store.profile()!, last_contact_at: last });
+      await render();
+      const expected = new Intl.DateTimeFormat('es-CO', {
+        timeZone: 'Asia/Tokyo',
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(new Date(last));
+      expect(host().querySelector('[data-testid="summary-crm"]')!.textContent).toContain(expected);
     });
   });
 });

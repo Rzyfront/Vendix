@@ -1,4 +1,4 @@
-import { Component, computed, inject } from '@angular/core';
+import { Component, computed, inject, input } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   BadgeComponent,
@@ -9,7 +9,7 @@ import {
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
-import { formatDateTime } from '../../../crm/shared/crm.utils';
+import { CRM_SHORT_DATE_TIME } from '../../../crm/shared/crm.utils';
 import { CrmAutomaticBadgeComponent } from '../../../crm/shared/crm-automatic-badge.component';
 import type { CrmEmailListItem } from '../../../crm/inbox/crm-inbox.interface';
 import {
@@ -21,10 +21,8 @@ import {
   emailSubjectLabel,
   isFailedEmail,
 } from '../../../crm/inbox/crm-inbox.utils';
-import {
-  CustomerSectionComponent,
-  CustomerSectionEmptyComponent,
-} from '../../../components/customer-section/customer-section.component';
+import { CustomerSectionEmptyComponent } from '../../../components/customer-section/customer-section.component';
+import { CustomerProfileSideGroupComponent } from '../sidebar/profile-side-group.component';
 import { VendixAccountBlockComponent } from '../../../../platform-crm/vendix-account-block.component';
 import { CustomerProfileStore, EMAILS_SHOWN } from '../customer-profile.store';
 
@@ -47,14 +45,19 @@ const EMAIL_STATUS_CHIP =
     IconComponent,
     SpinnerComponent,
     CrmAutomaticBadgeComponent,
-    CustomerSectionComponent,
+    CustomerProfileSideGroupComponent,
     CustomerSectionEmptyComponent,
     VendixAccountBlockComponent,
   ],
   template: `
-    <div class="flex flex-col gap-4 md:gap-6">
+    <div class="flex flex-col gap-3 md:gap-4">
       @if (store.profile(); as p) {
-        <app-customer-section title="Resumen CRM" icon="trending-up">
+        <app-customer-profile-side-group
+          title="Resumen CRM"
+          icon="trending-up"
+          [expanded]="!collapsedByDefault()"
+          data-testid="summary-crm"
+        >
           <dl class="grid grid-cols-1 gap-3">
             <div class="flex flex-col gap-1">
               <dt class="text-xs font-semibold text-text-secondary">Tareas abiertas</dt>
@@ -80,9 +83,13 @@ const EMAIL_STATUS_CHIP =
               </dd>
             </div>
           </dl>
-        </app-customer-section>
+        </app-customer-profile-side-group>
 
-        <app-customer-section title="Valor del cliente (RFM)" icon="award">
+        <app-customer-profile-side-group
+          title="Valor del cliente (RFM)"
+          icon="award"
+          [expanded]="!collapsedByDefault()"
+        >
           @if (p.rfm.segment) {
             <div class="flex flex-col gap-3">
               <div class="flex flex-wrap items-center gap-2">
@@ -116,11 +123,19 @@ const EMAIL_STATUS_CHIP =
               [text]="'Sin compras finalizadas en los últimos ' + p.rfm.period_days + ' días: aún no hay segmento.'"
             ></app-customer-section-empty>
           }
-        </app-customer-section>
+        </app-customer-profile-side-group>
       }
 
       @if (store.canReadInbox()) {
-        <app-customer-section title="Correos enviados" icon="mail" [hint]="emailsHint()">
+        <app-customer-profile-side-group
+          title="Correos enviados"
+          icon="mail"
+          [expanded]="!collapsedByDefault()"
+          data-testid="summary-emails"
+        >
+          @if (emailsHint(); as hint) {
+            <p class="mb-2 text-xs text-text-secondary">{{ hint }}</p>
+          }
           @if (store.emailsLoading() && !store.emails().length) {
             <div class="flex justify-center py-4" role="status" aria-label="Cargando correos">
               <app-spinner size="sm"></app-spinner>
@@ -196,7 +211,7 @@ const EMAIL_STATUS_CHIP =
               </a>
             }
           }
-        </app-customer-section>
+        </app-customer-profile-side-group>
       }
 
       <!-- Cuenta Vendix: solo en una tienda de la org plataforma y con el permiso de sistema; si no, el chunk ni se descarga. -->
@@ -210,6 +225,11 @@ const EMAIL_STATUS_CHIP =
 })
 export class CustomerProfileSummaryComponent {
   protected readonly store = inject(CustomerProfileStore);
+  /**
+   * On a phone the summary groups start folded, like the data column, so the
+   * timeline stays close to the actions (r5 H7).
+   */
+  readonly collapsedByDefault = input(false);
   private readonly settings = inject(StoreSettingsFacade);
 
   /** «Ver todos» only when the profile does not already list them all (r6 H12). */
@@ -242,7 +262,9 @@ export class CustomerProfileSummaryComponent {
     return 'info' as const;
   });
 
-  protected readonly dateTime = formatDateTime;
+  /** Store time zone, like the rest of the profile (r5 H6). */
+  protected readonly dateTime = (value: string) =>
+    formatStoreDateTime(value, this.settings.timezone(), CRM_SHORT_DATE_TIME);
   protected readonly subject = emailSubjectLabel;
   protected readonly failed = (email: CrmEmailListItem) => isFailedEmail(email.status);
   protected readonly status = (email: CrmEmailListItem) => emailStatusMeta(email.status);

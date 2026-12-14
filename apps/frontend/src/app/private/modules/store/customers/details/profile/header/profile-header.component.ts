@@ -269,8 +269,10 @@ const TAG_CHIP =
                     @if (booking.product_name) {
                       <span class="text-xs font-normal text-text-secondary">· {{ booking.product_name }}</span>
                     }
-                  } @else {
+                  } @else if (ind.next_booking === null) {
                     Sin reservas
+                  } @else {
+                    —
                   }
                 </dd>
               </div>
