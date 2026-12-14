@@ -1,4 +1,5 @@
-import { Workbook } from 'exceljs';
+import { PassThrough } from 'stream';
+import { stream } from 'exceljs';
 import type { Cell } from 'exceljs';
 import { textCell, type ImportReportCell } from './import-report-cells';
 
@@ -10,11 +11,16 @@ import { textCell, type ImportReportCell } from './import-report-cells';
  * CELL — the same column may hold `-5` (a number cell) and `=1+1` (a
  * neutralized text cell). Styling follows the shared builder (bold header
  * with a soft fill, frozen header row).
+ *
+ * It streams (`stream.xlsx.WorkbookWriter`): each row is written and
+ * committed as it comes, and `rows` may be a lazy iterable, so a run of up
+ * to 50.000 rows (D6) never holds a full in-memory workbook model.
  */
 export interface ImportReportSheet {
   name: string;
   headers: string[];
-  rows: ImportReportCell[][];
+  /** Rows of cells; an iterable is consumed once, row by row. */
+  rows: Iterable<ImportReportCell[]>;
   widths?: number[];
 }
 
@@ -60,9 +66,17 @@ function writeCell(cell: Cell, value: ImportReportCell): void {
   }
 }
 
-/** Renders the sheets to an XLSX buffer (at least one sheet). */
+/** Renders the sheets to an XLSX buffer (at least one sheet), streaming row by row. */
 export async function buildImportReportWorkbook(sheets: readonly ImportReportSheet[]): Promise<Buffer> {
-  const workbook = new Workbook();
+  const output = new PassThrough();
+  const chunks: Buffer[] = [];
+  output.on('data', (chunk: Buffer) => chunks.push(chunk));
+  const done = new Promise<void>((resolve, reject) => {
+    output.on('end', resolve);
+    output.on('error', reject);
+  });
+
+  const workbook = new stream.xlsx.WorkbookWriter({ stream: output, useStyles: true, useSharedStrings: false });
   workbook.creator = 'Vendix';
   workbook.created = new Date();
   const taken = new Set<string>();
@@ -81,13 +95,18 @@ export async function buildImportReportWorkbook(sheets: readonly ImportReportShe
       cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: HEADER_FILL_ARGB } };
       cell.border = { bottom: { style: 'thin', color: { argb: HEADER_BORDER_ARGB } } };
     });
+    header.commit();
 
-    sheet.rows.forEach((cells, rowIndex) => {
-      const row = worksheet.getRow(rowIndex + 2);
+    let rowNumber = 2;
+    for (const cells of sheet.rows) {
+      const row = worksheet.getRow(rowNumber++);
       cells.forEach((value, colIndex) => writeCell(row.getCell(colIndex + 1), value));
-    });
+      row.commit();
+    }
+    worksheet.commit();
   }
 
-  const raw = await workbook.xlsx.writeBuffer();
-  return Buffer.from(raw as ArrayBuffer);
+  await workbook.commit();
+  await done;
+  return Buffer.concat(chunks);
 }

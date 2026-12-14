@@ -116,13 +116,19 @@ function stagingRows(): Row[] {
   ];
 }
 
-/** Declared field types (only what the report reads): `expiration_date` is a `date` of the adjustments target. */
+/** Declared fields (only what the report reads: key, Spanish label and type): `expiration_date` is a `date` of the adjustments target. */
 const registry = {
   get: (key: string) =>
     key === 'inventory_adjustments'
-      ? { fields: [{ key: 'sku', type: 'text' }, { key: 'quantity', type: 'quantity' }, { key: 'expiration_date', type: 'date' }] }
+      ? {
+          fields: [
+            { key: 'sku', label: 'SKU', type: 'text' },
+            { key: 'quantity', label: 'Cantidad', type: 'quantity' },
+            { key: 'expiration_date', label: 'Fecha de vencimiento', type: 'date' },
+          ],
+        }
       : key === 'customers'
-        ? { fields: [{ key: 'name', type: 'text' }, { key: 'email', type: 'email' }] }
+        ? { fields: [{ key: 'name', label: 'Nombre', type: 'text' }, { key: 'email', label: 'Correo', type: 'email' }] }
         : undefined,
 };
 
@@ -177,7 +183,8 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     expect(workbook.worksheets.map((s) => s.name)).toEqual(['Clientes', 'Inventario']);
 
     const inventory = rowsOf(workbook, 'Inventario');
-    expect(inventory[0]).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'Estado', 'sku', 'quantity', 'note', 'link']);
+    // Declared fields carry their Spanish label; a column the registry does not declare keeps its key.
+    expect(inventory[0]).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'Estado', 'SKU', 'Cantidad', 'note', 'link']);
     expect(inventory).toHaveLength(3); // header + 2 rows; the item without normalized_row and the other run are left out
     expect(inventory[1].slice(0, 7)).toEqual(['inventario-****.xlsx · Ajustes · fila 2', '90:s1:2', 'Stock fijado', 'Vigente', 'A-1', -5, "'=1+1"]);
     // A staged string is never re-parsed: '-5' stays the text '-5' (u2-05 writes the typed value).
@@ -225,7 +232,7 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     });
     const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW));
     const sheet = (await sheetsOf(file.buffer)).getWorksheet('Inventario')!;
-    expect(sheet.getRow(1).getCell(6).value).toBe('expiration_date');
+    expect(sheet.getRow(1).getCell(6).value).toBe('Fecha de vencimiento');
     expect(sheet.getCell('E2').type).toBe(ValueType.String);
     expect(sheet.getCell('E2').value).toBe('2026-12-31');
     expect(sheet.getCell('F2').type).toBe(ValueType.Date);

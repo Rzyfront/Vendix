@@ -129,11 +129,16 @@ export class ImportReportsService {
     private readonly registry: ImportTargetRegistry,
   ) {}
 
-  /** Declared type of each field of a target (`date`, `money`, …); empty for an unknown or missing target. */
-  private fieldTypes(targetKey: string | null): ReadonlyMap<string, string> {
+  /** Declared fields of a target by key (`type` and Spanish `label`); empty for an unknown or missing target. */
+  private fieldSpecs(targetKey: string | null): ReadonlyMap<string, FieldSpec> {
     if (!targetKey) return new Map();
     const fields = (this.registry.get(targetKey as ImportTargetKey)?.fields ?? []) as readonly FieldSpec[];
-    return new Map(fields.map((f) => [f.key, f.type]));
+    return new Map(fields.map((f) => [f.key, f]));
+  }
+
+  /** Declared type of each field of a target (`date`, `money`, …); empty for an unknown or missing target. */
+  private fieldTypes(targetKey: string | null): ReadonlyMap<string, string> {
+    return new Map([...this.fieldSpecs(targetKey)].map(([key, f]) => [key, f.type]));
   }
 
   async imported(publicId: string, now = new Date()): Promise<ImportReportFile> {
@@ -196,22 +201,25 @@ export class ImportReportsService {
       const bucket = byTable.get(String(table.id))!;
       if (bucket.rows.size === 0) continue;
       const fileName = scope.fileNames.get(table.source_id);
-      const types = this.fieldTypes(table.target_key);
-      const rows: ImportReportCell[][] = [];
-      for (const row of bucket.rows.values()) {
-        rows.push([
-          textCell(importRowLocation(fileName, table.locator, rowNumberOfRef(row.ref))),
-          textCell(row.ref),
-          textCell(row.actions.map((a) => ACTION_LABELS[a] ?? a).join(', ')),
-          textCell(revertLabel(row.reverts)),
-          ...bucket.columns.map((column) => toImportReportCell(row.data[column], types.get(column))),
-        ]);
-      }
+      const specs = this.fieldSpecs(table.target_key);
+      // Cells are built lazily, row by row, while the workbook streams them out.
+      const rows = function* (): Iterable<ImportReportCell[]> {
+        for (const row of bucket.rows.values()) {
+          yield [
+            textCell(importRowLocation(fileName, table.locator, rowNumberOfRef(row.ref))),
+            textCell(row.ref),
+            textCell(row.actions.map((a) => ACTION_LABELS[a] ?? a).join(', ')),
+            textCell(revertLabel(row.reverts)),
+            ...bucket.columns.map((column) => toImportReportCell(row.data[column], specs.get(column)?.type)),
+          ];
+        }
+      };
       sheets.push({
         name: targetLabel(table.target_key),
-        headers: ['Ubicación', 'Referencia de fila', 'Acción', 'Estado', ...bucket.columns],
+        // The owner reads the field's Spanish label; a column the registry does not declare keeps its key.
+        headers: ['Ubicación', 'Referencia de fila', 'Acción', 'Estado', ...bucket.columns.map((column) => specs.get(column)?.label || column)],
         widths: [36, 24, 16, 18],
-        rows,
+        rows: rows(),
       });
     }
     if (sheets.length === 0) sheets.push({ name: 'Lo importado', headers: ['Ubicación', 'Referencia de fila', 'Acción', 'Estado'], rows: [] });

@@ -5,6 +5,7 @@ import {
   neutralizeReportText,
   rowNumberOfRef,
   toImportReportCell,
+  type ImportReportCell,
 } from './import-report-cells';
 import { buildImportReportWorkbook, importReportSheetName } from './import-report-workbook';
 
@@ -128,6 +129,32 @@ describe('Generador de reportes del importador · celdas (u2-08, §11.2)', () =>
     expect(rowNumberOfRef('7:s1:12')).toBe(12);
     expect(rowNumberOfRef('7:p3:f9')).toBe(9);
     expect(rowNumberOfRef(null)).toBeNull();
+  });
+
+  it('el XLSX se escribe en streaming desde filas perezosas (D6): varias hojas, cabecera con estilo y fila congelada', async () => {
+    let produced = 0;
+    function* lazy(): Iterable<ImportReportCell[]> {
+      for (let i = 1; i <= 3; i++) {
+        produced++;
+        yield [{ kind: 'number', value: -i }, { kind: 'text', value: neutralizeReportText(`=${i}+1`) }];
+      }
+    }
+    const buffer = await buildImportReportWorkbook([
+      { name: 'Uno', headers: ['Cantidad', 'Nota'], rows: lazy() },
+      { name: 'Dos', headers: ['Solo'], rows: [[{ kind: 'text', value: 'x' }]] },
+    ]);
+    expect(produced).toBe(3);
+    const workbook = new Workbook();
+    await workbook.xlsx.load(buffer as any);
+    const uno = workbook.getWorksheet('Uno')!;
+    expect(uno.getCell('A1').value).toBe('Cantidad');
+    expect(uno.getCell('A1').font?.bold).toBe(true);
+    expect(uno.views[0]).toMatchObject({ state: 'frozen', ySplit: 1 });
+    expect(uno.getCell('A4').type).toBe(ValueType.Number);
+    expect(uno.getCell('A4').value).toBe(-3);
+    expect(uno.getCell('B2').type).toBe(ValueType.String);
+    expect(uno.getCell('B2').value).toBe("'=1+1");
+    expect(workbook.getWorksheet('Dos')!.getCell('A2').value).toBe('x');
   });
 
   it('nombres de hoja seguros y únicos', () => {
