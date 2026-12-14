@@ -1,5 +1,5 @@
 import { Component, DestroyRef, ViewChild, inject, signal } from '@angular/core';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { DispatchNotesService } from './services/dispatch-notes.service';
@@ -11,6 +11,14 @@ import {
   DispatchNote,
   DispatchNoteStats,
 } from './interfaces/dispatch-note.interface';
+import {
+  DOCUMENT_LINES_COPY,
+  clearDocumentLinesHandoff,
+  readDocumentLinesHandoff,
+} from '../settings/imports/services/document-lines.api';
+
+/** The hint stays long enough to be read (the default `info` lasts 1,5 s). */
+const IMPORT_HINT_DURATION_MS = 6000;
 
 @Component({
   selector: 'app-dispatch-notes',
@@ -52,6 +60,7 @@ export class DispatchNotesComponent {
   private dispatchNotesService = inject(DispatchNotesService);
   private printService = inject(DispatchNotePrintService);
   private router = inject(Router);
+  private route = inject(ActivatedRoute);
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
 
@@ -65,6 +74,17 @@ export class DispatchNotesComponent {
 
   constructor() {
     this.loadStats();
+
+    // u5-20 — «Llevar a la remisión» del Importador llega con
+    // `?import_run&table`: se abre el asistente y su paso «Ítems y bodega»
+    // carga las líneas. Sin los parámetros, la lista es la de hoy (D4).
+    this.route.queryParams
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((params) => {
+        if (!readDocumentLinesHandoff(params) || this.is_modal_open()) return;
+        this.is_modal_open.set(true);
+        this.toastService.info(DOCUMENT_LINES_COPY.dispatchHint, undefined, IMPORT_HINT_DURATION_MS);
+      });
   }
 
   loadStats(): void {
@@ -93,10 +113,22 @@ export class DispatchNotesComponent {
 
   onWizardOpenChange(isOpen: boolean): void {
     this.is_modal_open.set(isOpen);
+    if (!isOpen) this.releaseImportHandoff();
   }
 
   onDispatchNoteCreated(): void {
+    this.releaseImportHandoff();
     this.refreshData();
+  }
+
+  /**
+   * u5-20 — las líneas ya se usaron (remisión creada) o se dejaron (asistente
+   * cerrado): sin `?import_run`, «Crear otra» o una nueva apertura empiezan
+   * como hoy y una recarga no las vuelve a traer.
+   */
+  private releaseImportHandoff(): void {
+    if (!readDocumentLinesHandoff(this.route.snapshot.queryParams)) return;
+    void clearDocumentLinesHandoff(this.router, this.route);
   }
 
   refreshData(): void {

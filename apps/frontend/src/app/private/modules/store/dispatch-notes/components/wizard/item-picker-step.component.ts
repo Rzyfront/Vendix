@@ -14,7 +14,8 @@ import {
   FormsModule,
   ReactiveFormsModule,
 } from '@angular/forms';
-import { Observable, Subscription, forkJoin, of } from 'rxjs';
+import { ActivatedRoute, Router } from '@angular/router';
+import { Observable, Subscription, firstValueFrom, forkJoin, of } from 'rxjs';
 import { catchError, map } from 'rxjs/operators';
 // Solo tipos: el runtime de xlsx (7,2 MB) entra por `await import` dentro del
 // handler, que es el unico camino que lo necesita.
@@ -49,6 +50,17 @@ import {
   WizardItem,
 } from '../../services/dispatch-note-wizard.service';
 import { WizardStepSectionComponent } from './wizard-step-section.component';
+import {
+  DOCUMENT_LINES_COPY,
+  DocumentLinesApi,
+  DocumentLinesNoticeGroup,
+  ImportDocumentLine,
+  clearDocumentLinesHandoff,
+  documentLinesErrorMessage,
+  documentLinesHandOffWarning,
+  documentLinesNotice,
+  readDocumentLinesHandoff,
+} from '../../../settings/imports/services/document-lines.api';
 
 /** Item capture mode for the picker step. */
 type ImportMode = 'manual' | 'excel' | 'ai';
@@ -65,6 +77,23 @@ interface ReceiptSuggestion {
   matched_product_id: number | null;
   matched_variant_id: number | null;
   confidence: 'high' | 'low' | 'none';
+}
+
+/**
+ * u5-20 — a line of the Importador («Llevar a la remisión», u3-16) as a
+ * suggestion already linked to its product, like a matched line of the
+ * receipt scan of today.
+ */
+function documentLineSuggestion(line: ImportDocumentLine): ReceiptSuggestion {
+  return {
+    product_name: line.name ?? line.sku ?? `Producto ${line.product_id}`,
+    sku: line.sku,
+    quantity: line.quantity,
+    unit_price: line.unit_cost ?? null,
+    matched_product_id: line.product_id,
+    matched_variant_id: line.product_variant_id ?? null,
+    confidence: 'high',
+  };
 }
 
 /** A suggested line that still needs a catalog product to be linked. */
@@ -352,6 +381,52 @@ interface PendingLink {
           </div>
         }
 
+        <!-- ═══ LÍNEAS DEL IMPORTADOR (u5-20) ═══ -->
+        @if (importLinesLoading()) {
+          <div class="flex items-center gap-2 py-1.5" role="status">
+            <div
+              class="w-3.5 h-3.5 border-2 border-[var(--color-primary)] border-t-transparent rounded-full animate-spin shrink-0"
+            ></div>
+            <span class="text-xs text-[var(--color-text-muted)]">{{ importLinesCopy.loading }}</span>
+          </div>
+        }
+        @if (importLinesNotice().length > 0) {
+          <div
+            role="status"
+            class="rounded-lg p-2 text-xs"
+            style="background: color-mix(in srgb, var(--color-warning) 10%, var(--color-surface));"
+          >
+            <div class="flex items-start gap-1.5">
+              <div class="flex-1 min-w-0 space-y-1.5">
+                @for (group of importLinesNotice(); track group.key) {
+                  <div>
+                    <div class="flex items-center gap-1.5 font-semibold text-[var(--color-warning)]">
+                      <app-icon name="alert-triangle" [size]="13"></app-icon>
+                      {{ group.title }}
+                    </div>
+                    <p class="mt-0.5 text-[var(--color-text-secondary)]">{{ group.hint }}</p>
+                    <ul
+                      class="mt-0.5 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto text-[var(--color-text-muted)] break-words"
+                    >
+                      @for (label of group.labels; track $index) {
+                        <li>{{ label }}</li>
+                      }
+                    </ul>
+                  </div>
+                }
+              </div>
+              <button
+                type="button"
+                class="p-1 rounded-md shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-elevated)] transition-colors"
+                [attr.aria-label]="importLinesCopy.dismiss"
+                (click)="importLinesNotice.set([])"
+              >
+                <app-icon name="x" [size]="13"></app-icon>
+              </button>
+            </div>
+          </div>
+        }
+
         <!-- ═══ POR VINCULAR ═══ -->
         @if (pendingLinks().length > 0) {
           <div>
@@ -636,6 +711,15 @@ export class ItemPickerStepComponent {
   private readonly toast = inject(ToastService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly bulkUploadLog = inject(BulkUploadLogService);
+  private readonly route = inject(ActivatedRoute);
+  private readonly router = inject(Router);
+  private readonly documentLinesApi = inject(DocumentLinesApi);
+
+  // --- Líneas del Importador (u5-20, `?import_run&table`) ---
+  readonly importLinesCopy = DOCUMENT_LINES_COPY;
+  readonly importLinesLoading = signal(false);
+  /** «2 líneas sin producto» con su etiqueta; vacío sin `?import_run`. */
+  readonly importLinesNotice = signal<DocumentLinesNoticeGroup[]>([]);
 
   // --- Manual search state ---
   readonly searchResults = signal<Product[]>([]);
@@ -727,6 +811,7 @@ export class ItemPickerStepComponent {
     this.loadLocations();
     this.syncFormToService();
     this.resumeAiScan();
+    this.takeImportedLines();
 
     // El botón "Siguiente" vive en el wizard padre, así que la petición de
     // atención llega por el contador del servicio en vez de un viewChild.
@@ -988,6 +1073,56 @@ export class ItemPickerStepComponent {
       this.wizardService.aiPrefilled.set(true);
       this.wizardService.aiAck.set(false);
     }
+  }
+
+  // ==========================================================================
+  // Líneas del Importador (u5-20)
+  // ==========================================================================
+
+  /**
+   * `?import_run&table` llega de «Llevar a la remisión» (u3-16): las líneas
+   * emparejadas entran como las del escaneo de hoy (producto ya vinculado),
+   * las que no tienen producto quedan en el aviso con su etiqueta y la
+   * importación se cierra (`handed-off`, 0 escrituras del Importador). La
+   * remisión la crea la persona con el flujo de hoy.
+   *
+   * Con ítems ya en el paso (volver a él) solo se repite el aviso; cambiar el
+   * tipo vacía los ítems y las trae otra vez. Las cargas del Importador no van
+   * al registro de cargas masivas: su rastro es la importación. Sin los
+   * parámetros, el paso es el de hoy (D4).
+   */
+  private takeImportedLines(): void {
+    const handoff = readDocumentLinesHandoff(this.route.snapshot.queryParams);
+    if (!handoff) return;
+    const placeLines = this.wizardService.items().length === 0;
+    this.importLinesLoading.set(true);
+    this.documentLinesApi
+      .lines(handoff)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (view) => {
+          this.importLinesLoading.set(false);
+          this.importLinesNotice.set(documentLinesNotice(view.unmatched));
+          if (!placeLines) return;
+          if (view.lines.length === 0 && view.unmatched.length === 0) {
+            this.toast.warning(DOCUMENT_LINES_COPY.empty);
+            return;
+          }
+          const before = this.wizardService.items().length;
+          this.ingest(view.lines.map(documentLineSuggestion), { autoMatchBySku: false });
+          const added = this.wizardService.items().length - before;
+          if (added > 0) this.toast.success(DOCUMENT_LINES_COPY.loaded(added));
+          // Sin atarlo al paso: salir de él no debe cancelar el cierre.
+          firstValueFrom(this.documentLinesApi.handedOff(handoff)).catch((err: unknown) =>
+            this.toast.warning(documentLinesHandOffWarning(err)),
+          );
+        },
+        error: (err: unknown) => {
+          this.importLinesLoading.set(false);
+          void clearDocumentLinesHandoff(this.router, this.route);
+          this.toast.error(documentLinesErrorMessage(err, DOCUMENT_LINES_COPY.readError));
+        },
+      });
   }
 
   // ==========================================================================
