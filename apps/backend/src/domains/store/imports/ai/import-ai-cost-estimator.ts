@@ -43,11 +43,13 @@ export const IMPORT_AI_CALIBRATION_MAX_SOURCES = 2_000;
 type CalibratedMode = 'image' | 'strip' | 'free_text';
 
 /**
- * Average tokens per unit: per page (`image`), per PHOTO (`strip`: one batch
- * per photo, all its strips in one call, `pages: [1]`; the batch does not
- * record how many strips it had) and per batch (`free_text`).
+ * Average tokens per unit: per scanned PDF page (`image`), per STRIP of a
+ * photo (`strip`) and per batch (`free_text`).
  */
 type ModeAverages = Partial<Record<CalibratedMode, number>>;
+
+/** Concurrent photo measurements (each one downloads the photo once). */
+const PHOTO_MEASURE_CONCURRENCY = 4;
 
 export function withAiMargin(tokens: number): number {
   return Math.ceil(Math.max(0, tokens) * IMPORT_AI_ESTIMATE_MARGIN);
@@ -133,6 +135,30 @@ export function pagesThatFit(estimate: ImportAiEstimate, available: number): num
   return count;
 }
 
+interface CalibrationSourceRow {
+  id: number;
+  format_class: string | null;
+  ai_batches: unknown;
+  run: { ai_consent: unknown } | null;
+}
+
+/**
+ * Strips a photo had when its run was estimated: `strips` of its page in the
+ * run's stored `ai_consent.estimate` (§8.3). `null` when the estimate does
+ * not carry it (estimates older than this field, or replaced by the lane).
+ */
+function estimatedStrips(source: CalibrationSourceRow): number | null {
+  const consent = source.run?.ai_consent as { estimate?: { by_source?: unknown } } | null | undefined;
+  const list = consent?.estimate?.by_source;
+  const bySource = Array.isArray(list) ? (list as { source_id?: unknown; pages?: unknown }[]) : [];
+  const pages = bySource.find((s) => s?.source_id === source.id)?.pages;
+  const page = Array.isArray(pages)
+    ? (pages as Partial<ImportAiEstimatePage>[]).find((p) => p?.n === 1)
+    : undefined;
+  const strips = page?.strips;
+  return typeof strips === 'number' && Number.isInteger(strips) && strips >= 1 ? strips : null;
+}
+
 interface EstimatorSourceRow {
   id: number;
   s3_key: string | null;
@@ -155,6 +181,12 @@ function batchesOf(value: unknown): ImportAiBatch[] {
   return Array.isArray(value) ? (value as ImportAiBatch[]) : [];
 }
 
+/** Real tokens of a batch (`0` when not a finite positive number). */
+function batchTokens(b: ImportAiBatch): number {
+  const tokens = Number(b.tokens_in) + Number(b.tokens_out);
+  return Number.isFinite(tokens) && tokens > 0 ? tokens : 0;
+}
+
 /**
  * `ImportAiCostEstimator` (u4-04, §7.2 E2e, §8.3): the estimate of the
  * MANDATORY L work only (`image` pages, photos by strips, free text). Asked
@@ -166,6 +198,10 @@ function batchesOf(value: unknown): ImportAiBatch[] {
  * - Calibration: the store's own `import_sources.ai_batches` of the last 30
  *   days, averaged per mode (saved batches); a mode with < 5 batches uses
  *   §7.3. It never reads `ai_engine_logs` (no page mode there).
+ * - Photos: `strips × tokens_medios(strip)` (§8.3), with the strips of THIS
+ *   photo always measured. The per-strip mean divides each fully read photo's
+ *   real tokens by the strips stored in its run's estimate (a photo batch
+ *   does not record its strips, and a 1-strip photo is saved as `image`).
  * - `plan_month_percent`: `tokens_with_margin` over the monthly cap of the
  *   plan, fixed now; `null` with cap 0 or an unreadable pool.
  *
@@ -194,11 +230,12 @@ export class ImportAiCostEstimator extends AiEstimatePort {
     const byId = new Map(sources.map((s) => [s.id, s]));
     const averages = await this.calibration(request.store_id);
 
+    const strips = await this.measurePhotos(work, byId);
     const bySource: ImportAiEstimate['by_source'] = [];
     for (const item of work) {
       const source = byId.get(item.source_id);
       if (!source) continue;
-      const pages = await this.pagesOf(item, source, averages);
+      const pages = this.pagesOf(item, source, averages, strips);
       if (pages.length) bySource.push({ source_id: item.source_id, pages });
     }
     if (bySource.length === 0) return null;
@@ -213,11 +250,33 @@ export class ImportAiCostEstimator extends AiEstimatePort {
     };
   }
 
-  private async pagesOf(
+  /** Strips of every photo of the work, a few downloads at a time. */
+  private async measurePhotos(
+    work: ImportAiWork[],
+    byId: Map<number, EstimatorSourceRow>,
+  ): Promise<Map<number, number>> {
+    const photos = work
+      .filter((w) => w.kind === 'photo')
+      .map((w) => byId.get(w.source_id))
+      .filter((s): s is EstimatorSourceRow => !!s);
+    const out = new Map<number, number>();
+    let next = 0;
+    const worker = async () => {
+      while (next < photos.length) {
+        const source = photos[next++];
+        out.set(source.id, await this.stripsOf(source));
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(PHOTO_MEASURE_CONCURRENCY, photos.length) }, worker));
+    return out;
+  }
+
+  private pagesOf(
     item: ImportAiWork,
     source: EstimatorSourceRow,
     averages: ModeAverages,
-  ): Promise<ImportAiEstimatePage[]> {
+    photoStrips: Map<number, number>,
+  ): ImportAiEstimatePage[] {
     if (item.kind === 'pdf_image_pages') {
       const modes = pageModesOf(source.page_modes);
       const perPage = averages.image ?? IMPORT_AI_FALLBACK_TOKENS.image;
@@ -228,13 +287,10 @@ export class ImportAiCostEstimator extends AiEstimatePort {
         .map((n) => ({ n, mode: 'image', tokens: perPage }));
     }
     if (item.kind === 'photo') {
-      // With history the store's own mean PER PHOTO is used as is: a saved
-      // `strip` batch is a whole photo (`pages: [1]`) and does not record its
-      // strips, so multiplying it by strips would count them twice. Without
-      // history, §7.3: strips × 4,5 k.
-      if (averages.strip !== undefined) return [{ n: 1, mode: 'strip', tokens: averages.strip }];
-      const strips = await this.stripsOf(source);
-      return [{ n: 1, mode: 'strip', tokens: strips * IMPORT_AI_FALLBACK_TOKENS.strip }];
+      // §8.3: strips of THIS photo × mean per strip (store's or §7.3).
+      const strips = photoStrips.get(source.id) ?? 1;
+      const perStrip = averages.strip ?? IMPORT_AI_FALLBACK_TOKENS.strip;
+      return [{ n: 1, mode: 'strip', tokens: strips * perStrip, strips }];
     }
     // Free text: `size_bytes` bounds the characters from above (UTF-8).
     const chars = Number(source.size_bytes);
@@ -260,14 +316,14 @@ export class ImportAiCostEstimator extends AiEstimatePort {
   /** Averages per mode of the store's saved batches of the last 30 days. */
   private async calibration(storeId: number): Promise<ModeAverages> {
     const since = new Date(Date.now() - IMPORT_AI_CALIBRATION_DAYS * 86_400_000);
-    let rows: { ai_batches: unknown }[] = [];
+    let rows: CalibrationSourceRow[] = [];
     try {
       rows = (await this.prisma.import_sources.findMany({
         where: { store_id: storeId, created_at: { gte: since } },
-        select: { ai_batches: true },
+        select: { id: true, format_class: true, ai_batches: true, run: { select: { ai_consent: true } } },
         orderBy: { id: 'desc' },
         take: IMPORT_AI_CALIBRATION_MAX_SOURCES,
-      })) as { ai_batches: unknown }[];
+      })) as CalibrationSourceRow[];
     } catch (error) {
       this.logger.warn(
         `[ImportAiCostEstimator] store=${storeId} history unreadable, §7.3 fallback: ${(error as Error)?.message ?? error}`,
@@ -280,13 +336,17 @@ export class ImportAiCostEstimator extends AiEstimatePort {
       free_text: { tokens: 0, units: 0, batches: 0 },
     };
     for (const row of rows) {
+      if (row.format_class === 'image') {
+        this.calibratePhoto(row, sums.strip);
+        continue;
+      }
       for (const b of batchesOf(row.ai_batches)) {
-        if (b?.status !== 'saved' || !(b.mode in sums)) continue;
-        const tokens = Number(b.tokens_in) + Number(b.tokens_out);
-        if (!Number.isFinite(tokens) || tokens <= 0) continue;
-        const acc = sums[b.mode as CalibratedMode];
+        if (b?.status !== 'saved' || (b.mode !== 'image' && b.mode !== 'free_text')) continue;
+        const tokens = batchTokens(b);
+        if (tokens <= 0) continue;
+        const acc = sums[b.mode];
         acc.tokens += tokens;
-        // `image`: per page; `strip` (a whole photo) and `free_text`: per batch.
+        // `image`: per page; `free_text`: per batch.
         acc.units += b.mode === 'image' ? Math.max(1, Array.isArray(b.pages) ? b.pages.length : 1) : 1;
         acc.batches += 1;
       }
@@ -299,6 +359,29 @@ export class ImportAiCostEstimator extends AiEstimatePort {
       }
     }
     return out;
+  }
+
+  /**
+   * One photo of the history into the per-strip mean: the real tokens of its
+   * L batches (`image` for 1 strip, `strip` for several or for the halves of
+   * a truncated answer) over the strips stored in its run's estimate. Only a
+   * photo read in full counts (every L batch `saved`, none `failed`,
+   * `in_flight` or `excluded`) and only with known strips; each photo is one
+   * calibration batch of the `strip` mode.
+   */
+  private calibratePhoto(
+    row: CalibrationSourceRow,
+    acc: { tokens: number; units: number; batches: number },
+  ): void {
+    const batches = batchesOf(row.ai_batches).filter((b) => b?.mode === 'image' || b?.mode === 'strip');
+    if (batches.length === 0 || batches.some((b) => b.status !== 'saved')) return;
+    const strips = estimatedStrips(row);
+    if (strips === null) return;
+    const tokens = batches.reduce((sum, b) => sum + batchTokens(b), 0);
+    if (tokens <= 0) return;
+    acc.tokens += tokens;
+    acc.units += strips;
+    acc.batches += 1;
   }
 
   /** Fixed when estimating (§8.3); never follows later pool changes. */

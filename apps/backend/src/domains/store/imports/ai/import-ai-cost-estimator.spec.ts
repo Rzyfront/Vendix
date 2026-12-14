@@ -45,7 +45,7 @@ const batch = (mode: ImportAiBatch['mode'], pages: number[], tokens: number, sta
 
 function setup(opts: {
   sources: SourceRow[];
-  history?: { ai_batches: unknown }[];
+  history?: { ai_batches: unknown; format_class?: string | null; id?: number; run?: unknown }[];
   monthCap?: number | 'unreadable';
   files?: Record<string, Buffer>;
 }) {
@@ -106,6 +106,23 @@ const request = (work: { source_id: number; kind: 'pdf_image_pages' | 'photo' | 
   public_id: '0b6c0d43-5d0b-4b85-9b8e-3a1f1b1f0a01',
   store_id: 3,
   work,
+});
+
+/** A photo of the store's history: its batches and the strips its run's estimate stored. */
+const photoHistory = (id: number, strips: number | null, batches: ImportAiBatch[]) => ({
+  id,
+  format_class: 'image',
+  ai_batches: batches,
+  run: {
+    ai_consent: {
+      estimate: {
+        tokens: 0,
+        tokens_with_margin: 0,
+        plan_month_percent: null,
+        by_source: [{ source_id: id, pages: [{ n: 1, mode: 'strip', tokens: 1, ...(strips === null ? {} : { strips }) }] }],
+      },
+    },
+  },
 });
 
 describe('ImportAiCostEstimator (u4-04, §7.3 y §8.3)', () => {
@@ -189,21 +206,61 @@ describe('ImportAiCostEstimator (u4-04, §7.3 y §8.3)', () => {
     const { estimator } = setup({ sources: [photo(4)], files: { p4: tall } });
     const est = await estimator.estimate(request([{ source_id: 4, kind: 'photo', pages: [1] }]));
     expect(est!.by_source).toEqual([
-      { source_id: 4, pages: [{ n: 1, mode: 'strip', tokens: 5 * IMPORT_AI_FALLBACK_TOKENS.strip }] },
+      { source_id: 4, pages: [{ n: 1, mode: 'strip', tokens: 5 * IMPORT_AI_FALLBACK_TOKENS.strip, strips: 5 }] },
     ]);
   });
 
-  it('calibración strip: un lote de foto (pages [1]) es la foto entera; no se multiplica otra vez por tiras', async () => {
+  it('calibración strip por tira: con historial, una foto alta = sus tiras medidas × media por tira (no la media por foto)', async () => {
     const tall = await sharp({ create: { width: 1080, height: 6000, channels: 3, background: '#fff' } }).jpeg().toBuffer();
-    // 5 fotos ya leídas de 5 tiras, 22.500 tokens reales cada una (un lote por foto).
-    const history = [{ ai_batches: Array.from({ length: 5 }, () => batch('strip', [1], 22_500)) }];
+    // 5 fotos de 1 tira ya leídas a 4.000 tokens reales: u4-02 guarda una foto
+    // de 1 tira como lote `image` y su estimado guardó `strips: 1`.
+    const history = Array.from({ length: 5 }, (_, i) => photoHistory(100 + i, 1, [batch('image', [1], 4_000)]));
     const photo: SourceRow = { id: 4, run_id: 7, s3_key: 'p4', size_bytes: tall.length, format_class: 'image', page_modes: null };
     const { estimator, s3 } = setup({ sources: [photo], files: { p4: tall }, history });
     const est = await estimator.estimate(request([{ source_id: 4, kind: 'photo', pages: [1] }]));
-    expect(est!.by_source).toEqual([{ source_id: 4, pages: [{ n: 1, mode: 'strip', tokens: 22_500 }] }]);
-    expect(est!.tokens).not.toBe(5 * 22_500);
-    // Con historial no hace falta medir la foto.
-    expect(s3.downloadFile).not.toHaveBeenCalled();
+    // §8.3: 5 tiras × 4.000 (media por tira), nunca 4.000 (media por foto).
+    expect(est!.by_source).toEqual([{ source_id: 4, pages: [{ n: 1, mode: 'strip', tokens: 20_000, strips: 5 }] }]);
+    // La foto actual siempre se mide.
+    expect(s3.downloadFile).toHaveBeenCalledWith('p4');
+  });
+
+  it('calibración strip: fotos de varias tiras (y mitades de respuesta cortada) se dividen por las tiras de su estimado', async () => {
+    const tall = await sharp({ create: { width: 1080, height: 6000, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+    const history = [
+      // 4 fotos de 5 tiras, 25.000 reales cada una → 5.000 por tira.
+      ...Array.from({ length: 4 }, (_, i) => photoHistory(200 + i, 5, [batch('strip', [1], 25_000)])),
+      // 1 foto de 4 tiras leída en dos mitades (respuesta cortada) → 20.000 / 4.
+      photoHistory(210, 4, [batch('strip', [1], 10_000), batch('strip', [1], 10_000)]),
+      // No calibran: foto a medio leer, foto sin tiras en su estimado y relecturas.
+      photoHistory(220, 5, [batch('strip', [1], 900_000), batch('strip', [1], 1, 'failed')]),
+      photoHistory(221, null, [batch('strip', [1], 900_000)]),
+      photoHistory(222, 1, [batch('reread', [1], 900_000)]),
+    ];
+    const photo: SourceRow = { id: 4, run_id: 7, s3_key: 'p4', size_bytes: tall.length, format_class: 'image', page_modes: null };
+    const { estimator } = setup({ sources: [photo], files: { p4: tall }, history });
+    const est = await estimator.estimate(request([{ source_id: 4, kind: 'photo', pages: [1] }]));
+    expect(est!.tokens).toBe(5 * 5_000);
+  });
+
+  it('calibración strip con < 5 fotos medibles → respaldo §7.3 por tira; las fotos `image` no calibran las páginas de PDF', async () => {
+    const tall = await sharp({ create: { width: 1080, height: 6000, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+    const history = [
+      ...Array.from({ length: 4 }, (_, i) => photoHistory(300 + i, 1, [batch('image', [1], 50_000)])),
+      // Solo 2 lotes de PDF: aunque haya 4 lotes `image` de fotos, el modo image sigue en respaldo.
+      { id: 400, format_class: 'pdf', run: null, ai_batches: [batch('image', [1, 2], 2_000), batch('image', [3, 4], 2_000)] },
+    ];
+    const photo: SourceRow = { id: 4, run_id: 7, s3_key: 'p4', size_bytes: tall.length, format_class: 'image', page_modes: null };
+    const { estimator } = setup({ sources: [photo, pdf(1, ['image'])], files: { p4: tall }, history });
+    const est = await estimator.estimate(
+      request([
+        { source_id: 1, kind: 'pdf_image_pages', pages: [1] },
+        { source_id: 4, kind: 'photo', pages: [1] },
+      ]),
+    );
+    expect(est!.by_source).toEqual([
+      { source_id: 1, pages: [{ n: 1, mode: 'image', tokens: IMPORT_AI_FALLBACK_TOKENS.image }] },
+      { source_id: 4, pages: [{ n: 1, mode: 'strip', tokens: 5 * IMPORT_AI_FALLBACK_TOKENS.strip, strips: 5 }] },
+    ]);
   });
 
   it('foto ilegible al medir → 1 tira, sin error', async () => {
