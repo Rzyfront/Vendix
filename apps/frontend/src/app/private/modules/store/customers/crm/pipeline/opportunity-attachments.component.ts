@@ -7,16 +7,25 @@ import {
   SpinnerComponent,
   ToastService,
 } from '../../../../../../shared/components';
-import { DocumentViewerComponent } from '../../../../../../shared/components/record-documents/document-viewer.component';
+import { DocumentViewerComponent, documentViewerKind } from '../../../../../../shared/components/record-documents/document-viewer.component';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
 import { CrmOpportunityAttachment, personName } from '../shared/crm.interface';
-import { formatDateTime } from '../shared/crm.utils';
+import { escapeHtml, formatDateTime } from '../shared/crm.utils';
 
 /** 10 MB, same cap the backend enforces. */
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
-export const ATTACHMENT_ACCEPT =
-  'image/*,.pdf,.doc,.docx,.xls,.xlsx,.csv,.ppt,.pptx,.txt';
+/** Same extensions the backend allow-list takes (`ALLOWED_ATTACHMENTS`): no HEIC or other images. */
+export const ATTACHMENT_EXTENSIONS = [
+  'jpg', 'jpeg', 'png', 'webp', 'gif', 'pdf', 'doc', 'docx', 'xls', 'xlsx', 'csv', 'ppt', 'pptx', 'txt',
+] as const;
+export const ATTACHMENT_ACCEPT = ATTACHMENT_EXTENSIONS.map((ext) => `.${ext}`).join(',');
+
+function hasAllowedExtension(name: string): boolean {
+  const dot = name.lastIndexOf('.');
+  if (dot < 0) return false;
+  return (ATTACHMENT_EXTENSIONS as readonly string[]).includes(name.slice(dot + 1).toLowerCase());
+}
 
 function formatSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
@@ -74,18 +83,28 @@ function formatSize(bytes: number): string {
             @if (item.url) {
               <button
                 type="button"
-                class="inline-flex h-9 w-9 items-center justify-center rounded-md hover:bg-primary/10"
+                data-testid="attachment-open"
+                class="inline-flex h-11 w-11 items-center justify-center rounded-md hover:bg-primary/10"
                 [attr.aria-label]="'Abrir ' + item.file_name"
                 (click)="view(item)"
               >
                 <app-icon name="eye" [size]="16"></app-icon>
               </button>
+              <a
+                data-testid="attachment-download"
+                class="inline-flex h-11 w-11 items-center justify-center rounded-md hover:bg-primary/10"
+                [href]="item.url"
+                [attr.download]="item.file_name"
+                [attr.aria-label]="'Descargar ' + item.file_name"
+              >
+                <app-icon name="download" [size]="16"></app-icon>
+              </a>
             }
             @if (canManage()) {
               <button
                 type="button"
                 data-testid="attachment-delete"
-                class="inline-flex h-9 w-9 items-center justify-center rounded-md text-[var(--color-error)] hover:bg-[var(--color-error-light)]"
+                class="inline-flex h-11 w-11 items-center justify-center rounded-md text-[var(--color-error)] hover:bg-[var(--color-error-light)]"
                 [attr.aria-label]="'Eliminar ' + item.file_name"
                 (click)="remove(item)"
               >
@@ -160,6 +179,10 @@ export class OpportunityAttachmentsComponent {
 
   view(item: CrmOpportunityAttachment): void {
     if (!item.url) return;
+    if (documentViewerKind(item.mime_type, item.file_name) === 'other') {
+      window.open(item.url, '_blank', 'noopener');
+      return;
+    }
     this.viewing.set(item);
     this.viewerOpen.set(true);
   }
@@ -178,11 +201,16 @@ export class OpportunityAttachmentsComponent {
       this.toast.error('El archivo supera el máximo de 10 MB.');
       return;
     }
+    if (!hasAllowedExtension(file.name)) {
+      this.toast.error('Tipo de archivo no permitido. Usa imágenes JPG, PNG, WebP o GIF, PDF, Word, Excel, PowerPoint, CSV o TXT.');
+      return;
+    }
     this.uploading.set(true);
     try {
       await firstValueFrom(this.crm.uploadOpportunityAttachment(id, file));
       this.toast.success('Archivo adjuntado');
-      await this.load(id);
+      // The user may have opened another opportunity meanwhile: never paint its list with this one.
+      if (id === this.opportunityId()) await this.load(id);
       this.changed.emit();
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
@@ -196,7 +224,7 @@ export class OpportunityAttachmentsComponent {
     if (!id) return;
     const confirmed = await this.dialog.confirm({
       title: 'Eliminar adjunto',
-      message: `¿Eliminar "${item.file_name}"? Esta acción no se puede deshacer.`,
+      message: `¿Eliminar "${escapeHtml(item.file_name)}"? Esta acción no se puede deshacer.`,
       confirmText: 'Eliminar',
       cancelText: 'Cancelar',
       confirmVariant: 'danger',
