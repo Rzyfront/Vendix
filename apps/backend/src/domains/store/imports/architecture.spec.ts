@@ -1133,11 +1133,20 @@ describe('Guardarraíl R7 · casos sintéticos', () => {
  * viven en los adaptadores y en `import-apply`.
  *
  * Se recorre el grafo de imports con valor (no `import type`) desde cada
- * archivo de `analysis/`, siguiendo solo aristas dentro del importador. Toda
- * arista que salga a otro dominio (`src/domains/**`) debe estar en
- * `ANALYSIS_ALLOWED_OUTSIDE` con su motivo; ninguna puede llegar a los
- * adaptadores, al registro de handlers, a la reversión, a la contabilidad
- * del importador ni a la cola de carga.
+ * archivo de `analysis/`, resolviendo rutas relativas y los alias `@common/`
+ * y `src/` (tsconfig `baseUrl`), y siguiendo las aristas dentro del
+ * importador y dentro de `common/` (un servicio común que envuelva una
+ * escritura de dominio también cuenta). Toda arista que salga a otro dominio
+ * (`src/domains/**`) debe estar en `ANALYSIS_ALLOWED_OUTSIDE` con su motivo;
+ * ninguna puede llegar a los adaptadores, al registro de handlers, a la
+ * reversión, a la contabilidad del importador ni a la cola de carga.
+ *
+ * Además, `StorePrismaService` da acceso a todos los modelos de la tienda: en
+ * `analysis/` solo se usan modelos `import_*` y nunca `$transaction`,
+ * `$executeRaw` ni `$queryRaw` (escrituras directas fuera del grafo).
+ *
+ * Límite conocido: es un guardarraíl del grafo de imports, no de la DI de
+ * Nest; un provider inyectado por token sin import con valor no se ve aquí.
  */
 const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
   'domains/store/notifications/notifications-sse.service.ts':
@@ -1186,6 +1195,8 @@ function resolveImport(host: SourceHost, fromRel: string, spec: string): string 
   let base: string;
   if (spec.startsWith('.')) base = path.posix.join(path.posix.dirname(fromRel), spec);
   else if (spec.startsWith('@common/')) base = `common/${spec.slice('@common/'.length)}`;
+  // `baseUrl: "./"` en apps/backend/tsconfig.json: `src/…` es un alias válido.
+  else if (spec.startsWith('src/')) base = spec.slice('src/'.length);
   else return null; // paquete externo
   for (const candidate of [`${base}.ts`, `${base}/index.ts`]) {
     if (host.read(candidate) !== null) return candidate;
@@ -1195,6 +1206,11 @@ function resolveImport(host: SourceHost, fromRel: string, spec: string): string 
 
 const ANALYSIS_DIR = 'domains/store/imports/analysis';
 const IMPORTS_PREFIX = 'domains/store/imports/';
+const COMMON_PREFIX = 'common/';
+
+/** Modelos y operaciones de Prisma que `analysis/` usa (solo `import_*`). */
+const PRISMA_MODEL_RE = /\bprisma\s*\.\s*([A-Za-z_$][\w$]*)\s*\./g;
+const PRISMA_RAW_RE = /\$(?:transaction|executeRaw|executeRawUnsafe|queryRaw|queryRawUnsafe)\b/;
 
 /** Violaciones del grafo de los workers de análisis. */
 function analysisWorkerViolations(host: SourceHost): {
@@ -1218,6 +1234,16 @@ function analysisWorkerViolations(host: SourceHost): {
     ) {
       violations.push(`${file} usa la cola de carga IMPORT_APPLY_QUEUE`);
     }
+    if (file.startsWith(`${ANALYSIS_DIR}/`)) {
+      for (const [, model] of text.matchAll(PRISMA_MODEL_RE)) {
+        if (!model.startsWith('import_')) {
+          violations.push(`${file} escribe/lee prisma.${model} (solo import_*)`);
+        }
+      }
+      if (PRISMA_RAW_RE.test(text)) {
+        violations.push(`${file} usa $transaction/$executeRaw/$queryRaw de Prisma`);
+      }
+    }
     for (const match of text.matchAll(VALUE_IMPORT_RE)) {
       const target = resolveImport(host, file, match[1]);
       if (!target || via.has(target)) continue;
@@ -1226,6 +1252,8 @@ function analysisWorkerViolations(host: SourceHost): {
         if (ANALYSIS_FORBIDDEN_INSIDE.some((dir) => target.startsWith(dir))) {
           violations.push(`${file} → ${target}`);
         }
+        queue.push(target);
+      } else if (target.startsWith(COMMON_PREFIX)) {
         queue.push(target);
       } else if (target.startsWith('domains/') && !ANALYSIS_ALLOWED_OUTSIDE[target]) {
         violations.push(`${file} → ${target}`);
@@ -1278,6 +1306,54 @@ describe('Workers de análisis sin servicios de escritura de dominio (u2-03)', (
     );
     expect(violations).toEqual([
       'domains/store/imports/runs/helper.ts → domains/store/imports/adapters/products.adapter.ts',
+    ]);
+  });
+
+  it('negativo: el alias src/… (baseUrl del tsconfig) hacia otro dominio también rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-analyze.processor.ts`]: `
+          import { ProductsService } from 'src/domains/store/products/products.service';`,
+        'domains/store/products/products.service.ts': 'export class ProductsService {}',
+      }),
+    );
+    expect(violations).toEqual([
+      `${ANALYSIS_DIR}/import-analyze.processor.ts → domains/store/products/products.service.ts`,
+    ]);
+  });
+
+  it('negativo: un servicio de common/ que envuelve una escritura de dominio rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-fast-lane.pipeline.ts`]: `
+          import { Wrapper } from '@common/wrappers/wrapper.service';`,
+        'common/wrappers/wrapper.service.ts': `
+          import { InventoryService } from '../../domains/store/inventory/inventory.service';
+          export class Wrapper {}`,
+        'domains/store/inventory/inventory.service.ts': 'export class InventoryService {}',
+      }),
+    );
+    expect(violations).toEqual([
+      'common/wrappers/wrapper.service.ts → domains/store/inventory/inventory.service.ts',
+    ]);
+  });
+
+  it('negativo: en analysis/ escribir un modelo que no es import_* o usar $transaction rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/x.writer.ts`]: `
+          class X {
+            async go() {
+              await this.prisma.import_runs.updateMany({});
+              await this.prisma.products.update({});
+              await this.prisma.$transaction([]);
+            }
+          }`,
+      }),
+    );
+    expect(violations).toEqual([
+      `${ANALYSIS_DIR}/x.writer.ts escribe/lee prisma.products (solo import_*)`,
+      `${ANALYSIS_DIR}/x.writer.ts usa $transaction/$executeRaw/$queryRaw de Prisma`,
     ]);
   });
 
