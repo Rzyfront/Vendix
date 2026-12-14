@@ -336,8 +336,22 @@ jobs:
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && (needs.audits.outputs.backend == 'true' || needs.audits.outputs.frontend == 'true')
     timeout-minutes: 10
+    # Redis real (u2-05): el spec de locks del runner import-apply corre sus
+    # scripts Lua (todo o nada, renovación, compare-and-delete) contra Redis,
+    # no solo contra la emulación en memoria. DB 15, vacía al terminar.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       NODE_OPTIONS: --max-old-space-size=6144
+      IMPORT_APPLY_REDIS_URL: redis://localhost:6379/15
     steps:
       - uses: actions/checkout@v4
       # Selección independiente del diff: el spec
