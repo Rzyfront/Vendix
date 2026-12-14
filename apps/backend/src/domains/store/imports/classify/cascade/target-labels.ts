@@ -1,0 +1,142 @@
+/**
+ * App copy the cascade needs: option labels of the decision cards and the
+ * criteria descriptions K receives. Static Spanish text only (§3.4 rule 9:
+ * nothing here may change under masking; `cascade-labels` spec pins it).
+ * The screen texts of Revisar are owned by §14.9 / u5-03.
+ */
+import type {
+  ImportDeferredKind,
+  ImportTargetKey,
+  ImportUnsupportedKind,
+  MovementKind,
+} from '../../contracts/imports-contract';
+
+export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
+  chart_of_accounts: 'Plan de cuentas',
+  suppliers: 'Proveedores',
+  customers: 'Clientes',
+  memberships: 'Socios',
+  crm_segment_members: 'Segmentos de clientes',
+  employees: 'Empleados',
+  products: 'Productos',
+  service_stations: 'Estaciones de servicio',
+  services: 'Servicios',
+  menu_items: 'Platos del menú',
+  recipes: 'Recetas',
+  price_tier_overrides: 'Listas de precio',
+  serial_numbers: 'Seriales',
+  product_images_zip: 'Imágenes de productos',
+  rooms: 'Habitaciones',
+  inventory_adjustments: 'Inventario',
+  org_inventory_adjustments: 'Inventario de la organización',
+  purchase_orders: 'Órdenes de compra',
+  expenses: 'Gastos',
+  bank_statement: 'Extractos bancarios',
+  receivables_opening: 'Cartera de clientes inicial',
+  payables_opening: 'Cuentas por pagar iniciales',
+  opening_balances: 'Saldos iniciales',
+  journal_entries: 'Asientos contables',
+  document_lines: 'Líneas de documento',
+  received_documents_xml: 'Facturas recibidas en XML',
+};
+
+/** What each target holds: the criterion K reads for a `target` option. */
+export const IMPORT_TARGET_DESCRIPTIONS: Readonly<Record<ImportTargetKey, string>> = {
+  chart_of_accounts: 'Cuentas contables con código y nombre, como el PUC.',
+  suppliers: 'Empresas o personas a las que la tienda les compra.',
+  customers: 'Personas o empresas que le compran a la tienda.',
+  memberships: 'Socios con un plan de membresía.',
+  crm_segment_members: 'Clientes que pertenecen a un segmento de mercadeo.',
+  employees: 'Personas que trabajan en la tienda, con cargo y salario.',
+  products: 'Artículos que se venden, con nombre, código y precio.',
+  service_stations: 'Puestos o cabinas donde se presta un servicio.',
+  services: 'Servicios que se venden o se reservan.',
+  menu_items: 'Platos o bebidas de la carta de un restaurante.',
+  recipes: 'Ingredientes y cantidades de cada plato.',
+  price_tier_overrides: 'Precios especiales de productos por lista de precio.',
+  serial_numbers: 'Números de serie o IMEI de productos.',
+  product_images_zip: 'Fotos de productos.',
+  rooms: 'Habitaciones de un hotel con tipo y capacidad.',
+  inventory_adjustments: 'Cantidades de inventario por producto: stock inicial, conteo o ajuste.',
+  org_inventory_adjustments: 'Cantidades de inventario por producto en varias tiendas o bodegas.',
+  purchase_orders: 'Compras a proveedores con productos, cantidades y costos.',
+  expenses: 'Gastos de la tienda con fecha, concepto y valor.',
+  bank_statement: 'Movimientos de una cuenta bancaria con fecha, descripción y valor.',
+  receivables_opening: 'Lo que los clientes le deben a la tienda al empezar.',
+  payables_opening: 'Lo que la tienda le debe a sus proveedores al empezar.',
+  opening_balances: 'Saldos de las cuentas contables al empezar, con débito y crédito.',
+  journal_entries: 'Asientos contables con cuenta, débito y crédito.',
+  document_lines: 'Líneas de un pedido o remisión con producto y cantidad.',
+  received_documents_xml: 'Facturas electrónicas recibidas de proveedores.',
+};
+
+/** Labels of the data the importer does not import yet («<Tipo> · aún no se importa aquí»). */
+export const IMPORT_DEFERRED_LABELS: Readonly<Record<ImportDeferredKind, string>> = {
+  bank_statement: 'Extractos bancarios',
+  document_lines: 'Líneas de documento',
+  expenses: 'Gastos',
+  rooms: 'Habitaciones',
+  serial_numbers: 'Seriales',
+  product_images_zip: 'Imágenes de productos',
+  received_documents_xml: 'Facturas recibidas en XML',
+  org_inventory_adjustments: 'Inventario de la organización',
+  crm_segment_members: 'Segmentos de clientes',
+};
+
+/** Labels of the data Vendix does not import («<Tipo> · Vendix aún no las importa»). */
+export const IMPORT_UNSUPPORTED_LABELS: Readonly<Record<ImportUnsupportedKind, string>> = {
+  historical_sales: 'Ventas históricas',
+  quotes: 'Cotizaciones',
+  fixed_assets: 'Activos fijos',
+  locations: 'Bodegas',
+  bank_accounts: 'Cuentas bancarias',
+  cost_centers: 'Centros de costo',
+  payroll_history: 'Nómina liquidada',
+  other: 'Otro tipo de dato',
+};
+
+/** What each unsupported kind holds: the criterion K reads. */
+export const IMPORT_UNSUPPORTED_DESCRIPTIONS: Readonly<Record<ImportUnsupportedKind, string>> = {
+  historical_sales: 'Facturas o ventas ya hechas, con fecha, número de factura y total.',
+  quotes: 'Cotizaciones enviadas a clientes.',
+  fixed_assets: 'Activos fijos con valor y depreciación.',
+  locations: 'Bodegas o sedes con su dirección.',
+  bank_accounts: 'Cuentas bancarias de la empresa.',
+  cost_centers: 'Centros de costo contables.',
+  payroll_history: 'Nómina ya pagada, con devengados y deducciones.',
+  other: 'Datos que no son de ninguno de los módulos anteriores.',
+};
+
+export const IMPORT_MOVEMENT_LABELS: Readonly<Record<MovementKind, string>> = {
+  create: 'Crear registros nuevos',
+  update: 'Actualizar registros existentes',
+  upsert: 'Crear los nuevos y actualizar los existentes',
+  price_update: 'Actualizar solo precios',
+  initial_stock: 'Stock inicial',
+  stock_count: 'Conteo de inventario',
+  stock_adjustment: 'Ajuste de inventario',
+  purchase: 'Compra',
+  document_lines: 'Líneas de documento',
+  opening_balance: 'Saldo inicial',
+  bank_statement: 'Extracto bancario',
+  chart_upsert: 'Crear o actualizar cuentas',
+  journal_entry: 'Asiento contable',
+};
+
+/** Option of a column card that leaves the column out. */
+export const IMPORT_IGNORE_COLUMN = 'ignore';
+export const IMPORT_IGNORE_COLUMN_LABEL = 'No importar esta columna';
+
+/** Notice copy keys of Revisar (texts in §14.9, u5-03). */
+export const IMPORT_CASCADE_NOTICES = {
+  /** «Este archivo trae Clientes» (entered from another module, D11). */
+  contextMismatch: 'imports.notice.file_brings_target',
+  /** «El vínculo producto–proveedor llega en una entrega posterior» (e2-07). */
+  productSupplierLinkLater: 'imports.notice.product_supplier_link_later',
+  /** «Detectado: exportación de Siigo · Productos» (D19). */
+  sourceSystemDetected: 'imports.notice.source_system_detected',
+  /** «Recordado de tu importación del 4 dic». */
+  remembered: 'imports.notice.remembered',
+  /** «Formato dudoso» on a column nobody resolved (D20). */
+  doubtfulFormat: 'imports.notice.doubtful_format',
+} as const;
