@@ -134,7 +134,10 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
     // mocked Date, ticking the clock never reaches the debounce target.
     jasmine.clock().mockDate(new Date(2026, 0, 1));
     getProducts = jasmine.createSpy('getProducts').and.returnValue(page([]));
-    getProductById = jasmine.createSpy('getProductById');
+    // The items editor reads each saved ingredient's unit from its detail.
+    getProductById = jasmine
+      .createSpy('getProductById')
+      .and.returnValue(of(product({ id: 500, name: 'Harina', stock_unit: 'g' })));
     create = jasmine.createSpy('create').and.returnValue(of({ id: 41 }));
     update = jasmine.createSpy('update').and.returnValue(of({ id: 9 }));
     replaceItems = jasmine.createSpy('replaceItems').and.returnValue(of([]));
