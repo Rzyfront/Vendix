@@ -564,6 +564,8 @@ const NOT_BULK: Record<string, string> = {
     SINGLE_RECORD,
   'domains/store/customers/crm/data-sheet/customer-data-sheet.controller.ts#CustomerDataSheetController.upload':
     MEDIA_OR_ATTACHMENT,
+  'domains/store/customers/crm/pipeline/crm-pipeline.controller.ts#CrmPipelineController.uploadAttachment':
+    MEDIA_OR_ATTACHMENT,
   'domains/store/customers/crm/templates/whatsapp-templates.controller.ts#WhatsappTemplatesController.create':
     SINGLE_RECORD,
   'domains/store/customers/crm/templates/whatsapp-templates.controller.ts#WhatsappTemplatesController.update':

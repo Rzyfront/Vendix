@@ -11,8 +11,12 @@ import {
   CrmOpportunity,
   CrmPerson,
   CrmPipeline,
+  CrmManagedPipeline,
+  CrmOpportunityAttachment,
+  UpdateCrmPipeline,
   CrmSegmentOrigin,
   CrmStage,
+  CrmStageKind,
   CrmStageTemplate,
   CrmTag,
   CrmTask,
@@ -433,6 +437,95 @@ export class CrmService {
   createPipeline(body: { name: string; template_id: number }): Observable<CrmPipeline> {
     return this.http
       .post<ApiResponse<CrmPipeline>>(`${this.base}/crm/pipelines`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  // ── Pipeline manager (QUI-1220) ───────────────────────────
+  /** Every pipeline (archived included) with its open opportunities count. */
+  managedPipelines(): Observable<CrmManagedPipeline[]> {
+    return this.http
+      .get<ApiResponse<CrmManagedPipeline[]>>(`${this.base}/crm/pipelines/manage`)
+      .pipe(map((r) => r.data ?? []));
+  }
+
+  updatePipeline(id: number, body: UpdateCrmPipeline): Observable<CrmManagedPipeline> {
+    return this.http
+      .patch<ApiResponse<CrmManagedPipeline>>(`${this.base}/crm/pipelines/${id}`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  duplicatePipeline(id: number, name: string): Observable<CrmManagedPipeline> {
+    return this.http
+      .post<ApiResponse<CrmManagedPipeline>>(`${this.base}/crm/pipelines/${id}/duplicate`, { name })
+      .pipe(map((r) => r.data));
+  }
+
+  reorderPipelines(ids: number[]): Observable<CrmManagedPipeline[]> {
+    return this.http
+      .post<ApiResponse<CrmManagedPipeline[]>>(`${this.base}/crm/pipelines/reorder`, { ids })
+      .pipe(map((r) => r.data ?? []));
+  }
+
+  reorderStages(pipelineId: number, ids: number[]): Observable<CrmManagedPipeline> {
+    return this.http
+      .post<ApiResponse<CrmManagedPipeline>>(
+        `${this.base}/crm/pipelines/${pipelineId}/stages/reorder`,
+        { ids },
+      )
+      .pipe(map((r) => r.data));
+  }
+
+  /** Pins (or with null unpins) the viewer's pipeline. */
+  pinPipeline(pipelineId: number | null): Observable<{ pipeline_id: number | null }> {
+    return this.http
+      .put<ApiResponse<{ pipeline_id: number | null }>>(`${this.base}/crm/pipelines/pin`, {
+        pipeline_id: pipelineId,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  createStage(
+    pipelineId: number,
+    body: { name: string; kind?: CrmStageKind; probability?: number; color?: string; stale_after_days?: number | null },
+  ): Observable<CrmStage> {
+    return this.http
+      .post<ApiResponse<CrmStage>>(`${this.base}/crm/pipelines/${pipelineId}/stages`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  /** Name, color, probability, active, stale days or segment rules of a stage. */
+  updateStage(
+    stageId: number,
+    body: Partial<Pick<CrmStage, 'name' | 'probability' | 'color' | 'is_active' | 'stale_after_days' | 'on_enter_add_segment_id' | 'on_enter_remove_segment_id'>>,
+  ): Observable<CrmStage> {
+    return this.http
+      .patch<ApiResponse<CrmStage>>(`${this.base}/crm/stages/${stageId}`, body)
+      .pipe(map((r) => r.data));
+  }
+
+  // ── Opportunity attachments (QUI-1220) ────────────────────
+  opportunityAttachments(id: number): Observable<CrmOpportunityAttachment[]> {
+    return this.http
+      .get<ApiResponse<CrmOpportunityAttachment[]>>(`${this.base}/crm/opportunities/${id}/attachments`)
+      .pipe(map((r) => r.data ?? []));
+  }
+
+  uploadOpportunityAttachment(id: number, file: File): Observable<CrmOpportunityAttachment> {
+    const form = new FormData();
+    form.append('file', file);
+    return this.http
+      .post<ApiResponse<CrmOpportunityAttachment>>(
+        `${this.base}/crm/opportunities/${id}/attachments`,
+        form,
+      )
+      .pipe(map((r) => r.data));
+  }
+
+  deleteOpportunityAttachment(id: number, attachmentId: number): Observable<{ id: number }> {
+    return this.http
+      .delete<ApiResponse<{ id: number }>>(
+        `${this.base}/crm/opportunities/${id}/attachments/${attachmentId}`,
+      )
       .pipe(map((r) => r.data));
   }
 

@@ -366,6 +366,11 @@ export class StorePrismaService extends BasePrismaService {
     'crm_opportunities',
     'crm_tasks',
     'crm_task_assignees',
+    // QUI-1220 — auxiliares, productos, adjuntos y pipeline fijado (store_id NOT NULL).
+    'crm_opportunity_assignees',
+    'crm_opportunity_products',
+    'crm_opportunity_attachments',
+    'crm_pipeline_user_prefs',
     'user_reminders',
     // QUI-1197 — módulo Pagos / asistente de validación (todas con store_id
     // propio NOT NULL).
@@ -2586,6 +2591,22 @@ export class StorePrismaService extends BasePrismaService {
 
   get crm_task_assignees() {
     return this.scoped_client.crm_task_assignees;
+  }
+
+  get crm_opportunity_assignees() {
+    return this.scoped_client.crm_opportunity_assignees;
+  }
+
+  get crm_opportunity_products() {
+    return this.scoped_client.crm_opportunity_products;
+  }
+
+  get crm_opportunity_attachments() {
+    return this.scoped_client.crm_opportunity_attachments;
+  }
+
+  get crm_pipeline_user_prefs() {
+    return this.scoped_client.crm_pipeline_user_prefs;
   }
 
   get user_reminders() {

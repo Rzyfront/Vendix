@@ -1162,6 +1162,12 @@ export class BreadcrumbService {
       icon: 'trending-up',
     },
     {
+      path: '/admin/customers/pipeline/manage',
+      title: 'Gestionar pipelines',
+      parent: 'Pipeline',
+      icon: 'git-branch',
+    },
+    {
       path: '/admin/customers/tasks',
       title: 'Tareas',
       parent: 'Clientes',
