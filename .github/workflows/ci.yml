@@ -1293,6 +1293,8 @@ jobs:
           --include='**/shared/utils/customer-establishment-rows.util.spec.ts'
           --include='**/pos/components/pos-customer-selector/pos-customer-selector.component.spec.ts'
           --include='**/pos/components/pos-customer-modal.component.spec.ts'
+          --include='**/pos/components/pos-customer-quick-edit/pos-customer-quick-edit.component.spec.ts'
+          --include='**/pos/utils/customer-quick-edit.util.spec.ts'
           --include='**/pos/services/pos-customer.service.spec.ts'
           --include='**/hospitality/reservations/pages/front-desk-page/front-desk-page.component.spec.ts'
           --include='**/core/utils/backend-availability.util.spec.ts'
