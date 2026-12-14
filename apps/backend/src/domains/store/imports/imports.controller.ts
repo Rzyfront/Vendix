@@ -1,29 +1,79 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   HttpCode,
   HttpStatus,
   Param,
+  Patch,
   Post,
+  Query,
+  UploadedFile,
   UseGuards,
+  UseInterceptors,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiOperation } from '@nestjs/swagger';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { ResponseService } from '@common/responses/response.service';
 import { PermissionsGuard } from '../../auth/guards/permissions.guard';
 import { Permissions } from '../../auth/decorators/permissions.decorator';
+import { IMPORT_LIMITS } from './contracts/import-decisions';
 import { IMPORT_PERMISSIONS } from './contracts/imports-contract';
 import { CreateImportRunDto } from './dto/create-import-run.dto';
+import {
+  AddRowsDto,
+  BulkRowsDto,
+  ConfirmImportRunDto,
+  CreateManualTableDto,
+  DecideDto,
+  EditRowDto,
+  ExcludePagesDto,
+  ExcludeRowsByErrorDto,
+  ImportRowsQueryDto,
+  ImportSmallUploadDto,
+  ImportUploadUrlDto,
+  ImportVexAttachmentDto,
+  MoveTableDto,
+  RevisionDto,
+  SetColumnDto,
+  SetHeaderDto,
+  SetLayoutDto,
+  SetMovementDto,
+  SetRelationDto,
+} from './dto/import-staging.dto';
 import { ImportRunsService } from './runs/import-runs.service';
+import { ImportRunAccessService } from './staging/import-run-access.service';
+import { ImportRunLifecycleService } from './staging/import-run-lifecycle.service';
+import { ImportRunViewService } from './staging/import-run-view.service';
+import { ImportStagingService } from './staging/import-staging.service';
+
+const ID = /^\d{1,18}$/;
+
+/** Opaque numeric ids of tables, decisions and sources: anything else is a 404. */
+function bigId(value: string): bigint {
+  if (!ID.test(value ?? '')) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+  return BigInt(value);
+}
+
+function intId(value: string): number {
+  if (!/^\d{1,9}$/.test(value ?? '')) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
+  return Number(value);
+}
 
 /**
- * Universal importer — run endpoints (odd/tasks/importador-universal.md §2.1
- * etapa 0, §5, §7; T0.5). The store comes from the context; the run is
- * addressed only by its `public_id`.
+ * Universal importer — run endpoints (odd/tasks/importador-universal.md §2.1,
+ * §5, §7, §7.6, §11.1). The store comes from the context; a run is addressed
+ * only by its `public_id`.
  *
- * - Create and cancel require `store:imports:use`.
- * - Reading a run requires `use` or `read`; the service then shows it only to
- *   the user who started it, or to holders of `store:imports:read` (history).
+ * Permissions: every mutation requires `store:imports:use` AND being the
+ * author of the run (others: 403 `IMPORT_RUN_AUTHOR_ONLY`; another store or a
+ * run nobody may see: 404). Reads accept `use` or `read`; the service shows a
+ * run to its author or to holders of `store:imports:read`.
+ *
+ * D20: none of these routes calls the AI; every preview change works with
+ * the AI off.
  */
 @Controller('store/imports')
 @UseGuards(PermissionsGuard)
@@ -31,42 +81,263 @@ export class ImportsController {
   constructor(
     private readonly runs: ImportRunsService,
     private readonly responseService: ResponseService,
+    private readonly access: ImportRunAccessService,
+    private readonly views: ImportRunViewService,
+    private readonly staging: ImportStagingService,
+    private readonly lifecycle: ImportRunLifecycleService,
   ) {}
 
-  @ApiOperation({
-    summary: 'Crear una importación y encolar su análisis',
-  })
+  // ─── Run ────────────────────────────────────────────────────────────────
+
+  @ApiOperation({ summary: 'Crear una importación' })
   @Post()
   @Permissions(IMPORT_PERMISSIONS.use)
   async create(@Body() dto: CreateImportRunDto) {
     const view = await this.runs.create({
-      context: dto.context
-        ? { module: dto.context.module, movement: dto.context.movement }
-        : undefined,
+      context: dto.context ? { module: dto.context.module, movement: dto.context.movement } : undefined,
       origin: 'ui',
     });
     return this.responseService.success(view, 'Importación creada');
   }
 
-  @ApiOperation({
-    summary: 'Estado de una importación (respaldo por consulta del progreso)',
-  })
+  @ApiOperation({ summary: 'Estado y vista previa de una importación (ImportRunView v2)' })
   @Get(':public_id')
   @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
   async get(@Param('public_id') publicId: string) {
-    return this.responseService.success(await this.runs.getView(publicId));
+    return this.responseService.success(await this.views.view(await this.access.visible(publicId)));
   }
 
-  @ApiOperation({
-    summary: 'Cancelar una importación en análisis o en vista previa',
-  })
+  @ApiOperation({ summary: 'Descartar una importación en análisis o en vista previa' })
   @Post(':public_id/cancel')
   @HttpCode(HttpStatus.OK)
   @Permissions(IMPORT_PERMISSIONS.use)
   async cancel(@Param('public_id') publicId: string) {
-    return this.responseService.success(
-      await this.runs.cancel(publicId),
-      'Importación cancelada',
-    );
+    const run = await this.access.authored(publicId);
+    await this.runs.cancel(publicId);
+    return this.responseService.success(await this.views.view(await this.access.reload(run)), 'Importación cancelada');
+  }
+
+  @ApiOperation({ summary: 'Confirmar la importación (congela la revisión)' })
+  @Post(':public_id/confirm')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async confirm(@Param('public_id') publicId: string, @Body() dto: ConfirmImportRunDto) {
+    return this.responseService.success(await this.lifecycle.confirm(publicId, dto), 'Importación confirmada');
+  }
+
+  @ApiOperation({ summary: 'Guardar el borrador 2 días más (una vez)' })
+  @Post(':public_id/extend')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async extend(@Param('public_id') publicId: string) {
+    return this.responseService.success(await this.lifecycle.extend(publicId), 'Borrador extendido');
+  }
+
+  @ApiOperation({ summary: 'Continuar una carga parcial' })
+  @Post(':public_id/continue')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async continue(@Param('public_id') publicId: string) {
+    return this.responseService.success(await this.lifecycle.continuePartial(publicId), 'Carga reanudada');
+  }
+
+  @ApiOperation({ summary: 'Analizar (o reintentar el análisis de) los archivos de la importación' })
+  @Post(':public_id/analyze')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async analyze(@Param('public_id') publicId: string, @Body() dto: RevisionDto) {
+    return this.responseService.success(await this.lifecycle.analyze(publicId, dto), 'Análisis en curso');
+  }
+
+  // ─── Sources (u1-03 ingest) ─────────────────────────────────────────────
+
+  @ApiOperation({ summary: 'Enlace de subida directa para un archivo de más de 5 MB' })
+  @Post(':public_id/upload-url')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async uploadUrl(@Param('public_id') publicId: string, @Body() dto: ImportUploadUrlDto) {
+    return this.responseService.success(await this.lifecycle.uploadUrl(publicId, dto));
+  }
+
+  @ApiOperation({ summary: 'Subir un archivo de hasta 5 MB' })
+  @Post(':public_id/sources')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: IMPORT_LIMITS.presignedUploadAboveBytes, files: 1 } }))
+  async uploadSmall(
+    @Param('public_id') publicId: string,
+    @UploadedFile() file: { buffer: Buffer; mimetype: string; originalname: string } | undefined,
+    @Body() dto: ImportSmallUploadDto,
+  ) {
+    return this.responseService.success(await this.lifecycle.uploadSmall(publicId, file, dto), 'Archivo agregado');
+  }
+
+  @ApiOperation({ summary: 'Agregar un adjunto del chat de Vex a la importación' })
+  @Post(':public_id/sources/vex-attachment')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async attachVex(@Param('public_id') publicId: string, @Body() dto: ImportVexAttachmentDto) {
+    return this.responseService.success(await this.lifecycle.attachVex(publicId, dto), 'Archivo agregado');
+  }
+
+  @ApiOperation({ summary: 'Excluir páginas de un documento' })
+  @Post(':public_id/sources/:source_id/pages/exclude')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async excludePages(@Param('public_id') publicId: string, @Param('source_id') sourceId: string, @Body() dto: ExcludePagesDto) {
+    return this.responseService.success(await this.staging.excludePages(publicId, intId(sourceId), dto));
+  }
+
+  // ─── Tables ─────────────────────────────────────────────────────────────
+
+  @ApiOperation({ summary: 'Escribir una tabla a mano' })
+  @Post(':public_id/tables')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async createManualTable(@Param('public_id') publicId: string, @Body() dto: CreateManualTableDto) {
+    return this.responseService.success(await this.staging.createManualTable(publicId, dto), 'Tabla creada');
+  }
+
+  @ApiOperation({ summary: 'Página de filas de una tabla (200 por página)' })
+  @Get(':public_id/tables/:table_id/rows')
+  @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
+  async rows(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Query() query: ImportRowsQueryDto) {
+    const run = await this.access.visible(publicId);
+    return this.responseService.success(await this.views.rowsPage(run, bigId(tableId), query));
+  }
+
+  @ApiOperation({ summary: 'Columnas de una tabla con 3 ejemplos' })
+  @Get(':public_id/tables/:table_id/columns')
+  @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
+  async columns(@Param('public_id') publicId: string, @Param('table_id') tableId: string) {
+    const run = await this.access.visible(publicId);
+    return this.responseService.success(await this.views.columns(run, bigId(tableId)));
+  }
+
+  @ApiOperation({ summary: 'Cambiar el módulo de una tabla (o no importarla)' })
+  @Patch(':public_id/tables/:table_id/target')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async moveTable(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: MoveTableDto) {
+    return this.responseService.success(await this.staging.moveTable(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Elegir qué hacer con una tabla (tipo de movimiento)' })
+  @Patch(':public_id/tables/:table_id/movement')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async setMovement(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: SetMovementDto) {
+    return this.responseService.success(await this.staging.setMovement(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Asignar una columna a un campo' })
+  @Patch(':public_id/tables/:table_id/columns/:column')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async setColumn(
+    @Param('public_id') publicId: string,
+    @Param('table_id') tableId: string,
+    @Param('column') column: string,
+    @Body() dto: SetColumnDto,
+  ) {
+    return this.responseService.success(await this.staging.setColumn(publicId, bigId(tableId), column, dto));
+  }
+
+  @ApiOperation({ summary: 'Fijar o quitar la relación de una columna' })
+  @Patch(':public_id/tables/:table_id/relation')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async setRelation(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: SetRelationDto) {
+    return this.responseService.success(await this.staging.setRelation(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Arreglar la forma de una tabla (encabezado, unir, separar, quitar filas, formato)' })
+  @Patch(':public_id/tables/:table_id/layout')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async setLayout(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: SetLayoutDto) {
+    return this.responseService.success(await this.staging.setLayout(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Datos del documento (proveedor, NIT, número, fecha, total)' })
+  @Patch(':public_id/tables/:table_id/header')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async setHeader(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: SetHeaderDto) {
+    return this.responseService.success(await this.staging.setHeader(publicId, bigId(tableId), dto));
+  }
+
+  // ─── Rows ───────────────────────────────────────────────────────────────
+
+  @ApiOperation({ summary: 'Agregar filas vacías' })
+  @Post(':public_id/tables/:table_id/rows')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async addRows(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: AddRowsDto) {
+    return this.responseService.success(await this.staging.addRows(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Excluir las filas con un motivo' })
+  @Post(':public_id/tables/:table_id/rows/exclude')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async excludeByError(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: ExcludeRowsByErrorDto) {
+    return this.responseService.success(await this.staging.excludeByError(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Mismo valor o excluir las filas con un motivo' })
+  @Patch(':public_id/tables/:table_id/rows/bulk')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async bulk(@Param('public_id') publicId: string, @Param('table_id') tableId: string, @Body() dto: BulkRowsDto) {
+    return this.responseService.success(await this.staging.bulk(publicId, bigId(tableId), dto));
+  }
+
+  @ApiOperation({ summary: 'Editar celdas de una fila' })
+  @Patch(':public_id/tables/:table_id/rows/:row_ref')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async editRow(
+    @Param('public_id') publicId: string,
+    @Param('table_id') tableId: string,
+    @Param('row_ref') rowRef: string,
+    @Body() dto: EditRowDto,
+  ) {
+    return this.responseService.success(await this.staging.editRow(publicId, bigId(tableId), rowRef, dto));
+  }
+
+  @ApiOperation({ summary: 'Excluir una fila' })
+  @Post(':public_id/tables/:table_id/rows/:row_ref/exclude')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async excludeRow(
+    @Param('public_id') publicId: string,
+    @Param('table_id') tableId: string,
+    @Param('row_ref') rowRef: string,
+    @Body() dto: RevisionDto,
+  ) {
+    return this.responseService.success(await this.staging.setRowExcluded(publicId, bigId(tableId), rowRef, dto.revision, true));
+  }
+
+  @ApiOperation({ summary: 'Volver a incluir una fila' })
+  @Post(':public_id/tables/:table_id/rows/:row_ref/include')
+  @HttpCode(HttpStatus.OK)
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async includeRow(
+    @Param('public_id') publicId: string,
+    @Param('table_id') tableId: string,
+    @Param('row_ref') rowRef: string,
+    @Body() dto: RevisionDto,
+  ) {
+    return this.responseService.success(await this.staging.setRowExcluded(publicId, bigId(tableId), rowRef, dto.revision, false));
+  }
+
+  @ApiOperation({ summary: 'Quitar una fila de una tabla escrita a mano' })
+  @Delete(':public_id/tables/:table_id/rows/:row_ref')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async deleteRow(
+    @Param('public_id') publicId: string,
+    @Param('table_id') tableId: string,
+    @Param('row_ref') rowRef: string,
+    @Query() query: RevisionDto,
+  ) {
+    return this.responseService.success(await this.staging.deleteRow(publicId, bigId(tableId), rowRef, query.revision));
+  }
+
+  // ─── Decisions ──────────────────────────────────────────────────────────
+
+  @ApiOperation({ summary: 'Responder una tarjeta de decisión' })
+  @Patch(':public_id/decisions/:decision_id')
+  @Permissions(IMPORT_PERMISSIONS.use)
+  async decide(@Param('public_id') publicId: string, @Param('decision_id') decisionId: string, @Body() dto: DecideDto) {
+    return this.responseService.success(await this.staging.decide(publicId, bigId(decisionId), dto));
   }
 }
