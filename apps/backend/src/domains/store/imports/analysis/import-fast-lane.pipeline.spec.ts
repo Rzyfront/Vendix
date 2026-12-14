@@ -74,6 +74,7 @@ function harness(
       if (!found) throw new Error('not found');
       return found.buffer;
     }),
+    putObjectEncrypted: jest.fn(async () => undefined),
   };
   const modes = opts.pages ?? ['image', 'image', 'image'];
   const pages = {
@@ -181,6 +182,35 @@ describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
     expect(result).toMatchObject({ status: 'ready' });
     expect(h.updates[0]).toMatchObject({ pages_pending: [], lane: 'fast' });
     expect(h.plan.forStore).not.toHaveBeenCalled();
+  });
+
+  it('E1 guarda el texto nativo de cada página con texto en …/pages/<source_id>-<n>.txt, sin ninguna miniatura antes de aceptar', async () => {
+    const h = harness([source(33, 'mixto.pdf', 'application/pdf', PDF_TEXT)], {
+      pages: ['text', 'image', 'text+image'],
+    });
+
+    await h.analyze();
+
+    const keys = h.s3.putObjectEncrypted.mock.calls.map((c: unknown[]) => c[0]);
+    expect(keys).toEqual([
+      'imports/3/7/p/pages/33-1.txt',
+      'imports/3/7/p/pages/33-3.txt',
+    ]);
+    expect(keys.some((k: string) => k.endsWith('.jpg'))).toBe(false);
+    const body = h.s3.putObjectEncrypted.mock.calls[0][1] as Buffer;
+    expect(body.toString('utf8')).toBe('texto nativo de la página');
+  });
+
+  it('si guardar el texto de las páginas falla, el PDF sigue clasificado (no queda ilegible)', async () => {
+    const h = harness([source(34, 'factura.pdf', 'application/pdf', PDF_TEXT)], {
+      pages: ['text', 'image'],
+    });
+    h.s3.putObjectEncrypted.mockRejectedValueOnce(new Error('S3 down'));
+
+    const result = await h.analyze();
+
+    expect(result.status).toBe('needs_input');
+    expect(h.updates[0]).toMatchObject({ format_class: 'pdf', pages_pending: [2], lane: 'ai' });
   });
 
   it('un CSV va por el carril rápido a ready: sin leer páginas, con conteo y huella guardados', async () => {

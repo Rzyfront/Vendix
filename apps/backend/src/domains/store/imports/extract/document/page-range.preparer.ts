@@ -215,3 +215,23 @@ export async function writePageObjects(
   }
   await store.putObjectEncrypted(key('txt'), Buffer.from(text ?? '', 'utf8'), 'text/plain; charset=utf-8');
 }
+
+/**
+ * E1 (§7.2): the native text of every classified page goes to
+ * `…/pages/<source_id>-<n>.txt` for the viewer (u4-06), WITHOUT rendering:
+ * no `.jpg` before the acceptance. Pages without native text (`image`) get
+ * no object; their `.txt` is written when they are rendered for the AI.
+ */
+export async function writeNativePageTexts(
+  store: PageObjectStore,
+  target: PageObjectsTarget,
+  pages: readonly { page_number: number; text: string }[],
+): Promise<number> {
+  let written = 0;
+  for (const page of pages) {
+    if (!page.text?.trim()) continue;
+    await writePageObjects(store, target, page.page_number, null, page.text);
+    written += 1;
+  }
+  return written;
+}
