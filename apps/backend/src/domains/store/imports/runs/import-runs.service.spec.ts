@@ -528,6 +528,23 @@ describe('ImportRunsService', () => {
       expect(await redis.get(importCancelKey(PUBLIC_ID))).toBeNull();
     });
 
+    it('si el análisis pasa a «ready» justo antes del CAS, cancela desde «ready» (sin 409) y borra la clave', async () => {
+      seedRun({ status: 'analyzing' });
+      queue.getJob.mockResolvedValue({ getState: jest.fn(async () => 'active'), remove: jest.fn() });
+      // The job wins the race: the run is `ready` when the CAS on `analyzing` runs.
+      const original = prisma.import_runs.updateMany.getMockImplementation()!;
+      prisma.import_runs.updateMany.mockImplementationOnce(async (args: Row) => {
+        state.runs[0].status = 'ready';
+        return original(args);
+      });
+
+      const view = await as({}, () => service.cancel(PUBLIC_ID));
+
+      expect(view.status).toBe('cancelled');
+      expect(await redis.get(importCancelKey(PUBLIC_ID))).toBeNull();
+      expect(moves.map((m) => `${m.from.status}→${m.to.status}`)).toEqual(['ready→cancelled']);
+    });
+
     it('con un job ya activo no lo retira: el worker lo ve cancelado en su siguiente etapa', async () => {
       seedRun({ status: 'analyzing' });
       const job = { getState: jest.fn(async () => 'active'), remove: jest.fn() };

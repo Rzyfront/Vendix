@@ -19,6 +19,7 @@ import {
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   importScopedExecuteRaw,
+  importScopedQueryRaw,
   importScopedSql,
   tenantSql,
   tenantWhere,
@@ -41,7 +42,14 @@ const LOAD_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', 'needs_
 /** A run whose rows with errors can be retried in a child run (§13.5). */
 const RETRYABLE_PARENT_STATUSES: readonly ImportRunStatus[] = ['completed', 'partial'];
 
-/** Child runs still alive: «Reintentar» answers the same child (idempotent). */
+/**
+ * A child that already took the rows of the parent: alive, or loaded at
+ * least once (`completed_at` set) and not fully undone. «Reintentar» answers
+ * that child instead of creating another one, so the same failed rows are
+ * never applied twice (the parent rows stay `error`). A `cancelled`,
+ * `expired`, `failed` before its first page or `reverted` child applied
+ * nothing that remains: the rows can be retried again.
+ */
 const LIVE_CHILD_STATUSES: readonly ImportRunStatus[] = [
   'uploaded',
   'analyzing',
@@ -50,9 +58,11 @@ const LIVE_CHILD_STATUSES: readonly ImportRunStatus[] = [
   'queued',
   'applying',
 ];
+const CHILD_UNDONE_STATUSES: readonly ImportRunStatus[] = ['reverted', 'cancelled', 'expired'];
 
 export const IMPORT_RUN_CONTROL_AUDIT_ACTIONS = {
   cancelRequested: 'import.cancel_requested',
+  continuationStopped: 'import.continuation_stopped',
   closed: 'import.closed',
   retryErrors: 'import.retry_errors',
 } as const;
@@ -119,7 +129,7 @@ export class ImportRunControlService {
   // ─── Cancel ─────────────────────────────────────────────────────────────
 
   /** The controller already checked the run is the caller's (author-only). */
-  async cancel(publicId: string): Promise<ImportRunCancelOutcome> {
+  async cancel(publicId: string, retried = false): Promise<ImportRunCancelOutcome> {
     const ctx = this.tenant();
     const run = await this.load(ctx.store_id, publicId);
     if (!run) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
@@ -130,18 +140,17 @@ export class ImportRunControlService {
       return 'moved';
     }
 
-    if (run.status === 'applying') return this.requestStop(run, ctx.user_id);
+    if (run.status === 'applying') return this.requestStop(run, ctx.user_id, retried);
 
     const db = this.tx.base();
     const now = new Date();
     const from = { status: run.status, needs_input_reason: run.needs_input_reason, job_id: null };
-    const moved =
-      (await this.repo.moveRun(db, run, from, { status: 'cancelled' }, now)) ||
-      (await this.repo.moveRun(db, run, from, { status: 'partial' }, now));
+    const toCancelled = await this.repo.moveRun(db, run, from, { status: 'cancelled' }, now);
+    const moved = toCancelled || (await this.repo.moveRun(db, run, from, { status: 'partial' }, now));
     if (!moved) {
       // The job claimed the run meanwhile (`queued → applying`): stop it there.
       const current = await this.load(ctx.store_id, publicId);
-      if (current?.status === 'applying') return this.requestStop(current, ctx.user_id);
+      if (current?.status === 'applying') return this.requestStop(current, ctx.user_id, true);
       if (current?.status === 'cancelled') return 'noop';
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
     }
@@ -151,12 +160,14 @@ export class ImportRunControlService {
       userId: ctx.user_id,
       storeId: run.store_id,
       organizationId: run.organization_id,
-      action: IMPORT_AUDIT_ACTIONS.cancelled,
+      // A continuation stopped back to `partial` is not a cancelled import.
+      action: toCancelled ? IMPORT_AUDIT_ACTIONS.cancelled : IMPORT_RUN_CONTROL_AUDIT_ACTIONS.continuationStopped,
       resource: IMPORT_AUDIT_RESOURCE,
       resourceId: run.id,
       metadata: {
         public_id: run.public_id,
         status_before: run.status,
+        status_after: toCancelled ? 'cancelled' : 'partial',
         needs_input_reason: run.needs_input_reason,
         continuation: run.completed_at !== null,
       },
@@ -165,8 +176,25 @@ export class ImportRunControlService {
   }
 
   /** `applying`: cooperative stop between pages (§13.3). */
-  private async requestStop(run: LoadRun, userId: number): Promise<ImportRunCancelOutcome> {
-    await this.redis.set(importCancelKey(run.public_id), '1', 'EX', IMPORT_CANCEL_KEY_TTL_SECONDS);
+  private async requestStop(run: LoadRun, userId: number, retried = false): Promise<ImportRunCancelOutcome> {
+    const key = importCancelKey(run.public_id);
+    await this.redis.set(key, '1', 'EX', IMPORT_CANCEL_KEY_TTL_SECONDS);
+    // The load may have left `applying` between the read and the SET (the
+    // job already cleared the key on its way out): a stale key would cancel
+    // the next «Continuar» on its first page. Re-read and act on the status
+    // the run really has.
+    const current = await this.load(run.store_id, run.public_id);
+    if (current?.status !== 'applying') {
+      await this.redis.del(key).catch(() => 0);
+      if (!current || current.status === 'cancelled') return 'noop';
+      if (retried) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      // Back to `ready` (dead before its first page) or still cancellable:
+      // cancel from there; a finished load (`completed`/`partial`) is not.
+      if (current.status === 'completed' || current.status === 'partial') {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      }
+      return this.cancel(run.public_id, true);
+    }
     await this.audit.log({
       userId,
       storeId: run.store_id,
@@ -228,7 +256,8 @@ export class ImportRunControlService {
    * `error`, their table definitions and their errors, in `ready` so its
    * Revisar opens with them. The original was deleted at the end of the
    * load (D5): the child's sources keep only the metadata. Retrying again
-   * while a child is alive answers that child.
+   * answers the child that already took the rows (alive or loaded), so the
+   * same rows are never applied twice.
    */
   async retryErrors(publicId: string): Promise<{ public_id: string; number: number }> {
     const ctx = this.tenant();
@@ -239,26 +268,38 @@ export class ImportRunControlService {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
     const store = { store_id: parent.store_id };
-    const db = this.tx.base();
-    const live = await db.import_runs.findFirst({
-      where: tenantWhere(store, { parent_run_id: parent.id, status: { in: [...LIVE_CHILD_STATUSES] } }),
-      select: { public_id: true, number: true },
-      orderBy: { id: 'desc' },
-    });
-    if (live) return { public_id: live.public_id, number: live.number };
 
-    const errorRows = { run_id: parent.id, status: 'error', excluded: false };
-    const tables = await db.import_staging_rows.groupBy({
-      by: ['table_id'],
-      where: tenantWhere(store, errorRows),
-      _count: { _all: true },
-    });
-    if (tables.length === 0) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'No hay filas con error para reintentar.');
-    }
-
-    const child = await this.tx.run(
+    const result = await this.tx.run(
       async (tx) => {
+        // Serializes two clicks on the same parent: the second one waits and
+        // then finds the child the first one created.
+        await importScopedQueryRaw(
+          tx,
+          importScopedSql`SELECT "id" FROM "import_runs" WHERE "id" = ${parent.id} AND ${tenantSql(store)} FOR UPDATE`,
+        );
+        const existing = await tx.import_runs.findFirst({
+          where: tenantWhere(store, {
+            parent_run_id: parent.id,
+            OR: [
+              { status: { in: [...LIVE_CHILD_STATUSES] } },
+              { completed_at: { not: null }, status: { notIn: [...CHILD_UNDONE_STATUSES] } },
+            ],
+          }),
+          select: { id: true, public_id: true, number: true },
+          orderBy: { id: 'desc' },
+        });
+        if (existing) return { child: existing, created: false };
+
+        const errorRows = { run_id: parent.id, status: 'error', excluded: false };
+        const tables = await tx.import_staging_rows.groupBy({
+          by: ['table_id'],
+          where: tenantWhere(store, errorRows),
+          _count: { _all: true },
+        });
+        if (tables.length === 0) {
+          throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'No hay filas con error para reintentar.');
+        }
+
         const number = await nextImportRunNumber(tx, parent.store_id);
         const total = tables.reduce((sum, t) => sum + t._count._all, 0);
         const created = await tx.import_runs.create({
@@ -328,10 +369,12 @@ export class ImportRunControlService {
                 AND s."status" = 'error' AND s."excluded" = false`,
           );
         }
-        return created;
+        return { child: created, created: true };
       },
       IMPORT_LIMITS.tx.applyPage,
     );
+    const { child } = result;
+    if (!result.created) return { public_id: child.public_id, number: child.number };
 
     await this.audit.log({
       userId: ctx.user_id,

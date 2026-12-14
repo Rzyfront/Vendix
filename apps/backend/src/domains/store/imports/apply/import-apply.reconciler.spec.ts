@@ -6,7 +6,7 @@ import {
   withTwoStores,
 } from '../../../../../test/imports/two-store.harness';
 import { bulkJobLockKey } from '../../bulk-uploads/bulk-upload-job.types';
-import { importApplyLockKey, importLockValue } from '../contracts/imports-contract';
+import { importApplyLockKey, importCancelKey, importLockValue } from '../contracts/imports-contract';
 import { IMPORT_LIMITS, importUndoUntil } from '../contracts/import-decisions';
 import {
   JOB,
@@ -291,6 +291,81 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       });
       await env.reconciler.reconcile(new Date(env.clock.now()));
       expect((await runRow(h, run.id)).status).toBe('expired');
+    });
+  });
+
+  it('se pidió descartar y el worker murió antes de la primera página → cancelled (no «Listo para cargar»), llaves libres y clave borrada', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('X', 3), {
+        status: 'applying',
+        heartbeat_at: new Date(env.clock.now()),
+      });
+      const keys = lockKeys(env, h.a.store_id);
+      expect((await env.locks.acquireAll(run.public_id, keys)).acquired).toBe(true);
+      await env.redis.set(importCancelKey(run.public_id), '1', 'EX', 3600);
+
+      expect(await env.reconciler.reconcile(new Date(env.clock.now() + 3 * MINUTE))).toMatchObject({
+        cancelled: 1,
+        back_to_ready: 0,
+      });
+      expect((await runRow(h, run.id)).status).toBe('cancelled');
+      for (const key of keys) expect(await env.redis.get(key)).toBeNull();
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+      expect(env.finished).toEqual([expect.objectContaining({ run_id: run.id, status: 'cancelled', applied_rows: 0 })]);
+    });
+  });
+
+  it('un job encadenado que espera en la cola tiene margen: a los 3 min sigue vivo, a los 6 min se da por muerto', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const beat = env.clock.now();
+      const { run } = await setupRun(h, h.a, skus('Q', 3), { status: 'applying', heartbeat_at: new Date(beat) });
+      env.probe.states.set(JOB, 'delayed');
+
+      expect(await env.reconciler.reconcile(new Date(beat + 3 * MINUTE))).toMatchObject({ back_to_ready: 0 });
+      expect((await runRow(h, run.id)).status).toBe('applying');
+      // The same silence on an `active` job is a dead worker.
+      env.probe.states.set(JOB, 'active');
+      expect(await env.reconciler.reconcile(new Date(beat + 3 * MINUTE))).toMatchObject({ back_to_ready: 1 });
+
+      const second = await setupRun(h, h.a, skus('Q2', 1), { status: 'applying', heartbeat_at: new Date(beat) }, 'import-apply-u207-q2');
+      env.probe.states.set('import-apply-u207-q2', 'waiting');
+      expect(await env.reconciler.reconcile(new Date(beat + 6 * MINUTE))).toMatchObject({ back_to_ready: 1 });
+      expect((await runRow(h, second.run.id)).status).toBe('ready');
+    });
+  });
+
+  it('más de 100 cargas vivas no esconden una muerta: la pasada recorre todas las páginas', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const now = new Date(env.clock.now());
+      for (let i = 0; i < 101; i++) {
+        const jobId = `import-apply-u207-live-${i}`;
+        await h.createRun(h.a, {
+          status: 'applying',
+          apply_job_id: jobId,
+          heartbeat_at: now,
+          applied_at: null,
+          completed_at: null,
+          undo_until: null,
+          confirmed_revision: 0,
+        });
+        env.probe.states.set(jobId, 'active');
+      }
+      const dead = await h.createRun(h.a, {
+        status: 'applying',
+        apply_job_id: 'import-apply-u207-gone',
+        heartbeat_at: now,
+        applied_at: null,
+        completed_at: null,
+        undo_until: null,
+        confirmed_revision: 0,
+      });
+
+      expect(await env.reconciler.reconcile(now)).toMatchObject({ back_to_ready: 1 });
+      expect((await runRow(h, dead.id)).status).toBe('ready');
+      expect(await count(h, `import_runs WHERE store_id = $1 AND status = 'applying'`, h.a.store_id)).toBe(101);
     });
   });
 

@@ -228,7 +228,7 @@ export class ImportRunsService {
    * The load statuses (`queued`, `applying`, `needs_input(approval)`) are
    * `ImportRunControlService`'s. Cancelling a cancelled run answers its view.
    */
-  async cancel(publicId: string): Promise<ImportRunView> {
+  async cancel(publicId: string, retried = false): Promise<ImportRunView> {
     const ctx = this.requireTenant();
     const run = await this.findVisible(publicId);
     const from = toImportRunStatus(run.status);
@@ -282,10 +282,14 @@ export class ImportRunsService {
 
     if (!moved) {
       const current = await this.findVisible(publicId);
-      if (current.status !== 'cancelled') {
-        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      if (current.status === 'cancelled') return this.getView(publicId);
+      // Lost the race to the job (e.g. the analysis just moved to `ready`):
+      // cancel once more from the status the run has now.
+      const latest = toImportRunStatus(current.status);
+      if (!retried && latest !== from && IMPORT_RUN_IMMEDIATE_CANCEL_STATUSES.includes(latest)) {
+        return this.cancel(publicId, true);
       }
-      return this.getView(publicId);
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
     }
 
     await this.audit.log({

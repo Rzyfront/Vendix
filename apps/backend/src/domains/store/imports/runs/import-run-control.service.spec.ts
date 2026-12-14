@@ -166,6 +166,45 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
     });
   });
 
+  it('la carga sale de applying justo cuando llega «Descartar»: no queda clave vieja que cancele el siguiente «Continuar»', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('V', 2), {
+        status: 'applying',
+        heartbeat_at: new Date(),
+        ...continuation,
+      });
+      // The load ends `partial` between the read of the request and its SET.
+      const set = env.redis.set.bind(env.redis);
+      jest.spyOn(env.redis, 'set').mockImplementationOnce(async (...args: any[]) => {
+        await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'partial' WHERE id = $1`, run.id);
+        return (set as any)(...args);
+      });
+
+      await expect(asAuthor(h.a, () => env.control.cancel(run.public_id))).rejects.toMatchObject({
+        errorCode: 'IMPORT_RUN_NOT_CANCELLABLE',
+      });
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+      expect((await runRow(h, run.id)).status).toBe('partial');
+    });
+  });
+
+  it('el reconciliador devolvió la carga a «ready» justo cuando llega «Descartar»: se cancela desde ready, sin clave', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('W', 2), { status: 'applying', heartbeat_at: new Date() });
+      const set = env.redis.set.bind(env.redis);
+      jest.spyOn(env.redis, 'set').mockImplementationOnce(async (...args: any[]) => {
+        await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'ready' WHERE id = $1`, run.id);
+        return (set as any)(...args);
+      });
+
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('moved');
+      expect((await runRow(h, run.id)).status).toBe('cancelled');
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+    });
+  });
+
   it('cancelar en carga para al final de la página: la página termina, el run queda partial y la clave se borra', async () => {
     await withTwoStores(async (h) => {
       let envRef: Env | null = null;
@@ -324,6 +363,22 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
 
       const again = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
       expect(again.public_id).toBe(child.public_id);
+
+      // The child loaded its rows: retrying the parent again never creates a
+      // second child with the same rows (no duplicates).
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_runs SET status = 'completed', completed_at = now() WHERE id = $1`,
+        row.id,
+      );
+      const afterLoad = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      expect(afterLoad.public_id).toBe(child.public_id);
+      expect(await count(h, 'import_runs WHERE parent_run_id = $1', run.id)).toBe(1);
+
+      // Fully undone, the rows can be retried in a new child.
+      await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'reverted' WHERE id = $1`, row.id);
+      const fresh = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      expect(fresh.public_id).not.toBe(child.public_id);
+      expect(await count(h, 'import_runs WHERE parent_run_id = $1', run.id)).toBe(2);
       // Another store never sees the parent.
       await expect(asAuthor(h.b, () => env.control.retryErrors(run.public_id))).rejects.toMatchObject({
         errorCode: 'IMPORT_RUN_NOT_FOUND',

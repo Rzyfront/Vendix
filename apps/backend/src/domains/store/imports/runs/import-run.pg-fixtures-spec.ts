@@ -180,7 +180,7 @@ export async function makeEnv(h: TwoStoreHarness, handlers: ImportApplyHandler[]
   const repo = new ImportApplyRepository(outcomes);
   const runner = new ImportApplyRunner(repo, locks, registry, tx, new FixedPermissions('all'), signals, clock);
   const probe = new FakeJobProbe();
-  const reconciler = new ImportApplyReconciler(tx, repo, locks, probe);
+  const reconciler = new ImportApplyReconciler(tx, repo, locks, probe, redis as any);
   const analyzeQueue = { getJob: jest.fn(async () => null), add: jest.fn() };
   const audit = { log: jest.fn(async () => undefined) };
   const runs = new ImportRunsService(prisma as any, analyzeQueue as any, {} as any, audit as any, redis as any, outcomes);
