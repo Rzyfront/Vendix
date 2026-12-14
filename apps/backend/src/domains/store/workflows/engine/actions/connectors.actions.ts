@@ -44,6 +44,9 @@ function permanent<T>(fn: () => T): T {
   }
 }
 
+/** Permission of the invoicing routes (`invoicing.controller.ts`) to read an invoice. */
+export const INVOICE_READ_PERMISSION = 'invoicing:read';
+
 /** QUI-1132: outcomes of an assigned template that are not a failure of the flow. */
 const TEMPLATE_SKIP_REASONS = new Set(['duplicate', 'opted_out', 'no_marketing_consent']);
 
@@ -225,6 +228,14 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     ctx: WorkflowActionContext,
     invoiceId: number,
   ): Promise<EmailAttachment> {
+    // The PDF carries fiscal and customer data: the publisher must be able to
+    // read invoices (the permission of the invoicing routes), not only manage
+    // flows. Checked before any read, so nothing leaves the platform.
+    if (!ctx.permissions.includes(INVOICE_READ_PERMISSION)) {
+      throw new WorkflowActionInputError(
+        `El publicador del flujo no tiene el permiso ${INVOICE_READ_PERMISSION} necesario para adjuntar facturas.`,
+      );
+    }
     const invoice = (await ctx.asPublisher(() =>
       this.prisma.invoices.findFirst({
         where: { id: invoiceId },

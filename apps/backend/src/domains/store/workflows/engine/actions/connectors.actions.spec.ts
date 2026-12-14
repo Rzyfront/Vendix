@@ -101,7 +101,7 @@ function build(
   return { actions, prisma, base, email, messaging, oneShot, moduleRef, templates, pdfRender, s3 };
 }
 
-function ctx(map: Record<string, unknown>): WorkflowActionContext {
+function ctx(map: Record<string, unknown>, permissions: string[] = []): WorkflowActionContext {
   return {
     instance: {
       id: 70,
@@ -112,7 +112,7 @@ function ctx(map: Record<string, unknown>): WorkflowActionContext {
     } as WorkflowInstanceRow,
     map,
     actingUserId: 9,
-    permissions: [],
+    permissions,
     asPublisher: (fn) =>
       RequestContextService.runIsolated(
         { store_id: STORE_ID, organization_id: ORG_ID, user_id: 9, is_super_admin: false, is_owner: false, permissions: [] },
@@ -123,8 +123,11 @@ function ctx(map: Record<string, unknown>): WorkflowActionContext {
 
 describe('WorkflowConnectorsActions', () => {
   describe('vendix.email.send_template', () => {
-    const run = (k: ReturnType<typeof build>, map: Record<string, unknown>) =>
-      k.actions.handlers['vendix.email.send_template']!(ctx(map));
+    const run = (
+      k: ReturnType<typeof build>,
+      map: Record<string, unknown>,
+      permissions: string[] = ['invoicing:read'],
+    ) => k.actions.handlers['vendix.email.send_template']!(ctx(map, permissions));
 
     it('dispatches every copy with the «Flujo» inbox context, the customer resolved by address (QUI-1198, r2 H2)', async () => {
       const k = build({ staff: [{ email: 'equipo@tienda.co' }] });
@@ -218,6 +221,22 @@ describe('WorkflowConnectorsActions', () => {
       await run(k, { node_key: 'n_ab12', to: 'a@b.co' });
       expect(k.prisma.invoices.findFirst).not.toHaveBeenCalled();
       expect(k.templates.dispatch.mock.calls[0][0]).not.toHaveProperty('attachments');
+    });
+
+    it('review r1 H1: a publisher without invoicing:read cannot attach the invoice and nothing is sent', async () => {
+      const k = build();
+      const done = run(k, { node_key: 'n_ab12', to: 'a@b.co', attach_invoice_id: '88' }, ['store:workflows:manage']);
+      await expect(done).rejects.toBeInstanceOf(WorkflowActionInputError);
+      await expect(done).rejects.toThrow('invoicing:read');
+      expect(k.prisma.invoices.findFirst).not.toHaveBeenCalled();
+      expect(k.pdfRender.renderBuffer).not.toHaveBeenCalled();
+      expect(k.templates.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('review r1 H1: without invoicing:read the email without attachment still goes out', async () => {
+      const k = build();
+      await run(k, { node_key: 'n_ab12', to: 'a@b.co' }, ['store:workflows:manage']);
+      expect(k.templates.dispatch).toHaveBeenCalledTimes(1);
     });
 
     it('rejects an invoice that is not of the store and sends nothing', async () => {
