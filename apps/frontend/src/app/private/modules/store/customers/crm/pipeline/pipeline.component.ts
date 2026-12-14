@@ -659,6 +659,7 @@ function verticalScrollParent(element: HTMLElement): HTMLElement | null {
         [isOpen]="quickOpen()"
         (isOpenChange)="quickOpen.set($event)"
         [opportunity]="quickCard()"
+        [anchor]="quickAnchor()"
         [stages]="stages()"
         [canTask]="canManageTasks()"
         [canSegment]="canSegmentCustomers() && !!quickCard()?.customer"
@@ -780,6 +781,8 @@ export class PipelineComponent {
   protected readonly touchMode = computed(() => this.isMobile() || this.isTouch());
   protected readonly quickOpen = signal(false);
   protected readonly quickCard = signal<CrmOpportunity | null>(null);
+  /** The «…» button the card actions hang from (and give the focus back to). */
+  protected readonly quickAnchor = signal<HTMLElement | null>(null);
   protected readonly tagsCard = signal<CrmOpportunity | null>(null);
   protected readonly search = signal('');
   protected readonly formOpen = signal(false);
@@ -1129,6 +1132,8 @@ export class PipelineComponent {
   openQuickActions(card: CrmOpportunity, event?: Event): void {
     event?.stopPropagation();
     if (this.dragging) return;
+    const trigger = event?.currentTarget;
+    this.quickAnchor.set(trigger instanceof HTMLElement ? trigger : null);
     this.quickCard.set(card);
     this.quickOpen.set(true);
   }

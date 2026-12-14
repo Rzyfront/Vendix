@@ -460,14 +460,17 @@ describe('PipelineComponent — board cards', () => {
 
   it('desktop: «…» opens the quick actions without opening the detail', async () => {
     await setup();
-    (host().querySelector('[aria-label="Más acciones"]') as HTMLButtonElement).click();
+    const more = host().querySelector('[aria-label="Más acciones"]') as HTMLButtonElement;
+    more.click();
     fixture.detectChanges();
     expect(component().quickOpen()).toBeTrue();
     expect(component().quickCard()?.id).toBe(50);
     expect(component().detailOpen()).toBeFalse();
-    const sheet = stub<{ canTask: boolean; canManage: boolean; canAssign: boolean; canTags: boolean }>(
+    const sheet = stub<{ canTask: boolean; canManage: boolean; canAssign: boolean; canTags: boolean; anchor: HTMLElement }>(
       'app-crm-opportunity-quick-actions',
     );
+    // The dropdown hangs from the «…» that was clicked.
+    expect(sheet.anchor).toBe(more);
     expect(sheet.canTask).toBeTrue();
     expect(sheet.canManage).toBeTrue();
     expect(sheet.canAssign).toBeFalse(); // not see-all
