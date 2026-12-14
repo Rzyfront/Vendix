@@ -49,7 +49,9 @@ import {
   SYSTEM_STAGE_TYPES,
   WorkflowFieldType,
   WORKFLOW_EMAIL_TOKENS,
-  WORKFLOW_HTTP_OUTPUT_PATH,
+  WORKFLOW_ACTION_OUTPUT_PATHS,
+  WorkflowActionOutputKind,
+  workflowActionOutputKind,
   WORKFLOW_RECORD_TOKENS,
   WORKFLOW_SECRET_INPUTS,
   WORKFLOW_SECRET_NAME_PATTERN,
@@ -2214,8 +2216,9 @@ function literalError(spec: WorkflowActionInputSpec, value: unknown): string | n
 
 /**
  * P3.2: `output` of the HTTP node maps response paths (`status`, `body`,
- * `body.<path>`, `headers.<name>`) to declared, non-file fields. Any other
- * action rejects it.
+ * `body.<path>`, `headers.<name>`) to declared, non-file fields. QUI-1225
+ * (F3): an action that declares an output kind (search, stock, payment link)
+ * maps its own paths the same way. Any other action rejects it.
  */
 function checkHttpOutput(
   a: Json,
@@ -2228,11 +2231,12 @@ function checkHttpOutput(
 ) {
   const output = a["output"];
   if (output === undefined) return;
-  if (name !== "vendix.http.request") {
+  const kind = workflowActionOutputKind(name);
+  if (!kind) {
     c.err(
       "HTTP_OUTPUT_INVALID",
       p,
-      `${L}: solo la llamada HTTP guarda su respuesta en campos.`,
+      `${L}: esta acción no guarda su resultado en campos (solo la llamada HTTP, las búsquedas, el stock y el link de pago).`,
       sk,
     );
     return;
@@ -2246,6 +2250,8 @@ function checkHttpOutput(
     );
     return;
   }
+  const paths = WORKFLOW_ACTION_OUTPUT_PATHS[kind];
+  const hint = OUTPUT_PATH_HINT[kind];
   for (const [field, path] of Object.entries(output)) {
     const f = fields.get(field);
     if (!f || f.type === "file" || f.type === "user" || f.type === "multiselect") {
@@ -2256,16 +2262,24 @@ function checkHttpOutput(
         sk,
       );
     }
-    if (!isStr(path) || !WORKFLOW_HTTP_OUTPUT_PATH.test(path)) {
+    if (!isStr(path) || !paths.test(path)) {
       c.err(
         "HTTP_OUTPUT_INVALID",
         `${p}.${field}`,
-        `${L}: "${String(path)}" no es una ruta de respuesta válida (status, body, body.a.b o headers.nombre).`,
+        `${L}: "${String(path)}" no es una ruta de respuesta válida (${hint}).`,
         sk,
       );
     }
   }
 }
+
+/** Paths of each output kind, as the error message names them. */
+const OUTPUT_PATH_HINT: Record<WorkflowActionOutputKind, string> = {
+  http: "status, body, body.a.b o headers.nombre",
+  records: "count, ids, items o first.columna",
+  stock: "available, on_hand o reserved",
+  payment_link: "url o id",
+};
 
 /**
  * `vendix.*` actions: `map` values are literals or tokens of the closed

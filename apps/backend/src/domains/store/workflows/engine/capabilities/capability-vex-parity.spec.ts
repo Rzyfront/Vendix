@@ -11,6 +11,12 @@ import { createPurchasingTools } from '../../../../../ai-engine/tools/domains/pu
 import { createReceivablesPayablesTools } from '../../../../../ai-engine/tools/domains/receivables-payables.tools';
 import { createReservationsTools } from '../../../../../ai-engine/tools/domains/reservations.tools';
 import { createInvoicingTools } from '../../../../../ai-engine/tools/domains/invoicing.tools';
+import { createCustomerTools } from '../../../../../ai-engine/tools/domains/customers.tools';
+import { createProductTools } from '../../../../../ai-engine/tools/domains/products.tools';
+import { createSupplierTools } from '../../../../../ai-engine/tools/domains/suppliers.tools';
+import { createCrmCustomerTools } from '../../../../../ai-engine/tools/domains/crm-customers.tools';
+import { createCrmPipelineTools } from '../../../../../ai-engine/tools/domains/crm-pipeline.tools';
+import { createQuotationTools } from '../../../../../ai-engine/tools/domains/quotations.tools';
 import { CAPABILITY_VEX_EQUIVALENTS } from './capability-vex-equivalents';
 
 /** The declarations only: no tool runs, so the factories get no services. */
@@ -27,6 +33,12 @@ const VEX_TOOLS: RegisteredTool[] = [
   ...createReceivablesPayablesTools(none),
   ...createReservationsTools(none),
   ...createInvoicingTools(none),
+  ...createCustomerTools(none),
+  ...createProductTools(none),
+  ...createSupplierTools(none),
+  ...createCrmCustomerTools(none),
+  ...createCrmPipelineTools(none),
+  ...createQuotationTools(none),
 ];
 
 describe('QUI-1225 · permission parity between catalog capabilities and Vex tools', () => {

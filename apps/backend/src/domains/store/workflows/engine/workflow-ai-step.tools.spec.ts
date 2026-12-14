@@ -13,6 +13,8 @@ import { AI_TOOLS_NOTE, AI_TOOLS_RESUME_NOTE, AiStepRow } from './workflow-ai-st
 
 const EXPENSE = workflowCapability('vendix.expense.create')!;
 const TAG = workflowCapability('vendix.customer.add_tag')!;
+const FIND_PRODUCT = workflowCapability('vendix.product.find')!;
+const SELL = workflowCapability('vendix.order.create')!;
 
 const aiStage = (ai: Record<string, unknown>): WorkflowStageDef =>
   ({
@@ -141,6 +143,51 @@ describe('Paso de IA con herramientas del catálogo (QUI-1225)', () => {
       tool_calls: 1,
       tokens: 30,
     });
+  });
+
+  it('agente vendedor: searches products (reads the rows), then sells on its own without approval', async () => {
+    kit.capabilityExecutor.resolvePublisher.mockResolvedValue({
+      actingUserId: 1,
+      permissions: [FIND_PRODUCT.permission, SELL.permission],
+    });
+    const rows = { count: 1, items: [{ id: 7, name: 'Café 500 g', price: 18000 }] };
+    kit.capabilityExecutor.runCapability
+      .mockReset()
+      .mockResolvedValueOnce({ record_id: 7, data: rows })
+      .mockResolvedValueOnce({ record_id: 7, data: rows })
+      .mockResolvedValueOnce({ record_id: 900 });
+    const id = await toAiStage(
+      flow(
+        aiStage({
+          tools: [
+            { capability: FIND_PRODUCT.key, mode: 'auto' },
+            { capability: SELL.key, mode: 'auto' },
+          ],
+        }),
+      ),
+    );
+    kit.aiGateway.run
+      .mockResolvedValueOnce(toolRequest(['c1', 'product__find', { search: 'cafe' }]))
+      .mockResolvedValueOnce(toolRequest(['c2', 'product__find', { search: 'cafe' }]))
+      .mockResolvedValueOnce(toolRequest(['c3', 'order__create', { product_id: 7, quantity: 2 }]))
+      .mockResolvedValueOnce(finalAnswer);
+    await kit.aiStep.execute(aiRow());
+
+    expect(JSON.parse(gatewayInput(1).messages.at(-1).content)).toEqual({
+      status: 'done',
+      record_id: 7,
+      data: rows,
+    });
+    // A read is looked up again (its rows are never stored), never answered without data.
+    expect(JSON.parse(gatewayInput(2).messages.at(-1).content)).toMatchObject({ data: rows });
+    expect(JSON.parse(gatewayInput(3).messages.at(-1).content)).toEqual({ status: 'done', record_id: 900 });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(3);
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenLastCalledWith(
+      SELL.key,
+      expect.objectContaining({ id }),
+      { product_id: 7, quantity: 2 },
+    );
+    expect(events(id).map((e) => e.type)).not.toContain('ai_tool_call_pending');
   });
 
   it('«pide permiso»: the call stays pending, nothing runs and the AI is told', async () => {

@@ -6,6 +6,9 @@ import { MessagingService } from '../../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { TemplateDispatchService } from '../../../template-flows/template-dispatch.service';
 import { OneShotEmissionService } from '../../../invoicing/one-shot-emission.service';
+import { FiscalInvoicePdfRenderService } from '../../../print-formats/services/fiscal-invoice-pdf-render.service';
+import { S3Service } from '../../../../../common/services/s3.service';
+import type { EmailAttachment } from '../../../../../email/interfaces/email.interface';
 import {
   CONNECTOR_LIMITS,
   ConnectorInputError,
@@ -136,12 +139,13 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
    */
   private async sendTemplateEmail(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
     const i = actionInputs('vendix.email.send_template', ctx.map);
-    const { nodeKey, recipients, customerId, orderId, bookingId } = permanent(() => ({
+    const { nodeKey, recipients, customerId, orderId, bookingId, attachInvoiceId } = permanent(() => ({
       nodeKey: i.text('node_key', 60),
       recipients: parseRecipients(must(i.text('to', 2000), 'to')),
       customerId: i.id('customer_id'),
       orderId: i.id('order_id'),
       bookingId: i.id('booking_id'),
+      attachInvoiceId: i.id('attach_invoice_id'),
     }));
     if (!nodeKey) {
       throw new WorkflowActionInputError(
@@ -158,6 +162,9 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
     if (!assignment) return { record_id: null };
     const templateId = assignment.template_id;
     const { store_id: _storeId, ...outboundLog } = flowOutboundLog(this.prisma, ctx);
+    const attachments = attachInvoiceId
+      ? [await this.invoicePdfAttachment(ctx, attachInvoiceId)]
+      : undefined;
 
     const failed: string[] = [];
     let firstReason = 'unknown';
@@ -176,6 +183,7 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
         },
         source: `workflow:${ctx.instance.id}`,
         outbound_log: outboundLog,
+        ...(attachments && { attachments }),
       });
       if (result.sent) {
         sent += 1;
@@ -205,6 +213,46 @@ export class WorkflowConnectorsActions implements WorkflowActionGroup {
       );
     }
     return { record_id: null };
+  }
+
+  /**
+   * PDF of an invoice of the store, built as the invoice delivery does: the
+   * fresh render in the store's current format, falling back to the PDF
+   * persisted in S3. The invoice is read scoped as the publisher, so a foreign
+   * or unknown invoice is a permanent input error.
+   */
+  private async invoicePdfAttachment(
+    ctx: WorkflowActionContext,
+    invoiceId: number,
+  ): Promise<EmailAttachment> {
+    const invoice = (await ctx.asPublisher(() =>
+      this.prisma.invoices.findFirst({
+        where: { id: invoiceId },
+        select: { id: true, invoice_number: true, pdf_url: true },
+      }),
+    )) as { id: number; invoice_number: string; pdf_url: string | null } | null;
+    if (!invoice) {
+      throw new WorkflowActionInputError('La factura a adjuntar no existe en esta tienda.');
+    }
+    const renderer = this.moduleRef.get(FiscalInvoicePdfRenderService, { strict: false });
+    let content: Buffer | undefined;
+    try {
+      content = await renderer.renderBuffer(ctx.instance.store_id, invoice.id);
+    } catch {
+      if (invoice.pdf_url) {
+        const s3 = this.moduleRef.get(S3Service, { strict: false });
+        content = await s3.downloadFile(invoice.pdf_url).catch(() => undefined);
+      }
+    }
+    if (!content) {
+      // Nothing left the platform: a retry may succeed.
+      throw new Error(`No se pudo generar el PDF de la factura ${invoice.invoice_number}.`);
+    }
+    return {
+      filename: `Factura-${invoice.invoice_number}.pdf`,
+      content,
+      contentType: 'application/pdf',
+    };
   }
 
   private async sendWhatsapp(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {

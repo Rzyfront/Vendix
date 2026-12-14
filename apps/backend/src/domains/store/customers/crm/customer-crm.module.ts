@@ -137,7 +137,15 @@ function loadAIChatModule(): typeof AIChatModule {
   // CustomerCrmService: the Flujos action "asignar etiqueta" uses setTags.
   // CrmSegmentQueryService: el listado de clientes (CustomersController) filtra
   // por segmento con la MISMA evaluacion de reglas que campanas y segmentos.
-  exports: [CrmTasksService, CustomerCrmService, CrmSegmentQueryService, WhatsappTemplatesService],
+  // QUI-1225 (F3): pipeline and segment members back the CRM nodes of the flows.
+  exports: [
+    CrmTasksService,
+    CustomerCrmService,
+    CrmSegmentQueryService,
+    WhatsappTemplatesService,
+    CrmPipelineService,
+    CrmSegmentMembersService,
+  ],
 })
 export class CustomerCrmModule implements OnModuleInit {
   constructor(

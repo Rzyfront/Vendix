@@ -156,6 +156,36 @@ describe('P3 validator — HTTP node, secrets and output (P3.2)', () => {
   });
 });
 
+describe('QUI-1225 validator — output of searches, stock and payment links', () => {
+  const act = (action: string, map: Record<string, unknown>, output: Record<string, string>) =>
+    flow({}, { on_enter: [{ action, map, output }] });
+
+  it('a search saves count, ids, items and a column of the first row into declared fields', () => {
+    expect(
+      codes(act('vendix.customer.find', { search: 'ana' }, { monto: 'count', nombre: 'first.email' })),
+    ).toEqual([]);
+    expect(codes(act('vendix.product.find', { search: 'cafe' }, { nombre: 'items' }))).toEqual([]);
+  });
+
+  it('stock and payment link save their own paths only', () => {
+    expect(codes(act('vendix.inventory.get_stock', { product_id: '7' }, { monto: 'available' }))).toEqual([]);
+    expect(
+      codes(act('vendix.payment_link.create', { name: 'Anticipo', amount: '1000' }, { nombre: 'url' })),
+    ).toEqual([]);
+    expect(codes(act('vendix.inventory.get_stock', { product_id: '7' }, { monto: 'body' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+    expect(codes(act('vendix.customer.find', {}, { nombre: 'first.Email' }))).toContain('HTTP_OUTPUT_INVALID');
+    expect(codes(act('vendix.customer.find', {}, { soporte: 'count' }))).toContain('FIELD_UNKNOWN');
+  });
+
+  it('an action without an output kind still rejects an output', () => {
+    expect(codes(act('vendix.customer.add_note', { customer_id: '1', body: 'x' }, { nombre: 'count' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+  });
+});
+
 describe('P3 validator — multi-step form, file size and external requirements (P3.4, P3.5)', () => {
   it('accepts steps that cover the form in order and files up to 100 MB', () => {
     const d = flow({}, {

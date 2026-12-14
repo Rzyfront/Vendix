@@ -15,6 +15,8 @@ import { CreateEmployeeDto } from '../../../payroll/employees/dto/create-employe
 import { UpdateEmployeeDto } from '../../../payroll/employees/dto/update-employee.dto';
 import { ReservationsService } from '../../../reservations/reservations.service';
 import { CreateBookingDto } from '../../../reservations/dto/create-booking.dto';
+import { CancelBookingDto } from '../../../reservations/dto/cancel-booking.dto';
+import { RescheduleBookingDto } from '../../../reservations/dto/reschedule-booking.dto';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
 import {
   WorkflowActionContext,
@@ -71,6 +73,8 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     'vendix.crm_task.create': (ctx) => this.createCrmTask(ctx),
     'vendix.booking.confirm': (ctx) => this.confirmBooking(ctx),
     'vendix.booking.create': (ctx) => this.createBooking(ctx),
+    'vendix.booking.cancel': (ctx) => this.cancelBooking(ctx),
+    'vendix.booking.reschedule': (ctx) => this.rescheduleBooking(ctx),
   };
 
   private async createCustomer(
@@ -246,6 +250,42 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     const i = actionInputs('vendix.booking.confirm', ctx.map);
     const bookingId = must(i.id('booking_id'), 'booking_id');
     await ctx.asPublisher(() => this.reservations.confirm(bookingId));
+    return { record_id: bookingId };
+  }
+
+  /** The service settles any deposit and decides whether a leftover action is needed. */
+  private async cancelBooking(
+    ctx: WorkflowActionContext,
+  ): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.booking.cancel', ctx.map);
+    const bookingId = must(i.id('booking_id'), 'booking_id');
+    const dto = validated(
+      CancelBookingDto,
+      defined({
+        leftover_action: i.enum('leftover_action'),
+        refund_method: i.enum('refund_method'),
+      }),
+    );
+    await ctx.asPublisher(() =>
+      this.reservations.cancel(bookingId, dto, 'staff'),
+    );
+    return { record_id: bookingId };
+  }
+
+  /** Availability, status and past-day rules stay in the reservations service. */
+  private async rescheduleBooking(
+    ctx: WorkflowActionContext,
+  ): Promise<WorkflowActionResult> {
+    const i = actionInputs('vendix.booking.reschedule', ctx.map);
+    const bookingId = must(i.id('booking_id'), 'booking_id');
+    const providerId = i.id('provider_id');
+    const dto = validated(RescheduleBookingDto, {
+      date: must(i.date('date'), 'date'),
+      start_time: must(i.text('start_time'), 'start_time'),
+      end_time: must(i.text('end_time'), 'end_time'),
+      ...(providerId !== undefined && { provider_id: providerId }),
+    });
+    await ctx.asPublisher(() => this.reservations.reschedule(bookingId, dto));
     return { record_id: bookingId };
   }
 

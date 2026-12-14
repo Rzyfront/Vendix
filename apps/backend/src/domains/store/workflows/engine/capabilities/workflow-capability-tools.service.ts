@@ -25,7 +25,7 @@ export const AI_TOOL_EVENT = {
 
 /** What a tool call ended in (the AI reads it as the tool result). */
 export type AiToolCallOutcome =
-  | { status: 'done'; record_id: number | null; repeated?: boolean }
+  | { status: 'done'; record_id: number | null; repeated?: boolean; data?: unknown }
   | { status: 'pending_approval'; call_key: string }
   | { status: 'rejected'; call_key: string }
   | { status: 'failed'; error: string; refused?: AiToolRefusal };
@@ -139,7 +139,12 @@ export class WorkflowCapabilityToolsService {
     const callKey = toolCallKey(instance, cap.key, map);
     const ledger = await this.ledger(instance, callKey);
     const done = this.find(ledger, callKey, 'done');
-    if (done) return { status: 'done', record_id: recordIdOf(done), repeated: true };
+    // QUI-1225 (F3): a read (search, stock) changes nothing and its rows are
+    // never stored, so it is looked up again instead of answered from the
+    // ledger without data.
+    if (done && cap.kind !== 'read') {
+      return { status: 'done', record_id: recordIdOf(done), repeated: true };
+    }
 
     if (tool.mode === 'ask') {
       if (this.find(ledger, callKey, 'rejected')) return { status: 'rejected', call_key: callKey };
@@ -449,7 +454,7 @@ export class WorkflowCapabilityToolsService {
         return { status: 'failed', error: RUNNING_ERROR };
       }
     }
-    let result: { record_id: number | null };
+    let result: { record_id: number | null; data?: unknown };
     try {
       result = await this.executor.runCapability(cap.key, instance, map);
     } catch (e) {
@@ -474,7 +479,11 @@ export class WorkflowCapabilityToolsService {
       args: map,
       record_id: result.record_id,
     });
-    return { status: 'done', record_id: result.record_id };
+    return {
+      status: 'done',
+      record_id: result.record_id,
+      ...(result.data !== undefined && { data: result.data }),
+    };
   }
 
   private async loadInstance(instanceId: number): Promise<WorkflowInstanceRow> {

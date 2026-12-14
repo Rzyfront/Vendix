@@ -1,7 +1,16 @@
 import { Injectable } from '@nestjs/common';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import {
+  resolveStoreTimezone,
+  zonedWallClockToUtc,
+} from '../../../../../common/utils/store-timezone.util';
 import { OrdersService } from '../../../orders/orders.service';
 import { CreateOrderDto } from '../../../orders/dto/create-order.dto';
+import { ApplyOrderCouponDto } from '../../../orders/dto/apply-order-coupon.dto';
+import { QuotationsService } from '../../../quotations/quotations.service';
+import { CreateQuotationDto } from '../../../quotations/dto/create-quotation.dto';
+import { PaymentLinksService } from '../../../payment-links/payment-links.service';
+import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { RegisterArPaymentInput } from '../../../accounts-receivable/dto/register-ar-payment.dto';
 import {
@@ -49,11 +58,17 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     private readonly prisma: StorePrismaService,
     private readonly orders: OrdersService,
     private readonly receivables: AccountsReceivableService,
+    private readonly quotations: QuotationsService,
+    private readonly paymentLinks: PaymentLinksService,
   ) {}
 
   readonly handlers: WorkflowActionHandlerMap = {
     'vendix.order.create': (ctx) => this.createOrder(ctx),
     'vendix.receivable.register_payment': (ctx) => this.registerReceivablePayment(ctx),
+    'vendix.quotation.create': (ctx) => this.createQuotation(ctx),
+    'vendix.quotation.convert_to_order': (ctx) => this.convertQuotation(ctx),
+    'vendix.order.apply_coupon': (ctx) => this.applyCoupon(ctx),
+    'vendix.payment_link.create': (ctx) => this.createPaymentLink(ctx),
   };
 
   /**
@@ -107,6 +122,113 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       );
     });
     return { record_id: returnedId(created, 'Order service') };
+  }
+
+  /**
+   * One-line quotation built like the sale: shelf price of the product (or
+   * variant) unless a price is declared. The service computes totals and
+   * taxes and the quotation is born as a draft. `record_id` is the quotation.
+   */
+  private async createQuotation(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.quotation.create', ctx.map);
+    const productId = must(input.id('product_id'), 'product_id');
+    const quantity = must(input.int('quantity'), 'quantity');
+    const variantId = input.id('product_variant_id');
+    const declaredPrice = input.money('unit_price');
+    const customerId = input.id('customer_id');
+    const validUntil = input.date('valid_until');
+    const notes = input.text('notes', 500);
+
+    const created = await ctx.asPublisher(async () => {
+      const line = await this.productLine(productId, variantId);
+      const unitPrice = declaredPrice ?? line.shelfPrice;
+      const total = Math.round(quantity * unitPrice * 100) / 100;
+      const dto = validated(CreateQuotationDto, {
+        destination: 'sale',
+        ...(customerId !== undefined && { customer_id: customerId }),
+        ...(validUntil && { valid_until: validUntil }),
+        ...(notes && { notes }),
+        items: [
+          {
+            product_id: productId,
+            ...(variantId !== undefined && { product_variant_id: variantId }),
+            product_name: line.name,
+            quantity,
+            unit_price: unitPrice,
+            total_price: total,
+          },
+        ],
+      });
+      return this.quotations.create(dto);
+    });
+    return { record_id: returnedId(created, 'Quotation service') };
+  }
+
+  /**
+   * Converts an accepted quotation into a sale; the service refuses the rest
+   * (not accepted, no customer). `record_id` is the order created.
+   */
+  private async convertQuotation(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.quotation.convert_to_order', ctx.map);
+    const quotationId = must(input.id('quotation_id'), 'quotation_id');
+    const converted = await ctx.asPublisher(() => this.quotations.convertToOrder(quotationId));
+    const orderId = (converted as { converted_order_id?: unknown } | null)?.converted_order_id;
+    return { record_id: returnedId({ id: orderId }, 'Quotation conversion') };
+  }
+
+  /** The coupons service decides (unpaid order, valid code); an empty code is an input error. */
+  private async applyCoupon(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.order.apply_coupon', ctx.map);
+    const orderId = must(input.id('order_id'), 'order_id');
+    const couponCode = must(input.text('coupon_code', 50), 'coupon_code');
+    const dto = validated(ApplyOrderCouponDto, { coupon_code: couponCode });
+    await ctx.asPublisher(() => this.orders.applyOrderCoupon(orderId, dto));
+    return { record_id: orderId };
+  }
+
+  /**
+   * Wompi payment link of the store, single use, without shipping. Without an
+   * amount the customer types it. When Wompi is not configured the service
+   * throws and its message is kept. `record_id` is the link.
+   */
+  /** Last second of `day` (YYYY-MM-DD) in the store's time zone, as ISO UTC. */
+  private async endOfStoreDay(ctx: WorkflowActionContext, day: string): Promise<string> {
+    const tz = await ctx.asPublisher(() =>
+      resolveStoreTimezone(this.prisma, ctx.instance.store_id),
+    );
+    const [y, m, d] = day.split('-').map(Number);
+    return zonedWallClockToUtc(y, m, d, 23, 59, 59, 0, tz).toISOString();
+  }
+
+  private async createPaymentLink(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const input = actionInputs('vendix.payment_link.create', ctx.map);
+    const name = must(input.text('name', 255), 'name');
+    const amount = input.money('amount');
+    const description = input.text('description');
+    const orderId = input.id('order_id');
+    const expiresAt = input.date('expires_at');
+    const dto = validated(CreatePaymentLinkDto, {
+      name,
+      description: description ?? name,
+      single_use: true,
+      collect_shipping: false,
+      amount_in_cents: amount === undefined ? null : Math.round(amount * 100),
+      ...(orderId !== undefined && { order_id: orderId }),
+      ...(expiresAt && { expires_at: await this.endOfStoreDay(ctx, expiresAt) }),
+    });
+    const response = await ctx.asPublisher(() => this.paymentLinks.create(dto));
+    const link = ((response as { data?: unknown } | null)?.data ?? null) as {
+      id?: unknown;
+      checkout_url?: unknown;
+    } | null;
+    const id = returnedId(link, 'Payment link service');
+    const url = typeof link?.checkout_url === 'string' ? link.checkout_url : null;
+    const values: Record<string, unknown> = { id, url };
+    const fields: Record<string, unknown> = {};
+    for (const [field, path] of Object.entries(ctx.output ?? {})) {
+      if (values[path] !== undefined && values[path] !== null) fields[field] = values[path];
+    }
+    return { record_id: id, fields, data: { id, url } };
   }
 
   /** Name and shelf price of the product (or its variant) in the store. */
