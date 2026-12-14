@@ -20,7 +20,6 @@ const START_INSTANCE_KIND = 'start_instance';
 export interface WhatsappTriggerCandidate {
   id: number;
   trigger_priority: number | null;
-  created_at?: Date | null;
   definition: WorkflowDefinitionV1;
 }
 
