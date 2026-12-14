@@ -37,6 +37,10 @@ jobs:
 
       - name: Build frontend for production
         working-directory: apps/frontend
+        # 6 GB: el build de producción ya roza el heap por defecto (~4,2 GB) y
+        # muere con OOM de forma intermitente (igual que en ci.yml); runner de 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build:prod
 
       # SEO-TECH-02: HTML comercial prerenderizado de la portada de vendix.online.
@@ -51,6 +55,9 @@ jobs:
         id: marketing_html
         continue-on-error: true
         working-directory: apps/frontend
+        # 6 GB, igual que el build de producción de arriba.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: |
           npm run build:marketing-preview
           node scripts/check-marketing-preview.cjs
