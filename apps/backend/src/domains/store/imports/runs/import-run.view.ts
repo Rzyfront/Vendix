@@ -25,6 +25,10 @@ export interface ImportRunRow {
   origin: string;
   context: unknown;
   status: string;
+  /** Reason of a `needs_input` (§3.5); `null` otherwise. */
+  needs_input_reason?: string | null;
+  /** Not null = the run already wrote (a `partial` continuation, §13.2). */
+  completed_at?: Date | null;
   revision: number;
   stage_progress: unknown;
   ai_usage: unknown;

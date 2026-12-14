@@ -194,6 +194,10 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       throw new UnrecoverableError('IMPORT_AI_LANE_FAILED');
     } finally {
       if (!controller.signal.aborted) controller.abort();
+      // §13.3: a cancelled run's job deletes its staging and the cancel key.
+      await this.runs
+        .confirmAnalysisStopped(run.id, data.public_id)
+        .catch(() => false);
       await this.slots
         .release(data.store_id, data.public_id)
         .catch((error: unknown) =>
