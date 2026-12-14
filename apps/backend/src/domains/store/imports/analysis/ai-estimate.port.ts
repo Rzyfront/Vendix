@@ -23,9 +23,11 @@ export interface ImportAiEstimateRequest {
 
 /**
  * Port of the AI cost estimate (§7.2 E2e, §8.3). The fast lane asks it ONCE,
- * when the run enters `needs_input/ai_consent`, and stores the answer in
- * `import_runs.ai_estimate`; `ai_consent` stays NULL until the person accepts
- * (`POST …/ai-read`, u4-04).
+ * when the run enters `needs_input/ai_consent`, and stores the answer as the
+ * pending `ai_consent = { estimate }` (§8.3 «Estimado guardado»), which is
+ * not an acceptance: `accepted_by`/`accepted_at` come only from
+ * `POST …/ai-read` (u4-04; `hasRegisteredAiConsent`). `import_runs.ai_estimate`
+ * belongs to the classifier's K estimate (§4.6) and is never written here.
  *
  * u4-04 binds `ImportAiCostEstimator` to this token. Until then the module
  * binds {@link NoImportAiEstimate}: «sin estimado» (`null`), never a made-up

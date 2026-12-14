@@ -8,6 +8,7 @@ import {
   type ImportRunPosition,
   type StageProgress,
 } from '../contracts/imports-contract';
+import type { ImportAiPendingConsent } from './ai-consent';
 import type { ImportAnalysisResult } from './import-analysis-pipeline';
 
 /** Lane recorded on `import_runs.lane` (§4.6). */
@@ -16,7 +17,8 @@ export type ImportAnalysisLane = 'fast' | 'ai';
 /**
  * Exit writes of the analysis lanes. `ImportRunsService.transition` only
  * moves `status`; leaving `analyzing` also needs `needs_input_reason`,
- * `lane`, `ai_estimate` or `failure_code` in the SAME compare-and-set, so
+ * `lane`, the pending AI estimate or `failure_code` in the SAME
+ * compare-and-set, so
  * a reader never sees `needs_input` without its reason or `failed` without
  * its code (§13.2). Every edge is checked against the one table of the
  * contract (`checkImportRunTransition`) before writing.
@@ -31,12 +33,22 @@ export class ImportAnalysisRunWriter {
   /**
    * `analyzing → ready | needs_input(<reason>)`. `true` only if THIS call
    * moved the run; `false` when it already left `analyzing` (cancelled).
-   * `ai_consent` is never written here: only the acceptance does (u4-04).
+   *
+   * AI estimate (§7.2 E2e, §8.3): with `pending_estimate` the run enters
+   * `needs_input/ai_consent` with `ai_consent = { estimate }` — never an
+   * acceptance (`accepted_by`/`accepted_at` are u4-04's) — and only while
+   * `ai_consent` is still NULL, so an existing consent is never overwritten.
+   * Without it (`null`/absent, «sin estimado») `ai_consent` is not touched.
+   * `import_runs.ai_estimate` is the classifier's K estimate (§4.6,
+   * `classifier_estimate`) and is never written by the analysis lanes.
    */
   async finish(
     runId: number,
     result: ImportAnalysisResult,
-    extra: { lane: ImportAnalysisLane; ai_estimate?: ImportAiEstimate | null },
+    extra: {
+      lane: ImportAnalysisLane;
+      pending_estimate?: ImportAiEstimate | null;
+    },
   ): Promise<boolean> {
     const reason =
       result.status === 'needs_input' ? result.needs_input_reason : null;
@@ -44,23 +56,30 @@ export class ImportAnalysisRunWriter {
       { status: 'analyzing' },
       { status: result.status, needs_input_reason: reason },
     );
+    const pending =
+      reason === 'ai_consent' && extra.pending_estimate
+        ? ({ estimate: extra.pending_estimate } satisfies ImportAiPendingConsent)
+        : null;
+    const data: Prisma.import_runsUpdateManyMutationInput = {
+      status: result.status,
+      needs_input_reason: reason,
+      stage_progress: result.stage_progress as unknown as Prisma.InputJsonValue,
+      lane: extra.lane,
+      ...(result.error_detail && {
+        error_detail: result.error_detail as Prisma.InputJsonValue,
+      }),
+    };
+    if (pending) {
+      const withEstimate = await this.prisma.import_runs.updateMany({
+        where: { id: runId, status: 'analyzing', ai_consent: { equals: Prisma.DbNull } },
+        data: { ...data, ai_consent: pending as unknown as Prisma.InputJsonValue },
+      });
+      if ((withEstimate?.count ?? 0) > 0) return true;
+      // `ai_consent` already holds something: keep it, move the run alone.
+    }
     const updated = await this.prisma.import_runs.updateMany({
       where: { id: runId, status: 'analyzing' },
-      data: {
-        status: result.status,
-        needs_input_reason: reason,
-        stage_progress: result.stage_progress as unknown as Prisma.InputJsonValue,
-        lane: extra.lane,
-        ...(result.error_detail && {
-          error_detail: result.error_detail as Prisma.InputJsonValue,
-        }),
-        ...(extra.ai_estimate !== undefined && {
-          ai_estimate:
-            extra.ai_estimate === null
-              ? Prisma.DbNull
-              : (extra.ai_estimate as unknown as Prisma.InputJsonValue),
-        }),
-      },
+      data,
     });
     return (updated?.count ?? 0) > 0;
   }

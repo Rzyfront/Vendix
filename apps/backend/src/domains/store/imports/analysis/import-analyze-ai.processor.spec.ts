@@ -19,6 +19,8 @@ import { ImportAnalysisStubPipeline } from './import-analysis-pipeline';
 import { ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
 import {
   IMPORT_ANALYZE_AI_CONCURRENCY,
+  IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS,
+  IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS,
   IMPORT_ANALYZE_AI_SLOT_RETRY_MS,
   type ImportAnalyzeAiJobData,
 } from './import-analyze-ai.types';
@@ -228,6 +230,23 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       expect(runs[0].status).toBe('analyzing');
     });
 
+    it('un ai_consent con solo el estimado (sin accepted_by/accepted_at) no es aceptación: no lee ni consume', async () => {
+      runs[0].ai_consent = { estimate: consent.estimate };
+      const consume = jest.spyOn(AiPoolService.prototype, 'consume');
+      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+
+      const result = await aiProcessorWith(new ScriptedReader(reader)).process(
+        fakeJob(aiSnapshot()) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'no_consent' });
+      expect(reader).not.toHaveBeenCalled();
+      expect(consume).not.toHaveBeenCalled();
+      expect(slots.acquire).not.toHaveBeenCalled();
+      expect(fastQueue.add).not.toHaveBeenCalled();
+    });
+
     it('con aceptación lee con ella y devuelve el run al carril rápido (phase after_ai) con el mismo snapshot', async () => {
       const reader = jest.fn(async (_ctx: ImportAiLaneReadContext) => ({ outcome: 'read' }) as const);
 
@@ -317,6 +336,44 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       expect(slots.release).toHaveBeenCalledWith(7, PUBLIC_A);
       expect(fastQueue.add).not.toHaveBeenCalled();
     });
+
+    describe('devolución al carril rápido', () => {
+      beforeEach(() => jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] }));
+      afterEach(() => jest.useRealTimers());
+
+      it('un fallo pasajero de Redis al devolver las tablas se reintenta y la lectura no se pierde', async () => {
+        fastQueue.add.mockRejectedValueOnce(new Error('ECONNRESET'));
+
+        const pending = aiProcessorWith(
+          new ScriptedReader(async () => ({ outcome: 'read' })),
+        ).process(fakeJob(aiSnapshot()) as any, 't');
+        await jest.advanceTimersByTimeAsync(IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS);
+
+        expect(await pending).toEqual({ outcome: 'read' });
+        expect(fastQueue.add).toHaveBeenCalledTimes(2);
+        expect(runs[0].status).toBe('analyzing');
+      });
+
+      it('si no se puede devolver tras los reintentos, el run queda failed/analysis_infra', async () => {
+        fastQueue.add.mockRejectedValue(new Error('redis caído'));
+
+        const pending = aiProcessorWith(
+          new ScriptedReader(async () => ({ outcome: 'read' })),
+        ).process(fakeJob(aiSnapshot()) as any, 't');
+        const settled = pending.then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+        await jest.advanceTimersByTimeAsync(
+          IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS * IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS * 2,
+        );
+
+        expect(await settled).toBeInstanceOf(UnrecoverableError);
+        expect(fastQueue.add).toHaveBeenCalledTimes(IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS);
+        expect(runs[0]).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+        expect(slots.release).toHaveBeenCalledWith(7, PUBLIC_A);
+      });
+    });
   });
 
   describe('dos carriles separados (§3.2)', () => {
@@ -329,18 +386,26 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       });
       expect(Reflect.getMetadata(WORKER_METADATA, ImportAnalyzeAiProcessor)).toMatchObject({
         concurrency: IMPORT_ANALYZE_AI_CONCURRENCY,
+        // A stalled AI job is never redelivered while the original may read.
+        maxStalledCount: 0,
       });
       expect(IMPORT_ANALYZE_AI_CONCURRENCY).toBe(3);
     });
 
-    it('con 3 PDF largos de la tienda 7 leyéndose en el carril IA, un CSV de la tienda 8 termina su análisis sin esperar', async () => {
+    it('con 3 PDF largos de otras tiendas (7, 9 y 10) leyéndose en el carril IA, un CSV de la tienda 8 termina su análisis sin esperar', async () => {
       const PUBLICS = [
         '33333333-3333-4333-8333-333333333331',
         '33333333-3333-4333-8333-333333333332',
         '33333333-3333-4333-8333-333333333333',
       ];
+      // One reader per store: each scan is within its store's AI slot limit.
+      const SCAN_STORES = [
+        { store_id: 7, organization_id: 3 },
+        { store_id: 9, organization_id: 5 },
+        { store_id: 10, organization_id: 6 },
+      ];
       PUBLICS.forEach((public_id, i) => {
-        runs.push(runRow({ id: 10 + i, public_id }));
+        runs.push(runRow({ id: 10 + i, public_id, ...SCAN_STORES[i] }));
       });
       const PUBLIC_CSV = '44444444-4444-4444-8444-444444444444';
       runs.push(
@@ -369,13 +434,19 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       const scans = PUBLICS.map((public_id, i) =>
         aiProcessor.process(
           fakeJob(
-            aiSnapshot({ run_id: 10 + i, public_id, request_id: `import-run-${public_id}` }),
+            aiSnapshot({
+              run_id: 10 + i,
+              public_id,
+              request_id: `import-run-${public_id}`,
+              ...SCAN_STORES[i],
+            }),
           ) as any,
           `t${i}`,
         ),
       );
       await new Promise((resolve) => setImmediate(resolve));
       expect(reading).toBe(3);
+      expect(slots.acquire.mock.calls.map(([storeId]) => storeId)).toEqual([7, 9, 10]);
 
       const fastProcessor = new ImportAnalyzeProcessor(
         service,

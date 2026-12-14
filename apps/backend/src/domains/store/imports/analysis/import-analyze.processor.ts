@@ -23,9 +23,11 @@ import {
   type ImportAnalysisResult,
 } from './import-analysis-pipeline';
 import { AiEstimatePort } from './ai-estimate.port';
+import { hasRegisteredAiConsent } from './ai-consent';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { markRunningFailed } from './import-analysis-progress';
 import {
+  IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS,
   IMPORT_ANALYZE_MAX_SLOT_WAIT_MS,
   IMPORT_ANALYZE_SLOT_RETRY_MS,
   type ImportAnalyzeJobData,
@@ -39,6 +41,9 @@ const FAILED_MESSAGE =
   'No pudimos terminar el análisis por un problema técnico. Intenta de nuevo.';
 const SLOT_WAIT_MESSAGE =
   'La tienda tiene otros análisis en curso desde hace demasiado tiempo. Intenta de nuevo en unos minutos.';
+
+/** The fast lane reads the consent too (full row from `findForWorker`). */
+type AiAwareRunRow = ImportRunRow & { ai_consent?: unknown };
 
 class ImportAnalysisTimeoutError extends Error {
   constructor() {
@@ -55,8 +60,10 @@ class ImportAnalysisTimeoutError extends Error {
  *
  * Lane decision (§7.2 «Regla de consentimiento»): when E0–E2 find mandatory
  * L work the run ends in `needs_input/ai_consent` with the estimate of
- * `AiEstimatePort` (u4-04; `null` = «sin estimado» until then) in
- * `import_runs.ai_estimate`. This worker never writes `ai_consent`, never
+ * `AiEstimatePort` (u4-04; «sin estimado» until then) stored as the pending
+ * `ai_consent = { estimate }` (§8.3) — never an acceptance: `accepted_by` /
+ * `accepted_at` are written only by `POST …/ai-read`. `import_runs.ai_estimate`
+ * is the classifier's K estimate and is not touched here. This worker never
  * enqueues the AI lane and never touches the store's AI pool. A job with
  * `phase: 'after_ai'` takes the AI lane's tables back (stages 4–7 only).
  *
@@ -127,7 +134,11 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     const startable =
       phase === 'after_ai'
         ? run?.status === 'analyzing'
-        : run?.status === 'uploaded' || run?.status === 'analyzing';
+        : run?.status === 'uploaded' ||
+          // A redelivered first pass while the AI lane reads (consent already
+          // accepted) must not reset the run to `needs_input/ai_consent`.
+          (run?.status === 'analyzing' &&
+            !hasRegisteredAiConsent((run as AiAwareRunRow).ai_consent));
     if (
       !run ||
       run.public_id !== data.public_id ||
@@ -209,14 +220,16 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       const result = await Promise.race([analysis, timeout]);
 
       const finalProgress = eta.apply(result.stage_progress);
-      const aiEstimate = await this.estimateIfConsentNeeded(run, result);
+      const pendingEstimate = await this.estimateIfConsentNeeded(run, result);
+      const needsAiReading =
+        result.status === 'needs_input' && result.needs_input_reason === 'ai_consent';
       const finished = await this.writer.finish(
         run.id,
         { ...result, stage_progress: finalProgress },
         {
-          lane:
-            phase === 'after_ai' || 'ai_work' in result ? 'ai' : 'fast',
-          ...(aiEstimate !== undefined && { ai_estimate: aiEstimate }),
+          // `ai_unavailable` never reads with AI: the run stays in the fast lane.
+          lane: phase === 'after_ai' || needsAiReading ? 'ai' : 'fast',
+          pending_estimate: pendingEstimate,
         },
       );
       if (!finished) {
@@ -277,29 +290,43 @@ export class ImportAnalyzeProcessor extends WorkerHost {
 
   /**
    * The estimate of the mandatory L work, asked ONCE when the run enters
-   * `needs_input/ai_consent` (§7.2 E2e). `undefined` = leave
-   * `ai_estimate` as is; `null` = «sin estimado» (no estimator yet, or it
-   * failed: the card still lets the person decide). Reads only.
+   * `needs_input/ai_consent` (§7.2 E2e). `null` = «sin estimado» (no
+   * estimator yet, it failed or it took longer than
+   * `IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS`: the card still lets the person
+   * decide and the analysis slot is never held by the estimator). Reads only.
    */
   private async estimateIfConsentNeeded(
     run: ImportRunRow,
     result: ImportAnalysisResult,
-  ): Promise<ImportAiEstimate | null | undefined> {
+  ): Promise<ImportAiEstimate | null> {
     if (result.status !== 'needs_input' || result.needs_input_reason !== 'ai_consent') {
-      return undefined;
+      return null;
     }
+    let timer: NodeJS.Timeout | undefined;
     try {
-      return await this.estimates.estimate({
+      const estimate = this.estimates.estimate({
         run_id: run.id,
         public_id: run.public_id,
         store_id: run.store_id,
         work: result.ai_work,
       });
+      estimate.catch(() => undefined);
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          this.logger.warn(
+            `[ImportAnalyze] run=${run.public_id} AI estimate timed out: «sin estimado»`,
+          );
+          resolve(null);
+        }, IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS);
+      });
+      return await Promise.race([estimate, timeout]);
     } catch (error) {
       this.logger.warn(
         `[ImportAnalyze] run=${run.public_id} AI estimate unavailable: ${(error as Error)?.message ?? error}`,
       );
       return null;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 

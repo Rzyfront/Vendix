@@ -25,6 +25,12 @@ export const IMPORT_ANALYZE_AI_SLOT_RETRY_MS = 30_000;
  */
 export const IMPORT_ANALYZE_AI_SLOT_TTL_SECONDS = 25 * 60;
 
+/** Tries to hand the read tables back to the fast lane before failing. */
+export const IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS = 3;
+
+/** Base wait between hand-back tries (linear: 1×, 2×). */
+export const IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS = 500;
+
 /** Keep finished jobs one day (the run row is the source of truth). */
 export const IMPORT_ANALYZE_AI_JOB_RETENTION_SECONDS = 24 * 60 * 60;
 
@@ -62,7 +68,6 @@ export type ImportAnalyzeAiOutcome =
   /** The reader moved the run itself (quota pause, new estimate, chaining). */
   | 'paused'
   | 'skipped'
-  /** No `ai_consent` on the run: the AI was NOT called (§7.2). */
+  /** No registered acceptance on the run: the AI was NOT called (§7.2). */
   | 'no_consent'
-  | 'cancelled'
-  | 'failed';
+  | 'cancelled';

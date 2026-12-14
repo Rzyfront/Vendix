@@ -9,7 +9,11 @@ import {
   type ImportAnalysisResult,
 } from './import-analysis-pipeline';
 import { ImportAnalyzeProcessor } from './import-analyze.processor';
-import type { ImportAnalyzeJobData } from './import-analyze.types';
+import {
+  IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS,
+  type ImportAnalyzeJobData,
+} from './import-analyze.types';
+import { hasRegisteredAiConsent } from './ai-consent';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { IMPORT_PROGRESS_TUNING } from '../progress/import-progress.constants';
 import { roundImportEtaSeconds } from '../progress/import-eta-estimator';
@@ -52,9 +56,13 @@ function fakePrisma(runs: Row[]) {
   const store = () => RequestContextService.getContext()?.store_id;
   const matches = (row: Row, where: Row) =>
     row.store_id === store() &&
-    Object.entries(where).every(([k, v]) =>
-      v && typeof v === 'object' && 'in' in v ? v.in.includes(row[k]) : row[k] === v,
-    );
+    Object.entries(where).every(([k, v]) => {
+      if (v && typeof v === 'object' && 'in' in v) return v.in.includes(row[k]);
+      if (v && typeof v === 'object' && 'equals' in v && v.equals === Prisma.DbNull) {
+        return row[k] == null;
+      }
+      return row[k] === v;
+    });
   return {
     import_runs: {
       findFirst: jest.fn(async ({ where }: Row) => {
@@ -372,8 +380,9 @@ describe('ImportAnalyzeProcessor', () => {
         needs_input_reason: 'ai_consent',
         lane: 'ai',
       });
-      expect(runs[0].ai_estimate).toBe(Prisma.DbNull); // «sin estimado» hasta u4-04
-      expect(runs[0].ai_consent).toBeUndefined(); // nunca se escribe aquí
+      // «sin estimado» hasta u4-04: ni la columna K (`ai_estimate`) ni `ai_consent` cambian.
+      expect(runs[0].ai_estimate).toBeUndefined();
+      expect(runs[0].ai_consent).toBeUndefined();
       expect(estimate).toHaveBeenCalledTimes(1);
       expect(estimate).toHaveBeenCalledWith({
         run_id: 1,
@@ -387,19 +396,95 @@ describe('ImportAnalyzeProcessor', () => {
       expect(sse.pushToUser.mock.calls.at(-1)?.[2]).toMatchObject({ status: 'needs_input' });
     });
 
-    it('con estimador (u4-04) guarda su estimado una vez en ai_estimate', async () => {
-      const value = {
-        tokens: 1000,
-        tokens_with_margin: 1200,
-        plan_month_percent: 3,
-        by_source: [{ source_id: 31, pages: [{ n: 1, mode: 'image', tokens: 1000 }] }],
-      };
-      const estimator = { estimate: jest.fn(async () => value) } as unknown as AiEstimatePort;
+    const estimateValue = {
+      tokens: 1000,
+      tokens_with_margin: 1200,
+      plan_month_percent: 3,
+      by_source: [{ source_id: 31, pages: [{ n: 1, mode: 'image', tokens: 1000 }] }],
+    };
+
+    it('con estimador (u4-04) guarda su estimado una vez en ai_consent.estimate, sin aceptación y sin tocar ai_estimate (K)', async () => {
+      const estimator = {
+        estimate: jest.fn(async () => estimateValue),
+      } as unknown as AiEstimatePort;
 
       await processorWith(scannedPdf(), estimator).process(fakeJob(snapshot()) as any, 't');
 
-      expect(runs[0].ai_estimate).toEqual(value);
+      expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(runs[0].ai_consent).toEqual({ estimate: estimateValue });
+      expect(hasRegisteredAiConsent(runs[0].ai_consent)).toBe(false);
+      expect(runs[0].ai_estimate).toBeUndefined();
       expect(estimator.estimate).toHaveBeenCalledTimes(1);
+    });
+
+    it('el estimado de la cascada K en ai_estimate sobrevive a la pausa por consentimiento', async () => {
+      const classifierEstimate = { calls_max: 4, tokens_max: 8000 };
+      runs[0].ai_estimate = classifierEstimate;
+      const estimator = {
+        estimate: jest.fn(async () => estimateValue),
+      } as unknown as AiEstimatePort;
+
+      await processorWith(scannedPdf(), estimator).process(fakeJob(snapshot()) as any, 't');
+
+      expect(runs[0].ai_estimate).toEqual(classifierEstimate);
+    });
+
+    it('un ai_consent previo nunca se sobrescribe: el run avanza y conserva lo que había', async () => {
+      const previous = { estimate: { ...estimateValue, tokens: 1 } };
+      runs[0].ai_consent = previous;
+      const estimator = {
+        estimate: jest.fn(async () => estimateValue),
+      } as unknown as AiEstimatePort;
+
+      const result = await processorWith(scannedPdf(), estimator).process(
+        fakeJob(snapshot()) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'analyzed' });
+      expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(runs[0].ai_consent).toBe(previous);
+    });
+
+    it('un estimador colgado no retiene el slot: a los 30 s el run pide permiso «sin estimado»', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
+      try {
+        const estimator = {
+          estimate: jest.fn(() => new Promise<never>(() => undefined)),
+        } as unknown as AiEstimatePort;
+
+        const pending = processorWith(scannedPdf(), estimator).process(
+          fakeJob(snapshot()) as any,
+          't',
+        );
+        await jest.advanceTimersByTimeAsync(IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS);
+        const result = await pending;
+
+        expect(result).toEqual({ outcome: 'analyzed' });
+        expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+        expect(runs[0].ai_consent).toBeUndefined();
+        expect(limits.releaseAnalysisSlot).toHaveBeenCalledWith(7, PUBLIC_A);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('un primer pase reentregado mientras el carril IA lee (aceptación registrada) se omite sin tocar el run', async () => {
+      runs[0].status = 'analyzing';
+      runs[0].ai_consent = {
+        mode: 'all',
+        accepted_by: 42,
+        accepted_at: '2026-12-13T10:00:00.000Z',
+        estimate: estimateValue,
+        accepted_estimate: { tokens_with_margin: 1200 },
+        provider_note: null,
+      };
+
+      const result = await processorWith(scannedPdf()).process(fakeJob(snapshot()) as any, 't');
+
+      expect(result).toEqual({ outcome: 'skipped' });
+      expect(runs[0].status).toBe('analyzing');
+      expect(limits.acquireAnalysisSlot).not.toHaveBeenCalled();
     });
 
     it('si el estimador falla, el run igual pide permiso «sin estimado»', async () => {
@@ -412,7 +497,8 @@ describe('ImportAnalyzeProcessor', () => {
       await processorWith(scannedPdf(), estimator).process(fakeJob(snapshot()) as any, 't');
 
       expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
-      expect(runs[0].ai_estimate).toBe(Prisma.DbNull);
+      expect(runs[0].ai_consent).toBeUndefined();
+      expect(runs[0].ai_estimate).toBeUndefined();
     });
 
     it('con tope de IA 0 queda en ai_unavailable y no pide estimado', async () => {
@@ -428,8 +514,14 @@ describe('ImportAnalyzeProcessor', () => {
 
       await processor.process(fakeJob(snapshot()) as any, 't');
 
-      expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_unavailable' });
+      // Sin cupo de IA nunca se lee con IA: el run sigue en el carril rápido.
+      expect(runs[0]).toMatchObject({
+        status: 'needs_input',
+        needs_input_reason: 'ai_unavailable',
+        lane: 'fast',
+      });
       expect(runs[0].ai_estimate).toBeUndefined();
+      expect(runs[0].ai_consent).toBeUndefined();
       expect(estimate).not.toHaveBeenCalled();
     });
 

@@ -8,6 +8,7 @@ import {
   IMPORT_ANALYZE_AI_QUEUE,
   importRunRequestId,
 } from '../contracts/imports-contract';
+import { hasRegisteredAiConsent } from './ai-consent';
 import {
   IMPORT_ANALYZE_AI_JOB_NAME,
   IMPORT_ANALYZE_AI_JOB_RETENTION_SECONDS,
@@ -26,7 +27,10 @@ export type ImportAiLaneEnqueueResult =
   | { enqueued: true; job_id: string }
   | {
       enqueued: false;
-      /** `no_consent`: `import_runs.ai_consent` is NULL; nothing was queued. */
+      /**
+       * `no_consent`: no registered acceptance (`ai_consent` NULL or only the
+       * pending estimate, `hasRegisteredAiConsent`); nothing was queued.
+       */
       reason: 'not_found' | 'no_consent' | 'not_analyzing';
     };
 
@@ -45,7 +49,8 @@ interface DispatchRunRow {
 /**
  * The ONLY way into `import-analyze-ai` (§3.2, §7.2 «Regla de
  * consentimiento»): the AI lane is enqueued only when the run, read fresh
- * from the store of the current context, has `ai_consent` registered and is
+ * from the store of the current context, has a registered acceptance
+ * (`hasRegisteredAiConsent`: `accepted_by` + `accepted_at`) and is
  * `analyzing` (u4-04 moves `needs_input/ai_consent → analyzing` when it
  * records the acceptance, then calls this). Without consent it returns
  * `no_consent` and queues nothing.
@@ -79,7 +84,9 @@ export class ImportAiLaneDispatcher {
       },
     })) as DispatchRunRow | null;
     if (!run) return { enqueued: false, reason: 'not_found' };
-    if (run.ai_consent == null) return { enqueued: false, reason: 'no_consent' };
+    if (!hasRegisteredAiConsent(run.ai_consent)) {
+      return { enqueued: false, reason: 'no_consent' };
+    }
     if (run.status !== 'analyzing') {
       return { enqueued: false, reason: 'not_analyzing' };
     }

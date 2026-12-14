@@ -6,7 +6,6 @@ import { withJobOrigin } from '@common/queue/job-origin';
 import {
   IMPORT_ANALYZE_AI_QUEUE,
   IMPORT_ANALYZE_QUEUE,
-  type ImportAiConsent,
   type ImportRunStatus,
   type StageProgress,
 } from '../contracts/imports-contract';
@@ -14,12 +13,15 @@ import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { initialImportStageProgress } from '../runs/import-run-state';
 import type { ImportRunRow } from '../runs/import-run.view';
 import { ImportRunsService } from '../runs/import-runs.service';
+import { hasRegisteredAiConsent } from './ai-consent';
 import { ImportAiLaneSlotsService } from './import-ai-lane-slots.service';
 import { ImportAiLaneReader } from './import-ai-lane-reader';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { markRunningFailed } from './import-analysis-progress';
 import {
   IMPORT_ANALYZE_AI_CONCURRENCY,
+  IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS,
+  IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS,
   IMPORT_ANALYZE_AI_LOCK_DURATION_MS,
   IMPORT_ANALYZE_AI_SLOT_RETRY_MS,
   importAnalyzeAfterAiJobId,
@@ -49,8 +51,10 @@ type AiLaneRunRow = ImportRunRow & {
  *
  * - Tenant: ONLY from the job snapshot with `RequestContextService.runIsolated`
  *   (never `run`, which writes the static fallback other workers adopt).
- * - Consent: the AI is never called without `import_runs.ai_consent` (read
- *   fresh from the run, not from the job); a job of a superseded acceptance
+ * - Consent: the AI is never called without a registered acceptance
+ *   (`hasRegisteredAiConsent`: `accepted_by` + `accepted_at` in
+ *   `import_runs.ai_consent`, read fresh from the run, not from the job; a
+ *   pending estimate alone is not one); a job of a superseded acceptance
  *   (`ai_pause_seq` moved) or revision is skipped.
  * - Limits: global concurrency 3 (as `ai-scan`) and at most
  *   `maxConcurrentAiReadersPerStore` runs of one store reading (Redis slots
@@ -62,7 +66,10 @@ type AiLaneRunRow = ImportRunRow & {
 @Processor(IMPORT_ANALYZE_AI_QUEUE, {
   concurrency: IMPORT_ANALYZE_AI_CONCURRENCY,
   lockDuration: IMPORT_ANALYZE_AI_LOCK_DURATION_MS,
-  maxStalledCount: 1,
+  // A stalled AI job is never redelivered while the original may still be
+  // reading (paid batches would be read twice); same as `import-apply`.
+  // An orphaned `in_flight` batch is recovered by §8.2 (u4-02/u4-05).
+  maxStalledCount: 0,
 })
 export class ImportAnalyzeAiProcessor extends WorkerHost {
   private readonly logger = new Logger(ImportAnalyzeAiProcessor.name);
@@ -112,7 +119,8 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     ) {
       return 'skipped';
     }
-    if (run.ai_consent == null || typeof run.ai_consent !== 'object') {
+    const consent = run.ai_consent;
+    if (!hasRegisteredAiConsent(consent)) {
       this.logger.warn(
         `[ImportAnalyzeAi] run=${data.public_id} without ai_consent: the AI is not called`,
       );
@@ -132,7 +140,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     try {
       const result = await this.reader.read({
         run,
-        consent: run.ai_consent as ImportAiConsent,
+        consent,
         signal: controller.signal,
         isCancelled: async () => {
           const current = await this.runs.findForWorker(run.id);
@@ -146,8 +154,6 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         },
       });
       if (result.outcome === 'paused') return 'paused';
-      await this.handBack(data);
-      return 'read';
     } catch (error) {
       this.logger.error(
         `[ImportAnalyzeAi] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
@@ -167,6 +173,38 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
           ),
         );
     }
+
+    // Outside the reader's catch: a hiccup handing the tables back never
+    // turns a finished (paid) reading into `failed` on the first error.
+    if (await this.handBackWithRetry(data)) return 'read';
+    const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
+    const failed = await this.writer.fail(run.id, 'analysis_infra', progress);
+    if (!failed) return 'cancelled';
+    this.publish(run, 'failed', progress);
+    throw new UnrecoverableError('IMPORT_AI_LANE_HANDBACK_FAILED');
+  }
+
+  /**
+   * `handBack` with `IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS` tries; the jobId is
+   * deterministic, so a try that did reach Redis is deduplicated.
+   */
+  private async handBackWithRetry(data: ImportAnalyzeAiJobData): Promise<boolean> {
+    for (let attempt = 1; attempt <= IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS; attempt++) {
+      try {
+        await this.handBack(data);
+        return true;
+      } catch (error) {
+        this.logger.warn(
+          `[ImportAnalyzeAi] run=${data.public_id} hand back ${attempt}/${IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS} failed: ${(error as Error)?.message ?? error}`,
+        );
+        if (attempt < IMPORT_ANALYZE_AI_HANDBACK_ATTEMPTS) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS * attempt),
+          );
+        }
+      }
+    }
+    return false;
   }
 
   /** Stages 4–7 go back to the fast lane with the same tenant snapshot. */

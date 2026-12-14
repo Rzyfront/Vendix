@@ -1,11 +1,12 @@
 import { RequestContextService } from '@common/context/request-context.service';
-import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
 
 /**
  * u2-03 · §7.2 «Regla de consentimiento»: el carril IA solo se encola si
- * `import_runs.ai_consent` existe. Como dueño, quiero que nada lea mis
- * escaneados con IA (ni gaste mi cuota) mientras no haya aceptado.
+ * `import_runs.ai_consent` tiene una aceptación registrada (`accepted_by` +
+ * `accepted_at`). Como dueño, quiero que nada lea mis escaneados con IA
+ * mientras no haya aceptado. (Que el pool no se consuma lo prueba el spec del
+ * procesador IA: el dispatcher no depende de `AiPoolService`.)
  */
 
 type Row = Record<string, any>;
@@ -39,7 +40,14 @@ const runRow = (over: Row = {}): Row => ({
   organization_id: 3,
   status: 'analyzing',
   revision: 2,
-  ai_consent: { mode: 'all', accepted_by: 42 },
+  ai_consent: {
+    mode: 'all',
+    accepted_by: 42,
+    accepted_at: '2026-12-13T10:00:00.000Z',
+    estimate: { tokens: 10, tokens_with_margin: 12, plan_month_percent: 1, by_source: [] },
+    accepted_estimate: { tokens_with_margin: 12 },
+    provider_note: null,
+  },
   ai_pause_seq: 1,
   ...over,
 });
@@ -58,16 +66,34 @@ describe('ImportAiLaneDispatcher', () => {
 
   afterEach(() => jest.restoreAllMocks());
 
-  it('sin ai_consent no encola el carril IA ni toca el pool de la tienda', async () => {
+  it('sin ai_consent no encola el carril IA', async () => {
     runs[0].ai_consent = null;
-    const consume = jest.spyOn(AiPoolService.prototype, 'consume');
 
     expect(await inRequest(() => dispatcher.enqueue(1))).toEqual({
       enqueued: false,
       reason: 'no_consent',
     });
     expect(queue.add).not.toHaveBeenCalled();
-    expect(consume).not.toHaveBeenCalled();
+  });
+
+  it('un ai_consent con solo el estimado guardado (aún sin aceptar) no encola el carril IA', async () => {
+    runs[0].ai_consent = { estimate: runs[0].ai_consent.estimate };
+
+    expect(await inRequest(() => dispatcher.enqueue(1))).toEqual({
+      enqueued: false,
+      reason: 'no_consent',
+    });
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('una aceptación incompleta (sin accepted_at) no encola el carril IA', async () => {
+    runs[0].ai_consent = { mode: 'all', accepted_by: 42 };
+
+    expect(await inRequest(() => dispatcher.enqueue(1))).toEqual({
+      enqueued: false,
+      reason: 'no_consent',
+    });
+    expect(queue.add).not.toHaveBeenCalled();
   });
 
   it('con ai_consent y el run en analyzing encola un job con el snapshot de la tienda, deduplicado por aceptación', async () => {
