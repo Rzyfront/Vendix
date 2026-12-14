@@ -10,6 +10,7 @@ import type {
   ImportDateOrder,
   ImportDocumentKind,
   ImportSemanticType,
+  NormalizeDeclaredColumn,
   NormalizeTextRendering,
 } from './normalize.types';
 import { IMPORT_PERSONAL_SEMANTIC_TYPES } from './normalize.types';
@@ -322,6 +323,8 @@ export interface ColumnSemantics {
 export interface ColumnSemanticsOptions {
   /** How the extractor rendered the text (`sheetjs`: en-US figures and dates). */
   textRendering?: NormalizeTextRendering;
+  /** Type declared by a source-system profile: no inference (D19). */
+  declared?: NormalizeDeclaredColumn;
 }
 
 const NUMERIC_TYPES = new Set<ImportSemanticType>([
@@ -417,7 +420,10 @@ export function inferColumnSemantics(
   const rendered = options.textRendering === 'sheetjs';
   const dateLocale =
     rendered && values.some(hasTwoDigitYear) ? 'en-US' : locale;
-  const semantics = inferBaseSemantics(header, values, locale, dateLocale);
+  const declared = options.declared;
+  const semantics = declared
+    ? declaredSemantics(declared, header, values, locale, dateLocale, dateLocale !== locale)
+    : inferBaseSemantics(header, values, locale, dateLocale);
   if (TEXT_FORMAT_TYPES.has(semantics.semantic)) {
     if (ratio(values, hasEmbeddedUnit) >= 0.5) semantics.embedded_unit = true;
     const separator = compoundSeparator(values);
@@ -427,12 +433,48 @@ export function inferColumnSemantics(
   if (!NUMERIC_TYPES.has(semantics.semantic)) return semantics;
   const evidence = rendered ? renderedEvidence(written) : null;
   if (evidence === 'en-us') {
+    // SheetJS rendered the figures in en-US whatever the system writes.
     semantics.decimal_separator = '.';
+  } else if (declared?.decimal_separator) {
+    // The system's separator is known: never ambiguous, never asked.
+    if (declared.decimal_separator === '.') semantics.decimal_separator = '.';
   } else if (evidence === 'ambiguous' || isDecimalAmbiguous(written)) {
     semantics.decimal_ambiguous = true;
   }
   if (semantics.semantic === 'percent' && isPercentScaleMixed(written))
     semantics.percent_scale_mixed = true;
+  return semantics;
+}
+
+/**
+ * A column whose type a source-system profile declares (D19): the declared
+ * type, kind and date order replace the inference (confidence 1); the extras
+ * the values give (currency, unit) are still read. What SheetJS rendered in
+ * en-US (date cells, numeric figures) keeps its rendered reading.
+ */
+function declaredSemantics(
+  declared: NormalizeDeclaredColumn,
+  header: string,
+  values: readonly string[],
+  locale: string,
+  dateLocale: string,
+  renderedDates: boolean,
+): ColumnSemantics {
+  const semantic = declared.semantic;
+  const semantics: ColumnSemantics = {
+    semantic,
+    personal: IMPORT_PERSONAL_SEMANTIC_TYPES.includes(semantic),
+    confidence: 1,
+    ...extrasFor(semantic, header, values, locale, dateLocale),
+  };
+  if (semantic === 'document' && declared.document_kind)
+    semantics.document_kind = declared.document_kind;
+  // Dates SheetJS rendered from date cells («3/15/24») are en-US whatever
+  // the system writes: the inferred order stays.
+  if (semantic === 'date' && declared.date_order && !renderedDates) {
+    semantics.date_order = declared.date_order;
+    delete semantics.date_ambiguous;
+  }
   return semantics;
 }
 

@@ -33,7 +33,11 @@ export interface SourceProfileSheet {
   any_headers?: readonly string[];
   /** Sheet name patterns, when the export names its sheets. */
   sheet_names?: readonly RegExp[];
-  /** Header → field of the target (compared with `headerKey`). */
+  /**
+   * Header → field of the target (compared with `headerKey`). A column the
+   * profile knows but the target has no field for maps to
+   * `IMPORT_IGNORE_COLUMN`: R settles it as «No importar esta columna».
+   */
   columns?: Readonly<Record<string, string>>;
   /** Formats of the export, applied as rule `format` ops (never AI). */
   formats?: {
