@@ -18288,7 +18288,7 @@ model crm_ad_chats {
 
 /// QUI-1217 (8B): historial completo de cambios de permiso de un cliente.
 /// `consent`: whatsapp | sms | email | ai_ads. `source`: checkout,
-/// customer_register, customer_form, pos, invoice, import, crm_profile,
+/// customer_register, customer_form, pos, import, crm_profile,
 /// whatsapp_keyword, whatsapp_button, unsubscribe_link.
 model crm_consent_events {
   id             Int                      @id @default(autoincrement())
