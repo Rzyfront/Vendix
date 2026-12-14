@@ -453,6 +453,61 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
       expect(pane('preview')!.className).toContain('hidden');
     });
 
+    /**
+     * Revisión r1 H4 · Como dueño de tienda en un computador con «Variables»
+     * abierto, quiero ver cuál de «Editar / Vista previa» está activo, para
+     * saber en qué vista estoy (también con lector de pantalla).
+     */
+    it('on a computer the active view stays pressed with a side panel open (r1 H4)', async () => {
+      spyOn(window, 'matchMedia').and.callFake(
+        (query: string) =>
+          ({ matches: false, media: query, addEventListener: () => undefined, removeEventListener: () => undefined }) as unknown as MediaQueryList,
+      );
+      await setup();
+      host().singlePane.set(true);
+      host().sidePanel.set('variables');
+      await settle();
+      const pressed = (id: string) =>
+        root().querySelector(`[data-testid="template-editor-view-${id}"] button`)!.getAttribute('aria-pressed');
+      expect(pressed('edit')).toBe('true');
+      expect(pressed('preview')).toBe('false');
+
+      buttonByText('Vista previa')!.click();
+      await settle();
+      expect(host().sidePanel()).toBe('variables');
+      expect(pressed('edit')).toBe('false');
+      expect(pressed('preview')).toBe('true');
+    });
+
+    /**
+     * Revisión r1 H7 · Como dueño de tienda que diseñaba abajo del correo,
+     * quiero que la primera «Vista previa» empiece arriba, para ver el asunto
+     * y la línea de bandeja de entrada; al volver a «Editar» sigo donde estaba.
+     */
+    it('the first time on «Vista previa» starts at the top and «Editar» keeps its place (r1 H7)', async () => {
+      await setup();
+      host().singlePane.set(true);
+      await settle();
+      const scroller = document.createElement('div');
+      scroller.style.cssText = 'height:200px;overflow-y:auto';
+      const spacer = document.createElement('div');
+      spacer.style.height = '3000px';
+      document.body.appendChild(scroller);
+      scroller.append(root(), spacer);
+      try {
+        scroller.scrollTop = 900;
+        buttonByText('Vista previa')!.click();
+        await settle();
+        expect(scroller.scrollTop).toBe(0);
+
+        buttonByText('Editar')!.click();
+        await settle();
+        expect(scroller.scrollTop).toBe(900);
+      } finally {
+        scroller.remove();
+      }
+    });
+
     it('without singlePane keeps the side-by-side layout of print and WhatsApp', async () => {
       await setup();
       const switcher = root().querySelector('[aria-label="Vista del editor"]') as HTMLElement;

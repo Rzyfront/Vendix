@@ -133,8 +133,8 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
               >
                 <app-button
                   size="sm"
-                  [variant]="mobileView() === 'edit' && !sidePanel() ? 'primary' : 'ghost'"
-                  [ariaPressed]="mobileView() === 'edit' && !sidePanel()"
+                  [variant]="viewActive('edit') ? 'primary' : 'ghost'"
+                  [ariaPressed]="viewActive('edit')"
                   data-testid="template-editor-view-edit"
                   (clicked)="showMobile('edit')"
                 >
@@ -143,8 +143,8 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
                 </app-button>
                 <app-button
                   size="sm"
-                  [variant]="mobileView() === 'preview' && !sidePanel() ? 'primary' : 'ghost'"
-                  [ariaPressed]="mobileView() === 'preview' && !sidePanel()"
+                  [variant]="viewActive('preview') ? 'primary' : 'ghost'"
+                  [ariaPressed]="viewActive('preview')"
                   data-testid="template-editor-view-preview"
                   (clicked)="showMobile('preview')"
                 >
@@ -553,6 +553,16 @@ export class TemplateEditorLayoutComponent {
     else if (!this.vexProposalPending()) this.save.emit();
   }
 
+  /**
+   * The pressed button of «Editar / Vista previa». On a phone a side panel
+   * takes the screen, so neither is; with a single pane on a computer the
+   * panel sits next to it and the pane still shows (r1 H4).
+   */
+  protected viewActive(view: TemplateEditorMobileView): boolean {
+    if (this.mobileView() !== view) return false;
+    return !this.sidePanel() || (this.singlePane() && !isPhoneWidth());
+  }
+
   protected showMobile(view: TemplateEditorMobileView): void {
     if (this.singlePane() && !isPhoneWidth()) {
       // On a computer the side panel (Vex, Variables) stays open next to the pane.
@@ -564,17 +574,18 @@ export class TemplateEditorLayoutComponent {
     else this.mobileView.set(view);
   }
 
-  /** Switches the single pane keeping the scroll of each one (QUI-1222 S4). */
+  /**
+   * Switches the single pane keeping the scroll of each one (QUI-1222 S4);
+   * a pane shown for the first time starts at the top (r1 H7).
+   */
   private showPane(view: TemplateEditorMobileView): void {
     const current = this.mobileView();
     if (current === view) return;
     const scroller = scrollParent(this.hostRef.nativeElement);
     if (scroller) this.paneScroll[current] = scroller.scrollTop;
     this.mobileView.set(view);
-    const top = this.paneScroll[view];
-    if (scroller && top !== undefined) {
-      afterNextRender(() => (scroller.scrollTop = top), { injector: this.injector });
-    }
+    const top = this.paneScroll[view] ?? 0;
+    if (scroller) afterNextRender(() => (scroller.scrollTop = top), { injector: this.injector });
   }
 
   protected toggleSidePanel(id: string): void {
