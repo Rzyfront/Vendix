@@ -27,6 +27,7 @@ import {
   CrmTimelinePage,
   CrmTimelineType,
   CustomerCrmMemberships,
+  CrmConsentEvent,
   CustomerCrmProfile,
   SaveCrmOpportunity,
   SaveCrmStageTemplate,
@@ -64,6 +65,14 @@ export class CrmService {
     return this.http
       .get<ApiResponse<CustomerCrmProfile>>(`${this.base}/${customerId}/crm/profile`)
       .pipe(map((r) => r.data));
+  }
+
+  consentHistory(customerId: number): Observable<CrmConsentEvent[]> {
+    return this.http
+      .get<ApiResponse<CrmConsentEvent[]>>(
+        `${this.base}/${customerId}/crm/consents/history`,
+      )
+      .pipe(map((r) => r.data ?? []));
   }
 
   updateProfile(

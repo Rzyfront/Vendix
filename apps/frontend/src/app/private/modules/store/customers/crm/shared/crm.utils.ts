@@ -39,7 +39,7 @@ export const CRM_SOURCE_LABELS: Record<CrmCustomerSource, string> = {
 };
 
 export const CRM_CONSENT_LABELS: Record<CrmConsent, string> = {
-  unknown: 'Sin definir',
+  unknown: 'Sin dato (cuenta como aceptado)',
   opted_in: 'Acepta',
   opted_out: 'No acepta',
 };

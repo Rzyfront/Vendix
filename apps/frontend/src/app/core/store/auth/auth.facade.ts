@@ -370,6 +370,8 @@ export class AuthFacade {
     phone?: string;
     document_type?: string;
     document_number?: string;
+    contact_consent?: boolean;
+    smart_ads_consent?: boolean;
   }): void {
     this.store.dispatch(AuthActions.registerCustomer(data));
   }

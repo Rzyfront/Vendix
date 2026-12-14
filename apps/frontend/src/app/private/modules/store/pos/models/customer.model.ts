@@ -41,6 +41,9 @@ export interface PosCustomer {
   tax_regime?: TaxRegime | null;
   person_type?: PersonType | null;
   is_withholding_agent?: boolean;
+  /** QUI-1217 — permisos del cliente (el backend los devuelve). */
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
   address?: string;
   addresses?: PosCustomerAddress[];
   /**
@@ -65,6 +68,10 @@ export interface CreatePosCustomerRequest {
   tax_regime?: TaxRegime | null;
   person_type?: PersonType | null;
   is_withholding_agent?: boolean;
+  /** QUI-1217 — ausente = sin cambio en el backend. */
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
+  consent_source?: 'customer_form' | 'pos' | 'import';
   /** Campos fiscales extra para el salto a creación completa (mismo endpoint). */
   legal_name?: string | null;
   verification_digit?: string | null;

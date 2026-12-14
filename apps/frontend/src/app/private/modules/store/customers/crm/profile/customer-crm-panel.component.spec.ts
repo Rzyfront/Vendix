@@ -50,7 +50,7 @@ const profile = (customer: CrmPerson | null = CARLA): CustomerCrmProfile => ({
   source: null,
   stage: null,
   last_contact_at: null,
-  consents: { whatsapp: 'unknown', sms: 'unknown', email: 'unknown', updated_at: null },
+  consents: { whatsapp: 'unknown', sms: 'unknown', email: 'unknown', ai_ads: 'unknown', updated_at: null, source: 'pos' },
   tags: [],
   open_tasks: 0,
   overdue_tasks: 0,
@@ -122,7 +122,22 @@ describe('CustomerCrmPanelComponent', () => {
       'timeline',
       'createOpportunity',
       'customerEmails',
+      'consentHistory',
     ]);
+    crm.consentHistory.and.returnValue(
+      of([
+        {
+          id: 1,
+          consent: 'whatsapp',
+          previous_value: 'unknown',
+          new_value: 'opted_out',
+          source: 'whatsapp_keyword',
+          note: null,
+          created_at: '2026-12-01T15:00:00.000Z',
+          actor: null,
+        },
+      ]),
+    );
     crm.profile.and.returnValue(of(profile(customer)));
     crm.notes.and.returnValue(of([]));
     crm.tags.and.returnValue(of([]));
@@ -190,6 +205,25 @@ describe('CustomerCrmPanelComponent', () => {
     emailsResponse = () => of({ data: [], total: 0 });
     timelineItems = [];
     pendingTasks = [];
+  });
+
+  describe('Permisos de comunicación', () => {
+    it('shows the source of the last change and loads the history on demand', async () => {
+      await render();
+
+      expect(text()).toContain('Publicidad inteligente');
+      expect(text()).toContain('Último cambio: Punto de venta');
+      expect(crm.consentHistory).not.toHaveBeenCalled();
+      host().querySelector<HTMLButtonElement>('[data-testid="consent-history-toggle"]')!.click();
+      await settle();
+
+      expect(crm.consentHistory).toHaveBeenCalledWith(5);
+      const history = host().querySelector('[data-testid="consent-history"]')!.textContent ?? '';
+      expect(history).toContain('WhatsApp');
+      expect(history).toContain('No acepta');
+      expect(history).toContain('Respondió una palabra de baja por WhatsApp');
+      expect(history).toContain('El cliente');
+    });
   });
 
   describe('Tablero: nueva oportunidad', () => {

@@ -31,8 +31,13 @@ import {
   AddressFormFieldsComponent,
   IconComponent,
   AlertBannerComponent,
+  SettingToggleComponent,
   type AddressPayload,
 } from '../../../../../../shared/components';
+import {
+  MARKETING_CONSENT_COPY,
+  MARKETING_CONSENT_DEFAULT,
+} from '../../../../../../shared/constants/marketing-consent.constants';
 import {
   DOCUMENT_TYPES,
   findDocumentType,
@@ -162,6 +167,7 @@ interface AddressDtoPayload {
     AddressFormFieldsComponent,
     IconComponent,
     AlertBannerComponent,
+    SettingToggleComponent,
   ],
   template: `
     <app-modal
@@ -537,6 +543,23 @@ interface AddressDtoPayload {
             </div>
           </div>
         }
+
+        <!-- Permisos de comunicación (QUI-1217): modo rápido y completo. -->
+        <div class="space-y-2">
+          <h4 class="text-xs font-semibold text-[var(--color-text-secondary)]">
+            Permisos
+          </h4>
+          <app-setting-toggle
+            formControlName="contact_consent"
+            [label]="consentCopy.contact.label"
+            [description]="consentCopy.contact.staffDescription"
+          ></app-setting-toggle>
+          <app-setting-toggle
+            formControlName="smart_ads_consent"
+            [label]="consentCopy.smartAds.label"
+            [description]="consentCopy.smartAds.staffDescription"
+          ></app-setting-toggle>
+        </div>
       </form>
 
       <!--
@@ -560,6 +583,7 @@ interface AddressDtoPayload {
 })
 export class CustomerModalComponent {
   private fb = inject(FormBuilder);
+  readonly consentCopy = MARKETING_CONSENT_COPY;
   private customersService = inject(CustomersService);
   private toast = inject(ToastService);
   private destroyRef = inject(DestroyRef);
@@ -810,6 +834,8 @@ export class CustomerModalComponent {
       is_withholding_agent: [false],
       fiscal_responsibilities: this.fb.control<string[]>([]),
       price_tier_id: this.fb.control<number | ''>(''),
+      contact_consent: [MARKETING_CONSENT_DEFAULT],
+      smart_ads_consent: [MARKETING_CONSENT_DEFAULT],
     });
 
     // Bridge document_type valueChanges -> signal (Zoneless-safe reactive read).
@@ -1017,7 +1043,14 @@ export class CustomerModalComponent {
           is_withholding_agent: customer.is_withholding_agent ?? false,
           fiscal_responsibilities: customer.fiscal_responsibilities ?? [],
           price_tier_id: customer.price_tier_id ?? '',
+          contact_consent: customer.contact_consent ?? MARKETING_CONSENT_DEFAULT,
+          smart_ads_consent:
+            customer.smart_ads_consent ?? MARKETING_CONSENT_DEFAULT,
         });
+        // patchValue no ensucia los controles: solo lo que la persona cambie
+        // se enviará como respuesta explícita.
+        this.form.controls['contact_consent'].markAsPristine();
+        this.form.controls['smart_ads_consent'].markAsPristine();
 
         // Cargar la dirección de envío existente (si la hay) para el hijo.
         const c = customer as Customer & { addresses?: CustomerAddress[] };
@@ -1063,6 +1096,8 @@ export class CustomerModalComponent {
           is_withholding_agent: false,
           fiscal_responsibilities: [],
           price_tier_id: '',
+          contact_consent: MARKETING_CONSENT_DEFAULT,
+          smart_ads_consent: MARKETING_CONSENT_DEFAULT,
         });
         // Prellenado opcional (sin tracking: cambiar `initialValues` con el
         // modal abierto no debe pisar lo que el operador ya digitó).
@@ -1320,6 +1355,22 @@ export class CustomerModalComponent {
       data.document_type = null;
     }
     const customer = this.customer();
+
+    // Permisos: solo viaja el que la persona tocó, al crear y al editar. Un
+    // interruptor sin tocar deja el valor guardado (o «sin dato», que decide
+    // la decisión 7C en el backend) y no registra una respuesta falsa.
+    const contactCtrl = this.form.controls['contact_consent'];
+    const adsCtrl = this.form.controls['smart_ads_consent'];
+    delete data.contact_consent;
+    delete data.smart_ads_consent;
+    if (contactCtrl.dirty) {
+      data.contact_consent = !!contactCtrl.value;
+      data.consent_source = 'customer_form';
+    }
+    if (adsCtrl.dirty) {
+      data.smart_ads_consent = !!adsCtrl.value;
+      data.consent_source = 'customer_form';
+    }
 
     if (customer) {
       // EDITAR-MODE: el modal persiste la dirección (independiente del update

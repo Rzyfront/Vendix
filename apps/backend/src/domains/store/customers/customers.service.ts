@@ -17,6 +17,14 @@ import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox'
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { ResolveCustomerDto } from './dto/resolve-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import {
+  changesFromPermissions,
+  permissionsFromRow,
+  recordConsentChanges,
+  type ConsentPermissions,
+  type ConsentSource,
+} from './consent/customer-consent';
 import { AuditResource } from '../../../common/audit/audit.service';
 import * as bcrypt from 'bcrypt';
 import { toTitleCase } from '@common/utils/format.util';
@@ -171,21 +179,47 @@ const CUSTOMER_PRICE_TIER_SELECT = {
   amount_scope: true,
 } as const;
 
-/** Membresía de ESTA tienda: de ahí sale la tarifa preferencial del cliente. */
+/**
+ * Membresía de ESTA tienda: de ahí sale la tarifa preferencial del cliente y
+ * sus permisos de contacto (QUI-1217).
+ */
 const customerTierInclude = (storeId: number) => ({
   where: { store_id: storeId },
-  select: { price_tier_id: true },
+  select: { price_tier_id: true, whatsapp_consent: true, ai_ads_consent: true },
 });
 
 /**
- * Aplana `store_users` (filtrado a la tienda) en `price_tier_id` sin exponer
- * las membresías de otras tiendas.
+ * Aplana `store_users` (filtrado a la tienda) en `price_tier_id` y, cuando se
+ * leyeron, los dos permisos del formulario (QUI-1217; `unknown` según la
+ * decisión 7C), sin exponer las membresías de otras tiendas.
  */
-function withPriceTierId<T extends { store_users?: { price_tier_id: number | null }[] }>(
+function withPriceTierId<
+  T extends {
+    store_users?: {
+      price_tier_id: number | null;
+      whatsapp_consent?: string;
+      ai_ads_consent?: string;
+    }[];
+  },
+>(
   user: T,
-): Omit<T, 'store_users'> & { price_tier_id: number | null } {
+): Omit<T, 'store_users'> & {
+  price_tier_id: number | null;
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
+} {
   const { store_users, ...rest } = user;
-  return { ...rest, price_tier_id: store_users?.[0]?.price_tier_id ?? null };
+  const link = store_users?.[0];
+  return {
+    ...rest,
+    price_tier_id: link?.price_tier_id ?? null,
+    ...(link?.whatsapp_consent !== undefined && link?.ai_ads_consent !== undefined
+      ? permissionsFromRow({
+          whatsapp_consent: link.whatsapp_consent,
+          ai_ads_consent: link.ai_ads_consent,
+        })
+      : {}),
+  };
 }
 
 @Injectable()
@@ -1065,7 +1099,11 @@ export class CustomersService {
 
     // No match — delegate to `create()` so we inherit all its guards
     // (username uniqueness, NIT/DV split, password hashing, customer.created event).
-    const created = await this.create(storeId, dto);
+    // QUI-1217: a customer created here comes from the POS unless told otherwise.
+    const created = await this.create(storeId, {
+      ...dto,
+      consent_source: dto.consent_source ?? 'pos',
+    });
 
     return {
       customer: created,
@@ -1863,8 +1901,10 @@ export class CustomersService {
     }
 
     // Create user
-    const user = await this.createWithTrigger(store.id, effectiveEmail, (tx) =>
-      tx.users.create({
+    // QUI-1217: the permissions are written in the same transaction that
+    // creates the customer: a failure never leaves a customer without them.
+    const user = await this.createWithTrigger(store.id, effectiveEmail, async (tx) => {
+      const created = await tx.users.create({
           data: {
             email: effectiveEmail,
             password: hashedPassword,
@@ -1920,8 +1960,16 @@ export class CustomersService {
             user_roles: true,
             store_users: true,
           },
-        }),
-    );
+        });
+      await this.recordCustomerConsent(
+        store.id,
+        created.id,
+        dto,
+        dto.consent_source ?? 'customer_form',
+        tx,
+      );
+      return created;
+    });
 
     this.eventEmitter.emit('customer.created', {
       store_id: store.id,
@@ -1932,6 +1980,29 @@ export class CustomersService {
     });
 
     return user;
+  }
+
+  /**
+   * QUI-1217: records the two form permissions of a customer of this store
+   * («Permiso para comunicarnos contigo», «Publicidad inteligente a tu
+   * medida») with their history. Absent permissions change nothing.
+   */
+  async recordCustomerConsent(
+    storeId: number,
+    customerId: number,
+    permissions: ConsentPermissions | null | undefined,
+    source: ConsentSource,
+    db?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const changes = changesFromPermissions(permissions);
+    if (!Object.keys(changes).length) return;
+    await recordConsentChanges(db ?? this.prisma.withoutScope(), {
+      store_id: storeId,
+      customer_id: customerId,
+      changes,
+      source,
+      actor_user_id: RequestContextService.getContext()?.user_id ?? null,
+    });
   }
 
   /**
@@ -2808,6 +2879,14 @@ export class CustomersService {
         data: { price_tier_id: priceTierId },
       });
     }
+
+    await this.recordCustomerConsent(
+      storeId,
+      user.id,
+      dto,
+      dto.consent_source ?? 'customer_form',
+      tx,
+    );
 
     const previousPriceTierId =
       (user as { price_tier_id?: number | null }).price_tier_id ??
