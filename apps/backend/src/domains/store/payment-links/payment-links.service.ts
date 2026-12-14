@@ -1,4 +1,4 @@
-import { Injectable, Logger, BadRequestException } from '@nestjs/common';
+import { Injectable, Logger, BadRequestException, ConflictException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { ResponseService } from '@common/responses/response.service';
@@ -100,7 +100,37 @@ export class PaymentLinksService {
     const response = await client.createPaymentLink(wompiData);
     const linkData = response.data;
 
-    const paymentLink = await this.prisma.payment_links.create({
+    // The link already exists in Wompi from here on. If saving it fails, a
+    // blind retry (a flow node, the AI step) would open a SECOND external
+    // link: report it as a conflict (4xx, permanent for the flows engine)
+    // naming the Wompi id so a person reconciles it.
+    const paymentLink = await this.saveCreatedLink(dto, response, linkData);
+
+    return this.response.success(
+      paymentLink,
+      'Link de pago creado exitosamente',
+    );
+  }
+
+  private async saveCreatedLink(
+    dto: CreatePaymentLinkDto,
+    response: any,
+    linkData: any,
+  ) {
+    try {
+      return await this.insertLink(dto, response, linkData);
+    } catch (error) {
+      this.logger.error(
+        `Wompi link ${linkData?.id} created but not saved: ${(error as Error)?.message ?? error}`,
+      );
+      throw new ConflictException(
+        `El link de pago se creó en Wompi (${linkData?.id}) pero no se pudo guardar en Vendix. Revísalo en Wompi antes de crear otro.`,
+      );
+    }
+  }
+
+  private insertLink(dto: CreatePaymentLinkDto, response: any, linkData: any) {
+    return this.prisma.payment_links.create({
       data: {
         wompi_link_id: linkData.id,
         name: linkData.name,
@@ -119,11 +149,6 @@ export class PaymentLinksService {
         wompi_response: response as any,
       },
     });
-
-    return this.response.success(
-      paymentLink,
-      'Link de pago creado exitosamente',
-    );
   }
 
   async findAll(query: PaymentLinkQueryDto) {

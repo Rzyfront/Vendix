@@ -20,8 +20,10 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       findFirst: jest.fn().mockResolvedValue({ settings: {}, stores: { timezone: 'America/Bogota' } }),
     },
     product_variants: { findFirst: jest.fn() },
+    store_users: { findFirst: jest.fn() },
+    orders: { findFirst: jest.fn() },
   };
-  const orders = { create: jest.fn() };
+  const orders = { create: jest.fn(), applyOrderCoupon: jest.fn() };
   const receivables = { registerPayment: jest.fn() };
   const quotations = { create: jest.fn(), convertToOrder: jest.fn() };
   const paymentLinks = { create: jest.fn() };
@@ -60,6 +62,8 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       service_pricing_type: null,
       service_duration_minutes: null,
     }));
+    prisma.store_users.findFirst.mockResolvedValue({ id: 1 });
+    prisma.orders.findFirst.mockResolvedValue({ remaining_balance: '200000.00' });
     prisma.product_variants.findFirst.mockResolvedValue({
       name: 'Talla M',
       price_override: '55000',
@@ -76,7 +80,7 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
     quotations.convertToOrder.mockImplementation(
       async () => (snapshot(), { id: 601, converted_order_id: 802 }),
     );
-    orders.applyOrderCoupon = jest.fn().mockImplementation(async () => (snapshot(), { id: 801 }));
+    orders.applyOrderCoupon.mockReset().mockImplementation(async () => (snapshot(), { id: 801 }));
     paymentLinks.create.mockImplementation(async () => (snapshot(), {
       success: true,
       data: { id: 55, checkout_url: 'https://checkout.wompi.co/l/abc' },
@@ -218,6 +222,22 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
     });
   });
 
+  describe('vendix.order.create · customer of the store', () => {
+    it('rejects a customer of another store without selling', async () => {
+      prisma.store_users.findFirst.mockResolvedValue(null);
+      await expect(
+        run('vendix.order.create', { product_id: '7', quantity: '1', customer_id: '99' }),
+      ).rejects.toThrow(new WorkflowActionInputError('El cliente de la venta no existe en esta tienda.'));
+      expect(orders.create).not.toHaveBeenCalled();
+    });
+
+    it('does not look up a customer when the sale has none', async () => {
+      await run('vendix.order.create', { product_id: '7', quantity: '1' });
+      expect(prisma.store_users.findFirst).not.toHaveBeenCalled();
+      expect(orders.create).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('vendix.receivable.register_payment (Cobrar cartera)', () => {
     it('registers the payment as the publisher; record_id is the payment row', async () => {
       const result = await run('vendix.receivable.register_payment', {
@@ -304,6 +324,18 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
           WorkflowActionInputError,
         );
       }
+      expect(quotations.create).not.toHaveBeenCalled();
+    });
+
+    it('rejects a customer of another store without quoting (users is global)', async () => {
+      prisma.store_users.findFirst.mockResolvedValue(null);
+      await expect(
+        run('vendix.quotation.create', { product_id: '7', quantity: '1', customer_id: '99' }),
+      ).rejects.toThrow(new WorkflowActionInputError('El cliente de la cotización no existe en esta tienda.'));
+      expect(prisma.store_users.findFirst).toHaveBeenCalledWith({
+        where: { user_id: 99 },
+        select: { id: true },
+      });
       expect(quotations.create).not.toHaveBeenCalled();
     });
 
@@ -399,6 +431,36 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
         expires_at: '2027-01-01T04:59:59.000Z',
       });
       expectPublisherContext(0);
+    });
+
+    it('with a sale and no amount, charges its pending balance (read in the store as the publisher)', async () => {
+      prisma.orders.findFirst.mockImplementation(async () => (snapshot(), { remaining_balance: '80000.50' }));
+      await run('vendix.payment_link.create', { name: 'Saldo', order_id: '801' });
+      expect(prisma.orders.findFirst).toHaveBeenCalledWith({
+        where: { id: 801 },
+        select: { remaining_balance: true },
+      });
+      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 8000050 });
+      expectPublisherContext(0);
+    });
+
+    it('rejects an amount above the balance, a paid sale and a sale of another store, without Wompi', async () => {
+      await expect(
+        run('vendix.payment_link.create', { name: 'X', amount: '200000.01', order_id: '801' }),
+      ).rejects.toThrow(
+        new WorkflowActionInputError(
+          'El valor del link (200000.01) supera el saldo pendiente de la venta 801 (200000).',
+        ),
+      );
+      prisma.orders.findFirst.mockResolvedValueOnce({ remaining_balance: '0.00' });
+      await expect(run('vendix.payment_link.create', { name: 'X', order_id: '801' })).rejects.toThrow(
+        new WorkflowActionInputError('La venta 801 no tiene saldo pendiente por cobrar.'),
+      );
+      prisma.orders.findFirst.mockResolvedValueOnce(null);
+      await expect(run('vendix.payment_link.create', { name: 'X', order_id: '999' })).rejects.toThrow(
+        new WorkflowActionInputError('La venta del link de pago no existe en esta tienda.'),
+      );
+      expect(paymentLinks.create).not.toHaveBeenCalled();
     });
 
     it('leaves the amount null when empty and returns no fields without an output map', async () => {

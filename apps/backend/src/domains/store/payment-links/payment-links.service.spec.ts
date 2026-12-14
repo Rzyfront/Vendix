@@ -1,4 +1,4 @@
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { PaymentLinksService } from './payment-links.service';
 import { CreatePaymentLinkDto } from './dto/create-payment-link.dto';
 
@@ -60,6 +60,15 @@ describe('PaymentLinksService.create · sale of the store', () => {
     expect(k.prisma.payment_links.create.mock.calls[0][0].data).toEqual(
       expect.objectContaining({ order_id: 40 }),
     );
+  });
+
+  it('a link created in Wompi but not saved fails as a permanent conflict naming the Wompi id', async () => {
+    const k = build(null);
+    k.prisma.payment_links.create.mockRejectedValueOnce(new Error('db down'));
+    const failure = k.service.create(dto());
+    await expect(failure).rejects.toBeInstanceOf(ConflictException);
+    await expect(failure).rejects.toThrow(/Wompi \(w_1\)/);
+    expect(k.client.createPaymentLink).toHaveBeenCalledTimes(1);
   });
 
   it('a link without sale does not look up orders (previous behaviour)', async () => {

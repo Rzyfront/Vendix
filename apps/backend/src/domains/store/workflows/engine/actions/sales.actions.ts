@@ -11,6 +11,7 @@ import { QuotationsService } from '../../../quotations/quotations.service';
 import { CreateQuotationDto } from '../../../quotations/dto/create-quotation.dto';
 import { PaymentLinksService } from '../../../payment-links/payment-links.service';
 import { CreatePaymentLinkDto } from '../../../payment-links/dto/create-payment-link.dto';
+import { isStoreCustomer } from '../../../customers/crm/shared/crm-access';
 import { AccountsReceivableService } from '../../../accounts-receivable/accounts-receivable.service';
 import { RegisterArPaymentInput } from '../../../accounts-receivable/dto/register-ar-payment.dto';
 import {
@@ -62,6 +63,21 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     private readonly paymentLinks: PaymentLinksService,
   ) {}
 
+  /**
+   * The customer of a sale or quotation built by a flow (or by the AI, which
+   * gets ids from a conversation) must be a customer of THIS store: `users`
+   * is global and the orders/quotations services only check that the user
+   * exists. Same rule as the CRM (`isStoreCustomer`, store-scoped
+   * `store_users`) and the customer search of the flows. Runs inside
+   * `asPublisher`, so the scoped client is in the instance's store.
+   */
+  private async assertStoreCustomer(customerId: number | undefined, of: string): Promise<void> {
+    if (customerId === undefined) return;
+    if (!(await isStoreCustomer(this.prisma, customerId))) {
+      throw new WorkflowActionInputError(`El cliente ${of} no existe en esta tienda.`);
+    }
+  }
+
   readonly handlers: WorkflowActionHandlerMap = {
     'vendix.order.create': (ctx) => this.createOrder(ctx),
     'vendix.receivable.register_payment': (ctx) => this.registerReceivablePayment(ctx),
@@ -87,6 +103,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const notes = input.text('notes', 500);
 
     const created = await ctx.asPublisher(async () => {
+      await this.assertStoreCustomer(customerId, 'de la venta');
       const line = await this.productLine(productId, variantId);
       const unitPrice = declaredPrice ?? line.shelfPrice;
       const total = Math.round(quantity * unitPrice * 100) / 100;
@@ -140,6 +157,7 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const notes = input.text('notes', 500);
 
     const created = await ctx.asPublisher(async () => {
+      await this.assertStoreCustomer(customerId, 'de la cotización');
       const line = await this.productLine(productId, variantId);
       const unitPrice = declaredPrice ?? line.shelfPrice;
       const total = Math.round(quantity * unitPrice * 100) / 100;
@@ -208,16 +226,20 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
     const description = input.text('description');
     const orderId = input.id('order_id');
     const expiresAt = input.date('expires_at');
-    const dto = validated(CreatePaymentLinkDto, {
-      name,
-      description: description ?? name,
-      single_use: true,
-      collect_shipping: false,
-      amount_in_cents: amount === undefined ? null : Math.round(amount * 100),
-      ...(orderId !== undefined && { order_id: orderId }),
-      ...(expiresAt && { expires_at: await this.endOfStoreDay(ctx, expiresAt) }),
+    const expires = expiresAt ? await this.endOfStoreDay(ctx, expiresAt) : undefined;
+    const response = await ctx.asPublisher(async () => {
+      const charged = orderId === undefined ? amount : await this.orderCharge(orderId, amount);
+      const dto = validated(CreatePaymentLinkDto, {
+        name,
+        description: description ?? name,
+        single_use: true,
+        collect_shipping: false,
+        amount_in_cents: charged === undefined ? null : Math.round(charged * 100),
+        ...(orderId !== undefined && { order_id: orderId }),
+        ...(expires && { expires_at: expires }),
+      });
+      return this.paymentLinks.create(dto);
     });
-    const response = await ctx.asPublisher(() => this.paymentLinks.create(dto));
     const link = ((response as { data?: unknown } | null)?.data ?? null) as {
       id?: unknown;
       checkout_url?: unknown;
@@ -230,6 +252,34 @@ export class WorkflowSalesActions implements WorkflowActionGroup {
       if (values[path] !== undefined && values[path] !== null) fields[field] = values[path];
     }
     return { record_id: id, fields, data: { id, url } };
+  }
+
+  /**
+   * Amount of a link tied to a sale: its pending balance (`remaining_balance`,
+   * the same figure the CRM chat charges) when the flow gives none, and never
+   * more than it, so a flow or the AI cannot tie a link of any value to the
+   * sale. The service still checks the sale is of the store; here `orders`
+   * is scoped too, so a foreign sale is simply not found.
+   */
+  private async orderCharge(orderId: number, amount: number | undefined): Promise<number> {
+    const order = (await this.prisma.orders.findFirst({
+      where: { id: orderId },
+      select: { remaining_balance: true },
+    })) as { remaining_balance: unknown } | null;
+    if (!order) {
+      throw new WorkflowActionInputError('La venta del link de pago no existe en esta tienda.');
+    }
+    const balance = Math.round(Number(order.remaining_balance ?? 0) * 100) / 100;
+    if (!(balance > 0)) {
+      throw new WorkflowActionInputError(`La venta ${orderId} no tiene saldo pendiente por cobrar.`);
+    }
+    if (amount === undefined) return balance;
+    if (amount > balance) {
+      throw new WorkflowActionInputError(
+        `El valor del link (${amount}) supera el saldo pendiente de la venta ${orderId} (${balance}).`,
+      );
+    }
+    return amount;
   }
 
   /** Name and shelf price of the product (or its variant) in the store. */
