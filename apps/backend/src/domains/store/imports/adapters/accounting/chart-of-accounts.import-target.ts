@@ -1,0 +1,2035 @@
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { FiscalScopeService } from '../../../../../common/services/fiscal-scope.service';
+import { DefaultChartOfAccountsSeederService } from '../../../../../common/services/default-chart-of-accounts-seeder.service';
+import {
+  getColombiaPucAccounts,
+  type PucAccountInput,
+} from '../../../../../common/services/data/colombia-puc.data';
+import {
+  ChartOfAccountsService,
+  type ImportAccountForEntityRow,
+} from '../../../accounting/chart-of-accounts/chart-of-accounts.service';
+import { normalizeAccountType } from '../../../accounting/chart-of-accounts/account-import.util';
+import {
+  AccountMappingService,
+  mappingConceptLabel,
+} from '../../../accounting/account-mappings/account-mapping.service';
+import {
+  importScopedExecuteRaw,
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+  type ImportScopedSql,
+} from '../../common/import-tenant-sql';
+import {
+  IMPORT_TARGET_PERMISSIONS,
+  type FieldSpec,
+  type ImportDecisionKind,
+  type ImportDecisionOption,
+  type ImportRowIssue,
+  type ImportRowValidation,
+  type ImportRunEffect,
+  type ImportRunItem,
+  type ImportStagingRow,
+  type LaterActivity,
+  type MovementKind,
+  type RelationSpec,
+  type RevertBlockReason,
+  type RevertOutcome,
+} from '../../contracts/imports-contract';
+import type {
+  ApplyCtx,
+  ApplyRowResult,
+  ImportJobSnapshot,
+  ImportTargetHandler,
+  ImportValidateScope,
+  RevertCtx,
+} from '../../contracts/import-target-handler.types';
+import {
+  PosteriorActivityProbe,
+  mergeLaterActivity,
+  type CreatedDependentsSpec,
+  type ProbeEntityTable,
+} from '../../revert/posterior-activity.probe';
+import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import { computeImportAfterHash } from '../bulk-import-target.adapter';
+
+/**
+ * Chart of accounts (PUC) target of the universal importer
+ * (odd/tasks/importador-universal.md §6.2, §9.4; unit u3-09). Covers D9, R4,
+ * R8, D2 (S4, S8, S18, S12).
+ *
+ * Como contador de una tienda que migra desde otro sistema (Contabilidad →
+ * «Importar»), quiero subir mi plan de cuentas para que Vendix use mis
+ * códigos y nombres sin crearlos uno a uno; y si me equivoco, deshacer la
+ * carga: las cuentas creadas quedan inactivas y las que se renombraron
+ * vuelven a su nombre, salvo las que ya tienen movimientos.
+ *
+ * Writers (CONTRATO-CONTABLE §3, §4b, §4c; approval of Perla, 13-dic):
+ * - NEW accounts only through `ChartOfAccountsService.importAccountsForEntity`
+ *   (same planner as the wizard's CSV import, inside `ctx.tx`). The adapter
+ *   passes each account with its parent, type and nature already resolved by
+ *   the §6.2 precedence (template → parent → file → class).
+ * - EXISTING accounts: `updateMany` of `name`, `is_active` and
+ *   `accepts_entries` only, never code, type, nature or parent.
+ * - Seeding the Colombian PUC (card `puc_seed`): only
+ *   `DefaultChartOfAccountsSeederService.seed()` (with its 2650 clash rule),
+ *   as a committed pre-step ({@link seedChartIfDecided}); the seed is not
+ *   undone. The seeder and `colombia-puc.data.ts` are read-only here.
+ * - Mapped leaves: read with `AccountMappingService.getMappings` (the single
+ *   reader); nothing here ever writes `accounting_account_mappings`.
+ * - No account code is hard-coded: codes come from the file, the plan or the
+ *   template data.
+ *
+ * Tenancy: `ctx.tx` has no store scope, so every read and write carries the
+ * organization (and the accounting entity) explicitly. An advisory lock per
+ * accounting entity (`puc:<id>`) orders two imports of the same plan; a
+ * `P2002` against the partial unique indexes of the plan
+ * (`chart_of_accounts_entity_code_uidx`, `…_org_code_no_entity_uidx`) from a
+ * writer that does not take it becomes {@link ChartCodeConflictError}
+ * (`IMPORT_TABLE_CODE_CONFLICT`), retried once by
+ * {@link withChartCodeConflictRetry}.
+ *
+ * What the runner (u2-05) and the undo engine (u3-13) need beyond the frozen
+ * handler contract:
+ * - `atomicity: 'table'`: the runner calls {@link applyPage} with every row
+ *   of the table in one transaction (the plan is a hierarchy); a row whose
+ *   parent row is outside the call fails closed.
+ * - each result carries the `before`/`after`/`after_hash` of what it changed
+ *   and `side_items`: records without a row of their own (intermediate
+ *   accounts it created, a parent that stopped accepting entries), each one
+ *   an item of its own attached to the row that caused it
+ *   ({@link ChartApplyRowResult});
+ * - {@link decisionCards} (read-only) feeds the preview cards;
+ * - {@link seedChartIfDecided} is the committed `puc_seed` pre-step, run
+ *   before the table (§6.1 «Preparación fiscal»).
+ */
+
+// ─── Public constants and types ─────────────────────────────────────────────
+
+/** Columns an item of this target may change (and undo restores). */
+export const CHART_UNDO_FIELDS = ['name', 'is_active', 'accepts_entries'] as const;
+type ChartUndoField = (typeof CHART_UNDO_FIELDS)[number];
+
+/** Answers of the cards of this target (§6.2, §14.5). */
+export const CHART_DECISION_VALUES = {
+  puc_seed: { seed: 'seed', exclude: 'exclude' },
+  puc_intermediate: { create: 'create', omit: 'omit' },
+  puc_existing_conflict: { keep_existing: 'keep_existing', omit: 'omit' },
+  puc_leaf_with_entries: { omit: 'omit', create: 'create' },
+  puc_leaf_mapped: { omit: 'omit', create: 'create' },
+  reactivate_inactive: { reactivate: 'reactivate', omit: 'omit' },
+} as const;
+
+/** Card kinds this target opens; all of them high impact (§6.2). */
+export const CHART_DECISION_KINDS = [
+  'puc_seed',
+  'puc_intermediate',
+  'puc_existing_conflict',
+  'puc_leaf_with_entries',
+  'puc_leaf_mapped',
+  'reactivate_inactive',
+] as const satisfies readonly ImportDecisionKind[];
+
+export type ChartDecisionKind = (typeof CHART_DECISION_KINDS)[number];
+
+/** A preview card of this target (shape of `ImportDecisionView` without ids). */
+export interface ChartDecisionCard {
+  kind: ChartDecisionKind;
+  table_id: string;
+  impact: 'high';
+  /** The card headline («Se crearán 3 cuentas intermedias: 1105 Caja…»). */
+  message: string;
+  options: ImportDecisionOption[];
+  /** No preselection on high impact cards. */
+  suggested: null;
+  requires_typed_confirmation: boolean;
+  details: Record<string, unknown>;
+}
+
+/** One record changed without a staging row of its own. */
+export interface ChartSideItem {
+  action: 'created' | 'updated';
+  entity_id: number;
+  code: string;
+  /** Only `updated`: the changed fields. */
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  after_hash?: string;
+}
+
+/** Result of one row, with what the item needs to be undone (§9.1). */
+export interface ChartApplyRowResult extends ApplyRowResult {
+  /** Only `updated`: changed fields before and after, and their hash. */
+  before?: Record<string, unknown>;
+  after?: Record<string, unknown>;
+  after_hash?: string;
+  side_items?: ChartSideItem[];
+}
+
+/**
+ * `IMPORT_TABLE_CODE_CONFLICT`: another writer created one of the codes at the
+ * same time (a `P2002` against the partial unique indexes of the plan). The
+ * transaction is aborted by Postgres, so the retry needs a new one
+ * ({@link withChartCodeConflictRetry}).
+ */
+export class ChartCodeConflictError extends Error {
+  readonly code = 'IMPORT_TABLE_CODE_CONFLICT' as const;
+
+  constructor(
+    readonly account_code: string | null,
+    readonly cause?: unknown,
+  ) {
+    super(
+      `Otra operación creó la cuenta ${account_code ?? 'del plan'} a la vez; vuelve a intentar`,
+    );
+    this.name = 'ChartCodeConflictError';
+  }
+}
+
+/**
+ * Runs one attempt of the table (which must open its own transaction) and, on
+ * {@link ChartCodeConflictError}, runs it once more re-reading the plan. A
+ * second conflict propagates: the table ends in `error` with its message.
+ */
+export async function withChartCodeConflictRetry<T>(
+  attempt: (n: number) => Promise<T>,
+  logger?: Pick<Logger, 'warn'>,
+): Promise<T> {
+  try {
+    return await attempt(1);
+  } catch (error) {
+    if (!(error instanceof ChartCodeConflictError)) throw error;
+    logger?.warn(`chart_of_accounts import: code conflict on ${error.account_code ?? '?'}, retrying once`);
+    return attempt(2);
+  }
+}
+
+/** Fields of the target (§6.2). */
+export const CHART_OF_ACCOUNTS_IMPORT_FIELDS: readonly FieldSpec[] = [
+  {
+    key: 'code',
+    label: 'Código',
+    type: 'text',
+    required: true,
+    synonyms: ['codigo', 'código', 'cuenta', 'code', 'cod', 'codigo cuenta', 'código cuenta', 'puc'],
+    examples: ['110505', '1105.05', '1105-05'],
+    max_length: 40,
+  },
+  {
+    key: 'name',
+    label: 'Nombre',
+    type: 'text',
+    required: true,
+    synonyms: ['nombre', 'name', 'descripcion', 'descripción', 'nombre cuenta', 'nombre de la cuenta'],
+    examples: ['Caja general'],
+    max_length: 255,
+  },
+  {
+    key: 'account_type',
+    label: 'Tipo',
+    type: 'text',
+    required: false,
+    synonyms: ['tipo', 'type', 'clase de cuenta', 'tipo de cuenta'],
+    examples: ['Activo', 'Pasivo', 'Patrimonio', 'Ingreso', 'Gasto'],
+  },
+  {
+    key: 'nature',
+    label: 'Naturaleza',
+    type: 'text',
+    required: false,
+    synonyms: ['naturaleza', 'nature', 'debito/credito', 'débito/crédito', 'db/cr'],
+    examples: ['Débito', 'Crédito'],
+  },
+  {
+    key: 'parent_code',
+    label: 'Cuenta padre',
+    type: 'text',
+    required: false,
+    synonyms: ['padre', 'cuenta padre', 'parent', 'parent_code', 'código padre', 'codigo padre'],
+    examples: ['1105'],
+  },
+  {
+    key: 'accepts_entries',
+    label: 'Recibe movimientos',
+    type: 'boolean',
+    required: false,
+    synonyms: ['movimiento', 'acepta movimientos', 'recibe movimientos', 'auxiliar', 'imputable'],
+  },
+  {
+    key: 'is_active',
+    label: 'Activa',
+    type: 'boolean',
+    required: false,
+    synonyms: ['activa', 'activo', 'estado', 'active'],
+  },
+];
+
+// ─── Internal shapes ────────────────────────────────────────────────────────
+
+type Db = Prisma.TransactionClient;
+type Nature = 'debit' | 'credit';
+type AccountType = PucAccountInput['account_type'];
+
+interface TypeNature {
+  account_type: AccountType;
+  nature: Nature;
+}
+
+/** An account of the current plan, with what the plan rules need. */
+interface PlanAccount extends TypeNature {
+  id: number | null;
+  code: string;
+  name: string;
+  parent_code: string | null;
+  is_active: boolean;
+  accepts_entries: boolean;
+  has_lines: boolean;
+  /** Labels of the mapping keys that point at it. */
+  mapped: string[];
+  /** Inactive because an importer undo deactivated it (§5.3.1). */
+  undone_by_import: boolean;
+}
+
+interface ParsedRow {
+  row: ImportStagingRow;
+  issues: ImportRowIssue[];
+  code: string | null;
+  name: string | null;
+  explicit_type: AccountType | null;
+  explicit_nature: Nature | null;
+  declared_parent: string | null;
+  accepts_entries: boolean | null;
+  is_active: boolean | null;
+  /** Memorandum accounts (classes 8, 9): excluded with a warning. */
+  memorandum: boolean;
+}
+
+/** A new account to create (row or intermediate). */
+interface NewAccount extends TypeNature {
+  code: string;
+  name: string;
+  parent_code: string | null;
+  /** Row that brings it; `null` for an intermediate. */
+  row_id: number | null;
+  /** Card kinds and codes it waits on (the whole chain up to the plan). */
+  waits: Set<string>;
+}
+
+interface RowOutcome {
+  action: 'create' | 'update' | 'skip' | 'error';
+  issues: ImportRowIssue[];
+  existing_id: number | null;
+  data: Record<string, unknown>;
+}
+
+interface ExistingUpdate {
+  row_id: number;
+  account_id: number;
+  code: string;
+  set: Partial<Record<ChartUndoField, string | boolean>>;
+}
+
+/** Everything one evaluation of the table decides (validate and apply). */
+interface ChartPlan {
+  rows: Map<number, RowOutcome>;
+  cards: ChartDecisionCard[];
+  /** New accounts in creation order (parents first). */
+  creates: NewAccount[];
+  updates: ExistingUpdate[];
+  /** Existing leaves that become group accounts: (account, first child row). */
+  flips: Array<{ account_id: number; code: string; row_id: number }>;
+  /** Existing leaves kept accepting entries by option B of a leaf card. */
+  keep_postable: Array<{ account_id: number; code: string }>;
+  /** Intermediates by the row they are attached to. */
+  intermediates_by_row: Map<number, string[]>;
+}
+
+const NATURE_LABEL: Record<Nature, string> = { debit: 'débito', credit: 'crédito' };
+const TYPE_LABEL: Record<AccountType, string> = {
+  asset: 'activo',
+  liability: 'pasivo',
+  equity: 'patrimonio',
+  revenue: 'ingreso',
+  expense: 'gasto',
+};
+
+/** Hierarchy levels of the Colombian PUC: 1 → 2 → 4 → 6 → 8 → 10… digits. */
+function standardLengthsBelow(length: number): number[] {
+  const out: number[] = [];
+  for (let l = 1; l < length; l = l === 1 ? 2 : l + 2) out.push(l);
+  return out;
+}
+
+const issue = (
+  field: string | undefined,
+  code: string,
+  message: string,
+  severity: 'error' | 'warning' = 'error',
+): ImportRowIssue => ({ ...(field ? { field } : {}), code, message, severity });
+
+function text(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  const out = String(value).trim();
+  return out === '' ? null : out;
+}
+
+function plain(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** `1.105.05`, `1105-05`, `1105 05` → `110505`; `null` when it is not a code. */
+export function normalizeChartCode(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
+    return String(value);
+  }
+  const raw = text(value);
+  if (!raw || !/^[\d\s.\-_/]+$/.test(raw)) return null;
+  const digits = raw.replace(/\D/g, '');
+  return digits.length >= 1 && digits.length <= 20 ? digits : null;
+}
+
+/** `Débito`, `D`, `DB`, `debit` → debit; `Crédito`, `C`, `CR` → credit. */
+function parseNature(value: unknown): Nature | null | 'invalid' {
+  const raw = text(value);
+  if (!raw) return null;
+  const v = plain(raw);
+  if (['d', 'db', 'deb', 'debe', 'debit', 'debito', 'deudora', 'debitos'].includes(v)) return 'debit';
+  if (['c', 'cr', 'cred', 'haber', 'credit', 'credito', 'acreedora', 'creditos'].includes(v)) return 'credit';
+  return 'invalid';
+}
+
+function parseBool(value: unknown): boolean | null | 'invalid' {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'boolean') return value;
+  const raw = text(value);
+  if (!raw) return null;
+  const v = plain(raw);
+  if (['si', 's', 'yes', 'y', 'true', '1', 'x', 'activa', 'activo', 'auxiliar', 'movimiento'].includes(v)) return true;
+  if (['no', 'n', 'false', '0', 'inactiva', 'inactivo'].includes(v)) return false;
+  return 'invalid';
+}
+
+/** `import_decisions.chosen` (JSON): a scalar or `{ value }`. */
+function chosenValue(chosen: unknown): string | null {
+  if (chosen === null || chosen === undefined) return null;
+  if (typeof chosen === 'object' && 'value' in (chosen as object)) {
+    return chosenValue((chosen as { value: unknown }).value);
+  }
+  return typeof chosen === 'object' ? null : String(chosen);
+}
+
+/** Class of a PUC code, used only as the last resort (§6.2 step 4). */
+function classTypeNature(code: string): TypeNature | null {
+  switch (code.charAt(0)) {
+    case '1':
+      return { account_type: 'asset', nature: 'debit' };
+    case '2':
+      return { account_type: 'liability', nature: 'credit' };
+    case '3':
+      return { account_type: 'equity', nature: 'credit' };
+    case '4':
+      return { account_type: 'revenue', nature: 'credit' };
+    case '5':
+    case '6':
+    case '7':
+      return { account_type: 'expense', nature: 'debit' };
+    default:
+      return null;
+  }
+}
+
+const defaultNatureOf = (type: AccountType): Nature =>
+  type === 'asset' || type === 'expense' ? 'debit' : 'credit';
+
+function isP2002(error: unknown): error is Prisma.PrismaClientKnownRequestError {
+  return (
+    typeof error === 'object' &&
+    error !== null &&
+    (error as { code?: unknown }).code === 'P2002'
+  );
+}
+
+function rows<T>(db: Pick<Db, '$queryRaw'>, query: ImportScopedSql): Promise<T[]> {
+  return importScopedQueryRaw<T[]>(db, query);
+}
+
+const toId = (value: unknown): number => Number(value);
+
+let template: Map<string, PucAccountInput> | null = null;
+/** The Colombian PUC template (read-only, CONTRATO-CONTABLE §4). */
+function pucTemplate(): Map<string, PucAccountInput> {
+  if (!template) template = new Map(getColombiaPucAccounts().map((a) => [a.code, a]));
+  return template;
+}
+
+// ─── Pure plan (validate and apply share it) ────────────────────────────────
+
+interface PlanInput {
+  table_id: string;
+  rows: ImportStagingRow[];
+  /** Rows of the table outside this call (another page): context only. */
+  outside: ImportStagingRow[];
+  plan: Map<string, PlanAccount>;
+  /** The entity has no plan yet (card `puc_seed`). */
+  empty_plan: boolean;
+  decisions: Partial<Record<ImportDecisionKind, string>>;
+}
+
+function parseRow(row: ImportStagingRow): ParsedRow {
+  const data = row.data ?? {};
+  const issues: ImportRowIssue[] = [];
+  const rawCode = data.code;
+  const code = normalizeChartCode(rawCode);
+  if (!code) {
+    issues.push(
+      issue(
+        'code',
+        'invalid_code',
+        text(rawCode)
+          ? `El código «${text(rawCode)}» no es válido: usa solo dígitos (máximo 20).`
+          : 'Falta el código de la cuenta.',
+      ),
+    );
+  } else if (code.charAt(0) === '0') {
+    issues.push(issue('code', 'invalid_code', `El código «${code}» no es válido: una cuenta empieza por su clase (1 a 9).`));
+  }
+  const name = text(data.name);
+  if (!name) issues.push(issue('name', 'required', `La cuenta ${code ?? ''} no tiene nombre.`.replace('  ', ' ')));
+  else if (name.length > 255) issues.push(issue('name', 'too_long', `El nombre de la cuenta ${code} supera 255 caracteres.`));
+
+  let explicit_type: AccountType | null = null;
+  const rawType = text(data.account_type);
+  if (rawType && code) {
+    const t = normalizeAccountType(rawType, code);
+    if (!t) {
+      issues.push(
+        issue(
+          'account_type',
+          'invalid_type',
+          `El tipo «${rawType}» de la cuenta ${code} no se reconoce: usa activo, pasivo, patrimonio, ingreso o gasto (o deja la columna vacía).`,
+        ),
+      );
+    } else explicit_type = t as AccountType;
+  }
+  const nature = parseNature(data.nature);
+  if (nature === 'invalid') {
+    issues.push(issue('nature', 'invalid_nature', `La naturaleza «${text(data.nature)}» no se reconoce: usa débito o crédito (o deja la columna vacía).`));
+  }
+  const rawParent = data.parent_code;
+  const declared_parent = text(rawParent) ? normalizeChartCode(rawParent) : null;
+  if (text(rawParent) && !declared_parent) {
+    issues.push(issue('parent_code', 'invalid_code', `La cuenta padre «${text(rawParent)}» no es un código válido.`));
+  }
+  const accepts = parseBool(data.accepts_entries);
+  if (accepts === 'invalid') issues.push(issue('accepts_entries', 'invalid_boolean', 'Usa «Sí» o «No» en «Recibe movimientos».'));
+  const active = parseBool(data.is_active);
+  if (active === 'invalid') issues.push(issue('is_active', 'invalid_boolean', 'Usa «Sí» o «No» en «Activa».'));
+
+  return {
+    row,
+    issues,
+    code: code && code.charAt(0) !== '0' ? code : null,
+    name,
+    explicit_type,
+    explicit_nature: nature === 'invalid' ? null : nature,
+    declared_parent,
+    accepts_entries: accepts === 'invalid' ? null : accepts,
+    is_active: active === 'invalid' ? null : active,
+    memorandum: !!code && (code.charAt(0) === '8' || code.charAt(0) === '9'),
+  };
+}
+
+function cardOptions(kind: ChartDecisionKind): ImportDecisionOption[] {
+  switch (kind) {
+    case 'puc_seed':
+      return [
+        {
+          value: CHART_DECISION_VALUES.puc_seed.seed,
+          label: 'Sembrar y seguir',
+          description:
+            'Se siembra el PUC colombiano y tu archivo lo completa. La siembra no se deshace: las cuentas de la plantilla quedan aunque deshagas la importación.',
+        },
+        { value: CHART_DECISION_VALUES.puc_seed.exclude, label: 'No cargar las tablas contables' },
+      ];
+    case 'puc_intermediate':
+      return [
+        { value: CHART_DECISION_VALUES.puc_intermediate.create, label: 'Crear las cuentas intermedias' },
+        { value: CHART_DECISION_VALUES.puc_intermediate.omit, label: 'Omitir las filas que las necesitan' },
+      ];
+    case 'puc_existing_conflict':
+      return [
+        {
+          value: CHART_DECISION_VALUES.puc_existing_conflict.keep_existing,
+          label: 'Mantener tipo, naturaleza y padre de Vendix',
+          description: 'Solo se actualizan el nombre y el estado.',
+        },
+        { value: CHART_DECISION_VALUES.puc_existing_conflict.omit, label: 'Omitir esas filas' },
+      ];
+    case 'puc_leaf_with_entries':
+    case 'puc_leaf_mapped':
+      return [
+        {
+          value: CHART_DECISION_VALUES[kind].omit,
+          label: 'Omitir esos auxiliares',
+          description: 'Recomendada: la cuenta sigue recibiendo movimientos.',
+        },
+        {
+          value: CHART_DECISION_VALUES[kind].create,
+          label: 'Crearlos y dejar la cuenta aceptando movimientos',
+          description: 'Requiere confirmación escrita.',
+        },
+      ];
+    case 'reactivate_inactive':
+      return [
+        { value: CHART_DECISION_VALUES.reactivate_inactive.reactivate, label: 'Reactivarlas' },
+        { value: CHART_DECISION_VALUES.reactivate_inactive.omit, label: 'Omitirlas' },
+      ];
+  }
+}
+
+function card(
+  kind: ChartDecisionKind,
+  table_id: string,
+  message: string,
+  details: Record<string, unknown>,
+): ChartDecisionCard {
+  return {
+    kind,
+    table_id,
+    impact: 'high',
+    message,
+    options: cardOptions(kind),
+    suggested: null,
+    requires_typed_confirmation: kind === 'puc_leaf_with_entries' || kind === 'puc_leaf_mapped',
+    details,
+  };
+}
+
+const listCodes = (codes: string[], names: Map<string, string>, max = 3): string => {
+  const shown = codes.slice(0, max).map((c) => `${c} ${names.get(c) ?? ''}`.trim());
+  return codes.length > max ? `${shown.join(', ')}…` : shown.join(', ');
+};
+
+/**
+ * Decides every row of the table against the plan (§6.2). Pure: `apply`
+ * writes what it returns, `validate` shows it.
+ */
+export function planChartImport(input: PlanInput): ChartPlan {
+  const { plan, decisions, table_id } = input;
+  const out: ChartPlan = {
+    rows: new Map(),
+    cards: [],
+    creates: [],
+    updates: [],
+    flips: [],
+    keep_postable: [],
+    intermediates_by_row: new Map(),
+  };
+  const set = (rowId: number, outcome: RowOutcome) => out.rows.set(rowId, outcome);
+  const parsed = input.rows
+    .filter((r) => r.status !== 'excluded')
+    .map(parseRow)
+    .sort((a, b) => a.row.row_number - b.row.row_number);
+  const outsideCodes = new Set(
+    input.outside
+      .filter((r) => r.status !== 'excluded')
+      .map((r) => normalizeChartCode(r.data?.code))
+      .filter((c): c is string => !!c),
+  );
+
+  // 1. Row-level errors, memorandum classes, duplicates.
+  const seen = new Map<string, number>();
+  const valid: ParsedRow[] = [];
+  for (const p of parsed) {
+    const errors = p.issues.filter((i) => i.severity === 'error');
+    if (errors.length > 0 || !p.code || !p.name) {
+      set(p.row.id, { action: 'error', issues: p.issues, existing_id: null, data: {} });
+      continue;
+    }
+    if (p.memorandum) {
+      set(p.row.id, {
+        action: 'skip',
+        issues: [
+          ...p.issues,
+          issue('code', 'memorandum_excluded', 'Cuenta de orden (clase 8 o 9): Vendix aún no las maneja; se excluye.', 'warning'),
+        ],
+        existing_id: null,
+        data: { code: p.code },
+      });
+      continue;
+    }
+    const first = seen.get(p.code);
+    if (first !== undefined) {
+      set(p.row.id, {
+        action: 'error',
+        issues: [issue('code', 'duplicate', `La cuenta ${p.code} está repetida en el archivo (también en la fila ${first}).`)],
+        existing_id: null,
+        data: { code: p.code },
+      });
+      continue;
+    }
+    seen.set(p.code, p.row.row_number);
+    valid.push(p);
+  }
+
+  // 2. Empty plan: the seed card decides everything.
+  if (input.empty_plan && valid.length > 0) {
+    const choice = decisions.puc_seed;
+    out.cards.push(
+      card(
+        'puc_seed',
+        table_id,
+        'Tu contabilidad no tiene plan de cuentas: ¿sembrar el PUC colombiano y completar con tu archivo?',
+        { rows: valid.length },
+      ),
+    );
+    if (choice !== CHART_DECISION_VALUES.puc_seed.seed) {
+      for (const p of valid) {
+        set(p.row.id, {
+          action: choice === CHART_DECISION_VALUES.puc_seed.exclude ? 'skip' : 'create',
+          issues: [
+            choice === CHART_DECISION_VALUES.puc_seed.exclude
+              ? issue(undefined, 'excluded_by_decision', 'No se cargan las tablas contables (decisión de la tarjeta).', 'warning')
+              : issue(undefined, 'decision_required', 'Tu contabilidad no tiene plan de cuentas: elige en la tarjeta si se siembra el PUC colombiano.', 'warning'),
+          ],
+          existing_id: null,
+          data: { code: p.code },
+        });
+      }
+      return out;
+    }
+  }
+
+  // With the seed chosen and not run yet (preview), the template is the plan.
+  const effective = new Map(plan);
+  if (input.empty_plan && decisions.puc_seed === CHART_DECISION_VALUES.puc_seed.seed) {
+    for (const t of pucTemplate().values()) {
+      if (!effective.has(t.code)) {
+        effective.set(t.code, {
+          id: null,
+          code: t.code,
+          name: t.name,
+          parent_code: t.parent_code,
+          account_type: t.account_type,
+          nature: t.nature,
+          is_active: true,
+          accepts_entries: t.accepts_entries,
+          has_lines: false,
+          mapped: [],
+          undone_by_import: false,
+        });
+      }
+    }
+  }
+
+  const fileByCode = new Map(valid.map((p) => [p.code as string, p]));
+  const universe = new Set<string>([...effective.keys(), ...fileByCode.keys()]);
+  const longestPrefixIn = (code: string, codes: Set<string>, minLength = 1): string | null => {
+    for (let len = code.length - 1; len >= minLength; len--) {
+      const prefix = code.slice(0, len);
+      if (codes.has(prefix)) return prefix;
+    }
+    return null;
+  };
+  const childrenOf = (code: string): boolean => {
+    for (const other of universe) if (other !== code && other.startsWith(code)) return true;
+    return false;
+  };
+
+  // 3. Existing accounts of the file.
+  const conflicts: string[] = [];
+  const inactiveByPerson: string[] = [];
+  const nameOf = new Map<string, string>();
+  for (const p of valid) {
+    const code = p.code as string;
+    nameOf.set(code, p.name as string);
+    const existing = effective.get(code);
+    if (!existing) continue;
+    const issues: ImportRowIssue[] = [...p.issues];
+    const diffs: string[] = [];
+    if (p.explicit_type && p.explicit_type !== existing.account_type) {
+      diffs.push(`su tipo (${TYPE_LABEL[existing.account_type]} → ${TYPE_LABEL[p.explicit_type]})`);
+    }
+    if (p.explicit_nature && p.explicit_nature !== existing.nature) {
+      diffs.push(`su naturaleza (${NATURE_LABEL[existing.nature]} → ${NATURE_LABEL[p.explicit_nature]})`);
+    }
+    if (p.declared_parent && p.declared_parent !== existing.parent_code) {
+      diffs.push(`su cuenta padre (${existing.parent_code ?? 'ninguna'} → ${p.declared_parent})`);
+    }
+    if (diffs.length > 0 && existing.has_lines) {
+      set(p.row.id, {
+        action: 'error',
+        issues: [
+          issue(
+            p.explicit_nature && p.explicit_nature !== existing.nature ? 'nature' : 'code',
+            'account_has_entries',
+            `La cuenta ${code} tiene movimientos: no se puede cambiar ${diffs.join(', ')}.`,
+          ),
+        ],
+        existing_id: existing.id,
+        data: { code },
+      });
+      continue;
+    }
+    if (diffs.length > 0) {
+      conflicts.push(code);
+      const choice = decisions.puc_existing_conflict;
+      if (choice === CHART_DECISION_VALUES.puc_existing_conflict.omit) {
+        set(p.row.id, {
+          action: 'skip',
+          issues: [...issues, issue(undefined, 'excluded_by_decision', `Se omite: la cuenta ${code} ya existe con otro tipo, naturaleza o padre.`, 'warning')],
+          existing_id: existing.id,
+          data: { code },
+        });
+        continue;
+      }
+      if (choice !== CHART_DECISION_VALUES.puc_existing_conflict.keep_existing) {
+        set(p.row.id, {
+          action: 'update',
+          issues: [...issues, issue(undefined, 'decision_required', `La cuenta ${code} ya existe con ${diffs.join(', ')} distinto: elige en la tarjeta.`, 'warning')],
+          existing_id: existing.id,
+          data: { code },
+        });
+        continue;
+      }
+      issues.push(issue(undefined, 'kept_existing', `Se mantiene ${diffs.map((d) => d.replace(/ \(.*\)$/, '')).join(', ')} de Vendix; solo se actualizan el nombre y el estado.`, 'warning'));
+    }
+
+    if (p.accepts_entries === true && childrenOf(code)) {
+      set(p.row.id, {
+        action: 'error',
+        issues: [issue('accepts_entries', 'group_account', `La cuenta ${code} tiene subcuentas: no puede recibir movimientos.`)],
+        existing_id: existing.id,
+        data: { code },
+      });
+      continue;
+    }
+
+    const change: ExistingUpdate['set'] = {};
+    if (existing.name !== p.name) change.name = p.name as string;
+    if (p.is_active === false && existing.is_active) {
+      if (existing.has_lines || existing.mapped.length > 0) {
+        set(p.row.id, {
+          action: 'error',
+          issues: [issue('is_active', 'cannot_deactivate', `${code} tiene saldo o está en Mapeo de cuentas: no se puede desactivar.`)],
+          existing_id: existing.id,
+          data: { code },
+        });
+        continue;
+      }
+      change.is_active = false;
+    } else if (p.is_active !== false && !existing.is_active) {
+      if (existing.undone_by_import) {
+        change.is_active = true;
+        issues.push(issue('is_active', 'reactivate', 'Se reactivará.', 'warning'));
+      } else {
+        inactiveByPerson.push(code);
+        const choice = decisions.reactivate_inactive;
+        if (choice === CHART_DECISION_VALUES.reactivate_inactive.omit) {
+          set(p.row.id, {
+            action: 'skip',
+            issues: [...issues, issue(undefined, 'excluded_by_decision', `Se omite: la cuenta ${code} está inactiva.`, 'warning')],
+            existing_id: existing.id,
+            data: { code },
+          });
+          continue;
+        }
+        if (choice !== CHART_DECISION_VALUES.reactivate_inactive.reactivate) {
+          set(p.row.id, {
+            action: 'update',
+            issues: [...issues, issue('is_active', 'decision_required', `La cuenta ${code} está inactiva: Reactivar · Omitir la fila.`, 'warning')],
+            existing_id: existing.id,
+            data: { code },
+          });
+          continue;
+        }
+        change.is_active = true;
+      }
+    }
+
+    if (Object.keys(change).length === 0) {
+      set(p.row.id, {
+        action: 'skip',
+        issues,
+        existing_id: existing.id,
+        data: { code },
+      });
+      continue;
+    }
+    if (existing.id !== null) {
+      out.updates.push({ row_id: p.row.id, account_id: existing.id, code, set: change });
+    }
+    set(p.row.id, { action: 'update', issues, existing_id: existing.id, data: { code, ...change } });
+  }
+
+  // 4. New accounts: parent, intermediates, type and nature (top-down).
+  const newRows = valid.filter((p) => !effective.has(p.code as string));
+  const newByCode = new Map<string, NewAccount>();
+  const parentOf = new Map<string, string | null>();
+  const intermediates = new Map<string, NewAccount>();
+  const rowErrors = new Map<number, ImportRowIssue>();
+  const rowWarnings = new Map<number, ImportRowIssue[]>();
+  const warn = (rowId: number, i: ImportRowIssue) =>
+    rowWarnings.set(rowId, [...(rowWarnings.get(rowId) ?? []), i]);
+
+  for (const p of [...newRows].sort((a, b) => (a.code as string).length - (b.code as string).length || (a.code as string).localeCompare(b.code as string))) {
+    const code = p.code as string;
+    let parent: string | null;
+    if (p.declared_parent) {
+      if (!code.startsWith(p.declared_parent) || code === p.declared_parent) {
+        rowErrors.set(p.row.id, issue('parent_code', 'invalid_parent', `La cuenta ${code} no puede estar bajo ${p.declared_parent}: el código de una subcuenta empieza por el de su cuenta padre.`));
+        continue;
+      }
+      if (!universe.has(p.declared_parent)) {
+        rowErrors.set(
+          p.row.id,
+          outsideCodes.has(p.declared_parent)
+            ? issue('parent_code', 'parent_outside', `La cuenta padre ${p.declared_parent} de ${code} viene en otra parte de la tabla: carga la tabla completa.`)
+            : issue('parent_code', 'parent_missing', `La cuenta padre ${p.declared_parent} de ${code} no está en el archivo ni en tu plan de cuentas.`),
+        );
+        continue;
+      }
+      parent = p.declared_parent;
+    } else {
+      parent = longestPrefixIn(code, universe);
+      // Intermediate levels between the nearest ancestor and the account.
+      const missing = standardLengthsBelow(code.length).filter(
+        (len) => len > (parent?.length ?? 0) && !universe.has(code.slice(0, len)),
+      );
+      const outsideMissing = missing.find((len) => outsideCodes.has(code.slice(0, len)));
+      if (outsideMissing !== undefined) {
+        rowErrors.set(p.row.id, issue('code', 'parent_outside', `La cuenta padre ${code.slice(0, outsideMissing)} de ${code} viene en otra parte de la tabla: carga la tabla completa.`));
+        continue;
+      }
+      let up = parent;
+      for (const len of missing) {
+        const icode = code.slice(0, len);
+        if (!intermediates.has(icode)) {
+          const t = pucTemplate().get(icode);
+          intermediates.set(icode, {
+            code: icode,
+            name: t?.name ?? `Agrupación ${icode}`,
+            parent_code: up,
+            account_type: 'asset',
+            nature: 'debit',
+            row_id: null,
+            waits: new Set(),
+          });
+          parentOf.set(icode, up);
+        }
+        const list = out.intermediates_by_row.get(p.row.id) ?? [];
+        out.intermediates_by_row.set(p.row.id, [...list, icode]);
+        up = icode;
+      }
+      parent = up;
+    }
+    parentOf.set(code, parent);
+    newByCode.set(code, {
+      code,
+      name: p.name as string,
+      parent_code: parent,
+      account_type: 'asset',
+      nature: 'debit',
+      row_id: p.row.id,
+      waits: new Set(),
+    });
+  }
+
+  // Type and nature by precedence, parents before children.
+  const allNew = [...intermediates.values(), ...newByCode.values()].sort(
+    (a, b) => a.code.length - b.code.length || a.code.localeCompare(b.code),
+  );
+  const tnOf = (code: string | null): TypeNature | null => {
+    if (!code) return null;
+    const e = effective.get(code);
+    if (e) return e;
+    return newByCode.get(code) ?? intermediates.get(code) ?? null;
+  };
+  for (const acc of allNew) {
+    const p = acc.row_id !== null ? fileByCode.get(acc.code) : undefined;
+    const t = pucTemplate().get(acc.code);
+    const parentTn = tnOf(acc.parent_code);
+    let resolved: TypeNature;
+    let source: 'template' | 'parent' | 'file' | 'class';
+    if (t) {
+      resolved = { account_type: t.account_type, nature: t.nature };
+      source = 'template';
+    } else if (parentTn) {
+      resolved = { account_type: parentTn.account_type, nature: parentTn.nature };
+      source = 'parent';
+    } else if (p?.explicit_type || p?.explicit_nature) {
+      const type = p.explicit_type ?? classTypeNature(acc.code)?.account_type ?? 'asset';
+      resolved = { account_type: type, nature: p.explicit_nature ?? defaultNatureOf(type) };
+      source = 'file';
+    } else {
+      resolved = classTypeNature(acc.code) ?? { account_type: 'asset', nature: 'debit' };
+      source = 'class';
+    }
+    acc.account_type = resolved.account_type;
+    acc.nature = resolved.nature;
+    if (p && acc.row_id !== null && (source === 'template' || source === 'parent')) {
+      const against = source === 'template' ? 'en el PUC' : `su padre ${acc.parent_code}`;
+      if (p.explicit_nature && p.explicit_nature !== resolved.nature) {
+        warn(
+          acc.row_id,
+          issue('nature', 'nature_overridden', `${acc.code} viene como ${NATURE_LABEL[p.explicit_nature]} y ${against} es ${NATURE_LABEL[resolved.nature]}: se usa ${NATURE_LABEL[resolved.nature]}.`, 'warning'),
+        );
+      }
+      if (p.explicit_type && p.explicit_type !== resolved.account_type) {
+        warn(
+          acc.row_id,
+          issue('account_type', 'type_overridden', `${acc.code} viene como ${TYPE_LABEL[p.explicit_type]} y ${against} es ${TYPE_LABEL[resolved.account_type]}: se usa ${TYPE_LABEL[resolved.account_type]}.`, 'warning'),
+        );
+      }
+    }
+    if (p && acc.row_id !== null && p.accepts_entries === true && childrenOf(acc.code)) {
+      rowErrors.set(acc.row_id, issue('accepts_entries', 'group_account', `La cuenta ${acc.code} tiene subcuentas: no puede recibir movimientos.`));
+    }
+  }
+
+  // 5. Existing leaves that receive children.
+  const leafWithEntries: string[] = [];
+  const leafMapped: string[] = [];
+  const mappedLabels = new Set<string>();
+  const flipped = new Set<string>();
+  const kept = new Set<string>();
+  for (const acc of allNew) {
+    const parent = acc.parent_code ? effective.get(acc.parent_code) : undefined;
+    if (!parent || !parent.accepts_entries) continue;
+    const kind: ChartDecisionKind | null = parent.has_lines
+      ? 'puc_leaf_with_entries'
+      : parent.mapped.length > 0
+        ? 'puc_leaf_mapped'
+        : null;
+    if (!kind) {
+      if (!flipped.has(parent.code)) {
+        flipped.add(parent.code);
+        const firstRow = firstRowUnder(acc, out.intermediates_by_row);
+        if (parent.id !== null && firstRow !== null) {
+          out.flips.push({ account_id: parent.id, code: parent.code, row_id: firstRow });
+        }
+      }
+      continue;
+    }
+    if (kind === 'puc_leaf_with_entries') {
+      if (!leafWithEntries.includes(parent.code)) leafWithEntries.push(parent.code);
+    } else {
+      if (!leafMapped.includes(parent.code)) leafMapped.push(parent.code);
+      parent.mapped.forEach((l) => mappedLabels.add(l));
+    }
+    acc.waits.add(`${kind}:${parent.code}`);
+    if (decisions[kind] === CHART_DECISION_VALUES[kind].create && parent.id !== null && !kept.has(parent.code)) {
+      kept.add(parent.code);
+      out.keep_postable.push({ account_id: parent.id, code: parent.code });
+    }
+  }
+  // A reactivated account under a postable leaf is a child again (§6.2):
+  // the same leaf rule applies (flip, or the cards with lines / mapping).
+  const reflipped = new Set<string>();
+  for (const u of [...out.updates]) {
+    if (u.set.is_active !== true) continue;
+    const self = effective.get(u.code);
+    const parent = self?.parent_code ? effective.get(self.parent_code) : undefined;
+    if (!parent || !parent.accepts_entries || parent.id === null) continue;
+    const outcome = out.rows.get(u.row_id) as RowOutcome;
+    const kind: ChartDecisionKind | null = parent.has_lines
+      ? 'puc_leaf_with_entries'
+      : parent.mapped.length > 0
+        ? 'puc_leaf_mapped'
+        : null;
+    if (!kind) {
+      reflipped.add(parent.code);
+      if (!flipped.has(parent.code)) {
+        flipped.add(parent.code);
+        out.flips.push({ account_id: parent.id, code: parent.code, row_id: u.row_id });
+      }
+      outcome.issues.push(issue(undefined, 'parent_becomes_group', `${parent.code} dejará de aceptar movimientos: sus auxiliares los reciben.`, 'warning'));
+      continue;
+    }
+    if (kind === 'puc_leaf_with_entries') {
+      if (!leafWithEntries.includes(parent.code)) leafWithEntries.push(parent.code);
+    } else {
+      if (!leafMapped.includes(parent.code)) leafMapped.push(parent.code);
+      parent.mapped.forEach((l) => mappedLabels.add(l));
+    }
+    const choice = decisions[kind];
+    if (choice === CHART_DECISION_VALUES[kind].create) continue;
+    out.updates = out.updates.filter((x) => x !== u);
+    if (choice === CHART_DECISION_VALUES[kind].omit) {
+      out.rows.set(u.row_id, {
+        ...outcome,
+        action: 'skip',
+        issues: [...outcome.issues, issue(undefined, 'excluded_by_decision', `Se omite la cuenta ${u.code} (decisión de la tarjeta).`, 'warning')],
+      });
+    } else {
+      outcome.issues.push(issue(undefined, 'decision_required', `${parent.code} ya recibe movimientos: elige en la tarjeta si se reactiva ${u.code}.`, 'warning'));
+    }
+  }
+  if (intermediates.size > 0) {
+    for (const acc of intermediates.values()) acc.waits.add('puc_intermediate');
+  }
+  // A row waits on everything its chain waits on.
+  for (const acc of allNew) {
+    const parentNew = acc.parent_code ? (newByCode.get(acc.parent_code) ?? intermediates.get(acc.parent_code)) : undefined;
+    if (parentNew) parentNew.waits.forEach((w) => acc.waits.add(w));
+  }
+  // Rows whose intermediates were attached (puc_intermediate) wait on it too.
+  for (const [rowId, codes] of out.intermediates_by_row) {
+    if (codes.length > 0) {
+      const acc = [...newByCode.values()].find((a) => a.row_id === rowId);
+      acc?.waits.add('puc_intermediate');
+    }
+  }
+  // An error in a parent row propagates to its new descendants.
+  const errored = new Set<string>();
+  for (const acc of allNew) {
+    const parentErr = acc.parent_code && errored.has(acc.parent_code);
+    if (acc.row_id !== null && rowErrors.has(acc.row_id)) errored.add(acc.code);
+    else if (parentErr) {
+      errored.add(acc.code);
+      if (acc.row_id !== null) {
+        rowErrors.set(acc.row_id, issue('parent_code', 'parent_error', `La cuenta padre ${acc.parent_code} de ${acc.code} tiene un error en el archivo.`));
+      }
+    }
+  }
+  for (const [rowId, err] of rowErrors) {
+    if (!newRows.some((p) => p.row.id === rowId)) continue;
+    const p = newRows.find((r) => r.row.id === rowId) as ParsedRow;
+    set(rowId, { action: 'error', issues: [...p.issues, err], existing_id: null, data: { code: p.code } });
+  }
+
+  // 6. Cards and the final action of each new row.
+  if (intermediates.size > 0) {
+    const codes = [...intermediates.keys()].filter((c) => !errored.has(c)).sort();
+    const names = new Map([...intermediates.values()].map((a) => [a.code, a.name]));
+    if (codes.length > 0) {
+      out.cards.push(
+        card(
+          'puc_intermediate',
+          table_id,
+          `Se crearán ${codes.length} ${codes.length === 1 ? 'cuenta intermedia' : 'cuentas intermedias'}: ${listCodes(codes, names)}`,
+          { accounts: codes.map((c) => ({ code: c, name: names.get(c) })) },
+        ),
+      );
+    }
+  }
+  if (leafWithEntries.length > 0) {
+    out.cards.push(
+      card(
+        'puc_leaf_with_entries',
+        table_id,
+        `${leafWithEntries.join(', ')} ya ${leafWithEntries.length === 1 ? 'tiene' : 'tienen'} movimientos y el archivo le crea auxiliares`,
+        { accounts: leafWithEntries },
+      ),
+    );
+  }
+  if (leafMapped.length > 0) {
+    const labels = [...mappedLabels];
+    const first = leafMapped[0];
+    out.cards.push(
+      card(
+        'puc_leaf_mapped',
+        table_id,
+        `${leafMapped.join(', ')} está en Mapeo de cuentas (${labels.slice(0, 3).join(', ')}) y el archivo le crea auxiliares: los asientos automáticos de esa llave seguirán cayendo en ${first} y no en sus auxiliares, y si ${first} deja de aceptar movimientos Mapeo de cuentas la marcará como no imputable`,
+        { accounts: leafMapped, mapping_labels: labels },
+      ),
+    );
+  }
+  if (conflicts.length > 0) {
+    out.cards.push(
+      card(
+        'puc_existing_conflict',
+        table_id,
+        `${conflicts.length === 1 ? 'La cuenta' : 'Las cuentas'} ${listCodes(conflicts, nameOf)} ya ${conflicts.length === 1 ? 'existe' : 'existen'} con otro tipo, naturaleza o padre`,
+        { accounts: conflicts },
+      ),
+    );
+  }
+  if (inactiveByPerson.length > 0) {
+    out.cards.push(
+      card(
+        'reactivate_inactive',
+        table_id,
+        inactiveByPerson.length === 1
+          ? `La cuenta ${inactiveByPerson[0]} está inactiva`
+          : `${inactiveByPerson.length} cuentas estaban desactivadas`,
+        { accounts: inactiveByPerson },
+      ),
+    );
+  }
+  const omitted = new Set<string>();
+  const kindOfWait = (w: string): ChartDecisionKind => w.split(':')[0] as ChartDecisionKind;
+  for (const acc of allNew) {
+    if (errored.has(acc.code)) continue;
+    let pending: string | null = null;
+    let omit: string | null = null;
+    for (const w of acc.waits) {
+      const kind = kindOfWait(w);
+      const choice = decisions[kind];
+      const omitValue = kind === 'puc_intermediate' ? CHART_DECISION_VALUES.puc_intermediate.omit : CHART_DECISION_VALUES[kind as 'puc_leaf_mapped'].omit;
+      const createValue = kind === 'puc_intermediate' ? CHART_DECISION_VALUES.puc_intermediate.create : CHART_DECISION_VALUES[kind as 'puc_leaf_mapped'].create;
+      if (choice === omitValue) omit = kind;
+      else if (choice !== createValue) pending = pending ?? kind;
+    }
+    if (acc.parent_code && omitted.has(acc.parent_code)) omit = omit ?? 'parent';
+    if (omit) {
+      omitted.add(acc.code);
+      if (acc.row_id !== null) {
+        const p = fileByCode.get(acc.code) as ParsedRow;
+        set(acc.row_id, {
+          action: 'skip',
+          issues: [...p.issues, issue(undefined, 'excluded_by_decision', `Se omite la cuenta ${acc.code} (decisión de la tarjeta).`, 'warning')],
+          existing_id: null,
+          data: { code: acc.code },
+        });
+      }
+      continue;
+    }
+    if (acc.row_id === null) {
+      if (!pending) out.creates.push(acc);
+      continue;
+    }
+    const p = fileByCode.get(acc.code) as ParsedRow;
+    const issues = [...p.issues, ...(rowWarnings.get(acc.row_id) ?? [])];
+    const parent = acc.parent_code ? effective.get(acc.parent_code) : undefined;
+    if (parent && flipped.has(parent.code)) {
+      issues.push(issue(undefined, 'parent_becomes_group', `${parent.code} dejará de aceptar movimientos: sus auxiliares los reciben.`, 'warning'));
+    }
+    if (pending) {
+      const message =
+        pending === 'puc_intermediate'
+          ? 'Faltan cuentas intermedias: elige en la tarjeta si se crean.'
+          : pending === 'puc_leaf_with_entries'
+            ? `${acc.parent_code} ya tiene movimientos: elige en la tarjeta si se crean sus auxiliares.`
+            : `${acc.parent_code} está en Mapeo de cuentas: elige en la tarjeta si se crean sus auxiliares.`;
+      issues.push(issue(undefined, 'decision_required', message, 'warning'));
+    } else {
+      out.creates.push(acc);
+    }
+    set(acc.row_id, {
+      action: 'create',
+      issues,
+      existing_id: null,
+      data: { code: acc.code, account_type: acc.account_type, nature: acc.nature, parent_code: acc.parent_code },
+    });
+  }
+  // Intermediates of omitted chains are not created either, nor those no
+  // created row account hangs from (its rows failed or wait on a card).
+  out.creates = out.creates.filter((a) => !omitted.has(a.code));
+  out.creates = out.creates.filter(
+    (a) =>
+      a.row_id !== null ||
+      out.creates.some((c) => c.row_id !== null && c.code !== a.code && c.code.startsWith(a.code)),
+  );
+  // Flips only for parents with at least one child really created.
+  out.flips = out.flips.filter(
+    (f) => reflipped.has(f.code) || out.creates.some((a) => a.parent_code === f.code),
+  );
+  out.keep_postable = out.keep_postable.filter((k) => out.creates.some((a) => a.parent_code === k.code));
+  return out;
+}
+
+/** The row a created account belongs to (itself, or the first row needing it). */
+function firstRowUnder(acc: NewAccount, byRow: Map<number, string[]>): number | null {
+  if (acc.row_id !== null) return acc.row_id;
+  for (const [rowId, codes] of byRow) if (codes.includes(acc.code)) return rowId;
+  return null;
+}
+
+function statusOf(outcome: RowOutcome): 'valid' | 'warning' | 'error' {
+  if (outcome.action === 'error' || outcome.issues.some((i) => i.severity === 'error')) return 'error';
+  return outcome.issues.some((i) => i.severity === 'warning') ? 'warning' : 'valid';
+}
+
+const PLAN_TABLE: ProbeEntityTable = { table: 'chart_of_accounts', tenant: 'organization_id' };
+
+/** §9.3/§6.2 row `created`: what makes a created account «already used». */
+const CREATED_DEPENDENTS: CreatedDependentsSpec = {
+  entity_table: PLAN_TABLE,
+  dependents: [
+    { table: 'accounting_account_mappings', column: 'account_id', tenant: 'organization_id' },
+    {
+      table: 'chart_of_accounts',
+      column: 'parent_id',
+      tenant: 'organization_id',
+      own_items: { entity: 'chart_of_accounts', column: 'id' },
+    },
+    { table: 'bank_accounts', column: 'chart_account_id', tenant: 'organization_id' },
+    { table: 'budget_lines', column: 'account_id', tenant: 'none' },
+    { table: 'intercompany_transactions', column: 'account_id', tenant: 'organization_id' },
+    { table: 'consolidation_adjustments', column: 'account_id', tenant: 'none' },
+  ],
+};
+
+export const CHART_REVERT_MESSAGE_KEYS = {
+  used_downstream: 'imports.revert.blocked.chart_of_accounts.used_downstream',
+} as const;
+
+// ─── Adapter ────────────────────────────────────────────────────────────────
+
+export class ChartOfAccountsImportTarget implements ImportTargetHandler {
+  private readonly logger = new Logger(ChartOfAccountsImportTarget.name);
+
+  readonly key = 'chart_of_accounts' as const;
+  readonly movements: readonly MovementKind[] = ['chart_upsert'];
+  readonly fields = CHART_OF_ACCOUNTS_IMPORT_FIELDS;
+  readonly relations: readonly RelationSpec[] = [];
+  readonly dependsOn = [] as const;
+  readonly matchKeys = [['code']] as const;
+  readonly requiredPermission = IMPORT_TARGET_PERMISSIONS.chart_of_accounts.load;
+  readonly revertPermission =
+    IMPORT_TARGET_PERMISSIONS.chart_of_accounts.revert as readonly string[];
+  readonly atomicity = 'table' as const;
+  readonly undo = 'exact' as const;
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly accounts: Pick<ChartOfAccountsService, 'importAccountsForEntity'>,
+    private readonly fiscalScope: Pick<
+      FiscalScopeService,
+      'findFiscalAccountingEntityId' | 'resolveAccountingEntityForFiscal'
+    >,
+    private readonly mappings: Pick<AccountMappingService, 'getMappings'>,
+    private readonly seeder: Pick<DefaultChartOfAccountsSeederService, 'seed'>,
+  ) {}
+
+  /** D13: accounting is always high impact. */
+  impact(): 'high' {
+    return 'high';
+  }
+
+  // ── Plan loading ───────────────────────────────────────────────────────────
+
+  /**
+   * The plan of one accounting entity with lines, mappings and the importer
+   * undo marks of the accounts the rules look at. Always org-scoped.
+   */
+  private async loadPlan(
+    db: Db,
+    organization_id: number,
+    store_id: number,
+    accounting_entity_id: number | null,
+  ): Promise<Map<string, PlanAccount>> {
+    const plan = new Map<string, PlanAccount>();
+    if (accounting_entity_id === null) return plan;
+    const accounts = await db.chart_of_accounts.findMany({
+      where: { organization_id, accounting_entity_id },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        account_type: true,
+        nature: true,
+        parent_id: true,
+        is_active: true,
+        accepts_entries: true,
+      },
+    });
+    if (accounts.length === 0) return plan;
+    const codeById = new Map(accounts.map((a) => [a.id, a.code]));
+    const ids = accounts.map((a) => a.id);
+    const org = { organization_id };
+    const withLines = new Set(
+      (
+        await rows<{ id: number }>(
+          db,
+          importScopedSql`SELECT a."id" FROM "chart_of_accounts" a
+            WHERE a."id" = ANY(${ids}::int[]) AND ${tenantSql(org, 'a')}
+              AND EXISTS (SELECT 1 FROM "accounting_entry_lines" l WHERE l."account_id" = a."id")`,
+        )
+      ).map((r) => toId(r.id)),
+    );
+    // The LAST item of each account decides: created and then undone.
+    const lastItems = await rows<{ id: number; action: string; revert_status: string }>(
+      db,
+      importScopedSql`SELECT DISTINCT ON (i."entity_id") i."entity_id" AS id, i."action", i."revert_status"
+        FROM "import_run_items" i
+        WHERE i."entity" = 'chart_of_accounts' AND i."entity_id" = ANY(${ids}::int[])
+          AND ${tenantSql(org, 'i')}
+        ORDER BY i."entity_id", i."id" DESC`,
+    );
+    const undone = new Set(
+      lastItems
+        .filter((r) => r.action === 'created' && r.revert_status === 'reverted')
+        .map((r) => toId(r.id)),
+    );
+    const mapped = new Map<string, string[]>();
+    try {
+      const entries = await this.mappings.getMappings(organization_id, undefined, store_id);
+      for (const m of entries) {
+        for (const code of new Set([m.account_code, m.effective_account_code].filter((c): c is string => !!c))) {
+          mapped.set(code, [...(mapped.get(code) ?? []), mappingConceptLabel(m.mapping_key)]);
+        }
+      }
+    } catch (error) {
+      // Fail closed: without the mapping reader no leaf is turned into a
+      // group account silently; every postable parent is treated as mapped.
+      this.logger.warn(`chart import: mappings unreadable (${(error as Error).message}); treating leaves as mapped`);
+      for (const a of accounts) if (a.accepts_entries) mapped.set(a.code, ['Mapeo de cuentas']);
+    }
+    for (const a of accounts) {
+      plan.set(a.code, {
+        id: a.id,
+        code: a.code,
+        name: a.name,
+        account_type: a.account_type as AccountType,
+        nature: a.nature as Nature,
+        parent_code: a.parent_id ? (codeById.get(a.parent_id) ?? null) : null,
+        is_active: a.is_active,
+        accepts_entries: a.accepts_entries,
+        has_lines: withLines.has(a.id),
+        mapped: mapped.get(a.code) ?? [],
+        undone_by_import: !a.is_active && undone.has(a.id),
+      });
+    }
+    return plan;
+  }
+
+  /** Every non-excluded staging row of the table (context of a subset). */
+  private async tableRows(
+    db: Db,
+    store_id: number,
+    table_id: string,
+  ): Promise<ImportStagingRow[]> {
+    if (!/^\d+$/.test(String(table_id))) return [];
+    const found = await rows<{ id: bigint | number; row_number: number; data: Record<string, unknown>; status: string; row_ref: string }>(
+      db,
+      importScopedSql`SELECT s."id", s."row_number", s."data", s."status", s."row_ref"
+        FROM "import_staging_rows" s
+        WHERE s."table_id" = ${BigInt(table_id)} AND ${tenantSql({ store_id }, 's')}
+          AND s."excluded" = false AND s."status" <> 'excluded'`,
+    );
+    return found.map((r) => ({
+      id: toId(r.id),
+      table_id: String(table_id),
+      row_ref: r.row_ref,
+      row_number: r.row_number,
+      data: r.data ?? {},
+      action: 'create',
+      status: 'valid',
+      issues: [],
+    }));
+  }
+
+  private async evaluate(
+    db: Db,
+    stagingRows: ImportStagingRow[],
+    scope: { table_id: string; decisions: Partial<Record<ImportDecisionKind, string>> },
+    tenant: { organization_id: number; store_id: number; accounting_entity_id: number | null },
+  ): Promise<ChartPlan> {
+    const plan = await this.loadPlan(db, tenant.organization_id, tenant.store_id, tenant.accounting_entity_id);
+    const ids = new Set(stagingRows.map((r) => r.id));
+    const outside = (await this.tableRows(db, tenant.store_id, scope.table_id)).filter((r) => !ids.has(r.id));
+    return planChartImport({
+      table_id: scope.table_id,
+      rows: stagingRows,
+      outside,
+      plan,
+      empty_plan: plan.size === 0,
+      decisions: scope.decisions,
+    });
+  }
+
+  // ── Preview ────────────────────────────────────────────────────────────────
+
+  private async previewPlan(
+    stagingRows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ChartPlan> {
+    const store_id = Number(RequestContextService.getStoreId());
+    const organization_id = Number(RequestContextService.getOrganizationId());
+    const db = this.prisma.withoutScope() as unknown as Db;
+    const accounting_entity_id = await this.fiscalScope.findFiscalAccountingEntityId({
+      organization_id,
+      store_id,
+    });
+    // The preview validates the whole table: the hierarchy spans pages.
+    const ids = new Set(stagingRows.map((r) => r.id));
+    const rest = (await this.tableRows(db, store_id, scope.table_id)).filter((r) => !ids.has(r.id));
+    const all = [...stagingRows, ...rest];
+    const plan = await this.loadPlan(db, organization_id, store_id, accounting_entity_id);
+    return planChartImport({
+      table_id: scope.table_id,
+      rows: all,
+      outside: [],
+      plan,
+      empty_plan: plan.size === 0,
+      decisions: scope.decisions ?? {},
+    });
+  }
+
+  async validateRows(
+    stagingRows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ImportRowValidation[]> {
+    const live = stagingRows.filter((r) => r.status !== 'excluded');
+    const result = await this.previewPlan(live, scope);
+    return live.map((row) => {
+      const outcome = result.rows.get(row.id) ?? {
+        action: 'error' as const,
+        issues: [issue(undefined, 'not_evaluated', 'No se pudo evaluar la fila.')],
+        existing_id: null,
+        data: {},
+      };
+      return {
+        row_id: row.id,
+        status: statusOf(outcome),
+        action: outcome.action,
+        existing_id: outcome.existing_id,
+        data: { ...row.data, ...outcome.data },
+        issues: outcome.issues,
+      };
+    });
+  }
+
+  /** Cards of the table (read-only; the decisions API persists them). */
+  async decisionCards(
+    stagingRows: ImportStagingRow[],
+    scope: ImportValidateScope,
+  ): Promise<ChartDecisionCard[]> {
+    const live = stagingRows.filter((r) => r.status !== 'excluded');
+    return (await this.previewPlan(live, scope)).cards;
+  }
+
+  // ── Seed pre-step (card `puc_seed`) ───────────────────────────────────────
+
+  /**
+   * Committed pre-step of the table (§6.1): with `puc_seed = 'seed'` and an
+   * entity without plan, seeds the Colombian PUC ONLY through
+   * `DefaultChartOfAccountsSeederService.seed()` (its own transaction and its
+   * 2650 clash rule). Idempotent: a plan that already has accounts is never
+   * seeded again. The seed is not undone (the card says so).
+   */
+  async seedChartIfDecided(
+    snapshot: Pick<ImportJobSnapshot, 'organization_id' | 'store_id'>,
+    decisions: Partial<Record<ImportDecisionKind, string>>,
+  ): Promise<{ seeded: boolean; accounts_processed: number }> {
+    if (decisions.puc_seed !== CHART_DECISION_VALUES.puc_seed.seed) {
+      return { seeded: false, accounts_processed: 0 };
+    }
+    const entityId = await this.fiscalScope.findFiscalAccountingEntityId({
+      organization_id: snapshot.organization_id,
+      store_id: snapshot.store_id,
+    });
+    if (entityId !== null) {
+      const count = await (this.prisma.withoutScope() as unknown as Db).chart_of_accounts.count({
+        where: { organization_id: snapshot.organization_id, accounting_entity_id: entityId },
+      });
+      if (count > 0) return { seeded: false, accounts_processed: 0 };
+    }
+    const result = await this.seeder.seed({
+      organization_id: snapshot.organization_id,
+      store_id: snapshot.store_id,
+    });
+    return { seeded: true, accounts_processed: result.accounts_processed };
+  }
+
+  // ── Load ───────────────────────────────────────────────────────────────────
+
+  private async decisionsOf(
+    tx: Db,
+    run_id: number,
+    store_id: number,
+    table_ids: string[],
+  ): Promise<Map<string, Partial<Record<ImportDecisionKind, string>>>> {
+    const found = await rows<{ kind: string; chosen: unknown; table_id: string | null }>(
+      tx,
+      importScopedSql`SELECT d."kind", d."chosen", d."table_id"::text AS table_id
+        FROM "import_decisions" d
+        WHERE d."run_id" = ${run_id} AND ${tenantSql({ store_id }, 'd')}
+          AND d."status" = 'resolved'
+          AND (d."table_id" IS NULL OR d."table_id"::text = ANY(${table_ids}::text[]))`,
+    );
+    const byTable = new Map<string, Partial<Record<ImportDecisionKind, string>>>();
+    for (const tableId of table_ids) {
+      const decided: Partial<Record<ImportDecisionKind, string>> = {};
+      for (const d of found.filter((x) => x.table_id === null)) {
+        const v = chosenValue(d.chosen);
+        if (v !== null) decided[d.kind as ImportDecisionKind] = v;
+      }
+      for (const d of found.filter((x) => x.table_id === tableId)) {
+        const v = chosenValue(d.chosen);
+        if (v !== null) decided[d.kind as ImportDecisionKind] = v;
+      }
+      byTable.set(tableId, decided);
+    }
+    return byTable;
+  }
+
+  /** Advisory lock of the plan of one entity (`puc:<id>`), org-scoped. */
+  private async lockPlan(tx: Db, organization_id: number, accounting_entity_id: number): Promise<void> {
+    await importScopedExecuteRaw(
+      tx,
+      importScopedSql`SELECT pg_advisory_xact_lock(hashtext(${`puc:${accounting_entity_id}`}::text))
+        FROM "accounting_entities"
+        WHERE "id" = ${accounting_entity_id} AND ${tenantSql({ organization_id })}`,
+    );
+  }
+
+  private async setFields(
+    tx: Db,
+    organization_id: number,
+    accounting_entity_id: number,
+    account_id: number,
+    data: Partial<Record<ChartUndoField, string | boolean>>,
+  ): Promise<void> {
+    const res = await tx.chart_of_accounts.updateMany({
+      where: { id: account_id, organization_id, accounting_entity_id },
+      data: { ...data, updated_at: new Date() },
+    });
+    if (res.count !== 1) {
+      throw new Error(`chart_of_accounts ${account_id} is not of organization ${organization_id}`);
+    }
+  }
+
+  private async readFields(
+    tx: Db,
+    organization_id: number,
+    ids: number[],
+    fields: readonly ChartUndoField[],
+  ): Promise<Map<number, Record<string, unknown>>> {
+    if (ids.length === 0) return new Map();
+    const found = await tx.chart_of_accounts.findMany({
+      where: { id: { in: ids }, organization_id },
+      select: { id: true, name: true, is_active: true, accepts_entries: true },
+    });
+    return new Map(
+      found.map((a) => [
+        a.id,
+        Object.fromEntries(fields.map((f) => [f, (a as Record<string, unknown>)[f]])),
+      ]),
+    );
+  }
+
+  /**
+   * Writes the table in `ctx.tx` (one transaction per table, D9). Order:
+   * leaves that become group accounts (and the B-option toggle), the new
+   * accounts through `importAccountsForEntity`, the updates of existing
+   * accounts. A `P2002` becomes {@link ChartCodeConflictError}.
+   */
+  async applyPage(
+    stagingRows: ImportStagingRow[],
+    ctx: ApplyCtx,
+  ): Promise<ChartApplyRowResult[]> {
+    const { tx, snapshot } = ctx;
+    const organization_id = snapshot.organization_id;
+    const store_id = snapshot.store_id;
+    const run = (
+      await rows<{ id: number }>(
+        tx,
+        importScopedSql`SELECT r."id" FROM "import_runs" r
+          WHERE r."public_id" = ${ctx.run_public_id}::uuid AND ${tenantSql({ store_id }, 'r')}`,
+      )
+    )[0];
+    if (!run) throw new Error(`Import run ${ctx.run_public_id} is not of store ${store_id}`);
+    const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({
+      organization_id,
+      store_id,
+      tx,
+    });
+    const accounting_entity_id = entity.id;
+    await this.lockPlan(tx, organization_id, accounting_entity_id);
+
+    const live = stagingRows.filter((r) => r.status !== 'excluded');
+    const tableIds = [...new Set(live.map((r) => String(r.table_id)))];
+    const decisions = await this.decisionsOf(tx, toId(run.id), store_id, tableIds);
+    const results: ChartApplyRowResult[] = [];
+    for (const tableId of tableIds) {
+      const tableRows = live.filter((r) => String(r.table_id) === tableId);
+      const decided = decisions.get(tableId) ?? {};
+      const plan = await this.evaluate(tx, tableRows, { table_id: tableId, decisions: decided }, {
+        organization_id,
+        store_id,
+        accounting_entity_id,
+      });
+      if (plan.rows.size > 0 && plan.cards.some((c) => c.kind === 'puc_seed') && decided.puc_seed === CHART_DECISION_VALUES.puc_seed.seed) {
+        // The seed was chosen but the pre-step did not run: never load a
+        // custom plan over an empty one by accident.
+        throw new Error('chart_of_accounts: puc_seed was chosen but the seed pre-step did not run');
+      }
+      results.push(...(await this.writeTable(tx, tableRows, plan, organization_id, accounting_entity_id)));
+    }
+    return results;
+  }
+
+  private async writeTable(
+    tx: Db,
+    tableRows: ImportStagingRow[],
+    plan: ChartPlan,
+    organization_id: number,
+    accounting_entity_id: number,
+  ): Promise<ChartApplyRowResult[]> {
+    const sideItems = new Map<number, ChartSideItem[]>();
+    const addSide = (rowId: number, item: ChartSideItem) =>
+      sideItems.set(rowId, [...(sideItems.get(rowId) ?? []), item]);
+
+    // 1. Leaves that become group accounts (reversible `updated` items) and
+    //    option B (kept postable): the planner never creates under a postable
+    //    parent, so B lowers the flag only for the write and restores it.
+    const toggled = [...plan.flips.map((f) => f.account_id), ...plan.keep_postable.map((k) => k.account_id)];
+    const flipBefore = await this.readFields(tx, organization_id, toggled, ['accepts_entries']);
+    for (const id of toggled) {
+      await this.setFields(tx, organization_id, accounting_entity_id, id, { accepts_entries: false });
+    }
+
+    // 2. New accounts, parents before children, in this transaction.
+    const created = new Map<string, number>();
+    if (plan.creates.length > 0) {
+      const input: ImportAccountForEntityRow[] = plan.creates.map((a) => ({
+        code: a.code,
+        name: a.name,
+        account_type: a.account_type,
+        nature: a.nature,
+        parent_code: a.parent_code,
+      }));
+      try {
+        const res = await this.accounts.importAccountsForEntity(accounting_entity_id, input, { tx });
+        for (const c of res.created_accounts) created.set(c.code, c.id);
+        if (res.created_accounts.length !== plan.creates.length) {
+          // Another writer created one of the codes inside the lock window
+          // (it does not take the lock): the plan is stale.
+          const missing = plan.creates.find((a) => !created.has(a.code));
+          throw new ChartCodeConflictError(missing?.code ?? null);
+        }
+      } catch (error) {
+        if (error instanceof ChartCodeConflictError) throw error;
+        if (isP2002(error)) {
+          throw new ChartCodeConflictError(this.conflictCode(error, plan), error);
+        }
+        throw error;
+      }
+    }
+    for (const k of plan.keep_postable) {
+      await this.setFields(tx, organization_id, accounting_entity_id, k.account_id, { accepts_entries: true });
+    }
+    for (const f of plan.flips) {
+      const before = flipBefore.get(f.account_id) ?? { accepts_entries: true };
+      const after = { accepts_entries: false };
+      // Attached to the first created row whose account hangs from the leaf.
+      const reactivated = new Set(plan.updates.filter((u) => u.set.is_active === true).map((u) => u.row_id));
+      const owner =
+        tableRows
+          .filter((r) => r.status !== 'excluded')
+          .sort((a, b) => a.row_number - b.row_number)
+          .find((r) => {
+            const outcome = plan.rows.get(r.id);
+            const code = String(outcome?.data.code ?? '');
+            if (code === f.code || !code.startsWith(f.code)) return false;
+            return (outcome?.action === 'create' && created.has(code)) || reactivated.has(r.id);
+          })?.id ?? f.row_id;
+      addSide(owner, {
+        action: 'updated',
+        entity_id: f.account_id,
+        code: f.code,
+        before,
+        after,
+        after_hash: computeImportAfterHash(after, ['accepts_entries']),
+      });
+    }
+    const attached = new Set<string>();
+    for (const [rowId, codes] of plan.intermediates_by_row) {
+      const outcome = plan.rows.get(rowId);
+      if (!outcome || outcome.action !== 'create' || !created.has(String(outcome.data.code))) continue;
+      for (const code of codes) {
+        const id = created.get(code);
+        // Each intermediate goes once, with the first created row needing it.
+        if (id !== undefined && !attached.has(code)) {
+          attached.add(code);
+          addSide(rowId, { action: 'created', entity_id: id, code });
+        }
+      }
+    }
+
+    // 3. Existing accounts: name and is_active only.
+    const updated = new Map<number, { before: Record<string, unknown>; after: Record<string, unknown>; hash: string; id: number }>();
+    for (const u of plan.updates) {
+      const fields = Object.keys(u.set) as ChartUndoField[];
+      const before = (await this.readFields(tx, organization_id, [u.account_id], fields)).get(u.account_id) ?? {};
+      await this.setFields(tx, organization_id, accounting_entity_id, u.account_id, u.set);
+      const after = (await this.readFields(tx, organization_id, [u.account_id], fields)).get(u.account_id) ?? {};
+      updated.set(u.row_id, { before, after, hash: computeImportAfterHash(after, fields), id: u.account_id });
+    }
+
+    // 4. One result per row.
+    return tableRows
+      .filter((r) => r.status !== 'excluded')
+      .map((row): ChartApplyRowResult => {
+        const outcome = plan.rows.get(row.id);
+        const side = sideItems.get(row.id);
+        const base = { row_id: BigInt(row.id), ...(side ? { side_items: side } : {}) };
+        if (!outcome) {
+          return { ...base, status: 'error', error: { code: 'IMPORT_ROW_INVALID', message: 'No se pudo evaluar la fila.' } };
+        }
+        const pending = outcome.issues.find((i) => i.code === 'decision_required');
+        if (outcome.action === 'error' || pending) {
+          const first = pending ?? outcome.issues.find((i) => i.severity === 'error');
+          return {
+            ...base,
+            status: 'error',
+            error: { code: 'IMPORT_ROW_INVALID', field: first?.field, message: first?.message ?? 'Fila con error.' },
+          };
+        }
+        if (outcome.action === 'create') {
+          const id = created.get(String(outcome.data.code));
+          return id === undefined
+            ? { ...base, status: 'skipped' }
+            : { ...base, status: 'created', entity_id: id };
+        }
+        if (outcome.action === 'update') {
+          const u = updated.get(row.id);
+          return u
+            ? { ...base, status: 'updated', entity_id: u.id, before: u.before, after: u.after, after_hash: u.hash }
+            : { ...base, status: 'skipped' };
+        }
+        return { ...base, status: 'skipped' };
+      });
+  }
+
+  /** Code named by a `P2002`, when Prisma reports it; else the first create. */
+  private conflictCode(error: Prisma.PrismaClientKnownRequestError, plan: ChartPlan): string | null {
+    const meta = JSON.stringify(error.meta ?? {});
+    const hit = plan.creates.find((a) => meta.includes(`"${a.code}"`));
+    return hit?.code ?? plan.creates[0]?.code ?? null;
+  }
+
+  async snapshotBefore(
+    ids: number[],
+    fields: string[],
+    ctx: ApplyCtx,
+  ): Promise<Record<number, object>> {
+    const allowed = fields.filter((f): f is ChartUndoField => (CHART_UNDO_FIELDS as readonly string[]).includes(f));
+    const found = await this.readFields(ctx.tx, ctx.snapshot.organization_id, ids, allowed);
+    return Object.fromEntries(found);
+  }
+
+  async captureAfter(
+    ids: number[],
+    fields: string[],
+    ctx: ApplyCtx,
+  ): Promise<Record<number, object>> {
+    return this.snapshotBefore(ids, fields, ctx);
+  }
+
+  // ── Undo (§9.4, D2, S12) ───────────────────────────────────────────────────
+
+  /**
+   * Lines on a created account that keep it alive: any line except those of
+   * an entry of this run whose effect was already compensated (and of its
+   * compensating entry) — «un asiento vivo del mismo run que la use» blocks.
+   */
+  private async linesOn(
+    tx: Db,
+    probe: PosteriorActivityProbe,
+    ids: number[],
+  ): Promise<Map<number, number>> {
+    if (ids.length === 0) return new Map();
+    const found = await rows<{ account_id: number; entry_id: number }>(
+      tx,
+      importScopedSql`SELECT DISTINCT ON (l."account_id") l."account_id", l."entry_id"
+        FROM "accounting_entry_lines" l
+        JOIN "chart_of_accounts" a ON a."id" = l."account_id"
+        WHERE l."account_id" = ANY(${ids}::int[]) AND ${tenantSql({ organization_id: probe.run.organization_id }, 'a')}
+          AND NOT EXISTS (
+            SELECT 1 FROM "import_run_effects" f
+            WHERE f."run_id" = ${probe.run.run_id} AND f."store_id" = ${probe.run.store_id}
+              AND f."kind" = 'accounting_entry' AND f."compensated_by_ref_id" IS NOT NULL
+              AND (f."ref_id" = l."entry_id" OR f."compensated_by_ref_id" = l."entry_id"))
+        ORDER BY l."account_id", l."entry_id"`,
+    );
+    return new Map(found.map((r) => [toId(r.account_id), toId(r.entry_id)]));
+  }
+
+  /** Probe of later activity: never writes, never throws (§9.3). */
+  async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
+    try {
+      const probe = await PosteriorActivityProbe.open(items, ctx);
+      if (!probe) return items.map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
+      const probed = probe.probed(items).filter((item) => item.entity === this.key);
+      const created = probed.filter((i) => i.action === 'created' && i.entity_id !== null);
+      const updated = probed.filter((i) => i.action === 'updated');
+      const lines = await this.linesOn(ctx.tx, probe, created.map((i) => i.entity_id as number));
+      const lineBlocks: LaterActivity[] = created
+        .filter((i) => lines.has(i.entity_id as number))
+        .map((i) => ({
+          item_id: i.id,
+          reason: 'used_downstream' as const,
+          ref: { ref_table: 'accounting_entries', ref_id: lines.get(i.entity_id as number) as number },
+        }));
+      const foreign: LaterActivity[] = probe
+        .probed(items)
+        .filter((item) => item.entity !== this.key)
+        .map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
+      return mergeLaterActivity(
+        probe.outOfRun(items),
+        foreign,
+        probe.windowExpired(items),
+        await probe.notFound(probed, PLAN_TABLE),
+        lineBlocks,
+        await probe.createdDependents(created, CREATED_DEPENDENTS),
+        await probe.changedAfterImport(updated, PLAN_TABLE),
+      );
+    } catch (error) {
+      // Never throws (contract): every item stays held, `revert` re-checks.
+      this.logger.warn(`chart import undo ${ctx.revert_public_id}: probe failed: ${(error as Error).message}`);
+      return items.map((item) => ({ item_id: item.id, reason: 'not_found' as const }));
+    }
+  }
+
+  private blocked(item: ImportRunItem, reason: RevertBlockReason, ref?: LaterActivity['ref']): RevertOutcome {
+    return {
+      item_id: item.id,
+      status: 'blocked',
+      reason,
+      message_key:
+        reason === 'used_downstream' ? CHART_REVERT_MESSAGE_KEYS.used_downstream : `imports.revert.blocked.${reason}`,
+      ...(ref ? { ref } : {}),
+    };
+  }
+
+  /**
+   * Undoes the items inside `ctx.tx` (D2, §9.4): `created` → `is_active =
+   * false`; `updated` → restores `before` (name, is_active, accepts_entries)
+   * while the record still hashes to `after_hash`. Blocks are decided first,
+   * in the same transaction, without writing. Children go before parents: a
+   * created child that stays alive keeps its created parent and the leaf it
+   * turned into a group account.
+   */
+  async revert(
+    items: ImportRunItem[],
+    _effects: ImportRunEffect[],
+    ctx: RevertCtx,
+  ): Promise<RevertOutcome[]> {
+    const blocks = new Map<number, LaterActivity>();
+    for (const b of await this.laterActivity(items, ctx)) if (!blocks.has(b.item_id)) blocks.set(b.item_id, b);
+    const outcomes = new Map<number, RevertOutcome>();
+    const pending: ImportRunItem[] = [];
+    for (const item of items) {
+      if (item.revert_status === 'reverted') {
+        outcomes.set(item.id, { item_id: item.id, status: 'reverted', reason: 'already_reverted' });
+      } else if (item.revert_status === 'not_applicable') {
+        outcomes.set(item.id, { item_id: item.id, status: 'not_applicable' });
+      } else pending.push(item);
+    }
+    const first = pending[0];
+    const organization_id = first
+      ? toId(
+          (
+            await rows<{ organization_id: number }>(
+              ctx.tx,
+              importScopedSql`SELECT r."organization_id" FROM "import_runs" r
+                WHERE r."id" = ${first.run_id} AND ${tenantSql({ store_id: first.store_id }, 'r')}`,
+            )
+          )[0]?.organization_id ?? 0,
+        )
+      : 0;
+    const ids = [...new Set(pending.map((i) => i.entity_id).filter((id): id is number => id !== null))];
+    const accounts =
+      organization_id > 0 && ids.length > 0
+        ? await ctx.tx.chart_of_accounts.findMany({
+            where: { id: { in: ids }, organization_id },
+            select: { id: true, code: true, accounting_entity_id: true },
+          })
+        : [];
+    const codeOf = new Map(accounts.map((a) => [a.id, a.code]));
+    const entityOf = new Map(accounts.map((a) => [a.id, a.accounting_entity_id]));
+    const sorted = [...pending].sort((a, b) => {
+      const ra = a.action === 'created' ? 0 : 1;
+      const rb = b.action === 'created' ? 0 : 1;
+      const la = codeOf.get(a.entity_id ?? -1)?.length ?? 0;
+      const lb = codeOf.get(b.entity_id ?? -1)?.length ?? 0;
+      return ra - rb || lb - la;
+    });
+    const aliveCodes: string[] = [];
+    for (const item of sorted) {
+      const code = item.entity_id !== null ? codeOf.get(item.entity_id) : undefined;
+      const block = blocks.get(item.id);
+      if (block) {
+        outcomes.set(item.id, this.blocked(item, block.reason, block.ref));
+        if (code && item.action === 'created') aliveCodes.push(code);
+        continue;
+      }
+      if (!code || item.entity_id === null || item.entity !== this.key) {
+        outcomes.set(item.id, this.blocked(item, 'not_found'));
+        continue;
+      }
+      // A child of this account that stays alive keeps it (§9.5 drag).
+      const aliveChild = aliveCodes.find((c) => c !== code && c.startsWith(code));
+      if (aliveChild) {
+        outcomes.set(item.id, this.blocked(item, 'used_downstream', { ref_table: 'chart_of_accounts', ref_id: item.entity_id }));
+        if (item.action === 'created') aliveCodes.push(code);
+        continue;
+      }
+      const entityId = entityOf.get(item.entity_id) ?? null;
+      if (item.action === 'created') {
+        const res = await ctx.tx.chart_of_accounts.updateMany({
+          where: { id: item.entity_id, organization_id, accounting_entity_id: entityId },
+          data: { is_active: false, updated_at: ctx.now },
+        });
+        outcomes.set(item.id, res.count === 1 ? { item_id: item.id, status: 'reverted' } : this.blocked(item, 'not_found'));
+        continue;
+      }
+      if (item.action !== 'updated' || !item.before) {
+        outcomes.set(item.id, this.blocked(item, item.before ? 'not_found' : 'window_expired'));
+        continue;
+      }
+      const restore: Partial<Record<ChartUndoField, string | boolean>> = {};
+      for (const f of CHART_UNDO_FIELDS) {
+        if (f in item.before) restore[f] = item.before[f] as string | boolean;
+      }
+      if (Object.keys(restore).length === 0) {
+        outcomes.set(item.id, this.blocked(item, 'changed_after_import'));
+        continue;
+      }
+      const res = await ctx.tx.chart_of_accounts.updateMany({
+        where: { id: item.entity_id, organization_id, accounting_entity_id: entityId },
+        data: { ...restore, updated_at: ctx.now },
+      });
+      outcomes.set(item.id, res.count === 1 ? { item_id: item.id, status: 'reverted' } : this.blocked(item, 'not_found'));
+    }
+    return items.map((item) => outcomes.get(item.id) as RevertOutcome);
+  }
+}
+
+// ─── Registrar ──────────────────────────────────────────────────────────────
+
+/**
+ * Registers the PUC target (u3-09). There is no legacy handler to wrap: the
+ * adapter calls `ChartOfAccountsService.importAccountsForEntity` directly.
+ *
+ * Provider of `ImportsModule` (§16.3: the parent adds the line when it
+ * integrates the unit, imports the modules that export
+ * `ChartOfAccountsService`, `AccountMappingService`, `FiscalScopeService` and
+ * `DefaultChartOfAccountsSeederService`, and runs `prisma-singleton:audit`).
+ */
+@Injectable()
+export class ChartOfAccountsImportTargetsRegistrar implements OnModuleInit {
+  constructor(
+    private readonly registry: ImportTargetRegistry,
+    private readonly prisma: StorePrismaService,
+    private readonly chartOfAccounts: ChartOfAccountsService,
+    private readonly fiscalScope: FiscalScopeService,
+    private readonly accountMappings: AccountMappingService,
+    private readonly seeder: DefaultChartOfAccountsSeederService,
+  ) {}
+
+  onModuleInit(): void {
+    this.registry.register(
+      new ChartOfAccountsImportTarget(
+        this.prisma,
+        this.chartOfAccounts,
+        this.fiscalScope,
+        this.accountMappings,
+        this.seeder,
+      ),
+    );
+  }
+}

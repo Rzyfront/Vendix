@@ -1,0 +1,788 @@
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessRun,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../../test/imports/two-store.harness';
+import { ChartOfAccountsService } from '../../../accounting/chart-of-accounts/chart-of-accounts.service';
+import {
+  IMPORT_TARGET_PERMISSIONS,
+  importHandlerPermissionProblems,
+  type ImportRunItem,
+  type ImportStagingRow,
+} from '../../contracts/imports-contract';
+import type { ApplyCtx, RevertCtx } from '../../contracts/import-target-handler.types';
+import { ImportTargetRegistry } from '../../registry/import-target-registry';
+import {
+  CHART_DECISION_VALUES,
+  ChartCodeConflictError,
+  ChartOfAccountsImportTarget,
+  normalizeChartCode,
+  planChartImport,
+  withChartCodeConflictRetry,
+  type ChartApplyRowResult,
+} from './chart-of-accounts.import-target';
+
+/**
+ * u3-09 · plan de cuentas (PUC) con jerarquía, normalización y siembra
+ * opcional (odd/tasks/importador-universal.md §6.2, §9.4; D9, R4, R8, D2).
+ *
+ * Como contador de una tienda que migra desde otro sistema (Contabilidad →
+ * «Importar»), quiero subir mi plan de cuentas para que Vendix use mis códigos
+ * y nombres sin crearlos uno a uno, y poder deshacer la carga durante 7 días.
+ *
+ * Pasos en pantalla (cuando exista la UI de O5): Importar → subir el Excel del
+ * PUC → revisar las tarjetas («Se crearán 3 cuentas intermedias…», «110505 está
+ * en Mapeo de cuentas…») → Cargar → Historial → «Deshacer». Lo que se ve: los
+ * códigos `1.105.05` y `1105-05` quedan como `110505`; una correctora nueva
+ * bajo 1592 resta del activo (crédito); al deshacer, las cuentas creadas quedan
+ * inactivas, la renombrada recupera su nombre y la que ya tiene movimientos
+ * queda «Ya tiene movimientos».
+ *
+ * The pure block runs the planner (the same function `validateRows` and
+ * `applyPage` use). The Postgres block runs the REAL writer
+ * (`ChartOfAccountsService.importAccountsForEntity`) and the REAL probe inside
+ * the two-store harness transaction (always rolled back); it only stubs the
+ * fiscal scope resolver (the entity is inserted by the spec), the mapping
+ * reader (`getMappings`) and the seeder.
+ */
+
+type Acc = Parameters<typeof planChartImport>[0]['plan'] extends Map<string, infer A> ? A : never;
+
+const acc = (code: string, extra: Partial<Acc> = {}): Acc => ({
+  id: Number(code),
+  code,
+  name: `Cuenta ${code}`,
+  parent_code: code.length <= 1 ? null : code.length === 2 ? code.slice(0, 1) : code.slice(0, code.length - 2),
+  account_type: 'asset',
+  nature: 'debit',
+  is_active: true,
+  accepts_entries: code.length >= 6,
+  has_lines: false,
+  mapped: [],
+  undone_by_import: false,
+  ...extra,
+});
+
+let nextRow = 1;
+const row = (data: Record<string, unknown>, extra: Partial<ImportStagingRow> = {}): ImportStagingRow => {
+  const n = nextRow++;
+  return {
+    id: n,
+    table_id: '10',
+    row_ref: `1:s1:${n + 1}`,
+    row_number: n + 1,
+    data,
+    action: 'create',
+    status: 'valid',
+    issues: [],
+    ...extra,
+  };
+};
+
+const planOf = (accounts: Acc[]) => new Map(accounts.map((a) => [a.code, a]));
+
+function plan(
+  rows: ImportStagingRow[],
+  accounts: Acc[],
+  decisions: Record<string, string> = {},
+) {
+  return planChartImport({
+    table_id: '10',
+    rows,
+    outside: [],
+    plan: planOf(accounts),
+    empty_plan: accounts.length === 0,
+    decisions,
+  });
+}
+
+const BASE = [
+  acc('1'),
+  acc('11'),
+  acc('1105'),
+  acc('110505', { name: 'Caja general' }),
+  acc('13'),
+  acc('1399', { nature: 'credit', name: 'Provisiones (CR)' }),
+  acc('15'),
+  acc('1592', { nature: 'credit', name: 'Depreciación acumulada (CR)' }),
+];
+
+// ─── Pure contract and planner (always run) ─────────────────────────────────
+
+describe('ChartOfAccountsImportTarget · contrato', () => {
+  const target = new ChartOfAccountsImportTarget({} as never, {} as never, {} as never, {} as never, {} as never);
+
+  it('declara los permisos de §5.5, tabla, deshacer exacto, alto impacto y el registro lo acepta', () => {
+    expect(importHandlerPermissionProblems(target)).toEqual([]);
+    expect(target.requiredPermission).toBe(IMPORT_TARGET_PERMISSIONS.chart_of_accounts.load);
+    expect(target.revertPermission).toEqual(IMPORT_TARGET_PERMISSIONS.chart_of_accounts.revert);
+    expect(target.movements).toEqual(['chart_upsert']);
+    expect(target.atomicity).toBe('table');
+    expect(target.undo).toBe('exact');
+    expect(target.impact()).toBe('high');
+    const registry = new ImportTargetRegistry();
+    registry.register(target);
+    expect(registry.get('chart_of_accounts')).toBe(target);
+  });
+
+  it('normaliza el código a solo dígitos: 1.105.05 y 1105-05 → 110505', () => {
+    expect(normalizeChartCode('1.105.05')).toBe('110505');
+    expect(normalizeChartCode('1105-05')).toBe('110505');
+    expect(normalizeChartCode(' 1105 05 ')).toBe('110505');
+    expect(normalizeChartCode(110505)).toBe('110505');
+    expect(normalizeChartCode('11A5')).toBeNull();
+    expect(normalizeChartCode('')).toBeNull();
+    expect(normalizeChartCode('1'.repeat(21))).toBeNull();
+  });
+});
+
+describe('planChartImport · jerarquía, tipo y naturaleza (§6.2)', () => {
+  it('faltan intermedias → tarjeta «Se crearán 3 cuentas intermedias» y la fila espera la decisión', () => {
+    const r = row({ code: '1.105.05.01', name: 'Caja menor' });
+    const out = plan([r], [acc('1')]);
+    const card = out.cards.find((c) => c.kind === 'puc_intermediate');
+    expect(card?.message).toBe('Se crearán 3 cuentas intermedias: 11 Disponible, 1105 Caja, 110505 Caja General');
+    expect(card).toMatchObject({ impact: 'high', suggested: null });
+    expect(out.rows.get(r.id)).toMatchObject({
+      action: 'create',
+      data: expect.objectContaining({ code: '11050501', parent_code: '110505' }),
+      issues: [expect.objectContaining({ code: 'decision_required', severity: 'warning' })],
+    });
+    expect(out.creates).toEqual([]);
+
+    const created = plan([r], [acc('1')], { puc_intermediate: CHART_DECISION_VALUES.puc_intermediate.create });
+    expect(created.creates.map((a) => [a.code, a.parent_code])).toEqual([
+      ['11', '1'],
+      ['1105', '11'],
+      ['110505', '1105'],
+      ['11050501', '110505'],
+    ]);
+    const omitted = plan([r], [acc('1')], { puc_intermediate: CHART_DECISION_VALUES.puc_intermediate.omit });
+    expect(omitted.creates).toEqual([]);
+    expect(omitted.rows.get(r.id)?.action).toBe('skip');
+  });
+
+  it('159240 nueva bajo 1592 sin naturaleza → asset/credit; 139910 bajo 1399 → asset/credit', () => {
+    const a = row({ code: '159240', name: 'Muebles y enseres' });
+    const b = row({ code: '139910', name: 'Deudores varios' });
+    const out = plan([a, b], BASE);
+    const created = new Map(out.creates.map((c) => [c.code, c]));
+    expect(created.get('159240')).toMatchObject({ account_type: 'asset', nature: 'credit', parent_code: '1592' });
+    expect(created.get('139910')).toMatchObject({ account_type: 'asset', nature: 'credit', parent_code: '1399' });
+    expect(out.rows.get(a.id)?.issues).toEqual([]);
+  });
+
+  it('naturaleza del archivo contraria al padre → aviso y se usa la del padre', () => {
+    const r = row({ code: '159240', name: 'Muebles', nature: 'Débito' });
+    const out = plan([r], BASE);
+    expect(out.creates.find((c) => c.code === '159240')?.nature).toBe('credit');
+    expect(out.rows.get(r.id)?.issues).toEqual([
+      expect.objectContaining({
+        code: 'nature_overridden',
+        severity: 'warning',
+        message: '159240 viene como débito y su padre 1592 es crédito: se usa crédito.',
+      }),
+    ]);
+  });
+
+  it('la plantilla gana sobre el padre: 159205 (en el PUC) queda asset/credit aunque el archivo diga débito', () => {
+    const r = row({ code: '159205', name: 'Construcciones', nature: 'D' });
+    const out = plan([r], BASE.map((x) => (x.code === '1592' ? { ...x, nature: 'debit' as const } : x)));
+    expect(out.creates.find((c) => c.code === '159205')?.nature).toBe('credit');
+    expect(out.rows.get(r.id)?.issues[0]?.message).toBe('159205 viene como débito y en el PUC es crédito: se usa crédito.');
+  });
+
+  it('clases 8 y 9 se excluyen con aviso', () => {
+    const r = row({ code: '8105', name: 'Bienes en poder de terceros' });
+    expect(plan([r], BASE).rows.get(r.id)).toMatchObject({
+      action: 'skip',
+      issues: [expect.objectContaining({ code: 'memorandum_excluded', severity: 'warning' })],
+    });
+  });
+
+  it('cambiar la naturaleza de una cuenta con movimientos → error de fila explicado', () => {
+    const r = row({ code: '110505', name: 'Caja general', nature: 'crédito' });
+    const out = plan([r], BASE.map((x) => (x.code === '110505' ? { ...x, has_lines: true } : x)));
+    expect(out.rows.get(r.id)).toMatchObject({
+      action: 'error',
+      issues: [
+        expect.objectContaining({
+          field: 'nature',
+          code: 'account_has_entries',
+          message: 'La cuenta 110505 tiene movimientos: no se puede cambiar su naturaleza (débito → crédito).',
+        }),
+      ],
+    });
+  });
+
+  it('sin movimientos, la misma diferencia abre puc_existing_conflict; «mantener» solo renombra', () => {
+    const r = row({ code: '110505', name: 'Caja principal', nature: 'crédito' });
+    const open = plan([r], BASE);
+    expect(open.cards.map((c) => c.kind)).toEqual(['puc_existing_conflict']);
+    expect(open.updates).toEqual([]);
+    const kept = plan([r], BASE, { puc_existing_conflict: CHART_DECISION_VALUES.puc_existing_conflict.keep_existing });
+    expect(kept.updates).toEqual([expect.objectContaining({ code: '110505', set: { name: 'Caja principal' } })]);
+  });
+
+  it('auxiliar bajo una hoja sin líneas ni mapeo → el padre deja de aceptar movimientos (sin tarjeta)', () => {
+    const r = row({ code: '11050501', name: 'Caja menor' });
+    const out = plan([r], BASE);
+    expect(out.cards).toEqual([]);
+    expect(out.flips).toEqual([{ account_id: 110505, code: '110505', row_id: r.id }]);
+    expect(out.rows.get(r.id)?.issues).toEqual([
+      expect.objectContaining({ code: 'parent_becomes_group', severity: 'warning' }),
+    ]);
+  });
+
+  it('hoja con líneas → puc_leaf_with_entries; hoja mapeada → puc_leaf_mapped con confirmación escrita', () => {
+    const r = row({ code: '11050501', name: 'Caja menor' });
+    const withLines = plan([r], BASE.map((x) => (x.code === '110505' ? { ...x, has_lines: true } : x)));
+    expect(withLines.cards.map((c) => [c.kind, c.message])).toEqual([
+      ['puc_leaf_with_entries', '110505 ya tiene movimientos y el archivo le crea auxiliares'],
+    ]);
+    expect(withLines.flips).toEqual([]);
+    const mapped = plan([r], BASE.map((x) => (x.code === '110505' ? { ...x, mapped: ['Caja general'] } : x)));
+    const card = mapped.cards[0];
+    expect(card.kind).toBe('puc_leaf_mapped');
+    expect(card.message).toContain('110505 está en Mapeo de cuentas (Caja general) y el archivo le crea auxiliares');
+    expect(card.requires_typed_confirmation).toBe(true);
+    expect(card.options.map((o) => o.value)).toEqual(['omit', 'create']);
+  });
+
+  it('una cuenta desactivada por un deshacer vuelve como update; desactivada por una persona abre reactivate_inactive', () => {
+    const r = row({ code: '110505', name: 'Caja general' });
+    const byUndo = plan([r], BASE.map((x) => (x.code === '110505' ? { ...x, is_active: false, undone_by_import: true } : x)));
+    expect(byUndo.cards).toEqual([]);
+    expect(byUndo.updates).toEqual([expect.objectContaining({ set: { is_active: true } })]);
+    expect(byUndo.rows.get(r.id)?.issues[0]).toMatchObject({ code: 'reactivate', message: 'Se reactivará.' });
+
+    const byPerson = plan([r], BASE.map((x) => (x.code === '110505' ? { ...x, is_active: false } : x)));
+    expect(byPerson.cards.map((c) => [c.kind, c.message, c.options.map((o) => o.label)])).toEqual([
+      ['reactivate_inactive', 'La cuenta 110505 está inactiva', ['Reactivarlas', 'Omitirlas']],
+    ]);
+    expect(byPerson.updates).toEqual([]);
+  });
+
+  it('desactivar por archivo una cuenta con movimientos o mapeo → error de fila', () => {
+    const r = row({ code: '110505', name: 'Caja general', is_active: 'No' });
+    const out = plan([r], BASE.map((x) => (x.code === '110505' ? { ...x, mapped: ['Caja general'] } : x)));
+    expect(out.rows.get(r.id)?.issues[0]).toMatchObject({
+      code: 'cannot_deactivate',
+      message: '110505 tiene saldo o está en Mapeo de cuentas: no se puede desactivar.',
+    });
+  });
+
+  it('marcar «movimiento» en una cuenta con hijas → error de fila; código repetido → error', () => {
+    const a = row({ code: '1105', name: 'Caja', accepts_entries: 'Sí' });
+    const b = row({ code: '1105-05', name: 'Caja general' });
+    const c = row({ code: '110505', name: 'Otra' });
+    const out = plan([a, b, c], BASE);
+    expect(out.rows.get(a.id)?.issues[0]?.code).toBe('group_account');
+    expect(out.rows.get(c.id)?.issues[0]?.code).toBe('duplicate');
+  });
+
+  it('plan vacío → puc_seed; «No cargar» omite las filas; «Sembrar» usa la plantilla en la vista previa', () => {
+    const r = row({ code: '11050501', name: 'Caja menor' });
+    const open = plan([r], []);
+    expect(open.cards.map((c) => c.kind)).toEqual(['puc_seed']);
+    expect(open.cards[0].options.map((o) => o.label)).toEqual(['Sembrar y seguir', 'No cargar las tablas contables']);
+    expect(open.cards[0].options[0].description).toContain('La siembra no se deshace');
+    expect(plan([r], [], { puc_seed: 'exclude' }).rows.get(r.id)?.action).toBe('skip');
+    const seeded = plan([r], [], { puc_seed: 'seed' });
+    expect(seeded.rows.get(r.id)?.data).toMatchObject({ parent_code: '110505' });
+  });
+});
+
+describe('ChartOfAccountsImportTarget · P2002 → IMPORT_TABLE_CODE_CONFLICT y un reintento', () => {
+  const p2002 = () =>
+    new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
+      code: 'P2002',
+      clientVersion: 'test',
+      meta: { target: 'chart_of_accounts_entity_code_uidx' },
+    });
+
+  it('un P2002 del writer se convierte en ChartCodeConflictError con la cuenta', async () => {
+    const accounts = { importAccountsForEntity: jest.fn().mockRejectedValue(p2002()) };
+    const target = new ChartOfAccountsImportTarget({} as never, accounts as never, {} as never, {} as never, {} as never);
+    const r = row({ code: '159240', name: 'Muebles' });
+    const p = plan([r], BASE);
+    const tx = {
+      chart_of_accounts: { findMany: jest.fn().mockResolvedValue([]), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const err = await (target as any).writeTable(tx, [r], p, 1, 25).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ChartCodeConflictError);
+    expect(err.code).toBe('IMPORT_TABLE_CODE_CONFLICT');
+    expect(err.account_code).toBe('159240');
+    expect(err.message).toBe('Otra operación creó la cuenta 159240 a la vez; vuelve a intentar');
+  });
+
+  it('withChartCodeConflictRetry reintenta una vez; un segundo conflicto falla con el mensaje', async () => {
+    const once = jest.fn().mockRejectedValueOnce(new ChartCodeConflictError('110505')).mockResolvedValueOnce('ok');
+    await expect(withChartCodeConflictRetry(once)).resolves.toBe('ok');
+    expect(once.mock.calls.map((c) => c[0])).toEqual([1, 2]);
+
+    const twice = jest.fn().mockRejectedValue(new ChartCodeConflictError('110505'));
+    await expect(withChartCodeConflictRetry(twice)).rejects.toThrow(
+      'Otra operación creó la cuenta 110505 a la vez; vuelve a intentar',
+    );
+    expect(twice).toHaveBeenCalledTimes(2);
+
+    const other = jest.fn().mockRejectedValue(new Error('boom'));
+    await expect(withChartCodeConflictRetry(other)).rejects.toThrow('boom');
+    expect(other).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ChartOfAccountsImportTarget · siembra opcional solo con el seeder', () => {
+  const build = (count: number, entity: number | null = 25) => {
+    const seeder = { seed: jest.fn().mockResolvedValue({ accounts_processed: 412 }) };
+    const prisma = { withoutScope: () => ({ chart_of_accounts: { count: jest.fn().mockResolvedValue(count) } }) };
+    const fiscal = { findFiscalAccountingEntityId: jest.fn().mockResolvedValue(entity) };
+    const target = new ChartOfAccountsImportTarget(prisma as never, {} as never, fiscal as never, {} as never, seeder as never);
+    return { target, seeder };
+  };
+  const snap = { organization_id: 1, store_id: 70 };
+
+  it('«Sembrar y seguir» con plan vacío → DefaultChartOfAccountsSeederService.seed', async () => {
+    const { target, seeder } = build(0);
+    await expect(target.seedChartIfDecided(snap, { puc_seed: 'seed' })).resolves.toEqual({ seeded: true, accounts_processed: 412 });
+    expect(seeder.seed).toHaveBeenCalledWith({ organization_id: 1, store_id: 70 });
+  });
+
+  it('sin decisión, «No cargar» o con plan existente no siembra', async () => {
+    for (const [count, decisions] of [[0, {}], [0, { puc_seed: 'exclude' }], [5, { puc_seed: 'seed' }]] as const) {
+      const { target, seeder } = build(count);
+      await expect(target.seedChartIfDecided(snap, decisions)).resolves.toEqual({ seeded: false, accounts_processed: 0 });
+      expect(seeder.seed).not.toHaveBeenCalled();
+    }
+  });
+});
+
+// ─── Postgres: real writer, real probe ──────────────────────────────────────
+
+interface World {
+  h: TwoStoreHarness;
+  store: HarnessStore;
+  entity: number;
+  ids: Map<string, number>;
+  target: ChartOfAccountsImportTarget;
+  getMappings: jest.Mock;
+}
+
+async function world(h: TwoStoreHarness, mapped: Record<string, string> = {}): Promise<World> {
+  const store = h.a;
+  const entity = (await h.insert('accounting_entities', {
+    organization_id: store.organization_id,
+    store_id: store.store_id,
+    scope: 'STORE',
+    name: 'Contabilidad A',
+  })) as number;
+  const ids = new Map<string, number>();
+  for (const a of BASE) {
+    const id = (await h.insert('chart_of_accounts', {
+      organization_id: store.organization_id,
+      accounting_entity_id: entity,
+      code: a.code,
+      name: a.name,
+      account_type: a.account_type,
+      nature: a.nature,
+      parent_id: a.parent_code ? (ids.get(a.parent_code) ?? null) : null,
+      level: a.code.length <= 1 ? 1 : a.code.length <= 2 ? 2 : a.code.length <= 4 ? 3 : 4,
+      accepts_entries: a.accepts_entries,
+      is_active: true,
+    })) as number;
+    ids.set(a.code, id);
+  }
+  const prisma = { withoutScope: () => h.tx } as never;
+  const service = new ChartOfAccountsService(prisma, {} as never, {} as never);
+  const getMappings = jest.fn(async () =>
+    Object.entries(mapped).map(([mapping_key, account_code]) => ({ mapping_key, account_code })),
+  );
+  const fiscal = {
+    findFiscalAccountingEntityId: async () => entity,
+    resolveAccountingEntityForFiscal: async () => ({ id: entity }),
+  };
+  const target = new ChartOfAccountsImportTarget(prisma, service, fiscal as never, { getMappings } as never, {
+    seed: jest.fn(),
+  } as never);
+  return { h, store, entity, ids, target, getMappings };
+}
+
+const ctxOf = (w: World, run: HarnessRun): ApplyCtx => ({
+  tx: w.h.tx,
+  snapshot: {
+    run_id: run.id,
+    public_id: run.public_id,
+    store_id: run.store_id,
+    organization_id: run.organization_id,
+    user_id: w.store.user_id,
+    roles: [],
+    permissions: [],
+    request_id: `import-run:${run.public_id}`,
+  },
+  run_public_id: run.public_id,
+});
+
+const dbRow = (run: HarnessRun, n: number, data: Record<string, unknown>): ImportStagingRow => ({
+  id: n,
+  table_id: String(run.table_id),
+  row_ref: `1:s1:${n + 1}`,
+  row_number: n + 1,
+  data,
+  action: 'create',
+  status: 'valid',
+  issues: [],
+});
+
+/** Raw columns (the disposable schema may lag behind `schema.prisma`). */
+const mappingRows = (w: World) =>
+  w.h.tx.$queryRaw<unknown[]>(Prisma.sql`
+    SELECT id, mapping_key, account_id, is_active, store_id, accounting_entity_id, updated_at
+    FROM accounting_account_mappings WHERE organization_id = ${w.store.organization_id} ORDER BY id`);
+
+async function decide(w: World, run: HarnessRun, kind: string, value: string): Promise<void> {
+  await w.h.insert('import_decisions', {
+    run_id: run.id,
+    store_id: run.store_id,
+    organization_id: run.organization_id,
+    table_id: run.table_id,
+    kind,
+    impact: 'high',
+    chosen: { value },
+    chosen_by: 'user',
+    status: 'resolved',
+  });
+}
+
+/** What the runner (u2-05) persists: one item per result and per side item. */
+async function recordItems(w: World, run: HarnessRun, results: ChartApplyRowResult[]): Promise<ImportRunItem[]> {
+  const base = {
+    run_id: run.id,
+    store_id: run.store_id,
+    organization_id: run.organization_id,
+    table_id: run.table_id,
+    entity: 'chart_of_accounts',
+    movement: 'chart_upsert',
+    undo_mode: 'exact',
+    revert_status: 'pending',
+    applied_at: new Date(),
+  };
+  for (const r of results) {
+    const row_ref = `1:s1:${Number(r.row_id) + 1}`;
+    if (r.status === 'created' || r.status === 'updated') {
+      await w.h.insert('import_run_items', {
+        ...base,
+        row_ref,
+        entity_id: r.entity_id as number,
+        action: r.status,
+        before: r.before ?? null,
+        after: r.after ?? null,
+        after_hash: r.after_hash ?? null,
+      });
+    }
+    for (const s of r.side_items ?? []) {
+      await w.h.insert('import_run_items', {
+        ...base,
+        row_ref,
+        entity_id: s.entity_id,
+        action: s.action,
+        before: s.before ?? null,
+        after: s.after ?? null,
+        after_hash: s.after_hash ?? null,
+      });
+    }
+  }
+  const found = await w.h.tx.$queryRaw<any[]>(Prisma.sql`
+    SELECT * FROM import_run_items WHERE run_id = ${run.id} AND store_id = ${run.store_id} ORDER BY id`);
+  return found.map((i) => ({
+    ...i,
+    id: Number(i.id),
+    table_id: String(i.table_id),
+    applied_at: new Date(i.applied_at).toISOString(),
+    reverted_at: null,
+  })) as ImportRunItem[];
+}
+
+async function markReverted(w: World, outcomes: { item_id: number; status: string }[]): Promise<void> {
+  for (const o of outcomes.filter((x) => x.status === 'reverted')) {
+    await w.h.tx.$executeRaw(Prisma.sql`UPDATE import_run_items SET revert_status = 'reverted' WHERE id = ${o.item_id}`);
+  }
+}
+
+const account = async (w: World, code: string) =>
+  w.h.tx.chart_of_accounts.findFirst({
+    where: { organization_id: w.store.organization_id, accounting_entity_id: w.entity, code },
+  });
+
+const revertCtx = async (w: World, run: HarnessRun): Promise<RevertCtx> => ({
+  tx: w.h.tx,
+  revert_public_id: await w.h.createRevert(run),
+  now: new Date(),
+});
+
+async function addLine(w: World, accountId: number): Promise<number> {
+  const period = (await w.h.insert('fiscal_periods', {
+    organization_id: w.store.organization_id,
+    accounting_entity_id: w.entity,
+    name: 'P',
+    start_date: new Date('2026-01-01'),
+    end_date: new Date('2026-12-31'),
+  })) as number;
+  const entry = (await w.h.insert('accounting_entries', {
+    organization_id: w.store.organization_id,
+    accounting_entity_id: w.entity,
+    fiscal_period_id: period,
+    entry_date: new Date(),
+  })) as number;
+  await w.h.insert('accounting_entry_lines', { entry_id: entry, account_id: accountId, debit_amount: 10, credit_amount: 0 });
+  return entry;
+}
+
+describeTwoStores('ChartOfAccountsImportTarget · Postgres (writer y sonda reales)', () => {
+  afterAll(() => closeTwoStoreHarness());
+
+  const asStore = <T>(w: World, fn: () => Promise<T>) =>
+    RequestContextService.run(
+      { store_id: w.store.store_id, organization_id: w.store.organization_id, app_type: 'STORE_ADMIN' } as never,
+      fn,
+    );
+
+  it('validateRows normaliza 1.105.05 y 1105-05 a 110505 y avisa de 3 intermedias', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const run = await h.createRun(w.store);
+      for (const raw of ['1.105.05', '1105-05']) {
+        const [v] = await asStore(w, () => w.target.validateRows([dbRow(run, 1, { code: raw, name: 'Caja general' })], { table_id: String(run.table_id) }));
+        expect(v).toMatchObject({ action: 'skip', status: 'valid', existing_id: w.ids.get('110505'), data: expect.objectContaining({ code: '110505' }) });
+      }
+      const rows = [dbRow(run, 2, { code: '2.205.05.01', name: 'Proveedores nacionales A' })];
+      await h.insert('chart_of_accounts', {
+        organization_id: w.store.organization_id, accounting_entity_id: w.entity, code: '2', name: 'Pasivo',
+        account_type: 'liability', nature: 'credit', level: 1,
+      });
+      const cards = await asStore(w, () => w.target.decisionCards(rows, { table_id: String(run.table_id) }));
+      expect(cards.map((c) => c.message)).toEqual([
+        'Se crearán 3 cuentas intermedias: 22 Proveedores, 2205 Proveedores Nacionales, 220505 Proveedores Nacionales',
+      ]);
+    });
+  });
+
+  it('auxiliares bajo una hoja sin líneas: el padre deja de aceptar movimientos (ítem updated) y el deshacer lo restaura', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const run = await h.createRun(w.store);
+      const rows = [
+        dbRow(run, 1, { code: '11050501', name: 'Caja menor' }),
+        dbRow(run, 2, { code: '11050502', name: 'Caja cafetería' }),
+      ];
+      const results = await w.target.applyPage(rows, ctxOf(w, run));
+      expect(results.map((r) => r.status)).toEqual(['created', 'created']);
+      expect(results[0].side_items).toEqual([
+        expect.objectContaining({ action: 'updated', entity_id: w.ids.get('110505'), before: { accepts_entries: true }, after: { accepts_entries: false } }),
+      ]);
+      expect(await account(w, '110505')).toMatchObject({ accepts_entries: false });
+      expect(await account(w, '11050501')).toMatchObject({ accepts_entries: true, nature: 'debit', level: 5, parent_id: w.ids.get('110505') });
+
+      const items = await recordItems(w, run, results);
+      const outcomes = await w.target.revert(items, [], await revertCtx(w, run));
+      expect(outcomes.map((o) => o.status)).toEqual(['reverted', 'reverted', 'reverted']);
+      expect(await account(w, '110505')).toMatchObject({ accepts_entries: true, is_active: true });
+      expect(await account(w, '11050501')).toMatchObject({ is_active: false });
+      expect(await account(w, '11050502')).toMatchObject({ is_active: false });
+    });
+  });
+
+  it('hoja con líneas → puc_leaf_with_entries y la fila no se escribe sin decisión', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      await addLine(w, w.ids.get('110505') as number);
+      const run = await h.createRun(w.store);
+      const rows = [dbRow(run, 1, { code: '11050501', name: 'Caja menor' })];
+      const cards = await asStore(w, () => w.target.decisionCards(rows, { table_id: String(run.table_id) }));
+      expect(cards.map((c) => c.kind)).toEqual(['puc_leaf_with_entries']);
+      const [r] = await w.target.applyPage(rows, ctxOf(w, run));
+      expect(r).toMatchObject({ status: 'error', error: expect.objectContaining({ code: 'IMPORT_ROW_INVALID' }) });
+      expect(await account(w, '11050501')).toBeNull();
+      expect(await account(w, '110505')).toMatchObject({ accepts_entries: true });
+    });
+  });
+
+  it('110505 mapeada sin líneas + auxiliares → puc_leaf_mapped; A los omite; B los crea y 110505 sigue imputable; ningún mapeo cambia', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h, { 'cash.general': '110505' });
+      await h.insert('accounting_account_mappings', {
+        organization_id: w.store.organization_id,
+        store_id: w.store.store_id,
+        accounting_entity_id: w.entity,
+        mapping_key: 'cash.general',
+        account_id: w.ids.get('110505') as number,
+      });
+      const mappingsBefore = await mappingRows(w);
+      const rowsOf = (run: HarnessRun) => [
+        dbRow(run, 1, { code: '11050501', name: 'Caja menor' }),
+        dbRow(run, 2, { code: '11050502', name: 'Caja cafetería' }),
+      ];
+
+      const preview = await h.createRun(w.store);
+      const cards = await asStore(w, () => w.target.decisionCards(rowsOf(preview), { table_id: String(preview.table_id) }));
+      expect(cards.map((c) => [c.kind, c.requires_typed_confirmation])).toEqual([['puc_leaf_mapped', true]]);
+
+      const runA = await h.createRun(w.store);
+      await decide(w, runA, 'puc_leaf_mapped', CHART_DECISION_VALUES.puc_leaf_mapped.omit);
+      const a = await w.target.applyPage(rowsOf(runA), ctxOf(w, runA));
+      expect(a.map((r) => r.status)).toEqual(['skipped', 'skipped']);
+      expect(await account(w, '11050501')).toBeNull();
+
+      const runB = await h.createRun(w.store);
+      await decide(w, runB, 'puc_leaf_mapped', CHART_DECISION_VALUES.puc_leaf_mapped.create);
+      const b = await w.target.applyPage(rowsOf(runB), ctxOf(w, runB));
+      expect(b.map((r) => r.status)).toEqual(['created', 'created']);
+      expect(b.flatMap((r) => r.side_items ?? [])).toEqual([]);
+      expect(await account(w, '11050501')).toMatchObject({ is_active: true, parent_id: w.ids.get('110505') });
+      expect(await account(w, '110505')).toMatchObject({ accepts_entries: true });
+
+      const mappingsAfter = await mappingRows(w);
+      expect(mappingsAfter).toEqual(mappingsBefore);
+      expect(w.getMappings).toHaveBeenCalledWith(w.store.organization_id, undefined, w.store.store_id);
+    });
+  });
+
+  it('deshacer: 3 creadas → inactivas; 1 renombrada → nombre anterior; 1 creada con líneas posteriores → used_downstream', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const run = await h.createRun(w.store);
+      const rows = [
+        dbRow(run, 1, { code: '159240', name: 'Muebles y enseres' }),
+        dbRow(run, 2, { code: '159245', name: 'Equipo de oficina' }),
+        dbRow(run, 3, { code: '139910', name: 'Deudores varios' }),
+        dbRow(run, 4, { code: '139915', name: 'Otros deudores' }),
+        dbRow(run, 5, { code: '110505', name: 'Caja principal' }),
+      ];
+      const results = await w.target.applyPage(rows, ctxOf(w, run));
+      expect(results.map((r) => r.status)).toEqual(['created', 'created', 'created', 'created', 'updated']);
+      expect(results[4]).toMatchObject({ before: { name: 'Caja general' }, after: { name: 'Caja principal' } });
+      expect(await account(w, '159240')).toMatchObject({ account_type: 'asset', nature: 'credit' });
+      expect(await account(w, '139910')).toMatchObject({ account_type: 'asset', nature: 'credit' });
+
+      const used = (await account(w, '139915'))!.id;
+      const entry = await addLine(w, used);
+      const items = await recordItems(w, run, results);
+      const later = await w.target.laterActivity(items, await revertCtx(w, run));
+      expect(later).toEqual([
+        expect.objectContaining({ reason: 'used_downstream', ref: { ref_table: 'accounting_entries', ref_id: entry } }),
+      ]);
+      const outcomes = await w.target.revert(items, [], await revertCtx(w, run));
+      expect(outcomes.map((o) => [o.status, o.reason ?? null])).toEqual([
+        ['reverted', null],
+        ['reverted', null],
+        ['reverted', null],
+        ['blocked', 'used_downstream'],
+        ['reverted', null],
+      ]);
+      for (const code of ['159240', '159245', '139910']) expect(await account(w, code)).toMatchObject({ is_active: false });
+      expect(await account(w, '139915')).toMatchObject({ is_active: true });
+      expect(await account(w, '110505')).toMatchObject({ name: 'Caja general' });
+    });
+  });
+
+  it('el deshacer de un renombre editado después queda changed_after_import', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const run = await h.createRun(w.store);
+      const results = await w.target.applyPage([dbRow(run, 1, { code: '110505', name: 'Caja principal' })], ctxOf(w, run));
+      const items = await recordItems(w, run, results);
+      await h.tx.chart_of_accounts.update({ where: { id: w.ids.get('110505') }, data: { name: 'Caja editada a mano' } });
+      const [o] = await w.target.revert(items, [], await revertCtx(w, run));
+      expect(o).toMatchObject({ status: 'blocked', reason: 'changed_after_import' });
+      expect(await account(w, '110505')).toMatchObject({ name: 'Caja editada a mano' });
+    });
+  });
+
+  it('importar PUC → deshacer → reimportar: las cuentas se reactivan (update is_active=true) y quedan imputables para el saldo inicial', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const rowsOf = (run: HarnessRun) => [
+        dbRow(run, 1, { code: '11050501', name: 'Caja menor' }),
+        dbRow(run, 2, { code: '159240', name: 'Muebles y enseres' }),
+      ];
+      const first = await h.createRun(w.store);
+      const loaded = await w.target.applyPage(rowsOf(first), ctxOf(w, first));
+      const items = await recordItems(w, first, loaded);
+      await markReverted(w, await w.target.revert(items, [], await revertCtx(w, first)));
+      expect(await account(w, '11050501')).toMatchObject({ is_active: false });
+
+      const second = await h.createRun(w.store);
+      const [v] = await asStore(w, () => w.target.validateRows(rowsOf(second).slice(0, 1), { table_id: String(second.table_id) }));
+      expect(v).toMatchObject({ action: 'update' });
+      expect(v.issues.map((i) => i.message)).toEqual([
+        'Se reactivará.',
+        '110505 dejará de aceptar movimientos: sus auxiliares los reciben.',
+      ]);
+      const again = await w.target.applyPage(rowsOf(second), ctxOf(w, second));
+      expect(again.map((r) => [r.status, r.before, r.after])).toEqual([
+        ['updated', { is_active: false }, { is_active: true }],
+        ['updated', { is_active: false }, { is_active: true }],
+      ]);
+      // What `importEntries` requires of an account (u3-10, `:977`): active and postable.
+      expect(await account(w, '11050501')).toMatchObject({ is_active: true, accepts_entries: true });
+      expect(await account(w, '159240')).toMatchObject({ is_active: true, accepts_entries: true });
+      // The undo gave 110505 its movements back; the reactivated child turns
+      // it into a group account again, as a reversible item of that row.
+      expect(again[0].side_items).toEqual([
+        expect.objectContaining({ action: 'updated', entity_id: w.ids.get('110505'), after: { accepts_entries: false } }),
+      ]);
+      expect(await account(w, '110505')).toMatchObject({ accepts_entries: false });
+    });
+  });
+
+  it('una cuenta desactivada por una persona abre reactivate_inactive; con «Reactivar» vuelve activa', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      await h.tx.chart_of_accounts.update({ where: { id: w.ids.get('110505') }, data: { is_active: false } });
+      const run = await h.createRun(w.store);
+      const rows = [dbRow(run, 1, { code: '110505', name: 'Caja general' })];
+      const cards = await asStore(w, () => w.target.decisionCards(rows, { table_id: String(run.table_id) }));
+      expect(cards.map((c) => [c.kind, c.message])).toEqual([['reactivate_inactive', 'La cuenta 110505 está inactiva']]);
+      await decide(w, run, 'reactivate_inactive', CHART_DECISION_VALUES.reactivate_inactive.reactivate);
+      const [r] = await w.target.applyPage(rows, ctxOf(w, run));
+      expect(r).toMatchObject({ status: 'updated', before: { is_active: false }, after: { is_active: true } });
+    });
+  });
+
+  it('cambiar la naturaleza de una cuenta con movimientos → error de fila y la cuenta no cambia', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      await addLine(w, w.ids.get('110505') as number);
+      const run = await h.createRun(w.store);
+      const rows = [dbRow(run, 1, { code: '110505', name: 'Caja general', nature: 'Crédito' })];
+      const [v] = await asStore(w, () => w.target.validateRows(rows, { table_id: String(run.table_id) }));
+      expect(v).toMatchObject({
+        status: 'error',
+        action: 'error',
+        issues: [expect.objectContaining({ code: 'account_has_entries', message: 'La cuenta 110505 tiene movimientos: no se puede cambiar su naturaleza (débito → crédito).' })],
+      });
+      const [r] = await w.target.applyPage(rows, ctxOf(w, run));
+      expect(r.status).toBe('error');
+      expect(await account(w, '110505')).toMatchObject({ nature: 'debit' });
+    });
+  });
+
+  it('las filas de otra organización nunca se leen ni se escriben (tenencia)', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const foreign = (await h.insert('chart_of_accounts', {
+        organization_id: h.b.organization_id, code: '159240', name: 'Ajena', account_type: 'asset', nature: 'debit', level: 4,
+      })) as number;
+      const run = await h.createRun(w.store);
+      const [r] = await w.target.applyPage([dbRow(run, 1, { code: '159240', name: 'Muebles' })], ctxOf(w, run));
+      expect(r.status).toBe('created');
+      expect(r.entity_id).not.toBe(foreign);
+      expect(await h.tx.chart_of_accounts.findUnique({ where: { id: foreign } })).toMatchObject({ name: 'Ajena', is_active: true });
+    });
+  });
+});
