@@ -14,6 +14,7 @@ import {
   IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX,
   importChatAttachmentKeysValue,
 } from '../imports/cleanup/import-cleanup.constants';
+import { updateImportSourcesKeepingClock } from '../imports/cleanup/import-source-clock';
 import {
   ATTACHABLE_ENTITY_TYPES,
   RECORD_READ_PERMISSION,
@@ -53,6 +54,8 @@ export interface DeleteImportedAttachmentInput {
   attachmentId: number;
   /** `import_runs.public_id` of the import that left `applying`. */
   runPublicId: string;
+  /** Reference time of the keys' retry backoff (the caller's clock); now by default. */
+  now?: Date;
 }
 
 /** Outcome of `deleteImportedAttachment` (SP22). */
@@ -634,6 +637,7 @@ export class VexiAttachmentsService {
     input: DeleteImportedAttachmentInput,
   ): Promise<ImportedAttachmentDeletion> {
     const { storeId, organizationId, attachmentId, runPublicId } = input;
+    const now = input.now ?? new Date();
     const valid = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
     if (
       !valid(storeId) ||
@@ -715,13 +719,17 @@ export class VexiAttachmentsService {
           ),
         ),
       ];
-      await tx.import_sources.updateMany({
-        where: { ...tenant, run_id: run.id, origin_ref: originRef },
-        data: {
+      // `updated_at` of the source is the original's clock (backoff,
+      // grace): never moved here. The keys carry their own reference time,
+      // so the sweep does not retry them while this call still purges them.
+      await updateImportSourcesKeepingClock(
+        tx,
+        { ...tenant, run_id: run.id, origin_ref: originRef },
+        {
           chat_attachment_kept: 'deleted',
-          chat_attachment_s3_keys: importChatAttachmentKeysValue(keys),
+          chat_attachment_s3_keys: importChatAttachmentKeysValue(keys, 0, now),
         },
-      });
+      );
       return { deletion: null, keys, runId: run.id };
     });
 
@@ -734,10 +742,11 @@ export class VexiAttachmentsService {
         decided.keys ?? [],
       );
       if (purge.complete) {
-        await db.import_sources.updateMany({
-          where: { ...tenant, run_id: decided.runId, origin_ref: originRef },
-          data: { chat_attachment_s3_keys: Prisma.DbNull },
-        });
+        await updateImportSourcesKeepingClock(
+          db,
+          { ...tenant, run_id: decided.runId, origin_ref: originRef },
+          { chat_attachment_s3_keys: Prisma.DbNull },
+        );
       } else {
         objectsPending = true;
       }
@@ -749,15 +758,19 @@ export class VexiAttachmentsService {
     }
     if (objectsPending) {
       // The first failed purge counts as attempt 1 of the keys' own counter
-      // (the sweep's backoff and alert read it, never `delete_attempts`); its
-      // time is this write's `updated_at`.
-      await db.import_sources
-        .updateMany({
-          where: { ...tenant, run_id: decided.runId, origin_ref: originRef },
-          data: {
-            chat_attachment_s3_keys: importChatAttachmentKeysValue(decided.keys ?? [], 1),
-          },
-        })
+      // (the sweep's backoff and alert read it, never `delete_attempts`),
+      // with its own time; the source's `updated_at` does not move.
+      await updateImportSourcesKeepingClock(
+        db,
+        { ...tenant, run_id: decided.runId, origin_ref: originRef },
+        {
+          chat_attachment_s3_keys: importChatAttachmentKeysValue(
+            decided.keys ?? [],
+            1,
+            now,
+          ),
+        },
+      )
         .catch((error: unknown) =>
           this.logger.warn(
             `Retry counter of imported attachment ${HANDLE_PREFIX}${attachmentId} not saved (the sweep retries anyway): ${(error as Error)?.message}`,
@@ -777,18 +790,23 @@ export class VexiAttachmentsService {
    * the derived text of a deleted chat attachment. Throws on the first S3
    * error so the caller keeps the keys for a retry; a key already gone is a
    * no-op. Only keys of the tenant's own `ai-attachments/` are sent (unsafe
-   * or foreign keys are skipped, never deleted). `complete = false` when a
-   * key had more versions than one call lists: the caller keeps the keys.
+   * or foreign keys are skipped, never deleted, and returned in `skipped`).
+   * `complete = false` when a key had more versions than one call lists or
+   * was skipped: the caller keeps the keys (a skipped one is never counted
+   * as purged, so it ends in the sweep's alert instead of an orphan object).
    */
   async purgeImportedAttachmentObjects(
     tenant: ImportedAttachmentTenant,
     keys: readonly string[],
-  ): Promise<{ complete: boolean }> {
+  ): Promise<{ complete: boolean; skipped: string[] }> {
     const own = attachmentTenantKeyPattern(tenant);
     let complete = true;
+    const skipped: string[] = [];
     for (const key of keys) {
       if (!own || !isSafeS3Key(key) || !own.test(key)) {
         this.logger.warn(`Imported attachment object skipped, key outside the store's attachments`);
+        skipped.push(key);
+        complete = false;
         continue;
       }
       let listedAll = false;
@@ -812,7 +830,7 @@ export class VexiAttachmentsService {
       }
       complete = complete && listedAll;
     }
-    return { complete };
+    return { complete, skipped };
   }
 
   // ── Internals ───────────────────────────────────────────────────────────

@@ -14,6 +14,7 @@ import { buildWorld, TENANT_A, TENANT_B } from './testing/import-cleanup-world';
 import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants';
 import { ImportSourceDisposalService } from './import-source-disposal.service';
 import { IMPORT_RUN_FINISHED_EVENT } from '../runs/import-run-events';
+import { purgeS3Versions } from './import-s3-purge';
 
 /**
  * Retención del importador universal (ODD importador-universal T0.6, S12).
@@ -649,12 +650,16 @@ describe('Borrado del original (D5, u2-06)', () => {
     const sa = w.source(a, { origin_ref: `vex_attachment:${att.id}` });
     w.s3.down = true;
 
-    await w.disposal.onRunFinished(finished(a, 'completed'));
+    await w.disposal.disposeRun(a.id, a.store_id, NOW);
 
     expect(w.attachmentRow(att.id)).toBeUndefined();
     expect(w.sourceRow(sa.id)).toMatchObject({
       chat_attachment_kept: 'deleted',
-      chat_attachment_s3_keys: { keys: [att.s3_key, att.derived_text_key], attempts: 1, failed_at: null },
+      chat_attachment_s3_keys: {
+        keys: [att.s3_key, att.derived_text_key],
+        attempts: 1,
+        failed_at: NOW.toISOString(),
+      },
     });
     expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
 
@@ -1031,7 +1036,7 @@ describe('Borrado del original (D5, u2-06)', () => {
     );
     const spy = jest
       .spyOn(w.attachments, 'purgeImportedAttachmentObjects')
-      .mockResolvedValue({ complete: false });
+      .mockResolvedValue({ complete: false, skipped: [] });
 
     let clock = NOW.getTime();
     for (const hours of [1, 1, 2, 4, 8]) {
@@ -1085,5 +1090,179 @@ describe('Borrado del original (D5, u2-06)', () => {
     expect(importChatAttachmentKeptText('desconocido')).toBe(
       'El archivo se conserva porque está guardado en un registro',
     );
+  });
+  // ─── Lista cerrada, ronda 1 (revisiones 4a/4b/4c) ──────────────────────────
+
+  it('«Dividir» con un adjunto del chat sin vínculo: sale la parte 1 → el adjunto sigue; sale la parte 2 → se borra y las dos fuentes quedan deleted', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    const group = '22222222-2222-4222-8222-222222222222';
+    const p1 = w.run(TENANT_A, 'completed', { split_group_id: group, split_part: 1, origin: 'vex' });
+    const p2 = w.run(TENANT_A, 'applying', { split_group_id: group, split_part: 2, origin: 'vex' });
+    const ref = { origin_ref: `vex_attachment:${att.id}` };
+    const s1 = w.source(p1, ref);
+    const s2 = w.source(p2, ref, { keyRun: p1, putObjects: false });
+
+    await expect(w.disposal.disposeRun(p1.id, p1.store_id, NOW)).resolves.toBe('waiting');
+    await w.cleanup.sweep(NOW);
+    // La parte 2 sigue cargando: ni el post-proceso ni el barrido tocan el adjunto.
+    expect(w.attachmentRow(att.id)).toBeDefined();
+    expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
+    expect(w.sourceRow(s1.id).chat_attachment_kept).toBeNull();
+
+    w.runRow(p2.id).status = 'completed';
+    await expect(w.disposal.disposeRun(p2.id, p2.store_id, NOW)).resolves.toBe('deleted');
+
+    expect(w.attachmentRow(att.id)).toBeUndefined();
+    expect(w.s3.keys(att.s3_key)).toEqual([]);
+    expect(w.s3.keys(att.derived_text_key)).toEqual([]);
+    expect(w.s3.keys(w.prefixOf(p1))).toEqual([]);
+    // La parte 2 comparte el adjunto: su fuente dice «borrado», no «missing».
+    expect(w.sourceRow(s1.id)).toMatchObject({ storage_status: 'deleted', chat_attachment_kept: 'deleted' });
+    expect(w.sourceRow(s2.id)).toMatchObject({ storage_status: 'deleted', chat_attachment_kept: 'deleted' });
+  });
+
+  it('una fuente cuya clave no está bajo imports/ no se da por borrada: delete_failed con su clave y alerta al 5.º intento', async () => {
+    const w = buildWorld(NOW);
+    const a = w.run(TENANT_A, 'completed');
+    const foreignKey = 'organizations/org-2/stores/tienda-4/otros/clientes.xlsx';
+    w.s3.put(foreignKey);
+    const sa = w.source(a, { s3_key: foreignKey, delete_attempts: 4 }, { putObjects: false });
+
+    await expect(w.disposal.disposeRun(a.id, a.store_id, NOW)).resolves.toBe('failed');
+
+    expect(w.sourceRow(sa.id)).toMatchObject({
+      storage_status: 'delete_failed',
+      delete_attempts: 5,
+      s3_key: foreignKey,
+      deleted_at: null,
+    });
+    expect(w.s3.keys(foreignKey)).toEqual([foreignKey]);
+    expect(w.audit.log).not.toHaveBeenCalled();
+    expect(w.alerts.capture).toHaveBeenCalledWith(
+      expect.objectContaining({ details: expect.objectContaining({ what: 'original', attempts: 5, source_id: sa.id }) }),
+    );
+  });
+
+  it('el original que falla en la misma pasada que el reintento de las claves del adjunto conserva su reloj nuevo', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    const a = w.run(TENANT_A, 'completed');
+    // Original failed 1 h ago (attempt 1, due now); the keys too (due now).
+    const sa = w.source(a, {
+      origin_ref: `vex_attachment:${att.id}`,
+      storage_status: 'delete_failed',
+      delete_attempts: 1,
+      chat_attachment_kept: 'deleted',
+      chat_attachment_s3_keys: { keys: [att.s3_key], attempts: 1, failed_at: '2026-12-07T10:00:00.000Z' },
+      updated_at: at('2026-12-07T10:59:00.000Z'),
+    });
+    w.mem.tables.ai_attachments.length = 0;
+    w.s3.down = true;
+    jest
+      .spyOn(w.attachments, 'purgeImportedAttachmentObjects')
+      .mockRejectedValue(new Error('S3 caído para los adjuntos'));
+
+    await w.cleanup.sweep(NOW);
+
+    // The original's new failure (attempt 2) keeps its clock: NOW, never set back.
+    expect(w.sourceRow(sa.id)).toMatchObject({
+      storage_status: 'delete_failed',
+      delete_attempts: 2,
+      chat_attachment_s3_keys: { keys: [att.s3_key], attempts: 2, failed_at: NOW.toISOString() },
+    });
+    expect(w.sourceRow(sa.id).updated_at).toEqual(NOW);
+  });
+
+  it('decidir el adjunto del chat no mueve el reloj (backoff) de un original en delete_failed', async () => {
+    const w = buildWorld(NOW);
+    const a = w.run(TENANT_A, 'completed');
+    const failedAt = at('2026-12-07T11:10:00.000Z');
+    const sa = w.source(a, {
+      origin_ref: 'vex_attachment:999',
+      storage_status: 'delete_failed',
+      delete_attempts: 1,
+      updated_at: failedAt,
+    });
+
+    await w.cleanup.sweep(NOW);
+
+    expect(w.sourceRow(sa.id)).toMatchObject({
+      chat_attachment_kept: 'missing',
+      storage_status: 'delete_failed',
+      delete_attempts: 1,
+    });
+    expect(w.sourceRow(sa.id).updated_at).toEqual(failedAt);
+  });
+
+  it('una decisión del adjunto que sigue fallando 24 h después del fin de la carga alerta ya (sobrevive a un reinicio)', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    const a = w.run(TENANT_A, 'completed', { completed_at: at('2026-12-06T11:00:00.000Z') });
+    w.source(
+      a,
+      { storage_status: 'deleted', deleted_at: NOW, s3_key: null, origin_ref: `vex_attachment:${att.id}` },
+      { putObjects: false },
+    );
+    jest.spyOn(w.attachments, 'deleteImportedAttachment').mockRejectedValue(new Error('fallo persistente'));
+
+    // A fresh process: the in-memory counter starts at 0.
+    await w.cleanup.sweep(NOW);
+
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+    expect(w.alerts.capture).toHaveBeenCalledWith(
+      expect.objectContaining({ details: expect.objectContaining({ what: 'chat_decision', attempts: 1, run_id: a.id }) }),
+    );
+  });
+
+  it('sin sus colaboradores opcionales el borrado lo avisa una vez al arrancar; con todos, nada', () => {
+    const w = buildWorld(NOW);
+    const bare = new ImportSourceDisposalService(w.mem.prisma(), w.s3 as any);
+    const bareLogger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    (bare as any).logger = bareLogger;
+    bare.onModuleInit();
+    expect(bareLogger.warn).toHaveBeenCalledTimes(3);
+    expect(bareLogger.warn).toHaveBeenCalledWith(expect.stringContaining('VexiAttachmentsService'));
+
+    const cleanup = new ImportCleanupService(w.mem.prisma(), w.s3 as any);
+    const cleanupLogger = { log: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    (cleanup as any).logger = cleanupLogger;
+    cleanup.onModuleInit();
+    expect(cleanupLogger.warn).toHaveBeenCalledWith(expect.stringContaining('NOT deleted (D5)'));
+
+    w.disposal.onModuleInit();
+    w.cleanup.onModuleInit();
+    expect((w.disposal as any).logger.warn).not.toHaveBeenCalled();
+    expect((w.cleanup as any).logger.warn).not.toHaveBeenCalled();
+  });
+
+  it('purgeS3Versions borra las versiones de una página en paralelo acotado, todas por VersionId', async () => {
+    const versions = Array.from({ length: 25 }, (_, i) => ({
+      key: `imports/2/4/x/pages/${i}.jpg`,
+      version_id: `v${i}`,
+      is_latest: true,
+      is_delete_marker: false,
+      last_modified: null,
+    }));
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const deleted: string[] = [];
+    const s3 = {
+      listObjectVersions: jest.fn(async () => ({ versions, next_key_marker: null, next_version_id_marker: null })),
+      deleteFile: jest.fn(async (key: string, versionId?: string) => {
+        inFlight++;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise((resolve) => setImmediate(resolve));
+        deleted.push(`${key}@${versionId}`);
+        inFlight--;
+      }),
+    };
+
+    await expect(purgeS3Versions(s3 as any, 'imports/2/4/x/', { concurrency: 10 })).resolves.toEqual({
+      deleted: 25,
+      complete: true,
+    });
+    expect(deleted.sort()).toEqual(versions.map((v) => `${v.key}@${v.version_id}`).sort());
+    expect(maxInFlight).toBe(10);
   });
 });

@@ -44,6 +44,7 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
       organizationId: TENANT_A.organization_id,
       attachmentId: att.id as number,
       runPublicId: run.public_id as string,
+      now: NOW,
     };
     return { w, att, run, source, input };
   }
@@ -193,13 +194,15 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
       objects_pending: true,
     });
     expect(w.attachmentRow(att.id)).toBeUndefined();
-    // Own retry counter of the keys: the first failed purge is attempt 1.
+    // Own retry counter of the keys: the first failed purge is attempt 1,
+    // with its own time; the source's clock (`updated_at`) does not move.
     expect(w.sourceRow(source.id).chat_attachment_s3_keys).toEqual({
       keys: [att.s3_key, att.derived_text_key],
       attempts: 1,
-      failed_at: null,
+      failed_at: NOW.toISOString(),
     });
     expect(w.sourceRow(source.id).delete_attempts).toBe(0);
+    expect(w.sourceRow(source.id).updated_at).toEqual(NOW);
   });
 
   it('adjunto ligado solo por stored_file_id (sin linked_entity_type): se conserva como «los documentos de un registro»', async () => {
@@ -227,7 +230,7 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
     },
   );
 
-  it('purgeImportedAttachmentObjects solo borra claves de los adjuntos de la tienda indicada', async () => {
+  it('purgeImportedAttachmentObjects solo borra claves de los adjuntos de la tienda indicada y no da por purgadas las ajenas', async () => {
     const { w, att } = setup();
     const attB = w.attachment(TENANT_B);
 
@@ -236,7 +239,7 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
         { storeId: TENANT_A.store_id, organizationId: TENANT_A.organization_id },
         [attB.s3_key, 'imports/2/4/otro.xlsx', att.s3_key],
       ),
-    ).resolves.toEqual({ complete: true });
+    ).resolves.toEqual({ complete: false, skipped: [attB.s3_key, 'imports/2/4/otro.xlsx'] });
 
     expect(w.s3.keys(att.s3_key)).toEqual([]);
     expect(w.s3.keys(attB.s3_key)).toEqual([attB.s3_key]);
@@ -249,10 +252,12 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
 
     await expect(w.attachments.purgeImportedAttachmentObjects(tenant, [att.s3_key])).resolves.toEqual({
       complete: false,
+      skipped: [],
     });
     expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
     await expect(w.attachments.purgeImportedAttachmentObjects(tenant, [att.s3_key])).resolves.toEqual({
       complete: true,
+      skipped: [],
     });
     expect(w.s3.keys(att.s3_key)).toEqual([]);
   });

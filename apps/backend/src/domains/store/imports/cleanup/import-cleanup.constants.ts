@@ -248,6 +248,20 @@ export const IMPORT_SOURCE_DISPOSAL_RUN_BATCH = 50;
 export const IMPORT_S3_PURGE_MAX_PAGES = 20;
 
 /**
+ * Version deletes in flight at once while purging a prefix: a PDF with
+ * thousands of `pages/` must not cost thousands of sequential round trips.
+ */
+export const IMPORT_S3_PURGE_CONCURRENCY = 10;
+
+/**
+ * Hours after the end of a load whose chat attachment is still undecided
+ * (every decision failed) that raise the `chat_decision` alert on each
+ * failure. Read from the run, so a restart of the worker (which resets the
+ * in-memory counter) never silences it; open alerts are grouped, not repeated.
+ */
+export const IMPORT_CHAT_DECISION_ALERT_HOURS = 24;
+
+/**
  * Label of a source whose file is gone (`storage_status = 'deleted'`, §14).
  * The run view exposes the status; the screen of O5 (u5-*) paints this text.
  */

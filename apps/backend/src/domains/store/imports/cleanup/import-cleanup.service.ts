@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
 import { S3Service } from '@common/services/s3.service';
@@ -80,7 +80,7 @@ export interface LegacyTempPrefixResult {
  * next sweep continues where this one stopped.
  */
 @Injectable()
-export class ImportCleanupService {
+export class ImportCleanupService implements OnModuleInit {
   private readonly logger = new Logger(ImportCleanupService.name);
   /** Last key seen per legacy prefix, so a long prefix is walked across sweeps. */
   private readonly legacyCursor = new Map<string, string>();
@@ -90,6 +90,15 @@ export class ImportCleanupService {
     private readonly s3: S3Service,
     @Optional() private readonly disposal?: ImportSourceDisposalService,
   ) {}
+
+  /** Without the disposal the hourly sweep deletes no original (D5): say it once at boot. */
+  onModuleInit(): void {
+    if (!this.disposal) {
+      this.logger.warn(
+        'ImportSourceDisposalService is not available: the import originals are NOT deleted (D5)',
+      );
+    }
+  }
 
   /** Database and `imports/` retention. One failing step never stops the others. */
   async sweep(now: Date = new Date()): Promise<ImportCleanupSummary> {
