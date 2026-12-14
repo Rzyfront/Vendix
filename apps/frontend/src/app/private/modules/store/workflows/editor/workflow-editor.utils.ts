@@ -22,6 +22,7 @@ import {
 } from '../../../../../shared/workflows/contract/workflow-contract';
 import { stageFormKeys, stageOutcomes } from '../../../../../shared/workflows/contract/workflow-runtime';
 import { WorkflowIssueView } from '../interfaces/workflow.interfaces';
+import { OUTCOME_LABEL } from '../utils/workflow-labels.util';
 
 export type EditorTab =
   | 'general'
@@ -101,26 +102,14 @@ export const STAGE_TYPE_ICON: Record<WorkflowStageType, string> = {
   end: 'flag',
 };
 
+/**
+ * Outcome texts of the editor: the shared `OUTCOME_LABEL` (single source, r4
+ * H11) plus the editor-only wording of the automatic and join outcomes.
+ */
 const OUTCOME_TEXT: Record<string, string> = {
-  submit: 'Enviar',
-  approve: 'Aprobar',
-  reject: 'Rechazar',
-  return: 'Devolver',
+  ...OUTCOME_LABEL,
   auto: 'Automática',
   joined: 'Ramas unidas',
-  completed: 'Completada',
-  rejected: 'Rechazada',
-  elapsed: 'Espera cumplida',
-  continue: 'Otra vuelta',
-  done: 'Terminado',
-  // QUI-1215 · «Responder con IA»
-  replied: 'Respondió',
-  no_reply: 'Sin respuesta',
-  handoff: 'Pasó a una persona',
-  ended: 'Terminó el turno',
-  limit: 'Tope o sin tokens',
-  window_closed: 'Ventana de 24 h cerrada',
-  error: 'Error',
 };
 
 export function outcomeText(outcome: string): string {

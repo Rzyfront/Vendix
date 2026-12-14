@@ -7,6 +7,7 @@ import {
   DEFAULT_AGENT_RULES,
   defaultAgent,
   describeWait,
+  outcomeText,
   STAGE_TYPE_ICON,
   STAGE_TYPE_LABEL,
   retypeStage,
@@ -15,6 +16,7 @@ import {
   tabsForStage,
   withStagePositions,
 } from './workflow-editor.utils';
+import { OUTCOME_LABEL } from '../utils/workflow-labels.util';
 
 const fields: WorkflowFieldDef[] = [{ key: 'monto', type: 'money', label: 'Monto' }];
 
@@ -278,5 +280,18 @@ describe('defaultAgent (QUI-1215 r2 H12 · reglas por defecto vs herramientas)',
     });
     expect(result.errors).toEqual([]);
     expect(result.valid).toBeTrue();
+  });
+});
+
+describe('outcomeText (r4 H11)', () => {
+  it('reads every shared outcome from OUTCOME_LABEL, keeping only the editor wording of auto/joined', () => {
+    for (const [outcome, label] of Object.entries(OUTCOME_LABEL)) {
+      if (outcome === 'joined') continue;
+      expect(outcomeText(outcome)).withContext(outcome).toBe(label);
+    }
+    expect(outcomeText('joined')).toBe('Ramas unidas');
+    expect(outcomeText('auto')).toBe('Automática');
+    expect(outcomeText('replied')).toBe('Respondió');
+    expect(outcomeText('unknown_outcome')).toBe('unknown_outcome');
   });
 });
