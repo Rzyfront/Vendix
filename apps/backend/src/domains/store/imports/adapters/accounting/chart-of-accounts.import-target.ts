@@ -93,19 +93,29 @@ import { computeImportAfterHash } from '../bulk-import-target.adapter';
  * (`IMPORT_TABLE_CODE_CONFLICT`), retried once by
  * {@link withChartCodeConflictRetry}.
  *
- * What the runner (u2-05) and the undo engine (u3-13) need beyond the frozen
- * handler contract:
+ * BLOQUEO (u2-05 runner, u3-13 undo engine): this target needs more than the
+ * frozen handler contract (`ApplyRowResult` has no slot for it). Until the
+ * runner declares it in {@link ChartApplyCtx.runner_extensions}, every
+ * extension fails closed instead of leaving changes nobody can undo:
+ * - `side_items`: each result may carry records without a row of their own
+ *   (intermediate accounts it created, a parent that stopped accepting
+ *   entries, an inactive ancestor it reactivated), each one an item of its
+ *   own attached to the row that caused it ({@link ChartApplyRowResult}). A
+ *   table that would produce one throws {@link ChartRunnerExtensionError}
+ *   unless the runner declares `'side_items'`.
+ * - `seed_pre_step`: {@link seedChartIfDecided} is the committed `puc_seed`
+ *   pre-step, run before the table (§6.1 «Preparación fiscal»); with the
+ *   seed chosen and not run, {@link applyPage} throws.
+ * - `code_conflict_retry`: the runner wraps the table (a new transaction per
+ *   attempt) in {@link withChartCodeConflictRetry}; without it a `P2002`
+ *   ends the table in `error` (nothing written).
  * - `atomicity: 'table'`: the runner calls {@link applyPage} with every row
  *   of the table in one transaction (the plan is a hierarchy); a row whose
  *   parent row is outside the call fails closed.
- * - each result carries the `before`/`after`/`after_hash` of what it changed
- *   and `side_items`: records without a row of their own (intermediate
- *   accounts it created, a parent that stopped accepting entries), each one
- *   an item of its own attached to the row that caused it
- *   ({@link ChartApplyRowResult});
- * - {@link decisionCards} (read-only) feeds the preview cards;
- * - {@link seedChartIfDecided} is the committed `puc_seed` pre-step, run
- *   before the table (§6.1 «Preparación fiscal»).
+ * - the undo engine passes every pending item of the run in ONE
+ *   {@link revert} call: children go before parents and a child that stays
+ *   alive keeps its parent.
+ * - {@link decisionCards} (read-only) feeds the preview cards.
  */
 
 // ─── Public constants and types ─────────────────────────────────────────────
@@ -168,6 +178,29 @@ export interface ChartApplyRowResult extends ApplyRowResult {
   after?: Record<string, unknown>;
   after_hash?: string;
   side_items?: ChartSideItem[];
+}
+
+/** Runner capabilities this target relies on beyond the frozen contract. */
+export const CHART_RUNNER_EXTENSIONS = ['side_items', 'seed_pre_step', 'code_conflict_retry'] as const;
+export type ChartRunnerExtension = (typeof CHART_RUNNER_EXTENSIONS)[number];
+
+/** `ApplyCtx` plus what the runner declares it handles (BLOQUEO u2-05). */
+export interface ChartApplyCtx extends ApplyCtx {
+  runner_extensions?: readonly ChartRunnerExtension[];
+}
+
+/**
+ * The table needs a runner extension the caller did not declare: nothing is
+ * written (the transaction is aborted) rather than leaving changes that no
+ * `import_run_items` row could undo.
+ */
+export class ChartRunnerExtensionError extends Error {
+  readonly code = 'IMPORT_RUNNER_EXTENSION_MISSING' as const;
+
+  constructor(readonly extension: ChartRunnerExtension) {
+    super(`chart_of_accounts: the runner does not declare '${extension}' (u2-05); refusing to write changes it could not undo`);
+    this.name = 'ChartRunnerExtensionError';
+  }
 }
 
 /**
@@ -344,6 +377,8 @@ interface ChartPlan {
   flips: Array<{ account_id: number; code: string; row_id: number }>;
   /** Existing leaves kept accepting entries by option B of a leaf card. */
   keep_postable: Array<{ account_id: number; code: string }>;
+  /** Inactive existing ancestors reactivated for a row (reversible items). */
+  reactivations: Array<{ account_id: number; code: string; row_id: number }>;
   /** Intermediates by the row they are attached to. */
   intermediates_by_row: Map<number, string[]>;
 }
@@ -602,6 +637,7 @@ function card(
   message: string,
   details: Record<string, unknown>,
 ): ChartDecisionCard {
+  const typed = kind === 'puc_leaf_with_entries' || kind === 'puc_leaf_mapped';
   return {
     kind,
     table_id,
@@ -609,8 +645,9 @@ function card(
     message,
     options: cardOptions(kind),
     suggested: null,
-    requires_typed_confirmation: kind === 'puc_leaf_with_entries' || kind === 'puc_leaf_mapped',
-    details,
+    requires_typed_confirmation: typed,
+    // The contract carries the flag per card; only option B needs it.
+    details: typed ? { ...details, typed_confirmation_for: [CHART_DECISION_VALUES.puc_leaf_mapped.create] } : details,
   };
 }
 
@@ -632,9 +669,10 @@ export function planChartImport(input: PlanInput): ChartPlan {
     updates: [],
     flips: [],
     keep_postable: [],
+    reactivations: [],
     intermediates_by_row: new Map(),
   };
-  const set = (rowId: number, outcome: RowOutcome) => out.rows.set(rowId, outcome);
+  const set =(rowId: number, outcome: RowOutcome) => out.rows.set(rowId, outcome);
   const parsed = input.rows
     .filter((r) => r.status !== 'excluded')
     .map(parseRow)
@@ -1154,18 +1192,6 @@ export function planChartImport(input: PlanInput): ChartPlan {
       ),
     );
   }
-  if (inactiveByPerson.length > 0) {
-    out.cards.push(
-      card(
-        'reactivate_inactive',
-        table_id,
-        inactiveByPerson.length === 1
-          ? `La cuenta ${inactiveByPerson[0]} está inactiva`
-          : `${inactiveByPerson.length} cuentas estaban desactivadas`,
-        { accounts: inactiveByPerson },
-      ),
-    );
-  }
   const omitted = new Set<string>();
   const kindOfWait = (w: string): ChartDecisionKind => w.split(':')[0] as ChartDecisionKind;
   for (const acc of allNew) {
@@ -1204,6 +1230,9 @@ export function planChartImport(input: PlanInput): ChartPlan {
     if (parent && flipped.has(parent.code)) {
       issues.push(issue(undefined, 'parent_becomes_group', `${parent.code} dejará de aceptar movimientos: sus auxiliares los reciben.`, 'warning'));
     }
+    if (p.accepts_entries === false && !childrenOf(acc.code)) {
+      issues.push(issue('accepts_entries', 'leaf_accepts_entries', `${acc.code} no tiene subcuentas: se crea recibiendo movimientos.`, 'warning'));
+    }
     if (pending) {
       const message =
         pending === 'puc_intermediate'
@@ -1222,6 +1251,82 @@ export function planChartImport(input: PlanInput): ChartPlan {
       data: { code: acc.code, account_type: acc.account_type, nature: acc.nature, parent_code: acc.parent_code },
     });
   }
+
+  // 7. Inactive ancestors of what this table activates: an account created or
+  //    reactivated here never hangs from an inactive group. One an importer
+  //    undo deactivated comes back as a reversible item of the row; one a
+  //    person deactivated goes to `reactivate_inactive` (with «Omitir», the
+  //    row and its descendants are skipped; they share the ancestor).
+  const parentCodeOf = (code: string): string | null =>
+    newByCode.get(code)?.parent_code ??
+    intermediates.get(code)?.parent_code ??
+    effective.get(code)?.parent_code ??
+    null;
+  const selfReactivated = new Set(out.updates.filter((u) => u.set.is_active === true).map((u) => u.code));
+  const activating = [
+    ...out.creates.filter((a) => a.row_id !== null && !omitted.has(a.code)).map((a) => ({ row_id: a.row_id as number, code: a.code })),
+    ...out.updates.filter((u) => u.set.is_active === true).map((u) => ({ row_id: u.row_id, code: u.code })),
+  ];
+  const reactivateChoice = decisions.reactivate_inactive;
+  const reactivations = new Map<string, ChartPlan['reactivations'][number]>();
+  const heldRows = new Set<number>();
+  for (const a of activating) {
+    const byUndo: PlanAccount[] = [];
+    const byPerson: PlanAccount[] = [];
+    const visited = new Set<string>();
+    for (let up = parentCodeOf(a.code); up && !visited.has(up); up = parentCodeOf(up)) {
+      visited.add(up);
+      const anc = effective.get(up);
+      if (!anc || anc.is_active || anc.id === null || selfReactivated.has(up)) continue;
+      // The file keeps it inactive on purpose: its own row decides.
+      if (fileByCode.get(up)?.is_active === false) continue;
+      (anc.undone_by_import ? byUndo : byPerson).push(anc);
+    }
+    for (const anc of byPerson) if (!inactiveByPerson.includes(anc.code)) inactiveByPerson.push(anc.code);
+    const outcome = out.rows.get(a.row_id) as RowOutcome;
+    if (byPerson.length > 0 && reactivateChoice !== CHART_DECISION_VALUES.reactivate_inactive.reactivate) {
+      heldRows.add(a.row_id);
+      const codes = byPerson.map((x) => x.code).join(', ');
+      out.rows.set(
+        a.row_id,
+        reactivateChoice === CHART_DECISION_VALUES.reactivate_inactive.omit
+          ? {
+              ...outcome,
+              action: 'skip',
+              issues: [...outcome.issues, issue(undefined, 'excluded_by_decision', `Se omite la cuenta ${a.code}: su cuenta padre ${codes} está inactiva (decisión de la tarjeta).`, 'warning')],
+            }
+          : {
+              ...outcome,
+              issues: [...outcome.issues, issue(undefined, 'decision_required', `La cuenta padre ${codes} de ${a.code} está inactiva: elige en la tarjeta si se reactiva.`, 'warning')],
+            },
+      );
+      continue;
+    }
+    for (const anc of [...byUndo, ...byPerson]) {
+      if (!reactivations.has(anc.code)) {
+        reactivations.set(anc.code, { account_id: anc.id as number, code: anc.code, row_id: a.row_id });
+      }
+      outcome.issues.push(issue(undefined, 'parent_reactivated', `Se reactivará la cuenta padre ${anc.code}.`, 'warning'));
+    }
+  }
+  if (heldRows.size > 0) {
+    out.creates = out.creates.filter((a) => a.row_id === null || !heldRows.has(a.row_id));
+    out.updates = out.updates.filter((u) => !heldRows.has(u.row_id));
+  }
+  out.reactivations = [...reactivations.values()].filter((r) => !heldRows.has(r.row_id));
+  if (inactiveByPerson.length > 0) {
+    out.cards.push(
+      card(
+        'reactivate_inactive',
+        table_id,
+        inactiveByPerson.length === 1
+          ? `La cuenta ${inactiveByPerson[0]} está inactiva`
+          : `${inactiveByPerson.length} cuentas estaban desactivadas`,
+        { accounts: inactiveByPerson },
+      ),
+    );
+  }
+
   // Intermediates of omitted chains are not created either, nor those no
   // created row account hangs from (its rows failed or wait on a card).
   out.creates = out.creates.filter((a) => !omitted.has(a.code));
@@ -1230,9 +1335,13 @@ export function planChartImport(input: PlanInput): ChartPlan {
       a.row_id !== null ||
       out.creates.some((c) => c.row_id !== null && c.code !== a.code && c.code.startsWith(a.code)),
   );
-  // Flips only for parents with at least one child really created.
+  // Flips only for parents with at least one child really created or
+  // reactivated.
   out.flips = out.flips.filter(
-    (f) => reflipped.has(f.code) || out.creates.some((a) => a.parent_code === f.code),
+    (f) =>
+      (reflipped.has(f.code) &&
+        out.updates.some((u) => u.set.is_active === true && parentCodeOf(u.code) === f.code)) ||
+      out.creates.some((a) => a.parent_code === f.code),
   );
   out.keep_postable = out.keep_postable.filter((k) => out.creates.some((a) => a.parent_code === k.code));
   return out;
@@ -1252,11 +1361,14 @@ function statusOf(outcome: RowOutcome): 'valid' | 'warning' | 'error' {
 
 const PLAN_TABLE: ProbeEntityTable = { table: 'chart_of_accounts', tenant: 'organization_id' };
 
-/** §9.3/§6.2 row `created`: what makes a created account «already used». */
+/**
+ * §9.3/§6.2 row `created`: what makes a created account «already used». The
+ * mappings are NOT probed here: CONTRATO-CONTABLE allows reading them only
+ * through `AccountMappingService` (see `mappedAccounts`).
+ */
 const CREATED_DEPENDENTS: CreatedDependentsSpec = {
   entity_table: PLAN_TABLE,
   dependents: [
-    { table: 'accounting_account_mappings', column: 'account_id', tenant: 'organization_id' },
     {
       table: 'chart_of_accounts',
       column: 'parent_id',
@@ -1269,6 +1381,58 @@ const CREATED_DEPENDENTS: CreatedDependentsSpec = {
     { table: 'consolidation_adjustments', column: 'account_id', tenant: 'none' },
   ],
 };
+
+/** Snapshot of an undo item (`before`/`after` are JSON objects). */
+const snap = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+
+/**
+ * Items whose undo leaves the account inactive: `created`, and `updated`
+ * items that reactivated it (`before.is_active = false`).
+ */
+const deactivates = (item: ImportRunItem): boolean =>
+  item.action === 'created' || (item.action === 'updated' && snap(item.before).is_active === false);
+
+/** `updated` items whose undo makes the account postable again. */
+const restoresPostable = (item: ImportRunItem): boolean =>
+  item.action === 'updated' && snap(item.before).accepts_entries === true;
+
+/**
+ * One item per account and action (`import_run_items` is unique on
+ * `run_id, entity, entity_id, action`): an `updated` side item of an account
+ * that also has its own `updated` row (renamed and turned into a group
+ * account) or another `updated` side item (reactivated and turned into a
+ * group account) is folded into the first one, with the union of `before`
+ * and `after` and the hash over every field.
+ */
+function mergeSameAccountItems(results: ChartApplyRowResult[]): ChartApplyRowResult[] {
+  type Updated = { before?: Record<string, unknown>; after?: Record<string, unknown>; after_hash?: string };
+  const owner = new Map<number, Updated>();
+  for (const r of results) {
+    if (r.status === 'updated' && r.entity_id !== undefined) owner.set(r.entity_id, r);
+  }
+  const fold = (into: Updated, from: Updated) => {
+    into.before = { ...(from.before ?? {}), ...(into.before ?? {}) };
+    into.after = { ...(from.after ?? {}), ...(into.after ?? {}) };
+    into.after_hash = computeImportAfterHash(into.after, Object.keys(into.after));
+  };
+  for (const r of results) {
+    if (!r.side_items) continue;
+    const kept: ChartSideItem[] = [];
+    for (const side of r.side_items) {
+      const target = side.action === 'updated' ? owner.get(side.entity_id) : undefined;
+      if (target) {
+        fold(target, side);
+        continue;
+      }
+      if (side.action === 'updated') owner.set(side.entity_id, side);
+      kept.push(side);
+    }
+    if (kept.length > 0) r.side_items = kept;
+    else delete r.side_items;
+  }
+  return results;
+}
 
 export const CHART_REVERT_MESSAGE_KEYS = {
   used_downstream: 'imports.revert.blocked.chart_of_accounts.used_downstream',
@@ -1567,6 +1731,15 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
 
   /** Advisory lock of the plan of one entity (`puc:<id>`), org-scoped. */
   private async lockPlan(tx: Db, organization_id: number, accounting_entity_id: number): Promise<void> {
+    const owned = await rows<{ id: number }>(
+      tx,
+      importScopedSql`SELECT "id" FROM "accounting_entities"
+        WHERE "id" = ${accounting_entity_id} AND ${tenantSql({ organization_id })}`,
+    );
+    // Fail closed: an entity of another organization is never locked nor written.
+    if (owned.length !== 1) {
+      throw new Error(`accounting entity ${accounting_entity_id} is not of organization ${organization_id}`);
+    }
     await importScopedExecuteRaw(
       tx,
       importScopedSql`SELECT pg_advisory_xact_lock(hashtext(${`puc:${accounting_entity_id}`}::text))
@@ -1618,7 +1791,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
    */
   async applyPage(
     stagingRows: ImportStagingRow[],
-    ctx: ApplyCtx,
+    ctx: ChartApplyCtx,
   ): Promise<ChartApplyRowResult[]> {
     const { tx, snapshot } = ctx;
     const organization_id = snapshot.organization_id;
@@ -1656,6 +1829,11 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
         // custom plan over an empty one by accident.
         throw new Error('chart_of_accounts: puc_seed was chosen but the seed pre-step did not run');
       }
+      const sideItems =
+        plan.flips.length > 0 || plan.reactivations.length > 0 || plan.creates.some((a) => a.row_id === null);
+      if (sideItems && !ctx.runner_extensions?.includes('side_items')) {
+        throw new ChartRunnerExtensionError('side_items');
+      }
       results.push(...(await this.writeTable(tx, tableRows, plan, organization_id, accounting_entity_id)));
     }
     return results;
@@ -1675,6 +1853,22 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
     // 1. Leaves that become group accounts (reversible `updated` items) and
     //    option B (kept postable): the planner never creates under a postable
     //    parent, so B lowers the flag only for the write and restores it.
+    // 0. Inactive ancestors reactivated for a row (reversible `updated`
+    //    items), before their children are created or reactivated.
+    for (const r of plan.reactivations) {
+      const before = (await this.readFields(tx, organization_id, [r.account_id], ['is_active'])).get(r.account_id) ?? { is_active: false };
+      await this.setFields(tx, organization_id, accounting_entity_id, r.account_id, { is_active: true });
+      const after = { is_active: true };
+      addSide(r.row_id, {
+        action: 'updated',
+        entity_id: r.account_id,
+        code: r.code,
+        before,
+        after,
+        after_hash: computeImportAfterHash(after, ['is_active']),
+      });
+    }
+
     const toggled = [...plan.flips.map((f) => f.account_id), ...plan.keep_postable.map((k) => k.account_id)];
     const flipBefore = await this.readFields(tx, organization_id, toggled, ['accepts_entries']);
     for (const id of toggled) {
@@ -1760,7 +1954,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
     }
 
     // 4. One result per row.
-    return tableRows
+    const results = tableRows
       .filter((r) => r.status !== 'excluded')
       .map((row): ChartApplyRowResult => {
         const outcome = plan.rows.get(row.id);
@@ -1792,6 +1986,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
         }
         return { ...base, status: 'skipped' };
       });
+    return mergeSameAccountItems(results);
   }
 
   /** Code named by a `P2002`, when Prisma reports it; else the first create. */
@@ -1848,6 +2043,54 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
     return new Map(found.map((r) => [toId(r.account_id), toId(r.entry_id)]));
   }
 
+  /**
+   * Accounts of `ids` some mapping key points at (configured or effective),
+   * read ONLY through `AccountMappingService.getMappings` (CONTRATO-CONTABLE).
+   * Throws when the reader fails: the caller holds every item (fail closed).
+   */
+  private async mappedAccounts(
+    tx: Db,
+    run: { organization_id: number; store_id: number },
+    ids: number[],
+  ): Promise<Set<number>> {
+    if (ids.length === 0) return new Set();
+    const accounts = await tx.chart_of_accounts.findMany({
+      where: { id: { in: ids }, organization_id: run.organization_id },
+      select: { id: true, code: true },
+    });
+    const entries = await this.mappings.getMappings(run.organization_id, undefined, run.store_id);
+    const codes = new Set<string>();
+    const mappedIds = new Set<number>();
+    for (const m of entries) {
+      for (const c of [m.account_code, m.effective_account_code]) if (c) codes.add(c);
+      for (const id of [m.account_id, m.effective_account_id]) if (typeof id === 'number') mappedIds.add(id);
+    }
+    return new Set(accounts.filter((a) => codes.has(a.code) || mappedIds.has(a.id)).map((a) => a.id));
+  }
+
+  /**
+   * Active children of `ids` that this undo does not deactivate: an account
+   * with one cannot go back to inactive nor to postable.
+   */
+  private async foreignActiveChildren(
+    tx: Db,
+    organization_id: number,
+    ids: number[],
+    leaving: Set<number>,
+  ): Promise<Map<number, number>> {
+    if (ids.length === 0) return new Map();
+    const children = await tx.chart_of_accounts.findMany({
+      where: { parent_id: { in: ids }, organization_id, is_active: true },
+      select: { id: true, parent_id: true },
+      orderBy: { id: 'asc' },
+    });
+    const out = new Map<number, number>();
+    for (const c of children) {
+      if (c.parent_id !== null && !leaving.has(c.id) && !out.has(c.parent_id)) out.set(c.parent_id, c.id);
+    }
+    return out;
+  }
+
   /** Probe of later activity: never writes, never throws (§9.3). */
   async laterActivity(items: ImportRunItem[], ctx: RevertCtx): Promise<LaterActivity[]> {
     try {
@@ -1856,13 +2099,37 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       const probed = probe.probed(items).filter((item) => item.entity === this.key);
       const created = probed.filter((i) => i.action === 'created' && i.entity_id !== null);
       const updated = probed.filter((i) => i.action === 'updated');
-      const lines = await this.linesOn(ctx.tx, probe, created.map((i) => i.entity_id as number));
-      const lineBlocks: LaterActivity[] = created
+      // `updated` items that deactivate (a reactivation) or make postable
+      // again (a parent that became a group account) need the same guards
+      // as a `created` one: lines and mappings, and children left alive.
+      const leavingItems = probed.filter((i) => deactivates(i) && i.entity_id !== null);
+      const leaving = new Set(leavingItems.map((i) => i.entity_id as number));
+      const guarded = updated.filter((i) => (deactivates(i) || restoresPostable(i)) && i.entity_id !== null);
+      const org = probe.run.organization_id;
+
+      const lines = await this.linesOn(ctx.tx, probe, leavingItems.map((i) => i.entity_id as number));
+      const lineBlocks: LaterActivity[] = leavingItems
         .filter((i) => lines.has(i.entity_id as number))
         .map((i) => ({
           item_id: i.id,
           reason: 'used_downstream' as const,
           ref: { ref_table: 'accounting_entries', ref_id: lines.get(i.entity_id as number) as number },
+        }));
+      const mapped = await this.mappedAccounts(ctx.tx, probe.run, [...leaving]);
+      const mappingBlocks: LaterActivity[] = leavingItems
+        .filter((i) => mapped.has(i.entity_id as number))
+        .map((i) => ({
+          item_id: i.id,
+          reason: 'used_downstream' as const,
+          ref: { ref_table: 'chart_of_accounts', ref_id: i.entity_id as number },
+        }));
+      const children = await this.foreignActiveChildren(ctx.tx, org, guarded.map((i) => i.entity_id as number), leaving);
+      const childBlocks: LaterActivity[] = guarded
+        .filter((i) => children.has(i.entity_id as number))
+        .map((i) => ({
+          item_id: i.id,
+          reason: 'used_downstream' as const,
+          ref: { ref_table: 'chart_of_accounts', ref_id: children.get(i.entity_id as number) as number },
         }));
       const foreign: LaterActivity[] = probe
         .probed(items)
@@ -1874,6 +2141,8 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
         probe.windowExpired(items),
         await probe.notFound(probed, PLAN_TABLE),
         lineBlocks,
+        mappingBlocks,
+        childBlocks,
         await probe.createdDependents(created, CREATED_DEPENDENTS),
         await probe.changedAfterImport(updated, PLAN_TABLE),
       );
@@ -1899,9 +2168,10 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
    * Undoes the items inside `ctx.tx` (D2, §9.4): `created` → `is_active =
    * false`; `updated` → restores `before` (name, is_active, accepts_entries)
    * while the record still hashes to `after_hash`. Blocks are decided first,
-   * in the same transaction, without writing. Children go before parents: a
-   * created child that stays alive keeps its created parent and the leaf it
-   * turned into a group account.
+   * in the same transaction, without writing. Items that leave an account
+   * inactive (`created`, a reactivation) go first, children before parents: a
+   * child that stays alive keeps its parent active and keeps the leaf
+   * it turned into a group account. A rename alone is never held by a child.
    */
   async revert(
     items: ImportRunItem[],
@@ -1942,8 +2212,8 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
     const codeOf = new Map(accounts.map((a) => [a.id, a.code]));
     const entityOf = new Map(accounts.map((a) => [a.id, a.accounting_entity_id]));
     const sorted = [...pending].sort((a, b) => {
-      const ra = a.action === 'created' ? 0 : 1;
-      const rb = b.action === 'created' ? 0 : 1;
+      const ra = deactivates(a) ? 0 : 1;
+      const rb = deactivates(b) ? 0 : 1;
       const la = codeOf.get(a.entity_id ?? -1)?.length ?? 0;
       const lb = codeOf.get(b.entity_id ?? -1)?.length ?? 0;
       return ra - rb || lb - la;
@@ -1954,18 +2224,22 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       const block = blocks.get(item.id);
       if (block) {
         outcomes.set(item.id, this.blocked(item, block.reason, block.ref));
-        if (code && item.action === 'created') aliveCodes.push(code);
+        if (code && deactivates(item)) aliveCodes.push(code);
         continue;
       }
       if (!code || item.entity_id === null || item.entity !== this.key) {
         outcomes.set(item.id, this.blocked(item, 'not_found'));
         continue;
       }
-      // A child of this account that stays alive keeps it (§9.5 drag).
-      const aliveChild = aliveCodes.find((c) => c !== code && c.startsWith(code));
+      // A child of this account that stays alive keeps it active and a group
+      // account (§9.5 drag); a rename alone is restored anyway.
+      const aliveChild =
+        deactivates(item) || restoresPostable(item)
+          ? aliveCodes.find((c) => c !== code && c.startsWith(code))
+          : undefined;
       if (aliveChild) {
         outcomes.set(item.id, this.blocked(item, 'used_downstream', { ref_table: 'chart_of_accounts', ref_id: item.entity_id }));
-        if (item.action === 'created') aliveCodes.push(code);
+        if (deactivates(item)) aliveCodes.push(code);
         continue;
       }
       const entityId = entityOf.get(item.entity_id) ?? null;

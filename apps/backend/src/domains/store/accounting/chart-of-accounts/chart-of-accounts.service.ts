@@ -416,6 +416,11 @@ export class ChartOfAccountsService {
    * - A row may carry an explicit `nature`: it wins over the derived one (the
    *   importer resolves type and nature by its own precedence, §6.2).
    * Returns the id of each created account so the importer can record it.
+   *
+   * Tenancy: this method does NOT check that the entity belongs to the
+   * caller's tenant. Call it only with an entity already resolved for the
+   * tenant (the request context in `importAccounts`, the run snapshot through
+   * `FiscalScopeService.resolveAccountingEntityForFiscal` in the importer).
    */
   async importAccountsForEntity(
     accounting_entity_id: number,
