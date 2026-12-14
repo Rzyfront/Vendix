@@ -122,11 +122,11 @@ type Envelope<T> = { data?: T } & Partial<T>;
             </div>
             <div class="p-3 rounded-xl bg-background">
               <span class="text-xs block text-text-secondary">Saldo retenido</span>
-              <span class="text-xl font-bold text-text-secondary">{{ wallet().held_balance | currency }}</span>
+              <span class="text-xl font-bold text-text-secondary">{{ heldBalance() | currency }}</span>
             </div>
             <div class="p-3 rounded-xl bg-background">
               <span class="text-xs block text-text-secondary">Saldo total</span>
-              <span class="text-xl font-bold text-text-primary">{{ wallet().balance | currency }}</span>
+              <span class="text-xl font-bold text-text-primary">{{ totalBalance() | currency }}</span>
             </div>
           </div>
 
@@ -318,7 +318,7 @@ type Envelope<T> = { data?: T } & Partial<T>;
                           class="text-sm font-bold"
                           [class]="isIncoming(tx.type) ? 'text-success' : 'text-error'"
                         >
-                          {{ isIncoming(tx.type) ? '+' : '-' }}{{ tx.amount | currency }}
+                          {{ isIncoming(tx.type) ? '+' : '-' }}{{ toAmount(tx.amount) | currency }}
                         </p>
                         <p class="text-xs text-text-secondary">
                           {{ formatDateTime(tx.created_at) }}
@@ -404,6 +404,9 @@ export class CustomerWalletComponent {
   readonly historyTotal = signal(0);
   readonly historyTotalPages = signal(0);
   readonly loadingHistory = signal(false);
+
+  readonly heldBalance = computed(() => Number(this.wallet()?.held_balance || 0));
+  readonly totalBalance = computed(() => Number(this.wallet()?.balance || 0));
 
   readonly available = computed(() => {
     const wallet = this.wallet();
@@ -589,6 +592,10 @@ export class CustomerWalletComponent {
   onHistoryPageChange(page: number): void {
     this.historyPage.set(page);
     this.loadWalletHistory();
+  }
+
+  toAmount(amount: number | string): number {
+    return Number(amount || 0);
   }
 
   isIncoming(type: string): boolean {

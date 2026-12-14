@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client';
+import { Prisma, crm_message_channel_enum } from '@prisma/client';
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { MetadataValuesService } from '../../metadata/metadata-values.service';
@@ -303,9 +303,9 @@ export class CustomerHistoryService {
     // read only theirs, `note` also reads the inbox internal notes and
     // `other_message` every channel that no other filter covers.
     const readAllChannels = types.has('message');
-    const namedChannels: string[] = [
+    const namedChannels: crm_message_channel_enum[] = [
       ...(['email', 'whatsapp'] as const).filter((channel) => types.has(channel)),
-      ...(types.has('note') ? ['internal_note'] : []),
+      ...(types.has('note') ? (['internal_note'] as const) : []),
     ];
     const readOtherChannels = types.has('other_message');
     const readMessages =
