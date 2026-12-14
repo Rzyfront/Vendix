@@ -242,6 +242,9 @@ export class WorkflowActionsExecutor {
     if (!spec || !handler) {
       throw new WorkflowNonRetryableError(`Unsupported action: ${String(action)}`);
     }
+    if (!(await storeAllowsFlows(this.prisma.withoutScope() as never, instance.store_id))) {
+      throw new WorkflowNonRetryableError('La tienda ya no tiene habilitados los flujos.');
+    }
     const publisher = await this.resolvePublisher(instance);
     requirePermission(publisher.permissions, spec.permission, spec.label.toLowerCase());
     try {

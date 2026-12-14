@@ -169,6 +169,22 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
   });
 
+  it('auto: if recording the result fails after the effect, a retry never runs it again', async () => {
+    const events = (kit.capabilityTools as any).events;
+    const original = events.append.bind(events);
+    const spy = jest.spyOn(events, 'append').mockImplementation(async (tx: any, input: any) => {
+      if (input.type === AI_TOOL_EVENT.done) {
+        throw new VendixHttpException(ErrorCodes.WORKFLOW_STALE);
+      }
+      return original(tx, input);
+    });
+    await expect(call('auto')).rejects.toBeInstanceOf(VendixHttpException);
+    spy.mockRestore();
+    expect(toolEvents().map((e) => e.type)).toEqual([AI_TOOL_EVENT.started]);
+    await expect(call('auto')).resolves.toMatchObject({ status: 'failed' });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+  });
+
   it('auto: a failed effect is recorded, reported to the AI and may be tried again', async () => {
     kit.capabilityExecutor.runCapability.mockRejectedValueOnce(
       new WorkflowNonRetryableError('El publicador del flujo ya no tiene el permiso store:expenses:create necesario para crear gasto.'),
@@ -250,6 +266,29 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
       kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver()),
     ).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_TASK_CLOSED.code });
     expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+  });
+
+  it('a cancelled request cannot get its pending call approved', async () => {
+    const pending = (await call('ask')) as { call_key: string };
+    instance().status = 'cancelled';
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver()),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_INSTANCE_CLOSED.code });
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+  });
+
+  it('a call already running cannot be rejected', async () => {
+    const pending = (await call('ask')) as { call_key: string };
+    kit.capabilityExecutor.runCapability.mockImplementationOnce(async () => {
+      await expect(
+        kit.capabilityTools.rejectPending(instance().id, pending.call_key, approver()),
+      ).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_TASK_CLOSED.code });
+      return { record_id: 5 };
+    });
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver()),
+    ).resolves.toEqual({ status: 'done', record_id: 5 });
+    expect(toolEvents().some((e) => e.type === AI_TOOL_EVENT.rejected)).toBe(false);
   });
 
   it('an unknown or foreign call key is not found', async () => {

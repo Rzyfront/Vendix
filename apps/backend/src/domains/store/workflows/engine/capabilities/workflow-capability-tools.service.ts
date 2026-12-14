@@ -115,14 +115,16 @@ export class WorkflowCapabilityToolsService {
     if (tool.mode === 'ask') {
       if (this.find(ledger, callKey, 'rejected')) return { status: 'rejected', call_key: callKey };
       if (!this.find(ledger, callKey, 'pending')) {
-        const written = await this.append(instance, stageKey, SYSTEM, AI_TOOL_EVENT.pending, `${callKey}:pending`, {
-          call_key: callKey,
-          capability: cap.key,
-          tool_name: cap.ai.tool_name,
-          mode: 'ask',
-          args: map,
-        });
-        if (written) await this.notifyPending(instance, stageKey, cap);
+        await this.append(
+          instance,
+          stageKey,
+          SYSTEM,
+          AI_TOOL_EVENT.pending,
+          `${callKey}:pending`,
+          { call_key: callKey, capability: cap.key, tool_name: cap.ai.tool_name, mode: 'ask', args: map },
+          // The owners' notice commits with the pending entry (never lost).
+          (tx) => this.notifyPending(tx, instance, stageKey, cap),
+        );
       }
       return { status: 'pending_approval', call_key: callKey };
     }
@@ -195,7 +197,10 @@ export class WorkflowCapabilityToolsService {
     approver: WorkflowToolApprover,
     reason?: string,
   ): Promise<AiToolCallOutcome> {
-    const { instance, cap, stageKey } = await this.openPending(instanceId, callKey, approver);
+    const { instance, cap, stageKey, ledger } = await this.openPending(instanceId, callKey, approver);
+    if (this.count(ledger, callKey, 'started') > this.count(ledger, callKey, 'failed')) {
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_CLOSED, 'Esta llamada ya se está ejecutando.');
+    }
     await this.append(instance, stageKey, { type: 'user', id: approver.userId }, AI_TOOL_EVENT.rejected, `${callKey}:rejected`, {
       call_key: callKey,
       capability: cap.key,
@@ -228,8 +233,10 @@ export class WorkflowCapabilityToolsService {
         `Necesitas el permiso ${cap.permission} para decidir esta llamada.`,
       );
     }
-    if (instance.status === 'cancelled') {
-      throw new VendixHttpException(ErrorCodes.WORKFLOW_INSTANCE_CLOSED, 'La solicitud fue anulada.');
+    // An active request, or one that already finished well, may still get its
+    // pending call decided; a cancelled, rejected or failed one may not.
+    if (instance.status !== 'active' && instance.status !== 'completed') {
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_INSTANCE_CLOSED, 'La solicitud está cerrada.');
     }
     const args = isObj(pending.payload.args) ? pending.payload.args : {};
     const map = Object.fromEntries(
@@ -272,16 +279,9 @@ export class WorkflowCapabilityToolsService {
         return { status: 'failed', error: 'Esta llamada ya se está ejecutando; no se repite.' };
       }
     }
+    let result: { record_id: number | null };
     try {
-      const result = await this.executor.runCapability(cap.key, instance, map);
-      await this.append(instance, stageKey, actor, AI_TOOL_EVENT.done, `${callKey}:done`, {
-        call_key: callKey,
-        capability: cap.key,
-        mode,
-        args: map,
-        record_id: result.record_id,
-      });
-      return { status: 'done', record_id: result.record_id };
+      result = await this.executor.runCapability(cap.key, instance, map);
     } catch (e) {
       const error = ((e as Error)?.message ?? String(e)).slice(0, MAX_ERROR);
       await this.append(instance, stageKey, actor, AI_TOOL_EVENT.failed, `${callKey}:failed:${attempt}`, {
@@ -294,6 +294,17 @@ export class WorkflowCapabilityToolsService {
       this.logger.warn(`AI tool ${cap.key} failed on instance ${instance.id}: ${error}`);
       return { status: 'failed', error };
     }
+    // The effect happened. Recording it is outside the catch on purpose: if
+    // this write fails, the call stays "started" without a result and a retry
+    // reports it as interrupted instead of running the effect again.
+    await this.append(instance, stageKey, actor, AI_TOOL_EVENT.done, `${callKey}:done`, {
+      call_key: callKey,
+      capability: cap.key,
+      mode,
+      args: map,
+      record_id: result.record_id,
+    });
+    return { status: 'done', record_id: result.record_id };
   }
 
   private async loadInstance(instanceId: number): Promise<WorkflowInstanceRow> {
@@ -333,6 +344,7 @@ export class WorkflowCapabilityToolsService {
     type: string,
     rawKey: string,
     payload: Record<string, unknown>,
+    alsoInTx?: (tx: WorkflowTx) => Promise<void>,
   ): Promise<boolean> {
     try {
       await this.prisma.$transaction(async (tx: WorkflowTx) => {
@@ -347,6 +359,7 @@ export class WorkflowCapabilityToolsService {
           payload,
           idempotencyKey: systemIdempotencyKey(rawKey),
         });
+        if (alsoInTx) await alsoInTx(tx);
       });
       return true;
     } catch (e) {
@@ -357,23 +370,22 @@ export class WorkflowCapabilityToolsService {
 
   /** The flow owners learn that a call waits for approval. */
   private async notifyPending(
+    tx: WorkflowTx,
     instance: WorkflowInstanceRow,
     stageKey: string,
     cap: WorkflowCapability,
   ): Promise<void> {
-    await this.prisma.$transaction(async (tx: WorkflowTx) => {
-      const owners = await this.engine.flowOwners(tx, instance);
-      if (owners.length === 0) return;
-      await this.events.enqueue(tx, {
-        store_id: instance.store_id,
-        instance_id: instance.id,
-        kind: 'notify',
-        payload: {
-          title: `${instance.reference} · ${instance.title}`,
-          message: `La IA pide permiso para "${cap.label}" (etapa ${stageKey}). Apruébalo o recházalo en la solicitud.`,
-          user_ids: owners,
-        },
-      });
+    const owners = await this.engine.flowOwners(tx, instance);
+    if (owners.length === 0) return;
+    await this.events.enqueue(tx, {
+      store_id: instance.store_id,
+      instance_id: instance.id,
+      kind: 'notify',
+      payload: {
+        title: `${instance.reference} · ${instance.title}`,
+        message: `La IA pide permiso para "${cap.label}" (etapa ${stageKey}). Apruébalo o recházalo en la solicitud.`,
+        user_ids: owners,
+      },
     });
   }
 }
