@@ -102,6 +102,20 @@ describe('CustomersService.resolveGuestCustomerForCheckout — phone matching', 
     );
   });
 
+  it('razón social con CC: se ignora, el cliente sigue siendo persona natural', async () => {
+    const { service, prisma } = createService();
+    await service.resolveGuestCustomerForCheckout(1, {
+      ...guest,
+      document_type: 'CC',
+      document_number: '1020304050',
+      legal_name: 'Comercial Andina SAS',
+    });
+    const data = prisma.users.create.mock.calls[0][0].data;
+    expect(data).not.toHaveProperty('legal_name');
+    expect(data).not.toHaveProperty('person_type');
+    expect(data.document_type).toBe('CC');
+  });
+
   it('cliente nuevo sin razón social: no toca legal_name ni person_type (comportamiento previo)', async () => {
     const { service, prisma } = createService();
     await service.resolveGuestCustomerForCheckout(1, guest);

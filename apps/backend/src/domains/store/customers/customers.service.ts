@@ -580,12 +580,14 @@ export class CustomersService {
     customerRoleId: number;
     /**
      * QUI-1227: razón social que el invitado da en «Agregar datos de
-     * facturación». Presente ⇒ persona jurídica, y la factura sale a ese
-     * nombre (`legal_name` manda en el adquirente). Ausente ⇒ sin cambios.
+     * facturación». Solo con NIT ⇒ persona jurídica, y la factura sale a ese
+     * nombre (`legal_name` manda en el adquirente). Con CC/CE/PP/TI se ignora:
+     * es una persona natural.
      */
     legalName?: string | null;
   }) {
-    const legalName = args.legalName?.trim().slice(0, 255) || null;
+    const isNit = args.documentType?.trim().toUpperCase() === 'NIT';
+    const legalName = isNit ? args.legalName?.trim().slice(0, 255) || null : null;
     return {
       ...(legalName
         ? { legal_name: legalName, person_type: 'JURIDICA' as const }
