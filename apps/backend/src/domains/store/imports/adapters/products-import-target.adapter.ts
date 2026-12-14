@@ -1847,7 +1847,20 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     // and the brand the run created for it: the probe only sees blocks the
     // engine already persisted, so the ones of this pass are added here.
     const refBlocks = await this.referencesOfBlockedProducts(probed, blocks, ctx, storeId);
-    return { probe, blocks: mergeLaterActivity(blocks, refBlocks), facts };
+    // A variant of a run product (created or reactivated) falls with its
+    // parent: if the parent stays, the variant stays with the same reason
+    // (never «reverted with its parent» under a live parent).
+    const parentBlock = new Map<number, LaterActivity>();
+    for (const item of of('products')) {
+      const block = blocks.find((b) => b.item_id === item.id && b.reason !== 'not_found');
+      if (block) parentBlock.set(item.entity_id as number, block);
+    }
+    const treeBlocks: LaterActivity[] = [];
+    for (const item of inCreatedTree) {
+      const block = parentBlock.get(facts.variants.get(item.entity_id as number)!.product_id);
+      if (block) treeBlocks.push({ item_id: item.id, reason: block.reason, ...(block.ref ? { ref: block.ref } : {}) });
+    }
+    return { probe, blocks: mergeLaterActivity(blocks, refBlocks, treeBlocks), facts };
   }
 
   /**

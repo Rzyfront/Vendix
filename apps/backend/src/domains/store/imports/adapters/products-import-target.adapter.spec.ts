@@ -1267,6 +1267,27 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       expect((await productOf(w, product.entity_id as number)).state).toBe('active');
     }));
 
+  it('the variants of a run product that stays blocked stay with it (never «reverted with its parent»)', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const name = `Polo ${uid()}`;
+      const sku = `POLO-${uid()}`;
+      const loaded = await w.load('create', [
+        { name, sku, base_price: '30000', variant_size: 'S' },
+        { name, sku: `${sku}-M`, base_price: '30000', variant_size: 'M' },
+      ]);
+      const product = loaded.items.find((i) => i.entity === 'products') as ImportRunItem;
+      const variants = loaded.items.filter((i) => i.entity === 'product_variants');
+      expect(variants).toHaveLength(2);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE products SET base_price = 99 WHERE id = ${product.entity_id}`);
+      const outcomes = await w.revert(loaded.items);
+      expect(outcomeOf(outcomes, product)).toEqual(expect.objectContaining({ status: 'blocked', reason: 'changed_after_import' }));
+      for (const v of variants) {
+        expect(outcomeOf(outcomes, v)).toEqual(expect.objectContaining({ status: 'blocked', reason: 'changed_after_import' }));
+      }
+      expect((await productOf(w, product.entity_id as number)).state).toBe('active');
+    }));
+
   it('a reactivated product whose row fails goes back to archived; the undo reverts its item without a false block', () =>
     withTwoStores(async (h) => {
       const w = await world(h);
