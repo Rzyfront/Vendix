@@ -100,6 +100,32 @@ export interface ApplyRowResult {
 }
 
 /**
+ * A record a handler writes in its catalog phase ({@link
+ * ImportTargetHandler.prepareReferences}); the runner persists it as an
+ * `import_run_items` row of the run, like the items of a page.
+ */
+export interface PreparedRunItem {
+  entity: string;
+  entity_id: number;
+  action: 'created' | 'updated';
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown>;
+  after_hash: string;
+  /** Staging rows that use it. */
+  row_ids: number[];
+  group_key: string | null;
+}
+
+/** A row a handler derives for another target (e.g. «Cantidad» → stock). */
+export interface DerivedTargetRow {
+  /** Source staging row: the runner keeps its `row_ref` and `group_key`. */
+  row_id: number;
+  row_ref: string;
+  group_key: string;
+  data: Record<string, unknown>;
+}
+
+/**
  * An importable module (§3.5). Wraps the writer the legacy path already uses
  * (C1): a new business rule goes into the writer and both paths get it.
  *
@@ -157,7 +183,36 @@ export interface ImportTargetHandler {
     scope: ImportValidateScope,
   ): Promise<ImportRowValidation[]>;
 
+  /**
+   * Catalog phase of a page, for a target whose writer runs on its own
+   * connection (`undo: 'best_effort'`, e.g. products): creates or reactivates
+   * the references the page needs (categories, brands, a record an import
+   * undo archived) and returns one item per record it wrote.
+   *
+   * Runner contract when present: call it with the page's rows in its OWN
+   * transaction, persist the returned items in it, and COMMIT before
+   * `applyPage` — the writer only sees committed rows, and a reference left
+   * uncommitted in the page transaction makes the writer wait on it. The
+   * handler checks it and fails those rows closed otherwise.
+   */
+  prepareReferences?(
+    rows: ImportStagingRow[],
+    ctx: ApplyCtx,
+    decisions?: ImportValidateScope['decisions'],
+  ): Promise<PreparedRunItem[]>;
+
+  /**
+   * The page runs in READ COMMITTED when the handler has `prepareReferences`
+   * (it reads back what its writer committed through `ctx.tx`).
+   */
   applyPage(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ApplyRowResult[]>;
+
+  /**
+   * Rows this page derives for the stock target (`inventory_adjustments`,
+   * §5.4): the runner loads them right after the page, with that target's
+   * handler, the same `group_key` and `source_module = imports:<run>`.
+   */
+  stockRows?(rows: ImportStagingRow[], results: ApplyRowResult[]): DerivedTargetRow[];
 
   /** Reads the fields about to change, inside `ctx.tx`, before `applyPage`. */
   snapshotBefore(

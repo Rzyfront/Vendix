@@ -35,6 +35,8 @@ import { ImportApplyRunner } from './apply/import-apply.runner';
 import { ImportApplyProcessor } from './apply/import-apply.processor';
 import { ImportApplyQueueLauncher } from './apply/import-apply.launcher';
 import { IMPORT_APPLY_PORT_PROVIDERS } from './apply/import-apply.providers';
+import { ImportReportsController } from './reports/import-reports.controller';
+import { ImportReportsService } from './reports/import-reports.service';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -55,6 +57,7 @@ import { IMPORT_APPLY_PORT_PROVIDERS } from './apply/import-apply.providers';
  *   the reconciler of u2-07). `ImportApplyQueueLauncher` replaces the
  *   placeholder launcher of u2-04 (declared after the staging providers, so
  *   it wins the token).
+ * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -75,7 +78,7 @@ import { IMPORT_APPLY_PORT_PROVIDERS } from './apply/import-apply.providers';
       { name: IMPORT_APPLY_QUEUE },
     ),
   ],
-  controllers: [ImportsController],
+  controllers: [ImportsController, ImportReportsController],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,
@@ -96,6 +99,7 @@ import { IMPORT_APPLY_PORT_PROVIDERS } from './apply/import-apply.providers';
     ImportApplyProcessor,
     ...IMPORT_APPLY_PORT_PROVIDERS,
     { provide: ImportApplyLauncher, useClass: ImportApplyQueueLauncher },
+    ImportReportsService,
   ],
   exports: [
     ImportTargetRegistry,
