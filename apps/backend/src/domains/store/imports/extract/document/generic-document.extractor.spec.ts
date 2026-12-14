@@ -700,6 +700,65 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     });
   });
 
+  describe('reanudar sin volver a pedir lo ya leído', () => {
+    const firstLine = (opts: Parameters<Extract>[0]): GenericExtractResult => ({
+      document_kind: 'list',
+      tables: [{ page: 1, headers: ['Producto'], rows: [[payloadOf(opts).texts[1].split('\n')[0]]] }],
+    });
+
+    it('texto libre de 3 lotes pausado tras el 1: al reanudar se piden solo el 2 y el 3, sin filas repetidas', async () => {
+      const text = Array.from({ length: 600 }, (_, i) => `Producto ${i}, Bodega central, 1.000`).join('\n');
+      expect(chunkFreeText(text)).toHaveLength(3);
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from(text) }], ok(100, firstLine));
+      h.pool.check
+        .mockResolvedValueOnce({ allowed: true })
+        .mockResolvedValueOnce({ allowed: false, blockedBy: { resets_at: '2026-12-14T15:00:00.000Z' } } as never);
+      expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'paused' });
+      expect(h.calls).toHaveLength(1);
+      expect(h.source(21).pages_pending).toEqual([1]);
+
+      h.run().status = 'analyzing';
+      expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'read' });
+      expect(h.calls).toHaveLength(3);
+      expect(h.rows(21).map((r) => r.raw.cells[0])).toEqual([
+        'Producto 0, Bodega central, 1.000',
+        expect.stringMatching(/^Producto \d+, Bodega central, 1\.000$/),
+        expect.stringMatching(/^Producto \d+, Bodega central, 1\.000$/),
+      ]);
+      expect(new Set(h.rows(21).map((r) => r.raw.cells[0])).size).toBe(3);
+      expect(h.run().ai_usage.llm_tokens).toBe(300);
+      expect(h.source(21).pages_pending).toEqual([]);
+    });
+
+    it('foto partida 5 + 5 pausada antes de la segunda mitad: al reanudar se pide solo esa mitad', async () => {
+      const img = await photo(100, 1600);
+      const cut = new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      cut.usage = usage(500, 1);
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: img }], [async () => { throw cut; }, ok(), ok()]);
+      h.pool.check
+        .mockResolvedValueOnce({ allowed: true })
+        .mockResolvedValueOnce({ allowed: true })
+        .mockResolvedValueOnce({ allowed: false, blockedBy: { resets_at: null } } as never);
+      expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'paused' });
+      expect(h.calls.map((c) => payloadOf(c).images)).toEqual([10, 5]);
+
+      h.run().status = 'analyzing';
+      await h.reader.read(h.ctx());
+      expect(h.calls.map((c) => payloadOf(c).images)).toEqual([10, 5, 5]);
+      expect(h.rows(31)).toHaveLength(2);
+      expect(h.source(31).pages_pending).toEqual([]);
+      expect(h.run().ai_usage.llm_tokens).toBe(800);
+    });
+
+    it('texto libre con la app sin modelo enlazado: no sale a ningún proveedor y la fuente queda failed', async () => {
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from('Arroz, 1.000') }], ok());
+      h.aiEngine.assertVisionModelLinked.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.AI_VISION_001));
+      await h.reader.read(h.ctx());
+      expect(h.calls).toHaveLength(0);
+      expect(h.run().error_detail.sources[0]).toMatchObject({ source_id: 21, code: 'ai_config_error' });
+    });
+  });
+
   describe('cortacircuitos del proveedor', () => {
     it('2 lotes seguidos con provider_error: el resto queda failed_ai, una alerta y no se llama más', async () => {
       const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 40) }], async () => {
@@ -728,6 +787,19 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.alerts.capture.mock.calls.filter((c) => c[0].errorType === IMPORT_AI_PROVIDER_DOWN_ALERT)).toHaveLength(1);
       // retry_pages stays available afterwards (the view derives it from failed pages).
       expect(h.batches(11).filter((b) => b.status === 'failed').length).toBeGreaterThanOrEqual(5);
+    });
+
+    it('una respuesta cortada entre dos provider_error reinicia la cuenta', async () => {
+      const fail = async () => {
+        throw timeout();
+      };
+      const cut = async () => {
+        throw new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      };
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 6) }], [fail, cut, fail, ok(), ok(), ok()]);
+      await h.reader.read(h.ctx());
+      expect(h.alerts.capture).not.toHaveBeenCalled();
+      expect(h.calls).toHaveLength(5);
     });
 
     it('un provider_error aislado entre lotes buenos no lo dispara', async () => {

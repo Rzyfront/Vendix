@@ -692,6 +692,24 @@ class ReadJob {
   /** Reads one item; returns the items it splits into (truncated). */
   private async readItem(item: WorkItem): Promise<WorkItem[]> {
     if (item.mode === 'free_text' && item.text === undefined) return this.expandFreeText(item);
+    // A part answered by an earlier job (text chunk, strip half) is not asked
+    // again: its pages stay pending until the LAST part, so a resume after a
+    // pause or a new consent reaches it again (§8.2 «dedup_id only avoids
+    // re-asking a saved batch»).
+    const prior = this.priorOutcome(item);
+    if (prior === 'saved') {
+      this.markPagesDone(item);
+      await this.persist(item.source);
+      return [];
+    }
+    if (prior === 'split') {
+      if (item.source.kind === 'photo' && !item.strips) {
+        const ready = await this.prepareOrFail(item);
+        if (!ready) return [];
+      }
+      const split = splitTruncated(item);
+      if (split) return split;
+    }
     // (2) Spend cap, with the estimate of THIS batch.
     const usage = await this.readUsage();
     const cap = this.consent.accepted_estimate?.tokens_with_margin ?? this.consent.estimate?.tokens_with_margin ?? 0;
@@ -704,23 +722,42 @@ class ReadJob {
       await this.pause('ai_quota', decision.blockedBy?.resets_at ?? null);
     }
 
-    let pages: PreparedReadPage[];
+    const pages = await this.prepareOrFail(item);
+    if (!pages) return [];
+    return this.callAndSave(item, pages, false);
+  }
+
+  /** `prepare`, failing the source on HEIC or a configuration error. */
+  private async prepareOrFail(item: WorkItem): Promise<PreparedReadPage[] | null> {
     try {
-      pages = await this.prepare(item);
+      return await this.prepare(item);
     } catch (error) {
       if (error instanceof HeicUnsupportedError) {
         await this.failSource(item.source, 'heic_unsupported', HEIC_UNSUPPORTED_MESSAGE, false);
-        return [];
+        return null;
       }
       const failure = classifyBatchFailure(error);
       if (failure.kind === 'config') {
         await this.failSource(item.source, 'ai_config_error', IMPORT_AI_CONFIG_ERROR_MESSAGE, true);
-        return [];
+        return null;
       }
       throw error;
     }
+  }
 
-    return this.callAndSave(item, pages, false);
+  /**
+   * What an earlier job left for this exact part (same batch number and
+   * pages): `saved`, `split` (truncated and replaced by its halves) or null.
+   */
+  private priorOutcome(item: WorkItem): 'saved' | 'split' | null {
+    const prefix = importAiBatchDedupId(this.runRow.public_id, item.source.row.id, item.batch, 0).slice(0, -1);
+    const pages = item.pages.join(',');
+    const last = [...item.source.batches]
+      .reverse()
+      .find((b) => b.dedup_id.startsWith(prefix) && b.pages.join(',') === pages);
+    if (last?.status === 'saved') return 'saved';
+    if (last?.status === 'excluded' && last.reason === 'skipped') return 'split';
+    return null;
   }
 
   private async callAndSave(
@@ -753,6 +790,7 @@ class ReadJob {
 
     let data: GenericExtractResult;
     let truncatedRows = false;
+    let answered: ExtractionUsage | null = null;
     try {
       const result = await this.d.extraction.extractWithUsage<GenericExtractResult>({
         appKey: IMPORT_DOCUMENT_EXTRACT_APP_KEY,
@@ -766,7 +804,7 @@ class ReadJob {
         planGate: 'state_only',
         providerPreferences: { ...IMPORT_DOCUMENT_EXTRACT_PROVIDER_PREFERENCES },
       });
-      await this.recordUsage(entry, result.usage);
+      answered = result.usage;
       data = result.data;
     } catch (error) {
       const usage = error instanceof AiExtractionError ? error.usage : undefined;
@@ -810,6 +848,7 @@ class ReadJob {
           }
           return [];
         case 'truncated': {
+          this.consecutiveProviderErrors = 0;
           const split = splitTruncated(item);
           if (split) {
             // The cut batch is replaced by its halves (charged anyway).
@@ -831,6 +870,9 @@ class ReadJob {
         }
       }
     }
+    // Outside the try: a DB error here is not a provider or config failure;
+    // it propagates and the job retry finds the batch `in_flight` (orphan).
+    if (answered) await this.recordUsage(entry, answered);
     this.consecutiveProviderErrors = 0;
 
     // (1) Type cut on the first batch of the source.
@@ -947,8 +989,10 @@ class ReadJob {
 
   private async prepare(item: WorkItem): Promise<PreparedReadPage[]> {
     const source = item.source;
-    if (item.mode === 'free_text') return [{ page: 1, images: [], text: item.text ?? '' }];
+    // Free text too: the check refuses an unlinked app (`config_id` null),
+    // which would otherwise fall to the platform default provider (D14).
     await this.assertVision();
+    if (item.mode === 'free_text') return [{ page: 1, images: [], text: item.text ?? '' }];
     const target = { ...this.tenant, source_id: source.row.id };
     if (source.kind === 'photo') {
       let photo = this.photos.get(source.row.id);
@@ -1221,7 +1265,7 @@ class ReadJob {
         : { status: 'unsupported', unsupported_kind: cut.kind },
     );
     entry.status = 'saved';
-    this.markPagesDone(item);
+    this.markPagesDone({ ...item, partial: false });
     const rest = source.pending.filter((p) => !item.pages.includes(p));
     if (rest.length) {
       source.batches.push({
