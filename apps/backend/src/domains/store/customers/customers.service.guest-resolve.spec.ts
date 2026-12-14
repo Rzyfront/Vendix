@@ -81,4 +81,32 @@ describe('CustomersService.resolveGuestCustomerForCheckout — phone matching', 
     expect(prisma.users.update).not.toHaveBeenCalled();
     expect(result).toEqual({ customer_id: 6, was_created: false, was_updated: false });
   });
+
+  // QUI-1227 · S5: la razón social del invitado queda en el cliente nuevo,
+  // así la factura electrónica sale a nombre de la empresa.
+  it('cliente nuevo con razón social: guarda legal_name y lo marca como persona jurídica', async () => {
+    const { service, prisma } = createService();
+    await service.resolveGuestCustomerForCheckout(1, {
+      ...guest,
+      document_type: 'NIT',
+      document_number: '900123456',
+      legal_name: '  Comercial Andina SAS ',
+    });
+    expect(prisma.users.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          legal_name: 'Comercial Andina SAS',
+          person_type: 'JURIDICA',
+        }),
+      }),
+    );
+  });
+
+  it('cliente nuevo sin razón social: no toca legal_name ni person_type (comportamiento previo)', async () => {
+    const { service, prisma } = createService();
+    await service.resolveGuestCustomerForCheckout(1, guest);
+    const data = prisma.users.create.mock.calls[0][0].data;
+    expect(data).not.toHaveProperty('legal_name');
+    expect(data).not.toHaveProperty('person_type');
+  });
 });

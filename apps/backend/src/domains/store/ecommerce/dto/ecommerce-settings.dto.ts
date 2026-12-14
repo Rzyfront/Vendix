@@ -547,6 +547,15 @@ export class EcommerceCheckoutDto {
   require_payment_receipt?: boolean;
 
   @ApiPropertyOptional({
+    example: false,
+    description:
+      'QUI-1227: muestra «Impuestos incluidos» en el detalle del carrito de la tienda en línea. Ausente ⇒ oculto (default false).',
+  })
+  @IsOptional()
+  @IsBoolean()
+  show_tax_breakdown?: boolean;
+
+  @ApiPropertyOptional({
     type: () => EcommerceCrossSellDto,
     description: 'Cross-sell step before payment (QUI-1138)',
   })

@@ -1327,6 +1327,7 @@ export class CheckoutService {
     phone?: string | null;
     document_type?: string | null;
     document_number?: string | null;
+    legal_name?: string | null;
   }) {
     if (!customer) return null;
 
@@ -1337,6 +1338,7 @@ export class CheckoutService {
       phone: customer.phone?.trim() || null,
       document_type: customer.document_type?.trim() || null,
       document_number: customer.document_number?.trim() || null,
+      legal_name: customer.legal_name?.trim() || null,
     };
 
     return Object.values(normalized).some(Boolean) ? normalized : null;

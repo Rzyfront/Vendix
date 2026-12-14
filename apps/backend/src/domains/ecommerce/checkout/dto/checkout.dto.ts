@@ -89,6 +89,15 @@ export class GuestCheckoutCustomerDto {
   @IsOptional()
   @IsString()
   document_number?: string;
+
+  /**
+   * QUI-1227: razón social para la factura electrónica de una empresa que
+   * compra sin cuenta. Solo se guarda en un cliente NUEVO.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  legal_name?: string;
 }
 
 export class CheckoutShippingAddressDto {
