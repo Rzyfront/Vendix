@@ -16,6 +16,7 @@ function memoryPrisma() {
   const match = (row: Record<string, any>, where: Record<string, any>) =>
     Object.entries(where).every(([k, v]) => {
       if (v && typeof v === 'object' && 'in' in v) return (v.in as unknown[]).includes(row[k]);
+      if (v && typeof v === 'object' && 'notIn' in v) return !(v.notIn as unknown[]).includes(row[k]);
       if (v && typeof v === 'object' && 'not' in v) return row[k] !== v.not;
       return row[k] === v;
     });
@@ -24,6 +25,7 @@ function memoryPrisma() {
     decisions,
     import_tables: {
       findFirst: jest.fn(async ({ where }) => tables.find((r) => match(r, where)) ?? null),
+      findMany: jest.fn(async ({ where }) => tables.filter((r) => match(r, where))),
       updateMany: jest.fn(async ({ where, data }) => {
         const hit = tables.filter((r) => match(r, where));
         hit.forEach((r) => Object.assign(r, data));
@@ -32,7 +34,7 @@ function memoryPrisma() {
       create: jest.fn(async ({ data }) => {
         if (tables.some((r) => r.run_id === data.run_id && r.source_id === data.source_id && r.table_key === data.table_key))
           throw Object.assign(new Error('unique'), { code: 'P2002' });
-        const row = { id: ++tableId, ...data };
+        const row = { id: ++tableId, is_manual: false, ...data };
         tables.push(row);
         return { id: row.id };
       }),
@@ -253,5 +255,56 @@ describe('ImportCascadePersistenceService', () => {
     prisma.tables[0].layout_ops = [...prisma.tables[0].layout_ops, manual];
     await service.persist(RUN, run([tableResult({ format_ops: [], decisions: [] })]));
     expect(prisma.tables[0].layout_ops).toEqual([manual]);
+  });
+
+  it('si la caché (u otro nivel) decide sola lo que la persona eligió, el reanálisis conserva su elección', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    const targetCard = {
+      kind: 'target' as const,
+      impact: 'low' as const,
+      status: 'resolved' as const,
+      options: [{ value: 'products', label: 'Productos' }, { value: 'services', label: 'Servicios' }],
+      suggested: 'products',
+      suggested_by: 'classifier' as const,
+      chosen: 'products',
+      chosen_by: 'suggested' as const,
+      confidence: 0.6,
+    };
+    const products = (decisions: CascadeTableResult['decisions']) =>
+      tableResult({
+        target: { key: 'products', decided_by: decisions.length ? 'classifier' : 'cache', confidence: 1 },
+        movement: { kind: 'upsert', decided_by: 'rule', confidence: null, alternatives: [] },
+        decisions,
+      });
+    await service.persist(RUN, run([products([targetCard, tableResult().decisions[1]])]));
+    const card = prisma.decisions.find((d: any) => d.kind === 'target');
+    Object.assign(card, { status: 'resolved', chosen: { value: 'services' }, chosen_by: 'user', chosen_at: new Date('2026-12-13T10:00:00Z') });
+    const column = prisma.decisions.find((d: any) => d.kind === 'column');
+    Object.assign(column, { status: 'resolved', chosen: { value: 'sku' }, chosen_by: 'user' });
+
+    // Re-analysis: the cache decides target and columns, no card for them.
+    await service.persist(RUN, run([products([])]));
+    const live = prisma.decisions.filter((d: any) => d.status !== 'obsolete');
+    expect(live).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ kind: 'target', status: 'resolved', chosen: { value: 'services' }, chosen_by: 'user' }),
+        expect.objectContaining({ kind: 'column', status: 'resolved', chosen: { value: 'sku' }, chosen_by: 'user' }),
+      ]),
+    );
+    expect(prisma.tables[0].target_key).toBe('services');
+    expect(prisma.tables[0].column_map[2]).toMatchObject({ header: 'Raro', field: 'sku', decided_by: 'user' });
+  });
+
+  it('una tabla que el nuevo análisis ya no encuentra queda skipped y sus decisiones obsoletas', async () => {
+    const prisma = memoryPrisma();
+    const service = new ImportCascadePersistenceService(prisma);
+    const derived = tableResult({ table_id: 's1~suppliers', table_key: 's1.suppliers' });
+    await service.persist(RUN, run([tableResult(), derived]));
+    await service.persist(RUN, run([tableResult()]));
+    const stale = prisma.tables.find((t: any) => t.table_key === 's1.suppliers');
+    expect(stale.status).toBe('skipped');
+    expect(prisma.decisions.filter((d: any) => d.table_id === stale.id && d.status !== 'obsolete')).toEqual([]);
+    expect(prisma.tables.find((t: any) => t.table_key === 's1').status).toBe('pending');
   });
 });
