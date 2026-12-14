@@ -408,6 +408,9 @@ export class EmployeesImportTarget implements ImportTargetHandler {
    * Row data → writer payload. `existing` (an update) fills what the row
    * leaves empty with the current values, so the writer's defaults (contract
    * «indefinido», monthly, ARL 1, hire date) never overwrite a real value.
+   * One exception, shared with the legacy path (D4): an employee whose ARL is
+   * empty gets ARL 1 when the row brings none (the writer sends `|| 1`); the
+   * ARL is a tracked column, so undo gives the empty value back.
    */
   private parse(
     data: Record<string, unknown>,
@@ -875,7 +878,20 @@ export class EmployeesImportTarget implements ImportTargetHandler {
       return { row_id: rowId, status: 'error', error: { code: 'writer_no_result', message: 'Sin respuesta del servicio de nómina' } };
     }
     if (written.status !== 'success' || !written.employee?.id) {
-      return { row_id: rowId, status: 'error', error: { code: 'writer_rejected', message: written.message || 'No se pudo registrar el empleado' } };
+      const message = written.message || 'No se pudo registrar el empleado';
+      // The writer withdraws the access a failed row had already created; when
+      // it could not, the owner has to know which person to check.
+      if (written.access_withdrawn === false) {
+        return {
+          row_id: rowId,
+          status: 'error',
+          error: {
+            code: 'access_not_withdrawn',
+            message: `${message}. Además no se pudo retirar el acceso que alcanzó a crearse: revisa el usuario de esta persona en Usuarios`,
+          },
+        };
+      }
+      return { row_id: rowId, status: 'error', error: { code: 'writer_rejected', message } };
     }
     const employeeId = Number(written.employee.id);
     if (written.action === 'created') {
@@ -884,7 +900,16 @@ export class EmployeesImportTarget implements ImportTargetHandler {
         row_id: rowId,
         status: 'created',
         entity_id: employeeId,
-        ...(receipt ? { receipt } : {}),
+        // `invitation_requested: false` stays on the item, so the history shows
+        // which new accesses got no reset email (they can ask for one).
+        ...(receipt
+          ? {
+              receipt:
+                written.invitation_requested !== undefined
+                  ? { ...receipt, invitation_requested: written.invitation_requested }
+                  : receipt,
+            }
+          : {}),
         effects:
           receipt?.user_id != null &&
           (receipt.user_created || receipt.store_user_created || receipt.role_ids_added.length > 0)

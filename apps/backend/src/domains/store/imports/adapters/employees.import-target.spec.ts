@@ -284,13 +284,56 @@ describe('EmployeesImportTarget · applyPage (writer double)', () => {
       payment_frequency: 'monthly', is_user: true, email: 'ana@tienda.co',
     });
     expect(out).toEqual([
-      { row_id: 1n, status: 'created', entity_id: 321, receipt, effects: [{ kind: 'user_provisioning', ref_table: 'users', ref_id: 900 }] },
+      { row_id: 1n, status: 'created', entity_id: 321, receipt: { ...receipt, invitation_requested: true }, effects: [{ kind: 'user_provisioning', ref_table: 'users', ref_id: 900 }] },
       { row_id: 2n, status: 'created', entity_id: 322, receipt: expect.objectContaining({ user_id: null, user_email: null }), effects: [] },
       { row_id: 3n, status: 'error', error: { code: 'writer_rejected', message: 'Ya existe un usuario con ese correo electronico en la organizacion.' } },
       { row_id: 4n, status: 'skipped' },
     ]);
     // Never a password in what the runner stores.
     expect(JSON.stringify(out, (_k, v) => (typeof v === 'bigint' ? String(v) : v))).not.toMatch(/password/i);
+  });
+
+  it('a new access whose reset email could not be requested keeps invitation_requested=false in its receipt', async () => {
+    const uploadEmployees = jest.fn().mockResolvedValue({
+      results: [{ status: 'success', action: 'created', employee: { id: 321 }, receipt, invitation_requested: false }],
+    });
+    const target = new EmployeesImportTarget({} as never, { uploadEmployees } as never);
+
+    const [out] = await withContext(() =>
+      target.applyPage([staging(1, employeeRow({ is_user: true, email: 'ana@tienda.co' }))], ctx()),
+    );
+
+    expect(out).toMatchObject({ status: 'created', receipt: { ...receipt, invitation_requested: false } });
+  });
+
+  it('a failed row whose access could not be withdrawn says so; a withdrawn one is a plain error', async () => {
+    const uploadEmployees = jest.fn().mockResolvedValue({
+      results: [
+        { status: 'error', employee: null, message: 'Boom', access_withdrawn: false },
+        { status: 'error', employee: null, message: 'Boom', access_withdrawn: true },
+      ],
+    });
+    const target = new EmployeesImportTarget({} as never, { uploadEmployees } as never);
+
+    const out = await withContext(() =>
+      target.applyPage(
+        [
+          staging(1, employeeRow({ is_user: true, email: 'ana@tienda.co' })),
+          staging(2, employeeRow({ document_number: '2', is_user: true, email: 'luis@tienda.co' })),
+        ],
+        ctx(),
+      ),
+    );
+
+    expect(out[0]).toEqual({
+      row_id: 1n,
+      status: 'error',
+      error: {
+        code: 'access_not_withdrawn',
+        message: 'Boom. Además no se pudo retirar el acceso que alcanzó a crearse: revisa el usuario de esta persona en Usuarios',
+      },
+    });
+    expect(out[1]).toEqual({ row_id: 2n, status: 'error', error: { code: 'writer_rejected', message: 'Boom' } });
   });
 
   it('an update keeps the current values the row leaves empty (no writer default overwrites them)', async () => {
@@ -671,7 +714,12 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
     });
   });
 
-  it('with invite, setting the password from the reset email counts as the first login', async () => {
+  // The probe (u3-01) reads a reset link requested AFTER `applied_at` and used
+  // as a first login. The invitation link itself is issued by the writer,
+  // before the runner records the item (`best_effort`), so using it without
+  // ever signing in does not block: undo deactivates that account (the next
+  // test pins it). A sign-in is caught by `last_login` (test above).
+  it('a reset link requested after the import and used counts as the first login', async () => {
     await withTwoStores(async (h) => {
       const run = await h.createRun(h.a);
       const access = await createdAccess(h);
@@ -684,6 +732,25 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
 
       const [signal] = await target.laterActivity([it], ctx(h));
       expect(signal).toMatchObject({ reason: 'user_logged_in_after_import' });
+    });
+  });
+
+  it('the invitation link (issued before the item was recorded) used without signing in does not block; undo deactivates the account', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE password_reset_tokens SET used = true, created_at = now() - interval '2 hours' WHERE user_id = ${access.user_id}`);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([]);
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome).toMatchObject({ status: 'reverted' });
+      expect((await state(h, access)).user).toBe('inactive');
     });
   });
 

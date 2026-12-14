@@ -9,6 +9,7 @@ import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import * as XLSX from 'xlsx';
 import * as bcrypt from 'bcryptjs';
+import type { Prisma, app_type_enum } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { EmployeesService } from './employees.service';
 import { RequestContextService } from '@common/context/request-context.service';
@@ -34,11 +35,27 @@ import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { normalizeEmail } from '@common/utils/email.util';
+import { UserRole } from '../../../auth/enums/user-role.enum';
 
 /** Start store and app type of a user, for the provisioning receipt. */
 interface StaffDefaults {
   main_store_id: number | null;
   app_type: string | null;
+}
+
+/**
+ * What a row created for the access of its user, so a row that fails after
+ * that (receipt mode) can withdraw it again. Grows as the row advances.
+ */
+interface RowAccessWrites {
+  userId: number;
+  userCreated: boolean;
+  storeId: number;
+  organizationId: number;
+  storeUserCreated: boolean;
+  /** `user_roles.id` of the rows the provisioning added. */
+  userRoleRowIdsAdded: number[];
+  defaultsChanged?: BulkEmployeeDefaultsChanged;
 }
 
 @Injectable()
@@ -838,6 +855,10 @@ export class EmployeesBulkService {
     let users_linked = 0;
 
     for (const empData of employees) {
+      // Receipt mode only: what this row wrote for the access, withdrawn again
+      // if the row fails afterwards (the importer's undo only sees rows that
+      // succeed, so a failed row must not leave access behind).
+      let accessWrites: RowAccessWrites | null = null;
       try {
         // Normalize contract type
         const rawContract = (empData.contract_type || '')
@@ -1031,6 +1052,16 @@ export class EmployeesBulkService {
             userId = newUser.id;
             userEmail = newUser.email ?? null;
             userCreated = true;
+            if (options.receipt) {
+              accessWrites = {
+                userId: newUser.id,
+                userCreated: true,
+                storeId,
+                organizationId,
+                storeUserCreated: false,
+                userRoleRowIdsAdded: [],
+              };
+            }
           }
 
           // Unified staff-membership provisioning (store_users + role +
@@ -1053,8 +1084,18 @@ export class EmployeesBulkService {
                 .filter(Boolean);
               highPrivilege =
                 StaffProvisioningService.hasHighPrivilege(roleNames);
+              // Receipt mode: a customer account fails here, before any write,
+              // with the same error `createOrAssociate` would raise after the
+              // provisioning (which would have changed its access first).
+              if (options.receipt && roleNames.includes(UserRole.CUSTOMER)) {
+                throw new VendixHttpException(ErrorCodes.PAYROLL_VALIDATE_002);
+              }
             }
 
+            let provisionedNow: Pick<
+              RowAccessWrites,
+              'storeUserCreated' | 'userRoleRowIdsAdded' | 'defaultsChanged'
+            > | null = null;
             await this.prisma.withoutScope().$transaction(async (tx) => {
               // A user the row creates is deactivated whole by undo; only an
               // existing user needs its start store and app type back.
@@ -1092,11 +1133,29 @@ export class EmployeesBulkService {
                 );
                 storeUserCreated =
                   !accessBefore.storeUser && accessAfter.storeUser;
-                roleIdsAdded = accessAfter.userRoles
-                  .filter((r) => !accessBefore.userRoleIds.has(r.id))
-                  .map((r) => r.role_id);
+                const addedRows = accessAfter.userRoles.filter(
+                  (r) => !accessBefore.userRoleIds.has(r.id),
+                );
+                roleIdsAdded = addedRows.map((r) => r.role_id);
+                // Set only once the transaction commits (below).
+                provisionedNow = {
+                  storeUserCreated,
+                  userRoleRowIdsAdded: addedRows.map((r) => r.id),
+                  defaultsChanged,
+                };
               }
             });
+            if (options.receipt && provisionedNow) {
+              accessWrites = {
+                ...(accessWrites ?? {
+                  userId: uid,
+                  userCreated: false,
+                  storeId,
+                  organizationId,
+                }),
+                ...provisionedNow,
+              };
+            }
           }
         }
 
@@ -1192,6 +1251,9 @@ export class EmployeesBulkService {
         });
       } catch (error) {
         failed++;
+        const accessWithdrawn = accessWrites
+          ? await this.withdrawFailedRowAccess(accessWrites)
+          : undefined;
 
         let safeMessage =
           'Error al procesar el empleado. Verifique los datos e intente de nuevo.';
@@ -1217,6 +1279,9 @@ export class EmployeesBulkService {
           status: 'error',
           message: safeMessage,
           error: error.constructor.name,
+          ...(accessWithdrawn !== undefined
+            ? { access_withdrawn: accessWithdrawn }
+            : {}),
         });
       }
     }
@@ -1232,6 +1297,96 @@ export class EmployeesBulkService {
       users_linked,
       results,
     };
+  }
+
+  /**
+   * Receipt mode: withdraws what a failed row wrote for the access of its
+   * user, so the row leaves nothing the importer's undo could not see. Undoes
+   * exactly the row's own writes, in one transaction and with the tenant
+   * explicit: the `user_roles` rows it added (by id), its `store_users` row,
+   * the start store / app type it overwrote (compare-and-set, as undo does)
+   * and, when the row created the user, that user itself (its
+   * `user_settings` go with it, `onDelete: Cascade`). Access the user already
+   * had is never touched. Never throws: `false` when withdrawing failed (ids
+   * logged; the row still reports its own error).
+   */
+  private async withdrawFailedRowAccess(
+    writes: RowAccessWrites,
+  ): Promise<boolean> {
+    const { userId, storeId, organizationId } = writes;
+    const ownedByOrg = { organization_id: organizationId };
+    try {
+      await this.prisma.withoutScope().$transaction(async (tx) => {
+        // A user the row created holds only what the row gave it.
+        const roleRows = writes.userCreated
+          ? { user_id: userId, users: ownedByOrg }
+          : {
+              id: { in: writes.userRoleRowIdsAdded },
+              user_id: userId,
+              users: ownedByOrg,
+            };
+        if (writes.userCreated || writes.userRoleRowIdsAdded.length > 0) {
+          await tx.user_roles.deleteMany({ where: roleRows });
+        }
+        if (writes.userCreated || writes.storeUserCreated) {
+          await tx.store_users.deleteMany({
+            where: writes.userCreated
+              ? { user_id: userId, user: ownedByOrg }
+              : { store_id: storeId, user_id: userId, user: ownedByOrg },
+          });
+        }
+        const defaults = writes.userCreated ? undefined : writes.defaultsChanged;
+        if (defaults?.main_store_id) {
+          await tx.users.updateMany({
+            where: {
+              id: userId,
+              ...ownedByOrg,
+              main_store_id: defaults.main_store_id.after,
+            },
+            data: { main_store_id: defaults.main_store_id.before },
+          });
+        }
+        if (defaults?.app_type) {
+          await tx.user_settings.updateMany({
+            where: {
+              user_id: userId,
+              app_type: defaults.app_type.after as app_type_enum,
+              user: ownedByOrg,
+            },
+            data: { app_type: defaults.app_type.before as app_type_enum },
+          });
+        }
+      });
+    } catch (error) {
+      this.logger.error(
+        `failed row: could not withdraw the access it created (user ${userId}, store ${storeId}): ${(error as Error)?.message ?? String(error)}`,
+      );
+      return false;
+    }
+    if (!writes.userCreated) return true;
+    // The user the row created a moment ago was never announced (the
+    // invitation only goes once the row succeeds), so it goes whole
+    // (`user_settings` cascade). If something already references it, it
+    // stays `inactive` instead: no session and no password recovery.
+    try {
+      await this.prisma.withoutScope().users.deleteMany({
+        where: { id: userId, ...ownedByOrg },
+      });
+      return true;
+    } catch (deleteError) {
+      try {
+        await this.prisma.withoutScope().users.updateMany({
+          where: { id: userId, ...ownedByOrg },
+          data: { state: 'inactive', updated_at: new Date() },
+        });
+        return true;
+      } catch (error) {
+        this.logger.error(
+          `failed row: could not remove the user it created (user ${userId}): ${(error as Error)?.message ?? String(error)}`,
+        );
+        return false;
+      }
+    }
   }
 
   /**

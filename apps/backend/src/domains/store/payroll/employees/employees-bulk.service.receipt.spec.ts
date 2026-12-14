@@ -372,6 +372,167 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect((tx.user_roles as any).findMany).not.toHaveBeenCalled();
   });
 
+  /**
+   * Como dueño de una tienda que carga empleados en el Importador, quiero que
+   * una fila que falla no deje ningún acceso creado, para que nadie quede con
+   * entrada a mi tienda sin registro de empleado ni forma de deshacerlo.
+   * Pasos: Importar → planilla con «Acceso = Sí» → Cargar → una fila sale en
+   * rojo. Lo que se ve: esa persona no aparece en Usuarios de la tienda (o, si
+   * ya existía, conserva exactamente el acceso que tenía).
+   */
+  describe('fila que falla después de aprovisionar (modo recibo)', () => {
+    let writes: Record<string, jest.Mock>;
+    let unscopedUsers: { deleteMany: jest.Mock; updateMany: jest.Mock };
+
+    const failEmployee = () => {
+      (service as any).employeesService.createOrAssociate = jest
+        .fn()
+        .mockRejectedValue(new Error('boom'));
+    };
+
+    beforeEach(() => {
+      writes = {
+        user_roles: jest.fn().mockResolvedValue({ count: 1 }),
+        store_users: jest.fn().mockResolvedValue({ count: 1 }),
+        users: jest.fn().mockResolvedValue({ count: 1 }),
+        user_settings: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      (tx.user_roles as any).deleteMany = writes.user_roles;
+      (tx.store_users as any).deleteMany = writes.store_users;
+      (tx.users as any).updateMany = writes.users;
+      (tx.user_settings as any).updateMany = writes.user_settings;
+      unscopedUsers = {
+        deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      };
+      (service as any).prisma.withoutScope().users = unscopedUsers;
+    });
+
+    it('usuario nuevo: se retiran su rol y su vínculo y se borra el usuario creado; sin correo', async () => {
+      failEmployee();
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0]).toMatchObject({ status: 'error', access_withdrawn: true });
+      expect(writes.user_roles).toHaveBeenCalledWith({
+        where: { user_id: 900, users: { organization_id: ORG_ID } },
+      });
+      expect(writes.store_users).toHaveBeenCalledWith({
+        where: { user_id: 900, user: { organization_id: ORG_ID } },
+      });
+      expect(unscopedUsers.deleteMany).toHaveBeenCalledWith({
+        where: { id: 900, organization_id: ORG_ID },
+      });
+      expect(writes.users).not.toHaveBeenCalled();
+      expect(forgotPassword).not.toHaveBeenCalled();
+    });
+
+    it('usuario nuevo que no se puede borrar: queda inactive (sin sesión ni recuperación)', async () => {
+      failEmployee();
+      unscopedUsers.deleteMany.mockRejectedValue(new Error('fk'));
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0]).toMatchObject({ status: 'error', access_withdrawn: true });
+      expect(unscopedUsers.updateMany).toHaveBeenCalledWith({
+        where: { id: 900, organization_id: ORG_ID },
+        data: expect.objectContaining({ state: 'inactive' }),
+      });
+    });
+
+    it('si el aprovisionamiento falla tras crear el usuario, el usuario creado se borra', async () => {
+      provisionStaffMembership.mockRejectedValue(new Error('AUTH_ROLE_001'));
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0]).toMatchObject({ status: 'error', access_withdrawn: true });
+      expect(unscopedUsers.deleteMany).toHaveBeenCalledWith({
+        where: { id: 900, organization_id: ORG_ID },
+      });
+    });
+
+    it('usuario existente: solo se quita lo que la fila agregó y se le devuelven tienda de arranque y app_type', async () => {
+      existingUser = { id: 55, email: 'ana.antes@tienda.co' };
+      roleRows = [{ id: 10, role_id: 99 }];
+      userDefaults = { main_store_id: 12, app_type: 'STORE_ECOMMERCE' };
+      failEmployee();
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0]).toMatchObject({ status: 'error', access_withdrawn: true });
+      // 501 is the row the provisioning added; 10 (its earlier role) stays.
+      expect(writes.user_roles).toHaveBeenCalledWith({
+        where: { id: { in: [501] }, user_id: 55, users: { organization_id: ORG_ID } },
+      });
+      expect(writes.store_users).toHaveBeenCalledWith({
+        where: { store_id: STORE_ID, user_id: 55, user: { organization_id: ORG_ID } },
+      });
+      expect(writes.users).toHaveBeenCalledWith({
+        where: { id: 55, organization_id: ORG_ID, main_store_id: STORE_ID },
+        data: { main_store_id: 12 },
+      });
+      expect(writes.user_settings).toHaveBeenCalledWith({
+        where: { user_id: 55, app_type: 'STORE_ADMIN', user: { organization_id: ORG_ID } },
+        data: { app_type: 'STORE_ECOMMERCE' },
+      });
+      expect(unscopedUsers.deleteMany).not.toHaveBeenCalled();
+      expect(unscopedUsers.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('usuario existente que ya tenía todo el acceso: no se borra ni restaura nada', async () => {
+      existingUser = { id: 55, email: 'ana.antes@tienda.co' };
+      storeUserExists = true;
+      roleRows = [{ id: 10, role_id: EMPLOYEE_ROLE_ID }];
+      failEmployee();
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0]).toMatchObject({ status: 'error', access_withdrawn: true });
+      expect(writes.user_roles).not.toHaveBeenCalled();
+      expect(writes.store_users).not.toHaveBeenCalled();
+      expect(writes.users).not.toHaveBeenCalled();
+      expect(writes.user_settings).not.toHaveBeenCalled();
+    });
+
+    it('si retirar el acceso falla: access_withdrawn=false y la fila sigue con su propio error', async () => {
+      failEmployee();
+      writes.user_roles.mockRejectedValue(new Error('db down'));
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0]).toMatchObject({
+        status: 'error',
+        access_withdrawn: false,
+        message: 'Error al procesar el empleado. Verifique los datos e intente de nuevo.',
+      });
+      expect(unscopedUsers.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('cuenta de cliente existente: falla antes de aprovisionar (no cambia su acceso)', async () => {
+      existingUser = { id: 55, email: 'cliente@correo.co' };
+      highPrivilegeRoles = ['customer'];
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0].status).toBe('error');
+      expect(res.results[0]).not.toHaveProperty('access_withdrawn');
+      expect(provisionStaffMembership).not.toHaveBeenCalled();
+      expect(writes.user_roles).not.toHaveBeenCalled();
+    });
+
+    it('sin la opción receipt: la vía vieja no compensa (igual que u0-06)', async () => {
+      failEmployee();
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+
+      expect(res.results[0].status).toBe('error');
+      expect(res.results[0]).not.toHaveProperty('access_withdrawn');
+      expect(writes.user_roles).not.toHaveBeenCalled();
+      expect(unscopedUsers.deleteMany).not.toHaveBeenCalled();
+      expect(provisionStaffMembership).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe("provisioning: 'invite' (§11)", () => {
     it('usuario nuevo: pending_verification, contraseña aleatoria (no Vendix2024!) y 1 correo de restablecimiento', async () => {
       const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);

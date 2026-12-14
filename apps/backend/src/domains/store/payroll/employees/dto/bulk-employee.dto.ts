@@ -216,6 +216,13 @@ export class BulkEmployeeItemResultDto {
    * stays `pending_verification` and the person can ask for it again.
    */
   invitation_requested?: boolean;
+  /**
+   * Only on failed rows, with `UploadEmployeesOptions.receipt`, when the row
+   * had already created a user or store access before failing: `true` when
+   * that access was withdrawn again (the failed row leaves no access behind),
+   * `false` when withdrawing it failed (the ids are logged).
+   */
+  access_withdrawn?: boolean;
 }
 
 export class BulkEmployeeUploadResultDto {
