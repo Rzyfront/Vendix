@@ -295,6 +295,37 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
     });
   });
 
+  describe('QUI-1225 · runCapability (the same capability as an AI tool)', () => {
+    it('runs the SAME handler with the same publisher context and result as the node', async () => {
+      const map = { supplier_id: 7, location_id: 3, product_id: 4, quantity: 2, unit_price: 10 };
+      await inStore(() => executor.execute(outboxRow('vendix.purchase_order.create_draft', map)));
+      const asTool = await inStore(() =>
+        executor.runCapability('vendix.purchase_order.create_draft', instance() as any, map),
+      );
+      expect(createDraft).toHaveBeenCalledTimes(2);
+      expect(asTool).toEqual({ record_id: 501 });
+      expect(seen[1].map).toEqual(seen[0].map);
+      expect(seen[1].permissions).toEqual(seen[0].permissions);
+      expect(seen[1].ctx).toMatchObject({ store_id: 1, user_id: 1, is_owner: false, is_super_admin: false });
+    });
+
+    it('checks the publisher permission again on every call', async () => {
+      mockPublisherPermissions.mockResolvedValue(['store:orders:purchase_orders:create']);
+      await expect(
+        inStore(() => executor.runCapability('vendix.expense.create', instance() as any, {})),
+      ).rejects.toThrow('El publicador del flujo ya no tiene el permiso store:expenses:create');
+      expect(createExpense).not.toHaveBeenCalled();
+    });
+
+    it('turns wrong input or a business rejection into a final error, and leaves no outbox state', async () => {
+      createExpense.mockRejectedValueOnce(new WorkflowActionInputError('"amount" resolved to an empty value'));
+      await expect(
+        inStore(() => executor.runCapability('vendix.expense.create', instance() as any, {})),
+      ).rejects.toBeInstanceOf(WorkflowNonRetryableError);
+      expect(kit.db.table('workflow_outbox').filter((o) => o.kind === 'action')).toHaveLength(0);
+    });
+  });
+
   it('without the permission of the UI route it fails at once, without calling the handler', async () => {
     mockPublisherPermissions.mockResolvedValue(['store:expenses:create']);
     const row = outboxRow('vendix.purchase_order.create_draft', {});

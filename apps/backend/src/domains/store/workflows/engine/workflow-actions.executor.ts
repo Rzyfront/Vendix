@@ -19,8 +19,11 @@ import {
 } from './workflow-engine.types';
 import { storeAllowsFlows } from './workflow-industry';
 import {
+  WorkflowActionContext,
+  WorkflowActionHandler,
   WorkflowActionHandlerMap,
   WorkflowActionInputError,
+  WorkflowActionResult,
 } from './actions/workflow-action.types';
 import { WorkflowPeopleActions } from './actions/people.actions';
 import { WorkflowOperationsActions } from './actions/operations.actions';
@@ -39,8 +42,14 @@ export interface ActionOutboxRow {
   payload: Record<string, any>;
 }
 
+/** Publisher of a flow version: the effects act as them. */
+export interface WorkflowPublisher {
+  actingUserId: number;
+  permissions: string[];
+}
+
 /** The publisher must really hold what the route would ask of a person. */
-function requirePermission(held: string[], needed: string, what: string) {
+export function requirePermission(held: string[], needed: string, what: string) {
   if (!held.includes(needed)) {
     throw new WorkflowNonRetryableError(
       `El publicador del flujo ya no tiene el permiso ${needed} necesario para ${what}.`,
@@ -128,40 +137,15 @@ export class WorkflowActionsExecutor {
       if (!spec || !handler) {
         throw new WorkflowNonRetryableError(`Unsupported action: ${String(action)}`);
       }
-      const version = await this.prisma.workflow_versions.findFirst({
-        where: { id: instance.version_id, store_id: row.store_id },
-        select: { published_by_user_id: true },
-      });
-      if (!version) throw new Error('Workflow version not found');
-      const actingUserId = version.published_by_user_id;
-      const permissions = await resolveUserStorePermissions(
-        this.prisma.withoutScope() as never,
-        actingUserId,
-        instance.store_id,
-      );
-      requirePermission(permissions, spec.permission, spec.label.toLowerCase());
+      const publisher = await this.resolvePublisher(instance);
+      requirePermission(publisher.permissions, spec.permission, spec.label.toLowerCase());
       const claimed = spec.idempotency === 'at_most_once';
       if (claimed) await this.claimEffect(row);
       try {
-        const result = await handler({
-          instance,
+        const result = await this.invoke(action, instance, publisher, {
           map,
           outboxId: row.id,
           ...(output ? { output } : {}),
-          actingUserId,
-          permissions,
-          asPublisher: (fn) =>
-            RequestContextService.runIsolated(
-              {
-                store_id: instance.store_id,
-                organization_id: instance.organization_id,
-                user_id: actingUserId,
-                is_super_admin: false,
-                is_owner: false,
-                permissions,
-              },
-              fn,
-            ),
         });
         createdId = result.record_id;
         outputValues = result.fields;
@@ -217,6 +201,85 @@ export class WorkflowActionsExecutor {
             fields_dropped: row.payload.output_dropped ?? [],
           }
         : {}),
+    });
+  }
+
+  /**
+   * Person who published the instance's version and their REAL store
+   * permissions (never widened by the flow): every effect acts as them.
+   */
+  async resolvePublisher(
+    instance: Pick<WorkflowInstanceRow, 'version_id' | 'store_id'>,
+  ): Promise<WorkflowPublisher> {
+    const version = await this.prisma.workflow_versions.findFirst({
+      where: { id: instance.version_id, store_id: instance.store_id },
+      select: { published_by_user_id: true },
+    });
+    if (!version) throw new Error('Workflow version not found');
+    const actingUserId = version.published_by_user_id;
+    const permissions = await resolveUserStorePermissions(
+      this.prisma.withoutScope() as never,
+      actingUserId,
+      instance.store_id,
+    );
+    return { actingUserId, permissions };
+  }
+
+  /**
+   * QUI-1225: runs one capability of the catalog outside the outbox (a tool
+   * call of the AI step), through the SAME handler and domain service as the
+   * node, as the publisher, checking their permission again right now. The
+   * caller owns the effect ledger (`at_most_once`). Wrong input or a
+   * business rejection throws `WorkflowNonRetryableError` like a node.
+   */
+  async runCapability(
+    action: WorkflowVendixActionName,
+    instance: WorkflowInstanceRow,
+    map: Record<string, unknown>,
+  ): Promise<WorkflowActionResult> {
+    const spec = WORKFLOW_ACTION_CATALOG[action];
+    const handler = this.handlers[action];
+    if (!spec || !handler) {
+      throw new WorkflowNonRetryableError(`Unsupported action: ${String(action)}`);
+    }
+    const publisher = await this.resolvePublisher(instance);
+    requirePermission(publisher.permissions, spec.permission, spec.label.toLowerCase());
+    try {
+      return await this.invoke(action, instance, publisher, { map });
+    } catch (e) {
+      if (isPermanent(e)) {
+        throw new WorkflowNonRetryableError((e as Error)?.message ?? String(e));
+      }
+      throw e;
+    }
+  }
+
+  /** Calls the handler in the instance's store as the publisher. */
+  private invoke(
+    action: WorkflowVendixActionName,
+    instance: WorkflowInstanceRow,
+    publisher: WorkflowPublisher,
+    input: Pick<WorkflowActionContext, 'map' | 'outboxId' | 'output'>,
+  ): Promise<WorkflowActionResult> {
+    const handler = this.handlers[action] as WorkflowActionHandler;
+    const { actingUserId, permissions } = publisher;
+    return handler({
+      instance,
+      ...input,
+      actingUserId,
+      permissions,
+      asPublisher: (fn) =>
+        RequestContextService.runIsolated(
+          {
+            store_id: instance.store_id,
+            organization_id: instance.organization_id,
+            user_id: actingUserId,
+            is_super_admin: false,
+            is_owner: false,
+            permissions,
+          },
+          fn,
+        ),
     });
   }
 
