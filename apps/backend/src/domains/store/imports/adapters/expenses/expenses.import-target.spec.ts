@@ -377,7 +377,15 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
       { id: 4, issues: [] },
     );
     expect(fold.head_row_id).toBe(11);
-    expect(fold.issues.get(11)).toEqual([]);
+    // Document mode is inferred: the head says the whole table is ONE expense and how to make it a list.
+    expect(fold.issues.get(11)).toEqual([
+      expect.objectContaining({
+        code: 'document_folded',
+        severity: 'warning',
+        message:
+          'Toda la tabla se carga como 1 gasto de 2 líneas con la fecha y el total del documento; si cada fila es un gasto, asigna la columna de fecha',
+      }),
+    ]);
     // Revisar does not count two expenses: the other line says it folds.
     expect(fold.issues.get(12)).toEqual([
       expect.objectContaining({
@@ -417,11 +425,21 @@ describe('ExpensesImportTarget · document mode (a receipt = header + lines → 
   it('no total in the header → the sum of the lines, with a warning on the first line; a sum ≠ total only warns', () => {
     const fromLines = foldExpenseDocument({ date: '2026-12-05' }, [line(1, { description: 'A', amount: 10 }), line(2, { description: 'B', amount: 5 })], noCategory);
     expect(fromLines.dto).toMatchObject({ amount: 15 });
-    expect(fromLines.issues.get(1)).toEqual([expect.objectContaining({ code: 'document_total_from_lines', severity: 'warning' })]);
+    expect(fromLines.issues.get(1)).toEqual([
+      expect.objectContaining({ code: 'document_total_from_lines', severity: 'warning' }),
+      expect.objectContaining({ code: 'document_folded', severity: 'warning' }),
+    ]);
     expect(fromLines.issues.get(2)).toEqual([expect.objectContaining({ code: 'document_line', severity: 'warning' })]);
     const mismatch = foldExpenseDocument({ date: '2026-12-05', total: '20' }, [line(1, { description: 'A', amount: 10 })], noCategory);
     expect(mismatch.dto).toMatchObject({ amount: 20 });
-    expect(mismatch.issues.get(1)).toEqual([expect.objectContaining({ code: 'lines_total_mismatch', severity: 'warning' })]);
+    expect(mismatch.issues.get(1)).toEqual([
+      expect.objectContaining({ code: 'lines_total_mismatch', severity: 'warning' }),
+      expect.objectContaining({
+        code: 'document_folded',
+        message:
+          'Toda la tabla se carga como 1 gasto de 1 línea con la fecha y el total del documento; si cada fila es un gasto, asigna la columna de fecha',
+      }),
+    ]);
   });
 
   it('a bad line keeps the whole document out (the other lines say why); an invalid header total fails every line', () => {
@@ -859,11 +877,12 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
       );
       const scope = { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' as const };
       const validations = await w.as(() => w.target.validateRows(rows, scope));
-      // The second line warns that it folds into the first (Revisar counts one expense).
+      // The first line says the table is ONE expense; the second that it folds into it.
       expect(validations.map((v) => [v.status, v.action])).toEqual([
-        ['valid', 'create'],
+        ['warning', 'create'],
         ['warning', 'create'],
       ]);
+      expect(validations[0].issues).toEqual([expect.objectContaining({ code: 'document_folded', severity: 'warning' })]);
       await persistValidations(w, validations);
 
       const ctx = applyCtx(w);
@@ -910,7 +929,7 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
         data: { document_header: { detected, assigned: { date: { value: '2026-12-07' } } } },
       });
       const validations = await w.as(() => w.target.validateRows(rows, scope));
-      expect(validations[0]).toMatchObject({ status: 'valid', action: 'create' });
+      expect(validations[0]).toMatchObject({ status: 'warning', action: 'create' });
       await persistValidations(w, validations);
       const results = await w.as(() => w.target.applyPage(rows, applyCtx(w)));
       expect(results).toEqual([expect.objectContaining({ status: 'created' })]);
@@ -960,6 +979,52 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
         ['error', 'document_lines_unvalidated'],
       ]);
       expect(await count(h, Prisma.sql`SELECT count(*) AS n FROM expenses WHERE store_id = ${w.store.store_id}`)).toBe(0);
+    });
+  });
+
+  it('a receipt split across pages: lines whose first line was NOT loaded fail («no se cargó»); once it was, they fold (`skipped`), never written twice', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const rows = await stageReceipt(
+        w,
+        [{ key: 'Fecha', value: '2026-12-05' }, { key: 'Total', value: '20000' }],
+        [{ description: 'A', amount: 10000 }, { description: 'B', amount: 10000 }],
+      );
+      const scope = { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' as const };
+      await persistValidations(w, await w.as(() => w.target.validateRows(rows, scope)));
+      const expenses = Prisma.sql`SELECT count(*) AS n FROM expenses WHERE store_id = ${w.store.store_id}`;
+
+      // The page of the first line failed (no run item): the second line is an error, not «omitted».
+      const orphan = await w.as(() => w.target.applyPage([rows[1]], applyCtx(w)));
+      expect(orphan).toEqual([
+        expect.objectContaining({
+          status: 'error',
+          error: expect.objectContaining({
+            code: 'document_head_not_loaded',
+            message: 'La primera línea del documento no se cargó; el gasto no se escribió',
+          }),
+        }),
+      ]);
+      expect(await count(h, expenses)).toBe(0);
+
+      // The page of the first line wrote the expense (the runner records its run item).
+      const [head] = await w.as(() => w.target.applyPage([rows[0]], applyCtx(w)));
+      expect(head).toMatchObject({ status: 'created' });
+      await w.h.insert('import_run_items', {
+        run_id: w.run.id,
+        store_id: w.run.store_id,
+        organization_id: w.run.organization_id,
+        table_id: w.run.table_id,
+        row_ref: rows[0].row_ref,
+        entity: 'expenses',
+        entity_id: head.entity_id,
+        action: 'created',
+        movement: 'create',
+        undo_mode: 'exact',
+      });
+      const folded = await w.as(() => w.target.applyPage([rows[1]], applyCtx(w)));
+      expect(folded).toEqual([expect.objectContaining({ status: 'skipped' })]);
+      expect(await count(h, expenses)).toBe(1);
     });
   });
 

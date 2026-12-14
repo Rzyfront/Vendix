@@ -53,8 +53,10 @@ import { contextStoreId } from '../import-adapter.helpers';
  *   and no column mapped to the date, the WHOLE table is ONE expense: date
  *   and total from the header (what the person assigned in «Datos del
  *   documento» wins over what was detected), each row one `expense_items`
- *   line. The first loadable row carries the expense; the other rows are
- *   folded into it (`skipped`, with a warning in Revisar). Any line in error
+ *   line. The first loadable row carries the expense and warns that the
+ *   whole table loads as ONE expense (map a date column to make it a list);
+ *   the other rows are folded into it (`skipped`, with a warning in
+ *   Revisar). Any line in error
  *   keeps the whole document out of the load. A table with an unmapped date
  *   column stays a list. In document mode `headerCoveredFields` tells the
  *   preview that date and total come from the header, so «Cargar» does not
@@ -677,6 +679,16 @@ export function foldExpenseDocument(
 
   const loadable = linesOk && documentErrors.length === 0 && expenseDate !== null && total !== null;
   if (!loadable) return { head_row_id: headRowId, issues, dto: null };
+  // Document mode is inferred from the header: the table says, before
+  // «Cargar», that it becomes ONE expense and how to turn it into a list.
+  issues.get(headRowId!)!.push(
+    issue(
+      undefined,
+      'document_folded',
+      `Toda la tabla se carga como 1 gasto de ${lineRows.length} ${lineRows.length === 1 ? 'línea' : 'líneas'} con la fecha y el total del documento; si cada fila es un gasto, asigna la columna de fecha`,
+      'warning',
+    ),
+  );
 
   const firstLine = items[0]?.description ?? null;
   const description = (header.description ?? header.supplier ?? firstLine)?.slice(0, MAX_DESCRIPTION) ?? null;
@@ -1104,8 +1116,10 @@ export class ExpensesImportTarget implements ImportTargetHandler {
    * other lines of the page are folded into it (`skipped`). If any line of
    * the table is still in error, or the fold or the writer refuses, every
    * line of the page fails with the same message and nothing is written.
-   * A document has at most `MAX_DOCUMENT_LINES` lines (one apply page), so
-   * the first line is always in the page that carries the rest.
+   * A document has at most `MAX_DOCUMENT_LINES` lines (one apply page); if
+   * another table pushed its first line into the previous page, the lines
+   * here fold only when that page wrote the expense (its run item exists),
+   * and fail otherwise.
    */
   private async applyDocument(
     header: ExpenseDocumentHeader,
@@ -1140,7 +1154,26 @@ export class ExpensesImportTarget implements ImportTargetHandler {
       return failAll(first?.code ?? 'document_invalid', first?.message ?? 'El documento no se puede cargar', first?.field);
     }
     if (!mine.some((row) => row.id === fold.head_row_id)) {
-      // Cannot happen with ≤ MAX_DOCUMENT_LINES lines; never write twice.
+      // The head line was in an earlier page (another table filled the start
+      // of the page). Never write twice: these lines are folded (`skipped`)
+      // only if that page wrote the expense; otherwise the document was not
+      // loaded and they say so (`error`), never «omitted».
+      const head = all.find((row) => row.id === fold.head_row_id);
+      const loaded = head
+        ? await tx.import_run_items.findFirst({
+            where: {
+              run_id: snapshot.run_id,
+              store_id: snapshot.store_id,
+              table_id: BigInt(tableId),
+              row_ref: head.row_ref,
+              entity: this.key,
+            },
+            select: { id: true },
+          })
+        : null;
+      if (!loaded) {
+        return failAll('document_head_not_loaded', 'La primera línea del documento no se cargó; el gasto no se escribió');
+      }
       for (const row of mine) out.set(row.id, { row_id: BigInt(row.id), status: 'skipped' });
       return out;
     }
