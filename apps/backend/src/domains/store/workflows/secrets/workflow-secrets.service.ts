@@ -40,6 +40,20 @@ export function secretNamesIn(text: string): Set<string> {
   return names;
 }
 
+/**
+ * Review r1 H6: names a piece of JSON text refers to by plain name, through
+ * the inputs that hold a stored credential (`credential` of the HTTP node,
+ * `signing_secret` of «Enviar webhook»), not through a `{{secrets.X}}` token.
+ */
+const NAMED_CREDENTIAL_REF = /"(?:credential|signing_secret)":"\s*([A-Z][A-Z0-9_]{0,59})\s*"/g;
+
+/** Every stored credential a definition uses: tokens and named inputs. */
+export function credentialNamesIn(text: string): Set<string> {
+  const names = secretNamesIn(text);
+  for (const m of text.matchAll(NAMED_CREDENTIAL_REF)) names.add(m[1]);
+  return names;
+}
+
 /** A credential ready for the engine: decrypted value plus its kind and meta. */
 export interface ResolvedCredential {
   name: string;
@@ -317,7 +331,7 @@ export class WorkflowSecretsService {
     });
     const used = new Set<number>();
     for (const v of versions as { id: number; definition: unknown }[]) {
-      if (secretNamesIn(JSON.stringify(v.definition ?? {})).has(name)) used.add(v.id);
+      if (credentialNamesIn(JSON.stringify(v.definition ?? {})).has(name)) used.add(v.id);
     }
     return (
       defs as { key: string; name: string; published_version_id: number }[]

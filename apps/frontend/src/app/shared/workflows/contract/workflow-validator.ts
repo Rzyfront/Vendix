@@ -153,7 +153,21 @@ export interface WorkflowValidationContext {
    * passes it on publish.
    */
   secretNames?: readonly string[];
+  /**
+   * QUI-1225 (review r1 H6): names of the store's API key credentials.
+   * Undefined skips the check; the server passes it on publish.
+   */
+  apiKeyNames?: readonly string[];
 }
+
+/**
+ * QUI-1225 (review r1 H6): inputs that hold the plain NAME of a stored
+ * credential (not a `{{secrets.X}}` token) and the kind it must be.
+ */
+const NAMED_CREDENTIAL_INPUTS: Partial<Record<string, Record<string, "api_key" | "secret">>> = {
+  "vendix.http.request": { credential: "api_key" },
+  "vendix.webhook.send": { signing_secret: "secret" },
+};
 
 type Json = Record<string, unknown>;
 type FieldMap = Map<
@@ -2361,6 +2375,11 @@ function checkVendixAction(
         c.err("MAP_INVALID", vp, `${L}: el valor de "${key}" supera los 2000 caracteres.`, sk);
         continue;
       }
+      const credentialKind = NAMED_CREDENTIAL_INPUTS[name]?.[key];
+      if (credentialKind && !value.includes("{{") && value.trim() !== "") {
+        checkNamedCredential(value.trim(), credentialKind, vp, L, sk, ctx, c);
+        continue;
+      }
       // The HTTP body is usually JSON: its braces are content, not tokens.
       if (!secretInputs.includes(key) && hasStrayBraces(value)) {
         c.err("TOKEN_UNKNOWN", vp, `${L}: el valor de "${key}" tiene llaves que no forman un token válido {{...}}.`, sk);
@@ -2403,6 +2422,42 @@ function checkVendixAction(
     if (problem) {
       c.err("MAP_INVALID", vp, `${L}: "${key}" ${problem}.`, sk);
     }
+  }
+}
+
+/**
+ * QUI-1225 (review r1 H6): a credential named by an input must exist in the
+ * store with the right kind, so a typo, or an API key used as the signing
+ * secret, fails on publish instead of on every run.
+ */
+function checkNamedCredential(
+  value: string,
+  kind: "api_key" | "secret",
+  vp: string,
+  L: string,
+  sk: string | undefined,
+  ctx: WorkflowValidationContext,
+  c: Collector,
+) {
+  if (!WORKFLOW_SECRET_NAME_PATTERN.test(value)) {
+    c.err(
+      "SECRET_UNKNOWN",
+      vp,
+      `${L}: "${value}" no es un nombre de credencial válido (MAYÚSCULAS, números y "_").`,
+      sk,
+    );
+    return;
+  }
+  const names = kind === "api_key" ? ctx.apiKeyNames : ctx.secretNames;
+  if (names && !names.includes(value)) {
+    c.err(
+      "SECRET_UNKNOWN",
+      vp,
+      kind === "api_key"
+        ? `${L}: la credencial "${value}" no existe en la tienda o no es una API key.`
+        : `${L}: el secreto de firma "${value}" no existe en la tienda o es una API key.`,
+      sk,
+    );
   }
 }
 

@@ -109,6 +109,35 @@ describe('WorkflowSecretsService', () => {
     expect(db.table('workflow_secrets')).toHaveLength(1);
   });
 
+  it('review r1 H6 · no borra una API key ni un secreto de firma que un flujo publicado usa por nombre', async () => {
+    const key = await as(1, () =>
+      secrets.create({
+        name: 'ALEGRA_KEY',
+        value: 'x',
+        kind: 'api_key',
+        meta: { placement: 'bearer', allowed_host: 'api.alegra.com' },
+      } as never),
+    );
+    const firma = await as(1, () => secrets.create({ name: 'FIRMA', value: 'y' }));
+    const publishMap = (k: string, map: Record<string, unknown>) => {
+      const def = db.insert('workflow_definitions', { organization_id: 1, store_id: 1, key: k, name: `Flujo ${k}`, status: 'active' });
+      const v = db.insert('workflow_versions', {
+        store_id: 1,
+        definition_id: def.id,
+        version: 1,
+        definition: { stages: [{ on_enter: [{ action: 'x', map }] }] },
+      });
+      def.published_version_id = v.id;
+    };
+    publishMap('http', { url: 'https://api.alegra.com/x', credential: 'ALEGRA_KEY' });
+    publishMap('hook', { url: 'https://h.example.com', signing_secret: 'FIRMA' });
+    for (const s of [key, firma]) {
+      const e = await as(1, () => secrets.remove(s.id)).catch((x) => x);
+      expect(e.errorCode).toBe('WORKFLOW_SECRET_IN_USE');
+    }
+    expect(db.table('workflow_secrets')).toHaveLength(2);
+  });
+
   it('QUI-1225 · una API key nunca se resuelve como {{secrets.X}} (solo por el campo Credencial)', async () => {
     await as(1, () => secrets.create({ name: 'S', value: 'vs' }));
     await as(1, () =>
