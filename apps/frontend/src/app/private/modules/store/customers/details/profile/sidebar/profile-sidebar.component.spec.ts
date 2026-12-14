@@ -6,6 +6,7 @@ import { SelectorComponent } from '../../../../../../../shared/components';
 import type { Customer } from '../../../models/customer.model';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileSidebarComponent } from './profile-sidebar.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 
 const CUSTOMER: Customer = {
   id: 7,
@@ -68,6 +69,10 @@ describe('CustomerProfileSidebarComponent', () => {
     await TestBed.configureTestingModule({
       imports: [CustomerProfileSidebarComponent],
       providers: [
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => Promise.resolve(null), format: (v: number) => String(v) },
+        },
         provideZonelessChangeDetection(),
         { provide: CustomerProfileStore, useValue: store },
         { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
@@ -109,6 +114,8 @@ describe('CustomerProfileSidebarComponent', () => {
     await settle();
 
     button('Guardar').click();
+    await settle();
+    // The save resolves asynchronously; render again once it closes the form.
     await settle();
 
     expect(store.updateCustomer).toHaveBeenCalledOnceWith({ first_name: 'Ana María', phone: '3009998877' });

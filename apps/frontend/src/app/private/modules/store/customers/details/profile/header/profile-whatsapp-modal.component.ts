@@ -13,7 +13,7 @@ import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
-import { CrmMessageComposerComponent } from '../../../crm/inbox/components/message-composer.component';
+import { MessageComposerComponent } from '../../../crm/inbox/components/message-composer.component';
 import type { CrmConversation } from '../../../crm/inbox/crm-inbox.interface';
 import { INBOX_ROUTE } from '../../../crm/inbox/crm-inbox.utils';
 import { CustomerProfileStore } from '../customer-profile.store';
@@ -33,7 +33,7 @@ import { openCustomerConversation } from './open-customer-conversation';
     IconComponent,
     ModalComponent,
     SpinnerComponent,
-    CrmMessageComposerComponent,
+    MessageComposerComponent,
   ],
   template: `
     <app-modal

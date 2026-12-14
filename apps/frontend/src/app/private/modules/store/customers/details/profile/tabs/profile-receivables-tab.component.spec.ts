@@ -6,6 +6,7 @@ import { CarteraService } from '../../../../accounting/services/cartera.service'
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerWalletComponent } from './customer-wallet.component';
 import { ProfileReceivablesTabComponent } from './profile-receivables-tab.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 
 @Component({ selector: 'app-customer-wallet', standalone: true, template: '<span>wallet-stub</span>' })
 class WalletStubComponent {
@@ -31,6 +32,10 @@ describe('ProfileReceivablesTabComponent', () => {
     });
     TestBed.configureTestingModule({
       providers: [
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => Promise.resolve(null), format: (v: number) => String(v) },
+        },
         provideZonelessChangeDetection(),
         { provide: CarteraService, useValue: { getReceivables } },
         { provide: CustomerProfileStore, useValue: { indicators: signal({ pending_balance: 700 }) } },

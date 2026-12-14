@@ -5,6 +5,7 @@ import { of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { OrdersService } from '../../../../orders/services/orders.service';
 import { ProfileOrdersTabComponent } from './profile-orders-tab.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 
 describe('ProfileOrdersTabComponent', () => {
   let fixture: ComponentFixture<ProfileOrdersTabComponent>;
@@ -16,6 +17,10 @@ describe('ProfileOrdersTabComponent', () => {
       .and.returnValue(response);
     TestBed.configureTestingModule({
       providers: [
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => Promise.resolve(null), format: (v: number) => String(v) },
+        },
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: OrdersService, useValue: { getOrdersByCustomer } },

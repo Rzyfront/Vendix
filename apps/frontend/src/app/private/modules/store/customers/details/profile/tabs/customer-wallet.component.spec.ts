@@ -6,6 +6,7 @@ import {
   provideHttpClientTesting,
 } from '@angular/common/http/testing';
 import { CustomerWalletComponent } from './customer-wallet.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 
 describe('CustomerWalletComponent', () => {
   let fixture: ComponentFixture<CustomerWalletComponent>;
@@ -14,6 +15,10 @@ describe('CustomerWalletComponent', () => {
   beforeEach(async () => {
     TestBed.configureTestingModule({
       providers: [
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => Promise.resolve(null), format: (v: number) => String(v) },
+        },
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),

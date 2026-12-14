@@ -46,13 +46,13 @@ describe('CustomerProfileStore', () => {
       'customerEmails',
       'completeTask',
     ]);
-    crm.profile.and.returnValue(of({ customer: CARLA } as never));
+    crm.profile.and.returnValue(of({ customer: CARLA }) as never);
     crm.notes.and.returnValue(of([]));
     crm.tags.and.returnValue(of([]));
     crm.customerSegments.and.returnValue(of({ customer_id: 5, tags: [], segments: [] }));
-    crm.tasks.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 } as never));
+    crm.tasks.and.returnValue(of({ data: [], total: 0, page: 1, totalPages: 1 }) as never);
     crm.pipelines.and.returnValue(of([]));
-    crm.board.and.returnValue(of({ stages: [] } as never));
+    crm.board.and.returnValue(of({ stages: [] }) as never);
     crm.timeline.and.returnValue(of({ data: [], meta: { has_more: false, next_before: null } }));
     crm.customerEmails.and.returnValue(of({ data: [], total: 0 }));
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
@@ -155,7 +155,7 @@ describe('CustomerProfileStore', () => {
 
     it('reloads the board when the task moved an opportunity', async () => {
       crm.pipelines.and.returnValue(
-        of([{ id: 2, name: 'Ventas', is_default: true, stages: [] }] as never),
+        of([{ id: 2, name: 'Ventas', is_default: true, stages: [] }]) as never,
       );
       store.load(5);
       await flush();

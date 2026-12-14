@@ -260,7 +260,7 @@ import { translateCustomerError } from '../../../utils/customer-error.translator
 
             @if (!loadingHistory()) {
               @if (walletHistory().length === 0) {
-                <app-empty-state icon="inbox" message="Sin movimientos en la billetera"></app-empty-state>
+                <app-empty-state icon="inbox" size="sm" title="Sin movimientos en la billetera" [showActionButton]="false"></app-empty-state>
               } @else {
                 <div class="flex flex-col">
                   @for (tx of walletHistory(); track $index) {
@@ -319,7 +319,7 @@ import { translateCustomerError } from '../../../utils/customer-error.translator
 
       @if (!wallet() && !loadingWallet() && !walletError()) {
         <div class="text-center py-6">
-          <app-empty-state icon="wallet" message="Este cliente aún no tiene billetera."></app-empty-state>
+          <app-empty-state icon="wallet" size="sm" title="Este cliente aún no tiene billetera." [showActionButton]="false"></app-empty-state>
           <app-button variant="primary" size="sm" class="mt-3" (clicked)="createAndLoadWallet()">
             Crear billetera
           </app-button>

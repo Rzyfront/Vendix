@@ -5,6 +5,7 @@ import { of } from 'rxjs';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { InvoicingService } from '../../../../invoicing/services/invoicing.service';
 import { ProfileInvoicesTabComponent } from './profile-invoices-tab.component';
+import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
 
 describe('ProfileInvoicesTabComponent', () => {
   let fixture: ComponentFixture<ProfileInvoicesTabComponent>;
@@ -22,6 +23,10 @@ describe('ProfileInvoicesTabComponent', () => {
     );
     TestBed.configureTestingModule({
       providers: [
+        {
+          provide: CurrencyFormatService,
+          useValue: { loadCurrency: () => Promise.resolve(null), format: (v: number) => String(v) },
+        },
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: InvoicingService, useValue: { getInvoices } },
