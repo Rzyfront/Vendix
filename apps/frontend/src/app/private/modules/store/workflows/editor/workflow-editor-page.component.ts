@@ -230,7 +230,7 @@ export class WorkflowEditorPageComponent implements OnInit {
   readonly aiLocked = computed(
     () =>
       !this.aiPlan.aiNodesEnabled() &&
-      (this.store.draft()?.stages ?? []).some((s) => s.type === 'ai'),
+      (this.store.draft()?.stages ?? []).some((s) => s.type === 'ai' || s.type === 'ai_agent'),
   );
   private readonly route = inject(ActivatedRoute);
   private readonly dialog = inject(DialogService);
@@ -361,7 +361,7 @@ export class WorkflowEditorPageComponent implements OnInit {
     // QUI-1092: a flow with AI nodes publishes only on a plan with
     // `ai_workflow_nodes_enabled`; the draft is kept, nothing is deleted.
     if (
-      this.store.draft()?.stages.some((stage) => stage.type === 'ai') &&
+      this.store.draft()?.stages.some((stage) => stage.type === 'ai' || stage.type === 'ai_agent') &&
       !this.planPaywall.requireFeature('ai_workflow_nodes')
     ) {
       return;

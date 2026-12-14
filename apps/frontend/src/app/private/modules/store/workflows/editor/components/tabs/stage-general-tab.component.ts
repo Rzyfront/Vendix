@@ -133,7 +133,7 @@ export class StageGeneralTabComponent {
   changeType(value: string | number | null): void {
     const type = value as WorkflowStageType;
     // QUI-1094: turning a step into an AI node needs the plan switch.
-    if (type === 'ai' && this.stage().type !== 'ai' && !this.aiPlan.allowAiNode()) return;
+    if ((type === 'ai' || type === 'ai_agent') && this.stage().type !== type && !this.aiPlan.allowAiNode()) return;
     const fields = this.store.draft()?.fields ?? [];
     this.store.updateStage(this.stage().key, (s) => retypeStage(s, type, fields));
   }

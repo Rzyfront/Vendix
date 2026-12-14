@@ -44,7 +44,7 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
   it('bounds the call cap between 1 and 20 and clears it when empty', () => {
     expect(withMaxToolCalls(BASE, 0).max_tool_calls).toBe(1);
     expect(withMaxToolCalls(BASE, 50).max_tool_calls).toBe(20);
-    expect(withMaxToolCalls({ ...BASE, max_tool_calls: 4 }, undefined)).toEqual(BASE);
+    expect(withMaxToolCalls<WorkflowAiDef>({ ...BASE, max_tool_calls: 4 }, undefined)).toEqual(BASE);
   });
 
   it('lists the added tools with their category and why the publisher could not use them', () => {

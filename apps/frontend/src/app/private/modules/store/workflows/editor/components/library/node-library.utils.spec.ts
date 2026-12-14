@@ -68,6 +68,39 @@ describe('node-library.utils · catalog (QUI-1225)', () => {
   });
 });
 
+describe('node-library.utils · Agente de WhatsApp (QUI-1215)', () => {
+  const section = () => buildLibrarySections(library, '', EMPTY_LIBRARY_PREFS).find((s) => s.key === 'whatsapp_agent');
+
+  it('shows the category «Agente de WhatsApp» with «Responder con IA», handoff and end turn', () => {
+    expect(library.categories.find((c) => c.key === 'whatsapp_agent')?.label).toBe('Agente de WhatsApp');
+    expect(section()?.items.map((i) => i.id)).toEqual([
+      'ai_agent',
+      'cap:vendix.whatsapp.handoff',
+      'cap:vendix.whatsapp.end_turn',
+    ]);
+    expect(findLibraryItem(library, 'ai_agent')?.label).toBe('Responder con IA');
+    expect(findLibraryItem(library, 'cap:vendix.whatsapp.handoff')?.label).toBe('Pasar el chat a una persona');
+    expect(findLibraryItem(library, 'cap:vendix.whatsapp.end_turn')?.label).toBe('Terminar el turno de la IA');
+  });
+
+  it('«Responder con IA» follows the plan switch «Nodos de IA en flujos» like the AI nodes', () => {
+    const item = findLibraryItem(library, 'ai_agent') as LibraryItem;
+    expect(item.aiNode).toBeTrue();
+    expect(libraryItemState(item, { ...allowAll, aiNodesEnabled: false }).locked).toBeTrue();
+  });
+
+  it('never lists the read tools (node === false) as canvas nodes', () => {
+    for (const key of [
+      'vendix.catalog.search_products',
+      'vendix.customer.orders_status',
+      'vendix.customer.bookings_status',
+      'vendix.customer.balance',
+    ]) {
+      expect(findLibraryItem(library, `cap:${key}`)).withContext(key).toBeNull();
+    }
+  });
+});
+
 describe('node-library.utils · search', () => {
   it('ignores case and accents', () => {
     expect(normalizeSearchText('  Facturación  ')).toBe('facturacion');

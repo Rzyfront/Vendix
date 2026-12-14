@@ -9,15 +9,19 @@ import {
 import {
   WORKFLOW_AI_TOOL_MODES,
   WORKFLOW_LIMITS,
-  WorkflowAiDef,
+  WorkflowAssigneeDef,
 } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import { AuthFacade } from '../../../../../../../../core/store/auth/auth.facade';
 import { toWholeNumber } from '../../../workflow-editor.utils';
+import { AssigneeEditorComponent } from '../../assignee-editor.component';
 import {
   AI_TOOL_MODE_OPTIONS,
+  AiToolsHolder,
+  HANDOFF_CAPABILITY,
   addableToolOptions,
   aiToolRows,
   withMaxToolCalls,
+  withToolAssignee,
   withTool,
   withToolMode,
   withoutTool,
@@ -32,7 +36,7 @@ import {
 @Component({
   selector: 'app-stage-ai-tools',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, IconComponent, InputComponent, SelectorComponent],
+  imports: [FormsModule, AssigneeEditorComponent, ButtonComponent, IconComponent, InputComponent, SelectorComponent],
   template: `
     <fieldset class="flex flex-col gap-3 rounded-xl border border-border p-3" data-testid="ai-tools">
       <legend class="px-1 text-xs font-semibold text-text-primary">Herramientas</legend>
@@ -48,6 +52,9 @@ import {
             <div class="min-w-0 flex-1">
               <p class="text-sm font-medium text-text-primary">{{ row.capability.label }}</p>
               <p class="text-xs text-text-secondary">{{ row.categoryLabel }} · {{ row.capability.description }}</p>
+              @if (row.readOnly) {
+                <p class="mt-1 text-xs text-text-secondary" data-testid="ai-tool-read-only">Solo consulta</p>
+              }
               @if (row.blockedReason; as reason) {
                 <p class="mt-1 text-xs text-warning" data-testid="ai-tool-blocked">{{ reason }}</p>
               }
@@ -69,6 +76,23 @@ import {
             [helpText]="modeHint(row.mode)"
             (valueChange)="setMode(row.capability.key, $event)"
           />
+          @if (row.capability.key === handoffCapability) {
+            <div class="flex flex-col gap-2" data-testid="ai-tool-handoff-assignee">
+              <app-assignee-editor
+                label="Asignar a"
+                [value]="row.fixedTo ?? undefined"
+                (valueChange)="setAssignee(row.capability.key, $event)"
+              />
+              <p class="text-xs text-text-secondary">
+                Sin elegir, el chat queda para el equipo.
+              </p>
+              @if (row.fixedTo) {
+                <app-button variant="ghost" size="sm" (clicked)="clearAssignee(row.capability.key)">
+                  Quitar asignación
+                </app-button>
+              }
+            </div>
+          }
         </div>
       } @empty {
         <p class="text-xs text-text-secondary" data-testid="ai-tools-empty">
@@ -91,7 +115,7 @@ import {
 
       @if (rows().length > 0) {
         <app-input
-          label="Tope de llamadas por ejecución"
+          [label]="callsLabel()"
           type="number"
           min="1"
           [max]="maxCalls"
@@ -106,8 +130,12 @@ import {
 export class StageAiToolsComponent {
   private readonly auth = inject(AuthFacade);
 
-  readonly ai = input.required<WorkflowAiDef>();
-  readonly aiChange = output<WorkflowAiDef>();
+  /** The config that holds `tools` and `max_tool_calls` (`ai` or `agent`, QUI-1215). */
+  readonly ai = input.required<AiToolsHolder>();
+  readonly aiChange = output<AiToolsHolder>();
+  /** Label of the call cap: «por ejecución» (AI step) or «por turno» (QUI-1215). */
+  readonly callsLabel = input('Tope de llamadas por ejecución');
+  readonly handoffCapability = HANDOFF_CAPABILITY;
 
   readonly modeOptions = AI_TOOL_MODE_OPTIONS.map((o) => ({ value: o.value, label: o.label }));
   readonly maxCalls = WORKFLOW_LIMITS.maxAiToolCalls;
@@ -138,6 +166,14 @@ export class StageAiToolsComponent {
 
   remove(capability: string): void {
     this.aiChange.emit(withoutTool(this.ai(), capability));
+  }
+
+  setAssignee(capability: string, to: WorkflowAssigneeDef): void {
+    this.aiChange.emit(withToolAssignee(this.ai(), capability, to));
+  }
+
+  clearAssignee(capability: string): void {
+    this.aiChange.emit(withToolAssignee(this.ai(), capability, undefined));
   }
 
   setMaxCalls(raw: unknown): void {

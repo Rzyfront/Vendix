@@ -131,4 +131,11 @@ describe('workflow-labels.util — herramientas del paso de IA (QUI-1225)', () =
       'Permiso de la IA rechazado: vendix.nope',
     );
   });
+
+  it('QUI-1215: el turno de «Responder con IA» dice cómo terminó', () => {
+    expect(outcomeLabel('window_closed')).toBe('Ventana de 24 h cerrada');
+    expect(eventDescription('ai_agent_resolved', { outcome: 'handoff' })).toBe(
+      'La IA atendió el turno de WhatsApp: pasó a una persona',
+    );
+  });
 });

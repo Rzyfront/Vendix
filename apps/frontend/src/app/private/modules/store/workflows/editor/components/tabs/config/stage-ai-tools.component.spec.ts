@@ -6,12 +6,13 @@ import { provideMockStore } from '@ngrx/store/testing';
 import { WorkflowAiDef } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import { AuthFacade } from '../../../../../../../../core/store/auth/auth.facade';
 import { StageAiToolsComponent } from './stage-ai-tools.component';
+import { AiToolsHolder } from './stage-ai-tools.utils';
 
 const BASE: WorkflowAiDef = { task: 'draft', instructions: 'Responde', inputs: ['asunto'], outputs: ['respuesta'] };
 
 describe('StageAiToolsComponent (QUI-1225)', () => {
   let fixture: ComponentFixture<StageAiToolsComponent>;
-  let emitted: WorkflowAiDef[];
+  let emitted: AiToolsHolder[];
 
   async function render(ai: WorkflowAiDef) {
     await TestBed.configureTestingModule({
