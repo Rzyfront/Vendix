@@ -382,6 +382,56 @@ describe('WorkflowTriggerFanout', () => {
     expect(await fan()).toBe(2);
   });
 
+  it('QUI-1215: un mensaje de WhatsApp arranca solo el flujo elegido (P4 A), con su espera para juntar mensajes', async () => {
+    const onWhatsapp = (key: string) =>
+      asRoleStart(
+        onOrderCreated({
+          key,
+          triggers: [{ kind: 'event', event: 'whatsapp.message_received', whatsapp: { debounce_seconds: 30 } }],
+        } as any),
+      );
+    const first = seedDefinition(kit.db, onWhatsapp('wa-a'));
+    const second = seedDefinition(kit.db, onWhatsapp('wa-b'));
+    seedDefinition(kit.db, asRoleStart(onOrderCreated({ key: 'orders' })));
+    const whatsapp = {
+      select: jest.fn(async () => ({
+        kind: 'start' as const,
+        definition_id: second.definitionId,
+        debounce_seconds: 30,
+      })),
+    };
+    fanout = new WorkflowTriggerFanout(kit.prisma, whatsapp as any);
+    const message = {
+      store_id: 1,
+      message_id: 77,
+      conversation_id: 5,
+      customer_id: null,
+      text: 'hola',
+      contact_phone: '+573001112233',
+      is_first_message: true,
+      is_opt_out: false,
+      received_at: '2026-12-14T15:00:00.000Z',
+    };
+    const before = Date.now();
+    expect(await fan(message, 'whatsapp.message_received')).toBe(1);
+    expect(whatsapp.select).toHaveBeenCalledWith(
+      1,
+      expect.objectContaining({ conversation_id: 5, message_id: 77 }),
+      expect.arrayContaining([
+        expect.objectContaining({ id: first.definitionId }),
+        expect.objectContaining({ id: second.definitionId }),
+      ]),
+    );
+    expect(whatsapp.select.mock.calls[0][2]).toHaveLength(2);
+    expect(outbox()).toHaveLength(1);
+    expect(outbox()[0].payload).toMatchObject({ definition_id: second.definitionId, debounced: true });
+    expect(new Date(outbox()[0].available_at).getTime()).toBeGreaterThanOrEqual(before + 29_000);
+
+    whatsapp.select.mockResolvedValueOnce({ kind: 'skip', reason: 'paused' } as any);
+    expect(await fan({ ...message, message_id: 78 }, 'whatsapp.message_received')).toBe(0);
+    expect(outbox()).toHaveLength(1);
+  });
+
   it('un pedido cancelado antes del despacho (compensación del checkout) no arranca flujo', async () => {
     seedDefinition(kit.db, asRoleStart(onOrderCreated()));
     kit.db.table('orders').push({ id: 9, store_id: 1, state: 'cancelled' });
@@ -458,5 +508,69 @@ describe('disparador durable de punta a punta (P0.2)', () => {
     ).toEqual(
       expect.arrayContaining([expect.objectContaining({ status: 'done' })]),
     );
+  });
+
+  it('QUI-1215: el mensaje de WhatsApp arranca un turno, lo anota en el chat y no arranca si la IA quedó en pausa', async () => {
+    seedDefinition(
+      kit.db,
+      asRoleStart(
+        onOrderCreated({
+          key: 'wa',
+          triggers: [{ kind: 'event', event: 'whatsapp.message_received' }],
+        } as any),
+      ),
+    );
+    const whatsapp = {
+      select: jest.fn(async (_s: number, _c: unknown, candidates: Array<{ id: number }>) => ({
+        kind: 'start' as const,
+        definition_id: candidates[0].id,
+        debounce_seconds: 0,
+      })),
+      stillDue: jest.fn(async () => ({ due: true })),
+    };
+    const agentState = { recordTurn: jest.fn().mockResolvedValue(undefined) };
+    const worker = () =>
+      new WorkflowOutboxDispatcher(
+        kit.db.asStorePrisma(),
+        kit.engine,
+        {} as any,
+        { sendToUsers: jest.fn() } as any,
+        { send: jest.fn().mockResolvedValue('sent') } as any,
+        {} as any,
+        {} as any,
+        new WorkflowTriggerFanout(kit.db.asStorePrisma(), whatsapp as any),
+        {} as any,
+        {} as any,
+        undefined,
+        whatsapp as any,
+        agentState as any,
+      );
+    const message = (id: number) => ({
+      store_id: 1,
+      message_id: id,
+      conversation_id: 5,
+      customer_id: null,
+      text: 'hola',
+      contact_phone: '+573001112233',
+      is_first_message: id === 1,
+      is_opt_out: false,
+      received_at: '2026-12-14T15:00:00.000Z',
+    });
+    await recordTriggerEvent(kit.prisma.withoutScope() as any, 'whatsapp.message_received', message(1));
+    const w = worker();
+    await w.dispatchBatch();
+    await w.dispatchBatch();
+    expect(started()).toHaveLength(1);
+    expect(whatsapp.stillDue).toHaveBeenCalledWith(1, expect.objectContaining({ message_id: 1 }), false);
+    expect(agentState.recordTurn).toHaveBeenCalledWith(1, 5, {
+      definitionId: started()[0].definition_id,
+      instanceId: started()[0].id,
+    });
+
+    whatsapp.stillDue.mockResolvedValueOnce({ due: false, reason: 'paused' } as any);
+    await recordTriggerEvent(kit.prisma.withoutScope() as any, 'whatsapp.message_received', message(2));
+    await w.dispatchBatch();
+    await w.dispatchBatch();
+    expect(started()).toHaveLength(1);
   });
 });

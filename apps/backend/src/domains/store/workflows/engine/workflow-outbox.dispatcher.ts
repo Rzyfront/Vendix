@@ -24,6 +24,11 @@ import { WorkflowEmailService } from './workflow-email.service';
 import { WorkflowEngineService } from './workflow-engine.service';
 import { WorkflowTriggerFanout } from './workflow-trigger.fanout';
 import {
+  WHATSAPP_MESSAGE_EVENT,
+  WorkflowWhatsappTriggerService,
+} from '../inbound/workflow-whatsapp-trigger.service';
+import { CrmAgentStateService } from '../../customers/crm/agent/crm-agent-state.service';
+import {
   BUSINESS_EVENT_OUTBOX_KIND,
   BusinessEventOutboxPayload,
 } from './workflow-trigger.outbox';
@@ -103,6 +108,9 @@ export class WorkflowOutboxDispatcher {
     private readonly gates: ApprovalGateProcessor,
     private readonly aiStep: WorkflowAiStepService,
     @Optional() @Inject(REDIS_CLIENT) private readonly redis?: Redis,
+    // QUI-1215: WhatsApp turns (optional for the specs that wire it by hand).
+    @Optional() private readonly whatsapp?: WorkflowWhatsappTriggerService,
+    @Optional() private readonly agentState?: CrmAgentStateService,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE)
@@ -371,13 +379,34 @@ export class WorkflowOutboxDispatcher {
       );
       return;
     }
+    const eventContext = (p.event_context ?? {}) as Record<string, unknown>;
+    // QUI-1215: the AI may have been paused meanwhile, or a newer message of a
+    // quick burst takes over this one (debounce).
+    if (p.event === WHATSAPP_MESSAGE_EVENT && this.whatsapp) {
+      const due = await this.whatsapp.stillDue(row.store_id, eventContext, p.debounced === true);
+      if (!due.due) {
+        this.logger.log(`start_instance ${row.id} skipped: WhatsApp turn not due (${due.reason})`);
+        return;
+      }
+    }
     try {
-      await this.engine.startSystem({
+      const started = await this.engine.startSystem({
         definitionId: Number(p.definition_id),
         event: String(p.event),
-        eventContext: (p.event_context ?? {}) as Record<string, unknown>,
+        eventContext,
         idempotencyKey: String(p.idempotency_key),
       });
+      if (p.event === WHATSAPP_MESSAGE_EVENT && this.agentState) {
+        const conversationId = Number(eventContext.conversation_id);
+        if (Number.isInteger(conversationId) && conversationId > 0) {
+          await this.agentState
+            .recordTurn(row.store_id, conversationId, {
+              definitionId: Number(p.definition_id),
+              instanceId: started?.instance?.id ?? null,
+            })
+            .catch((e: Error) => this.logger.warn(`Could not record the WhatsApp turn: ${e.message}`));
+        }
+      }
     } catch (e) {
       if (
         e instanceof VendixHttpException &&

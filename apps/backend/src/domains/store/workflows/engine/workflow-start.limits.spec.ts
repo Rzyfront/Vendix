@@ -91,6 +91,29 @@ describe('P7.1 start enforcement of the monthly instances limit', () => {
     expect(limits.notifications.createAndBroadcast).toHaveBeenCalledTimes(1);
   });
 
+  it('QUI-1215 (P2 A): a WhatsApp turn is not a flow request: never counted nor refused, and keeps its chat', async () => {
+    wire(1);
+    const { definitionId } = seedDefinition(
+      kit.db,
+      definition([{ kind: 'event', event: 'whatsapp.message_received' }], 'wa'),
+    );
+    kit.as({ user_id: undefined });
+    const input = (k: string, message: number) => ({
+      definitionId,
+      event: 'whatsapp.message_received',
+      eventContext: { message_id: message, conversation_id: 5, customer_id: null, text: 'hola' },
+      idempotencyKey: k,
+    });
+    await kit.engine.startSystem(input('w1', 1));
+    await kit.engine.startSystem(input('w2', 2));
+    expect(instances()).toHaveLength(2);
+    expect(counter()?.count ?? 0).toBe(0);
+    const started = kit.db
+      .table('workflow_instance_events')
+      .filter((e: any) => e.type === 'started');
+    expect(started.map((e: any) => e.payload.conversation_id)).toEqual([5, 5]);
+  });
+
   it('a schedule fire past the cap returns null instead of throwing', async () => {
     wire(0);
     const { definitionId } = seedDefinition(
