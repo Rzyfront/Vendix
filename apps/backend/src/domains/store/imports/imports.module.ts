@@ -6,6 +6,7 @@ import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
 import {
   IMPORT_ANALYZE_AI_QUEUE,
   IMPORT_ANALYZE_QUEUE,
+  IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
@@ -27,6 +28,13 @@ import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
+import { ImportApplyLauncher } from './staging/import-apply-launcher';
+import { ImportApplyLockService } from './apply/import-apply-lock.service';
+import { ImportApplyRepository } from './apply/import-apply.repository';
+import { ImportApplyRunner } from './apply/import-apply.runner';
+import { ImportApplyProcessor } from './apply/import-apply.processor';
+import { ImportApplyQueueLauncher } from './apply/import-apply.launcher';
+import { IMPORT_APPLY_PORT_PROVIDERS } from './apply/import-apply.providers';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -42,6 +50,11 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
  * - u2-04: staging, decisions and the editable preview API
  *   (`staging/`, `IMPORT_STAGING_PROVIDERS`); sources come through
  *   `ImportIngestModule` (u1-03) and `ai_plan_enabled` from `ImportAiModule`.
+ * - u2-05: the load (`apply/`): queue `import-apply`, its runner and the
+ *   cross locks with the legacy jobs (`ImportApplyLockService`, exported for
+ *   the reconciler of u2-07). `ImportApplyQueueLauncher` replaces the
+ *   placeholder launcher of u2-04 (declared after the staging providers, so
+ *   it wins the token).
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -59,6 +72,7 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
     BullModule.registerQueue(
       { name: IMPORT_ANALYZE_QUEUE },
       { name: IMPORT_ANALYZE_AI_QUEUE },
+      { name: IMPORT_APPLY_QUEUE },
     ),
   ],
   controllers: [ImportsController],
@@ -76,6 +90,12 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
     { provide: AiEstimatePort, useClass: NoImportAiEstimate },
     { provide: ImportAiLaneReader, useClass: PendingImportAiLaneReader },
     ...IMPORT_STAGING_PROVIDERS,
+    ImportApplyRepository,
+    ImportApplyLockService,
+    ImportApplyRunner,
+    ImportApplyProcessor,
+    ...IMPORT_APPLY_PORT_PROVIDERS,
+    { provide: ImportApplyLauncher, useClass: ImportApplyQueueLauncher },
   ],
   exports: [
     ImportTargetRegistry,
@@ -83,6 +103,7 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
     ImportProgressPublisher,
     ImportAiLaneDispatcher,
     ...IMPORT_STAGING_EXPORTS,
+    ImportApplyLockService,
   ],
 })
 export class ImportsModule {}

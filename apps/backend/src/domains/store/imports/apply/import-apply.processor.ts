@@ -1,0 +1,66 @@
+import { Processor, WorkerHost } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
+import { DelayedError, type Job } from 'bullmq';
+import { RequestContextService } from '@common/context/request-context.service';
+import { IMPORT_APPLY_QUEUE } from '../contracts/imports-contract';
+import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { ImportApplyRunner } from './import-apply.runner';
+import {
+  IMPORT_APPLY_LOCK_DURATION_MS,
+  IMPORT_APPLY_QUEUE_CONCURRENCY,
+  type ImportApplyJobData,
+  type ImportApplyOutcome,
+} from './import-apply.types';
+
+/**
+ * Worker of `import-apply` (§3.2): the load (stage 9) of confirmed runs; the
+ * undo of u3-13 shares the queue and the locks.
+ *
+ * - Tenant restored ONLY from the job snapshot with `runIsolated` — never
+ *   `run` (§4.5; same pattern as `bulk-upload-jobs.processor.ts`).
+ * - `maxStalledCount: 0`: a stalled job is never redelivered; the entrance
+ *   barrier (`apply_job_id`) and the reconciler of u2-07 own that case.
+ * - One load or undo per store: the store lock of C5, not the concurrency.
+ * - `queued` (a lock is taken): `moveToDelayed` every 30 s with the attempt
+ *   counted in the job data, cap `queuedMaxAttempts` (the runner decides).
+ * `VENDIX_PROCESS_ROLE=api` leaves this worker dormant (main.ts).
+ */
+@Processor(IMPORT_APPLY_QUEUE, {
+  concurrency: IMPORT_APPLY_QUEUE_CONCURRENCY,
+  lockDuration: IMPORT_APPLY_LOCK_DURATION_MS,
+  maxStalledCount: 0,
+})
+export class ImportApplyProcessor extends WorkerHost {
+  private readonly logger = new Logger(ImportApplyProcessor.name);
+
+  constructor(private readonly runner: ImportApplyRunner) {
+    super();
+  }
+
+  async process(
+    job: Job<ImportApplyJobData>,
+    token?: string,
+  ): Promise<{ outcome: ImportApplyOutcome }> {
+    const data = job.data;
+    const outcome = await RequestContextService.runIsolated(
+      {
+        is_super_admin: data.roles?.includes('super_admin') ?? false,
+        is_owner: data.roles?.includes('owner') ?? false,
+        store_id: data.store_id,
+        organization_id: data.organization_id,
+        user_id: data.user_id,
+        roles: data.roles ?? [],
+        permissions: data.permissions ?? [],
+        request_id: data.request_id,
+      },
+      () => this.runner.execute(data, String(job.id)),
+    );
+    if (outcome === 'queued') {
+      await job.updateData({ ...data, queued_attempts: (data.queued_attempts ?? 0) + 1 });
+      await job.moveToDelayed(Date.now() + IMPORT_LIMITS.queuedRetryDelayMs, token);
+      throw new DelayedError();
+    }
+    this.logger.log(`[ImportApply] run=${data.public_id} job=${job.id} → ${outcome}`);
+    return { outcome };
+  }
+}
