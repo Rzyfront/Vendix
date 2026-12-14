@@ -81,7 +81,7 @@ export class WorkflowTriggerFanout {
     // keeps quiet in the chat. The start waits the flow's debounce.
     let availableAt = new Date();
     let debounced = false;
-    let whatsappSilence: Record<string, unknown> | null = null;
+    let whatsappSilence: Prisma.InputJsonObject | null = null;
     if (event === WHATSAPP_MESSAGE_EVENT && this.whatsapp) {
       const decision = await this.whatsapp.select(
         storeId,
@@ -100,7 +100,7 @@ export class WorkflowTriggerFanout {
       }
       matching = matching.filter((def) => def.id === decision.definition_id);
       debounced = decision.debounce_seconds > 0;
-      whatsappSilence = decision.silence as Record<string, unknown>;
+      whatsappSilence = decision.silence as Prisma.InputJsonObject;
       availableAt = new Date(Date.now() + decision.debounce_seconds * 1000);
     }
 
