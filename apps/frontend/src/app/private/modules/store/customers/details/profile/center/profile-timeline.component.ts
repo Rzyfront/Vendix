@@ -76,6 +76,8 @@ const MESSAGE_ICON: Record<string, string> = {
 /**
  * Center zone of the profile (QUI-1219 S4), bottom: the unified timeline with
  * its filters and the pinned notes. State lives in the shared CustomerProfileStore.
+ * QUI-1254: a note written in the inbox says «Desde la Bandeja» and opens
+ * its conversation.
  */
 @Component({
   selector: 'app-customer-profile-timeline',
@@ -135,6 +137,17 @@ const MESSAGE_ICON: Record<string, string> = {
                 }
               </div>
               <p class="whitespace-pre-line text-sm text-text-primary">{{ note.body }}</p>
+              @if (note.source_conversation_id) {
+                <a
+                  class="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                  routerLink="/admin/customers/inbox"
+                  [queryParams]="{ c: note.source_conversation_id }"
+                  [attr.data-testid]="'pinned-note-inbox-' + note.id"
+                >
+                  <app-icon name="inbox" [size]="12"></app-icon>
+                  Desde la Bandeja
+                </a>
+              }
             </li>
           }
         </ul>
@@ -178,6 +191,17 @@ const MESSAGE_ICON: Record<string, string> = {
                 }
                 @if (item.due_at) {
                   <span>· Vence {{ storeDateTime(item.due_at) }}</span>
+                }
+                @if (item.type === 'note' && item.source_conversation_id) {
+                  <a
+                    class="inline-flex items-center gap-1 font-semibold text-primary hover:underline"
+                    routerLink="/admin/customers/inbox"
+                    [queryParams]="{ c: item.source_conversation_id }"
+                    [attr.data-testid]="'note-inbox-' + item.ref.id"
+                  >
+                    <app-icon name="inbox" [size]="12"></app-icon>
+                    Desde la Bandeja
+                  </a>
                 }
               </div>
               @if (item.summary) {

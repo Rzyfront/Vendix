@@ -222,6 +222,63 @@ describe('CustomerProfileTimelineComponent', () => {
     expect(store.setPinned).toHaveBeenCalledOnceWith(2, true);
   });
 
+  it('QUI-1254 · a note written in the inbox links to its conversation and can be pinned', async () => {
+    store.timeline.set([
+      item({
+        type: 'note',
+        title: 'Nota',
+        summary: 'Pidió envío a Medellín',
+        ref: { kind: 'note', id: 8 },
+        actor: ANA,
+        source_conversation_id: 1,
+      }),
+      item({ type: 'note', title: 'Nota', summary: 'Escrita en el perfil', ref: { kind: 'note', id: 9 } }),
+    ]);
+    await render();
+
+    const link = host().querySelector('[data-testid="note-inbox-8"]') as HTMLAnchorElement;
+    expect(link.textContent?.trim()).toBe('Desde la Bandeja');
+    expect(link.getAttribute('href')).toBe('/admin/customers/inbox?c=1');
+    expect(host().querySelector('[data-testid="note-inbox-9"]')).toBeNull();
+    expect(text().match(/Pidió envío a Medellín/g)?.length).toBe(1);
+    (host().querySelector('[data-testid="pin-note-8"]') as HTMLButtonElement).click();
+    expect(store.setPinned).toHaveBeenCalledOnceWith(8, true);
+  });
+
+  it('QUI-1254 · a pinned note from the inbox keeps its link; one from the profile has none', async () => {
+    store.notes.set([
+      { id: 8, body: 'Pidió envío a Medellín', is_pinned: true, created_at: '2026-10-30T12:00:00Z', created_by: ANA, source_conversation_id: 1 },
+      { id: 9, body: 'Prefiere llamadas', is_pinned: true, created_at: '2026-10-30T12:00:00Z', created_by: ANA, source_conversation_id: null },
+    ]);
+    await render();
+
+    const link = host().querySelector('[data-testid="pinned-note-inbox-8"]') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('/admin/customers/inbox?c=1');
+    expect(link.textContent?.trim()).toBe('Desde la Bandeja');
+    expect(host().querySelector('[data-testid="pinned-note-inbox-9"]')).toBeNull();
+  });
+
+  it('QUI-1254 · an old inbox note (a message) keeps its title link and shows no «sent»', async () => {
+    store.timeline.set([
+      item({
+        type: 'message',
+        title: 'Nota interna en la bandeja',
+        summary: 'Nota vieja',
+        status: null,
+        channel: 'internal_note',
+        ref: { kind: 'message', id: 1 },
+      }),
+    ]);
+    await render();
+
+    const title = Array.from(host().querySelectorAll('a')).find((a) =>
+      a.textContent?.includes('Nota interna en la bandeja'),
+    ) as HTMLAnchorElement;
+    expect(title.getAttribute('href')).toBe('/admin/customers/inbox?c=1');
+    expect(text()).not.toContain('sent');
+    expect(text()).not.toContain('Desde la Bandeja');
+  });
+
   it('r2 H7 · without update permission there is no «Fijar»', async () => {
     store.canUpdate.set(false);
     store.timeline.set([item({ type: 'note', title: 'Nota', ref: { kind: 'note', id: 2 } })]);
