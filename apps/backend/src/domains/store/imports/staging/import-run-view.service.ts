@@ -1,6 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { AiConsentService } from '../ai/ai-consent.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { maskClassifierCell } from '../classify/masker';
 import {
@@ -203,6 +204,8 @@ export class ImportRunViewService {
     private readonly decisions: ImportStagingDecisionsService,
     private readonly access: ImportRunAccessService,
     private readonly capabilities: ImportPlanCapabilitiesService,
+    /** u4-04: live `ai_consent` (balance, % and §8.4 actions). */
+    @Optional() private readonly aiConsent?: AiConsentService,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -242,6 +245,20 @@ export class ImportRunViewService {
     const editable = this.access.isEditable(run);
     const now = Date.now();
     const canContinueUntil = status === 'partial' ? importCanContinueUntil(run.undo_until) : null;
+    // Live balance and §8.4 actions (u4-04); never a 500 for the pool.
+    const ai = this.aiConsent
+      ? await this.aiConsent.forView(run, sources as (StagingSourceRecord & { page_modes: unknown })[])
+      : null;
+    // §8.3: K's share of the live balance, only while Analizando shows it
+    // (reuses the balance the consent card already read, if any).
+    const classifierEstimate = this.classifierEstimate(run.ai_estimate);
+    if (classifierEstimate && this.aiConsent && (status === 'uploaded' || status === 'analyzing')) {
+      const balance = ai?.balance ?? (await this.aiConsent.balance(run.store_id));
+      classifierEstimate.percent_of_available = AiConsentService.classifierPercentOfAvailable(
+        classifierEstimate.tokens,
+        balance,
+      );
+    }
 
     return {
       public_id: run.public_id,
@@ -250,7 +267,7 @@ export class ImportRunViewService {
       status,
       needs_input_reason: status === 'needs_input' ? reason : null,
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
-      available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil) : [],
+      available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null) : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
       can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
@@ -272,14 +289,16 @@ export class ImportRunViewService {
       context_hint: isImportTargetKey(ctx.module) ? ctx.module : null,
       ...(run.split_group_id ? { split: await this.splitOf(run) } : {}),
       ai_plan_enabled: plan.ai_plan_enabled,
-      ai_consent: run.ai_consent
+      ai_consent: ai
+        ? ai.ai_consent
+        : run.ai_consent
         ? {
             ...(run.ai_consent as ImportRunView['ai_consent'] & object),
             available_state: 'unknown',
             percent_of_available: null,
           }
         : null,
-      classifier_estimate: this.classifierEstimate(run.ai_estimate),
+      classifier_estimate: classifierEstimate,
       counters: this.counters(run.counters),
       eta_range: null,
       message_key: `imports.status.${status === 'needs_input' && reason ? `needs_input.${reason}` : status}`,
@@ -693,11 +712,15 @@ export class ImportRunViewService {
     sources: StagingSourceRecord[],
     aiPlanEnabled: boolean,
     canContinueUntil: Date | null,
+    /** §8.4 actions of `ai_consent` computed with the live balance (u4-04). */
+    consentActions: ImportRunActionId[] | null = null,
   ): ImportRunActionId[] {
     const out = new Set<ImportRunActionId>();
     const reason = run.needs_input_reason;
     if (run.status === 'needs_input') {
-      if (reason === 'ai_consent') {
+      if (reason === 'ai_consent' && consentActions) {
+        consentActions.forEach((id) => out.add(id));
+      } else if (reason === 'ai_consent') {
         if (aiPlanEnabled) {
           out.add('read_all');
           out.add('read_range');
