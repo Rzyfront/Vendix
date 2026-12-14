@@ -13,6 +13,8 @@ import { CrmSegmentMembersService } from '../../customers/crm/segments/crm-segme
 import { DEFAULT_STORE_TIMEZONE } from '../engine/workflow-stage.service';
 
 export const WHATSAPP_MESSAGE_EVENT = 'whatsapp.message_received';
+/** Same value as `START_INSTANCE_OUTBOX_KIND` of the fan-out (which imports this file). */
+const START_INSTANCE_KIND = 'start_instance';
 
 /** A flow whose published version listens to the WhatsApp message event. */
 export interface WhatsappTriggerCandidate {
@@ -322,9 +324,40 @@ export class WorkflowWhatsappTriggerService {
         },
         select: { id: true },
       });
-      if (newer) return { due: false, reason: 'newer_message' };
+      // Yield only to a newer message that started a turn of its own; one
+      // that matched no flow (keywords, first message only…) would otherwise
+      // leave the whole burst unanswered (review r2 H4).
+      if (newer && (await this.newerTurnStarted(storeId, conversationId, messageId))) {
+        return { due: false, reason: 'newer_message' };
+      }
     }
     return { due: true };
+  }
+
+  /**
+   * The latest start of a WhatsApp turn queued for the chat comes from a
+   * message newer than `messageId`. Outbox rows are inserted in arrival
+   * order, so the newest row of the chat is the one to compare.
+   */
+  private async newerTurnStarted(
+    storeId: number,
+    conversationId: number,
+    messageId: number,
+  ): Promise<boolean> {
+    const latest: { payload: unknown } | null = await this.prisma
+      .withoutScope()
+      .workflow_outbox.findFirst({
+        where: {
+          store_id: storeId,
+          kind: START_INSTANCE_KIND,
+          payload: { path: ['event_context', 'conversation_id'], equals: conversationId },
+        },
+        orderBy: { id: 'desc' },
+        select: { payload: true },
+      });
+    const context = (latest?.payload as { event_context?: WhatsappEventContext } | null)?.event_context;
+    const latestMessage = positive(context?.message_id);
+    return latestMessage !== null && latestMessage > messageId;
   }
 
   private async facts(

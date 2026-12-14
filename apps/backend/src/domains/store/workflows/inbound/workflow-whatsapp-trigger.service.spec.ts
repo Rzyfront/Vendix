@@ -182,7 +182,15 @@ describe('QUI-1215 · WhatsApp trigger — only one flow acts (P4 A)', () => {
 });
 
 describe('WorkflowWhatsappTriggerService', () => {
-  const setup = (over: { conversation?: Record<string, unknown> | null; tags?: number[]; newer?: boolean } = {}) => {
+  const setup = (
+    over: {
+      conversation?: Record<string, unknown> | null;
+      tags?: number[];
+      newer?: boolean;
+      /** Message of the latest queued turn of the chat (default: the newer one, 99). */
+      latestTurnMessage?: number | null;
+    } = {},
+  ) => {
     const db = {
       crm_conversations: {
         findFirst: jest.fn(async () =>
@@ -194,6 +202,12 @@ describe('WorkflowWhatsappTriggerService', () => {
       },
       crm_messages: { findFirst: jest.fn(async () => (over.newer ? { id: 99 } : null)) },
       stores: { findFirst: jest.fn(async () => ({ timezone: 'America/Bogota' })) },
+      workflow_outbox: {
+        findFirst: jest.fn(async () => {
+          const id = over.latestTurnMessage === undefined ? 99 : over.latestTurnMessage;
+          return id === null ? null : { payload: { event_context: { conversation_id: 10, message_id: id } } };
+        }),
+      },
     };
     const prisma = { withoutScope: () => db } as any;
     let state = defaultAgentState(10);
@@ -255,6 +269,27 @@ describe('WorkflowWhatsappTriggerService', () => {
     );
     // Without debounce a newer message does not cancel this turn.
     expect(await burst.service.stillDue(1, ctx, false)).toEqual({ due: true });
+  });
+
+  it('debounce: a newer message that started no turn does not leave the burst unanswered (review r2 H4)', async () => {
+    // The newer message matched no flow: the latest queued turn is this one.
+    const own = setup({ newer: true, latestTurnMessage: 50 });
+    expect(await own.service.stillDue(1, ctx, true)).toEqual({ due: true });
+    expect(own.db.workflow_outbox.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          store_id: 1,
+          kind: 'start_instance',
+          payload: { path: ['event_context', 'conversation_id'], equals: 10 },
+        },
+        orderBy: { id: 'desc' },
+      }),
+    );
+    const none = setup({ newer: true, latestTurnMessage: null });
+    expect(await none.service.stillDue(1, ctx, true)).toEqual({ due: true });
+    // The newer message queued its own turn: this one yields.
+    const yields = setup({ newer: true, latestTurnMessage: 99 });
+    expect(await yields.service.stillDue(1, ctx, true)).toEqual({ due: false, reason: 'newer_message' });
   });
 
   it('right before the turn: a person who wrote or took the chat during the debounce keeps the AI quiet (review r1 H2)', async () => {
