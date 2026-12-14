@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, signal } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, effect, inject, input, linkedSignal, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   BadgeComponent,
@@ -73,7 +73,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
     } @else if (store.customer(); as customer) {
       <div class="flex flex-col gap-3">
         <!-- Contacto -->
-        <app-customer-profile-side-group title="Contacto" icon="user" [expanded]="!collapsedByDefault()">
+        <app-customer-profile-side-group title="Contacto" icon="user" [(expanded)]="contactExpanded">
           @if (store.canUpdate() && !editingContact()) {
             <button
               slot="actions"
@@ -92,6 +92,8 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
                   label="Razón social"
                   size="sm"
                   [maxlength]="200"
+                  [required]="true"
+                  [error]="legalNameError()"
                   [ngModel]="legalName()"
                   [ngModelOptions]="{ standalone: true }"
                   (ngModelChange)="legalName.set($event)"
@@ -101,6 +103,8 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
                   label="Nombre"
                   size="sm"
                   [maxlength]="100"
+                  [required]="true"
+                  [error]="firstNameError()"
                   [ngModel]="firstName()"
                   [ngModelOptions]="{ standalone: true }"
                   (ngModelChange)="firstName.set($event)"
@@ -109,6 +113,8 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
                   label="Apellido"
                   size="sm"
                   [maxlength]="100"
+                  [required]="true"
+                  [error]="lastNameError()"
                   [ngModel]="lastName()"
                   [ngModelOptions]="{ standalone: true }"
                   (ngModelChange)="lastName.set($event)"
@@ -128,6 +134,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
                 label="Teléfono"
                 type="tel"
                 size="sm"
+                [error]="phoneError()"
                 [ngModel]="phone()"
                 [ngModelOptions]="{ standalone: true }"
                 (ngModelChange)="phone.set($event)"
@@ -138,7 +145,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
                   variant="primary"
                   size="sm"
                   [loading]="store.customerSaving()"
-                  [disabled]="!!emailError() || store.customerSaving()"
+                  [disabled]="contactInvalid() || store.customerSaving()"
                   (clicked)="saveContact()"
                 >
                   Guardar
@@ -448,6 +455,8 @@ export class CustomerProfileSidebarComponent {
 
   // Contact inline edit
   protected readonly editingContact = signal(false);
+  /** Starts collapsed on mobile; editing always opens it. */
+  protected readonly contactExpanded = linkedSignal(() => !this.collapsedByDefault());
   protected readonly firstName = signal('');
   protected readonly lastName = signal('');
   protected readonly legalName = signal('');
@@ -467,6 +476,24 @@ export class CustomerProfileSidebarComponent {
     if (!value) return 'El correo es obligatorio';
     return EMAIL_PATTERN.test(value) ? '' : 'Correo no válido';
   });
+  // Same rules as the customer modal: names >= 2 chars, phone >= 7 when present.
+  protected readonly firstNameError = computed(() => this.nameError(this.firstName()));
+  protected readonly lastNameError = computed(() => this.nameError(this.lastName()));
+  protected readonly legalNameError = computed(() =>
+    this.legalName().trim() ? '' : 'La razón social es obligatoria',
+  );
+  protected readonly phoneError = computed(() => {
+    const value = this.phone().trim();
+    return value && value.length < 7 ? 'El teléfono debe tener al menos 7 caracteres' : '';
+  });
+  protected readonly contactInvalid = computed(
+    () =>
+      !!this.emailError() ||
+      !!this.phoneError() ||
+      (this.isJuridica()
+        ? !!this.legalNameError()
+        : !!this.firstNameError() || !!this.lastNameError()),
+  );
   protected readonly taxRegimeLabel = computed(() => getTaxRegimeLabel(this.store.customer()?.tax_regime));
   protected readonly documentLine = computed(() => {
     const c = this.store.customer();
@@ -529,6 +556,12 @@ export class CustomerProfileSidebarComponent {
     return formatStoreDateTime(iso, this.settings.timezone());
   }
 
+  private nameError(raw: string): string {
+    const value = raw.trim();
+    if (!value) return 'Este campo es obligatorio';
+    return value.length < 2 ? 'Debe tener al menos 2 caracteres' : '';
+  }
+
   protected startContactEdit(): void {
     const c = this.store.customer();
     if (!c) return;
@@ -537,6 +570,7 @@ export class CustomerProfileSidebarComponent {
     this.legalName.set(c.legal_name ?? '');
     this.email.set(c.email ?? '');
     this.phone.set(c.phone ?? '');
+    this.contactExpanded.set(true);
     this.editingContact.set(true);
   }
 
@@ -546,7 +580,7 @@ export class CustomerProfileSidebarComponent {
 
   protected async saveContact(): Promise<void> {
     const c = this.store.customer();
-    if (!c || this.emailError()) return;
+    if (!c || this.contactInvalid()) return;
     const changes: UpdateCustomerRequest = {};
     if (this.isJuridica()) {
       if (this.legalName().trim() !== (c.legal_name ?? '')) changes.legal_name = this.legalName().trim();

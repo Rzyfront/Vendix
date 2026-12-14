@@ -98,6 +98,39 @@ describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
     expect(component.sideCollapsed()).toBeFalse();
   });
 
+  describe('viewport (H9)', () => {
+    let handler: ((event: { matches: boolean }) => void) | null;
+    let removed: jasmine.Spy;
+
+    beforeEach(() => {
+      handler = null;
+      removed = jasmine.createSpy('removeEventListener');
+      spyOn(window, 'matchMedia').and.returnValue({
+        matches: true,
+        addEventListener: (_: string, fn: (event: { matches: boolean }) => void) => (handler = fn),
+        removeEventListener: removed,
+      } as unknown as MediaQueryList);
+    });
+
+    it('isDesktop follows the matchMedia change listener', () => {
+      const component = createWithStoreProvided({ id: '7' });
+      expect(component.isDesktop()).toBeTrue();
+      handler!({ matches: false });
+      expect(component.isDesktop()).toBeFalse();
+      handler!({ matches: true });
+      expect(component.isDesktop()).toBeTrue();
+    });
+
+    it('offers the fold action only on desktop and removes the listener on destroy', () => {
+      const component = createWithStoreProvided({ id: '7' });
+      expect(component.headerActions().some((a) => a.id === 'toggle-side')).toBeTrue();
+      handler!({ matches: false });
+      expect(component.headerActions().some((a) => a.id === 'toggle-side')).toBeFalse();
+      TestBed.resetTestingModule();
+      expect(removed).toHaveBeenCalled();
+    });
+  });
+
   /** `new` inside an injection context sees the module injector: provide the store there too. */
   function createWithStoreProvided(options: { id?: string | null; tab?: string | null }) {
     TestBed.resetTestingModule();

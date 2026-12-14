@@ -171,4 +171,38 @@ describe('CustomerProfileSidebarComponent', () => {
     expect(el.querySelector('app-spinner')).not.toBeNull();
     expect(headers().length).toBe(0);
   });
+
+  it('startContactEdit expands the Contacto group when it starts collapsed (H9)', async () => {
+    const collapsed = TestBed.createComponent(CustomerProfileSidebarComponent);
+    collapsed.componentRef.setInput('collapsedByDefault', true);
+    collapsed.detectChanges();
+    await collapsed.whenStable();
+    const root = collapsed.nativeElement as HTMLElement;
+    const contact = () => root.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
+    expect(contact().getAttribute('aria-expanded')).toBe('false');
+    (root.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
+    collapsed.detectChanges();
+    await collapsed.whenStable();
+    collapsed.detectChanges();
+    expect(contact().getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('does not save an empty name or a short phone (H9)', async () => {
+    (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
+    await settle();
+    const component = fixture.componentInstance as unknown as {
+      firstName: { set(v: string): void };
+      phone: { set(v: string): void };
+      saveContact(): Promise<void>;
+    };
+    component.firstName.set('  ');
+    await settle();
+    await component.saveContact();
+    expect(store.updateCustomer).not.toHaveBeenCalled();
+    component.firstName.set('Ana María');
+    component.phone.set('300');
+    await settle();
+    await component.saveContact();
+    expect(store.updateCustomer).not.toHaveBeenCalled();
+  });
 });

@@ -96,17 +96,16 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
           <app-customer-profile-actions></app-customer-profile-actions>
 
           <div class="grid grid-cols-1 gap-3 md:gap-4 lg:grid-cols-12">
-            @if (!sideCollapsed()) {
-              <aside
-                class="order-2 flex flex-col gap-3 lg:order-1 lg:col-span-3"
-                aria-label="Datos del cliente"
-                data-testid="profile-side"
-              >
-                <app-customer-profile-sidebar
-                  [collapsedByDefault]="!isDesktop"
-                ></app-customer-profile-sidebar>
-              </aside>
-            }
+            <aside
+              class="order-2 flex flex-col gap-3 lg:order-1 lg:col-span-3"
+              [class.hidden]="isDesktop() && sideCollapsed()"
+              aria-label="Datos del cliente"
+              data-testid="profile-side"
+            >
+              <app-customer-profile-sidebar
+                [collapsedByDefault]="!isDesktop()"
+              ></app-customer-profile-sidebar>
+            </aside>
 
             <section
               class="order-1 flex min-w-0 flex-col gap-3 md:gap-4 lg:order-2"
@@ -162,10 +161,8 @@ export class CustomerDetailsComponent {
   readonly activeTab = signal<CustomerProfileTab>('seguimiento');
   /** Desktop only: the data column folds so the follow-up gets the room. */
   readonly sideCollapsed = signal(false);
-  protected readonly isDesktop =
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? window.matchMedia(DESKTOP_QUERY).matches
-      : true;
+  /** Follows the viewport: the fold only applies on desktop. */
+  readonly isDesktop = signal(true);
 
   private readonly can = (permission: string) =>
     this.authFacade.isOwner() || this.authFacade.hasPermission(permission);
@@ -226,7 +223,7 @@ export class CustomerDetailsComponent {
   );
 
   readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
-    ...(this.isDesktop && this.customerId() != null
+    ...(this.isDesktop() && this.customerId() != null
       ? [
           {
             id: 'toggle-side',
@@ -240,6 +237,7 @@ export class CustomerDetailsComponent {
   ]);
 
   constructor() {
+    this.watchViewport();
     this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
       this.activeTab.set(this.resolveTab(params.get('tab')));
     });
@@ -251,6 +249,15 @@ export class CustomerDetailsComponent {
       this.customerId.set(customerId);
       this.store.load(customerId);
     });
+  }
+
+  private watchViewport(): void {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(DESKTOP_QUERY);
+    this.isDesktop.set(query.matches);
+    const onChange = (event: MediaQueryListEvent) => this.isDesktop.set(event.matches);
+    query.addEventListener('change', onChange);
+    this.destroyRef.onDestroy(() => query.removeEventListener('change', onChange));
   }
 
   /** Unknown or legacy values (`crm`, `ubicaciones`, `info`) open Seguimiento. */
