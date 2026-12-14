@@ -532,6 +532,26 @@ describe('CheckoutService - promotions and coupons', () => {
           { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', document_number: '1020304050' },
           'Elige el tipo de documento para la factura a tu nombre',
         ],
+        [
+          'pasaporte «PP» (no existe en identification_type_enum)',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'PP', document_number: 'AB123456' },
+          'Tipo de documento no válido. Usa CC, CE, NIT, TI, RC, PA, PEP, PPT, DIE o NUIP.',
+        ],
+        [
+          'NIT con un DV que no corresponde',
+          { first_name: 'Ana', phone: '3001234567', email: 'compras@acme.co', document_type: 'NIT', document_number: '900.123.456-1', legal_name: 'ACME SAS' },
+          'El dígito de verificación no corresponde a ese NIT: escríbelo sin el guion ni el último número',
+        ],
+        [
+          'cédula con letras',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'CC', document_number: '10203A' },
+          'El número de documento no es válido para Cédula de Ciudadanía',
+        ],
+        [
+          'documento sin correo',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', document_type: 'CC', document_number: '1020304050' },
+          'Escribe el correo donde te llega la factura',
+        ],
       ])('checkout %s → 400 sin crear la orden', async (_label, guest, message) => {
         jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
         mockOrderCreate(10000);
@@ -589,6 +609,70 @@ describe('CheckoutService - promotions and coupons', () => {
             document_number: '900123456',
             legal_name: 'ACME SAS',
           }),
+          { buyer_sent_data: true },
+        );
+      });
+
+      it('NIT escrito con su DV correcto: el cliente y la solicitud guardan solo el número', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+        const resolve = (service as any).customersService
+          .resolveGuestCustomerForCheckout as jest.Mock;
+
+        await service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: {
+            first_name: 'Ana',
+            phone: '3001234567',
+            email: 'compras@acme.co',
+            document_type: 'NIT',
+            document_number: '900.123.456-8',
+            legal_name: 'ACME SAS',
+          },
+        } as any);
+
+        expect(resolve.mock.calls[0][1]).toEqual(
+          expect.objectContaining({ document_type: 'NIT', document_number: '900123456' }),
+        );
+        expect(createRequest()).toHaveBeenCalledWith(
+          STORE_ID,
+          expect.any(Number),
+          undefined,
+          expect.objectContaining({ document_type: 'NIT', document_number: '900123456' }),
+          { buyer_sent_data: true },
+        );
+      });
+
+      it('pasaporte «pa» con correo nuevo: crea el cliente con PA y la solicitud nace enviada', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+        const resolve = (service as any).customersService
+          .resolveGuestCustomerForCheckout as jest.Mock;
+        resolve.mockResolvedValueOnce({ customer_id: 77, was_created: true });
+
+        await service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: {
+            first_name: 'Ana',
+            last_name: 'Gil',
+            phone: '3001234567',
+            email: 'ana.nueva@example.com',
+            document_type: ' pa ',
+            document_number: 'ab 123456',
+          },
+        } as any);
+
+        expect(resolve.mock.calls[0][1]).toEqual(
+          expect.objectContaining({ document_type: 'PA', document_number: 'AB123456' }),
+        );
+        expect(prisma.orders.create).toHaveBeenCalled();
+        expect(createRequest()).toHaveBeenCalledWith(
+          STORE_ID,
+          expect.any(Number),
+          undefined,
+          expect.objectContaining({ document_type: 'PA', document_number: 'AB123456' }),
           { buyer_sent_data: true },
         );
       });

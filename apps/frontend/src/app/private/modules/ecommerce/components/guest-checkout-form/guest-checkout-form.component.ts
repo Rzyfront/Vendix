@@ -23,8 +23,23 @@ import {
 } from '../../../../../shared/components/selector/selector.component';
 import { GuestCheckoutData } from '../guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { phoneDigitsValidator } from '../../utils/address-validators';
+import {
+  DOCUMENT_TYPES,
+  DocumentTypeCode,
+  findDocumentType,
+} from '../../../../../shared/constants/document-types';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+/**
+ * Tipos que se ofrecen al comprador (los de `identification_type_enum`, que
+ * es lo que acepta el servidor; pasaporte es `PA`).
+ */
+const GUEST_DOCUMENT_TYPES: readonly DocumentTypeCode[] = ['CC', 'NIT', 'CE', 'PA', 'TI'];
+
+/** Número sin espacios ni puntos, en mayúsculas (el guion del DV de un NIT se queda). */
+const cleanDocumentNumber = (value: string): string =>
+  value.trim().toUpperCase().replace(/[\s.]/g, '');
 
 const GUEST_FIELDS = [
   'first_name',
@@ -32,6 +47,7 @@ const GUEST_FIELDS = [
   'phone',
   'email',
   'document_type',
+  'document_number',
   'legal_name',
 ] as const;
 type GuestField = (typeof GUEST_FIELDS)[number];
@@ -137,7 +153,8 @@ type GuestField = (typeof GUEST_FIELDS)[number];
               <app-input
                 label="Número de documento"
                 formControlName="document_number"
-                placeholder="Sin dígito de verificación"
+                [placeholder]="documentPlaceholder()"
+                [error]="errorFor('document_number')"
               />
               <app-input
                 label="Razón social"
@@ -266,13 +283,12 @@ export class GuestCheckoutFormComponent {
   /** Número escrito (sin validar), para prellenar el teléfono de la entrega. */
   readonly phoneChange = output<string>();
 
-  readonly documentTypeOptions: SelectorOption[] = [
-    { value: 'CC', label: 'Cédula de ciudadanía (CC)' },
-    { value: 'NIT', label: 'NIT' },
-    { value: 'CE', label: 'Cédula de extranjería (CE)' },
-    { value: 'PP', label: 'Pasaporte (PP)' },
-    { value: 'TI', label: 'Tarjeta de identidad (TI)' },
-  ];
+  readonly documentTypeOptions: SelectorOption[] = DOCUMENT_TYPES.filter((t) =>
+    GUEST_DOCUMENT_TYPES.includes(t.code),
+  ).map((t) => ({
+    value: t.code,
+    label: t.code === 'NIT' ? t.label : `${t.label} (${t.code})`,
+  }));
 
   readonly form = new FormGroup({
     first_name: new FormControl('', { nonNullable: true }),
@@ -304,8 +320,13 @@ export class GuestCheckoutFormComponent {
     () => this.hasDocument() && this.formValue().document_type === 'NIT',
   );
 
+  /** Ejemplo del número según el tipo elegido. */
+  readonly documentPlaceholder = computed(
+    () => findDocumentType(this.formValue().document_type)?.placeholder ?? 'Número',
+  );
+
   /**
-   * Factura a una persona (CC, CE, PP, TI): la DIAN pide nombre y apellido;
+   * Factura a una persona (CC, CE, PA, TI): la DIAN pide nombre y apellido;
    * sin apellido la venta saldría a Consumidor Final.
    */
   readonly needsLastName = computed(
@@ -355,7 +376,7 @@ export class GuestCheckoutFormComponent {
       phone: pick(raw.phone),
       email: this.requireEmail() || billing ? pick(raw.email) : undefined,
       document_type: billing && pick(raw.document_number) ? pick(raw.document_type) : undefined,
-      document_number: billing ? pick(raw.document_number) : undefined,
+      document_number: billing ? pick(cleanDocumentNumber(raw.document_number)) : undefined,
       // Razón social solo con NIT: con cédula el titular es la persona.
       legal_name: this.isNit() ? pick(raw.legal_name) : undefined,
     };
@@ -389,6 +410,13 @@ export class GuestCheckoutFormComponent {
         return this.hasDocument() && !value(c.document_type)
           ? 'Elige el tipo de documento'
           : undefined;
+      case 'document_number': {
+        const type = findDocumentType(value(c.document_type));
+        if (!this.hasDocument() || !type) return undefined;
+        return type.regex.test(cleanDocumentNumber(c.document_number.value))
+          ? undefined
+          : `Escribe un número válido de ${type.label}`;
+      }
       case 'legal_name':
         return this.isNit() && !value(c.legal_name)
           ? 'Escribe la razón social de la empresa'

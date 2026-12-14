@@ -136,6 +136,52 @@ describe('GuestCheckoutFormComponent', () => {
     expect(cmp.value()).toEqual({ first_name: 'Ana', phone: '3001234567' });
   });
 
+  it('los tipos salen del catálogo de Vendix: pasaporte es PA y no hay PP', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const values = fixture.componentInstance.documentTypeOptions.map((o) => o.value);
+    expect(values).toEqual(['CC', 'CE', 'NIT', 'TI', 'PA']);
+    expect(values).not.toContain('PP');
+  });
+
+  it('pasaporte envía PA con el número limpio', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({
+      first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com',
+      document_type: 'PA', document_number: 'ab 123456',
+    });
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value()).toEqual(jasmine.objectContaining({ document_type: 'PA', document_number: 'AB123456' }));
+  });
+
+  it('valida el número según el tipo: una cédula con letras no deja seguir', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({
+      first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com',
+      document_type: 'CC', document_number: '10203A',
+    });
+    expect(cmp.validate()).toBeFalse();
+    expect(cmp.errorFor('document_number')).toBe('Escribe un número válido de Cédula de Ciudadanía');
+    cmp.form.patchValue({ document_number: '1.020.304.050' });
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value().document_number).toBe('1020304050');
+  });
+
+  it('el NIT con su DV escrito con guion se acepta (el servidor separa el DV)', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({
+      first_name: 'Ana', phone: '3001234567', email: 'compras@acme.co',
+      document_type: 'NIT', document_number: '900.123.456-8', legal_name: 'ACME SAS',
+    });
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value().document_number).toBe('900123456-8');
+  });
+
   it('avisa el número escrito para prellenar el teléfono de la entrega', async () => {
     const fixture = await render();
     const seen: string[] = [];
