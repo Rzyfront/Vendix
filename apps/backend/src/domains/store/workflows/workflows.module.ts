@@ -125,6 +125,9 @@ import { WorkflowWhatsappTriggerService } from './inbound/workflow-whatsapp-trig
 import { WorkflowWhatsappInboxController } from './inbound/workflow-whatsapp-inbox.controller';
 import { WorkflowWhatsappPendingSignal } from './inbound/workflow-whatsapp-pending.signal';
 import { WorkflowWhatsappAgentActions } from './engine/actions/whatsapp-agent.actions';
+import { WorkflowWhatsappAgentReadActions } from './engine/actions/whatsapp-agent-read.actions';
+import { WorkflowAgentStepService } from './engine/workflow-agent-step.service';
+import { CatalogModule } from '../../ecommerce/catalog/catalog.module';
 import { CrmAgentModule } from '../customers/crm/agent/crm-agent.module';
 import { WorkflowMailboxService } from './inbound/workflow-mailbox.service';
 import { WORKFLOW_MAILBOX_RECEIVER } from './inbound/workflow-mailbox.types';
@@ -195,6 +198,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     AIChatModule,
     // QUI-1215: chats de WhatsApp (estado de la IA, asignar, notas, envío automático).
     CrmAgentModule,
+    // QUI-1215 B: published catalog for the «Buscar productos» tool.
+    CatalogModule,
   ],
   controllers: [
     WorkflowDefinitionsController,
@@ -310,6 +315,9 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowDocumentsActions,
     // QUI-1215: pasar el chat a una persona y terminar el turno de la IA.
     WorkflowWhatsappAgentActions,
+    // QUI-1215 B: «Responder con IA» and its read tools.
+    WorkflowWhatsappAgentReadActions,
+    WorkflowAgentStepService,
     WorkflowSalesActions,
     WorkflowConnectorsService,
     ApprovalGateProcessor,

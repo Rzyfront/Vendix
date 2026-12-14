@@ -42,6 +42,12 @@ export interface WorkflowActionResult {
    * executor coerces each one to its field type and drops invalid ones).
    */
   fields?: Record<string, unknown>;
+  /**
+   * QUI-1215: what a read capability found (`kind: "read"`), handed to the AI
+   * as the tool result. Plain JSON, small (the handler bounds it); never
+   * stored in the request history.
+   */
+  data?: unknown;
 }
 
 export type WorkflowActionHandler = (

@@ -35,6 +35,7 @@ import { WorkflowConnectorsActions } from './actions/connectors.actions';
 import { WorkflowDocumentSignActions } from './actions/documents-sign.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
 import { WorkflowWhatsappAgentActions } from './actions/whatsapp-agent.actions';
+import { WorkflowWhatsappAgentReadActions } from './actions/whatsapp-agent-read.actions';
 import { WorkflowSalesActions } from './actions/sales.actions';
 
 export interface ActionOutboxRow {
@@ -100,6 +101,7 @@ export class WorkflowActionsExecutor {
     sales: WorkflowSalesActions,
     // QUI-1215: optional so the specs that wire the executor by hand keep working.
     @Optional() whatsappAgent?: WorkflowWhatsappAgentActions,
+    @Optional() whatsappAgentRead?: WorkflowWhatsappAgentReadActions,
   ) {
     this.handlers = {
       ...people.handlers,
@@ -111,6 +113,7 @@ export class WorkflowActionsExecutor {
       ...documents.handlers,
       ...sales.handlers,
       ...(whatsappAgent?.handlers ?? {}),
+      ...(whatsappAgentRead?.handlers ?? {}),
     };
   }
 

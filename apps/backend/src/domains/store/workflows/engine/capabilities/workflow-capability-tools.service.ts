@@ -26,7 +26,13 @@ export const AI_TOOL_EVENT = {
 
 /** What a tool call ended in (the AI reads it as the tool result). */
 export type AiToolCallOutcome =
-  | { status: 'done'; record_id: number | null; repeated?: boolean }
+  | {
+      status: 'done';
+      record_id: number | null;
+      repeated?: boolean;
+      /** QUI-1215: what a read tool found (handed to the AI, never stored). */
+      data?: unknown;
+    }
   | { status: 'pending_approval'; call_key: string }
   | { status: 'rejected'; call_key: string }
   | { status: 'failed'; error: string; refused?: AiToolRefusal };
@@ -128,19 +134,28 @@ export class WorkflowCapabilityToolsService {
     return (await this.executor.resolvePublisher(instance)).permissions;
   }
 
-  /** One tool call made by the AI of `stageKey` (instance at that stage entry). */
+  /**
+   * One tool call made by the AI of `stageKey` (instance at that stage entry).
+   * QUI-1215: the designer's fixed inputs and the server's `inject` (the chat
+   * customer of an `ai_agent` stage) win over what the AI sent. A read tool
+   * in `auto` runs every time (no effect to protect) and returns its data.
+   */
   async call(input: {
     instance: WorkflowInstanceRow;
     stageKey: string;
     tool: OfferedCapabilityTool;
     rawArgs: string;
+    inject?: Record<string, unknown>;
   }): Promise<AiToolCallOutcome> {
     const { instance, stageKey, tool } = input;
     const cap = tool.capability;
     const parsed = capabilityArgsToMap(cap, input.rawArgs);
     if (!parsed.ok) return { status: 'failed', error: parsed.error, refused: 'invalid_args' };
-    const map = parsed.map;
+    const map = { ...parsed.map, ...(tool.fixed ?? {}), ...(input.inject ?? {}) };
     const callKey = toolCallKey(instance, cap.key, map);
+    if (cap.kind === 'read' && tool.mode === 'auto') {
+      return this.runRead(instance, stageKey, cap, map, callKey);
+    }
     const ledger = await this.ledger(instance, callKey);
     const done = this.find(ledger, callKey, 'done');
     if (done) return { status: 'done', record_id: recordIdOf(done), repeated: true };
@@ -394,9 +409,14 @@ export class WorkflowCapabilityToolsService {
       throw new VendixHttpException(ErrorCodes.WORKFLOW_INSTANCE_CLOSED, 'La solicitud está cerrada.');
     }
     const args = isObj(pending.payload.args) ? pending.payload.args : {};
+    // Scalars, plus an assignee object for an assignee input (QUI-1215 fixed `to`).
     const map = Object.fromEntries(
-      Object.entries(args).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v)),
-    ) as Record<string, string | number | boolean>;
+      Object.entries(args).filter(
+        ([k, v]) =>
+          ['string', 'number', 'boolean'].includes(typeof v) ||
+          (cap.inputs[k]?.type === 'assignee' && isObj(v)),
+      ),
+    ) as Record<string, unknown>;
     const stageKey = String((pending as LedgerRow & { from_stage_key?: string }).from_stage_key ?? instance.current_stage_key);
     return { instance, cap, map, stageKey, ledger };
   }
@@ -410,7 +430,7 @@ export class WorkflowCapabilityToolsService {
     instance: WorkflowInstanceRow,
     stageKey: string,
     cap: WorkflowCapability,
-    map: Record<string, string | number | boolean>,
+    map: Record<string, unknown>,
     callKey: string,
     ledger: LedgerRow[],
     actor: Actor,
@@ -485,6 +505,45 @@ export class WorkflowCapabilityToolsService {
       record_id: result.record_id,
     });
     return { status: 'done', record_id: result.record_id };
+  }
+
+  /**
+   * QUI-1215 · a read tool in `auto`: it changes nothing, so it runs on every
+   * call (fresh data) and its result goes to the AI. The history records the
+   * call (arguments and how many results), never the data itself.
+   */
+  private async runRead(
+    instance: WorkflowInstanceRow,
+    stageKey: string,
+    cap: WorkflowCapability,
+    map: Record<string, unknown>,
+    callKey: string,
+  ): Promise<AiToolCallOutcome> {
+    const seq = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    try {
+      const result = await this.executor.runCapability(cap.key, instance, map);
+      await this.append(instance, stageKey, SYSTEM, AI_TOOL_EVENT.done, `${callKey}:read:${seq}`, {
+        call_key: callKey,
+        capability: cap.key,
+        mode: 'auto',
+        kind: 'read',
+        args: map,
+        record_id: null,
+        results: resultCount(result.data),
+      });
+      return { status: 'done', record_id: null, data: result.data ?? null };
+    } catch (e) {
+      const error = ((e as Error)?.message ?? String(e)).slice(0, MAX_ERROR);
+      await this.append(instance, stageKey, SYSTEM, AI_TOOL_EVENT.failed, `${callKey}:read_failed:${seq}`, {
+        call_key: callKey,
+        capability: cap.key,
+        mode: 'auto',
+        kind: 'read',
+        args: map,
+        error,
+      });
+      return { status: 'failed', error };
+    }
   }
 
   private async loadInstance(instanceId: number): Promise<WorkflowInstanceRow> {
@@ -575,6 +634,17 @@ export class WorkflowCapabilityToolsService {
       },
     });
   }
+}
+
+/** Size of a read result for the history (first array found, else 1/0). */
+function resultCount(data: unknown): number {
+  if (Array.isArray(data)) return data.length;
+  if (isObj(data)) {
+    const list = Object.values(data).find(Array.isArray);
+    if (list) return list.length;
+    return 1;
+  }
+  return data === undefined || data === null ? 0 : 1;
 }
 
 function recordIdOf(row: LedgerRow): number | null {

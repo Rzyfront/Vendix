@@ -26,6 +26,9 @@ import {
 export const SUBFLOW_START_OUTBOX_KIND = 'subflow_start';
 export const SUBFLOW_CLOSED_OUTBOX_KIND = 'subflow_closed';
 export const AI_STEP_OUTBOX_KIND = 'ai_step';
+
+/** QUI-1215: attempts of a «Responder con IA» turn (busy chat or provider). */
+export const AGENT_STEP_MAX_ATTEMPTS = 4;
 export const DEFAULT_STORE_TIMEZONE = 'America/Bogota';
 
 /** P3.2: a staged `vendix.*` action; the HTTP node also carries its `output` map. */
@@ -281,6 +284,22 @@ export class WorkflowStageService {
     }
     if (stage.type === 'ai' && stage.ai) {
       await this.enqueueAiStep(tx, instance, stage);
+      return;
+    }
+    if (stage.type === 'ai_agent' && stage.agent) {
+      // QUI-1215: «Responder con IA» answers a waiting customer: few attempts.
+      await this.events.enqueue(tx, {
+        store_id: instance.store_id,
+        instance_id: instance.id,
+        kind: AI_STEP_OUTBOX_KIND,
+        payload: {
+          instance_id: instance.id,
+          stage_key: stage.key,
+          stage_entry_seq: instance.stage_entry_seq,
+          agent: true,
+          max_attempts: Math.min(AGENT_STEP_MAX_ATTEMPTS, OUTBOX_MAX_ATTEMPTS),
+        },
+      });
       return;
     }
     if (stage.type === 'automatic' || stage.type === 'loop') {
