@@ -1,4 +1,4 @@
-import { Component, effect, inject, input, output, signal, untracked, viewChild, ElementRef } from '@angular/core';
+import { Component, effect, inject, input, output, signal, untracked } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import {
   ButtonComponent,
@@ -48,7 +48,7 @@ function formatSize(bytes: number): string {
         <app-icon name="paperclip" [size]="16"></app-icon> Adjuntos
       </h3>
       @if (canManage()) {
-        <app-button variant="outline" size="sm" [loading]="uploading()" (clicked)="fileInput()?.nativeElement?.click()">
+        <app-button variant="outline" size="sm" [loading]="uploading()" (clicked)="fileInput.click()">
           <app-icon slot="icon" name="upload" [size]="14"></app-icon> Subir archivo
         </app-button>
         <input
@@ -136,7 +136,6 @@ export class OpportunityAttachmentsComponent {
   /** An attachment was uploaded or deleted. */
   readonly changed = output<void>();
 
-  protected readonly fileInput = viewChild<ElementRef<HTMLInputElement>>('fileInput');
   protected readonly items = signal<CrmOpportunityAttachment[]>([]);
   protected readonly loading = signal(false);
   protected readonly error = signal<string | null>(null);
