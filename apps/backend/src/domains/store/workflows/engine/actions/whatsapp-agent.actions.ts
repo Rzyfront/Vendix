@@ -1,0 +1,213 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { WorkflowAssigneeDef } from '@common/workflows/contract';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import { CrmConversationsService } from '../../../customers/crm/conversations/crm-conversations.service';
+import { CrmAgentStateService } from '../../../customers/crm/agent/crm-agent-state.service';
+import { WorkflowAiService, WORKFLOW_WA_AGENT_APP_KEY } from '../../ai/workflow-ai.service';
+import { WorkflowAssignmentService } from '../workflow-assignment.service';
+import { conversationOfInstance } from '../../inbound/workflow-whatsapp-conversation';
+import {
+  WorkflowActionContext,
+  WorkflowActionGroup,
+  WorkflowActionHandlerMap,
+  WorkflowActionInputError,
+  WorkflowActionResult,
+  actionInputs,
+} from './workflow-action.types';
+
+/** Messages of the chat the summary reads (newest last). */
+const SUMMARY_MESSAGES = 30;
+const MAX_SUMMARY = 4000;
+const DEFAULT_SILENCE_MINUTES = 60;
+
+/**
+ * QUI-1215 · WhatsApp nodes of the agent (also AI tools of the catalog):
+ * «Pasar el chat a una persona» and «Terminar el turno de la IA». Both act on
+ * the chat that started the request (never one named in the inputs) and run
+ * as the flow's publisher through the inbox service, so the inbox rules
+ * (active staff, 24-hour window) apply.
+ */
+@Injectable()
+export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
+  private readonly logger = new Logger(WorkflowWhatsappAgentActions.name);
+  readonly handlers: WorkflowActionHandlerMap;
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly conversations: CrmConversationsService,
+    private readonly agentState: CrmAgentStateService,
+    private readonly assignment: WorkflowAssignmentService,
+    private readonly ai: WorkflowAiService,
+  ) {
+    this.handlers = {
+      'vendix.whatsapp.handoff': (ctx) => this.handoff(ctx),
+      'vendix.whatsapp.end_turn': (ctx) => this.endTurn(ctx),
+    };
+  }
+
+  /**
+   * Assigns the chat (user, role or group: the active member with the fewest
+   * open chats), leaves the summary as an internal note, optionally tells the
+   * customer (only inside the 24-hour window) and stops the AI in the chat.
+   * A repeated run on a chat already handed off by this request does nothing.
+   */
+  private async handoff(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const { instance } = ctx;
+    const conversationId = await this.conversationOf(ctx);
+    const i = actionInputs('vendix.whatsapp.handoff', ctx.map);
+    const current = await this.agentState.get(instance.store_id, conversationId);
+    if (current.status === 'handed_off' && current.last_instance_id === instance.id) {
+      return { record_id: conversationId };
+    }
+
+    const to = ctx.map.to as WorkflowAssigneeDef | undefined;
+    const assignee = to && typeof to === 'object' ? await this.pickAssignee(ctx, to) : null;
+    const mode = i.enum<'auto' | 'none'>('summary_mode') ?? 'auto';
+    let summary = mode === 'none' ? null : (i.text('summary', MAX_SUMMARY) ?? null);
+    if (mode === 'auto' && !summary) summary = await this.summarize(ctx, conversationId);
+    const notice = i.text('customer_message', 1000);
+
+    await ctx.asPublisher(async () => {
+      if (assignee !== null) {
+        await this.conversations.assignAsSystem(conversationId, assignee, ctx.actingUserId);
+      }
+      const who = assignee !== null ? `a ${await this.personName(assignee)}` : 'al equipo';
+      await this.conversations.addSystemNote(
+        conversationId,
+        summary
+          ? `La IA pasó el chat ${who}. Resumen:\n${summary}`
+          : `La IA pasó el chat ${who}.`,
+      );
+      if (notice) {
+        await this.conversations.sendAutomatic(conversationId, notice, {
+          origin_name: instance.title,
+        });
+      }
+    });
+    await this.agentState.handOff(instance.store_id, conversationId, {
+      summary,
+      toUserId: assignee,
+    });
+    await this.agentState.recordTurn(instance.store_id, conversationId, {
+      definitionId: instance.definition_id,
+      instanceId: instance.id,
+    });
+    return { record_id: conversationId };
+  }
+
+  /** Ends the AI turn: wait for the next message, keep quiet N minutes, or until resumed. */
+  private async endTurn(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
+    const { instance } = ctx;
+    const conversationId = await this.conversationOf(ctx);
+    const i = actionInputs('vendix.whatsapp.end_turn', ctx.map);
+    const mode =
+      i.enum<'wait_next' | 'silence_minutes' | 'until_resumed'>('mode') ?? 'wait_next';
+    if (mode === 'silence_minutes') {
+      const minutes = Math.min(10080, i.int('minutes') ?? DEFAULT_SILENCE_MINUTES);
+      await this.agentState.silence(
+        instance.store_id,
+        conversationId,
+        new Date(Date.now() + minutes * 60_000),
+      );
+    } else if (mode === 'until_resumed') {
+      await this.agentState.pause(instance.store_id, conversationId, { reason: 'end_turn' });
+    }
+    await this.agentState.recordTurn(instance.store_id, conversationId, {
+      definitionId: instance.definition_id,
+      instanceId: instance.id,
+    });
+    return { record_id: conversationId };
+  }
+
+  private async conversationOf(ctx: WorkflowActionContext): Promise<number> {
+    const id = await conversationOfInstance(
+      this.prisma.withoutScope() as never,
+      ctx.instance.store_id,
+      ctx.instance.id,
+    );
+    if (!id) {
+      throw new WorkflowActionInputError(
+        'Esta solicitud no empezó por un mensaje de WhatsApp: no hay chat que pasar ni turno que terminar.',
+      );
+    }
+    return id;
+  }
+
+  /** One person: a user as is; a role or group, its member with the fewest open chats. */
+  private async pickAssignee(
+    ctx: WorkflowActionContext,
+    def: WorkflowAssigneeDef,
+  ): Promise<number | null> {
+    const ids = await this.assignment.resolveUserIds(
+      this.prisma,
+      { title: '', message: '', def },
+      ctx.instance,
+    );
+    if (ids.length <= 1) return ids[0] ?? null;
+    const db = this.prisma.withoutScope();
+    let best: { id: number; load: number } | null = null;
+    for (const id of ids) {
+      const load = await db.crm_conversations.count({
+        where: {
+          store_id: ctx.instance.store_id,
+          assigned_user_id: id,
+          status: { not: 'closed' },
+        },
+      });
+      if (!best || load < best.load) best = { id, load };
+    }
+    return best?.id ?? null;
+  }
+
+  private async personName(userId: number): Promise<string> {
+    const user = await this.prisma.withoutScope().users.findFirst({
+      where: { id: userId },
+      select: { first_name: true, last_name: true },
+    });
+    const name = [user?.first_name, user?.last_name].filter(Boolean).join(' ').trim();
+    return name || 'una persona del equipo';
+  }
+
+  /**
+   * Summary of the chat for the person who receives it: one metered AI call
+   * (store tokens, purpose `wa_agent`). Without tokens or on failure the
+   * hand-off still happens, without a summary.
+   */
+  private async summarize(ctx: WorkflowActionContext, conversationId: number): Promise<string | null> {
+    const rows: Array<{ direction: string; body: string | null }> = await this.prisma
+      .withoutScope()
+      .crm_messages.findMany({
+        where: {
+          store_id: ctx.instance.store_id,
+          conversation_id: conversationId,
+          channel: 'whatsapp',
+          body: { not: null },
+        },
+        orderBy: { id: 'desc' },
+        take: SUMMARY_MESSAGES,
+        select: { direction: true, body: true },
+      });
+    if (rows.length === 0) return null;
+    const transcript = rows
+      .reverse()
+      .map((r) => `${r.direction === 'inbound' ? 'Cliente' : 'Tienda'}: ${r.body}`)
+      .join('\n');
+    const result = await this.ai.run({
+      appKey: WORKFLOW_WA_AGENT_APP_KEY,
+      purpose: 'wa_agent',
+      definitionId: ctx.instance.definition_id,
+      instanceId: ctx.instance.id,
+      messages: [
+        {
+          role: 'user',
+          content: `Tarea: resume esta conversación para la persona del equipo que la recibe.\n\nConversación:\n${transcript}`,
+        },
+      ],
+    });
+    if (result.status !== 'success') {
+      this.logger.warn(`Hand-off summary of conversation ${conversationId} skipped: ${result.status}`);
+      return null;
+    }
+    return result.content.trim().slice(0, MAX_SUMMARY) || null;
+  }
+}
