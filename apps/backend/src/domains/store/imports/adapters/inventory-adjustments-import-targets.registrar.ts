@@ -1,0 +1,34 @@
+import { Injectable, OnModuleInit } from '@nestjs/common';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { ImportEntryReversalAdapter } from '../accounting/import-entry-reversal.adapter';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { InventoryAdjustmentsImportTarget } from './inventory-adjustments.import-target';
+
+/**
+ * Registers the stock target of the universal importer (u3-05, §5.3.2).
+ * There is no legacy handler to wrap: the adapter calls the shared writer
+ * `InventoryAdjustmentsService.createAdjustmentInTransaction` directly.
+ *
+ * Provider of `ImportsModule` (§16.3: the parent adds the line when it
+ * integrates the unit, imports `InventoryAdjustmentsModule`, which exports the
+ * service, and runs `prisma-singleton:audit`).
+ */
+@Injectable()
+export class InventoryAdjustmentsImportTargetsRegistrar implements OnModuleInit {
+  constructor(
+    private readonly registry: ImportTargetRegistry,
+    private readonly prisma: StorePrismaService,
+    private readonly adjustments: InventoryAdjustmentsService,
+  ) {}
+
+  onModuleInit(): void {
+    this.registry.register(
+      new InventoryAdjustmentsImportTarget(
+        this.prisma,
+        this.adjustments,
+        new ImportEntryReversalAdapter(),
+      ),
+    );
+  }
+}
