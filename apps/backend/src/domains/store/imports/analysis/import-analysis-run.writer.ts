@@ -118,6 +118,22 @@ export class ImportAnalysisRunWriter {
     return (updated?.count ?? 0) > 0;
   }
 
+  /**
+   * Progress of a running analysis, only while the run is still `analyzing`
+   * at the job's revision: a reader of a superseded revision never writes
+   * over the newer analysis. `false` = cancelled or superseded.
+   */
+  async saveStageProgress(
+    target: ImportAnalysisTarget,
+    stageProgress: StageProgress[],
+  ): Promise<boolean> {
+    const updated = await this.prisma.import_runs.updateMany({
+      where: { id: target.id, revision: target.revision, status: 'analyzing' },
+      data: { stage_progress: stageProgress as unknown as Prisma.InputJsonValue },
+    });
+    return (updated?.count ?? 0) > 0;
+  }
+
   /** `uploaded | analyzing → failed` with its closed `failure_code`. */
   async fail(
     target: ImportAnalysisTarget,

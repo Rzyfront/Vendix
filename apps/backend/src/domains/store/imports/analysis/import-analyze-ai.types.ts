@@ -11,8 +11,9 @@ export const IMPORT_ANALYZE_AI_JOB_NAME = 'analyze-ai';
 export const IMPORT_ANALYZE_AI_CONCURRENCY = 3;
 
 /**
- * BullMQ lock of an AI lane job. The reader renews it while a batch is in
- * flight; above one LLM call so a running batch is never seen as stalled.
+ * BullMQ lock of an AI lane job, renewed by the worker's own lock extender
+ * (BullMQ) while the job runs; above one LLM call so a running batch is
+ * never seen as stalled.
  */
 export const IMPORT_ANALYZE_AI_LOCK_DURATION_MS = 5 * 60 * 1000;
 
@@ -35,31 +36,55 @@ export const IMPORT_ANALYZE_AI_HANDBACK_RETRY_MS = 500;
 export const IMPORT_ANALYZE_AI_JOB_RETENTION_SECONDS = 24 * 60 * 60;
 
 /**
- * One AI job per run, revision and consent (`ai_pause_seq` changes on every
- * pause/resume, §8.5.1): a duplicated enqueue of the same acceptance is
- * deduplicated by BullMQ.
+ * Identity of one acceptance inside the job ids: the instant it was given
+ * (`ai_consent.accepted_at`, epoch ms). A re-acceptance in the same pause
+ * (spend-cap stop of u4-02: «vuelve a needs_input/ai_consent… tras
+ * reaceptar», same revision and `ai_pause_seq`) writes a new `accepted_at`,
+ * so it gets a new job instead of colliding with the retained one.
+ */
+export const importAiConsentKey = (acceptedAt: string): string => {
+  const epoch = Date.parse(acceptedAt);
+  return Number.isFinite(epoch) ? String(epoch) : acceptedAt.replace(/[^0-9A-Za-z]/g, '');
+};
+
+/**
+ * One AI job per run, revision, pause (`ai_pause_seq`, §8.5.1) and
+ * acceptance (`importAiConsentKey`): a duplicated enqueue of the same
+ * acceptance is deduplicated by BullMQ; a new acceptance is a new job.
  */
 export const importAnalyzeAiJobId = (
   publicId: string,
   revision: number,
   pauseSeq: number,
-): string => `analyze-ai-${publicId}-r${revision}-p${pauseSeq}`;
+  acceptedAt: string,
+): string =>
+  `analyze-ai-${publicId}-r${revision}-p${pauseSeq}-a${importAiConsentKey(acceptedAt)}`;
 
 /**
  * Fast-lane job that takes the AI lane's tables back (stages 4–7). Distinct
- * from `importAnalyzeJobId` so it is not deduplicated against the first pass.
+ * from `importAnalyzeJobId` so it is not deduplicated against the first pass,
+ * and per acceptance so the hand-back of a re-acceptance is not swallowed by
+ * the retained hand-back of the previous one.
  */
 export const importAnalyzeAfterAiJobId = (
   publicId: string,
   revision: number,
   pauseSeq: number,
-): string => `analyze-${publicId}-r${revision}-ai${pauseSeq}`;
+  acceptedAt: string,
+): string =>
+  `analyze-${publicId}-r${revision}-ai${pauseSeq}-a${importAiConsentKey(acceptedAt)}`;
 
 /** Job data: the snapshot of who started the run (never client payload). */
 export interface ImportAnalyzeAiJobData extends ImportJobSnapshot {
   revision: number;
   /** `import_runs.ai_pause_seq` at enqueue time. */
   pause_seq: number;
+  /**
+   * `ai_consent.accepted_at` at enqueue time: a job of a superseded
+   * acceptance (re-accepted meanwhile) is skipped. u4-04/u4-05 write the
+   * acceptance BEFORE calling `ImportAiLaneDispatcher.enqueue`.
+   */
+  accepted_at: string;
   enqueued_at: string;
 }
 

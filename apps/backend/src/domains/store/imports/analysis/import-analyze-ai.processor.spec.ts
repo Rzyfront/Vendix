@@ -61,6 +61,7 @@ const aiSnapshot = (over: Partial<ImportAnalyzeAiJobData> = {}): ImportAnalyzeAi
   request_id: `import-run-${PUBLIC_A}`,
   revision: 0,
   pause_seq: 0,
+  accepted_at: consent.accepted_at,
   enqueued_at: new Date().toISOString(),
   ...over,
 });
@@ -307,7 +308,10 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
         revision: 0,
         phase: 'after_ai',
       });
-      expect(opts).toMatchObject({ jobId: `analyze-${PUBLIC_A}-r0-ai0`, attempts: 1 });
+      expect(opts).toMatchObject({
+        jobId: `analyze-${PUBLIC_A}-r0-ai0-a${Date.parse(consent.accepted_at)}`,
+        attempts: 1,
+      });
       expect(slots.release).toHaveBeenCalledWith(7, PUBLIC_A);
     });
 
@@ -330,6 +334,18 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
         await processor.process(fakeJob(aiSnapshot({ pause_seq: 1, revision: 3 })) as any, 't'),
       ).toEqual({ outcome: 'skipped' });
       expect(reader).not.toHaveBeenCalled();
+    });
+
+    it('un job de una aceptación reemplazada (re-aceptación en la misma pausa: otro accepted_at) se omite sin leer ni tocar el run', async () => {
+      runs[0].ai_consent = { ...consent, accepted_at: '2026-12-13T12:30:00.000Z' };
+      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+
+      expect(
+        await aiProcessorWith(new ScriptedReader(reader)).process(fakeJob(aiSnapshot()) as any, 't'),
+      ).toEqual({ outcome: 'skipped' });
+      expect(reader).not.toHaveBeenCalled();
+      expect(slots.acquire).not.toHaveBeenCalled();
+      expect(runs[0].status).toBe('analyzing');
     });
 
     it('un run que ya no está en analyzing (cancelado) se omite', async () => {
@@ -359,6 +375,27 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       expect(fastQueue.add).not.toHaveBeenCalled();
       expect(runs[0].status).toBe('cancelled');
       expect(slots.release).toHaveBeenCalledWith(7, aiSnapshot().public_id);
+    });
+
+    it('una revisión nueva durante la lectura (re-análisis) la detiene: no escribe progreso sobre la revisión nueva ni devuelve nada', async () => {
+      const seen: { cancelled?: boolean; saved?: boolean } = {};
+      const reader = jest.fn(async (ctx: ImportAiLaneReadContext) => {
+        runs[0].revision = 1;
+        runs[0].stage_progress = [{ key: 'reading', status: 'running' }];
+        seen.cancelled = await ctx.isCancelled();
+        seen.saved = await ctx.report([{ key: 'reading', status: 'done' } as any]);
+        return { outcome: 'read' } as const;
+      });
+
+      const result = await aiProcessorWith(new ScriptedReader(reader)).process(
+        fakeJob(aiSnapshot()) as any,
+        't',
+      );
+
+      expect(seen).toEqual({ cancelled: true, saved: false });
+      expect(runs[0].stage_progress).toEqual([{ key: 'reading', status: 'running' }]);
+      expect(result).toEqual({ outcome: 'skipped' });
+      expect(fastQueue.add).not.toHaveBeenCalled();
     });
 
     it('el lector provisional (hasta u4-02) no da el run por leído: queda failed/analysis_infra sin volver al carril rápido', async () => {

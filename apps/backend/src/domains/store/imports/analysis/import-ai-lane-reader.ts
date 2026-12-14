@@ -29,6 +29,11 @@ export type ImportAiLaneReadResult = { outcome: 'read' } | { outcome: 'paused' }
  * after `ai_consent` exists. u4-02 binds the real reader (render of the
  * accepted pages, D8 masking, `extractWithUsage` batch by batch, charge to
  * the store pool); u4-05 adds the 15-minute chaining and the quota pause.
+ *
+ * The real reader DOES charge the pool (`AiPoolService.consume`), so it must
+ * live outside `analysis/`: architecture.spec.ts forbids `.consume(` in the
+ * whole import graph of the analysis workers. u4-02 binds it from its own
+ * folder (or adjusts that guardrail explicitly).
  */
 export abstract class ImportAiLaneReader {
   abstract read(ctx: ImportAiLaneReadContext): Promise<ImportAiLaneReadResult>;

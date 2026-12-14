@@ -58,7 +58,8 @@ type AiLaneRunRow = ImportRunRow & {
  *   (`hasRegisteredAiConsent`: `accepted_by` + `accepted_at` in
  *   `import_runs.ai_consent`, read fresh from the run, not from the job; a
  *   pending estimate alone is not one); a job of a superseded acceptance
- *   (`ai_pause_seq` moved) or revision is skipped.
+ *   (`ai_pause_seq` moved or a new `accepted_at`) or revision is skipped,
+ *   and a newer revision during the reading stops it (`isCancelled`).
  * - Limits: global concurrency 3 (as `ai-scan`) and at most
  *   `maxConcurrentAiReadersPerStore` runs of one store reading (Redis slots
  *   with TTL, §8.4); without a slot the job is delayed 30 s, never failed.
@@ -145,6 +146,9 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       }
       return 'no_consent';
     }
+    // A job of an acceptance that was replaced (re-accepted in the same
+    // pause) belongs to nobody: the job of the new acceptance reads.
+    if (consent.accepted_at !== data.accepted_at) return 'skipped';
 
     if (!(await this.slots.acquire(data.store_id, data.public_id))) {
       await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_AI_SLOT_RETRY_MS, token);
@@ -160,13 +164,20 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         run,
         consent,
         signal: controller.signal,
+        // A newer revision (re-analysis, u2-04) stops this reading too: it
+        // must not keep reading (and charging) nor write the new revision's
+        // progress.
         isCancelled: async () => {
           const current = await this.runs.findForWorker(run.id);
-          return !current || current.status !== 'analyzing';
+          return (
+            !current ||
+            current.status !== 'analyzing' ||
+            current.revision !== run.revision
+          );
         },
         report: async (progress) => {
           lastProgress = progress;
-          const saved = await this.runs.saveStageProgress(run.id, 'analyzing', progress);
+          const saved = await this.writer.saveStageProgress(run, progress);
           if (saved) this.publish(run, 'analyzing', progress);
           return saved;
         },
@@ -250,7 +261,12 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       IMPORT_ANALYZE_JOB_NAME,
       withJobOrigin(next, 'job:importador/carril-ia', data.user_id),
       {
-        jobId: importAnalyzeAfterAiJobId(data.public_id, data.revision, data.pause_seq),
+        jobId: importAnalyzeAfterAiJobId(
+          data.public_id,
+          data.revision,
+          data.pause_seq,
+          data.accepted_at,
+        ),
         attempts: 1,
         removeOnComplete: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
         removeOnFail: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },

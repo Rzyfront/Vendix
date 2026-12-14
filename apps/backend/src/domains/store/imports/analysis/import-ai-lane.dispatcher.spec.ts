@@ -99,7 +99,7 @@ describe('ImportAiLaneDispatcher', () => {
   it('con ai_consent y el run en analyzing encola un job con el snapshot de la tienda, deduplicado por aceptación', async () => {
     const result = await inRequest(() => dispatcher.enqueue(1));
 
-    const jobId = `analyze-ai-${PUBLIC_A}-r2-p1`;
+    const jobId = `analyze-ai-${PUBLIC_A}-r2-p1-a${Date.parse('2026-12-13T10:00:00.000Z')}`;
     expect(result).toEqual({ enqueued: true, job_id: jobId });
     const [name, data, opts] = queue.add.mock.calls[0];
     expect(name).toBe('analyze-ai');
@@ -114,6 +114,7 @@ describe('ImportAiLaneDispatcher', () => {
       request_id: `import-run-${PUBLIC_A}`,
       revision: 2,
       pause_seq: 1,
+      accepted_at: '2026-12-13T10:00:00.000Z',
       triggered_by_user_id: 42,
       source: 'http:importador/ai-read',
     });
@@ -160,7 +161,7 @@ describe('ImportAiLaneDispatcher', () => {
         reason: 'already_used',
       });
     }
-    expect(queue.getJob).toHaveBeenCalledWith(`analyze-ai-${PUBLIC_A}-r2-p1`);
+    expect(queue.getJob).toHaveBeenCalledWith(`analyze-ai-${PUBLIC_A}-r2-p1-a${Date.parse('2026-12-13T10:00:00.000Z')}`);
     expect(queue.add).not.toHaveBeenCalled();
   });
 
@@ -169,8 +170,24 @@ describe('ImportAiLaneDispatcher', () => {
 
     expect(await inRequest(() => dispatcher.enqueue(1))).toEqual({
       enqueued: true,
-      job_id: `analyze-ai-${PUBLIC_A}-r2-p1`,
+      job_id: `analyze-ai-${PUBLIC_A}-r2-p1-a${Date.parse('2026-12-13T10:00:00.000Z')}`,
     });
     expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('una re-aceptación en la misma revisión y pausa (corte por tope de gasto, u4-02) se encola con un job nuevo, no como already_used', async () => {
+    // The previous acceptance's job is retained as completed.
+    const firstId = `analyze-ai-${PUBLIC_A}-r2-p1-a${Date.parse('2026-12-13T10:00:00.000Z')}`;
+    queue.getJob.mockImplementation(async (id: string) =>
+      id === firstId ? { getState: async () => 'completed' } : undefined,
+    );
+    runs[0].ai_consent = { ...runs[0].ai_consent, accepted_at: '2026-12-13T12:30:00.000Z' };
+
+    const result = await inRequest(() => dispatcher.enqueue(1));
+
+    const secondId = `analyze-ai-${PUBLIC_A}-r2-p1-a${Date.parse('2026-12-13T12:30:00.000Z')}`;
+    expect(result).toEqual({ enqueued: true, job_id: secondId });
+    expect(queue.add).toHaveBeenCalledTimes(1);
+    expect(queue.add.mock.calls[0][1]).toMatchObject({ accepted_at: '2026-12-13T12:30:00.000Z' });
   });
 });

@@ -30,9 +30,10 @@ export type ImportAiLaneEnqueueResult =
       /**
        * `no_consent`: no registered acceptance (`ai_consent` NULL or only the
        * pending estimate, `hasRegisteredAiConsent`); nothing was queued.
-       * `already_used`: this acceptance (`revision` + `ai_pause_seq`) was
-       * already read (its job is retained as completed/failed); a new
-       * reading needs a new acceptance that moves `ai_pause_seq` (u4-04/u4-05).
+       * `already_used`: this acceptance (`revision` + `ai_pause_seq` +
+       * `accepted_at`) was already read (its job is retained as
+       * completed/failed); a new reading needs a new acceptance (a new
+       * `accepted_at`, or a resume that moves `ai_pause_seq`).
        */
       reason: 'not_found' | 'no_consent' | 'not_analyzing' | 'already_used';
     };
@@ -106,9 +107,15 @@ export class ImportAiLaneDispatcher {
       request_id: importRunRequestId(run.public_id),
       revision: run.revision,
       pause_seq: run.ai_pause_seq,
+      accepted_at: run.ai_consent.accepted_at,
       enqueued_at: new Date().toISOString(),
     };
-    const jobId = importAnalyzeAiJobId(run.public_id, run.revision, run.ai_pause_seq);
+    const jobId = importAnalyzeAiJobId(
+      run.public_id,
+      run.revision,
+      run.ai_pause_seq,
+      run.ai_consent.accepted_at,
+    );
     // BullMQ ignores an `add` whose jobId is still retained: say so instead
     // of answering `enqueued` for a job that will never run again.
     const existing = await this.queue.getJob(jobId);
