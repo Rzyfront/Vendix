@@ -56,7 +56,9 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
  *   editor's own buttons, Guardar and a «Más» menu (Historial, Restaurar de
  *   fábrica, Duplicar…); the state stays visible on a phone too;
  * - edit column (`[templateEditorMain]`) and preview (`[templateEditorPreview]`)
- *   side by side from 1024 px; on a phone, «Editar / Vista previa» tabs. That
+ *   side by side from 1024 px; on a phone, «Editar / Vista previa» tabs. With
+ *   `singlePane` (QUI-1222, the email editor) the switch shows at every width
+ *   and the edit column takes the whole work area: never both at once. That
  *   switch, the page toolbar and the side panel buttons are a second row of
  *   the sticky header, so they stay in view while scrolling;
  * - an optional side panel (`[templateEditorSide]`), switched with the
@@ -123,7 +125,12 @@ export const VEX_PROPOSAL_PENDING_REASON = 'Aplica o descarta la propuesta de Ve
             data-testid="template-editor-toolbar"
           >
             <div class="flex flex-wrap items-center gap-2">
-              <div class="flex rounded-xl border border-border p-0.5 lg:hidden" role="group" aria-label="Vista del editor">
+              <div
+                class="flex rounded-xl border border-border p-0.5"
+                [class.lg:hidden]="!singlePane()"
+                role="group"
+                aria-label="Vista del editor"
+              >
                 <app-button
                   size="sm"
                   [variant]="mobileView() === 'edit' && !sidePanel() ? 'primary' : 'ghost'"
@@ -349,6 +356,12 @@ export class TemplateEditorLayoutComponent {
   readonly variablesPanelId = input('variables');
   /** True while Vex has a proposal waiting for Aplicar / Descartar: Guardar waits. */
   readonly vexProposalPending = input(false);
+  /**
+   * QUI-1222 S1 · One pane at every width: the «Editar / Vista previa» switch
+   * is always visible and the chosen pane takes the whole work area. Each
+   * pane keeps its own scroll: back on «Editar» the page is where it was.
+   */
+  readonly singlePane = input(false);
 
   /**
    * Open side panel id, or null. Controlled by the page: the layout
@@ -402,12 +415,16 @@ export class TemplateEditorLayoutComponent {
     });
 
     // On a phone the side panel hides the preview: show the proposal there.
+    // In a single pane the proposal is only seen in Vista previa, at every width.
     effect(() => {
       if (!this.vexProposalPending()) return;
       untracked(() => {
-        if (!isPhoneWidth()) return;
-        this.requestSidePanel(null);
-        this.mobileView.set('preview');
+        if (isPhoneWidth()) {
+          this.requestSidePanel(null);
+          this.mobileView.set('preview');
+        } else if (this.singlePane()) {
+          this.showPane('preview');
+        }
       });
     });
   }
@@ -454,22 +471,38 @@ export class TemplateEditorLayoutComponent {
   );
 
   /** The side panel takes a third column only from 1280 px; below, it floats. */
-  protected readonly gridClass = computed(() =>
-    this.activeSidePanel()
+  protected readonly gridClass = computed(() => {
+    if (this.singlePane()) {
+      return this.activeSidePanel() ? 'xl:grid-cols-[minmax(0,1fr)_340px]' : '';
+    }
+    return this.activeSidePanel()
       ? 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_340px]'
-      : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]',
-  );
+      : 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]';
+  });
 
   /** On a phone only one pane shows: the open side panel, or the chosen tab. */
-  protected readonly mainClass = computed(() =>
-    this.mobileView() === 'edit' && !this.activeSidePanel() ? 'block min-w-0' : 'hidden min-w-0 lg:block',
-  );
+  protected readonly mainClass = computed(() => {
+    if (this.singlePane()) {
+      // From 1024 px the side panel sits beside (or floats over) the pane, so the pane stays.
+      if (this.mobileView() !== 'edit') return 'hidden min-w-0';
+      return this.activeSidePanel() ? 'hidden min-w-0 lg:block' : 'block min-w-0';
+    }
+    return this.mobileView() === 'edit' && !this.activeSidePanel() ? 'block min-w-0' : 'hidden min-w-0 lg:block';
+  });
 
-  protected readonly previewClass = computed(() =>
-    this.mobileView() === 'preview' && !this.activeSidePanel()
+  protected readonly previewClass = computed(() => {
+    if (this.singlePane()) {
+      if (this.mobileView() !== 'preview') return 'hidden min-w-0';
+      return this.activeSidePanel() ? 'hidden min-w-0 lg:block' : 'block min-w-0';
+    }
+    return this.mobileView() === 'preview' && !this.activeSidePanel()
       ? 'block min-w-0 lg:sticky lg:top-24'
-      : 'hidden min-w-0 lg:sticky lg:top-24 lg:block',
-  );
+      : 'hidden min-w-0 lg:sticky lg:top-24 lg:block';
+  });
+
+  /** Scroll of each pane in single-pane mode, put back when the person returns to it (S4). */
+  private readonly paneScroll: Partial<Record<TemplateEditorMobileView, number>> = {};
+  private readonly hostRef = inject<ElementRef<HTMLElement>>(ElementRef);
 
   /** Escape closes a floating panel; Tab stays inside it (it is modal while floating). */
   protected onSideKeydown(event: KeyboardEvent): void {
@@ -521,8 +554,27 @@ export class TemplateEditorLayoutComponent {
   }
 
   protected showMobile(view: TemplateEditorMobileView): void {
+    if (this.singlePane() && !isPhoneWidth()) {
+      // On a computer the side panel (Vex, Variables) stays open next to the pane.
+      this.showPane(view);
+      return;
+    }
     this.requestSidePanel(null);
+    if (this.singlePane()) this.showPane(view);
+    else this.mobileView.set(view);
+  }
+
+  /** Switches the single pane keeping the scroll of each one (QUI-1222 S4). */
+  private showPane(view: TemplateEditorMobileView): void {
+    const current = this.mobileView();
+    if (current === view) return;
+    const scroller = scrollParent(this.hostRef.nativeElement);
+    if (scroller) this.paneScroll[current] = scroller.scrollTop;
     this.mobileView.set(view);
+    const top = this.paneScroll[view];
+    if (scroller && top !== undefined) {
+      afterNextRender(() => (scroller.scrollTop = top), { injector: this.injector });
+    }
   }
 
   protected toggleSidePanel(id: string): void {
@@ -537,6 +589,17 @@ export class TemplateEditorLayoutComponent {
 
 function uniqueKeys(issues: readonly TemplateVariableIssue[]): string[] {
   return [...new Set(issues.map((issue) => issue.key))];
+}
+
+/** Nearest scrolling ancestor of the editor (the app shell scrolls, not always the window). */
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  let current: HTMLElement | null = element.parentElement;
+  while (current) {
+    const overflow = getComputedStyle(current).overflowY;
+    if ((overflow === 'auto' || overflow === 'scroll') && current.scrollHeight > current.clientHeight) return current;
+    current = current.parentElement;
+  }
+  return typeof document !== 'undefined' ? (document.scrollingElement as HTMLElement | null) : null;
 }
 
 /** Below the `lg` breakpoint the editor shows one pane at a time. */

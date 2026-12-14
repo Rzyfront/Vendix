@@ -82,6 +82,16 @@ import { TemplatesApiService } from '../shared/templates-api.service';
 import { injectCanDesignWithVex, injectCanManageTemplates } from '../shared/templates-ui';
 import { warnOnUnload, type UnsavedChangesAware } from '../shared/unsaved-changes.guard';
 import { EmailPreviewPaneComponent } from './email-preview-pane.component';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import {
+  EMAIL_DRAFT_DEBOUNCE_MS,
+  clearEmailDraft,
+  emailDraftKey,
+  readEmailDraft,
+  sameEmailDraftContent,
+  writeEmailDraft,
+  type EmailTemplateDraft,
+} from './email-template-draft';
 
 type EditView = 'design' | 'code';
 
@@ -109,8 +119,14 @@ const BACK_ROUTE = templatesUrl('email');
  * QUI-1199 (S6, P10) · Email editor of Configuración → Plantillas
  * (`email/new`, `email/:id`), on the shared editor frame: sticky header with
  * state, «Enviarme una prueba» (saves first when there are changes), Guardar and «Más» (Historial, Restaurar de
- * fábrica, Duplicar, Cambiar el punto de partida); edit and preview side by
- * side, Editar / Vista previa on a phone; Variables and Diseñar con Vex panels.
+ * fábrica, Duplicar, Cambiar el punto de partida); Variables and Diseñar con
+ * Vex panels.
+ *
+ * QUI-1222 · The editor takes the whole work area and the «Editar / Vista
+ * previa» switch changes between the two at every width (never both); back
+ * on Editar the page, the canvas and the selected block are where they were.
+ * Unsaved changes are kept as a draft in this browser and offered back
+ * («Recuperar borrador») the next time the template opens.
  *
  * The preview is the backend render (`POST email-template-library/preview`,
  * the same renderer the sends use) at 600 px (Escritorio) or 375 px
@@ -160,12 +176,45 @@ const BACK_ROUTE = templatesUrl('email');
       [sidePanel]="sidePanel()"
       (sidePanelChange)="onSidePanel($event)"
       [keepSideMounted]="vex.mounted()"
-      [(mobileView)]="mobileView"
+      [singlePane]="true"
+      [mobileView]="mobileView()"
+      (mobileViewChange)="onPaneChange($event)"
       (save)="save()"
       (actionClicked)="onAction($event)"
       (retry)="load()"
     >
+      @if (draftSavedAt(); as savedAt) {
+        <span
+          templateEditorToolbar
+          class="inline-flex items-center gap-1 text-xs text-text-secondary"
+          role="status"
+          data-testid="email-editor-draft-saved"
+        >
+          <app-icon name="history" [size]="12" />
+          Borrador guardado en este equipo · {{ savedAt }}
+        </span>
+      }
       <div templateEditorMain class="flex flex-col gap-3">
+        @if (draftOffer(); as draft) {
+          <div
+            class="flex flex-col gap-2 rounded-xl border border-warning/30 bg-warning/10 px-3 py-2 text-sm text-text-primary sm:flex-row sm:items-center sm:justify-between"
+            role="status"
+            data-testid="email-editor-draft-offer"
+          >
+            <span class="flex items-start gap-2">
+              <app-icon name="history" [size]="16" class="mt-0.5 shrink-0 text-warning" />
+              <span>Tienes un borrador sin guardar de esta plantilla ({{ draftDate(draft) }}).</span>
+            </span>
+            <span class="flex shrink-0 gap-2">
+              <app-button variant="outline" size="sm" data-testid="email-editor-draft-discard" (clicked)="discardDraft()">
+                Descartar
+              </app-button>
+              <app-button variant="primary" size="sm" data-testid="email-editor-draft-recover" (clicked)="recoverDraft()">
+                Recuperar borrador
+              </app-button>
+            </span>
+          </div>
+        }
         @if (!canManage()) {
           <div
             class="flex items-start gap-2 rounded-xl border border-border bg-surface-secondary px-3 py-2 text-sm text-text-primary"
@@ -280,24 +329,25 @@ const BACK_ROUTE = templatesUrl('email');
               >
                 <app-icon name="info" [size]="14" class="mt-px shrink-0 text-text-secondary" />
                 <span>
-                  En el celular no se pueden arrastrar bloques con el dedo. Cambia el asunto y la prevista aquí,
+                  En el celular no se arrastran bloques con el dedo: usa «Agregar bloque», toca un bloque para elegirlo y
+                  muévelo con Subir y Bajar.
                   @if (canUseVex()) {
-                    pídele los cambios a «Diseñar con Vex»,
+                    También puedes pedirle los cambios a «Diseñar con Vex».
                   }
-                  revisa el resultado en «Vista previa» y, para mover bloques, abre esta plantilla en un computador.
                 </span>
               </p>
             }
             @if (hasDesign()) {
               <!-- Stays mounted on the Código HTML tab, so GrapesJS keeps its state. -->
               <div
-                class="h-[70vh] min-h-[480px] w-full"
+                class="h-[calc(100vh-15rem)] min-h-[560px] w-full"
                 [class.hidden]="editView() !== 'design'"
                 data-testid="email-editor-designer"
               >
                 <app-email-designer
                   [mjml]="initialMjml()"
                   [brandColor]="brandColor()"
+                  [brandFont]="brandFont()"
                   [readOnly]="!canEdit()"
                   (changed)="onDesignChanged($event)"
                   (compiled)="onDesignCompiled($event)"
@@ -328,7 +378,10 @@ const BACK_ROUTE = templatesUrl('email');
         }
       </div>
 
-      <div templateEditorPreview class="flex flex-col gap-2">
+      <div templateEditorPreview class="mx-auto flex w-full max-w-[760px] flex-col gap-2">
+        <p class="text-xs text-text-secondary" data-testid="email-preview-hint">
+          Así verán el correo tus clientes, con datos de ejemplo en las variables. Usa «Enviarme una prueba» para recibirlo en tu correo.
+        </p>
         @if (vex.proposal(); as summary) {
           <app-template-vex-proposal-bar
             [summary]="summary"
@@ -430,6 +483,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   private readonly registry = inject(TemplateVariableTargetRegistry);
   private readonly settingsFacade = inject(StoreSettingsFacade);
   private readonly paywall = inject(PlanPaywallService);
+  private readonly auth = inject(AuthFacade);
 
   private readonly designer = viewChild(EmailDesignerComponent);
 
@@ -458,6 +512,12 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
   protected readonly brandColor = computed(
     () => (this.settingsFacade.branding()?.['primary_color'] as string | undefined) ?? null,
   );
+
+  /** Font of the store: the designer blocks take it, as the gallery bases (QUI-1222 S9). */
+  protected readonly brandFont = computed(() => {
+    const branding = this.settingsFacade.branding();
+    return ((branding?.['font_primary'] ?? branding?.['fonts']?.primary) as string | undefined) ?? null;
+  });
 
   protected readonly templateId = signal<number | null>(null);
   protected readonly name = signal('');
@@ -488,6 +548,10 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
    * after its payload was taken, so what is typed while it runs stays unsaved.
    */
   private edits = 0;
+  /** QUI-1222 S10 · Draft of a previous session waiting for «Recuperar» or «Descartar». */
+  protected readonly draftOffer = signal<EmailTemplateDraft | null>(null);
+  /** Time of the last automatic draft of this session (shown next to the switch). */
+  protected readonly draftSavedAt = signal<string | null>(null);
   protected readonly preview = signal<EmailTemplatePreview | null>(null);
   protected readonly previewLoading = signal(false);
   protected readonly previewError = signal<string | null>(null);
@@ -677,6 +741,16 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
 
   constructor() {
     warnOnUnload(this.dirty);
+    // QUI-1222 S10: unsaved changes are kept in this browser while the person works.
+    effect((onCleanup) => {
+      const draft = this.draftSnapshot();
+      if (!draft) return;
+      const key = this.draftKey();
+      const timer = setTimeout(() => {
+        if (writeEmailDraft(key, draft)) this.draftSavedAt.set(formatDraftTime(new Date(draft.saved_at)));
+      }, EMAIL_DRAFT_DEBOUNCE_MS);
+      onCleanup(() => clearTimeout(timer));
+    });
     effect((onCleanup) => {
       const request = this.previewRequest();
       if (!request) return;
@@ -775,6 +849,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       }
       this.galleryOpen.set(true);
       this.loading.set(false);
+      this.offerDraft();
       return;
     }
     if (!Number.isInteger(id) || id <= 0) {
@@ -803,12 +878,111 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.editView.set(mjml ? (silent ? this.editView() : 'design') : 'code');
       this.galleryOpen.set(false);
       this.dirty.set(false);
+      // A restore from Historial is a decision taken now: it does not bring back an old draft.
+      if (!silent || options.navigation) this.offerDraft();
     } catch (error) {
       if (silent && !options.navigation) this.toast.error(parseApiError(error).userMessage);
       else this.error.set(parseApiError(error).userMessage);
     } finally {
       if (!silent) this.loading.set(false);
     }
+  }
+
+  /**
+   * QUI-1222 S4 · «Editar / Vista previa»: leaving Editar keeps the scroll of
+   * the canvas and the selected block; coming back puts both where they were.
+   */
+  protected onPaneChange(view: TemplateEditorMobileView): void {
+    const previous = this.mobileView();
+    if (previous === view) return;
+    if (previous === 'edit') this.designer()?.captureView();
+    this.mobileView.set(view);
+    if (view === 'edit' && this.editView() === 'design') {
+      afterNextRender(() => this.designer()?.restoreView(), { injector: this.injector });
+    }
+  }
+
+  /** What the automatic draft keeps; null when there is nothing worth keeping. */
+  private readonly draftSnapshot = computed<EmailTemplateDraft | null>(() => {
+    if (!this.dirty() || !this.canEdit() || this.loading() || this.error() || this.vex.previewing()) return null;
+    // A new template still choosing its starting point has nothing to keep.
+    if (this.galleryOpen() && !this.hasDesign()) return null;
+    return {
+      v: 1,
+      name: this.name(),
+      subject: this.subject(),
+      preheader: this.preheader(),
+      mjml: this.hasDesign() ? this.mjml() : null,
+      html: this.html(),
+      saved_at: new Date().toISOString(),
+    };
+  });
+
+  private draftKey(): string {
+    const store = this.auth.userStore?.() as { id?: number } | null | undefined;
+    const user = this.auth.userId?.();
+    return emailDraftKey(store?.id, user, this.templateId());
+  }
+
+  /** After opening a template: a different draft of a previous session is offered back. */
+  private offerDraft(): void {
+    this.draftSavedAt.set(null);
+    if (!this.canEdit()) {
+      this.draftOffer.set(null);
+      return;
+    }
+    const key = this.draftKey();
+    const draft = readEmailDraft(key);
+    const current = {
+      name: this.name(),
+      subject: this.subject(),
+      preheader: this.preheader(),
+      mjml: this.hasDesign() ? this.mjml() : null,
+      html: this.html(),
+    };
+    if (draft && this.templateId() !== null && sameEmailDraftContent(draft, current)) {
+      clearEmailDraft(key);
+      this.draftOffer.set(null);
+      return;
+    }
+    this.draftOffer.set(draft);
+  }
+
+  protected draftDate(draft: EmailTemplateDraft): string {
+    const date = new Date(draft.saved_at);
+    return Number.isNaN(date.getTime())
+      ? 'sin fecha'
+      : date.toLocaleString('es-CO', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  }
+
+  /** «Recuperar borrador»: the draft goes back to the editor as unsaved changes. */
+  protected recoverDraft(): void {
+    const draft = this.draftOffer();
+    if (!draft || !this.canEdit()) return;
+    this.name.set(draft.name);
+    this.subject.set(draft.subject);
+    this.preheader.set(draft.preheader);
+    if (draft.mjml) {
+      this.mjml.set(draft.mjml);
+      this.html.set(draft.html);
+      if (this.hasDesign()) {
+        this.designer()?.setMjml(draft.mjml);
+      } else {
+        this.initialMjml.set(draft.mjml);
+        this.hasDesign.set(true);
+      }
+      this.editView.set('design');
+    } else if (!this.hasDesign()) {
+      this.html.set(draft.html);
+    }
+    this.galleryOpen.set(false);
+    this.draftOffer.set(null);
+    this.markDirty();
+  }
+
+  protected discardDraft(): void {
+    clearEmailDraft(this.draftKey());
+    this.draftOffer.set(null);
   }
 
   protected setEditView(view: EditView): void {
@@ -993,7 +1167,11 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       const response = await firstValueFrom(
         id ? this.service.update(id, payload, options) : this.service.create(payload),
       );
-      if (this.edits === revision) this.dirty.set(false);
+      if (this.edits === revision) {
+        this.dirty.set(false);
+        clearEmailDraft(this.draftKey());
+        this.draftSavedAt.set(null);
+      }
       this.toast.success('Plantilla guardada.');
       if (!id && response.data) {
         // The first save gives the template its address without a navigation: the
@@ -1079,4 +1257,9 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       this.duplicating.set(false);
     }
   }
+}
+
+/** `10:32 a. m.` of today's draft. */
+function formatDraftTime(date: Date): string {
+  return date.toLocaleTimeString('es-CO', { hour: '2-digit', minute: '2-digit' });
 }

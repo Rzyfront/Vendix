@@ -31,6 +31,7 @@ import {
       [variableCheckUnavailable]="checkUnavailable()"
       (retryVariableCheck)="checkRetries = checkRetries + 1"
       [vexProposalPending]="proposal()"
+      [singlePane]="singlePane()"
       [(mobileView)]="mobileView"
       (save)="saves = saves + 1"
       (actionClicked)="actions.push($event)"
@@ -54,6 +55,7 @@ class HostComponent {
   readonly checkUnavailable = signal(false);
   checkRetries = 0;
   readonly proposal = signal(false);
+  readonly singlePane = signal(false);
   readonly mobileView = signal<TemplateEditorMobileView>('edit');
   readonly panels: TemplateEditorSidePanel[] = [
     { id: 'variables', label: 'Variables', icon: 'code' },
@@ -411,6 +413,54 @@ describe('TemplateEditorLayoutComponent (QUI-1199 P8)', () => {
       escape();
       await settle();
       expect(host().sidePanel()).toBe('variables');
+    });
+  });
+
+  /**
+   * QUI-1222 S1 · Como dueño de tienda en el editor de correo, quiero que el
+   * editor use todo el espacio y que «Editar / Vista previa» cambie entre los
+   * dos, para tener lugar para las opciones del diseño.
+   * Pasos: abrir una plantilla de correo → ver solo el editor a todo el ancho →
+   * pulsar «Vista previa» → ver solo la vista previa → volver a «Editar».
+   */
+  describe('singlePane (QUI-1222)', () => {
+    it('shows only one pane at every width and the switch is always visible', async () => {
+      await setup();
+      host().singlePane.set(true);
+      await settle();
+
+      const main = pane('main')!;
+      const preview = pane('preview')!;
+      expect(main.className).toContain('block');
+      expect(main.className).not.toContain('lg:block');
+      expect(preview.className).toContain('hidden');
+      expect(preview.className).not.toContain('lg:block');
+      const switcher = root().querySelector('[aria-label="Vista del editor"]') as HTMLElement;
+      expect(switcher.classList.contains('lg:hidden')).toBeFalse();
+      // One column: the edit pane takes the whole work area.
+      expect(main.parentElement!.className).not.toContain('lg:grid-cols-');
+
+      buttonByText('Vista previa')!.click();
+      await settle();
+      expect(host().mobileView()).toBe('preview');
+      expect(pane('main')!.className).toContain('hidden');
+      expect(pane('main')!.className).not.toContain('lg:block');
+      expect(pane('preview')!.className).not.toContain('hidden');
+
+      buttonByText('Editar')!.click();
+      await settle();
+      expect(host().mobileView()).toBe('edit');
+      expect(pane('preview')!.className).toContain('hidden');
+    });
+
+    it('without singlePane keeps the side-by-side layout of print and WhatsApp', async () => {
+      await setup();
+      const switcher = root().querySelector('[aria-label="Vista del editor"]') as HTMLElement;
+      expect(switcher.classList.contains('lg:hidden')).toBeTrue();
+      // The hidden preview still shows from 1024 px, next to the edit column.
+      expect(pane('preview')!.className).toContain('hidden');
+      expect(pane('preview')!.className).toContain('lg:block');
+      expect(pane('main')!.parentElement!.className).toContain('lg:grid-cols-');
     });
   });
 });
