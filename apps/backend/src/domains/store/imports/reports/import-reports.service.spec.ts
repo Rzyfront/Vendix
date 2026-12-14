@@ -274,10 +274,24 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     expect(rowsOf(workbook, 'Aviso')[1][0]).toContain('Clientes');
   });
 
-  it('otra persona con :use y sin :read no ve el run (404, la regla de visibilidad de u2-04)', async () => {
-    const { service } = setup();
+  it('403: otra persona de la tienda con :use y sin :read no descarga ninguno de los dos archivos (§11.1)', async () => {
+    const { service, prisma } = setup();
+    for (const download of [() => service.imported(PUBLIC_ID, NOW), () => service.errors(PUBLIC_ID, NOW)]) {
+      await expectHttp(RequestContextService.run(ctx(OTHER, READ_ALL), download), 403, 'AUTH_PERM_001');
+    }
+    expect(prisma.import_run_items.findMany).not.toHaveBeenCalled();
+    expect(prisma.import_staging_rows.findMany).not.toHaveBeenCalled();
+  });
+
+  it('un run de otra tienda o inexistente sigue respondiendo 404 (no confirma que exista)', async () => {
+    const { service } = setup({ run: { store_id: STORE + 1 } });
     await expectHttp(
       RequestContextService.run(ctx(OTHER, READ_ALL), () => service.imported(PUBLIC_ID, NOW)),
+      404,
+      'IMPORT_RUN_NOT_FOUND',
+    );
+    await expectHttp(
+      RequestContextService.run(ctx(OTHER, READ_ALL), () => service.errors('8d1f2c3b-0000-4000-8000-000000000000', NOW)),
       404,
       'IMPORT_RUN_NOT_FOUND',
     );
@@ -314,7 +328,9 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
       'IMPORT_ROW_RELATION_MISSING', 'not_found', 'No existe ese SKU',
     ]);
     expect(rows[1][9]).toBe('Con error');
-    expect(rows[2].slice(2, 7)).toEqual(['77:s1:5', 'quantity', -5, 'IMPORT_ROW_RELATION_MISSING', 'IMPORT_ROW_RELATION_MISSING']);
+    // «Detalle» only carries a code of its own: a catalog code is not repeated.
+    expect(rows[2].slice(2, 6)).toEqual(['77:s1:5', 'quantity', -5, 'IMPORT_ROW_RELATION_MISSING']);
+    expect(rows[2][6] ?? null).toBeNull();
     expect(workbook.getWorksheet('Filas con error')!.getCell('E3').type).toBe(ValueType.Number);
     expect(rows[3].slice(0, 6)).toEqual(['Clientes', 'clientes.xlsx · Hoja1 · fila 3', '91:s1:3', 'email', "'@SUM(", 'IMPORT_ROW_INVALID']);
     expect(rows[3][9]).toBe('Excluida');
@@ -333,6 +349,26 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
     expect(file.omitted_targets).toEqual(['customers']);
     const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error');
     expect(rows.slice(1).every((r) => r[0] === 'Inventario')).toBe(true);
+  });
+
+  it.each([
+    ['vencido', { status: 'expired' }],
+    ['descartado', { status: 'cancelled' }],
+    ['con expires_at cumplido aún sin barrer', { status: 'ready', expires_at: new Date('2026-12-14T14:59:59Z') }],
+  ])('un borrador %s ya no descarga sus filas con error (409 IMPORT_RUN_STATE_CONFLICT)', async (_label, run) => {
+    const { service, prisma } = setup({ run: { completed_at: null, undo_until: null, ...run } });
+    await expectHttp(
+      RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW)),
+      409,
+      'IMPORT_RUN_STATE_CONFLICT',
+    );
+    expect(prisma.import_staging_rows.findMany).not.toHaveBeenCalled();
+  });
+
+  it('un borrador vigente (expires_at futuro) sí descarga sus filas con error', async () => {
+    const { service } = setup({ run: { status: 'needs_input', completed_at: null, undo_until: null, expires_at: new Date('2026-12-16T00:00:00Z') } });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    expect(rowsOf(await sheetsOf(file.buffer), 'Filas con error')).toHaveLength(4);
   });
 
   it('pasados los 7 días (undo_until) responde 409 IMPORT_UNDO_WINDOW_CLOSED', async () => {

@@ -4,7 +4,7 @@ import { buildReportFilename } from '@common/reports/report-response.util';
 import { resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
-import type { FieldSpec, ImportTargetKey } from '../contracts/imports-contract';
+import { IMPORT_ERROR_CODES, type FieldSpec, type ImportTargetKey } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
 import type { StagingRunRecord } from '../staging/staging.types';
@@ -63,8 +63,15 @@ function revertLabel(statuses: readonly string[]): string {
   return reverted === statuses.length ? 'Deshecho' : 'Deshecho en parte';
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Draft runs whose staging is gone or about to be swept (§13.2): no «filas con error» anymore. */
+const CLOSED_DRAFT_STATUSES: readonly string[] = ['cancelled', 'expired'];
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
+
+const isCatalogCode = (code: string): boolean => (IMPORT_ERROR_CODES as readonly string[]).includes(code);
 
 function targetLabel(targetKey: string | null): string {
   if (!targetKey) return 'Sin módulo';
@@ -106,8 +113,9 @@ export function importItemRows(
  *   for 7 days (`undo_until`; before the load the staging lives with the
  *   draft).
  *
- * Who: the run viewer (author with `:use` or `store:imports:read`, the 404
- * rule of `ImportRunAccessService.visible`) AND the read permission of each
+ * Who: the run viewer (author with `:use` or `store:imports:read`; anyone
+ * else of the store gets 403, another store or a missing run 404) AND the
+ * read permission of each
  * table's module: tables the viewer cannot read are left out and named in
  * an «Aviso» sheet; when nothing is left, 403.
  *
@@ -129,7 +137,7 @@ export class ImportReportsService {
   }
 
   async imported(publicId: string, now = new Date()): Promise<ImportReportFile> {
-    const run = await this.access.visible(publicId);
+    const run = await this.viewable(publicId);
     if (!run.undo_until) {
       throw new VendixHttpException(
         ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
@@ -213,8 +221,9 @@ export class ImportReportsService {
   }
 
   async errors(publicId: string, now = new Date()): Promise<ImportReportFile> {
-    const run = await this.access.visible(publicId);
+    const run = await this.viewable(publicId);
     this.assertWindow(run, now);
+    this.assertDraftAlive(run, now);
     const scope = await this.scope(run);
     const tableById = new Map(scope.allowed.map((t) => [String(t.id), t]));
     const typesByTable = new Map(scope.allowed.map((t) => [String(t.id), this.fieldTypes(t.target_key)]));
@@ -243,7 +252,8 @@ export class ImportReportsService {
           for (const issue of staged.errors) {
             if (!isRecord(issue) || issue.severity === 'warning') continue;
             const field = typeof issue.field === 'string' ? issue.field : null;
-            const detail = typeof issue.code === 'string' ? issue.code : null;
+            // «Detalle» keeps the module's own code; a catalog code is already in «Código».
+            const detail = typeof issue.code === 'string' && !isCatalogCode(issue.code) ? issue.code : null;
             rows.push([
               textCell(targetLabel(table.target_key)),
               textCell(location),
@@ -273,6 +283,44 @@ export class ImportReportsService {
     ];
     this.appendNotice(sheets, scope.omittedTargets);
     return this.file(run, sheets, `importacion-${run.number}-errores`, scope.omittedTargets);
+  }
+
+  /**
+   * The run for a download (§11.1): `ImportRunAccessService.visible` (author
+   * with `:use` or `store:imports:read`). A run of THIS store that the caller
+   * may not see answers 403, as the plan asks for the downloads; another
+   * store, another organization or a missing run keep the uniform 404.
+   */
+  private async viewable(publicId: string): Promise<StagingRunRecord> {
+    try {
+      return await this.access.visible(publicId);
+    } catch (error) {
+      if (!(error instanceof VendixHttpException) || error.errorCode !== ErrorCodes.IMPORT_RUN_NOT_FOUND.code) throw error;
+      if (typeof publicId !== 'string' || !UUID_RE.test(publicId)) throw error;
+      const ctx = this.access.context();
+      const ofThisStore = await this.prisma.import_runs.findFirst({
+        where: { public_id: publicId.toLowerCase(), store_id: ctx.store_id, organization_id: ctx.organization_id },
+        select: { id: true },
+      });
+      if (!ofThisStore) throw error;
+      throw new VendixHttpException(ErrorCodes.AUTH_PERM_001, 'No tienes permiso para descargar esta importación.');
+    }
+  }
+
+  /**
+   * Before the load the error rows live with the draft: a cancelled or
+   * expired draft, or one past `expires_at` that the sweep has not reached
+   * yet, has none to give (409).
+   */
+  private assertDraftAlive(run: StagingRunRecord, now: Date): void {
+    if (run.undo_until) return;
+    const expired = !!run.expires_at && now.getTime() >= run.expires_at.getTime();
+    if (expired || CLOSED_DRAFT_STATUSES.includes(run.status)) {
+      throw new VendixHttpException(
+        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+        'Esta importación venció o se descartó; sus filas con error ya no están disponibles.',
+      );
+    }
   }
 
   /** D15: past `undo_until` the rows are gone; the download says so (409). */
