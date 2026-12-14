@@ -4,7 +4,10 @@ import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { ImportApplyProcessor } from './import-apply.processor';
 import type { ImportApplyRunner } from './import-apply.runner';
 import {
+  IMPORT_APPLY_CHAIN_DEADLINE_MS,
   IMPORT_APPLY_CHAIN_DELAY_MS,
+  IMPORT_APPLY_JOB_DEADLINE_MS,
+  importApplyJobExpired,
   type ImportApplyJobData,
   type ImportApplyOutcome,
 } from './import-apply.types';
@@ -63,6 +66,27 @@ describe('ImportApplyProcessor', () => {
     await expect(processor.process(job as any, 'token-2')).rejects.toBeInstanceOf(DelayedError);
     expect(job.updateData).toHaveBeenCalledWith(expect.objectContaining({ kind: 'confirm', queued_attempts: 1 }));
     expect(job.moveToDelayed.mock.calls[0][0]).toBeGreaterThanOrEqual(before + IMPORT_LIMITS.queuedRetryDelayMs);
+  });
+
+  it('deadline_at (§3.2): el job encadenado lo renueva al plazo del reconciliador; el que espera en cola, a 1 h desde su próximo intento', async () => {
+    const chained = setup('chained');
+    await expect(chained.processor.process(chained.job as any, 't')).rejects.toBeInstanceOf(DelayedError);
+    const chainAt = chained.job.moveToDelayed.mock.calls[0][0];
+    const chainData = chained.job.updateData.mock.calls[0][0] as ImportApplyJobData;
+    expect(Date.parse(chainData.deadline_at!)).toBe(chainAt + IMPORT_APPLY_CHAIN_DEADLINE_MS);
+
+    const queued = setup('queued');
+    await expect(queued.processor.process(queued.job as any, 't')).rejects.toBeInstanceOf(DelayedError);
+    const retryAt = queued.job.moveToDelayed.mock.calls[0][0];
+    const queuedData = queued.job.updateData.mock.calls[0][0] as ImportApplyJobData;
+    expect(Date.parse(queuedData.deadline_at!)).toBe(retryAt + IMPORT_APPLY_JOB_DEADLINE_MS);
+  });
+
+  it('importApplyJobExpired: solo vence pasado deadline_at; un job sin el campo (encolado antes) no vence', () => {
+    const at = Date.parse('2026-12-14T12:00:00.000Z');
+    expect(importApplyJobExpired({ deadline_at: '2026-12-14T12:00:00.000Z' }, at)).toBe(false);
+    expect(importApplyJobExpired({ deadline_at: '2026-12-14T12:00:00.000Z' }, at + 1)).toBe(true);
+    expect(importApplyJobExpired({}, at + 1e9)).toBe(false);
   });
 
   it('completed: termina el job sin moverlo', async () => {

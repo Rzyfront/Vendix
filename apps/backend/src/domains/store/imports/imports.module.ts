@@ -40,6 +40,14 @@ import { ImportApplyRunner } from './apply/import-apply.runner';
 import { ImportApplyProcessor } from './apply/import-apply.processor';
 import { ImportApplyQueueLauncher } from './apply/import-apply.launcher';
 import { IMPORT_APPLY_PORT_PROVIDERS } from './apply/import-apply.providers';
+import {
+  BullImportApplyJobProbe,
+  ImportApplyJobProbe,
+  ImportApplyReconciler,
+} from './apply/import-apply.reconciler';
+import { ImportRunTransitionHooks } from './runs/import-run-hooks';
+import { ImportRunOutcomesService } from './runs/import-run-outcomes.service';
+import { ImportRunControlService } from './runs/import-run-control.service';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
 
@@ -65,6 +73,12 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   the reconciler of u2-07). `ImportApplyQueueLauncher` replaces the
  *   placeholder launcher of u2-04 (declared after the staging providers, so
  *   it wins the token).
+ * - u2-07: state machine services. `ImportRunOutcomesService` is bound to
+ *   the post-move seam `ImportRunTransitionHooks` (bell to the author and
+ *   `import.run.finished`); `ImportRunControlService` cancels in every
+ *   status, closes a `partial` and creates the «Reintentar filas con error»
+ *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
+ *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
@@ -109,6 +123,11 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportApplyProcessor,
     ...IMPORT_APPLY_PORT_PROVIDERS,
     { provide: ImportApplyLauncher, useClass: ImportApplyQueueLauncher },
+    ImportRunOutcomesService,
+    { provide: ImportRunTransitionHooks, useExisting: ImportRunOutcomesService },
+    ImportRunControlService,
+    { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
+    ImportApplyReconciler,
     ImportReportsService,
   ],
   exports: [
@@ -118,6 +137,7 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportAiLaneDispatcher,
     ...IMPORT_STAGING_EXPORTS,
     ImportApplyLockService,
+    ImportRunControlService,
   ],
 })
 export class ImportsModule {}

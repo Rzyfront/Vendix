@@ -40,7 +40,9 @@ import {
   IMPORT_APPLY_TABLE_FAILED,
   IMPORT_APPLY_TABLE_ROLLED_BACK,
   IMPORT_APPLY_FORBIDDEN,
+  IMPORT_APPLY_JOB_DEADLINE_CODE,
   importAfterColumns,
+  importApplyJobExpired,
   importItemActionOf,
   isApplyCapableHandler,
   isImportApprovalRequiredError,
@@ -288,6 +290,13 @@ export class ImportApplyRunner {
     ) {
       return 'skipped';
     }
+    // Deadline of the job (§3.2): a stale delivery writes nothing. A chained
+    // run stays `applying` for the reconciler (the job is no longer alive);
+    // a `queued` run goes back to where it came from, never stuck in the queue.
+    if (importApplyJobExpired(data, started)) {
+      this.logger.warn(`[ImportApply] run=${run.public_id} job=${jobId} past its deadline_at ${data.deadline_at}`);
+      return run.status === 'queued' ? this.stopQueued(run, jobId, [], 'deadline') : 'skipped';
+    }
 
     const granted = await this.permissions.current(data);
     const plans = await this.plan(db, run, granted);
@@ -376,7 +385,11 @@ export class ImportApplyRunner {
         delta: emptyDelta(),
       };
       await this.reemitPending(plans, state);
-      const stop = await this.loadTables(plans, state);
+      // «Descartar» that arrived before the first page of this job (u2-07,
+      // §13.3): nothing written yet → `cancelled` (or `partial` for a
+      // continuation); otherwise the check runs between pages.
+      const early = (await this.signals.cancelRequested(run.public_id)) ? ({ kind: 'cancel' } as const) : null;
+      const stop = early ?? (await this.loadTables(plans, state));
       if (stop) return await this.exit(state.run, jobId, keys, stop);
       return await this.finish(state, plans);
     } finally {
@@ -620,13 +633,18 @@ export class ImportApplyRunner {
     run: ImportApplyRunRow,
     jobId: string,
     keys: string[],
-    reason: 'cancel' | 'queue_exhausted',
+    reason: 'cancel' | 'queue_exhausted' | 'deadline',
   ): Promise<ImportApplyOutcome> {
     const db = this.tx.base();
     const now = new Date(this.clock.now());
     const from = { status: 'queued' as const, job_id: jobId };
     const first: ImportRunStatus = reason === 'cancel' ? 'cancelled' : 'ready';
-    const detail = reason === 'queue_exhausted' ? { code: 'lock_wait_exhausted', message: 'Otra carga sigue activa' } : undefined;
+    const detail =
+      reason === 'queue_exhausted'
+        ? { code: 'lock_wait_exhausted', message: 'Otra carga sigue activa' }
+        : reason === 'deadline'
+          ? { code: IMPORT_APPLY_JOB_DEADLINE_CODE, message: 'La carga esperó demasiado en la cola' }
+          : undefined;
     let outcome: ImportApplyOutcome = 'skipped';
     if (await this.repo.moveRun(db, run, from, { status: first, error_detail: detail }, now)) {
       outcome = first as ImportApplyOutcome;

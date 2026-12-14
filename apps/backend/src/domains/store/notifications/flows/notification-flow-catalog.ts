@@ -1097,6 +1097,22 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   }),
 
   // ── Cuenta Vendix y reportes ──────────────────────────────────────────────
+  // Importador universal (u2-07): personal notices to the person who started
+  // the import only. They start ON: the importer plan promises them (SP13,
+  // «te avisamos en la campana», approved 12-dic-2026) and they only reach
+  // the person who started the run, so no store receives anything new it did
+  // not cause. Hidden from the flows screen until O5 (see
+  // NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE).
+  admin('import_needs_review', 'vendix_account', 'Importación lista para revisar', 'Cuando termina el análisis de una importación que iniciaste y te espera para revisarla, o necesita tu permiso para usar IA.', {
+    keywords: ['importación', 'importar', 'archivo', 'revisar', 'excel'],
+    delivery: 'targeted',
+    module_keys: ['settings_imports'],
+  }),
+  admin('import_completed', 'vendix_account', 'Importación terminada', 'Cuando termina la carga de una importación que iniciaste.', {
+    keywords: ['importación', 'importar', 'carga', 'archivo', 'excel'],
+    delivery: 'targeted',
+    module_keys: ['settings_imports'],
+  }),
   admin('weekly_report', 'vendix_account', 'Reporte semanal', 'Cuando Vendix envía el reporte semanal de la tienda.', {
     keywords: ['reporte', 'semanal', 'resumen'],
   }),
@@ -1896,18 +1912,20 @@ export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[]
     listener_event: 'appointment.checked_in',
   },
   {
-    type: 'import_needs_review',
-    reason: 'El importador universal aún no emite este aviso: sus emisores llegan con u2-07 (fin del análisis) y u4-05 (permiso o saldo de IA).',
-  },
-  {
-    type: 'import_completed',
-    reason: 'El importador universal aún no emite este aviso: su emisor llega con u2-07 (fin de la carga).',
-  },
-  {
     type: 'import_undo_expiring',
     reason: 'El importador universal aún no emite este aviso: su emisor llega con u3-13 (aviso D-1 del deshacer).',
   },
 ];
+
+/**
+ * Flows that already deliver but are not shown nor editable in the flows
+ * screen yet: the universal importer stays invisible until its release (O5).
+ * u5-04 empties this list when the importer is switched on.
+ */
+export const NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE: ReadonlySet<string> = new Set([
+  'import_needs_review',
+  'import_completed',
+]);
 
 const FLOWS_BY_KEY = new Map<string, NotificationFlowDefinition>();
 const FLOWS_BY_MATCH = new Map<string, NotificationFlowDefinition>();

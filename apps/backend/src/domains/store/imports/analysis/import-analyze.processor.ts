@@ -301,6 +301,10 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     } finally {
       if (timer) clearTimeout(timer);
       if (!controller.signal.aborted) controller.abort();
+      // §13.3: a cancelled run's job deletes its staging and the cancel key.
+      await this.runs
+        .confirmAnalysisStopped(run.id, data.public_id)
+        .catch(() => false);
       await this.limits
         .releaseAnalysisSlot(data.store_id, data.public_id)
         .catch((error: unknown) =>

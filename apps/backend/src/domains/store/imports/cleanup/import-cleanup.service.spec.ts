@@ -43,14 +43,42 @@ describe('ImportCleanupService', () => {
 
       expect(db.import_runs.updateMany).toHaveBeenCalledWith({
         where: {
-          status: { in: ['uploaded', 'analyzing', 'needs_input', 'ready'] },
-          OR: [
-            { expires_at: { lte: NOW } },
-            { expires_at: null, created_at: { lte: H24_AGO } },
+          completed_at: null,
+          vex_row_reservation: { equals: Prisma.AnyNull },
+          AND: [
+            {
+              OR: [
+                { status: { in: ['uploaded', 'analyzing', 'ready'] } },
+                {
+                  status: 'needs_input',
+                  OR: [{ needs_input_reason: null }, { needs_input_reason: { notIn: ['approval'] } }],
+                },
+              ],
+            },
+            {
+              OR: [
+                { expires_at: { lte: NOW } },
+                { expires_at: null, created_at: { lte: H24_AGO } },
+              ],
+            },
           ],
         },
         data: { status: 'expired' },
       });
+    });
+
+    it('nunca vence una continuación ni un needs_input(approval): son del reconciliador de la carga (u2-07)', async () => {
+      const { db, service } = build();
+      db.import_runs.updateMany.mockResolvedValue({ count: 0 });
+
+      await service.expireUnconfirmedRuns(NOW);
+
+      const where = db.import_runs.updateMany.mock.calls[0][0].where;
+      // A run that already wrote data keeps its «Deshacer» (§13.2).
+      expect(where.completed_at).toBeNull();
+      const needsInput = where.AND[0].OR.find((c: { status?: unknown }) => c.status === 'needs_input');
+      expect(needsInput.OR).toContainEqual({ needs_input_reason: { notIn: ['approval'] } });
+      expect(JSON.stringify(where.AND[0].OR[0])).not.toContain('needs_input');
     });
   });
 

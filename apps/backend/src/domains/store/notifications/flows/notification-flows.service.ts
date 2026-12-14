@@ -36,6 +36,7 @@ import {
 import { maskEmail } from '../my-notifications.service';
 import {
   NOTIFICATION_FLOWS,
+  NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE,
   NOTIFICATION_FLOW_MODULES,
   findCustomerFlowByTemplateScope,
   getNotificationFlow,
@@ -387,7 +388,10 @@ export class NotificationFlowsService {
 
   async list(audience: NotificationFlowAudience): Promise<NotificationFlowsView> {
     const { store_id } = this.context();
-    const flows = NOTIFICATION_FLOWS.filter((flow) => flow.audience === audience);
+    // Flows of a feature not released yet deliver but are not listed (O5).
+    const flows = NOTIFICATION_FLOWS.filter(
+      (flow) => flow.audience === audience && !NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE.has(flow.key),
+    );
     const [state, whatsapp] = await Promise.all([
       this.loadState(),
       this.prisma.social_channels.findFirst({
@@ -851,7 +855,11 @@ export class NotificationFlowsService {
     // The screen sends the flows it shows: hidden modules keep their config.
     const only = new Set(dto.flow_keys);
     const group = NOTIFICATION_FLOWS.filter(
-      (flow) => flow.audience === dto.audience && flow.module === dto.module && only.has(flow.key),
+      (flow) =>
+        flow.audience === dto.audience &&
+        flow.module === dto.module &&
+        only.has(flow.key) &&
+        !NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE.has(flow.key),
     );
     const attention = patch.enabled ? await this.attentionChecker(store_id, group) : () => ({});
     for (const flow of group) {
@@ -1141,7 +1149,9 @@ export class NotificationFlowsService {
 
   private flowOrFail(flow_key: string): NotificationFlowDefinition {
     const flow = getNotificationFlow(flow_key);
-    if (!flow) throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_NOT_FOUND);
+    if (!flow || NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE.has(flow_key)) {
+      throw new VendixHttpException(ErrorCodes.NOTIFICATION_FLOW_NOT_FOUND);
+    }
     return flow;
   }
 

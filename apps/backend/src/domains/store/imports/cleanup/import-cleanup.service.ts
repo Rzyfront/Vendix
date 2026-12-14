@@ -14,6 +14,7 @@ import {
   IMPORT_CLEANUP_BUSY_STATUSES,
   IMPORT_CLEANUP_CANCELLED_STATUSES,
   IMPORT_CLEANUP_EXPIRABLE_STATUSES,
+  IMPORT_CLEANUP_RECONCILED_NEEDS_INPUT_REASONS,
   IMPORT_CLEANUP_FINISHED_STATUSES,
   IMPORT_CLEANUP_ITEM_CHUNK,
   IMPORT_CLEANUP_ITEM_MAX_CHUNKS,
@@ -147,13 +148,37 @@ export class ImportCleanupService {
     const cutoff = new Date(
       now.getTime() - IMPORT_LIMITS.unconfirmedStagingTtlHours * HOUR_MS,
     );
+    const plain = IMPORT_CLEANUP_EXPIRABLE_STATUSES.filter((status) => status !== 'needs_input');
     const res = await this.prisma.withoutScope().import_runs.updateMany({
       where: {
-        status: { in: [...IMPORT_CLEANUP_EXPIRABLE_STATUSES] },
-        OR: [
-          // An explicit expiry wins; otherwise the run lives 24 h from creation.
-          { expires_at: { lte: now } },
-          { expires_at: null, created_at: { lte: cutoff } },
+        // Never a run that already wrote data (a continuation keeps its
+        // «Deshacer», §13.2) nor one waiting for approval: both belong to
+        // the load reconciler (u2-07), which moves them with the guard of
+        // u0-03 and its hooks (bell, `import.run.finished`). Neither one
+        // holding a Vex row reservation: only the reconciler's move emits the
+        // `import.run.finished` that gives it back (u5-12a).
+        completed_at: null,
+        vex_row_reservation: { equals: Prisma.AnyNull },
+        AND: [
+          {
+            OR: [
+              { status: { in: plain } },
+              {
+                status: 'needs_input',
+                OR: [
+                  { needs_input_reason: null },
+                  { needs_input_reason: { notIn: [...IMPORT_CLEANUP_RECONCILED_NEEDS_INPUT_REASONS] } },
+                ],
+              },
+            ],
+          },
+          {
+            OR: [
+              // An explicit expiry wins; otherwise the run lives 24 h from creation.
+              { expires_at: { lte: now } },
+              { expires_at: null, created_at: { lte: cutoff } },
+            ],
+          },
         ],
       },
       data: { status: 'expired' },

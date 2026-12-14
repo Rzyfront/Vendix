@@ -5,7 +5,10 @@ import {
   IMPORT_RUN_TERMINAL_STATUSES,
   type ImportRunStatus,
 } from '../contracts/imports-contract';
+import { FakeRedis } from '../apply/import-apply.fakes-spec';
+import { importCancelKey } from '../contracts/imports-contract';
 import { ImportRunsService } from './import-runs.service';
+import type { ImportRunMove } from './import-run-hooks';
 import {
   IMPORT_RUN_NEXT_NUMBER_SQL,
   IMPORT_RUN_NUMBER_LOCK_SQL,
@@ -162,6 +165,8 @@ describe('ImportRunsService', () => {
   let queue: { add: jest.Mock; getJob: jest.Mock };
   let limits: { consumeHourlyRun: jest.Mock };
   let audit: { log: jest.Mock };
+  let redis: FakeRedis;
+  let moves: ImportRunMove[];
   let service: ImportRunsService;
 
   const seedRun = (over: Row = {}): Row => {
@@ -191,11 +196,15 @@ describe('ImportRunsService', () => {
     queue = { add: jest.fn(async () => ({ id: 'job' })), getJob: jest.fn() };
     limits = { consumeHourlyRun: jest.fn(async () => true) };
     audit = { log: jest.fn(async () => undefined) };
+    redis = new FakeRedis();
+    moves = [];
     service = new ImportRunsService(
       prisma as any,
       queue as any,
       limits as any,
       audit as any,
+      redis as any,
+      { afterMove: jest.fn(async (m: ImportRunMove) => void moves.push(m)) },
     );
   });
 
@@ -467,12 +476,73 @@ describe('ImportRunsService', () => {
     });
 
     it('en vista previa («ready» y «needs_input») también es inmediata', async () => {
-      for (const status of ['ready', 'needs_input'] as const) {
+      for (const [status, reason] of [['ready', null], ['needs_input', 'decisions']] as const) {
         state.runs.length = 0;
-        seedRun({ status });
+        seedRun({ status, needs_input_reason: reason });
         const view = await as({}, () => service.cancel(PUBLIC_ID));
         expect(view.status).toBe('cancelled');
       }
+      // Each won move is reported once (bell / finished event, u2-07).
+      expect(moves.map((m) => `${m.from.status}→${m.to.status}`)).toEqual(['ready→cancelled', 'needs_input→cancelled']);
+    });
+
+    it('needs_input(approval) no se cancela aquí: es de la carga (ImportRunControlService)', async () => {
+      seedRun({ status: 'needs_input', needs_input_reason: 'approval' });
+      await expect(as({}, () => service.cancel(PUBLIC_ID))).rejects.toMatchObject({
+        errorCode: 'IMPORT_RUN_NOT_CANCELLABLE',
+      });
+      expect(state.runs[0].status).toBe('needs_input');
+    });
+
+    it('en análisis escribe la clave import:cancel:{public_id} (24 h) y cancel_requested_at en la misma pasada', async () => {
+      seedRun({ status: 'analyzing' });
+      const job = { getState: jest.fn(async () => 'active'), remove: jest.fn() };
+      queue.getJob.mockResolvedValue(job);
+      await as({}, () => service.cancel(PUBLIC_ID));
+      expect(await redis.get(importCancelKey(PUBLIC_ID))).toBe('1');
+      expect(await redis.ttl(importCancelKey(PUBLIC_ID))).toBe(24 * 3600);
+      expect(state.runs[0].cancel_requested_at).toBeInstanceOf(Date);
+    });
+
+    it('el job activo confirma que paró: borra el staging y la clave; sobre un run no cancelado no hace nada', async () => {
+      seedRun({ status: 'analyzing' });
+      state.staging.push({ id: 1, run_id: 500, store_id: STORE });
+      queue.getJob.mockResolvedValue({ getState: jest.fn(async () => 'active'), remove: jest.fn() });
+      await as({}, () => service.cancel(PUBLIC_ID));
+      // Still there until the job confirms.
+      expect(state.staging).toHaveLength(1);
+      expect(await as({}, () => service.confirmAnalysisStopped(500, PUBLIC_ID))).toBe(true);
+      expect(state.staging).toHaveLength(0);
+      expect(await redis.get(importCancelKey(PUBLIC_ID))).toBeNull();
+
+      state.runs[0].status = 'ready';
+      state.staging.push({ id: 2, run_id: 500, store_id: STORE });
+      expect(await as({}, () => service.confirmAnalysisStopped(500, PUBLIC_ID))).toBe(false);
+      expect(state.staging).toHaveLength(1);
+    });
+
+    it('un job que no había empezado se retira y la confirmación ocurre en el acto (clave borrada)', async () => {
+      seedRun({ status: 'analyzing' });
+      queue.getJob.mockResolvedValue({ getState: jest.fn(async () => 'waiting'), remove: jest.fn() });
+      await as({}, () => service.cancel(PUBLIC_ID));
+      expect(await redis.get(importCancelKey(PUBLIC_ID))).toBeNull();
+    });
+
+    it('si el análisis pasa a «ready» justo antes del CAS, cancela desde «ready» (sin 409) y borra la clave', async () => {
+      seedRun({ status: 'analyzing' });
+      queue.getJob.mockResolvedValue({ getState: jest.fn(async () => 'active'), remove: jest.fn() });
+      // The job wins the race: the run is `ready` when the CAS on `analyzing` runs.
+      const original = prisma.import_runs.updateMany.getMockImplementation()!;
+      prisma.import_runs.updateMany.mockImplementationOnce(async (args: Row) => {
+        state.runs[0].status = 'ready';
+        return original(args);
+      });
+
+      const view = await as({}, () => service.cancel(PUBLIC_ID));
+
+      expect(view.status).toBe('cancelled');
+      expect(await redis.get(importCancelKey(PUBLIC_ID))).toBeNull();
+      expect(moves.map((m) => `${m.from.status}→${m.to.status}`)).toEqual(['ready→cancelled']);
     });
 
     it('con un job ya activo no lo retira: el worker lo ve cancelado en su siguiente etapa', async () => {
@@ -547,6 +617,17 @@ describe('ImportRunsService', () => {
       // applying → cancelled existe solo con pages_done = 0 (guard del contrato).
       expect(canTransitionImportRun('applying', 'cancelled')).toBe(true);
       expect(canTransitionImportRun('reverting', 'failed')).toBe(false);
+    });
+
+    it('transition aplica la guarda de u0-03: failed exige failure_code de la lista cerrada', async () => {
+      seedRun({ status: 'analyzing' });
+      expect(await as({}, () => service.transition(500, 'failed'))).toBe(false);
+      expect(state.runs[0].status).toBe('analyzing');
+      expect(await as({}, () => service.transition(500, 'failed', { failure_code: 'analysis_infra' }))).toBe(true);
+      expect(state.runs[0]).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+      expect(moves).toEqual([
+        expect.objectContaining({ run_id: 500, store_id: STORE, from: { status: 'analyzing', needs_input_reason: null }, to: { status: 'failed', needs_input_reason: null } }),
+      ]);
     });
 
     it('transition es compare-and-set: solo gana quien encuentra el estado de origen', async () => {

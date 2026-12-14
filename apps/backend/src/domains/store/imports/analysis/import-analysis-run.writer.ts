@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -10,6 +11,7 @@ import {
 } from '../contracts/imports-contract';
 import type { ImportAiPendingConsent } from './ai-consent';
 import type { ImportAnalysisResult } from './import-analysis-pipeline';
+import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
 
 /** Lane recorded on `import_runs.lane` (§4.6). */
 export type ImportAnalysisLane = 'fast' | 'ai';
@@ -22,6 +24,8 @@ export type ImportAnalysisLane = 'fast' | 'ai';
 export interface ImportAnalysisTarget {
   id: number;
   revision: number;
+  /** Store of the run; defaults to the job's tenant context. */
+  store_id?: number;
 }
 
 /**
@@ -38,7 +42,21 @@ export interface ImportAnalysisTarget {
  */
 @Injectable()
 export class ImportAnalysisRunWriter {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    /** u2-07: «lista para revisar» and `import.run.finished` after a won move. */
+    @Optional() private readonly hooks?: ImportRunTransitionHooks,
+  ) {}
+
+  private async moved(
+    target: ImportAnalysisTarget,
+    from: ImportRunPosition,
+    to: ImportRunPosition,
+  ): Promise<void> {
+    const storeId = target.store_id ?? RequestContextService.getContext()?.store_id;
+    if (!this.hooks || storeId == null) return;
+    await this.hooks.afterMove({ run_id: target.id, store_id: storeId, from, to, sets_completion: false });
+  }
 
   /**
    * `analyzing → ready | needs_input(<reason>)`. `true` only if THIS call
@@ -108,14 +126,19 @@ export class ImportAnalysisRunWriter {
             : Prisma.DbNull,
         },
       });
-      if ((withConsent?.count ?? 0) > 0) return true;
+      if ((withConsent?.count ?? 0) > 0) {
+        await this.moved(target, { status: 'analyzing' }, { status: result.status, needs_input_reason: reason });
+        return true;
+      }
       // `ai_consent` changed since the job read it: keep it, move the run alone.
     }
     const updated = await this.prisma.import_runs.updateMany({
       where: { id: target.id, revision: target.revision, status: 'analyzing' },
       data,
     });
-    return (updated?.count ?? 0) > 0;
+    if ((updated?.count ?? 0) === 0) return false;
+    await this.moved(target, { status: 'analyzing' }, { status: result.status, needs_input_reason: reason });
+    return true;
   }
 
   /**
@@ -160,7 +183,9 @@ export class ImportAnalysisRunWriter {
         stage_progress: stageProgress as unknown as Prisma.InputJsonValue,
       },
     });
-    return (updated?.count ?? 0) > 0;
+    if ((updated?.count ?? 0) === 0) return false;
+    await this.moved(target, { status: 'analyzing' }, { status: 'failed' });
+    return true;
   }
 
   private assertEdge(

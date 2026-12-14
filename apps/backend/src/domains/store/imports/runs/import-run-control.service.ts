@@ -1,0 +1,544 @@
+import { InjectQueue } from '@nestjs/bullmq';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type { Queue } from 'bullmq';
+import type Redis from 'ioredis';
+import { Prisma } from '@prisma/client';
+import { AuditService } from '@common/audit/audit.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { REDIS_CLIENT } from '@common/redis/redis.module';
+import {
+  IMPORT_APPLY_QUEUE,
+  checkImportRunTransition,
+  importCancelKey,
+  isNeedsInputReason,
+  type ImportRunCloseReason,
+  type ImportRunStatus,
+  type NeedsInputReason,
+} from '../contracts/imports-contract';
+import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import {
+  importScopedExecuteRaw,
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+  tenantWhere,
+} from '../common/import-tenant-sql';
+import { ImportApplyLockService } from '../apply/import-apply-lock.service';
+import { ImportApplyTransactions } from '../apply/import-apply.ports';
+import { ImportApplyRepository, type ImportApplyDb } from '../apply/import-apply.repository';
+import { nextImportRunNumber } from './import-run-number';
+import { ImportRunTransitionHooks } from './import-run-hooks';
+import {
+  IMPORT_AUDIT_ACTIONS,
+  IMPORT_AUDIT_RESOURCE,
+  IMPORT_CANCEL_KEY_TTL_SECONDS,
+  ImportRunsService,
+} from './import-runs.service';
+
+/** Statuses of the load the cancellation of this service owns (§13.3). */
+const LOAD_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', 'needs_input'];
+
+/** A run whose rows with errors can be retried in a child run (§13.5). */
+const RETRYABLE_PARENT_STATUSES: readonly ImportRunStatus[] = ['completed', 'partial'];
+
+/**
+ * A child that already took the rows of the parent: alive, or loaded at
+ * least once (`completed_at` set) and not fully undone. «Reintentar» answers
+ * that child instead of creating another one, so the same failed rows are
+ * never applied twice (the parent rows stay `error`). A `cancelled`,
+ * `expired`, `failed` before its first page or `reverted` child applied
+ * nothing that remains: the rows can be retried again.
+ */
+const LIVE_CHILD_STATUSES: readonly ImportRunStatus[] = [
+  'uploaded',
+  'analyzing',
+  'needs_input',
+  'ready',
+  'queued',
+  'applying',
+];
+const CHILD_UNDONE_STATUSES: readonly ImportRunStatus[] = ['reverted', 'cancelled', 'expired'];
+
+export const IMPORT_RUN_CONTROL_AUDIT_ACTIONS = {
+  cancelRequested: 'import.cancel_requested',
+  continuationStopped: 'import.continuation_stopped',
+  closed: 'import.closed',
+  retryErrors: 'import.retry_errors',
+} as const;
+
+export type ImportRunCancelOutcome =
+  /** Moved now to `cancelled`. */
+  | 'moved'
+  /** A continuation stopped back to `partial`: what was applied stays. */
+  | 'stopped'
+  /** `applying`: the job stops at the end of the page in progress. */
+  | 'requested'
+  /** Already `cancelled`. */
+  | 'noop';
+
+interface LoadRun {
+  id: number;
+  public_id: string;
+  store_id: number;
+  organization_id: number;
+  user_id: number;
+  status: ImportRunStatus;
+  needs_input_reason: NeedsInputReason | null;
+  origin: string;
+  apply_job_id: string | null;
+  completed_at: Date | null;
+  undo_until: Date | null;
+  error_detail: Record<string, unknown> | null;
+  context: unknown;
+}
+
+const record = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+
+/**
+ * Run controls around the load (u2-07, §13.2–§13.5), kept out of
+ * `ImportRunsService` because they reach `apply/` (locks, load queue), which
+ * the analysis workers must never reach (`architecture.spec.ts`):
+ *
+ * - `cancel`: «Descartar importación» in every status. Before the load it
+ *   delegates to `ImportRunsService.cancel`. `queued` and
+ *   `needs_input(approval)` move now (compare-and-set with the guard of
+ *   u0-03): `cancelled` when nothing was ever applied, otherwise back to
+ *   `partial` with `undo_until` intact (a continuation never ends
+ *   `cancelled`); the run's locks are released. `applying` is cooperative:
+ *   the key `import:cancel:{public_id}` makes the job stop at the end of the
+ *   page in progress (an accounting table finishes or rolls back whole).
+ * - `closePartial`: `partial → completed` with `close_reason`
+ *   (`user_closed`, or `auto_closed` at `undo_until`, used by u2-06).
+ * - `retryErrors`: «Reintentar filas con error» creates a child run
+ *   (`parent_run_id`) with the rows that failed, ready to review.
+ */
+@Injectable()
+export class ImportRunControlService {
+  private readonly logger = new Logger(ImportRunControlService.name);
+
+  constructor(
+    private readonly runs: ImportRunsService,
+    private readonly tx: ImportApplyTransactions,
+    private readonly repo: ImportApplyRepository,
+    private readonly locks: ImportApplyLockService,
+    @InjectQueue(IMPORT_APPLY_QUEUE) private readonly applyQueue: Queue,
+    @Inject(REDIS_CLIENT) private readonly redis: Redis,
+    private readonly audit: AuditService,
+    @Optional() private readonly hooks?: ImportRunTransitionHooks,
+  ) {}
+
+  // ─── Cancel ─────────────────────────────────────────────────────────────
+
+  /** The controller already checked the run is the caller's (author-only). */
+  async cancel(publicId: string, retried = false): Promise<ImportRunCancelOutcome> {
+    const ctx = this.tenant();
+    const run = await this.load(ctx.store_id, publicId);
+    if (!run) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    if (run.status === 'cancelled') return 'noop';
+    const isApproval = run.status === 'needs_input' && run.needs_input_reason === 'approval';
+    if (!LOAD_STATUSES.includes(run.status) || (run.status === 'needs_input' && !isApproval)) {
+      await this.runs.cancel(publicId);
+      return 'moved';
+    }
+
+    if (run.status === 'applying') return this.requestStop(run, ctx.user_id, retried);
+
+    const db = this.tx.base();
+    const now = new Date();
+    const from = { status: run.status, needs_input_reason: run.needs_input_reason, job_id: null };
+    const toCancelled = await this.repo.moveRun(db, run, from, { status: 'cancelled' }, now);
+    const moved = toCancelled || (await this.repo.moveRun(db, run, from, { status: 'partial' }, now));
+    if (!moved) {
+      // The job claimed the run meanwhile (`queued → applying`): stop it there.
+      const current = await this.load(ctx.store_id, publicId);
+      if (current?.status === 'applying') return this.requestStop(current, ctx.user_id, true);
+      if (current?.status === 'cancelled') return 'noop';
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+    }
+    if (run.status === 'queued') await this.dropWaitingJob(run.apply_job_id);
+    await this.releaseLocks(run);
+    await this.audit.log({
+      userId: ctx.user_id,
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      // A continuation stopped back to `partial` is not a cancelled import.
+      action: toCancelled ? IMPORT_AUDIT_ACTIONS.cancelled : IMPORT_RUN_CONTROL_AUDIT_ACTIONS.continuationStopped,
+      resource: IMPORT_AUDIT_RESOURCE,
+      resourceId: run.id,
+      metadata: {
+        public_id: run.public_id,
+        status_before: run.status,
+        status_after: toCancelled ? 'cancelled' : 'partial',
+        needs_input_reason: run.needs_input_reason,
+        continuation: run.completed_at !== null,
+      },
+    });
+    return toCancelled ? 'moved' : 'stopped';
+  }
+
+  /** `applying`: cooperative stop between pages (§13.3). */
+  private async requestStop(run: LoadRun, userId: number, retried = false): Promise<ImportRunCancelOutcome> {
+    const key = importCancelKey(run.public_id);
+    await this.redis.set(key, '1', 'EX', IMPORT_CANCEL_KEY_TTL_SECONDS);
+    // The load may have left `applying` between the read and the SET (the
+    // job already cleared the key on its way out): a stale key would cancel
+    // the next «Continuar» on its first page. Re-read and act on the status
+    // the run really has.
+    const current = await this.load(run.store_id, run.public_id);
+    if (current?.status !== 'applying') {
+      await this.redis.del(key).catch(() => 0);
+      if (!current || current.status === 'cancelled') return 'noop';
+      if (retried) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      // Back to `ready` (dead before its first page) or still cancellable:
+      // cancel from there; a finished load (`completed`/`partial`) is not.
+      if (current.status === 'completed' || current.status === 'partial') {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_CANCELLABLE);
+      }
+      return this.cancel(run.public_id, true);
+    }
+    // When the person asked (audit of §13.3; the first request wins).
+    await this.tx.base().import_runs.updateMany({
+      where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'applying', cancel_requested_at: null }),
+      data: { cancel_requested_at: new Date() },
+    });
+    await this.audit.log({
+      userId,
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      action: IMPORT_RUN_CONTROL_AUDIT_ACTIONS.cancelRequested,
+      resource: IMPORT_AUDIT_RESOURCE,
+      resourceId: run.id,
+      metadata: { public_id: run.public_id, status_before: 'applying' },
+    });
+    return 'requested';
+  }
+
+  // ─── Close a partial ────────────────────────────────────────────────────
+
+  /**
+   * `partial → completed` with its `close_reason` (§13.2). `auto_closed`
+   * only once `undo_until` passed (u2-06 calls it then). Compare-and-set:
+   * `false` when the run is no longer `partial` (a continuation started).
+   */
+  async closePartial(
+    run: { id: number; store_id: number },
+    reason: Extract<ImportRunCloseReason, 'user_closed' | 'auto_closed'>,
+    now: Date = new Date(),
+  ): Promise<boolean> {
+    const check = checkImportRunTransition(
+      { status: 'partial' },
+      { status: 'completed' },
+      // `partial` always has `completed_at`: it is a continuation by definition.
+      { pages_done: 1, completed_at: now, close_reason: reason },
+    );
+    if (!check.ok) return false;
+    const moved = await this.tx.base().import_runs.updateMany({
+      where: tenantWhere(
+        { store_id: run.store_id },
+        {
+          id: run.id,
+          status: 'partial',
+          ...(reason === 'auto_closed' ? { undo_until: { lte: now } } : {}),
+        },
+      ),
+      data: { status: 'completed', close_reason: reason },
+    });
+    if (moved.count === 0) return false;
+    await this.hooks?.afterMove({
+      run_id: run.id,
+      store_id: run.store_id,
+      from: { status: 'partial' },
+      to: { status: 'completed' },
+      sets_completion: false,
+    });
+    return true;
+  }
+
+  // ─── Retry rows with errors ─────────────────────────────────────────────
+
+  /**
+   * «Reintentar filas con error» (§13.5): a child run (`parent_run_id`, same
+   * store by the composite FK) with the rows of the parent that ended in
+   * `error`, their table definitions and their errors, in `ready` so its
+   * Revisar opens with them. The original was deleted at the end of the
+   * load (D5): the child's sources keep only the metadata. Retrying again
+   * answers the child that already took the rows (alive or loaded), so the
+   * same rows are never applied twice.
+   */
+  async retryErrors(publicId: string): Promise<{ public_id: string; number: number }> {
+    const ctx = this.tenant();
+    const parent = await this.load(ctx.store_id, publicId);
+    if (!parent) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    if (parent.user_id !== ctx.user_id) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_AUTHOR_ONLY);
+    if (!RETRYABLE_PARENT_STATUSES.includes(parent.status)) {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+    }
+    const store = { store_id: parent.store_id };
+
+    const result = await this.tx.run(
+      async (tx) => {
+        // Serializes two clicks on the same parent: the second one waits and
+        // then finds the child the first one created.
+        await importScopedQueryRaw(
+          tx,
+          importScopedSql`SELECT "id" FROM "import_runs" WHERE "id" = ${parent.id} AND ${tenantSql(store)} FOR UPDATE`,
+        );
+        const existing = await tx.import_runs.findFirst({
+          where: tenantWhere(store, {
+            parent_run_id: parent.id,
+            OR: [
+              { status: { in: [...LIVE_CHILD_STATUSES] } },
+              { completed_at: { not: null }, status: { notIn: [...CHILD_UNDONE_STATUSES] } },
+            ],
+          }),
+          select: { id: true, public_id: true, number: true },
+          orderBy: { id: 'desc' },
+        });
+        if (existing) return { child: existing, created: false };
+
+        const errorRows = { run_id: parent.id, status: 'error', excluded: false };
+        const tables = await tx.import_staging_rows.groupBy({
+          by: ['table_id'],
+          where: tenantWhere(store, errorRows),
+          _count: { _all: true },
+        });
+        if (tables.length === 0) {
+          throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'No hay filas con error para reintentar.');
+        }
+
+        const number = await nextImportRunNumber(tx, parent.store_id);
+        const total = tables.reduce((sum, t) => sum + t._count._all, 0);
+        const created = await tx.import_runs.create({
+          data: {
+            number,
+            store_id: parent.store_id,
+            organization_id: parent.organization_id,
+            user_id: parent.user_id,
+            // A retry keeps where the import came from (Vex or the importer).
+            origin: parent.origin,
+            context: (record(parent.context) ?? undefined) as Prisma.InputJsonValue | undefined,
+            status: 'ready',
+            revision: 0,
+            stage_progress: [],
+            row_count: total,
+            table_count: tables.length,
+            parent_run_id: parent.id,
+            expires_at: new Date(Date.now() + IMPORT_LIMITS.unconfirmedStagingTtlHours * 3_600_000),
+          },
+          select: { id: true, public_id: true, number: true },
+        });
+        const parentTables = await tx.import_tables.findMany({
+          where: tenantWhere(store, { run_id: parent.id, id: { in: tables.map((t) => t.table_id) } }),
+          orderBy: { id: 'asc' },
+        });
+        const sourceMap = new Map<number, number>();
+        const tableMap = new Map<bigint, bigint>();
+        for (const table of parentTables) {
+          let sourceId = sourceMap.get(table.source_id);
+          if (sourceId === undefined) {
+            sourceId = await this.copySource(tx, parent, created.id, table.source_id);
+            sourceMap.set(table.source_id, sourceId);
+          }
+          const count = tables.find((t) => t.table_id === table.id)?._count._all ?? 0;
+          const copy = await tx.import_tables.create({
+            data: {
+              run_id: created.id,
+              store_id: parent.store_id,
+              organization_id: parent.organization_id,
+              source_id: sourceId,
+              table_key: table.table_key,
+              locator: table.locator,
+              target_key: table.target_key,
+              movement: table.movement,
+              source_system: table.source_system,
+              column_map: table.column_map as Prisma.InputJsonValue,
+              confidence: table.confidence,
+              is_manual: table.is_manual,
+              layout: table.layout,
+              layout_ops: (table.layout_ops ?? undefined) as Prisma.InputJsonValue | undefined,
+              atomicity: table.atomicity,
+              apply_order: table.apply_order,
+              status: 'ready',
+              row_count: count,
+            },
+            select: { id: true },
+          });
+          tableMap.set(BigInt(table.id), BigInt(copy.id));
+          await importScopedExecuteRaw(
+            tx,
+            importScopedSql`INSERT INTO "import_staging_rows"
+              ("run_id", "store_id", "organization_id", "table_id", "row_ref", "row_number", "group_key",
+               "data", "raw", "match_key", "action", "status", "existing_id", "errors", "edited",
+               "excluded", "row_version", "extraction_confidence", "created_at", "updated_at")
+              SELECT ${created.id}, s."store_id", s."organization_id", ${copy.id}, s."row_ref", s."row_number",
+                     s."group_key", s."data", s."raw", s."match_key", s."action", 'error', s."existing_id",
+                     s."errors", s."edited", false, 0, s."extraction_confidence", now(), now()
+              FROM "import_staging_rows" s
+              WHERE s."run_id" = ${parent.id} AND s."table_id" = ${table.id} AND ${tenantSql(store, 's')}
+                AND s."status" = 'error' AND s."excluded" = false`,
+          );
+        }
+        await this.copyDecisions(tx, parent, created.id, tableMap);
+        return { child: created, created: true };
+      },
+      IMPORT_LIMITS.tx.applyPage,
+    );
+    const { child } = result;
+    if (!result.created) return { public_id: child.public_id, number: child.number };
+
+    await this.audit.log({
+      userId: ctx.user_id,
+      storeId: parent.store_id,
+      organizationId: parent.organization_id,
+      action: IMPORT_RUN_CONTROL_AUDIT_ACTIONS.retryErrors,
+      resource: IMPORT_AUDIT_RESOURCE,
+      resourceId: child.id,
+      metadata: { public_id: child.public_id, parent_public_id: parent.public_id },
+    });
+    return { public_id: child.public_id, number: child.number };
+  }
+
+  // ─── Internals ──────────────────────────────────────────────────────────
+
+  /**
+   * The decisions the person already took on the parent (run-wide ones and
+   * those of the copied tables: movement, accounting date, approvals…) go
+   * with the child, so loading it applies the retried rows under the same
+   * choices instead of asking again or loading without them. Obsolete ones
+   * stay behind.
+   */
+  private async copyDecisions(
+    tx: ImportApplyDb,
+    parent: LoadRun,
+    childRunId: number,
+    tableMap: ReadonlyMap<bigint, bigint>,
+  ): Promise<void> {
+    const decisions = await tx.import_decisions.findMany({
+      where: tenantWhere(
+        { store_id: parent.store_id },
+        {
+          run_id: parent.id,
+          status: { not: 'obsolete' },
+          OR: [{ table_id: null }, { table_id: { in: [...tableMap.keys()] } }],
+        },
+      ),
+      orderBy: { id: 'asc' },
+    });
+    if (decisions.length === 0) return;
+    const json = (value: Prisma.JsonValue | null): Prisma.InputJsonValue | typeof Prisma.DbNull =>
+      value === null ? Prisma.DbNull : (value as Prisma.InputJsonValue);
+    await tx.import_decisions.createMany({
+      data: decisions.map((d) => ({
+        run_id: childRunId,
+        store_id: parent.store_id,
+        organization_id: parent.organization_id,
+        table_id: d.table_id === null ? null : (tableMap.get(BigInt(d.table_id)) ?? null),
+        kind: d.kind,
+        impact: d.impact,
+        options: d.options as Prisma.InputJsonValue,
+        suggested: json(d.suggested),
+        suggested_by: d.suggested_by,
+        chosen: json(d.chosen),
+        chosen_by: d.chosen_by,
+        chosen_at: d.chosen_at,
+        status: d.status,
+      })),
+    });
+  }
+
+  private async copySource(
+    tx: ImportApplyDb,
+    parent: LoadRun,
+    childRunId: number,
+    sourceId: number,
+  ): Promise<number> {
+    const source = await tx.import_sources.findFirstOrThrow({
+      where: tenantWhere({ store_id: parent.store_id }, { id: sourceId, run_id: parent.id }),
+    });
+    // Metadata only: the child never reads (nor deletes) the original (D5).
+    const copy = await tx.import_sources.create({
+      data: {
+        run_id: childRunId,
+        store_id: parent.store_id,
+        organization_id: parent.organization_id,
+        sha256: source.sha256,
+        content_fingerprint: source.content_fingerprint,
+        file_name: source.file_name,
+        size_bytes: source.size_bytes,
+        format_class: source.format_class,
+        mime: source.mime,
+        page_count: source.page_count,
+        lane: source.lane,
+        storage_status: 'deleted',
+        deleted_at: source.deleted_at ?? new Date(),
+      },
+      select: { id: true },
+    });
+    return copy.id;
+  }
+
+  private async load(storeId: number, publicId: string): Promise<LoadRun | null> {
+    const row = await this.tx.base().import_runs.findFirst({
+      where: tenantWhere({ store_id: storeId }, { public_id: publicId.toLowerCase() }),
+      select: {
+        id: true,
+        public_id: true,
+        store_id: true,
+        organization_id: true,
+        user_id: true,
+        status: true,
+        needs_input_reason: true,
+        origin: true,
+        apply_job_id: true,
+        completed_at: true,
+        undo_until: true,
+        error_detail: true,
+        context: true,
+      },
+    });
+    if (!row) return null;
+    return {
+      ...row,
+      status: row.status as ImportRunStatus,
+      needs_input_reason: isNeedsInputReason(row.needs_input_reason) ? row.needs_input_reason : null,
+      error_detail: record(row.error_detail),
+    };
+  }
+
+  /** Every lock of the run, by compare-and-delete (C5; foreign keys untouched). */
+  private async releaseLocks(run: LoadRun): Promise<void> {
+    const scope = record(run.context)?.scope;
+    await this.locks
+      .releaseAllForRun(run.public_id, {
+        store_ids: [run.store_id],
+        ...(scope === 'organization' ? { organization_id: run.organization_id } : {}),
+      })
+      .catch((error: unknown) =>
+        this.logger.warn(`[ImportRun] locks of ${run.public_id} not released: ${(error as Error)?.message ?? error}`),
+      );
+  }
+
+  /** A `queued` job waiting for its locks is removed; an active one finds the run moved. */
+  private async dropWaitingJob(jobId: string | null): Promise<void> {
+    if (!jobId) return;
+    try {
+      const job = await this.applyQueue.getJob(jobId);
+      if (!job) return;
+      const state = await job.getState();
+      if (state === 'waiting' || state === 'delayed' || state === 'prioritized') await job.remove();
+    } catch (error) {
+      this.logger.warn(`[ImportRun] queued load ${jobId} not removed: ${(error as Error)?.message ?? error}`);
+    }
+  }
+
+  private tenant(): { store_id: number; organization_id: number; user_id: number } {
+    const ctx = RequestContextService.getContext();
+    if (ctx?.store_id == null || ctx.organization_id == null) {
+      throw new VendixHttpException(ErrorCodes.STORE_CONTEXT_001);
+    }
+    if (ctx.user_id == null) throw new VendixHttpException(ErrorCodes.AUTH_CONTEXT_001);
+    return { store_id: ctx.store_id, organization_id: ctx.organization_id, user_id: ctx.user_id };
+  }
+}

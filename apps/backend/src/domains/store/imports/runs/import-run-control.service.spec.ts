@@ -1,0 +1,445 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
+import { bulkJobLockKey } from '../../bulk-uploads/bulk-upload-job.types';
+import { importCancelKey, importLockValue } from '../contracts/imports-contract';
+import { IMPORT_LIMITS, importUndoUntil } from '../contracts/import-decisions';
+import { ImportStagingRepository } from '../staging/import-staging.repository';
+import {
+  JOB,
+  RequestContextService,
+  continueRun,
+  count,
+  makeEnv,
+  runRow,
+  setupRun,
+  skus,
+  widgetHandler,
+  type Env,
+} from './import-run.pg-fixtures-spec';
+
+/**
+ * u2-07 · cancellation, continuations, closing a partial and «Reintentar
+ * filas con error» (odd/tasks/importador-universal.md §13.2, §13.3, §13.5;
+ * S6, S12, S18).
+ *
+ * Como dueño de una tienda, quiero descartar una importación en cualquier
+ * momento sin dejar datos a medias y, si ya había cargado una parte, seguir
+ * pudiendo deshacerla, para que cancelar nunca me quite el «Deshacer».
+ *
+ * Pasos en pantalla: «Descartar importación» en Revisar → desaparece sin
+ * tocar mis datos; durante «Cargando» → se detiene al terminar la página y
+ * queda «Interrumpida» con «Deshacer»; en una continuación en cola → vuelve
+ * a «Interrumpida» con «Deshacer» hasta la misma fecha.
+ *
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
+ */
+
+const asAuthor = <T>(store: HarnessStore, fn: () => Promise<T>) =>
+  RequestContextService.runIsolated(
+    {
+      is_super_admin: false,
+      is_owner: true,
+      store_id: store.store_id,
+      organization_id: store.organization_id,
+      user_id: store.user_id,
+      roles: ['owner'],
+      permissions: ['store:imports:use'],
+      request_id: 'req-u207',
+    },
+    fn,
+  );
+
+const FIRST_DONE = new Date(Date.UTC(2026, 11, 12, 10, 0, 0));
+const continuation = { completed_at: FIRST_DONE, undo_until: importUndoUntil(FIRST_DONE) };
+
+const legacyFree = async (env: Env, storeId: number) => {
+  expect(await env.legacy.acquire(storeId, 'products', 4321)).toEqual({ acquired: true });
+  await env.legacy.release(storeId, 'products', 4321);
+};
+
+async function stagingRows(h: TwoStoreHarness, runId: number): Promise<number> {
+  return count(h, 'import_staging_rows WHERE run_id = $1', runId);
+}
+
+describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
+  afterAll(() => closeTwoStoreHarness());
+
+  // ─── Cancel ─────────────────────────────────────────────────────────────
+
+  it('cancelar desde ready → cancelled (CAS), staging borrado, evento finished una vez', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('X', 2), { status: 'ready', apply_job_id: null });
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('moved');
+      expect((await runRow(h, run.id)).status).toBe('cancelled');
+      expect(await stagingRows(h, run.id)).toBe(0);
+      expect(env.finished).toEqual([expect.objectContaining({ run_id: run.id, status: 'cancelled', applied_rows: 0 })]);
+      // Idempotent: a second cancel changes nothing.
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('noop');
+      expect(env.finished).toHaveLength(1);
+      expect(env.notified).toHaveLength(0);
+    });
+  });
+
+  it('cancelar en cola (primera carga) → cancelled, suelta las llaves y quita el job en espera', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('Q', 2));
+      const keys = env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]);
+      await env.locks.acquireAll(run.public_id, keys);
+      const job = { getState: jest.fn(async () => 'delayed'), remove: jest.fn(async () => undefined) };
+      env.applyQueue.getJob.mockResolvedValue(job);
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('moved');
+      expect((await runRow(h, run.id)).status).toBe('cancelled');
+      expect(job.remove).toHaveBeenCalled();
+      // §13.3: the staging goes at once (nothing was ever applied).
+      expect(await count(h, 'import_staging_rows WHERE run_id = $1', run.id)).toBe(0);
+      for (const key of keys) expect(await env.redis.get(key)).toBeNull();
+    });
+  });
+
+  it('continuación: partial → queued → cancelar → partial con undo_until intacto y «Deshacer» disponible', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('P', 2), { status: 'partial', ...continuation });
+      await continueRun(h, run.id, JOB);
+      const keys = env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]);
+      await env.locks.acquireAll(run.public_id, keys);
+
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('stopped');
+      const row = await runRow(h, run.id);
+      expect(row.status).toBe('partial');
+      expect(new Date(row.completed_at).getTime()).toBe(FIRST_DONE.getTime());
+      expect(new Date(row.undo_until).getTime()).toBe(importUndoUntil(FIRST_DONE).getTime());
+      expect(new Date(row.undo_until).getTime()).toBeGreaterThan(Date.now());
+      for (const key of keys) expect(await env.redis.get(key)).toBeNull();
+      await legacyFree(env, h.a.store_id);
+      // A continuation is not a first end: no second finished event.
+      expect(env.finished).toHaveLength(0);
+    });
+  });
+
+  it('continuación: partial → queued → (120 intentos agotados) → partial con undo_until intacto', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run, job } = await setupRun(h, h.a, skus('E', 2), { status: 'partial', ...continuation });
+      await continueRun(h, run.id, JOB);
+      await env.legacy.acquire(h.a.store_id, 'products', 42);
+      const outcome = await env.runner.execute(
+        { ...job, kind: 'continue', queued_attempts: IMPORT_LIMITS.queuedMaxAttempts - 1 },
+        JOB,
+      );
+      expect(outcome).toBe('partial');
+      const row = await runRow(h, run.id);
+      expect(row.status).toBe('partial');
+      expect(new Date(row.undo_until).getTime()).toBe(importUndoUntil(FIRST_DONE).getTime());
+      expect(env.finished).toHaveLength(0);
+    });
+  });
+
+  it('en carga con pages_done = 0 en todas las tablas: cancelar → cancelled, suelta las llaves; una sola campana y un evento', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run, job } = await setupRun(h, h.a, skus('Z', 3), { status: 'applying', heartbeat_at: new Date() });
+      // The run is applying (job claimed): the API only leaves the request.
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('requested');
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBe('1');
+      const asked = await runRow(h, run.id);
+      expect(asked.status).toBe('applying');
+      // When the person asked stays on the run (audit, §13.3).
+      expect(asked.cancel_requested_at).not.toBeNull();
+
+      // The job that owns the run sees the key before its first page.
+      const keys = env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]);
+      await env.locks.acquireAll(run.public_id, keys);
+      expect(await env.runner.execute({ ...job, kind: 'chain' }, JOB)).toBe('cancelled');
+      const row = await runRow(h, run.id);
+      expect(row).toMatchObject({ status: 'cancelled', completed_at: null, undo_until: null });
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'Z-%'`)).toBe(0);
+      await legacyFree(env, h.a.store_id);
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+      expect(env.notified.filter((n) => n.type === 'import_completed')).toEqual([
+        expect.objectContaining({ user_ids: [h.a.user_id] }),
+      ]);
+      expect(env.finished).toEqual([expect.objectContaining({ status: 'cancelled', applied_rows: 0 })]);
+    });
+  });
+
+  it('la carga sale de applying justo cuando llega «Descartar»: no queda clave vieja que cancele el siguiente «Continuar»', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('V', 2), {
+        status: 'applying',
+        heartbeat_at: new Date(),
+        ...continuation,
+      });
+      // The load ends `partial` between the read of the request and its SET.
+      const set = env.redis.set.bind(env.redis);
+      jest.spyOn(env.redis, 'set').mockImplementationOnce(async (...args: any[]) => {
+        await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'partial' WHERE id = $1`, run.id);
+        return (set as any)(...args);
+      });
+
+      await expect(asAuthor(h.a, () => env.control.cancel(run.public_id))).rejects.toMatchObject({
+        errorCode: 'IMPORT_RUN_NOT_CANCELLABLE',
+      });
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+      expect((await runRow(h, run.id)).status).toBe('partial');
+    });
+  });
+
+  it('el reconciliador devolvió la carga a «ready» justo cuando llega «Descartar»: se cancela desde ready, sin clave', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run } = await setupRun(h, h.a, skus('W', 2), { status: 'applying', heartbeat_at: new Date() });
+      const set = env.redis.set.bind(env.redis);
+      jest.spyOn(env.redis, 'set').mockImplementationOnce(async (...args: any[]) => {
+        await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'ready' WHERE id = $1`, run.id);
+        return (set as any)(...args);
+      });
+
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('moved');
+      expect((await runRow(h, run.id)).status).toBe('cancelled');
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+    });
+  });
+
+  it('cancelar en carga para al final de la página: la página termina, el run queda partial y la clave se borra', async () => {
+    await withTwoStores(async (h) => {
+      let envRef: Env | null = null;
+      let publicId = '';
+      const env = await makeEnv(h, [
+        widgetHandler('products', {
+          onPage: async () => {
+            // «Descartar» arrives while page 1 is being written.
+            if (envRef) await asAuthor(h.a, () => (envRef as Env).control.cancel(publicId));
+          },
+        }),
+      ]);
+      envRef = env;
+      const { run, job } = await setupRun(h, h.a, skus('S', 250));
+      publicId = run.public_id;
+      // The job is mid-load: its first page runs with the run `applying`.
+      expect(await env.runner.execute(job, JOB)).toBe('partial');
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'S-%'`)).toBe(100);
+      const row = await runRow(h, run.id);
+      expect(row.status).toBe('partial');
+      expect(row.undo_until).not.toBeNull();
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+      expect(await env.redis.get(bulkJobLockKey(h.a.store_id, 'products'))).toBeNull();
+      // Bell of the author once; finished event once with the rows written.
+      const bells = env.notified.filter((n) => n.type === 'import_completed');
+      expect(bells).toHaveLength(1);
+      expect(bells[0]).toMatchObject({ user_ids: [h.a.user_id], store_id: h.a.store_id });
+      expect(bells[0].title).toMatch(/^Importación #\d+ terminada$/);
+      expect(env.finished).toEqual([expect.objectContaining({ status: 'partial', applied_rows: 100 })]);
+    });
+  });
+
+  it('needs_input(approval) con páginas aplicadas: cancelar → partial (nunca cancelled)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run, table } = await setupRun(h, h.a, skus('A', 2), {
+        status: 'needs_input',
+        needs_input_reason: 'approval',
+        apply_job_id: null,
+      });
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET apply_cursor = '{"pages_done": 1, "pages_seen": 1}'::jsonb WHERE id = $1`,
+        table,
+      );
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('stopped');
+      const row = await runRow(h, run.id);
+      expect(row.status).toBe('partial');
+      // First exit with something written: completed_at and undo_until fixed now.
+      expect(row.completed_at).not.toBeNull();
+      expect(env.finished).toEqual([expect.objectContaining({ status: 'partial' })]);
+    });
+  });
+
+  it('reserva de Vex: el evento la entrega una sola vez y la deja en NULL; también en failed', async () => {
+    await withTwoStores(async (h) => {
+      const env2 = await makeEnv(h, [widgetHandler('products', { failSku: 'BAD' })]);
+      // Every row fails: nothing applied → failed (apply_nothing_applied).
+      const { run, job } = await setupRun(h, h.a, [{ sku: 'BAD' }], {
+        vex_row_reservation: { key: 'vex:rows:conv-1', reserved: 300 },
+      });
+      expect(await env2.runner.execute(job, JOB)).toBe('failed');
+      const row = await runRow(h, run.id);
+      expect(row).toMatchObject({ status: 'failed', failure_code: 'apply_nothing_applied', completed_at: null, vex_row_reservation: null });
+      expect(env2.finished).toEqual([
+        { run_id: run.id, store_id: h.a.store_id, status: 'failed', applied_rows: 0, vex_row_reservation: { key: 'vex:rows:conv-1', reserved: 300 } },
+      ]);
+      expect(env2.notified.filter((n) => n.type === 'import_completed')).toHaveLength(1);
+    });
+  });
+
+  // ─── Analysis cancellation (another process) ────────────────────────────
+
+  it('cancelar con el job de análisis en otro proceso: el siguiente trozo escribe 0 filas y la clave se borra al confirmar', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const run = await h.createRun(h.a, { status: 'analyzing', completed_at: null, undo_until: null, applied_at: null });
+      const repo = new ImportStagingRepository(h.tx as any);
+      const tenant = { store_id: h.a.store_id, organization_id: h.a.organization_id };
+      const tableId = BigInt(run.table_id);
+      const chunk = (from: number) =>
+        Array.from({ length: 3 }, (_, i) => ({
+          row_ref: `r${from + i}`,
+          row_number: from + i,
+          group_key: null,
+          raw: [],
+          data: { sku: `W-${from + i}` },
+        }));
+      expect(await repo.insertChunk(tenant, run.id, tableId, chunk(1) as any, ['analyzing'])).toBe(3);
+
+      // The job is active in the worker: cancel answers at once.
+      env.analyzeQueue.getJob.mockResolvedValue({ getState: async () => 'active', remove: jest.fn() } as any);
+      const view = await asAuthor(h.a, () => env.runs.cancel(run.public_id));
+      expect(view.status).toBe('cancelled');
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBe('1');
+      expect((await runRow(h, run.id)).cancel_requested_at).not.toBeNull();
+
+      // Between two chunks: the conditioned INSERT writes nothing, nor a new table.
+      expect(await repo.insertChunk(tenant, run.id, tableId, chunk(4) as any, ['analyzing'])).toBe(0);
+      expect(await stagingRows(h, run.id)).toBe(3);
+
+      // The job confirms it stopped: staging gone, key deleted.
+      expect(await asAuthor(h.a, () => env.runs.confirmAnalysisStopped(run.id, run.public_id))).toBe(true);
+      expect(await stagingRows(h, run.id)).toBe(0);
+      expect(await env.redis.get(importCancelKey(run.public_id))).toBeNull();
+      expect(env.finished).toEqual([expect.objectContaining({ status: 'cancelled' })]);
+    });
+  });
+
+  // ─── Close a partial ────────────────────────────────────────────────────
+
+  it('partial → completed (auto_closed) solo pasado undo_until; user_closed en cualquier momento', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const run = await h.createRun(h.a, { status: 'partial' });
+      const store = { id: run.id, store_id: h.a.store_id };
+      expect(await env.control.closePartial(store, 'auto_closed', new Date())).toBe(false);
+      expect((await runRow(h, run.id)).status).toBe('partial');
+      const later = new Date(Date.now() + 8 * 24 * 3600 * 1000);
+      expect(await env.control.closePartial(store, 'auto_closed', later)).toBe(true);
+      expect(await runRow(h, run.id)).toMatchObject({ status: 'completed', close_reason: 'auto_closed' });
+      // Not a first end (completed_at was already set): no second event.
+      expect(env.finished).toHaveLength(0);
+
+      const other = await h.createRun(h.a, { status: 'partial' });
+      expect(await env.control.closePartial({ id: other.id, store_id: h.a.store_id }, 'user_closed')).toBe(true);
+      expect(await runRow(h, other.id)).toMatchObject({ status: 'completed', close_reason: 'user_closed' });
+    });
+  });
+
+  // ─── Retry rows with errors ─────────────────────────────────────────────
+
+  it('«Reintentar filas con error» crea un run hijo ready con solo esas filas; repetir responde el mismo hijo', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products', { failSku: 'Y-2' })]);
+      const { run, job } = await setupRun(h, h.a, skus('Y', 3));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(await count(h, `import_staging_rows WHERE run_id = $1 AND status = 'error'`, run.id)).toBe(1);
+
+      const child = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      const [row] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT id, status, parent_run_id, store_id, user_id, row_count FROM import_runs WHERE public_id = $1::uuid`,
+        child.public_id,
+      );
+      expect(row).toMatchObject({ status: 'ready', parent_run_id: run.id, store_id: h.a.store_id, user_id: h.a.user_id, row_count: 1 });
+      const rows = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT data, status, errors FROM import_staging_rows WHERE run_id = $1`,
+        row.id,
+      );
+      expect(rows).toHaveLength(1);
+      expect(rows[0].data).toMatchObject({ sku: 'Y-2' });
+      expect(rows[0].status).toBe('error');
+      expect(rows[0].errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'IMPORT_ROW_INVALID' })]));
+      expect(await count(h, `import_tables WHERE run_id = $1 AND target_key = 'products'`, row.id)).toBe(1);
+      // The parent is untouched.
+      expect(await count(h, 'import_staging_rows WHERE run_id = $1', run.id)).toBe(3);
+
+      const again = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      expect(again.public_id).toBe(child.public_id);
+
+      // The child loaded its rows: retrying the parent again never creates a
+      // second child with the same rows (no duplicates).
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_runs SET status = 'completed', completed_at = now() WHERE id = $1`,
+        row.id,
+      );
+      const afterLoad = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      expect(afterLoad.public_id).toBe(child.public_id);
+      expect(await count(h, 'import_runs WHERE parent_run_id = $1', run.id)).toBe(1);
+
+      // Fully undone, the rows can be retried in a new child.
+      await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'reverted' WHERE id = $1`, row.id);
+      const fresh = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      expect(fresh.public_id).not.toBe(child.public_id);
+      expect(await count(h, 'import_runs WHERE parent_run_id = $1', run.id)).toBe(2);
+      // Another store never sees the parent.
+      await expect(asAuthor(h.b, () => env.control.retryErrors(run.public_id))).rejects.toMatchObject({
+        errorCode: 'IMPORT_RUN_NOT_FOUND',
+      });
+    });
+  });
+
+  it('«Reintentar filas con error» lleva al hijo las decisiones ya tomadas (del run y de la tabla); las obsoletas no', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products', { failSku: 'W-2' })]);
+      const { run, job } = await setupRun(h, h.a, skus('W', 3));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const [table] = await h.tx.$queryRawUnsafe<any[]>(`SELECT id FROM import_tables WHERE run_id = $1`, run.id);
+      const decide = (tableId: bigint | null, kind: string, status: string) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_decisions (run_id, store_id, organization_id, table_id, kind, impact, options, chosen, chosen_by, chosen_at, status)
+           VALUES ($1, $2, $3, $4, $5, 'high', '[]'::jsonb, '{"value":"2026-12-01"}'::jsonb, 'user', now(), $6)`,
+          run.id,
+          h.a.store_id,
+          h.a.organization_id,
+          tableId,
+          kind,
+          status,
+        );
+      await decide(null, 'accounting_date', 'resolved');
+      await decide(table.id, 'movement', 'resolved');
+      await decide(table.id, 'old_choice', 'obsolete');
+
+      const child = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      const [childRun] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT id FROM import_runs WHERE public_id = $1::uuid`,
+        child.public_id,
+      );
+      const [childTable] = await h.tx.$queryRawUnsafe<any[]>(`SELECT id FROM import_tables WHERE run_id = $1`, childRun.id);
+      const copied = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT kind, table_id, store_id, status, chosen, chosen_by FROM import_decisions WHERE run_id = $1 ORDER BY id`,
+        childRun.id,
+      );
+      expect(copied).toEqual([
+        expect.objectContaining({ kind: 'accounting_date', table_id: null, store_id: h.a.store_id, status: 'resolved', chosen_by: 'user' }),
+        expect.objectContaining({ kind: 'movement', table_id: childTable.id, status: 'resolved', chosen: { value: '2026-12-01' } }),
+      ]);
+      // The parent keeps its own three.
+      expect(await count(h, 'import_decisions WHERE run_id = $1', run.id)).toBe(3);
+    });
+  });
+
+  it('sin filas con error, «Reintentar» responde 409', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run, job } = await setupRun(h, h.a, skus('N', 2));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      await expect(asAuthor(h.a, () => env.control.retryErrors(run.public_id))).rejects.toMatchObject({
+        errorCode: 'IMPORT_RUN_STATE_CONFLICT',
+      });
+      expect(importLockValue(run.public_id)).toBe(`import:${run.public_id}`);
+    });
+  });
+});
