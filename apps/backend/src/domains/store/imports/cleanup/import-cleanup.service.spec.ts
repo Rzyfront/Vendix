@@ -10,6 +10,9 @@ import {
 import { undoWindowCutoff } from '../contracts/import-decisions';
 import { RequestContextService } from '@common/context/request-context.service';
 import { buildWorld, TENANT_A, TENANT_B } from './testing/import-cleanup-world';
+import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants';
+import { ImportSourceDisposalService } from './import-source-disposal.service';
+import { IMPORT_RUN_FINISHED_EVENT } from '../runs/import-run-events';
 
 /**
  * Retención del importador universal (ODD importador-universal T0.6, S12).
@@ -635,6 +638,65 @@ describe('Borrado del original (D5, u2-06)', () => {
         }),
       }),
     );
+  });
+
+  it('un análisis fallido tras applying → ready (con apply_job_id puesto) no borra el adjunto del chat', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    // Se confirmó (apply_job_id), volvió a ready, se reanalizó y falló.
+    const a = w.run(TENANT_A, 'failed', { failure_code: 'analysis_infra', apply_job_id: 'import-apply:x:confirm' });
+    const sa = w.source(a, { origin_ref: `vex_attachment:${att.id}` });
+
+    await w.disposal.onRunFinished(finished(a, 'failed'));
+    await w.cleanup.sweep(NOW);
+
+    expect(w.sourceRow(sa.id)).toMatchObject({
+      storage_status: 'deleted',
+      delete_reason: 'analysis_failed',
+      chat_attachment_kept: null,
+    });
+    expect(w.attachmentRow(att.id)).toBeDefined();
+    expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
+  });
+
+  it('una fuente que la F0 ya borró (deleted_at puesto) no se vuelve a tomar ni a auditar', async () => {
+    const w = buildWorld(NOW);
+    const f0DeletedAt = at('2026-12-01T00:00:00.000Z');
+    const a = w.run(TENANT_A, 'completed', { created_at: at('2026-11-20T00:00:00.000Z') });
+    const sa = w.source(
+      a,
+      { storage_status: 'pending_upload', deleted_at: f0DeletedAt, created_at: at('2026-11-20T00:00:00.000Z') },
+      { putObjects: false },
+    );
+
+    await w.cleanup.sweep(NOW);
+    await w.disposal.onRunFinished(finished(a, 'completed'));
+
+    expect(w.sourceRow(sa.id)).toMatchObject({ storage_status: 'pending_upload', deleted_at: f0DeletedAt });
+    expect(w.audit.log).not.toHaveBeenCalled();
+  });
+
+  it('un delete_pending de un job vivo se respeta 10 min; pasado ese margen el barrido lo retoma', async () => {
+    const w = buildWorld(NOW);
+    const a = w.run(TENANT_A, 'completed');
+    const sa = w.source(a, { storage_status: 'delete_pending', updated_at: at('2026-12-07T11:55:00.000Z') });
+
+    await w.cleanup.sweep(NOW);
+    expect(w.sourceRow(sa.id).storage_status).toBe('delete_pending');
+    expect(w.s3.keys(w.prefixOf(a))).toHaveLength(5);
+
+    const later = at('2026-12-07T12:06:00.000Z');
+    await w.cleanup.sweep(later);
+    expect(w.sourceRow(sa.id).storage_status).toBe('deleted');
+    expect(w.s3.keys(w.prefixOf(a))).toEqual([]);
+  });
+
+  it('el post-proceso escucha import.run.finished', () => {
+    const listeners = Reflect.getMetadata(
+      EVENT_LISTENER_METADATA,
+      ImportSourceDisposalService.prototype.onRunFinished,
+    ) as { event: string }[];
+    expect(listeners.map((l) => l.event)).toEqual([IMPORT_RUN_FINISHED_EVENT]);
   });
 
   it('el análisis fallido borra la copia y no toca el adjunto del chat', async () => {

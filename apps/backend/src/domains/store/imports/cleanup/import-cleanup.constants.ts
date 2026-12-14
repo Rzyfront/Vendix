@@ -122,7 +122,7 @@ export type ImportChatAttachmentFate = 'deleted' | 'linked' | 'missing';
  * its original goes and, if it came from Vex, the chat attachment too
  * (SP22). `reverting`/`reverted`/`partially_reverted` only come after one of
  * them, so they count as «salió de applying». `failed` counts only for a
- * load failure (`failure_code = 'apply_nothing_applied'` or a load job).
+ * load failure (`failure_code = 'apply_nothing_applied'`).
  */
 export const IMPORT_SOURCE_LOAD_EXIT_STATUSES: readonly ImportRunStatus[] = [
   'completed',

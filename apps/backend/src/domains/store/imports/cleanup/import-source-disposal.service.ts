@@ -58,7 +58,6 @@ interface DisposalRun {
   user_id: number;
   status: string;
   failure_code: string | null;
-  apply_job_id: string | null;
   split_group_id: string | null;
 }
 
@@ -71,7 +70,6 @@ const RUN_SELECT = {
   user_id: true,
   status: true,
   failure_code: true,
-  apply_job_id: true,
   split_group_id: true,
 } as const;
 
@@ -138,14 +136,15 @@ export interface ImportSourceDisposalSummary {
 export function importSourceDisposalReason(run: {
   status: string;
   failure_code: string | null;
-  apply_job_id: string | null;
 }): ImportSourceDeleteReason | null {
   const status = run.status as ImportRunStatus;
   if (IMPORT_SOURCE_LOAD_EXIT_STATUSES.includes(status)) return 'load_finished';
   if (status === 'failed') {
-    return run.failure_code === IMPORT_LOAD_FAILURE_CODE || run.apply_job_id
-      ? 'load_finished'
-      : 'analysis_failed';
+    // Only the failure code tells a load failure: `apply_job_id` survives a
+    // `queued/applying → ready` and a later analysis may still fail. Every
+    // entry to `failed` carries a code (§13.2); a legacy run without one is
+    // treated as an analysis failure, which keeps the chat attachment.
+    return run.failure_code === IMPORT_LOAD_FAILURE_CODE ? 'load_finished' : 'analysis_failed';
   }
   if (IMPORT_SOURCE_DRAFT_END_STATUSES.includes(status)) {
     return status === 'cancelled' ? 'cancelled' : 'expired';
@@ -168,10 +167,7 @@ const DISPOSABLE_RUN_FILTER = {
 const LOAD_EXIT_RUN_FILTER = {
   OR: [
     { status: { in: [...IMPORT_SOURCE_LOAD_EXIT_STATUSES] } },
-    {
-      status: 'failed',
-      OR: [{ failure_code: IMPORT_LOAD_FAILURE_CODE }, { apply_job_id: { not: null } }],
-    },
+    { status: 'failed', failure_code: IMPORT_LOAD_FAILURE_CODE },
   ],
 };
 
@@ -218,6 +214,8 @@ export class ImportSourceDisposalService {
   private readonly logger = new Logger(ImportSourceDisposalService.name);
   /** Last source id read by the sweep, so waiting groups never starve the rest. */
   private sourceCursor = 0;
+  /** Same for the chat keys whose S3 delete keeps failing. */
+  private chatKeysCursor = 0;
 
   constructor(
     private readonly prisma: StorePrismaService,
@@ -304,6 +302,7 @@ export class ImportSourceDisposalService {
     const rows = (await db.import_sources.findMany({
       where: {
         id: { gt: this.sourceCursor },
+        deleted_at: null,
         AND: [
           this.retryReadyFilter(now),
           { OR: [{ created_at: { lte: cutoff } }, { run: DISPOSABLE_RUN_FILTER }] },
@@ -313,18 +312,23 @@ export class ImportSourceDisposalService {
       orderBy: { id: 'asc' },
       take: IMPORT_CLEANUP_SOURCE_BATCH,
     })) as { id: number; run_id: number; store_id: number; created_at: Date }[];
-    this.sourceCursor =
-      rows.length < IMPORT_CLEANUP_SOURCE_BATCH ? 0 : rows[rows.length - 1].id;
-
     const due = new Map<string, { run_id: number; store_id: number; maxAge: boolean }>();
+    let lastId: number | null = null;
     for (const r of rows) {
       const key = `${r.store_id}:${r.run_id}`;
+      if (!due.has(key) && due.size >= IMPORT_SOURCE_DISPOSAL_RUN_BATCH) break;
       const entry = due.get(key) ?? { run_id: r.run_id, store_id: r.store_id, maxAge: false };
       if (r.created_at.getTime() <= cutoff.getTime()) entry.maxAge = true;
       due.set(key, entry);
+      lastId = r.id;
     }
+    // The next sweep starts after the last source of a run handled here; at
+    // the end of the table it wraps (waiting groups never starve the rest).
+    const stoppedEarly = lastId !== null && lastId !== rows[rows.length - 1]?.id;
+    this.sourceCursor =
+      stoppedEarly || rows.length >= IMPORT_CLEANUP_SOURCE_BATCH ? (lastId ?? 0) : 0;
 
-    for (const entry of [...due.values()].slice(0, IMPORT_SOURCE_DISPOSAL_RUN_BATCH)) {
+    for (const entry of due.values()) {
       try {
         const result = await this.dispose(entry.run_id, entry.store_id, now, {
           maxAge: entry.maxAge,
@@ -355,6 +359,8 @@ export class ImportSourceDisposalService {
           run_id: run.id,
           store_id: run.store_id,
           storage_status: { in: ['pending_upload', 'stored', 'delete_failed'] },
+          // A source F0 already deleted keeps `deleted_at` (and its real time).
+          deleted_at: null,
         },
         data: { storage_status: 'delete_pending' },
       });
@@ -390,6 +396,7 @@ export class ImportSourceDisposalService {
           store_id: run.store_id,
           run_id: { in: members.map((m) => m.id) },
           storage_status: { in: ['pending_upload', 'stored', 'delete_failed'] },
+          deleted_at: null,
         },
         data: { storage_status: 'delete_pending' },
       });
@@ -428,16 +435,23 @@ export class ImportSourceDisposalService {
       }
     }
 
+    let complete = true;
     try {
       for (const prefix of prefixes) {
         const result = await purgeS3Versions(this.s3, prefix);
-        if (!result.complete) {
-          throw new Error(`prefix ${prefix} still has versions after one pass`);
-        }
+        complete = complete && result.complete;
       }
     } catch (error) {
       const failed = await this.recordFailure(members, sources, error);
       return { outcome: 'failed', deleted: 0, failed };
+    }
+    if (!complete) {
+      // A huge prefix: what was listed is gone; the sources stay
+      // `delete_pending` and the sweep continues after the grace. Not a failure.
+      this.logger.log(
+        `Import files of runs ${members.map((m) => m.id).join(',')} (store ${members[0].store_id}) continue next sweep`,
+      );
+      return { outcome: 'waiting', deleted: 0, failed: 0 };
     }
 
     let deleted = 0;
@@ -489,7 +503,7 @@ export class ImportSourceDisposalService {
       select: { id: true, delete_attempts: true },
     })) as { id: number; delete_attempts: number }[];
     for (const s of after) {
-      if (s.delete_attempts === IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS) {
+      if (s.delete_attempts > 0 && s.delete_attempts % IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS === 0) {
         this.raiseAlert(members[0], s.id, s.delete_attempts, message, 'original');
       }
     }
@@ -616,7 +630,7 @@ export class ImportSourceDisposalService {
     if (!this.attachments) return 0;
     const db = this.prisma.withoutScope();
     const rows = (await db.import_sources.findMany({
-      where: { chat_attachment_s3_keys: { not: Prisma.AnyNull } },
+      where: { id: { gt: this.chatKeysCursor }, chat_attachment_s3_keys: { not: Prisma.AnyNull } },
       select: {
         id: true,
         run_id: true,
@@ -635,6 +649,8 @@ export class ImportSourceDisposalService {
       delete_attempts: number;
       chat_attachment_s3_keys: unknown;
     }[];
+    this.chatKeysCursor =
+      rows.length < IMPORT_SOURCE_DISPOSAL_RUN_BATCH ? 0 : rows[rows.length - 1].id;
     let purged = 0;
     for (const row of rows) {
       const keys = Array.isArray(row.chat_attachment_s3_keys)
@@ -654,7 +670,7 @@ export class ImportSourceDisposalService {
           data: { delete_attempts: { increment: 1 } },
         });
         this.logger.warn(`Chat attachment objects of source ${row.id} not deleted: ${message}`);
-        if (row.delete_attempts + 1 === IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS) {
+        if ((row.delete_attempts + 1) % IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS === 0) {
           const run = (await db.import_runs.findFirst({
             where: { id: row.run_id, store_id: row.store_id },
             select: RUN_SELECT,

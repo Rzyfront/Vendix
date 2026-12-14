@@ -625,6 +625,13 @@ export class VexiAttachmentsService {
         select: { id: true },
       });
       if (!run) return { deletion: notFoundDeletion() };
+      // Only for an import that really came from this attachment: without
+      // its source row the keys would have nowhere to wait for a retry.
+      const source = await tx.import_sources.findFirst({
+        where: { ...tenant, run_id: run.id, origin_ref: originRef },
+        select: { id: true },
+      });
+      if (!source) return { deletion: notFoundDeletion() };
       const linkSelect = {
         s3_key: true,
         derived_text_key: true,

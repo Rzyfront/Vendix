@@ -162,6 +162,16 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
     expect(w.s3.keys(attB.s3_key)).toEqual([attB.s3_key]);
   });
 
+  it('un run de la misma tienda que no nació de ese adjunto no lo borra', async () => {
+    const { w, att, input } = setup();
+    const other = w.run(TENANT_A, 'completed');
+
+    await expect(
+      w.attachments.deleteImportedAttachment({ ...input, runPublicId: other.public_id }),
+    ).resolves.toMatchObject({ outcome: 'not_found' });
+    expect(w.attachmentRow(att.id)).toBeDefined();
+  });
+
   it('no lee el contexto de petición: con el contexto estático de B colgado borra el de A y B queda intacta', async () => {
     const { w, att, input } = setup();
     const attB = w.attachment(TENANT_B);
