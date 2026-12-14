@@ -232,6 +232,10 @@ export class AiConsentService {
       (last, w) => (w.resets_at && (!last.resets_at || w.resets_at > last.resets_at) ? w : last),
       empty[0] ?? tightest,
     );
+    // A plan without AI (cap 0) never «comes back»: no renewal to wait for
+    // (§8.3: `exhausted` with a date is only for a cap > 0; the view tells a
+    // plan without AI by `ai_plan_enabled = false`).
+    if (!(blocking.tokens_cap > 0)) return { state: 'exhausted', available: 0, resets_at: null, blocking_cap: 0 };
     return { state: 'exhausted', available: 0, resets_at: blocking.resets_at, blocking_cap: blocking.tokens_cap };
   }
 
@@ -285,7 +289,13 @@ export class AiConsentService {
         deferred_note: waiting ? deferredKindsNote() : null,
         available_state: balance.state,
         available: balance.available,
-        percent_of_available: AiConsentService.percentOfAvailable(estimate.tokens_with_margin, balance),
+        // Once accepted, the share is the one of what was accepted (§8.3).
+        percent_of_available: AiConsentService.percentOfAvailable(
+          registered && !waiting && typeof stored.accepted_estimate?.tokens_with_margin === 'number'
+            ? stored.accepted_estimate.tokens_with_margin
+            : estimate.tokens_with_margin,
+          balance,
+        ),
         ...(balance.state === 'exhausted' && balance.resets_at ? { resets_at: balance.resets_at } : {}),
         read_range_pages: fitsPages,
       };
@@ -358,6 +368,13 @@ export class AiConsentService {
     this.assertLimits(selection, sources);
 
     const balance = await this.balance(run.store_id);
+    if (balance.state === 'exhausted' && balance.blocking_cap === 0) {
+      // The plan lost its AI while the card waited: same answer as `ai_unavailable`.
+      throw new VendixHttpException(
+        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+        'Tu plan no incluye saldo de IA: sigue sin IA o escríbelo a mano.',
+      );
+    }
     if (balance.state === 'exhausted') {
       throw new VendixHttpException(ErrorCodes.IMPORT_AI_QUOTA_STILL_PAUSED, undefined, {
         resets_at: balance.resets_at,
@@ -386,20 +403,26 @@ export class AiConsentService {
 
     const snapshot = sources.map((s) => ({ id: s.id, pages_pending: s.pages_pending, ai_batches: s.ai_batches }));
     const bumped = await this.access.edit(run, body.revision, async (next) => {
+      // The run moves FIRST: if the process dies before the sources are
+      // written, the acceptance (with its ranges) is already the only thing
+      // the AI lane reads (it filters `pages_pending` by `ai_consent.ranges`),
+      // so no page outside it is read, and the reconciler (u2-07) recovers a
+      // run left `analyzing` without a job. The opposite order could leave
+      // the card waiting with pages already moved to `excluded`.
+      const moved = await this.prisma.import_runs.updateMany({
+        where: { id: run.id, revision: next.revision, status: 'needs_input', needs_input_reason: 'ai_consent' },
+        data: {
+          status: 'analyzing',
+          needs_input_reason: null,
+          ai_consent: consent as unknown as Prisma.InputJsonValue,
+        },
+      });
+      if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       try {
         await this.excludeNotAccepted(run, sources, pendingOf, selection, next.revision, consent);
-        const moved = await this.prisma.import_runs.updateMany({
-          where: { id: run.id, revision: next.revision, status: 'needs_input', needs_input_reason: 'ai_consent' },
-          data: {
-            status: 'analyzing',
-            needs_input_reason: null,
-            ai_consent: consent as unknown as Prisma.InputJsonValue,
-          },
-        });
-        if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
       } catch (error) {
-        // The run did not move: its sources go back as they were.
-        await this.restoreSources(run, snapshot);
+        // Back to the card as it was (run and sources).
+        await this.rollback(run, next.revision, run.ai_consent ?? null, snapshot);
         throw error;
       }
       return next;

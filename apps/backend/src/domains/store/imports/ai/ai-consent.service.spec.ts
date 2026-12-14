@@ -439,6 +439,63 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
     });
   });
 
+  describe('escrituras de la aceptación y planes sin IA', () => {
+    it('falla al escribir las fuentes tras mover el run → el run vuelve a la tarjeta, fuentes intactas y nada se encola', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const pdf = seedPdf(w, run, Array(40).fill('image'));
+      const estimate = await enterConsent(w, run);
+      const write = jest.spyOn(w.prisma.import_sources, 'updateMany').mockRejectedValueOnce(new Error('db down'));
+
+      await expect(
+        asUser(AUTHOR, () =>
+          w.consent.read(run.public_id, { mode: 'range', ranges: [{ source_id: pdf.id, from: 1, to: 10 }], revision: 3 }),
+        ),
+      ).rejects.toThrow('db down');
+      write.mockRestore();
+      const after = fresh(w, run);
+      expect(after.status).toBe('needs_input');
+      expect(after.needs_input_reason).toBe('ai_consent');
+      expect(after.ai_consent).toEqual({ estimate });
+      expect(source(w, pdf).pages_pending).toEqual(range(1, 40));
+      expect(w.queue.add).not.toHaveBeenCalled();
+    });
+
+    it('el plan pierde la IA (tope 0) con la tarjeta abierta → sin fecha de renovación, solo seguir sin IA o a mano, y ai-read all → 409', async () => {
+      const w = build({ windows: windows({ cap: 0, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }), topup: 1_000_000 });
+      const run = seedRun(w);
+      seedPdf(w, run, Array(10).fill('image'));
+      await enterConsent(w, run);
+
+      const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(view.ai_plan_enabled).toBe(false);
+      expect(view.ai_consent).toMatchObject({ available: 0, percent_of_available: null });
+      expect(view.ai_consent).not.toHaveProperty('resets_at');
+      expect(view.available_actions).toEqual(['skip_ai', 'manual_entry']);
+      const body = await expectError(
+        asUser(AUTHOR, () => w.consent.read(run.public_id, { mode: 'all', revision: 3 })),
+        'IMPORT_RUN_STATE_CONFLICT',
+      );
+      expect(body.message).toContain('no incluye saldo de IA');
+      expect(fresh(w, run).status).toBe('needs_input');
+      expect(w.queue.add).not.toHaveBeenCalled();
+    });
+
+    it('ya aceptado, percent_of_available es el de lo aceptado (rango 1–10 de 40), no el del total', async () => {
+      const w = build({ windows: windows({ free: 4_000_000 }) });
+      const run = seedRun(w);
+      const pdf = seedPdf(w, run, Array(40).fill('image'));
+      await enterConsent(w, run);
+      await asUser(AUTHOR, () =>
+        w.consent.read(run.public_id, { mode: 'range', ranges: [{ source_id: pdf.id, from: 1, to: 10 }], revision: 3 }),
+      );
+      const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(view.ai_consent?.available).toBe(4_000_000);
+      expect(view.ai_consent?.percent_of_available).toBe(Math.ceil((withAiMargin(10 * PAGE) / 4_000_000) * 100));
+      expect(view.available_actions).not.toContain('read_all');
+    });
+  });
+
   describe('rangos inválidos → 422 IMPORT_AI_RANGE_INVALID', () => {
     it('fuente inexistente → details con su source_id y unknown_source; nada cambia', async () => {
       const w = build();
