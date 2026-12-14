@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../../common/errors';
-import { CustomerCrmService } from './customer-crm.service';
+import { CustomerCrmService, businessDay } from './customer-crm.service';
 
 const STORE = 10;
 const OWNER = 1;
@@ -10,7 +10,7 @@ const STAFF = 3;
 const CUSTOMER = 4;
 const DAY = 86_400_000;
 
-function as(user: 'owner' | 'seller') {
+function as(user: 'owner' | 'seller', overrides: Record<string, unknown> = {}) {
   jest.spyOn(RequestContextService, 'getContext').mockReturnValue({
     store_id: STORE,
     user_id: user === 'owner' ? OWNER : SELLER,
@@ -18,8 +18,14 @@ function as(user: 'owner' | 'seller') {
     is_owner: false,
     permissions:
       user === 'owner'
-        ? ['store:customers:read', 'store:customers:update', 'store:crm_inbox:assign']
+        ? [
+            'store:customers:read',
+            'store:customers:update',
+            'store:crm_inbox:assign',
+            'store:accounts_receivable:read',
+          ]
         : ['store:customers:read', 'store:customers:update'],
+    ...overrides,
   });
 }
 
@@ -40,7 +46,15 @@ function membershipRow(overrides: Record<string, unknown> = {}) {
   };
 }
 
-function setup(options: { member?: boolean; staff?: boolean } = {}) {
+function setup(
+  options: {
+    member?: boolean;
+    staff?: boolean;
+    balance?: string | null;
+    booking?: unknown;
+    timezone?: string | null;
+  } = {},
+) {
   const now = Date.now();
   const prisma = {
     store_users: {
@@ -85,6 +99,25 @@ function setup(options: { member?: boolean; staff?: boolean } = {}) {
       })),
     },
     crm_pipeline_stages: { findFirst: jest.fn(async () => ({ id: 7 })) },
+    // QUI-1219: header indicators.
+    accounts_receivable: {
+      aggregate: jest.fn(async () => ({
+        _sum: {
+          balance:
+            options.balance === null
+              ? null
+              : new Prisma.Decimal(options.balance ?? '0'),
+        },
+      })),
+    },
+    bookings: { findFirst: jest.fn(async () => options.booking ?? null) },
+    // H12: the store timezone (column first, then settings JSON).
+    store_settings: {
+      findFirst: jest.fn(async () => ({
+        settings: {},
+        stores: { timezone: options.timezone ?? null },
+      })),
+    },
     crm_notes: {
       create: jest.fn(async ({ data }: any) => ({ id: 1, ...data })),
       findFirst: jest.fn(async () => null),
@@ -395,6 +428,7 @@ describe('CustomerCrmService', () => {
           customer_id: CUSTOMER,
           body: 'Llamar el lunes',
           is_pinned: false,
+          kind: 'note',
           created_by_user_id: SELLER,
         },
       }),
@@ -432,7 +466,122 @@ describe('CustomerCrmService', () => {
         can_see_all: false,
         can_see_all_tasks: false,
       },
+      can_read_invoices: false,
+    });
+  });
+
+  it('r5 H3: invoices reach the timeline only with invoicing:read', async () => {
+    as('seller', {
+      permissions: ['store:customers:read', 'invoicing:read'],
+    });
+    const { service, history } = setup();
+    await service.timeline(CUSTOMER, { types: ['invoice'] });
+    expect(history.getCrmTimeline).toHaveBeenCalledWith(
+      CUSTOMER,
+      expect.objectContaining({ can_read_invoices: true }),
+    );
+  });
+
+  describe('QUI-1219 · indicadores del encabezado y actividades', () => {
+    it('suma el saldo pendiente de la cartera abierta y trae la próxima reserva', async () => {
+      as('owner');
+      const { service, prisma } = setup({
+        balance: '150000.50',
+        booking: {
+          id: 41,
+          booking_number: 'RES-41',
+          date: new Date('2027-01-10T00:00:00Z'),
+          start_time: '15:00',
+          status: 'confirmed',
+          product: { name: 'Corte' },
+        },
+      });
+      const profile = await service.getProfile(CUSTOMER);
+
+      expect(profile.pending_balance).toBe('150000.5');
+      expect(profile.next_booking).toEqual({
+        id: 41,
+        booking_number: 'RES-41',
+        date: '2027-01-10',
+        start_time: '15:00',
+        status: 'confirmed',
+        product_name: 'Corte',
+      });
+      expect(prisma.accounts_receivable.aggregate).toHaveBeenCalledWith({
+        where: { customer_id: CUSTOMER, status: { in: ['open', 'partial', 'overdue'] } },
+        _sum: { balance: true },
+      });
+      const bookingQuery = (prisma.bookings.findFirst as jest.Mock).mock.calls[0][0];
+      expect(bookingQuery.where).toMatchObject({
+        customer_id: CUSTOMER,
+        status: { in: ['pending', 'confirmed'] },
+      });
+      expect(bookingQuery.orderBy).toEqual([{ date: 'asc' }, { start_time: 'asc' }]);
+    });
+
+    it('sin cartera ni reservas: saldo 0 y sin próxima reserva', async () => {
+      as('owner');
+      const { service } = setup({ balance: null });
+      const profile = await service.getProfile(CUSTOMER);
+      expect(profile.pending_balance).toBe('0');
+      expect(profile.next_booking).toBeNull();
+    });
+
+    it('H8: sin store:accounts_receivable:read el saldo es null y no se consulta la cartera', async () => {
+      as('seller');
+      const { service, prisma } = setup({ balance: '150000' });
+      const profile = await service.getProfile(CUSTOMER);
+      expect(profile.pending_balance).toBeNull();
+      expect(prisma.accounts_receivable.aggregate).not.toHaveBeenCalled();
+    });
+
+    it('H8: el super admin y el dueño leen el saldo aunque no listen el permiso', async () => {
+      for (const flag of ['is_super_admin', 'is_owner']) {
+        as('seller', { [flag]: true });
+        const { service } = setup({ balance: '150000' });
+        const profile = await service.getProfile(CUSTOMER);
+        expect(profile.pending_balance).toBe('150000');
+        jest.restoreAllMocks();
+      }
+    });
+
+    it('H12: la próxima reserva usa la zona horaria de la tienda y cae a Bogotá', async () => {
+      // 2027-01-10T03:00Z is Jan 9 in Bogota (UTC-5) but Jan 10 in Madrid.
+      jest.useFakeTimers().setSystemTime(new Date('2027-01-10T03:00:00Z'));
+      try {
+        as('owner');
+        const madrid = setup({ timezone: 'Europe/Madrid' });
+        await madrid.service.getProfile(CUSTOMER);
+        expect(
+          (madrid.prisma.bookings.findFirst as jest.Mock).mock.calls[0][0].where.date.gte.toISOString(),
+        ).toBe('2027-01-10T00:00:00.000Z');
+
+        const fallback = setup({ timezone: null });
+        await fallback.service.getProfile(CUSTOMER);
+        expect(
+          (fallback.prisma.bookings.findFirst as jest.Mock).mock.calls[0][0].where.date.gte.toISOString(),
+        ).toBe('2027-01-09T00:00:00.000Z');
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('la próxima reserva cuenta desde el día de la tienda (Bogotá), no el UTC', () => {
+      // 20:00 en Bogotá del 9 de enero = 01:00 UTC del 10.
+      expect(businessDay(new Date('2027-01-10T01:00:00Z')).toISOString()).toBe(
+        '2027-01-09T00:00:00.000Z',
+      );
+    });
+
+    it('registrar una llamada guarda la nota con su tipo', async () => {
+      as('seller');
+      const { service, prisma } = setup();
+      await service.createNote(CUSTOMER, { body: 'Confirmó la entrega', kind: 'call' });
+      expect(prisma.crm_notes.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ body: 'Confirmó la entrega', kind: 'call' }),
+        }),
+      );
     });
   });
 });
-

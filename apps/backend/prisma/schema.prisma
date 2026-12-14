@@ -18196,6 +18196,8 @@ model crm_notes {
   customer_id        Int
   body               String   @db.Text
   is_pinned          Boolean  @default(false)
+  /// QUI-1219: 'note' | 'call' | 'meeting' | 'visit' | 'other' (a logged activity is a typed note).
+  kind               String   @default("note") @db.VarChar(20)
   created_by_user_id Int?
   created_at         DateTime @default(now()) @db.Timestamp(6)
   updated_at         DateTime @default(now()) @updatedAt @db.Timestamp(6)

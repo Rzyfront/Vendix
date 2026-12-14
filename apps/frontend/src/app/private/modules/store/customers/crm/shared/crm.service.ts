@@ -7,6 +7,7 @@ import {
   CrmBoard,
   CrmBoardQuery,
   CrmNote,
+  CrmNoteKind,
   CrmOpenOpportunity,
   CrmOpportunity,
   CrmPerson,
@@ -25,7 +26,7 @@ import {
   CrmTasksQuery,
   CrmTasksToday,
   CrmTimelinePage,
-  CrmTimelineType,
+  CrmTimelineFilter,
   CustomerCrmMemberships,
   CrmConsentEvent,
   CustomerCrmProfile,
@@ -89,7 +90,7 @@ export class CrmService {
 
   timeline(
     customerId: number,
-    query: { types?: CrmTimelineType[]; before?: string | null; limit?: number },
+    query: { types?: CrmTimelineFilter[]; before?: string | null; limit?: number },
   ): Observable<CrmTimelinePage> {
     const params = toParams({
       types: query.types?.length ? query.types.join(',') : undefined,
@@ -189,7 +190,7 @@ export class CrmService {
 
   createNote(
     customerId: number,
-    body: { body: string; is_pinned?: boolean },
+    body: { body: string; is_pinned?: boolean; kind?: CrmNoteKind },
   ): Observable<CrmNote> {
     return this.http
       .post<ApiResponse<CrmNote>>(`${this.base}/${customerId}/crm/notes`, body)
@@ -206,6 +207,34 @@ export class CrmService {
         `${this.base}/${customerId}/crm/notes/${noteId}`,
         body,
       )
+      .pipe(map((r) => r.data));
+  }
+
+  /**
+   * QUI-1219 · Opens (or reuses) the customer's WhatsApp conversation, by the
+   * phone on file, so the profile can write with the inbox composer.
+   */
+  openConversation(
+    customerId: number,
+    channel: 'whatsapp' = 'whatsapp',
+  ): Observable<{ id: number }> {
+    return this.http
+      .post<ApiResponse<{ id: number }>>(`${this.base}/${customerId}/crm/conversations`, {
+        channel,
+      })
+      .pipe(map((r) => r.data));
+  }
+
+  /**
+   * QUI-1219 · Sends a library email template to the customer's email; the
+   * send lands in «Correos enviados», the inbox and the timeline.
+   */
+  sendTemplateEmail(
+    customerId: number,
+    body: { email_template_id: number },
+  ): Observable<{ sent_to: string }> {
+    return this.http
+      .post<ApiResponse<{ sent_to: string }>>(`${this.base}/${customerId}/crm/email`, body)
       .pipe(map((r) => r.data));
   }
 

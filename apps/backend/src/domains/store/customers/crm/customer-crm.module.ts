@@ -19,6 +19,7 @@ import { CustomerDataSheetController } from './data-sheet/customer-data-sheet.co
 import { CustomerDataSheetService } from './data-sheet/customer-data-sheet.service';
 import { CustomerCrmController } from './profile/customer-crm.controller';
 import { CustomerCrmService } from './profile/customer-crm.service';
+import { CustomerCrmOutreachService } from './profile/customer-crm-outreach.service';
 import { CrmTagsController } from './tags/crm-tags.controller';
 import { CrmTagsService } from './tags/crm-tags.service';
 import { CrmTasksController } from './tasks/crm-tasks.controller';
@@ -107,6 +108,7 @@ function loadAIChatModule(): typeof AIChatModule {
   ],
   providers: [
     CustomerCrmService,
+    CustomerCrmOutreachService,
     CrmTagsService,
     CrmTasksService,
     // Recordatorios de tareas (por vencer, vencida, escalamiento, resumen):

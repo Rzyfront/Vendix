@@ -10,6 +10,11 @@ import {
   viewChildren,
   afterNextRender,
 } from '@angular/core';
+import {
+  applyCustomerParam,
+  CLEAR_CUSTOMER_PARAM_EXTRAS,
+  readCustomerParam,
+} from './utils/pos-customer-param.util';
 import { FormsModule } from '@angular/forms';
 import type {
   FirePreview,
@@ -1487,6 +1492,7 @@ export class PosComponent {
     });
     this.checkQuotationMode();
     this.checkLayawayMode();
+    this.checkCustomerParam();
     this.validateScheduleOnInit();
     this.loadTaxCategories();
 
@@ -4402,6 +4408,30 @@ export class PosComponent {
           this.editingQuotationId.set(null);
         }
       });
+  }
+
+  /**
+   * QUI-1219 · `?customer=<id>` (from the customer profile: «Crear pedido»,
+   * «Crear cotización», «Crear reserva») starts the sale with that customer
+   * selected. Ignored while editing an order or a quotation, which bring their
+   * own customer. The cart is checked again when the customer arrives (the
+   * saved cart may be recovered meanwhile) and the param is always dropped.
+   */
+  private checkCustomerParam(): void {
+    const customerId = readCustomerParam(this.route.snapshot.queryParamMap);
+    if (customerId == null) return;
+    applyCustomerParam<PosCustomer>(customerId, {
+      getCartState: () => this.cartService.getCurrentState(),
+      fetchCustomer: (id) =>
+        this.customerService.lookupCustomerById(id).pipe(takeUntilDestroyed(this.destroyRef)),
+      selectCustomer: (customer) => this.onCustomerSelected(customer),
+      warn: (message) => this.toastService.warning(message),
+      clearParam: () => this.clearCustomerParam(),
+    });
+  }
+
+  private clearCustomerParam(): void {
+    this.router.navigate([], { relativeTo: this.route, ...CLEAR_CUSTOMER_PARAM_EXTRAS });
   }
 
   private checkLayawayMode(): void {
