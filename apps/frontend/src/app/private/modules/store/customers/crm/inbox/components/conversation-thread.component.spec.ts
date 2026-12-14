@@ -237,6 +237,9 @@ describe('ConversationThreadComponent AI agent', () => {
     await render({ agent_state: agent() });
     const pause = host.querySelector('[data-testid="agent-pause"]') as HTMLButtonElement;
     expect(pause.getAttribute('aria-label')).toBe('Pausar IA');
+    // r4 H11: 40 px touch target on phones, compact from sm up.
+    expect(pause.className).toContain('h-10');
+    expect(pause.className).toContain('sm:h-8');
     expect(pause.querySelector('span.hidden.sm\\:inline')?.textContent?.trim()).toBe('Pausar IA');
     fixture.componentRef.setInput('conversation', { ...base, agent_state: agent({ status: 'paused' }) });
     await fixture.whenStable();

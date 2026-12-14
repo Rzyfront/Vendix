@@ -258,6 +258,28 @@ describe('crm-inbox.utils', () => {
       expect(toAdvancedFilters({})).toEqual({});
     });
 
+    it('r4 H11: «Atención de la IA» is dropped with the email channel (the AI never attends emails)', () => {
+      expect(toAdvancedFilters({ channel: 'email', ai: 'attended' })).toEqual({ channel: 'email' });
+      expect(toAdvancedFilters({ message_status: 'bounced', ai: 'paused' })).toEqual({
+        channel: 'email',
+        message_status: 'bounced',
+      });
+      expect(toAdvancedFilters({ channel: 'whatsapp', ai: 'attended' })).toEqual({
+        channel: 'whatsapp',
+        ai: 'attended',
+      });
+      expect(toAdvancedFilters({ ai: 'attended' })).toEqual({ ai: 'attended' });
+      expect(inboxQuery('all', '', { channel: 'email', ai: 'attended' })).toEqual({
+        q: undefined,
+        channel: 'email',
+      });
+      expect(inboxQuery('all', '', { channel: 'whatsapp', ai: 'attended' })).toEqual({
+        q: undefined,
+        ai: 'attended',
+        channel: 'whatsapp',
+      });
+    });
+
     it('counts the active advanced filters (a date range counts once)', () => {
       expect(countAdvancedFilters({})).toBe(0);
       expect(

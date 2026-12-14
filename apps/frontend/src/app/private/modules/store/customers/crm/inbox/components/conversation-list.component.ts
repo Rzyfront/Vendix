@@ -330,7 +330,15 @@ export class ConversationListComponent {
   protected readonly advancedFilters = computed<FilterConfig[]>(() => {
     const channel = this.advanced().channel;
     const configs = withStoreDateFilter(ADVANCED_FILTERS, this.timezone());
-    if (!channel || channel === 'email') return configs;
+    if (!channel) return configs;
+    // r4 H11: the AI of the flows answers WhatsApp, never emails.
+    if (channel === 'email') {
+      return configs.map((config) =>
+        config.key === 'ai'
+          ? { ...config, disabled: true, helpText: 'La IA de los flujos no atiende correos.' }
+          : config,
+      );
+    }
     return configs.map((config) =>
       config.key === 'channel'
         ? config

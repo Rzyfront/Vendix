@@ -132,7 +132,29 @@ describe('ConversationListComponent advanced filters', () => {
         filters: Array<{ key: string; disabled?: boolean }>;
       }
     ).filters;
-    expect(filters.every((item) => !item.disabled)).toBeTrue();
+    expect(filters.filter((item) => item.key !== 'ai').every((item) => !item.disabled)).toBeTrue();
+  });
+
+  it('r4 H11: with the email channel, «Atención de la IA» is disabled and says why', async () => {
+    await render({ channel: 'email' });
+    const filters = (
+      dropdown().nativeElement as HTMLElement & {
+        filters: Array<{ key: string; disabled?: boolean; helpText?: string }>;
+      }
+    ).filters;
+    const ai = filters.find((item) => item.key === 'ai');
+    expect(ai?.disabled).toBeTrue();
+    expect(ai?.helpText).toContain('no atiende correos');
+  });
+
+  it('r4 H11: with WhatsApp or no channel, «Atención de la IA» stays enabled', async () => {
+    await render({ channel: 'whatsapp' });
+    const filters = (
+      dropdown().nativeElement as HTMLElement & {
+        filters: Array<{ key: string; disabled?: boolean }>;
+      }
+    ).filters;
+    expect(filters.find((item) => item.key === 'ai')?.disabled).toBeFalsy();
   });
 });
 

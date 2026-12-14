@@ -143,7 +143,7 @@ export type ThreadAction =
           @if (c.unread_count > 0) {
             <button
               type="button"
-              class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+              class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
               [disabled]="busy() !== null"
               (click)="action.emit('read')"
             >
@@ -155,7 +155,7 @@ export type ThreadAction =
             @if (c.agent_state?.status === 'active') {
               <button
                 type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
                 data-testid="agent-pause"
                 aria-label="Pausar IA"
                 [disabled]="busy() !== null"
@@ -171,7 +171,7 @@ export type ThreadAction =
             } @else {
               <button
                 type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
+                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
                 data-testid="agent-resume"
                 aria-label="Retomar IA"
                 [disabled]="busy() !== null"
@@ -189,7 +189,7 @@ export type ThreadAction =
           @if (canAssign()) {
             <button
               type="button"
-              class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+              class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
               [disabled]="busy() !== null"
               (click)="action.emit('assign')"
             >
@@ -201,7 +201,7 @@ export type ThreadAction =
             @if (c.status === 'closed') {
               <button
                 type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
+                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
                 [disabled]="busy() !== null"
                 (click)="action.emit('reopen')"
               >
@@ -215,7 +215,7 @@ export type ThreadAction =
             } @else {
               <button
                 type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
                 [disabled]="busy() !== null"
                 (click)="action.emit('close')"
               >

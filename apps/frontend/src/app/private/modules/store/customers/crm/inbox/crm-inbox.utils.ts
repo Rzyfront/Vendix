@@ -365,13 +365,16 @@ export function inboxQuery(
 ): CrmConversationsQuery {
   const q = searchTerm(search, INBOX_SEARCH_MAX_LENGTH);
   const query: CrmConversationsQuery = { ...tabQuery(filter), q };
-  if (advanced.ai) query.ai = advanced.ai;
   // Same rule as `toAdvancedFilters` (r8 H7): another channel wins.
   if (advanced.channel && advanced.channel !== 'email') {
+    if (advanced.ai) query.ai = advanced.ai;
     query.channel = advanced.channel;
     return query;
   }
-  if (advanced.channel || hasEmailFilters(advanced)) query.channel = 'email';
+  const email = !!advanced.channel || hasEmailFilters(advanced);
+  // r4 H11: the AI of the flows never attends emails, so its filter goes with them.
+  if (advanced.ai && !email) query.ai = advanced.ai;
+  if (email) query.channel = 'email';
   if (advanced.origin) query.origin = advanced.origin;
   if (advanced.message_status) query.message_status = advanced.message_status;
   if (advanced.date_from) query.date_from = advanced.date_from;
@@ -483,6 +486,8 @@ export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
   } else if (hasEmailFilters(filters)) {
     filters.channel = 'email';
   }
+  // r4 H11: the AI of the flows never attends emails (the dropdown disables it).
+  if (filters.channel === 'email') delete filters.ai;
   return filters;
 }
 
