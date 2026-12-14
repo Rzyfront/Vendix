@@ -24,7 +24,9 @@ import {
  *
  * Dos claves semánticas NO van a `postAutoEntry`: `manual_refund_delivery_v1`
  * (asiento de un refund manual) y `refund_cash_movement_v1` (movimiento de
- * caja de un refund en efectivo) — cada una va a su entrega durable.
+ * caja de un refund en efectivo) — cada una va a su entrega durable. La
+ * omisión de un abono de Cartera sin origen contabilizado (u3-21) reproduce
+ * su handler (`replayArPaymentRegistered`), que vuelve a comprobar el origen.
  */
 @Processor(ACCOUNTING_ENTRY_RETRY_QUEUE)
 export class AccountingEntryRetryProcessor extends WorkerHost {
@@ -64,6 +66,18 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         strict: false,
       });
       await movements.deliverRefundCashMovement(failure_id);
+      return;
+    }
+
+    // u3-21 — a skipped Cartera abono (origin without its receivable debit)
+    // stores the EVENT, not a journal: replaying the handler re-checks the
+    // origin, so «Reintentar» never credits a receivable accounting never
+    // debited. Still unposted → the same row stays open, no entry.
+    const ar_payment_event = AutoEntryService.arPaymentReplayEvent(
+      failure.event_payload,
+    );
+    if (failure.handler_key === 'ar_payment' && ar_payment_event) {
+      await this.replayArPayment(failure_id, ar_payment_event);
       return;
     }
 
@@ -163,6 +177,42 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
         `Retry of auto-entry failure #${failure_id} failed: ${error.message}`,
       );
       throw error; // BullMQ aplica backoff / agota attempts
+    }
+  }
+
+  private async replayArPayment(
+    failure_id: number,
+    event: NonNullable<ReturnType<typeof AutoEntryService.arPaymentReplayEvent>>,
+  ): Promise<void> {
+    try {
+      const entry = await RequestContextService.run(
+        {
+          is_super_admin: false,
+          is_owner: false,
+          store_id: event.store_id,
+          organization_id: event.organization_id,
+          user_id: event.user_id,
+          request_id: `accounting-retry-${failure_id}`,
+        },
+        () => this.auto_entry_service.replayArPaymentRegistered(event),
+      );
+      if (!entry) {
+        this.logger.warn(
+          `Retry of auto-entry failure #${failure_id} produced NO entry ` +
+            `(ar_payment#${event.ar_payment_id}); leaving it unresolved.`,
+        );
+        return;
+      }
+      await this.failure_service.markResolved(failure_id);
+      this.logger.log(
+        `Auto-entry failure #${failure_id} resolved on retry (ar_payment#${event.ar_payment_id})`,
+      );
+    } catch (error: any) {
+      await this.failure_service.recordAttempt(failure_id, error as Error);
+      this.logger.error(
+        `Retry of auto-entry failure #${failure_id} failed: ${error.message}`,
+      );
+      throw error;
     }
   }
 

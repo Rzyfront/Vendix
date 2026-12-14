@@ -1,6 +1,7 @@
 import { canonicalMappingKey } from '../../../../common/services/data/default-account-mappings.data';
 import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { AutoEntryService } from './auto-entry.service';
+import { AccountingEntryRetryProcessor } from './processors/accounting-entry-retry.processor';
 
 /**
  * u3-21 (Q23 = B) — Como dueño o contador de una tienda en Contabilidad →
@@ -36,6 +37,7 @@ const baseEvent = {
   organization_id: ORG,
   store_id: STORE,
   customer_id: 21,
+  customer: { id: 21, name: 'Ana Pérez', tax_id: '1020304050' },
   amount: 300000,
   payment_method: 'cash',
   payment_date: new Date('2026-12-14T03:30:00Z'), // 13-dic 22:30 en Bogotá
@@ -124,7 +126,7 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
           account_code: '130505',
           debit_amount: 0,
           credit_amount: 300000,
-          third_party: { id: 21, type: 'customer' },
+          third_party: { id: 21, type: 'customer', name: 'Ana Pérez', tax_id: '1020304050' },
           mapping: { key: 'payment.received.accounts_receivable', origin: 'default' },
         }),
       ]);
@@ -308,37 +310,44 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
       expect(failures.recordFailure).not.toHaveBeenCalled();
     });
 
-    it('la fila guarda el asiento del abono como payload reintentable; el origen de la CxC va aparte', async () => {
-      const { service, failures } = buildSpied();
+    it('la fila guarda el EVENTO del abono (no un asiento armado) y no deja avisos de medio', async () => {
+      const { service, failures, mapping } = buildSpied();
 
       await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'trueque' });
       await new Promise((r) => setImmediate(r));
 
-      expect(failures.recordSkip).toHaveBeenCalledTimes(1); // sin aviso de medio: no hay asiento
+      // Sin asiento no se resuelven cuentas ni se avisa del medio: eso pasa
+      // cuando «Reintentar» vuelve a ejecutar el handler con el origen ya contabilizado.
+      expect(failures.recordSkip).toHaveBeenCalledTimes(1);
+      expect(mapping.resolveForPosting).not.toHaveBeenCalled();
       const payload = failures.recordSkip.mock.calls[0][0].event_payload as Row;
-      expect(payload).toEqual(
-        expect.objectContaining({
-          source_type: 'ar_payment',
-          source_id: 900,
-          organization_id: ORG,
-          store_id: STORE,
-          entry_date: new Date(Date.UTC(2026, 11, 13)),
-          ar_payment: expect.objectContaining({
-            ar_id: 50,
-            ar_source_type: 'credit_sale',
-            ar_source_id: 42,
-            amount: 300000,
-          }),
-        }),
+      expect(Object.keys(payload)).toEqual([AutoEntryService.AR_PAYMENT_REPLAY_KEY]);
+      expect(payload[AutoEntryService.AR_PAYMENT_REPLAY_KEY]).toEqual({
+        ...baseEvent,
+        payment_method: 'trueque',
+      });
+      expect(payload.lines).toBeUndefined();
+      // Por JSON (como queda en la fila) sigue siendo un evento reproducible.
+      expect(AutoEntryService.arPaymentReplayEvent(JSON.parse(JSON.stringify(payload)))).toEqual(
+        expect.objectContaining({ ar_payment_id: 900, organization_id: ORG, store_id: STORE }),
       );
-      expect(payload.lines).toEqual([
-        expect.objectContaining({ account_code: '111005', debit_amount: 300000 }),
-        expect.objectContaining({
-          account_code: '130505',
-          credit_amount: 300000,
-          third_party: { id: 21, type: 'customer' },
-        }),
-      ]);
+    });
+
+    it('un asiento ya armado (falla de periodo cerrado) no se toma como evento reproducible', () => {
+      expect(
+        AutoEntryService.arPaymentReplayEvent({ source_type: 'ar_payment', source_id: 900, lines: [] }),
+      ).toBeNull();
+      expect(AutoEntryService.arPaymentReplayEvent(null)).toBeNull();
+      expect(AutoEntryService.arPaymentReplayEvent({ ar_payment_event: { ar_payment_id: '900' } })).toBeNull();
+    });
+
+    it('evento sin snapshot del cliente: el tercero conserva al menos su id', async () => {
+      const { service, create } = buildSpied({ creditSalePosted: true });
+      const { customer: _omit, ...legacy } = baseEvent;
+
+      await service.onArPaymentRegistered(legacy);
+
+      expect(linesOf(create)[1].third_party).toEqual({ id: 21, type: 'customer' });
     });
 
     it('CxC de apertura importada: asienta siempre, sin buscar la venta', async () => {
@@ -598,36 +607,85 @@ describe('AutoEntryService.onArPaymentRegistered — motor real (u3-21)', () => 
     );
   });
 
-  it('«Reintentar» la fila SKIPPED_ORIGIN_UNPOSTED (payload por JSON, como la bandeja) genera el asiento del abono', async () => {
+  it('el asiento lleva al cliente como tercero con nombre y NIT (lo que pinta Asientos y agrupa el auxiliar)', async () => {
+    const { service, tables } = buildEngine();
+
+    await service.onArPaymentRegistered(openingEvent);
+
+    const credit = tables.accounting_entry_lines.find((l) => Number(l.credit_amount) > 0);
+    expect(credit).toEqual(
+      expect.objectContaining({
+        third_party_type: 'customer',
+        third_party_id: 21,
+        third_party_name: 'Ana Pérez',
+        third_party_tax_id: '1020304050',
+      }),
+    );
+  });
+
+  /**
+   * «Reintentar» en la bandeja pasa por el procesador de reintentos REAL: la
+   * fila guarda el evento, el procesador re-ejecuta el handler y este vuelve a
+   * comprobar el origen. Pulsar antes de contabilizar la venta no acredita una
+   * cartera que contabilidad nunca debitó.
+   */
+  it('«Reintentar» la fila SKIPPED_ORIGIN_UNPOSTED vuelve a comprobar el origen: sin venta contabilizada no asienta; con ella, un solo asiento', async () => {
     const { service, tables, failures } = buildEngine();
+    const arEntries = () => tables.accounting_entries.filter((e) => e.source_type === 'ar_payment');
 
     await expect(service.onArPaymentRegistered(baseEvent)).resolves.toBeNull();
-    expect(tables.accounting_entries).toHaveLength(0);
     const skip = failures.recordSkip.mock.calls.find(
       ([s]) => s.cause === 'SKIPPED_ORIGIN_UNPOSTED',
     )![0];
+    // La fila como la deja `recordSkip` (handler_key = source_type) y por JSON.
+    const row = {
+      id: 1,
+      handler_key: skip.source_type,
+      resolved_at: null as Date | null,
+      event_payload: JSON.parse(
+        JSON.stringify({ ...skip.event_payload, skip_cause: skip.cause }),
+      ),
+    };
+    const failure_service = {
+      findOne: jest.fn(async () => row),
+      markResolved: jest.fn(async () => {
+        row.resolved_at = new Date();
+      }),
+      recordAttempt: jest.fn(),
+    };
+    const processor = new AccountingEntryRetryProcessor(
+      service,
+      failure_service as any,
+      {} as any,
+      {} as any,
+    );
+    const job = { data: { failure_id: 1 } } as any;
 
-    // Lo que hace el procesador de reintentos: JSON de la fila + `revive` de la fecha.
-    const stored = JSON.parse(JSON.stringify(skip.event_payload)) as Row;
-    const replayed = await service.postAutoEntry({
-      ...stored,
-      entry_date: new Date(stored.entry_date),
-    } as any);
-    const again = await service.postAutoEntry({
-      ...stored,
-      entry_date: new Date(stored.entry_date),
-    } as any);
+    // 1) La venta sigue sin credit_sale.created: ni asiento ni fila resuelta.
+    await processor.process(job);
+    expect(arEntries()).toHaveLength(0);
+    expect(failure_service.markResolved).not.toHaveBeenCalled();
+    expect(failures.recordSkip).toHaveBeenLastCalledWith(
+      expect.objectContaining({ cause: 'SKIPPED_ORIGIN_UNPOSTED', source_id: 900 }),
+    );
 
-    expect(tables.accounting_entries).toHaveLength(1);
-    expect((again as Row).id).toBe((replayed as Row).id);
-    expect(tables.accounting_entries[0]).toEqual(
+    // 2) El contador contabiliza la venta y reintenta: un asiento, fila resuelta.
+    tables.accounting_entries.push({
+      id: 77,
+      organization_id: ORG,
+      source_type: 'credit_sale.created',
+      source_id: 42,
+      status: 'posted',
+    });
+    await processor.process(job);
+    expect(failure_service.markResolved).toHaveBeenCalledWith(1);
+    expect(arEntries()).toEqual([
       expect.objectContaining({
         entry_type: 'auto_payment',
-        source_type: 'ar_payment',
         source_id: 900,
         entry_date: new Date(Date.UTC(2026, 11, 13)),
       }),
-    );
+    ]);
     const accounts = tables.accounting_entry_lines.map((l) => [
       l.account_id,
       Number(l.debit_amount),
@@ -638,6 +696,23 @@ describe('AutoEntryService.onArPaymentRegistered — motor real (u3-21)', () => 
         [1, 300000, 0],
         [3, 0, 300000],
       ]),
+    );
+
+    // 3) Otro reintento del mismo evento no duplica.
+    row.resolved_at = null;
+    await processor.process(job);
+    expect(arEntries()).toHaveLength(1);
+  });
+
+  it('«Reintentar» con un medio sin llave propia deja el aviso del motor junto con el asiento', async () => {
+    const { service, failures } = buildEngine();
+    const event = { ...openingEvent, payment_method: 'check' };
+
+    await service.replayArPaymentRegistered(event);
+    await new Promise((r) => setImmediate(r));
+
+    expect(failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({ cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK', source_id: 900 }),
     );
   });
 });

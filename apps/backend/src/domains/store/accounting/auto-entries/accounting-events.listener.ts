@@ -2628,6 +2628,7 @@ export class AccountingEventsListener {
     organization_id: number;
     store_id: number;
     customer_id: number;
+    customer?: { id: number; name?: string; tax_id?: string } | null;
     amount: number;
     payment_method?: string | null;
     payment_date?: Date | string | null;
@@ -2651,6 +2652,7 @@ export class AccountingEventsListener {
         organization_id: event.organization_id,
         store_id: event.store_id,
         customer_id: event.customer_id,
+        customer: event.customer ?? null,
         amount: Number(event.amount),
         payment_method: event.payment_method,
         payment_date: event.payment_date,

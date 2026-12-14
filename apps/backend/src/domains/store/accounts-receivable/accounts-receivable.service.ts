@@ -13,6 +13,15 @@ import { lockOrderLifecycle } from '../orders/order-flow/order-lifecycle-lock.ut
 import { ArQueryDto } from './dto/ar-query.dto';
 import { RegisterArPaymentInput } from './dto/register-ar-payment.dto';
 import { AR_CUSTOMER_SELECT, projectArCustomer } from './utils/ar-customer.projection';
+import { customerDisplayName } from '../../../common/helpers/customer-display-name.helper';
+
+/** u3-21 — debtor fields the abono's journal entry carries as third party. */
+const AR_PAYMENT_CUSTOMER_SELECT = {
+  first_name: true,
+  last_name: true,
+  legal_name: true,
+  document_number: true,
+} satisfies Prisma.usersSelect;
 
 /**
  * QUI-979 — marca de la fila de `ar_payments` que asienta la cuota inicial de
@@ -219,6 +228,9 @@ export class AccountsReceivableService {
   ) {
     const ar = await this.prisma.accounts_receivable.findFirst({
       where: { id: ar_id },
+      // u3-21 — snapshot of the debtor for the abono's journal entry (third
+      // party name and NIT on the receivable line).
+      include: { customer: { select: AR_PAYMENT_CUSTOMER_SELECT } },
     });
 
     if (!ar) {
@@ -439,6 +451,7 @@ export class AccountsReceivableService {
       source_type: string;
       source_id: number | null;
       document_number: string | null;
+      customer?: Prisma.usersGetPayload<{ select: typeof AR_PAYMENT_CUSTOMER_SELECT }> | null;
     },
     payment: {
       id: number;
@@ -455,6 +468,13 @@ export class AccountsReceivableService {
         organization_id: ar.organization_id,
         store_id: ar.store_id,
         customer_id: ar.customer_id,
+        // Same snapshot shape as `ar.written_off` / `credit_sale.created`: the
+        // engine never looks the third party up, it writes what the event carries.
+        customer: {
+          id: ar.customer_id,
+          name: customerDisplayName(ar.customer) || undefined,
+          tax_id: ar.customer?.document_number?.trim() || undefined,
+        },
         amount: Number(payment.amount),
         payment_method: payment.payment_method,
         payment_date: payment.payment_date,

@@ -1,4 +1,5 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EVENT_LISTENER_METADATA } from '@nestjs/event-emitter/dist/constants';
 import { AccountsReceivableService } from './accounts-receivable.service';
 import { AccountingEventsListener } from '../accounting/auto-entries/accounting-events.listener';
 import { AutoEntryService } from '../accounting/auto-entries/auto-entry.service';
@@ -37,6 +38,12 @@ function arRow(overrides: Row = {}): Row {
     cancelled_amount: 0,
     balance: 1000000,
     status: 'open',
+    customer: {
+      first_name: 'Ana',
+      last_name: 'Pérez',
+      legal_name: null,
+      document_number: '1020304050',
+    },
     ...overrides,
   };
 }
@@ -120,7 +127,13 @@ function setup(opts: {
   );
   const emitter = new EventEmitter2();
   const pending: Promise<unknown>[] = [];
-  emitter.on('ar.payment_registered', (event: Row) => {
+  // El nombre del evento sale del metadato REAL de `@OnEvent` del listener:
+  // si el decorador no coincide con lo que emite el servicio, no hay asiento.
+  const [{ event: listenedEvent }] = Reflect.getMetadata(
+    EVENT_LISTENER_METADATA,
+    AccountingEventsListener.prototype.handleArPaymentRegistered,
+  ) as Array<{ event: string }>;
+  emitter.on(listenedEvent, (event: Row) => {
     log.push('emit:ar.payment_registered');
     pending.push(listener.handleArPaymentRegistered(event as any));
   });
@@ -153,6 +166,7 @@ describe('AccountsReceivableService.registerPayment → asiento del abono de Car
       organization_id: ORG,
       store_id: STORE,
       customer_id: 21,
+      customer: { id: 21, name: 'Ana Pérez', tax_id: '1020304050' },
       amount: 300000,
       payment_method: 'cash',
       payment_date: PAYMENT_DATE,
@@ -180,7 +194,7 @@ describe('AccountsReceivableService.registerPayment → asiento del abono de Car
       expect.objectContaining({
         account_code: '130505',
         credit_amount: 300000,
-        third_party: { id: 21, type: 'customer' },
+        third_party: { id: 21, type: 'customer', name: 'Ana Pérez', tax_id: '1020304050' },
       }),
     ]);
   });
