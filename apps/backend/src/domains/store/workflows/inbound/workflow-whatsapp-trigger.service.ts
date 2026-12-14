@@ -37,9 +37,18 @@ export interface WhatsappChatFacts {
   time_zone: string;
 }
 
+/** «Cuándo calla la IA» of a flow (the `silence` block of its trigger). */
+export type WhatsappSilenceRules = NonNullable<WorkflowWhatsappTriggerDef['silence']>;
+
 /** The flow that answers this message, or why none does. */
 export type WhatsappTriggerDecision =
-  | { kind: 'start'; definition_id: number; debounce_seconds: number }
+  | {
+      kind: 'start';
+      definition_id: number;
+      debounce_seconds: number;
+      /** Silence rules of the chosen flow, checked again right before the turn. */
+      silence: WhatsappSilenceRules;
+    }
   | { kind: 'skip'; reason: string }
   | { kind: 'pause'; reason: 'keyword'; definition_id: number };
 
@@ -51,12 +60,26 @@ export function normalizeText(text: string): string {
     .toLowerCase();
 }
 
-/** True when one of the words appears in the text (case and accents ignored). */
+/** Normalized words joined by one space, padded so whole words can be searched. */
+function wordsOf(text: string): string {
+  const words = normalizeText(text)
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+    .join(' ');
+  return words ? ` ${words} ` : '';
+}
+
+/**
+ * True when one of the keywords appears in the text as a whole word or
+ * phrase (case, accents and punctuation ignored): «no» never matches
+ * «nombre», «precio del envio» matches «¿Precio del envío?».
+ */
 export function hasKeyword(text: string, keywords: readonly string[] | undefined): boolean {
   if (!keywords?.length) return false;
-  const haystack = normalizeText(text);
+  const haystack = wordsOf(text);
+  if (!haystack) return false;
   return keywords.some((k) => {
-    const needle = normalizeText(k).trim();
+    const needle = wordsOf(k);
     return needle.length > 0 && haystack.includes(needle);
   });
 }
@@ -205,6 +228,7 @@ export function decide(
       kind: 'start',
       definition_id: candidate.id,
       debounce_seconds: cfg.debounce_seconds ?? 0,
+      silence: cfg.silence ?? {},
     };
   }
   return { kind: 'skip', reason: 'no_flow_matches' };
@@ -261,25 +285,35 @@ export class WorkflowWhatsappTriggerService {
   }
 
   /**
-   * Right before the turn starts: the chat still lets the AI talk and, with
-   * a debounce, this is still the customer's latest message (an earlier
-   * message of a quick burst yields to the last one).
+   * Right before the turn starts: the chat still lets the AI talk under the
+   * chosen flow's silence rules (a person may have written, paused or taken
+   * the chat during the debounce wait) and, with a debounce, this is still
+   * the customer's latest message (an earlier message of a quick burst
+   * yields to the last one).
    */
   async stillDue(
     storeId: number,
     context: WhatsappEventContext,
     debounced: boolean,
+    silence: WhatsappSilenceRules = {},
   ): Promise<{ due: boolean; reason?: string }> {
     const conversationId = positive(context.conversation_id);
     const messageId = positive(context.message_id);
     if (!conversationId || !messageId) return { due: false, reason: 'no_conversation' };
+    const db = this.prisma.withoutScope();
+    const conversation = await db.crm_conversations.findFirst({
+      where: { id: conversationId, store_id: storeId },
+      select: { id: true, assigned_user_id: true },
+    });
+    if (!conversation) return { due: false, reason: 'conversation_not_found' };
     const agent = await this.agentState.get(storeId, conversationId);
-    if (agent.status !== 'active') return { due: false, reason: agent.status };
-    if (agent.silenced_until && agent.silenced_until > new Date()) {
-      return { due: false, reason: 'silenced' };
-    }
+    const quiet = silenceReason(
+      { silence },
+      { agent, assigned_user_id: conversation.assigned_user_id ?? null, now: new Date() },
+    );
+    if (quiet) return { due: false, reason: quiet };
     if (debounced) {
-      const newer = await this.prisma.withoutScope().crm_messages.findFirst({
+      const newer = await db.crm_messages.findFirst({
         where: {
           store_id: storeId,
           conversation_id: conversationId,

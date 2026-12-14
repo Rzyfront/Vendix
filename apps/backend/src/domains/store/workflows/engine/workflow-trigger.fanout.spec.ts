@@ -398,6 +398,7 @@ describe('WorkflowTriggerFanout', () => {
         kind: 'start' as const,
         definition_id: second.definitionId,
         debounce_seconds: 30,
+        silence: { after_human_minutes: 45 },
       })),
     };
     fanout = new WorkflowTriggerFanout(kit.prisma, whatsapp as any);
@@ -422,9 +423,14 @@ describe('WorkflowTriggerFanout', () => {
         expect.objectContaining({ id: second.definitionId }),
       ]),
     );
-    expect(whatsapp.select.mock.calls[0][2]).toHaveLength(2);
+    const [, , candidates] = whatsapp.select.mock.calls[0] as unknown as [number, unknown, unknown[]];
+    expect(candidates).toHaveLength(2);
     expect(outbox()).toHaveLength(1);
-    expect(outbox()[0].payload).toMatchObject({ definition_id: second.definitionId, debounced: true });
+    expect(outbox()[0].payload).toMatchObject({
+      definition_id: second.definitionId,
+      debounced: true,
+      whatsapp_silence: { after_human_minutes: 45 },
+    });
     expect(new Date(outbox()[0].available_at).getTime()).toBeGreaterThanOrEqual(before + 29_000);
 
     whatsapp.select.mockResolvedValueOnce({ kind: 'skip', reason: 'paused' } as any);
@@ -525,6 +531,7 @@ describe('disparador durable de punta a punta (P0.2)', () => {
         kind: 'start' as const,
         definition_id: candidates[0].id,
         debounce_seconds: 0,
+        silence: { after_human_reply: 'until_resumed' as const, when_assigned: true },
       })),
       stillDue: jest.fn(async () => ({ due: true })),
     };
@@ -561,7 +568,12 @@ describe('disparador durable de punta a punta (P0.2)', () => {
     await w.dispatchBatch();
     await w.dispatchBatch();
     expect(started()).toHaveLength(1);
-    expect(whatsapp.stillDue).toHaveBeenCalledWith(1, expect.objectContaining({ message_id: 1 }), false);
+    // Review r1 H2: the silence rules of the chosen flow travel with the start
+    // and are checked again right before the turn.
+    expect(whatsapp.stillDue).toHaveBeenCalledWith(1, expect.objectContaining({ message_id: 1 }), false, {
+      after_human_reply: 'until_resumed',
+      when_assigned: true,
+    });
     expect(agentState.recordTurn).toHaveBeenCalledWith(1, 5, {
       definitionId: started()[0].definition_id,
       instanceId: started()[0].id,

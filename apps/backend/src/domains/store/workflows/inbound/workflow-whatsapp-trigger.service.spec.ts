@@ -66,6 +66,21 @@ describe('QUI-1215 · WhatsApp trigger — in which chats the flow acts', () => 
     expect(chatMatches({ keywords: ['precio', 'factura'] }, chat())).toBe(false);
   });
 
+  it('keywords match whole words or phrases, never inside another word (review r1 H4)', () => {
+    expect(hasKeyword('Mi nombre es Ana', ['no'])).toBe(false);
+    expect(hasKeyword('El sistema falla', ['si'])).toBe(false);
+    expect(hasKeyword('Soy trabajador', ['baja'])).toBe(false);
+    expect(hasKeyword('No, gracias', ['no'])).toBe(true);
+    expect(hasKeyword('¿Precio del envío?', ['precio del envio'])).toBe(true);
+    expect(hasKeyword('precio-envio', ['precio envio'])).toBe(true);
+    expect(hasKeyword('Quiero darme de BAJA.', ['baja'])).toBe(true);
+    expect(hasKeyword('Necesito un asesor', ['  '])).toBe(false);
+    // A silence keyword inside another word does not pause the chat.
+    expect(
+      decide([candidate(1, { silence: { keywords: ['no'] } })], chat({ text: 'Mi nombre es Ana' })),
+    ).toMatchObject({ kind: 'start' });
+  });
+
   it('tags (any / all) and segments of the linked customer; a chat without customer never matches them', () => {
     expect(chatMatches({ tags_any: [1, 2] }, chat())).toBe(true);
     expect(chatMatches({ tags_any: [2] }, chat())).toBe(false);
@@ -140,7 +155,7 @@ describe('QUI-1215 · WhatsApp trigger — only one flow acts (P4 A)', () => {
       candidate(1, { keywords: ['factura'] }, 1),
       candidate(4, {}, null),
     ];
-    expect(decide(flows, chat())).toEqual({ kind: 'start', definition_id: 2, debounce_seconds: 0 });
+    expect(decide(flows, chat())).toEqual({ kind: 'start', definition_id: 2, debounce_seconds: 0, silence: {} });
     expect(decide([candidate(9, {}), candidate(4, {})], chat())).toMatchObject({ definition_id: 4 });
   });
 
@@ -149,6 +164,7 @@ describe('QUI-1215 · WhatsApp trigger — only one flow acts (P4 A)', () => {
       kind: 'start',
       definition_id: 1,
       debounce_seconds: 20,
+      silence: {},
     });
     expect(decide([candidate(1, { only_unassigned: true })], chat({ assigned_user_id: 5 }))).toEqual({
       kind: 'skip',
@@ -239,5 +255,26 @@ describe('WorkflowWhatsappTriggerService', () => {
     );
     // Without debounce a newer message does not cancel this turn.
     expect(await burst.service.stillDue(1, ctx, false)).toEqual({ due: true });
+  });
+
+  it('right before the turn: a person who wrote or took the chat during the debounce keeps the AI quiet (review r1 H2)', async () => {
+    const replied = setup();
+    replied.setState({ ...defaultAgentState(10), human_replied_at: new Date(Date.now() - 30_000) });
+    expect(await replied.service.stillDue(1, ctx, true, {})).toEqual({ due: false, reason: 'human_replied' });
+    // The chosen flow said a person writing does not silence it.
+    expect(await replied.service.stillDue(1, ctx, true, { after_human_reply: 'off' })).toEqual({ due: true });
+
+    const taken = setup({ conversation: { assigned_user_id: 8 } });
+    expect(await taken.service.stillDue(1, ctx, true, { when_assigned: true })).toEqual({
+      due: false,
+      reason: 'assigned',
+    });
+    expect(await taken.service.stillDue(1, ctx, true, {})).toEqual({ due: true });
+    expect(taken.db.crm_conversations.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 10, store_id: 1 } }),
+    );
+
+    const gone = setup({ conversation: null });
+    expect(await gone.service.stillDue(1, ctx, true, {})).toEqual({ due: false, reason: 'conversation_not_found' });
   });
 });

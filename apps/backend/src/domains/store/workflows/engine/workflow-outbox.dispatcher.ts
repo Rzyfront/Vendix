@@ -25,6 +25,7 @@ import { WorkflowEngineService } from './workflow-engine.service';
 import { WorkflowTriggerFanout } from './workflow-trigger.fanout';
 import {
   WHATSAPP_MESSAGE_EVENT,
+  WhatsappSilenceRules,
   WorkflowWhatsappTriggerService,
 } from '../inbound/workflow-whatsapp-trigger.service';
 import { CrmAgentStateService } from '../../customers/crm/agent/crm-agent-state.service';
@@ -383,7 +384,16 @@ export class WorkflowOutboxDispatcher {
     // QUI-1215: the AI may have been paused meanwhile, or a newer message of a
     // quick burst takes over this one (debounce).
     if (p.event === WHATSAPP_MESSAGE_EVENT && this.whatsapp) {
-      const due = await this.whatsapp.stillDue(row.store_id, eventContext, p.debounced === true);
+      const silence =
+        p.whatsapp_silence && typeof p.whatsapp_silence === 'object' && !Array.isArray(p.whatsapp_silence)
+          ? (p.whatsapp_silence as WhatsappSilenceRules)
+          : {};
+      const due = await this.whatsapp.stillDue(
+        row.store_id,
+        eventContext,
+        p.debounced === true,
+        silence,
+      );
       if (!due.due) {
         this.logger.log(`start_instance ${row.id} skipped: WhatsApp turn not due (${due.reason})`);
         return;
