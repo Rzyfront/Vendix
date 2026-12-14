@@ -566,6 +566,17 @@ export class ImportStagingService {
         where: { id: tableId, run_id: run.id },
         data: { document_header: json({ detected, assigned }) },
       });
+      // A handler that folds the document (header + lines) validates its rows
+      // with the header: a date or total assigned here must reach them. Only
+      // those handlers (`headerCoveredFields`), and only when the table is a
+      // document before or after this edit (entering or leaving document
+      // mode changes the rule): for the rest the header is data, not a rule,
+      // and a large table is not revalidated for nothing.
+      const documentBefore = this.view.headerCovered(table).size > 0;
+      const documentAfter = this.view.headerCovered({ ...table, document_header: { detected, assigned } }).size > 0;
+      if (documentBefore || documentAfter) {
+        await this.validation.revalidateTable(bumped, tableId);
+      }
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
     });

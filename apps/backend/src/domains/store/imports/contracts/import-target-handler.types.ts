@@ -163,6 +163,15 @@ export interface ImportTargetHandler {
   impact(movement: MovementKind): 'low' | 'high';
 
   /**
+   * Required fields that «Datos del documento» supplies for this table, so
+   * the preview does not ask for a column (`required_missing`, `can_confirm`).
+   * Only for handlers that fold a document (header + lines) into one record
+   * (e.g. a receipt → one expense); their `validateRows` must then enforce
+   * those fields from the header. Absent = every required field needs a column.
+   */
+  headerCoveredFields?(table: { document_header: unknown; column_map: unknown }): readonly string[];
+
+  /**
    * Revalidates an edited subset of staging rows (pages of ≤ 500), plus the
    * sibling rows that share an old or new match key, to recompute in-file
    * duplicates. Rows with `status: 'excluded'` get no entry; siblings may be

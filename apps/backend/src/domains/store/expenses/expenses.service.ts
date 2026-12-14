@@ -27,6 +27,67 @@ import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox'
 import { requestApproval } from '../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from './expense-approval-gate';
 
+/** Options of the shared expense writers (universal importer u3-15). */
+export interface ExpenseWriteOptions {
+  /** Caller's transaction (unscoped client): write in it, never open another. */
+  tx?: Prisma.TransactionClient;
+}
+
+/**
+ * `requestApproval` takes a root client and opens its own `$transaction` for
+ * the new gate and its outbox row. Inside the caller's transaction that
+ * becomes a SAVEPOINT of it: the gate commits or rolls back with the
+ * expense, and a unique violation of a concurrent opener (the gate retries
+ * on it) rolls back only the savepoint, leaving the caller's transaction
+ * usable.
+ *
+ * Only the interactive (callback) form is supported: the array form, or any
+ * transaction option (isolation, timeout), cannot be honoured inside the
+ * caller's transaction, so it fails loudly instead of being ignored. If the
+ * ROLLBACK TO SAVEPOINT itself fails (the caller's transaction is already
+ * aborted), the original error is the one that propagates.
+ *
+ * Exported for its unit spec (u3-15).
+ */
+export function transactionGateRoot(tx: Prisma.TransactionClient) {
+  // Savepoint names only need to be unique inside this transaction.
+  let savepoints = 0;
+  const nested = async <T>(
+    fn: (db: Prisma.TransactionClient) => Promise<T>,
+    ...rest: unknown[]
+  ): Promise<T> => {
+    if (typeof fn !== 'function' || rest.some((arg) => arg !== undefined)) {
+      throw new Error(
+        'transactionGateRoot only supports $transaction(callback) without options inside the caller transaction',
+      );
+    }
+    savepoints += 1;
+    const savepoint = `expense_gate_${savepoints}`;
+    await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
+    try {
+      const result = await fn(tx);
+      await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
+      return result;
+    } catch (error) {
+      try {
+        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+      } catch {
+        // The original failure is the meaningful one.
+      }
+      throw error;
+    }
+  };
+  const client = new Proxy(tx, {
+    get: (target, prop) => {
+      if (prop === '$transaction') return nested;
+      const value: unknown = Reflect.get(target, prop);
+      // Methods keep the real client as `this`.
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  return { withoutScope: () => client };
+}
+
 @Injectable()
 export class ExpensesService {
   constructor(private readonly prisma: StorePrismaService) {}
@@ -154,25 +215,45 @@ export class ExpensesService {
     return expense;
   }
 
-  async create(createExpenseDto: CreateExpenseDto) {
+  /**
+   * Creates a `pending` expense with its items and the `expense.created`
+   * trigger; when a flow governs expenses, asks its approval.
+   *
+   * `options.tx` (optional, universal importer u3-15, §5.3.3): the caller's
+   * transaction. The expense, its items and the trigger are written in it
+   * (no transaction of its own: Prisma does not nest), and the approval
+   * request opens in the SAME transaction, so a rollback of the caller
+   * leaves neither the expense nor its request. That client has no store
+   * scope: the store and organization come from the request context and go
+   * explicit. Without `tx`, it behaves exactly as before.
+   */
+  async create(createExpenseDto: CreateExpenseDto, options: ExpenseWriteOptions = {}) {
     const { category_id, items, ...data } = createExpenseDto;
     const context = this.getContext();
+    const { tx } = options;
+    if (tx && (!context.store_id || !context.organization_id)) {
+      throw new Error('ExpensesService.create with tx needs a store and an organization in the request context');
+    }
 
     if (category_id) {
-      const category = await this.prisma.expense_categories.findFirst({
-        where: {
-          id: category_id,
-          ...this.prisma.organizationWhere,
-        },
-      });
+      const category = tx
+        ? await tx.expense_categories.findFirst({
+            where: { id: category_id, organization_id: context.organization_id },
+          })
+        : await this.prisma.expense_categories.findFirst({
+            where: {
+              id: category_id,
+              ...this.prisma.organizationWhere,
+            },
+          });
 
       if (!category) {
         throw new VendixHttpException(ErrorCodes.INV_FIND_001);
       }
     }
 
-    const expense = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.expenses.create({
+    const write = async (db: Prisma.TransactionClient) => {
+      const created = await db.expenses.create({
         data: {
           ...data,
           amount: new Prisma.Decimal(data.amount),
@@ -202,7 +283,7 @@ export class ExpensesService {
         },
       });
       // Flujos P1.1: expense.created in the same transaction
-      await recordTriggerEvent(tx, 'expense.created', {
+      await recordTriggerEvent(db, 'expense.created', {
         store_id: created.store_id,
         expense_id: created.id,
         amount: created.amount,
@@ -210,7 +291,17 @@ export class ExpensesService {
         description: created.description,
       });
       return created;
-    });
+    };
+
+    if (tx) {
+      const expense = await write(tx);
+      // Same gate as below, read and opened inside the caller's transaction.
+      const gateInput = await expenseApprovalGateInput(this.prisma, expense.id, tx);
+      if (gateInput) await requestApproval(transactionGateRoot(tx), gateInput);
+      return expense;
+    }
+
+    const expense = await this.prisma.$transaction(write);
 
     // Flujos P1.3: an expense a flow governs is born held until its request
     // is approved; `ExpenseFlowService.approve` enforces it.

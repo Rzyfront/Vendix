@@ -13,6 +13,7 @@ import {
   enforceApproval,
 } from '../../workflows/gates/approval-gate';
 import { expenseApprovalGateInput } from '../expense-approval-gate';
+import type { ExpenseWriteOptions } from '../expenses.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 
 type ExpenseState =
@@ -224,7 +225,20 @@ export class ExpenseFlowService {
     return updated;
   }
 
-  async cancel(id: number) {
+  /**
+   * Cancels an expense.
+   *
+   * `options.tx` (optional, universal importer u3-15, §5.3.3 «Deshace»): the
+   * caller's transaction (the undo's Serializable one, unscoped). Then ONLY
+   * `pending → cancelled` is allowed, written in that transaction with the
+   * store of the request context explicit, and nothing is emitted: a pending
+   * expense has no journal entry to reverse and no figure of the financial
+   * analytics, and an event fired before the caller commits would act on
+   * data that may still roll back. Any other state is a 409 and writes
+   * nothing. Without `tx`, it behaves exactly as before.
+   */
+  async cancel(id: number, options: ExpenseWriteOptions = {}) {
+    if (options.tx) return this.cancelPendingInTransaction(id, options.tx);
     const expense = await this.getExpense(id);
     const context = this.getContext();
 
@@ -257,6 +271,49 @@ export class ExpenseFlowService {
     });
 
     return updated;
+  }
+
+  private async cancelPendingInTransaction(
+    id: number,
+    tx: Prisma.TransactionClient,
+  ) {
+    const context = this.getContext();
+    const storeId = context.store_id;
+    if (!storeId) {
+      throw new Error('ExpenseFlowService.cancel with tx needs a store in the request context');
+    }
+    const expense = await tx.expenses.findFirst({
+      where: { id, store_id: storeId },
+      select: { id: true, state: true },
+    });
+    if (!expense) {
+      throw new NotFoundException(`Expense #${id} not found`);
+    }
+    if (expense.state !== 'pending') {
+      throw new ConflictException(
+        `Cannot cancel expense in '${expense.state}' state here. Only pending expenses can be cancelled inside a transaction.`,
+      );
+    }
+    // Conditional on the state: a concurrent approval wins, nothing changes.
+    const { count } = await tx.expenses.updateMany({
+      where: { id, store_id: storeId, state: 'pending' },
+      data: { state: 'cancelled' },
+    });
+    if (count === 0) {
+      throw new ConflictException(
+        `Expense #${id} is no longer pending and was not cancelled.`,
+      );
+    }
+
+    // The import undo may run without a user in the context (engine-set store).
+    this.logger.log(
+      `Expense #${id} cancelled ${context.user_id ? `by user #${context.user_id}` : 'by the system (no user in context)'}`,
+    );
+
+    return tx.expenses.findFirstOrThrow({
+      where: { id, store_id: storeId },
+      include: EXPENSE_INCLUDE,
+    });
   }
 
   async refund(id: number, reason: string) {
