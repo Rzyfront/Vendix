@@ -141,16 +141,21 @@ export class ImportStagingService {
   async setRowExcluded(publicId: string, tableId: bigint, rowRef: string, revision: number, excluded: boolean): Promise<StagingEditResult> {
     const { run } = await this.start(publicId, tableId, revision);
     const row = await this.row(run.id, tableId, rowRef);
+    if (!excluded && readRaw(row.raw).layout_dropped) {
+      // The table's layout (`drop_rows`, a header row) leaves it out: an
+      // include would be undone by the next projection. Change the layout.
+      throw new VendixHttpException(
+        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+        'Esta fila la quitó un ajuste de la tabla: cambia ese ajuste para incluirla.',
+      );
+    }
     const bumped = await this.access.bump(run, revision);
-    const raw = readRaw(row.raw);
     await this.prisma.import_staging_rows.updateMany({
       where: { id: row.id, run_id: run.id },
       data: {
         excluded,
         status: excluded ? 'excluded' : 'valid',
         row_version: row.row_version + 1,
-        // An include also brings back a row a layout op had dropped.
-        ...(excluded || !raw.layout_dropped ? {} : { raw: json({ ...raw, layout_dropped: undefined }) }),
       },
     });
     await this.validation.revalidateRows(bumped, tableId, [row.id]);
@@ -206,7 +211,7 @@ export class ImportStagingService {
     if (body.exclude) {
       const res = await this.prisma.import_staging_rows.updateMany({
         where,
-        data: { excluded: true, status: 'excluded' },
+        data: { excluded: true, status: 'excluded', row_version: { increment: 1 } },
       });
       updated = res?.count ?? 0;
     } else if (body.set) {
@@ -222,15 +227,22 @@ export class ImportStagingService {
           take: PAGE,
         })) as StagingRowRecord[];
         if (rows.length === 0) break;
-        for (const row of rows) {
-          const raw = readRaw(row.raw);
-          const edits = { ...(raw.edits ?? {}), [set.column]: String(set.value).slice(0, 2_000) };
-          await this.prisma.import_staging_rows.updateMany({
-            where: { id: row.id, run_id: run.id },
-            data: { raw: json({ ...raw, edits }), edited: true, row_version: row.row_version + 1 },
-          });
-          touched.push(row.id);
-        }
+        // One statement for the page's cells and one for its flags (no per-row round trip).
+        const value = String(set.value).slice(0, 2_000);
+        await this.repo.updateRows(
+          this.access.tenantOf(run),
+          run.id,
+          rows.map((row) => {
+            const raw = readRaw(row.raw);
+            return { id: row.id, raw: { ...raw, edits: { ...(raw.edits ?? {}), [set.column]: value } } };
+          }),
+        );
+        const ids = rows.map((r) => r.id);
+        await this.prisma.import_staging_rows.updateMany({
+          where: { run_id: run.id, table_id: tableId, id: { in: ids } },
+          data: { edited: true, row_version: { increment: 1 } },
+        });
+        touched.push(...ids);
         updated += rows.length;
         await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
         if (rows.length < PAGE) break;
@@ -522,7 +534,7 @@ export class ImportStagingService {
    */
   async createManualTable(
     publicId: string,
-    body: { revision: number; target_key: string; movement?: string | null; source_id?: number; page?: number },
+    body: { revision: number; target_key?: string; movement?: string | null; source_id?: number; page?: number },
   ): Promise<StagingEditResult & { table_id: string }> {
     const run = await this.authoredEditable(publicId, body.revision);
     if (!body.target_key || !isImportTargetKey(body.target_key) || !this.registry.has(body.target_key)) {
@@ -676,6 +688,10 @@ export class ImportStagingService {
       else if (body.value === 'skip' || body.value === 'none' || body.value === IMPORT_IGNORE_COLUMN) movePlan = this.planMove(null, null);
     }
     if (table && card.kind === 'movement') this.assertMovement(table.target_key, body.value);
+    if (table && card.kind === 'column' && body.value !== IMPORT_IGNORE_COLUMN && !this.fields(table).some((f) => f.key === body.value)) {
+      // Same rule as `setColumn`: only a field of the table's module.
+      throw invalid('Ese campo no existe en el módulo de esta tabla.');
+    }
 
     const bumped = await this.access.bump(run, body.revision);
     await this.decisions.choose(run.id, card.id, body.value);
@@ -686,8 +702,10 @@ export class ImportStagingService {
         await this.applyMovement(bumped, table, body.value as MovementKind);
       } else if ((card.kind === 'column' || card.kind === 'column_movement') && column !== null) {
         const columns = await this.view.columnsOf(bumped, table);
+        const mapped = card.kind === 'column' && body.value !== IMPORT_IGNORE_COLUMN ? body.value : null;
         const next = columns.map((c) => {
-          if (c.ref !== column) return c;
+          // A field goes to one column: the other one is left unmapped (as `setColumn`).
+          if (c.ref !== column) return mapped && c.field === mapped ? { ...c, field: null, decided_by: 'user' } : c;
           if (card.kind === 'column') return { ...c, field: body.value === IMPORT_IGNORE_COLUMN ? null : body.value, decided_by: 'user' };
           if (isImportMovementKind(body.value)) return { ...c, movement: body.value, decided_by: 'user' };
           // «No es stock»: the column is not imported.

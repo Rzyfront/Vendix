@@ -58,6 +58,7 @@ import {
 import {
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
+  importPendingAnalysis,
   type StagingRowRecord,
   type StagingRunRecord,
   type StagingTableRecord,
@@ -384,6 +385,8 @@ export class ImportRunViewService {
     counts: Map<string, ImportTableCounts>,
   ): boolean {
     if (run.status !== 'ready') return false;
+    // A file added or corrected after the analysis waits for «Analizar».
+    if (importPendingAnalysis(run).length > 0) return false;
     if (open.some((d) => d.table_id === null)) return false;
     const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
     const included = tables.filter((t) => this.isIncluded(t));

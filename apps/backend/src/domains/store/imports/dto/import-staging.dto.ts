@@ -210,9 +210,11 @@ export class SetHeaderDto extends RevisionDto {
 }
 
 export class CreateManualTableDto extends RevisionDto {
+  /** Checked by the service: a missing or unknown module answers 422 `IMPORT_ROW_INVALID` (§7.6). */
   @ApiProperty({ enum: IMPORT_TARGET_KEYS })
-  @IsIn(IMPORT_TARGET_KEYS)
-  target_key: string;
+  @IsOptional()
+  @IsString()
+  target_key?: string;
 
   @ApiPropertyOptional({ nullable: true, enum: IMPORT_MOVEMENT_KINDS })
   @IsOptional()

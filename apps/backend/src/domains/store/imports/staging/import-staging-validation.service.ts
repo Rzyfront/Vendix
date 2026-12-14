@@ -64,6 +64,8 @@ interface TableValidationContext {
   handler: ValidatingHandler | null;
   lookup: ImportLookupSpec | null;
   decisions: Partial<Record<ImportDecisionKind, string>>;
+  /** Resolver hits of this pass, by row id (`null` = looked up, no record). */
+  hits: Map<number, ImportLookupHit | null>;
 }
 
 const PAGE = IMPORT_LIMITS.validatePageSize;
@@ -138,7 +140,14 @@ export class ImportStagingValidationService {
     const groups = ctx.handler ? await this.repo.duplicateGroups(ctx.tenant, run.id, tableId) : [];
     await this.applyDuplicates(ctx, groups, groups.map((g) => g.match_key));
 
-    // 3. Resolver + validateRows + reactivation, page by page.
+    // 3. Resolver over the whole table first, so `validateRows` (and the
+    //    siblings it reads back from the staging) already sees the record each
+    //    row matched (§3.1 etapa 6 before etapa 7).
+    await this.forEachPage(ctx, async (rows) => {
+      await this.resolvePage(ctx, rows);
+    });
+
+    // 4. validateRows + reactivation, page by page.
     let personInactive = 0;
     await this.forEachPage(ctx, async (rows) => {
       personInactive += await this.validatePage(ctx, rows);
@@ -182,6 +191,7 @@ export class ImportStagingValidationService {
       ...(await this.rowsByIds(run.id, tableId, rowIds)),
       ...siblings.filter((r) => !ids.has(r.id.toString())),
     ];
+    await this.resolvePage(ctx, all);
     const personInactive = await this.validatePage(ctx, all);
     await this.syncReactivationCard(ctx, personInactive, false);
   }
@@ -210,6 +220,7 @@ export class ImportStagingValidationService {
       handler,
       lookup: !ignored && target ? (IMPORT_LOOKUPS[target] ?? null) : null,
       decisions: await this.decisions.resolvedOf(run.id, tableId),
+      hits: new Map(),
     };
   }
 
@@ -269,6 +280,9 @@ export class ImportStagingValidationService {
       match_key,
       action: 'create',
       status: 'valid',
+      // The resolver sets it again for the current target and key: a record
+      // matched under another module or an old key never travels along.
+      existing_id: null,
       errors: [],
       excluded: false,
       ...(nextRaw ? { raw: nextRaw } : {}),
@@ -338,24 +352,16 @@ export class ImportStagingValidationService {
     if (live.length === 0) return 0;
     const byId = new Map(live.map((r) => [Number(r.id), r]));
 
+    await this.resolvePage(ctx, live);
     const hits = new Map<number, ImportLookupHit>();
+    for (const row of live) {
+      const hit = ctx.hits.get(Number(row.id));
+      if (hit) hits.set(Number(row.id), hit);
+    }
     let reverted = new Set<number>();
-    if (ctx.lookup) {
-      const lookup = ctx.lookup;
-      const keyOfRow = new Map<number, string>();
-      for (const row of live) {
-        const key = keyText(dataOf(row.data)[lookup.key_field]);
-        if (key) keyOfRow.set(Number(row.id), key);
-      }
-      const found = await this.repo.lookup(lookup, ctx.tenant, [...new Set(keyOfRow.values())]);
-      for (const [rowId, key] of keyOfRow) {
-        const hit = found.get(key);
-        if (hit) hits.set(rowId, hit);
-      }
-      const inactiveIds = [...hits.values()].filter((h) => h.inactive).map((h) => h.id);
-      if (lookup.reactivate && inactiveIds.length) {
-        reverted = await this.repo.revertedCreations(ctx.tenant, lookup.entity, inactiveIds);
-      }
+    if (ctx.lookup?.reactivate) {
+      const inactiveIds = [...new Set([...hits.values()].filter((h) => h.inactive).map((h) => h.id))];
+      if (inactiveIds.length) reverted = await this.repo.revertedCreations(ctx.tenant, ctx.lookup.entity, inactiveIds);
     }
 
     const stagingRows: ImportStagingRow[] = live.map((r) => ({
@@ -366,7 +372,7 @@ export class ImportStagingValidationService {
       data: dataOf(r.data),
       action: r.action as ImportStagingRow['action'],
       status: r.status as ImportStagingRow['status'],
-      existing_id: r.existing_id,
+      existing_id: this.resolvedExisting(ctx, r),
       issues: [],
       group_key: r.group_key,
       match_key: r.match_key,
@@ -392,16 +398,19 @@ export class ImportStagingValidationService {
       const row = byId.get(v.row_id);
       const hit = hits.get(v.row_id);
       const issues = [...(v.issues ?? [])];
+      let status = v.status;
       if (row && row.action === 'skip' && v.action === 'skip') {
-        // Kept out by the duplicate card: keep its warning.
+        // Kept out by the duplicate card: keep its warning (and its status).
         const prior = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
         for (const p of prior) if (!issues.some((i) => i.code === p.code)) issues.push(p);
+        if (status === 'valid') status = statusOf(issues);
       }
       const update: StagingRowUpdate = {
         id: BigInt(v.row_id),
         action: v.action,
-        status: v.status,
-        existing_id: v.existing_id ?? (hit && !hit.inactive ? hit.id : null),
+        status,
+        // The handler decides: it received the resolver's match as input.
+        existing_id: v.existing_id ?? null,
         errors: issues,
         ...(v.data ? { data: v.data } : {}),
       };
@@ -409,6 +418,8 @@ export class ImportStagingValidationService {
         if (ctx.lookup?.reactivate) {
           const byImport = reverted.has(hit.id);
           if (byImport || choice === 'reactivate') {
+            // The record exists (inactive): «no existe para actualizar» does not apply.
+            for (let i = issues.length - 1; i >= 0; i--) if (issues[i].code === 'not_found_for_update') issues.splice(i, 1);
             update.action = issues.some((i) => i.severity === 'error') ? 'error' : 'update';
             update.existing_id = hit.id;
             update.data = { ...(v.data ?? dataOf(row.data)), ...ctx.lookup.reactivate };
@@ -434,8 +445,46 @@ export class ImportStagingValidationService {
   }
 
   /**
+   * Batched relation resolver (§3.1 etapa 6, `= ANY($1)` with the explicit
+   * tenant): looks up the rows of this pass not resolved yet, remembers the
+   * hits and stores each row's active match in `existing_id` (null without
+   * one), so a sibling read back from the staging carries it too.
+   */
+  private async resolvePage(ctx: TableValidationContext, rows: StagingRowRecord[]): Promise<void> {
+    const lookup = ctx.lookup;
+    if (!lookup) return;
+    const pending = rows.filter((r) => !r.excluded && !ctx.hits.has(Number(r.id)));
+    if (pending.length === 0) return;
+    const keyOfRow = new Map<number, string>();
+    for (const row of pending) {
+      const key = keyText(dataOf(row.data)[lookup.key_field]);
+      if (key) keyOfRow.set(Number(row.id), key);
+    }
+    const found = keyOfRow.size ? await this.repo.lookup(lookup, ctx.tenant, [...new Set(keyOfRow.values())]) : new Map();
+    const updates: StagingRowUpdate[] = [];
+    for (const row of pending) {
+      const key = keyOfRow.get(Number(row.id));
+      const hit = (key ? found.get(key) : undefined) ?? null;
+      ctx.hits.set(Number(row.id), hit);
+      const existing = hit && !hit.inactive ? hit.id : null;
+      if (row.existing_id !== existing) {
+        row.existing_id = existing;
+        updates.push({ id: row.id, existing_id: existing });
+      }
+    }
+    if (updates.length) await this.repo.updateRows(ctx.tenant, ctx.run.id, updates);
+  }
+
+  /** `existing_id` handed to `validateRows`: the resolver's when the target has one. */
+  private resolvedExisting(ctx: TableValidationContext, row: StagingRowRecord): number | null {
+    if (!ctx.lookup) return row.existing_id;
+    const hit = ctx.hits.get(Number(row.id));
+    return hit && !hit.inactive ? hit.id : null;
+  }
+
+  /**
    * «3 cuentas estaban desactivadas · Reactivarlas · Omitirlas» (§14.5, high
-   * impact): only for records a PERSON deactivated; one an importer undo
+   * impact for accounts only): only for records a PERSON deactivated; one an importer undo
    * deactivated is reactivated without asking (§9.4).
    */
   private async syncReactivationCard(ctx: TableValidationContext, rows: number, complete: boolean): Promise<void> {
@@ -444,7 +493,10 @@ export class ImportStagingValidationService {
       await this.decisions.ensure(ctx.run, {
         kind: 'reactivate_inactive',
         table_id: ctx.table.id,
-        impact: 'high',
+        // D13: high impact is only stock and accounting. Customers and
+        // suppliers keep the card (it still holds «Importar») without
+        // blocking «Listo».
+        impact: ctx.lookup.entity === 'chart_of_accounts' ? 'high' : 'low',
         options: REACTIVATE_OPTIONS,
         details: complete ? { rows } : undefined,
       });

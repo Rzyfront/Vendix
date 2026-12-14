@@ -135,6 +135,18 @@ export interface StagingTableRecord {
   created_at?: Date;
 }
 
+/** `import_runs.context` key: sources added since the last analysis (§3.1 etapa 0). */
+export const IMPORT_PENDING_ANALYSIS_KEY = 'pending_analysis_sources';
+
+/** Sources of the run still waiting for «Analizar»: the run cannot be confirmed. */
+export function importPendingAnalysis(run: Pick<StagingRunRecord, 'context'>): number[] {
+  const context = run.context && typeof run.context === 'object' && !Array.isArray(run.context)
+    ? (run.context as Record<string, unknown>)
+    : {};
+  const list = context[IMPORT_PENDING_ANALYSIS_KEY];
+  return Array.isArray(list) ? list.filter((v): v is number => typeof v === 'number') : [];
+}
+
 export interface StagingRunRecord {
   id: number;
   public_id: string;

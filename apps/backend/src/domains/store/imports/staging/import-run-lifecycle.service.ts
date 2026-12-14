@@ -31,7 +31,7 @@ import { ImportApplyLauncher } from './import-apply-launcher';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportRunViewService } from './import-run-view.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
-import type { StagingRunRecord } from './staging.types';
+import { IMPORT_PENDING_ANALYSIS_KEY, importPendingAnalysis, type StagingRunRecord } from './staging.types';
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -169,9 +169,16 @@ export class ImportRunLifecycleService {
     const sources = await this.view.sources(run.id);
     if (sources.length === 0) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND, 'Sube al menos un archivo.');
     const revision = run.revision + 1;
+    const context = record(run.context);
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, revision: run.revision, status: run.status },
-      data: { status: 'analyzing', needs_input_reason: null, revision },
+      data: {
+        status: 'analyzing',
+        needs_input_reason: null,
+        revision,
+        // The new analysis covers every file added since the last one.
+        context: { ...context, [IMPORT_PENDING_ANALYSIS_KEY]: [] } as Prisma.InputJsonValue,
+      },
     });
     if ((moved?.count ?? 0) === 0) throw await this.conflict(run);
     await this.decisions.obsolete(run.id, null, 'staging_capacity');
@@ -198,6 +205,7 @@ export class ImportRunLifecycleService {
       storage_status: 'pending_upload',
       replaces_source_id: body.replaces_source_id,
     });
+    await this.markPendingAnalysis(run, source);
     return { source_id: source, upload_url: signed.upload_url, headers: signed.headers, expires_at: signed.expires_at };
   }
 
@@ -214,30 +222,30 @@ export class ImportRunLifecycleService {
       mime: file.mimetype,
       sha256: body.sha256,
     });
-    return {
-      source_id: await this.createSource(run, {
-        ...this.storedFields(stored),
-        mime: file.mimetype,
-        file_name: file.originalname,
-        storage_status: 'stored',
-        replaces_source_id: body.replaces_source_id,
-      }),
-    };
+    const source = await this.createSource(run, {
+      ...this.storedFields(stored),
+      mime: file.mimetype,
+      file_name: file.originalname,
+      storage_status: 'stored',
+      replaces_source_id: body.replaces_source_id,
+    });
+    await this.markPendingAnalysis(run, source);
+    return { source_id: source };
   }
 
   /** `POST …/sources/vex-attachment`: copies a chat attachment into the run (§3.1). */
   async attachVex(publicId: string, body: { attachment_id: string }): Promise<{ source_id: number }> {
     const run = await this.addFilesRun(publicId);
     const copied = await this.ingest.copyVexAttachment(this.target(run), body.attachment_id);
-    return {
-      source_id: await this.createSource(run, {
-        ...this.storedFields(copied),
-        mime: copied.mime,
-        file_name: copied.original_name,
-        storage_status: 'stored',
-        origin_ref: copied.origin_ref,
-      }),
-    };
+    const source = await this.createSource(run, {
+      ...this.storedFields(copied),
+      mime: copied.mime,
+      file_name: copied.original_name,
+      storage_status: 'stored',
+      origin_ref: copied.origin_ref,
+    });
+    await this.markPendingAnalysis(run, source);
+    return { source_id: source };
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────
@@ -277,6 +285,32 @@ export class ImportRunLifecycleService {
       );
     }
     return run;
+  }
+
+  /**
+   * A file added to (or correcting) a preview changes what would load: the
+   * revision goes up (an open preview sees it) and the source waits for
+   * «Analizar»; until then the run cannot be confirmed (§3.1 etapa 0).
+   * A run still `uploaded` has no preview yet: nothing to mark.
+   */
+  private async markPendingAnalysis(loaded: StagingRunRecord, sourceId: number): Promise<void> {
+    if (loaded.status === 'uploaded') return;
+    let run = loaded;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const context = record(run.context);
+      const pending = importPendingAnalysis(run);
+      const moved = await this.prisma.import_runs.updateMany({
+        where: { id: run.id, revision: run.revision, status: run.status },
+        data: {
+          revision: run.revision + 1,
+          context: { ...context, [IMPORT_PENDING_ANALYSIS_KEY]: [...new Set([...pending, sourceId])] } as Prisma.InputJsonValue,
+        },
+      });
+      if ((moved?.count ?? 0) > 0) return;
+      run = await this.access.reload(run);
+      if (!ADD_FILES_STATUSES.includes(run.status)) break;
+    }
+    throw await this.conflict(run);
   }
 
   private storedFields(stored: ImportStoredObject) {
