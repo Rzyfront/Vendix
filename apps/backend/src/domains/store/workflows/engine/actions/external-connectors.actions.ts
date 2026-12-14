@@ -213,7 +213,7 @@ export class WorkflowExternalConnectorActions implements WorkflowActionGroup {
   }
 
   /** One item per line: `id del ítem en Alegra | cantidad | precio`. */
-  private alegraItems(raw: string): { id: number; quantity: number; price: number }[] {
+  private alegraItems(raw: string): { id: number; quantity: number; price: number; taxId?: number }[] {
     const lines = raw
       .replace(/\r\n?/g, '\n')
       .split('\n')
@@ -222,18 +222,25 @@ export class WorkflowExternalConnectorActions implements WorkflowActionGroup {
     return lines.map((line, n) => {
       const parts = line.split('|').map((p) => p.trim());
       const [id, quantity, price] = [Number(parts[0]), Number(parts[1]), Number(parts[2])];
+      const tax = parts[3];
+      if (tax !== undefined && !/^\d{1,12}$/.test(tax)) {
+        throw new WorkflowActionInputError(
+          `Ítem ${n + 1} de la factura: "${tax.slice(0, 20)}" debe ser el id del impuesto en Alegra (un número).`,
+        );
+      }
       if (
-        parts.length !== 3 ||
+        (parts.length !== 3 && parts.length !== 4) ||
         !/^\d{1,12}$/.test(parts[0]) ||
         !(quantity > 0) ||
         !Number.isFinite(price) ||
         price < 0
       ) {
         throw new WorkflowActionInputError(
-          `Ítem ${n + 1} de la factura: "${line.slice(0, 60)}" debe ser «id del ítem en Alegra | cantidad | precio».`,
+          `Ítem ${n + 1} de la factura: "${line.slice(0, 60)}" debe ser «id del ítem en Alegra | cantidad | precio» (y opcional «| id del impuesto»).`,
         );
       }
-      return { id, quantity, price: Math.round(price * 100) / 100 };
+      const item = { id, quantity, price: Math.round(price * 100) / 100 };
+      return tax === undefined ? item : { ...item, taxId: Number(tax) };
     });
   }
 

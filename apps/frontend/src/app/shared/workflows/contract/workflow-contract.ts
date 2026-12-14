@@ -2152,7 +2152,8 @@ export const WORKFLOW_ACTION_CATALOG = {
   /**
    * Alegra sales invoice (not stamped before the DIAN: Vendix keeps issuing
    * its own electronic invoices). Client by Alegra id or by its document
-   * number; one item per line `id del ítem en Alegra | cantidad | precio`.
+   * number; one item per line `id del ítem en Alegra | cantidad | precio`
+   * and optionally `| id del impuesto` (Alegra adds that tax to the price).
    */
   "vendix.alegra.create_invoice": {
     label: "Crear factura en Alegra",
@@ -2168,7 +2169,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     inputs: {
       client_id: inText("Cliente en Alegra (id)"),
       client_identification: inText("Cliente en Alegra (número de documento)"),
-      items: inText("Ítems (uno por línea: id del ítem en Alegra | cantidad | precio)", true),
+      items: inText(
+        "Ítems (uno por línea: id del ítem en Alegra | cantidad | precio sin impuestos | id del impuesto, opcional)",
+        true,
+      ),
       status: { label: "Estado", type: "enum", values: ["draft", "open"] },
       due_days: { label: "Días de plazo (0: contado)", type: "int", min: 0, max: 365 },
       observations: inText("Observaciones"),

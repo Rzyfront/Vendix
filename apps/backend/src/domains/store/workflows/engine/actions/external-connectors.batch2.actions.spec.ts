@@ -86,7 +86,7 @@ describe('External connector actions — batch 2 (QUI-1225 F6)', () => {
       const k = build();
       const res = await k.run(
         'vendix.alegra.create_invoice',
-        { client_identification: '1020', items: '5 | 2 | 10000\n\n8|1|500.5\n', due_days: '15' },
+        { client_identification: '1020', items: '5 | 2 | 10000 | 3\n\n8|1|500.5\n', due_days: '15' },
         { output: { factura: 'number', total: 'total' } },
       );
       const arg = k.client.alegraCreateInvoice.mock.calls[0][2];
@@ -95,7 +95,7 @@ describe('External connector actions — batch 2 (QUI-1225 F6)', () => {
           clientId: undefined,
           clientIdentification: '1020',
           items: [
-            { id: 5, quantity: 2, price: 10000 },
+            { id: 5, quantity: 2, price: 10000, taxId: 3 },
             { id: 8, quantity: 1, price: 500.5 },
           ],
           status: 'draft',
@@ -120,6 +120,9 @@ describe('External connector actions — batch 2 (QUI-1225 F6)', () => {
       await expect(
         k.run('vendix.alegra.create_invoice', { client_id: '4', items: 'camisa | 1 | 1000' }),
       ).rejects.toThrow(/id del ítem en Alegra \| cantidad \| precio/);
+      await expect(
+        k.run('vendix.alegra.create_invoice', { client_id: '4', items: '5 | 1 | 1000 | IVA' }),
+      ).rejects.toThrow(/id del impuesto/);
       expect(k.client.alegraCreateInvoice).not.toHaveBeenCalled();
     });
 

@@ -109,7 +109,8 @@ export interface AlegraContactInput {
 export interface AlegraInvoiceInput {
   clientId?: number;
   clientIdentification?: string;
-  items: { id: number; quantity: number; price: number }[];
+  /** `taxId`: the Alegra tax of the line (the price is before taxes). */
+  items: { id: number; quantity: number; price: number; taxId?: number }[];
   status: 'draft' | 'open';
   /** YYYY-MM-DD (the store's business day). */
   date: string;
@@ -856,7 +857,12 @@ export class ExternalConnectorsClient {
       date: invoice.date,
       dueDate: invoice.dueDate,
       client: { id: clientId },
-      items: invoice.items.map((it) => ({ id: it.id, quantity: it.quantity, price: it.price })),
+      items: invoice.items.map((it) => ({
+        id: it.id,
+        quantity: it.quantity,
+        price: it.price,
+        ...(it.taxId !== undefined ? { tax: [{ id: it.taxId }] } : {}),
+      })),
       status: invoice.status,
       paymentForm: invoice.dueDays > 0 ? 'CREDIT' : 'CASH',
       ...(invoice.observations ? { observations: invoice.observations } : {}),

@@ -139,7 +139,10 @@ describe('ExternalConnectorsClient — batch 2 (QUI-1225 F6)', () => {
       );
       const out = await k.client.alegraCreateInvoice(3, undefined, {
         clientIdentification: '1020304050',
-        items: [{ id: 5, quantity: 2, price: 10000 }],
+        items: [
+          { id: 5, quantity: 2, price: 10000, taxId: 3 },
+          { id: 6, quantity: 1, price: 500 },
+        ],
         status: 'draft',
         date: '2026-12-14',
         dueDate: '2026-12-14',
@@ -151,7 +154,10 @@ describe('ExternalConnectorsClient — batch 2 (QUI-1225 F6)', () => {
         date: '2026-12-14',
         dueDate: '2026-12-14',
         client: { id: 15 },
-        items: [{ id: 5, quantity: 2, price: 10000 }],
+        items: [
+          { id: 5, quantity: 2, price: 10000, tax: [{ id: 3 }] },
+          { id: 6, quantity: 1, price: 500 },
+        ],
         status: 'draft',
         paymentForm: 'CASH',
       });
