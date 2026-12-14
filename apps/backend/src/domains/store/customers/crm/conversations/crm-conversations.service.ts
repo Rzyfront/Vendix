@@ -457,26 +457,55 @@ export class CrmConversationsService {
       );
   }
 
-  /** Internal note: stored in the thread, never sent to the customer. */
+  /**
+   * Internal note: stored in the thread, never sent to the customer.
+   *
+   * QUI-1254: when the conversation has a customer, the same transaction also
+   * writes the note to the customer's profile (`crm_notes`), linked to this
+   * conversation and message. `source_message_id` is unique, so one chat note
+   * is one profile note. Without a customer nothing goes to a profile.
+   */
   async addNote(id: number, body: string) {
     const viewer = this.viewer();
     const conversation = await this.findVisible(viewer, id);
     const now = new Date();
-    const note = await this.prisma.crm_messages.create({
-      data: {
-        store_id: viewer.store_id,
-        conversation_id: id,
-        direction: 'outbound',
-        channel: 'internal_note',
-        status: 'sent',
-        body: body.trim(),
-        provider: 'internal',
-        sent_by_user_id: viewer.user_id,
-        sent_at: now,
-        created_at: now,
+    const text = body.trim();
+    const note: MessageRow = await this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const message = await tx.crm_messages.create({
+          data: {
+            store_id: viewer.store_id,
+            conversation_id: id,
+            direction: 'outbound',
+            channel: 'internal_note',
+            status: 'sent',
+            body: text,
+            provider: 'internal',
+            sent_by_user_id: viewer.user_id,
+            sent_at: now,
+            created_at: now,
+          },
+          include: MESSAGE_INCLUDE,
+        });
+        if (conversation.customer_id) {
+          await tx.crm_notes.create({
+            data: {
+              store_id: viewer.store_id,
+              customer_id: conversation.customer_id,
+              body: text,
+              kind: 'note',
+              created_by_user_id: viewer.user_id,
+              source_conversation_id: conversation.id,
+              source_message_id: message.id,
+              created_at: now,
+              updated_at: now,
+            },
+            select: { id: true },
+          });
+        }
+        return message;
       },
-      include: MESSAGE_INCLUDE,
-    });
+    );
     await this.publishMessage(conversation, note.id, 'sent');
     return this.toMessage(note);
   }

@@ -17666,6 +17666,8 @@ model crm_conversations {
   messages       crm_messages[]
   tasks          crm_tasks[]
   agent_state    crm_conversation_agent_state?
+  /// QUI-1254: notas del perfil escritas como nota interna en esta conversación.
+  profile_notes  crm_notes[]      @relation("crm_notes_source_conversation")
 
   @@unique([store_id, channel, contact_address])
   @@index([store_id, status, last_message_at(sort: Desc)])
@@ -17755,6 +17757,8 @@ model crm_messages {
   resends       crm_messages[]            @relation("crm_messages_resent")
   events        crm_message_events[]
   attachments   crm_message_attachments[]
+  /// QUI-1254: nota del perfil creada desde esta nota interna.
+  profile_note  crm_notes?                @relation("crm_notes_source_message")
 
   @@unique([provider, provider_message_id])
   @@index([conversation_id, created_at])
@@ -18196,22 +18200,31 @@ model crm_task_assignees {
 /// Notas CRM del cliente. No reutiliza `customer_consultation_notes`, que está
 /// atada a reservas; la línea de tiempo lee ambas.
 model crm_notes {
-  id                 Int      @id @default(autoincrement())
-  store_id           Int
-  customer_id        Int
-  body               String   @db.Text
-  is_pinned          Boolean  @default(false)
+  id                     Int      @id @default(autoincrement())
+  store_id               Int
+  customer_id            Int
+  body                   String   @db.Text
+  is_pinned              Boolean  @default(false)
   /// QUI-1219: 'note' | 'call' | 'meeting' | 'visit' | 'other' (a logged activity is a typed note).
-  kind               String   @default("note") @db.VarChar(20)
-  created_by_user_id Int?
-  created_at         DateTime @default(now()) @db.Timestamp(6)
-  updated_at         DateTime @default(now()) @updatedAt @db.Timestamp(6)
+  kind                   String   @default("note") @db.VarChar(20)
+  created_by_user_id     Int?
+  created_at             DateTime @default(now()) @db.Timestamp(6)
+  updated_at             DateTime @default(now()) @updatedAt @db.Timestamp(6)
+  /// QUI-1254: nota interna escrita en la Bandeja. Conversación de origen
+  /// (el perfil enlaza a `/admin/customers/inbox?c=<id>`) y mensaje de origen
+  /// (único: una nota del chat = una nota del perfil). Nulos en las notas
+  /// creadas desde el perfil.
+  source_conversation_id Int?
+  source_message_id      Int?     @unique
 
-  store      stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  customer   users  @relation("crm_notes_customer", fields: [customer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  created_by users? @relation("crm_notes_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  store               stores             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  customer            users              @relation("crm_notes_customer", fields: [customer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  created_by          users?             @relation("crm_notes_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  source_conversation crm_conversations? @relation("crm_notes_source_conversation", fields: [source_conversation_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  source_message      crm_messages?      @relation("crm_notes_source_message", fields: [source_message_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([store_id, customer_id, created_at])
+  @@index([source_conversation_id])
 }
 
 model crm_campaigns {

@@ -4,6 +4,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { MetadataValuesService } from '../../metadata/metadata-values.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
+import { crmNoteVisibility } from '../crm/shared/crm-access';
 
 /** Sources of the CRM timeline (PLAN-CRM §4.4). */
 export const CRM_TIMELINE_TYPES = [
@@ -60,6 +61,11 @@ export interface CrmTimelineItem {
   channel?: string | null;
   /** QUI-1219 · Activities: what was logged (`call`, `meeting`, `visit`, `other`). */
   activity_kind?: string | null;
+  /**
+   * QUI-1254 · Notes written as an internal note in the inbox: the
+   * conversation they came from (the profile links to it).
+   */
+  source_conversation_id?: number | null;
 }
 
 /** QUI-1219 · Kinds of a CRM note; anything but `note` is a logged activity. */
@@ -303,6 +309,9 @@ export class CustomerHistoryService {
           ],
         }
       : {};
+    // QUI-1254: a note written in the inbox keeps the visibility of its
+    // conversation, like the message it came from.
+    const ownNotes = crmNoteVisibility(options.viewer);
     const none = Promise.resolve([] as CrmTimelineItem[]);
     // QUI-1219: `message` reads every channel; otherwise `email`/`whatsapp`
     // read only theirs, `note` also reads the inbox internal notes and
@@ -457,6 +466,9 @@ export class CustomerHistoryService {
                   customer_id: customerId,
                   ...(ownOnly ? { assigned_user_id: me } : {}),
                 },
+                // QUI-1254: an internal note that became a profile note is
+                // shown once, as that note.
+                profile_note: { is: null },
               },
               select: {
                 id: true,
@@ -490,7 +502,8 @@ export class CustomerHistoryService {
                     : row.template_name
                       ? `[plantilla] ${row.template_name}`
                       : null,
-                status: row.status,
+                // An internal note is never sent: no delivery status (QUI-1254).
+                status: row.channel === 'internal_note' ? null : row.status,
                 amount: null,
                 currency: null,
                 // The inbox opens a conversation, not a message.
@@ -589,12 +602,18 @@ export class CustomerHistoryService {
       types.has('note')
         ? this.prisma.crm_notes
             .findMany({
-              where: { customer_id: customerId, kind: 'note', ...createdBefore },
+              where: {
+                customer_id: customerId,
+                kind: 'note',
+                ...createdBefore,
+                ...ownNotes,
+              },
               select: {
                 id: true,
                 body: true,
                 is_pinned: true,
                 created_at: true,
+                source_conversation_id: true,
                 created_by: { select: TIMELINE_PERSON },
               },
               orderBy: { created_at: 'desc' },
@@ -611,6 +630,7 @@ export class CustomerHistoryService {
                 currency: null,
                 ref: { kind: 'note' as const, id: row.id },
                 actor: row.created_by,
+                source_conversation_id: row.source_conversation_id,
               })),
             )
         : none,

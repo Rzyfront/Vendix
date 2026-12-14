@@ -276,6 +276,7 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
 
     expect(prisma.crm_messages.findMany.mock.calls[0][0].where).toEqual({
       conversation: { customer_id: CUSTOMER, assigned_user_id: SELLER },
+      profile_note: { is: null },
     });
     expect(prisma.crm_tasks.findMany.mock.calls[0][0].where).toEqual({
       customer_id: CUSTOMER,
@@ -691,6 +692,108 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
       });
       expect(result.data).toEqual([]);
       expect(prisma.invoices.findMany).not.toHaveBeenCalled();
+    });
+  });
+});
+
+describe('QUI-1254 · notas internas de la Bandeja en el perfil', () => {
+  const inboxNote = {
+    id: 81,
+    body: 'Pidió envío a Medellín',
+    is_pinned: false,
+    source_conversation_id: 7,
+    created_at: at('2026-11-02T22:31:00Z'),
+    created_by: { id: SELLER, first_name: 'Andrés', last_name: null },
+  };
+  const oldInternalNote = {
+    id: 55,
+    conversation_id: 7,
+    direction: 'outbound',
+    channel: 'internal_note',
+    status: 'sent',
+    body: 'Nota vieja de la Bandeja',
+    subject: null,
+    origin: null,
+    template_name: null,
+    created_at: at('2026-10-31T09:00:00Z'),
+    sent_by: { id: SELLER, first_name: 'Andrés', last_name: null },
+  };
+
+  it('a note written in the inbox is a profile note that points to its conversation', async () => {
+    const { service } = setup([], [], { notes: [inboxNote] });
+    const result = await service.getCrmTimeline(CUSTOMER, {
+      types: ['note'],
+      limit: 20,
+      viewer: owner,
+    });
+
+    expect(result.data.find((item) => item.ref.id === 81)).toEqual({
+      type: 'note',
+      at: at('2026-11-02T22:31:00Z'),
+      title: 'Nota',
+      summary: 'Pidió envío a Medellín',
+      status: null,
+      amount: null,
+      currency: null,
+      ref: { kind: 'note', id: 81 },
+      actor: { id: SELLER, first_name: 'Andrés', last_name: null },
+      source_conversation_id: 7,
+    });
+  });
+
+  it('the message that became a profile note is not read again: it shows once', async () => {
+    const { service, prisma } = setup();
+    await service.getCrmTimeline(CUSTOMER, { limit: 20, viewer: owner });
+    await service.getCrmTimeline(CUSTOMER, { types: ['note'], limit: 20, viewer: owner });
+
+    for (const [args] of prisma.crm_messages.findMany.mock.calls) {
+      expect(args.where.profile_note).toEqual({ is: null });
+    }
+    expect(prisma.crm_notes.findMany.mock.calls[0][0].select).toMatchObject({
+      source_conversation_id: true,
+    });
+  });
+
+  it('an old inbox note (no profile note) still shows as a message, without the «sent» status', async () => {
+    const { service } = setup([], [], { messages: [oldInternalNote] });
+    const result = await service.getCrmTimeline(CUSTOMER, {
+      types: ['note'],
+      limit: 20,
+      viewer: owner,
+    });
+
+    expect(result.data.find((item) => item.type === 'message')).toMatchObject({
+      title: 'Nota interna en la bandeja',
+      summary: 'Nota vieja de la Bandeja',
+      status: null,
+      channel: 'internal_note',
+      ref: { kind: 'message', id: 7 },
+    });
+    const whatsapp = await setup().service.getCrmTimeline(CUSTOMER, {
+      types: ['whatsapp'],
+      limit: 20,
+      viewer: owner,
+    });
+    expect(whatsapp.data[0].status).toBe('received');
+  });
+
+  it('a seller only reads the inbox notes of conversations assigned to them; the owner reads all', async () => {
+    const asSeller = setup();
+    await asSeller.service.getCrmTimeline(CUSTOMER, { types: ['note'], limit: 20, viewer: seller });
+    expect(asSeller.prisma.crm_notes.findMany.mock.calls[0][0].where).toEqual({
+      customer_id: CUSTOMER,
+      kind: 'note',
+      OR: [
+        { source_conversation_id: null },
+        { source_conversation: { assigned_user_id: SELLER } },
+      ],
+    });
+
+    const asOwner = setup();
+    await asOwner.service.getCrmTimeline(CUSTOMER, { types: ['note'], limit: 20, viewer: owner });
+    expect(asOwner.prisma.crm_notes.findMany.mock.calls[0][0].where).toEqual({
+      customer_id: CUSTOMER,
+      kind: 'note',
     });
   });
 });

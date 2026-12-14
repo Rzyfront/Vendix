@@ -58,6 +58,25 @@ export function opportunityVisibility(
 }
 
 /**
+ * QUI-1254 · Profile notes a viewer reaches. See-all reaches every one; a
+ * seller or cashier reaches the notes written in the profile and, of the ones
+ * written as an internal note in the inbox, only those whose conversation is
+ * assigned to them: the same rule the inbox applies to the message.
+ */
+export function crmNoteVisibility(
+  viewer: Pick<CrmViewer, 'user_id' | 'can_see_all'>,
+): Prisma.crm_notesWhereInput {
+  return viewer.can_see_all
+    ? {}
+    : {
+        OR: [
+          { source_conversation_id: null },
+          { source_conversation: { assigned_user_id: viewer.user_id } },
+        ],
+      };
+}
+
+/**
  * Tasks a viewer reaches: `can_see_all_tasks` reaches every one; anyone else
  * the ones assigned to them, created by them or where they give support. One
  * rule for the Tareas screen, the Agenda and the board's next task.

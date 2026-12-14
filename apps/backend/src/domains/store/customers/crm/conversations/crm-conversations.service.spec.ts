@@ -201,9 +201,12 @@ function setup(agentState?: Record<string, jest.Mock>) {
     staffRows.map((row) => ({ ...row, user: people.get(row.user_id) })),
     people,
   );
-  const prisma = {
+  // QUI-1254: profile notes written from an inbox internal note.
+  const notes = scopedTable([], people);
+  const prisma: Record<string, any> = {
     crm_conversations: conversations,
     crm_messages: messages,
+    crm_notes: notes,
     store_users: storeUsers,
     store_settings: {
       findFirst: jest.fn(async () => ({
@@ -212,6 +215,17 @@ function setup(agentState?: Record<string, jest.Mock>) {
       })),
     },
   };
+  // Interactive transaction: on error every write inside it is undone.
+  prisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
+    const before = [messages.rows.length, notes.rows.length];
+    try {
+      return await fn(prisma);
+    } catch (error) {
+      messages.rows.splice(before[0]);
+      notes.rows.splice(before[1]);
+      throw error;
+    }
+  });
 
   const messaging = {
     isWindowOpen: jest.fn(
@@ -337,6 +351,7 @@ describe('CrmConversationsService', () => {
 
       expect(JSON.stringify(prisma.crm_conversations.rows)).toBe(before);
       expect(prisma.crm_messages.rows).toHaveLength(4);
+      expect(prisma.crm_notes.rows).toHaveLength(0);
       expect(outbound.enqueue).not.toHaveBeenCalled();
       expect(events.publish).not.toHaveBeenCalled();
     });
@@ -848,6 +863,81 @@ describe('CrmConversationsService', () => {
       expect(note).toMatchObject({ channel: 'internal_note', status: 'sent', body: 'Llamar mañana' });
       expect(prisma.crm_messages.rows.at(-1)).toMatchObject({ provider: 'internal', sent_by_user_id: SELLER_A });
       expect(outbound.enqueue).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1254 · la nota del chat queda en el perfil del cliente', () => {
+      it('con cliente: una nota del perfil enlazada a la conversación y al mensaje, en la tienda de la petición', async () => {
+        const { service, prisma, events } = setup();
+        prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+        as('sellerA');
+
+        const note = await service.addNote(1, '  Pidió envío a Medellín  ');
+
+        expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+        expect(prisma.crm_messages.rows).toHaveLength(5);
+        expect(prisma.crm_notes.rows).toEqual([
+          expect.objectContaining({
+            store_id: STORE_A,
+            customer_id: CUSTOMER_A,
+            body: 'Pidió envío a Medellín',
+            kind: 'note',
+            created_by_user_id: SELLER_A,
+            source_conversation_id: 1,
+            source_message_id: note.id,
+          }),
+        ]);
+        expect(prisma.crm_notes.rows[0].is_pinned).toBeUndefined();
+        expect(note).toMatchObject({ channel: 'internal_note', body: 'Pidió envío a Medellín' });
+        expect(events.publish).toHaveBeenCalledTimes(1);
+      });
+
+      it('sin cliente vinculado: la nota queda solo en el chat, no se crea nada en un perfil', async () => {
+        const { service, prisma } = setup();
+        as('sellerA');
+
+        await service.addNote(1, 'Sin cliente todavía');
+
+        expect(prisma.crm_messages.rows).toHaveLength(5);
+        expect(prisma.crm_notes.rows).toHaveLength(0);
+      });
+
+      it('cada nota del chat es una sola nota del perfil', async () => {
+        const { service, prisma } = setup();
+        prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+        as('sellerA');
+
+        const first = await service.addNote(1, 'Primera');
+        const second = await service.addNote(1, 'Segunda');
+
+        expect(prisma.crm_notes.rows.map((row: Record<string, unknown>) => row.source_message_id)).toEqual([
+          first.id,
+          second.id,
+        ]);
+      });
+
+      it('si la nota del perfil falla, tampoco queda la nota del chat ni se avisa a la Bandeja', async () => {
+        const { service, prisma, events } = setup();
+        prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+        prisma.crm_notes.create.mockRejectedValueOnce(new Error('unique violation'));
+        as('sellerA');
+
+        await expect(service.addNote(1, 'Llamar mañana')).rejects.toThrow('unique violation');
+
+        expect(prisma.crm_messages.rows).toHaveLength(4);
+        expect(prisma.crm_notes.rows).toHaveLength(0);
+        expect(events.publish).not.toHaveBeenCalled();
+      });
+
+      it('la tienda B no deja notas en el perfil de un cliente de A', async () => {
+        const { service, prisma } = setup();
+        prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+        as('ownerB');
+
+        await expect(service.addNote(1, 'nota')).rejects.toMatchObject(NOT_FOUND);
+
+        expect(prisma.crm_notes.rows).toHaveLength(0);
+        expect(prisma.crm_messages.rows).toHaveLength(4);
+      });
     });
 
     it('marcar como leída pone los no leídos en 0', async () => {

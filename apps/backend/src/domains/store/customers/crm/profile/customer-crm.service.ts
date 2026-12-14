@@ -20,6 +20,7 @@ import {
 } from '../shared/crm-rfm';
 import {
   CrmViewer,
+  crmNoteVisibility,
   isActiveStoreStaff,
   isStoreCustomer,
   opportunityVisibility,
@@ -375,10 +376,12 @@ export class CustomerCrmService {
   }
 
   async listNotes(customerId: number, query: CrmNotesQueryDto) {
+    const viewer = this.viewer();
     await this.membership(customerId);
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const where = { customer_id: customerId };
+    // QUI-1254: a note written in the inbox keeps its conversation's visibility.
+    const where = { customer_id: customerId, ...crmNoteVisibility(viewer) };
     const [total, data] = await Promise.all([
       this.prisma.crm_notes.count({ where }),
       this.prisma.crm_notes.findMany({
@@ -408,7 +411,11 @@ export class CustomerCrmService {
     });
   }
 
-  /** Only the author, or whoever sees the whole store, edits a note. */
+  /**
+   * Only the author, or whoever sees the whole store, edits a note. QUI-1254:
+   * a note written in the inbox keeps the text of the chat (its record), so
+   * only its pin changes here.
+   */
   async updateNote(
     customerId: number,
     noteId: number,
@@ -421,9 +428,12 @@ export class CustomerCrmService {
         customer_id: customerId,
         ...(viewer.can_see_all ? {} : { created_by_user_id: viewer.user_id }),
       },
-      select: { id: true },
+      select: { id: true, source_message_id: true },
     });
     if (!note) throw new VendixHttpException(ErrorCodes.CRM_NOTE_001);
+    if (dto.body !== undefined && note.source_message_id !== null) {
+      throw new VendixHttpException(ErrorCodes.CRM_NOTE_002);
+    }
     await this.prisma.crm_notes.updateMany({
       where: { id: noteId },
       data: {

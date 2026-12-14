@@ -544,6 +544,11 @@ const REQUIRED_COLUMNS = [
   // QUI-1227 (20270321120000): todo SELECT de invoice_data_requests la nombra
   // (checkout sin cuenta, facturación y el enlace «Datos de factura»).
   'invoice_data_requests.legal_name',
+  // QUI-1254 (20270404120000): todo SELECT de crm_notes las nombra (notas y
+  // línea de tiempo del perfil) y guardar una nota interna en la Bandeja las
+  // escribe: sin ellas, las notas del cliente y la nota del chat dan 500.
+  'crm_notes.source_conversation_id',
+  'crm_notes.source_message_id',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
