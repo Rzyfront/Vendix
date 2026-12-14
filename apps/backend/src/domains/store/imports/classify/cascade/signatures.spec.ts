@@ -44,6 +44,9 @@ describe('firmas del nivel R', () => {
     expect(decisiveHeaderSignature(['Proveedor', 'Factura', 'Fecha', 'Total', 'CUFE'])).toBeNull();
     expect(decisiveHeaderSignature(['Cliente', 'Factura', 'Fecha', 'Total', 'Saldo'])).toBeNull();
     expect(decisiveHeaderSignature(['Nombre', 'SKU', 'Precio', 'IVA', 'Cantidad'])).toBeNull();
+    // Same three words without lines: a POS customer list and an AR export are not sales.
+    expect(decisiveHeaderSignature(['Nombre', 'Cédula', 'Última factura', 'Fecha de registro', 'Total compras'])).toBeNull();
+    expect(decisiveHeaderSignature(['Cliente', 'No. factura', 'Fecha', 'Total'])).toBeNull();
   });
 
   it('otros no soportados y diferidos por encabezados', () => {

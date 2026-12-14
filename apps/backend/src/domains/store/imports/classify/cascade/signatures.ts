@@ -175,16 +175,23 @@ const HEADER_SIGNATURES: readonly {
  * Cantidad, Valor unitario…) also looks like Products, but a CUFE or an
  * invoice number with its date and total is a sales invoice, and unsupported
  * data «never goes to another module by resemblance» (IMPORT_UNSUPPORTED_KINDS).
+ * The invoice-number path also needs the lines (quantity + product reference).
  * Supplier or receivable words keep it out (received invoices, AR balances).
  */
 export function decisiveHeaderSignature(headers: readonly string[]): SignatureKind | null {
   const h = new HeaderSet(headers);
   if (h.has('proveedor', 'supplier', 'saldo', 'vencimiento', 'pendiente', 'por cobrar')) return null;
+  // Without a CUFE, an invoice number with date and total is decisive only
+  // with its lines (quantity + product reference): a customer list («Última
+  // factura», «Fecha de registro», «Total compras») or an AR export («Cliente,
+  // No. factura, Fecha, Total») has the same three words and is not a sale.
   const invoice =
     h.has('cufe') ||
     (h.has('factura', 'no factura', 'numero factura', 'factura de venta', 'prefijo') &&
       h.has('total', 'valor total', 'subtotal', 'iva', 'total factura') &&
-      h.has(...DATE));
+      h.has(...DATE) &&
+      h.has(...QUANTITY) &&
+      h.has(...PRODUCT_REF));
   return invoice ? { outcome: 'unsupported', kind: 'historical_sales', via: 'headers' } : null;
 }
 
