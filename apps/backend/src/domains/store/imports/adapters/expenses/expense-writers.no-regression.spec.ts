@@ -1,7 +1,7 @@
 import { ConflictException, NotFoundException } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ExpenseFlowService } from '../../../expenses/expense-flow/expense-flow.service';
-import { ExpensesService } from '../../../expenses/expenses.service';
+import { ExpensesService, transactionGateRoot } from '../../../expenses/expenses.service';
 import * as expenseGate from '../../../expenses/expense-approval-gate';
 import * as approvalGate from '../../../workflows/gates/approval-gate';
 
@@ -191,5 +191,80 @@ describe('ExpenseFlowService.cancel · with tx', () => {
     await expect(missing.service.cancel(3, { tx: missing.tx as never })).rejects.toBeInstanceOf(NotFoundException);
     const raced = setup('pending', 0);
     await expect(raced.service.cancel(3, { tx: raced.tx as never })).rejects.toBeInstanceOf(ConflictException);
+  });
+});
+
+describe('transactionGateRoot · the approval gate inside the caller transaction (Risk item 1)', () => {
+  /** A caller transaction that records every SQL it receives, in order. */
+  const callerTx = (failOn?: string) => {
+    const log: string[] = [];
+    const tx = {
+      workflow_approval_gates: {
+        create: jest.fn(async () => {
+          log.push('gate.create');
+          return { id: 1 };
+        }),
+      },
+      $executeRawUnsafe: jest.fn(async (sql: string) => {
+        log.push(sql);
+        if (failOn && sql.startsWith(failOn)) throw new Error(`${failOn} failed`);
+      }),
+      $transaction: jest.fn(() => {
+        throw new Error('the real $transaction must never be reached');
+      }),
+    };
+    return { tx, log };
+  };
+
+  it('$transaction(callback) → SAVEPOINT, the writes on the caller tx, RELEASE; names unique per transaction', async () => {
+    const { tx, log } = callerTx();
+    const root = transactionGateRoot(tx as never).withoutScope() as unknown as {
+      $transaction<T>(fn: (db: typeof tx) => Promise<T>): Promise<T>;
+    };
+    const result = await root.$transaction(async (db) => {
+      expect(db).toBe(tx);
+      return db.workflow_approval_gates.create();
+    });
+    await root.$transaction(async () => undefined);
+    expect(result).toEqual({ id: 1 });
+    expect(log).toEqual([
+      'SAVEPOINT expense_gate_1',
+      'gate.create',
+      'RELEASE SAVEPOINT expense_gate_1',
+      'SAVEPOINT expense_gate_2',
+      'RELEASE SAVEPOINT expense_gate_2',
+    ]);
+    expect(tx.$transaction).not.toHaveBeenCalled();
+  });
+
+  it('a failure inside → ROLLBACK TO SAVEPOINT and the original error propagates (P2002 retry stays possible)', async () => {
+    const { tx, log } = callerTx();
+    const root = transactionGateRoot(tx as never).withoutScope() as unknown as {
+      $transaction(fn: () => Promise<unknown>): Promise<unknown>;
+    };
+    const p2002 = Object.assign(new Error('Unique constraint failed'), { code: 'P2002' });
+    await expect(root.$transaction(async () => { throw p2002; })).rejects.toBe(p2002);
+    expect(log).toEqual(['SAVEPOINT expense_gate_1', 'ROLLBACK TO SAVEPOINT expense_gate_1']);
+  });
+
+  it('a failing ROLLBACK TO SAVEPOINT (aborted caller tx) does not hide the original error', async () => {
+    const { tx } = callerTx('ROLLBACK TO');
+    const root = transactionGateRoot(tx as never).withoutScope() as unknown as {
+      $transaction(fn: () => Promise<unknown>): Promise<unknown>;
+    };
+    const original = new Error('gate insert failed');
+    await expect(root.$transaction(async () => { throw original; })).rejects.toBe(original);
+  });
+
+  it('the array form or transaction options fail loudly instead of being ignored; nothing is executed', async () => {
+    const { tx, log } = callerTx();
+    const root = transactionGateRoot(tx as never).withoutScope() as unknown as {
+      $transaction(...args: unknown[]): Promise<unknown>;
+    };
+    await expect(root.$transaction([Promise.resolve(1)])).rejects.toThrow('only supports $transaction(callback)');
+    await expect(root.$transaction(async () => 1, { isolationLevel: 'Serializable' })).rejects.toThrow(
+      'only supports $transaction(callback)',
+    );
+    expect(log).toEqual([]);
   });
 });

@@ -29,6 +29,8 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
+import { IMPORT_LIMITS } from '../../contracts/import-decisions';
+import { parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import {
   PosteriorActivityProbe,
   mergeLaterActivity,
@@ -39,11 +41,21 @@ import { contextStoreId } from '../import-adapter.helpers';
  * Expenses target of the universal importer (odd/tasks/importador-universal
  * .md §5.3.3 row «Gastos (`expenses`)», H19, §9.3; unit u3-15).
  *
- * - One row = one expense: date, total > 0, an existing category or «Sin
- *   categoría», optional lines. The rows come from any source of the
- *   pipeline: Excel/CSV through the rules and the classifier (no AI call,
- *   D20), a PDF with text through u4-01, a photo or a scanned receipt
- *   through the generic reader of u4-02 (D10).
+ * - List (Excel/CSV, a PDF report): one row = one expense: date, total > 0,
+ *   an existing category or «Sin categoría», optional lines (a JSON cell, or
+ *   the quantity / unit price of the row as its single line). Excel/CSV come
+ *   through the rules and the classifier (no AI call, D20).
+ * - Document (a receipt or an expense invoice: a photo or a scanned PDF read
+ *   by the generic reader of u4-02, a PDF with text by u4-01, D10): the
+ *   reader stores the printed header («Fecha», «Total», «Proveedor», «NIT»,
+ *   «Factura N.º»…) in `import_tables.document_header` and the lines as the
+ *   rows of the table. When the table has a header with a date or a total
+ *   and no column mapped to the date, the WHOLE table is ONE expense: date
+ *   and total from the header (what the person assigned in «Datos del
+ *   documento» wins over what was detected), each row one `expense_items`
+ *   line. The first loadable row carries the expense; the other rows are
+ *   folded into it (`skipped`). Any line in error keeps the whole document
+ *   out of the load.
  * - Writes through the SAME writer as the expenses screen,
  *   `ExpensesService.create(dto, { tx })` (C1, D4): the expense, its items
  *   and the `expense.created` trigger go into the runner's page transaction
@@ -79,6 +91,11 @@ const MAX_QUANTITY = 99_999_999.99; // Decimal(10, 2)
 const MAX_DESCRIPTION = 500;
 /** Lines of one expense; a receipt longer than this is not one expense. */
 export const MAX_EXPENSE_LINES = 200;
+/**
+ * Lines of one document (receipt): at most one apply page, so the row that
+ * carries the expense and every line it folds are always written together.
+ */
+export const MAX_DOCUMENT_LINES = Math.min(MAX_EXPENSE_LINES, IMPORT_LIMITS.applyPageSize);
 
 /** «Sin categoría»: the expense loads without a category (`category_id` null). */
 export const NO_CATEGORY_LABEL = 'Sin categoría';
@@ -141,6 +158,24 @@ export const EXPENSE_IMPORT_FIELDS: readonly FieldSpec[] = [
     description: 'Notas internas del gasto.',
   },
   {
+    key: 'quantity',
+    label: 'Cantidad',
+    type: 'number',
+    required: false,
+    synonyms: ['cantidad', 'cant', 'unidades', 'qty', 'quantity'],
+    examples: ['2'],
+    description: 'Cantidad de la línea (recibo) o de la fila; vacía cuenta como 1.',
+  },
+  {
+    key: 'unit_price',
+    label: 'Precio unitario',
+    type: 'money',
+    required: false,
+    synonyms: ['precio unitario', 'valor unitario', 'precio unit', 'vr unitario', 'unit price', 'unit_price'],
+    examples: ['15000'],
+    description: 'Precio de una unidad de la línea (recibo) o de la fila.',
+  },
+  {
     key: 'items',
     label: 'Líneas',
     type: 'text',
@@ -148,7 +183,7 @@ export const EXPENSE_IMPORT_FIELDS: readonly FieldSpec[] = [
     synonyms: ['lineas', 'líneas', 'items', 'ítems', 'detalle de lineas', 'detalle de líneas', 'lineas del recibo'],
     examples: ['[{"description":"Resma carta","quantity":2,"unit_price":15000,"amount":30000}]'],
     description:
-      'Líneas opcionales del recibo: lista con descripción, cantidad, precio unitario y total de cada una.',
+      'Líneas opcionales del gasto en una celda: lista JSON con descripción, cantidad, precio unitario y total de cada una.',
   },
 ];
 
@@ -180,11 +215,18 @@ function text(value: unknown): string | null {
   return out === '' ? null : out;
 }
 
+/**
+ * A numeric cell: a number as is; a text through `parseNumberCell`, the
+ * pipeline's money reader («$ 25.000», «1.234,56», «2.5») so the preview and
+ * the writer never disagree. Hex, exponents and words are `invalid`.
+ */
 function number(value: unknown): number | null | 'invalid' {
   if (value === null || value === undefined) return null;
-  if (typeof value === 'string' && value.trim() === '') return null;
-  const n = typeof value === 'number' ? value : Number(String(value).trim());
-  return Number.isFinite(n) ? n : 'invalid';
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 'invalid';
+  const raw = String(value).trim();
+  if (raw === '') return null;
+  const parsed = parseNumberCell(raw);
+  return parsed === null || !Number.isFinite(parsed) ? 'invalid' : parsed;
 }
 
 const twoDecimals = (n: number): boolean => Math.abs(Math.round(n * 100) - n * 100) < 1e-6;
@@ -200,7 +242,8 @@ function looseKey(value: string): string {
     .toLowerCase();
 }
 
-const NO_CATEGORY_KEYS = new Set(['sin categoria', 'ninguna', 'n/a', 'na', '-']);
+// «NA» is not here: it can be the name of a real category.
+const NO_CATEGORY_KEYS = new Set(['sin categoria', 'ninguna', 'n/a', '-']);
 
 const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})(?:[T ].*)?$/;
 
@@ -280,9 +323,44 @@ interface ParsedRow {
 }
 
 /**
- * Optional lines of a receipt: an array (what the document reader returns)
- * or its JSON text (a cell of a sheet).
+ * One line (description, quantity — 1 when empty —, unit price and/or
+ * total). `label` names it in the messages («la línea 2», «esta línea»).
  */
+function parseLine(
+  line: Record<string, unknown>,
+  index: number,
+  label: string,
+  field: string | undefined,
+): { item: ExpenseLineItemDto } | { issue: ImportRowIssue } {
+  const Label = label.charAt(0).toUpperCase() + label.slice(1);
+  const fail = (message: string, at = field) => ({ issue: issue(at, 'invalid_line', message) });
+  const description = text(pick(line, LINE_DESCRIPTION_KEYS));
+  const quantityRaw = number(pick(line, LINE_QUANTITY_KEYS));
+  const unitPriceRaw = number(pick(line, LINE_UNIT_PRICE_KEYS));
+  const amountRaw = number(pick(line, LINE_AMOUNT_KEYS));
+  if (!description) return fail(`${Label} no tiene descripción`, field ?? 'description');
+  if (description.length > MAX_DESCRIPTION) {
+    return fail(`La descripción de ${label} supera ${MAX_DESCRIPTION} caracteres`, field ?? 'description');
+  }
+  const quantity = quantityRaw === null ? 1 : quantityRaw;
+  if (quantity === 'invalid' || quantity <= 0 || quantity > MAX_QUANTITY || !twoDecimals(quantity)) {
+    return fail(`La cantidad de ${label} debe ser mayor que 0, con máximo dos decimales`, field ?? 'quantity');
+  }
+  const money = (v: number | null | 'invalid'): v is number | null =>
+    v === null || (v !== 'invalid' && v >= 0 && v <= MAX_AMOUNT && twoDecimals(v));
+  if (!money(unitPriceRaw) || !money(amountRaw) || (unitPriceRaw === null && amountRaw === null)) {
+    return fail(
+      `${Label} necesita un precio unitario o un total mayor o igual a 0, con máximo dos decimales`,
+      field ?? 'amount',
+    );
+  }
+  const amount = amountRaw ?? cents((unitPriceRaw as number) * quantity) / 100;
+  const unitPrice = unitPriceRaw ?? cents(amount / quantity) / 100;
+  if (amount > MAX_AMOUNT) return fail(`El total de ${label} supera el máximo permitido`, field ?? 'amount');
+  return { item: { description, quantity, unit_price: unitPrice, amount, line_index: index } };
+}
+
+/** Optional lines of a list row: an array or its JSON text (a cell of a sheet). */
 function parseLines(value: unknown): { items: ExpenseLineItemDto[]; issues: ImportRowIssue[] } {
   const issues: ImportRowIssue[] = [];
   if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
@@ -312,39 +390,269 @@ function parseLines(value: unknown): { items: ExpenseLineItemDto[]; issues: Impo
       issues.push(issue('items', 'invalid_line', `La línea ${n} no es válida`));
       return;
     }
-    const line = entry as Record<string, unknown>;
-    const description = text(pick(line, LINE_DESCRIPTION_KEYS));
-    const quantityRaw = number(pick(line, LINE_QUANTITY_KEYS));
-    const unitPriceRaw = number(pick(line, LINE_UNIT_PRICE_KEYS));
-    const amountRaw = number(pick(line, LINE_AMOUNT_KEYS));
-    if (!description) {
-      issues.push(issue('items', 'invalid_line', `La línea ${n} no tiene descripción`));
-      return;
-    }
-    if (description.length > MAX_DESCRIPTION) {
-      issues.push(issue('items', 'invalid_line', `La descripción de la línea ${n} supera ${MAX_DESCRIPTION} caracteres`));
-      return;
-    }
-    const quantity = quantityRaw === null ? 1 : quantityRaw;
-    if (quantity === 'invalid' || quantity <= 0 || quantity > MAX_QUANTITY || !twoDecimals(quantity)) {
-      issues.push(issue('items', 'invalid_line', `La cantidad de la línea ${n} debe ser mayor que 0, con máximo dos decimales`));
-      return;
-    }
-    const money = (v: number | null | 'invalid'): v is number | null =>
-      v === null || (v !== 'invalid' && v >= 0 && v <= MAX_AMOUNT && twoDecimals(v));
-    if (!money(unitPriceRaw) || !money(amountRaw) || (unitPriceRaw === null && amountRaw === null)) {
-      issues.push(issue('items', 'invalid_line', `La línea ${n} necesita un precio unitario o un total mayor o igual a 0, con máximo dos decimales`));
-      return;
-    }
-    const amount = amountRaw ?? cents((unitPriceRaw as number) * quantity) / 100;
-    const unitPrice = unitPriceRaw ?? cents(amount / quantity) / 100;
-    if (amount > MAX_AMOUNT) {
-      issues.push(issue('items', 'invalid_line', `El total de la línea ${n} supera el máximo permitido`));
-      return;
-    }
-    items.push({ description, quantity, unit_price: unitPrice, amount, line_index: index });
+    const line = parseLine(entry as Record<string, unknown>, index, `la línea ${n}`, 'items');
+    if ('issue' in line) issues.push(line.issue);
+    else items.push(line.item);
   });
   return { items, issues };
+}
+
+// ─── Document mode (receipt / expense invoice, D10) ─────────────────────────
+
+/** Header fields this target reads from `import_tables.document_header`. */
+export type ExpenseDocumentHeaderKey =
+  | 'date'
+  | 'total'
+  | 'supplier'
+  | 'nit'
+  | 'invoice_number'
+  | 'category'
+  | 'description'
+  | 'notes';
+
+/** Header values as printed or assigned (texts; parsed by the fold). */
+export type ExpenseDocumentHeader = Partial<Record<ExpenseDocumentHeaderKey, string>>;
+
+/** Key of a header label: no accents, case, dots or symbols («N.I.T.» → «nit»). */
+function headerKey(value: string): string {
+  return looseKey(value.replace(/\./g, ''))
+    .replace(/[^a-z0-9 ]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Labels a reader may print for each field: the canonical keys of u4-01
+ * (`DocumentHeaderKey`), what the generic reader of u4-02 transcribes and the
+ * field keys of this target (its hint). Compared with {@link headerKey}.
+ */
+const HEADER_ALIASES: Record<ExpenseDocumentHeaderKey, readonly string[]> = {
+  date: [
+    'date', 'fecha', 'expense_date', 'fecha de emision', 'fecha emision', 'fecha de expedicion',
+    'fecha expedicion', 'fecha factura', 'fecha de la factura', 'fecha del recibo', 'fecha recibo',
+    'fecha de compra', 'fecha del gasto', 'fecha de pago',
+  ],
+  total: [
+    'total', 'amount', 'total a pagar', 'valor total', 'total factura', 'total pagado', 'neto a pagar',
+    'total del gasto', 'monto', 'importe', 'valor',
+  ],
+  supplier: ['supplier', 'proveedor', 'razon social', 'establecimiento', 'emisor', 'comercio', 'vendedor', 'tercero'],
+  nit: ['nit', 'nit proveedor', 'nit del proveedor', 'nit emisor', 'rut'],
+  invoice_number: [
+    'invoice_number', 'invoice number', 'factura', 'factura n', 'factura no', 'numero de factura', 'no factura',
+    'n factura', 'factura electronica de venta n', 'factura electronica n', 'recibo n', 'recibo no',
+    'numero de recibo', 'numero',
+  ],
+  category: ['category', 'categoria', 'categoria de gasto', 'tipo de gasto', 'clase de gasto', 'rubro'],
+  description: ['description', 'descripcion', 'concepto', 'detalle'],
+  notes: ['notes', 'notas', 'nota', 'observaciones', 'observacion', 'comentarios'],
+};
+
+const HEADER_KEY_OF = new Map<string, ExpenseDocumentHeaderKey>();
+for (const [field, aliases] of Object.entries(HEADER_ALIASES) as [ExpenseDocumentHeaderKey, readonly string[]][]) {
+  for (const alias of aliases) {
+    const key = headerKey(alias);
+    if (!HEADER_KEY_OF.has(key)) HEADER_KEY_OF.set(key, field);
+  }
+}
+
+const asRecord = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+/**
+ * `import_tables.document_header` → the values this target uses; `null`
+ * without a header. Accepts the three stored shapes: the detected pairs
+ * (`[{ key, value }]`, u4-01 and u4-02) and, after «Datos del documento»
+ * (`PATCH …/header`, u2-04), `{ detected, assigned }`, where an assigned
+ * `{ value }` or `{ header_key }` wins over the detected pair.
+ */
+export function readExpenseDocumentHeader(stored: unknown): ExpenseDocumentHeader | null {
+  if (stored === null || stored === undefined) return null;
+  const record = asRecord(stored);
+  const detected = (
+    Array.isArray(stored)
+      ? stored
+      : Array.isArray(record.detected)
+        ? record.detected
+        : Array.isArray(record.fields)
+          ? record.fields
+          : []
+  ).map(asRecord);
+  const header: ExpenseDocumentHeader = {};
+  for (const pair of detected) {
+    const label = text(pair.key);
+    const value = text(pair.value);
+    if (!label || !value) continue;
+    const field = HEADER_KEY_OF.get(headerKey(label));
+    if (field && header[field] === undefined) header[field] = value;
+  }
+  for (const [key, choice] of Object.entries(asRecord(record.assigned))) {
+    const field = HEADER_KEY_OF.get(headerKey(key));
+    if (!field) continue;
+    const assigned = asRecord(choice);
+    const value =
+      typeof assigned.value === 'string'
+        ? text(assigned.value)
+        : typeof assigned.header_key === 'string'
+          ? text(detected.find((pair) => pair.key === assigned.header_key)?.value)
+          : null;
+    if (value) header[field] = value;
+  }
+  return Object.keys(header).length > 0 ? header : null;
+}
+
+/** A column map entry that maps some column to `field`. */
+function mapsField(columnMap: unknown, field: string): boolean {
+  return Array.isArray(columnMap) && columnMap.some((entry) => asRecord(entry).field === field);
+}
+
+/**
+ * Document mode (see the file header): a header with a date or a total and
+ * no column mapped to the date. A list whose rows carry their own date (a
+ * PDF report with a «Fecha:» line on top) stays one expense per row.
+ */
+export function expenseDocumentHeaderOf(table: {
+  document_header: unknown;
+  column_map: unknown;
+}): ExpenseDocumentHeader | null {
+  const header = readExpenseDocumentHeader(table.document_header);
+  if (!header || (!header.date && !header.total)) return null;
+  if (mapsField(table.column_map, 'expense_date')) return null;
+  return header;
+}
+
+/** Outcome of folding one document (header + lines) into one expense. */
+export interface ExpenseDocumentFold {
+  /** Row that carries the expense: the first line, by id. */
+  head_row_id: number | null;
+  /** Issues per line row (document-level errors go to every row). */
+  issues: Map<number, ImportRowIssue[]>;
+  /** Writer payload; `null` when the document cannot load. */
+  dto: CreateExpenseDto | null;
+}
+
+/** Date of a document: ISO or day/month/year, like «Datos del documento» reads it. */
+function documentDate(value: string | undefined): string | null {
+  if (!value) return null;
+  const parsed = parseDateCell(value.trim(), 'dmy', false);
+  return parsed ? dateOnly(parsed) : null;
+}
+
+/**
+ * Header + line rows (`action !== 'skip'`, ascending id) → one expense.
+ * Pure: the category comes already resolved (`categoryId`, or `null` with
+ * its warning in `categoryIssues`).
+ */
+export function foldExpenseDocument(
+  header: ExpenseDocumentHeader,
+  rows: readonly Pick<ImportStagingRow, 'id' | 'data' | 'action'>[],
+  category: { id: number | null; issues: ImportRowIssue[] },
+): ExpenseDocumentFold {
+  const lineRows = rows.filter((row) => row.action !== 'skip');
+  const issues = new Map<number, ImportRowIssue[]>(lineRows.map((row) => [row.id, []]));
+  const headRowId = lineRows[0]?.id ?? null;
+  const documentErrors: ImportRowIssue[] = [];
+  const headWarnings: ImportRowIssue[] = [...category.issues];
+
+  if (lineRows.length > MAX_DOCUMENT_LINES) {
+    documentErrors.push(
+      issue(undefined, 'too_many_lines', `Un recibo admite hasta ${MAX_DOCUMENT_LINES} líneas; divídelo o cárgalo como lista`),
+    );
+  }
+
+  const items: ExpenseLineItemDto[] = [];
+  lineRows.forEach((row, index) => {
+    const data = row.data ?? {};
+    const line = parseLine(
+      { description: data.description, quantity: data.quantity, unit_price: data.unit_price, amount: data.amount },
+      index,
+      'esta línea',
+      undefined,
+    );
+    if ('issue' in line) issues.get(row.id)!.push(line.issue);
+    else items.push(line.item);
+  });
+  const linesOk = items.length === lineRows.length && lineRows.length > 0;
+  const linesSum = items.reduce((sum, line) => sum + line.amount, 0);
+
+  const expenseDate = documentDate(header.date);
+  if (!header.date) {
+    documentErrors.push(
+      issue('expense_date', 'document_date_required', 'Falta la fecha del documento; asígnala en «Datos del documento»'),
+    );
+  } else if (!expenseDate) {
+    documentErrors.push(
+      issue('expense_date', 'document_date_invalid', `La fecha del documento «${header.date}» no es válida; corrígela en «Datos del documento»`),
+    );
+  }
+
+  let total: number | null = null;
+  if (header.total) {
+    const parsed = number(header.total);
+    if (parsed === null || parsed === 'invalid' || parsed <= 0 || parsed > MAX_AMOUNT || !twoDecimals(parsed)) {
+      documentErrors.push(
+        issue('amount', 'document_total_invalid', `El total del documento «${header.total}» no es un monto válido mayor que 0; corrígelo en «Datos del documento»`),
+      );
+    } else {
+      total = parsed;
+      if (linesOk && cents(linesSum) !== cents(parsed)) {
+        headWarnings.push(
+          issue('amount', 'lines_total_mismatch', 'La suma de las líneas no coincide con el total del documento; se carga el total del documento', 'warning'),
+        );
+      }
+    }
+  } else if (linesOk) {
+    if (linesSum > 0 && linesSum <= MAX_AMOUNT) {
+      total = cents(linesSum) / 100;
+      headWarnings.push(
+        issue('amount', 'document_total_from_lines', 'El documento no trae total; se carga la suma de las líneas', 'warning'),
+      );
+    } else {
+      documentErrors.push(
+        issue('amount', 'document_total_required', 'Falta el total del documento; asígnalo en «Datos del documento»'),
+      );
+    }
+  }
+
+  for (const row of lineRows) issues.get(row.id)!.push(...documentErrors);
+  // One bad line keeps the whole document out: the other lines say why.
+  if (!linesOk && lineRows.length > 0) {
+    for (const row of lineRows) {
+      const own = issues.get(row.id)!;
+      if (!own.some((i) => i.code === 'invalid_line')) {
+        own.push(
+          issue(undefined, 'document_lines_invalid', 'Otra línea del documento tiene errores; corrígela o exclúyela para cargarlo'),
+        );
+      }
+    }
+  }
+  if (headRowId !== null) issues.get(headRowId)!.push(...headWarnings);
+
+  const loadable = linesOk && documentErrors.length === 0 && expenseDate !== null && total !== null;
+  if (!loadable) return { head_row_id: headRowId, issues, dto: null };
+
+  const firstLine = items[0]?.description ?? null;
+  const description = (header.description ?? header.supplier ?? firstLine)?.slice(0, MAX_DESCRIPTION) ?? null;
+  const notes = [
+    header.notes,
+    header.supplier && header.description ? `Proveedor: ${header.supplier}` : undefined,
+    header.nit ? `NIT ${header.nit}` : undefined,
+    header.invoice_number ? `Factura N.º ${header.invoice_number}` : undefined,
+  ]
+    .filter((part): part is string => Boolean(part))
+    .join(' · ');
+  return {
+    head_row_id: headRowId,
+    issues,
+    dto: {
+      amount: total as number,
+      expense_date: expenseDate as string,
+      ...(category.id !== null ? { category_id: category.id } : {}),
+      ...(description ? { description } : {}),
+      ...(notes ? { notes } : {}),
+      items,
+    },
+  };
 }
 
 /** Active expense categories of the organization, by loose name. */
@@ -409,6 +717,26 @@ export class ExpensesImportTarget implements ImportTargetHandler {
     const notes = text(data.notes);
     const lines = parseLines(data.items);
     issues.push(...lines.issues);
+    // No JSON lines but a quantity or a unit price: the row is its own line.
+    if (lines.items.length === 0 && lines.issues.length === 0 && (text(data.quantity) || text(data.unit_price))) {
+      const line = parseLine(
+        {
+          description: description ?? 'Gasto',
+          quantity: data.quantity,
+          unit_price: data.unit_price,
+          ...(text(data.unit_price) ? {} : { amount: data.amount }),
+        },
+        0,
+        'la línea de la fila',
+        undefined,
+      );
+      if ('issue' in line) {
+        lines.issues.push(line.issue);
+        issues.push(line.issue);
+      } else {
+        lines.items.push(line.item);
+      }
+    }
     if (
       typeof amount === 'number' &&
       lines.items.length > 0 &&
@@ -455,31 +783,103 @@ export class ExpensesImportTarget implements ImportTargetHandler {
   private resolve(row: ImportStagingRow, catalog: CategoryCatalog): Resolution {
     const { parsed, issues } = this.parse(row.data);
     if (!parsed) return { ok: false, issues };
-    let categoryId: number | undefined;
-    if (parsed.category) {
-      const matches = catalog.get(looseKey(parsed.category)) ?? [];
-      if (matches.length === 1) {
-        categoryId = matches[0].id;
-      } else {
-        issues.push(
-          issue(
-            'category',
-            'category_not_found',
-            `La categoría «${parsed.category}» no existe en Gastos; el gasto se carga «${NO_CATEGORY_LABEL}»`,
-            'warning',
-          ),
-        );
-      }
-    }
+    const category = this.resolveCategory(parsed.category, catalog);
+    issues.push(...category.issues);
     const dto: CreateExpenseDto = {
       amount: parsed.amount,
       expense_date: parsed.expense_date,
-      ...(categoryId !== undefined ? { category_id: categoryId } : {}),
+      ...(category.id !== null ? { category_id: category.id } : {}),
       ...(parsed.description ? { description: parsed.description } : {}),
       ...(parsed.notes ? { notes: parsed.notes } : {}),
       ...(parsed.items.length > 0 ? { items: parsed.items } : {}),
     };
     return { ok: true, parsed, dto, issues };
+  }
+
+  /**
+   * Category name → id. Empty or «Sin categoría» → none. Unknown or
+   * ambiguous (two active categories with the same name once accents and
+   * case are ignored) → none, with a warning: the expense is born `pending`
+   * and whoever approves it can still categorize it.
+   */
+  private resolveCategory(
+    name: string | null,
+    catalog: CategoryCatalog,
+  ): { id: number | null; issues: ImportRowIssue[] } {
+    if (!name || NO_CATEGORY_KEYS.has(looseKey(name))) return { id: null, issues: [] };
+    const matches = catalog.get(looseKey(name)) ?? [];
+    if (matches.length === 1) return { id: matches[0].id, issues: [] };
+    const message =
+      matches.length === 0
+        ? `La categoría «${name}» no existe en Gastos; el gasto se carga «${NO_CATEGORY_LABEL}»`
+        : `Hay ${matches.length} categorías de Gastos llamadas «${name}»; el gasto se carga «${NO_CATEGORY_LABEL}»`;
+    return {
+      id: null,
+      issues: [issue('category', matches.length === 0 ? 'category_not_found' : 'category_ambiguous', message, 'warning')],
+    };
+  }
+
+  /**
+   * Document mode of a staging table (see the file header); `null` for a
+   * list. Store (and run, when known) explicit: `db` may be unscoped.
+   */
+  private async documentOf(
+    db: Prisma.TransactionClient,
+    tableId: string,
+    storeId: number,
+    runId?: number,
+  ): Promise<ExpenseDocumentHeader | null> {
+    if (!/^\d+$/.test(tableId)) return null;
+    const table = await db.import_tables.findFirst({
+      where: { id: BigInt(tableId), store_id: storeId, ...(runId !== undefined ? { run_id: runId } : {}) },
+      select: { document_header: true, column_map: true },
+    });
+    return table ? expenseDocumentHeaderOf(table) : null;
+  }
+
+  /**
+   * Line rows (not excluded, not `skip`) of a document table, ascending id.
+   * At most `MAX_DOCUMENT_LINES + 1`: one more already means «too many lines».
+   */
+  private async documentRows(
+    db: Prisma.TransactionClient,
+    tableId: string,
+    storeId: number,
+    runId: number | undefined,
+  ): Promise<ImportStagingRow[]> {
+    const found = await db.import_staging_rows.findMany({
+      where: {
+        table_id: BigInt(tableId),
+        store_id: storeId,
+        excluded: false,
+        // Rows kept out by the person are not lines: never counted nor folded.
+        action: { not: 'skip' },
+        ...(runId !== undefined ? { run_id: runId } : {}),
+      },
+      orderBy: { id: 'asc' },
+      take: MAX_DOCUMENT_LINES + 1,
+      select: { id: true, table_id: true, row_ref: true, row_number: true, data: true, action: true, status: true },
+    });
+    return found.map((row) => ({
+      id: Number(row.id),
+      table_id: String(row.table_id),
+      row_ref: row.row_ref,
+      row_number: row.row_number,
+      data: asRecord(row.data),
+      action: row.action as ImportStagingRow['action'],
+      status: row.status as ImportStagingRow['status'],
+      issues: [],
+    }));
+  }
+
+  /** Category of a document: the header's, else the first line that names one. */
+  private documentCategory(
+    header: ExpenseDocumentHeader,
+    rows: readonly ImportStagingRow[],
+    catalog: CategoryCatalog,
+  ): { id: number | null; issues: ImportRowIssue[] } {
+    const fromRows = rows.map((row) => text(row.data?.category)).find((name): name is string => Boolean(name));
+    return this.resolveCategory(header.category ?? fromRows ?? null, catalog);
   }
 
   /** Request context of the run (API or the worker's `runIsolated`). */
@@ -492,14 +892,14 @@ export class ExpensesImportTarget implements ImportTargetHandler {
     return { store_id: storeId, organization_id: organizationId };
   }
 
-  async validateRows(stagingRows: ImportStagingRow[], _scope: ImportValidateScope): Promise<ImportRowValidation[]> {
+  async validateRows(stagingRows: ImportStagingRow[], scope: ImportValidateScope): Promise<ImportRowValidation[]> {
     const tenant = this.requestTenant();
     const subset = stagingRows.filter((row) => row.status !== 'excluded');
     if (subset.length === 0) return [];
-    const catalog = await this.loadCategories(
-      this.prisma.withoutScope() as unknown as Prisma.TransactionClient,
-      tenant.organization_id,
-    );
+    const db = this.prisma.withoutScope() as unknown as Prisma.TransactionClient;
+    const catalog = await this.loadCategories(db, tenant.organization_id);
+    const header = await this.documentOf(db, scope.table_id, tenant.store_id, scope.run_id);
+    if (header) return this.validateDocument(db, header, subset, scope, tenant.store_id, catalog);
     return subset.map((row): ImportRowValidation => {
       if (row.action === 'skip') {
         return { row_id: row.id, status: 'valid', action: 'skip', existing_id: null, issues: [] };
@@ -513,6 +913,41 @@ export class ExpensesImportTarget implements ImportTargetHandler {
         action: hasError ? 'error' : 'create',
         existing_id: null,
         issues: resolution.issues,
+      };
+    });
+  }
+
+  /**
+   * A document is validated whole: every line row of the table (the edited
+   * ones as they come, the siblings as stored) is returned, so a change in
+   * one line refreshes the total check and the errors of the others.
+   */
+  private async validateDocument(
+    db: Prisma.TransactionClient,
+    header: ExpenseDocumentHeader,
+    subset: ImportStagingRow[],
+    scope: ImportValidateScope,
+    storeId: number,
+    catalog: CategoryCatalog,
+  ): Promise<ImportRowValidation[]> {
+    const edited = new Map(subset.map((row) => [row.id, row]));
+    const stored = await this.documentRows(db, scope.table_id, storeId, scope.run_id);
+    const rows = [...stored.map((row) => edited.get(row.id) ?? row), ...subset.filter((row) => !stored.some((s) => s.id === row.id))]
+      .sort((a, b) => a.id - b.id);
+    const fold = foldExpenseDocument(header, rows, this.documentCategory(header, rows, catalog));
+    return rows.map((row): ImportRowValidation => {
+      if (row.action === 'skip') {
+        return { row_id: row.id, status: 'valid', action: 'skip', existing_id: null, issues: [] };
+      }
+      const issues = fold.issues.get(row.id) ?? [];
+      const hasError = issues.some((i) => i.severity === 'error');
+      const hasWarning = issues.some((i) => i.severity === 'warning');
+      return {
+        row_id: row.id,
+        status: hasError ? 'error' : hasWarning ? 'warning' : 'valid',
+        action: hasError ? 'error' : 'create',
+        existing_id: null,
+        issues,
       };
     });
   }
@@ -538,6 +973,26 @@ export class ExpensesImportTarget implements ImportTargetHandler {
     const catalog = await this.loadCategories(tx, snapshot.organization_id);
     const results: ApplyRowResult[] = [];
     let savepoints = 0;
+    /** Writes one expense under its own savepoint; a business refusal → message. */
+    const writeOne = async (dto: CreateExpenseDto): Promise<{ id: number } | { message: string }> => {
+      // Own name per expense, prefixed with the handler key: never shadows a
+      // savepoint the runner opened around the page.
+      savepoints += 1;
+      const savepoint = `import_expenses_row_${savepoints}`;
+      await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
+      try {
+        const created = await this.writer.create(dto, { tx });
+        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
+        return { id: toId(created.id) };
+      } catch (error) {
+        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
+        const message = writerErrorMessage(error);
+        if (message === null) throw error;
+        return { message };
+      }
+    };
+    /** Document outcome per table of the page (see {@link applyDocument}). */
+    const documents = new Map<string, Map<number, ApplyRowResult> | null>();
 
     for (const row of stagingRows) {
       const rowId = BigInt(row.id);
@@ -553,30 +1008,84 @@ export class ExpensesImportTarget implements ImportTargetHandler {
         fail(first?.code ?? 'invalid_row', first?.message ?? 'La fila tiene errores; corrígela en Revisar', first?.field);
         continue;
       }
+      if (!documents.has(row.table_id)) {
+        const header = await this.documentOf(tx, row.table_id, snapshot.store_id, snapshot.run_id);
+        documents.set(
+          row.table_id,
+          header ? await this.applyDocument(header, row.table_id, stagingRows, ctx, catalog, writeOne) : null,
+        );
+      }
+      const document = documents.get(row.table_id);
+      if (document) {
+        // A line of the document: its outcome was decided with the whole document.
+        results.push(document.get(row.id) ?? { row_id: rowId, status: 'skipped' });
+        continue;
+      }
       const resolution = this.resolve(row, catalog);
       if (!resolution.ok) {
         const first = resolution.issues.find((i) => i.severity === 'error');
         fail(first?.code ?? 'invalid_row', first?.message ?? 'Fila inválida', first?.field);
         continue;
       }
-
-      // Own name per row, prefixed with the handler key: never shadows a
-      // savepoint the runner opened around the page.
-      savepoints += 1;
-      const savepoint = `import_expenses_row_${savepoints}`;
-      await tx.$executeRawUnsafe(`SAVEPOINT ${savepoint}`);
-      try {
-        const created = await this.writer.create(resolution.dto, { tx });
-        await tx.$executeRawUnsafe(`RELEASE SAVEPOINT ${savepoint}`);
-        results.push({ row_id: rowId, status: 'created', entity_id: toId(created.id) });
-      } catch (error) {
-        await tx.$executeRawUnsafe(`ROLLBACK TO SAVEPOINT ${savepoint}`);
-        const message = writerErrorMessage(error);
-        if (message === null) throw error;
-        fail('writer_rejected', message);
-      }
+      const written = await writeOne(resolution.dto);
+      if ('id' in written) results.push({ row_id: rowId, status: 'created', entity_id: written.id });
+      else fail('writer_rejected', written.message);
     }
     return results;
+  }
+
+  /**
+   * One document (header + every loadable line of its table, read in
+   * `ctx.tx`) → ONE expense. The first line carries it (`created`), the
+   * other lines of the page are folded into it (`skipped`). If any line of
+   * the table is still in error, or the fold or the writer refuses, every
+   * line of the page fails with the same message and nothing is written.
+   * A document has at most `MAX_DOCUMENT_LINES` lines (one apply page), so
+   * the first line is always in the page that carries the rest.
+   */
+  private async applyDocument(
+    header: ExpenseDocumentHeader,
+    tableId: string,
+    pageRows: ImportStagingRow[],
+    ctx: ApplyCtx,
+    catalog: CategoryCatalog,
+    writeOne: (dto: CreateExpenseDto) => Promise<{ id: number } | { message: string }>,
+  ): Promise<Map<number, ApplyRowResult>> {
+    const { tx, snapshot } = ctx;
+    const mine = pageRows.filter((row) => row.table_id === tableId && row.action !== 'skip' && row.status !== 'excluded');
+    const out = new Map<number, ApplyRowResult>();
+    const failAll = (code: string, message: string, field?: string): Map<number, ApplyRowResult> => {
+      for (const row of mine) {
+        out.set(row.id, { row_id: BigInt(row.id), status: 'error', error: { code, message, ...(field ? { field } : {}) } });
+      }
+      return out;
+    };
+    const all = await this.documentRows(tx, tableId, snapshot.store_id, snapshot.run_id);
+    if (all.some((row) => row.status === 'error' && row.action !== 'skip')) {
+      return failAll('document_lines_invalid', 'El documento tiene líneas con errores; corrígelas o exclúyelas en Revisar');
+    }
+    const loadable = all.filter((row) => row.status === 'valid' || row.status === 'warning');
+    const fold = foldExpenseDocument(header, loadable, this.documentCategory(header, loadable, catalog));
+    if (!fold.dto || fold.head_row_id === null) {
+      const first = [...fold.issues.values()].flat().find((i) => i.severity === 'error');
+      return failAll(first?.code ?? 'document_invalid', first?.message ?? 'El documento no se puede cargar', first?.field);
+    }
+    if (!mine.some((row) => row.id === fold.head_row_id)) {
+      // Cannot happen with ≤ MAX_DOCUMENT_LINES lines; never write twice.
+      for (const row of mine) out.set(row.id, { row_id: BigInt(row.id), status: 'skipped' });
+      return out;
+    }
+    const written = await writeOne(fold.dto);
+    if (!('id' in written)) return failAll('writer_rejected', written.message);
+    for (const row of mine) {
+      out.set(
+        row.id,
+        row.id === fold.head_row_id
+          ? { row_id: BigInt(row.id), status: 'created', entity_id: written.id }
+          : { row_id: BigInt(row.id), status: 'skipped' },
+      );
+    }
+    return out;
   }
 
   /** Tracked columns of `ids` before the write (only creations here). */

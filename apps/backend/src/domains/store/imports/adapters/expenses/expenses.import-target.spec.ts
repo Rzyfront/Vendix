@@ -25,6 +25,10 @@ import {
   EXPENSE_REVERT_MESSAGES,
   EXPENSE_TRACKED_COLUMNS,
   ExpensesImportTarget,
+  MAX_DOCUMENT_LINES,
+  expenseDocumentHeaderOf,
+  foldExpenseDocument,
+  readExpenseDocumentHeader,
 } from './expenses.import-target';
 
 /**
@@ -115,6 +119,8 @@ describe('ExpensesImportTarget · contract', () => {
       ['category', false],
       ['description', false],
       ['notes', false],
+      ['quantity', false],
+      ['unit_price', false],
       ['items', false],
     ]);
   });
@@ -190,10 +196,188 @@ describe('ExpensesImportTarget · row rules', () => {
     expect((await validate({ expense_date: '2026-12-01', amount: 1000, items: 'no es json' })).status).toBe('error');
   });
 
+  it('two active categories with the same name → warning that says it is ambiguous, not «no existe»', async () => {
+    const twins = new ExpensesImportTarget(
+      { withoutScope: () => categoriesDb([{ id: 4, name: 'Papelería' }, { id: 5, name: 'Papeleria' }]) } as never,
+      forbidden('writer'),
+      forbidden('flow'),
+    );
+    const [v] = await withStore(7, 3, () =>
+      twins.validateRows([staging(1, { expense_date: '2026-12-01', amount: 1000, category: 'papeleria' })], { table_id: 't1' }),
+    );
+    expect(v).toMatchObject({ status: 'warning', action: 'create' });
+    expect(v.issues).toEqual([
+      expect.objectContaining({
+        code: 'category_ambiguous',
+        message: 'Hay 2 categorías de Gastos llamadas «papeleria»; el gasto se carga «Sin categoría»',
+      }),
+    ]);
+  });
+
+  it('a category really named «NA» is reachable (it is not a «Sin categoría» word)', async () => {
+    const na = new ExpensesImportTarget(
+      { withoutScope: () => categoriesDb([{ id: 9, name: 'NA' }]) } as never,
+      forbidden('writer'),
+      forbidden('flow'),
+    );
+    const [v] = await withStore(7, 3, () =>
+      na.validateRows([staging(1, { expense_date: '2026-12-01', amount: 1000, category: 'NA' })], { table_id: 't1' }),
+    );
+    expect(v).toMatchObject({ status: 'valid', issues: [] });
+  });
+
+  it.each([['0x10'], ['1e5'], ['diez']])('a total written as %p is rejected (no hex, exponents or words)', async (amount) => {
+    const v = await validate({ expense_date: '2026-12-01', amount });
+    expect(v.issues).toEqual([expect.objectContaining({ field: 'amount', code: 'invalid' })]);
+  });
+
+  it('a money text of the pipeline («$ 25.000») reads as 25000', async () => {
+    expect(await validate({ expense_date: '2026-12-01', amount: '$ 25.000' })).toMatchObject({ status: 'valid' });
+  });
+
+  it('a list row with quantity and unit price is its own line; a product ≠ total only warns', async () => {
+    expect(
+      await validate({ expense_date: '2026-12-01', amount: 30000, description: 'Resma', quantity: 2, unit_price: 15000 }),
+    ).toMatchObject({ status: 'valid', issues: [] });
+    const mismatch = await validate({ expense_date: '2026-12-01', amount: 31000, description: 'Resma', quantity: 2, unit_price: 15000 });
+    expect(mismatch.issues.map((i) => i.code)).toEqual(['lines_total_mismatch']);
+    const bad = await validate({ expense_date: '2026-12-01', amount: 1000, description: 'Resma', quantity: 0, unit_price: 500 });
+    expect(bad.issues).toEqual([expect.objectContaining({ field: 'quantity', code: 'invalid_line', severity: 'error' })]);
+  });
+
   it('without a store in the request context it fails closed', async () => {
     await expect(
       RequestContextService.runIsolated({} as never, () => target.validateRows([staging(1, {})], { table_id: 't1' })),
     ).rejects.toThrow('needs a store and an organization');
+  });
+});
+
+describe('ExpensesImportTarget · document mode (a receipt = header + lines → ONE expense, D10)', () => {
+  /** What the generic reader of u4-02 stores for a photographed receipt. */
+  const readerHeader = [
+    { key: 'Establecimiento', value: 'Taxis Libres', row_ref: '1:p1:f1' },
+    { key: 'N.I.T.', value: '900123456-7', row_ref: '1:p1:f1' },
+    { key: 'Fecha', value: '05/12/2026', row_ref: '1:p1:f1' },
+    { key: 'Total a pagar', value: '$ 25.000', row_ref: '1:p1:f1' },
+  ];
+  const line = (id: number, data: Record<string, unknown>) => ({ id, data, action: 'create' as const });
+  const noCategory = { id: null, issues: [] };
+
+  it('reads the reader pairs (labels in Spanish, accents, dots) and the canonical keys of u4-01', () => {
+    expect(readExpenseDocumentHeader(readerHeader)).toEqual({
+      supplier: 'Taxis Libres',
+      nit: '900123456-7',
+      date: '05/12/2026',
+      total: '$ 25.000',
+    });
+    expect(
+      readExpenseDocumentHeader([
+        { key: 'date', value: '2026-12-05' },
+        { key: 'total', value: '25000' },
+        { key: 'invoice_number', value: 'FE-123' },
+      ]),
+    ).toEqual({ date: '2026-12-05', total: '25000', invoice_number: 'FE-123' });
+    expect(readExpenseDocumentHeader(null)).toBeNull();
+    expect(readExpenseDocumentHeader([])).toBeNull();
+  });
+
+  it('«Datos del documento» (`{ detected, assigned }`) wins over what was detected: typed value or another detected pair', () => {
+    expect(
+      readExpenseDocumentHeader({
+        detected: [...readerHeader, { key: 'Fecha de vencimiento', value: '20/12/2026' }],
+        assigned: { date: { value: '2026-12-06' }, total: { header_key: 'Total a pagar' } },
+      }),
+    ).toMatchObject({ date: '2026-12-06', total: '$ 25.000', supplier: 'Taxis Libres' });
+  });
+
+  it('document mode needs a date or a total in the header and NO column mapped to the date (a list keeps one expense per row)', () => {
+    expect(expenseDocumentHeaderOf({ document_header: readerHeader, column_map: [] })).not.toBeNull();
+    expect(
+      expenseDocumentHeaderOf({
+        document_header: readerHeader,
+        column_map: [{ column_index: 0, field: 'expense_date' }, { column_index: 1, field: 'amount' }],
+      }),
+    ).toBeNull();
+    expect(
+      expenseDocumentHeaderOf({ document_header: [{ key: 'Proveedor', value: 'X' }], column_map: [] }),
+    ).toBeNull();
+    expect(expenseDocumentHeaderOf({ document_header: null, column_map: [] })).toBeNull();
+  });
+
+  it('header + 2 lines → one expense: date d/m/a, total «$ 25.000», the lines as items, supplier as description', () => {
+    const header = readExpenseDocumentHeader(readerHeader)!;
+    const fold = foldExpenseDocument(
+      header,
+      [line(11, { description: 'Carrera centro', amount: '20.000' }), line(12, { description: 'Recargo nocturno', quantity: 1, unit_price: 5000 })],
+      { id: 4, issues: [] },
+    );
+    expect(fold.head_row_id).toBe(11);
+    expect([...fold.issues.values()].flat()).toEqual([]);
+    expect(fold.dto).toEqual({
+      amount: 25000,
+      expense_date: '2026-12-05',
+      category_id: 4,
+      description: 'Taxis Libres',
+      notes: 'NIT 900123456-7',
+      items: [
+        { description: 'Carrera centro', quantity: 1, unit_price: 20000, amount: 20000, line_index: 0 },
+        { description: 'Recargo nocturno', quantity: 1, unit_price: 5000, amount: 5000, line_index: 1 },
+      ],
+    });
+  });
+
+  it('no date in the header → every line in error, with the hint to assign it; nothing to write', () => {
+    const fold = foldExpenseDocument({ total: '15' }, [line(1, { description: 'A', amount: 10 }), line(2, { description: 'B', amount: 5 })], noCategory);
+    expect(fold.dto).toBeNull();
+    for (const id of [1, 2]) {
+      expect(fold.issues.get(id)).toEqual([
+        expect.objectContaining({
+          field: 'expense_date',
+          code: 'document_date_required',
+          severity: 'error',
+          message: 'Falta la fecha del documento; asígnala en «Datos del documento»',
+        }),
+      ]);
+    }
+  });
+
+  it('no total in the header → the sum of the lines, with a warning on the first line; a sum ≠ total only warns', () => {
+    const fromLines = foldExpenseDocument({ date: '2026-12-05' }, [line(1, { description: 'A', amount: 10 }), line(2, { description: 'B', amount: 5 })], noCategory);
+    expect(fromLines.dto).toMatchObject({ amount: 15 });
+    expect(fromLines.issues.get(1)).toEqual([expect.objectContaining({ code: 'document_total_from_lines', severity: 'warning' })]);
+    expect(fromLines.issues.get(2)).toEqual([]);
+    const mismatch = foldExpenseDocument({ date: '2026-12-05', total: '20' }, [line(1, { description: 'A', amount: 10 })], noCategory);
+    expect(mismatch.dto).toMatchObject({ amount: 20 });
+    expect(mismatch.issues.get(1)).toEqual([expect.objectContaining({ code: 'lines_total_mismatch', severity: 'warning' })]);
+  });
+
+  it('a bad line keeps the whole document out (the other lines say why); an invalid header total fails every line', () => {
+    const bad = foldExpenseDocument({ date: '2026-12-05', total: '15' }, [line(1, { description: 'A', amount: 10 }), line(2, { amount: 5 })], noCategory);
+    expect(bad.dto).toBeNull();
+    expect(bad.issues.get(1)).toEqual([expect.objectContaining({ code: 'document_lines_invalid', severity: 'error' })]);
+    expect(bad.issues.get(2)).toEqual([
+      expect.objectContaining({ field: 'description', code: 'invalid_line', message: 'Esta línea no tiene descripción' }),
+    ]);
+    const total = foldExpenseDocument({ date: '2026-12-05', total: 'mucho' }, [line(1, { description: 'A', amount: 10 })], noCategory);
+    expect(total.dto).toBeNull();
+    expect(total.issues.get(1)).toEqual([expect.objectContaining({ code: 'document_total_invalid' })]);
+  });
+
+  it(`more than ${MAX_DOCUMENT_LINES} lines is not one receipt`, () => {
+    const rows = Array.from({ length: MAX_DOCUMENT_LINES + 1 }, (_, i) => line(i + 1, { description: `L${i}`, amount: 1 }));
+    const fold = foldExpenseDocument({ date: '2026-12-05', total: String(MAX_DOCUMENT_LINES + 1) }, rows, noCategory);
+    expect(fold.dto).toBeNull();
+    expect(fold.issues.get(1)).toEqual([expect.objectContaining({ code: 'too_many_lines' })]);
+  });
+
+  it('rows the person skipped are not lines', () => {
+    const fold = foldExpenseDocument(
+      { date: '2026-12-05', total: '10' },
+      [{ id: 1, data: { description: 'Subtotal', amount: 10 }, action: 'skip' }, line(2, { description: 'A', amount: 10 })],
+      noCategory,
+    );
+    expect(fold.head_row_id).toBe(2);
+    expect(fold.dto?.items).toHaveLength(1);
   });
 });
 
@@ -413,7 +597,7 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
 
   // ── Load ───────────────────────────────────────────────────────────────────
 
-  it('apply: a receipt row → 1 expense `pending`, with its items and category, WITHOUT entry; `expense.created` is written in the page transaction', async () => {
+  it('apply: a sheet row with JSON lines → 1 expense `pending`, with its items and category, WITHOUT entry; `expense.created` is written in the page transaction', async () => {
     await withTwoStores(async (h) => {
       const w = await world(h);
       await publishFlow(w, { trigger: { event: 'expense.created' } });
@@ -474,6 +658,154 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
       expect(
         await count(h, Prisma.sql`SELECT count(*) AS n FROM accounting_entries WHERE source_type ILIKE '%expense%' AND source_id = ANY(${ids}::int[])`),
       ).toBe(0);
+    });
+  });
+
+  /**
+   * A receipt read by the generic reader (u4-02) as it lands in staging: the
+   * printed header in `import_tables.document_header`, the lines as rows of
+   * the table, mapped to description / quantity / unit price / amount.
+   */
+  const stageReceipt = async (
+    w: World,
+    documentHeader: unknown,
+    lines: Record<string, unknown>[],
+  ): Promise<ImportStagingRow[]> => {
+    await w.h.tx.import_tables.update({
+      where: { id: BigInt(w.run.table_id) },
+      data: {
+        document_header: documentHeader as Prisma.InputJsonValue,
+        column_map: [
+          { column_index: 0, header: 'Concepto', field: 'description', decided_by: 'llm' },
+          { column_index: 1, header: 'Cant.', field: 'quantity', decided_by: 'llm' },
+          { column_index: 2, header: 'Valor', field: 'amount', decided_by: 'llm' },
+        ],
+      },
+    });
+    const rows: ImportStagingRow[] = [];
+    for (const [i, data] of lines.entries()) {
+      const created = await w.h.tx.import_staging_rows.create({
+        data: {
+          run_id: w.run.id,
+          store_id: w.store.store_id,
+          organization_id: w.store.organization_id,
+          table_id: BigInt(w.run.table_id),
+          row_ref: `1:p1:f${i + 2}`,
+          row_number: i + 1,
+          data: data as Prisma.InputJsonValue,
+          action: 'create',
+          status: 'valid',
+        },
+      });
+      rows.push(staging(Number(created.id), data, { table_id: String(w.run.table_id), row_ref: created.row_ref, row_number: i + 1 }));
+    }
+    return rows;
+  };
+
+  /** The staging service's step: persist what `validateRows` decided. */
+  const persistValidations = async (w: World, validations: { row_id: number; status: string; action: string; issues: unknown[] }[]) => {
+    for (const v of validations) {
+      await w.h.tx.import_staging_rows.update({
+        where: { id: BigInt(v.row_id) },
+        data: { status: v.status, action: v.action, errors: v.issues as Prisma.InputJsonValue },
+      });
+    }
+  };
+
+  it('acceptance (D10): a photographed receipt (header + 2 lines from the reader) → ONE expense `pending` with 2 items, WITHOUT entry', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const rows = await stageReceipt(
+        w,
+        [
+          { key: 'Establecimiento', value: 'Papelería El Cid', row_ref: '1:p1:f1' },
+          { key: 'Fecha', value: '05/12/2026', row_ref: '1:p1:f1' },
+          { key: 'Total', value: '$ 45.000', row_ref: '1:p1:f1' },
+        ],
+        [
+          { description: 'Resma carta', quantity: '2', amount: '30.000' },
+          { description: 'Tóner', quantity: '1', amount: '15.000' },
+        ],
+      );
+      const scope = { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' as const };
+      const validations = await w.as(() => w.target.validateRows(rows, scope));
+      expect(validations.map((v) => [v.status, v.action])).toEqual([
+        ['valid', 'create'],
+        ['valid', 'create'],
+      ]);
+      await persistValidations(w, validations);
+
+      const ctx = applyCtx(w);
+      const results = await w.as(() => w.target.applyPage(rows, ctx));
+      expect(results.map((r) => r.status)).toEqual(['created', 'skipped']);
+      const expenseId = results[0].entity_id as number;
+      expect(await expenseOf(h, expenseId)).toMatchObject({
+        store_id: w.store.store_id,
+        state: 'pending',
+        amount: '45000.00',
+        expense_date: '2026-12-05',
+        description: 'Papelería El Cid',
+        category_id: null,
+      });
+      const items = await h.tx.$queryRaw<{ description: string; quantity: string; amount: string }[]>(Prisma.sql`
+        SELECT description, quantity::text AS quantity, amount::text AS amount
+        FROM expense_items WHERE expense_id = ${expenseId} ORDER BY id`);
+      expect(items).toEqual([
+        { description: 'Resma carta', quantity: '2.00', amount: '30000.00' },
+        { description: 'Tóner', quantity: '1.00', amount: '15000.00' },
+      ]);
+      expect(await entriesOf(h, expenseId)).toBe(0);
+      expect(await count(h, Prisma.sql`SELECT count(*) AS n FROM expenses WHERE store_id = ${w.store.store_id}`)).toBe(1);
+    });
+  });
+
+  it('a receipt without a date: every line in error with the hint; once assigned in «Datos del documento», it loads', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const detected = [{ key: 'Total', value: '12000', row_ref: '1:p1:f1' }];
+      const rows = await stageReceipt(w, detected, [{ description: 'Almuerzo', amount: 12000 }]);
+      const scope = { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' as const };
+      const [missing] = await w.as(() => w.target.validateRows(rows, scope));
+      expect(missing).toMatchObject({ status: 'error', action: 'error' });
+      expect(missing.issues).toEqual([
+        expect.objectContaining({ code: 'document_date_required', message: 'Falta la fecha del documento; asígnala en «Datos del documento»' }),
+      ]);
+      // `PATCH …/header` (u2-04) stores `{ detected, assigned }`.
+      await h.tx.import_tables.update({
+        where: { id: BigInt(w.run.table_id) },
+        data: { document_header: { detected, assigned: { date: { value: '2026-12-07' } } } },
+      });
+      const validations = await w.as(() => w.target.validateRows(rows, scope));
+      expect(validations[0]).toMatchObject({ status: 'valid', action: 'create' });
+      await persistValidations(w, validations);
+      const results = await w.as(() => w.target.applyPage(rows, applyCtx(w)));
+      expect(results).toEqual([expect.objectContaining({ status: 'created' })]);
+      expect(await expenseOf(h, results[0].entity_id as number)).toMatchObject({ expense_date: '2026-12-07', amount: '12000.00' });
+    });
+  });
+
+  it('a receipt with a line still in error writes nothing: every loadable line fails with the document message', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const rows = await stageReceipt(
+        w,
+        [{ key: 'Fecha', value: '2026-12-05' }, { key: 'Total', value: '20000' }],
+        [{ description: 'A', amount: 10000 }, { amount: 10000 }],
+      );
+      const scope = { table_id: String(w.run.table_id), run_id: w.run.id, movement: 'create' as const };
+      const validations = await w.as(() => w.target.validateRows(rows, scope));
+      expect(validations.map((v) => [v.status, v.issues[0]?.code])).toEqual([
+        ['error', 'document_lines_invalid'],
+        ['error', 'invalid_line'],
+      ]);
+      await persistValidations(w, validations);
+      // Even a stale page (line 1 still loadable) writes nothing.
+      await h.tx.import_staging_rows.update({ where: { id: BigInt(rows[0].id) }, data: { status: 'valid', action: 'create' } });
+      const results = await w.as(() => w.target.applyPage([rows[0]], applyCtx(w)));
+      expect(results).toEqual([
+        expect.objectContaining({ status: 'error', error: expect.objectContaining({ code: 'document_lines_invalid' }) }),
+      ]);
+      expect(await count(h, Prisma.sql`SELECT count(*) AS n FROM expenses WHERE store_id = ${w.store.store_id}`)).toBe(0);
     });
   });
 
@@ -583,6 +915,34 @@ describeTwoStores('ExpensesImportTarget · Postgres (two stores)', () => {
       );
       expect(await expenseOf(h, ids[0])).toMatchObject({ state: 'approved' });
       expect(w.events.emit).not.toHaveBeenCalled();
+    });
+  });
+
+  it('linked to a received document after the load → blocked `used_downstream` with its own copy, untouched', async () => {
+    await withTwoStores(async (h) => {
+      const w = await world(h);
+      const { ids } = await load(w, [{ expense_date: '2026-12-01', amount: 50000 }]);
+      const entity = (await h.insert('accounting_entities', {
+        organization_id: w.store.organization_id,
+        store_id: w.store.store_id,
+        scope: 'STORE',
+        name: `Entidad ${seq}`,
+      })) as number;
+      const document = (await h.insert('received_documents', {
+        organization_id: w.store.organization_id,
+        store_id: w.store.store_id,
+        accounting_entity_id: entity,
+        idempotency_key: `u3-15-${process.pid}-${++seq}`,
+      })) as number;
+      const link = (await h.insert('received_document_links', { document_id: document, expense_id: ids[0] })) as number;
+      const it1 = await item(w, ids[0]);
+      const ctx = await revertCtx(w);
+      expect(await w.target.laterActivity([it1], ctx)).toEqual([
+        { item_id: it1.id, reason: 'used_downstream', ref: { ref_table: 'received_document_links', ref_id: link } },
+      ]);
+      const [outcome] = await w.as(() => w.target.revert([it1], [], ctx));
+      expect(outcome).toMatchObject({ status: 'blocked', reason: 'used_downstream', message_key: 'imports.revert.expenses.received_document' });
+      expect(await expenseOf(h, ids[0])).toMatchObject({ state: 'pending' });
     });
   });
 
