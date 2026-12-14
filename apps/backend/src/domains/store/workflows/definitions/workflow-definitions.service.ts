@@ -115,11 +115,17 @@ export function listensWhatsapp(definition: WorkflowDefinitionV1 | null | undefi
   );
 }
 
+/**
+ * Whether the flow uses the plan's AI nodes (`ai_workflow_nodes`): the AI
+ * step and «Responder con IA» (`ai_agent`). Same rule as the editor's lock,
+ * so publishing, enabling and the list's `ai_plan_locked` agree with it
+ * (review r2 H2).
+ */
 export function definitionHasAiNodes(definition: unknown): boolean {
   const stages = isObj(definition) ? definition.stages : null;
   return (
     Array.isArray(stages) &&
-    stages.some((stage) => isObj(stage) && stage.type === 'ai')
+    stages.some((stage) => isObj(stage) && (stage.type === 'ai' || stage.type === 'ai_agent'))
   );
 }
 

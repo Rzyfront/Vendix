@@ -8,6 +8,7 @@ import {
   seedPeople,
   seedWorkGroup,
 } from '../../../../testing/workflows/workflow-test-kit';
+import { WORKFLOW_TEMPLATES } from '../templates/workflow-templates.catalog';
 
 async function fail(p: Promise<unknown>) {
   try {
@@ -519,6 +520,18 @@ describe('WorkflowDefinitionsService', () => {
       expect((await gated.get(d.id)).status).toBe('draft');
       // The draft keeps its AI node: nothing is deleted.
       expect(definitionHasAiNodes((await gated.getDraft(d.id)).definition)).toBe(true);
+    });
+
+    it('«Responder con IA» también es un nodo de IA del plan: sin el plan no se publica (review r2 H2)', async () => {
+      const wa = WORKFLOW_TEMPLATES.find((t) => t.definition.stages.some((st) => st.type === 'ai_agent'))!;
+      const definition = { ...wa.definition, stages: wa.definition.stages.map((st) => ({ ...st })) };
+      expect(definitionHasAiNodes(definition)).toBe(true);
+      expect(definitionHasAiNodes({ stages: [{ type: 'ai_agent' }] })).toBe(true);
+      planFeatures.assertIncludes.mockRejectedValue(denied());
+      const d = await gated.create({ name: 'WA', key: 'wa-agente', definition: definition as any });
+      expect(await codeOf(gated.publish(d.id))).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('ai_workflow_nodes', 1);
+      expect(kit.db.table('workflow_versions')).toHaveLength(0);
     });
 
     it('plan con nodos de IA: publica normal', async () => {
