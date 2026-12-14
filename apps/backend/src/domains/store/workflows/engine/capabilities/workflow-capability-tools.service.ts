@@ -1,5 +1,5 @@
 import { createHash } from 'crypto';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WorkflowCapability, workflowCapability } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
@@ -13,6 +13,7 @@ import {
 import { WorkflowEventsService } from '../workflow-events.service';
 import { systemIdempotencyKey } from '../workflow-idempotency';
 import { OfferedCapabilityTool, capabilityArgsToMap, toolCallKey } from './capability-tools';
+import { WorkflowWhatsappPendingSignal } from '../../inbound/workflow-whatsapp-pending.signal';
 
 /** History entries of the AI tool calls (append-only timeline). */
 export const AI_TOOL_EVENT = {
@@ -117,6 +118,9 @@ export class WorkflowCapabilityToolsService {
     private readonly events: WorkflowEventsService,
     private readonly executor: WorkflowActionsExecutor,
     private readonly engine: WorkflowEngineService,
+    // QUI-1215 (P1 A): marks the WhatsApp chat in the inbox; optional for the
+    // specs and kits that wire the service by hand.
+    @Optional() private readonly pendingSignal?: WorkflowWhatsappPendingSignal,
   ) {}
 
   /** Permissions of the publisher of the instance's version (tools offered). */
@@ -144,7 +148,7 @@ export class WorkflowCapabilityToolsService {
     if (tool.mode === 'ask') {
       if (this.find(ledger, callKey, 'rejected')) return { status: 'rejected', call_key: callKey };
       if (!this.find(ledger, callKey, 'pending')) {
-        await this.append(
+        const asked = await this.append(
           instance,
           stageKey,
           SYSTEM,
@@ -154,6 +158,7 @@ export class WorkflowCapabilityToolsService {
           // The owners' notice commits with the pending entry (never lost).
           (tx) => this.notifyPending(tx, instance, stageKey, cap),
         );
+        if (asked) await this.pendingSignal?.changed(instance.store_id, instance.id);
       }
       return { status: 'pending_approval', call_key: callKey };
     }
@@ -307,16 +312,20 @@ export class WorkflowCapabilityToolsService {
     approver: WorkflowToolApprover,
   ): Promise<AiToolCallOutcome> {
     const { instance, cap, map, stageKey, ledger } = await this.openPending(instanceId, callKey, approver);
-    return this.runLedgered(
-      instance,
-      stageKey,
-      cap,
-      map,
-      callKey,
-      ledger,
-      { type: 'user', id: approver.userId },
-      'ask',
-    );
+    try {
+      return await this.runLedgered(
+        instance,
+        stageKey,
+        cap,
+        map,
+        callKey,
+        ledger,
+        { type: 'user', id: approver.userId },
+        'ask',
+      );
+    } finally {
+      await this.pendingSignal?.changed(instance.store_id, instance.id);
+    }
   }
 
   /** A person rejects a pending call: it never runs. */
@@ -351,6 +360,7 @@ export class WorkflowCapabilityToolsService {
     if (!written) {
       throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_CLOSED, 'Esta llamada ya fue aprobada o rechazada.');
     }
+    await this.pendingSignal?.changed(instance.store_id, instance.id);
     return { status: 'rejected', call_key: callKey };
   }
 

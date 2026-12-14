@@ -121,6 +121,7 @@ import { WorkflowInboundReceiverService } from './inbound/workflow-inbound-recei
 import { WorkflowMailboxReceiverService } from './inbound/workflow-mailbox-receiver.service';
 import { WorkflowWhatsappTriggerService } from './inbound/workflow-whatsapp-trigger.service';
 import { WorkflowWhatsappInboxController } from './inbound/workflow-whatsapp-inbox.controller';
+import { WorkflowWhatsappPendingSignal } from './inbound/workflow-whatsapp-pending.signal';
 import { WorkflowWhatsappAgentActions } from './engine/actions/whatsapp-agent.actions';
 import { CrmAgentModule } from '../customers/crm/agent/crm-agent.module';
 import { WorkflowMailboxService } from './inbound/workflow-mailbox.service';
@@ -287,6 +288,7 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowTriggerFanout,
     // QUI-1215: disparador de WhatsApp con filtros, prioridad y silencio.
     WorkflowWhatsappTriggerService,
+    WorkflowWhatsappPendingSignal,
     WorkflowActionsExecutor,
     // P1.2: registro de acciones; P1.3: candado de aprobación; P1.4: vínculos.
     WorkflowPeopleActions,
