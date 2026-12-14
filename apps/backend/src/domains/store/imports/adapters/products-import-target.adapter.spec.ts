@@ -1,5 +1,7 @@
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Prisma } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
+import { PrismaPg } from '@prisma/adapter-pg';
+import { Pool } from 'pg';
 import { RequestContextService } from '@common/context/request-context.service';
 import { generateSlug } from '@common/utils/slug.util';
 import {
@@ -16,6 +18,7 @@ import {
 } from '../../bulk-import/handlers/product-tree.util';
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
 import { InventoryAdjustmentsService } from '../../inventory/adjustments/inventory-adjustments.service';
+import { ProductsBulkService } from '../../products/products-bulk.service';
 import { CostingService } from '../../inventory/shared/services/costing.service';
 import { StockLevelManager } from '../../inventory/shared/services/stock-level-manager.service';
 import { InventoryTransactionsService } from '../../inventory/transactions/inventory-transactions.service';
@@ -170,6 +173,8 @@ interface World {
   store: HarnessStore;
   run: HarnessRun;
   target: ProductsImportTargetAdapter;
+  /** StorePrismaService stand-in on the harness transaction (as the adapter gets it). */
+  prisma: never;
   stock: InventoryAdjustmentsImportTarget;
   payloads: Record<string, unknown>[];
   as<T>(fn: () => Promise<T>): Promise<T>;
@@ -398,6 +403,7 @@ async function world(h: TwoStoreHarness, store: HarnessStore = h.a): Promise<Wor
     store,
     run,
     target,
+    prisma,
     stock,
     payloads,
     as,
@@ -1297,8 +1303,13 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       await undoRun(w, [created], w.run);
 
       const run2 = await secondRun(w);
-      const second = await w.load('upsert', [{ name: 'Panela', sku, base_price: '2500', tax_category_names: `No existe ${uid()}` }], run2);
-      expect(second.results[0]).toEqual(expect.objectContaining({ status: 'error', error: expect.objectContaining({ code: 'tax_not_found' }) }));
+      // The writer rejects the row after step 1 reactivated the product.
+      const writer = (w.target as unknown as { writer: { uploadProducts: jest.Mock } }).writer;
+      writer.uploadProducts.mockImplementationOnce(async () => ({
+        results: [{ status: 'error', message: 'El precio no es válido', error_code: 'invalid_price' }],
+      }));
+      const second = await w.load('upsert', [{ name: 'Panela', sku, base_price: '2500' }], run2);
+      expect(second.results[0]).toEqual(expect.objectContaining({ status: 'error', error: expect.objectContaining({ code: 'invalid_price' }) }));
       const product = await productOf(w, created.entity_id as number);
       expect(product.state).toBe('archived');
       expect(Number(product.base_price)).toBe(2000);
@@ -1308,5 +1319,185 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       const [outcome] = await w.revert([item], run2);
       expect(outcome.status).toBe('reverted');
       expect((await productOf(w, created.entity_id as number)).state).toBe('archived');
+    }));
+
+  it('a row the page rejects anyway (unknown tax, «Crear» on a live SKU) creates no category or brand and reactivates nothing', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `REF-${uid()}`;
+      const first = await w.load('create', [{ name: 'Panela', sku, base_price: '2000' }]);
+      const created = first.items.find((i) => i.entity === 'products') as ImportRunItem;
+      await undoRun(w, [created], w.run);
+
+      const run2 = await secondRun(w);
+      const live = await w.product();
+      const [liveSku] = (await w.all<{ sku: string }>(Prisma.sql`SELECT sku FROM products WHERE id = ${live}`)).map((r) => r.sku);
+      const category = `Dulces ${uid()}`;
+      const brand = `Marca ${uid()}`;
+      const loaded = await w.load(
+        'create',
+        [
+          { name: 'Panela', sku, base_price: '2500', category_names: category, brand_name: brand, tax_category_names: `No existe ${uid()}` },
+          { name: 'Otra', sku: liveSku, base_price: '10', category_names: category, brand_name: brand },
+        ],
+        run2,
+      );
+      expect(loaded.results.map((r) => r.error?.code)).toEqual(['tax_not_found', 'exists_in_store']);
+      expect(loaded.items).toEqual([]);
+      expect(await w.all(Prisma.sql`SELECT id FROM categories WHERE store_id = ${w.store.store_id} AND lower(name) = lower(${category})`)).toEqual([]);
+      expect(await w.all(Prisma.sql`SELECT id FROM brands WHERE store_id = ${w.store.store_id} AND lower(name) = lower(${brand})`)).toEqual([]);
+      expect((await productOf(w, created.entity_id as number)).state).toBe('archived');
+    }));
+
+  // ── Taxes of a sister store, references across connections, real writer ──
+
+  it('a tax named like one of a sister store of the organization resolves to this store\'s, never the sister\'s', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const name = `IVA 19% ${uid()}`;
+      // The default-taxes seeder writes each store's taxes with store AND organization.
+      const sister = (await h.insert('tax_categories', { store_id: h.c.store_id, organization_id: h.c.organization_id, name, archived_at: null })) as number;
+      const own = (await h.insert('tax_categories', { store_id: w.store.store_id, organization_id: w.store.organization_id, name, archived_at: null })) as number;
+      expect(sister).toBeLessThan(own);
+      const loaded = await w.load('create', [{ name: 'Gaseosa', sku: `GAS-${uid()}`, base_price: '3000', tax_category_names: name }]);
+      expect(loaded.results[0].status).toBe('created');
+      expect(w.payloads[0]).toEqual(expect.objectContaining({ tax_category_ids: [own] }));
+
+      // Only the sister has it: not found here (never borrowed).
+      const onlySister = `INC 8% ${uid()}`;
+      await h.insert('tax_categories', { store_id: h.c.store_id, organization_id: h.c.organization_id, name: onlySister, archived_at: null });
+      const run2 = await secondRun(w);
+      const other = await w.load('create', [{ name: 'Postre', sku: `POS-${uid()}`, base_price: '3000', tax_category_names: onlySister }], run2);
+      expect(other.results[0].error?.code).toBe('tax_not_found');
+      const [validation] = await w.as(() => w.target.validateRows(other.staging, { table_id: String(run2.table_id), run_id: run2.id, movement: 'create' }));
+      expect(validation.issues.map((i) => i.field)).toContain('tax_category_names');
+    }));
+
+  it('a category, brand or reactivated product of step 1 not COMMITTED yet fails the row closed: the writer never runs for it', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      // A client on its own connection sees only committed rows, like the writer.
+      const pool = new Pool({ connectionString: process.env.DATABASE_URL, max: 1 });
+      const committed = new PrismaClient({ adapter: new PrismaPg(pool) });
+      try {
+        const writer = { uploadProducts: jest.fn(async () => ({ results: [] })) };
+        const strict = new ProductsImportTargetAdapter(
+          { entity: 'products' } as never,
+          { withoutScope: () => committed } as never,
+          writer as never,
+          parsers,
+        );
+        await h.tx.$executeRaw(Prisma.sql`UPDATE import_tables SET movement = 'create' WHERE id = ${w.run.table_id}`);
+        const staging = await w.stage([
+          { name: 'Kumis', sku: `KUM-${uid()}`, base_price: '2500', category_names: `Lácteos ${uid()}`, brand_name: `Colanta ${uid()}` },
+          { name: 'Arepa', sku: `ARE-${uid()}`, base_price: '1500' },
+        ]);
+        // Step 1 run INSIDE the page transaction (the contract breach).
+        const refs = await w.as(() => strict.prepareReferences(staging, w.ctx()));
+        expect(refs.map((r) => r.entity).sort()).toEqual(['brands', 'categories']);
+        const results = await w.as(() => strict.applyPage(staging, w.ctx()));
+        expect(results[0]).toEqual(expect.objectContaining({ status: 'error', error: expect.objectContaining({ code: 'reference_uncommitted' }) }));
+        expect(writer.uploadProducts).toHaveBeenCalledTimes(1);
+        const sent = (writer.uploadProducts.mock.calls[0] as unknown as [{ products: { sku: string }[] }])[0].products;
+        expect(sent.map((p) => p.sku)).toEqual([staging[1].data.sku]);
+      } finally {
+        await committed.$disconnect();
+        await pool.end();
+      }
+    }));
+
+  it('with the REAL ProductsBulkService: ids reach create/update, the brand is kept, no stock or initial load, update keeps name and price', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const tx = h.tx;
+      const productsService = {
+        create: jest.fn(async (dto: Record<string, unknown>) => {
+          const id = (await h.insert('products', {
+            store_id: w.store.store_id,
+            name: dto.name as string,
+            sku: dto.sku as string,
+            slug: `p-${uid()}`,
+            base_price: dto.base_price as number,
+            brand_id: (dto.brand_id as number | undefined) ?? null,
+            state: 'active',
+            product_type: 'physical',
+            track_inventory: true,
+          })) as number;
+          for (const category_id of (dto.category_ids as number[] | undefined) ?? []) {
+            await tx.product_categories.create({ data: { product_id: id, category_id } });
+          }
+          for (const tax_category_id of (dto.tax_category_ids as number[] | undefined) ?? []) {
+            await tx.product_tax_assignments.create({ data: { product_id: id, tax_category_id } });
+          }
+          return { id };
+        }),
+        update: jest.fn(async (id: number, dto: Record<string, unknown>) => {
+          const data: Record<string, unknown> = {};
+          for (const key of ['name', 'base_price', 'brand_id']) if (dto[key] !== undefined) data[key] = dto[key];
+          if (Object.keys(data).length > 0) await tx.products.update({ where: { id }, data: data as never });
+          return { id };
+        }),
+        createVariant: jest.fn(),
+        updateVariant: jest.fn(),
+      };
+      const noStock = new Proxy({}, { get: (_t, key) => (key === 'then' ? undefined : () => { throw new Error(`stock path touched: ${String(key)}`); }) });
+      const real = new ProductsBulkService(
+        w.prisma,
+        productsService as never,
+        { validateStoreAccess: jest.fn(async () => undefined) } as never,
+        {} as never,
+        noStock as never,
+        noStock as never,
+      );
+      const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, w.prisma, real, parsers);
+      const tax = await w.tax(`IVA ${uid()}`);
+      const [{ name: taxName }] = await w.all<{ name: string }>(Prisma.sql`SELECT name FROM tax_categories WHERE id = ${tax}`);
+      const existingSku = `EXI-${uid()}`;
+      const existing = await w.product({ sku: existingSku });
+
+      await tx.$executeRaw(Prisma.sql`UPDATE import_tables SET movement = 'upsert' WHERE id = ${w.run.table_id}`);
+      const newSku = `YOG-${uid()}`;
+      const staging = await w.stage([
+        { name: 'Yogur', sku: newSku, base_price: '3500', cost_price: '2000', stock_quantity: '10', category_names: `Lácteos ${uid()}`, brand_name: `Alpina ${uid()}`, tax_category_names: taxName },
+        { sku: existingSku, stock_quantity: '7', cost_price: '55' },
+      ]);
+      const refs = await w.as(() => target.prepareReferences(staging, w.ctx()));
+      const brandId = refs.find((r) => r.entity === 'brands')?.entity_id;
+      const categoryId = refs.find((r) => r.entity === 'categories')?.entity_id;
+      const results = await w.as(() => target.applyPage(staging, w.ctx()));
+      expect(results.map((r) => r.status)).toEqual(['created', 'updated']);
+
+      expect(productsService.create).toHaveBeenCalledTimes(1);
+      const createDto = productsService.create.mock.calls[0][0];
+      expect(createDto).toEqual(expect.objectContaining({ sku: newSku, brand_id: brandId, category_ids: [categoryId], tax_category_ids: [tax] }));
+      expect(createDto).not.toHaveProperty('stock_quantity');
+      const createdId = results[0].entity_id as number;
+      const [row] = await w.all<{ brand_id: number | null }>(Prisma.sql`SELECT brand_id FROM products WHERE id = ${createdId}`);
+      // validateProductData saw the committed brand: not dropped («sin marca»).
+      expect(row.brand_id).toBe(brandId);
+
+      expect(productsService.update).toHaveBeenCalledTimes(1);
+      const [updatedId, updateDto] = productsService.update.mock.calls[0];
+      expect(updatedId).toBe(existing);
+      expect(updateDto).toEqual(expect.objectContaining({ base_price: 100 }));
+      expect(String(updateDto.name)).toMatch(/^Camiseta /);
+      expect(updateDto).not.toHaveProperty('cost_price');
+      expect(Number((await productOf(w, existing)).base_price)).toBe(100);
+      // The stock goes to u3-05 only.
+      const [{ n }] = await w.all<{ n: number }>(Prisma.sql`SELECT count(*)::int AS n FROM stock_levels WHERE product_id IN (${createdId}, ${existing})`);
+      expect(n).toBe(0);
+      expect(target.stockRows(staging, results).map((r) => r.data)).toEqual([
+        { sku: newSku, quantity: 10, unit_cost: 2000 },
+        { sku: existingSku, quantity: 7, unit_cost: 55 },
+      ]);
+
+      // price_update through the real writer: only the prices change.
+      const run2 = await secondRun(w);
+      await tx.$executeRaw(Prisma.sql`UPDATE import_tables SET movement = 'price_update' WHERE id = ${run2.table_id}`);
+      const priceRows = await w.stage([{ sku: existingSku, base_price: '150' }], run2);
+      const priced = await w.as(() => target.applyPage(priceRows, w.ctx(run2)));
+      expect(priced[0].status).toBe('updated');
+      expect(productsService.update.mock.calls[1][1]).toEqual(expect.objectContaining({ base_price: 150 }));
+      expect(Number((await productOf(w, existing)).base_price)).toBe(150);
     }));
 });

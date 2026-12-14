@@ -95,8 +95,9 @@ import {
  * (one row per combination under a repeated name). The preview and the load
  * build the SAME tree ({@link previewTree}).
  *
- * Integration contract with the runner (u2-05) and the undo engine (u3-13),
- * beyond the frozen handler contract (same approach as u3-05):
+ * Integration contract with the runner (u2-05) and the undo engine (u3-13);
+ * steps 1 and 3 are the optional hooks `prepareReferences` and `stockRows`
+ * of `ImportTargetHandler` (contracts/import-target-handler.types.ts):
  * 1. {@link prepareReferences}`(rows, ctx)` runs BEFORE the page, in its own
  *    transaction that commits before {@link applyPage}: it creates (or
  *    reactivates) the categories and brands of the page with
@@ -105,6 +106,10 @@ import {
  *    import undo archived (only for create, update and upsert tables). The
  *    writer runs outside `ctx.tx` and only sees committed rows, so they must
  *    be committed first, and the runner records these items BEFORE the page.
+ *    Enforced, not trusted: before the writer the page reads them on the base
+ *    client (another connection) and a row whose reference is not committed
+ *    fails closed with `reference_uncommitted` (no silent «sin marca», no
+ *    wait on `ctx.tx`). A head row the page rejects anyway creates nothing.
  * 2. {@link applyPage} resolves those references by name (they must exist and
  *    be active), calls the writer with the ids, and returns per row the items
  *    it wrote ({@link ProductsApplyRowResult.items}: the product, and each
@@ -360,7 +365,17 @@ export interface ProductsPreviewGroup {
   group_key: string;
   row_ids: number[];
   node: ParsedProductNode;
+  /**
+   * Staging row id of each `node.variants[i]` (same index). Variants pair
+   * with their rows by id, never by `row_number`: a table that merges
+   * several sources repeats sheet row numbers.
+   */
+  variant_row_ids: number[];
 }
+
+/** Variants of `group` that the staging row `rowId` declared. */
+const variantsOfRow = (group: ProductsPreviewGroup, rowId: number) =>
+  group.node.variants.filter((_, i) => group.variant_row_ids[i] === rowId);
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -703,6 +718,7 @@ function buildGroups(
       head_row_id: head.id,
       group_key: head.row_ref,
       row_ids: members.map((row) => row.id),
+      variant_row_ids: node.variants.map((v) => byPosition.get(v.row_number)?.id ?? -1),
       node: {
         ...node,
         // Positions back to sheet rows.
@@ -979,7 +995,7 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
     const out: ImportRowIssue[] = [];
     const quantity = this.parsers.parseInteger(row.data.stock_quantity);
     if (group && quantity !== null && quantity > 0 && group.node.variants.length > 0) {
-      const owned = group.node.variants.filter((v) => v.row_number === row.row_number).length;
+      const owned = variantsOfRow(group, row.id).length;
       if (owned !== 1) {
         out.push(
           issue(
@@ -1270,8 +1286,8 @@ class ProductsRowValidator extends BulkImportTargetAdapter {
 // ─── Shared reads ────────────────────────────────────────────────────────────
 
 /**
- * Sales taxes a product row may name: of the store or its organization, not
- * archived, without the legacy withholding categories (`salesTaxTypeWhere`,
+ * Sales taxes a product row may name: of the store, or of its organization
+ * with no store (the taxes screen's rule, `taxes.service.ts`), not archived, without the legacy withholding categories (`salesTaxTypeWhere`,
  * the same filter as the taxes screen; a withholding is never a product tax).
  */
 async function saleTaxes(
@@ -1282,7 +1298,9 @@ async function saleTaxes(
   return (await db.tax_categories.findMany({
     where: {
       archived_at: null,
-      OR: [{ store_id: storeId }, ...(organizationId !== null ? [{ organization_id: organizationId }] : [])],
+      // The organization's own taxes carry no store: a sister store's tax
+      // also carries the organization (default-taxes seeder), never this one's.
+      OR: [{ store_id: storeId }, ...(organizationId !== null ? [{ organization_id: organizationId, store_id: null }] : [])],
       AND: [salesTaxTypeWhere()],
     },
     select: { id: true, name: true, store_id: true },
@@ -1499,7 +1517,18 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     const { roles } = buildGroups(tableRows, await this.storeParentsIn(ctx.tx, storeId, tableRows), this.parsers);
     // Head rows of the products the page writes: the only rows whose
     // category, brand and taxes reach the writer (payloadOf).
-    const heads = loadable.filter((row) => roles.get(row.id)?.kind === 'product');
+    const productHeads = loadable.filter((row) => roles.get(row.id)?.kind === 'product');
+    const reactivable = await reactivableProducts(
+      ctx.tx,
+      storeId,
+      productHeads.map((row) => keyValue(row.data.sku)).filter((s): s is string => s !== null),
+    );
+    const doomed = await this.doomedHeads(productHeads, movement, reactivable, ctx);
+    // A head the page will reject anyway (a «Crear» on a live SKU, an
+    // «Actualizar» with nothing to update, an unknown tax) creates no
+    // category or brand and reactivates nothing: no collateral of a row
+    // that never loads shows up in the catalog until the undo.
+    const heads = productHeads.filter((row) => !doomed.has(row.id));
     const items = new Map<string, ProductsReferenceItem>();
     const undoArchived = await undoArchivedIds(ctx.tx, storeId);
     const reactivatePerson = decisions?.reactivate_inactive === 'reactivate';
@@ -1569,11 +1598,6 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
 
     // Products archived by an import undo: reactivated, not duplicated.
     const productRows = heads;
-    const reactivable = await reactivableProducts(
-      ctx.tx,
-      storeId,
-      productRows.map((row) => keyValue(row.data.sku)).filter((s): s is string => s !== null),
-    );
     const archivedSnapshots = await readProducts(ctx.tx, storeId, [...reactivable.values()].map((p) => p.id));
     for (const row of productRows) {
       const sku = keyValue(row.data.sku);
@@ -1601,6 +1625,48 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       });
     }
     return [...items.values()];
+  }
+
+  /**
+   * Head rows {@link writeGroups} rejects before calling the writer, with the
+   * same rules: «Crear» on a live product of the store, «Actualizar» with no
+   * live or reactivable product, a tax the store does not have.
+   */
+  private async doomedHeads(
+    heads: readonly ImportStagingRow[],
+    movement: MovementKind,
+    reactivable: ReadonlyMap<string, unknown>,
+    ctx: ApplyCtx,
+  ): Promise<Set<number>> {
+    const storeId = ctx.snapshot.store_id;
+    const skus = [...new Set(heads.map((row) => keyValue(row.data.sku)).filter((s): s is string => s !== null))];
+    const live = new Set<string>();
+    if (skus.length > 0 && movement !== 'upsert') {
+      const found = (await ctx.tx.products.findMany({
+        where: { store_id: storeId, state: { not: 'archived' }, OR: skus.map((sku) => ({ sku: { equals: sku, mode: 'insensitive' as const } })) },
+        select: { sku: true },
+      })) as { sku: string | null }[];
+      for (const p of found) {
+        const sku = keyValue(p.sku);
+        if (sku) live.add(sku);
+      }
+    }
+    const taxNames = [...new Set(heads.flatMap((row) => splitNames(row.data.tax_category_names)))];
+    const taxes = await this.taxIds(ctx.tx, storeId, ctx.snapshot.organization_id, taxNames);
+    const out = new Set<number>();
+    for (const row of heads) {
+      const sku = keyValue(row.data.sku);
+      const isLive = sku !== null && live.has(sku);
+      const isReactivable = sku !== null && reactivable.has(sku);
+      if (
+        (movement === 'create' && isLive) ||
+        (movement === 'update' && !isLive && !isReactivable) ||
+        splitNames(row.data.tax_category_names).some((name) => !taxes.has(headerKey(name)))
+      ) {
+        out.add(row.id);
+      }
+    }
+    return out;
   }
 
   /**
@@ -2180,7 +2246,10 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       importScopedSql`SELECT current_setting('transaction_isolation') AS level FROM "import_runs" r
         WHERE ${tenantSql({ store_id: ctx.snapshot.store_id }, 'r')} AND r."public_id" = ${ctx.run_public_id}::uuid`,
     );
-    if (found && found.level !== 'read committed') {
+    if (!found) {
+      throw new Error(`products import page: run ${ctx.run_public_id} not found in store ${ctx.snapshot.store_id}`);
+    }
+    if (found.level !== 'read committed') {
       throw new Error(
         `products import page must run in READ COMMITTED (got ${found.level}): the writer commits on its own and the page reads it back`,
       );
@@ -2304,6 +2373,19 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       return { payload: { sku: group.node.sku, name: group.node.name, base_price: group.node.base_price, variants: payload.variants } };
     }
 
+    // Taxes first: an unknown tax is the row's real error (step 1 skipped
+    // its category and brand for it, see doomedHeads).
+    const taxes = splitNames(head.data.tax_category_names);
+    if (taxes.length > 0) {
+      const byName = await this.taxIds(ctx.tx, storeId, ctx.snapshot.organization_id, taxes);
+      const ids: number[] = [];
+      for (const name of taxes) {
+        const id = byName.get(headerKey(name));
+        if (id === undefined) return { error: { code: 'tax_not_found', field: 'tax_category_names', message: `El impuesto «${name}» no existe en la tienda.` } };
+        ids.push(id);
+      }
+      payload.tax_category_ids = [...new Set(ids)];
+    }
     const brand = text(head.data.brand_name);
     if (brand) {
       const id = await this.referenceId(ctx.tx, storeId, 'brands', brand);
@@ -2319,17 +2401,6 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
         ids.push(id);
       }
       payload.category_ids = [...new Set(ids)];
-    }
-    const taxes = splitNames(head.data.tax_category_names);
-    if (taxes.length > 0) {
-      const byName = await this.taxIds(ctx.tx, storeId, ctx.snapshot.organization_id, taxes);
-      const ids: number[] = [];
-      for (const name of taxes) {
-        const id = byName.get(headerKey(name));
-        if (id === undefined) return { error: { code: 'tax_not_found', field: 'tax_category_names', message: `El impuesto «${name}» no existe en la tienda.` } };
-        ids.push(id);
-      }
-      payload.tax_category_ids = [...new Set(ids)];
     }
     if (existing) {
       // The catalog never rewrites the cost of an existing product (writer).
@@ -2400,6 +2471,16 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       pending.push({ group, payload: prepared.payload as Record<string, unknown>, existingId });
     }
 
+    const reactivatedIds = new Set(reactivatedHeads.map((r) => r.productId));
+    const uncommitted = await this.uncommittedForWriter(pending, reactivatedIds, storeId);
+    const ready = pending.filter(({ group, payload, existingId }) => {
+      const missing = uncommitted(payload, existingId);
+      if (missing) fail(group, { code: 'reference_uncommitted', message: missing });
+      return !missing;
+    });
+    pending.length = 0;
+    pending.push(...ready);
+
     const user = pending.length > 0 ? await this.writerUser(ctx) : null;
     for (let i = 0; i < pending.length; i += WRITER_CHUNK) {
       const chunk = pending.slice(i, i + WRITER_CHUNK);
@@ -2433,6 +2514,62 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       if (out.get(group.head_row_id)?.status === 'error') await this.undoReactivation(ctx, item, productId);
     }
     return out;
+  }
+
+  /**
+   * The writer reads and writes on its own connection: it only sees what is
+   * COMMITTED. A brand it cannot see is dropped silently («Subiendo producto
+   * sin marca», `validateProductData`), and a category, brand or product row
+   * still uncommitted in `ctx.tx` makes it wait on `ctx.tx` while `ctx.tx`
+   * waits on it. So, before the writer, the brands, categories and
+   * reactivated products of the payloads are read OUTSIDE `ctx.tx` (base
+   * client, store explicit): a group whose reference is not committed and
+   * active fails closed, the writer never runs for it. This is how step 1 of
+   * the contract ({@link prepareReferences} committed before the page) is
+   * enforced instead of trusted.
+   */
+  private async uncommittedForWriter(
+    pending: readonly { payload: Record<string, unknown> }[],
+    reactivatedIds: ReadonlySet<number>,
+    storeId: number,
+  ): Promise<(payload: Record<string, unknown>, existingId: number | null) => string | null> {
+    const brandIds = new Set<number>();
+    const categoryIds = new Set<number>();
+    for (const { payload } of pending) {
+      if (typeof payload.brand_id === 'number') brandIds.add(payload.brand_id);
+      for (const id of (payload.category_ids as number[] | undefined) ?? []) categoryIds.add(id);
+    }
+    if (brandIds.size === 0 && categoryIds.size === 0 && reactivatedIds.size === 0) return () => null;
+    const base = this.prisma.withoutScope() as unknown as Db;
+    const [brands, categories, products] = await Promise.all([
+      brandIds.size === 0
+        ? []
+        : base.brands.findMany({ where: { store_id: storeId, id: { in: [...brandIds] }, state: 'active' }, select: { id: true } }),
+      categoryIds.size === 0
+        ? []
+        : base.categories.findMany({ where: { store_id: storeId, id: { in: [...categoryIds] }, state: 'active' }, select: { id: true } }),
+      reactivatedIds.size === 0
+        ? []
+        : base.products.findMany({ where: { store_id: storeId, id: { in: [...reactivatedIds] }, state: 'active' }, select: { id: true } }),
+    ]);
+    const seen = {
+      brands: new Set((brands as { id: number }[]).map((b) => b.id)),
+      categories: new Set((categories as { id: number }[]).map((c) => c.id)),
+      products: new Set((products as { id: number }[]).map((p) => p.id)),
+    };
+    const contract = 'la fase previa de catálogo debe confirmarse antes de la carga; vuelve a intentar la carga.';
+    return (payload, existingId) => {
+      if (typeof payload.brand_id === 'number' && !seen.brands.has(payload.brand_id)) {
+        return `La marca de la fila aún no está confirmada para el servicio de productos: ${contract}`;
+      }
+      if (((payload.category_ids as number[] | undefined) ?? []).some((id) => !seen.categories.has(id))) {
+        return `Una categoría de la fila aún no está confirmada para el servicio de productos: ${contract}`;
+      }
+      if (existingId !== null && reactivatedIds.has(existingId) && !seen.products.has(existingId)) {
+        return `El producto reactivado aún no está confirmado para el servicio de productos: ${contract}`;
+      }
+      return null;
+    };
   }
 
   /**
@@ -2544,12 +2681,12 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
         const p = productItem();
         if (p) items.push(p);
       }
-      for (const variant of group.node.variants) {
-        if (variant.row_number !== row.row_number || !variant.sku) continue;
+      for (const variant of variantsOfRow(group, rowId)) {
+        if (!variant.sku) continue;
         const v = variantItem(variant.sku);
         if (v) items.push(v);
       }
-      const rowVariants = group.node.variants.filter((v) => v.row_number === row.row_number && v.sku);
+      const rowVariants = variantsOfRow(group, rowId).filter((v) => v.sku);
       const stockSku =
         rowVariants.length === 1
           ? rowVariants[0].sku
