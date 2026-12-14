@@ -24,6 +24,7 @@ import {
   PARTY_REACTIVATE_INACTIVE_CODE,
   PARTY_REACTIVATE_NEEDS_UPDATE_CODE,
   PARTY_WILL_REACTIVATE_CODE,
+  PARTY_REACTIVATION_KEEPS_DATA_CODE,
 } from './party-import-target.adapter';
 import { SuppliersImportTargetAdapter } from './suppliers-import-target.adapter';
 import {
@@ -235,6 +236,9 @@ function captured(after: Record<string, HarnessValue>): Record<string, HarnessVa
 
 const CUSTOMER_AFTER = { first_name: 'Ana', state: 'active' };
 
+/** Fixed clock of an undo (whole seconds: the column keeps it exact). */
+const REVERT_NOW = new Date('2026-12-10T15:30:00.000Z');
+
 async function membership(
   w: World,
   customerId: number,
@@ -301,16 +305,20 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
             await w.memberships.laterActivity([membershipItem], w.revertCtx()),
           ).toEqual([]);
 
-          const [m] = await w.memberships.revert([membershipItem], [], w.revertCtx());
+          const [m] = await w.memberships.revert([membershipItem], [], {
+            ...w.revertCtx(),
+            now: REVERT_NOW,
+          });
           expect(m).toMatchObject({ item_id: membershipItem.id, status: 'reverted' });
           const [c] = await w.customers.revert([customerItem], [], w.revertCtx());
           expect(c).toMatchObject({ item_id: customerItem.id, status: 'reverted' });
         });
 
-        const [row] = await h.tx.$queryRaw<{ status: string; deleted: boolean }[]>(
-          Prisma.sql`SELECT status::text AS status, deleted_at IS NOT NULL AS deleted FROM memberships WHERE id = ${membershipId}`,
+        const [row] = await h.tx.$queryRaw<{ status: string; deleted_at: Date }[]>(
+          Prisma.sql`SELECT status::text AS status, deleted_at FROM memberships WHERE id = ${membershipId}`,
         );
-        expect(row).toEqual({ status: 'cancelled', deleted: true });
+        // The soft delete carries the undo engine's clock (`ctx.now`).
+        expect(row).toEqual({ status: 'cancelled', deleted_at: REVERT_NOW });
         expect(await w.state('users', customerId)).toBe('archived');
       });
     });
@@ -468,6 +476,63 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
             reason: 'used_downstream',
             ref: { ref_table: 'store_users', ref_id: linkId },
           },
+        ]);
+      });
+    });
+
+    it('a wallet with balance or movements, a CRM note or a segment membership is a use; an empty wallet is not', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const emptyWallet = await w.customer();
+        const withBalance = await w.customer();
+        const withMovement = await w.customer();
+        const noted = await w.customer();
+        const segmented = await w.customer();
+        await h.insert('wallets', {
+          store_id: h.a.store_id,
+          organization_id: h.a.organization_id,
+          customer_id: emptyWallet,
+        });
+        const balanceWallet = (await h.insert('wallets', {
+          store_id: h.c.store_id,
+          organization_id: h.a.organization_id,
+          customer_id: withBalance,
+          balance: '15000.00',
+        })) as number;
+        const movementWallet = (await h.insert('wallets', {
+          store_id: h.a.store_id,
+          organization_id: h.a.organization_id,
+          customer_id: withMovement,
+        })) as number;
+        await h.insert('wallet_transactions', { wallet_id: movementWallet, type: 'credit' });
+        const noteId = (await h.insert('crm_notes', {
+          store_id: h.a.store_id,
+          customer_id: noted,
+          body: 'Llamar el lunes',
+        })) as number;
+        const segmentId = (await h.insert('crm_segments', {
+          store_id: h.a.store_id,
+          name: `Frecuentes ${uid()}`.slice(0, 100),
+          filter: {},
+        })) as number;
+        await h.insert('crm_segment_members', {
+          store_id: h.a.store_id,
+          segment_id: segmentId,
+          customer_id: segmented,
+        });
+        const items = [];
+        for (const id of [emptyWallet, withBalance, withMovement, noted, segmented]) {
+          items.push(await w.item({ entity: 'customers', entity_id: id, ...captured(CUSTOMER_AFTER) }));
+        }
+
+        const found = await w.as(REVERT_ALL, () =>
+          w.customers.laterActivity(items, w.revertCtx()),
+        );
+        expect(found).toEqual([
+          { item_id: items[1].id, reason: 'used_downstream', ref: { ref_table: 'wallets', ref_id: balanceWallet } },
+          { item_id: items[2].id, reason: 'used_downstream', ref: { ref_table: 'wallets', ref_id: movementWallet } },
+          { item_id: items[3].id, reason: 'used_downstream', ref: { ref_table: 'crm_notes', ref_id: noteId } },
+          { item_id: items[4].id, reason: 'used_downstream', ref: { ref_table: 'crm_segment_members', ref_id: segmentId } },
         ]);
       });
     });
@@ -711,6 +776,12 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
           existing_id: byUndo,
           issues: [
             { code: PARTY_WILL_REACTIVATE_CODE, message: 'Se reactivará', severity: 'warning' },
+            {
+              code: PARTY_REACTIVATION_KEEPS_DATA_CODE,
+              message:
+                'Solo se reactivará: los demás datos de la fila no se actualizan. Si cambiaron, edítalos en la ficha.',
+              severity: 'warning',
+            },
           ],
         });
         expect(open[1]).toMatchObject({
@@ -786,6 +857,69 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
       });
     });
 
+    it('the undo of a reactivation of what an import undo archived is blocked by a later sale; one a person archived keeps only the hash check', async () => {
+      await withTwoStores(async (h) => {
+        const w = await world(h);
+        const byUndo = await w.customer({ state: 'active' });
+        const byPerson = await w.customer({ state: 'active' });
+        const previousRun = await h.createRun(h.a);
+        await w.item(
+          { entity: 'customers', entity_id: byUndo, revert_status: 'reverted', reverted_at: new Date() },
+          previousRun,
+        );
+        // Sales after the reactivation (the one of byPerson may predate the
+        // import: a person-archived customer can carry old sales).
+        const orderId = (await h.insert('orders', {
+          store_id: h.c.store_id,
+          customer_id: byUndo,
+          order_number: `O-${uid()}`.slice(0, 50),
+        })) as number;
+        await h.insert('orders', {
+          store_id: h.a.store_id,
+          customer_id: byPerson,
+          order_number: `O-${uid()}`.slice(0, 50),
+        });
+        const reactivation = {
+          action: 'updated',
+          before: { state: 'archived' },
+          after: { state: 'active' },
+          after_hash: computeImportAfterHash({ state: 'active' }, ['state']),
+        };
+        const fromUndo = await w.item({ entity: 'customers', entity_id: byUndo, ...reactivation });
+        const fromPerson = await w.item({ entity: 'customers', entity_id: byPerson, ...reactivation });
+
+        const found = await w.as(REVERT_ALL, () =>
+          w.customers.laterActivity([fromUndo, fromPerson], w.revertCtx()),
+        );
+        expect(found).toEqual([
+          {
+            item_id: fromUndo.id,
+            reason: 'used_downstream',
+            ref: { ref_table: 'orders', ref_id: orderId },
+          },
+        ]);
+        const outcomes = await w.as(REVERT_ALL, () =>
+          w.customers.revert([fromUndo, fromPerson], [], w.revertCtx()),
+        );
+        expect(outcomes).toEqual([
+          {
+            item_id: fromUndo.id,
+            status: 'blocked',
+            reason: 'used_downstream',
+            message_key: 'import_revert.used_downstream',
+            ref: { ref_table: 'orders', ref_id: orderId },
+          },
+          {
+            item_id: fromPerson.id,
+            status: 'reverted',
+            message_key: 'import_revert.reverted',
+          },
+        ]);
+        expect(await w.state('users', byUndo)).toBe('active');
+        expect(await w.state('users', byPerson)).toBe('archived');
+      });
+    });
+
     it('a supplier archived by an import undo comes back as update «Se reactivará»', async () => {
       await withTwoStores(async (h) => {
         const w = await world(h);
@@ -810,7 +944,12 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
         expect(validation).toMatchObject({
           action: 'update',
           existing_id: supplierId,
-          issues: [{ code: PARTY_WILL_REACTIVATE_CODE, message: 'Se reactivará' }],
+          issues: [
+            { code: PARTY_WILL_REACTIVATE_CODE, message: 'Se reactivará' },
+            // The legacy supplier writer is skipped: the row's other data
+            // (phone, email…) is not written, and the row says so.
+            { code: PARTY_REACTIVATION_KEEPS_DATA_CODE },
+          ],
         });
       });
     });
@@ -839,7 +978,10 @@ describeTwoStores('u3-04 · party targets on Postgres (two stores)', () => {
         expect(chosen[0]).toMatchObject({
           action: 'update',
           existing_id: byUndo,
-          issues: [{ code: PARTY_WILL_REACTIVATE_CODE }],
+          issues: [
+            { code: PARTY_WILL_REACTIVATE_CODE },
+            { code: PARTY_REACTIVATION_KEEPS_DATA_CODE },
+          ],
         });
         expect(chosen[1]).toMatchObject({ action: 'error', existing_id: byPerson });
         expect(chosen[1].issues).toEqual([

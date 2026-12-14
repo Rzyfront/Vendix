@@ -67,6 +67,9 @@ export const CUSTOMER_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'address_line_1', label: 'Dirección', type: 'string', required: false, synonyms: syn('address_line_1') },
   { key: 'address_line_2', label: 'Complemento de dirección', type: 'string', required: false, synonyms: syn('address_line_2') },
   { key: 'city', label: 'Ciudad', type: 'string', required: false, synonyms: syn('city'), description: 'Obligatoria cuando la fila trae dirección.' },
+  // `state` here is the address «Departamento», not `users.state`: the
+  // tracked `state` column is only written by `applyReactivations`, and
+  // `snapshotBefore` reads nothing so the two never mix (see below).
   { key: 'state', label: 'Departamento', type: 'string', required: false, synonyms: syn('state') },
   { key: 'municipality_code', label: 'Código DANE del municipio', type: 'string', required: false, synonyms: syn('municipality_code') },
   { key: 'country', label: 'País', type: 'string', required: false, synonyms: syn('country') },
@@ -93,6 +96,25 @@ export const CUSTOMER_IMPORT_DEPENDENTS: readonly OrgWideDependent[] = [
   { table: 'coupon_uses', column: 'customer_id', label: 'cupones' },
   { table: 'booking_series', column: 'customer_id', label: 'reservas' },
   { table: 'lodging_reservations', column: 'customer_id', label: 'reservas de alojamiento' },
+  {
+    table: 'wallets',
+    column: 'customer_id',
+    label: 'billetera',
+    where: Prisma.sql`(balance <> 0 OR held_balance <> 0 OR EXISTS (SELECT 1 FROM "wallet_transactions" wt WHERE wt."wallet_id" = "wallets"."id"))`,
+  },
+  { table: 'withholding_calculations', column: 'customer_id', label: 'retenciones' },
+  { table: 'crm_segment_members', column: 'customer_id', label: 'segmentos' },
+  { table: 'crm_notes', column: 'customer_id', label: 'notas del cliente' },
+  { table: 'crm_tasks', column: 'customer_id', label: 'tareas del cliente' },
+  { table: 'crm_opportunities', column: 'customer_id', label: 'oportunidades' },
+  { table: 'crm_conversations', column: 'customer_id', label: 'conversaciones' },
+  { table: 'customer_consultation_notes', column: 'customer_id', label: 'notas de consulta' },
+  {
+    table: 'membership_access_credentials',
+    column: 'customer_id',
+    label: 'credenciales de acceso',
+    where: Prisma.sql`deleted_at IS NULL`,
+  },
   {
     table: 'memberships',
     column: 'customer_id',
@@ -139,6 +161,34 @@ export const CUSTOMER_PROBE_DEPENDENTS: CreatedDependentsSpec = {
     { table: 'coupon_uses', column: 'customer_id', tenant: 'none' },
     { table: 'booking_series', column: 'customer_id', tenant: 'store_id' },
     { table: 'lodging_reservations', column: 'customer_id', tenant: 'store_id' },
+    // An empty wallet is created on first view (`getOrCreateWallet`): only a
+    // balance or a movement is a use.
+    {
+      table: 'wallets',
+      column: 'customer_id',
+      tenant: 'organization_id',
+      where: `(d."balance" <> 0 OR d."held_balance" <> 0 OR EXISTS (SELECT 1 FROM "wallet_transactions" wt WHERE wt."wallet_id" = d."id"))`,
+    },
+    { table: 'withholding_calculations', column: 'customer_id', tenant: 'organization_id' },
+    // Segment members are only added by people (the import of segment
+    // members is deferred, §imports.deferred): no own items to skip.
+    {
+      table: 'crm_segment_members',
+      column: 'customer_id',
+      ref_column: 'segment_id',
+      tenant: 'store_id',
+    },
+    { table: 'crm_notes', column: 'customer_id', tenant: 'store_id' },
+    { table: 'crm_tasks', column: 'customer_id', tenant: 'store_id' },
+    { table: 'crm_opportunities', column: 'customer_id', tenant: 'store_id' },
+    { table: 'crm_conversations', column: 'customer_id', tenant: 'store_id' },
+    { table: 'customer_consultation_notes', column: 'customer_id', tenant: 'store_id' },
+    {
+      table: 'membership_access_credentials',
+      column: 'customer_id',
+      tenant: 'store_id',
+      where: `d."deleted_at" IS NULL`,
+    },
     {
       table: 'memberships',
       column: 'customer_id',

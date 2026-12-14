@@ -158,6 +158,12 @@ export const PARTY_REACTIVATE_DECISION = {
 export const PARTY_WILL_REACTIVATE_CODE = 'will_reactivate';
 
 /**
+ * Warning next to «Se reactivará»: a reactivation only writes `state`; the
+ * other fields of the row are not applied (`applyReactivations`).
+ */
+export const PARTY_REACTIVATION_KEEPS_DATA_CODE = 'reactivation_keeps_data';
+
+/**
  * Issue of a row whose record a person deactivated: u2-04 turns it into the
  * high-impact `reactivate_inactive` card «Reactivar · Omitir la fila».
  */
@@ -397,6 +403,10 @@ export class PartyImportTargetAdapter
         await probe.notFound(probed, table),
         await this.extraLaterActivity(probe, probed, ctx),
         await probe.createdDependents(probed, this.party.probe),
+        await probe.createdDependents(
+          await this.reactivationsOfUndoArchive(probe, own, ctx),
+          this.party.probe,
+        ),
         await probe.changedAfterImport(
           probed.filter((item) => !this.nothingToRestore(item)),
           table,
@@ -414,6 +424,38 @@ export class PartyImportTargetAdapter
       );
     }
     return mergeLaterActivity(...signals);
+  }
+
+  /**
+   * Reactivation items (`applyReactivations`) whose record an undo of the
+   * importer had archived, as `created` items for `createdDependents`: that
+   * undo only archived it with no use outside its run, so any use now is
+   * later activity and the record is not archived again (§9.3, D2). A
+   * record a person archived keeps the hash check only: its older uses
+   * predate the import.
+   */
+  private async reactivationsOfUndoArchive(
+    probe: PosteriorActivityProbe,
+    items: ImportRunItemV2[],
+    ctx: RevertCtx,
+  ): Promise<ImportRunItemV2[]> {
+    const config = this.party.reactivation;
+    if (!config) return [];
+    const reactivations = items.filter(
+      (item) =>
+        item.action === 'updated' &&
+        item.entity_id !== null &&
+        isReactivationBefore(item.before, config.archivedState),
+    );
+    if (reactivations.length === 0) return [];
+    const byUndo = await this.archivedByImportUndo(
+      [...new Set(reactivations.map((item) => item.entity_id as number))],
+      ctx.tx as unknown as RawClient,
+      probe.run.organization_id,
+    );
+    return reactivations
+      .filter((item) => byUndo.has(item.entity_id as number))
+      .map((item) => ({ ...item, action: 'created' }));
   }
 
   /** Collateral config of `entity`, or `null` when it is not one. */
@@ -565,7 +607,7 @@ export class PartyImportTargetAdapter
       ] as { updateMany(args: unknown): Promise<{ count: number }> };
       const { count } = await model.updateMany({
         where: { id: item.entity_id },
-        data: collateral.archive(),
+        data: atRevertTime(collateral.archive(), ctx.now),
       });
       return count > 0
         ? v2Outcome(item.id, 'reverted')
@@ -581,7 +623,7 @@ export class PartyImportTargetAdapter
       };
       const { count } = await model.updateMany({
         where: { id: item.entity_id },
-        data: this.config.archive(),
+        data: atRevertTime(this.config.archive(), ctx.now),
       });
       return count > 0
         ? v2Outcome(item.id, 'reverted')
@@ -685,6 +727,12 @@ export class PartyImportTargetAdapter
             message: 'Se reactivará',
             severity: 'warning',
           },
+          {
+            code: PARTY_REACTIVATION_KEEPS_DATA_CODE,
+            message:
+              'Solo se reactivará: los demás datos de la fila no se actualizan. Si cambiaron, edítalos en la ficha.',
+            severity: 'warning',
+          },
         ]);
       }
       if (choice === PARTY_REACTIVATE_DECISION.skip) {
@@ -723,7 +771,10 @@ export class PartyImportTargetAdapter
 
   /**
    * Reactivates the rows `withReactivation` resolved to «Se reactivará»,
-   * inside the runner's `ctx.tx` (the legacy writers never change `state`).
+   * inside the runner's `ctx.tx`. These rows never reach the legacy writer
+   * (it would create a duplicate customer, and its supplier update would
+   * write other columns this item does not track), so only `state` changes:
+   * the row carries `reactivation_keeps_data` to say so.
    * Only records still inactive are touched; the result is the `before`,
    * `after` and `after_hash` of each `updated` item, so its undo archives the
    * record again while nobody changed it.
@@ -791,18 +842,24 @@ export class PartyImportTargetAdapter
    * target with `action = 'created'` and `revert_status = 'reverted'` in any
    * store of the request's organization (the records are organization-wide).
    */
-  private async archivedByImportUndo(ids: number[]): Promise<Set<number>> {
+  private async archivedByImportUndo(
+    ids: number[],
+    tx?: RawClient,
+    runOrganizationId?: number,
+  ): Promise<Set<number>> {
     const organizationId = Number(
-      RequestContextService.getContext()?.organization_id,
+      runOrganizationId ?? RequestContextService.getContext()?.organization_id,
     );
     if (!Number.isSafeInteger(organizationId) || organizationId <= 0) {
       throw new ForbiddenException(
         `Access denied - organization context required for ${this.key} import`,
       );
     }
-    const client = (
-      this.prisma as unknown as { withoutScope(): unknown }
-    ).withoutScope() as { $queryRaw<T>(query: Prisma.Sql): Promise<T> };
+    const client =
+      tx ??
+      ((
+        this.prisma as unknown as { withoutScope(): unknown }
+      ).withoutScope() as RawClient);
     const rows = await importScopedQueryRaw<{ id: number }[]>(
       client,
       importScopedSql`
@@ -1024,4 +1081,29 @@ function reactivationValidation(
     status: hasError ? 'error' : 'warning',
     action: hasError ? 'error' : 'update',
   };
+}
+
+/**
+ * `before` written by `applyReactivations` from the state an undo writes:
+ * only `state`, with that value (a writer's `updated` item snapshots more
+ * columns).
+ */
+function isReactivationBefore(
+  before: Record<string, unknown> | null,
+  archivedState: string,
+): boolean {
+  return (
+    before !== null &&
+    typeof before === 'object' &&
+    Object.keys(before).length === 1 &&
+    before.state === archivedState
+  );
+}
+
+/** Undo data with the engine's clock for a soft-delete timestamp. */
+function atRevertTime(
+  data: Record<string, unknown>,
+  now: Date,
+): Record<string, unknown> {
+  return 'deleted_at' in data ? { ...data, deleted_at: now } : data;
 }
