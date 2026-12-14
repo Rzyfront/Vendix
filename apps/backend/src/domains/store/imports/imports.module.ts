@@ -17,10 +17,12 @@ import { ImportAnalysisPipeline } from './analysis/import-analysis-pipeline';
 import { ImportFastLanePipeline } from './analysis/import-fast-lane.pipeline';
 import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
 import { AiEstimatePort, NoImportAiEstimate } from './analysis/ai-estimate.port';
+import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
 import {
-  ImportAiLaneReader,
-  PendingImportAiLaneReader,
-} from './analysis/import-ai-lane-reader';
+  GenericDocumentExtractor,
+  ImportAiReadPause,
+  StateImportAiReadPause,
+} from './extract/document/generic-document.extractor';
 import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
@@ -39,8 +41,9 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   `runIsolated`: `import-analyze` (fast: E0–E2 and stages 4–7, never AI)
  *   and `import-analyze-ai` (AI reading, enqueued only by
  *   `ImportAiLaneDispatcher` once `ai_consent` exists). `AiEstimatePort`
- *   and `ImportAiLaneReader` are placeholders until u4-04 / u4-02 bind
- *   theirs.
+ *   is a placeholder until u4-04 binds its own; `ImportAiLaneReader` is the
+ *   generic document reader of u4-02 (`extract/document/`), and
+ *   `ImportAiReadPause` only moves the run until u4-05 binds the full pause.
  * - u2-04: staging, decisions and the editable preview API
  *   (`staging/`, `IMPORT_STAGING_PROVIDERS`); sources come through
  *   `ImportIngestModule` (u1-03) and `ai_plan_enabled` from `ImportAiModule`.
@@ -77,7 +80,8 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportAiLaneDispatcher,
     { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
     { provide: AiEstimatePort, useClass: NoImportAiEstimate },
-    { provide: ImportAiLaneReader, useClass: PendingImportAiLaneReader },
+    { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
+    { provide: ImportAiReadPause, useClass: StateImportAiReadPause },
     ...IMPORT_STAGING_PROVIDERS,
     ImportReportsService,
   ],

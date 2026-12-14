@@ -1,0 +1,966 @@
+// The real module pulls the email stack; the reader only needs `capture`.
+jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => ({
+  PlatformAlertService: class PlatformAlertService {},
+}));
+
+const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, the CJS runtime exports the function
+import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
+import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
+import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import {
+  IMPORT_DOCUMENT_EXTRACT_APPLICATION,
+  linkImportDocumentExtractVisionConfig,
+} from '../../../../../../prisma/seeds/import-ai.application';
+import type { ImportAiConsent, ImportAiBatch } from '../../contracts/imports-contract';
+import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
+import type { ImportAiLaneReadContext } from '../../analysis/import-ai-lane-reader';
+import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
+import { ImportRunViewService } from '../../staging/import-run-view.service';
+import {
+  MemoryDb,
+  MemoryStagingRepository,
+  memoryPrisma,
+} from '../../staging/testing/staging-memory.double';
+import {
+  GenericDocumentExtractor,
+  IMPORT_AI_CONFIG_ERROR_ALERT,
+  IMPORT_AI_LOW_ROW_CONFIDENCE,
+  IMPORT_AI_PROVIDER_DOWN_ALERT,
+  StateImportAiReadPause,
+  chunkFreeText,
+  salvageTruncatedJson,
+  type GenericExtractResult,
+} from './generic-document.extractor';
+import { contiguousPageRanges } from './page-range.preparer';
+
+// ─── Harness ────────────────────────────────────────────────────────────────
+
+const PUBLIC_ID = '0b9a6f4e-1c2d-4e5f-8a9b-0c1d2e3f4a5b';
+const STORE = 7;
+const ORG = 3;
+const RUN_ID = 1;
+const PAGES_PREFIX = `imports/${ORG}/${STORE}/${PUBLIC_ID}/pages/`;
+const MARKER = /\[(DOC|NUM|EMAIL|TEL|NOM)#\d+\]/;
+
+type Extract = (opts: {
+  messages: { content: unknown }[];
+  variables?: Record<string, string>;
+  planGate?: string;
+  providerPreferences?: Record<string, unknown>;
+}) => Promise<{ data: GenericExtractResult; usage: Usage }>;
+
+interface Usage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  calls: number;
+}
+
+const usage = (total = 150, calls = 1): Usage => ({
+  promptTokens: Math.round(total * 0.6),
+  completionTokens: total - Math.round(total * 0.6),
+  totalTokens: total,
+  calls,
+});
+
+/** Text and images the model received in one call. */
+function payloadOf(opts: Parameters<Extract>[0]): { texts: string[]; images: number; pages: number[] } {
+  const parts = (opts.messages[0].content as { type: string; text?: string }[]) ?? [];
+  const texts = parts.filter((p) => p.type === 'text').map((p) => p.text ?? '');
+  const images = parts.filter((p) => p.type === 'image_url').length;
+  const m = /Páginas de este lote: ([\d, ]+)/.exec(texts[0] ?? '');
+  const pages = m ? m[1].split(',').map((x) => Number(x.trim())) : [1];
+  return { texts, images, pages };
+}
+
+/** A scanned price list: one table per page, one row each. */
+function priceListAnswer(opts: Parameters<Extract>[0]): GenericExtractResult {
+  const { pages } = payloadOf(opts);
+  return {
+    document_kind: 'list',
+    document_header: [{ key: 'NIT', value: '900123456-1' }],
+    tables: pages.map((page) => ({
+      page,
+      headers: ['Producto', 'Precio'],
+      rows: [[`Producto pág ${page}`, '12.500']],
+    })),
+    warnings: [],
+  };
+}
+
+const ok =
+  (total = 150, answer: (o: Parameters<Extract>[0]) => GenericExtractResult = priceListAnswer): Extract =>
+  async (opts) => ({ data: answer(opts), usage: usage(total) });
+
+const timeout = () => {
+  const error = new AiExtractionError('ai_failed', 'Request timed out', {
+    success: false,
+    error: 'Request timed out',
+  });
+  error.usage = { promptTokens: 0, completionTokens: 0, totalTokens: 0, calls: 1 };
+  return error;
+};
+
+interface SourceSeed {
+  id: number;
+  format: 'pdf' | 'image' | 'text';
+  pending: number[];
+  body?: Buffer;
+  ai_batches?: unknown;
+}
+
+function consentFor(sources: SourceSeed[], over: Partial<ImportAiConsent> = {}): ImportAiConsent {
+  const bySource = sources.map((s) => ({
+    source_id: s.id,
+    pages: s.pending.map((n) => ({ n, mode: s.format === 'text' ? 'free_text' : 'image', tokens: 4500 })),
+  }));
+  const tokens = bySource.reduce((sum, s) => sum + s.pages.length * 4500, 0);
+  return {
+    mode: 'all',
+    accepted_by: 5,
+    accepted_at: '2026-12-14T10:00:00.000Z',
+    estimate: { tokens, tokens_with_margin: Math.ceil(tokens * 1.2), plan_month_percent: 1, by_source: bySource },
+    accepted_estimate: { tokens_with_margin: Math.ceil(tokens * 1.2) },
+    provider_note: null,
+    ...over,
+  };
+}
+
+function setup(
+  sources: SourceSeed[],
+  script: Extract | Extract[],
+  opts: { poolAllowed?: boolean; consent?: ImportAiConsent; context?: unknown } = {},
+) {
+  const db = new MemoryDb();
+  const prisma = memoryPrisma(db);
+  db.insert('import_runs', {
+    id: RUN_ID,
+    public_id: PUBLIC_ID,
+    store_id: STORE,
+    organization_id: ORG,
+    user_id: 5,
+    number: 1,
+    origin: 'ui',
+    context: opts.context ?? null,
+    status: 'analyzing',
+    revision: 1,
+    stage_progress: [],
+    ai_usage: { classifier_calls: 0 },
+    error_detail: null,
+    ai_consent: null,
+  });
+  const objects = new Map<string, Buffer>();
+  for (const s of sources) {
+    const key = `imports/${ORG}/${STORE}/${PUBLIC_ID}/sha${s.id}`;
+    objects.set(key, s.body ?? Buffer.from('%PDF-1.7'));
+    db.insert('import_sources', {
+      id: s.id,
+      run_id: RUN_ID,
+      store_id: STORE,
+      organization_id: ORG,
+      sha256: `sha${s.id}`,
+      file_name: `archivo-${s.id}`,
+      size_bytes: 10,
+      storage_status: 'stored',
+      s3_key: key,
+      format_class: s.format,
+      mime: null,
+      pages_total: Math.max(0, ...s.pending),
+      pages_done: 0,
+      pages_pending: [...s.pending],
+      pages_failed_ai: null,
+      ai_batches: s.ai_batches ?? null,
+    });
+  }
+  const written: string[] = [];
+  const s3 = {
+    downloadFile: jest.fn(async (key: string) => objects.get(key) as Buffer),
+    putObjectEncrypted: jest.fn(async (key: string, body: Buffer) => {
+      objects.set(key, body);
+      written.push(key);
+      return { versionId: null };
+    }),
+  };
+  const documents = {
+    openPdf: jest.fn(async () => ({ close: jest.fn(async () => undefined), page_count: 500 })),
+    prepareForAi: jest.fn(async (_file: unknown, o: { pageRange: { from: number; to: number } }) => {
+      const pages = [];
+      for (let n = o.pageRange.from; n <= o.pageRange.to; n++) {
+        pages.push({
+          page_number: n,
+          mode: 'image',
+          text: '',
+          image: `data:image/jpeg;base64,${Buffer.from(`jpeg-${n}`).toString('base64')}`,
+        });
+      }
+      return { source: 'pdf', pages, page_count: 500, unreadable_pages: [], page_range: o.pageRange };
+    }),
+  };
+  const scripts = Array.isArray(script) ? [...script] : null;
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const calls: Parameters<Extract>[0][] = [];
+  const extraction = {
+    extractWithUsage: jest.fn(async (o: Parameters<Extract>[0]) => {
+      calls.push(o);
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((r) => setImmediate(r));
+        const fn = scripts ? (scripts.shift() ?? ok()) : (script as Extract);
+        return await fn(o);
+      } finally {
+        inFlight -= 1;
+      }
+    }),
+    extract: jest.fn(async () => {
+      throw new Error('extract must not be called');
+    }),
+    extractBatches: jest.fn(async () => {
+      throw new Error('extractBatches must not be called');
+    }),
+  };
+  const aiEngine = { assertVisionModelLinked: jest.fn(async () => undefined) };
+  const pool = {
+    check: jest.fn(async () =>
+      opts.poolAllowed === false
+        ? { allowed: false, blockedBy: { resets_at: '2026-12-14T15:00:00.000Z' } }
+        : { allowed: true },
+    ),
+  };
+  const repo = new MemoryStagingRepository(db);
+  const staging = new ImportStagingWriterService(
+    prisma,
+    repo as never,
+    { tenantOf: (r: { store_id: number; organization_id: number }) => ({ store_id: r.store_id, organization_id: r.organization_id }) } as never,
+    {} as never,
+    { obsolete: jest.fn(async () => undefined), ensure: jest.fn(async () => undefined) } as never,
+  );
+  const runWriter = new ImportAnalysisRunWriter(prisma);
+  const pauser = new StateImportAiReadPause(prisma);
+  const alerts = { capture: jest.fn() };
+  const sleep = jest.fn(async () => undefined);
+  const reader = new GenericDocumentExtractor(
+    prisma,
+    s3 as never,
+    documents as never,
+    extraction as never,
+    aiEngine as never,
+    pool as never,
+    staging,
+    runWriter,
+    pauser,
+    alerts as never,
+    undefined,
+    { sleep },
+  );
+  const consent = opts.consent ?? consentFor(sources);
+  const run = () => db.rows('import_runs', { id: RUN_ID })[0];
+  const ctx = (c: ImportAiConsent = consent): ImportAiLaneReadContext => ({
+    run: run() as never,
+    consent: c,
+    signal: new AbortController().signal,
+    isCancelled: async () => false,
+    report: async () => true,
+  });
+  const source = (id: number) => db.rows('import_sources', { id })[0];
+  const batches = (id: number) => (source(id).ai_batches ?? []) as ImportAiBatch[];
+  const rows = (sourceId?: number) =>
+    db.rows('import_staging_rows').filter((r) =>
+      sourceId === undefined ? true : String(r.row_ref).startsWith(`${sourceId}:`),
+    );
+  const tables = () => db.rows('import_tables');
+  return {
+    db,
+    reader,
+    ctx,
+    run,
+    source,
+    batches,
+    rows,
+    tables,
+    s3,
+    written,
+    documents,
+    extraction,
+    calls,
+    alerts,
+    pool,
+    repo,
+    sleep,
+    aiEngine,
+    inFlight: () => maxInFlight,
+  };
+}
+
+const pages = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
+
+async function photo(width: number, height: number): Promise<Buffer> {
+  return sharp({ create: { width, height, channels: 3, background: { r: 255, g: 255, b: 255 } } })
+    .jpeg()
+    .toBuffer();
+}
+
+// ─── Specs ──────────────────────────────────────────────────────────────────
+
+describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () => {
+  describe('lectura de un PDF escaneado de cualquier módulo', () => {
+    it('una lista de precios escaneada queda como tabla con la página de origen en cada fila y su encabezado de documento', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2, 3, 4] }], ok());
+      const result = await h.reader.read(h.ctx());
+
+      expect(result).toEqual({ outcome: 'read' });
+      const keys = h.tables().map((t) => t.table_key).sort();
+      expect(keys).toEqual(['ai-p1', 'ai-p2', 'ai-p3', 'ai-p4']);
+      const p3 = h.tables().find((t) => t.table_key === 'ai-p3');
+      expect(p3.column_map.map((c: { header: string }) => c.header)).toEqual(['Producto', 'Precio']);
+      expect(h.rows(11).map((r) => r.row_ref).sort()).toEqual(['11:p1:f1', '11:p2:f1', '11:p3:f1', '11:p4:f1']);
+      expect(h.rows(11).find((r) => r.row_ref === '11:p3:f1').raw.cells).toEqual(['Producto pág 3', '12.500']);
+      const header = h.tables().find((t) => t.table_key === 'ai-p1').document_header;
+      expect(header).toEqual([{ key: 'NIT', value: '900123456-1', row_ref: '11:p1:f1' }]);
+      expect(h.batches(11).map((b) => [b.pages, b.status])).toEqual([
+        [[1, 2], 'saved'],
+        [[3, 4], 'saved'],
+      ]);
+      expect(h.source(11).pages_pending).toEqual([]);
+      expect(h.source(11).pages_done).toBe(4);
+    });
+
+    it('nunca hay dos lotes en vuelo; solo extractWithUsage, con state_only, data_collection deny y variables sin datos', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 6) }], ok());
+      await h.reader.read(h.ctx());
+
+      expect(h.extraction.extractWithUsage).toHaveBeenCalledTimes(3);
+      expect(h.inFlight()).toBe(1);
+      expect(h.extraction.extract).not.toHaveBeenCalled();
+      expect(h.extraction.extractBatches).not.toHaveBeenCalled();
+      for (const call of h.calls) {
+        expect(call.planGate).toBe('state_only');
+        expect(call.providerPreferences).toEqual({ data_collection: 'deny' });
+        expect(Object.keys(call.variables ?? {}).sort()).toEqual(['batch_index', 'page_range', 'run_public_id']);
+      }
+      expect(h.calls.map((c) => c.variables?.page_range)).toEqual(['1-2', '3-4', '5-6']);
+      expect(h.aiEngine.assertVisionModelLinked).toHaveBeenCalledTimes(1);
+    });
+
+    it('antes de leer no hay .jpg; tras leer 3 páginas hay 3 .jpg y 3 .txt bajo …/pages/', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2, 3] }], ok());
+      expect(h.written).toEqual([]);
+      await h.reader.read(h.ctx());
+
+      const jpg = h.written.filter((k) => k.endsWith('.jpg'));
+      const txt = h.written.filter((k) => k.endsWith('.txt'));
+      expect(jpg.sort()).toEqual([1, 2, 3].map((n) => `${PAGES_PREFIX}11-${n}.jpg`));
+      expect(txt.sort()).toEqual([1, 2, 3].map((n) => `${PAGES_PREFIX}11-${n}.txt`));
+    });
+
+    it('rangos: solo se renderizan y leen las páginas aceptadas, en rangos contiguos de ≤ 10', async () => {
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 5) }];
+      const consent = consentFor(sources, { mode: 'range', ranges: [{ source_id: 11, from: 2, to: 3 }] });
+      const h = setup(sources, ok(), { consent });
+      await h.reader.read(h.ctx());
+
+      expect(h.calls.map((c) => c.variables?.page_range)).toEqual(['2-3']);
+      expect(h.documents.prepareForAi).toHaveBeenCalledTimes(1);
+      expect(h.documents.prepareForAi.mock.calls[0][1]).toMatchObject({ pageRange: { from: 2, to: 3 }, maxPages: 10 });
+      expect(h.source(11).pages_pending).toEqual([1, 4, 5]);
+      expect(contiguousPageRanges([1, 2, 3, 5, ...pages(6, 17)])).toEqual([
+        { from: 1, to: 3 },
+        { from: 5, to: 14 },
+        { from: 15, to: 17 },
+      ]);
+    });
+
+    it('topes: como máximo 50 páginas de PDF y 20 fotos por run', async () => {
+      const img = await photo(40, 40);
+      const sources: SourceSeed[] = [
+        { id: 11, format: 'pdf', pending: pages(1, 60) },
+        ...Array.from({ length: 21 }, (_, i) => ({ id: 100 + i, format: 'image' as const, pending: [1], body: img })),
+      ];
+      const consent = consentFor(sources);
+      consent.accepted_estimate = { tokens_with_margin: 10_000_000 };
+      const h = setup(sources, ok(10), { consent });
+      await h.reader.read(h.ctx());
+
+      const pdfCalls = h.calls.filter((c) => /Páginas de este lote/.test(payloadOf(c).texts[0]));
+      expect(pdfCalls).toHaveLength(25);
+      expect(h.source(11).pages_pending).toEqual(pages(51, 60));
+      expect(h.calls.length - pdfCalls.length).toBe(20);
+      expect(h.source(120).pages_pending).toEqual([1]);
+    });
+  });
+
+  describe('privacidad (D8 · E2m / E3u)', () => {
+    const FIXTURE = [
+      'Producto, Cliente, Documento, Correo, Teléfono',
+      'Arroz Diana 500 g, Juan Pérez, NIT 900123456-1, juan.perez@correo.com, 3001234567',
+      'Frijol Cargamanto 1 kg, María Gómez, C.C. 1020304050, maria.gomez@empresa.co, 3109876543',
+    ].join('\n');
+
+    /** The model copies the masked text back as a table (markers included). */
+    const echo = (opts: Parameters<Extract>[0]): GenericExtractResult => {
+      const text = payloadOf(opts).texts.slice(1).join('\n');
+      const lines = text.split('\n').filter((l) => l.trim());
+      return {
+        document_kind: 'list',
+        tables: [{ page: 1, headers: lines[0].split(', '), rows: lines.slice(1).map((l) => l.split(', ')) }],
+      };
+    };
+
+    it('ningún documento, correo, teléfono ni nombre sale en la carga útil y la fila vuelve idéntica', async () => {
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from(FIXTURE) }], ok(300, echo));
+      await h.reader.read(h.ctx());
+
+      const payload = JSON.stringify(h.calls.map((c) => c.messages));
+      for (const secret of [
+        'Juan Pérez',
+        'María Gómez',
+        '900123456',
+        '1020304050',
+        'juan.perez@correo.com',
+        'maria.gomez@empresa.co',
+        '3001234567',
+        '3109876543',
+      ]) {
+        expect({ secret, inPayload: payload.includes(secret) }).toEqual({ secret, inPayload: false });
+      }
+      // «Juan Pérez» travels as a marker and comes back as written.
+      expect(payload).toMatch(/\[NOM#\d+\]/);
+      const cells = h.rows(21).map((r) => r.raw.cells);
+      expect(cells).toEqual([
+        ['Arroz Diana 500 g', 'Juan Pérez', 'NIT 900123456-1', 'juan.perez@correo.com', '3001234567'],
+        ['Frijol Cargamanto 1 kg', 'María Gómez', 'C.C. 1020304050', 'maria.gomez@empresa.co', '3109876543'],
+      ]);
+      expect(h.rows(21).every((r) => r.extraction_confidence === null)).toBe(true);
+    });
+
+    it('ninguna columna de import_tables / import_sources / import_decisions / import_runs guarda marcadores ni el diccionario', async () => {
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from(FIXTURE) }], ok(300, echo));
+      await h.reader.read(h.ctx());
+
+      const persisted = JSON.stringify(
+        ['import_tables', 'import_sources', 'import_decisions', 'import_runs', 'import_staging_rows'].map((m) =>
+          h.db.rows(m),
+        ),
+        (_k, v) => (typeof v === 'bigint' ? String(v) : v),
+      );
+      expect(persisted).not.toMatch(MARKER);
+      expect(persisted).not.toMatch(/"markers"|byMarker|byValue/);
+      // The page objects of free text: none (no image); nothing else in S3.
+      expect(h.written.filter((k) => k.endsWith('.jpg'))).toEqual([]);
+    });
+
+    it('un mismo NIT en dos lotes de texto se restaura bien en ambos', async () => {
+      const filler = Array.from({ length: 400 }, (_, i) => `Producto ${i}, Bodega central, 1.000`).join('\n');
+      const text = `Producto, Proveedor NIT, Precio\nAzúcar, NIT 900765432-1, 4.000\n${filler}\nPanela, NIT 900765432-1, 3.500\n`;
+      expect(chunkFreeText(text).length).toBeGreaterThan(1);
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from(text) }], ok(100, (opts) => {
+        const body = payloadOf(opts).texts.slice(1).join('\n');
+        const nit = body.split('\n').filter((l) => /\[DOC#\d+\]/.test(l));
+        return {
+          document_kind: 'list',
+          tables: [{ page: 1, headers: ['Producto', 'Proveedor NIT', 'Precio'], rows: nit.map((l) => l.split(', ')) }],
+        };
+      }));
+      await h.reader.read(h.ctx());
+
+      expect(h.calls.length).toBeGreaterThan(1);
+      expect(JSON.stringify(h.calls.map((c) => c.messages))).not.toContain('900765432');
+      const cells = h.rows(21).map((r) => r.raw.cells[1]);
+      expect(cells).toEqual(['NIT 900765432-1', 'NIT 900765432-1']);
+    });
+  });
+
+  describe('guardado y cobro (§8.2)', () => {
+    it('falla la escritura en el lote 3: los lotes 1–2 quedan en staging y el 3 en vuelo', async () => {
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 6) }];
+      const h = setup(sources, ok());
+      h.extraction.extractWithUsage.mockImplementation(async (o: Parameters<Extract>[0]) => {
+        h.calls.push(o);
+        if (h.calls.length === 3) h.repo.failAfterRows = 0;
+        return { data: priceListAnswer(o), usage: usage(150) };
+      });
+      await expect(h.reader.read(h.ctx())).rejects.toThrow('worker killed');
+
+      expect(h.rows(11).map((r) => r.row_ref).sort()).toEqual(['11:p1:f1', '11:p2:f1', '11:p3:f1', '11:p4:f1']);
+      expect(h.batches(11).map((b) => b.status)).toEqual(['saved', 'saved', 'in_flight']);
+      expect(h.source(11).pages_pending).toEqual([5, 6]);
+    });
+
+    it('reintento del lote 3 tras caer el job después de la respuesta: 1 lote guardado y 2 entradas en ai_usage y since_consent', async () => {
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 6) }];
+      const h = setup(sources, ok());
+      h.extraction.extractWithUsage.mockImplementation(async (o: Parameters<Extract>[0]) => {
+        h.calls.push(o);
+        if (h.calls.length === 3) h.repo.failAfterRows = 0;
+        return { data: priceListAnswer(o), usage: usage(150) };
+      });
+      await expect(h.reader.read(h.ctx())).rejects.toThrow();
+      // The job is retried by BullMQ with the same run state.
+      await h.reader.read(h.ctx());
+
+      const batch3 = h.batches(11).filter((b) => b.pages.includes(5));
+      expect(batch3.map((b) => b.status)).toEqual(['saved']);
+      const usageRow = h.run().ai_usage;
+      const entries = usageRow.entries.filter((e: { dedup_id: string }) =>
+        e.dedup_id.startsWith(`import:${PUBLIC_ID}:s11:5:`),
+      );
+      expect(entries.map((e: { dedup_id: string }) => e.dedup_id)).toEqual([
+        `import:${PUBLIC_ID}:s11:5:1`,
+        `import:${PUBLIC_ID}:s11:5:2`,
+      ]);
+      expect(usageRow.since_consent).toBe(4 * 150);
+      expect(usageRow.llm_tokens).toBe(4 * 150);
+      expect(h.rows(11).filter((r) => /:p[56]:/.test(r.row_ref))).toHaveLength(2);
+    });
+
+    it('un lote huérfano sin respuesta registrada suma su estimado a since_consent antes de volver a pedirse', async () => {
+      const orphan: ImportAiBatch = {
+        pages: [1, 2],
+        mode: 'image',
+        estimate: 9000,
+        tokens_in: 0,
+        tokens_out: 0,
+        calls: 0,
+        dedup_id: `import:${PUBLIC_ID}:s11:1:1`,
+        status: 'in_flight',
+      };
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: [1, 2], ai_batches: [orphan] }];
+      const consent = consentFor(sources);
+      consent.accepted_estimate = { tokens_with_margin: 100_000 };
+      const h = setup(sources, ok(150), { consent });
+      await h.reader.read(h.ctx());
+
+      const u = h.run().ai_usage;
+      expect(u.since_consent).toBe(9000 + 150);
+      expect(u.llm_tokens).toBe(150);
+      expect(u.entries.map((e: { dedup_id: string; estimated?: boolean }) => [e.dedup_id, !!e.estimated])).toEqual([
+        [`import:${PUBLIC_ID}:s11:1:1`, true],
+        [`import:${PUBLIC_ID}:s11:1:2`, false],
+      ]);
+      expect(h.batches(11).map((b) => [b.dedup_id, b.status])).toEqual([[`import:${PUBLIC_ID}:s11:1:2`, 'saved']]);
+    });
+
+    it('dos lotes con usage (uno con reparación) → ai_usage.llm_tokens = suma exacta', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 4) }], [
+        async (o) => ({ data: priceListAnswer(o), usage: { promptTokens: 1000, completionTokens: 234, totalTokens: 1234, calls: 1 } }),
+        async (o) => ({ data: priceListAnswer(o), usage: { promptTokens: 3000, completionTokens: 1321, totalTokens: 4321, calls: 2 } }),
+      ]);
+      await h.reader.read(h.ctx());
+
+      expect(h.run().ai_usage.llm_tokens).toBe(1234 + 4321);
+      expect(h.run().ai_usage.since_consent).toBe(1234 + 4321);
+      expect(h.run().ai_usage.classifier_calls).toBe(0);
+      expect(h.batches(11).map((b) => b.calls)).toEqual([1, 2]);
+    });
+  });
+
+  describe('fallos de un lote (§7.2)', () => {
+    it('timeout en el lote 2 de 3: lotes 1 y 3 guardados, páginas 3–4 failed_ai, can_confirm = false con retry_pages y exclude_pages; cobra solo 1 y 3', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 6) }], [ok(), async () => { throw timeout(); }, ok()]);
+      const result = await h.reader.read(h.ctx());
+
+      expect(result).toEqual({ outcome: 'read' });
+      expect(h.batches(11).map((b) => [b.pages, b.status, b.reason ?? null])).toEqual([
+        [[1, 2], 'saved', null],
+        [[3, 4], 'failed', 'provider_error'],
+        [[5, 6], 'saved', null],
+      ]);
+      expect(h.source(11).pages_failed_ai).toEqual([
+        { page: 3, code: 'provider_error' },
+        { page: 4, code: 'provider_error' },
+      ]);
+      const u = h.run().ai_usage;
+      expect(u.entries.map((e: { dedup_id: string }) => e.dedup_id)).toEqual([
+        `import:${PUBLIC_ID}:s11:1:1`,
+        `import:${PUBLIC_ID}:s11:5:1`,
+      ]);
+      expect(u.llm_tokens).toBe(300);
+
+      // The preview (u2-04) blocks «Cargar» and offers the two actions.
+      const view = new ImportRunViewService(
+        {} as never,
+        {} as never,
+        { get: () => null } as never,
+        {} as never,
+        { isEditable: () => true } as never,
+        {} as never,
+      );
+      const run = { ...h.run(), status: 'ready', context: {} };
+      const src = h.source(11);
+      const tables = h.tables().map((t) => ({ ...t, target_key: 'products', movement: 'create', status: 'ready' }));
+      expect(view.canConfirm(run as never, tables as never, [src] as never, [], new Map())).toBe(false);
+      const actions = (view as unknown as { actionsOf: (...a: unknown[]) => string[] }).actionsOf(run, [src], true, null);
+      expect(actions).toEqual(expect.arrayContaining(['retry_pages', 'exclude_pages']));
+    });
+
+    it('lote 2 de 3 inválido tras la reparación: sigue, cobra sus dos llamadas y llm_tokens = suma de las cuatro', async () => {
+      const invalid = new AiExtractionError('invalid', 'schema');
+      invalid.usage = { promptTokens: 300, completionTokens: 200, totalTokens: 500, calls: 2 };
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 6) }], [ok(150), async () => { throw invalid; }, ok(150)]);
+      await h.reader.read(h.ctx());
+
+      expect(h.batches(11).map((b) => b.reason ?? b.status)).toEqual(['saved', 'invalid_output', 'saved']);
+      expect(h.run().ai_usage.llm_tokens).toBe(150 + 500 + 150);
+      expect(h.run().ai_usage.since_consent).toBe(800);
+      expect(h.alerts.capture).not.toHaveBeenCalled();
+    });
+
+    it('AI_APP_001 simulado: la fuente queda failed con alerta de plataforma, sin pausa, y el resto del run sigue', async () => {
+      const h = setup(
+        [
+          { id: 11, format: 'pdf', pending: [1, 2] },
+          { id: 12, format: 'pdf', pending: [1, 2] },
+        ],
+        [async () => { throw new VendixHttpException(ErrorCodes.AI_APP_001); }, ok()],
+      );
+      const result = await h.reader.read(h.ctx());
+
+      expect(result).toEqual({ outcome: 'read' });
+      expect(h.run().status).toBe('analyzing');
+      expect(h.run().error_detail.sources).toEqual([
+        expect.objectContaining({ source_id: 11, code: 'ai_config_error' }),
+      ]);
+      expect(h.alerts.capture).toHaveBeenCalledTimes(1);
+      expect(h.alerts.capture.mock.calls[0][0]).toMatchObject({
+        errorType: IMPORT_AI_CONFIG_ERROR_ALERT,
+        storeId: STORE,
+        details: { public_id: PUBLIC_ID },
+      });
+      expect(h.batches(12).map((b) => b.status)).toEqual(['saved']);
+    });
+
+    it('rechazo por la política de datos: error de configuración (no provider_error) y no dispara el cortacircuitos', async () => {
+      const policy = () =>
+        new AiExtractionError('ai_failed', 'No endpoints found matching your data policy', {
+          success: false,
+          error: 'No endpoints found matching your data policy (Free model training)',
+        });
+      const h = setup(
+        [
+          { id: 11, format: 'pdf', pending: [1, 2] },
+          { id: 12, format: 'pdf', pending: [1, 2] },
+          { id: 13, format: 'pdf', pending: [1, 2] },
+        ],
+        [async () => { throw policy(); }, async () => { throw policy(); }, ok()],
+      );
+      await h.reader.read(h.ctx());
+
+      expect(h.run().error_detail.sources.map((s: { code: string }) => s.code)).toEqual([
+        'ai_config_error',
+        'ai_config_error',
+      ]);
+      expect(h.source(11).pages_failed_ai ?? []).toEqual([]);
+      expect(h.alerts.capture.mock.calls.map((c) => c[0].errorType)).toEqual([IMPORT_AI_CONFIG_ERROR_ALERT]);
+      expect(h.batches(13).map((b) => b.status)).toEqual(['saved']);
+    });
+
+    it('una excepción desconocida deja la fuente failed y el run sigue', async () => {
+      const h = setup(
+        [
+          { id: 11, format: 'pdf', pending: [1, 2] },
+          { id: 12, format: 'pdf', pending: [1, 2] },
+        ],
+        [async () => { throw new Error('boom'); }, ok()],
+      );
+      await h.reader.read(h.ctx());
+      expect(h.run().error_detail.sources[0]).toMatchObject({ source_id: 11, code: 'ai_config_error' });
+      expect(h.batches(12).map((b) => b.status)).toEqual(['saved']);
+    });
+
+    it('límite de llamadas: un reintento a los 30 s y, si vuelve a fallar, failed rate_limited', async () => {
+      const limited = () => new VendixHttpException(ErrorCodes.AI_APP_004);
+      const h = setup(
+        [{ id: 11, format: 'pdf', pending: pages(1, 4) }],
+        [async () => { throw limited(); }, ok(), async () => { throw limited(); }, async () => { throw limited(); }],
+      );
+      await h.reader.read(h.ctx());
+      expect(h.sleep).toHaveBeenCalledWith(30_000);
+      expect(h.batches(11).map((b) => b.reason ?? b.status)).toEqual(['saved', 'rate_limited']);
+    });
+
+    it('HEIC sin decodificador: fuente failed con heic_unsupported, sin llamada ni cobro', async () => {
+      const heic = Buffer.concat([Buffer.from([0, 0, 0, 24]), Buffer.from('ftypheic'), Buffer.alloc(32)]);
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: heic }], ok());
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(0);
+      expect(h.run().error_detail.sources).toEqual([
+        expect.objectContaining({ source_id: 31, code: 'heic_unsupported' }),
+      ]);
+      expect(h.alerts.capture).not.toHaveBeenCalled();
+    });
+
+    it('sin modelo de visión (assertVisionModelLinked) la fuente queda failed por configuración antes de pedir nada', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok());
+      h.aiEngine.assertVisionModelLinked.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.AI_VISION_001));
+      await h.reader.read(h.ctx());
+      expect(h.calls).toHaveLength(0);
+      expect(h.run().error_detail.sources[0]).toMatchObject({ source_id: 11, code: 'ai_config_error' });
+    });
+  });
+
+  describe('cortacircuitos del proveedor', () => {
+    it('2 lotes seguidos con provider_error: el resto queda failed_ai, una alerta y no se llama más', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 40) }], async () => {
+        throw timeout();
+      });
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(2);
+      expect(h.source(11).pages_failed_ai).toHaveLength(40);
+      expect(h.source(11).pages_pending).toEqual([]);
+      const down = h.alerts.capture.mock.calls.filter((c) => c[0].errorType === IMPORT_AI_PROVIDER_DOWN_ALERT);
+      expect(down).toHaveLength(1);
+      expect(down[0][0]).toMatchObject({ storeId: STORE, details: { public_id: PUBLIC_ID } });
+      expect(JSON.stringify(down[0][0])).not.toMatch(/Producto|jpeg/);
+    });
+
+    it('lotes 2 y 3 de 6 con provider_error: 4–6 sin llamada, sus páginas failed_ai, una sola alerta', async () => {
+      const fail = async () => {
+        throw timeout();
+      };
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 12) }], [ok(), fail, fail, ok(), ok(), ok()]);
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(3);
+      expect(h.source(11).pages_failed_ai.map((p: { page: number }) => p.page)).toEqual(pages(3, 12));
+      expect(h.alerts.capture.mock.calls.filter((c) => c[0].errorType === IMPORT_AI_PROVIDER_DOWN_ALERT)).toHaveLength(1);
+      // retry_pages stays available afterwards (the view derives it from failed pages).
+      expect(h.batches(11).filter((b) => b.status === 'failed').length).toBeGreaterThanOrEqual(5);
+    });
+
+    it('un provider_error aislado entre lotes buenos no lo dispara', async () => {
+      const fail = async () => {
+        throw timeout();
+      };
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 12) }], [ok(), fail, ok(), fail, ok(), ok()]);
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(6);
+      expect(h.alerts.capture).not.toHaveBeenCalled();
+      expect(h.source(11).pages_failed_ai.map((p: { page: number }) => p.page)).toEqual([3, 4, 7, 8]);
+    });
+  });
+
+  describe('respuesta cortada (truncated)', () => {
+    it('foto de 10 tiras → 5 + 5', async () => {
+      const img = await photo(100, 1600);
+      const cut = () => new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '{"tables":[' });
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: img }], [async () => { throw cut(); }, ok(), ok()]);
+      await h.reader.read(h.ctx());
+
+      expect(h.calls.map((c) => payloadOf(c).images)).toEqual([10, 5, 5]);
+      expect(h.source(31).pages_pending).toEqual([]);
+      expect(h.batches(31).map((b) => b.status)).toEqual(['excluded', 'saved', 'saved']);
+      expect(h.written.filter((k) => k.endsWith('.jpg'))).toEqual([`${PAGES_PREFIX}31-1.jpg`]);
+    });
+
+    it('un lote de 2 páginas cortado se parte en dos de 1', async () => {
+      const cut = () => new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content: '' });
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], [async () => { throw cut(); }, ok(), ok()]);
+      await h.reader.read(h.ctx());
+      expect(h.calls.map((c) => c.variables?.page_range)).toEqual(['1-2', '1', '2']);
+      expect(h.source(11).pages_done).toBe(2);
+    });
+
+    it('una página única que sigue cortada guarda las filas leídas como dudosas', async () => {
+      const content =
+        '{"document_kind":"list","tables":[{"page":1,"headers":["Producto","Precio"],"rows":[["Arroz","1.000"],["Azúcar","2.000"],["Pan';
+      const cut = new AiExtractionError('truncated', 'cut', { success: true, finish_reason: 'length', content });
+      cut.usage = usage(900, 1);
+      const h = setup([{ id: 11, format: 'pdf', pending: [1] }], [async () => { throw cut; }]);
+      await h.reader.read(h.ctx());
+
+      expect(h.rows(11).map((r) => [r.raw.cells, r.extraction_confidence])).toEqual([
+        [['Arroz', '1.000'], IMPORT_AI_LOW_ROW_CONFIDENCE],
+        [['Azúcar', '2.000'], IMPORT_AI_LOW_ROW_CONFIDENCE],
+      ]);
+      expect(h.batches(11)[0]).toMatchObject({ status: 'saved', truncated: true });
+      expect(h.run().ai_usage.llm_tokens).toBe(900);
+      expect(salvageTruncatedJson('{"tables":')).toBeNull();
+    });
+  });
+
+  describe('tope de gasto (§7.2 regla 2)', () => {
+    it('superar accepted_estimate × 1,2 detiene sin pedir el lote y vuelve a needs_input/ai_consent con un estimado observado', async () => {
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 4) }];
+      const consent = consentFor(sources);
+      consent.accepted_estimate = { tokens_with_margin: 10_800 };
+      const h = setup(sources, ok(6000), { consent });
+      const result = await h.reader.read(h.ctx());
+
+      expect(result).toEqual({ outcome: 'paused' });
+      expect(h.calls).toHaveLength(1);
+      const run = h.run();
+      expect(run.status).toBe('needs_input');
+      expect(run.needs_input_reason).toBe('ai_consent');
+      expect(run.ai_consent.accepted_by).toBeUndefined();
+      expect(run.ai_consent.estimate.by_source).toEqual([
+        { source_id: 11, pages: [{ n: 3, mode: 'image', tokens: 3000 }, { n: 4, mode: 'image', tokens: 3000 }] },
+      ]);
+      expect(run.ai_consent.estimate.tokens).toBe(6000);
+      expect(run.ai_consent.estimate.tokens_with_margin).toBe(7200);
+      expect(h.source(11).pages_pending).toEqual([3, 4]);
+    });
+
+    it('tras reaceptar, since_consent vuelve a 0 y la lectura sigue', async () => {
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 4) }];
+      const consent = consentFor(sources);
+      consent.accepted_estimate = { tokens_with_margin: 10_800 };
+      const h = setup(sources, ok(6000), { consent });
+      await h.reader.read(h.ctx());
+      expect(h.run().ai_usage.since_consent).toBe(6000);
+
+      h.run().status = 'analyzing';
+      // The person accepts the new (observed) estimate the reader left.
+      const again: ImportAiConsent = {
+        ...consent,
+        estimate: h.run().ai_consent.estimate,
+        accepted_at: '2026-12-14T11:00:00.000Z',
+        accepted_estimate: { tokens_with_margin: 7200 },
+      };
+      await h.reader.read(h.ctx(again));
+      expect(h.calls).toHaveLength(2);
+      expect(h.run().ai_usage.since_consent).toBe(6000);
+      expect(h.run().ai_usage.llm_tokens).toBe(12000);
+      expect(h.source(11).pages_pending).toEqual([]);
+    });
+
+    it('rango 1–10 de 40: el corte ocurre en el accepted × 1,2 de esas 10 páginas; las llamadas K no lo adelantan', async () => {
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 40) }];
+      const consent = consentFor(sources, { mode: 'range', ranges: [{ source_id: 11, from: 1, to: 10 }] });
+      consent.accepted_estimate = { tokens_with_margin: 10 * 4500 * 1.2 };
+      const h = setup(sources, ok(15_000), { consent });
+      // The classifier (K) writes its own keys while L reads.
+      h.extraction.extractWithUsage.mockImplementation(async (o: Parameters<Extract>[0]) => {
+        h.calls.push(o);
+        const u = h.run().ai_usage;
+        h.run().ai_usage = { ...u, classifier_calls: (u.classifier_calls ?? 0) + 3, classifier_batches: [{ tables: 1, tokens: 99_999 }] };
+        return { data: priceListAnswer(o), usage: usage(15_000) };
+      });
+      await h.reader.read(h.ctx());
+
+      // 3 × 15.000 = 45.000; the 4th (est. 9.000) fits 54.000; the 5th does not.
+      expect(h.calls).toHaveLength(4);
+      expect(h.run().ai_usage.since_consent).toBe(60_000);
+      expect(h.run().ai_usage.classifier_calls).toBe(12);
+      expect(h.run().needs_input_reason).toBe('ai_consent');
+    });
+  });
+
+  describe('corte por tipo (§7.2 regla 1)', () => {
+    it('foto de un recibo de un tipo diferido: un lote, tabla deferred, 0 lotes más', async () => {
+      const img = await photo(400, 300);
+      const receipt = ok(300, () => ({
+        document_kind: 'expense_receipt',
+        tables: [{ page: 1, headers: ['Concepto', 'Valor'], rows: [['Taxi', '25.000']] }],
+      }));
+      const h = setup([{ id: 31, format: 'image', pending: [1], body: img }], [receipt]);
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(1);
+      const table = h.tables()[0];
+      expect(table).toMatchObject({ status: 'deferred', deferred_kind: 'expenses' });
+      expect(h.rows(31)).toEqual([]);
+      expect(h.source(31).pages_pending).toEqual([]);
+    });
+
+    it('PDF de 40 páginas cuyo primer lote es un extracto bancario: 38 páginas excluded sin llamada', async () => {
+      const statement = ok(300, () => ({
+        document_kind: 'bank_statement',
+        tables: [{ page: 1, headers: ['Fecha', 'Descripción', 'Valor'], rows: [['01/12', 'Abono', '1.000']] }],
+      }));
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 40) }];
+      const consent = consentFor(sources);
+      const h = setup(sources, [statement], { consent });
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(1);
+      const excluded = h.batches(11).find((b) => b.status === 'excluded');
+      expect(excluded).toMatchObject({ reason: 'deferred', calls: 0 });
+      expect(excluded!.pages).toEqual(pages(3, 40));
+      expect(h.source(11).pages_pending).toEqual([]);
+      expect(h.tables()[0]).toMatchObject({ status: 'deferred', deferred_kind: 'bank_statement' });
+    });
+  });
+
+  describe('pausa por cuota (el pool se lee antes de cada lote)', () => {
+    it('pool cerrado: no se pide el lote y el run pasa a needs_input/ai_quota', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok(), { poolAllowed: false });
+      const result = await h.reader.read(h.ctx());
+      expect(result).toEqual({ outcome: 'paused' });
+      expect(h.calls).toHaveLength(0);
+      expect(h.run()).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota' });
+      expect(h.source(11).pages_pending).toEqual([1, 2]);
+    });
+
+    it('AI_POOL_001 en la llamada: lo leído se conserva y el lote se pide al reanudar', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 4) }], [
+        ok(),
+        async () => {
+          throw new VendixHttpException(ErrorCodes.AI_POOL_001);
+        },
+      ]);
+      await h.reader.read(h.ctx());
+      expect(h.run().needs_input_reason).toBe('ai_quota');
+      expect(h.batches(11).map((b) => b.status)).toEqual(['saved']);
+      expect(h.source(11).pages_pending).toEqual([3, 4]);
+    });
+  });
+
+  describe('seed de import_document_extract', () => {
+    it('rate_limit null: dos tiendas leyendo a la vez no reciben AI_APP_004', async () => {
+      expect(IMPORT_DOCUMENT_EXTRACT_APPLICATION.rate_limit).toBeNull();
+      const pipeline = jest.fn(() => {
+        throw new Error('the global per-app counter must not run');
+      });
+      const checkRateLimit = (AIEngineService.prototype as unknown as {
+        checkRateLimit: (app: unknown) => Promise<void>;
+      }).checkRateLimit;
+      const engine = { redis: { pipeline } };
+      const app = { key: IMPORT_DOCUMENT_EXTRACT_APPLICATION.key, rate_limit: IMPORT_DOCUMENT_EXTRACT_APPLICATION.rate_limit };
+      await expect(
+        Promise.all([checkRateLimit.call(engine, app), checkRateLimit.call(engine, app)]),
+      ).resolves.toEqual([undefined, undefined]);
+      expect(pipeline).not.toHaveBeenCalled();
+    });
+
+    it('el prompt pide el esquema genérico y copiar los marcadores tal cual', () => {
+      const prompt = IMPORT_DOCUMENT_EXTRACT_APPLICATION.system_prompt;
+      for (const key of ['"document_kind"', '"document_header"', '"tables"', '"page"', '"uncertain_cells"', '"warnings"']) {
+        expect(prompt).toContain(key);
+      }
+      expect(prompt).toMatch(/\[DOC#1\]/);
+      expect(IMPORT_DOCUMENT_EXTRACT_APPLICATION.is_active).toBe(false);
+    });
+
+    it('se liga solo a una configuración OpenRouter de visión activa y nunca pisa la elegida', async () => {
+      const update = jest.fn();
+      const client = (configId: number | null, configs: unknown[]) => ({
+        ai_engine_applications: {
+          findUnique: jest.fn(async () => ({ config_id: configId })),
+          update,
+        },
+        ai_engine_configs: { findMany: jest.fn(async () => configs) },
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        const configs = [
+          { id: 4, provider: 'MiniMax', base_url: 'https://api.minimax.io/v1', settings: { supports_vision: true } },
+          { id: 5, provider: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1', settings: {} },
+          { id: 6, provider: 'Gateway', base_url: 'https://openrouter.ai/api/v1', settings: { supports_vision: true } },
+        ];
+        await expect(linkImportDocumentExtractVisionConfig(client(null, configs))).resolves.toBe(6);
+        expect(update).toHaveBeenCalledWith({ where: { key: 'import_document_extract' }, data: { config_id: 6 } });
+
+        update.mockClear();
+        await expect(linkImportDocumentExtractVisionConfig(client(9, configs))).resolves.toBeNull();
+        await expect(linkImportDocumentExtractVisionConfig(client(null, configs.slice(0, 2)))).resolves.toBeNull();
+        expect(update).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
+    });
+  });
+});
