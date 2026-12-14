@@ -63,7 +63,14 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       service_duration_minutes: null,
     }));
     prisma.store_users.findFirst.mockResolvedValue({ id: 1 });
-    prisma.orders.findFirst.mockResolvedValue({ remaining_balance: '200000.00' });
+    // A sale just created by «Vender» or the POS: born with the schema default
+    // remaining_balance 0 and no settled payment (review r3 H1).
+    prisma.orders.findFirst.mockResolvedValue({
+      grand_total: '200000.00',
+      remaining_balance: '0.00',
+      payment_form: '1',
+      payments: [],
+    });
     prisma.product_variants.findFirst.mockResolvedValue({
       name: 'Talla M',
       price_override: '55000',
@@ -433,15 +440,45 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
       expectPublisherContext(0);
     });
 
-    it('with a sale and no amount, charges its pending balance (read in the store as the publisher)', async () => {
-      prisma.orders.findFirst.mockImplementation(async () => (snapshot(), { remaining_balance: '80000.50' }));
+    it('with a sale just created (remaining_balance 0, no payment) and no amount, charges its grand total', async () => {
+      prisma.orders.findFirst.mockImplementation(async () => (
+        snapshot(),
+        { grand_total: '120000.00', remaining_balance: '0.00', payment_form: '1', payments: [] }
+      ));
       await run('vendix.payment_link.create', { name: 'Saldo', order_id: '801' });
       expect(prisma.orders.findFirst).toHaveBeenCalledWith({
         where: { id: 801 },
-        select: { remaining_balance: true },
+        select: {
+          grand_total: true,
+          remaining_balance: true,
+          payment_form: true,
+          payments: { select: { state: true, amount: true, withheld_amount: true } },
+        },
       });
-      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 8000050 });
+      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 12000000 });
       expectPublisherContext(0);
+    });
+
+    it('with a partially paid sale, charges what is left', async () => {
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        grand_total: '120000.00',
+        remaining_balance: '80000.50',
+        payment_form: '1',
+        payments: [{ state: 'succeeded', amount: '39999.50', withheld_amount: '0' }],
+      });
+      await run('vendix.payment_link.create', { name: 'Saldo', order_id: '801' });
+      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 8000050 });
+    });
+
+    it('with a credit sale, charges its receivable balance', async () => {
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        grand_total: '120000.00',
+        remaining_balance: '70000.00',
+        payment_form: '2',
+        payments: [{ state: 'succeeded', amount: '50000.00', withheld_amount: '0' }],
+      });
+      await run('vendix.payment_link.create', { name: 'Abono', order_id: '801' });
+      expect(paymentLinks.create.mock.calls[0][0]).toMatchObject({ order_id: 801, amount_in_cents: 7000000 });
     });
 
     it('rejects an amount above the balance, a paid sale and a sale of another store, without Wompi', async () => {
@@ -452,7 +489,21 @@ describe('WorkflowSalesActions (QUI-1225 F1)', () => {
           'El valor del link (200000.01) supera el saldo pendiente de la venta 801 (200000).',
         ),
       );
-      prisma.orders.findFirst.mockResolvedValueOnce({ remaining_balance: '0.00' });
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        grand_total: '120000.00',
+        remaining_balance: '0.00',
+        payment_form: '1',
+        payments: [{ state: 'succeeded', amount: '120000.00', withheld_amount: '0' }],
+      });
+      await expect(run('vendix.payment_link.create', { name: 'X', order_id: '801' })).rejects.toThrow(
+        new WorkflowActionInputError('La venta 801 no tiene saldo pendiente por cobrar.'),
+      );
+      prisma.orders.findFirst.mockResolvedValueOnce({
+        grand_total: '120000.00',
+        remaining_balance: '0.00',
+        payment_form: '2',
+        payments: [{ state: 'succeeded', amount: '120000.00', withheld_amount: '0' }],
+      });
       await expect(run('vendix.payment_link.create', { name: 'X', order_id: '801' })).rejects.toThrow(
         new WorkflowActionInputError('La venta 801 no tiene saldo pendiente por cobrar.'),
       );
