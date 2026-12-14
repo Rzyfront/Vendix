@@ -47,6 +47,7 @@ import {
 } from '../contracts/imports-contract';
 import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
+import { documentLinesDeliveryView } from '../adapters/document-lines/document-lines-delivery';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
@@ -262,7 +263,13 @@ export class ImportRunViewService {
     const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
     const countsByTable = this.countsByTable(counts);
     const sourceById = new Map(sources.map((s) => [s.id, s]));
-    const tableViews = tables.map((t) => this.tableView(t, sourceById.get(t.source_id), countsByTable));
+    // Document lines go to the assistant of POP or Remisiones (u3-16): the
+    // server builds the link («Llevar al asistente», §14.4).
+    const viewer = { is_author: isAuthor, permissions: this.access.context().permissions ?? [] };
+    const tableViews = tables.map((t) => {
+      const view = this.tableView(t, sourceById.get(t.source_id), countsByTable);
+      return { ...view, ...documentLinesDeliveryView(view, run, viewer) };
+    });
     const openDecisions = decisions.filter((d) => d.status === 'open');
     const canConfirm = this.canConfirm(run, tables, sources, openDecisions, countsByTable);
     // §5.5: what the person asking cannot load blocks their «Importar».

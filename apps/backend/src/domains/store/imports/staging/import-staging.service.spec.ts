@@ -657,6 +657,27 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     );
   });
 
+  it('una tabla de líneas de documento sale con delivery = assistant y el enlace que arma el servidor (u3-16)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'document_lines', movement: 'document_lines' });
+    const author = { ...AUTHOR, permissions: [...AUTHOR.permissions, 'store:orders:purchase_orders:create'] };
+    const mine = await asUser(author, async () => w.view.view(await w.access.reload(run)));
+    expect(mine.tables[0]).toMatchObject({
+      delivery: 'assistant',
+      handoff_url: `/admin/inventory/pop?import_run=${run.public_id}&table=${tableId.toString()}`,
+    });
+    // Someone else of the store sees the delivery, not the link (the hand-off is author-only).
+    const other = await asUser(COLLEAGUE, async () => w.view.view(await w.access.visible(run.public_id)));
+    expect(other.tables[0].delivery).toBe('assistant');
+    expect(other.tables[0].handoff_url).toBeUndefined();
+    // Any other target has neither.
+    Object.assign(w.db.rows('import_tables', { id: tableId })[0], { target_key: 'products', movement: 'upsert' });
+    const products = await asUser(author, async () => w.view.view(await w.access.reload(run)));
+    expect(products.tables[0].delivery).toBeUndefined();
+    expect(products.tables[0].handoff_url).toBeUndefined();
+  });
+
   it('confirmar, extender y continuar por otro usuario responden 403 IMPORT_RUN_AUTHOR_ONLY', async () => {
     const w = build();
     const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
