@@ -31,6 +31,12 @@ export interface PriceTierOverrideWriteOptions {
    * context the call fails closed. No nested `$transaction` is opened.
    */
   tx?: Prisma.TransactionClient;
+  /**
+   * `removeProductOverride` with `tx` only: delete exactly this override row
+   * (the one the importer created), never another row with the same
+   * (product, variant, list) key. Ignored without `tx`.
+   */
+  overrideId?: number;
 }
 
 /** Delegates the override writers read through (scoped client or `tx`). */
@@ -529,7 +535,7 @@ export class PriceTiersService {
     variantId?: number,
     options: PriceTierOverrideWriteOptions = {},
   ) {
-    const { tx: callerTx } = options;
+    const { tx: callerTx, overrideId } = options;
     if (callerTx) {
       // Unscoped tx: the override only counts when its product is of the
       // request store, so another store's row with the same ids is never
@@ -541,6 +547,7 @@ export class PriceTiersService {
           variant_id: variantId ?? null,
           price_tier_id: tierId,
           product: { store_id: storeId },
+          ...(overrideId !== undefined ? { id: overrideId } : {}),
         },
         select: { id: true },
       });

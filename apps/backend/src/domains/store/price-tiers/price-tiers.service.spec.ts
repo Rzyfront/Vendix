@@ -385,6 +385,29 @@ describe('PriceTiersService — overrides con y sin tx (u3-08)', () => {
       expect(prisma.product_price_tier_overrides.delete).not.toHaveBeenCalled();
     });
 
+    it('removeProductOverride con tx y overrideId borra solo esa fila (nunca un gemelo con la misma llave)', async () => {
+      const { prisma } = scoped();
+      const tx = client({ id: 12 });
+      const service = new PriceTiersService(prisma);
+
+      await expect(
+        withStore(() => service.removeProductOverride(7, 4, undefined, { tx, overrideId: 12 })),
+      ).resolves.toEqual({ deleted: true });
+      expect(tx.product_price_tier_overrides.findFirst).toHaveBeenCalledWith({
+        where: {
+          product_id: 7,
+          variant_id: null,
+          price_tier_id: 4,
+          product: { store_id: 3 },
+          id: 12,
+        },
+        select: { id: true },
+      });
+      expect(tx.product_price_tier_overrides.deleteMany).toHaveBeenCalledWith({
+        where: { id: 12, product: { store_id: 3 } },
+      });
+    });
+
     it('removeProductOverride con tx no borra nada cuando el override es de otra tienda', async () => {
       const { prisma } = scoped();
       const tx = client(null);
