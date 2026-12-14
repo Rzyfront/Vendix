@@ -74,14 +74,15 @@ type AiLaneRunRow = ImportRunRow & {
  * - It receives no domain write service (architecture.spec.ts): the reader
  *   writes the staging of its run only; loads are `import-apply`.
  * - Deadline (u4-05, §8.5): past `IMPORT_LIMITS.aiJobChainAfterMs` (15 min)
- *   the reading stops between batches (every saved batch keeps its pages
- *   out of `pages_pending`) and the SAME job chains itself with
- *   `moveToDelayed`; it never ends `failed` by the deadline while accepted
- *   pages remain, and no batch is paid twice.
+ *   the reading stops at the next batch boundary, never in the middle of a
+ *   read (every saved batch keeps its pages out of `pages_pending`), and the
+ *   SAME job chains itself with `moveToDelayed`; it never ends `failed` by
+ *   the deadline while accepted pages remain, and no batch is paid twice.
  * - Deferred resume (`resume_at_reset`, `read_at_reset`; u4-05, §8.5.1):
  *   before reading, `AiPauseService.beginResume` checks the run and its
  *   sources and passes the barrier on `ai_pause_seq`; a resume that cannot
- *   read never calls the AI and leaves `ai_consent.resume_error`.
+ *   read never calls the AI and leaves `ai_consent.resume_error`, and one
+ *   that meets another change of the run being written waits 30 s (§7.6).
  */
 @Processor(IMPORT_ANALYZE_AI_QUEUE, {
   concurrency: IMPORT_ANALYZE_AI_CONCURRENCY,
@@ -124,7 +125,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         request_id: data.request_id,
       },
       async () => {
-        const begun = await this.beginDeferredResume(job);
+        const begun = await this.beginDeferredResume(job, token);
         if (typeof begun === 'string') return { outcome: begun };
         return { outcome: await this.read(job, token, begun) };
       },
@@ -139,6 +140,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
    */
   private async beginDeferredResume(
     job: Job<ImportAnalyzeAiJobData>,
+    token?: string,
   ): Promise<ImportAnalyzeAiJobData | ImportAnalyzeAiOutcome> {
     const { resume, ...rest } = job.data;
     if (resume !== 'at_reset') return job.data;
@@ -154,6 +156,13 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       job_id: job.id ?? importAiResumeJobId(rest.public_id, rest.pause_seq),
     });
     if (begun.outcome === 'lost') return 'skipped';
+    if (begun.outcome === 'busy') {
+      // Another change of the run is being written (§7.6): this job waits
+      // like a run without a reading slot, then passes the barrier — or
+      // loses it, if that change left the pause («Continuar con lo leído»).
+      await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_AI_SLOT_RETRY_MS, token);
+      throw new DelayedError();
+    }
     const ref = { public_id: rest.public_id, store_id: rest.store_id };
     if (begun.outcome === 'refused') {
       // The card says why at once («Ya no podemos leer el resto…»).
@@ -229,11 +238,13 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
 
     const controller = new AbortController();
     // §8.5 deadline: past 15 minutes the reading stops between batches and
-    // this same job chains itself (below), with its slot given back.
+    // this same job chains itself (below), with its slot given back. The
+    // signal is aborted at the next report (one follows every saved batch),
+    // never in the middle of a read: a Word file being parsed with an aborted
+    // signal would fail its source.
     let deadlineReached = false;
     const deadline = setTimeout(() => {
       deadlineReached = true;
-      controller.abort();
     }, IMPORT_LIMITS.aiJobChainAfterMs);
     deadline.unref?.();
     let chain = false;
@@ -270,6 +281,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
             ? await this.writer.saveStageProgress(run, step.progress)
             : !(step.checkCancelled && (await isCancelled()));
           if (saved) await this.publish(run, 'analyzing', step.progress);
+          if (deadlineReached && !controller.signal.aborted) controller.abort();
           return saved;
         },
       });

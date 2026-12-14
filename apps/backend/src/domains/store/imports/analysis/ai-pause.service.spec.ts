@@ -18,6 +18,7 @@ import { ImportAiController } from '../ai/import-ai.controller';
 import { ImportAiCostEstimator } from '../ai/import-ai-cost-estimator';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { FakeRedis } from '../apply/import-apply.fakes-spec';
+import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   importAiResumeJobId,
   importAiResumeNowJobId,
@@ -419,6 +420,7 @@ function build() {
     dispatcher,
     pause,
     hooks,
+    reader,
     processor,
     progress,
     fastLane,
@@ -773,6 +775,31 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
     });
   });
 
+  describe('plazo del carril IA: el corte cae entre lotes', () => {
+    it('pasados los 15 min la señal sigue viva hasta el siguiente reporte (un Word a medio leer no falla); tras el reporte corta y el job se encadena', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+      const w = build();
+      const { run } = seedReading(w, AUTHOR_A, 4);
+      const aborted: boolean[] = [];
+      jest.spyOn(w.reader, 'read').mockImplementationOnce(async (ctx) => {
+        // One long read (a Word file being parsed) crosses the 15 minutes.
+        jest.advanceTimersByTime(IMPORT_LIMITS.aiJobChainAfterMs + 1_000);
+        aborted.push(ctx.signal.aborted);
+        // Its batch is saved and reported: the reading may stop here.
+        await ctx.report([]);
+        aborted.push(ctx.signal.aborted);
+        return { outcome: 'paused' };
+      });
+      const job = await startReading(w, AUTHOR_A, run);
+
+      await runJob(w, job);
+      expect(aborted).toEqual([false, true]);
+      expect(job.state).toBe('delayed');
+      expect(job.moves).toBe(1);
+      expect(runRow(w, run)).toMatchObject({ status: 'analyzing', failure_code: null });
+    });
+  });
+
   describe('bloqueo por estado de la suscripción', () => {
     it('tienda suspended → needs_input(subscription_state) con «Ir a mi suscripción», sin «Comprar recarga» ni ai_quota; «Seguir sin IA» sale a revisión', async () => {
       const w = build();
@@ -872,7 +899,31 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
           by_source: [{ source_id: 5, pages: [{ n: 1, mode: 'image' as const, tokens: 4_000 }, { n: 2, mode: 'image' as const, tokens: 5_000 }] }],
         },
       };
-      expect(resumeAcceptedEstimate(consent, [{ id: 5, pages_pending: [2], ai_batches: null }]).tokens_with_margin).toBe(6_000);
+      expect(resumeAcceptedEstimate(consent, [{ id: 5, format_class: 'pdf', pages_pending: [2], ai_batches: null }]).tokens_with_margin).toBe(6_000);
+    });
+
+    it('el promedio observado sale solo de los lotes de PDF: un lote de foto (mode image, una página) no lo mueve', () => {
+      const consent = {
+        estimate: {
+          tokens: 0,
+          tokens_with_margin: 0,
+          plan_month_percent: null,
+          by_source: [
+            { source_id: 5, pages: [1, 2, 3].map((n) => ({ n, mode: 'image', tokens: 4_500 })) },
+            { source_id: 6, pages: [{ n: 1, mode: 'strip', tokens: 9_000, strips: 4 }] },
+          ],
+        },
+      };
+      const pdfBatch = { pages: [1, 2], mode: 'image', status: 'saved', tokens_in: 150, tokens_out: 50 };
+      const photoBatch = { pages: [1], mode: 'image', status: 'saved', tokens_in: 9_000, tokens_out: 1_000 };
+      const resumed = resumeAcceptedEstimate(consent, [
+        { id: 5, format_class: 'pdf', pages_pending: [3], ai_batches: [pdfBatch] },
+        { id: 6, format_class: 'image', pages_pending: [], ai_batches: [photoBatch] },
+      ]);
+      // ⌈200 tokens / 2 pages⌉ = 100 per pending PDF page; the photo stays out.
+      expect(resumed.tokens_with_margin).toBe(Math.ceil(100 * 1.2));
+      expect(resumed.by_source.find((s) => s.source_id === 5)?.pages.find((p) => p.n === 3)?.tokens).toBe(100);
+      expect(resumed.by_source.find((s) => s.source_id === 6)?.pages).toEqual([{ n: 1, mode: 'strip', tokens: 9_000, strips: 4 }]);
     });
 
     it('«Reanudar a las <hora>»: un job diferido al resets_at; al llegar la renovación pasa la barrera, recalcula sobre lo pendiente y lee 19–40', async () => {
@@ -959,6 +1010,74 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
       await runJob(w, deferred);
       expect(deferred.returnvalue).toEqual({ outcome: 'skipped' });
       expect(w.calls.length).toBe(callsBefore);
+    });
+  });
+
+  describe('barrera frente a una edición en curso (§7.6)', () => {
+    it('«Continuar con lo leído» mientras vence el job diferido de la pausa: la barrera espera la edición, la IA no se llama y la respuesta dice la verdad', async () => {
+      const w = build();
+      const resetsAt = new Date(Date.now() + 3 * HOUR);
+      Object.assign(w.poolOf(STORE_A), { free: 9 * BATCH, resetsAt });
+      const { run } = seedReading(w, AUTHOR_A, 40);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      await resume(w, AUTHOR_A, run, { revision: runRow(w, run).revision, at_reset: true });
+      const deferred = w.queue.jobs.get(importAiResumeJobId(run.public_id, 1)) as FakeJob;
+      w.poolOf(STORE_A).free = 1_000_000;
+      deferred.runAt = Date.now();
+      const callsBefore = w.calls.length;
+      const chargesBefore = w.charges.length;
+
+      // The deferred job fires right after «Continuar con lo leído» took its
+      // edit (revision + lease) and before it settles.
+      const access = w.access as any;
+      const bump = access.bump.bind(access);
+      let fired = false;
+      access.bump = async (r: unknown, rev: unknown) => {
+        const bumped = await bump(r, rev);
+        if (!fired) {
+          fired = true;
+          await runJob(w, deferred);
+        }
+        return bumped;
+      };
+      const answer = await asUser(AUTHOR_A, () =>
+        w.controller.aiRead(run.public_id, { mode: 'skip', revision: runRow(w, run).revision } as any),
+      );
+
+      expect(fired).toBe(true);
+      // The barrier waited for the edit: nothing was read nor charged.
+      expect(deferred.state).toBe('delayed');
+      expect(w.calls.length).toBe(callsBefore);
+      expect(w.charges.length).toBe(chargesBefore);
+      const after = runRow(w, run);
+      expect(after.status).not.toBe('analyzing');
+      expect(after.needs_input_reason).not.toBe('ai_quota');
+      expect(answer.data).toMatchObject({ revision: after.revision, status: after.status, needs_input_reason: after.needs_input_reason });
+      expect(stagedRows(w, run)).toHaveLength(18);
+
+      // «Continuar con lo leído» removed the waiting job; if its retry ran
+      // anyway, it finds the pause gone, loses the barrier and reads nothing.
+      expect(w.queue.jobs.has(deferred.id)).toBe(false);
+      await runJob(w, deferred);
+      expect(deferred.returnvalue).toEqual({ outcome: 'skipped' });
+      expect(w.calls.length).toBe(callsBefore);
+      expect(w.charges.length).toBe(chargesBefore);
+    });
+
+    it('«Reanudar ahora» con otro cambio del run guardándose → 409 y el run sigue en la pausa, sin job de lectura', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 9 * BATCH, window: 'week', resetsAt: new Date(Date.now() + 5 * DAY) });
+      const { run } = seedReading(w, AUTHOR_A, 40);
+      await startReading(w, AUTHOR_A, run);
+      await drain(w);
+      w.poolOf(STORE_A).topup = 1_000_000;
+      const row = runRow(w, run);
+      row.context = { edit_lease: { token: randomUUID(), revision: row.revision, until: new Date(Date.now() + 60_000).toISOString() } };
+
+      await expectCode(asUser(AUTHOR_A, () => w.pause.resumeNow(row, row.revision)), 'IMPORT_RUN_STATE_CONFLICT');
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
+      expect(w.queue.jobs.get(importAiResumeNowJobId(run.public_id, 1))).toBeUndefined();
     });
   });
 
@@ -1109,6 +1228,36 @@ describe('AiPauseService · pausa y reanudación por cuota de IA (u4-05)', () =>
         `import_needs_review:${run.public_id}:${run.revision}:ai_quota:p2`,
       ]);
       expect((dispatcher.notify.mock.calls as any[])[0][0]).toMatchObject({ store_id: STORE_A, user_ids: [AUTHOR_A.user_id], type: 'import_needs_review' });
+    });
+
+    it('«Leer cuando vuelva tu saldo» (ai_consent → ai_quota) también avisa a quien inició el run', async () => {
+      const w = build();
+      Object.assign(w.poolOf(STORE_A), { free: 0, resetsAt: new Date(Date.now() + 3 * HOUR) });
+      const { run } = seedReading(w, AUTHOR_A, 6, { status: 'needs_input', needs_input_reason: 'ai_consent' });
+      const row = runRow(w, run);
+      const pending = { ...row.ai_consent };
+      delete pending.accepted_by;
+      delete pending.accepted_at;
+      delete pending.accepted_estimate;
+      row.ai_consent = pending;
+
+      await asUser(AUTHOR_A, () => w.controller.aiRead(run.public_id, { mode: 'all', revision: row.revision, at_reset: true } as any));
+      expect(runRow(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_quota', ai_pause_seq: 1 });
+      const move = (w.hooks.afterMove.mock.calls as any[]).map((c) => c[0]).find((m) => m?.to?.needs_input_reason === 'ai_quota');
+      expect(move?.from).toEqual({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+
+      const outcomeDb = { import_runs: { findFirst: (args: any) => w.db.rows('import_runs', args.where)[0] ?? null } };
+      const notifier = { notify: jest.fn(async () => []) };
+      const outcomes = new ImportRunOutcomesService({ withoutScope: () => outcomeDb } as any, notifier as any, new EventEmitter2(), new FakeRedis() as any);
+      await outcomes.afterMove(move);
+
+      expect(notifier.notify).toHaveBeenCalledTimes(1);
+      expect((notifier.notify.mock.calls as any[])[0][0]).toMatchObject({
+        store_id: STORE_A,
+        user_ids: [AUTHOR_A.user_id],
+        type: 'import_needs_review',
+        dedupe_key: `import_needs_review:${run.public_id}:${runRow(w, run).revision}:ai_quota:p1`,
+      });
     });
   });
 });

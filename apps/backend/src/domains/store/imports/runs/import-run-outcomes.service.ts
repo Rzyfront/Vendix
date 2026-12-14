@@ -180,9 +180,17 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         renewImportDraftLife(this.prisma.withoutScope(), facts, new Date()),
       );
     }
+    // §13.1: also every entry to `needs_input(ai_quota)` that does not come
+    // from the reading — «Leer cuando vuelva tu saldo» (`ai_consent →
+    // ai_quota`, u4-05).
+    const entersAiQuota =
+      move.to.status === 'needs_input' &&
+      move.to.needs_input_reason === 'ai_quota' &&
+      !(move.from.status === 'needs_input' && move.from.needs_input_reason === 'ai_quota');
     if (
-      move.from.status === 'analyzing' &&
-      (move.to.status === 'ready' || move.to.status === 'needs_input')
+      (move.from.status === 'analyzing' &&
+        (move.to.status === 'ready' || move.to.status === 'needs_input')) ||
+      entersAiQuota
     ) {
       await this.step(move, 'needs-review', () => this.notifyNeedsReview(facts, move));
     }

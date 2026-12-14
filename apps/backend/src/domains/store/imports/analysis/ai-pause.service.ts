@@ -27,6 +27,7 @@ import type {
   ImportAiReadPause,
 } from '../extract/document/generic-document.extractor';
 import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
+import { stagingEditLease } from '../staging/import-run-access.service';
 import { hasRegisteredAiConsent } from './ai-consent';
 import {
   ImportAiLaneDispatcher,
@@ -79,7 +80,17 @@ export type ImportAiResumeBegin =
   /** Another actor moved the run (or another resume won): the AI is not called. */
   | { outcome: 'lost' }
   /** The run cannot read now (§8.5 d): `ai_consent.resume_error` was written. */
-  | { outcome: 'refused'; code: ImportAiResumeErrorCode };
+  | { outcome: 'refused'; code: ImportAiResumeErrorCode }
+  /**
+   * Another change of the run is being written (§7.6 edit lease, e.g.
+   * «Continuar con lo leído»): nothing moved and the AI is not called; the
+   * caller tries again later (or answers 409).
+   */
+  | { outcome: 'busy' };
+
+/** `resume_now` while another change of the run is being written (§7.6). */
+const IMPORT_AI_RESUME_BUSY_MESSAGE =
+  'Se está guardando otro cambio de esta importación; intenta de nuevo en un momento.';
 
 /** Row of `import_runs` the pause reads. */
 interface PauseRunRow {
@@ -98,11 +109,15 @@ interface PauseRunRow {
   ai_resume_job_id: string | null;
   expires_at: Date | null;
   created_at: Date;
+  /** Holds the edit lease of a change in flight (§7.6). */
+  context: unknown;
 }
 
 /** Row of `import_sources` a resume reads. */
 export interface PauseSourceRow {
   id: number;
+  /** `pdf` sources feed the observed average of a resume (§8.5.1). */
+  format_class?: string | null;
   storage_status: string;
   s3_key?: string | null;
   pages_pending: number[] | null;
@@ -131,6 +146,7 @@ const RUN_SELECT = {
   ai_resume_job_id: true,
   expires_at: true,
   created_at: true,
+  context: true,
 } as const;
 
 /** Price of a PDF page without any breakdown (u4-02 `IMPORT_AI_TOKENS_PER_IMAGE_PAGE`). */
@@ -186,7 +202,8 @@ export interface ImportAiResumeEstimate {
  * §8.5.1 «Regla única»: the spend cap of a resume, over the pages STILL
  * pending (`pages_pending` already holds only what was accepted):
  * `⌈Σ estimate(page) × 1,2⌉`. Per page, the average per page observed in the
- * run's `saved` PDF batches (mode `image`) when there is one; otherwise the
+ * run's `saved` batches of PDF sources (mode `image`; a photo's batch is also
+ * `image` with one «page», so photos stay out) when there is one; otherwise the
  * stored breakdown of `ai_consent.estimate` (`by_source[].pages[].tokens`),
  * and a page missing there takes the breakdown's average (4 500 without
  * any). Photos (strips) and free text keep their breakdown: their batches
@@ -194,11 +211,12 @@ export interface ImportAiResumeEstimate {
  */
 export function resumeAcceptedEstimate(
   consent: Pick<ImportAiConsent, 'estimate'>,
-  sources: readonly Pick<PauseSourceRow, 'id' | 'pages_pending' | 'ai_batches'>[],
+  sources: readonly Pick<PauseSourceRow, 'id' | 'format_class' | 'pages_pending' | 'ai_batches'>[],
 ): ImportAiResumeEstimate {
   let seenTokens = 0;
   let seenPages = 0;
   for (const source of sources) {
+    if (source.format_class !== 'pdf') continue;
     const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as ImportAiBatch[]) : [];
     for (const b of batches) {
       if (b?.status !== 'saved' || b.mode !== 'image') continue;
@@ -261,9 +279,10 @@ export function resumeAcceptedEstimate(
  *   `resume_at_reset` schedules ONE delayed job per pause
  *   (`importAiResumeJobId`) only when the renewal fits the draft.
  * - Barrier: every resume moves the run with a compare-and-set on
- *   `needs_input/ai_quota` + `ai_pause_seq`, so a deferred job and «Reanudar
- *   ahora» never both read; the same write sets `accepted_estimate` over the
- *   pending pages and `ai_usage.since_consent = 0`.
+ *   `needs_input/ai_quota` + `ai_pause_seq` + `revision`, so a deferred job
+ *   and «Reanudar ahora» never both read, and never while another change of
+ *   the run is being written (§7.6 lease); the same write sets
+ *   `accepted_estimate` over the pending pages and `ai_usage.since_consent = 0`.
  * - Tenant: every read and write goes through `StorePrismaService` in the
  *   context of the caller (the request, or the worker's `runIsolated` with
  *   the run's store), never across stores.
@@ -440,6 +459,9 @@ export class AiPauseService implements ImportAiReadPause {
         IMPORT_AI_RESUME_ERROR_MESSAGES[begun.code],
       );
     }
+    if (begun.outcome === 'busy') {
+      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, IMPORT_AI_RESUME_BUSY_MESSAGE);
+    }
     if (begun.outcome === 'lost') {
       // The deferred job of this same pause passed the barrier a moment
       // before: the reading is already on its way.
@@ -549,6 +571,12 @@ export class AiPauseService implements ImportAiReadPause {
         };
       }
       if (run.status !== 'needs_input' || run.needs_input_reason !== 'ai_quota') return { outcome: 'lost' };
+      // A change of the run being written (§7.6 lease: «Continuar con lo
+      // leído», an edit of the staging) is never overtaken: that change
+      // would answer with a pause the reading already left, and a reading
+      // the person chose to stop would be paid for. Its bump moves the
+      // revision, so a lease taken after this read makes the CAS below lose.
+      if (stagingEditLease(run, now.getTime())) return { outcome: 'busy' };
 
       const refusal = await this.refusalOf(run, now);
       if (refusal.code) {
@@ -724,7 +752,7 @@ export class AiPauseService implements ImportAiReadPause {
     const sources = (await this.prisma.import_sources.findMany({
       where: { run_id: run.id, store_id: run.store_id },
       orderBy: { id: 'asc' },
-      select: { id: true, storage_status: true, s3_key: true, pages_pending: true, ai_batches: true },
+      select: { id: true, format_class: true, storage_status: true, s3_key: true, pages_pending: true, ai_batches: true },
     })) as PauseSourceRow[];
     const pending = sources.filter((s) => (s.pages_pending ?? []).length > 0);
     if (pending.length === 0) return { code: 'nothing_pending', sources: [] };
