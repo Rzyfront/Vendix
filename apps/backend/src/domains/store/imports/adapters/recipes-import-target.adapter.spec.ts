@@ -1,6 +1,23 @@
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import type { RecipesBulkImportHandler } from '../../bulk-import/handlers/recipes-bulk-import.handler';
-import type { ImportStagingRow } from '../contracts/imports-contract';
+import { RecipesBulkImportHandler } from '../../bulk-import/handlers/recipes-bulk-import.handler';
+import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
+import type {
+  ApplyCtx,
+  RevertCtx,
+} from '../contracts/import-target-handler.types';
+import type {
+  ImportRunItem as ImportRunItemV2,
+  ImportStagingRow,
+} from '../contracts/imports-contract';
 import type { ImportRunItemF0 as ImportRunItem } from '../contracts/imports-f0-legacy.types';
 import { computeImportAfterHash } from './bulk-import-target.adapter';
 import {
@@ -22,7 +39,12 @@ import {
  * duplicado, pero no en las variantes M y L; al deshacer una receta
  * actualizada, sus insumos vuelven a los de antes.
  *
- * El writer (RecipesBulkImportHandler) y Prisma son falsos.
+ * u3-07 · S12 · D2: si la receta tiene varias filas (una por insumo), deshacer
+ * la restaura una vez y las demás filas se leen deshechas, no «cambió después».
+ *
+ * Unidad: el writer (RecipesBulkImportHandler) y Prisma son falsos.
+ * Postgres: el writer real sobre el harness de dos tiendas (u3-01), siempre
+ * con rollback.
  */
 
 const delegate = () => ({
@@ -114,7 +136,7 @@ describe('RecipesImportTargetAdapter — contract', () => {
     const { adapter } = setup();
     expect(adapter.key).toBe('recipes');
     expect(adapter.requiredPermission).toBe('store:recipes:create');
-    expect(adapter.movements).toEqual(['create', 'update', 'upsert']);
+    expect(adapter.movements).toEqual(['create', 'update']);
     expect(adapter.dependsOn).toEqual(['products']);
     expect(
       adapter.relations.map((r) => [
@@ -241,12 +263,12 @@ describe('RecipesImportTargetAdapter.validateRows', () => {
           quantity: '1',
         }),
       ],
-      { table_id: '1', movement: 'upsert' },
+      { table_id: '1', movement: 'update' },
     );
     expect(result.map((r) => [r.action, r.existing_id])).toEqual([
       ['update', 30],
       ['update', 31],
-      ['create', null],
+      ['error', null],
     ]);
     // Only non-archived products of the store are read.
     expect(prisma.products.findMany.mock.calls[0][0].where.state).toEqual({
@@ -378,6 +400,37 @@ describe('RecipesImportTargetAdapter — undo of an update (ingredient lines)', 
     expect(prisma.recipe_items.createMany).not.toHaveBeenCalled();
   });
 
+  it('a sibling line of a recipe already restored reads as reverted, without writing', async () => {
+    const { adapter, prisma } = setup();
+    prisma.recipes.findMany.mockImplementation(
+      (args: { select?: { items?: unknown } }) =>
+        Promise.resolve(
+          args.select?.items ? [{ id: 30, items: STORED_ITEMS }] : [{ id: 30 }],
+        ),
+    );
+    await expect(
+      adapter.revert(
+        item({
+          before: { items: snapshotRecipeItems(STORED_ITEMS) },
+          after_hash: 'huella-de-lo-importado',
+        }),
+      ),
+    ).resolves.toEqual({ status: 'reverted' });
+    expect(prisma.recipe_items.deleteMany).not.toHaveBeenCalled();
+    expect(prisma.recipe_items.createMany).not.toHaveBeenCalled();
+  });
+
+  it('captures after over the same ingredient lines it hashes', async () => {
+    const { adapter, prisma } = setup();
+    prisma.recipes.findMany.mockResolvedValue([
+      { id: 30, items: STORED_ITEMS },
+    ]);
+    const after = await adapter.captureAfter([30], ['quantity']);
+    expect(after[30]).toEqual({ items: snapshotRecipeItems(STORED_ITEMS) });
+    const hashes = await adapter.computeAfterHashes([30], ['quantity']);
+    expect(hashes[30]).toBe(computeImportAfterHash(after[30], ['items']));
+  });
+
   it('does not touch a recipe of another store', async () => {
     const { adapter, prisma } = setup();
     // The store-scoped read finds nothing.
@@ -406,6 +459,258 @@ describe('RecipesImportTargetAdapter — undo of a creation', () => {
     ).resolves.toMatchObject({
       status: 'blocked',
       message: 'Ya se usó en órdenes de producción; no se archiva.',
+    });
+  });
+});
+
+// ─── Postgres: contrato con filas en la base (harness de dos tiendas) ────────
+
+describeTwoStores('RecipesImportTargetAdapter · Postgres (two stores)', () => {
+  jest.setTimeout(120_000);
+  afterAll(() => closeTwoStoreHarness());
+
+  /** The real recipes writer; `RecipesService` writes what the native one does. */
+  function load(h: TwoStoreHarness, store: HarnessStore) {
+    const tx = h.tx;
+    const replaceItems = async (
+      recipeId: number,
+      items: { component_product_id: number; quantity: number }[],
+    ) => {
+      await tx.recipe_items.deleteMany({ where: { recipe_id: recipeId } });
+      await tx.recipe_items.createMany({
+        data: items.map((it) => ({
+          recipe_id: recipeId,
+          component_product_id: it.component_product_id,
+          quantity: it.quantity,
+        })),
+      });
+    };
+    const writer = new RecipesBulkImportHandler(
+      {} as never,
+      {
+        replaceItems,
+        create: (dto: { product_id: number }) =>
+          tx.recipes.create({
+            data: {
+              store_id: store.store_id,
+              product_id: dto.product_id,
+              yield_quantity: 1,
+              yield_unit: 'und',
+              is_active: false,
+            },
+          }),
+        update: (id: number, dto: { is_active: boolean }) =>
+          tx.recipes.updateMany({
+            where: { id, store_id: store.store_id },
+            data: { is_active: dto.is_active },
+          }),
+      } as never,
+      new BulkColumnMapperService(),
+    );
+    const adapter = new RecipesImportTargetAdapter(
+      writer,
+      {} as unknown as StorePrismaService,
+    );
+    const applyCtx = {
+      tx,
+      snapshot: { store_id: store.store_id },
+      run_public_id: '00000000-0000-0000-0000-000000000003',
+    } as unknown as ApplyCtx;
+    const as = <T>(fn: () => Promise<T>) =>
+      RequestContextService.runIsolated(
+        {
+          organization_id: store.organization_id,
+          store_id: store.store_id,
+          user_id: store.user_id,
+          is_super_admin: false,
+          is_owner: true,
+          permissions: ['store:recipes:create', 'store:recipes:update'],
+        } as never,
+        fn,
+      );
+    return { adapter, as, applyCtx };
+  }
+
+  let nextItemId = 1;
+  const asItem = (
+    store: HarnessStore,
+    entityId: number,
+    action: 'created' | 'updated',
+    before: Record<string, unknown> | null,
+    afterHash: string | null = null,
+  ): ImportRunItemV2 =>
+    ({
+      id: nextItemId++,
+      run_id: 1,
+      store_id: store.store_id,
+      table_id: '1',
+      row_ref: `Hoja1!${nextItemId}`,
+      entity: 'recipes',
+      entity_id: entityId,
+      action,
+      movement: action === 'created' ? 'create' : 'update',
+      group_key: null,
+      undo_mode: 'best_effort',
+      normalized_row: null,
+      before,
+      after: null,
+      after_hash: afterHash,
+      receipt: null,
+      applied_at: new Date().toISOString(),
+      revert_status: 'pending',
+      revert_reason: null,
+      revert_message: null,
+      revert_ref: null,
+      revert_id: null,
+      reverted_at: null,
+    }) as unknown as ImportRunItemV2;
+
+  const ctxOf = (h: TwoStoreHarness): RevertCtx => ({
+    tx: h.tx,
+    revert_public_id: '00000000-0000-0000-0000-000000000001',
+    now: new Date(),
+  });
+
+  const lines = async (h: TwoStoreHarness, recipeId: number) =>
+    (
+      await h.tx.recipe_items.findMany({
+        where: { recipe_id: recipeId },
+        select: { component_product_id: true, quantity: true },
+        orderBy: { component_product_id: 'asc' },
+      })
+    ).map((l) => [l.component_product_id, String(l.quantity)]);
+
+  /**
+   * A recipe of `store` with one line (`cheese` x 1), updated by the writer
+   * to two lines; two staging lines of the run point at it (two items).
+   */
+  async function loadUpdate(h: TwoStoreHarness, store: HarnessStore) {
+    const loaded = load(h, store);
+    const product = (await h.insert('products', {
+      store_id: store.store_id,
+      name: 'Pizza',
+    })) as number;
+    const cheese = (await h.insert('products', {
+      store_id: store.store_id,
+      name: 'Queso',
+    })) as number;
+    const ham = (await h.insert('products', {
+      store_id: store.store_id,
+      name: 'Jamón',
+    })) as number;
+    const recipeId = (await h.insert('recipes', {
+      store_id: store.store_id,
+      product_id: product,
+      yield_quantity: 1,
+      yield_unit: 'und',
+    })) as number;
+    await h.insert('recipe_items', {
+      recipe_id: recipeId,
+      component_product_id: cheese,
+      quantity: 1,
+    });
+    const { adapter, as, applyCtx } = loaded;
+    const before = await as(() =>
+      adapter.snapshotBefore([recipeId], ['quantity'], applyCtx),
+    );
+    const [result] = await as(() =>
+      adapter.applyPage(
+        {} as never,
+        [
+          {
+            row_number: 1,
+            action: 'update',
+            existing_id: recipeId,
+            data: {
+              items: [
+                { component_product_id: cheese, quantity: 2 },
+                { component_product_id: ham, quantity: 1 },
+              ],
+            },
+          },
+        ],
+        {} as never,
+      ),
+    );
+    expect(result.status).toBe('updated');
+    const hashes = await as(() =>
+      adapter.computeAfterHashes([recipeId], ['quantity'], applyCtx),
+    );
+    const items = [1, 2].map(() =>
+      asItem(store, recipeId, 'updated', before[recipeId], hashes[recipeId]),
+    );
+    return { recipeId, cheese, ham, items, loaded };
+  }
+
+  it('undo of an updated recipe with two lines restores its previous ingredients once', async () => {
+    await withTwoStores(async (h) => {
+      const { recipeId, cheese, items, loaded } = await loadUpdate(h, h.a);
+      const { adapter, as } = loaded;
+      await expect(
+        as(() => adapter.laterActivity(items, ctxOf(h))),
+      ).resolves.toEqual([]);
+      const outcomes = await as(() => adapter.revert(items, [], ctxOf(h)));
+      expect(outcomes.map((o) => o.status)).toEqual(['reverted', 'reverted']);
+      expect(await lines(h, recipeId)).toEqual([[cheese, '1']]);
+    });
+  });
+
+  it('the probe flags lines changed after the import and the undo keeps them', async () => {
+    await withTwoStores(async (h) => {
+      const { recipeId, cheese, ham, items, loaded } = await loadUpdate(h, h.a);
+      const { adapter, as } = loaded;
+      await h.tx.recipe_items.updateMany({
+        where: { recipe_id: recipeId, component_product_id: ham },
+        data: { quantity: 3 },
+      });
+      await expect(
+        as(() => adapter.laterActivity([items[0]], ctxOf(h))),
+      ).resolves.toEqual([
+        { item_id: items[0].id, reason: 'changed_after_import' },
+      ]);
+      const [outcome] = await as(() =>
+        adapter.revert([items[0]], [], ctxOf(h)),
+      );
+      expect(outcome).toMatchObject({
+        status: 'blocked',
+        reason: 'changed_after_import',
+      });
+      expect(await lines(h, recipeId)).toEqual([
+        [cheese, '2'],
+        [ham, '3'],
+      ]);
+    });
+  });
+
+  it('two stores: an item of store B is left untouched by the undo of store A', async () => {
+    await withTwoStores(async (h) => {
+      const { recipeId, cheese, ham, items } = await loadUpdate(h, h.b);
+      const a = load(h, h.a);
+      // Faulty engine: B's item stamped as an item of store A.
+      const forged = {
+        ...items[0],
+        store_id: h.a.store_id,
+      } as ImportRunItemV2;
+      await expect(
+        a.as(() => a.adapter.laterActivity([forged], ctxOf(h))),
+      ).resolves.toEqual([{ item_id: forged.id, reason: 'not_found' }]);
+      const [outcome] = await a.as(() =>
+        a.adapter.revert([forged], [], ctxOf(h)),
+      );
+      expect(outcome).toMatchObject({
+        status: 'not_applicable',
+        reason: 'not_found',
+      });
+      expect(await lines(h, recipeId)).toEqual([
+        [cheese, '2'],
+        [ham, '1'],
+      ]);
+      // B's own capture through A's run context reads nothing of B.
+      await expect(
+        a.as(() =>
+          a.adapter.snapshotBefore([recipeId], ['quantity'], a.applyCtx),
+        ),
+      ).resolves.toEqual({});
     });
   });
 });

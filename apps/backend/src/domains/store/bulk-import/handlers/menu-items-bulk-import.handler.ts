@@ -413,7 +413,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
       section: new Set<number>(),
       product: new Set<number>(),
     };
-    const stash = (c: MenuItemCollateralIds): void => {
+    const holdUnclaimed = (c: MenuItemCollateralIds): void => {
       if (c.menu_id) unclaimed.menu.add(c.menu_id);
       if (c.section_id) unclaimed.section.add(c.section_id);
       if (c.product_id) unclaimed.product.add(c.product_id);
@@ -464,7 +464,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
         }
         if (!productId && d.will_create_product) {
           if (!hasBulkImportPermission(PRODUCT_CREATE_PERMISSION)) {
-            stash(collateral);
+            holdUnclaimed(collateral);
             out.push({
               row: row.row_number,
               status: 'failed',
@@ -489,7 +489,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
         }
 
         if (!productId) {
-          stash(collateral);
+          holdUnclaimed(collateral);
           out.push({
             row: row.row_number,
             status: 'failed',
@@ -518,7 +518,7 @@ export class MenuItemsBulkImportHandler implements BulkImportEntityHandler {
           ...(Object.keys(collateral).length > 0 ? { collateral } : {}),
         });
       } catch (err: any) {
-        stash(collateral);
+        holdUnclaimed(collateral);
         out.push({
           row: row.row_number,
           status: 'failed',

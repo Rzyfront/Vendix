@@ -1,4 +1,5 @@
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import { RequestContextService } from '../../../../common/context/request-context.service';
 import type { BulkImportEntity } from '../../bulk-import/bulk-import.types';
 import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
 import type {
@@ -98,3 +99,17 @@ export const EXISTING_MATCH_ISSUE_CODES: ReadonlySet<string> = new Set([
   'not_found_for_update',
   'exists_in_store',
 ]);
+
+/**
+ * Store of the request context the worker builds with `runIsolated`, read
+ * from the AsyncLocalStorage only (never the static fallback of `run`, §4.5);
+ * `null` when there is none, so the caller fails closed.
+ */
+export function contextStoreId(): number | null {
+  const storeId = RequestContextService.asyncLocalStorage.getStore()?.store_id;
+  return typeof storeId === 'number' &&
+    Number.isSafeInteger(storeId) &&
+    storeId > 0
+    ? storeId
+    : null;
+}

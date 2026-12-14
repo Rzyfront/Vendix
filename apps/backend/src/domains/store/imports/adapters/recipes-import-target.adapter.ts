@@ -1,13 +1,20 @@
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { RecipesBulkImportHandler } from '../../bulk-import/handlers/recipes-bulk-import.handler';
-import type { ImportValidateScope } from '../contracts/import-target-handler.types';
 import type {
-  FieldSpec,
-  ImportRowIssue,
-  ImportRowValidation,
-  ImportStagingRow,
-  MovementKind,
-  RelationSpec,
+  ApplyCtx,
+  ImportValidateScope,
+  RevertCtx,
+} from '../contracts/import-target-handler.types';
+import {
+  IMPORT_TARGET_MOVEMENTS,
+  type FieldSpec,
+  type ImportRowIssue,
+  type ImportRowValidation,
+  type ImportRunItem as ImportRunItemV2,
+  type ImportStagingRow,
+  type LaterActivity,
+  type MovementKind,
+  type RelationSpec,
 } from '../contracts/imports-contract';
 import type {
   ImportRunItemF0 as ImportRunItem,
@@ -19,6 +26,7 @@ import {
   type BulkImportTargetAdapterConfig,
 } from './bulk-import-target.adapter';
 import {
+  contextStoreId,
   EXISTING_MATCH_ISSUE_CODES,
   fieldsFromProfile,
   isEmptyValue,
@@ -28,12 +36,12 @@ import {
   toNumberOrNull,
 } from './import-adapter.helpers';
 
-/** Movements of the recipes target (§3.1). `update` replaces the ingredients. */
-export const RECIPES_IMPORT_MOVEMENTS: readonly MovementKind[] = [
-  'create',
-  'update',
-  'upsert',
-];
+/**
+ * Movements of the recipes target (§3.1, `IMPORT_TARGET_MOVEMENTS`). `update`
+ * replaces the ingredients.
+ */
+export const RECIPES_IMPORT_MOVEMENTS: readonly MovementKind[] =
+  IMPORT_TARGET_MOVEMENTS.recipes;
 
 /** Same unit pattern the writer enforces (`RecipesBulkImportHandler`). */
 const YIELD_UNIT_RE = /^[\p{L}0-9_\-/().\s]+$/u;
@@ -517,30 +525,94 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
   /**
    * `before` of an updated recipe: its ingredient lines. The writer's update
    * only replaces them (`replaceItems`), so they are captured whatever staging
-   * fields changed.
+   * fields changed. With `ctx.tx` it reads inside the runner's transaction
+   * with the run's store explicit, like the base.
    */
   override async snapshotBefore(
     ids: number[],
     _fields: string[],
+    ctx?: ApplyCtx,
   ): Promise<Record<number, Record<string, unknown>>> {
-    const result: Record<number, Record<string, unknown>> = {};
-    for (const [id, items] of await this.readItems(ids)) {
-      result[id] = { [RECIPE_ITEMS_FIELD]: items };
-    }
-    return result;
+    return this.itemsRecord(ids, ctx);
+  }
+
+  /** Same lines after the write: `after` matches `after_hash`. */
+  override async captureAfter(
+    ids: number[],
+    _fields: string[],
+    ctx?: ApplyCtx,
+  ): Promise<Record<number, Record<string, unknown>>> {
+    return this.itemsRecord(ids, ctx);
   }
 
   override async computeAfterHashes(
     ids: number[],
     _fields: string[],
+    ctx?: ApplyCtx,
   ): Promise<Record<number, string>> {
     const result: Record<number, string> = {};
-    for (const [id, items] of await this.readItems(ids)) {
-      result[id] = computeImportAfterHash({ [RECIPE_ITEMS_FIELD]: items }, [
-        RECIPE_ITEMS_FIELD,
-      ]);
+    for (const [id, items] of await this.readItems(
+      ids,
+      this.applyClient(ctx),
+    )) {
+      result[id] = itemsHash(items);
     }
     return result;
+  }
+
+  // ─── Undo probe (§9.3) ────────────────────────────────────────────────────
+
+  /**
+   * Base probe, plus the ingredient lines of updated recipes: `items` is no
+   * column, so the base cannot compare it. Lines that differ from the imported
+   * ones are `changed_after_import`, unless they already are the `before` (a
+   * sibling line of the same recipe restored them). Never writes, never throws.
+   */
+  override async laterActivity(
+    items: ImportRunItemV2[],
+    ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    const found = await super.laterActivity(items, ctx);
+    try {
+      const storeId = contextStoreId();
+      if (storeId === null) return found;
+      const flagged = new Set(found.map((f) => f.item_id));
+      const pending = items.filter(
+        (item) =>
+          !flagged.has(item.id) &&
+          item.revert_status !== 'reverted' &&
+          item.entity === this.key &&
+          item.action === 'updated' &&
+          item.store_id === storeId &&
+          item.entity_id !== null &&
+          Array.isArray(item.before?.[RECIPE_ITEMS_FIELD]),
+      );
+      if (pending.length === 0) return found;
+      const client = this.tenantClient(
+        ctx.tx as unknown as Record<string, unknown>,
+        { store_id: storeId },
+      ) as unknown as RecipesClient;
+      const current = await this.readItems(
+        [...new Set(pending.map((item) => item.entity_id as number))],
+        client,
+      );
+      for (const item of pending) {
+        const lines = current.get(item.entity_id as number);
+        if (!lines) {
+          found.push({ item_id: item.id, reason: 'not_found' });
+          continue;
+        }
+        const hash = itemsHash(lines);
+        if (hash === item.after_hash) continue;
+        if (hash === itemsHash(item.before?.[RECIPE_ITEMS_FIELD])) continue;
+        found.push({ item_id: item.id, reason: 'changed_after_import' });
+      }
+    } catch (error) {
+      this.logger.warn(
+        `laterActivity(recipes lines, ${items.length} items) could not probe: ${(error as Error)?.message ?? String(error)}`,
+      );
+    }
+    return found;
   }
 
   // ─── Undo (§9.2) ──────────────────────────────────────────────────────────
@@ -578,11 +650,13 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
           'No hay huella de los insumos importados; no se puede comprobar que nadie los cambió.',
       };
     }
-    if (
-      computeImportAfterHash({ [RECIPE_ITEMS_FIELD]: current }, [
-        RECIPE_ITEMS_FIELD,
-      ]) !== item.after_hash
-    ) {
+    const currentHash = itemsHash(current);
+    // One item per staging line: the first line of a recipe restores the
+    // lines and its siblings find them already as `before`.
+    if (currentHash !== item.after_hash && currentHash === itemsHash(before)) {
+      return { status: 'reverted' };
+    }
+    if (currentHash !== item.after_hash) {
       return {
         status: 'skipped',
         reason: 'changed_after_import',
@@ -637,7 +711,37 @@ export class RecipesImportTargetAdapter extends BulkImportTargetAdapter {
     return result;
   }
 
+  /** `{ items }` of each recipe among `ids` (snapshot and capture). */
+  private async itemsRecord(
+    ids: number[],
+    ctx?: ApplyCtx,
+  ): Promise<Record<number, Record<string, unknown>>> {
+    const result: Record<number, Record<string, unknown>> = {};
+    for (const [id, items] of await this.readItems(
+      ids,
+      this.applyClient(ctx),
+    )) {
+      result[id] = { [RECIPE_ITEMS_FIELD]: items };
+    }
+    return result;
+  }
+
+  /** The runner's `tx` with the run's store explicit, or the scoped client. */
+  private applyClient(ctx?: ApplyCtx): RecipesClient {
+    if (!ctx?.tx) return this.client();
+    return this.tenantClient(ctx.tx as unknown as Record<string, unknown>, {
+      store_id: ctx.snapshot.store_id,
+    }) as unknown as RecipesClient;
+  }
+
   private client(): RecipesClient {
     return this.prisma as unknown as RecipesClient;
   }
+}
+
+/** `after_hash` of a recipe's ingredient lines. */
+function itemsHash(items: unknown): string {
+  return computeImportAfterHash({ [RECIPE_ITEMS_FIELD]: items }, [
+    RECIPE_ITEMS_FIELD,
+  ]);
 }

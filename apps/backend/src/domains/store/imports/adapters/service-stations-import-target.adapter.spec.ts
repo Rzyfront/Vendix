@@ -1,12 +1,26 @@
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
+  ServicesBulkImportHandler,
   VALID_DEPARTURE_MODES,
   VALID_DEPOSIT_POLICIES,
   VALID_DURATION_MODES,
   VALID_PREPAY_MODES,
   VALID_STATION_TYPES,
-  type ServicesBulkImportHandler,
 } from '../../bulk-import/handlers/services-bulk-import.handler';
+import type {
+  ApplyCtx,
+  RevertCtx,
+} from '../contracts/import-target-handler.types';
+import type { ImportRunItem as ImportRunItemV2 } from '../contracts/imports-contract';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import type {
   BulkImportDryRunContext,
@@ -31,7 +45,9 @@ import { ServiceStationsImportTargetAdapter } from './service-stations-import-ta
  * marcan inválidos → cargar → Historial → Deshacer: una estación sin uso queda
  * inactiva; una ya atendida se lee «Ya se usó en atenciones; no se archiva.».
  *
- * El writer compartido (ServicesBulkImportHandler) y Prisma son falsos.
+ * Unidad: el writer compartido (ServicesBulkImportHandler) y Prisma son falsos.
+ * Postgres: la rama de estaciones del writer real sobre el harness de dos
+ * tiendas (u3-01), siempre con rollback.
  */
 
 type Delegate = {
@@ -132,6 +148,8 @@ describe('ServiceStationsImportTargetAdapter (service-stations/apply)', () => {
     );
     expect(stations.defaultUploadType).toBe('service_stations');
     expect(stations.matchKeys).toEqual([['name']]);
+    // Exactly the contract's movements (IMPORT_TARGET_MOVEMENTS).
+    expect(stations.movements).toEqual(['create', 'update']);
     expect(stations.fields.map((f) => f.key)).not.toContain(
       'plan_departure_mode',
     );
@@ -249,3 +267,244 @@ describe('services-bulk-import.handler — exported station validations', () => 
     expect(VALID_DEPARTURE_MODES.has('on_demand')).toBe(true);
   });
 });
+
+// ─── Postgres: contrato con filas en la base (harness de dos tiendas) ────────
+
+describeTwoStores(
+  'ServiceStationsImportTargetAdapter · Postgres (two stores)',
+  () => {
+    jest.setTimeout(120_000);
+    afterAll(() => closeTwoStoreHarness());
+
+    /** The station branch of the real services writer over the harness. */
+    function load(h: TwoStoreHarness, store: HarnessStore) {
+      const tx = h.tx;
+      const writer = new ServicesBulkImportHandler(
+        {} as never,
+        {} as never,
+        {} as never,
+        {
+          create: (dto: { name: string; capacity?: number }) =>
+            tx.service_stations.create({
+              data: {
+                store_id: store.store_id,
+                name: dto.name,
+                capacity: dto.capacity ?? 1,
+              },
+            }),
+          update: async (
+            id: number,
+            dto: { name: string; capacity?: number },
+          ) => {
+            await tx.service_stations.updateMany({
+              where: { id, store_id: store.store_id },
+              data: { name: dto.name, capacity: dto.capacity ?? 1 },
+            });
+            return { id };
+          },
+        } as never,
+        new BulkColumnMapperService(),
+      );
+      const adapter = new ServiceStationsImportTargetAdapter(
+        writer,
+        {} as unknown as StorePrismaService,
+      );
+      const applyCtx = {
+        tx,
+        snapshot: { store_id: store.store_id },
+        run_public_id: '00000000-0000-0000-0000-000000000004',
+      } as unknown as ApplyCtx;
+      const as = <T>(fn: () => Promise<T>) =>
+        RequestContextService.runIsolated(
+          {
+            organization_id: store.organization_id,
+            store_id: store.store_id,
+            user_id: store.user_id,
+            is_super_admin: false,
+            is_owner: true,
+            permissions: ['store:reservations:update'],
+          } as never,
+          fn,
+        );
+      return { adapter, as, applyCtx };
+    }
+
+    let nextItemId = 1;
+    const asItem = (
+      store: HarnessStore,
+      entityId: number,
+      action: 'created' | 'updated',
+      before: Record<string, unknown> | null,
+      afterHash: string | null = null,
+    ): ImportRunItemV2 =>
+      ({
+        id: nextItemId++,
+        run_id: 1,
+        store_id: store.store_id,
+        table_id: '1',
+        row_ref: `Hoja1!${nextItemId}`,
+        entity: 'service_stations',
+        entity_id: entityId,
+        action,
+        movement: action === 'created' ? 'create' : 'update',
+        group_key: null,
+        undo_mode: 'best_effort',
+        normalized_row: null,
+        before,
+        after: null,
+        after_hash: afterHash,
+        receipt: null,
+        applied_at: new Date().toISOString(),
+        revert_status: 'pending',
+        revert_reason: null,
+        revert_message: null,
+        revert_ref: null,
+        revert_id: null,
+        reverted_at: null,
+      }) as unknown as ImportRunItemV2;
+
+    const ctxOf = (h: TwoStoreHarness): RevertCtx => ({
+      tx: h.tx,
+      revert_public_id: '00000000-0000-0000-0000-000000000001',
+      now: new Date(),
+    });
+
+    const count = async (h: TwoStoreHarness, sql: Prisma.Sql) =>
+      Number((await h.tx.$queryRaw<{ n: bigint }[]>(sql))[0].n);
+
+    const FIELDS = ['name', 'capacity'];
+
+    /** Renames an existing station and creates another, as the runner would. */
+    async function loadRows(h: TwoStoreHarness, store: HarnessStore) {
+      const loaded = load(h, store);
+      const { adapter, as, applyCtx } = loaded;
+      const existing = (await h.insert('service_stations', {
+        store_id: store.store_id,
+        name: 'Cancha 1',
+        capacity: 1,
+      })) as number;
+      const before = await as(() =>
+        adapter.snapshotBefore([existing], FIELDS, applyCtx),
+      );
+      const results = await as(() =>
+        adapter.applyPage(
+          {} as never,
+          [
+            {
+              row_number: 1,
+              action: 'update',
+              existing_id: existing,
+              data: { name: 'Cancha 1 techada', capacity: 4 },
+            },
+            {
+              row_number: 2,
+              action: 'create',
+              data: { name: 'Cancha 2', capacity: 2 },
+            },
+          ],
+          {} as never,
+        ),
+      );
+      expect(results.map((r) => r.status)).toEqual(['updated', 'created']);
+      const created = results[1].id as number;
+      const hashes = await as(() =>
+        adapter.computeAfterHashes([existing], FIELDS, applyCtx),
+      );
+      const items = [
+        asItem(store, existing, 'updated', before[existing], hashes[existing]),
+        asItem(store, created, 'created', null),
+      ];
+      return { existing, created, items, loaded };
+    }
+
+    it('undo restores the updated station and deactivates the created one', async () => {
+      await withTwoStores(async (h) => {
+        const { existing, created, items, loaded } = await loadRows(h, h.a);
+        const { adapter, as } = loaded;
+        await expect(
+          as(() => adapter.laterActivity(items, ctxOf(h))),
+        ).resolves.toEqual([]);
+        const outcomes = await as(() => adapter.revert(items, [], ctxOf(h)));
+        expect(outcomes.map((o) => o.status)).toEqual(['reverted', 'reverted']);
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM service_stations WHERE id = ${existing} AND name = 'Cancha 1' AND capacity = 1`,
+          ),
+        ).toBe(1);
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM service_stations WHERE id = ${created} AND status = 'inactive'`,
+          ),
+        ).toBe(1);
+      });
+    });
+
+    it('a created station already booked is not deactivated', async () => {
+      await withTwoStores(async (h) => {
+        const { created, items, loaded } = await loadRows(h, h.a);
+        const { adapter, as } = loaded;
+        await h.insert('service_allocations', {
+          store_id: h.a.store_id,
+          station_id: created,
+          start_at: new Date(),
+          end_at: new Date(Date.now() + 3_600_000),
+        });
+        await expect(
+          as(() => adapter.laterActivity([items[1]], ctxOf(h))),
+        ).resolves.toEqual([
+          { item_id: items[1].id, reason: 'used_downstream' },
+        ]);
+        const [outcome] = await as(() =>
+          adapter.revert([items[1]], [], ctxOf(h)),
+        );
+        expect(outcome).toMatchObject({
+          status: 'blocked',
+          reason: 'used_downstream',
+        });
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM service_stations WHERE id = ${created} AND status = 'active'`,
+          ),
+        ).toBe(1);
+      });
+    });
+
+    it('two stores: items of store B are left untouched by the undo of store A', async () => {
+      await withTwoStores(async (h) => {
+        const { existing, created, items } = await loadRows(h, h.b);
+        const a = load(h, h.a);
+        // Faulty engine: B's items stamped as items of store A.
+        const forged = items.map(
+          (item) => ({ ...item, store_id: h.a.store_id }) as ImportRunItemV2,
+        );
+        await expect(
+          a.as(() => a.adapter.laterActivity(forged, ctxOf(h))),
+        ).resolves.toEqual(
+          forged.map((item) => ({ item_id: item.id, reason: 'not_found' })),
+        );
+        const outcomes = await a.as(() =>
+          a.adapter.revert(forged, [], ctxOf(h)),
+        );
+        expect(outcomes.map((o) => o.status)).toEqual([
+          'not_applicable',
+          'not_applicable',
+        ]);
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM service_stations WHERE id = ${existing} AND name = 'Cancha 1 techada'`,
+          ),
+        ).toBe(1);
+        expect(
+          await count(
+            h,
+            Prisma.sql`SELECT count(*) AS n FROM service_stations WHERE id = ${created} AND status = 'active'`,
+          ),
+        ).toBe(1);
+      });
+    });
+  },
+);

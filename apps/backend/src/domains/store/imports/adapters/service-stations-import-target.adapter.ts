@@ -16,11 +16,12 @@ import {
   VALID_PREPAY_MODES,
   VALID_STATION_TYPES,
 } from '../../bulk-import/handlers/services-bulk-import.handler';
-import type {
-  FieldSpec,
-  ImportRowIssue,
-  ImportStagingRow,
-  MovementKind,
+import {
+  IMPORT_TARGET_MOVEMENTS,
+  type FieldSpec,
+  type ImportRowIssue,
+  type ImportStagingRow,
+  type MovementKind,
 } from '../contracts/imports-contract';
 import {
   BulkImportTargetAdapter,
@@ -42,12 +43,9 @@ export const SERVICE_STATIONS_APPLY_ENDPOINT =
 export const SERVICE_STATIONS_REQUIRED_PERMISSION =
   BULK_IMPORT_APPLY_PERMISSIONS[SERVICE_STATIONS_APPLY_ENDPOINT];
 
-/** Movements of the service-stations target (§3.1). */
-export const SERVICE_STATIONS_IMPORT_MOVEMENTS: readonly MovementKind[] = [
-  'create',
-  'update',
-  'upsert',
-];
+/** Movements of the service-stations target (§3.1, `IMPORT_TARGET_MOVEMENTS`). */
+export const SERVICE_STATIONS_IMPORT_MOVEMENTS: readonly MovementKind[] =
+  IMPORT_TARGET_MOVEMENTS.service_stations;
 
 /**
  * Station fields of the services writer (`BULK_ENTITY_PROFILES.services`).

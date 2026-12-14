@@ -1,15 +1,34 @@
+import { Prisma } from '@prisma/client';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import type { ServicesBulkImportHandler } from '../../bulk-import/handlers/services-bulk-import.handler';
+import { ServicesBulkImportHandler } from '../../bulk-import/handlers/services-bulk-import.handler';
 import type {
   BulkImportDryRunContext,
   BulkImportSessionRecord,
+  BulkPreparedRow,
 } from '../../bulk-import/bulk-import.types';
-import type { ImportStagingRow } from '../contracts/imports-contract';
+import type {
+  ApplyCtx,
+  RevertCtx,
+} from '../contracts/import-target-handler.types';
+import type {
+  ImportRunItem as ImportRunItemV2,
+  ImportStagingRow,
+} from '../contracts/imports-contract';
 import type { ImportRunItemF0 as ImportRunItem } from '../contracts/imports-f0-legacy.types';
 import { BulkColumnMapperService } from '../../bulk-import/services/bulk-column-mapper.service';
+import { computeImportAfterHash } from './bulk-import-target.adapter';
 import {
   SERVICES_IMPORT_TARGET_CONFIG,
   ServicesImportTargetAdapter,
+  type ServicesImportApplyRowResult,
 } from './services-import-target.adapter';
 import { ServiceStationsImportTargetAdapter } from './service-stations-import-target.adapter';
 
@@ -26,7 +45,15 @@ import { ServiceStationsImportTargetAdapter } from './service-stations-import-ta
  * → en Revisar, «Modo de salida: semanal» se marca inválido; al deshacer, un
  * plan ya reservado se lee «Ya se usó en reservas; no se archiva.».
  *
- * El writer (ServicesBulkImportHandler) y Prisma son falsos.
+ * u3-07 · S12 · D2: deshacer también retira la salida que creó la fila (plan
+ * creado o actualizado con «Fecha de salida»), salvo que ya tenga reservas o
+ * cupos vendidos: entonces la fila queda «Ya se usó» y no se toca nada.
+ * Pasos: importar «Tour Cocora» existente con fecha de salida 01/03/2027 →
+ * deshacer → la salida ya no aparece en la agenda del plan y el plan vuelve a
+ * su nombre y precio anteriores.
+ *
+ * Unidad: el writer (ServicesBulkImportHandler) y Prisma son falsos.
+ * Postgres: harness de dos tiendas (u3-01), siempre con rollback.
  */
 
 type Delegate = {
@@ -61,6 +88,13 @@ function setup() {
     booking_series: delegate(),
     service_allocations: delegate(),
     service_sessions: delegate(),
+    invoice_items: delegate(),
+    quotation_items: delegate(),
+    cart_items: delegate(),
+    service_plan_departures: {
+      findMany: jest.fn().mockResolvedValue([]),
+      deleteMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     import_staging_rows: delegate(),
     $transaction: jest.fn(),
     withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
@@ -94,6 +128,7 @@ const row = (id: number, data: Record<string, unknown>): ImportStagingRow => ({
 });
 
 const item = (extra: Partial<ImportRunItem>): ImportRunItem => ({
+  id: 1,
   run_id: 1,
   store_id: 1,
   entity: 'services',
@@ -122,7 +157,7 @@ describe('ServicesImportTargetAdapter (service plans)', () => {
     expect(plans.key).toBe('services');
     expect(plans.requiredPermission).toBe('store:products:create');
     expect(plans.defaultApplyEndpoint).toBe('store/bulk-import/services/apply');
-    expect(plans.movements).toEqual(['create', 'update', 'upsert']);
+    expect(plans.movements).toEqual(['create', 'update']);
     expect(plans.matchKeys).toEqual([['sku'], ['name']]);
     expect(plans.dependsOn).toEqual([]);
     const keys = plans.fields.map((f) => f.key);
@@ -225,7 +260,7 @@ describe('ServicesImportTargetAdapter (service plans)', () => {
     ]);
     const [result] = await plans.validateRows(
       [row(1, { name: 'tour cocora', base_price: '10' })],
-      { table_id: '1', movement: 'upsert' },
+      { table_id: '1', movement: 'update' },
     );
     expect(result).toMatchObject({ action: 'update', existing_id: 40 });
     const where = prisma.products.findMany.mock.calls[0][0].where;
@@ -266,5 +301,401 @@ describe('ServicesImportTargetAdapter (service plans)', () => {
     expect(
       SERVICES_IMPORT_TARGET_CONFIG.dependents.map((d) => d.model),
     ).not.toContain('service_plan_departures');
+  });
+
+  it('keeps the departure each plan row created in the item’s before', async () => {
+    const { plans, handler } = setup();
+    handler.applyPage.mockResolvedValue([
+      { row: 2, status: 'created', id: 7, collateral: { departure_id: 55 } },
+      { row: 3, status: 'updated', id: 8, collateral: { departure_id: 56 } },
+      { row: 4, status: 'updated', id: 9 },
+      { row: 5, status: 'failed', message: 'x' },
+    ]);
+    const results = await plans.applyPage(session, [], {} as never);
+    expect(results.map((r) => r.before ?? null)).toEqual([
+      { created_departure_id: 55 },
+      { created_departure_id: 56 },
+      null,
+      null,
+    ]);
+  });
+
+  it('undo of an updated plan restores its columns and deletes the departure it created', async () => {
+    const { plans, prisma } = setup();
+    prisma.products.findMany.mockResolvedValue([{ id: 8, name: 'Tour VIP' }]);
+    prisma.service_plan_departures.findMany.mockResolvedValue([
+      { id: 56, seats_sold: 0 },
+    ]);
+    const outcome = await plans.revert(
+      item({
+        entity_id: 8,
+        action: 'updated',
+        before: { name: 'Tour', created_departure_id: 56 },
+        after_hash: computeImportAfterHash({ name: 'Tour VIP' }, ['name']),
+      }),
+    );
+    expect(outcome).toEqual({ status: 'reverted' });
+    // The departure key is no column: only `name` is restored.
+    expect(prisma.products.updateMany).toHaveBeenCalledWith({
+      where: { id: 8 },
+      data: { name: 'Tour' },
+    });
+    expect(prisma.service_plan_departures.deleteMany).toHaveBeenCalledWith({
+      where: { id: 56, store_id: 1, product_id: 8, seats_sold: 0 },
+    });
+  });
+
+  it('a departure already booked blocks the whole item and nothing is touched', async () => {
+    const { plans, prisma } = setup();
+    prisma.products.findMany.mockResolvedValue([{ id: 8, name: 'Tour VIP' }]);
+    prisma.service_plan_departures.findMany.mockResolvedValue([
+      { id: 56, seats_sold: 0 },
+    ]);
+    prisma.bookings.findMany.mockResolvedValue([{ id: 900 }]);
+    await expect(
+      plans.revert(
+        item({
+          entity_id: 8,
+          action: 'updated',
+          before: { name: 'Tour', created_departure_id: 56 },
+          after_hash: computeImportAfterHash({ name: 'Tour VIP' }, ['name']),
+        }),
+      ),
+    ).resolves.toMatchObject({ status: 'blocked', reason: 'used_downstream' });
+    expect(prisma.products.updateMany).not.toHaveBeenCalled();
+    expect(prisma.service_plan_departures.deleteMany).not.toHaveBeenCalled();
+
+    // Sold seats without a booking row block too.
+    prisma.bookings.findMany.mockResolvedValue([]);
+    prisma.service_plan_departures.findMany.mockResolvedValue([
+      { id: 56, seats_sold: 2 },
+    ]);
+    await expect(
+      plans.revert(
+        item({
+          action: 'created',
+          before: { created_departure_id: 56 },
+        }),
+      ),
+    ).resolves.toMatchObject({ status: 'blocked', reason: 'used_downstream' });
+    expect(prisma.products.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('keeps the departure when the plan itself is not undone (changed after the import)', async () => {
+    const { plans, prisma } = setup();
+    prisma.products.findMany.mockResolvedValue([{ id: 8, name: 'Editado' }]);
+    prisma.service_plan_departures.findMany.mockResolvedValue([
+      { id: 56, seats_sold: 0 },
+    ]);
+    await expect(
+      plans.revert(
+        item({
+          entity_id: 8,
+          action: 'updated',
+          before: { name: 'Tour', created_departure_id: 56 },
+          after_hash: computeImportAfterHash({ name: 'Tour VIP' }, ['name']),
+        }),
+      ),
+    ).resolves.toMatchObject({
+      status: 'skipped',
+      reason: 'changed_after_import',
+    });
+    expect(prisma.service_plan_departures.deleteMany).not.toHaveBeenCalled();
+  });
+});
+
+// ─── Postgres: contrato con filas en la base (harness de dos tiendas) ────────
+
+describeTwoStores('ServicesImportTargetAdapter · Postgres (two stores)', () => {
+  jest.setTimeout(120_000);
+  afterAll(() => closeTwoStoreHarness());
+
+  const PLAN_PERMS = ['store:products:create', 'store:products:update'];
+
+  /**
+   * The real services writer over the harness: its services write what the
+   * native ones do (`ProductsService.create/update` of a plan,
+   * `ServicePlansService.createDeparture`).
+   */
+  function load(h: TwoStoreHarness, store: HarnessStore) {
+    const tx = h.tx;
+    const writer = new ServicesBulkImportHandler(
+      {} as never,
+      {
+        create: async (dto: { name: string; base_price: number }) => ({
+          id: await h.insert('products', {
+            store_id: store.store_id,
+            name: dto.name,
+            base_price: dto.base_price,
+            product_type: 'service',
+            state: 'active',
+          }),
+        }),
+        update: (id: number, dto: { name: string; base_price: number }) =>
+          tx.products.updateMany({
+            where: { id, store_id: store.store_id },
+            data: { name: dto.name, base_price: dto.base_price },
+          }),
+      } as never,
+      {
+        createDeparture: (
+          productId: number,
+          dto: { departure_date: string; capacity: number },
+        ) =>
+          tx.service_plan_departures.create({
+            data: {
+              store_id: store.store_id,
+              product_id: productId,
+              departure_date: new Date(`${dto.departure_date}T00:00:00.000Z`),
+              capacity: dto.capacity,
+            },
+          }),
+      } as never,
+      {} as never,
+      new BulkColumnMapperService(),
+    );
+    const adapter = new ServicesImportTargetAdapter(
+      writer,
+      {} as unknown as StorePrismaService,
+      new BulkColumnMapperService(),
+    );
+    const applyCtx = {
+      tx,
+      snapshot: { store_id: store.store_id },
+      run_public_id: '00000000-0000-0000-0000-000000000002',
+    } as unknown as ApplyCtx;
+    const as = <T>(fn: () => Promise<T>) =>
+      RequestContextService.runIsolated(
+        {
+          organization_id: store.organization_id,
+          store_id: store.store_id,
+          user_id: store.user_id,
+          is_super_admin: false,
+          is_owner: true,
+          permissions: PLAN_PERMS,
+        } as never,
+        fn,
+      );
+    return { adapter, as, applyCtx };
+  }
+
+  const planRow = (
+    row: number,
+    data: Record<string, unknown>,
+    existingId?: number,
+  ): BulkPreparedRow => ({
+    row_number: row,
+    action: existingId ? 'update' : 'create',
+    ...(existingId ? { existing_id: existingId } : {}),
+    data: {
+      departure: { departure_date: '2027-03-01', capacity: 10 },
+      ...data,
+    },
+  });
+
+  let nextItemId = 1;
+  const asItem = (
+    store: HarnessStore,
+    entityId: number,
+    action: 'created' | 'updated',
+    before: Record<string, unknown> | null,
+    afterHash: string | null = null,
+  ): ImportRunItemV2 =>
+    ({
+      id: nextItemId++,
+      run_id: 1,
+      store_id: store.store_id,
+      table_id: '1',
+      row_ref: `Hoja1!${nextItemId}`,
+      entity: 'services',
+      entity_id: entityId,
+      action,
+      movement: action === 'created' ? 'create' : 'update',
+      group_key: null,
+      undo_mode: 'best_effort',
+      normalized_row: null,
+      before,
+      after: null,
+      after_hash: afterHash,
+      receipt: null,
+      applied_at: new Date().toISOString(),
+      revert_status: 'pending',
+      revert_reason: null,
+      revert_message: null,
+      revert_ref: null,
+      revert_id: null,
+      reverted_at: null,
+    }) as unknown as ImportRunItemV2;
+
+  const ctxOf = (h: TwoStoreHarness): RevertCtx => ({
+    tx: h.tx,
+    revert_public_id: '00000000-0000-0000-0000-000000000001',
+    now: new Date(),
+  });
+
+  const count = async (h: TwoStoreHarness, sql: Prisma.Sql) =>
+    Number((await h.tx.$queryRaw<{ n: bigint }[]>(sql))[0].n);
+
+  const FIELDS = ['name', 'base_price'];
+
+  /** Updates an existing plan with a departure, as the runner would. */
+  async function loadUpdate(
+    h: TwoStoreHarness,
+    store: HarnessStore,
+  ): Promise<{
+    planId: number;
+    item: ImportRunItemV2;
+    result: ServicesImportApplyRowResult;
+    loaded: ReturnType<typeof load>;
+  }> {
+    const loaded = load(h, store);
+    const planId = (await h.insert('products', {
+      store_id: store.store_id,
+      name: 'Tour Cocora',
+      base_price: 100000,
+      product_type: 'service',
+      state: 'active',
+    })) as number;
+    const { adapter, as, applyCtx } = loaded;
+    const before = await as(() =>
+      adapter.snapshotBefore([planId], FIELDS, applyCtx),
+    );
+    const [result] = await as(() =>
+      adapter.applyPage(
+        { handler_meta: {} } as never,
+        [planRow(1, { name: 'Tour Cocora VIP', base_price: 150000 }, planId)],
+        {} as never,
+      ),
+    );
+    const hashes = await as(() =>
+      adapter.computeAfterHashes([planId], FIELDS, applyCtx),
+    );
+    const item = asItem(
+      store,
+      planId,
+      'updated',
+      { ...before[planId], ...result.before },
+      hashes[planId],
+    );
+    return { planId, item, result, loaded };
+  }
+
+  it('undo of a created and an updated plan withdraws the departures they created and restores the plan', async () => {
+    await withTwoStores(async (h) => {
+      const { planId, item, result, loaded } = await loadUpdate(h, h.a);
+      const { adapter, as } = loaded;
+      expect(result.status).toBe('updated');
+      const updatedDeparture = result.before!.created_departure_id;
+
+      const [created] = await as(() =>
+        adapter.applyPage(
+          { handler_meta: {} } as never,
+          [planRow(2, { name: 'Tour Salento', base_price: 90000 })],
+          {} as never,
+        ),
+      );
+      expect(created.status).toBe('created');
+      const createdDeparture = created.before!.created_departure_id;
+      const createdItem = asItem(h.a, created.id!, 'created', created.before!);
+
+      await expect(
+        as(() => adapter.laterActivity([item, createdItem], ctxOf(h))),
+      ).resolves.toEqual([]);
+      const outcomes = await as(() =>
+        adapter.revert([createdItem, item], [], ctxOf(h)),
+      );
+      expect(outcomes.map((o) => o.status)).toEqual(['reverted', 'reverted']);
+
+      expect(
+        await count(
+          h,
+          Prisma.sql`SELECT count(*) AS n FROM service_plan_departures WHERE id IN (${updatedDeparture}, ${createdDeparture})`,
+        ),
+      ).toBe(0);
+      expect(
+        await count(
+          h,
+          Prisma.sql`SELECT count(*) AS n FROM products WHERE id = ${planId} AND name = 'Tour Cocora' AND base_price = 100000`,
+        ),
+      ).toBe(1);
+      expect(
+        await count(
+          h,
+          Prisma.sql`SELECT count(*) AS n FROM products WHERE id = ${created.id} AND state = 'archived'`,
+        ),
+      ).toBe(1);
+    });
+  });
+
+  it('a booking on the departure the row created blocks the undo and nothing changes', async () => {
+    await withTwoStores(async (h) => {
+      const { planId, item, result, loaded } = await loadUpdate(h, h.a);
+      const { adapter, as } = loaded;
+      const departureId = result.before!.created_departure_id;
+      const bookingId = (await h.insert('bookings', {
+        store_id: h.a.store_id,
+        product_id: planId,
+        departure_id: departureId,
+      })) as number;
+
+      await expect(
+        as(() => adapter.laterActivity([item], ctxOf(h))),
+      ).resolves.toEqual([
+        {
+          item_id: item.id,
+          reason: 'used_downstream',
+          ref: { ref_table: 'bookings', ref_id: bookingId },
+        },
+      ]);
+      const [outcome] = await as(() => adapter.revert([item], [], ctxOf(h)));
+      expect(outcome).toMatchObject({
+        status: 'blocked',
+        reason: 'used_downstream',
+      });
+      expect(
+        await count(
+          h,
+          Prisma.sql`SELECT count(*) AS n FROM service_plan_departures WHERE id = ${departureId}`,
+        ),
+      ).toBe(1);
+      expect(
+        await count(
+          h,
+          Prisma.sql`SELECT count(*) AS n FROM products WHERE id = ${planId} AND name = 'Tour Cocora VIP'`,
+        ),
+      ).toBe(1);
+    });
+  });
+
+  it('two stores: an item of store B is left untouched by the undo of store A', async () => {
+    await withTwoStores(async (h) => {
+      const { planId, item, result } = await loadUpdate(h, h.b);
+      const departureId = result.before!.created_departure_id;
+      const a = load(h, h.a);
+      // Faulty engine: B's item stamped as an item of store A.
+      const forged = { ...item, store_id: h.a.store_id } as ImportRunItemV2;
+      await expect(
+        a.as(() => a.adapter.laterActivity([forged], ctxOf(h))),
+      ).resolves.toEqual([{ item_id: forged.id, reason: 'not_found' }]);
+      const [outcome] = await a.as(() =>
+        a.adapter.revert([forged], [], ctxOf(h)),
+      );
+      expect(outcome).toMatchObject({
+        status: 'not_applicable',
+        reason: 'not_found',
+      });
+      expect(
+        await count(
+          h,
+          Prisma.sql`SELECT count(*) AS n FROM service_plan_departures WHERE id = ${departureId}`,
+        ),
+      ).toBe(1);
+      expect(
+        await count(
+          h,
+          Prisma.sql`SELECT count(*) AS n FROM products WHERE id = ${planId} AND name = 'Tour Cocora VIP'`,
+        ),
+      ).toBe(1);
+    });
   });
 });

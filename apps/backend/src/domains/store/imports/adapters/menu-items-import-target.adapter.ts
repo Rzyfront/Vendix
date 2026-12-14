@@ -1,5 +1,4 @@
 import { isSaleNature } from '../../products/services/product-usage-nature.util';
-import { RequestContextService } from '../../../../common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type {
   BulkImportApplyOptions,
@@ -36,6 +35,7 @@ import {
   type ImportTargetDependent,
 } from './bulk-import-target.adapter';
 import {
+  contextStoreId,
   EXISTING_MATCH_ISSUE_CODES,
   fieldsFromProfile,
   isEmptyValue,
@@ -229,6 +229,32 @@ export const DISH_PRODUCT_DEPENDENTS: readonly ImportTargetDependent[] = [
     model: 'stock_reservations',
     foreignKey: 'product_id',
     label: 'reservas de stock',
+  },
+  {
+    model: 'inventory_transactions',
+    foreignKey: 'product_id',
+    label: 'transacciones de inventario',
+  },
+  {
+    model: 'inventory_adjustments',
+    foreignKey: 'product_id',
+    label: 'ajustes de inventario',
+  },
+  { model: 'layaway_items', foreignKey: 'product_id', label: 'apartados' },
+  {
+    model: 'dispatch_note_items',
+    foreignKey: 'product_id',
+    label: 'remisiones',
+  },
+  {
+    model: 'return_order_items',
+    foreignKey: 'product_id',
+    label: 'devoluciones',
+  },
+  {
+    model: 'promotion_products',
+    foreignKey: 'product_id',
+    label: 'promociones',
   },
 ];
 
@@ -744,6 +770,15 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       collateral?.product_id === found.product_id
         ? collateral.product_id
         : undefined;
+    if (
+      collateral?.product_id !== undefined &&
+      createdProductId === undefined
+    ) {
+      // Not expected: the writer stamps the dish of the row's own item.
+      this.logger.warn(
+        `undo of menu_items: item ${item.id} carries created product ${collateral.product_id} but its section item holds ${found.product_id}; the product is left untouched`,
+      );
+    }
     if (createdProductId !== undefined) {
       const use = await this.findDishUse(client, createdProductId, storeId);
       if (use) {
@@ -1029,20 +1064,6 @@ function parseBefore(value: unknown): MenuItemImportBefore {
     dish_visibility: visibility(raw.dish_visibility),
     collateral: ids(raw.collateral),
   };
-}
-
-/**
- * Store of the undo, from the request context the worker builds with
- * `runIsolated` (AsyncLocalStorage only, as the base adapter); `null` fails
- * closed.
- */
-function contextStoreId(): number | null {
-  const storeId = RequestContextService.asyncLocalStorage.getStore()?.store_id;
-  return typeof storeId === 'number' &&
-    Number.isSafeInteger(storeId) &&
-    storeId > 0
-    ? storeId
-    : null;
 }
 
 const dishDependentLabel = (model: string): string =>
