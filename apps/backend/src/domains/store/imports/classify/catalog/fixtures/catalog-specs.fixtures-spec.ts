@@ -11,9 +11,9 @@
  *   adapter (it does not exist yet);
  * - `OPENING_BALANCES_SPEC` follows the trial-balance layout of §6.3 until
  *   u3-10 publishes its adapter.
- * Each of those units must replace its placeholder (or let the real catalog
- * provide it) and rerun `source-profile-catalog.spec.ts` («cada campo
- * mapeado existe…»).
+ * A placeholder only fills a key the real catalog lacks; when its unit
+ * registers the real target, rerun `source-profile-catalog.spec.ts` («cada
+ * campo mapeado existe…») and delete the placeholder.
  */
 import { CUSTOMER_IMPORT_FIELDS } from '../../../adapters/party/customers-import-target.adapter';
 import {
@@ -64,9 +64,16 @@ export const OPENING_BALANCES_SPEC: CascadeTargetSpec = {
   impact: () => 'high',
 };
 
-/** The catalog of today plus the targets above (they replace any same key). */
+/**
+ * The catalog of today plus the targets above, ONLY for the keys it still
+ * lacks: once u3-04 / u3-09 / u3-10 register their real target, the real one
+ * wins and «cada campo mapeado existe en su destino» checks the profiles
+ * against it (a key drift fails there instead of hiding behind the marker).
+ */
 export function catalogForSpecs(): StaticCascadeTargetCatalog {
-  const extra = [CUSTOMERS_SPEC, CHART_OF_ACCOUNTS_SPEC, OPENING_BALANCES_SPEC];
-  const base = new RegistryCascadeTargetCatalog().list().filter((s) => !extra.some((e) => e.key === s.key));
-  return new StaticCascadeTargetCatalog([...base, ...extra]);
+  const base = new RegistryCascadeTargetCatalog().list();
+  const missing = [CUSTOMERS_SPEC, CHART_OF_ACCOUNTS_SPEC, OPENING_BALANCES_SPEC].filter(
+    (e) => !base.some((s) => s.key === e.key),
+  );
+  return new StaticCascadeTargetCatalog([...base, ...missing]);
 }

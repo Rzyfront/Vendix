@@ -3,6 +3,7 @@ import { IMPORT_DEFERRED_KINDS } from '../../contracts/imports-contract';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import type { NormalizedTable } from '../../normalize/normalize.types';
 import { ruleLevel } from '../cascade/rule-level';
+import { IMPORT_IGNORE_COLUMN } from '../cascade/target-labels';
 import { ImportSourceProfileRegistry } from '../cascade/source-profiles';
 import { catalogForSpecs } from './fixtures/catalog-specs.fixtures-spec';
 import {
@@ -34,6 +35,7 @@ import {
   IMPORT_SOURCE_PROFILE_DEFINITIONS,
   ImportSourceProfileCatalog,
   registerSourceProfiles,
+  sourceProfileColumnSemantics,
   sourceProfileDefinitionOf,
   sourceProfileHintsFor,
   sourceSystemDetectedText,
@@ -177,13 +179,15 @@ describe('catálogo de perfiles de origen · contrato', () => {
     expect(() => compileSourceProfile(twins)).toThrow(/sheet 1: same required_headers as sheet 0/);
   });
 
-  it('las columnas conocidas sin campo no llegan al registro (BLOQUEO u2-02: hoy siguen a K)', () => {
+  it('las columnas conocidas sin campo llegan al registro como «No importar esta columna»', () => {
     const siigo = IMPORT_SOURCE_PROFILE_DEFINITIONS.find((d) => d.system === 'siigo' && d.version === 'nube-2024')!;
     const products = siigo.sheets.find((x) => x.name === 'Productos')!;
     expect(sourceProfileUnmappedHeaders(products)).toEqual(['Referencia de fábrica', 'Unidad de medida DIAN']);
     const compiled = compileSourceProfile(siigo).sheets[siigo.sheets.indexOf(products)];
-    expect(Object.keys(compiled.columns ?? {})).not.toEqual(expect.arrayContaining(['Referencia de fábrica']));
-    expect(Object.keys(compiled.columns ?? {})).toHaveLength(products.columns.length - 2);
+    expect(Object.keys(compiled.columns ?? {})).toHaveLength(products.columns.length);
+    expect(compiled.columns?.['Referencia de fábrica']).toBe(IMPORT_IGNORE_COLUMN);
+    expect(compiled.columns?.['Unidad de medida DIAN']).toBe(IMPORT_IGNORE_COLUMN);
+    expect(compiled.columns?.['Código del producto']).toBe('sku');
   });
 
   it('cada fixture la reconoce SOLO su perfil (agregar uno no roba la exportación de otro)', () => {
@@ -211,6 +215,18 @@ describe('catálogo de perfiles de origen · contrato', () => {
     expect(sourceProfileDefinitionOf(match)?.sheet.name).toBe('Catálogo de cuentas');
   });
 
+  it('la firma se compara sin orden: una copia con los encabezados requeridos en otro orden resuelve la misma hoja', () => {
+    const copy = new ImportSourceProfileRegistry();
+    const compiled = compileSourceProfile(IMPORT_SOURCE_PROFILE_DEFINITIONS[0]);
+    copy.registerSourceProfile({
+      ...compiled,
+      sheets: compiled.sheets.map((sheet) => ({ ...sheet, required_headers: [...sheet.required_headers].reverse() })),
+    });
+    const table = normalize(SIIGO_NUBE_THIRD_PARTIES);
+    const match = copy.match(table.columns.map((c) => c.header))!;
+    expect(sourceProfileDefinitionOf(match)?.sheet.name).toBe('Terceros');
+  });
+
   it('el registrador Nest llena el registro al arrancar el módulo', () => {
     const r = new ImportSourceProfileRegistry();
     new ImportSourceProfileCatalog(r).onModuleInit();
@@ -236,10 +252,10 @@ describe('perfil Siigo', () => {
       'Código del producto': 'sku',
       'Nombre del producto o servicio': 'name',
       Inventariable: 'track_inventory',
-      // Known, no products field: not mapped by R (BLOQUEO u2-02, they go to K).
-      'Referencia de fábrica': null,
+      // Known, no products field: R settles them as «No importar esta columna».
+      'Referencia de fábrica': IMPORT_IGNORE_COLUMN,
       'Código de barras': 'barcode',
-      'Unidad de medida DIAN': null,
+      'Unidad de medida DIAN': IMPORT_IGNORE_COLUMN,
       'Impuesto cargo': 'tax_category_names',
       'Precio de venta 1': 'base_price',
       'Costo promedio': 'cost_price',
@@ -256,8 +272,8 @@ describe('perfil Siigo', () => {
   it('Siigo Nube · Terceros: NIT con su DV separado y validado, fecha d/m/a', () => {
     const r = expectRecognised(SIIGO_NUBE_THIRD_PARTIES, 'customers');
     expect(r.fields).toMatchObject({ Identificación: 'document_number', 'Nombre tercero': 'full_name', 'Correo electrónico': 'email' });
-    // «Tipo de régimen IVA» and «Fecha de creación» have no customers field: C/K.
-    expect(r.fields['Tipo de régimen IVA']).toBeNull();
+    // «Tipo de régimen IVA» and «Fecha de creación» have no customers field: «No importar».
+    expect(r.fields['Tipo de régimen IVA']).toBe(IMPORT_IGNORE_COLUMN);
     expect(r.cell('Identificación', 0)).toMatchObject({
       value: '900123456',
       document: { kind: 'nit', number: '900123456', dv: '8', provided_dv: '8' },
@@ -278,8 +294,8 @@ describe('perfil Siigo', () => {
     expect(r.fields).toEqual({
       'Código cuenta contable': 'code',
       'Nombre cuenta contable': 'name',
-      // «Clase», «Grupo», «Subcuenta» are not an account type: no field, C/K.
-      Nivel: null,
+      // «Clase», «Grupo», «Subcuenta» are not an account type: no field, «No importar».
+      Nivel: IMPORT_IGNORE_COLUMN,
       Naturaleza: 'nature',
       Transaccional: 'accepts_entries',
       Activa: 'is_active',
@@ -293,7 +309,7 @@ describe('perfil Siigo', () => {
     const r = expectRecognised(SIIGO_PYME_THIRD_PARTIES, 'customers');
     expect(r.fields).toEqual({
       Nit: 'document_number',
-      Sucursal: null,
+      Sucursal: IMPORT_IGNORE_COLUMN,
       'Nombre tercero': 'full_name',
       Dirección: 'address_line_1',
       Ciudad: 'city',
@@ -312,7 +328,7 @@ describe('perfil Siigo', () => {
     expect(pyme.outcome.profile!.version).toBe('pyme-8');
     expect(nube.outcome.profile!.version).toBe('nube-2024');
     expect(pyme.fields).toEqual({
-      Línea: null,
+      Línea: IMPORT_IGNORE_COLUMN,
       Grupo: 'category_names',
       Código: 'sku',
       'Nombre del producto': 'name',
@@ -334,22 +350,22 @@ describe('perfil Alegra', () => {
       DV: 'verification_digit',
       'Nombre o razón social': 'full_name',
       'Tipo de persona': 'person_type',
-      'Responsabilidad tributaria': null,
+      'Responsabilidad tributaria': IMPORT_IGNORE_COLUMN,
       Correo: 'email',
       'Teléfono 1': 'phone',
-      Celular: null,
+      Celular: IMPORT_IGNORE_COLUMN,
       Dirección: 'address_line_1',
       Municipio: 'city',
       Departamento: 'state',
-      'Tipo de contacto': null,
+      'Tipo de contacto': IMPORT_IGNORE_COLUMN,
     });
     expect(r.cell('Número de identificación', 0).document).toMatchObject({ kind: 'nit', number: '901555222', dv: '9' });
     expect(r.cell('Correo', 1).value).toBe('ventas@escuadra.example');
   });
 
-  it('Contactos con «Tipo de contacto»: van a clientes y la columna de tipo sigue a C/K (decisión documentada)', () => {
+  it('Contactos con «Tipo de contacto»: van a clientes y la columna de tipo no se importa (decisión documentada)', () => {
     const r = expectRecognised(ALEGRA_CONTACTS_WITH_TYPE, 'customers');
-    expect(r.fields['Tipo de contacto']).toBeNull();
+    expect(r.fields['Tipo de contacto']).toBe(IMPORT_IGNORE_COLUMN);
     // A mixed column: a CC is not read as a NIT.
     expect(r.cell('Número de identificación', 1).document?.kind).not.toBe('nit');
     expect(r.cell('Número de identificación', 0).document).toMatchObject({ kind: 'nit', number: '901555222' });
@@ -452,12 +468,12 @@ describe('perfil Shopify', () => {
   it('Productos: mapeo y montos con punto decimal; «Variant Grams» (gramos) nunca va al peso en kg', () => {
     const r = expectRecognised(SHOPIFY_PRODUCTS, 'products');
     expect(r.fields).toEqual({
-      Handle: null,
+      Handle: IMPORT_IGNORE_COLUMN,
       Title: 'name',
       Vendor: 'brand_name',
       Type: 'category_names',
       'Variant SKU': 'sku',
-      'Variant Grams': null,
+      'Variant Grams': IMPORT_IGNORE_COLUMN,
       'Variant Price': 'base_price',
       'Cost per item': 'cost_price',
       'Variant Barcode': 'barcode',
@@ -494,10 +510,10 @@ describe('perfil Square', () => {
   it('Productos: variación, SKU y precio', () => {
     const r = expectRecognised(SQUARE_PRODUCTS, 'products');
     expect(r.fields).toEqual({
-      Token: null,
+      Token: IMPORT_IGNORE_COLUMN,
       'Item Name': 'name',
       // «Regular» / «Mediano»: not assumed to be a size axis.
-      'Variation Name': null,
+      'Variation Name': IMPORT_IGNORE_COLUMN,
       SKU: 'sku',
       Category: 'category_names',
       Price: 'base_price',
@@ -534,7 +550,7 @@ describe('perfil Square', () => {
   });
 });
 
-describe('tipo semántico por columna (contrato publicado, sin consumidor aún: BLOQUEO u1-05 / u2-03)', () => {
+describe('tipo semántico por columna al normalizador (column_semantics de u1-05)', () => {
   it('sourceProfileHintsFor: cada columna conocida trae su tipo semántico, orden de fecha y separador decimal', () => {
     const table = normalize(SIIGO_NUBE_THIRD_PARTIES);
     const hints = sourceProfileHintsFor(PROFILES, table.columns.map((c) => c.header));
@@ -551,10 +567,113 @@ describe('tipo semántico por columna (contrato publicado, sin consumidor aún: 
     });
   });
 
-  it('en las fixtures la inferencia propia del normalizador coincide con el tipo declarado (no lo impone el perfil)', () => {
-    // The profile does NOT drive the normalizer yet (no per-column type
-    // input in u1-05): this only checks the declarations agree with what the
-    // normalizer infers on each fixture, so a wrong declaration shows up.
+  it('sourceProfileColumnSemantics: tipos de valor por headerKey; nombres, teléfonos y correos se dejan a la inferencia (D8)', () => {
+    const table = normalize(SIIGO_NUBE_THIRD_PARTIES);
+    const declared = sourceProfileColumnSemantics(PROFILES, table.columns.map((c) => c.header));
+    expect(declared[headerKey('Identificación')]).toEqual({ semantic: 'document' });
+    expect(declared[headerKey('Fecha de creación')]).toEqual({ semantic: 'date', date_order: 'dmy' });
+    expect(declared[headerKey('Nombre tercero')]).toBeUndefined();
+    expect(declared[headerKey('Teléfono')]).toBeUndefined();
+    expect(declared[headerKey('Correo electrónico')]).toBeUndefined();
+    expect(sourceProfileColumnSemantics(PROFILES, normalize(OWN_EXCEL).columns.map((c) => c.header))).toEqual({});
+  });
+
+  it('el perfil corrige la inferencia: una columna de códigos PUC con decimales leída como número sale como código de cuenta', () => {
+    // «Cuenta» with sub-account codes the normalizer would read as plain
+    // integers once the header says nothing: with the profile they stay
+    // account codes (text, zeros kept) and the amounts use the comma.
+    const fixture = WORLD_OFFICE_TRIAL_BALANCE;
+    const plain = normalize(fixture);
+    const declared = sourceProfileColumnSemantics(PROFILES, plain.columns.map((c) => c.header), fixture.sheet_name);
+    const [typed] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: fixture.rows,
+      column_semantics: declared,
+    });
+    for (const [key, hint] of Object.entries(declared)) {
+      const column = typed.columns.find((c) => c.header_key === key)!;
+      expect({ column: column.header, semantic: column.semantic, confidence: column.confidence }).toEqual({
+        column: column.header,
+        semantic: hint.semantic,
+        confidence: 1,
+      });
+    }
+  });
+
+  it('códigos PUC bajo un encabezado genérico: inferidos como número, con el perfil quedan como código de cuenta (texto)', () => {
+    // Same column, two readings: inferred from «Código» and its values, and
+    // declared by a profile as account codes.
+    const rows = [
+      ['Código', 'Descripción'],
+      ['11', 'Disponible'],
+      ['1105', 'Caja'],
+      ['110505', 'Caja general'],
+    ];
+    const [inferred] = normalizer.normalize({ table_key: 's1', locator: 'Hoja1', rows });
+    expect(inferred.columns[0].semantic).not.toBe('account_code');
+    const [typed] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows,
+      column_semantics: { [headerKey('Código')]: { semantic: 'account_code' } },
+    });
+    expect(typed.columns[0]).toMatchObject({ semantic: 'account_code', confidence: 1 });
+    expect(typed.rows.map((r) => r.cells[0].value)).toEqual(['11', '1105', '110505']);
+    // The undeclared column keeps its inference.
+    expect(typed.columns[1].semantic).toBe(inferred.columns[1].semantic);
+  });
+
+  it('un NIT declarado se lee como NIT con su DV aunque la columna no lo diga', () => {
+    const rows = [
+      ['Código tercero', 'Razón social'],
+      ['900123456', 'Comercializadora Andina SAS'],
+      ['800765432', 'Distribuciones del Norte SAS'],
+    ];
+    const [typed] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows,
+      column_semantics: { [headerKey('Código tercero')]: { semantic: 'document', document_kind: 'nit' } },
+    });
+    expect(typed.columns[0]).toMatchObject({ semantic: 'document', document_kind: 'nit', confidence: 1 });
+    expect(typed.rows[0].cells[0].document).toMatchObject({ kind: 'nit', number: '900123456', dv: '8' });
+  });
+
+  it('fechas y separador declarados: sin ambigüedad ni pregunta; lo que SheetJS dibujó en en-US conserva su lectura', () => {
+    const rows = [
+      ['Fecha', 'Valor'],
+      ['03/04/2026', '5.000'],
+      ['05/06/2026', '12.500'],
+    ];
+    const [inferred] = normalizer.normalize({ table_key: 's1', locator: 'Hoja1', rows });
+    expect(inferred.columns[0].date_ambiguous).toBe(true);
+    const column_semantics = {
+      [headerKey('Fecha')]: { semantic: 'date' as const, date_order: 'dmy' as const },
+      [headerKey('Valor')]: { semantic: 'money' as const, decimal_separator: ',' as const },
+    };
+    const [typed] = normalizer.normalize({ table_key: 's1', locator: 'Hoja1', rows, column_semantics });
+    expect(typed.columns[0]).toMatchObject({ semantic: 'date', date_order: 'dmy' });
+    expect(typed.columns[0].date_ambiguous).toBeUndefined();
+    expect(typed.columns[1].decimal_ambiguous).toBeUndefined();
+    expect(typed.rows.map((r) => [r.cells[0].value, r.cells[1].value])).toEqual([
+      ['2026-04-03', 5000],
+      ['2026-06-05', 12500],
+    ]);
+    // A date cell SheetJS rendered («3/15/24») is en-US whatever the profile says.
+    const [rendered] = normalizer.normalize({
+      table_key: 's1',
+      locator: 'Hoja1',
+      rows: [['Fecha'], ['3/15/24'], ['11/28/23']],
+      text_rendering: 'sheetjs',
+      column_semantics: { [headerKey('Fecha')]: { semantic: 'date', date_order: 'dmy' } },
+    });
+    expect(rendered.rows.map((r) => r.cells[0].value)).toEqual(['2024-03-15', '2023-11-28']);
+  });
+
+  it('en las fixtures la inferencia propia del normalizador coincide con el tipo declarado (aviso de declaraciones erradas)', () => {
+    // Without column_semantics: a declaration that disagrees with what the
+    // normalizer infers on its own fixture shows up here.
     const compatible: Record<string, readonly string[]> = {
       document: ['document'],
       account_code: ['account_code', 'sku'],
@@ -627,6 +746,8 @@ describe('sin perfil', () => {
       ['Name', 'SKU', 'Price'],
       // Alegra's required four alone: an own Excel, not «exportación de Alegra».
       ['Nombre', 'Referencia', 'Precio base', 'Impuesto'],
+      // Siigo's two required headers alone: an own Excel too.
+      ['Código del producto', 'Nombre del producto o servicio', 'Precio'],
     ]) {
       expect({ headers, match: PROFILES.match(headers) }).toEqual({ headers, match: null });
     }

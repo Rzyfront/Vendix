@@ -16,6 +16,8 @@ export const SIIGO_NUBE_2024: SourceProfileDefinition = {
       name: 'Productos',
       target: 'products',
       required_headers: ['Código del producto', 'Nombre del producto o servicio'],
+      // Two headers alone could be an own Excel: one more Siigo column too.
+      any_headers: ['Tipo de producto', 'Inventariable', 'Costo promedio'],
       columns: [
         { header: 'Tipo de producto', field: 'product_type', semantic: 'text' },
         { header: 'Categoría de inventarios o servicios', field: 'category_names', semantic: 'category' },

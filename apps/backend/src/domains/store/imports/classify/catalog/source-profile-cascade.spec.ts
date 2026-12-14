@@ -12,6 +12,7 @@ import {
   ALEGRA_THIRD_PARTIES,
   OWN_EXCEL,
   SIIGO_NUBE_PRODUCTS,
+  SIIGO_NUBE_THIRD_PARTIES,
   WORLD_OFFICE_TRIAL_BALANCE,
   type SourceExportFixture,
 } from './fixtures/source-exports.fixtures-spec';
@@ -29,24 +30,11 @@ import { sourceProfileUnmappedHeaders } from './source-profile-definition';
  * AI calls; an own Excel follows the cascade and, with cap 0, ends in
  * «Elige tú» without an error (D20).
  *
- * BLOQUEO u2-02: the columns a profile knows but the target has no field for
- * («Referencia de fábrica», «Celular»…) cannot reach the registry
- * (`SourceProfileSheet` carries only header → field), so in a FULL export
- * they go to K and, with cap 0, stay as «Elige tú» cards. The specs below pin
- * that real behaviour with the complete fixtures; the 0-AI acceptance holds
- * for the export with only the columns Vendix stores.
+ * The specs use the COMPLETE fixtures (every column the system exports): the
+ * columns a profile knows but the target has no field for («Referencia de
+ * fábrica», «Celular»…) are settled by R as «No importar esta columna», so
+ * they cost no K call and open no «Elige tú» card.
  */
-
-/** The fixture with only the columns its profile maps to a field. */
-function mappedOnly(fixture: SourceExportFixture): SourceExportFixture {
-  const unmapped = new Set(unmappedOf(fixture));
-  const header = fixture.rows.findIndex((row) => row.length > 1);
-  const keep = fixture.rows[header].map((h, i) => (unmapped.has(h) ? -1 : i)).filter((i) => i >= 0);
-  return {
-    ...fixture,
-    rows: fixture.rows.map((row, r) => (r < header ? row : keep.map((i) => row[i]))),
-  };
-}
 
 /** Headers the fixture's profile sheet declares without a field. */
 function unmappedOf(fixture: SourceExportFixture): string[] {
@@ -110,11 +98,12 @@ function detected(t: CascadeTableResult): string | null {
 }
 
 describe('perfiles de origen en la cascada · aceptación u2-12', () => {
-  it('Siigo productos y Alegra terceros (columnas con campo): nivel R, 0 llamadas de IA, «Detectado…» y ClassifiedTable mapeada y normalizada', async () => {
+  it('Siigo productos y Alegra terceros (exportación completa): nivel R, 0 llamadas de IA, «Detectado…» y ClassifiedTable mapeada y normalizada', async () => {
     const h = harness();
-    const siigo = input('s1', mappedOnly(SIIGO_NUBE_PRODUCTS));
-    const alegra = input('s2', mappedOnly(ALEGRA_THIRD_PARTIES));
-    const result = await h.service.classify({ ...RUN, tables: [siigo, alegra] });
+    const siigo = input('s1', SIIGO_NUBE_PRODUCTS);
+    const alegra = input('s2', ALEGRA_THIRD_PARTIES);
+    const terceros = input('s3', SIIGO_NUBE_THIRD_PARTIES);
+    const result = await h.service.classify({ ...RUN, tables: [siigo, alegra, terceros] });
 
     // 0 AI calls even with the pool open: nothing was left for K.
     expect(h.http).not.toHaveBeenCalled();
@@ -132,7 +121,10 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
       ['Código del producto', 'sku', 'rule'],
       ['Nombre del producto o servicio', 'name', 'rule'],
       ['Inventariable', 'track_inventory', 'rule'],
+      // Known to the profile, no Vendix field: «No importar», by rule.
+      ['Referencia de fábrica', null, 'rule'],
       ['Código de barras', 'barcode', 'rule'],
+      ['Unidad de medida DIAN', null, 'rule'],
       ['Impuesto cargo', 'tax_category_names', 'rule'],
       ['Precio de venta 1', 'base_price', 'rule'],
       ['Costo promedio', 'cost_price', 'rule'],
@@ -148,7 +140,8 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
     expect(s2).toMatchObject({ status: 'classified', source_system: 'alegra' });
     expect(s2.target).toMatchObject({ key: 'customers', decided_by: 'rule', confidence: 1 });
     expect(detected(s2)).toBe('Detectado: exportación de Alegra · Clientes');
-    expect(s2.column_map.every((c) => c.decided_by === 'rule' && c.field)).toBe(true);
+    expect(s2.column_map.every((c) => c.decided_by === 'rule' && c.confidence === 1)).toBe(true);
+    expect(s2.column_map.filter((c) => !c.field).map((c) => c.column)).toEqual(unmappedOf(ALEGRA_THIRD_PARTIES));
     expect(s2.decisions).toEqual([]);
     // NIT normalized: number without DV, DV derived and matching the file.
     const nit = s2.column_map.find((c) => c.field === 'document_number')!.column_index!;
@@ -157,6 +150,14 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
       expect.objectContaining({ kind: 'nit', number: '830044781', dv: '4' }),
       expect.objectContaining({ kind: 'nit', number: '860512330', dv: '3' }),
     ]);
+
+    // Dates in the system's order (Siigo writes d/m/a) read as ISO dates.
+    const s3 = table(result, 's3');
+    expect(detected(s3)).toBe('Detectado: exportación de Siigo · Clientes');
+    expect(s3.decisions).toEqual([]);
+    const created = s3.column_map.find((c) => c.column === 'Fecha de creación')!;
+    expect(created).toMatchObject({ field: null, decided_by: 'rule' });
+    expect(terceros.table!.rows.map((r) => r.cells[created.column_index!].value)).toEqual(['2024-03-15', '2023-11-28']);
 
     expect(cascadeCanConfirm(result.tables)).toBe(true);
   });
@@ -199,7 +200,7 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
   });
 
   it('una columna que el perfil no conoce (y solo esa) sigue a K; con tope 0 queda en «Elige tú»', async () => {
-    const base = mappedOnly(SIIGO_NUBE_PRODUCTS);
+    const base = SIIGO_NUBE_PRODUCTS;
     const withExtra: SourceExportFixture = {
       ...base,
       rows: base.rows.map((row, i) =>
@@ -214,7 +215,7 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
     const withAi = table(await open.service.classify({ ...RUN, tables: [input('s1', withExtra)] }), 's1');
     expect(open.http).toHaveBeenCalledTimes(1);
     expect(withAi.target).toMatchObject({ key: 'products', decided_by: 'rule' });
-    expect(withAi.column_map.filter((c) => c.decided_by === 'rule')).toHaveLength(11);
+    expect(withAi.column_map.filter((c) => c.decided_by === 'rule')).toHaveLength(13);
     expect(extraOf(withAi).decided_by).not.toBe('rule');
 
     // Cap 0: same table and columns, the unknown one is a «Elige tú» card.
@@ -222,44 +223,39 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
     const capped = table(await paused.service.classify({ ...RUN, tables: [input('s1', withExtra)] }), 's1');
     expect(paused.http).not.toHaveBeenCalled();
     expect(capped.target).toMatchObject({ key: 'products', decided_by: 'rule', confidence: 1 });
-    expect(capped.column_map.filter((c) => c.decided_by === 'rule')).toHaveLength(11);
+    expect(capped.column_map.filter((c) => c.decided_by === 'rule')).toHaveLength(13);
     expect(extraOf(capped)).toMatchObject({ field: null, decided_by: 'user' });
     expect(capped.decisions).toEqual([
       expect.objectContaining({ kind: 'column', column: 'Ubicación en bodega', status: 'open', suggested: null }),
     ]);
   });
 
-  it('exportación completa (BLOQUEO u2-02): R decide destino y columnas con campo; solo las conocidas sin campo van a K', async () => {
+  it('exportación completa: las columnas conocidas sin campo las resuelve R como «No importar» (0 llamadas de K, sin tarjetas)', async () => {
     const unmapped = unmappedOf(SIIGO_NUBE_PRODUCTS);
     expect(unmapped).toEqual(['Referencia de fábrica', 'Unidad de medida DIAN']);
     const open = harness();
-    const t = table(await open.service.classify({ ...RUN, tables: [input('s1', SIIGO_NUBE_PRODUCTS)] }), 's1');
-    // One K call per table, only for the known columns without a field.
-    expect(open.http).toHaveBeenCalledTimes(1);
+    const result = await open.service.classify({ ...RUN, tables: [input('s1', SIIGO_NUBE_PRODUCTS)] });
+    const t = table(result, 's1');
+    expect(open.http).not.toHaveBeenCalled();
+    expect(result.k).toEqual({ calls: 0, tokens: 0, estimated: false });
     expect(t.target).toMatchObject({ key: 'products', decided_by: 'rule', confidence: 1 });
-    expect(detected(t)).toBe('Detectado: exportación de Siigo · Productos');
-    expect(t.column_map.filter((c) => c.decided_by === 'rule')).toHaveLength(11);
-    expect(t.column_map.filter((c) => c.decided_by !== 'rule').map((c) => c.column)).toEqual(unmapped);
+    expect(t.column_map.every((c) => c.decided_by === 'rule' && c.confidence === 1)).toBe(true);
+    expect(t.column_map.filter((c) => !c.field).map((c) => c.column)).toEqual(unmapped);
+    expect(t.decisions).toEqual([]);
+    expect(cascadeCanConfirm(result.tables)).toBe(true);
   });
 
-  it('con tope 0 un perfil reconocido conserva destino y mapeo (D20); las conocidas sin campo quedan en «Elige tú» (BLOQUEO u2-02)', async () => {
-    for (const fixture of [SIIGO_NUBE_PRODUCTS, ALEGRA_THIRD_PARTIES]) {
+  it('con tope 0 un perfil reconocido no pierde nada (D20): mismo destino, mismo mapeo y 0 decisiones que con IA', async () => {
+    for (const fixture of [SIIGO_NUBE_PRODUCTS, ALEGRA_THIRD_PARTIES, SIIGO_NUBE_THIRD_PARTIES]) {
       const open = table(await harness().service.classify({ ...RUN, tables: [input('s1', fixture)] }), 's1');
       const paused = harness({ paused: true });
-      const capped = table(await paused.service.classify({ ...RUN, tables: [input('s1', fixture)] }), 's1');
+      const cappedRun = await paused.service.classify({ ...RUN, tables: [input('s1', fixture)] });
+      const capped = table(cappedRun, 's1');
       expect(paused.http).not.toHaveBeenCalled();
       expect(capped.target).toEqual(open.target);
-      const byRule = (t: CascadeTableResult) => t.column_map.filter((c) => c.decided_by === 'rule');
-      expect(byRule(capped)).toEqual(byRule(open));
-      expect(capped.decisions).toEqual(
-        unmappedOf(fixture).map((column) => expect.objectContaining({ kind: 'column', column, status: 'open', suggested: null })),
-      );
+      expect(capped.column_map).toEqual(open.column_map);
+      expect(capped.decisions).toEqual([]);
+      expect(cascadeCanConfirm(cappedRun.tables)).toBe(true);
     }
-    // The export with only the columns Vendix stores loses nothing at all.
-    const trimmed = mappedOnly(SIIGO_NUBE_PRODUCTS);
-    const open = await harness().service.classify({ ...RUN, tables: [input('s1', trimmed)] });
-    const capped = await harness({ paused: true }).service.classify({ ...RUN, tables: [input('s1', trimmed)] });
-    expect(table(capped, 's1').column_map).toEqual(table(open, 's1').column_map);
-    expect(table(capped, 's1').decisions).toEqual([]);
   });
 });

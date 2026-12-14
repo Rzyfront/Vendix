@@ -11,20 +11,18 @@
  * R turns into `format` ops for the ambiguous columns.
  *
  * The semantic type per column stays here, read with
- * `sourceProfileColumnHints`. It is the contract for the normalizer, NOT yet
- * applied: `TableNormalizer` (u1-05) has no per-column type input and the
- * cascade (u2-02) carries no type op, both outside this unit. Until that
- * channel exists the normalizer infers each column from its header and
- * values (BLOQUEO recorded in the u2-12 report).
+ * `sourceProfileColumnHints`; `sourceProfileColumnSemantics` turns them into
+ * `NormalizeInput.column_semantics`, so the normalizer reads those columns
+ * with the declared type instead of inferring it (value-typed columns only;
+ * names, phones and e-mails keep the inference that marks them personal).
  *
  * Columns the profile knows but the target has no field for («Handle»,
  * «Token», «Nivel», «Unidad de medida DIAN»…) are declared without `field`
- * and listed by `sourceProfileUnmappedHeaders`. `SourceProfileSheet` (u2-02)
- * can only carry header → field, so today the cascade sends them to K (one
- * AI call per table) and, without AI, leaves them as «Elige tú» cards. The
- * fix is a u2-02 contract change (known columns R settles as «no importar»);
- * BLOQUEO recorded in the u2-12 report. Pure data: no AI, no I/O, no
- * business writes.
+ * and listed by `sourceProfileUnmappedHeaders`. They compile to
+ * `IMPORT_IGNORE_COLUMN`: R settles them as «No importar esta columna», so a
+ * recognised export costs 0 AI calls and opens no «Elige tú» card. Columns
+ * the profile does not know go on to C/K.
+ * Pure data: no AI, no I/O, no business writes.
  */
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type {
@@ -40,6 +38,7 @@ import {
   type ImportSemanticType,
 } from '../../normalize/normalize.types';
 import type { SourceProfile, SourceProfileSheet } from '../cascade/source-profiles';
+import { IMPORT_IGNORE_COLUMN } from '../cascade/target-labels';
 
 /** One column of an export the profile knows. */
 export interface SourceProfileColumnDefinition {
@@ -105,6 +104,11 @@ const NUMERIC_SEMANTICS: ReadonlySet<ImportSemanticType> = new Set([
   'quantity',
 ]);
 
+/** Order-free key of a signature (`required_headers` by `headerKey`). */
+export function sourceProfileSignatureKey(headers: readonly string[]): string {
+  return headers.map((h) => headerKey(h)).sort().join('|');
+}
+
 /** Problems of a definition beyond the registry's own checks (fail at boot). */
 export function definitionProblems(definition: SourceProfileDefinition): string[] {
   const problems: string[] = [];
@@ -114,7 +118,7 @@ export function definitionProblems(definition: SourceProfileDefinition): string[
     if (!sheet.name?.trim()) problems.push(`sheet ${i}: name is required`);
     // Two sheets with one signature: the match (and `sourceProfileDefinitionOf`)
     // could not tell them apart.
-    const signature = [...sheet.required_headers].map((h) => headerKey(h)).sort().join('|');
+    const signature = sourceProfileSignatureKey(sheet.required_headers);
     const twin = signatures.get(signature);
     if (twin !== undefined) problems.push(`sheet ${i}: same required_headers as sheet ${twin}`);
     else signatures.set(signature, i);
@@ -169,8 +173,9 @@ export function compileSourceProfile(definition: SourceProfileDefinition): Sourc
         required_headers: [...sheet.required_headers],
         ...(sheet.any_headers ? { any_headers: [...sheet.any_headers] } : {}),
         ...(sheet.sheet_names ? { sheet_names: [...sheet.sheet_names] } : {}),
+        // Known columns without a field are settled by R as «No importar».
         columns: Object.fromEntries(
-          sheet.columns.filter((c) => c.field).map((c) => [c.header, c.field!]),
+          sheet.columns.map((c) => [c.header, c.field ?? IMPORT_IGNORE_COLUMN]),
         ),
         formats: { ...definition.formats },
       }),

@@ -9,6 +9,7 @@
 import { Injectable, OnModuleInit } from '@nestjs/common';
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type { ImportTargetKey } from '../../contracts/imports-contract';
+import type { ImportSemanticType, NormalizeDeclaredColumn } from '../../normalize/normalize.types';
 import {
   ImportSourceProfileRegistry,
   type SourceProfileMatch,
@@ -25,6 +26,7 @@ import { WORLD_OFFICE_2023 } from './profiles/world-office.2023';
 import {
   compileSourceProfile,
   sourceProfileColumnHints,
+  sourceProfileSignatureKey,
   type SourceProfileColumnHint,
   type SourceProfileDefinition,
   type SourceProfileSheetDefinition,
@@ -71,9 +73,8 @@ export function sourceProfileDefinitionOf(
   // sheet with the same signature (a profile compiled again from the file).
   let index = match.profile.sheets.indexOf(match.sheet);
   if (index < 0) {
-    const signature = (headers: readonly string[]) => headers.map((h) => headerKey(h)).join('|');
-    const wanted = signature(match.sheet.required_headers);
-    index = definition.sheets.findIndex((s) => signature(s.required_headers) === wanted);
+    const wanted = sourceProfileSignatureKey(match.sheet.required_headers);
+    index = definition.sheets.findIndex((s) => sourceProfileSignatureKey(s.required_headers) === wanted);
   }
   const sheet = index >= 0 ? definition.sheets[index] : undefined;
   return sheet ? { definition, sheet } : null;
@@ -81,10 +82,8 @@ export function sourceProfileDefinitionOf(
 
 /**
  * Semantic type per column of a recognised table (what the normalizer must
- * read in each column the profile knows). Empty when no built-in profile
- * recognises the headers. Published contract with no production consumer
- * yet: wiring it needs a per-column type input in `TableNormalizer` (u1-05)
- * and the call in the analysis lane (u2-03/u2-04); see the u2-12 BLOQUEO.
+ * read in each column the profile knows), by column index. Empty when no
+ * built-in profile recognises the headers.
  */
 export function sourceProfileHintsFor(
   registry: ImportSourceProfileRegistry,
@@ -94,6 +93,48 @@ export function sourceProfileHintsFor(
   const match = registry.match(headers, sheetName);
   const found = match ? sourceProfileDefinitionOf(match) : null;
   return found ? sourceProfileColumnHints(found.definition, found.sheet, headers) : new Map();
+}
+
+/** Value-typed columns whose declared type the normalizer takes as is. */
+const DECLARED_TO_NORMALIZER: ReadonlySet<ImportSemanticType> = new Set<ImportSemanticType>([
+  'document',
+  'account_code',
+  'sku',
+  'barcode',
+  'date',
+  'money',
+  'number',
+  'integer',
+  'percent',
+  'quantity',
+]);
+
+/**
+ * `NormalizeInput.column_semantics` for a recognised table: the declared type
+ * (NIT with DV, PUC code as text, date order, decimal separator) of each
+ * value-typed column the profile knows, keyed by `headerKey`. The analysis
+ * lane passes it to `TableNormalizer` (u1-05) once the headers of a sheet are
+ * known; then a NIT under «Código tercero» or a PUC code that looks like an
+ * integer is read as the profile says, not as inferred. Names, phones and
+ * e-mails are left to the inference (it marks them personal for masking, D8).
+ * Empty when no built-in profile recognises the headers.
+ */
+export function sourceProfileColumnSemantics(
+  registry: ImportSourceProfileRegistry,
+  headers: readonly string[],
+  sheetName?: string,
+): Record<string, NormalizeDeclaredColumn> {
+  const out: Record<string, NormalizeDeclaredColumn> = {};
+  for (const [index, hint] of sourceProfileHintsFor(registry, headers, sheetName)) {
+    if (!DECLARED_TO_NORMALIZER.has(hint.semantic)) continue;
+    out[headerKey(headers[index])] = {
+      semantic: hint.semantic,
+      ...(hint.document_kind ? { document_kind: hint.document_kind } : {}),
+      ...(hint.date_order ? { date_order: hint.date_order } : {}),
+      ...(hint.decimal_separator ? { decimal_separator: hint.decimal_separator } : {}),
+    };
+  }
+  return out;
 }
 
 /**
