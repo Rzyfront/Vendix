@@ -22,7 +22,8 @@ import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { AiEstimatePort, NoImportAiEstimate } from './ai-estimate.port';
 import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
 import { ImportAnalysisUnreadableError } from './import-analysis-pipeline';
-import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
+import { ImportFastLanePipeline } from './import-fast-lane.pipeline';
+import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 
 /**
  * T0.5 (odd/tasks/importador-universal.md §2.1 ejecutores, §5, §7 Aislamiento).
@@ -366,13 +367,70 @@ describe('ImportAnalyzeProcessor', () => {
         };
       });
 
+    /**
+     * The real fast-lane pipeline (E0–E2) over a scanned PDF of store 7, with
+     * the real `ImportPlanCapabilitiesService` on a fake store pool: whatever
+     * the analysis does with the plan reaches `pool`.
+     */
+    const realScannedPdf = () => {
+      const pool = {
+        getStatus: jest.fn(async () => ({ windows: [{ key: 'month', tokens_cap: 100_000 }] })),
+        check: jest.fn(),
+        consume: jest.fn(),
+      };
+      const pdf = Buffer.from(
+        '%PDF-1.4\n1 0 obj << /Type /XObject /Subtype /Image >> endobj\n%%EOF',
+        'latin1',
+      );
+      const sourceRow = {
+        id: 31,
+        run_id: 1,
+        store_id: 7,
+        s3_key: 'imports/3/7/run/31',
+        file_name: 'escaneo.pdf',
+        mime: 'application/pdf',
+        size_bytes: pdf.length,
+        storage_status: 'stored',
+      };
+      const sourcesPrisma = {
+        import_sources: {
+          findMany: jest.fn(async ({ where }: Row) =>
+            RequestContextService.getContext()?.store_id === sourceRow.store_id &&
+            where.run_id === sourceRow.run_id
+              ? [sourceRow]
+              : [],
+          ),
+          updateMany: jest.fn(async () => ({ count: 1 })),
+        },
+      };
+      const pages = {
+        classifyPdfPages: jest.fn(async () => ({
+          page_count: 3,
+          page_range: { from: 1, to: 3 },
+          pages: [1, 2, 3].map((page_number) => ({
+            page_number,
+            mode: 'image',
+            text: '',
+            text_chars: 0,
+            width_pt: 612,
+            height_pt: 792,
+          })),
+        })),
+      };
+      const pipeline = new ImportFastLanePipeline(
+        sourcesPrisma as any,
+        { downloadFile: jest.fn(async () => pdf) } as any,
+        pages as any,
+        new ImportPlanCapabilitiesService(pool as unknown as AiPoolService),
+      );
+      return { pipeline, pool };
+    };
+
     it('un PDF escaneado deja el run en needs_input/ai_consent «sin estimado», sin encolar el carril IA ni tocar el pool', async () => {
-      const consume = jest.spyOn(AiPoolService.prototype, 'consume');
-      const check = jest.spyOn(AiPoolService.prototype, 'check');
-      const enqueue = jest.spyOn(ImportAiLaneDispatcher.prototype, 'enqueue');
+      const { pipeline, pool } = realScannedPdf();
       const estimate = jest.spyOn(NoImportAiEstimate.prototype, 'estimate');
 
-      const result = await processorWith(scannedPdf()).process(fakeJob(snapshot()) as any, 't');
+      const result = await processorWith(pipeline).process(fakeJob(snapshot()) as any, 't');
 
       expect(result).toEqual({ outcome: 'analyzed' });
       expect(runs[0]).toMatchObject({
@@ -390,9 +448,12 @@ describe('ImportAnalyzeProcessor', () => {
         store_id: 7,
         work: [{ source_id: 31, kind: 'pdf_image_pages', pages: [1, 2, 3] }],
       });
-      expect(enqueue).not.toHaveBeenCalled();
-      expect(consume).not.toHaveBeenCalled();
-      expect(check).not.toHaveBeenCalled();
+      // The pool WAS reached (plan read with `getStatus`), and nothing was
+      // checked or charged. The fast lane cannot enqueue the AI lane at all:
+      // it holds no AI-lane queue nor dispatcher (architecture.spec.ts).
+      expect(pool.getStatus).toHaveBeenCalledWith(7);
+      expect(pool.check).not.toHaveBeenCalled();
+      expect(pool.consume).not.toHaveBeenCalled();
       expect(sse.pushToUser.mock.calls.at(-1)?.[2]).toMatchObject({ status: 'needs_input' });
     });
 
@@ -446,7 +507,23 @@ describe('ImportAnalyzeProcessor', () => {
       expect(runs[0].ai_consent).toBe(previous);
     });
 
-    it('un estimador colgado no retiene el slot: a los 30 s el run pide permiso «sin estimado»', async () => {
+    it('un job de una revisión superada no cierra el run de la revisión nueva ni avisa nada', async () => {
+      const result = await processorWith(
+        new ScriptedPipeline(async (ctx) => {
+          const { stage_progress } = await new ImportAnalysisStubPipeline().analyze(ctx);
+          // «Agregar archivo» (u2-04) moved the run to revision 1 meanwhile.
+          runs[0].revision = 1;
+          return { status: 'ready', stage_progress };
+        }),
+      ).process(fakeJob(snapshot()) as any, 't');
+
+      expect(result).toEqual({ outcome: 'skipped' });
+      expect(runs[0]).toMatchObject({ status: 'analyzing', revision: 1 });
+      expect(progressEvents().map((e: Row) => e.status)).not.toContain('ready');
+      expect(progressEvents().map((e: Row) => e.status)).not.toContain('cancelled');
+    });
+
+    it('un estimador colgado retiene el slot como máximo 30 s: entonces el run pide permiso «sin estimado» y el slot se libera', async () => {
       jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate'] });
       try {
         const estimator = {
@@ -457,7 +534,9 @@ describe('ImportAnalyzeProcessor', () => {
           fakeJob(snapshot()) as any,
           't',
         );
-        await jest.advanceTimersByTimeAsync(IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS);
+        await jest.advanceTimersByTimeAsync(IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS - 1);
+        expect(limits.releaseAnalysisSlot).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
         const result = await pending;
 
         expect(result).toEqual({ outcome: 'analyzed' });

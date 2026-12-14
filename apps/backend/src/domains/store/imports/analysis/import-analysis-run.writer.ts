@@ -15,6 +15,16 @@ import type { ImportAnalysisResult } from './import-analysis-pipeline';
 export type ImportAnalysisLane = 'fast' | 'ai';
 
 /**
+ * The run a job analyzed, at the revision the job carried. Every exit write
+ * is guarded by both: a job of a superseded revision (re-analysis after
+ * «Agregar archivo», u2-04) can never close or fail the newer analysis.
+ */
+export interface ImportAnalysisTarget {
+  id: number;
+  revision: number;
+}
+
+/**
  * Exit writes of the analysis lanes. `ImportRunsService.transition` only
  * moves `status`; leaving `analyzing` also needs `needs_input_reason`,
  * `lane`, the pending AI estimate or `failure_code` in the SAME
@@ -32,7 +42,8 @@ export class ImportAnalysisRunWriter {
 
   /**
    * `analyzing → ready | needs_input(<reason>)`. `true` only if THIS call
-   * moved the run; `false` when it already left `analyzing` (cancelled).
+   * moved the run; `false` when it already left `analyzing` (cancelled) or
+   * moved to another revision.
    *
    * AI estimate (§7.2 E2e, §8.3): with `pending_estimate` the run enters
    * `needs_input/ai_consent` with `ai_consent = { estimate }` — never an
@@ -43,7 +54,7 @@ export class ImportAnalysisRunWriter {
    * `classifier_estimate`) and is never written by the analysis lanes.
    */
   async finish(
-    runId: number,
+    target: ImportAnalysisTarget,
     result: ImportAnalysisResult,
     extra: {
       lane: ImportAnalysisLane;
@@ -71,14 +82,19 @@ export class ImportAnalysisRunWriter {
     };
     if (pending) {
       const withEstimate = await this.prisma.import_runs.updateMany({
-        where: { id: runId, status: 'analyzing', ai_consent: { equals: Prisma.DbNull } },
+        where: {
+          id: target.id,
+          revision: target.revision,
+          status: 'analyzing',
+          ai_consent: { equals: Prisma.DbNull },
+        },
         data: { ...data, ai_consent: pending as unknown as Prisma.InputJsonValue },
       });
       if ((withEstimate?.count ?? 0) > 0) return true;
       // `ai_consent` already holds something: keep it, move the run alone.
     }
     const updated = await this.prisma.import_runs.updateMany({
-      where: { id: runId, status: 'analyzing' },
+      where: { id: target.id, revision: target.revision, status: 'analyzing' },
       data,
     });
     return (updated?.count ?? 0) > 0;
@@ -86,7 +102,7 @@ export class ImportAnalysisRunWriter {
 
   /** `uploaded | analyzing → failed` with its closed `failure_code`. */
   async fail(
-    runId: number,
+    target: ImportAnalysisTarget,
     failureCode: ImportRunFailureCode,
     stageProgress: StageProgress[],
   ): Promise<boolean> {
@@ -98,7 +114,11 @@ export class ImportAnalysisRunWriter {
       );
     }
     const updated = await this.prisma.import_runs.updateMany({
-      where: { id: runId, status: { in: ['uploaded', 'analyzing'] } },
+      where: {
+        id: target.id,
+        revision: target.revision,
+        status: { in: ['uploaded', 'analyzing'] },
+      },
       data: {
         status: 'failed',
         needs_input_reason: null,

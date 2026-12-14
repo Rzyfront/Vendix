@@ -7,10 +7,10 @@ import {
 } from '../contracts/imports-contract';
 import { ImportRunsService } from '../runs/import-runs.service';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
-import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import { NoImportAiEstimate } from './ai-estimate.port';
 import {
   ImportAiLaneReader,
+  PendingImportAiLaneReader,
   type ImportAiLaneReadContext,
   type ImportAiLaneReadResult,
 } from './import-ai-lane-reader';
@@ -121,6 +121,22 @@ class ScriptedReader extends ImportAiLaneReader {
 
 const fakeJob = <T>(data: T) => ({ data, moveToDelayed: jest.fn(async () => undefined) });
 
+/**
+ * The store pool as the real reader (u4-02) will see it: reading a batch
+ * charges it. A reader that runs charges this pool, so «consume no se llama»
+ * is proven by execution, not by a spy on a class nobody instantiated.
+ */
+const fakePool = () => ({
+  consume: jest.fn(async () => ({ ok: true })),
+  check: jest.fn(async () => ({ ok: true })),
+  getStatus: jest.fn(async () => null),
+});
+const chargingReader = (pool: ReturnType<typeof fakePool>) =>
+  new ScriptedReader(async (ctx) => {
+    await pool.consume(ctx.run.store_id);
+    return { outcome: 'read' };
+  });
+
 describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
   let runs: Row[];
   let prisma: ReturnType<typeof fakePrisma>;
@@ -214,17 +230,15 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
   describe('aceptación registrada (§7.2)', () => {
     it('sin ai_consent no llama a la IA, no consume el pool y no devuelve nada al carril rápido', async () => {
       runs[0].ai_consent = null;
-      const consume = jest.spyOn(AiPoolService.prototype, 'consume');
-      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+      const pool = fakePool();
 
-      const result = await aiProcessorWith(new ScriptedReader(reader)).process(
+      const result = await aiProcessorWith(chargingReader(pool)).process(
         fakeJob(aiSnapshot()) as any,
         't',
       );
 
       expect(result).toEqual({ outcome: 'no_consent' });
-      expect(reader).not.toHaveBeenCalled();
-      expect(consume).not.toHaveBeenCalled();
+      expect(pool.consume).not.toHaveBeenCalled();
       expect(slots.acquire).not.toHaveBeenCalled();
       expect(fastQueue.add).not.toHaveBeenCalled();
       expect(runs[0].status).toBe('analyzing');
@@ -232,19 +246,30 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
 
     it('un ai_consent con solo el estimado (sin accepted_by/accepted_at) no es aceptación: no lee ni consume', async () => {
       runs[0].ai_consent = { estimate: consent.estimate };
-      const consume = jest.spyOn(AiPoolService.prototype, 'consume');
-      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+      const pool = fakePool();
 
-      const result = await aiProcessorWith(new ScriptedReader(reader)).process(
+      const result = await aiProcessorWith(chargingReader(pool)).process(
         fakeJob(aiSnapshot()) as any,
         't',
       );
 
       expect(result).toEqual({ outcome: 'no_consent' });
-      expect(reader).not.toHaveBeenCalled();
-      expect(consume).not.toHaveBeenCalled();
+      expect(pool.consume).not.toHaveBeenCalled();
       expect(slots.acquire).not.toHaveBeenCalled();
       expect(fastQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('con aceptación registrada el lector sí corre y cobra el pool (el doble de los casos sin aceptación está conectado)', async () => {
+      const pool = fakePool();
+
+      const result = await aiProcessorWith(chargingReader(pool)).process(
+        fakeJob(aiSnapshot()) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'read' });
+      expect(pool.consume).toHaveBeenCalledTimes(1);
+      expect(pool.consume).toHaveBeenCalledWith(7);
     });
 
     it('con aceptación lee con ella y devuelve el run al carril rápido (phase after_ai) con el mismo snapshot', async () => {
@@ -304,6 +329,32 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
   });
 
   describe('límites y fallos', () => {
+    it('si la persona cancela mientras la IA lee, no se devuelve nada al carril rápido', async () => {
+      const reader = jest.fn(async () => {
+        runs[0].status = 'cancelled';
+        return { outcome: 'read' } as const;
+      });
+
+      const result = await aiProcessorWith(new ScriptedReader(reader)).process(
+        fakeJob(aiSnapshot()) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'cancelled' });
+      expect(fastQueue.add).not.toHaveBeenCalled();
+      expect(runs[0].status).toBe('cancelled');
+      expect(slots.release).toHaveBeenCalledWith(7, aiSnapshot().public_id);
+    });
+
+    it('el lector provisional (hasta u4-02) no da el run por leído: queda failed/analysis_infra sin volver al carril rápido', async () => {
+      await expect(
+        aiProcessorWith(new PendingImportAiLaneReader()).process(fakeJob(aiSnapshot()) as any, 't'),
+      ).rejects.toBeInstanceOf(UnrecoverableError);
+
+      expect(fastQueue.add).not.toHaveBeenCalled();
+      expect(runs[0]).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+    });
+
     it('sin lector libre en la tienda el job se pospone 30 s con moveToDelayed, sin fallar ni leer', async () => {
       slots.acquire.mockResolvedValueOnce(false);
       const reader = jest.fn(async () => ({ outcome: 'read' }) as const);

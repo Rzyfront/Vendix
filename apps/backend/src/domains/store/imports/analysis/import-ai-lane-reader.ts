@@ -34,14 +34,25 @@ export abstract class ImportAiLaneReader {
   abstract read(ctx: ImportAiLaneReadContext): Promise<ImportAiLaneReadResult>;
 }
 
+/** Thrown by the placeholder reader: there is no AI reader bound yet. */
+export class ImportAiLaneReaderUnavailableError extends Error {
+  constructor() {
+    super('IMPORT_AI_LANE_READER_UNAVAILABLE');
+    this.name = 'ImportAiLaneReaderUnavailableError';
+  }
+}
+
 /**
  * Placeholder until u4-02: reads nothing, calls no AI and charges nothing.
  * Unreachable in practice: the AI lane is only enqueued once `ai_consent`
- * exists, and only `POST …/ai-read` (u4-04) registers it.
+ * exists, and only `POST …/ai-read` (u4-04) registers it. If a job ever got
+ * here it fails (the processor leaves the run `failed/analysis_infra`)
+ * instead of answering `read`, which would hand the run back to the fast
+ * lane and end it `ready` without the `image` pages ever being read.
  */
 @Injectable()
 export class PendingImportAiLaneReader extends ImportAiLaneReader {
   async read(): Promise<ImportAiLaneReadResult> {
-    return { outcome: 'read' };
+    throw new ImportAiLaneReaderUnavailableError();
   }
 }

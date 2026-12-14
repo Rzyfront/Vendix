@@ -224,7 +224,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       const needsAiReading =
         result.status === 'needs_input' && result.needs_input_reason === 'ai_consent';
       const finished = await this.writer.finish(
-        run.id,
+        run,
         { ...result, stage_progress: finalProgress },
         {
           // `ai_unavailable` never reads with AI: the run stays in the fast lane.
@@ -233,6 +233,10 @@ export class ImportAnalyzeProcessor extends WorkerHost {
         },
       );
       if (!finished) {
+        // A newer revision took the run over (re-analysis): its own job
+        // reports; this superseded one leaves without a word.
+        const current = await this.runs.findForWorker(run.id);
+        if (current && current.revision !== run.revision) return 'skipped';
         this.publish(run, 'cancelled', lastProgress);
         return 'cancelled';
       }
@@ -293,7 +297,9 @@ export class ImportAnalyzeProcessor extends WorkerHost {
    * `needs_input/ai_consent` (§7.2 E2e). `null` = «sin estimado» (no
    * estimator yet, it failed or it took longer than
    * `IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS`: the card still lets the person
-   * decide and the analysis slot is never held by the estimator). Reads only.
+   * decide). The store's analysis slot stays held while it waits, at most
+   * `IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS` (30 s): a hung estimator never keeps
+   * it longer. Reads only.
    */
   private async estimateIfConsentNeeded(
     run: ImportRunRow,
@@ -342,7 +348,7 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     failureCode: ImportRunFailureCode,
   ): Promise<boolean> {
     const stageProgress = markRunningFailed(progress, message);
-    const failed = await this.writer.fail(run.id, failureCode, stageProgress);
+    const failed = await this.writer.fail(run, failureCode, stageProgress);
     if (failed) this.publish(run, 'failed', stageProgress);
     return failed;
   }

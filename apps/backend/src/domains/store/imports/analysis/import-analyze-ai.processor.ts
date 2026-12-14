@@ -159,7 +159,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         `[ImportAnalyzeAi] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
       );
       const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
-      const failed = await this.writer.fail(run.id, 'analysis_infra', progress);
+      const failed = await this.writer.fail(run, 'analysis_infra', progress);
       if (!failed) return 'cancelled';
       this.publish(run, 'failed', progress);
       throw new UnrecoverableError('IMPORT_AI_LANE_FAILED');
@@ -174,11 +174,17 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         );
     }
 
+    // Cancelled or superseded while reading: nothing goes back to the fast
+    // lane (its pass would only be skipped).
+    const current = await this.runs.findForWorker(run.id);
+    if (!current || current.status !== 'analyzing') return 'cancelled';
+    if (current.revision !== run.revision) return 'skipped';
+
     // Outside the reader's catch: a hiccup handing the tables back never
     // turns a finished (paid) reading into `failed` on the first error.
     if (await this.handBackWithRetry(data)) return 'read';
     const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
-    const failed = await this.writer.fail(run.id, 'analysis_infra', progress);
+    const failed = await this.writer.fail(run, 'analysis_infra', progress);
     if (!failed) return 'cancelled';
     this.publish(run, 'failed', progress);
     throw new UnrecoverableError('IMPORT_AI_LANE_HANDBACK_FAILED');
