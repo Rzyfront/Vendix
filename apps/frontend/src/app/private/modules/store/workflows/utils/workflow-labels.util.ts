@@ -180,8 +180,12 @@ export function eventDescription(
       return `${label}: ${capabilityText(p['capability'])}`;
     case 'ai_tool_called':
       return `${label}: ${capabilityText(p['capability'])}${p['mode'] === 'ask' ? ' (aprobada)' : ''}`;
-    case 'ai_tool_call_failed':
-      return `${label}: ${capabilityText(p['capability'])}${p['error'] ? ' — ' + text(p['error']) : ''}`;
+    case 'ai_tool_call_failed': {
+      // H2 (review r2): a call that never ran may name no capability (a tool
+      // that was not offered): then the tool name the AI asked for.
+      const tool = p['capability'] ? capabilityText(p['capability']) : text(p['tool_name']) || '—';
+      return `${label}: ${tool}${p['error'] ? ' — ' + text(p['error']) : ''}`;
+    }
     case 'ai_tool_call_rejected':
       return `${label}: ${capabilityText(p['capability'])}${p['reason'] ? ' — ' + text(p['reason']) : ''}`;
     case 'migrated':

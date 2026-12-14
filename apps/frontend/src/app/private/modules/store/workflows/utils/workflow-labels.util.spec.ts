@@ -118,6 +118,15 @@ describe('workflow-labels.util — herramientas del paso de IA (QUI-1225)', () =
     expect(eventDescription('ai_tool_call_failed', { capability: 'vendix.expense.create', error: 'Sin permiso' })).toBe(
       'Herramienta de la IA fallida: Crear gasto — Sin permiso',
     );
+    // H2 r2: a call that never ran (tool not offered) names the requested tool.
+    expect(
+      eventDescription('ai_tool_call_failed', {
+        capability: null,
+        tool_name: 'search_products',
+        reason: 'not_offered',
+        error: 'Esa herramienta no está disponible en este paso.',
+      }),
+    ).toBe('Herramienta de la IA fallida: search_products — Esa herramienta no está disponible en este paso.');
     expect(eventDescription('ai_tool_call_rejected', { capability: 'vendix.nope' })).toBe(
       'Permiso de la IA rechazado: vendix.nope',
     );

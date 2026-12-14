@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WorkflowCapability, workflowCapability } from '@common/workflows/contract';
@@ -27,7 +28,14 @@ export type AiToolCallOutcome =
   | { status: 'done'; record_id: number | null; repeated?: boolean }
   | { status: 'pending_approval'; call_key: string }
   | { status: 'rejected'; call_key: string }
-  | { status: 'failed'; error: string };
+  | { status: 'failed'; error: string; refused?: AiToolRefusal };
+
+/**
+ * H2 (review r2): why a requested call never reached the capability. These
+ * attempts are recorded too ("historial de cada llamada"), outside the call
+ * ledger, so the designer can adjust the instructions or the cap.
+ */
+export type AiToolRefusal = 'invalid_args' | 'not_offered' | 'cap_reached';
 
 /** Who decides a pending call (the store owner holds every permission). */
 export interface WorkflowToolApprover {
@@ -126,7 +134,7 @@ export class WorkflowCapabilityToolsService {
     const { instance, stageKey, tool } = input;
     const cap = tool.capability;
     const parsed = capabilityArgsToMap(cap, input.rawArgs);
-    if (!parsed.ok) return { status: 'failed', error: parsed.error };
+    if (!parsed.ok) return { status: 'failed', error: parsed.error, refused: 'invalid_args' };
     const map = parsed.map;
     const callKey = toolCallKey(instance, cap.key, map);
     const ledger = await this.ledger(instance, callKey);
@@ -150,6 +158,44 @@ export class WorkflowCapabilityToolsService {
       return { status: 'pending_approval', call_key: callKey };
     }
     return this.runLedgered(instance, stageKey, cap, map, callKey, ledger, SYSTEM, 'auto');
+  }
+
+  /**
+   * H2 (review r2): records a call the AI asked for that never ran (arguments
+   * that are not valid JSON, a tool that was not offered, or a call over the
+   * cap) as a failed entry of the history. Its key lives outside the call
+   * ledger (`ai_tool_refused:`), so it is never replayed as a prior call nor
+   * listed for approval; round, position and request make it idempotent.
+   */
+  async recordRefused(input: {
+    instance: WorkflowInstanceRow;
+    stageKey: string;
+    round: number;
+    index: number;
+    reason: AiToolRefusal;
+    toolName: string;
+    rawArgs: string;
+    error: string;
+    capability?: string | null;
+  }): Promise<void> {
+    const { instance } = input;
+    const digest = createHash('sha256')
+      .update(`${input.toolName}|${input.rawArgs}`)
+      .digest('hex')
+      .slice(0, 16);
+    await this.append(
+      instance,
+      input.stageKey,
+      SYSTEM,
+      AI_TOOL_EVENT.failed,
+      `ai_tool_refused:${instance.id}:${instance.stage_entry_seq}:${input.round}:${input.index}:${digest}`,
+      {
+        capability: input.capability ?? null,
+        tool_name: input.toolName.slice(0, 120),
+        reason: input.reason,
+        error: input.error.slice(0, MAX_ERROR),
+      },
+    );
   }
 
   /**

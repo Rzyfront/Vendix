@@ -219,8 +219,15 @@ export class WorkflowAiStepService {
       calls = Math.min(prior.length, cap);
     }
     let model: string | null = null;
+    // H1 (review r2): every call the AI asks for counts against the cap (a
+    // tool that was not offered or invalid arguments too), and the rounds with
+    // the provider have their own hard limit: past it the AI must answer, so a
+    // model that keeps asking for something never loops on paid calls.
+    const maxRounds = cap + 2;
+    let round = 0;
     for (;;) {
-      const allowTools = offered.length > 0 && calls < cap;
+      round += 1;
+      const allowTools = offered.length > 0 && calls < cap && round < maxRounds;
       const input: WorkflowAiRunInput = {
         appKey: WORKFLOW_AI_STEP_APP_KEY,
         purpose: 'ai_step',
@@ -251,20 +258,39 @@ export class WorkflowAiStepService {
           : { failure: checked.failure };
       }
       messages.push({ role: 'assistant', content: result.content ?? '', tool_calls: requested });
-      for (const call of requested) {
+      for (const [index, call] of requested.entries()) {
         let outcome: AiToolCallOutcome;
-        const tool = offered.find((o) => o.definition.function.name === call.function?.name);
+        const toolName = call.function?.name ?? '';
+        const rawArgs = call.function?.arguments ?? '';
+        const tool = offered.find((o) => o.definition.function.name === toolName);
         if (calls >= cap) {
-          outcome = { status: 'failed', error: 'Se alcanzó el tope de llamadas a herramientas de este paso.' };
+          outcome = {
+            status: 'failed',
+            error: 'Se alcanzó el tope de llamadas a herramientas de este paso.',
+            refused: 'cap_reached',
+          };
         } else if (!tool || !this.tools) {
-          outcome = { status: 'failed', error: 'Esa herramienta no está disponible en este paso.' };
+          calls += 1;
+          outcome = {
+            status: 'failed',
+            error: 'Esa herramienta no está disponible en este paso.',
+            refused: 'not_offered',
+          };
         } else {
           calls += 1;
-          outcome = await this.tools.call({
+          outcome = await this.tools.call({ instance, stageKey: stage.key, tool, rawArgs });
+        }
+        if (outcome.status === 'failed' && outcome.refused && this.tools) {
+          await this.tools.recordRefused({
             instance,
             stageKey: stage.key,
-            tool,
-            rawArgs: call.function?.arguments ?? '',
+            round,
+            index,
+            reason: outcome.refused,
+            toolName,
+            rawArgs,
+            error: outcome.error,
+            capability: tool?.capability.key ?? null,
           });
         }
         messages.push({ role: 'tool', tool_call_id: call.id, content: toolResultForAi(outcome) });

@@ -184,6 +184,53 @@ describe('Paso de IA con herramientas del catálogo (QUI-1225)', () => {
     expect(JSON.parse(gatewayInput(1).messages.at(-1).content)).toMatchObject({ status: 'error' });
   });
 
+  it('H1 r2 · a model that keeps asking for a tool that was not offered stops at the cap', async () => {
+    const id = await toAiStage(
+      flow(aiStage({ tools: [{ capability: EXPENSE.key, mode: 'auto' }], max_tool_calls: 3 })),
+    );
+    // It insists forever: without a limit the step would loop on paid calls.
+    kit.aiGateway.run.mockImplementation(async (input: any) =>
+      input.toolChoice === 'none' ? finalAnswer : toolRequest(['cx', 'search_products', { q: 'camisa' }]),
+    );
+    await kit.aiStep.execute(aiRow());
+
+    expect(kit.aiGateway.run).toHaveBeenCalledTimes(4);
+    expect(gatewayInput(3).toolChoice).toBe('none');
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+    expect(instance(id).data).toMatchObject({ respuesta: 'Listo, registré el gasto.' });
+    expect(events(id).find((e) => e.type === 'ai_step_completed')?.payload).toMatchObject({ tool_calls: 3 });
+  });
+
+  it('H2 r2 · calls that never ran are in the history with their reason', async () => {
+    const id = await toAiStage(
+      flow(aiStage({ tools: [{ capability: EXPENSE.key, mode: 'auto' }], max_tool_calls: 2 })),
+    );
+    kit.aiGateway.run
+      .mockResolvedValueOnce({
+        ...toolRequest(['c0', 'search_products', { q: 'camisa' }]),
+        toolCalls: [
+          { id: 'c0', type: 'function' as const, function: { name: 'search_products', arguments: '{}' } },
+          { id: 'c1', type: 'function' as const, function: { name: 'expense__create', arguments: '{no es json' } },
+          { id: 'c2', type: 'function' as const, function: { name: 'expense__create', arguments: '{}' } },
+        ],
+      })
+      .mockResolvedValueOnce(finalAnswer);
+    await kit.aiStep.execute(aiRow());
+
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+    const refused = events(id).filter((e) => e.type === 'ai_tool_call_failed');
+    expect(refused.map((e) => e.payload)).toEqual([
+      expect.objectContaining({ reason: 'not_offered', tool_name: 'search_products', capability: null }),
+      expect.objectContaining({ reason: 'invalid_args', tool_name: 'expense__create', capability: EXPENSE.key }),
+      expect.objectContaining({ reason: 'cap_reached', tool_name: 'expense__create', capability: EXPENSE.key }),
+    ]);
+    // Outside the call ledger (`ai_tool:<instance>:`): never replayed as a
+    // prior call nor listed for approval.
+    for (const e of refused) expect(e.idempotency_key).toMatch(new RegExp(`^s:ai_tool_refused:${id}:`));
+    expect(refused.every((e) => !('call_key' in (e.payload as object)))).toBe(true);
+    expect(await kit.capabilityTools.listPending(id)).toEqual([]);
+  });
+
   it('stops at the configured cap and forces the final answer', async () => {
     const id = await toAiStage(
       flow(aiStage({ tools: [{ capability: EXPENSE.key, mode: 'auto' }], max_tool_calls: 1 })),
