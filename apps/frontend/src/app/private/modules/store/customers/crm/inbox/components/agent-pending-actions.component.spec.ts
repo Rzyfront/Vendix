@@ -222,4 +222,73 @@ describe('AgentPendingActionsComponent', () => {
     expect(input.className).toContain('text-base');
     expect(input.className).toContain('sm:text-xs');
   });
+  it('r4 H6 · an answer for chat A that arrives after switching to B only shows the toast', async () => {
+    await render([action()]);
+    const answer = new Subject<unknown>();
+    inbox.confirmPendingAction.and.returnValue(answer);
+    q('approve')!.click();
+    await settle();
+    expect((q('approve') as HTMLButtonElement).disabled).toBeTrue();
+
+    inbox.pendingActions.and.returnValue(of([action({ instance_id: 9 })]));
+    fixture.componentRef.setInput('conversationId', 4);
+    await settle();
+    // B is usable right away: A's request in flight does not lock its buttons.
+    expect((q('approve') as HTMLButtonElement).disabled).toBeFalse();
+    q('reject')!.click();
+    await settle();
+    expect(q('reject-confirm')).not.toBeNull();
+    const loads = inbox.pendingActions.calls.count();
+
+    answer.next({});
+    answer.complete();
+    await settle();
+    expect(toast.success).toHaveBeenCalledTimes(1);
+    // B keeps its reject draft and is not reloaded nor refreshed by the parent.
+    expect(q('reject-confirm')).not.toBeNull();
+    expect(inbox.pendingActions.calls.count()).toBe(loads);
+    expect(decided).toBe(0);
+  });
+
+  it('r4 H6 · tells the parent before reloading, so a reload that empties the card cannot swallow it', async () => {
+    await render([action()]);
+    const reload = new Subject<CrmAgentPendingAction[]>();
+    inbox.pendingActions.and.returnValue(reload);
+    q('approve')!.click();
+    await settle();
+    expect(decided).toBe(1);
+    reload.next([]);
+    reload.complete();
+    await settle();
+    expect(q('pending-card')).toBeNull();
+  });
+
+  it('r4 H11 · a failing endpoint shows one error toast per chat, not one per SSE count change', async () => {
+    await render([action()]);
+    inbox.pendingActions.and.returnValue(throwError(() => new Error('boom')));
+    fixture.componentRef.setInput('count', 2);
+    await settle();
+    fixture.componentRef.setInput('count', 3);
+    await settle();
+    fixture.componentRef.setInput('count', 4);
+    await settle();
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    fixture.componentRef.setInput('conversationId', 5);
+    await settle();
+    expect(toast.error).toHaveBeenCalledTimes(2);
+  });
+
+  it('r4 H11 · buttons and reason field keep a 40 px touch target on phones', async () => {
+    await render([action()]);
+    expect(q('approve')!.className).toContain('h-10');
+    expect(q('approve')!.className).toContain('sm:h-8');
+    expect(q('reject')!.className).toContain('h-10');
+    q('reject')!.click();
+    await settle();
+    expect(q('reject-confirm')!.className).toContain('h-10');
+    expect(q('reject-cancel')!.className).toContain('h-10');
+    const input = host.querySelector('input') as HTMLInputElement;
+    expect(input.className).toContain('h-10');
+    expect(input.className).toContain('rounded-xl');
+  });
 });

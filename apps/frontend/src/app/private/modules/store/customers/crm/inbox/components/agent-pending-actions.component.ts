@@ -61,7 +61,7 @@ const MAX_REASON_LENGTH = 300;
                 <div class="mt-2 flex flex-wrap items-center gap-2">
                   <input
                     type="text"
-                    class="h-9 min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-surface px-2 text-base text-[var(--color-text-primary)] sm:h-8 sm:text-xs"
+                    class="h-10 min-w-0 flex-1 rounded-xl border border-[var(--color-border)] bg-surface px-3 text-base text-[var(--color-text-primary)] sm:h-8 sm:text-xs"
                     placeholder="Motivo (opcional)"
                     aria-label="Motivo del rechazo"
                     [attr.maxlength]="maxReason"
@@ -70,7 +70,7 @@ const MAX_REASON_LENGTH = 300;
                   />
                   <button
                     type="button"
-                    class="inline-flex h-8 items-center rounded-full border border-error/25 bg-error/10 px-3 text-xs font-semibold text-error disabled:opacity-50"
+                    class="inline-flex h-10 items-center rounded-full border border-error/25 bg-error/10 px-3 text-xs font-semibold text-error disabled:opacity-50 sm:h-8"
                     data-testid="reject-confirm"
                     [disabled]="busy() !== null"
                     (click)="reject(action)"
@@ -79,7 +79,8 @@ const MAX_REASON_LENGTH = 300;
                   </button>
                   <button
                     type="button"
-                    class="inline-flex h-8 items-center rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)]"
+                    class="inline-flex h-10 items-center rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] sm:h-8"
+                    data-testid="reject-cancel"
                     (click)="cancelReject()"
                   >
                     Cancelar
@@ -89,7 +90,7 @@ const MAX_REASON_LENGTH = 300;
                 <div class="mt-2 flex items-center gap-2">
                   <button
                     type="button"
-                    class="inline-flex h-8 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
+                    class="inline-flex h-10 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50 sm:h-8"
                     data-testid="approve"
                     [disabled]="!canDecide(action) || busy() !== null"
                     (click)="approve(action)"
@@ -99,7 +100,7 @@ const MAX_REASON_LENGTH = 300;
                   </button>
                   <button
                     type="button"
-                    class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                    class="inline-flex h-10 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50 sm:h-8"
                     data-testid="reject"
                     [disabled]="!canDecide(action) || busy() !== null"
                     (click)="startReject(action)"
@@ -139,6 +140,10 @@ export class AgentPendingActionsComponent {
   protected readonly reason = signal('');
   private seq = 0;
   private loadedId: number | null = null;
+  /** Identity of the decision in flight; a chat change drops it (r4 H6). */
+  private decision: object | null = null;
+  /** Chat whose last load failed: later failures stay quiet (r4 H11). */
+  private failedId: number | null = null;
 
   /** Announced by the live region (empty when nothing is pending). */
   protected readonly liveMessage = computed(() => {
@@ -158,6 +163,9 @@ export class AgentPendingActionsComponent {
           this.seq++;
           this.actions.set([]);
           this.cancelReject();
+          // r4 H6: a decision still in flight for the previous chat does not lock this one.
+          this.decision = null;
+          this.busy.set(null);
         }
         if (count <= 0) {
           this.seq++;
@@ -210,9 +218,15 @@ export class AgentPendingActionsComponent {
     const seq = ++this.seq;
     try {
       const list = await firstValueFrom(this.inbox.pendingActions(id));
-      if (seq === this.seq) this.actions.set(list);
+      if (seq !== this.seq) return;
+      this.actions.set(list);
+      this.failedId = null;
     } catch (error) {
-      if (seq === this.seq) this.toast.error(parseApiError(error).userMessage);
+      if (seq !== this.seq) return;
+      // r4 H11: every SSE count change reloads; a broken endpoint warns once per chat.
+      if (this.failedId === id) return;
+      this.failedId = id;
+      this.toast.error(parseApiError(error).userMessage);
     }
   }
 
@@ -255,17 +269,26 @@ export class AgentPendingActionsComponent {
   ): Promise<void> {
     // H12 (review r1): a second click before the buttons re-render is ignored.
     if (this.busy() !== null) return;
+    const decision = {};
+    const id = this.conversationId();
+    this.decision = decision;
     this.busy.set(this.keyOf(action));
     try {
       await request();
       this.toast.success(success);
+      // r4 H6: the advisor moved to another chat meanwhile; leave that chat alone.
+      if (this.decision !== decision || this.conversationId() !== id) return;
       this.cancelReject();
-      await this.load(this.conversationId());
+      // Before reloading: an empty reload can remove this card with the chat.
       this.decided.emit();
+      await this.load(id);
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
     } finally {
-      this.busy.set(null);
+      if (this.decision === decision) {
+        this.decision = null;
+        this.busy.set(null);
+      }
     }
   }
 }
