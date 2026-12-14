@@ -26,6 +26,7 @@ import {
   importDocumentRowRef,
   isImportDeferredKind,
   isImportUnsupportedKind,
+  isSplitAiBatch,
   type FieldSpec,
   type ImportAiBatch,
   type ImportAiBatchMode,
@@ -236,9 +237,13 @@ const FREE_TEXT_FORMAT_CLASSES: ReadonlySet<string> = new Set(['text', 'json']);
 
 /** Platform alert types (§7.2, §13.5). */
 export const IMPORT_AI_PROVIDER_DOWN_ALERT = 'import_ai_provider_down';
+/**
+ * Configuration error AND the ODD's default row «Cualquier otra excepción →
+ * fuente failed + import_ai_config_error» (§7.2). An unknown exception keeps
+ * that alert type, told apart by `details.cause = 'unexpected'`, severity
+ * `warning` and only the error's class name.
+ */
 export const IMPORT_AI_CONFIG_ERROR_ALERT = 'import_ai_config_error';
-/** Any other exception of a batch: the source fails, without a config alert. */
-export const IMPORT_AI_UNEXPECTED_ERROR_ALERT = 'import_ai_unexpected_error';
 
 /**
  * Provider refusal because no endpoint of the model honors
@@ -597,7 +602,7 @@ const json = (v: unknown) => v as Prisma.InputJsonValue;
 type StagedFrom = { table_key: string; after: number }[];
 /** A staged AI table of one page and its column names (`[]` while none). */
 type PageTable = { id: bigint; table_key: string; headers: string[] };
-type BatchEntry = ImportAiBatch & { staged_from?: StagedFrom; truncated?: boolean; split?: boolean };
+type BatchEntry = ImportAiBatch;
 
 /** Header name for matching across parts: case, accents and spaces ignored. */
 export const normalizeHeader = (h: string): string =>
@@ -781,6 +786,9 @@ class ReadJob {
       if (item.source.failedSource) continue;
       await this.checkpoint();
       if (this.breakerTripped) {
+        // A page with only SOME parts saved by an earlier job (text chunk,
+        // strip half) is not read yet: it goes `failed_ai` as a whole, and
+        // `retry_pages` asks only its missing parts (dedup of saved parts).
         this.markProviderDown(item);
         continue;
       }
@@ -795,6 +803,24 @@ class ReadJob {
     // Recount after the read (§12.1): over the cap the run opens `row_limit`.
     const moved = await this.d.staging.closeAiRead(this.runRow as unknown as StagingRunRecord);
     return moved ? { outcome: 'paused' } : { outcome: 'read' };
+  }
+
+  /** Waits `ms` (rate-limit retry); an abort cuts the wait, then {@link checkpoint}. */
+  private async waitOrStop(ms: number): Promise<void> {
+    const signal = this.ctx.signal;
+    if (!signal.aborted) {
+      let onAbort: (() => void) | undefined;
+      const aborted = new Promise<void>((resolve) => {
+        onAbort = resolve;
+        signal.addEventListener('abort', onAbort, { once: true });
+      });
+      try {
+        await Promise.race([this.d.sleep(ms), aborted]);
+      } finally {
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+      }
+    }
+    await this.checkpoint();
   }
 
   private async checkpoint(): Promise<void> {
@@ -831,8 +857,15 @@ class ReadJob {
     }
     // (2) Spend cap, with the estimate of THIS batch.
     const usage = await this.readUsage();
-    const cap = this.consent.accepted_estimate?.tokens_with_margin ?? this.consent.estimate?.tokens_with_margin ?? 0;
-    if (cap > 0 && (usage.since_consent ?? 0) + item.estimate > cap) {
+    // Fails closed: an acceptance without a positive ceiling (missing, 0,
+    // not a number) never reads without limit; it asks for a new one.
+    const cap = this.consent.accepted_estimate?.tokens_with_margin ?? this.consent.estimate?.tokens_with_margin;
+    if (
+      typeof cap !== 'number' ||
+      !Number.isFinite(cap) ||
+      cap <= 0 ||
+      (usage.since_consent ?? 0) + item.estimate > cap
+    ) {
       await this.stopForNewConsent();
     }
     // (3) Pool of the store.
@@ -886,7 +919,7 @@ class ReadJob {
       .reverse()
       .find((b) => b.dedup_id.startsWith(prefix) && b.pages.join(',') === pages);
     if (last?.status === 'saved') return 'saved';
-    if (last?.status === 'excluded' && (last as ImportAiBatch & { split?: boolean }).split === true) {
+    if (last?.status === 'excluded' && isSplitAiBatch(last)) {
       return 'split';
     }
     return null;
@@ -969,7 +1002,9 @@ class ReadJob {
           if (!retriedRateLimit) {
             source.batches.splice(source.batches.indexOf(entry), 1);
             await this.persist(source);
-            await this.d.sleep(IMPORT_AI_RATE_LIMIT_RETRY_MS);
+            // The wait honors a cancel or the job deadline: nothing more is
+            // asked (nor charged) for a run that stopped meanwhile.
+            await this.waitOrStop(IMPORT_AI_RATE_LIMIT_RETRY_MS);
             return this.callAndSave(item, pages, true);
           }
           await this.failBatch(entry, item, 'rate_limited');
@@ -997,7 +1032,7 @@ class ReadJob {
               status: 'excluded',
               reason: 'skipped',
               split: true,
-            } as ImportAiBatch);
+            });
             await this.persist(source);
             return split;
           }
@@ -2022,9 +2057,10 @@ class ReadJob {
     if (alert === true) {
       this.alertOnce(IMPORT_AI_CONFIG_ERROR_ALERT, 'Error de configuración de la IA del importador');
     } else if (typeof alert === 'string') {
-      this.alertOnce(IMPORT_AI_UNEXPECTED_ERROR_ALERT, 'Error inesperado en la lectura con IA del importador', {
+      this.alertOnce(IMPORT_AI_CONFIG_ERROR_ALERT, 'Error inesperado en la lectura con IA del importador', {
         severity: 'warning',
         error_name: alert,
+        cause: 'unexpected',
       });
     } else if (code === 'file_unreadable') {
       this.d.logger.warn(
@@ -2081,7 +2117,7 @@ class ReadJob {
   private alertOnce(
     errorType: string,
     title: string,
-    extra: { severity?: PlatformAlertSeverity; error_name?: string } = {},
+    extra: { severity?: PlatformAlertSeverity; error_name?: string; cause?: 'unexpected' } = {},
   ): void {
     if (this.alerted.has(errorType)) return;
     this.alerted.add(errorType);
@@ -2091,6 +2127,7 @@ class ReadJob {
         store_id: this.runRow.store_id,
         public_id: this.runRow.public_id,
         ...(extra.error_name ? { error_name: extra.error_name } : {}),
+        ...(extra.cause ? { cause: extra.cause } : {}),
       }),
     );
     try {
@@ -2103,6 +2140,7 @@ class ReadJob {
         details: {
           public_id: this.runRow.public_id,
           ...(extra.error_name ? { error_name: extra.error_name } : {}),
+          ...(extra.cause ? { cause: extra.cause } : {}),
         },
         storeId: this.runRow.store_id,
         organizationId: this.runRow.organization_id,

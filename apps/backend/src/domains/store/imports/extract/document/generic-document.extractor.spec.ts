@@ -13,7 +13,7 @@ import {
   IMPORT_DOCUMENT_EXTRACT_F0_PROMPT,
   linkImportDocumentExtractVisionConfig,
 } from '../../../../../../prisma/seeds/import-ai.application';
-import type { ImportAiConsent, ImportAiBatch } from '../../contracts/imports-contract';
+import { isSplitAiBatch, type ImportAiConsent, type ImportAiBatch } from '../../contracts/imports-contract';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import type { ImportAiLaneReadContext } from '../../analysis/import-ai-lane-reader';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
@@ -27,7 +27,6 @@ import {
   GenericDocumentExtractor,
   IMPORT_DOCUMENT_KIND_TO_IMPORT_KIND,
   IMPORT_AI_CONFIG_ERROR_ALERT,
-  IMPORT_AI_UNEXPECTED_ERROR_ALERT,
   IMPORT_AI_LOW_ROW_CONFIDENCE,
   IMPORT_AI_PROVIDER_DOWN_ALERT,
   IMPORT_AI_TRUNCATED_PAGE_REASON,
@@ -797,7 +796,7 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.batches(13).map((b) => b.status)).toEqual(['saved']);
     });
 
-    it('una excepción desconocida deja la fuente failed y el run sigue', async () => {
+    it('una excepción desconocida deja la fuente failed + import_ai_config_error (fila por defecto del ODD) y el run sigue', async () => {
       const h = setup(
         [
           { id: 11, format: 'pdf', pending: [1, 2] },
@@ -808,12 +807,13 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       await h.reader.read(h.ctx());
       expect(h.run().error_detail.sources[0]).toMatchObject({ source_id: 11, code: 'ai_config_error' });
       expect(h.batches(12).map((b) => b.status)).toEqual(['saved']);
-      // Its own non-critical alert, never the configuration one, and only the
-      // error's class name (its message may carry page data).
-      expect(h.alerts.capture.mock.calls.map((c) => c[0].errorType)).toEqual([IMPORT_AI_UNEXPECTED_ERROR_ALERT]);
+      // §7.2 «Cualquier otra excepción → fuente failed + import_ai_config_error»,
+      // told apart by `cause: 'unexpected'` (warning) and only the error's
+      // class name (its message may carry page data).
+      expect(h.alerts.capture.mock.calls.map((c) => c[0].errorType)).toEqual([IMPORT_AI_CONFIG_ERROR_ALERT]);
       expect(h.alerts.capture.mock.calls[0][0]).toMatchObject({
         severity: 'warning',
-        details: { public_id: PUBLIC_ID, error_name: 'TypeError' },
+        details: { public_id: PUBLIC_ID, error_name: 'TypeError', cause: 'unexpected' },
       });
       expect(JSON.stringify(h.alerts.capture.mock.calls)).not.toContain('Juan');
     });
@@ -844,6 +844,42 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       await h.reader.read(h.ctx());
       expect(h.sleep).toHaveBeenCalledWith(30_000);
       expect(h.batches(11).map((b) => b.reason ?? b.status)).toEqual(['saved', 'rate_limited']);
+    });
+
+    it('límite de llamadas: un run detenido (plazo o cancelación) durante la espera de 30 s no hace la llamada extra', async () => {
+      const limited = () => new VendixHttpException(ErrorCodes.AI_APP_004);
+      // Deadline of the job: the abort cuts the wait at once.
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 4) }], [async () => { throw limited(); }, ok()]);
+      const controller = new AbortController();
+      h.sleep.mockImplementationOnce(() => {
+        controller.abort();
+        return new Promise<void>(() => undefined);
+      });
+      expect(await h.reader.read({ ...h.ctx(), signal: controller.signal })).toEqual({ outcome: 'paused' });
+      expect(h.calls).toHaveLength(1);
+      expect(h.source(11).pages_pending).toEqual([1, 2, 3, 4]);
+
+      // Cancelled by the person while waiting: no call either.
+      const c = setup([{ id: 11, format: 'pdf', pending: pages(1, 4) }], [async () => { throw limited(); }, ok()]);
+      let cancelled = false;
+      c.sleep.mockImplementationOnce(async () => {
+        cancelled = true;
+      });
+      expect(await c.reader.read({ ...c.ctx(), isCancelled: async () => cancelled })).toEqual({ outcome: 'read' });
+      expect(c.calls).toHaveLength(1);
+    });
+
+    it('una fuente que la vía rápida dejó ilegible (file_unreadable en error_detail.sources) se ve failed con «Escribir a mano»', async () => {
+      const h = setup([{ id: 11, format: 'pdf', pending: [] }], ok());
+      h.run().error_detail = {
+        sources: [{ source_id: 11, code: 'file_unreadable', message: 'No pudimos leer este archivo.' }],
+      };
+      const view = previewOf(h);
+      expect(view.source(11)).toMatchObject({ status: 'failed', error: { code: 'file_unreadable' } });
+      expect(view.actions([11])).toContain('manual_entry');
+      // A code outside the source contract is not shown as a source failure.
+      h.run().error_detail = { sources: [{ source_id: 11, code: 'page_limit', message: 'x' }] };
+      expect(previewOf(h).source(11).status).not.toBe('failed');
     });
 
     it('HEIC sin decodificador: fuente failed con heic_unsupported, sin llamada ni cobro', async () => {
@@ -1029,6 +1065,40 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
     });
   });
 
+  describe('plazo del job: a los 15 min guarda lo leído y el siguiente job sigue (§3.2, §13)', () => {
+    afterEach(() => jest.useRealTimers());
+
+    it('con reloj falso: el aviso de los 15 min llega en el lote 2 de 3; se guarda ese lote, el job termina paused y el siguiente lee solo el 3, sin volver a cobrar', async () => {
+      jest.useFakeTimers({ doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate'] });
+      const FIFTEEN_MIN = 15 * 60 * 1000;
+      const controller = new AbortController();
+      // The processor's deadline (u4-05 chains the next job on `paused`).
+      setTimeout(() => controller.abort(), FIFTEEN_MIN);
+      const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 6) }], [
+        ok(),
+        async (o) => {
+          jest.advanceTimersByTime(FIFTEEN_MIN);
+          return ok()(o);
+        },
+        ok(),
+      ]);
+
+      expect(await h.reader.read({ ...h.ctx(), signal: controller.signal })).toEqual({ outcome: 'paused' });
+      expect(h.calls).toHaveLength(2);
+      expect(h.batches(11).map((b) => b.status)).toEqual(['saved', 'saved']);
+      expect(h.source(11).pages_pending).toEqual([5, 6]);
+      // Never `failed` by the deadline.
+      expect(h.run().status).toBe('analyzing');
+
+      // The chained job (same acceptance, fresh deadline).
+      expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'read' });
+      expect(h.calls.map((c) => c.variables?.page_range)).toEqual(['1-2', '3-4', '5-6']);
+      expect(h.source(11).pages_pending).toEqual([]);
+      expect(h.run().ai_usage.entries).toHaveLength(3);
+      expect(h.run().ai_usage.llm_tokens).toBe(450);
+    });
+  });
+
   describe('cortacircuitos del proveedor', () => {
     it('2 lotes seguidos con provider_error: el resto queda failed_ai, una alerta y no se llama más', async () => {
       const h = setup([{ id: 11, format: 'pdf', pending: pages(1, 40) }], async () => {
@@ -1095,6 +1165,9 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.calls.map((c) => payloadOf(c).images)).toEqual([10, 5, 5]);
       expect(h.source(31).pages_pending).toEqual([]);
       expect(h.batches(31).map((b) => b.status)).toEqual(['excluded', 'saved', 'saved']);
+      // The cut batch is a documented split (contract), not an exclusion of the page.
+      expect(h.batches(31)[0]).toMatchObject({ split: true, reason: 'skipped', calls: expect.any(Number) });
+      expect(h.batches(31).filter((b) => b.status === 'excluded' && !isSplitAiBatch(b))).toEqual([]);
       expect(h.written.filter((k) => k.endsWith('.jpg'))).toEqual([`${PAGES_PREFIX}31-1.jpg`]);
     });
 
@@ -1156,6 +1229,21 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(run.ai_consent.estimate.tokens).toBe(6000);
       expect(run.ai_consent.estimate.tokens_with_margin).toBe(7200);
       expect(h.source(11).pages_pending).toEqual([3, 4]);
+    });
+
+    it('sin un tope válido (0 o ausente) no lee sin límite: detiene antes del primer lote y pide una nueva aceptación', async () => {
+      for (const broken of [{ tokens_with_margin: 0 }, undefined]) {
+        const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 4) }];
+        const consent = consentFor(sources);
+        consent.accepted_estimate = broken as never;
+        if (!broken) consent.estimate = { ...consent.estimate!, tokens_with_margin: undefined as never };
+        const h = setup(sources, ok(), { consent });
+
+        expect(await h.reader.read(h.ctx())).toEqual({ outcome: 'paused' });
+        expect(h.calls).toHaveLength(0);
+        expect(h.run()).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+        expect(h.source(11).pages_pending).toEqual([1, 2, 3, 4]);
+      }
     });
 
     it('una foto de 10 tiras se compara con el tope por sus 10 tiras, no por una', async () => {
