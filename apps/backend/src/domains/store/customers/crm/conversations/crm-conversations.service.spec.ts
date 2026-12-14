@@ -914,8 +914,43 @@ describe('CrmConversationsService', () => {
         resume: jest.fn(async () => view('active')),
         humanReplied: jest.fn().mockResolvedValue(undefined),
         resetOnClose: jest.fn().mockResolvedValue(undefined),
+        pendingActionsCount: jest.fn(async (_store: number, ids: number[]) =>
+          new Map(ids.filter((id) => id === 2).map((id) => [id, 3])),
+        ),
       };
     };
+
+    it('lista y detalle dicen cuántas acciones de la IA esperan aprobación en cada chat (review r1 H6)', async () => {
+      const agent = agentMock();
+      const { service } = setup(agent);
+      as('ownerA');
+      const list = await service.list({});
+      const byId = new Map(list.data.map((c: any) => [c.id, c.pending_actions]));
+      expect(byId.get(2)).toBe(3);
+      expect(byId.get(1)).toBe(0);
+      expect(agent.pendingActionsCount).toHaveBeenCalledTimes(1);
+      expect(agent.pendingActionsCount).toHaveBeenCalledWith(STORE_A, expect.arrayContaining([1, 2]));
+      expect((await service.findOne(2)).pending_actions).toBe(3);
+      expect((await service.findOne(1)).pending_actions).toBe(0);
+    });
+
+    it('pausar o retomar la IA solo en chats de WhatsApp (review r1 H10)', async () => {
+      const agent = agentMock();
+      const { service, prisma } = setup(agent);
+      prisma.crm_conversations.rows.push(SMS_CONVERSATION());
+      as('ownerA');
+      await expect(service.pauseAgent(6)).rejects.toMatchObject({ errorCode: 'CRM_AGENT_WHATSAPP_ONLY' });
+      await expect(service.resumeAgent(6)).rejects.toMatchObject({ errorCode: 'CRM_AGENT_WHATSAPP_ONLY' });
+      expect(agent.pause).not.toHaveBeenCalled();
+      expect(agent.resume).not.toHaveBeenCalled();
+    });
+
+    it('sin el servicio de estado conectado responde con su propio error, no el de la cola (review r1 H9)', async () => {
+      const { service } = setup();
+      as('ownerA');
+      await expect(service.pauseAgent(2)).rejects.toMatchObject({ errorCode: 'CRM_AGENT_UNAVAILABLE' });
+      await expect(service.agentStateOf(2)).rejects.toMatchObject({ errorCode: 'CRM_AGENT_UNAVAILABLE' });
+    });
 
     it('lista y detalle traen el estado de la IA de cada chat', async () => {
       const agent = agentMock();
@@ -993,9 +1028,22 @@ describe('CrmConversationsService', () => {
       await expect(service.assignAsSystem(2, CUSTOMER_A, OWNER_A)).rejects.toMatchObject({ errorCode: 'CRM_INBOX_002' });
       await expect(service.assignAsSystem(2, SELLER_A, OWNER_A)).resolves.toBe(true);
       expect(prisma.crm_conversations.rows.find((c) => c.id === 2)?.assigned_user_id).toBe(SELLER_A);
-      expect(audit.log).toHaveBeenCalledWith(expect.objectContaining({ userId: OWNER_A, resourceId: 2 }));
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: OWNER_A,
+          resourceId: 2,
+          storeId: STORE_A,
+          metadata: { reason: 'workflow_whatsapp_handoff' },
+        }),
+      );
       expect(events.publish).toHaveBeenCalledWith(expect.objectContaining({ conversation_id: 2, assigned_user_id: SELLER_A }));
       await expect(service.assignAsSystem(50, SELLER_A, OWNER_A)).resolves.toBe(false);
+      // Same assignee again: no write, no audit, no event (shared with the inbox assign).
+      audit.log.mockClear();
+      events.publish.mockClear();
+      await expect(service.assignAsSystem(2, SELLER_A, null)).resolves.toBe(true);
+      expect(audit.log).not.toHaveBeenCalled();
+      expect(events.publish).not.toHaveBeenCalled();
     });
   });
 });

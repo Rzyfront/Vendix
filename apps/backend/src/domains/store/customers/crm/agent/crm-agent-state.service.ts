@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { CrmInboxEventsService } from '../../../../../messaging/events/crm-inbox-events.service';
 
@@ -43,6 +44,34 @@ type StateRow = CrmAgentStateView & { id: number; store_id: number; row_version:
 
 const isStatus = (v: unknown): v is CrmAgentStatus =>
   (CRM_AGENT_STATUSES as readonly unknown[]).includes(v);
+
+/**
+ * Pending AI tool calls per chat (QUI-1225 ledger in the request timeline:
+ * `ai_tool_call_pending` closed by `ai_tool_called` / `ai_tool_call_rejected`
+ * with the same `call_key`), for active requests whose `started` event
+ * carries the chat. Every table is filtered by the store.
+ */
+export function pendingActionsSql(storeId: number, conversationIds: number[]): Prisma.Sql {
+  const keys = conversationIds.map(String);
+  return Prisma.sql`
+    SELECT (s.payload->>'conversation_id')::int AS conversation_id, COUNT(*)::int AS pending
+    FROM workflow_instance_events p
+    JOIN workflow_instances i
+      ON i.id = p.instance_id AND i.store_id = ${storeId} AND i.status = 'active'
+    JOIN workflow_instance_events s
+      ON s.instance_id = i.id AND s.store_id = ${storeId} AND s.type = 'started'
+    WHERE p.store_id = ${storeId}
+      AND p.type = 'ai_tool_call_pending'
+      AND s.payload->>'conversation_id' = ANY(${keys}::text[])
+      AND NOT EXISTS (
+        SELECT 1 FROM workflow_instance_events c
+        WHERE c.store_id = ${storeId}
+          AND c.instance_id = p.instance_id
+          AND c.type IN ('ai_tool_called', 'ai_tool_call_rejected')
+          AND c.payload->>'call_key' = p.payload->>'call_key'
+      )
+    GROUP BY 1`;
+}
 
 /** A chat without a row is an active chat that the AI never touched. */
 export function defaultAgentState(conversationId: number): CrmAgentStateView {
@@ -129,6 +158,56 @@ export class CrmAgentStateService {
     for (const r of rows) out.set(r.conversation_id, toView(r));
     for (const id of conversationIds) if (!out.has(id)) out.set(id, defaultAgentState(id));
     return out;
+  }
+
+  /**
+   * QUI-1215 (P1 A) · Tool calls of the flows' AI waiting for a person, per
+   * chat: pending entries of the active requests a message of the chat
+   * started, without a later approval or rejection. One grouped query for
+   * the whole inbox page; chats without any are absent (0).
+   */
+  async pendingActionsCount(
+    storeId: number,
+    conversationIds: number[],
+  ): Promise<Map<number, number>> {
+    const ids = [...new Set(conversationIds)].filter((id) => Number.isInteger(id) && id > 0);
+    const out = new Map<number, number>();
+    if (ids.length === 0) return out;
+    const rows = await this.db.$queryRaw<Array<{ conversation_id: number; pending: number }>>(
+      pendingActionsSql(storeId, ids),
+    );
+    for (const r of rows) {
+      const count = Number(r.pending);
+      if (count > 0) out.set(Number(r.conversation_id), count);
+    }
+    return out;
+  }
+
+  /**
+   * Tells the inbox that the pending tool calls of a chat changed (one was
+   * asked, approved or rejected), with the new count. Best effort.
+   */
+  async publishPendingChanged(storeId: number, conversationId: number): Promise<void> {
+    try {
+      const conversation = await this.db.crm_conversations.findFirst({
+        where: { id: conversationId, store_id: storeId },
+        select: { assigned_user_id: true, status: true },
+      });
+      if (!conversation) return;
+      const counts = await this.pendingActionsCount(storeId, [conversationId]);
+      await this.events.publish({
+        type: 'crm.conversation',
+        store_id: storeId,
+        conversation_id: conversationId,
+        assigned_user_id: conversation.assigned_user_id ?? null,
+        status: conversation.status,
+        pending_actions: counts.get(conversationId) ?? 0,
+      });
+    } catch (e) {
+      this.logger.warn(
+        `Pending actions signal of conversation ${conversationId} failed: ${(e as Error)?.message}`,
+      );
+    }
   }
 
   /**

@@ -163,10 +163,15 @@ export class CrmConversationsService {
     const previews = await Promise.all(
       rows.map((row) => this.lastMessage(row.id)),
     );
-    const agents = await this.agentStates(viewer.store_id, rows.map((row) => row.id));
+    const ids = rows.map((row) => row.id);
+    const [agents, pending] = await Promise.all([
+      this.agentStates(viewer.store_id, ids),
+      this.pendingActions(viewer.store_id, ids),
+    ]);
     const data = rows.map((row, index) => ({
       ...this.toConversation(row),
       agent_state: agents.get(row.id) ?? null,
+      pending_actions: pending.get(row.id) ?? 0,
       last_message_preview: previews[index],
     }));
     return { data, total, page, limit };
@@ -198,8 +203,15 @@ export class CrmConversationsService {
   async findOne(id: number) {
     const viewer = this.viewer();
     const row = await this.findVisible(viewer, id);
-    const agents = await this.agentStates(viewer.store_id, [row.id]);
-    return { ...this.toConversation(row), agent_state: agents.get(row.id) ?? null };
+    const [agents, pending] = await Promise.all([
+      this.agentStates(viewer.store_id, [row.id]),
+      this.pendingActions(viewer.store_id, [row.id]),
+    ]);
+    return {
+      ...this.toConversation(row),
+      agent_state: agents.get(row.id) ?? null,
+      pending_actions: pending.get(row.id) ?? 0,
+    };
   }
 
   /**
@@ -208,7 +220,7 @@ export class CrmConversationsService {
    */
   async pauseAgent(id: number): Promise<CrmAgentStateView> {
     const viewer = this.viewer();
-    await this.findVisible(viewer, id);
+    this.assertWhatsapp(await this.findVisible(viewer, id));
     return this.requireAgent().pause(viewer.store_id, id, {
       reason: 'manual',
       userId: viewer.user_id,
@@ -221,7 +233,7 @@ export class CrmConversationsService {
    */
   async resumeAgent(id: number): Promise<CrmAgentStateView> {
     const viewer = this.viewer();
-    await this.findVisible(viewer, id);
+    this.assertWhatsapp(await this.findVisible(viewer, id));
     return this.requireAgent().resume(viewer.store_id, id, viewer.user_id);
   }
 
@@ -423,33 +435,7 @@ export class CrmConversationsService {
       include: CONVERSATION_INCLUDE,
     });
     if (!conversation) return false;
-    if (assignedUserId !== null && !(await this.isActiveStaff(assignedUserId))) {
-      throw new VendixHttpException(ErrorCodes.CRM_INBOX_002);
-    }
-    const previous = conversation.assigned_user_id;
-    if (previous === assignedUserId) return true;
-    await this.prisma.crm_conversations.updateMany({
-      where: { id: conversationId },
-      data: { assigned_user_id: assignedUserId },
-    });
-    await this.audit.log({
-      ...(actingUserId ? { userId: actingUserId } : {}),
-      storeId: conversation.store_id,
-      action: 'UPDATE',
-      resource: 'crm_conversations',
-      resourceId: conversationId,
-      oldValues: { assigned_user_id: previous },
-      newValues: { assigned_user_id: assignedUserId },
-      metadata: { reason: 'workflow_whatsapp_handoff' },
-    });
-    await this.events.publish({
-      type: 'crm.conversation',
-      store_id: conversation.store_id,
-      conversation_id: conversationId,
-      assigned_user_id: assignedUserId,
-      previous_assigned_user_id: previous,
-      status: conversation.status,
-    });
+    await this.applyAssignment(conversation, assignedUserId, actingUserId, 'workflow_whatsapp_handoff');
     return true;
   }
 
@@ -578,36 +564,14 @@ export class CrmConversationsService {
   async assign(id: number, assignedUserId: number | null) {
     const viewer = this.viewer();
     const conversation = await this.findVisible(viewer, id);
-    if (assignedUserId !== null && !(await this.isActiveStaff(assignedUserId))) {
-      throw new VendixHttpException(ErrorCodes.CRM_INBOX_002);
-    }
-    const previous = conversation.assigned_user_id;
-    if (previous === assignedUserId) return this.toConversation(conversation);
-
-    await this.prisma.crm_conversations.updateMany({
-      where: { id },
-      data: { assigned_user_id: assignedUserId },
-    });
-    await this.audit.log({
-      userId: viewer.user_id,
-      storeId: viewer.store_id,
-      action: 'UPDATE',
-      resource: 'crm_conversations',
-      resourceId: id,
-      oldValues: { assigned_user_id: previous },
-      newValues: { assigned_user_id: assignedUserId },
-      metadata: { reason: 'crm_inbox_assign' },
-    });
-    const updated = await this.findVisible(viewer, id);
-    await this.events.publish({
-      type: 'crm.conversation',
-      store_id: viewer.store_id,
-      conversation_id: id,
-      assigned_user_id: assignedUserId,
-      previous_assigned_user_id: previous,
-      status: updated.status,
-    });
-    return this.toConversation(updated);
+    const changed = await this.applyAssignment(
+      conversation,
+      assignedUserId,
+      viewer.user_id,
+      'crm_inbox_assign',
+    );
+    if (!changed) return this.toConversation(conversation);
+    return this.toConversation(await this.findVisible(viewer, id));
   }
 
   /**
@@ -635,8 +599,56 @@ export class CrmConversationsService {
   }
 
   private requireAgent(): CrmAgentStateService {
-    if (!this.agentState) throw new VendixHttpException(ErrorCodes.CRM_INBOX_004);
+    if (!this.agentState) throw new VendixHttpException(ErrorCodes.CRM_AGENT_UNAVAILABLE);
     return this.agentState;
+  }
+
+  /** The AI of the flows only answers WhatsApp chats. */
+  private assertWhatsapp(conversation: { channel: string }): void {
+    if (conversation.channel !== 'whatsapp') {
+      throw new VendixHttpException(ErrorCodes.CRM_AGENT_WHATSAPP_ONLY);
+    }
+  }
+
+  /**
+   * Shared by the inbox and the flows: validates the assignee (active staff
+   * who can open the inbox), writes it, audits it and tells the inbox.
+   * Returns false when the chat already had that assignee.
+   */
+  private async applyAssignment(
+    conversation: { id: number; store_id: number; assigned_user_id: number | null; status: string },
+    assignedUserId: number | null,
+    actingUserId: number | null,
+    reason: 'crm_inbox_assign' | 'workflow_whatsapp_handoff',
+  ): Promise<boolean> {
+    if (assignedUserId !== null && !(await this.isActiveStaff(assignedUserId))) {
+      throw new VendixHttpException(ErrorCodes.CRM_INBOX_002);
+    }
+    const previous = conversation.assigned_user_id;
+    if (previous === assignedUserId) return false;
+    await this.prisma.crm_conversations.updateMany({
+      where: { id: conversation.id },
+      data: { assigned_user_id: assignedUserId },
+    });
+    await this.audit.log({
+      ...(actingUserId ? { userId: actingUserId } : {}),
+      storeId: conversation.store_id,
+      action: 'UPDATE',
+      resource: 'crm_conversations',
+      resourceId: conversation.id,
+      oldValues: { assigned_user_id: previous },
+      newValues: { assigned_user_id: assignedUserId },
+      metadata: { reason },
+    });
+    await this.events.publish({
+      type: 'crm.conversation',
+      store_id: conversation.store_id,
+      conversation_id: conversation.id,
+      assigned_user_id: assignedUserId,
+      previous_assigned_user_id: previous,
+      status: conversation.status,
+    });
+    return true;
   }
 
   /** QUI-1215 · AI state of each listed chat (empty when not wired). */
@@ -646,6 +658,16 @@ export class CrmConversationsService {
   ): Promise<Map<number, CrmAgentStateView>> {
     if (!this.agentState) return new Map();
     return this.agentState.getMany(storeId, ids);
+  }
+
+  /**
+   * QUI-1215 (P1 A) · Tool calls of the flows' AI waiting for approval per
+   * chat, so the inbox marks those chats without asking chat by chat. Only
+   * WhatsApp chats can have them; empty when not wired.
+   */
+  private async pendingActions(storeId: number, ids: number[]): Promise<Map<number, number>> {
+    if (!this.agentState || ids.length === 0) return new Map();
+    return this.agentState.pendingActionsCount(storeId, ids);
   }
 
   private visibility(

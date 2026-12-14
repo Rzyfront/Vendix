@@ -1,4 +1,4 @@
-import { CrmAgentStateService } from './crm-agent-state.service';
+import { CrmAgentStateService, pendingActionsSql } from './crm-agent-state.service';
 
 type Row = Record<string, any>;
 
@@ -59,13 +59,13 @@ function fakePrisma() {
       }),
     },
   };
-  return { state, prisma: { withoutScope: () => client } as any };
+  return { state, client, prisma: { withoutScope: () => client } as any };
 }
 
 const setup = () => {
-  const { state, prisma } = fakePrisma();
+  const { state, prisma, client } = fakePrisma();
   const events = { publish: jest.fn().mockResolvedValue(undefined) };
-  return { state, events, service: new CrmAgentStateService(prisma, events as any) };
+  return { state, events, client: client as Row, service: new CrmAgentStateService(prisma, events as any) };
 };
 
 describe('CrmAgentStateService (QUI-1215)', () => {
@@ -155,6 +155,52 @@ describe('CrmAgentStateService (QUI-1215)', () => {
     expect(state).toHaveLength(0);
     await service.resetOnClose(1, 20);
     expect(state).toHaveLength(0);
+  });
+
+  describe('pending tool calls per chat (review r1 H6)', () => {
+    it('one grouped query for the page, scoped to the store; chats without any are absent', async () => {
+      const { service, client } = setup();
+      client.$queryRaw = jest.fn(async () => [
+        { conversation_id: 10, pending: 2 },
+        { conversation_id: 11, pending: 0 },
+      ]);
+      const counts = await service.pendingActionsCount(1, [10, 11, 10, -3]);
+      expect([...counts.entries()]).toEqual([[10, 2]]);
+      expect(client.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(await service.pendingActionsCount(1, [])).toEqual(new Map());
+      expect(client.$queryRaw).toHaveBeenCalledTimes(1);
+    });
+
+    it('the SQL filters every table by the store and closes a call approved or rejected', () => {
+      const sql = pendingActionsSql(7, [10, 11]);
+      expect(sql.values).toEqual([7, 7, 7, ['10', '11'], 7]);
+      expect(sql.sql).toContain("i.status = 'active'");
+      expect(sql.sql).toContain("p.type = 'ai_tool_call_pending'");
+      expect(sql.sql).toContain("c.type IN ('ai_tool_called', 'ai_tool_call_rejected')");
+      expect(sql.sql).toContain("c.payload->>'call_key' = p.payload->>'call_key'");
+    });
+
+    it('publishes the new count of the chat to the inbox; a chat of another store publishes nothing', async () => {
+      const { service, client, events } = setup();
+      client.$queryRaw = jest.fn(async () => [{ conversation_id: 10, pending: 1 }]);
+      await service.publishPendingChanged(1, 10);
+      expect(events.publish).toHaveBeenCalledWith({
+        type: 'crm.conversation',
+        store_id: 1,
+        conversation_id: 10,
+        assigned_user_id: null,
+        status: 'open',
+        pending_actions: 1,
+      });
+      events.publish.mockClear();
+      await service.publishPendingChanged(1, 20);
+      expect(events.publish).not.toHaveBeenCalled();
+      // Never throws: the ledger is already committed.
+      client.$queryRaw = jest.fn(async () => {
+        throw new Error('db down');
+      });
+      await expect(service.publishPendingChanged(1, 10)).resolves.toBeUndefined();
+    });
   });
 
   it('caps the reply limit to a sane range', async () => {
