@@ -7,6 +7,20 @@ export interface CrmPerson {
 }
 
 export type CrmConsent = 'unknown' | 'opted_in' | 'opted_out';
+export type CrmConsentKind = 'whatsapp' | 'sms' | 'email' | 'ai_ads';
+
+/** One change of a customer permission (newest first from the API). */
+export interface CrmConsentEvent {
+  id: number;
+  consent: CrmConsentKind;
+  previous_value: CrmConsent | null;
+  new_value: CrmConsent;
+  source: string;
+  note: string | null;
+  created_at: string;
+  /** null = the customer did it (e.g. replied «BAJA»). */
+  actor: CrmPerson | null;
+}
 export type CrmCustomerSource =
   | 'pos'
   | 'ecommerce'
@@ -103,7 +117,9 @@ export interface CustomerCrmProfile {
     whatsapp: CrmConsent;
     sms: CrmConsent;
     email: CrmConsent;
+    ai_ads: CrmConsent;
     updated_at: string | null;
+    source: string | null;
   };
   tags: CrmTag[];
   open_tasks: number;
@@ -117,7 +133,7 @@ export interface UpdateCustomerCrmProfile {
   owner_user_id?: number | null;
   source?: CrmCustomerSource | null;
   stage_id?: number | null;
-  consents?: Partial<Record<'whatsapp' | 'sms' | 'email', CrmConsent>>;
+  consents?: Partial<Record<CrmConsentKind, CrmConsent>>;
 }
 
 export type CrmTimelineType =

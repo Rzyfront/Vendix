@@ -20,6 +20,8 @@ const ESTIMATE: CampaignEstimate = {
   segments_overlap: 0,
   recipients: 2,
   excluded_no_consent: 1,
+  excluded_opted_out: 1,
+  excluded_unknown: 0,
   excluded_no_address: 0,
   excluded_duplicate: 0,
   estimated_cost: 0.002,

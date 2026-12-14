@@ -193,6 +193,10 @@ export interface CampaignEstimate {
   segments_overlap: number;
   recipients: number;
   excluded_no_consent: number;
+  /** Of `excluded_no_consent`: customers who unsubscribed. */
+  excluded_opted_out?: number;
+  /** Of `excluded_no_consent`: no answer recorded (0 while «sin dato» counts as accepted). */
+  excluded_unknown?: number;
   excluded_no_address: number;
   excluded_duplicate: number;
   /** USD, up to 4 decimals. */
@@ -248,6 +252,8 @@ export interface CampaignMetrics {
   sent: number;
   delivered: number;
   read: number;
+  /** Any customer message within 72 h, or the template button. */
+  replied?: number;
   /** Failed plus bounced: every recipient whose email did not arrive. */
   failed: number;
   /** Of `failed`, the ones the mail server bounced (QUI-1198 r5 H1). */

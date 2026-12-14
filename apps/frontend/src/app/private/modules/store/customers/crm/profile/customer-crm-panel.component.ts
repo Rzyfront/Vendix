@@ -30,11 +30,14 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { StoreSettingsFacade } from '../../../../../../core/store/store-settings/store-settings.facade';
 import { formatStoreDateTime } from '../../../../../../shared/utils/date.util';
+import { CONSENT_KIND_LABELS, CONSENT_SOURCE_LABELS } from '../../../../../../shared/constants/marketing-consent.constants';
 import { CrmService } from '../shared/crm.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmSegment } from '../shared/crm-segments.interface';
 import {
   CrmConsent,
+  CrmConsentEvent,
+  CrmConsentKind,
   CrmCustomerSource,
   CrmNote,
   CrmOpportunity,
@@ -94,6 +97,7 @@ const CONSENT_CHANNELS = [
   { key: 'whatsapp', label: 'WhatsApp' },
   { key: 'sms', label: 'SMS' },
   { key: 'email', label: 'Correo' },
+  { key: 'ai_ads', label: 'Publicidad inteligente' },
 ] as const;
 
 /** Same chip for segments and tags, so the profile and the list match. */
@@ -255,6 +259,44 @@ const EMAIL_STATUS_CHIP =
                 </select>
               }
             </div>
+            @if (p.consents.source) {
+              <span class="text-xs text-text-secondary" data-testid="consent-source">
+                Último cambio: {{ consentSourceLabel(p.consents.source) }}
+              </span>
+            }
+            <button
+              type="button"
+              class="self-start text-xs font-semibold text-primary hover:underline"
+              data-testid="consent-history-toggle"
+              [attr.aria-expanded]="historyOpen()"
+              (click)="toggleHistory()"
+            >
+              {{ historyOpen() ? 'Ocultar historial de permisos' : 'Ver historial de permisos' }}
+            </button>
+            @if (historyOpen()) {
+              <div class="flex flex-col gap-2" data-testid="consent-history">
+                <span class="text-xs font-semibold text-text-secondary">Historial de permisos</span>
+                @if (historyLoading()) {
+                  <span class="text-xs text-text-secondary">Cargando…</span>
+                } @else if (historyError()) {
+                  <span class="text-xs text-error">{{ historyError() }}</span>
+                } @else if (history().length === 0) {
+                  <span class="text-xs text-text-secondary">Aún no hay cambios registrados.</span>
+                } @else {
+                  <ul class="flex flex-col gap-2">
+                    @for (event of history(); track event.id) {
+                      <li class="rounded-xl border border-border p-2 text-xs text-text-primary">
+                        <span class="font-semibold">{{ consentKindLabel(event.consent) }}:</span>
+                        {{ consentValueLabel(event.previous_value) }} → {{ consentValueLabel(event.new_value) }}
+                        <span class="block text-text-secondary">
+                          {{ consentSourceLabel(event.source) }} · {{ consentActor(event) }} · {{ dateTime(event.created_at) }}
+                        </span>
+                      </li>
+                    }
+                  </ul>
+                }
+              </div>
+            }
           </div>
         </app-customer-section>
 
@@ -926,6 +968,10 @@ export class CustomerCrmPanelComponent {
   protected readonly pinnedNote = 'rounded-xl border border-primary/25 bg-primary/5 p-3';
   protected readonly tagChip = TAG_CHIP;
   protected readonly consentChannels = CONSENT_CHANNELS;
+  protected readonly historyOpen = signal(false);
+  protected readonly historyLoading = signal(false);
+  protected readonly historyError = signal<string | null>(null);
+  protected readonly history = signal<CrmConsentEvent[]>([]);
   protected readonly timelineTypes = Object.keys(CRM_TIMELINE_META) as CrmTimelineType[];
   protected adName(ad: CrmAdOrigin): string {
     return adLabel(ad);
@@ -1360,8 +1406,45 @@ export class CustomerCrmPanelComponent {
     );
   }
 
-  setConsent(channel: 'whatsapp' | 'sms' | 'email', value: CrmConsent): void {
-    void this.patch({ consents: { [channel]: value } });
+  protected consentKindLabel(kind: string): string {
+    return CONSENT_KIND_LABELS[kind] ?? kind;
+  }
+
+  protected consentSourceLabel(source: string): string {
+    return CONSENT_SOURCE_LABELS[source] ?? source;
+  }
+
+  protected consentValueLabel(value: CrmConsent | null): string {
+    return value ? CRM_CONSENT_LABELS[value] : 'Sin registro';
+  }
+
+  protected consentActor(event: CrmConsentEvent): string {
+    return event.actor ? personName(event.actor) || 'Alguien del equipo' : 'El cliente';
+  }
+
+  toggleHistory(): void {
+    const open = !this.historyOpen();
+    this.historyOpen.set(open);
+    if (open) void this.loadHistory();
+  }
+
+  async loadHistory(): Promise<void> {
+    this.historyLoading.set(true);
+    this.historyError.set(null);
+    try {
+      this.history.set(await firstValueFrom(this.crm.consentHistory(this.customerId())));
+    } catch (error) {
+      this.history.set([]);
+      this.historyError.set(parseApiError(error).userMessage);
+    } finally {
+      this.historyLoading.set(false);
+    }
+  }
+
+  setConsent(channel: CrmConsentKind, value: CrmConsent): void {
+    void this.patch({ consents: { [channel]: value } }).then(() => {
+      if (this.historyOpen()) void this.loadHistory();
+    });
   }
 
   onOwnerChange(ownerId: number | null): void {
