@@ -1,0 +1,47 @@
+import { Injectable } from '@nestjs/common';
+import type { ImportAiConsent, StageProgress } from '../contracts/imports-contract';
+import type { ImportRunRow } from '../runs/import-run.view';
+
+/** What the AI lane hands the reader for one accepted run. */
+export interface ImportAiLaneReadContext {
+  run: ImportRunRow;
+  /** The registered acceptance (never null: the processor checked it). */
+  consent: ImportAiConsent;
+  /** Aborted when the job must stop (shutdown, cancellation). */
+  signal: AbortSignal;
+  /** `true` once the user cancelled the run (check between batches). */
+  isCancelled(): Promise<boolean>;
+  /** Persists the progress; `false` if the run left `analyzing`. */
+  report(stageProgress: StageProgress[]): Promise<boolean>;
+}
+
+/**
+ * - `read`: every accepted page was read (or excluded); the processor hands
+ *   the run back to the fast lane (stages 4–7).
+ * - `paused`: the reader already moved the run (`needs_input/ai_quota`,
+ *   `ai_consent` with a new estimate, `subscription_state`; u4-02/u4-05) or
+ *   chained its own continuation: nothing is handed back.
+ */
+export type ImportAiLaneReadResult = { outcome: 'read' } | { outcome: 'paused' };
+
+/**
+ * E1r–E4 of the generic document reader (§7.2), run by the AI lane only
+ * after `ai_consent` exists. u4-02 binds the real reader (render of the
+ * accepted pages, D8 masking, `extractWithUsage` batch by batch, charge to
+ * the store pool); u4-05 adds the 15-minute chaining and the quota pause.
+ */
+export abstract class ImportAiLaneReader {
+  abstract read(ctx: ImportAiLaneReadContext): Promise<ImportAiLaneReadResult>;
+}
+
+/**
+ * Placeholder until u4-02: reads nothing, calls no AI and charges nothing.
+ * Unreachable in practice: the AI lane is only enqueued once `ai_consent`
+ * exists, and only `POST …/ai-read` (u4-04) registers it.
+ */
+@Injectable()
+export class PendingImportAiLaneReader extends ImportAiLaneReader {
+  async read(): Promise<ImportAiLaneReadResult> {
+    return { outcome: 'read' };
+  }
+}

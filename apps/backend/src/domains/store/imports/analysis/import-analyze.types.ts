@@ -30,6 +30,11 @@ export interface ImportAnalyzeJobData extends ImportJobSnapshot {
   revision: number;
   /** ISO instant the job was enqueued (bounds the wait for a slot). */
   enqueued_at: string;
+  /**
+   * `after_ai`: the AI lane handed its tables back (stages 4–7 only).
+   * Absent = `initial` (jobs enqueued by `ImportRunsService.create`).
+   */
+  phase?: 'initial' | 'after_ai';
 }
 
 export type ImportAnalyzeOutcome =

@@ -13,6 +13,12 @@ import type { ImportAnalyzeJobData } from './import-analyze.types';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import { IMPORT_PROGRESS_TUNING } from '../progress/import-progress.constants';
 import { roundImportEtaSeconds } from '../progress/import-eta-estimator';
+import { Prisma } from '@prisma/client';
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { AiEstimatePort, NoImportAiEstimate } from './ai-estimate.port';
+import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
+import { ImportAnalysisUnreadableError } from './import-analysis-pipeline';
+import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
 
 /**
  * T0.5 (odd/tasks/importador-universal.md §2.1 ejecutores, §5, §7 Aislamiento).
@@ -103,13 +109,19 @@ describe('ImportAnalyzeProcessor', () => {
   let limits: { acquireAnalysisSlot: jest.Mock; releaseAnalysisSlot: jest.Mock };
   let service: ImportRunsService;
   let sse: { push: jest.Mock; pushToUser: jest.Mock };
+  let prisma: ReturnType<typeof fakePrisma>;
 
-  const processorWith = (pipeline: ImportAnalysisPipeline) =>
+  const processorWith = (
+    pipeline: ImportAnalysisPipeline,
+    estimates: AiEstimatePort = new NoImportAiEstimate(),
+  ) =>
     new ImportAnalyzeProcessor(
       service,
       limits as any,
       pipeline,
       new ImportProgressPublisher(sse as any),
+      new ImportAnalysisRunWriter(prisma as any),
+      estimates,
     );
   const progressEvents = () => sse.pushToUser.mock.calls.map((call) => call[2]);
 
@@ -120,8 +132,9 @@ describe('ImportAnalyzeProcessor', () => {
       releaseAnalysisSlot: jest.fn(async () => undefined),
     };
     sse = { push: jest.fn(), pushToUser: jest.fn() };
+    prisma = fakePrisma(runs);
     service = new ImportRunsService(
-      fakePrisma(runs) as any,
+      prisma as any,
       { add: jest.fn(), getJob: jest.fn() } as any,
       {} as any,
       { log: jest.fn() } as any,
@@ -254,6 +267,7 @@ describe('ImportAnalyzeProcessor', () => {
 
       await expect(processor.process(job as any, 'tok')).rejects.toBeInstanceOf(UnrecoverableError);
       expect(runs[0].status).toBe('failed');
+      expect(runs[0].failure_code).toBe('analysis_infra');
       expect(job.moveToDelayed).not.toHaveBeenCalled();
     });
 
@@ -321,7 +335,148 @@ describe('ImportAnalyzeProcessor', () => {
         UnrecoverableError,
       );
       expect(runs[0].status).toBe('failed');
+      expect(runs[0].failure_code).toBe('analysis_infra');
       expect(limits.releaseAnalysisSlot).toHaveBeenCalled();
+    });
+  });
+
+  /**
+   * u2-03 · §3.2, §7.2 «Regla de consentimiento» (S19, S20).
+   * Como dueño que sube un PDF escaneado, quiero que el análisis se detenga a
+   * pedirme permiso antes de leerlo con IA, con el estimado si existe, sin
+   * gastar nada de la cuota de IA de mi tienda hasta que yo acepte.
+   */
+  describe('carril rápido: consentimiento de IA (u2-03)', () => {
+    const scannedPdf = () =>
+      new ScriptedPipeline(async (ctx) => {
+        const { stage_progress } = await new ImportAnalysisStubPipeline().analyze(ctx);
+        return {
+          status: 'needs_input',
+          needs_input_reason: 'ai_consent',
+          ai_work: [{ source_id: 31, kind: 'pdf_image_pages', pages: [1, 2, 3] }],
+          stage_progress,
+        };
+      });
+
+    it('un PDF escaneado deja el run en needs_input/ai_consent «sin estimado», sin encolar el carril IA ni tocar el pool', async () => {
+      const consume = jest.spyOn(AiPoolService.prototype, 'consume');
+      const check = jest.spyOn(AiPoolService.prototype, 'check');
+      const enqueue = jest.spyOn(ImportAiLaneDispatcher.prototype, 'enqueue');
+      const estimate = jest.spyOn(NoImportAiEstimate.prototype, 'estimate');
+
+      const result = await processorWith(scannedPdf()).process(fakeJob(snapshot()) as any, 't');
+
+      expect(result).toEqual({ outcome: 'analyzed' });
+      expect(runs[0]).toMatchObject({
+        status: 'needs_input',
+        needs_input_reason: 'ai_consent',
+        lane: 'ai',
+      });
+      expect(runs[0].ai_estimate).toBe(Prisma.DbNull); // «sin estimado» hasta u4-04
+      expect(runs[0].ai_consent).toBeUndefined(); // nunca se escribe aquí
+      expect(estimate).toHaveBeenCalledTimes(1);
+      expect(estimate).toHaveBeenCalledWith({
+        run_id: 1,
+        public_id: PUBLIC_A,
+        store_id: 7,
+        work: [{ source_id: 31, kind: 'pdf_image_pages', pages: [1, 2, 3] }],
+      });
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(consume).not.toHaveBeenCalled();
+      expect(check).not.toHaveBeenCalled();
+      expect(sse.pushToUser.mock.calls.at(-1)?.[2]).toMatchObject({ status: 'needs_input' });
+    });
+
+    it('con estimador (u4-04) guarda su estimado una vez en ai_estimate', async () => {
+      const value = {
+        tokens: 1000,
+        tokens_with_margin: 1200,
+        plan_month_percent: 3,
+        by_source: [{ source_id: 31, pages: [{ n: 1, mode: 'image', tokens: 1000 }] }],
+      };
+      const estimator = { estimate: jest.fn(async () => value) } as unknown as AiEstimatePort;
+
+      await processorWith(scannedPdf(), estimator).process(fakeJob(snapshot()) as any, 't');
+
+      expect(runs[0].ai_estimate).toEqual(value);
+      expect(estimator.estimate).toHaveBeenCalledTimes(1);
+    });
+
+    it('si el estimador falla, el run igual pide permiso «sin estimado»', async () => {
+      const estimator = {
+        estimate: jest.fn(async () => {
+          throw new Error('pool ilegible');
+        }),
+      } as unknown as AiEstimatePort;
+
+      await processorWith(scannedPdf(), estimator).process(fakeJob(snapshot()) as any, 't');
+
+      expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_consent' });
+      expect(runs[0].ai_estimate).toBe(Prisma.DbNull);
+    });
+
+    it('con tope de IA 0 queda en ai_unavailable y no pide estimado', async () => {
+      const estimate = jest.spyOn(NoImportAiEstimate.prototype, 'estimate');
+      const processor = processorWith(
+        new ScriptedPipeline(async () => ({
+          status: 'needs_input',
+          needs_input_reason: 'ai_unavailable',
+          ai_work: [{ source_id: 31, kind: 'photo', pages: [1] }],
+          stage_progress: [],
+        })),
+      );
+
+      await processor.process(fakeJob(snapshot()) as any, 't');
+
+      expect(runs[0]).toMatchObject({ status: 'needs_input', needs_input_reason: 'ai_unavailable' });
+      expect(runs[0].ai_estimate).toBeUndefined();
+      expect(estimate).not.toHaveBeenCalled();
+    });
+
+    it('un CSV termina en ready por el carril rápido, sin motivo y sin estimado', async () => {
+      await processorWith(new ImportAnalysisStubPipeline()).process(fakeJob(snapshot()) as any, 't');
+
+      expect(runs[0]).toMatchObject({ status: 'ready', needs_input_reason: null, lane: 'fast' });
+      expect(runs[0].ai_estimate).toBeUndefined();
+    });
+
+    it('si ningún archivo se puede leer, el run queda failed/file_unreadable con el mensaje en español', async () => {
+      const processor = processorWith(
+        new ScriptedPipeline(async () => {
+          throw new ImportAnalysisUnreadableError('No pudimos leer ninguno de los archivos.');
+        }),
+      );
+
+      await expect(processor.process(fakeJob(snapshot()) as any, 't')).rejects.toBeInstanceOf(
+        UnrecoverableError,
+      );
+      expect(runs[0]).toMatchObject({ status: 'failed', failure_code: 'file_unreadable' });
+      expect(runs[0].stage_progress[0]).toMatchObject({
+        status: 'failed',
+        message: 'No pudimos leer ninguno de los archivos.',
+      });
+    });
+
+    it('el regreso del carril IA (phase after_ai) corre solo sobre un run en analyzing', async () => {
+      const phases: string[] = [];
+      const processor = processorWith(
+        new ScriptedPipeline(async (ctx) => {
+          phases.push(ctx.phase);
+          return { status: 'ready', stage_progress: [] };
+        }),
+      );
+
+      // En «uploaded» un regreso del carril IA no tiene sentido: se omite.
+      expect(
+        await processor.process(fakeJob(snapshot({ phase: 'after_ai' })) as any, 't'),
+      ).toEqual({ outcome: 'skipped' });
+
+      runs[0].status = 'analyzing';
+      expect(
+        await processor.process(fakeJob(snapshot({ phase: 'after_ai' })) as any, 't'),
+      ).toEqual({ outcome: 'analyzed' });
+      expect(phases).toEqual(['after_ai']);
+      expect(runs[0]).toMatchObject({ status: 'ready', lane: 'ai' });
     });
   });
   /**
@@ -380,7 +535,7 @@ describe('ImportAnalyzeProcessor', () => {
             roundImportEtaSeconds(1000 * IMPORT_PROGRESS_TUNING.baseSecondsPerUnit.row),
           );
           progress[4] = { ...progress[4], status: 'done', done: 1000 };
-          return { status: 'needs_input', stage_progress: progress };
+          return { status: 'needs_input', needs_input_reason: 'decisions', stage_progress: progress };
         }),
       );
 

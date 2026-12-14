@@ -1,0 +1,422 @@
+import { DelayedError, UnrecoverableError } from 'bullmq';
+import { PROCESSOR_METADATA, WORKER_METADATA } from '@nestjs/bullmq/dist/bull.constants';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  IMPORT_ANALYZE_AI_QUEUE,
+  IMPORT_ANALYZE_QUEUE,
+} from '../contracts/imports-contract';
+import { ImportRunsService } from '../runs/import-runs.service';
+import { ImportProgressPublisher } from '../progress/import-progress.publisher';
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { NoImportAiEstimate } from './ai-estimate.port';
+import {
+  ImportAiLaneReader,
+  type ImportAiLaneReadContext,
+  type ImportAiLaneReadResult,
+} from './import-ai-lane-reader';
+import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
+import { ImportAnalysisStubPipeline } from './import-analysis-pipeline';
+import { ImportAnalyzeAiProcessor } from './import-analyze-ai.processor';
+import {
+  IMPORT_ANALYZE_AI_CONCURRENCY,
+  IMPORT_ANALYZE_AI_SLOT_RETRY_MS,
+  type ImportAnalyzeAiJobData,
+} from './import-analyze-ai.types';
+import { ImportAnalyzeProcessor } from './import-analyze.processor';
+import type { ImportAnalyzeJobData } from './import-analyze.types';
+
+/**
+ * u2-03 · §3.2 «Ejecutores», §4.5 aislamiento, §7.2 regla de consentimiento.
+ *
+ * Como dueño de una tienda que sube un CSV, quiero que mi análisis termine
+ * aunque otras tiendas tengan PDF largos leyéndose con IA, y como dueño que
+ * aceptó leer un escaneado, quiero que la lectura corra con el contexto de MI
+ * tienda (nunca con el de otra) y que la IA no se llame sin mi aceptación.
+ */
+
+type Row = Record<string, any>;
+
+const PUBLIC_A = '11111111-1111-4111-8111-111111111111';
+const PUBLIC_B = '22222222-2222-4222-8222-222222222222';
+
+const consent = {
+  mode: 'all',
+  accepted_by: 42,
+  accepted_at: '2026-12-13T10:00:00.000Z',
+  estimate: { tokens: 10, tokens_with_margin: 12, plan_month_percent: 1, by_source: [] },
+  accepted_estimate: { tokens_with_margin: 12 },
+  provider_note: null,
+};
+
+const aiSnapshot = (over: Partial<ImportAnalyzeAiJobData> = {}): ImportAnalyzeAiJobData => ({
+  run_id: 1,
+  public_id: PUBLIC_A,
+  store_id: 7,
+  organization_id: 3,
+  user_id: 42,
+  roles: ['owner'],
+  permissions: ['store:imports:use'],
+  request_id: `import-run-${PUBLIC_A}`,
+  revision: 0,
+  pause_seq: 0,
+  enqueued_at: new Date().toISOString(),
+  ...over,
+});
+
+const runRow = (over: Row = {}): Row => ({
+  id: 1,
+  public_id: PUBLIC_A,
+  store_id: 7,
+  organization_id: 3,
+  user_id: 42,
+  origin: 'importer',
+  context: null,
+  status: 'analyzing',
+  revision: 0,
+  stage_progress: [],
+  ai_usage: {},
+  ai_consent: consent,
+  ai_pause_seq: 0,
+  expires_at: null,
+  created_at: new Date(),
+  updated_at: new Date(),
+  ...over,
+});
+
+/** Scoped like `StorePrismaService`: every query sees only the context's store. */
+function fakePrisma(runs: Row[]) {
+  const store = () => RequestContextService.getContext()?.store_id;
+  const matches = (row: Row, where: Row) =>
+    row.store_id === store() &&
+    Object.entries(where).every(([k, v]) =>
+      v && typeof v === 'object' && 'in' in v ? v.in.includes(row[k]) : row[k] === v,
+    );
+  return {
+    import_runs: {
+      findFirst: jest.fn(async ({ where }: Row) => {
+        const row = runs.find((r) => matches(r, where));
+        return row ? { ...row } : null;
+      }),
+      updateMany: jest.fn(async ({ where, data }: Row) => {
+        const hit = runs.filter((r) => matches(r, where));
+        hit.forEach((r) => Object.assign(r, data));
+        return { count: hit.length };
+      }),
+    },
+  };
+}
+
+class ScriptedReader extends ImportAiLaneReader {
+  constructor(
+    private readonly impl: (ctx: ImportAiLaneReadContext) => Promise<ImportAiLaneReadResult>,
+  ) {
+    super();
+  }
+  read(ctx: ImportAiLaneReadContext) {
+    return this.impl(ctx);
+  }
+}
+
+const fakeJob = <T>(data: T) => ({ data, moveToDelayed: jest.fn(async () => undefined) });
+
+describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
+  let runs: Row[];
+  let prisma: ReturnType<typeof fakePrisma>;
+  let service: ImportRunsService;
+  let slots: { acquire: jest.Mock; release: jest.Mock };
+  let fastQueue: { add: jest.Mock };
+  let sse: { push: jest.Mock; pushToUser: jest.Mock };
+
+  const aiProcessorWith = (reader: ImportAiLaneReader) =>
+    new ImportAnalyzeAiProcessor(
+      service,
+      slots as any,
+      reader,
+      new ImportAnalysisRunWriter(prisma as any),
+      new ImportProgressPublisher(sse as any),
+      fastQueue as any,
+    );
+
+  beforeEach(() => {
+    runs = [runRow()];
+    prisma = fakePrisma(runs);
+    service = new ImportRunsService(
+      prisma as any,
+      { add: jest.fn(), getJob: jest.fn() } as any,
+      {} as any,
+      { log: jest.fn() } as any,
+    );
+    slots = {
+      acquire: jest.fn(async () => true),
+      release: jest.fn(async () => undefined),
+    };
+    fastQueue = { add: jest.fn(async () => undefined) };
+    sse = { push: jest.fn(), pushToUser: jest.fn() };
+    (RequestContextService as any).currentContext = undefined;
+  });
+
+  afterEach(() => {
+    (RequestContextService as any).currentContext = undefined;
+    jest.restoreAllMocks();
+  });
+
+  describe('aislamiento del tenant', () => {
+    it('restaura el contexto con runIsolated (nunca run) y un contexto estático previo de otra tienda no se filtra al job', async () => {
+      // A previous `run` elsewhere left store 99 in the static fallback.
+      const foreign = { store_id: 99, organization_id: 98, user_id: 97, roles: ['owner'] };
+      (RequestContextService as any).currentContext = foreign;
+      const runSpy = jest.spyOn(RequestContextService, 'run');
+      const isolatedSpy = jest.spyOn(RequestContextService, 'runIsolated');
+      let seen: Row | undefined;
+      const processor = aiProcessorWith(
+        new ScriptedReader(async () => {
+          seen = { ...RequestContextService.getContext() };
+          return { outcome: 'read' };
+        }),
+      );
+
+      const result = await processor.process(fakeJob(aiSnapshot()) as any, 't');
+
+      expect(result).toEqual({ outcome: 'read' });
+      expect(isolatedSpy).toHaveBeenCalledTimes(1);
+      expect(runSpy).not.toHaveBeenCalled();
+      expect(seen).toEqual({
+        is_super_admin: false,
+        is_owner: true,
+        store_id: 7,
+        organization_id: 3,
+        user_id: 42,
+        roles: ['owner'],
+        permissions: ['store:imports:use'],
+        request_id: `import-run-${PUBLIC_A}`,
+      });
+      // The job did not overwrite the static fallback either.
+      expect((RequestContextService as any).currentContext).toBe(foreign);
+    });
+
+    it('un job cuyo snapshot apunta al run de otra tienda no lo encuentra y no lee', async () => {
+      runs.push(runRow({ id: 2, public_id: PUBLIC_B, store_id: 8, organization_id: 4 }));
+      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+
+      const result = await aiProcessorWith(new ScriptedReader(reader)).process(
+        fakeJob(aiSnapshot({ run_id: 2, public_id: PUBLIC_B })) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'skipped' });
+      expect(reader).not.toHaveBeenCalled();
+      expect(slots.acquire).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('aceptación registrada (§7.2)', () => {
+    it('sin ai_consent no llama a la IA, no consume el pool y no devuelve nada al carril rápido', async () => {
+      runs[0].ai_consent = null;
+      const consume = jest.spyOn(AiPoolService.prototype, 'consume');
+      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+
+      const result = await aiProcessorWith(new ScriptedReader(reader)).process(
+        fakeJob(aiSnapshot()) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'no_consent' });
+      expect(reader).not.toHaveBeenCalled();
+      expect(consume).not.toHaveBeenCalled();
+      expect(slots.acquire).not.toHaveBeenCalled();
+      expect(fastQueue.add).not.toHaveBeenCalled();
+      expect(runs[0].status).toBe('analyzing');
+    });
+
+    it('con aceptación lee con ella y devuelve el run al carril rápido (phase after_ai) con el mismo snapshot', async () => {
+      const reader = jest.fn(async (_ctx: ImportAiLaneReadContext) => ({ outcome: 'read' }) as const);
+
+      await aiProcessorWith(new ScriptedReader(reader)).process(fakeJob(aiSnapshot()) as any, 't');
+
+      expect(reader.mock.calls[0][0].consent).toEqual(consent);
+      expect(fastQueue.add).toHaveBeenCalledTimes(1);
+      const [name, data, opts] = fastQueue.add.mock.calls[0];
+      expect(name).toBe('analyze');
+      expect(data).toMatchObject({
+        run_id: 1,
+        public_id: PUBLIC_A,
+        store_id: 7,
+        organization_id: 3,
+        user_id: 42,
+        roles: ['owner'],
+        permissions: ['store:imports:use'],
+        revision: 0,
+        phase: 'after_ai',
+      });
+      expect(opts).toMatchObject({ jobId: `analyze-${PUBLIC_A}-r0-ai0`, attempts: 1 });
+      expect(slots.release).toHaveBeenCalledWith(7, PUBLIC_A);
+    });
+
+    it('si el lector pausó el run (cuota, nuevo estimado) no lo devuelve al carril rápido', async () => {
+      const result = await aiProcessorWith(
+        new ScriptedReader(async () => ({ outcome: 'paused' })),
+      ).process(fakeJob(aiSnapshot()) as any, 't');
+
+      expect(result).toEqual({ outcome: 'paused' });
+      expect(fastQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('un job de una aceptación anterior (ai_pause_seq cambió) o de otra revisión se omite', async () => {
+      runs[0].ai_pause_seq = 1;
+      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+      const processor = aiProcessorWith(new ScriptedReader(reader));
+
+      expect(await processor.process(fakeJob(aiSnapshot()) as any, 't')).toEqual({ outcome: 'skipped' });
+      expect(
+        await processor.process(fakeJob(aiSnapshot({ pause_seq: 1, revision: 3 })) as any, 't'),
+      ).toEqual({ outcome: 'skipped' });
+      expect(reader).not.toHaveBeenCalled();
+    });
+
+    it('un run que ya no está en analyzing (cancelado) se omite', async () => {
+      runs[0].status = 'cancelled';
+      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+
+      expect(
+        await aiProcessorWith(new ScriptedReader(reader)).process(fakeJob(aiSnapshot()) as any, 't'),
+      ).toEqual({ outcome: 'skipped' });
+      expect(reader).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('límites y fallos', () => {
+    it('sin lector libre en la tienda el job se pospone 30 s con moveToDelayed, sin fallar ni leer', async () => {
+      slots.acquire.mockResolvedValueOnce(false);
+      const reader = jest.fn(async () => ({ outcome: 'read' }) as const);
+      const job = fakeJob(aiSnapshot());
+      const before = Date.now();
+
+      await expect(
+        aiProcessorWith(new ScriptedReader(reader)).process(job as any, 'tok'),
+      ).rejects.toBeInstanceOf(DelayedError);
+
+      expect(job.moveToDelayed).toHaveBeenCalledWith(expect.any(Number), 'tok');
+      const [at] = job.moveToDelayed.mock.calls[0] as unknown as [number];
+      expect(at).toBeGreaterThanOrEqual(before + IMPORT_ANALYZE_AI_SLOT_RETRY_MS);
+      expect(reader).not.toHaveBeenCalled();
+      expect(slots.release).not.toHaveBeenCalled();
+      expect(runs[0].status).toBe('analyzing');
+    });
+
+    it('un error técnico del lector deja el run failed/analysis_infra, avisa al usuario y libera el lector', async () => {
+      await expect(
+        aiProcessorWith(
+          new ScriptedReader(async () => {
+            throw new Error('boom');
+          }),
+        ).process(fakeJob(aiSnapshot()) as any, 't'),
+      ).rejects.toBeInstanceOf(UnrecoverableError);
+
+      expect(runs[0]).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+      expect(sse.pushToUser.mock.calls.at(-1)?.[2]).toMatchObject({ status: 'failed' });
+      expect(slots.release).toHaveBeenCalledWith(7, PUBLIC_A);
+      expect(fastQueue.add).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('dos carriles separados (§3.2)', () => {
+    it('son colas y workers distintos: import-analyze-ai con concurrencia 3, import-analyze con la suya', () => {
+      expect(Reflect.getMetadata(PROCESSOR_METADATA, ImportAnalyzeAiProcessor)).toMatchObject({
+        name: IMPORT_ANALYZE_AI_QUEUE,
+      });
+      expect(Reflect.getMetadata(PROCESSOR_METADATA, ImportAnalyzeProcessor)).toMatchObject({
+        name: IMPORT_ANALYZE_QUEUE,
+      });
+      expect(Reflect.getMetadata(WORKER_METADATA, ImportAnalyzeAiProcessor)).toMatchObject({
+        concurrency: IMPORT_ANALYZE_AI_CONCURRENCY,
+      });
+      expect(IMPORT_ANALYZE_AI_CONCURRENCY).toBe(3);
+    });
+
+    it('con 3 PDF largos de la tienda 7 leyéndose en el carril IA, un CSV de la tienda 8 termina su análisis sin esperar', async () => {
+      const PUBLICS = [
+        '33333333-3333-4333-8333-333333333331',
+        '33333333-3333-4333-8333-333333333332',
+        '33333333-3333-4333-8333-333333333333',
+      ];
+      PUBLICS.forEach((public_id, i) => {
+        runs.push(runRow({ id: 10 + i, public_id }));
+      });
+      const PUBLIC_CSV = '44444444-4444-4444-8444-444444444444';
+      runs.push(
+        runRow({
+          id: 20,
+          public_id: PUBLIC_CSV,
+          store_id: 8,
+          organization_id: 4,
+          user_id: 50,
+          status: 'uploaded',
+          ai_consent: null,
+        }),
+      );
+
+      // The three long scans hold the AI lane until released.
+      let releaseScans!: () => void;
+      const scansHeld = new Promise<void>((resolve) => (releaseScans = resolve));
+      let reading = 0;
+      const aiProcessor = aiProcessorWith(
+        new ScriptedReader(async () => {
+          reading += 1;
+          await scansHeld;
+          return { outcome: 'read' };
+        }),
+      );
+      const scans = PUBLICS.map((public_id, i) =>
+        aiProcessor.process(
+          fakeJob(
+            aiSnapshot({ run_id: 10 + i, public_id, request_id: `import-run-${public_id}` }),
+          ) as any,
+          `t${i}`,
+        ),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(reading).toBe(3);
+
+      const fastProcessor = new ImportAnalyzeProcessor(
+        service,
+        {
+          acquireAnalysisSlot: jest.fn(async () => true),
+          releaseAnalysisSlot: jest.fn(async () => undefined),
+        } as any,
+        new ImportAnalysisStubPipeline(),
+        new ImportProgressPublisher(sse as any),
+        new ImportAnalysisRunWriter(prisma as any),
+        new NoImportAiEstimate(),
+      );
+      const csvJob: ImportAnalyzeJobData = {
+        run_id: 20,
+        public_id: PUBLIC_CSV,
+        store_id: 8,
+        organization_id: 4,
+        user_id: 50,
+        roles: ['owner'],
+        permissions: ['store:imports:use'],
+        request_id: `import-run-${PUBLIC_CSV}`,
+        revision: 0,
+        enqueued_at: new Date().toISOString(),
+      };
+
+      // The CSV finishes while the three scans are still being read.
+      const csv = await fastProcessor.process(fakeJob(csvJob) as any, 'csv');
+      expect(csv).toEqual({ outcome: 'analyzed' });
+      expect(runs.find((r) => r.id === 20)).toMatchObject({ status: 'ready', lane: 'fast' });
+      expect(runs.filter((r) => r.id >= 10 && r.id < 20).map((r) => r.status)).toEqual([
+        'analyzing',
+        'analyzing',
+        'analyzing',
+      ]);
+
+      releaseScans();
+      expect(await Promise.all(scans)).toEqual([
+        { outcome: 'read' },
+        { outcome: 'read' },
+        { outcome: 'read' },
+      ]);
+    });
+  });
+});

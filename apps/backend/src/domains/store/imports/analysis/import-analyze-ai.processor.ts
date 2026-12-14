@@ -1,0 +1,211 @@
+import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
+import { Logger } from '@nestjs/common';
+import { DelayedError, Job, Queue, UnrecoverableError } from 'bullmq';
+import { RequestContextService } from '@common/context/request-context.service';
+import { withJobOrigin } from '@common/queue/job-origin';
+import {
+  IMPORT_ANALYZE_AI_QUEUE,
+  IMPORT_ANALYZE_QUEUE,
+  type ImportAiConsent,
+  type ImportRunStatus,
+  type StageProgress,
+} from '../contracts/imports-contract';
+import { ImportProgressPublisher } from '../progress/import-progress.publisher';
+import { initialImportStageProgress } from '../runs/import-run-state';
+import type { ImportRunRow } from '../runs/import-run.view';
+import { ImportRunsService } from '../runs/import-runs.service';
+import { ImportAiLaneSlotsService } from './import-ai-lane-slots.service';
+import { ImportAiLaneReader } from './import-ai-lane-reader';
+import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
+import { markRunningFailed } from './import-analysis-progress';
+import {
+  IMPORT_ANALYZE_AI_CONCURRENCY,
+  IMPORT_ANALYZE_AI_LOCK_DURATION_MS,
+  IMPORT_ANALYZE_AI_SLOT_RETRY_MS,
+  importAnalyzeAfterAiJobId,
+  type ImportAnalyzeAiJobData,
+  type ImportAnalyzeAiOutcome,
+} from './import-analyze-ai.types';
+import {
+  IMPORT_ANALYZE_JOB_NAME,
+  IMPORT_ANALYZE_JOB_RETENTION_SECONDS,
+  type ImportAnalyzeJobData,
+} from './import-analyze.types';
+
+const FAILED_MESSAGE =
+  'No pudimos terminar la lectura con IA por un problema técnico. Intenta de nuevo.';
+
+/** The AI lane reads the run's consent and pause number too. */
+type AiLaneRunRow = ImportRunRow & {
+  ai_consent?: unknown;
+  ai_pause_seq?: number | null;
+};
+
+/**
+ * Worker of the AI lane `import-analyze-ai` (§3.2, §7.2 E1r–E4): reads
+ * `image` pages, photos and free text with AI and hands the tables back to
+ * the fast lane. Separate queue and worker from `import-analyze`, so three
+ * long scans never hold a spreadsheet of another store.
+ *
+ * - Tenant: ONLY from the job snapshot with `RequestContextService.runIsolated`
+ *   (never `run`, which writes the static fallback other workers adopt).
+ * - Consent: the AI is never called without `import_runs.ai_consent` (read
+ *   fresh from the run, not from the job); a job of a superseded acceptance
+ *   (`ai_pause_seq` moved) or revision is skipped.
+ * - Limits: global concurrency 3 (as `ai-scan`) and at most
+ *   `maxConcurrentAiReadersPerStore` runs of one store reading (Redis slots
+ *   with TTL, §8.4); without a slot the job is delayed 30 s, never failed.
+ * - It receives no domain write service (architecture.spec.ts): the reader
+ *   writes the staging of its run only; loads are `import-apply`.
+ * - 15-minute chaining and the quota pause belong to u4-05 (same file).
+ */
+@Processor(IMPORT_ANALYZE_AI_QUEUE, {
+  concurrency: IMPORT_ANALYZE_AI_CONCURRENCY,
+  lockDuration: IMPORT_ANALYZE_AI_LOCK_DURATION_MS,
+  maxStalledCount: 1,
+})
+export class ImportAnalyzeAiProcessor extends WorkerHost {
+  private readonly logger = new Logger(ImportAnalyzeAiProcessor.name);
+
+  constructor(
+    private readonly runs: ImportRunsService,
+    private readonly slots: ImportAiLaneSlotsService,
+    private readonly reader: ImportAiLaneReader,
+    private readonly writer: ImportAnalysisRunWriter,
+    private readonly progress: ImportProgressPublisher,
+    @InjectQueue(IMPORT_ANALYZE_QUEUE) private readonly fastLane: Queue,
+  ) {
+    super();
+  }
+
+  async process(
+    job: Job<ImportAnalyzeAiJobData>,
+    token?: string,
+  ): Promise<{ outcome: ImportAnalyzeAiOutcome }> {
+    const data = job.data;
+    return RequestContextService.runIsolated(
+      {
+        is_super_admin: data.roles?.includes('super_admin') ?? false,
+        is_owner: data.roles?.includes('owner') ?? false,
+        store_id: data.store_id,
+        organization_id: data.organization_id,
+        user_id: data.user_id,
+        roles: data.roles ?? [],
+        permissions: data.permissions ?? [],
+        request_id: data.request_id,
+      },
+      async () => ({ outcome: await this.read(job, token) }),
+    );
+  }
+
+  private async read(
+    job: Job<ImportAnalyzeAiJobData>,
+    token: string | undefined,
+  ): Promise<ImportAnalyzeAiOutcome> {
+    const data = job.data;
+    const run = (await this.runs.findForWorker(data.run_id)) as AiLaneRunRow | null;
+    if (
+      !run ||
+      run.public_id !== data.public_id ||
+      run.revision !== data.revision ||
+      run.status !== 'analyzing'
+    ) {
+      return 'skipped';
+    }
+    if (run.ai_consent == null || typeof run.ai_consent !== 'object') {
+      this.logger.warn(
+        `[ImportAnalyzeAi] run=${data.public_id} without ai_consent: the AI is not called`,
+      );
+      return 'no_consent';
+    }
+    if ((run.ai_pause_seq ?? 0) !== data.pause_seq) return 'skipped';
+
+    if (!(await this.slots.acquire(data.store_id, data.public_id))) {
+      await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_AI_SLOT_RETRY_MS, token);
+      throw new DelayedError();
+    }
+
+    const controller = new AbortController();
+    let lastProgress: StageProgress[] = Array.isArray(run.stage_progress)
+      ? (run.stage_progress as StageProgress[])
+      : initialImportStageProgress();
+    try {
+      const result = await this.reader.read({
+        run,
+        consent: run.ai_consent as ImportAiConsent,
+        signal: controller.signal,
+        isCancelled: async () => {
+          const current = await this.runs.findForWorker(run.id);
+          return !current || current.status !== 'analyzing';
+        },
+        report: async (progress) => {
+          lastProgress = progress;
+          const saved = await this.runs.saveStageProgress(run.id, 'analyzing', progress);
+          if (saved) this.publish(run, 'analyzing', progress);
+          return saved;
+        },
+      });
+      if (result.outcome === 'paused') return 'paused';
+      await this.handBack(data);
+      return 'read';
+    } catch (error) {
+      this.logger.error(
+        `[ImportAnalyzeAi] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
+      );
+      const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
+      const failed = await this.writer.fail(run.id, 'analysis_infra', progress);
+      if (!failed) return 'cancelled';
+      this.publish(run, 'failed', progress);
+      throw new UnrecoverableError('IMPORT_AI_LANE_FAILED');
+    } finally {
+      if (!controller.signal.aborted) controller.abort();
+      await this.slots
+        .release(data.store_id, data.public_id)
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `[ImportAnalyzeAi] run=${data.public_id} slot not released (${(error as Error)?.message ?? error}); it expires by TTL`,
+          ),
+        );
+    }
+  }
+
+  /** Stages 4–7 go back to the fast lane with the same tenant snapshot. */
+  private async handBack(data: ImportAnalyzeAiJobData): Promise<void> {
+    const next: ImportAnalyzeJobData = {
+      run_id: data.run_id,
+      public_id: data.public_id,
+      store_id: data.store_id,
+      organization_id: data.organization_id,
+      user_id: data.user_id,
+      roles: data.roles,
+      permissions: data.permissions,
+      request_id: data.request_id,
+      revision: data.revision,
+      enqueued_at: new Date().toISOString(),
+      phase: 'after_ai',
+    };
+    await this.fastLane.add(
+      IMPORT_ANALYZE_JOB_NAME,
+      withJobOrigin(next, 'job:importador/carril-ia', data.user_id),
+      {
+        jobId: importAnalyzeAfterAiJobId(data.public_id, data.revision, data.pause_seq),
+        attempts: 1,
+        removeOnComplete: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
+        removeOnFail: { age: IMPORT_ANALYZE_JOB_RETENTION_SECONDS },
+      },
+    );
+  }
+
+  /** `import.progress` only to the user that started the run. */
+  private publish(
+    run: ImportRunRow,
+    status: ImportRunStatus,
+    progress: StageProgress[],
+  ): void {
+    this.progress.publish(
+      { public_id: run.public_id, store_id: run.store_id, user_id: run.user_id },
+      status,
+      progress.length > 0 ? progress : initialImportStageProgress(),
+    );
+  }
+}

@@ -264,6 +264,10 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
     module: 'Importador',
     action: 'analizar los archivos de la importación',
   },
+  'import-analyze-ai': {
+    module: 'Importador',
+    action: 'leer con IA las páginas aceptadas de la importación',
+  },
   'dian-test-set': {
     module: 'Facturación electrónica DIAN',
     action: 'ejecutar el set de pruebas de habilitación DIAN',

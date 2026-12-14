@@ -1,0 +1,110 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  checkImportRunTransition,
+  type ImportAiEstimate,
+  type ImportRunFailureCode,
+  type ImportRunPosition,
+  type StageProgress,
+} from '../contracts/imports-contract';
+import type { ImportAnalysisResult } from './import-analysis-pipeline';
+
+/** Lane recorded on `import_runs.lane` (§4.6). */
+export type ImportAnalysisLane = 'fast' | 'ai';
+
+/**
+ * Exit writes of the analysis lanes. `ImportRunsService.transition` only
+ * moves `status`; leaving `analyzing` also needs `needs_input_reason`,
+ * `lane`, `ai_estimate` or `failure_code` in the SAME compare-and-set, so
+ * a reader never sees `needs_input` without its reason or `failed` without
+ * its code (§13.2). Every edge is checked against the one table of the
+ * contract (`checkImportRunTransition`) before writing.
+ *
+ * Scoping: `StorePrismaService` adds the `store_id` of the job's isolated
+ * context, so a write can never reach a run of another store.
+ */
+@Injectable()
+export class ImportAnalysisRunWriter {
+  constructor(private readonly prisma: StorePrismaService) {}
+
+  /**
+   * `analyzing → ready | needs_input(<reason>)`. `true` only if THIS call
+   * moved the run; `false` when it already left `analyzing` (cancelled).
+   * `ai_consent` is never written here: only the acceptance does (u4-04).
+   */
+  async finish(
+    runId: number,
+    result: ImportAnalysisResult,
+    extra: { lane: ImportAnalysisLane; ai_estimate?: ImportAiEstimate | null },
+  ): Promise<boolean> {
+    const reason =
+      result.status === 'needs_input' ? result.needs_input_reason : null;
+    this.assertEdge(
+      { status: 'analyzing' },
+      { status: result.status, needs_input_reason: reason },
+    );
+    const updated = await this.prisma.import_runs.updateMany({
+      where: { id: runId, status: 'analyzing' },
+      data: {
+        status: result.status,
+        needs_input_reason: reason,
+        stage_progress: result.stage_progress as unknown as Prisma.InputJsonValue,
+        lane: extra.lane,
+        ...(result.error_detail && {
+          error_detail: result.error_detail as Prisma.InputJsonValue,
+        }),
+        ...(extra.ai_estimate !== undefined && {
+          ai_estimate:
+            extra.ai_estimate === null
+              ? Prisma.DbNull
+              : (extra.ai_estimate as unknown as Prisma.InputJsonValue),
+        }),
+      },
+    });
+    return (updated?.count ?? 0) > 0;
+  }
+
+  /** `uploaded | analyzing → failed` with its closed `failure_code`. */
+  async fail(
+    runId: number,
+    failureCode: ImportRunFailureCode,
+    stageProgress: StageProgress[],
+  ): Promise<boolean> {
+    for (const from of ['uploaded', 'analyzing'] as const) {
+      this.assertEdge(
+        { status: from },
+        { status: 'failed' },
+        failureCode,
+      );
+    }
+    const updated = await this.prisma.import_runs.updateMany({
+      where: { id: runId, status: { in: ['uploaded', 'analyzing'] } },
+      data: {
+        status: 'failed',
+        needs_input_reason: null,
+        failure_code: failureCode,
+        stage_progress: stageProgress as unknown as Prisma.InputJsonValue,
+      },
+    });
+    return (updated?.count ?? 0) > 0;
+  }
+
+  private assertEdge(
+    from: ImportRunPosition,
+    to: ImportRunPosition,
+    failureCode?: ImportRunFailureCode,
+  ): void {
+    const check = checkImportRunTransition(from, to, {
+      pages_done: 0,
+      completed_at: null,
+      failure_code: failureCode ?? null,
+    });
+    if (!check.ok) {
+      // A programming error (an edge outside §13.2), never user input.
+      throw new Error(
+        `Transición de análisis fuera del contrato: ${from.status} → ${to.status}/${to.needs_input_reason ?? '-'} (${check.rejection})`,
+      );
+    }
+  }
+}
