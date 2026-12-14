@@ -122,6 +122,23 @@ describe('CustomerCrmOutreachService (QUI-1219)', () => {
       expect(prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
     });
 
+    it('never hands over the chat of another customer that shares the phone (r2 H6)', async () => {
+      as('owner');
+      const { service, prisma } = setup({ conversation: { id: 7, customer_id: 99 } });
+      await rejectsWith(service.openWhatsapp(CUSTOMER), 'CRM_PROFILE_006');
+      expect(prisma.crm_conversations.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('a chat linked to another customer in the meantime is refused too (r2 H6)', async () => {
+      as('owner');
+      const { service, prisma } = setup({ conversation: { id: 7, customer_id: null } });
+      prisma.crm_conversations.updateMany.mockResolvedValueOnce({ count: 0 });
+      prisma.crm_conversations.findFirst
+        .mockResolvedValueOnce({ id: 7, customer_id: null })
+        .mockResolvedValueOnce({ id: 7, customer_id: 99 });
+      await rejectsWith(service.openWhatsapp(CUSTOMER), 'CRM_PROFILE_006');
+    });
+
     it('two opens at once: the loser lands on the chat the winner created', async () => {
       as('owner');
       const { service, prisma } = setup();

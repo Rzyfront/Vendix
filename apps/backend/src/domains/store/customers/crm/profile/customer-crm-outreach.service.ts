@@ -135,13 +135,28 @@ export class CustomerCrmOutreachService {
     // Same rule as the inbox: without «assign» a seller only works on the
     // conversations assigned to them (assigning stays in the Bandeja).
     if (!visible) throw new VendixHttpException(ErrorCodes.CRM_PROFILE_004);
+    // Two customers sharing a phone (r2 H6): the chat belongs to the other
+    // one, so what is sent would land in their timeline. Refuse it.
+    if (conversation.customer_id && conversation.customer_id !== customerId) {
+      throw new VendixHttpException(ErrorCodes.CRM_PROFILE_006);
+    }
     if (!conversation.customer_id) {
       // A contact that wrote before being a customer: link it now. Never
       // reassigns a conversation that already belongs to a customer.
-      await this.prisma.crm_conversations.updateMany({
+      const linked = await this.prisma.crm_conversations.updateMany({
         where: { id: conversation.id, customer_id: null },
         data: { customer_id: customerId },
       });
+      if (!linked.count) {
+        // Linked meanwhile (an inbound message or another open): re-check.
+        const current = await this.prisma.crm_conversations.findFirst({
+          where: { id: conversation.id },
+          select: { customer_id: true },
+        });
+        if (current?.customer_id !== customerId) {
+          throw new VendixHttpException(ErrorCodes.CRM_PROFILE_006);
+        }
+      }
     }
     return { id: conversation.id, created: false };
   }

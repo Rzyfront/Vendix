@@ -10200,6 +10200,12 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage: 'No se pudo enviar el correo: la plantilla no existe, está inactiva o el proveedor lo rechazó.',
   },
+  // r2 H6: dos clientes con el mismo teléfono; el chat ya es del otro.
+  CRM_PROFILE_006: {
+    code: 'CRM_PROFILE_006',
+    httpStatus: 409,
+    devMessage: 'Este teléfono ya tiene una conversación de WhatsApp ligada a otro cliente. Ábrela desde la Bandeja o corrige el teléfono.',
+  },
   CRM_TAG_001: {
     code: 'CRM_TAG_001',
     httpStatus: 404,
