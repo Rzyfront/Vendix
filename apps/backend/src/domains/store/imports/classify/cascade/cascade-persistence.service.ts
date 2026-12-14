@@ -1,0 +1,272 @@
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { AuditService } from '../../../../../common/audit/audit.service';
+import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import type { ImportFormatOp } from '../../contracts/imports-contract';
+import type { CascadeDecisionDraft, CascadeRunResult, CascadeTableResult } from './cascade.types';
+
+/**
+ * Writes the cascade outcome of one analysis (§4.3 «el análisis es
+ * idempotente por fuente»):
+ *
+ * - `import_tables` by upsert on `(run_id, source_id, table_key)`: analysing
+ *   again (job retry, «Reintentar análisis») never creates new tables.
+ * - `import_decisions` of each table: the previous ones become `obsolete`
+ *   and the new ones are created; a choice the PERSON already made for the
+ *   same card (kind + column) is kept (`chosen_by = 'user'`).
+ * - `classifier_payload` keeps the masked payload that went out (§3.4 rule
+ *   12) and `audit_logs.metadata` its sha256 (the trace that stays, D15).
+ *
+ * Runs inside the job's tenant context (`runIsolated`): every query goes
+ * through `StorePrismaService`, with `store_id` explicit as well.
+ *
+ * JSON shapes (read by u2-04 / u5-03):
+ * - `column_map`: `{ column_index, header, field, confidence, decided_by, split_of? }[]`.
+ * - `decided_by`: `{ target, movement, notices, cache_hit?, derived?, deferred?, classifier_payload_sha256? }`.
+ * - `import_decisions.suggested`: `{ value, column, confidence, details }`
+ *   (`value: null` and `suggested_by: null` = «Elige tú»); `chosen`: `{ value }`.
+ * - `layout_ops`: `ImportFormatOp & { suggested_by: 'rule' | 'classifier' }`;
+ *   ops without `suggested_by` (made by hand) survive a re-analysis.
+ */
+
+export interface CascadePersistRun {
+  run_id: number;
+  run_public_id: string;
+  store_id: number;
+  organization_id: number;
+  user_id?: number;
+}
+
+const TABLE_STATUS: Readonly<Record<CascadeTableResult['status'], string>> = {
+  classified: 'pending',
+  pending_ai: 'pending_ai',
+  deferred: 'deferred',
+  unsupported: 'unsupported',
+};
+
+type LayoutOp = ImportFormatOp & { suggested_by?: string };
+
+function json(value: unknown): Prisma.InputJsonValue {
+  return value as Prisma.InputJsonValue;
+}
+
+function decisionKey(kind: string, column: string | null | undefined): string {
+  return `${kind}|${column ?? ''}`;
+}
+
+function suggestedColumn(value: unknown): string | null {
+  return value && typeof value === 'object' && typeof (value as { column?: unknown }).column === 'string'
+    ? (value as { column: string }).column
+    : null;
+}
+
+function chosenValue(value: unknown): string | null {
+  return value && typeof value === 'object' && typeof (value as { value?: unknown }).value === 'string'
+    ? (value as { value: string }).value
+    : null;
+}
+
+@Injectable()
+export class ImportCascadePersistenceService {
+  private readonly logger = new Logger(ImportCascadePersistenceService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    @Optional() private readonly audit?: AuditService,
+  ) {}
+
+  /** Persists every table; returns `table_id` (cascade) → `import_tables.id`. */
+  async persist(run: CascadePersistRun, result: CascadeRunResult): Promise<Map<string, bigint>> {
+    const ids = new Map<string, bigint>();
+    for (const table of result.tables) {
+      const id = await this.upsertTable(run, table);
+      ids.set(table.table_id, id);
+      await this.replaceDecisions(run, id, table.decisions);
+      if (table.classifier_payload_sha256) await this.auditPayload(run, id, table);
+    }
+    return ids;
+  }
+
+  private layoutOps(table: CascadeTableResult, existing: unknown): LayoutOp[] {
+    const manual = (Array.isArray(existing) ? (existing as LayoutOp[]) : []).filter(
+      (op) => op && typeof op === 'object' && !op.suggested_by,
+    );
+    const byClassifier = new Set(
+      table.decisions
+        .filter((d) => d.kind === 'format' && d.suggested_by === 'classifier' && d.status === 'resolved')
+        .map((d) => d.column),
+    );
+    const suggested = table.format_ops
+      .filter((op) => !manual.some((m) => m.column === op.column && m.op === op.op))
+      .map((op) => ({ ...op, suggested_by: byClassifier.has(op.column) ? 'classifier' : 'rule' }));
+    return [...manual, ...suggested];
+  }
+
+  private tableData(table: CascadeTableResult, existingLayout: unknown) {
+    const layout = this.layoutOps(table, existingLayout);
+    return {
+      locator: table.locator.slice(0, 120),
+      target_key: table.target.key,
+      movement: table.movement.kind,
+      source_system: table.source_system?.slice(0, 32) ?? null,
+      column_map: json(
+        table.column_map.map((c) => ({
+          column_index: c.column_index,
+          header: c.column,
+          field: c.field,
+          confidence: c.confidence,
+          decided_by: c.decided_by,
+          ...(c.movement ? { movement: c.movement } : {}),
+          ...(c.split_of !== undefined ? { split_of: c.split_of } : {}),
+        })),
+      ),
+      decided_by: json({
+        target: table.target,
+        movement: table.movement,
+        notices: table.notices,
+        ...(table.cache_hit ? { cache_hit: table.cache_hit } : {}),
+        ...(table.derived
+          ? {
+              derived: {
+                from_table_id: table.derived.from_table_id,
+                match_by: table.derived.match_by,
+                on_missing: table.derived.on_missing,
+                // Column indexes, never headers (no personal data in decided_by).
+                from_columns: table.column_map.map((c) => c.column_index),
+              },
+            }
+          : {}),
+        ...(table.deferred ? { deferred: { label_key: table.deferred.label_key, route: table.deferred.route } } : {}),
+        ...(table.classifier_payload_sha256
+          ? { classifier_payload_sha256: table.classifier_payload_sha256 }
+          : {}),
+      }),
+      confidence:
+        table.target.confidence === null || table.target.confidence === undefined
+          ? null
+          : new Prisma.Decimal(Math.max(0, Math.min(1, table.target.confidence)).toFixed(3)),
+      status: TABLE_STATUS[table.status],
+      deferred_kind: table.deferred_kind ?? null,
+      unsupported_kind: table.unsupported_kind ?? null,
+      layout_ops: layout.length ? json(layout) : Prisma.DbNull,
+      classifier_payload: table.classifier_payload ? json(table.classifier_payload) : Prisma.DbNull,
+    };
+  }
+
+  /** Upsert by `(run_id, source_id, table_key)` through the scoped client. */
+  private async upsertTable(run: CascadePersistRun, table: CascadeTableResult): Promise<bigint> {
+    const where = {
+      run_id: run.run_id,
+      store_id: run.store_id,
+      source_id: table.source_id,
+      table_key: table.table_key,
+    };
+    const find = () =>
+      this.prisma.import_tables.findFirst({ where, select: { id: true, layout_ops: true } });
+    const existing = await find();
+    if (existing) {
+      await this.prisma.import_tables.updateMany({
+        where: { id: existing.id, run_id: run.run_id, store_id: run.store_id },
+        data: this.tableData(table, existing.layout_ops),
+      });
+      return existing.id;
+    }
+    try {
+      const created = await this.prisma.import_tables.create({
+        data: {
+          ...this.tableData(table, null),
+          run_id: run.run_id,
+          store_id: run.store_id,
+          organization_id: run.organization_id,
+          source_id: table.source_id,
+          table_key: table.table_key,
+        },
+        select: { id: true },
+      });
+      return created.id;
+    } catch (err) {
+      // A concurrent attempt created it: same row, update it.
+      if ((err as { code?: string })?.code !== 'P2002') throw err;
+      const row = await find();
+      if (!row) throw err;
+      await this.prisma.import_tables.updateMany({
+        where: { id: row.id, run_id: run.run_id, store_id: run.store_id },
+        data: this.tableData(table, row.layout_ops),
+      });
+      return row.id;
+    }
+  }
+
+  private async replaceDecisions(
+    run: CascadePersistRun,
+    tableId: bigint,
+    drafts: readonly CascadeDecisionDraft[],
+  ): Promise<void> {
+    await this.prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const previous = await tx.import_decisions.findMany({
+        where: { run_id: run.run_id, store_id: run.store_id, table_id: tableId, status: { not: 'obsolete' } },
+        select: { id: true, kind: true, suggested: true, chosen: true, chosen_by: true, chosen_at: true, status: true },
+      });
+      const userChoices = new Map<string, { value: string; at: Date | null }>();
+      for (const d of previous) {
+        const value = chosenValue(d.chosen);
+        if (d.chosen_by === 'user' && d.status === 'resolved' && value)
+          userChoices.set(decisionKey(d.kind, suggestedColumn(d.suggested)), { value, at: d.chosen_at });
+      }
+      if (previous.length) {
+        await tx.import_decisions.updateMany({
+          where: { id: { in: previous.map((d) => d.id) }, run_id: run.run_id, store_id: run.store_id },
+          data: { status: 'obsolete' },
+        });
+      }
+      if (!drafts.length) return;
+      await tx.import_decisions.createMany({
+        data: drafts.map((draft) => {
+          const kept = userChoices.get(decisionKey(draft.kind, draft.column));
+          const keep = !!kept && draft.options.some((o) => o.value === kept.value);
+          return {
+            run_id: run.run_id,
+            store_id: run.store_id,
+            organization_id: run.organization_id,
+            table_id: tableId,
+            kind: draft.kind,
+            impact: draft.impact,
+            options: json(draft.options),
+            suggested: json({
+              value: draft.suggested,
+              column: draft.column ?? null,
+              confidence: draft.confidence ?? null,
+              details: draft.details ?? null,
+            }),
+            suggested_by: draft.suggested_by,
+            chosen: keep ? json({ value: kept!.value }) : draft.chosen ? json({ value: draft.chosen }) : Prisma.DbNull,
+            chosen_by: keep ? 'user' : draft.chosen_by,
+            chosen_at: keep ? kept!.at ?? new Date() : draft.chosen ? new Date() : null,
+            status: keep ? 'resolved' : draft.status,
+          };
+        }),
+      });
+    });
+  }
+
+  private async auditPayload(run: CascadePersistRun, tableId: bigint, table: CascadeTableResult): Promise<void> {
+    if (!this.audit) return;
+    try {
+      await this.audit.log({
+        userId: run.user_id,
+        storeId: run.store_id,
+        organizationId: run.organization_id,
+        action: 'import_classifier_call',
+        resource: 'import_tables',
+        resourceId: Number(tableId),
+        metadata: {
+          run_public_id: run.run_public_id,
+          table_key: table.table_key,
+          classifierPayloadSha256: table.classifier_payload_sha256,
+        },
+      });
+    } catch (err) {
+      this.logger.warn(`IMPORT_CASCADE_AUDIT_FAILED run=${run.run_public_id}: ${(err as Error)?.message}`);
+    }
+  }
+}
