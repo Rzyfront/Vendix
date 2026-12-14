@@ -3,7 +3,6 @@ import type { BulkUploadType } from '../../bulk-uploads/bulk-upload-log.types';
 import {
   BULK_IMPORT_APPLY_PERMISSIONS,
   type BulkImportApplyOptions,
-  type BulkImportApplyRowResult,
   type BulkImportDryRunContext,
   type BulkImportHandlerDryRunOutput,
   type BulkImportSessionRecord,
@@ -11,6 +10,7 @@ import {
 } from '../../bulk-import/bulk-import.types';
 import {
   ServicesBulkImportHandler,
+  type ServicesApplyRowResult,
   VALID_DEPOSIT_POLICIES,
   VALID_DURATION_MODES,
   VALID_PREPAY_MODES,
@@ -229,7 +229,8 @@ export class ServiceStationsImportTargetAdapter extends BulkImportTargetAdapter 
     session: BulkImportSessionRecord,
     rows: BulkPreparedRow[],
     options: BulkImportApplyOptions,
-  ): Promise<BulkImportApplyRowResult[]> {
+  ): Promise<ServicesApplyRowResult[]> {
+    // Stations never create departures: no `collateral`, no effects.
     return super.applyPage(asStationSession(session), rows, options);
   }
 

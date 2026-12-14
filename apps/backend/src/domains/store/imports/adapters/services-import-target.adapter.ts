@@ -12,7 +12,10 @@ import {
   VALID_DEPARTURE_MODES,
   type ServicesApplyRowResult,
 } from '../../bulk-import/handlers/services-bulk-import.handler';
-import type { RevertCtx } from '../contracts/import-target-handler.types';
+import type {
+  ApplyRowEffect,
+  RevertCtx,
+} from '../contracts/import-target-handler.types';
 import {
   IMPORT_TARGET_MOVEMENTS,
   type FieldSpec,
@@ -32,8 +35,10 @@ import {
   type BulkImportTargetAdapterConfig,
 } from './bulk-import-target.adapter';
 import {
+  collateralEffect,
   contextStoreId,
   fieldsFromProfile,
+  loadCollateralRefs,
   isEmptyValue,
   rowError,
   toNumberOrNull,
@@ -169,14 +174,16 @@ export const SERVICES_IMPORT_TARGET_CONFIG: BulkImportTargetAdapterConfig = {
 };
 
 /**
- * Key of the item's `before` with the departure the row created (created and
- * updated rows). It is not a plan column, so the column restore ignores it.
+ * `ref_table` of the `relation_link` effect with the departure a row created
+ * (created or updated plan). The runner persists it in `import_run_effects`
+ * with the item (§4.6, ids only); when two rows of the run land on the same
+ * plan item, both departures stay attached to it.
  */
-export const CREATED_DEPARTURE_FIELD = 'created_departure_id';
+export const DEPARTURE_EFFECT_TABLE = 'service_plan_departures';
 
-/** Row result of the target: the writer's, plus `before` of its departure. */
+/** Row result of the target: the writer's, plus the effect of its departure. */
 export interface ServicesImportApplyRowResult extends ServicesApplyRowResult {
-  before?: { [CREATED_DEPARTURE_FIELD]: number };
+  effects?: ApplyRowEffect[];
 }
 
 /** Delegates of the departure undo; `tx` has no store scope. */
@@ -190,16 +197,6 @@ interface DepartureClient {
   bookings: {
     findMany(args: Record<string, unknown>): Promise<{ id: number }[]>;
   };
-}
-
-/** Departure id in `before`, or `undefined` (none, or past the window). */
-export function createdDepartureId(
-  before: Record<string, unknown> | null | undefined,
-): number | undefined {
-  const value = before?.[CREATED_DEPARTURE_FIELD];
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
-    ? value
-    : undefined;
 }
 
 /**
@@ -236,11 +233,11 @@ function asPlanSession(
  *   `service_kind: 'plan'` (stations are `service_stations`).
  * - Existing plans by SKU or name among non-archived services.
  * - Undo: created → archived unless sold, booked or scheduled; updated → the
- *   plan columns are restored from `before`. The departure the row created
- *   (created or updated plan; id in `before.created_departure_id`, from the
- *   writer's `collateral`) is deleted with it, unless it already has bookings
- *   or sold seats: then the whole item is `used_downstream` and nothing is
- *   touched (D2). It has no history of its own (§9.1 regla 3).
+ *   plan columns are restored from `before`. The departures the row created
+ *   (created or updated plan; `relation_link` effects of the item, from the
+ *   writer's `collateral`) are deleted with it, unless one already has
+ *   bookings or sold seats: then the whole item is `used_downstream` and
+ *   nothing is touched (D2). They have no history of their own (§9.1 regla 3).
  */
 export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
   constructor(
@@ -261,9 +258,10 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
   }
 
   /**
-   * Plan branch of the writer, plus the departure each row created as the
-   * item's `before` (the runner persists it: as `before` of a created row and
-   * merged over the column snapshot of an updated one).
+   * Plan branch of the writer, plus the departure each row created as a
+   * `relation_link` effect (contract `ApplyRowResult.effects`, §3.5): the
+   * runner persists it in `import_run_effects`, apart from the column
+   * snapshot (`before`) of an updated plan.
    */
   override async applyPage(
     session: BulkImportSessionRecord,
@@ -283,15 +281,18 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
       ) {
         return result;
       }
-      return { ...result, before: { [CREATED_DEPARTURE_FIELD]: departureId } };
+      return {
+        ...result,
+        effects: [collateralEffect(DEPARTURE_EFFECT_TABLE, departureId)],
+      };
     });
   }
 
   // ─── Undo (§9.2, §9.3) ────────────────────────────────────────────────────
 
   /**
-   * Base probe (the plan), plus the departure the row created: a booking or
-   * a sold seat on it marks the item `used_downstream`. Never writes, never
+   * Base probe (the plan), plus the departures the row created: a booking or
+   * a sold seat on one marks the item `used_downstream`. Never writes, never
    * throws.
    */
   override async laterActivity(
@@ -304,27 +305,40 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
       if (storeId === null) return found;
       const flagged = new Set(found.map((f) => f.item_id));
       const client = ctx.tx as unknown as DepartureClient;
-      for (const item of items) {
-        if (
-          flagged.has(item.id) ||
-          item.revert_status === 'reverted' ||
-          item.entity !== this.key ||
-          (item.action !== 'created' && item.action !== 'updated') ||
-          item.store_id !== storeId ||
-          item.entity_id === null
-        ) {
-          continue;
-        }
-        const departureId = createdDepartureId(item.before);
-        if (departureId === undefined) continue;
-        const use = await this.findDepartureUse(
-          client,
-          departureId,
-          item.entity_id,
-          storeId,
-        );
-        if (use) {
-          found.push({ item_id: item.id, reason: 'used_downstream', ref: use });
+      const probed = items.filter(
+        (item) =>
+          !flagged.has(item.id) &&
+          item.revert_status !== 'reverted' &&
+          item.entity === this.key &&
+          (item.action === 'created' || item.action === 'updated') &&
+          item.store_id === storeId &&
+          item.entity_id !== null,
+      );
+      const byRun = new Map<number, ImportRunItemV2[]>();
+      for (const item of probed) {
+        byRun.set(item.run_id, [...(byRun.get(item.run_id) ?? []), item]);
+      }
+      for (const [runId, runItems] of byRun) {
+        const refs = await loadCollateralRefs(client, {
+          run_id: runId,
+          store_id: storeId,
+          ref_tables: [DEPARTURE_EFFECT_TABLE],
+          item_ids: runItems.map((item) => item.id),
+        });
+        for (const item of runItems) {
+          const use = await this.findDeparturesUse(
+            client,
+            refs.filter((ref) => ref.item_id === item.id).map((r) => r.ref_id),
+            item.entity_id as number,
+            storeId,
+          );
+          if (use) {
+            found.push({
+              item_id: item.id,
+              reason: 'used_downstream',
+              ref: use,
+            });
+          }
         }
       }
     } catch (error) {
@@ -354,20 +368,30 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
   /**
    * All or nothing per item: a used departure blocks before anything is
    * written; otherwise the plan is undone first and, only when that reverted,
-   * the departure is deleted (store, plan and zero sold seats explicit).
+   * its departures are deleted (store, plan and zero sold seats explicit).
+   * A plan that is not undone (changed after the import, already used) keeps
+   * them: a blocked item touches nothing (§9.3).
    */
   private async withDeparture(
     item: ImportRunItem,
     tx: Record<string, unknown>,
     revertPlan: () => Promise<RevertOutcome>,
   ): Promise<RevertOutcome> {
-    const departureId = createdDepartureId(item.before);
-    if (departureId === undefined) return revertPlan();
+    if (item.id === undefined) return revertPlan();
     const client = tx as unknown as DepartureClient;
     const storeId = item.store_id;
-    const use = await this.findDepartureUse(
+    const departureIds = (
+      await loadCollateralRefs(client, {
+        run_id: item.run_id,
+        store_id: storeId,
+        ref_tables: [DEPARTURE_EFFECT_TABLE],
+        item_ids: [item.id],
+      })
+    ).map((ref) => ref.ref_id);
+    if (departureIds.length === 0) return revertPlan();
+    const use = await this.findDeparturesUse(
       client,
-      departureId,
+      departureIds,
       item.entity_id,
       storeId,
     );
@@ -383,7 +407,7 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
     if (outcome.status !== 'reverted') return outcome;
     await client.service_plan_departures.deleteMany({
       where: {
-        id: departureId,
+        id: { in: departureIds },
         store_id: storeId,
         product_id: item.entity_id,
         seats_sold: 0,
@@ -393,28 +417,38 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
   }
 
   /**
-   * Use of the store's departure `departureId` of plan `productId`: a booking
-   * on it, or sold seats (`ref` to the departure). `null` when unused or gone.
+   * First use among the store's departures `departureIds` of plan
+   * `productId`: a booking on one, or sold seats (`ref` to the departure).
+   * `null` when unused or gone.
    */
-  private async findDepartureUse(
+  private async findDeparturesUse(
     client: DepartureClient,
-    departureId: number,
+    departureIds: readonly number[],
     productId: number,
     storeId: number,
   ): Promise<{ ref_table: string; ref_id: number } | null> {
-    const [departure] = await client.service_plan_departures.findMany({
-      where: { id: departureId, store_id: storeId, product_id: productId },
+    if (departureIds.length === 0) return null;
+    const departures = await client.service_plan_departures.findMany({
+      where: {
+        id: { in: [...departureIds] },
+        store_id: storeId,
+        product_id: productId,
+      },
       select: { id: true, seats_sold: true },
     });
-    if (!departure) return null;
+    if (departures.length === 0) return null;
     const [booking] = await client.bookings.findMany({
-      where: { departure_id: departureId, store_id: storeId },
+      where: {
+        departure_id: { in: departures.map((d) => Number(d.id)) },
+        store_id: storeId,
+      },
       select: { id: true },
       take: 1,
     });
     if (booking) return { ref_table: 'bookings', ref_id: Number(booking.id) };
-    if (departure.seats_sold > 0) {
-      return { ref_table: 'service_plan_departures', ref_id: departureId };
+    const sold = departures.find((d) => d.seats_sold > 0);
+    if (sold) {
+      return { ref_table: 'service_plan_departures', ref_id: Number(sold.id) };
     }
     return null;
   }
