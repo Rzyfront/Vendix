@@ -1,0 +1,100 @@
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import type { BulkImportEntity } from '../../bulk-import/bulk-import.types';
+import { BULK_ENTITY_PROFILES } from '../../bulk-import/services/bulk-column-mapper.service';
+import type {
+  FieldSpec,
+  FieldSpecType,
+  ImportRowIssue,
+  ImportRowValidation,
+} from '../contracts/imports-contract';
+
+/**
+ * Field definition of a target adapter: a `FieldSpec` whose synonyms come from
+ * the legacy mapper profile (single source of truth) plus `extra_synonyms`.
+ */
+export interface AdapterFieldDef {
+  key: string;
+  label: string;
+  type: FieldSpecType;
+  required?: boolean;
+  max_length?: number;
+  examples?: string[];
+  enum_values?: string[];
+  description?: string;
+  extra_synonyms?: string[];
+}
+
+/** `FieldSpec`s with the synonyms of `BULK_ENTITY_PROFILES[profile]`. */
+export function fieldsFromProfile(
+  profile: BulkImportEntity,
+  defs: readonly AdapterFieldDef[],
+): FieldSpec[] {
+  const synonyms = BULK_ENTITY_PROFILES[profile].synonyms;
+  return defs.map(({ extra_synonyms, required, ...def }) => ({
+    ...def,
+    required: required ?? false,
+    synonyms: [
+      ...new Set([...(synonyms[def.key] ?? []), ...(extra_synonyms ?? [])]),
+    ],
+  }));
+}
+
+export const isEmptyValue = (value: unknown): boolean =>
+  value === null ||
+  value === undefined ||
+  (typeof value === 'string' && value.trim() === '');
+
+/** Trimmed, lower-case comparable value; `null` when empty. */
+export const keyValue = (value: unknown): string | null =>
+  isEmptyValue(value) ? null : String(value).trim().toLowerCase();
+
+export const toNumberOrNull = (value: unknown): number | null => {
+  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
+  if (typeof value !== 'string' || value.trim() === '') return null;
+  const parsed = Number(value.trim());
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/** Writer-style normalization of a code value («Salón belleza» → `salon_belleza`). */
+export const normalizeCode = (value: unknown): string =>
+  headerKey(String(value ?? '')).replace(/\s+/g, '_');
+
+export const rowError = (
+  field: string,
+  code: string,
+  message: string,
+): ImportRowIssue => ({ field, code, message, severity: 'error' });
+
+/**
+ * Status and action of a validation recomputed from its issues, after an
+ * adapter added or removed some (same rule as the base adapter).
+ */
+export function settleValidation(
+  validation: ImportRowValidation,
+): ImportRowValidation {
+  if (validation.action === 'skip') {
+    return {
+      ...validation,
+      status: validation.issues.length ? 'warning' : 'valid',
+    };
+  }
+  const hasError = validation.issues.some((i) => i.severity === 'error');
+  const hasWarning = validation.issues.some((i) => i.severity === 'warning');
+  return {
+    ...validation,
+    status: hasError ? 'error' : hasWarning ? 'warning' : 'valid',
+    action: hasError
+      ? 'error'
+      : validation.action === 'error'
+        ? validation.existing_id != null
+          ? 'update'
+          : 'create'
+        : validation.action,
+  };
+}
+
+/** Base-adapter codes about the existing record, recomputed by some adapters. */
+export const EXISTING_MATCH_ISSUE_CODES: ReadonlySet<string> = new Set([
+  'not_found_for_update',
+  'exists_in_store',
+]);

@@ -16,7 +16,7 @@ import {
 } from '../bulk-import.types';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 
-const VALID_STATION_TYPES = new Set([
+export const VALID_STATION_TYPES = new Set([
   'carro',
   'moto',
   'peluqueria',
@@ -30,10 +30,10 @@ const VALID_STATION_TYPES = new Set([
   'finca',
 ]);
 
-const VALID_DEPARTURE_MODES = new Set(['fixed', 'on_demand', 'both']);
-const VALID_DEPOSIT_POLICIES = new Set(['none', 'optional', 'required']);
-const VALID_PREPAY_MODES = new Set(['none', 'full', 'partial']);
-const VALID_DURATION_MODES = new Set(['fixed', 'free']);
+export const VALID_DEPARTURE_MODES = new Set(['fixed', 'on_demand', 'both']);
+export const VALID_DEPOSIT_POLICIES = new Set(['none', 'optional', 'required']);
+export const VALID_PREPAY_MODES = new Set(['none', 'full', 'partial']);
+export const VALID_DURATION_MODES = new Set(['fixed', 'free']);
 
 /**
  * Services bulk import handler (F2): supports both Service Plans (`products` with
