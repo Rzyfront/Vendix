@@ -559,9 +559,12 @@ export class BankAccountsService {
    *
    * Without `tx` it is the same as always (account through `findOne`).
    * With `tx` (universal importer, u3-14) everything runs inside that
-   * transaction: the account row is locked first (`FOR UPDATE`, so two
-   * loads or an undo on the same account recalculate one after the other
-   * and none overwrites the other's balance) and read only by the
+   * transaction: the account row is locked first (`FOR NO KEY UPDATE`, so
+   * two loads or an undo of the importer on the same account recalculate
+   * one after the other and none overwrites the other's balance; unlike
+   * `FOR UPDATE` it does not conflict with the `FOR KEY SHARE` the inserted
+   * transactions' FK takes, so two concurrent loads cannot deadlock) and
+   * read only by the
    * organization of the context, not by the store visibility of `findOne`:
    * the caller already checked the account when it loaded, and an undo by
    * another user or the worker must still be able to recalculate it.
@@ -614,7 +617,7 @@ export class BankAccountsService {
       Array<{ opening_balance: Prisma.Decimal | number | string }>
     >`SELECT "opening_balance" FROM "bank_accounts"
       WHERE "id" = ${bank_account_id} AND "organization_id" = ${organization_id}
-      FOR UPDATE`;
+      FOR NO KEY UPDATE`;
     if (locked.length === 0) {
       throw new VendixHttpException(ErrorCodes.BANK_ACCOUNT_NOT_FOUND);
     }
