@@ -44,7 +44,10 @@ import {
   SetRelationDto,
 } from './dto/import-staging.dto';
 import { ImportRunsService } from './runs/import-runs.service';
-import { ImportRunControlService } from './runs/import-run-control.service';
+import {
+  ImportRunControlService,
+  type ImportRunCancelOutcome,
+} from './runs/import-run-control.service';
 import { ImportRunAccessService } from './staging/import-run-access.service';
 import { ImportRunLifecycleService } from './staging/import-run-lifecycle.service';
 import { ImportRunViewService } from './staging/import-run-view.service';
@@ -62,6 +65,14 @@ function intId(value: string): number {
   if (!/^\d{1,9}$/.test(value ?? '')) throw new VendixHttpException(ErrorCodes.IMPORT_SOURCE_NOT_FOUND);
   return Number(value);
 }
+
+/** Response message of «Descartar» per outcome (§13.3). */
+const IMPORT_CANCEL_MESSAGES: Record<ImportRunCancelOutcome, string> = {
+  moved: 'Importación cancelada',
+  stopped: 'La carga se detuvo; lo aplicado se conserva',
+  requested: 'La carga se detendrá al terminar la página en curso',
+  noop: 'Importación cancelada',
+};
 
 /**
  * Universal importer — run endpoints (odd/tasks/importador-universal.md §2.1,
@@ -121,7 +132,7 @@ export class ImportsController {
     const outcome = await this.control.cancel(publicId);
     return this.responseService.success(
       await this.views.view(await this.access.reload(run)),
-      outcome === 'requested' ? 'La carga se detendrá al terminar la página en curso' : 'Importación cancelada',
+      IMPORT_CANCEL_MESSAGES[outcome],
     );
   }
 

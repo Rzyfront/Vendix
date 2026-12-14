@@ -68,8 +68,10 @@ export const IMPORT_RUN_CONTROL_AUDIT_ACTIONS = {
 } as const;
 
 export type ImportRunCancelOutcome =
-  /** Moved now (`cancelled`, or back to `partial` for a continuation). */
+  /** Moved now to `cancelled`. */
   | 'moved'
+  /** A continuation stopped back to `partial`: what was applied stays. */
+  | 'stopped'
   /** `applying`: the job stops at the end of the page in progress. */
   | 'requested'
   /** Already `cancelled`. */
@@ -83,6 +85,7 @@ interface LoadRun {
   user_id: number;
   status: ImportRunStatus;
   needs_input_reason: NeedsInputReason | null;
+  origin: string;
   apply_job_id: string | null;
   completed_at: Date | null;
   undo_until: Date | null;
@@ -172,7 +175,7 @@ export class ImportRunControlService {
         continuation: run.completed_at !== null,
       },
     });
-    return 'moved';
+    return toCancelled ? 'moved' : 'stopped';
   }
 
   /** `applying`: cooperative stop between pages (§13.3). */
@@ -308,7 +311,8 @@ export class ImportRunControlService {
             store_id: parent.store_id,
             organization_id: parent.organization_id,
             user_id: parent.user_id,
-            origin: 'importer',
+            // A retry keeps where the import came from (Vex or the importer).
+            origin: parent.origin,
             context: (record(parent.context) ?? undefined) as Prisma.InputJsonValue | undefined,
             status: 'ready',
             revision: 0,
@@ -432,6 +436,7 @@ export class ImportRunControlService {
         user_id: true,
         status: true,
         needs_input_reason: true,
+        origin: true,
         apply_job_id: true,
         completed_at: true,
         undo_until: true,

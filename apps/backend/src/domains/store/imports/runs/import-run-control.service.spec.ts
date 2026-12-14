@@ -98,6 +98,8 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('moved');
       expect((await runRow(h, run.id)).status).toBe('cancelled');
       expect(job.remove).toHaveBeenCalled();
+      // §13.3: the staging goes at once (nothing was ever applied).
+      expect(await count(h, 'import_staging_rows WHERE run_id = $1', run.id)).toBe(0);
       for (const key of keys) expect(await env.redis.get(key)).toBeNull();
     });
   });
@@ -110,7 +112,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       const keys = env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]);
       await env.locks.acquireAll(run.public_id, keys);
 
-      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('moved');
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('stopped');
       const row = await runRow(h, run.id);
       expect(row.status).toBe('partial');
       expect(new Date(row.completed_at).getTime()).toBe(FIRST_DONE.getTime());
@@ -249,7 +251,7 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
         `UPDATE import_tables SET apply_cursor = '{"pages_done": 1, "pages_seen": 1}'::jsonb WHERE id = $1`,
         table,
       );
-      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('moved');
+      expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('stopped');
       const row = await runRow(h, run.id);
       expect(row.status).toBe('partial');
       // First exit with something written: completed_at and undo_until fixed now.

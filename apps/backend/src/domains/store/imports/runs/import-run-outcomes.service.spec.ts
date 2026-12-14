@@ -38,11 +38,13 @@ function build(run: Record<string, any> = {}) {
     store_id: STORE,
     revision: 3,
     completed_at: null as Date | null,
+    apply_job_id: null as string | null,
     counters: { created: 8, updated: 2, errors: 1 },
     vex_row_reservation: null as unknown,
     ...run,
   };
   const db = {
+    import_staging_rows: { deleteMany: jest.fn(async () => ({ count: 0 })) },
     import_runs: {
       findFirst: jest.fn(async ({ where }: any) => (where.id === row.id && where.store_id === row.store_id ? { ...row } : null)),
     },
@@ -168,6 +170,37 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     const { service, dispatcher } = build();
     dispatcher.notify.mockRejectedValueOnce(new Error('boom'));
     await expect(service.afterMove(move({}))).resolves.toBeUndefined();
+  });
+
+  it('«lista para revisar» que falló al enviarse se puede volver a enviar (la guarda solo marca lo enviado)', async () => {
+    const { service, dispatcher } = build();
+    dispatcher.notify.mockRejectedValueOnce(new Error('boom'));
+    await service.afterMove(move({}));
+    await service.afterMove(move({}));
+    await service.afterMove(move({}));
+    // One failed try, then exactly one delivered notice.
+    expect(dispatcher.notify).toHaveBeenCalledTimes(2);
+  });
+
+  it('cada fin de carga tiene su aviso: la primera salida y el fin de una continuación no comparten dedupe_key', async () => {
+    const done = new Date('2026-12-14T10:00:00Z');
+    const first = build({ completed_at: done, apply_job_id: 'import-apply-x-l1' });
+    await first.service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' }, sets_completion: true }));
+    const second = build({ completed_at: done, apply_job_id: 'import-apply-x-r2' });
+    await second.service.afterMove(move({ from: { status: 'applying' }, to: { status: 'completed' } }));
+    const keyOf = (d: { notify: jest.Mock }) => (d.notify.mock.calls[0] as any[])[0].dedupe_key;
+    expect(keyOf(first.dispatcher)).toBe(`import_completed:${PUBLIC_ID}:import-apply-x-l1`);
+    expect(keyOf(second.dispatcher)).toBe(`import_completed:${PUBLIC_ID}:import-apply-x-r2`);
+  });
+
+  it('una carga que termina cancelled borra su staging en el acto (§13.3); un borrador no lo hace aquí', async () => {
+    const { service, db } = build();
+    await service.afterMove(move({ from: { status: 'queued' }, to: { status: 'cancelled' } }));
+    expect(db.import_staging_rows.deleteMany).toHaveBeenCalledWith({ where: { run_id: 500, store_id: STORE } });
+    db.import_staging_rows.deleteMany.mockClear();
+    await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' } }));
+    await service.afterMove(move({ from: { status: 'ready' }, to: { status: 'cancelled' } }));
+    expect(db.import_staging_rows.deleteMany).not.toHaveBeenCalled();
   });
 
   it('textos del fin de la carga por estado', () => {

@@ -105,6 +105,8 @@ interface RunFacts {
   store_id: number;
   revision: number;
   completed_at: Date | null;
+  /** Job of the load that just ended: one per «Importar» / «Continuar». */
+  apply_job_id: string | null;
   counters: unknown;
 }
 
@@ -127,6 +129,9 @@ const counter = (counters: unknown, key: string): number => {
  *   with the Vex reservation taken and cleared in the same statement.
  * - Leaving the load: the cooperative cancel key `import:cancel:{public_id}`
  *   is deleted, so a later «Continuar» does not stop on a stale request.
+ * - A load that ends `cancelled` (nothing was ever applied) loses its
+ *   staging at once (§13.3 «borra el staging»), whoever moved it: the
+ *   cancel of `queued`/`needs_input(approval)`, the job or the reconciler.
  *
  * Only the author ever gets the bell: `user_ids = [run.user_id]`, store of
  * the run. Never throws.
@@ -151,6 +156,9 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       const fromLoad =
         move.from.status === 'applying' || move.from.status === 'queued';
       if (fromLoad) await this.clearCancelKey(run.public_id);
+      const fromLoadOrApproval =
+        fromLoad || (move.from.status === 'needs_input' && move.from.needs_input_reason === 'approval');
+      if (fromLoadOrApproval && move.to.status === 'cancelled') await this.discardStaging(run);
 
       if (
         move.from.status === 'analyzing' &&
@@ -184,6 +192,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         store_id: true,
         revision: true,
         completed_at: true,
+        apply_job_id: true,
         counters: true,
       },
     })) as RunFacts | null;
@@ -201,6 +210,22 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     if (first !== 'OK') return;
     const text = importNeedsReviewText(run.number, motive);
     const type: ImportNotificationType = 'import_needs_review';
+    try {
+      await this.notifyNeedsReviewOnce(run, dedupeKey, motive, type, text);
+    } catch (error) {
+      // The guard only marks a SENT notice: a failed send can be tried again.
+      await this.redis.del(needsReviewGuardKey(dedupeKey)).catch(() => 0);
+      throw error;
+    }
+  }
+
+  private async notifyNeedsReviewOnce(
+    run: RunFacts,
+    dedupeKey: string,
+    motive: ReviewMotive,
+    type: ImportNotificationType,
+    text: { title: string; body: string },
+  ): Promise<void> {
     await this.dispatcher.notify({
       store_id: run.store_id,
       user_ids: [run.user_id],
@@ -232,7 +257,9 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       type,
       title: text.title,
       body: text.body,
-      dedupe_key: `import_completed:${run.public_id}:${run.completed_at?.toISOString() ?? status}`,
+      // One per load job: the first exit and each continuation's end are
+      // different notices; a retried move of the same job is the same one.
+      dedupe_key: `import_completed:${run.public_id}:${run.apply_job_id ?? run.completed_at?.toISOString() ?? status}`,
       data: {
         public_id: run.public_id,
         number: run.number,
@@ -268,6 +295,12 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       vex_row_reservation: parseImportVexRowReservation(taken[0]?.vex_row_reservation),
     };
     this.events.emit(IMPORT_RUN_FINISHED_EVENT, event);
+  }
+
+  private async discardStaging(run: RunFacts): Promise<void> {
+    await this.prisma.withoutScope().import_staging_rows.deleteMany({
+      where: { run_id: run.id, store_id: run.store_id },
+    });
   }
 
   private async clearCancelKey(publicId: string): Promise<void> {
