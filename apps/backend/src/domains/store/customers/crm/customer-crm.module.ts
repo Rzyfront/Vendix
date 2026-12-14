@@ -28,6 +28,8 @@ import { ReminderSourceRegistry } from '../../notifications/reminders/reminder-s
 import { CrmPipelineController } from './pipeline/crm-pipeline.controller';
 import { CrmPipelineService } from './pipeline/crm-pipeline.service';
 import { CrmStageTemplatesService } from './pipeline/crm-stage-templates.service';
+import { CrmPipelineConfigService } from './pipeline/crm-pipeline-config.service';
+import { CrmOpportunityAttachmentsService } from './pipeline/crm-opportunity-attachments.service';
 import { CrmQuotationListener } from './pipeline/crm-quotation.listener';
 import { CrmSegmentsController } from './segments/crm-segments.controller';
 import { CrmSegmentsService } from './segments/crm-segments.service';
@@ -112,6 +114,8 @@ function loadAIChatModule(): typeof AIChatModule {
     CrmTaskReminderSource,
     CrmPipelineService,
     CrmStageTemplatesService,
+    CrmPipelineConfigService,
+    CrmOpportunityAttachmentsService,
     CustomerDataSheetService,
     CrmQuotationListener,
     CrmSegmentQueryService,

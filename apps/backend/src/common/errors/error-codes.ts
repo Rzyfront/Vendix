@@ -10358,6 +10358,30 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe un pipeline con ese nombre.',
   },
+  // QUI-1220: el pipeline predeterminado no se archiva; se elige otro antes.
+  CRM_PIPELINE_010: {
+    code: 'CRM_PIPELINE_010',
+    httpStatus: 409,
+    devMessage: 'El pipeline predeterminado no se puede archivar. Marca otro como predeterminado primero.',
+  },
+  // QUI-1220: archivar no esconde negocios en curso.
+  CRM_PIPELINE_011: {
+    code: 'CRM_PIPELINE_011',
+    httpStatus: 409,
+    devMessage: 'El pipeline tiene oportunidades abiertas. Ciérralas o muévelas antes de archivarlo.',
+  },
+  // QUI-1220: un pipeline archivado no puede ser el predeterminado.
+  CRM_PIPELINE_012: {
+    code: 'CRM_PIPELINE_012',
+    httpStatus: 409,
+    devMessage: 'Un pipeline archivado no puede ser el predeterminado. Desarchívalo primero.',
+  },
+  // QUI-1220: el nuevo orden debe nombrar exactamente los elementos actuales.
+  CRM_PIPELINE_013: {
+    code: 'CRM_PIPELINE_013',
+    httpStatus: 422,
+    devMessage: 'El orden enviado no coincide con los pipelines o etapas actuales.',
+  },
   // Plantillas de etapas (QUI-1043).
   CRM_STAGE_TEMPLATE_001: {
     code: 'CRM_STAGE_TEMPLATE_001',
@@ -10408,6 +10432,23 @@ export const ErrorCodes = {
     code: 'CRM_OPPORTUNITY_002',
     httpStatus: 422,
     devMessage: 'La cotización no existe o es de otro cliente.',
+  },
+  // QUI-1220: productos de interés de otra tienda o inexistentes.
+  CRM_OPPORTUNITY_003: {
+    code: 'CRM_OPPORTUNITY_003',
+    httpStatus: 422,
+    devMessage: 'Uno de los productos de interés no existe en la tienda.',
+  },
+  // QUI-1220: tipo de archivo no permitido en los adjuntos de la oportunidad.
+  CRM_OPPORTUNITY_004: {
+    code: 'CRM_OPPORTUNITY_004',
+    httpStatus: 422,
+    devMessage: 'Tipo de archivo no permitido. Sube imágenes, PDF, Word, Excel, PowerPoint o texto.',
+  },
+  CRM_OPPORTUNITY_005: {
+    code: 'CRM_OPPORTUNITY_005',
+    httpStatus: 404,
+    devMessage: 'El adjunto no existe.',
   },
 
   // Segmentos y campañas (PLAN-CRM §4.5, §4.7). El filtro es un catálogo
