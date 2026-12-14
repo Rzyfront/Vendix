@@ -36,4 +36,4 @@ Requiere autorización explícita para operar en staging (destino, operación y 
 
 ## Si la app existía antes de u4-02
 
-La semilla no reescribe prompts de filas existentes (regla de `ai-engine-apps.seed.ts`). Si `import_document_extract` se sembró con el prompt de la F0 (forma `{ tables: [{ locator, headers, rows, confidence }] }`), restablecer en el panel el `system_prompt` de `IMPORT_DOCUMENT_EXTRACT_APPLICATION` y dejar `rate_limit` vacío.
+La semilla no reescribe prompts editados (regla de `ai-engine-apps.seed.ts`). Excepción única: si la fila sigue **inactiva** y su `system_prompt` es exactamente el de la F0 (`IMPORT_DOCUMENT_EXTRACT_F0_PROMPT`, forma `{ tables: [{ locator, headers, rows, confidence }] }`), `linkImportDocumentExtractVisionConfig` la lleva al prompt y la descripción actuales en el siguiente deploy. Si alguien ya editó el prompt, restablecer a mano en el panel el `system_prompt` de `IMPORT_DOCUMENT_EXTRACT_APPLICATION`. En cualquier caso, dejar `rate_limit` vacío.
