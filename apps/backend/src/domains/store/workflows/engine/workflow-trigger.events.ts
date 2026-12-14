@@ -72,6 +72,8 @@ export const EVENT_BUSINESS_ID_KEYS: Record<WorkflowTriggerEvent, readonly strin
   'pqr.created': ['ticket_id'],
   // P4.6: once per file and expiry date (a renewed date alerts again).
   'document.expiring': ['file_id', 'valid_until'],
+  // QUI-1225: one stored inbound message (unique per WhatsApp message id).
+  'whatsapp.message_received': ['message_id'],
 };
 
 /** Ids are positive integers; any other identifying key is a short text. */

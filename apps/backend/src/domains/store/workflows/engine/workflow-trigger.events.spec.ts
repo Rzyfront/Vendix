@@ -50,8 +50,8 @@ describe('workflow trigger events: registry and payload reader', () => {
     }
   });
 
-  it('builds the closed context (exactly the tokens) for all 29 events', () => {
-    expect(WORKFLOW_TRIGGER_EVENTS).toHaveLength(29);
+  it('builds the closed context (exactly the tokens) for all 30 events', () => {
+    expect(WORKFLOW_TRIGGER_EVENTS).toHaveLength(30);
     for (const event of WORKFLOW_TRIGGER_EVENTS) {
       if (event === 'pqr.created') continue; // reads a nested ticket payload
       const info = extractTriggerEvent(event, fullPayload(event));
@@ -61,6 +61,29 @@ describe('workflow trigger events: registry and payload reader', () => {
         [...WORKFLOW_EVENT_TOKENS[event]].sort(),
       );
     }
+  });
+
+  it('whatsapp.message_received: the stored message is the business id (QUI-1225)', () => {
+    const info = extractTriggerEvent('whatsapp.message_received', {
+      store_id: 11,
+      message_id: 501,
+      conversation_id: 40,
+      customer_id: null,
+      text: 'Hola, ¿tienen talla M?',
+      contact_phone: '+573001112233',
+      is_first_message: true,
+      received_at: new Date('2026-12-13T15:00:00Z'),
+    });
+    expect(info?.business_id).toBe('501');
+    expect(info?.context).toEqual({
+      message_id: 501,
+      conversation_id: 40,
+      customer_id: null,
+      text: 'Hola, ¿tienen talla M?',
+      contact_phone: '+573001112233',
+      is_first_message: true,
+      received_at: '2026-12-13T15:00:00.000Z',
+    });
   });
 
   it('document.expiring: the file and its expiry date are the business id', () => {
