@@ -4,6 +4,8 @@ import { DelayedError, Job, UnrecoverableError } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   IMPORT_ANALYZE_QUEUE,
+  type ImportAiEstimate,
+  type ImportRunFailureCode,
   type ImportRunStatus,
   type StageProgress,
 } from '../contracts/imports-contract';
@@ -17,8 +19,15 @@ import { ImportProgressPublisher } from '../progress/import-progress.publisher';
 import {
   ImportAnalysisCancelledError,
   ImportAnalysisPipeline,
+  ImportAnalysisUnreadableError,
+  type ImportAnalysisResult,
 } from './import-analysis-pipeline';
+import { AiEstimatePort } from './ai-estimate.port';
+import { hasRegisteredAiConsent, isAiConsentAcceptedBefore } from './ai-consent';
+import { ImportAnalysisRunWriter } from './import-analysis-run.writer';
+import { markRunningFailed } from './import-analysis-progress';
 import {
+  IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS,
   IMPORT_ANALYZE_MAX_SLOT_WAIT_MS,
   IMPORT_ANALYZE_SLOT_RETRY_MS,
   type ImportAnalyzeJobData,
@@ -33,6 +42,9 @@ const FAILED_MESSAGE =
 const SLOT_WAIT_MESSAGE =
   'La tienda tiene otros análisis en curso desde hace demasiado tiempo. Intenta de nuevo en unos minutos.';
 
+/** The fast lane reads the consent too (full row from `findForWorker`). */
+type AiAwareRunRow = ImportRunRow & { ai_consent?: unknown };
+
 class ImportAnalysisTimeoutError extends Error {
   constructor() {
     super('IMPORT_ANALYSIS_TIMEOUT');
@@ -41,7 +53,19 @@ class ImportAnalysisTimeoutError extends Error {
 }
 
 /**
- * Worker of the `import-analyze` queue (stages 1–6, §2.1).
+ * Worker of the fast lane `import-analyze` (§3.2): E0–E2 and stages 4–7,
+ * never AI. Its sibling `import-analyze-ai` (`ImportAnalyzeAiProcessor`) is a
+ * separate queue and worker, so a store's scanned PDFs never hold another
+ * store's spreadsheet.
+ *
+ * Lane decision (§7.2 «Regla de consentimiento»): when E0–E2 find mandatory
+ * L work the run ends in `needs_input/ai_consent` with the estimate of
+ * `AiEstimatePort` (u4-04; «sin estimado» until then) stored as the pending
+ * `ai_consent = { estimate }` (§8.3) — never an acceptance: `accepted_by` /
+ * `accepted_at` are written only by `POST …/ai-read`. `import_runs.ai_estimate`
+ * is the classifier's K estimate and is not touched here. This worker never
+ * enqueues the AI lane and never touches the store's AI pool. A job with
+ * `phase: 'after_ai'` takes the AI lane's tables back (stages 4–7 only).
  *
  * Tenant context: restored ONLY from the job's snapshot with
  * `RequestContextService.runIsolated` — never `run`, which writes the static
@@ -74,6 +98,8 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     private readonly limits: ImportRunLimitsService,
     private readonly pipeline: ImportAnalysisPipeline,
     private readonly progress: ImportProgressPublisher,
+    private readonly writer: ImportAnalysisRunWriter,
+    private readonly estimates: AiEstimatePort,
   ) {
     super();
   }
@@ -103,12 +129,28 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     token: string | undefined,
   ): Promise<ImportAnalyzeOutcome> {
     const data = job.data;
+    const phase = data.phase ?? 'initial';
     const run = await this.runs.findForWorker(data.run_id);
+    const consent = (run as AiAwareRunRow | null)?.ai_consent ?? null;
+    // The stored consent belongs to an earlier analysis (or is only a pending
+    // estimate): this initial pass may replace it with its own result.
+    const consentReplaceable =
+      !hasRegisteredAiConsent(consent) ||
+      isAiConsentAcceptedBefore(consent, data.enqueued_at);
+    const startable =
+      phase === 'after_ai'
+        ? run?.status === 'analyzing'
+        : run?.status === 'uploaded' ||
+          // A redelivered first pass whose acceptance arrived AFTER it was
+          // enqueued (the AI lane reads for this analysis) must not reset the
+          // run to `needs_input/ai_consent`. A re-analysis enqueued after an
+          // old acceptance (u2-04: `ready → analyzing`, revision + 1) runs.
+          (run?.status === 'analyzing' && consentReplaceable);
     if (
       !run ||
       run.public_id !== data.public_id ||
       run.revision !== data.revision ||
-      (run.status !== 'uploaded' && run.status !== 'analyzing')
+      !startable
     ) {
       // Cancelled, superseded by a newer revision, or not in this store.
       return 'skipped';
@@ -120,8 +162,20 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     );
     if (!acquired) {
       const waited = Date.now() - Date.parse(data.enqueued_at);
-      if (Number.isFinite(waited) && waited > IMPORT_ANALYZE_MAX_SLOT_WAIT_MS) {
-        await this.fail(run, initialImportStageProgress(), SLOT_WAIT_MESSAGE);
+      // The pass after a (paid) AI reading never gives up waiting for a
+      // slot: failing it would throw the reading away. Slots expire by TTL,
+      // so the wait always ends.
+      if (
+        phase !== 'after_ai' &&
+        Number.isFinite(waited) &&
+        waited > IMPORT_ANALYZE_MAX_SLOT_WAIT_MS
+      ) {
+        await this.fail(
+          run,
+          initialImportStageProgress(),
+          SLOT_WAIT_MESSAGE,
+          'analysis_infra',
+        );
         throw new UnrecoverableError('IMPORT_ANALYSIS_SLOT_WAIT_EXCEEDED');
       }
       await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_SLOT_RETRY_MS, token);
@@ -150,9 +204,13 @@ export class ImportAnalyzeProcessor extends WorkerHost {
           reject(error);
         }, IMPORT_LIMITS.analysisTimeoutMs);
       });
+      // Once the race is decided (e.g. while asking the AI estimate) a late
+      // timeout must not become an unhandled rejection.
+      timeout.catch(() => undefined);
 
       const analysis = this.pipeline.analyze({
         run,
+        phase,
         signal: controller.signal,
         isCancelled: async () => {
           const current = await this.runs.findForWorker(run.id);
@@ -176,11 +234,28 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       const result = await Promise.race([analysis, timeout]);
 
       const finalProgress = eta.apply(result.stage_progress);
-      const finished = await this.runs.transition(run.id, result.status, {
-        from: ['analyzing'],
-        stage_progress: finalProgress,
-      });
+      const pendingEstimate = await this.estimateIfConsentNeeded(run, result);
+      const needsAiReading =
+        result.status === 'needs_input' && result.needs_input_reason === 'ai_consent';
+      const finished = await this.writer.finish(
+        run,
+        { ...result, stage_progress: finalProgress },
+        {
+          // `ai_unavailable` never reads with AI: the run stays in the fast lane.
+          lane: phase === 'after_ai' || needsAiReading ? 'ai' : 'fast',
+          pending_estimate: pendingEstimate,
+          // Only an initial pass owns the consent it found: a stale pending
+          // estimate or an acceptance of an earlier analysis gives way to
+          // this pass's estimate (or to NULL, «sin estimado»).
+          ...(phase === 'initial' &&
+            consentReplaceable && { replace_consent: { observed: consent } }),
+        },
+      );
       if (!finished) {
+        // A newer revision took the run over (re-analysis): its own job
+        // reports; this superseded one leaves without a word.
+        const current = await this.runs.findForWorker(run.id);
+        if (current && current.revision !== run.revision) return 'skipped';
         this.publish(run, 'cancelled', lastProgress);
         return 'cancelled';
       }
@@ -191,16 +266,36 @@ export class ImportAnalyzeProcessor extends WorkerHost {
         this.publish(run, 'cancelled', lastProgress);
         return 'cancelled';
       }
+      if (error instanceof ImportAnalysisUnreadableError) {
+        const failed = await this.fail(
+          run,
+          lastProgress,
+          error.userMessage,
+          'file_unreadable',
+        );
+        if (!failed) return 'cancelled';
+        throw new UnrecoverableError('IMPORT_ANALYSIS_FILE_UNREADABLE');
+      }
       if (error instanceof ImportAnalysisTimeoutError) {
         this.logger.warn(`[ImportAnalyze] run=${data.public_id} timed out`);
-        const failed = await this.fail(run, lastProgress, TIMEOUT_MESSAGE);
+        const failed = await this.fail(
+          run,
+          lastProgress,
+          TIMEOUT_MESSAGE,
+          'analysis_infra',
+        );
         if (!failed) return 'cancelled';
         throw new UnrecoverableError('IMPORT_ANALYSIS_TIMEOUT');
       }
       this.logger.error(
         `[ImportAnalyze] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
       );
-      const failed = await this.fail(run, lastProgress, FAILED_MESSAGE);
+      const failed = await this.fail(
+        run,
+        lastProgress,
+        FAILED_MESSAGE,
+        'analysis_infra',
+      );
       if (!failed) return 'cancelled';
       throw new UnrecoverableError('IMPORT_ANALYSIS_FAILED');
     } finally {
@@ -217,29 +312,62 @@ export class ImportAnalyzeProcessor extends WorkerHost {
   }
 
   /**
-   * Leaves the run `failed` with the progress reached and the running stage
-   * marked failed with a Spanish explanation. `false` if it was cancelled.
+   * The estimate of the mandatory L work, asked ONCE when the run enters
+   * `needs_input/ai_consent` (§7.2 E2e). `null` = «sin estimado» (no
+   * estimator yet, it failed or it took longer than
+   * `IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS`: the card still lets the person
+   * decide). The store's analysis slot stays held while it waits, at most
+   * `IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS` (30 s): a hung estimator never keeps
+   * it longer. Reads only.
+   */
+  private async estimateIfConsentNeeded(
+    run: ImportRunRow,
+    result: ImportAnalysisResult,
+  ): Promise<ImportAiEstimate | null> {
+    if (result.status !== 'needs_input' || result.needs_input_reason !== 'ai_consent') {
+      return null;
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const estimate = this.estimates.estimate({
+        run_id: run.id,
+        public_id: run.public_id,
+        store_id: run.store_id,
+        work: result.ai_work,
+      });
+      estimate.catch(() => undefined);
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          this.logger.warn(
+            `[ImportAnalyze] run=${run.public_id} AI estimate timed out: «sin estimado»`,
+          );
+          resolve(null);
+        }, IMPORT_ANALYZE_ESTIMATE_TIMEOUT_MS);
+      });
+      return await Promise.race([estimate, timeout]);
+    } catch (error) {
+      this.logger.warn(
+        `[ImportAnalyze] run=${run.public_id} AI estimate unavailable: ${(error as Error)?.message ?? error}`,
+      );
+      return null;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Leaves the run `failed` with its closed `failure_code`, the progress
+   * reached and the running stage marked failed with a Spanish explanation.
+   * `false` if it was cancelled meanwhile.
    */
   private async fail(
     run: ImportRunRow,
     progress: StageProgress[],
     message: string,
+    failureCode: ImportRunFailureCode,
   ): Promise<boolean> {
-    const running = progress.findIndex((stage) => stage.status === 'running');
-    const index =
-      running >= 0
-        ? running
-        : progress.findIndex((stage) => stage.status === 'pending');
-    const finishedAt = new Date().toISOString();
-    const stageProgress = progress.map((stage, i) =>
-      i === index
-        ? { ...stage, status: 'failed' as const, message, finished_at: finishedAt }
-        : stage,
-    );
-    const failed = await this.runs.transition(run.id, 'failed', {
-      from: ['uploaded', 'analyzing'],
-      stage_progress: stageProgress,
-    });
+    const stageProgress = markRunningFailed(progress, message);
+    const failed = await this.writer.fail(run, failureCode, stageProgress);
     if (failed) this.publish(run, 'failed', stageProgress);
     return failed;
   }

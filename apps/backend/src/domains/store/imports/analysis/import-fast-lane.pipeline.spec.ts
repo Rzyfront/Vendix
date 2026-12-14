@@ -1,0 +1,311 @@
+import { BadRequestException } from '@nestjs/common';
+import { RequestContextService } from '@common/context/request-context.service';
+import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
+import { initialImportStageProgress } from '../runs/import-run-state';
+import { ImportAnalysisUnreadableError, type ImportAnalysisContext } from './import-analysis-pipeline';
+import { ImportFastLanePipeline } from './import-fast-lane.pipeline';
+
+/**
+ * u2-03 · §7.2 «Regla de consentimiento» (E0–E2 sin IA ni render), D10, S19.
+ *
+ * Como dueño que sube un PDF escaneado, una foto o un Excel, quiero que el
+ * análisis rápido reconozca qué necesita IA y qué no: el Excel y el PDF con
+ * texto pasan sin pedir nada; el escaneado y la foto se detienen a pedirme
+ * permiso (o, si mi plan no tiene IA, me lo dicen), sin gastar mi cuota.
+ */
+
+type Row = Record<string, any>;
+
+const PDF_SCAN = Buffer.from('%PDF-1.4\n1 0 obj << /Type /XObject /Subtype /Image >> endobj\n%%EOF', 'latin1');
+const PDF_TEXT = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Font >> endobj\n%%EOF', 'latin1');
+const PNG = Buffer.concat([
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+  Buffer.alloc(64, 1),
+]);
+const CSV = Buffer.from('sku,nombre,precio\nA1,Camisa,10000\nA2,Pantalón,20000\n', 'utf8');
+const FREE_TEXT = Buffer.from(
+  'Hola, te envío la lista de clientes que me pediste ayer en la reunión de la tarde con el equipo.',
+  'utf8',
+);
+const GARBAGE = Buffer.from([0x00, 0x01, 0x02, 0x03, 0xff, 0xfe, 0x00, 0x00, 0x13]);
+
+const source = (id: number, file_name: string, mime: string | null, buffer: Buffer): Row => ({
+  id,
+  run_id: 1,
+  store_id: 7,
+  s3_key: `imports/3/7/run/${id}`,
+  file_name,
+  mime,
+  size_bytes: buffer.length,
+  storage_status: 'stored',
+  buffer,
+});
+
+function harness(
+  sources: Row[],
+  opts: { planEnabled?: boolean; pages?: string[]; classifyError?: Error } = {},
+) {
+  const store = () => RequestContextService.getContext()?.store_id;
+  const updates: Row[] = [];
+  const wheres: Row[] = [];
+  const prisma = {
+    import_sources: {
+      findMany: jest.fn(async ({ where }: Row) =>
+        sources
+          .filter(
+            (s) =>
+              s.store_id === store() &&
+              s.run_id === where.run_id &&
+              s.storage_status === where.storage_status,
+          )
+          .map(({ buffer, ...row }) => row),
+      ),
+      updateMany: jest.fn(async ({ where, data }: Row) => {
+        updates.push({ id: where.id, ...data });
+        wheres.push(where);
+        return { count: 1 };
+      }),
+    },
+  };
+  const s3 = {
+    downloadFile: jest.fn(async (key: string) => {
+      const found = sources.find((s) => s.s3_key === key);
+      if (!found) throw new Error('not found');
+      return found.buffer;
+    }),
+  };
+  const modes = opts.pages ?? ['image', 'image', 'image'];
+  const pages = {
+    classifyPdfPages: jest.fn(async () => {
+      if (opts.classifyError) throw opts.classifyError;
+      return {
+      page_count: modes.length,
+      page_range: { from: 1, to: modes.length },
+      pages: modes.map((mode, i) => ({
+        page_number: i + 1,
+        mode,
+        text: mode === 'image' ? '' : 'texto nativo de la página',
+        text_chars: mode === 'image' ? 0 : 30,
+        width_pt: 612,
+        height_pt: 792,
+      })),
+      };
+    }),
+  };
+  // The real capabilities service over a fake store pool: whatever the
+  // pipeline does with the plan reaches these mocks, so «consume/check no se
+  // llaman» is proven by execution.
+  const pool = {
+    getStatus: jest.fn(async () => ({
+      windows: [{ key: 'month', tokens_cap: opts.planEnabled === false ? 0 : 100_000 }],
+    })),
+    check: jest.fn(),
+    consume: jest.fn(),
+  };
+  const plan = new ImportPlanCapabilitiesService(pool as unknown as AiPoolService);
+  jest.spyOn(plan, 'forStore');
+  const pipeline = new ImportFastLanePipeline(
+    prisma as any,
+    s3 as any,
+    pages as any,
+    plan as any,
+  );
+  const reports: Row[][] = [];
+  const ctx = (over: Partial<ImportAnalysisContext> = {}): ImportAnalysisContext => ({
+    run: { id: 1, public_id: 'p', store_id: 7, organization_id: 3, user_id: 42, revision: 2 } as any,
+    phase: 'initial',
+    signal: new AbortController().signal,
+    isCancelled: async () => false,
+    report: async (progress) => {
+      reports.push(progress.map((s) => ({ ...s })));
+      return true;
+    },
+    ...over,
+  });
+  const analyze = (over?: Partial<ImportAnalysisContext>) =>
+    RequestContextService.runIsolated({ store_id: 7, organization_id: 3, user_id: 42 }, () =>
+      pipeline.analyze(ctx(over)),
+    );
+  return { analyze, updates, wheres, s3, pages, plan, pool, reports };
+}
+
+describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('un PDF escaneado termina en needs_input/ai_consent con sus páginas image como trabajo L, sin tocar el pool', async () => {
+    const h = harness([source(31, 'escaneo.pdf', 'application/pdf', PDF_SCAN)]);
+
+    const result = await h.analyze();
+
+    expect(result).toMatchObject({
+      status: 'needs_input',
+      needs_input_reason: 'ai_consent',
+      ai_work: [{ source_id: 31, kind: 'pdf_image_pages', pages: [1, 2, 3] }],
+    });
+    expect(h.updates).toEqual([
+      expect.objectContaining({
+        id: 31,
+        format_class: 'pdf',
+        page_count: 3,
+        pages_total: 3,
+        page_modes: [
+          { n: 1, mode: 'image' },
+          { n: 2, mode: 'image' },
+          { n: 3, mode: 'image' },
+        ],
+        pages_pending: [1, 2, 3],
+        lane: 'ai',
+      }),
+    ]);
+    // The plan WAS read (only `getStatus`), and nothing was checked or charged.
+    expect(h.pool.getStatus).toHaveBeenCalledWith(7);
+    expect(h.pool.check).not.toHaveBeenCalled();
+    expect(h.pool.consume).not.toHaveBeenCalled();
+    expect(result.stage_progress.map((s) => s.status)).toEqual([
+      'done',
+      'done',
+      'done',
+      'done',
+      'done',
+    ]);
+  });
+
+  it('un PDF con texto nativo (aun con páginas text+image) pasa a ready sin pedir permiso ni consultar el plan', async () => {
+    const h = harness([source(32, 'factura.pdf', 'application/pdf', PDF_TEXT)], {
+      pages: ['text', 'text+image'],
+    });
+
+    const result = await h.analyze();
+
+    expect(result).toMatchObject({ status: 'ready' });
+    expect(h.updates[0]).toMatchObject({ pages_pending: [], lane: 'fast' });
+    expect(h.plan.forStore).not.toHaveBeenCalled();
+  });
+
+  it('un CSV va por el carril rápido a ready: sin leer páginas, con conteo y huella guardados', async () => {
+    const h = harness([source(33, 'productos.csv', 'text/csv', CSV)]);
+
+    const result = await h.analyze();
+
+    expect(result).toMatchObject({ status: 'ready' });
+    expect(h.pages.classifyPdfPages).not.toHaveBeenCalled();
+    expect(h.updates[0]).toMatchObject({
+      id: 33,
+      format_class: 'sheet',
+      row_count_estimate: 2,
+      content_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      lane: 'fast',
+    });
+  });
+
+  it('una foto es una fuente de una página con trabajo L; con tope de IA 0 queda en ai_unavailable', async () => {
+    const h = harness([source(34, 'factura.png', 'image/png', PNG)], { planEnabled: false });
+
+    const result = await h.analyze();
+
+    expect(result).toMatchObject({
+      status: 'needs_input',
+      needs_input_reason: 'ai_unavailable',
+      ai_work: [{ source_id: 34, kind: 'photo', pages: [1] }],
+    });
+    expect(h.updates[0]).toMatchObject({ format_class: 'image', pages_pending: [1], lane: 'ai' });
+    expect(h.pool.consume).not.toHaveBeenCalled();
+  });
+
+  it('texto libre sin delimitadores es trabajo L de un bloque', async () => {
+    const h = harness([source(35, 'nota.txt', 'text/plain', FREE_TEXT)]);
+
+    const result = await h.analyze();
+
+    expect(result).toMatchObject({
+      status: 'needs_input',
+      needs_input_reason: 'ai_consent',
+      ai_work: [{ source_id: 35, kind: 'free_text', pages: [1] }],
+    });
+  });
+
+  it('si ningún archivo se puede leer, falla con un mensaje en español; si alguno sí, sigue y anota el que no', async () => {
+    await expect(
+      harness([source(36, 'raro.bin', null, GARBAGE)]).analyze(),
+    ).rejects.toBeInstanceOf(ImportAnalysisUnreadableError);
+
+    const mixed = await harness([
+      source(36, 'raro.bin', null, GARBAGE),
+      source(33, 'productos.csv', 'text/csv', CSV),
+    ]).analyze();
+    expect(mixed).toMatchObject({
+      status: 'ready',
+      error_detail: {
+        sources: [{ source_id: 36, code: 'format_unsupported', message: expect.any(String) }],
+      },
+    });
+  });
+
+  it('el progreso de «Leyendo archivos» avanza por bytes y el regreso del carril IA no relee las fuentes', async () => {
+    const h = harness([source(33, 'productos.csv', 'text/csv', CSV)]);
+    await h.analyze();
+    const reading = h.reports.map((r) => r[0]).filter((s) => s.status === 'running');
+    expect(reading.at(0)).toMatchObject({ done: 0, total: CSV.length });
+    expect(reading.at(-1)).toMatchObject({ done: CSV.length, total: CSV.length });
+
+    const after = harness([source(33, 'productos.csv', 'text/csv', CSV)]);
+    expect(await after.analyze({ phase: 'after_ai' })).toMatchObject({ status: 'ready' });
+    expect(after.s3.downloadFile).not.toHaveBeenCalled();
+  });
+
+  it('se detiene si el usuario cancela entre fuentes', async () => {
+    const h = harness([
+      source(33, 'productos.csv', 'text/csv', CSV),
+      source(31, 'escaneo.pdf', 'application/pdf', PDF_SCAN),
+    ]);
+    let calls = 0;
+    await expect(
+      // 1: al iniciar «Leyendo archivos»; 2: antes de la 1.ª fuente; 3: antes de la 2.ª.
+      h.analyze({ isCancelled: async () => ++calls > 2 }),
+    ).rejects.toMatchObject({ name: 'ImportAnalysisCancelledError' });
+    expect(h.s3.downloadFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('solo lee las fuentes de la tienda del contexto: las de otra tienda no existen y el run no queda en un ready vacío', async () => {
+    const foreign = { ...source(40, 'ajeno.csv', 'text/csv', CSV), store_id: 8 };
+    const h = harness([foreign]);
+    await expect(h.analyze()).rejects.toBeInstanceOf(ImportAnalysisUnreadableError);
+    expect(h.s3.downloadFile).not.toHaveBeenCalled();
+    expect(initialImportStageProgress()).toHaveLength(5);
+  });
+
+  it('un run sin fuentes guardadas falla como ilegible con un mensaje en español, nunca ready vacío', async () => {
+    await expect(harness([]).analyze()).rejects.toMatchObject({
+      name: 'ImportAnalysisUnreadableError',
+      userMessage: 'No encontramos archivos guardados para analizar. Vuelve a subirlos.',
+    });
+  });
+
+  it('un PDF de más páginas que el máximo explica el límite, no «dañado o con contraseña»', async () => {
+    const limit = 'El PDF excede el máximo de 500 páginas. Divide el archivo y súbelo por partes.';
+    const h = harness([source(31, 'enorme.pdf', 'application/pdf', PDF_SCAN)], {
+      classifyError: new BadRequestException(limit),
+    });
+    await expect(h.analyze()).rejects.toMatchObject({ userMessage: limit });
+
+    const mixed = await harness(
+      [
+        source(31, 'enorme.pdf', 'application/pdf', PDF_SCAN),
+        source(33, 'productos.csv', 'text/csv', CSV),
+      ],
+      { classifyError: new BadRequestException(limit) },
+    ).analyze();
+    expect(mixed.error_detail).toMatchObject({
+      sources: [{ source_id: 31, code: 'page_limit', message: limit }],
+    });
+  });
+
+  it('las escrituras de import_sources van condicionadas al run en analyzing y en la revisión del job', async () => {
+    const h = harness([source(33, 'productos.csv', 'text/csv', CSV)]);
+    await h.analyze();
+    expect(h.wheres).toEqual([
+      { id: 33, run: { is: { status: 'analyzing', revision: 2 } } },
+    ]);
+  });
+});
