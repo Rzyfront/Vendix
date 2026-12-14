@@ -1,5 +1,6 @@
 import { NOTIFICATION_FLOW_TEST_ORIGIN_KEY, WhatsappTemplateSender } from './whatsapp-template.sender';
 import { toWaTemplateComponents } from '../customers/crm/templates/whatsapp-templates';
+import { changesFromPermissions } from '../customers/consent/customer-consent';
 
 const components = toWaTemplateComponents({
   name: 'pedido_pagado',
@@ -110,10 +111,26 @@ describe('WhatsappTemplateSender', () => {
     expect(outbound.enqueue).toHaveBeenCalledWith(99, { source: 'system:crm-mensajes' });
   });
 
-  it('never sends to a customer who opted out of WhatsApp in the store', async () => {
-    const { sender, created } = setup({ consent: 'opted_out' });
+  it('never sends a MARKETING template to a customer who opted out of WhatsApp in the store', async () => {
+    const { sender, created } = setup({ row: template({ category: 'MARKETING' }), consent: 'opted_out' });
     expect(await sender.send(request())).toMatchObject({ sent: false, reason: 'opted_out' });
     expect(created).toHaveLength(0);
+  });
+
+  it('QUI-1217 CA1: a customer who opted out still receives the service notice of their order', async () => {
+    const { sender, created } = setup({ row: template({ category: 'UTILITY' }), consent: 'opted_out' });
+    expect(await sender.send(request())).toMatchObject({ sent: true, channel: 'whatsapp' });
+    expect(created).toHaveLength(1);
+  });
+
+  it('QUI-1217: turning off «Permiso para comunicarnos contigo» at checkout keeps the order notice', async () => {
+    // The value the checkout stores for contact_consent=false.
+    const stored = changesFromPermissions({ contact_consent: false }).whatsapp;
+    expect(stored).toBe('opted_out');
+    const utility = setup({ row: template({ category: 'UTILITY' }), consent: stored });
+    expect(await utility.sender.send(request({ source: 'order_event:paid' }))).toMatchObject({ sent: true });
+    const marketing = setup({ row: template({ category: 'MARKETING' }), consent: stored });
+    expect(await marketing.sender.send(request())).toMatchObject({ sent: false, reason: 'opted_out' });
   });
 
   it('sends a MARKETING template with opt-in or no data (decision 7C), never without a customer', async () => {
