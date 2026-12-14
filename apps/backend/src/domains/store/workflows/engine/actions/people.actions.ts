@@ -276,7 +276,11 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
    * Availability, status and past-day rules stay in the reservations service.
    * When the store disabled direct rescheduling, the service only files a
    * reschedule request and returns the booking unchanged: the result says so
-   * (`data.rescheduled: false`) instead of reading as moved.
+   * (`data.rescheduled: false`) instead of reading as moved. The request is
+   * detected, not guessed from the returned time (which matches when the
+   * same slot is asked, review r3 H2): that path refuses a second pending
+   * request, so a pending one that did not exist before was filed by this
+   * call; the direct path never files one.
    */
   private async rescheduleBooking(
     ctx: WorkflowActionContext,
@@ -290,11 +294,12 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
       end_time: must(i.text('end_time'), 'end_time'),
       ...(providerId !== undefined && { provider_id: providerId }),
     });
-    const booking = (await ctx.asPublisher(() =>
-      this.reservations.reschedule(bookingId, dto),
-    )) as { date?: unknown; start_time?: unknown } | null;
-    const moved =
-      dayOf(booking?.date) === dto.date && booking?.start_time === dto.start_time;
+    const filed = await ctx.asPublisher(async () => {
+      const pendingBefore = await this.pendingRescheduleRequest(bookingId);
+      await this.reservations.reschedule(bookingId, dto);
+      return !pendingBefore && (await this.pendingRescheduleRequest(bookingId));
+    });
+    const moved = !filed;
     return {
       record_id: bookingId,
       data: moved
@@ -306,6 +311,15 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
               'La tienda exige aprobar los cambios de horario: quedó una solicitud de reprogramación pendiente y la reserva no se movió.',
           },
     };
+  }
+
+  /** Whether the booking has a reschedule request awaiting approval. */
+  private async pendingRescheduleRequest(bookingId: number): Promise<boolean> {
+    const row = await this.prisma.booking_reschedule_requests.findFirst({
+      where: { booking_id: bookingId, status: 'pending' },
+      select: { id: true },
+    });
+    return row !== null;
   }
 
   private async createCrmTask(
@@ -346,10 +360,4 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     const created = await ctx.asPublisher(() => this.crmTasks.create(dto));
     return { record_id: returnedId(created, 'CRM service') };
   }
-}
-
-/** `YYYY-MM-DD` of a booking day (`@db.Date` arrives as UTC midnight). */
-function dayOf(value: unknown): string | null {
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
-  return typeof value === 'string' ? value.slice(0, 10) : null;
 }

@@ -25,7 +25,11 @@ describe('WorkflowPeopleActions', () => {
       return { id };
     });
 
-  const prisma = { crm_customer_tags: { findMany: jest.fn() } };
+  const prisma = {
+    crm_customer_tags: { findMany: jest.fn() },
+    // No reschedule request awaiting approval unless a test files one.
+    booking_reschedule_requests: { findFirst: jest.fn().mockResolvedValue(null) },
+  };
   const assignment = { resolveUserIds: jest.fn() };
   const customers = { create: svc(11), update: svc(12) };
   const customerCrm = { setTags: svc(13) };
@@ -385,8 +389,46 @@ describe('WorkflowPeopleActions', () => {
       expect(seen[0]).toMatchObject({ user_id: 9, store_id: 1 });
     });
 
+    it('review r3 H2: misma fecha y hora con aprobación obligatoria informa la solicitud, no «movida»', async () => {
+      // Same slot the booking already has; the service only files a request.
+      prisma.booking_reschedule_requests.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 70 });
+      reservations.reschedule.mockResolvedValueOnce({
+        id: 15,
+        date: new Date('2026-12-22T00:00:00.000Z'),
+        start_time: '10:00',
+      });
+      const result = await run('vendix.booking.reschedule', {
+        booking_id: '15',
+        date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:00',
+      });
+      expect(result.data).toMatchObject({ rescheduled: false, pending_approval: true });
+      expect(prisma.booking_reschedule_requests.findFirst).toHaveBeenCalledWith({
+        where: { booking_id: 15, status: 'pending' },
+        select: { id: true },
+      });
+    });
+
+    it('review r3 H2: una solicitud pendiente previa no vuelve «pendiente» un cambio directo', async () => {
+      prisma.booking_reschedule_requests.findFirst.mockResolvedValueOnce({ id: 69 });
+      const result = await run('vendix.booking.reschedule', {
+        booking_id: '15',
+        date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:00',
+      });
+      expect(result).toEqual({ record_id: 15, data: { rescheduled: true } });
+      expect(prisma.booking_reschedule_requests.findFirst).toHaveBeenCalledTimes(1);
+    });
+
     it('review r2 H5: si la tienda exige aprobación, informa la solicitud pendiente en vez de «movida»', async () => {
       // The service files a request and returns the booking unchanged.
+      prisma.booking_reschedule_requests.findFirst
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ id: 71 });
       reservations.reschedule.mockResolvedValueOnce({
         id: 15,
         date: new Date('2026-12-20T00:00:00.000Z'),
