@@ -111,9 +111,15 @@ import {
  *    variant as `product_variants`), with `before`, `after` and `after_hash`
  *    already captured, and the row's `group_key` (row_ref of its head row).
  *    A page must hold whole groups (the runner pages by `group_key`). The
- *    page transaction must be READ COMMITTED: the adapter reads with
- *    `ctx.tx` what the writer committed. For a product reactivated in step
- *    1 it rewrites that item's `after`/`after_hash` with what the page wrote.
+ *    page transaction must be READ COMMITTED (checked: it throws otherwise):
+ *    the adapter reads with `ctx.tx` what the writer committed. For a
+ *    product the run already holds an item for (reactivated in step 1, or
+ *    written by an earlier table of the run) it merges into that item
+ *    (§4.6) instead of emitting another; a reactivated product whose row
+ *    fails goes back to archived in `ctx.tx`. The writer commits each chunk
+ *    of {@link WRITER_CHUNK} products on its own: the page size must keep the
+ *    writer inside the page transaction window, or those products would be
+ *    committed with no items (sized by u2-05/u5-15).
  * 3. {@link stockRows} turns the «Cantidad» of the applied rows into rows of
  *    the u3-05 target, emitted by the runner after the products.
  *
@@ -1605,6 +1611,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     const { tx, snapshot } = ctx;
     const storeId = snapshot.store_id;
     this.assertTenant(ctx);
+    await this.assertReadCommitted(ctx);
     const movement = await this.tableMovement(tx, ctx, stagingRows);
     const results = new Map<number, ProductsApplyRowResult>();
     const loadable: ImportStagingRow[] = [];
@@ -1760,25 +1767,33 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       );
       for (const r of found) createdParents.add(Number(r.entity_id));
     }
-    const stocked = new Set<number>();
+    // «XL quedó en 0» only when it is true: every stock effect of the run on
+    // the variant was compensated (u3-05 undid it: `compensated_by_ref_id`
+    // or its item `reverted`) and the variant has no stock left.
+    const zeroed = new Set<number>();
     if (variantIds.length > 0) {
       const found = await rows<{ variant_id: number }>(
         ctx.tx,
-        importScopedSql`SELECT DISTINCT f."variant_id"::int AS variant_id FROM "import_run_effects" f
+        importScopedSql`SELECT f."variant_id"::int AS variant_id FROM "import_run_effects" f
+          JOIN "import_run_items" si ON si."id" = f."item_id" AND ${tenantSql({ store_id: storeId }, 'si')}
           WHERE ${tenantSql({ store_id: storeId }, 'f')} AND f."run_id" = ${runId}
             AND f."kind" = ANY(${STOCK_EFFECT_KINDS}::text[])
-            AND f."variant_id" = ANY(${variantIds}::int[])`,
+            AND f."variant_id" = ANY(${variantIds}::int[])
+          GROUP BY f."variant_id"
+          HAVING bool_and(f."compensated_by_ref_id" IS NOT NULL OR si."revert_status" = 'reverted')
+            AND (SELECT coalesce(sum(sl."quantity_on_hand"), 0) FROM "stock_levels" sl
+              WHERE sl."product_variant_id" = f."variant_id") = 0`,
       );
-      for (const r of found) stocked.add(Number(r.variant_id));
+      for (const r of found) zeroed.add(Number(r.variant_id));
     }
-    return { variants, createdParents, stocked };
+    return { variants, createdParents, zeroed };
   }
 
   private async assess(
     items: ImportRunItem[],
     ctx: RevertCtx,
   ): Promise<{ probe: PosteriorActivityProbe | null; blocks: LaterActivity[]; facts: RevertFacts }> {
-    const empty: RevertFacts = { variants: new Map(), createdParents: new Set(), stocked: new Set() };
+    const empty: RevertFacts = { variants: new Map(), createdParents: new Set(), zeroed: new Set() };
     const probe = await PosteriorActivityProbe.open(items, ctx);
     if (!probe) {
       return { probe, blocks: items.map((item) => ({ item_id: item.id, reason: 'not_found' as const })), facts: empty };
@@ -1828,7 +1843,60 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       await probe.createdDependents(asCreated(of('brands', 'updated')), { entity_table: BRANDS_ENTITY_TABLE, dependents: BRAND_DEPENDENTS }),
       await this.changedAfterImport(probed, ctx, storeId, facts),
     );
-    return { probe, blocks, facts };
+    // A run product that stays alive in this same pass keeps the categories
+    // and the brand the run created for it: the probe only sees blocks the
+    // engine already persisted, so the ones of this pass are added here.
+    const refBlocks = await this.referencesOfBlockedProducts(probed, blocks, ctx, storeId);
+    return { probe, blocks: mergeLaterActivity(blocks, refBlocks), facts };
+  }
+
+  /**
+   * Category and brand items of this call whose record a product item of
+   * this call (blocked, so it stays alive) uses: `used_downstream`, never
+   * archived under a live product.
+   */
+  private async referencesOfBlockedProducts(
+    items: ImportRunItem[],
+    blocks: LaterActivity[],
+    ctx: RevertCtx,
+    storeId: number,
+  ): Promise<LaterActivity[]> {
+    const blocked = new Set(blocks.filter((b) => b.reason !== 'not_found').map((b) => b.item_id));
+    const liveProducts = [
+      ...new Set(
+        items.filter((i) => i.entity === 'products' && i.entity_id !== null && blocked.has(i.id)).map((i) => i.entity_id as number),
+      ),
+    ];
+    const refs = items.filter(
+      (i) => (i.entity === 'categories' || i.entity === 'brands') && i.entity_id !== null && !blocked.has(i.id),
+    );
+    if (liveProducts.length === 0 || refs.length === 0) return [];
+    const store: ImportTenantScope = { store_id: storeId };
+    const usedCategories = new Map<number, number>();
+    const usedBrands = new Map<number, number>();
+    for (const r of await rows<{ category_id: number; product_id: number }>(
+      ctx.tx,
+      importScopedSql`SELECT pc."category_id"::int AS category_id, pc."product_id"::int AS product_id
+        FROM "product_categories" pc JOIN "products" p ON p."id" = pc."product_id" AND ${tenantSql(store, 'p')}
+        WHERE pc."product_id" = ANY(${liveProducts}::int[])`,
+    )) {
+      if (!usedCategories.has(Number(r.category_id))) usedCategories.set(Number(r.category_id), Number(r.product_id));
+    }
+    for (const r of await rows<{ brand_id: number; product_id: number }>(
+      ctx.tx,
+      importScopedSql`SELECT p."brand_id"::int AS brand_id, p."id"::int AS product_id FROM "products" p
+        WHERE ${tenantSql(store, 'p')} AND p."id" = ANY(${liveProducts}::int[]) AND p."brand_id" IS NOT NULL`,
+    )) {
+      if (!usedBrands.has(Number(r.brand_id))) usedBrands.set(Number(r.brand_id), Number(r.product_id));
+    }
+    const out: LaterActivity[] = [];
+    for (const item of refs) {
+      const productId = (item.entity === 'categories' ? usedCategories : usedBrands).get(item.entity_id as number);
+      if (productId !== undefined) {
+        out.push({ item_id: item.id, reason: 'used_downstream', ref: { ref_table: 'products', ref_id: productId } });
+      }
+    }
+    return out;
   }
 
   /**
@@ -1889,7 +1957,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       variant !== undefined &&
       item.action === 'created' &&
       !facts.createdParents.has(variant.product_id) &&
-      facts.stocked.has(item.entity_id as number);
+      facts.zeroed.has(item.entity_id as number);
     if (zeroed) {
       return {
         item_id: item.id,
@@ -2087,17 +2155,49 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     return out;
   }
 
-  /** Products that already have an item of this run (reactivated by {@link prepareReferences}). */
-  private async itemizedProducts(ctx: ApplyCtx, ids: number[]): Promise<Set<number>> {
-    if (ids.length === 0) return new Set();
-    const found = await rows<{ entity_id: number }>(
+  /**
+   * The page reads what the writer committed in its own transactions through
+   * `ctx.tx`: only READ COMMITTED sees it. Under REPEATABLE READ or
+   * SERIALIZABLE the rows would come out `skipped` with no items and the
+   * records would stay out of the undo, silently (contract with u2-05).
+   */
+  private async assertReadCommitted(ctx: ApplyCtx): Promise<void> {
+    const [found] = await rows<{ level: string }>(
       ctx.tx,
-      importScopedSql`SELECT DISTINCT i."entity_id"::int AS entity_id FROM "import_run_items" i
+      importScopedSql`SELECT current_setting('transaction_isolation') AS level FROM "import_runs" r
+        WHERE ${tenantSql({ store_id: ctx.snapshot.store_id }, 'r')} AND r."public_id" = ${ctx.run_public_id}::uuid`,
+    );
+    if (found && found.level !== 'read committed') {
+      throw new Error(
+        `products import page must run in READ COMMITTED (got ${found.level}): the writer commits on its own and the page reads it back`,
+      );
+    }
+  }
+
+  /**
+   * The pending `created`/`updated` item this run already holds for each
+   * product (a reactivation of {@link prepareReferences}, or a record an
+   * earlier table of the run created or updated). The page merges into it
+   * (§4.6: one item per record and run) instead of emitting a second one.
+   */
+  private async runProductItems(ctx: ApplyCtx, ids: number[]): Promise<Map<number, RunProductItem>> {
+    const out = new Map<number, RunProductItem>();
+    if (ids.length === 0) return out;
+    const found = await rows<RunProductItem & { entity_id: number }>(
+      ctx.tx,
+      importScopedSql`SELECT i."id"::int AS id, i."entity_id"::int AS entity_id, i."action", i."before", i."after"
+        FROM "import_run_items" i
         JOIN "import_runs" r ON r."id" = i."run_id" AND ${tenantSql({ store_id: ctx.snapshot.store_id }, 'r')}
         WHERE ${tenantSql({ store_id: ctx.snapshot.store_id }, 'i')} AND r."public_id" = ${ctx.run_public_id}::uuid
-          AND i."entity" = 'products' AND i."entity_id" = ANY(${ids}::int[])`,
+          AND i."entity" = 'products' AND i."entity_id" = ANY(${ids}::int[])
+          AND i."action" IN ('created', 'updated') AND i."revert_status" = 'pending'
+        ORDER BY i."id"`,
     );
-    return new Set(found.map((r) => Number(r.entity_id)));
+    for (const r of found) {
+      const id = Number(r.entity_id);
+      if (!out.has(id)) out.set(id, { id: Number(r.id), action: r.action, before: r.before, after: r.after });
+    }
+    return out;
   }
 
   /**
@@ -2122,22 +2222,37 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
   }
 
   /**
-   * After the page wrote over a product this run reactivated: the item's
-   * `after`/`after_hash` become what the page left (every column and list
-   * the undo restores), so a later edit is `changed_after_import` (D2).
-   * Read with `ctx.tx` after the writer committed: the page transaction
-   * must be READ COMMITTED (contract with u2-05).
+   * After the page wrote over a product this run already holds an item for
+   * (§4.6, like the runner's `ON CONFLICT`): the item keeps its `action` and
+   * `before`; `after`/`after_hash` become what the page left over its keys
+   * plus the ones this row touched, so a later edit is
+   * `changed_after_import` and its undo archives it without a false block
+   * (D2). An `updated` item gains the `before` of the keys it did not track
+   * yet (their value before this page, untouched by the earlier table).
+   * Read with `ctx.tx` after the writer committed: READ COMMITTED.
    */
-  private async refreshReactivationItem(ctx: ApplyCtx, productId: number, current: Record<string, unknown>): Promise<void> {
+  private async mergeRunItem(
+    ctx: ApplyCtx,
+    item: RunProductItem,
+    current: Record<string, unknown>,
+    previous: Record<string, unknown> | undefined,
+    touched: string[],
+  ): Promise<void> {
     const store: ImportTenantScope = { store_id: ctx.snapshot.store_id };
-    const after = pick(current, [...PRODUCT_TRACKED_COLUMNS, CATEGORY_LIST_KEY, TAX_LIST_KEY]);
+    const known = Object.keys(item.after ?? {});
+    const extra = isReactivation(item) ? [...PRODUCT_TRACKED_COLUMNS, CATEGORY_LIST_KEY, TAX_LIST_KEY] : [];
+    const keys = [...new Set([...known, ...extra, ...touched])];
+    const after = pick(current, keys);
+    let before = item.before;
+    if (item.action === 'updated' && before) {
+      const missing = keys.filter((k) => !(k in before!));
+      before = { ...(previous ? pick(previous, missing) : {}), ...before };
+    }
     await importScopedExecuteRaw(
       ctx.tx,
-      importScopedSql`UPDATE "import_run_items" i SET "after" = ${JSON.stringify(after)}::jsonb, "after_hash" = ${hashOf(after)}
-        FROM "import_runs" r
-        WHERE r."id" = i."run_id" AND ${tenantSql(store, 'r')} AND r."public_id" = ${ctx.run_public_id}::uuid
-          AND ${tenantSql(store, 'i')} AND i."entity" = 'products' AND i."entity_id" = ${productId}
-          AND i."action" = 'updated' AND i."revert_status" = 'pending'`,
+      importScopedSql`UPDATE "import_run_items" i SET "after" = ${JSON.stringify(after)}::jsonb, "after_hash" = ${hashOf(after)},
+          "before" = ${before === null ? null : JSON.stringify(before)}::jsonb
+        WHERE ${tenantSql(store, 'i')} AND i."id" = ${item.id} AND i."revert_status" = 'pending'`,
     );
   }
 
@@ -2206,6 +2321,12 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     if (existing) {
       // The catalog never rewrites the cost of an existing product (writer).
       delete payload.cost_price;
+      // The payload always carries `name` and `base_price` (0 when the column
+      // is missing) and the writer applies them on update: a row without them
+      // keeps the product's own, so it never zeroes a price the item does
+      // not track (and the undo could not give back).
+      if (!filled(head.data, 'base_price')) payload.base_price = Number(existing.base_price);
+      if (!filled(head.data, 'name')) payload.name = existing.name;
     }
     return { payload };
   }
@@ -2237,16 +2358,20 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
       }
     }
     const beforeProducts = await readProducts(ctx.tx, storeId, [...liveBySku.values()]);
-    const itemized = await this.itemizedProducts(ctx, [...liveBySku.values()]);
+    const runItems = await this.runProductItems(ctx, [...liveBySku.values()]);
     const beforeVariants = await readVariants(ctx.tx, storeId, { productIds: [...liveBySku.values()] });
 
     const pending: { group: ProductsPreviewGroup; payload: Record<string, unknown>; existingId: number | null }[] = [];
+    const reactivatedHeads: { group: ProductsPreviewGroup; item: RunProductItem; productId: number }[] = [];
     for (const group of groups) {
       const head = rowById.get(group.head_row_id) as ImportStagingRow;
       const existingId = group.node.store_parent_id ?? liveBySku.get(keyValue(group.node.sku) ?? '') ?? null;
+      const ownItem = existingId !== null && !group.node.store_parent_id ? runItems.get(existingId) : undefined;
+      if (ownItem && isReactivation(ownItem)) reactivatedHeads.push({ group, item: ownItem, productId: existingId as number });
       // A product this run reactivated (prepareReferences) is the row's own
       // product, not a clash: «Crear» loads it like «Crear y actualizar».
-      if (movement === 'create' && existingId !== null && !group.node.store_parent_id && !itemized.has(existingId)) {
+      const reactivatedByRun = ownItem !== undefined && isReactivation(ownItem);
+      if (movement === 'create' && existingId !== null && !group.node.store_parent_id && !reactivatedByRun) {
         fail(group, { code: 'exists_in_store', field: 'sku', message: 'Ya existe un producto con este SKU; elige «Crear y actualizar» para actualizarlo.' });
         continue;
       }
@@ -2285,11 +2410,38 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
           continue;
         }
         const productId = Number(written.product.id);
-        const rowResults = await this.groupResults(group, productId, existingId, rowById, beforeProducts, beforeVariants, movement, ctx, itemized.has(productId));
+        const rowResults = await this.groupResults(group, productId, existingId, rowById, beforeProducts, beforeVariants, movement, ctx, runItems.get(productId));
         for (const [rowId, result] of rowResults) out.set(rowId, result);
       }
     }
+    // A product prepareReferences reactivated whose row then failed goes back
+    // to how it was: it never reappears in the catalog without the row's data.
+    for (const { group, item, productId } of reactivatedHeads) {
+      if (out.get(group.head_row_id)?.status === 'error') await this.undoReactivation(ctx, item, productId);
+    }
     return out;
+  }
+
+  /**
+   * The row of a reactivated product failed: the product returns to its
+   * previous state (archived) and its item's `after` becomes that same
+   * `before`, so the undo of the run reverts it as a no-op instead of
+   * blocking it as `changed_after_import`.
+   */
+  private async undoReactivation(ctx: ApplyCtx, item: RunProductItem, productId: number): Promise<void> {
+    const store: ImportTenantScope = { store_id: ctx.snapshot.store_id };
+    const before = item.before ?? {};
+    const state = String(before.state ?? 'archived');
+    await importScopedExecuteRaw(
+      ctx.tx,
+      importScopedSql`UPDATE "products" SET "state" = ${state}::product_state_enum, "updated_at" = now()
+        WHERE "id" = ${productId} AND "state" = 'active' AND ${tenantSql(store)}`,
+    );
+    await importScopedExecuteRaw(
+      ctx.tx,
+      importScopedSql`UPDATE "import_run_items" i SET "after" = ${JSON.stringify(before)}::jsonb, "after_hash" = ${hashOf(before)}
+        WHERE ${tenantSql(store, 'i')} AND i."id" = ${item.id} AND i."revert_status" = 'pending'`,
+    );
   }
 
   /** Items of one written group, with `before`, `after` and `after_hash`. */
@@ -2302,7 +2454,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     beforeVariants: Map<number, Record<string, unknown> & { product_id: number }>,
     movement: MovementKind,
     ctx: ApplyCtx,
-    alreadyItemized = false,
+    runItem?: RunProductItem,
   ): Promise<Map<number, ProductsApplyRowResult>> {
     const storeId = ctx.snapshot.store_id;
     const out = new Map<number, ProductsApplyRowResult>();
@@ -2316,21 +2468,27 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     const head = rowById.get(group.head_row_id) as ImportStagingRow;
     const before = existingId !== null ? beforeProducts.get(existingId) : undefined;
     const productCreated = existingId === null || existingId !== productId;
-    if (alreadyItemized && afterProduct && !group.node.store_parent_id) {
-      await this.refreshReactivationItem(ctx, productId, afterProduct);
-    }
+    const touched = [
+      ...new Set(
+        movement === 'price_update'
+          ? this.trackedKeys(PRICE_FIELDS.filter((f) => filled(head.data, f)))
+          : this.trackedKeys(Object.keys(head.data).filter((f) => filled(head.data, f))),
+      ),
+    ];
+    const merged = runItem !== undefined && afterProduct !== undefined && !group.node.store_parent_id;
+    if (merged) await this.mergeRunItem(ctx, runItem, afterProduct, before, touched);
 
     const productItem = (): ProductsImportItem | null => {
-      if (!afterProduct || group.node.store_parent_id || alreadyItemized) return null;
+      if (!afterProduct || group.node.store_parent_id || merged) return null;
       if (productCreated) {
         const after = pick(afterProduct, ['sku', ...PRODUCT_TRACKED_COLUMNS, CATEGORY_LIST_KEY, TAX_LIST_KEY]);
         return { entity: 'products', entity_id: productId, action: 'created', before: null, after, after_hash: hashOf(after) };
       }
-      const touched =
-        movement === 'price_update'
-          ? this.trackedKeys(PRICE_FIELDS.filter((f) => filled(head.data, f)))
-          : this.trackedKeys(Object.keys(head.data).filter((f) => filled(head.data, f)));
-      const keys = [...new Set(touched)];
+      // No tracked column in the row (e.g. SKU + «Cantidad», a count from the
+      // products table): nothing to restore, no item (its empty `after`
+      // would block the undo as `changed_after_import`).
+      if (touched.length === 0) return null;
+      const keys = touched;
       const after = pick(afterProduct, keys);
       return {
         entity: 'products',
@@ -2343,7 +2501,7 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
     };
 
     const variantItem = (sku: string): ProductsImportItem | null => {
-      const id = variantIdBySku.get(sku.toLowerCase());
+      const id = variantIdBySku.get(sku.trim().toLowerCase());
       if (id === undefined) return null;
       const after = pick(afterVariants.get(id) as Record<string, unknown>, VARIANT_TRACKED_COLUMNS);
       const prior = beforeVariants.get(id);
@@ -2386,11 +2544,14 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
             ? text(afterProduct?.sku)
             : null;
       const main = items[0];
-      const reactivated = rowId === head.id && alreadyItemized;
+      // The head of a product the writer saved with no item of its own (merged
+      // into the run's item, or no tracked column): still `updated`, so its
+      // «Cantidad» reaches u3-05.
+      const headWritten = rowId === head.id && afterProduct !== undefined && !group.node.store_parent_id;
       out.set(rowId, {
         row_id: BigInt(rowId),
-        status: main ? (main.action === 'created' ? 'created' : 'updated') : reactivated ? 'updated' : 'skipped',
-        ...(main ? { entity_id: main.entity_id } : reactivated ? { entity_id: productId } : {}),
+        status: main ? (main.action === 'created' ? 'created' : 'updated') : headWritten ? 'updated' : 'skipped',
+        ...(main ? { entity_id: main.entity_id } : headWritten ? { entity_id: productId } : {}),
         // Variants added to a store product are independent (§9.3): one
         // group per row, so undoing one never drags the others.
         group_key: group.node.store_parent_id ? row.row_ref : group.group_key,
@@ -2403,11 +2564,19 @@ export class ProductsImportTargetAdapter implements ImportTargetHandler {
   }
 }
 
+/** Pending item this run holds for a product (merged into by later pages). */
+interface RunProductItem {
+  id: number;
+  action: ImportRunItem['action'];
+  before: ImportRunItem['before'];
+  after: ImportRunItem['after'];
+}
+
 /** Per-call facts of the undo (read once). */
 interface RevertFacts {
   variants: Map<number, Record<string, unknown> & { product_id: number }>;
   /** Products this run created or reactivated (parents whose tree falls with them). */
   createdParents: Set<number>;
-  /** Variants the run loaded stock on (stock effects of the run). */
-  stocked: Set<number>;
+  /** Variants the run loaded stock on, compensated by u3-05 and now at 0. */
+  zeroed: Set<number>;
 }

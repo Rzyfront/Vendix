@@ -136,6 +136,24 @@ describe('ProductsImportTargetAdapter · contract', () => {
   });
 });
 
+describe('ProductsImportTargetAdapter · page isolation', () => {
+  it('applyPage refuses a page transaction that is not READ COMMITTED (it could not read what the writer committed)', async () => {
+    const target = new ProductsImportTargetAdapter({ entity: 'products' } as never, {} as never, { uploadProducts: jest.fn() } as never, parsers);
+    const queryRaw = jest.fn(async () => [{ level: 'repeatable read' }]);
+    const ctx = {
+      tx: { $queryRaw: queryRaw },
+      run_public_id: '00000000-0000-0000-0000-000000000001',
+      snapshot: { run_id: 1, public_id: '00000000-0000-0000-0000-000000000001', store_id: 7, organization_id: 3, user_id: 1, roles: [], permissions: [], request_id: 'r' },
+    } as unknown as ApplyCtx;
+    const context = { organization_id: 3, store_id: 7, user_id: 1, is_super_admin: false, is_owner: true };
+    await expect(
+      RequestContextService.runIsolated(context as never, () => target.applyPage([], ctx)),
+    ).rejects.toThrow(/READ COMMITTED \(got repeatable read\)/);
+    queryRaw.mockResolvedValueOnce([{ level: 'read committed' }]).mockResolvedValueOnce([]);
+    await expect(RequestContextService.runIsolated(context as never, () => target.applyPage([], ctx))).resolves.toEqual([]);
+  });
+});
+
 // ─── Postgres (two stores) ───────────────────────────────────────────────────
 
 let seq = 0;
@@ -762,6 +780,8 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       const publicId = await h.createRevert(w.run, { status: 'running' });
       const [stockOutcome] = await w.as(() => w.stock.revert(stockItems, [], { tx: h.tx, revert_public_id: publicId, now: new Date() }));
       expect(stockOutcome.status).toBe('reverted');
+      // The engine (u3-13) records the u3-05 undo before the products one.
+      await h.tx.$executeRaw(Prisma.sql`UPDATE import_run_items SET revert_status = 'reverted' WHERE id = ${stockItems[0].id}`);
       const [{ qty }] = await w.all<{ qty: number }>(
         Prisma.sql`SELECT coalesce(sum(quantity_on_hand), 0)::int AS qty FROM stock_levels WHERE product_variant_id = ${xl.entity_id}`,
       );
@@ -777,6 +797,19 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       );
       expect(variantZeroedMessage('XL')).toBe('XL quedó en 0; elimínala desde el producto si ya no la necesitas');
       expect(await variantsOf(w, parent)).toHaveLength(2);
+    }));
+
+  it('XL with stock of the run that u3-05 could NOT compensate → used_downstream without «quedó en 0»', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const { loaded, xl } = await addXl(w, { stock_quantity: '6', cost_price: '20000' });
+      expect(await w.loadStock(loaded)).toHaveLength(1);
+      // The stock item stays (e.g. the units were sold): nothing went to 0.
+      const [outcome] = await w.revert([xl]);
+      expect(outcome).toEqual(
+        expect.objectContaining({ status: 'blocked', reason: 'used_downstream', message_key: PRODUCTS_REVERT_MESSAGE_KEYS.variant_used }),
+      );
+      expect(outcome).not.toHaveProperty('message');
     }));
 
   // ── Update, price_update and their undo ──────────────────────────────────
@@ -1109,5 +1142,150 @@ describeTwoStores('ProductsImportTargetAdapter · Postgres (two stores)', () => 
       expect(item).toEqual(expect.objectContaining({ action: 'created' }));
       expect(item.entity_id).not.toBe(archived);
       expect((await productOf(w, archived)).state).toBe('archived');
+    }));
+
+  // ── Review 2 (u3-03) ─────────────────────────────────────────────────────
+
+  /** Another table of the same run (multi-import, D11). */
+  async function otherTable(w: World): Promise<HarnessRun> {
+    const [{ source_id }] = await w.all<{ source_id: number }>(Prisma.sql`SELECT source_id FROM import_tables WHERE id = ${w.run.table_id}`);
+    const tableId = (await w.h.insert('import_tables', {
+      run_id: w.run.id,
+      store_id: w.store.store_id,
+      organization_id: w.store.organization_id,
+      source_id,
+      table_key: `precios-${uid()}`,
+      target_key: 'products',
+      movement: 'price_update',
+    })) as number;
+    return { ...w.run, table_id: tableId };
+  }
+
+  const itemRow = (w: World, id: number) =>
+    w.one<{ before: Record<string, unknown> | null; after: Record<string, unknown>; after_hash: string }>(
+      Prisma.sql`SELECT before, after, after_hash FROM import_run_items WHERE id = ${id}`,
+    );
+
+  it('an update row with only SKU + «Cantidad» emits no products item (no false changed_after_import) and its stock still goes to u3-05', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `CNT-${uid()}`;
+      const id = await w.product({ sku });
+      const loaded = await w.load('update', [{ sku, stock_quantity: '7' }]);
+      expect(loaded.results[0]).toEqual(expect.objectContaining({ status: 'updated', entity_id: id, stock_sku: sku }));
+      expect(loaded.items.filter((i) => i.entity === 'products')).toEqual([]);
+      // The writer keeps the product's own name and price (no 0 from a missing column).
+      expect(w.payloads[0]).toEqual(expect.objectContaining({ sku, base_price: 100 }));
+      const kept = await productOf(w, id);
+      expect(Number(kept.base_price)).toBe(100);
+      expect(kept.name).toMatch(/^Camiseta /);
+      expect(w.target.stockRows(loaded.staging, loaded.results)).toEqual([
+        expect.objectContaining({ row_id: loaded.staging[0].id, data: expect.objectContaining({ sku, quantity: 7 }) }),
+      ]);
+    }));
+
+  it('a product created by one table and re-priced by another of the same run keeps one created item; the undo archives it with no false block', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `MT-${uid()}`;
+      const first = await w.load('create', [{ name: 'Café', sku, base_price: '1000' }]);
+      const created = first.items.find((i) => i.entity === 'products') as ImportRunItem;
+      const prices = await otherTable(w);
+      const second = await w.load('price_update', [{ sku, base_price: '1300' }], prices);
+      expect(second.results[0]).toEqual(expect.objectContaining({ status: 'updated', entity_id: created.entity_id }));
+      expect(second.items.filter((i) => i.entity === 'products')).toEqual([]);
+      const merged = await itemRow(w, created.id);
+      expect(merged.before).toBeNull();
+      expect(merged.after).toEqual(expect.objectContaining({ base_price: '1300' }));
+      created.after = merged.after;
+      created.after_hash = merged.after_hash;
+      expect(await w.laterActivity([created])).toEqual([]);
+      const [outcome] = await w.revert([created]);
+      expect(outcome).toEqual(expect.objectContaining({ status: 'reverted', message_key: PRODUCTS_REVERT_MESSAGE_KEYS.product_archived }));
+      expect((await productOf(w, created.entity_id as number)).state).toBe('archived');
+    }));
+
+  it('a «Crear» table on a product another table of the run created is a clash (exists_in_store)', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `MT2-${uid()}`;
+      await w.load('create', [{ name: 'Té', sku, base_price: '1000' }]);
+      const again = await otherTable(w);
+      const second = await w.load('create', [{ name: 'Té', sku, base_price: '1100' }], again);
+      expect(second.results[0]).toEqual(expect.objectContaining({ status: 'error', error: expect.objectContaining({ code: 'exists_in_store' }) }));
+    }));
+
+  it('an updated product re-priced by another table keeps one item whose before covers both tables; the undo restores both', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `MT3-${uid()}`;
+      const id = await w.product({ sku, name: 'Azúcar', base_price: 100 });
+      const first = await w.load('update', [{ sku, name: 'Azúcar morena' }]);
+      const updated = first.items.find((i) => i.entity === 'products') as ImportRunItem;
+      expect(Object.keys(updated.after ?? {})).not.toContain('base_price');
+      const prices = await otherTable(w);
+      const second = await w.load('price_update', [{ sku, base_price: '140' }], prices);
+      expect(second.items.filter((i) => i.entity === 'products')).toEqual([]);
+      const merged = await itemRow(w, updated.id);
+      expect(merged.before).toEqual(expect.objectContaining({ base_price: '100' }));
+      expect(merged.after).toEqual(expect.objectContaining({ base_price: '140', name: 'Azúcar morena' }));
+      Object.assign(updated, merged);
+      const [outcome] = await w.revert([updated]);
+      expect(outcome.status).toBe('reverted');
+      const back = await productOf(w, id);
+      expect(Number(back.base_price)).toBe(100);
+      expect(back.name).toBe('Azúcar');
+    }));
+
+  it('a run product that stays blocked in the same undo pass keeps the category and the brand the run created for it', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const loaded = await w.load('create', [
+        { name: 'Kumis', sku: `KUM-${uid()}`, base_price: '3000', category_names: `Fermentados ${uid()}`, brand_name: `Colanta ${uid()}` },
+      ]);
+      const product = loaded.items.find((i) => i.entity === 'products') as ImportRunItem;
+      const category = loaded.items.find((i) => i.entity === 'categories') as ImportRunItem;
+      const brand = loaded.items.find((i) => i.entity === 'brands') as ImportRunItem;
+      const supplier = (await h.insert('suppliers', { organization_id: w.store.organization_id, name: `Prov ${uid()}` })) as number;
+      const po = (await h.insert('purchase_orders', {
+        organization_id: w.store.organization_id,
+        supplier_id: supplier,
+        location_id: w.store.location_id,
+        order_number: `OC-${uid()}`,
+        status: 'draft',
+      })) as number;
+      await h.insert('purchase_order_items', { purchase_order_id: po, product_id: product.entity_id as number, quantity_ordered: 2 });
+
+      const outcomes = await w.revert(loaded.items);
+      expect(outcomeOf(outcomes, product)).toEqual(expect.objectContaining({ status: 'blocked', reason: 'used_downstream' }));
+      expect(outcomeOf(outcomes, category)).toEqual(expect.objectContaining({ status: 'blocked', reason: 'used_downstream' }));
+      expect(outcomeOf(outcomes, brand)).toEqual(expect.objectContaining({ status: 'blocked', reason: 'used_downstream' }));
+      const [{ state }] = await w.all<{ state: string }>(Prisma.sql`SELECT state::text AS state FROM categories WHERE id = ${category.entity_id}`);
+      expect(state).toBe('active');
+      const [{ state: brandState }] = await w.all<{ state: string }>(Prisma.sql`SELECT state::text AS state FROM brands WHERE id = ${brand.entity_id}`);
+      expect(brandState).toBe('active');
+      expect((await productOf(w, product.entity_id as number)).state).toBe('active');
+    }));
+
+  it('a reactivated product whose row fails goes back to archived; the undo reverts its item without a false block', () =>
+    withTwoStores(async (h) => {
+      const w = await world(h);
+      const sku = `REF-${uid()}`;
+      const first = await w.load('create', [{ name: 'Panela', sku, base_price: '2000' }]);
+      const created = first.items.find((i) => i.entity === 'products') as ImportRunItem;
+      await undoRun(w, [created], w.run);
+
+      const run2 = await secondRun(w);
+      const second = await w.load('upsert', [{ name: 'Panela', sku, base_price: '2500', tax_category_names: `No existe ${uid()}` }], run2);
+      expect(second.results[0]).toEqual(expect.objectContaining({ status: 'error', error: expect.objectContaining({ code: 'tax_not_found' }) }));
+      const product = await productOf(w, created.entity_id as number);
+      expect(product.state).toBe('archived');
+      expect(Number(product.base_price)).toBe(2000);
+      const item = second.items.find((i) => i.entity === 'products') as ImportRunItem;
+      expect(item.after).toEqual(expect.objectContaining({ state: 'archived' }));
+      expect(await w.laterActivity([item], run2)).toEqual([]);
+      const [outcome] = await w.revert([item], run2);
+      expect(outcome.status).toBe('reverted');
+      expect((await productOf(w, created.entity_id as number)).state).toBe('archived');
     }));
 });
