@@ -467,6 +467,15 @@ describe('ImportCascadeService · nivel K (clasificador) y cobro al pool (D1)', 
     expect(result.k_stopped).toBe('call_cap');
   });
 
+  it('el techo es por run: con k_calls_used = 20 de análisis anteriores no sale ninguna llamada K', async () => {
+    const h = harness({ respond: oddResponder });
+    const result = await h.service.classify({ ...RUN, k_calls_used: IMPORT_CASCADE_MAX_K_CALLS, tables: [sheet('s1', ODD_PRODUCTS)] });
+    expect(h.http).not.toHaveBeenCalled();
+    expect(h.pool.consume).not.toHaveBeenCalled();
+    expect(table(result, 's1').target).toMatchObject({ key: null, reason: 'call_cap' });
+    expect(result.k_stopped).toBe('call_cap');
+  });
+
   it('una respuesta inválida puntual solo manda esa tabla a U (unusable_answer); K sigue con las demás y la mala también se cobra (D1)', async () => {
     const h = harness({ respond: oddResponder, invalidCalls: [0] });
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS), sheet('s2', ODD_PRODUCTS)] });
@@ -479,13 +488,13 @@ describe('ImportCascadeService · nivel K (clasificador) y cobro al pool (D1)', 
     expect(result.k_stopped).toBeUndefined();
   });
 
-  it('respuestas inválidas seguidas → K se detiene para el run como falla de la plataforma', async () => {
+  it('respuestas inválidas seguidas → K se detiene para el run con unusable_answer (no se culpa a la plataforma)', async () => {
     const h = harness({ respond: oddResponder, invalidCalls: [0, 1] });
     const tables = [sheet('s1', ODD_PRODUCTS), sheet('s2', ODD_PRODUCTS), sheet('s3', ODD_PRODUCTS)];
     const result = await h.service.classify({ ...RUN, tables });
     expect(h.http).toHaveBeenCalledTimes(2);
-    expect(result.k_stopped).toBe('platform_unavailable');
-    expect(table(result, 's3').target).toMatchObject({ key: null, reason: 'platform_unavailable' });
+    expect(result.k_stopped).toBe('unusable_answer');
+    expect(table(result, 's3').target).toMatchObject({ key: null, reason: 'unusable_answer' });
     // Both calls reached the provider: charged; the third was never sent.
     expect(h.pool.consume).toHaveBeenCalledTimes(2);
   });
@@ -1015,6 +1024,19 @@ describe('ImportCascadeService · datos que Vendix no importa', () => {
     expect(table(result, 's3').target).toMatchObject({ key: 'products', decided_by: 'rule' });
     expect(h.http).not.toHaveBeenCalled();
     expect(cascadeCanConfirm(result.tables)).toBe(true);
+  });
+
+  it('una lista de clientes de un POS con «Última factura», «Fecha de registro» y «Total compras» sigue siendo Clientes, no ventas históricas', async () => {
+    const h = harness({ paused: true });
+    const rows = [
+      ['Nombres', 'Apellidos', 'Cédula', 'Correo', 'Última factura', 'Fecha de registro', 'Total compras'],
+      ['Juan', 'Pérez', '1020304050', 'juan@correo.co', 'FV-10', '01/02/2026', '350000'],
+      ['Ana', 'Gómez', '52987654', 'ana@correo.co', 'FV-12', '03/02/2026', '120000'],
+    ];
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    const t = table(result, 's1');
+    expect(t.status).not.toBe('unsupported');
+    expect(t.target).toMatchObject({ key: 'customers', decided_by: 'rule' });
   });
 
   it('K también puede reconocerlo (unsupported:<kind>) y la tabla no se asigna a otro módulo', async () => {

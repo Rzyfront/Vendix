@@ -19,14 +19,27 @@ function memoryPrisma() {
   let decisionId = 0n;
   const match = (row: Record<string, any>, where: Record<string, any>) =>
     Object.entries(where).every(([k, v]) => {
+      if (v && typeof v === 'object' && 'equals' in v) return JSON.stringify(row[k]) === JSON.stringify(v.equals);
       if (v && typeof v === 'object' && 'in' in v) return (v.in as unknown[]).includes(row[k]);
       if (v && typeof v === 'object' && 'notIn' in v) return !(v.notIn as unknown[]).includes(row[k]);
       if (v && typeof v === 'object' && 'not' in v) return row[k] !== v.not;
       return row[k] === v;
     });
+  const runs: Record<string, any>[] = [
+    { id: 7, store_id: 11, ai_usage: { classifier_calls: 0, llm_tokens: 0, units_charged: 0 } },
+  ];
   const db: any = {
     tables,
     decisions,
+    runs,
+    import_runs: {
+      findFirst: jest.fn(async ({ where }) => runs.find((r) => match(r, where)) ?? null),
+      updateMany: jest.fn(async ({ where, data }) => {
+        const hit = runs.filter((r) => match(r, where));
+        hit.forEach((r) => Object.assign(r, data));
+        return { count: hit.length };
+      }),
+    },
     import_tables: {
       findFirst: jest.fn(async ({ where }) => tables.find((r) => match(r, where)) ?? null),
       findMany: jest.fn(async ({ where }) => tables.filter((r) => match(r, where))),
@@ -486,5 +499,57 @@ describe('ImportCascadePersistenceService', () => {
     expect(live).toContainEqual(expect.objectContaining({ kind: 'movement', impact: 'high', status: 'open' }));
     expect(cascadeCanConfirm(again.tables)).toBe(false);
     expect(quota.charge).not.toHaveBeenCalled();
+  });
+
+  it('techo de 20 llamadas K por RUN: un reanálisis cuenta las llamadas ya hechas (import_runs.ai_usage.classifier_calls)', async () => {
+    const prisma = memoryPrisma();
+    prisma.runs[0].ai_usage = { classifier_calls: 19, llm_tokens: 42, units_charged: 3 };
+    const persistence = new ImportCascadePersistenceService(prisma as any);
+    const quota = {
+      check: jest.fn(async () => ({ allowed: true })),
+      charge: jest.fn(async () => ({ tokens: 10, estimated: false })),
+    };
+    // Unusable answer that reached the provider: counted and charged (D1).
+    const classifier = {
+      openBudget: jest.fn(async () => ({})),
+      askPayload: jest.fn(async () => ({
+        answers: {},
+        reason: 'invalid_response',
+        usage: { requests: 1, prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+        latency_ms: 1,
+      })),
+    };
+    const cascade = new ImportCascadeService(
+      new RegistryCascadeTargetCatalog(),
+      classifier as any,
+      quota as any,
+      undefined,
+      undefined,
+      {},
+      persistence,
+    );
+    const odd = [['Desc art', 'Ref int', 'Vlr pub'], ['Camiseta', 'CAM-1', '25000'], ['Pantalón', 'PAN-2', '60000']];
+    const normalizer = new TableNormalizer({ today: '2026-12-13' });
+    const tables = ['s1', 's2'].map((key) => ({
+      table_id: key,
+      source_id: 1,
+      table_key: key,
+      locator: key,
+      format: 'sheet' as const,
+      table: normalizer.normalize({ table_key: key, locator: key, rows: odd })[0],
+    }));
+    const result = await cascade.run({ ...RUN, revision: 2, attempt: 1, tables });
+    // 19 earlier calls in this run: only ONE more fits under the ceiling.
+    expect(classifier.askPayload).toHaveBeenCalledTimes(1);
+    expect(result.k.calls).toBe(1);
+    expect(result.k_stopped).toBe('call_cap');
+    expect(result.tables.find((t) => t.table_id === 's2')!.target).toMatchObject({ key: null, reason: 'call_cap' });
+    // The run keeps the count (other keys of ai_usage untouched).
+    expect(prisma.runs[0].ai_usage).toEqual({ classifier_calls: 20, llm_tokens: 42, units_charged: 3 });
+    // A new analysis of the same run gets no K call at all.
+    const again = await cascade.run({ ...RUN, revision: 3, attempt: 1, tables });
+    expect(classifier.askPayload).toHaveBeenCalledTimes(1);
+    expect(again.k_stopped).toBe('call_cap');
+    expect(prisma.runs[0].ai_usage.classifier_calls).toBe(20);
   });
 });

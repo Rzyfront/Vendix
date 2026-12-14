@@ -129,6 +129,19 @@ function tableOutcome(table: CascadeTableResult): string | null {
   return table.target.key;
 }
 
+/** Tries of the compare-and-set on `import_runs.ai_usage`. */
+const K_COUNTER_ATTEMPTS = 3;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/** `ai_usage.classifier_calls` as a non-negative integer (0 when absent). */
+function classifierCalls(usage: unknown): number {
+  const raw = isRecord(usage) ? Number(usage.classifier_calls) : 0;
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0;
+}
+
 function chosenValue(value: unknown): string | null {
   return value && typeof value === 'object' && typeof (value as { value?: unknown }).value === 'string'
     ? (value as { value: string }).value
@@ -198,6 +211,38 @@ export class ImportCascadePersistenceService {
       if (ref && value) out[ref] = value;
     }
     return out;
+  }
+
+  /** K calls the run already made (`import_runs.ai_usage.classifier_calls`): the per-run ceiling (§3.3). */
+  async kCallsUsed(run: CascadePersistRun): Promise<number> {
+    const row = await this.prisma.import_runs.findFirst({
+      where: { id: run.run_id, store_id: run.store_id },
+      select: { ai_usage: true },
+    });
+    return classifierCalls(row?.ai_usage);
+  }
+
+  /**
+   * Adds this analysis' K calls to `import_runs.ai_usage.classifier_calls`.
+   * Compare-and-set on the whole `ai_usage` (other lanes write its other
+   * keys), retried a few times; a lost update only logs, never fails the run.
+   */
+  async addKCalls(run: CascadePersistRun, calls: number): Promise<void> {
+    for (let attempt = 0; attempt < K_COUNTER_ATTEMPTS; attempt++) {
+      const row = await this.prisma.import_runs.findFirst({
+        where: { id: run.run_id, store_id: run.store_id },
+        select: { ai_usage: true },
+      });
+      if (!row) return;
+      const usage = isRecord(row.ai_usage) ? row.ai_usage : {};
+      const next = { ...usage, classifier_calls: classifierCalls(usage) + calls };
+      const updated = await this.prisma.import_runs.updateMany({
+        where: { id: run.run_id, store_id: run.store_id, ai_usage: { equals: row.ai_usage as Prisma.InputJsonValue } },
+        data: { ai_usage: next as Prisma.InputJsonValue },
+      });
+      if (updated.count > 0) return;
+    }
+    this.logger.warn(`IMPORT_CASCADE_K_COUNTER_LOST run=${run.run_public_id} calls=${calls}`);
   }
 
   /** The table follows the movement / columns the person chose (carried over by `replaceDecisions`). */

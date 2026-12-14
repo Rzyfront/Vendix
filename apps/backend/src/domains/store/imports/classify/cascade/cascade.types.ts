@@ -77,6 +77,14 @@ export interface CascadeRunInput {
    */
   person_targets?: Readonly<Record<string, string>>;
   /**
+   * K calls this run already made in earlier analyses (re-analysis, job
+   * retry, another lane): they count against the per-run ceiling
+   * `IMPORT_CASCADE_MAX_K_CALLS`. `run()` reads it from
+   * `import_runs.ai_usage.classifier_calls` when the caller omits it and adds
+   * this invocation's calls back afterwards.
+   */
+  k_calls_used?: number;
+  /**
    * EVERY table of each source being analysed: persisting marks `skipped`
    * the tables of these sources that are not in the list (re-analysis). A
    * lane that classifies only some tables of a source (e.g. L by page
@@ -101,7 +109,11 @@ export type CascadeUserReason =
   | 'call_cap'
   /** The table had more questions than one K call takes; these were left out. */
   | 'question_cap'
-  /** K was asked but its answer was unusable (invalid or refused by the model). */
+  /**
+   * K was asked but its answer was unusable (invalid or refused by the
+   * model). After two in a row K stops for the rest of the run with this
+   * reason: the calls were charged (D1) and the platform did not fail.
+   */
   | 'unusable_answer'
   /** K answered `uncertain` or below the «no reconocido» threshold. */
   | 'low_confidence'

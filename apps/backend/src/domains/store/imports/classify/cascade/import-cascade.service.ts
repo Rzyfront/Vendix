@@ -208,7 +208,13 @@ export class ImportCascadeService {
       const person_targets = await this.persistence.personTargets(ref, input.tables);
       if (Object.keys(person_targets).length) effective = { ...input, person_targets };
     }
+    // «Techo de 20 llamadas K por run»: the count lives in the run
+    // (`import_runs.ai_usage.classifier_calls`), not in this invocation.
+    if (effective.k_calls_used === undefined && this.persistence) {
+      effective = { ...effective, k_calls_used: await this.persistence.kCallsUsed(ref) };
+    }
     const result = await this.classify(effective);
+    if (this.persistence && result.k.calls > 0) await this.persistence.addKCalls(ref, result.k.calls);
     const table_ids = this.persistence ? await this.persistence.persist(ref, result) : new Map<string, bigint>();
     return { ...result, table_ids };
   }
@@ -250,6 +256,9 @@ export class ImportCascadeService {
     const results: CascadeTableResult[] = [];
     const work: WorkTable[] = [];
     const k = { calls: 0, tokens: 0, estimated: false };
+    // The ceiling is per RUN (§3.3): calls of earlier analyses of this run
+    // (re-analysis, job retry, another lane) count against it.
+    const priorCalls = Math.max(0, Math.floor(input.k_calls_used ?? 0));
     let badAnswers = 0;
     let kStopped: CascadeUserReason | undefined = input.ai_disabled ? 'ai_disabled' : undefined;
 
@@ -319,7 +328,7 @@ export class ImportCascadeService {
         w.userReason = kStopped;
         continue;
       }
-      if (k.calls >= IMPORT_CASCADE_MAX_K_CALLS) {
+      if (priorCalls + k.calls >= IMPORT_CASCADE_MAX_K_CALLS) {
         kStopped = 'call_cap';
         w.userReason = 'call_cap';
         continue;
@@ -364,11 +373,12 @@ export class ImportCascadeService {
       }
       if (outcome === 'refused') {
         // One unusable answer only sends THIS table to U; K stops for the
-        // run (as the platform's failure, D3) after K_MAX_BAD_ANSWERS in a row.
+        // run after K_MAX_BAD_ANSWERS in a row, as `unusable_answer`: the
+        // model answered badly (and was charged, D1), the platform did not fail.
         this.logger.warn(`IMPORT_CASCADE_K_REFUSED run=${input.run_public_id} reason=${answer.reason}`);
         badAnswers += 1;
         w.userReason = 'unusable_answer';
-        if (badAnswers >= K_MAX_BAD_ANSWERS) kStopped = 'platform_unavailable';
+        if (badAnswers >= K_MAX_BAD_ANSWERS) kStopped = 'unusable_answer';
         continue;
       }
       badAnswers = 0;
