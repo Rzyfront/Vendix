@@ -1097,6 +1097,21 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
   }),
 
   // ── Cuenta Vendix y reportes ──────────────────────────────────────────────
+  // Importador universal (u2-07): personal notices to the person who started
+  // the import only; visible where the importer is (`settings_imports`). New
+  // notices: they start off until the store turns them on (S1.15, D111).
+  admin('import_needs_review', 'vendix_account', 'Importación lista para revisar', 'Cuando termina el análisis de una importación que iniciaste y te espera para revisarla, o necesita tu permiso para usar IA.', {
+    keywords: ['importación', 'importar', 'archivo', 'revisar', 'excel'],
+    delivery: 'targeted',
+    module_keys: ['settings_imports'],
+    new_notice: true,
+  }),
+  admin('import_completed', 'vendix_account', 'Importación terminada', 'Cuando termina la carga de una importación que iniciaste.', {
+    keywords: ['importación', 'importar', 'carga', 'archivo', 'excel'],
+    delivery: 'targeted',
+    module_keys: ['settings_imports'],
+    new_notice: true,
+  }),
   admin('weekly_report', 'vendix_account', 'Reporte semanal', 'Cuando Vendix envía el reporte semanal de la tienda.', {
     keywords: ['reporte', 'semanal', 'resumen'],
   }),
@@ -1894,14 +1909,6 @@ export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[]
     type: 'appointment_checked_in',
     reason: 'Hay listener, pero nadie emite el evento.',
     listener_event: 'appointment.checked_in',
-  },
-  {
-    type: 'import_needs_review',
-    reason: 'El importador universal aún no emite este aviso: sus emisores llegan con u2-07 (fin del análisis) y u4-05 (permiso o saldo de IA).',
-  },
-  {
-    type: 'import_completed',
-    reason: 'El importador universal aún no emite este aviso: su emisor llega con u2-07 (fin de la carga).',
   },
   {
     type: 'import_undo_expiring',
