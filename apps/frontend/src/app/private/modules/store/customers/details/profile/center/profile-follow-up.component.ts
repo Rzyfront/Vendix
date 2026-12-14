@@ -1,15 +1,16 @@
 import { Component, computed, inject, signal, viewChild } from '@angular/core';
-import { FormsModule } from '@angular/forms';
 import { RouterLink } from '@angular/router';
 import {
   BadgeComponent,
   ButtonComponent,
   IconComponent,
+  SelectorComponent,
   SpinnerComponent,
+  type SelectorOption,
 } from '../../../../../../../shared/components';
 import { CurrencyPipe } from '../../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
-import { CrmTask, personName } from '../../../crm/shared/crm.interface';
+import { CrmOpportunity, CrmTask, personName } from '../../../crm/shared/crm.interface';
 import { formatDateTime, isTaskSupporter, supportLine, taskMoveLine } from '../../../crm/shared/crm.utils';
 import { TaskCompleteModalComponent } from '../../../crm/shared/task-complete-modal.component';
 import { TaskFormModalComponent } from '../../../crm/shared/task-form-modal.component';
@@ -28,12 +29,12 @@ import { CustomerProfileStore } from '../customer-profile.store';
   selector: 'app-customer-profile-follow-up',
   standalone: true,
   imports: [
-    FormsModule,
     RouterLink,
     BadgeComponent,
     ButtonComponent,
     CurrencyPipe,
     IconComponent,
+    SelectorComponent,
     SpinnerComponent,
     TaskCompleteModalComponent,
     TaskFormModalComponent,
@@ -156,17 +157,16 @@ import { CustomerProfileStore } from '../customer-profile.store';
                     </p>
                   </div>
                   @if (store.canManagePipeline()) {
-                    <select
-                      class="h-8 rounded-xl border border-border bg-surface px-2 text-xs font-semibold text-text-primary"
-                      [attr.aria-label]="'Etapa de ' + opportunity.title"
+                    <app-selector
+                      class="w-full sm:w-48"
+                      size="sm"
+                      label="Etapa"
+                      [attr.data-testid]="'opportunity-stage-' + opportunity.id"
+                      [options]="stageOptions().get(opportunity.id) ?? []"
                       [disabled]="store.boardSaving()"
-                      [ngModel]="opportunity.stage_id"
-                      (ngModelChange)="store.moveOpportunity(opportunity, +$event)"
-                    >
-                      @for (stage of store.placeableStages(opportunity.pipeline_id, opportunity.stage_id); track stage.id) {
-                        <option [ngValue]="stage.id">{{ stage.name }}</option>
-                      }
-                    </select>
+                      [value]="pendingStage()[opportunity.id] ?? opportunity.stage_id"
+                      (valueChange)="onStageChange(opportunity, $event)"
+                    ></app-selector>
                   } @else {
                     <app-badge variant="primary" size="xs">{{ opportunity.stage?.name }}</app-badge>
                   }
@@ -230,12 +230,49 @@ export class CustomerProfileFollowUpComponent {
     this.store.opportunities().filter((opportunity) => opportunity.status === 'open'),
   );
 
+  /** Stages each open opportunity can move to, as selector options. */
+  protected readonly stageOptions = computed(() => {
+    const options = new Map<number, SelectorOption[]>();
+    for (const opportunity of this.openOpportunities()) {
+      options.set(
+        opportunity.id,
+        this.store
+          .placeableStages(opportunity.pipeline_id, opportunity.stage_id)
+          .map((stage) => ({ value: stage.id, label: stage.name })),
+      );
+    }
+    return options;
+  });
+  /**
+   * Stage picked while the move is saving. Cleared afterwards, so the
+   * selector goes back to the stored stage when the move is rejected (the
+   * board comes back with the same stage, r2 H5).
+   */
+  protected readonly pendingStage = signal<Record<number, number>>({});
+
   protected readonly name = personName;
   protected readonly dateTime = formatDateTime;
   protected readonly moveLine = taskMoveLine;
   protected readonly supportLine = supportLine;
   /** "Apoyo" badge: the viewer helps with the task without owning it. */
   protected readonly isSupporter = (task: CrmTask) => isTaskSupporter(task, this.auth.userId());
+
+  protected async onStageChange(
+    opportunity: CrmOpportunity,
+    value: string | number | null,
+  ): Promise<void> {
+    const stageId = Number(value);
+    if (!stageId || stageId === opportunity.stage_id) return;
+    this.pendingStage.update((current) => ({ ...current, [opportunity.id]: stageId }));
+    try {
+      await this.store.moveOpportunity(opportunity, stageId);
+    } finally {
+      this.pendingStage.update((current) => {
+        const { [opportunity.id]: _picked, ...rest } = current;
+        return rest;
+      });
+    }
+  }
 
   protected completeTask(task: CrmTask): void {
     void this.store.completeTask(task, this.completer());

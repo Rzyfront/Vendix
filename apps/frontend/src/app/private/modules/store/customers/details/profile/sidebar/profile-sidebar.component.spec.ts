@@ -205,4 +205,77 @@ describe('CustomerProfileSidebarComponent', () => {
     await component.saveContact();
     expect(store.updateCustomer).not.toHaveBeenCalled();
   });
+
+  describe('r2 H5 · a rejected change goes back to the stored value', () => {
+    const flushAll = async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve));
+      await settle();
+    };
+    const selectorValue = (index: number) =>
+      fixture.debugElement.queryAll(By.directive(SelectorComponent))[index].componentInstance.value();
+
+    it('consent: the selector shows the stored consent again when the patch fails', async () => {
+      // The store keeps the profile as it was (rejected change).
+      const selectors = fixture.debugElement.queryAll(By.directive(SelectorComponent));
+      selectors[0].triggerEventHandler('valueChange', 'opted_out');
+      await flushAll();
+      expect(store.setConsent).toHaveBeenCalledOnceWith('whatsapp', 'opted_out');
+      expect(selectorValue(0)).toBe('unknown');
+    });
+
+    it('consent: a saved change stays', async () => {
+      store.setConsent.and.callFake(async () => {
+        store.profile.set({
+          source: null,
+          ad_origin: null,
+          owner: null,
+          consents: { whatsapp: 'opted_out', sms: 'unknown', email: 'opted_in', updated_at: null },
+        });
+      });
+      fixture.debugElement.queryAll(By.directive(SelectorComponent))[0].triggerEventHandler('valueChange', 'opted_out');
+      await flushAll();
+      expect(selectorValue(0)).toBe('opted_out');
+    });
+
+    it('source: the selector goes back to «Sin origen» when the patch fails', async () => {
+      const source = fixture.debugElement
+        .queryAll(By.directive(SelectorComponent))
+        .find((selector) => selector.componentInstance.label() === 'Origen')!;
+      source.triggerEventHandler('valueChange', 'referral');
+      await flushAll();
+      expect(store.patch).toHaveBeenCalledOnceWith({ source: 'referral' });
+      expect(source.componentInstance.value()).toBe('');
+    });
+
+    it('owner: the shown owner goes back to the stored one when the change fails', async () => {
+      store.setOwner.and.resolveTo();
+      const component = fixture.componentInstance as unknown as {
+        onOwner(id: number | null): Promise<void>;
+        ownerModel(): number | null;
+      };
+      await component.onOwner(42);
+      expect(store.setOwner).toHaveBeenCalledOnceWith(42);
+      expect(component.ownerModel()).toBeNull();
+    });
+  });
+
+  it('r2 H9 · switching customer forgets the segment picked and the open modals', async () => {
+    const component = fixture.componentInstance as unknown as {
+      segmentPick: { set(v: number | null): void; (): number | null };
+      newSegment: { set(v: string): void; (): string };
+      fiscalModalOpen: { set(v: boolean): void; (): boolean };
+      locationsModalOpen: { set(v: boolean): void; (): boolean };
+    };
+    component.segmentPick.set(3);
+    component.newSegment.set('VIP');
+    component.fiscalModalOpen.set(true);
+    component.locationsModalOpen.set(true);
+    store.customerId.set(8);
+    await settle();
+    expect(component.segmentPick()).toBeNull();
+    expect(component.newSegment()).toBe('');
+    expect(component.fiscalModalOpen()).toBeFalse();
+    expect(component.locationsModalOpen()).toBeFalse();
+  });
 });
+

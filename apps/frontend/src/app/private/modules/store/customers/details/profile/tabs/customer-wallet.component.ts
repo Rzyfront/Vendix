@@ -31,6 +31,35 @@ import {
 import { CustomerSectionComponent } from '../../../components/customer-section/customer-section.component';
 import { translateCustomerError } from '../../../utils/customer-error.translator';
 
+interface CustomerWallet {
+  id?: number;
+  wallet_id?: number;
+  balance: number | string | null;
+  held_balance: number | string | null;
+}
+
+interface WalletTransaction {
+  id?: number;
+  type: string;
+  amount: number | string;
+  description?: string | null;
+  reference_type?: string | null;
+  created_at: string;
+}
+
+interface WalletHistoryMeta {
+  total?: number;
+  total_pages?: number;
+  page?: number;
+}
+
+type WalletHistoryPayload =
+  | WalletTransaction[]
+  | { data?: WalletTransaction[]; meta?: WalletHistoryMeta };
+
+/** The API answers `{ data }` or the bare payload (kept from the old page). */
+type Envelope<T> = { data?: T } & Partial<T>;
+
 /**
  * Customer wallet («Billetera»): balance, top-up, adjustment and movement
  * history. Moved as-is from the old customer details page (QUI-1219).
@@ -335,8 +364,8 @@ export class CustomerWalletComponent {
 
   readonly customerId = input.required<number>();
 
-  readonly wallet = signal<any>(null);
-  readonly walletHistory = signal<any[]>([]);
+  readonly wallet = signal<CustomerWallet | null>(null);
+  readonly walletHistory = signal<WalletTransaction[]>([]);
   readonly loadingWallet = signal(true);
   readonly walletError = signal<string | null>(null);
 
@@ -404,27 +433,53 @@ export class CustomerWalletComponent {
     effect(() => {
       this.customerId();
       untracked(() => {
-        this.historyPage.set(1);
+        this.resetForCustomer();
         this.loadWallet();
         this.loadWalletHistory();
       });
     });
   }
 
+  /** Only the latest request of each kind may write state (r2 H9). */
+  private walletSeq = 0;
+  private historySeq = 0;
+
+  /** Another customer: nothing of the previous one stays on screen (r2 H9). */
+  private resetForCustomer(): void {
+    this.wallet.set(null);
+    this.walletHistory.set([]);
+    this.historyTotal.set(0);
+    this.historyTotalPages.set(0);
+    this.historyPage.set(1);
+    this.historyFilterType.set('');
+    this.historyDateFrom.set('');
+    this.historyDateTo.set('');
+    this.showHistoryFilters.set(false);
+    this.showTopUpForm.set(false);
+    this.showAdjustForm.set(false);
+    this.topUpError.set(null);
+    this.adjustError.set(null);
+    this.topUpForm.reset({ payment_method: 'cash' });
+    this.adjustForm.reset({ type: 'credit' });
+  }
+
   loadWallet(): void {
     if (!this.customerId()) return;
+    const seq = ++this.walletSeq;
     this.loadingWallet.set(true);
     this.walletError.set(null);
     this.http
-      .get<any>(`${this.walletApiUrl}/${this.customerId()}`)
+      .get<Envelope<CustomerWallet>>(`${this.walletApiUrl}/${this.customerId()}`)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
-          const data = res.data || res;
+          if (seq !== this.walletSeq) return;
+          const data = (res.data || res) as CustomerWallet | null;
           this.wallet.set(data?.id || data?.wallet_id ? data : null);
           this.loadingWallet.set(false);
         },
         error: (err) => {
+          if (seq !== this.walletSeq) return;
           this.wallet.set(null);
           this.loadingWallet.set(false);
           this.walletError.set(translateCustomerError(err, 'No se pudo cargar el saldo'));
@@ -434,6 +489,7 @@ export class CustomerWalletComponent {
 
   loadWalletHistory(): void {
     if (!this.customerId()) return;
+    const seq = ++this.historySeq;
     this.loadingHistory.set(true);
 
     let url = `${this.walletApiUrl}/${this.customerId()}/history?page=${this.historyPage()}&limit=${this.historyLimit()}`;
@@ -442,13 +498,16 @@ export class CustomerWalletComponent {
     if (this.historyDateTo()) url += `&date_to=${this.historyDateTo()}`;
 
     this.http
-      .get<any>(url)
+      .get<{ data?: WalletHistoryPayload } | WalletHistoryPayload>(url)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
-          const payload = res.data || res;
+          if (seq !== this.historySeq) return;
+          // Same unwrapping as before (moved code, r2 H9 only types it).
+          const payload = ((res as { data?: WalletHistoryPayload }).data ||
+            res) as WalletHistoryPayload;
           this.walletHistory.set(Array.isArray(payload) ? payload : payload?.data || []);
-          const meta = payload?.meta;
+          const meta = Array.isArray(payload) ? undefined : payload?.meta;
           if (meta) {
             this.historyTotal.set(meta.total || 0);
             this.historyTotalPages.set(meta.total_pages || 0);
@@ -457,6 +516,7 @@ export class CustomerWalletComponent {
           this.loadingHistory.set(false);
         },
         error: () => {
+          if (seq !== this.historySeq) return;
           this.walletHistory.set([]);
           this.loadingHistory.set(false);
         },
@@ -468,7 +528,7 @@ export class CustomerWalletComponent {
     this.topUpLoading.set(true);
     this.topUpError.set(null);
     this.http
-      .post<any>(`${this.walletApiUrl}/${this.customerId()}/topup`, this.topUpForm.value)
+      .post<unknown>(`${this.walletApiUrl}/${this.customerId()}/topup`, this.topUpForm.value)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {
@@ -491,7 +551,7 @@ export class CustomerWalletComponent {
     this.adjustLoading.set(true);
     this.adjustError.set(null);
     this.http
-      .post<any>(`${this.walletApiUrl}/${this.customerId()}/adjust`, this.adjustForm.value)
+      .post<unknown>(`${this.walletApiUrl}/${this.customerId()}/adjust`, this.adjustForm.value)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: () => {

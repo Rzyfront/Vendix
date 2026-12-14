@@ -17,7 +17,7 @@ describe('ProfileReceivablesTabComponent', () => {
   let fixture: ComponentFixture<ProfileReceivablesTabComponent>;
   let getReceivables: jasmine.Spy;
 
-  async function create(allowed: boolean) {
+  async function create(allowed: boolean, pendingBalance: number | null = 700) {
     getReceivables = jasmine.createSpy('getReceivables').and.returnValue(
       of({
         data: [
@@ -38,7 +38,7 @@ describe('ProfileReceivablesTabComponent', () => {
         },
         provideZonelessChangeDetection(),
         { provide: CarteraService, useValue: { getReceivables } },
-        { provide: CustomerProfileStore, useValue: { indicators: signal({ pending_balance: 700 }) } },
+        { provide: CustomerProfileStore, useValue: { indicators: signal({ pending_balance: pendingBalance }) } },
         {
           provide: AuthFacade,
           useValue: {
@@ -83,5 +83,17 @@ describe('ProfileReceivablesTabComponent', () => {
     older.next({ data: [{ id: 1 }], meta: { total: 1, page: 2, limit: 10, totalPages: 3 } });
     expect(component.receivables().map((row: { id: number }) => row.id)).toEqual([2]);
     expect(component.total()).toBe(2);
+  });
+
+  it('r2 H9 · while the next customer loads, the previous rows are not added up', async () => {
+    await create(true, null);
+    const component = fixture.componentInstance;
+    expect(component.pendingTotal()).toBe(700);
+    getReceivables.and.returnValue(new Subject<unknown>());
+    fixture.componentRef.setInput('customerId', 8);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.receivables()).toEqual([]);
+    expect(component.pendingTotal()).toBe(0);
   });
 });

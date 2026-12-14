@@ -1,4 +1,14 @@
-import { ChangeDetectionStrategy, Component, computed, effect, inject, input, linkedSignal, signal } from '@angular/core';
+import {
+  ChangeDetectionStrategy,
+  Component,
+  computed,
+  effect,
+  inject,
+  input,
+  linkedSignal,
+  signal,
+  untracked,
+} from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import {
   BadgeComponent,
@@ -262,7 +272,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
                   [label]="channel.label"
                   [options]="consentOptions"
                   [disabled]="!store.canUpdate() || store.saving()"
-                  [value]="p.consents[channel.key]"
+                  [value]="consentModel()[channel.key]"
                   (valueChange)="onConsent(channel.key, $event)"
                 ></app-selector>
               }
@@ -350,9 +360,9 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
               placeholder="Sin asignar"
               lookupMode="staff"
               [disabled]="store.saving()"
-              [value]="store.profile()?.owner?.id ?? null"
+              [value]="ownerModel()"
               [valueLabel]="store.ownerName() || null"
-              (valueChange)="store.setOwner($event)"
+              (valueChange)="onOwner($event)"
             ></app-store-user-select>
           } @else {
             <span class="text-sm text-text-primary">{{ store.ownerName() || 'Sin asignar' }}</span>
@@ -368,7 +378,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
               placeholder="Sin origen"
               [options]="sourceOptions"
               [disabled]="!store.canUpdate() || store.saving()"
-              [value]="store.profile()?.source ?? ''"
+              [value]="sourceModel()"
               (valueChange)="onSource($event)"
             ></app-selector>
             @if (store.profile()?.ad_origin; as ad) {
@@ -470,6 +480,16 @@ export class CustomerProfileSidebarComponent {
   protected readonly segmentPick = signal<number | null>(null);
   protected readonly newSegment = signal('');
 
+  /**
+   * Values shown by the selectors. They follow the stored profile and are
+   * reset to it after every change, so a rejected change (the profile comes
+   * back the same) never stays on screen as if saved (r2 H5; same pattern as
+   * the stage of the header).
+   */
+  protected readonly consentModel = linkedSignal(() => this.storedConsents());
+  protected readonly ownerModel = linkedSignal<number | null>(() => this.storedOwner());
+  protected readonly sourceModel = linkedSignal<string>(() => this.storedSource());
+
   protected readonly isJuridica = computed(() => this.store.customer()?.person_type === 'JURIDICA');
   protected readonly emailError = computed(() => {
     const value = this.email().trim();
@@ -525,9 +545,18 @@ export class CustomerProfileSidebarComponent {
 
   constructor() {
     // Leave the contact form when the profile moves to another customer.
+    // Another customer: nothing picked or opened for the previous one
+    // survives (r2 H9). «Agregar» must never add the new customer to the
+    // segment picked for the previous one.
     effect(() => {
       this.store.customerId();
-      this.editingContact.set(false);
+      untracked(() => {
+        this.editingContact.set(false);
+        this.fiscalModalOpen.set(false);
+        this.locationsModalOpen.set(false);
+        this.segmentPick.set(null);
+        this.newSegment.set('');
+      });
     });
   }
 
@@ -601,12 +630,42 @@ export class CustomerProfileSidebarComponent {
     if (await this.store.updateCustomer(payload)) this.fiscalModalOpen.set(false);
   }
 
-  protected onConsent(channel: 'whatsapp' | 'sms' | 'email', value: string | number | null): void {
-    void this.store.setConsent(channel, value as CrmConsent);
+  protected async onConsent(
+    channel: 'whatsapp' | 'sms' | 'email',
+    value: string | number | null,
+  ): Promise<void> {
+    this.consentModel.update((current) => ({ ...current, [channel]: value as CrmConsent }));
+    await this.store.setConsent(channel, value as CrmConsent);
+    this.consentModel.set(this.storedConsents());
   }
 
-  protected onSource(value: string | number | null): void {
-    void this.store.patch({ source: (value || null) as CrmCustomerSource | null });
+  protected async onOwner(ownerId: number | null): Promise<void> {
+    this.ownerModel.set(ownerId);
+    await this.store.setOwner(ownerId);
+    this.ownerModel.set(this.storedOwner());
+  }
+
+  protected async onSource(value: string | number | null): Promise<void> {
+    this.sourceModel.set(String(value ?? ''));
+    await this.store.patch({ source: (value || null) as CrmCustomerSource | null });
+    this.sourceModel.set(this.storedSource());
+  }
+
+  private storedConsents(): Record<'whatsapp' | 'sms' | 'email', CrmConsent | null> {
+    const consents = this.store.profile()?.consents;
+    return {
+      whatsapp: consents?.whatsapp ?? null,
+      sms: consents?.sms ?? null,
+      email: consents?.email ?? null,
+    };
+  }
+
+  private storedOwner(): number | null {
+    return this.store.profile()?.owner?.id ?? null;
+  }
+
+  private storedSource(): string {
+    return this.store.profile()?.source ?? '';
   }
 
   protected async addPickedSegment(): Promise<void> {

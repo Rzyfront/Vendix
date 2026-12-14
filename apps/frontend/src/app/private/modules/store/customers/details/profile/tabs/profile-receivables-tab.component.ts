@@ -153,6 +153,10 @@ export class ProfileReceivablesTabComponent {
       this.customerId();
       const canRead = this.canRead();
       untracked(() => {
+        // Another customer: never add up the previous customer's rows (r2 H9).
+        this.receivables.set([]);
+        this.total.set(0);
+        this.totalPages.set(0);
         this.page.set(1);
         if (canRead) this.load();
       });

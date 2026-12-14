@@ -58,4 +58,30 @@ describe('CustomerWalletComponent', () => {
     fixture.detectChanges();
     expect(fixture.nativeElement.textContent).toContain('Este cliente aún no tiene billetera.');
   });
+
+  it('r2 H9 · switching customer clears the previous one and drops its late responses', async () => {
+    const oldWallet = http.expectOne((r) => r.url.endsWith('/store/wallets/7'));
+    const oldHistory = http.expectOne((r) => r.url.includes('/store/wallets/7/history'));
+    const component = fixture.componentInstance;
+    component.historyFilterType.set('debit');
+    component.showTopUpForm.set(true);
+
+    fixture.componentRef.setInput('customerId', 8);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.historyFilterType()).toBe('');
+    expect(component.showTopUpForm()).toBeFalse();
+
+    oldWallet.flush({ data: { id: 1, balance: 1000, held_balance: 0 } });
+    oldHistory.flush({ data: [{ type: 'credit', amount: 500, created_at: '2026-01-02T10:00:00Z' }] });
+    expect(component.wallet()).toBeNull();
+    expect(component.walletHistory()).toEqual([]);
+
+    http
+      .expectOne((r) => r.url.endsWith('/store/wallets/8'))
+      .flush({ data: { id: 2, balance: 50, held_balance: 0 } });
+    http.expectOne((r) => r.url.includes('/store/wallets/8/history?page=1&limit=20')).flush({ data: [] });
+    expect(component.wallet()?.id).toBe(2);
+  });
 });
+

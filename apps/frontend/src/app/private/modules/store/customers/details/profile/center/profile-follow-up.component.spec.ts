@@ -1,5 +1,7 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { By } from '@angular/platform-browser';
+import { SelectorComponent } from '../../../../../../../shared/components';
 import { provideRouter } from '@angular/router';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -180,6 +182,42 @@ describe('CustomerProfileFollowUpComponent', () => {
       expect(text()).toContain('Plan anual');
       expect(text()).toContain('Ventas');
       expect(text()).not.toContain('Ya ganada');
+    });
+  });
+
+  describe('r2 H5 · etapa de una oportunidad', () => {
+    const stageSelector = () =>
+      fixture.debugElement
+        .queryAll(By.directive(SelectorComponent))
+        .find((selector) => selector.attributes['data-testid'] === 'opportunity-stage-1')!;
+
+    beforeEach(() => {
+      store.placeableStages = () => [stage(20, 2, 'Prospecto'), stage(21, 2, 'Propuesta')];
+      store.opportunities.set([opportunity({ id: 1 })]);
+    });
+
+    it('uses the Vendix selector with the placeable stages', async () => {
+      await render();
+      expect(stageSelector().componentInstance.options()).toEqual([
+        { value: 20, label: 'Prospecto' },
+        { value: 21, label: 'Propuesta' },
+      ]);
+      expect(stageSelector().componentInstance.value()).toBe(20);
+    });
+
+    it('a rejected move goes back to the stored stage', async () => {
+      let reject!: () => void;
+      store.moveOpportunity.and.returnValue(new Promise<void>((resolve) => (reject = resolve)));
+      await render();
+      stageSelector().triggerEventHandler('valueChange', 21);
+      await settle();
+      expect(store.moveOpportunity).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 1 }), 21);
+      expect(stageSelector().componentInstance.value()).toBe(21);
+
+      // The store showed the error and reloaded the board with the same stage.
+      reject();
+      await settle();
+      expect(stageSelector().componentInstance.value()).toBe(20);
     });
   });
 
