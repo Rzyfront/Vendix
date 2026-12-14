@@ -166,6 +166,7 @@ export class AuthGuard implements CanActivate {
       'employee',
       'cashier',
       'fiscal_supervisor',
+      'accountant',
     ];
     const isCarrierOnly =
       userRoles.includes('carrier') &&
@@ -225,6 +226,7 @@ export class AuthGuard implements CanActivate {
           'employee',
           'cashier',
           'fiscal_supervisor',
+          'accountant',
         ].includes(r),
       )
     ) {

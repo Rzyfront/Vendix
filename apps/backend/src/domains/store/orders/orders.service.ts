@@ -56,6 +56,7 @@ import { serviceBudgetBlocks, serviceOrderTxOptions } from './utils/service-budg
 import { SettingsService } from '../settings/settings.service';
 import { ScheduleValidationService } from '../settings/schedule-validation.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { isNonSalesTaxType } from '../taxes/utils/sales-tax-type.util';
 import { StockLevelManager } from '../inventory/shared/services/stock-level-manager.service';
 import {
   StockValidatorService,
@@ -996,6 +997,7 @@ export class OrdersService {
     const declaredTaxCategoryRows = await this.resolveDeclaredTaxCategories(
       declaredTaxCategoryIds,
       store_id,
+      { rejectNonSales: true },
     );
 
     const shelfByIndex = await this.resolveCatalogShelfPrices(
@@ -4488,6 +4490,7 @@ export class OrdersService {
         ),
       ),
       order.store_id,
+      { rejectNonSales: true, orderId: id },
     );
     const updateItemsShelfByIndex = await this.resolveCatalogShelfPrices(
       dto.items,
@@ -5833,6 +5836,7 @@ export class OrdersService {
         ),
       ),
       storeId,
+      { rejectNonSales: true, orderId },
     );
     const editorShelfByIndex = await this.resolveCatalogShelfPrices(
       dto.items,
@@ -8295,6 +8299,10 @@ export class OrdersService {
   private async resolveDeclaredTaxCategories(
     categoryIds: number[],
     storeId: number,
+    // C3/H13: a legacy ICA/withholding category is accepted only when the order
+    // already carries it (`orderId` given): an untouched persisted line echoes
+    // its category; any new line or changed category is rejected.
+    options: { rejectNonSales?: boolean; orderId?: number } = {},
   ): Promise<Map<number, ResolvedLineTax[]>> {
     const map = new Map<number, ResolvedLineTax[]>();
     if (categoryIds.length === 0) return map;
@@ -8337,6 +8345,36 @@ export class OrdersService {
         },
       },
     });
+
+    if (options.rejectNonSales) {
+      // C3/H13: ICA and legacy withholdings are not sales taxes: never charge
+      // them by id on a new declaration (rows stay untouched in the DB).
+      const persistedRateIds = new Set<number>();
+      if (options.orderId != null) {
+        const persisted = await unscoped.order_item_taxes.findMany({
+          where: {
+            tax_rate_id: { not: null },
+            order_items: { order_id: options.orderId },
+          },
+          select: { tax_rate_id: true },
+        });
+        for (const row of persisted) {
+          if (row.tax_rate_id != null) persistedRateIds.add(row.tax_rate_id);
+        }
+      }
+      const blocked = categories.find(
+        (c) =>
+          isNonSalesTaxType(c.tax_type) &&
+          !(c.tax_rates ?? []).some((r) => persistedRateIds.has(r.id)),
+      );
+      if (blocked) {
+        throw new VendixHttpException(
+          blocked.tax_type === 'ica'
+            ? ErrorCodes.TAX_ICA_NOT_SALES_TAX_001
+            : ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001,
+        );
+      }
+    }
 
     for (const category of categories) {
       map.set(

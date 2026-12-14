@@ -180,7 +180,7 @@ export class FiscalConfigChecklistService {
       },
       {
         key: 'puc',
-        label: 'Plan único de cuentas (PUC)',
+        label: 'Catálogo de cuentas (PUC)',
         complete: pucComplete,
         detail: pucComplete
           ? `${prefill.puc!.total_accounts} cuentas (${prefill.puc!.postable_accounts} imputables)`
@@ -227,7 +227,7 @@ export class FiscalConfigChecklistService {
       },
       {
         key: 'accounting_mappings',
-        label: 'Mapeos contables',
+        label: 'Cuentas para contabilizar automáticamente',
         complete: mappingsComplete,
         detail: this.mappingsDetail(prefill),
         link_hint: 'accounting/mappings',
@@ -271,7 +271,7 @@ export class FiscalConfigChecklistService {
       },
       {
         key: 'uvt_current_year',
-        label: `Valor UVT ${currentYear}`,
+        label: `Valor de la UVT ${currentYear} (unidad tributaria)`,
         complete: Boolean(uvtRow),
         detail: uvtRow
           ? `UVT ${currentYear} registrada: ${uvtRow.value_cop}`

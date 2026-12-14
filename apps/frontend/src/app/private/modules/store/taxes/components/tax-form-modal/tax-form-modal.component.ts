@@ -37,8 +37,9 @@ import {
   TaxCategory,
   TaxFiscalType,
   UpdateTaxCategoryDto,
+  ICA_RATES_ROUTE,
   WITHHOLDINGS_ROUTE,
-  isWithholdingFiscalType,
+  isNonSalesFiscalType,
   taxFiscalLabel,
   taxFirstRate,
   taxIsInclusive,
@@ -112,7 +113,7 @@ interface TaxFormControls {
             [options]="taxTypeOptions()"
             formControlName="tax_type"
             [required]="true"
-            [helpText]="legacyWithholding() ? 'Tipo de retención heredado: ya no se puede elegir en Impuestos de venta.' : 'Define cuenta PUC, declaración y código DIAN.'"
+            [helpText]="legacyWithholding() ? 'Tipo heredado: ya no se puede elegir en Impuestos de venta.' : 'Define en qué cuenta contable se registra, en qué declaración aparece y cómo se reporta a la DIAN.'"
           ></app-selector>
           <app-input
             label="Tasa (%)"
@@ -140,6 +141,23 @@ interface TaxFormControls {
               rel="noopener"
               class="font-medium text-primary hover:underline"
               >Contabilidad → Retenciones y declaraciones</a
+            ></span
+          >
+        </p>
+        <!-- C3: el ICA lo paga el negocio; su tarifa vive en Tarifas ICA. -->
+        <p
+          class="flex items-start gap-1.5 text-xs text-text-secondary"
+          data-testid="ica-notice"
+        >
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
+          <span
+            >El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en
+            <a
+              [routerLink]="icaRatesRoute"
+              target="_blank"
+              rel="noopener"
+              class="font-medium text-primary hover:underline"
+              >Retenciones y declaraciones › Tarifas de industria y comercio (ICA)</a
             ></span
           >
         </p>
@@ -212,9 +230,10 @@ export class TaxFormModalComponent {
   readonly saving = signal(false);
 
   readonly withholdingsRoute = WITHHOLDINGS_ROUTE;
+  readonly icaRatesRoute = ICA_RATES_ROUTE;
 
   /**
-   * A3: una categoría legada de tipo retención se muestra con su tipo, pero el
+   * A3/C3: una categoría legada de tipo retención o ICA se muestra con su tipo, pero el
    * selector queda bloqueado y el tipo no viaja en el PATCH (no se puede volver
    * a elegir ni cambiar a otro tipo de retención).
    *
@@ -225,12 +244,12 @@ export class TaxFormModalComponent {
    * the modal by another path still renders safely.
    */
   readonly legacyWithholding = computed(() =>
-    isWithholdingFiscalType(this.tax()?.tax_type),
+    isNonSalesFiscalType(this.tax()?.tax_type),
   );
 
   readonly taxTypeOptions = computed(() => {
     const legacy = this.tax()?.tax_type;
-    return legacy && isWithholdingFiscalType(legacy)
+    return legacy && isNonSalesFiscalType(legacy)
       ? [...TAX_FISCAL_TYPE_OPTIONS, { value: legacy, label: taxFiscalLabel(legacy) }]
       : TAX_FISCAL_TYPE_OPTIONS;
   });
@@ -307,7 +326,7 @@ export class TaxFormModalComponent {
         // The backend persists the percentage on tax_rates; «compuesto» stays fixed.
         this.form.get('rate')?.enable();
         this.form.get('is_compound')?.disable();
-        if (isWithholdingFiscalType(editing.tax_type)) {
+        if (isNonSalesFiscalType(editing.tax_type)) {
           this.form.controls.tax_type.disable();
         } else {
           this.form.controls.tax_type.enable();

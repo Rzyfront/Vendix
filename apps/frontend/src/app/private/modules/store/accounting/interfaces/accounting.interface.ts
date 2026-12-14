@@ -153,6 +153,8 @@ export interface FiscalPeriod {
   status: 'open' | 'closing' | 'closed';
   created_at: string;
   updated_at: string;
+  /** C1 (Parte C): el año está cerrado (cierre anual) y no se puede reabrir. */
+  year_locked?: boolean;
 }
 
 export interface CreateFiscalPeriodDto {

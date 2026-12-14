@@ -13,7 +13,7 @@ import { TaxCategory } from '../../interfaces/tax-category.interface';
 
 /**
  * A3 (impuestos-venta): el selector «Tipo fiscal» de «Impuestos de venta» solo
- * ofrece IVA, INC e ICA, muestra el aviso con enlace a Contabilidad →
+ * ofrece IVA e INC (C3: sin ICA), muestra el aviso con enlace a Contabilidad →
  * Retenciones y declaraciones, y una retención legada se muestra sin poder
  * elegir de nuevo un tipo de retención (su tipo no viaja en el PATCH).
  */
@@ -69,9 +69,9 @@ describe('TaxFormModalComponent — sin retenciones (A3)', () => {
 
   afterEach(() => TestBed.resetTestingModule());
 
-  it('crear: el selector solo ofrece IVA, INC e ICA', async () => {
+  it('crear: el selector solo ofrece IVA e INC (sin ICA)', async () => {
     await setup(null);
-    expect(component.taxTypeOptions().map((o) => o.value)).toEqual(['iva', 'inc', 'ica']);
+    expect(component.taxTypeOptions().map((o) => o.value)).toEqual(['iva', 'inc']);
     expect(component.form.controls.tax_type.enabled).toBeTrue();
   });
 
@@ -93,11 +93,33 @@ describe('TaxFormModalComponent — sin retenciones (A3)', () => {
     expect(component.isOpen()).withContext('el modal sigue abierto').toBeTrue();
   });
 
+  it('C3: muestra el aviso del ICA con enlace a Tarifas de industria y comercio (ICA)', async () => {
+    await setup(null);
+    const notice = document.querySelector('[data-testid="ica-notice"]') as HTMLElement;
+    expect(notice).withContext('aviso ICA visible').not.toBeNull();
+    expect(notice.textContent!.replace(/\s+/g, ' ').trim()).toBe(
+      'El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en Retenciones y declaraciones › Tarifas de industria y comercio (ICA)',
+    );
+    const link = notice.querySelector('a') as HTMLAnchorElement;
+    expect(link.getAttribute('href')).toBe('/admin/accounting/taxes/ica');
+    expect(link.getAttribute('target')).toBe('_blank');
+  });
+
+  it('C3: editar una categoría ICA legada la muestra con el selector bloqueado y el tipo no viaja', async () => {
+    await setup({ ...legacy, id: 7, name: 'ICA Bogotá', tax_type: 'ica' } as TaxCategory);
+    expect(component.legacyWithholding()).toBeTrue();
+    expect(component.taxTypeOptions().map((o) => o.value)).toEqual(['iva', 'inc', 'ica']);
+    expect(component.form.controls.tax_type.disabled).toBeTrue();
+    expect(component.form.getRawValue().tax_type).toBe('ica');
+    component.onSave();
+    expect('tax_type' in service.update.calls.mostRecent().args[1]).toBeFalse();
+  });
+
   it('editar una retención legada: se ve su tipo, el selector queda bloqueado y el tipo no viaja', async () => {
     await setup(legacy);
     expect(component.legacyWithholding()).toBeTrue();
     const values = component.taxTypeOptions().map((o) => o.value);
-    expect(values).toEqual(['iva', 'inc', 'ica', 'withholding']);
+    expect(values).toEqual(['iva', 'inc', 'withholding']);
     expect(component.form.controls.tax_type.disabled).toBeTrue();
     expect(component.form.getRawValue().tax_type).toBe('withholding');
 
@@ -113,7 +135,7 @@ describe('TaxFormModalComponent — sin retenciones (A3)', () => {
 
   it('editar un IVA sigue enviando su tipo y no ofrece retenciones', async () => {
     await setup({ ...legacy, id: 6, name: 'IVA 19%', tax_type: 'iva' } as TaxCategory);
-    expect(component.taxTypeOptions().map((o) => o.value)).toEqual(['iva', 'inc', 'ica']);
+    expect(component.taxTypeOptions().map((o) => o.value)).toEqual(['iva', 'inc']);
     expect(component.form.controls.tax_type.enabled).toBeTrue();
     component.onSave();
     expect(service.update.calls.mostRecent().args[1].tax_type).toBe('iva');

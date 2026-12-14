@@ -17,6 +17,7 @@ import { FiscalPeriodsService } from './fiscal-periods.service';
 import { ResponseService } from '../../../../common/responses/response.service';
 import { CreateFiscalPeriodDto } from './dto/create-fiscal-period.dto';
 import { UpdateFiscalPeriodDto } from './dto/update-fiscal-period.dto';
+import { ReopenFiscalPeriodDto } from './dto/reopen-fiscal-period.dto';
 
 @Controller('store/accounting/fiscal-periods')
 @UseGuards(PermissionsGuard)
@@ -79,6 +80,17 @@ export class FiscalPeriodsController {
     return this.response_service.success(
       result,
       'Fiscal period closed successfully',
+    );
+  }
+
+  @Patch(':id/reopen')
+  @Permissions('store:accounting:fiscal_periods:update')
+  @HttpCode(HttpStatus.OK)
+  async reopen(@Param('id') id: string, @Body() dto: ReopenFiscalPeriodDto) {
+    const result = await this.fiscal_periods_service.reopen(+id, dto.reason);
+    return this.response_service.success(
+      result,
+      'Fiscal period reopened successfully',
     );
   }
 

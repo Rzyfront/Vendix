@@ -1,4 +1,5 @@
 import { RequestContextService } from '@common/context/request-context.service';
+import { VendixHttpException } from '@common/errors';
 import { BadRequestException } from '@nestjs/common';
 import { TaxDeclarationDraftService } from './tax-declaration-draft.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
@@ -1728,6 +1729,8 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
         eventEmitter as any,
       ),
       exogenousGenerator,
+      prisma,
+      tx,
       getDraftData: () => draftData,
       getCreatedLines: () => createdLines,
     };
@@ -1738,10 +1741,11 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
       createService();
 
     await RequestContextService.run(requestContext, () =>
-      service.createDraft(context, {
-        declaration_type: 'exogenous',
-        period_year: 2026,
-      }),
+      service.createDraft(
+        context,
+        { declaration_type: 'exogenous', period_year: 2026 },
+        { allowLegacyExogenous: true },
+      ),
     );
 
     // Annual: generator receives the obligation year and the org/store scope
@@ -1792,10 +1796,11 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
   it('FQ5 (RQ5.6): no genera 1005/1006/1008/1009 y los deja como aviso del borrador', async () => {
     const { service, exogenousGenerator, getDraftData } = createService();
     await RequestContextService.run(requestContext, () =>
-      service.createDraft(context, {
-        declaration_type: 'exogenous',
-        period_year: 2026,
-      }),
+      service.createDraft(
+        context,
+        { declaration_type: 'exogenous', period_year: 2026 },
+        { allowLegacyExogenous: true },
+      ),
     );
     expect(getDraftData().validation_summary.warnings).toEqual(
       expect.arrayContaining([
@@ -1806,6 +1811,123 @@ describe('TaxDeclarationDraftService exogenous calculation (generator delegation
       expect((exogenousGenerator as any)[`generateFormat${blocked}`]).not.toHaveBeenCalled();
     }
     expect(exogenousGenerator.generateFormat1001).toHaveBeenCalled();
+  });
+
+  it('C2: createDraft exogenous sin la opción → 422 con acción sugerida y sin escribir', async () => {
+    const { service, exogenousGenerator } = createService();
+    const err: any = await RequestContextService.run(requestContext, () =>
+      service
+        .createDraft(context, {
+          declaration_type: 'exogenous',
+          period_year: 2026,
+        })
+        .catch((e) => e),
+    );
+    expect(err).toBeInstanceOf(VendixHttpException);
+    expect(err.getStatus()).toBe(422);
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+      details: {
+        suggested_action: {
+          label: 'Ir a Retenciones y declaraciones',
+          route: '/admin/accounting/taxes/exogenous?year=2026',
+        },
+      },
+    });
+    expect(exogenousGenerator.generateFormat1001).not.toHaveBeenCalled();
+  });
+
+  it('C2: preview exogenous aplica la misma guarda', async () => {
+    const { service } = createService();
+    await expect(
+      RequestContextService.run(requestContext, () =>
+        service.preview(context, {
+          declaration_type: 'exogenous',
+          period_year: 2026,
+        }),
+      ),
+    ).rejects.toMatchObject({
+      status: 422,
+      response: expect.objectContaining({
+        error_code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+      }),
+    });
+  });
+
+  const legacyExogenous = (status: string) => ({
+    id: 5,
+    status,
+    organization_id: 1,
+    store_id: null,
+    accounting_entity_id: context.accounting_entity_id,
+    declaration_type: 'exogenous',
+    period_year: 2026,
+    period_month: null,
+    period_quarter: null,
+    periodicity: null,
+    obligation_id: null,
+  });
+
+  it('C2: recalculateDraft de un borrador exógena histórico actualiza ESE borrador', async () => {
+    const { service, exogenousGenerator, prisma, tx } = createService();
+    jest.spyOn(service as any, 'loadOne').mockResolvedValue(legacyExogenous('ready'));
+    prisma.tax_declaration_drafts.findFirst.mockResolvedValue(legacyExogenous('ready'));
+    tx.tax_declaration_drafts.update.mockImplementation(({ where, data }: any) => ({
+      id: where.id,
+      ...data,
+    }));
+    const createSpy = jest.spyOn(service, 'createDraft');
+    await RequestContextService.run(requestContext, () =>
+      service.recalculateDraft([context], 5),
+    );
+    expect(createSpy).toHaveBeenCalledWith(
+      context,
+      expect.objectContaining({ declaration_type: 'exogenous' }),
+      { allowLegacyExogenous: true, legacyDraftId: 5 },
+    );
+    expect(prisma.tax_declaration_drafts.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: 5 }) }),
+    );
+    expect(tx.tax_declaration_drafts.update).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 5 } }),
+    );
+    expect(tx.tax_declaration_drafts.create).not.toHaveBeenCalled();
+    expect(exogenousGenerator.generateFormat1001).toHaveBeenCalled();
+  });
+
+  it('r1 H9: recalcular una exógena anulada → FISCAL_DECLARATION_EXOGENOUS_VOIDED y no crea nada', async () => {
+    const { service, exogenousGenerator, tx } = createService();
+    jest.spyOn(service as any, 'loadOne').mockResolvedValue(legacyExogenous('voided'));
+    const createSpy = jest.spyOn(service, 'createDraft');
+
+    const err = await RequestContextService.run(requestContext, () =>
+      service.recalculateDraft([context], 5).catch((e) => e),
+    );
+
+    expect(err).toBeInstanceOf(VendixHttpException);
+    expect(err.getStatus()).toBe(409);
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'FISCAL_DECLARATION_EXOGENOUS_VOIDED',
+    });
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(tx.tax_declaration_drafts.create).not.toHaveBeenCalled();
+    expect(exogenousGenerator.generateFormat1001).not.toHaveBeenCalled();
+  });
+
+  it('r1 H9: si el borrador ya no está editable al recalcular (anulado en paralelo) no crea una copia', async () => {
+    const { service, prisma, tx } = createService();
+    jest.spyOn(service as any, 'loadOne').mockResolvedValue(legacyExogenous('ready'));
+    prisma.tax_declaration_drafts.findFirst.mockResolvedValue(null);
+
+    const err = await RequestContextService.run(requestContext, () =>
+      service.recalculateDraft([context], 5).catch((e) => e),
+    );
+
+    expect(err).toBeInstanceOf(VendixHttpException);
+    expect(err.getResponse()).toMatchObject({
+      error_code: 'FISCAL_DECLARATION_EXOGENOUS_VOIDED',
+    });
+    expect(tx.tax_declaration_drafts.create).not.toHaveBeenCalled();
   });
 });
 
@@ -2458,6 +2580,71 @@ describe('TaxDeclarationDraftService ICA calculation (multi-store, multi-municip
     expect(draft.gross_base_amount).toBe(2_000_000);
     expect(draft.generated_tax_amount).toBe(10_000);
     expect(draft.total_payable).toBe(10_000);
+  });
+
+  describe('CIIU con una sola regla (caso «dos CIIU», r1 H6)', () => {
+    const A = '4711';
+    const B = '4719';
+    const C = '5611';
+    const storeCtx: FiscalOperationsContext = {
+      organization_id: 1, store_id: 10, fiscal_scope: 'STORE', operating_scope: 'STORE',
+      accounting_entity_id: 55, accounting_entity: { id: 55 }, can_read: true, can_write: true,
+    } as any;
+
+    const ciiuUsed = async (storeRow: Record<string, unknown>, orgRow?: Record<string, unknown>) => {
+      const { service, prisma } = createService({
+        stores: [],
+        invoices: [
+          {
+            id: 1, store_id: 10, invoice_type: 'sales_invoice', invoice_number: 'FV-1',
+            subtotal_amount: 1_000_000, issue_date: new Date('2026-05-05T10:00:00.000Z'),
+          },
+        ],
+        rates: {},
+      });
+      prisma.stores.findUnique = jest
+        .fn()
+        .mockResolvedValue({ id: 10, municipality_code: '11001', ...storeRow });
+      if (orgRow) prisma.organizations.findUnique.mockResolvedValue(orgRow as any);
+      await RequestContextService.run({ ...requestContext, store_id: 10 }, () =>
+        service.createDraft(storeCtx, { declaration_type: 'ica', period_year: 2026, period_month: 5 }),
+      );
+      return prisma.ica_municipal_rates.findFirst.mock.calls[0][0].where.ciiu_code;
+    };
+
+    it('JSON ciiu=A, columna=B, settings.ica=C → busca la tarifa con A', async () => {
+      expect(
+        await ciiuUsed({
+          ciiu_code: B,
+          store_settings: { settings: { fiscal_data: { ciiu: A }, ica: { ciiu_code: C } } },
+        }),
+      ).toBe(A);
+    });
+
+    it('solo columna → B; solo settings.ica → C', async () => {
+      expect(await ciiuUsed({ ciiu_code: B, store_settings: { settings: { fiscal_data: {} } } })).toBe(B);
+      expect(
+        await ciiuUsed({ ciiu_code: null, store_settings: { settings: { ica: { ciiu_code: C } } } }),
+      ).toBe(C);
+    });
+
+    it('la organización es respaldo (JSON antes que columna) si la tienda no tiene CIIU', async () => {
+      expect(
+        await ciiuUsed(
+          { ciiu_code: null, store_settings: null },
+          { ciiu_code: B, organization_settings: { settings: { fiscal_data: { ciiu: A } } } },
+        ),
+      ).toBe(A);
+    });
+
+    it('la organización también lee el legado settings.ica.ciiu_code (último respaldo)', async () => {
+      expect(
+        await ciiuUsed(
+          { ciiu_code: null, store_settings: null },
+          { ciiu_code: null, organization_settings: { settings: { fiscal_data: {}, ica: { ciiu_code: C } } } },
+        ),
+      ).toBe(C);
+    });
   });
 
   it('ICA excludes drafts, includes POS equivalents with their adjustment notes and credits suffered ReteICA', async () => {

@@ -88,6 +88,7 @@ describe('InvoicingService · cableado del motor aritmético', () => {
         }),
       },
       fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
       // Sin producto en las líneas no se consulta el catálogo; se declara para
       // que un fallo de esa ruta sea visible en vez de un `undefined` mudo.
       products: { findMany: jest.fn().mockResolvedValue([]) },

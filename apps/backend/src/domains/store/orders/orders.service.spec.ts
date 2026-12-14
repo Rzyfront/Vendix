@@ -200,6 +200,8 @@ describe('OrdersService', () => {
     // ninguna spec preexistente declara categoría, así que `create` sigue sin
     // consultar nada (el servicio corta antes con la lista vacía).
     tax_categories: { findMany: jest.fn() },
+    // H13 — rate ids already persisted on the order (edit paths).
+    order_item_taxes: { findMany: jest.fn() },
     // S23 — `findOne` counts the dishes "Enviar a cocina" can still send
     // (`kitchenPendingItemsWhere`) for a scheduled order.
     order_items: { count: jest.fn() },
@@ -3709,6 +3711,47 @@ describe('OrdersService', () => {
       });
     });
 
+    describe('H13: non-sales category on the editor', () => {
+      const icaCategory = {
+        id: 999,
+        tax_type: 'ica',
+        is_inclusive: false,
+        tax_rates: [{ id: 5001, name: 'ICA', rate: 0.01, is_compound: false, is_inclusive: false, priority: 0 }],
+      };
+      const dtoWithIca = () =>
+        ({ ...minimalDto, items: [{ ...minimalDto.items[0], tax_category_id: 999 }] }) as any;
+      const run = async (persistedRateIds: number[]) => {
+        setupContext();
+        const contextSpy = spyContext();
+        try {
+          mockPrismaService.orders.findFirst.mockResolvedValue(editableOrder);
+          mockPrismaService.store_users.findFirst.mockResolvedValue({ id: 1 });
+          mockPrismaService.products.findMany.mockResolvedValue([{ id: 1 }]);
+          mockUnscopedPrismaService.tax_categories.findMany.mockResolvedValue([icaCategory] as any);
+          mockUnscopedPrismaService.order_item_taxes.findMany.mockResolvedValue(
+            persistedRateIds.map((tax_rate_id) => ({ tax_rate_id })) as any,
+          );
+          return await service.updateOrderFromEditor(500, dtoWithIca()).catch((e) => e);
+        } finally {
+          contextSpy.mockRestore();
+        }
+      };
+
+      it('rejects an ICA category on a new line', async () => {
+        const err: any = await run([]);
+        expect(err.errorCode).toBe(ErrorCodes.TAX_ICA_NOT_SALES_TAX_001.code);
+      });
+
+      it('accepts it when the order already carries that category', async () => {
+        mockPrismaService.orders.updateMany.mockResolvedValue({ count: 0 } as any);
+        const err: any = await run([5001]);
+        // Positive outcome: the guard let the edit through to the atomic state
+        // claim, which then loses the race (ORD_EDIT_STATE_CHANGED_001).
+        expect(err.errorCode).toBe(ErrorCodes.ORD_EDIT_STATE_CHANGED_001.code);
+        expect(mockPrismaService.orders.updateMany).toHaveBeenCalled();
+      });
+    });
+
     it('lanza 409 ORD_EDIT_STATE_CHANGED_001 cuando el claim pierde la carrera y el estado sigue siendo editable', async () => {
       setupContext();
       const contextSpy = spyContext();
@@ -6257,6 +6300,42 @@ describe('OrdersService', () => {
       } as any);
     };
 
+    describe('H13: non-sales category on PUT /items', () => {
+      const icaCategory = {
+        id: 999,
+        tax_type: 'ica',
+        is_inclusive: false,
+        tax_rates: [{ id: 5001, name: 'ICA', rate: 0.01, is_compound: false, is_inclusive: false, priority: 0 }],
+      };
+      const run = async (persistedRateIds: number[]) => {
+        arrange();
+        mockUnscopedPrismaService.tax_categories.findMany.mockResolvedValue([icaCategory] as any);
+        mockUnscopedPrismaService.order_item_taxes.findMany.mockResolvedValue(
+          persistedRateIds.map((tax_rate_id) => ({ tax_rate_id })) as any,
+        );
+        return service
+          .updateOrderItems(700, {
+            items: [
+              { product_id: 1, product_name: 'Test product', quantity: 2, unit_price: 10000, total_price: 20000, tax_category_id: 999 },
+            ],
+          } as any)
+          .catch((e) => e);
+      };
+
+      it('rejects an ICA category on a new line', async () => {
+        const err: any = await run([]);
+        expect(err.errorCode).toBe(ErrorCodes.TAX_ICA_NOT_SALES_TAX_001.code);
+        expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
+      });
+
+      it('accepts it when the order already carries that category', async () => {
+        const err: any = await run([5001]);
+        // Positive outcome: the update succeeds and the line is written.
+        expect(err).not.toBeInstanceOf(Error);
+        expect(mockPrismaService.order_items.create).toHaveBeenCalledTimes(1);
+      });
+    });
+
     // Hotfix G — PUT /items recrea las líneas: la nota de cocina de cada
     // ítem se conserva si no llega, se reemplaza si llega y se borra con ''.
     describe('hotfix G: nota por ítem en PUT /items', () => {
@@ -7818,6 +7897,27 @@ describe('OrdersService', () => {
         expect(
           mockUnscopedPrismaService.tax_categories.findMany,
         ).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    /* (c2) C3/H13 ---------------------------------------------------- */
+    it.each([
+      ['ica', ErrorCodes.TAX_ICA_NOT_SALES_TAX_001.code],
+      ['withholding', ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001.code],
+    ])('a new line declaring a %s category is rejected', async (taxType, code) => {
+      const spy = contextSpy();
+      try {
+        arrangeProductWithoutAssignments();
+        mockUnscopedPrismaService.tax_categories.findMany.mockResolvedValue([
+          { id: 999, tax_type: taxType, is_inclusive: false, tax_rates: [] },
+        ] as any);
+
+        await expect(
+          service.create(dtoWithLine({ tax_category_id: 999 }), { id: 99 }),
+        ).rejects.toMatchObject({ errorCode: code });
+        expect(mockPrismaService.orders.create).not.toHaveBeenCalled();
       } finally {
         spy.mockRestore();
       }

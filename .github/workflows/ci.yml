@@ -273,6 +273,10 @@ jobs:
   # (skills/vendix-permissions/SKILL.md). El guardarraíl R7 del Importador
   # (imports/architecture.spec.ts) escanea todos los controladores: debe correr
   # aunque el PR que agrega una carga masiva nueva no toque ese spec.
+  # Parte C (C1/C5/C7): matriz del rol contador, ciclo de vida único del cierre
+  # (año irreversible, reapertura owner/admin con motivo) y NIT de la Config
+  # DIAN contra la identidad fiscal: invariantes fiscales que deben correr
+  # aunque un PR grande supere el tope de 25 de las regresiones.
   backend-guard-specs:
     name: Backend Guard Specs
     runs-on: ubuntu-latest
@@ -306,6 +310,39 @@ jobs:
           src/domains/auth/permission-role-coverage.guard.spec.ts
           src/testing/permission-decorator-scan.spec.ts
           src/domains/store/imports/architecture.spec.ts
+          src/domains/auth/accountant-role.spec.ts
+          src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.spec.ts
+          src/domains/fiscal-operations/services/fiscal-close.service.spec.ts
+          src/domains/fiscal-operations/services/fiscal-close.lifecycle-integration.spec.ts
+          src/domains/store/invoicing/dian-config/dian-config.service.identity-nit.spec.ts
+          src/domains/store/taxes/utils/sales-tax-type.util.spec.ts
+          src/domains/store/taxes/taxes.service.sales-tax-type.spec.ts
+          src/domains/store/products/services/product-tax-combination.util.spec.ts
+          src/domains/store/taxes/ica.service.spec.ts
+          src/common/services/default-taxes-seeder.service.spec.ts
+          src/common/services/fiscal-status.ciiu.spec.ts
+          src/common/helpers/fiscal-identity.helper.pairs.spec.ts
+          src/common/helpers/organization-fiscal-columns.helper.spec.ts
+          src/domains/store/settings/settings.service.ciiu.spec.ts
+          src/domains/organization/settings/settings.service.ciiu.spec.ts
+          src/domains/store/settings/settings.service.dian-nit-warning.spec.ts
+          src/domains/organization/settings/settings.service.dian-nit-warning.spec.ts
+          src/domains/superadmin/tenant-config/tenant-directory.profile-identity.spec.ts
+          src/domains/superadmin/stores/stores.service.identity.spec.ts
+          src/domains/superadmin/organizations/organizations.service.identity.spec.ts
+          src/domains/organization/accounting/fiscal-periods/fiscal-periods.service.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.year-locked-period.spec.ts
+          src/domains/store/accounting/auto-entries/auto-entry.year-locked-null-entity.spec.ts
+          src/domains/fiscal-operations/services/fiscal-close.service.r4-c1.spec.ts
+          src/domains/store/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
+          src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.year-lock.spec.ts
+          src/domains/fiscal-operations/services/tax-declaration-draft.service.spec.ts
+          src/domains/store/accounting/fiscal-periods/fiscal-period-lifecycle.service.r5-single-close.spec.ts
+          src/domains/fiscal-operations/services/fiscal-close.service.r5-single-close.spec.ts
+          src/domains/store/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
+          src/domains/superadmin/accounting/fiscal-periods/fiscal-periods.service.r5-h4.spec.ts
+          src/domains/store/accounting/journal-entries/journal-entries.r5-h5.spec.ts
+          src/domains/superadmin/subscriptions/fiscal/subscription-fiscal.service.spec.ts
 
   # Carril «Importador» (u0-07, ODD importador-universal S22): cada fase
   # O0…O5 llega a develop como PR de feat/importador-universal, que cambia
@@ -992,6 +1029,38 @@ jobs:
           --include='**/store/dashboard/components/fiscal-setup-banner/fiscal-setup-banner.component.spec.ts'
           --include='**/fiscal-operations/utils/fiscal-checklist-route.util.spec.ts'
           --include='**/fiscal-operations/components/fiscal-dashboard.component.spec.ts'
+          --include='**/core/models/fiscal-status.model.spec.ts'
+          --include='**/store/accounting/components/fiscal-periods/fiscal-periods.component.spec.ts'
+          --include='**/shared/components/reopen-period-modal/reopen-period-modal.component.spec.ts'
+          --include='**/organization/accounting/fiscal/exogenous/exogenous.component.spec.ts'
+          --include='**/store/exogenous/exogenous.component.spec.ts'
+          --include='**/dian-config/dian-config-wizard.component.identity.spec.ts'
+          --include='**/fiscal-operations/fiscal-operations.component.spec.ts'
+          --include='**/fiscal-operations/fiscal-core-shell.component.spec.ts'
+          --include='**/fiscal-operations/fiscal-operations-org-amounts.component.spec.ts'
+          --include='**/organization-admin/organization-fiscal-menu.spec.ts'
+          --include='**/taxes/components/tax-form-modal/tax-form-modal.component.spec.ts'
+          --include='**/products/components/tax-quick-create.component.spec.ts'
+          --include='**/forms/default-taxes-form/default-taxes-form.component.spec.ts'
+          --include='**/fiscal-activation-wizard/steps/fiscal-default-taxes-step.component.spec.ts'
+          --include='**/fiscal-management-panel/fiscal-management-panel.component.spec.ts'
+          --include='**/organization/accounting/pages/fiscal-periods/fiscal-periods.component.spec.ts'
+          --include='**/organization/accounting/accounting.component.spec.ts'
+          --include='**/store/accounting/accounting.component.spec.ts'
+          --include='**/organization/invoicing/pages/dian-config/org-dian-config.component.spec.ts'
+          --include='**/private/layouts/store-admin/store-admin-accountant-menu.spec.ts'
+          --include='**/shared/utils/role-label.util.spec.ts'
+          --include='**/shared/components/user-dropdown/user-dropdown.component.spec.ts'
+          --include='**/store/invoicing/components/activation-wizard/steps/activation-software-step.component.spec.ts'
+          --include='**/shared/components/forms/dian-config-form/dian-config-form.component.spec.ts'
+          --include='**/products/pages/product-create-page/product-create-page.legacy-ica-estimate.spec.ts'
+          --include='**/shared/utils/settings-warnings.util.spec.ts'
+          --include='**/fiscal-activation-wizard/steps/fiscal-legal-data-step.component.spec.ts'
+          --include='**/store/invoicing/components/activation-wizard/steps/activation-company-step.component.spec.ts'
+          --include='**/core/services/organization-store-fiscal-status.service.spec.ts'
+          --include='**/private/layouts/store-admin/store-admin-supervisor-menu.spec.ts'
+          --include='**/private/layouts/store-admin/store-admin-employee-menu.spec.ts'
+          --include='**/core/services/breadcrumb.service.accounting-taxes.spec.ts'
           --include='**/analytics/pages/financial/profit-loss.component.spec.ts'
           --include='**/store/shared/utils/analytics-load-error.util.spec.ts'
           --include='**/store/vex/state/vex-reminders.util.spec.ts'

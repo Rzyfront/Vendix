@@ -12,6 +12,8 @@ import {
   viewChild,
 } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { RouterLink } from '@angular/router';
+import type { Subscription } from 'rxjs';
 
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
@@ -54,6 +56,7 @@ const MASKED_SECRET = '****';
     ButtonComponent,
     CardComponent,
     IconComponent,
+    RouterLink,
     DianConfigFormComponent,
     DianHabilitationScannerModalComponent,
     DianEnablementInheritancePanelComponent,
@@ -108,8 +111,36 @@ const MASKED_SECRET = '****';
           </p>
         }
 
+        @if (identityLoadError()) {
+          <app-alert-banner variant="danger" heading="No pudimos leer tu Identidad fiscal" data-testid="dian-identity-load-error">
+            Revisa tu conexión e inténtalo de nuevo. Sin la Identidad fiscal no se puede guardar el software.
+            <app-button bannerActions size="sm" variant="outline" customClasses="min-h-11" (clicked)="retryIdentity()">
+              Reintentar
+            </app-button>
+          </app-alert-banner>
+        } @else if (identityLoaded() && !identityHasNit()) {
+          <app-alert-banner variant="warning" heading="Completa tu NIT en Identidad fiscal" data-testid="dian-identity-missing">
+            Para guardar el software primero registra el NIT en Identidad fiscal.
+            <a bannerActions routerLink="/admin/fiscal/identity" class="text-sm font-medium text-primary underline min-h-11 inline-flex items-center">Editar en Identidad fiscal</a>
+          </app-alert-banner>
+        }
+
+        <div
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-secondary)] px-3 py-2"
+        >
+          <p class="text-xs text-[var(--color-text-secondary)]">
+            El tipo de documento, el NIT y el DV se toman de tu Identidad fiscal y no se editan aquí.
+          </p>
+          <a
+            routerLink="/admin/fiscal/identity"
+            class="inline-flex min-h-11 items-center text-sm font-medium text-[var(--color-primary)] underline"
+            >Editar en Identidad fiscal</a
+          >
+        </div>
+
         <app-dian-config-form
           #form
+          [identityLocked]="true"
           [initialValue]="initial()"
           [disabled]="saving() || context().readOnly"
           [hideCertificate]="true"
@@ -132,7 +163,7 @@ const MASKED_SECRET = '****';
 
         @if (!context().readOnly) {
           <div class="flex justify-end">
-            <app-button variant="primary" [loading]="saving()" [disabled]="saving()" (clicked)="save()">
+            <app-button variant="primary" [loading]="saving()" [disabled]="saving() || !identityHasNit()" (clicked)="save()">
               Guardar y continuar
             </app-button>
           </div>
@@ -155,6 +186,11 @@ export class ActivationSoftwareStepComponent {
   readonly scannerOpen = signal(false);
   /** Identidad fiscal del paso 1, para sembrar el alta cuando aún no hay configuración. */
   private readonly fiscalData = signal<FiscalDataSettings | null>(null);
+  /** La lectura de la identidad terminó (con o sin datos). */
+  readonly identityLoaded = signal(false);
+  /** La lectura de la identidad falló (red/servidor): no es lo mismo que «sin NIT». */
+  readonly identityLoadError = signal(false);
+  private identitySubscription: Subscription | null = null;
 
   private readonly form = viewChild.required<DianConfigFormComponent>('form');
 
@@ -162,25 +198,27 @@ export class ActivationSoftwareStepComponent {
 
   readonly initial = computed<Partial<DianConfigValue> | null>(() => {
     const config = this.context().config;
+    const fiscal = this.fiscalData();
     if (config) {
+      // C7: NIT, DV and type always come from the fiscal identity when it is
+      // available; the saved copy is only a fallback if it could not be read.
       return {
         name: config.name ?? '',
-        nit: config.nit ?? '',
-        nit_dv: config.nit_dv ?? '',
-        nit_type: config.nit_type ?? 'NIT',
+        nit: fiscal ? (fiscal.nit ?? '') : (config.nit ?? ''),
+        nit_dv: fiscal ? (fiscal.nit_dv ?? '') : (config.nit_dv ?? ''),
+        nit_type: fiscal ? (fiscal.nit_type || 'NIT') : (config.nit_type ?? 'NIT'),
         environment: config.environment ?? 'test',
         software_id: config.software_id ?? '',
         software_pin: config.software_pin_encrypted ? MASKED_SECRET : '',
         test_set_id: config.test_set_id ?? '',
       };
     }
-    const fiscal = this.fiscalData();
     if (!fiscal) return null;
     return {
       name: fiscal.legal_name ?? '',
       nit: fiscal.nit ?? '',
       nit_dv: fiscal.nit_dv ?? '',
-      nit_type: 'NIT',
+      nit_type: fiscal.nit_type || 'NIT',
       environment: 'test',
       software_id: '',
       software_pin: '',
@@ -188,21 +226,43 @@ export class ActivationSoftwareStepComponent {
     };
   });
 
+  /** C7 (H6): sin NIT en la identidad no se guarda; el control deshabilitado no se valida. */
+  readonly identityHasNit = computed(
+    () => !this.identityLoadError() && !!this.initial()?.nit?.toString().trim(),
+  );
+
   constructor() {
-    // Sin configuración todavía: hereda NIT, DV y razón social del paso 1.
+    // NIT, DV and type are always read from the fiscal identity (C7); without
+    // a config it also seeds the legal name.
     effect(() => {
-      const hasConfig = this.context().config !== null;
       const scope = this.context().scope;
-      if (hasConfig || untracked(() => this.fiscalData() !== null)) return;
-      this.fiscalOps
-        .getFiscalDataSettings(scope)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe({
-          next: (envelope) => this.fiscalData.set(this.unwrap(envelope)),
-          // Best-effort: el formulario queda vacío y editable.
-          error: () => undefined,
-        });
+      if (untracked(() => this.fiscalData() !== null)) return;
+      untracked(() => this.loadIdentity(scope));
     });
+  }
+
+  /** Lee la identidad fiscal; si falla bloquea el guardado y ofrece «Reintentar». */
+  private loadIdentity(scope: ActivationContext['scope']): void {
+    this.identitySubscription?.unsubscribe();
+    this.identityLoadError.set(false);
+    this.identitySubscription = this.fiscalOps
+      .getFiscalDataSettings(scope)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (envelope) => {
+          this.fiscalData.set(this.unwrap(envelope));
+          this.identityLoaded.set(true);
+        },
+        error: () => {
+          this.identityLoadError.set(true);
+          this.identityLoaded.set(true);
+        },
+      });
+  }
+
+  /** Reintenta leer la Identidad fiscal tras un fallo de carga. */
+  retryIdentity(): void {
+    this.loadIdentity(this.context().scope);
   }
 
   /** Aplica lo leído por la IA, salvo la resolución (va en el paso 4). */
@@ -212,19 +272,17 @@ export class ActivationSoftwareStepComponent {
       if (field.value !== null && field.value !== undefined) patch[key] = field.value;
     };
     take('name', scan.name);
-    take('nit', scan.nit);
-    take('nit_dv', scan.nit_dv);
+    // C7: nit / nit_dv from the scan are ignored; identity owns them.
     take('software_id', scan.software_id);
     take('software_pin', scan.software_pin);
     take('test_set_id', scan.test_set_id);
-    if (patch.nit) patch.nit_type = 'NIT';
 
     this.form().applyScan(patch);
     this.error.set(null);
   }
 
   save(): void {
-    if (this.context().readOnly) return;
+    if (this.context().readOnly || !this.identityHasNit()) return;
     // F5-R14: guardar nunca se frena por un campo incompleto o con formato
     // dudoso (Software ID, PIN, Test Set ID). Se guarda lo que haya y el
     // asistente lista lo que queda pendiente («Software ID: no tiene formato

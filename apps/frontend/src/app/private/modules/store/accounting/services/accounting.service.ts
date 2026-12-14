@@ -210,6 +210,14 @@ export class AccountingService {
     );
   }
 
+  /** C1 (Parte C): reabrir un mes cerrado; exige motivo (>= 20 caracteres) y owner/admin. */
+  reopenFiscalPeriod(id: number, reason: string): Observable<ApiResponse<FiscalPeriod>> {
+    return this.http.patch<ApiResponse<FiscalPeriod>>(
+      this.getApiUrl(`fiscal-periods/${id}/reopen`),
+      { reason },
+    );
+  }
+
   getClosePreflight(id: number): Observable<ApiResponse<ClosePreflightResult>> {
     return this.http.get<ApiResponse<ClosePreflightResult>>(
       this.getApiUrl(`fiscal-periods/${id}/close-preflight`),

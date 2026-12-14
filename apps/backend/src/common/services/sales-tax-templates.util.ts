@@ -7,8 +7,8 @@ import {
 
 /**
  * Single source of the Colombian default sales-tax templates a fiscal entity
- * may charge (IVA by VAT responsibility, INC by INC responsibility, ICA of its
- * own municipality). Shared by `DefaultTaxesSeederService` (what to create)
+ * may charge (IVA by VAT responsibility, INC by INC responsibility; ICA is not
+ * a sales tax since C3). Shared by `DefaultTaxesSeederService` (what to create)
  * and `FiscalStatusService.readDefaultTaxes` (whether «no sales taxes» still
  * holds), so both always agree on what "applicable" means.
  *
@@ -16,9 +16,6 @@ import {
  * Retenciones y declaraciones (`withholding_concepts`). A4 (impuestos-venta):
  * the legacy «Retención en la Fuente 2.5%» template is no longer seeded.
  */
-
-/** DIAN municipality code of Bogotá D.C.; the only city the fixed ICA template fits. */
-const BOGOTA_MUNICIPALITY_CODE = '11001';
 
 export interface DefaultTaxTemplate {
   name: string;
@@ -39,7 +36,7 @@ export interface DefaultTaxTemplate {
  */
 export type SalesTaxTemplatesDb = Pick<
   PrismaClient,
-  'store_settings' | 'organization_settings' | 'ica_municipal_rates' | 'addresses'
+  'store_settings' | 'organization_settings'
 >;
 
 export interface SalesTaxTemplatesTarget {
@@ -106,15 +103,6 @@ const DEFAULT_SALES_TAX_TEMPLATES: readonly DefaultTaxTemplate[] = [
   },
 ];
 
-const BOGOTA_ICA_TEMPLATE: DefaultTaxTemplate = {
-  name: 'ICA Bogotá',
-  description:
-    'Impuesto de Industria y Comercio - Bogotá (tarifa común 9.66 x 1000)',
-  rate: 0.00966,
-  tax_type: 'ica',
-  priority: 20,
-};
-
 /**
  * Reads the settings JSON of the fiscal target: `store_settings` when the
  * target is a store, `organization_settings` otherwise.
@@ -148,7 +136,7 @@ export async function resolveSalesTaxTemplates(
   db: SalesTaxTemplatesDb,
   target: SalesTaxTemplatesTarget,
 ): Promise<SalesTaxTemplatesResolution> {
-  const { fiscal_data, municipality_code } = await readFiscalProfile(db, target);
+  const { fiscal_data } = await readFiscalProfile(db, target);
   const vatResult = resolveVatResponsibility(fiscal_data);
   const incResult = resolveIncResponsibility(fiscal_data);
   const vat = vatResult.responsible;
@@ -163,9 +151,9 @@ export async function resolveSalesTaxTemplates(
     else skipped.push(template.name);
   }
 
-  const ica = await resolveIcaTemplate(db, municipality_code);
-  if (ica) templates.push(ica);
-  else skipped.push('ICA');
+  // C3 (Parte C): ICA is not a sales tax (the business pays it; it is never
+  // charged in the price), so it is no longer a template. Its rate lives in
+  // Contabilidad → Retenciones y declaraciones → Tarifas ICA.
 
   // H1 (impuestos-venta): «no sales taxes» needs both axes decided. E.g.
   // SIMPLIFICADO with an empty box 53 settles VAT (not responsible) but leaves
@@ -177,60 +165,14 @@ export async function resolveSalesTaxTemplates(
   };
 }
 
-/** ICA only for the entity's own municipality; never another city's rate. */
-async function resolveIcaTemplate(
-  db: SalesTaxTemplatesDb,
-  municipality_code: string | null,
-): Promise<DefaultTaxTemplate | null> {
-  if (!municipality_code) return null;
-  if (municipality_code === BOGOTA_MUNICIPALITY_CODE) {
-    return BOGOTA_ICA_TEMPLATE;
-  }
-  const now = new Date();
-  const row = await db.ica_municipal_rates.findFirst({
-    where: {
-      municipality_code,
-      ciiu_code: null,
-      is_active: true,
-      effective_date: { lte: now },
-      OR: [{ end_date: null }, { end_date: { gt: now } }],
-    },
-    orderBy: { effective_date: 'desc' },
-  });
-  if (!row) return null;
-  const per_mil = Number(row.rate_per_mil);
-  return {
-    name: `ICA ${row.municipality_name}`,
-    description: `Impuesto de Industria y Comercio - ${row.municipality_name} (${per_mil} x 1000)`,
-    rate: per_mil / 1000,
-    tax_type: 'ica',
-    priority: 20,
-  };
-}
-
 async function readFiscalProfile(
   db: SalesTaxTemplatesDb,
   target: SalesTaxTemplatesTarget,
-): Promise<{
-  fiscal_data: Record<string, unknown> | null;
-  municipality_code: string | null;
-}> {
+): Promise<{ fiscal_data: Record<string, unknown> | null }> {
   const settings = await readTargetSettings(db, target);
   const fiscal_data =
     (settings?.fiscal_data as Record<string, unknown> | undefined) ?? null;
-
-  let municipality_code: string | null =
-    typeof fiscal_data?.municipality_code === 'string'
-      ? (fiscal_data.municipality_code as string)
-      : null;
-  if (!municipality_code && target.store_id) {
-    const address = await db.addresses.findFirst({
-      where: { store_id: target.store_id, is_primary: true },
-      select: { municipality_code: true },
-    });
-    municipality_code = address?.municipality_code ?? null;
-  }
-  return { fiscal_data, municipality_code };
+  return { fiscal_data };
 }
 
 /**

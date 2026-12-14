@@ -566,6 +566,10 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
     ],
   },
   {
+    // C5 (H5): every child asks for the permission of the endpoints its page
+    // calls (store/analytics/** → store:analytics:read), so a role without it
+    // does not get entries that answer 403. `permissionAnyOf` never hides what
+    // the user's own panel_ui explicitly shows (DT-33).
     label: 'Analíticas',
     icon: 'chart-line',
     children: [
@@ -575,6 +579,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/overview',
         panelUiKey: 'analytics_overview',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Ventas',
@@ -582,6 +587,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/sales',
         panelUiKey: 'analytics_sales',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Inventario',
@@ -589,6 +595,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/inventory',
         panelUiKey: 'analytics_inventory',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Productos',
@@ -596,6 +603,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/products',
         panelUiKey: 'analytics_products',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Compras',
@@ -603,6 +611,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/purchases',
         panelUiKey: 'analytics_purchases',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Clientes',
@@ -610,6 +619,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/customers',
         panelUiKey: 'analytics_customers',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Reseñas',
@@ -617,6 +627,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/reviews',
         panelUiKey: 'analytics_reviews',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Financiero',
@@ -624,6 +635,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/financial',
         panelUiKey: 'analytics_financial',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Pagos',
@@ -631,6 +643,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/analytics/payments',
         panelUiKey: 'analytics_payments',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Despachos',
@@ -643,10 +656,16 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // already use — see MenuItem.panelUiKey) wins over the label
         // lookup in filterItemsRecursive's Case 2.
         panelUiKey: 'analytics_dispatch',
+        permissionAnyOf: ['store:analytics:read'],
       },
     ],
   },
   {
+    // C5 (H5): same rule as Analíticas. Endpoints → permission:
+    // store/analytics/** and store/manufacturing/reports/** → store:analytics:read;
+    // store/accounting/reports/** → store:accounting:reports:read;
+    // store/reports/payroll/** → store:payroll:read; store/hospitality/reports/**
+    // → store:lodging:reports:read (night audit: store:lodging:night_audit:close).
     label: 'Reportes',
     icon: 'file-bar-chart',
     children: [
@@ -656,6 +675,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/overview',
         panelUiKey: 'reports_overview',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Ventas',
@@ -663,6 +683,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/sales',
         panelUiKey: 'reports_sales',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Inventario',
@@ -670,6 +691,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/inventory',
         panelUiKey: 'reports_inventory',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Productos',
@@ -677,6 +699,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/products',
         panelUiKey: 'reports_products',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Compras',
@@ -684,6 +707,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/purchases',
         panelUiKey: 'reports_purchases',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Clientes',
@@ -691,6 +715,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/customers',
         panelUiKey: 'reports_customers',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Reseñas',
@@ -698,6 +723,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/reviews',
         panelUiKey: 'reports_reviews',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Financiero',
@@ -705,6 +731,10 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/financial',
         panelUiKey: 'reports_financial',
         panelUiOptOut: true,
+        // C5 (H14): the permission its endpoints ask for (store/analytics/
+        // financial/* → store:analytics:read), so a role without it (e.g. the
+        // accountant) does not get a menu entry that answers 403.
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Pagos',
@@ -712,6 +742,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/payments',
         panelUiKey: 'reports_payments',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         label: 'Contabilidad',
@@ -719,6 +750,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/accounting',
         panelUiKey: 'reports_accounting',
         panelUiOptOut: true,
+        permissionAnyOf: ['store:accounting:reports:read'],
       },
       {
         label: 'Nómina',
@@ -726,6 +758,8 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         route: '/admin/reports/payroll',
         panelUiKey: 'reports_payroll',
         panelUiOptOut: true,
+        // C5 (H14): store/reports/payroll/* asks for store:payroll:read.
+        permissionAnyOf: ['store:payroll:read'],
       },
       {
         label: 'Despachos',
@@ -735,6 +769,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         // this explicit panelUiKey disambiguates it in
         // filterItemsRecursive's Case 2 (menu-filter.service.ts).
         panelUiKey: 'reports_dispatch',
+        permissionAnyOf: ['store:analytics:read'],
       },
       {
         // Agenda F4 — hotel reports (left the Hotelería group). Same key as
@@ -745,6 +780,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         icon: 'hotel',
         route: '/admin/reports/hospitality',
         panelUiKey: 'hospitality_reservations',
+        permissionAnyOf: ['store:lodging:reports:read', 'store:lodging:night_audit:close'],
       },
     ],
   },
@@ -817,6 +853,10 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
       },
       {
         // R8 (DT-86): entry to the fiscal wizard, also once areas are active.
+        // C6 (Parte C): sale del menú cuando la configuración está completa
+        // (`hiddenWhenFiscalSetupComplete`); sigue abriendo por URL y desde
+        // Operación fiscal › Configuración fiscal. No es el ocultado por
+        // «hay un área activa» que quitaron #1624/#1612.
         // Same key and permission as the wizard route
         // (MODULE_ROUTE_ALIASES.settings, fiscalManagementGuard); hidden from
         // whoever cannot manage fiscal setup (DT-20).
@@ -826,6 +866,7 @@ export const STORE_ADMIN_MENU_ITEMS: readonly MenuItem[] = [
         panelUiKey: 'settings',
         requiredFiscalScope: 'STORE',
         fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
+        hiddenWhenFiscalSetupComplete: true,
       },
     ],
   },

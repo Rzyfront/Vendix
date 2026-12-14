@@ -58,6 +58,7 @@ import {
 import { PaymentError, PaymentErrorCodes, LEGACY_TO_NEW } from './utils';
 import { assertVariantRequiredForPrepared } from '../orders/utils/variant-required.validator';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
+import { isNonSalesTaxType } from '../taxes/utils/sales-tax-type.util';
 import { findDianMunicipality } from '../invoicing/providers/dian-direct/constants/dian-geography';
 import {
   resolveTierSnapshotsForItems,
@@ -4749,6 +4750,17 @@ export class PaymentsService {
       },
       include: { tax_rates: true },
     });
+
+    // C3/H13: ICA and legacy withholdings are not sales taxes: a new custom
+    // POS line must never charge them by id (historical rows are not re-read
+    // through this path).
+    if (taxCategory && isNonSalesTaxType(taxCategory.tax_type)) {
+      throw new VendixHttpException(
+        taxCategory.tax_type === 'ica'
+          ? ErrorCodes.TAX_ICA_NOT_SALES_TAX_001
+          : ErrorCodes.TAX_WITHHOLDING_NOT_SALES_TAX_001,
+      );
+    }
 
     if (!taxCategory) {
       // QUI-INC — falla RUIDOSA y tipada. La línea ad-hoc no tiene

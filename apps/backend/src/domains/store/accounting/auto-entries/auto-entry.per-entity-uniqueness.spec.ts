@@ -44,6 +44,8 @@ type Row = Record<string, any>;
 function buildDb(keys: UniqueKey[]) {
   const tables: Record<string, Row[]> = {
     fiscal_periods: [],
+    // C1 r1 H2: el autocreador de meses consulta el cierre anual del año.
+    fiscal_close_sessions: [],
     accounting_entries: [],
     accounting_entry_lines: [],
     chart_of_accounts: [
@@ -91,6 +93,8 @@ function buildDb(keys: UniqueKey[]) {
     Object.keys(tables).map((name) => [name, model(name)]),
   );
   client.withoutScope = () => client;
+  // Bloqueo del año (pg_advisory_xact_lock) del autocreador de meses.
+  client.$executeRaw = async () => 1;
   client.$transaction = async (cb: (tx: unknown) => Promise<unknown>) => cb(client);
   return { tables, client };
 }

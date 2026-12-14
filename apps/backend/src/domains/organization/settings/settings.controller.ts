@@ -114,11 +114,13 @@ export class SettingsController {
     @Query('store_id') storeIdRaw?: string,
   ) {
     const storeId = dto.store_id ?? (storeIdRaw ? Number(storeIdRaw) : undefined);
-    const { fiscal_data, fiscal_calendar } =
+    // C7 (Parte C): `warnings` avisa (sin bloquear) si cambió el NIT con la
+    // facturación electrónica activa.
+    const { fiscal_data, fiscal_calendar, warnings } =
       await this.settingsService.updateFiscalDataWithCalendar(
         dto as unknown as Record<string, unknown>,
         storeId,
       );
-    return { fiscal_data, fiscal_calendar };
+    return { fiscal_data, fiscal_calendar, warnings };
   }
 }

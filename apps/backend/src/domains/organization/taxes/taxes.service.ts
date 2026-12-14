@@ -15,7 +15,7 @@ import {
 import {
   assertSalesTaxType,
   assertLegacyWithholdingUpdate,
-  isWithholdingTaxType,
+  isNonSalesTaxType,
   salesTaxTypeWhere,
   LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE,
   SALES_TAX_NAME_CONFLICT_MESSAGE,
@@ -96,7 +96,7 @@ export class OrgTaxesService {
   }
 
   async create(dto: CreateTaxCategoryDto, _user: any) {
-    // A3/A5: withholdings are not sales taxes.
+    // A3/A5/C3: withholdings and ICA are not sales taxes.
     assertSalesTaxType(dto.tax_type);
     const target = await this.resolveTaxTarget(dto.store_id);
     const is_inclusive = dto.is_inclusive ?? false;
@@ -114,12 +114,12 @@ export class OrgTaxesService {
       // data, like the store service's upsert (RQ5.8). A hidden legacy
       // withholding is never rewritten (same text as the store service) and a
       // visible sales tax with that name gets the generic conflict.
-      if (!isWithholdingTaxType(legacy.tax_type) && legacy.archived_at) {
+      if (!isNonSalesTaxType(legacy.tax_type) && legacy.archived_at) {
         return this.reviveArchivedCategory(legacy.id, dto);
       }
       throw new VendixHttpException(
         ErrorCodes.SYS_CONFLICT_001,
-        isWithholdingTaxType(legacy.tax_type)
+        isNonSalesTaxType(legacy.tax_type)
           ? LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE
           : SALES_TAX_NAME_CONFLICT_MESSAGE,
       );

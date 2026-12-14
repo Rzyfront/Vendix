@@ -840,6 +840,31 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
     });
   });
 
+  describe('create_declaration_draft — exógena (C2)', () => {
+    it('no ofrece exogenous en el enum y la describe como fuera de esta tool', () => {
+      const { tools } = buildTools();
+      const tool: any = tools.find((t: any) => t.name === 'create_declaration_draft');
+      expect(tool.parameters.properties.declaration_type.enum).not.toContain(
+        'exogenous',
+      );
+      expect(tool.description).toContain('generate_exogenous_report');
+    });
+
+    it('si el modelo pide exógena igual, no crea nada (preview y handler)', async () => {
+      const { deps, tools } = buildTools();
+      const args = { declaration_type: 'exogenous', period_year: 2026 };
+
+      const previewResult = await preview(tools, 'create_declaration_draft', args);
+      expect(previewResult.status).toBe('error');
+      expect(previewResult.message).toContain('Retenciones y declaraciones');
+
+      const answer = await run(tools, 'create_declaration_draft', args);
+      expect(answer.error).toContain('Retenciones y declaraciones');
+      expect(answer.created).toBeUndefined();
+      expect(deps.declarationsService.createDraft).not.toHaveBeenCalled();
+    });
+  });
+
   describe('recalculate_declaration (F-20) / approve_declaration (F-21)', () => {
     const READY = {
       id: 12,
@@ -1281,7 +1306,7 @@ describe('fiscal.tools · F-14 get_fiscal_overview / F-16 list_fiscal_obligation
       const answer = await run(tools, 'close_fiscal_session', {
         session_id: 9,
       });
-      expect(deps.closeService.close).toHaveBeenCalledWith([FISCAL_CTX], 9);
+      expect(deps.closeService.close).toHaveBeenCalledWith([FISCAL_CTX], 9, { source: 'vex' });
       expect(answer.closed).toEqual({
         id: 9,
         close_type: 'monthly',

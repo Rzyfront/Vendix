@@ -7,6 +7,7 @@ import {
   output,
   signal,
 } from '@angular/core';
+import { roleLabel } from '../../utils/role-label.util';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
@@ -366,7 +367,7 @@ export class UserDropdownComponent implements OnInit {
       return 'Gerente';
     }
 
-    return user.roles?.[0] || 'Usuario';
+    return roleLabel(user.roles?.[0]) || 'Usuario';
   }
 
   private canSwitchToOrganization(): boolean {

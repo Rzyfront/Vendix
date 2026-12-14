@@ -33,6 +33,7 @@ import { JournalEntryFlowService } from './journal-entries/journal-entry-flow.se
 // Fiscal Periods
 import { FiscalPeriodsController } from './fiscal-periods/fiscal-periods.controller';
 import { FiscalPeriodsService } from './fiscal-periods/fiscal-periods.service';
+import { FiscalPeriodLifecycleService } from './fiscal-periods/fiscal-period-lifecycle.service';
 
 // Reports
 import { AccountingReportsController } from './reports/accounting-reports.controller';
@@ -129,6 +130,7 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     JournalEntriesService,
     JournalEntryFlowService,
     FiscalPeriodsService,
+    FiscalPeriodLifecycleService,
     AccountingReportsService,
     UnpostedDocumentsService,
     InventoryReconciliationService,
@@ -165,6 +167,7 @@ import { DepreciationCalculatorService } from './fixed-assets/depreciation-calcu
     JournalEntriesService,
     JournalEntryFlowService,
     FiscalPeriodsService,
+    FiscalPeriodLifecycleService,
     AccountingReportsService,
     AccountMappingService,
     AutoEntryService,
