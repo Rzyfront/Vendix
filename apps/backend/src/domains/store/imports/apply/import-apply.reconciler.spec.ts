@@ -301,6 +301,48 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
     });
   });
 
+  it('import.run.finished perdido (el hook del que movió no llegó): el reconciliador lo emite una vez con la reserva de Vex; nunca antes de 2 min ni en un run que no terminó', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const now = new Date(env.clock.now());
+      const stale = new Date(now.getTime() - 3 * MINUTE);
+      const reservation = { key: `vex:import-rows:${h.a.store_id}:2026-12-14`, reserved: 80 };
+      const reserve = (id: number) =>
+        h.tx.$executeRawUnsafe('UPDATE import_runs SET vex_row_reservation = $2::jsonb WHERE id = $1', id, JSON.stringify(reservation));
+      const lost = await h.createRun(h.a, {
+        status: 'failed',
+        failure_code: 'apply_nothing_applied',
+        completed_at: null,
+        undo_until: null,
+        applied_at: null,
+        counters: { created: 0, updated: 0 },
+      });
+      const fresh = await h.createRun(h.a, { status: 'completed', counters: { created: 5, updated: 0 } });
+      const live = await h.createRun(h.a, {
+        status: 'ready',
+        completed_at: null,
+        undo_until: null,
+        applied_at: null,
+        expires_at: new Date(now.getTime() + 60 * MINUTE),
+      });
+      for (const r of [lost, fresh, live]) await reserve(r.id);
+      await h.tx.$executeRawUnsafe('UPDATE import_runs SET updated_at = $2 WHERE id = ANY($1::int[])', [lost.id, live.id], stale);
+      // Just ended (its mover's hook may still be running): not yet.
+      await h.tx.$executeRawUnsafe('UPDATE import_runs SET updated_at = $2 WHERE id = $1', fresh.id, now);
+
+      expect(await env.reconciler.reconcile(now)).toMatchObject({ finished_reclaimed: 1 });
+      expect(env.finished).toEqual([
+        expect.objectContaining({ run_id: lost.id, status: 'failed', vex_row_reservation: reservation }),
+      ]);
+      expect((await runRow(h, lost.id)).vex_row_reservation).toBeNull();
+      expect((await runRow(h, fresh.id)).vex_row_reservation).toEqual(reservation);
+      expect((await runRow(h, live.id)).vex_row_reservation).toEqual(reservation);
+
+      expect(await env.reconciler.reconcile(now)).toMatchObject({ finished_reclaimed: 0 });
+      expect(env.finished).toHaveLength(1);
+    });
+  });
+
   it('needs_input(approval) de una continuación vence en undo_until → partial con «Deshacer» disponible', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [widgetHandler('products')]);
@@ -337,6 +379,46 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
     });
   });
 
+  it('una primera carga que entra en needs_input(approval) con el borrador casi vencido recibe vida nueva (24 h) y no vence en la pasada siguiente', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const now = new Date(env.clock.now());
+      const run = await h.createRun(h.a, {
+        status: 'applying',
+        apply_job_id: JOB,
+        completed_at: null,
+        undo_until: null,
+        expires_at: new Date(now.getTime() - 1),
+      });
+      const moved = await env.repo.moveRun(
+        h.tx,
+        { id: run.id, store_id: h.a.store_id, completed_at: null, error_detail: null },
+        { status: 'applying', job_id: JOB },
+        { status: 'needs_input', needs_input_reason: 'approval' },
+        now,
+      );
+      expect(moved).toBe(true);
+      const [life] = await h.tx.$queryRawUnsafe<any[]>('SELECT expires_at FROM import_runs WHERE id = $1', run.id);
+      expect(new Date(life.expires_at).getTime()).toBe(now.getTime() + 24 * 60 * MINUTE);
+
+      expect(await env.reconciler.reconcile(new Date(now.getTime() + MINUTE))).toMatchObject({ approval_closed: 0 });
+      expect((await runRow(h, run.id)).status).toBe('needs_input');
+    });
+  });
+
+  it('needs_input(approval) de una primera carga sin expires_at vence a las 24 h de creada (no retiene las llaves para siempre)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const now = env.clock.now();
+      const base = { status: 'needs_input', needs_input_reason: 'approval', completed_at: null, undo_until: null, expires_at: null };
+      const old = await h.createRun(h.a, { ...base, created_at: new Date(now - 25 * 60 * MINUTE) });
+      const fresh = await h.createRun(h.a, { ...base, created_at: new Date(now - MINUTE) });
+      await env.reconciler.reconcile(new Date(now));
+      expect((await runRow(h, old.id)).status).toBe('expired');
+      expect((await runRow(h, fresh.id)).status).toBe('needs_input');
+    });
+  });
+
   it('se pidió descartar y el worker murió antes de la primera página → cancelled (no «Listo para cargar»), llaves libres y clave borrada', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [widgetHandler('products')]);
@@ -359,7 +441,7 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
     });
   });
 
-  it('un job encadenado que espera en la cola tiene margen: a los 3 min sigue vivo, a los 6 min se da por muerto', async () => {
+  it('un job encadenado sin deadline_at que espera en la cola tiene margen: a los 3 min sigue vivo, a los 6 min se da por muerto', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [widgetHandler('products')]);
       const beat = env.clock.now();
@@ -376,6 +458,22 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       env.probe.states.set('import-apply-u207-q2', 'waiting');
       expect(await env.reconciler.reconcile(new Date(beat + 6 * MINUTE))).toMatchObject({ back_to_ready: 1 });
       expect((await runRow(h, second.run.id)).status).toBe('ready');
+    });
+  });
+
+  it('un job encadenado que espera en una cola ocupada sigue vivo hasta su deadline_at (no se da por interrumpido); pasado el plazo, sí', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const beat = env.clock.now();
+      const { run } = await setupRun(h, h.a, skus('QD', 2), { status: 'applying', heartbeat_at: new Date(beat) });
+      env.probe.states.set(JOB, 'waiting');
+      env.probe.deadlines.set(JOB, beat + 60 * MINUTE);
+
+      expect(await env.reconciler.reconcile(new Date(beat + 20 * MINUTE))).toMatchObject({ interrupted: 0, back_to_ready: 0 });
+      expect((await runRow(h, run.id)).status).toBe('applying');
+
+      expect(await env.reconciler.reconcile(new Date(beat + 61 * MINUTE))).toMatchObject({ back_to_ready: 1 });
+      expect((await runRow(h, run.id)).status).toBe('ready');
     });
   });
 

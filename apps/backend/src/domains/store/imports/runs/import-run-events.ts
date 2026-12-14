@@ -16,6 +16,20 @@ export interface ImportVexRowReservation {
  * in the same operation that emits, so the listener of u5-12a adjusts the
  * counter (`INCRBY applied_rows − reserved`) or releases it (`DECRBY
  * reserved`) at most once; `null` = no reservation.
+ *
+ * Delivery contract (what a listener may rely on):
+ * - A run WITH a reservation always gets the event, exactly once with the
+ *   reservation: if the mover's hook is lost (failed read, crash after the
+ *   move) the reconciler emits it later (`reclaimFinished`, ≥ 2 min after
+ *   the end). The retention sweep (u2-11) never expires such a run.
+ * - A run WITHOUT a reservation gets it at most once: a draft the hourly
+ *   retention sweep expires (rare: the reconciler, every minute, usually
+ *   gets there first) or whose mover's hook failed emits nothing. A
+ *   listener that needs every end must not rely on this event for runs
+ *   without a reservation.
+ * - In the race between a late mover and the reconciler, the one without the
+ *   reservation may still emit a second event with `vex_row_reservation:
+ *   null`: listeners adjust only on a non-null reservation.
  */
 export interface ImportRunFinishedEvent {
   run_id: number;

@@ -60,8 +60,12 @@ export class RedisSignals extends ImportApplySignals {
 /** BullMQ as seen by the reconciler: the state of each job id. */
 export class FakeJobProbe extends ImportApplyJobProbe {
   readonly states = new Map<string, string>();
+  readonly deadlines = new Map<string, number>();
   async state(jobId: string): Promise<string | null> {
     return this.states.get(jobId) ?? null;
+  }
+  override async deadlineAt(jobId: string): Promise<number | null> {
+    return this.deadlines.get(jobId) ?? null;
   }
 }
 

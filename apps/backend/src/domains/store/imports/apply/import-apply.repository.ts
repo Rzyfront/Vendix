@@ -23,6 +23,7 @@ import {
 } from '../common/import-tenant-sql';
 import { isStagingTableReplaced } from '../staging/staging.types';
 import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
+import { importDraftExpiry } from '../runs/import-run-draft-life';
 import type {
   ImportApplyCursor,
   ImportApplyRowEffect,
@@ -735,7 +736,7 @@ export class ImportApplyRepository {
       { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
       { pages_done: pagesDone, completed_at: run.completed_at, failure_code: to.failure_code ?? null },
     );
-    if (!check.ok) return false;
+    if (!check.ok) return null;
     const moved = await db.import_runs.updateMany({
       where: tenantWhere(store(run.store_id), {
         id: run.id,
@@ -754,6 +755,12 @@ export class ImportApplyRepository {
           ? { error_detail: (to.error_detail ?? Prisma.DbNull) as Prisma.InputJsonValue }
           : {}),
         ...(check.sets_completion ? { completed_at: now, undo_until: importUndoUntil(now) } : {}),
+        // A first load that stops for an approval gets a fresh life to obtain
+        // it: its `expires_at` dates from the analysis, maybe almost gone (or
+        // absent). A continuation waits until `undo_until` instead (§13.2).
+        ...(to.status === 'needs_input' && to.needs_input_reason === 'approval' && run.completed_at === null
+          ? { expires_at: importDraftExpiry(now) }
+          : {}),
       },
     });
     if (moved.count === 0) return null;
@@ -769,5 +776,10 @@ export class ImportApplyRepository {
   /** Post-move hooks (bell, `import.run.finished`) of a committed move. */
   async afterMove(move: ImportRunMove): Promise<void> {
     await this.hooks?.afterMove(move);
+  }
+
+  /** `import.run.finished` again for an ended run that kept its Vex reservation. */
+  async reclaimFinished(run: { id: number; store_id: number }): Promise<boolean> {
+    return (await this.hooks?.reclaimFinished(run)) ?? false;
   }
 }

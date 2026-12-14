@@ -55,10 +55,12 @@ export const IMPORT_APPLY_JOB_DEADLINE_MS = 60 * 60_000;
 
 /**
  * `deadline_at` of a chained job (run still `applying`): the reconciler
- * gives a job that waits in the queue this much since the last heartbeat
- * before it counts as dead (u2-07), so a later delivery never writes.
+ * keeps a job that waits in the queue alive until this deadline (u2-07), and
+ * a later delivery never writes. The same hour as a queued job (§3.2), so a
+ * busy queue or a long deploy does not interrupt a live load; the locks
+ * (TTL 70 min) outlive it.
  */
-export const IMPORT_APPLY_CHAIN_DEADLINE_MS = 5 * 60_000;
+export const IMPORT_APPLY_CHAIN_DEADLINE_MS = IMPORT_APPLY_JOB_DEADLINE_MS;
 
 /** `error_detail.code` of a `queued` run whose job started past its deadline. */
 export const IMPORT_APPLY_JOB_DEADLINE_CODE = 'job_deadline';

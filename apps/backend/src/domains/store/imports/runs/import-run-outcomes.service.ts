@@ -296,10 +296,39 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
   }
 
   /**
+   * The reconciler's second chance (`ImportRunTransitionHooks`): the run
+   * ended, but its mover never took the reservation. Emits only when this
+   * call takes it, so a race with a late mover never adjusts it twice.
+   */
+  override async reclaimFinished(target: { id: number; store_id: number }): Promise<boolean> {
+    const run = (await this.prisma.withoutScope().import_runs.findFirst({
+      where: { id: target.id, store_id: target.store_id },
+      select: {
+        id: true,
+        public_id: true,
+        number: true,
+        user_id: true,
+        store_id: true,
+        revision: true,
+        completed_at: true,
+        apply_job_id: true,
+        counters: true,
+        status: true,
+      },
+    })) as (RunFacts & { status: ImportRunStatus }) | null;
+    if (!run) return false;
+    return this.emitFinished(run, run.status, { onlyWithReservation: true });
+  }
+
+  /**
    * Takes the Vex reservation and clears it in ONE statement, then emits. A
    * second mover could only find `NULL` (the adjustment happens once).
    */
-  private async emitFinished(run: RunFacts, status: ImportRunStatus): Promise<void> {
+  private async emitFinished(
+    run: RunFacts,
+    status: ImportRunStatus,
+    options: { onlyWithReservation?: boolean } = {},
+  ): Promise<boolean> {
     const store = { store_id: run.store_id };
     const taken = await importScopedQueryRaw<{ vex_row_reservation: unknown }[]>(
       this.prisma.withoutScope(),
@@ -320,7 +349,9 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       applied_rows: counter(run.counters, 'created') + counter(run.counters, 'updated'),
       vex_row_reservation: parseImportVexRowReservation(taken[0]?.vex_row_reservation),
     };
+    if (options.onlyWithReservation && taken.length === 0) return false;
     this.events.emit(IMPORT_RUN_FINISHED_EVENT, event);
+    return true;
   }
 
   /** In chunks of `IMPORT_STAGING_DELETE_CHUNK` (§4.3), never one statement. */

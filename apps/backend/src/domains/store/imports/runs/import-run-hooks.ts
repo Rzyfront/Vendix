@@ -28,6 +28,16 @@ export interface ImportRunMove {
  */
 export abstract class ImportRunTransitionHooks {
   abstract afterMove(move: ImportRunMove): Promise<void>;
+
+  /**
+   * Second chance of `import.run.finished` for a run that already ended and
+   * still holds its Vex reservation (the mover's hook never got there: a
+   * failed read, a crash after the move). Emits only when THIS call takes
+   * the reservation; `true` when it did. The reconciler calls it.
+   */
+  async reclaimFinished(_run: { id: number; store_id: number }): Promise<boolean> {
+    return false;
+  }
 }
 
 /**

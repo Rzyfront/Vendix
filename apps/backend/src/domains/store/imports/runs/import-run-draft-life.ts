@@ -4,6 +4,11 @@ import { tenantWhere } from '../common/import-tenant-sql';
 
 const HOUR_MS = 3_600_000;
 
+/** End of a fresh draft life started at `now` (24 h, same as the retention sweep). */
+export function importDraftExpiry(now: Date): Date {
+  return new Date(now.getTime() + IMPORT_LIMITS.unconfirmedStagingTtlHours * HOUR_MS);
+}
+
 /**
  * A run sent back to «Listo para cargar» (`queued`/`applying` → `ready`: dead
  * before its first page, queue exhausted, `deadline_at`, lost job) gets a
@@ -17,7 +22,7 @@ export async function renewImportDraftLife(
   run: { id: number; store_id: number },
   now: Date,
 ): Promise<void> {
-  const fresh = new Date(now.getTime() + IMPORT_LIMITS.unconfirmedStagingTtlHours * HOUR_MS);
+  const fresh = importDraftExpiry(now);
   await db.import_runs.updateMany({
     where: tenantWhere(
       { store_id: run.store_id },

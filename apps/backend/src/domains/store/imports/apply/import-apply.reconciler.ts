@@ -2,6 +2,7 @@ import { InjectQueue } from '@nestjs/bullmq';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import type { Queue } from 'bullmq';
+import { Prisma } from '@prisma/client';
 import type Redis from 'ioredis';
 import { RequestContextService } from '@common/context/request-context.service';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
@@ -14,14 +15,13 @@ import {
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
-import { renewImportDraftLife } from '../runs/import-run-draft-life';
+import { importDraftExpiry, renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportApplyLockService } from './import-apply-lock.service';
 import { ImportApplyTransactions } from './import-apply.ports';
 import { ImportApplyRepository } from './import-apply.repository';
 import {
-  IMPORT_APPLY_CHAIN_DEADLINE_MS,
   isImportApprovalRequiredError,
   type ImportApplyHandler,
 } from './import-apply.types';
@@ -31,11 +31,15 @@ const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 
 
 /**
  * A load job that waits in the queue (a chained page after SIGTERM, a deploy,
- * a busy queue) beats no heartbeat until a worker takes it: it gets this much
- * since its last beat before it counts as dead. Still well under the 8 min of
- * the acceptance (§13.4: locks free before minute 8 after a crash).
+ * a busy queue) beats no heartbeat until a worker takes it. It stays alive
+ * while its own `deadline_at` has not passed (a later delivery writes
+ * nothing, so past it the job is as good as dead). A job without
+ * `deadline_at` (enqueued before the field existed) gets this much since its
+ * last beat. Also the age of a `queued` run before the reconciler checks
+ * whether its job still exists. A killed worker leaves its job `active`, so
+ * the 2 min heartbeat rule still frees the locks before minute 8 (§13.4).
  */
-export const IMPORT_RECONCILER_QUEUED_GRACE_MS = IMPORT_APPLY_CHAIN_DEADLINE_MS;
+export const IMPORT_RECONCILER_QUEUED_GRACE_MS = 5 * 60_000;
 
 /** Runs read per page; a pass walks every page by id cursor. */
 export const IMPORT_RECONCILER_BATCH = 100;
@@ -66,6 +70,11 @@ const EMIT_OWNED_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', '
 /** State of a load job in BullMQ; `null` when the job no longer exists. */
 export abstract class ImportApplyJobProbe {
   abstract state(jobId: string): Promise<string | null>;
+
+  /** `deadline_at` (epoch ms) in the job data; `null` when absent or the job is gone. */
+  async deadlineAt(_jobId: string): Promise<number | null> {
+    return null;
+  }
 }
 
 @Injectable()
@@ -78,6 +87,13 @@ export class BullImportApplyJobProbe extends ImportApplyJobProbe {
     const job = await this.queue.getJob(jobId);
     if (!job) return null;
     return job.getState();
+  }
+
+  override async deadlineAt(jobId: string): Promise<number | null> {
+    const job = await this.queue.getJob(jobId);
+    const raw = (job?.data as { deadline_at?: unknown } | undefined)?.deadline_at;
+    const at = typeof raw === 'string' ? Date.parse(raw) : NaN;
+    return Number.isFinite(at) ? at : null;
   }
 }
 
@@ -94,6 +110,8 @@ export interface ImportReconcileSummary {
   expired: number;
   /** Runs whose `emit_pending` accounting events were emitted again. */
   reemitted: number;
+  /** Ended runs whose `import.run.finished` (Vex reservation) was emitted late. */
+  finished_reclaimed: number;
 }
 
 interface CandidateRun {
@@ -110,7 +128,8 @@ interface CandidateRun {
   completed_at: Date | null;
   undo_until: Date | null;
   expires_at: Date | null;
-  error_detail: unknown;
+  created_at: Date;
+  error_detail: Record<string, unknown> | null;
   context: unknown;
 }
 
@@ -126,8 +145,9 @@ const record = (value: unknown): Record<string, unknown> | null =>
  *
  * 1. **Dead load.** A run in `applying` whose `apply_job_id` is not alive in
  *    BullMQ, or whose heartbeat (`heartbeat_at`, 30 s) is older than 2 min
- *    while the job is active (5 min while it still waits in the queue),
- *    is dead (a worker killed without warning: `maxStalledCount: 0` never
+ *    while the job is active, is dead. A job that waits in the queue (a
+ *    chain after SIGTERM, a deploy, a busy queue) is alive until its own
+ *    `deadline_at`; past it a delivery writes nothing, so it (a worker killed without warning: `maxStalledCount: 0` never
  *    redelivers it). In the same pass: `partial` (`interrupted`) when some
  *    table has `pages_done > 0` or the run is a continuation
  *    (`completed_at IS NOT NULL`); otherwise `ready` without `completed_at`
@@ -204,6 +224,7 @@ export class ImportApplyReconciler {
       approval_resumed: 0,
       expired: 0,
       reemitted: 0,
+      finished_reclaimed: 0,
     };
     for await (const run of this.candidates({ status: 'applying' })) {
       await this.isolated(run, async () => {
@@ -263,12 +284,27 @@ export class ImportApplyReconciler {
         if (await this.reemitPending(run)) summary.reemitted += 1;
       });
     }
+    // An ended run that still holds its Vex reservation lost its
+    // `import.run.finished` (the mover's hook failed or the process died
+    // after the move): emitted again here. The age keeps clear of a mover
+    // whose hook is still running; the reservation is taken atomically, so
+    // the counter is adjusted once whoever gets there.
+    const finishedDue = {
+      vex_row_reservation: { not: Prisma.DbNull },
+      updated_at: { lte: new Date(now.getTime() - IMPORT_LIMITS.heartbeatStaleMs) },
+      OR: [{ completed_at: { not: null } }, { status: { in: ['failed', 'cancelled', 'expired'] } }],
+    };
+    for await (const run of this.candidates(finishedDue)) {
+      await this.isolated(run, async () => {
+        if (await this.repo.reclaimFinished(run)) summary.finished_reclaimed += 1;
+      });
+    }
     if (Object.values(summary).some((n) => n > 0)) {
       this.logger.log(
         `[ImportReconciler] interrupted=${summary.interrupted} ready=${summary.back_to_ready} ` +
           `cancelled=${summary.cancelled} queue_recovered=${summary.queue_recovered} ` +
           `approval_closed=${summary.approval_closed} approval_resumed=${summary.approval_resumed} ` +
-          `expired=${summary.expired} reemitted=${summary.reemitted}`,
+          `expired=${summary.expired} reemitted=${summary.reemitted} finished_reclaimed=${summary.finished_reclaimed}`,
       );
     }
     return summary;
@@ -326,8 +362,10 @@ export class ImportApplyReconciler {
   /**
    * Dead when the job is gone from BullMQ, or when its heartbeat is older
    * than 2 min while the job is `active` (a killed worker leaves it active).
-   * A job still waiting in the queue gets `IMPORT_RECONCILER_QUEUED_GRACE_MS`
-   * since its last beat: it beats only once a worker takes it.
+   * A job still waiting in the queue beats only once a worker takes it: it
+   * is alive until its own `deadline_at` (a busy queue or a long deploy is
+   * not a death), or `IMPORT_RECONCILER_QUEUED_GRACE_MS` since its last beat
+   * when the job carries no deadline.
    */
   private async alive(run: CandidateRun, now: Date): Promise<boolean> {
     if (!run.apply_job_id) return false;
@@ -341,8 +379,15 @@ export class ImportApplyReconciler {
       return silence <= IMPORT_LIMITS.heartbeatStaleMs;
     }
     if (state === null || !LIVE_JOB_STATES.has(state)) return false;
-    const limit = state === 'active' ? IMPORT_LIMITS.heartbeatStaleMs : IMPORT_RECONCILER_QUEUED_GRACE_MS;
-    return silence <= limit;
+    if (state === 'active') return silence <= IMPORT_LIMITS.heartbeatStaleMs;
+    let deadline: number | null = null;
+    try {
+      deadline = await this.jobs.deadlineAt(run.apply_job_id);
+    } catch {
+      deadline = null;
+    }
+    if (deadline !== null) return now.getTime() <= deadline;
+    return silence <= IMPORT_RECONCILER_QUEUED_GRACE_MS;
   }
 
   private async cancelRequested(publicId: string): Promise<boolean> {
@@ -438,7 +483,9 @@ export class ImportApplyReconciler {
 
   private async closeApproval(run: CandidateRun, now: Date): Promise<boolean> {
     const continuation = run.completed_at !== null;
-    const deadline = continuation ? run.undo_until : run.expires_at;
+    // A first load gets a fresh `expires_at` when it enters approval
+    // (`casMove`); without one, the same 24 h from creation as any draft.
+    const deadline = continuation ? run.undo_until : (run.expires_at ?? importDraftExpiry(run.created_at));
     if (!deadline || deadline.getTime() > now.getTime()) return false;
     const db = this.tx.base();
     const from = { status: 'needs_input' as const, needs_input_reason: 'approval' as NeedsInputReason, job_id: null };
@@ -506,6 +553,7 @@ export class ImportApplyReconciler {
         completed_at: true,
         undo_until: true,
         expires_at: true,
+        created_at: true,
         error_detail: true,
         context: true,
       },
