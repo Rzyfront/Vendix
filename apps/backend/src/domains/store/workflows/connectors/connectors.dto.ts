@@ -50,4 +50,9 @@ export class TestWhatsappConnectorDto {
   @Min(25)
   @Max(2525)
   smtp_port?: number;
+
+  /** QUI-1225 (F6, batch 2): Envía environment of the test. */
+  @IsOptional()
+  @IsIn(['production', 'sandbox'])
+  environment?: 'production' | 'sandbox';
 }

@@ -87,6 +87,10 @@ const TESTABLE: ReadonlySet<WorkflowConnectorKey> = new Set([
   'google_sheets',
   'email_api',
   'smtp',
+  // QUI-1225 (F6, batch 2): same, only the credential is checked.
+  'alegra',
+  'envia',
+  'mercadopago',
 ]);
 
 /** QUI-1225 (F6): connectors whose credential is an API key of a fixed domain. */
@@ -94,6 +98,9 @@ const API_KEY_SERVICES: Partial<Record<WorkflowConnectorKey, { services: Connect
   telegram: { services: ['telegram'], label: 'Telegram' },
   google_sheets: { services: ['google_sheets'], label: 'Google Sheets' },
   email_api: { services: ['resend', 'sendgrid'], label: 'Resend o SendGrid' },
+  alegra: { services: ['alegra'], label: 'Alegra' },
+  envia: { services: ['envia'], label: 'Envía' },
+  mercadopago: { services: ['mercadopago'], label: 'Mercado Pago' },
 };
 
 const DAY_MS = 86_400_000;
@@ -187,6 +194,18 @@ export class WorkflowConnectorsService {
           () => this.external.smtpCheck(this.storeId(), dto.credential as string, dto.smtp_user as string, dto.smtp_port),
           (message) => message,
         );
+      case 'alegra':
+        requireActionPermission('vendix.alegra.create_contact');
+        return this.externalTest(() => this.external.alegraCheck(this.storeId(), dto?.credential), (m) => m);
+      case 'envia':
+        requireActionPermission('vendix.envia.quote');
+        return this.externalTest(
+          () => this.external.enviaCheck(this.storeId(), dto?.credential, dto?.environment ?? 'production'),
+          (m) => m,
+        );
+      case 'mercadopago':
+        requireActionPermission('vendix.mercadopago.payment_status');
+        return this.externalTest(() => this.external.mercadoPagoCheck(this.storeId(), dto?.credential), (m) => m);
       default:
         throw new VendixHttpException(ErrorCodes.WORKFLOW_CONNECTOR_NOT_TESTABLE);
     }
@@ -276,6 +295,9 @@ export class WorkflowConnectorsService {
       case 'telegram':
       case 'google_sheets':
       case 'email_api':
+      case 'alegra':
+      case 'envia':
+      case 'mercadopago':
         return this.apiKeyStatus(key);
       case 'smtp':
         return this.smtpStatus();

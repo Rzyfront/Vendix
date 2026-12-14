@@ -77,6 +77,9 @@ function build(world: World = {}) {
     sheetsCheck: jest.fn().mockResolvedValue('Ventas 2026'),
     emailApiCheck: jest.fn().mockResolvedValue('Resend aceptó la credencial "RESEND" (solo envío).'),
     smtpCheck: jest.fn().mockResolvedValue('El servidor SMTP smtp.tienda.co aceptó el usuario ventas@tienda.co.'),
+    alegraCheck: jest.fn().mockResolvedValue('Alegra aceptó la credencial "ALEGRA" de la empresa «Mi Tienda».'),
+    enviaCheck: jest.fn().mockResolvedValue('Envía aceptó la credencial "ENVIA".'),
+    mercadoPagoCheck: jest.fn().mockResolvedValue('Mercado Pago aceptó la credencial "MP".'),
   };
   const paymentLinks = {
     isConfigured: jest.fn().mockResolvedValue(world.wompi ?? false),
@@ -124,10 +127,13 @@ describe('WorkflowConnectorsService.list', () => {
     expect(email.actions[0].inputs.every((i) => i.required)).toBe(true);
     expect(list.find((c) => c.key === 'email_in')!.triggers).toEqual(['email']);
     expect(list.filter((c) => c.testable).map((c) => c.key).sort()).toEqual([
+      'alegra',
       'dian',
       'email_api',
       'email_out',
+      'envia',
       'google_sheets',
+      'mercadopago',
       'smtp',
       'telegram',
       'whatsapp',
@@ -409,5 +415,56 @@ describe('QUI-1225 (F6): external connectors of the first batch', () => {
     });
     expect(k.external.telegramCheck).not.toHaveBeenCalled();
     expect(k.paymentLinks.checkConnection).not.toHaveBeenCalled();
+  });
+});
+
+describe('QUI-1225 (F6): external connectors of the second batch (Alegra, Envía, Mercado Pago)', () => {
+  const ALL = ['store:workflows:manage'];
+
+  it('lists them with their actions and their API key status', async () => {
+    const k = build({ apiKeys: { 'api.alegra.com': ['ALEGRA'], 'envia.com': ['ENVIA'] } });
+    const list = await inStore(1, () => k.service.list(), ALL);
+    const by = Object.fromEntries(list.map((c) => [c.key, c]));
+    expect(by.alegra.actions.map((a) => a.name)).toEqual([
+      'vendix.alegra.create_contact',
+      'vendix.alegra.create_invoice',
+    ]);
+    expect(by.envia.actions.map((a) => a.name)).toEqual(['vendix.envia.quote', 'vendix.envia.create_guide']);
+    expect(by.mercadopago.actions.map((a) => a.name)).toEqual([
+      'vendix.mercadopago.payment_link',
+      'vendix.mercadopago.payment_status',
+    ]);
+    expect(by.alegra.status).toMatchObject({ state: 'connected', summary: 'Credencial: ALEGRA' });
+    expect(by.envia.status).toMatchObject({ state: 'connected', summary: 'Credencial: ENVIA' });
+    expect(by.mercadopago.status).toMatchObject({ state: 'not_connected' });
+    expect(by.mercadopago.status.missing).toContain('api.mercadopago.com');
+    expect([by.alegra.testable, by.envia.testable, by.mercadopago.testable]).toEqual([true, true, true]);
+  });
+
+  it('Probar checks the credential (Envía in the chosen environment)', async () => {
+    const k = build();
+    expect(await inStore(1, () => k.service.test('alegra', { credential: 'ALEGRA' }), ALL)).toMatchObject({
+      ok: true,
+      message: expect.stringContaining('Mi Tienda'),
+    });
+    expect(k.external.alegraCheck).toHaveBeenCalledWith(1, 'ALEGRA');
+    await inStore(1, () => k.service.test('envia', { environment: 'sandbox' }), ALL);
+    expect(k.external.enviaCheck).toHaveBeenCalledWith(1, undefined, 'sandbox');
+    await inStore(1, () => k.service.test('envia'), ALL);
+    expect(k.external.enviaCheck).toHaveBeenLastCalledWith(1, undefined, 'production');
+    await inStore(1, () => k.service.test('mercadopago', { credential: 'MP' }), ALL);
+    expect(k.external.mercadoPagoCheck).toHaveBeenCalledWith(1, 'MP');
+  });
+
+  it('a refused credential is a failed test; without permission it is 403 and nothing is called', async () => {
+    const k = build();
+    k.external.mercadoPagoCheck.mockRejectedValue(
+      new HttpCallError('invalid', 'Mercado Pago rechazó la credencial "MP" (401).', false),
+    );
+    expect(await inStore(1, () => k.service.test('mercadopago'), ALL)).toMatchObject({ ok: false });
+    await expect(inStore(1, () => k.service.test('alegra'), ['store:workflows:design'])).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(k.external.alegraCheck).not.toHaveBeenCalled();
   });
 });

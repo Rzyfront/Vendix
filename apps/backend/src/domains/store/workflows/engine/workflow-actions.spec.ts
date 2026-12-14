@@ -425,7 +425,10 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       'vendix.customer.find',
       'vendix.customer.update',
       'vendix.employee.update',
+      // QUI-1225 (F6, batch 2): reads of external connectors.
+      'vendix.envia.quote',
       'vendix.inventory.get_stock',
+      'vendix.mercadopago.payment_status',
       'vendix.order.find',
       'vendix.product.find',
       'vendix.segment.add_member',
@@ -447,6 +450,9 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       'vendix.payment_link.create',
       'vendix.order.apply_coupon',
       'vendix.quotation.convert_to_order',
+      // QUI-1225 (F6, batch 2): a payment link or a paid shipping label.
+      'vendix.mercadopago.payment_link',
+      'vendix.envia.create_guide',
     ] as const) {
       expect(WORKFLOW_ACTION_CATALOG[money].idempotency).toBe('at_most_once');
     }
