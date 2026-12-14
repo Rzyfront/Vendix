@@ -6,6 +6,8 @@ import { CrmAgentStateService } from '../../../customers/crm/agent/crm-agent-sta
 import { WorkflowAiService, WORKFLOW_WA_AGENT_APP_KEY } from '../../ai/workflow-ai.service';
 import { WorkflowAssignmentService } from '../workflow-assignment.service';
 import { NotificationsService } from '../../../notifications/notifications.service';
+import { activeStoreStaffUserWhere } from '../../../customers/crm/shared/crm-access';
+import { CRM_INBOX_READ_PERMISSION } from '../../../customers/crm/conversations/crm-inbox-viewer';
 import { conversationOfInstance } from '../../inbound/workflow-whatsapp-conversation';
 import {
   WorkflowActionContext,
@@ -174,18 +176,40 @@ export class WorkflowWhatsappAgentActions implements WorkflowActionGroup {
     return id;
   }
 
-  /** One person: a user as is; a role or group, its member with the fewest open chats. */
+  /**
+   * One person who can open the inbox: a user as is; a role or group, its
+   * member with the fewest open chats. Candidates without
+   * `store:crm_inbox:read` (or no longer active in the store) are skipped
+   * first, since the inbox would refuse them; with none left the chat stays
+   * for the team (review r2 H1).
+   */
   private async pickAssignee(
     ctx: WorkflowActionContext,
     def: WorkflowAssigneeDef,
   ): Promise<number | null> {
-    const ids = await this.assignment.resolveUserIds(
+    const resolved = await this.assignment.resolveUserIds(
       this.prisma,
       { title: '', message: '', def },
       ctx.instance,
     );
-    if (ids.length <= 1) return ids[0] ?? null;
+    if (resolved.length === 0) return null;
     const db = this.prisma.withoutScope();
+    const staff: Array<{ user_id: number }> = await db.store_users.findMany({
+      where: {
+        store_id: ctx.instance.store_id,
+        user_id: { in: resolved },
+        user: activeStoreStaffUserWhere(CRM_INBOX_READ_PERMISSION),
+      },
+      select: { user_id: true },
+    });
+    const allowed = new Set(staff.map((r) => r.user_id));
+    const ids = resolved.filter((id) => allowed.has(id));
+    if (ids.length < resolved.length) {
+      this.logger.warn(
+        `Hand-off of request ${ctx.instance.id}: ${resolved.length - ids.length} candidate(s) without inbox access skipped`,
+      );
+    }
+    if (ids.length <= 1) return ids[0] ?? null;
     let best: { id: number; load: number } | null = null;
     for (const id of ids) {
       const load = await db.crm_conversations.count({

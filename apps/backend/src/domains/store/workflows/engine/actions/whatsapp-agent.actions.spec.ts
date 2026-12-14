@@ -5,7 +5,9 @@ import { WorkflowActionContext, WorkflowActionInputError } from './workflow-acti
 const STORE = 1;
 const CONVERSATION = 5;
 
-function setup(over: { conversationId?: number | null; candidates?: number[]; aiStatus?: string } = {}) {
+function setup(
+  over: { conversationId?: number | null; candidates?: number[]; aiStatus?: string; noInbox?: number[] } = {},
+) {
   const started =
     over.conversationId === null ? {} : { conversation_id: over.conversationId ?? CONVERSATION };
   const loads: Record<number, number> = { 7: 4, 8: 1 };
@@ -15,6 +17,13 @@ function setup(over: { conversationId?: number | null; candidates?: number[]; ai
     },
     crm_conversations: {
       count: jest.fn(async ({ where }: any) => loads[where.assigned_user_id] ?? 0),
+    },
+    store_users: {
+      findMany: jest.fn(async ({ where }: any) =>
+        (where.user_id.in as number[])
+          .filter((id) => !(over.noInbox ?? []).includes(id))
+          .map((user_id) => ({ user_id })),
+      ),
     },
     users: { findFirst: jest.fn(async () => ({ first_name: 'Ana', last_name: 'Ruiz' })) },
     crm_messages: {
@@ -168,6 +177,30 @@ describe('QUI-1215 · WhatsApp agent actions', () => {
       expect(broken.agentState.handOff.mock.invocationCallOrder[0]).toBeLessThan(
         broken.conversations.assignAsSystem.mock.invocationCallOrder[0],
       );
+    });
+
+    it('a role with a member without inbox access hands the chat to the member who can open it (review r2 H1)', async () => {
+      // 9 has no inbox access and no open chats; 8 has access and 1 open chat.
+      const { actions, conversations, agentState, db, ctx } = setup({ candidates: [9, 8], noInbox: [9] });
+      await actions.handlers['vendix.whatsapp.handoff']!(ctx({ to: { kind: 'role', role_key: 'ventas' }, summary: 'Pide asesor' }));
+      expect(db.store_users.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ store_id: STORE, user_id: { in: [9, 8] } }),
+        }),
+      );
+      expect(conversations.assignAsSystem).toHaveBeenCalledWith(CONVERSATION, 8, 2);
+      expect(agentState.handOff).toHaveBeenCalledWith(STORE, CONVERSATION, { summary: 'Pide asesor', toUserId: 8 });
+      expect(conversations.addSystemNote).toHaveBeenCalledWith(CONVERSATION, 'La IA pasó el chat a Ana Ruiz. Resumen:\nPide asesor');
+
+      // Nobody in the role can open the inbox: the chat stays for the team, with the note.
+      const none = setup({ candidates: [9], noInbox: [9] });
+      await expect(
+        none.actions.handlers['vendix.whatsapp.handoff']!(none.ctx({ to: { kind: 'role', role_key: 'ventas' }, summary: 'Pide asesor' })),
+      ).resolves.toEqual({ record_id: CONVERSATION });
+      expect(none.conversations.assignAsSystem).not.toHaveBeenCalled();
+      expect(none.agentState.handOff).toHaveBeenCalledWith(STORE, CONVERSATION, { summary: 'Pide asesor', toUserId: null });
+      expect(none.conversations.addSystemNote).toHaveBeenCalledWith(CONVERSATION, 'La IA pasó el chat al equipo. Resumen:\nPide asesor');
+      expect(none.notifications.sendToUser).not.toHaveBeenCalled();
     });
 
     it('a repeated run of the same request does not assign nor note twice', async () => {
