@@ -28,8 +28,16 @@ import {
 } from '../crm-inbox.utils';
 import { MessageComposerComponent } from './message-composer.component';
 import { EmailMessageCardComponent } from './email-message-card.component';
+import { AgentStatusChipComponent } from './agent-status-chip.component';
+import { AgentPendingActionsComponent } from './agent-pending-actions.component';
 
-export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
+export type ThreadAction =
+  | 'assign'
+  | 'close'
+  | 'reopen'
+  | 'read'
+  | 'agent-pause'
+  | 'agent-resume';
 
 /** Right pane of the inbox: header, message history and reply box. */
 @Component({
@@ -42,6 +50,8 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
     IconComponent,
     MessageComposerComponent,
     EmailMessageCardComponent,
+    AgentStatusChipComponent,
+    AgentPendingActionsComponent,
   ],
   template: `
     @let c = conversation();
@@ -80,6 +90,14 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
             <app-badge [variant]="statusMeta().variant" size="xsm">
               {{ statusMeta().label }}
             </app-badge>
+            @if (showAgent()) {
+              <app-crm-agent-status-chip [state]="c.agent_state"></app-crm-agent-status-chip>
+              @if (repliesLabel(); as replies) {
+                <span class="text-xs text-[var(--color-text-secondary)]" data-testid="agent-replies">
+                  {{ replies }}
+                </span>
+              }
+            }
           </div>
           <div
             class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]"
@@ -125,7 +143,7 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
           @if (c.unread_count > 0) {
             <button
               type="button"
-              class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+              class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
               [disabled]="busy() !== null"
               (click)="action.emit('read')"
             >
@@ -133,10 +151,45 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
               <span class="hidden sm:inline">Marcar leído</span>
             </button>
           }
+          @if (showAgent() && canReply()) {
+            @if (c.agent_state?.status === 'active') {
+              <button
+                type="button"
+                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                data-testid="agent-pause"
+                aria-label="Pausar IA"
+                [disabled]="busy() !== null"
+                (click)="action.emit('agent-pause')"
+              >
+                <app-icon
+                  [name]="busy() === 'agent-pause' ? 'loader-2' : 'pause'"
+                  [spin]="busy() === 'agent-pause'"
+                  [size]="12"
+                ></app-icon>
+                <span class="hidden sm:inline">Pausar IA</span>
+              </button>
+            } @else {
+              <button
+                type="button"
+                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
+                data-testid="agent-resume"
+                aria-label="Retomar IA"
+                [disabled]="busy() !== null"
+                (click)="action.emit('agent-resume')"
+              >
+                <app-icon
+                  [name]="busy() === 'agent-resume' ? 'loader-2' : 'play'"
+                  [spin]="busy() === 'agent-resume'"
+                  [size]="12"
+                ></app-icon>
+                <span class="hidden sm:inline">Retomar IA</span>
+              </button>
+            }
+          }
           @if (canAssign()) {
             <button
               type="button"
-              class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+              class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
               [disabled]="busy() !== null"
               (click)="action.emit('assign')"
             >
@@ -148,7 +201,7 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
             @if (c.status === 'closed') {
               <button
                 type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
+                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
                 [disabled]="busy() !== null"
                 (click)="action.emit('reopen')"
               >
@@ -162,7 +215,7 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
             } @else {
               <button
                 type="button"
-                class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
                 [disabled]="busy() !== null"
                 (click)="action.emit('close')"
               >
@@ -177,6 +230,15 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
           }
         </div>
       </header>
+
+      @if (showAgent() && (c.pending_actions ?? 0) > 0) {
+        <app-crm-agent-pending-actions
+          [conversationId]="c.id"
+          [count]="c.pending_actions ?? 0"
+          [canManage]="canReply()"
+          (decided)="agentChanged.emit()"
+        ></app-crm-agent-pending-actions>
+      }
 
       <!-- Messages -->
       <div
@@ -339,6 +401,16 @@ export type ThreadAction = 'assign' | 'close' | 'reopen' | 'read';
                     <div
                       class="mt-1 flex items-center justify-end gap-1 text-xs text-[var(--color-text-secondary)]"
                     >
+                      @if (message.is_ai) {
+                        <span
+                          class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2 py-0.5 text-xs font-semibold text-text-secondary"
+                          data-testid="ai-badge"
+                          title="Lo envió la IA de un flujo"
+                        >
+                          <app-icon name="bot" [size]="12"></app-icon>
+                          IA
+                        </span>
+                      }
                       @if (message.direction === 'outbound' && message.sent_by) {
                         <span class="truncate">{{ author(message) }} ·</span>
                       }
@@ -390,6 +462,8 @@ export class ConversationThreadComponent {
   readonly loadOlder = output<void>();
   readonly action = output<ThreadAction>();
   readonly sent = output<CrmMessage>();
+  /** QUI-1215 · An AI action was decided: the page re-reads the chat. */
+  readonly agentChanged = output<void>();
   /** Opens the detail of a sent email (QUI-1198). */
   readonly openEmail = output<number>();
 
@@ -408,6 +482,16 @@ export class ConversationThreadComponent {
       CONVERSATION_STATUS_META[this.conversation().status] ??
       CONVERSATION_STATUS_META.open,
   );
+  /** QUI-1215 · Only WhatsApp chats an AI of a flow attends. */
+  protected readonly showAgent = computed(() => {
+    const c = this.conversation();
+    return c.channel === 'whatsapp' && !!c.agent_state;
+  });
+  protected readonly repliesLabel = computed(() => {
+    const state = this.conversation().agent_state;
+    if (!state || state.replies_cap === null || state.replies_cap === undefined) return '';
+    return `Respuestas de IA: ${state.replies_count} de ${state.replies_cap}`;
+  });
   protected readonly groups = computed(() => groupByDay(this.messages()));
   private readonly lastMessageId = computed(
     () => this.messages()[this.messages().length - 1]?.id ?? null,

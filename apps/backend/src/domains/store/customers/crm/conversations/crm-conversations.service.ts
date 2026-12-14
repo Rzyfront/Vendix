@@ -654,7 +654,8 @@ export class CrmConversationsService {
   /**
    * QUI-1215 · AI state of each listed WhatsApp chat (empty when not wired).
    * Email and SMS chats are absent (`agent_state: null`): the flows' AI never
-   * acts there (review r2 H2).
+   * acts there (review r2 H2). A WhatsApp chat no flow attended is absent too
+   * (`CrmAgentStateService.getMany`, review r2 H1).
    */
   private async agentStates(
     storeId: number,

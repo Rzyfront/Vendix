@@ -82,6 +82,8 @@ const STAGE_TYPE_DESCRIPTION: Record<WorkflowStageType, string> = {
   automatic:
     'Vendix ejecuta las acciones de la etapa sin que nadie tenga que intervenir y sigue por su resultado «Automática».',
   ai: 'Un paso de IA clasifica, extrae, resume, redacta o decide la rama, siempre con una salida estructurada y validada. Sin revisión sigue solo; con revisión, una persona aprueba o rechaza.',
+  ai_agent:
+    'Responde al cliente dentro de su chat de WhatsApp con las reglas, los recursos y las herramientas que tú defines. Sale por «Respondió» y, si quieres, por «Sin respuesta», «Pasó a una persona», «Terminó el turno», «Tope o sin tokens», «Ventana de 24 h cerrada» o «Error»; las salidas sin conectar siguen la principal.',
   parallel:
     'Abre varias ramas a la vez y las une cuando se cumple la regla elegida: todas, cualquiera o N de M.',
   subflow:

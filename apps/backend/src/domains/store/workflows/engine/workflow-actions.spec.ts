@@ -15,6 +15,7 @@ import { WorkflowPurchasingActions } from './actions/purchasing.actions';
 import { WorkflowOperationsActions } from './actions/operations.actions';
 import { WorkflowDocumentSignActions } from './actions/documents-sign.actions';
 import { WorkflowWhatsappAgentActions } from './actions/whatsapp-agent.actions';
+import { WorkflowWhatsappAgentReadActions } from './actions/whatsapp-agent-read.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
 import { WorkflowSalesActions } from './actions/sales.actions';
 import { WorkflowRecordsActions } from './actions/records.actions';
@@ -283,6 +284,8 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       new WorkflowCrmActions({} as any, {} as any, {} as any),
       new WorkflowWebhookSendActions({} as any),
       new WorkflowWhatsappAgentActions({} as any, {} as any, {} as any, {} as any, {} as any),
+      // QUI-1215 B: read tools of «Responder con IA».
+      new WorkflowWhatsappAgentReadActions({} as any, {} as any),
       new WorkflowExternalConnectorActions({} as any, {} as any, {} as any),
     );
     expect([...real.registered()].sort()).toEqual([...WORKFLOW_VENDIX_ACTIONS].sort());
@@ -420,9 +423,14 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       .map(([name]) => name)
       .sort();
     expect(replaySafe).toEqual([
+      // QUI-1215 B: the read tools of «Responder con IA» change nothing.
+      'vendix.catalog.search_products',
       'vendix.customer.add_tag',
       'vendix.customer.assign_owner',
+      'vendix.customer.balance',
+      'vendix.customer.bookings_status',
       'vendix.customer.find',
+      'vendix.customer.orders_status',
       'vendix.customer.update',
       'vendix.employee.update',
       'vendix.inventory.get_stock',

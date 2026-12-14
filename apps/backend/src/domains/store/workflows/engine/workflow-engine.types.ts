@@ -150,6 +150,14 @@ export class WorkflowIdempotencyConflict extends Error {
 /** Permanent failure: the outbox must not retry it (it ends `dead`). */
 export class WorkflowNonRetryableError extends Error {}
 
+/**
+ * Review r4 H10 (QUI-1215): another worker holds what this row needs (a
+ * WhatsApp chat in the middle of an AI turn). Not a failure: the outbox
+ * retries it shortly without spending one of its attempts, a bounded number
+ * of times (`OUTBOX_BUSY_MAX_RETRIES`).
+ */
+export class WorkflowBusyError extends Error {}
+
 export interface StartWorkflowInput {
   definitionId?: number;
   definitionKey?: string;

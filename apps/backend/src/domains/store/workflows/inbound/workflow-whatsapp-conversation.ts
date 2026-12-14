@@ -5,13 +5,17 @@
  * from the request, never from what the customer or the AI writes.
  */
 
+import { Prisma } from '@prisma/client';
+import { openPendingCallsSql } from '../../customers/crm/agent/crm-agent-state.service';
+
 interface StartedEventsClient {
   workflow_instance_events: {
     findFirst(args: unknown): Promise<{ payload: unknown } | null>;
   };
-  workflow_instances: {
-    findMany(args: unknown): Promise<Array<{ id: number }>>;
-  };
+}
+
+interface PendingCallsClient {
+  $queryRaw<T>(query: Prisma.Sql): Promise<T>;
 }
 
 const positive = (v: unknown): number | null => {
@@ -34,26 +38,20 @@ export async function conversationOfInstance(
   return positive((payload as Record<string, unknown>).conversation_id);
 }
 
-/** Active requests of the store that a message of this chat started. */
-export async function activeInstancesOfConversation(
-  db: StartedEventsClient,
+/**
+ * Requests of the store started by a message of this chat that hold a call
+ * still waiting for approval (P1 A), oldest first. Same query as the inbox
+ * count (`openPendingCallsSql`): it starts from the open calls, so a chat
+ * with many messages (one request each) never hides its newest approvals
+ * (review r1 H5).
+ */
+export async function pendingInstancesOfConversation(
+  db: PendingCallsClient,
   storeId: number,
   conversationId: number,
 ): Promise<number[]> {
-  const rows = await db.workflow_instances.findMany({
-    where: {
-      store_id: storeId,
-      status: 'active',
-      events: {
-        some: {
-          type: 'started',
-          payload: { path: ['conversation_id'], equals: conversationId },
-        },
-      },
-    },
-    select: { id: true },
-    orderBy: { id: 'asc' },
-    take: 50,
-  });
-  return rows.map((r) => r.id);
+  const rows = await db.$queryRaw<Array<{ instance_id: number }>>(
+    openPendingCallsSql(storeId, [conversationId]),
+  );
+  return [...new Set(rows.map((r) => Number(r.instance_id)))].sort((a, b) => a - b);
 }

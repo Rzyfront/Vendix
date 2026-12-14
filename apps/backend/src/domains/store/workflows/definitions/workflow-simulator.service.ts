@@ -10,6 +10,7 @@ import {
   isAutoAiStage,
   isHumanStage,
   normalizeDefinition,
+  resolveAgentTransition,
   resolveTransition,
   stageFormKeys,
   stageOutcomes,
@@ -124,6 +125,28 @@ export function describeAssignee(a: WorkflowAssigneeDef | undefined): {
 /** The simulator never calls the AI: the test data stands in for its answer. */
 export const AI_SIMULATOR_NOTE =
   'El simulador no llama a la IA: usa los datos de prueba';
+
+/**
+ * QUI-1215: the simulator never runs the «Responder con IA» turn; the person
+ * picks how it ends. The stage's own test shows what the AI would receive.
+ */
+export const AGENT_SIMULATOR_NOTE =
+  'El simulador no llama a la IA ni envía mensajes: elige cómo termina el turno. Para ver qué recibiría la IA, usa «Probar con un mensaje de ejemplo» en el paso.';
+
+/**
+ * Same resolution as the engine: an `ai_agent` outcome without a branch of
+ * its own follows the main path (`replied`), like `workflow-tick.service.ts`.
+ */
+function transitionOf(
+  stage: WorkflowStageDef,
+  outcome: string,
+  data: Record<string, unknown>,
+  def: WorkflowDefinitionV1,
+) {
+  return stage.type === 'ai_agent'
+    ? resolveAgentTransition(stage, outcome, data, def.fields)
+    : resolveTransition(stage, outcome, data, def.fields);
+}
 
 function emptyResult(): SimulationResult {
   return {
@@ -263,7 +286,7 @@ function runSimulation(
     }
     const transition = guard?.redirect_to
       ? { to: guard.redirect_to, on: outcome }
-      : resolveTransition(current, outcome, data, def.fields);
+      : transitionOf(current, outcome, data, def);
     if (!transition) res.no_transition = true;
     else {
       res.transition = {
@@ -339,7 +362,7 @@ function runSimulation(
     }
     const t = guard?.redirect_to
       ? { to: guard.redirect_to }
-      : resolveTransition(current, outcome, data, def.fields);
+      : transitionOf(current, outcome, data, def);
     if (!t) {
       res.no_transition = true;
       break;
@@ -434,6 +457,9 @@ function collectEntry(
   res.notifications.push(...notifyList(notifies));
   if (stage.type === 'ai' && !res.notes.includes(AI_SIMULATOR_NOTE)) {
     res.notes.push(AI_SIMULATOR_NOTE);
+  }
+  if (stage.type === 'ai_agent' && !res.notes.includes(AGENT_SIMULATOR_NOTE)) {
+    res.notes.push(AGENT_SIMULATOR_NOTE);
   }
   if (isHumanStage(stage)) {
     res.tasks.push({

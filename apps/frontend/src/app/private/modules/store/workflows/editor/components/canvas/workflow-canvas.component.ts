@@ -436,7 +436,7 @@ export class WorkflowCanvasComponent {
         const entry = STAGE_PALETTE.find((e) => e.id === item.ref);
         if (!entry) return false;
         // QUI-1094: AI nodes go through the plan gate (paywall).
-        if (entry.aiTask && !this.aiPlan.allowAiNode()) return false;
+        if ((entry.aiTask || entry.type === 'ai_agent') && !this.aiPlan.allowAiNode()) return false;
         return !!this.store.addStage(entry.type, entry.aiTask, { afterKey });
       }
       case 'switch':

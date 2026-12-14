@@ -49,6 +49,18 @@ export const SWITCH_STAGE_NAME = 'Switch';
 export const SWITCH_STAGE_DESCRIPTION =
   'En la pestaña Transiciones, cada salida lleva su condición y su destino; la última, sin condición, es el «si no».';
 
+/** QUI-1215: «Agente de WhatsApp» (Responder con IA + the two chat tools). */
+export const WHATSAPP_AGENT_CATEGORY = 'whatsapp_agent';
+
+/**
+ * Capabilities listed under «Agente de WhatsApp» instead of «Comunicación»
+ * (an item lives in one category: its drag id is unique).
+ */
+const WHATSAPP_AGENT_CAPABILITIES: ReadonlySet<string> = new Set([
+  'vendix.whatsapp.handoff',
+  'vendix.whatsapp.end_turn',
+]);
+
 const CATEGORY_ICON: Record<string, string> = {
   triggers: 'zap',
   steps: 'list-checks',
@@ -65,6 +77,7 @@ const CATEGORY_ICON: Record<string, string> = {
   people: 'briefcase',
   documents: 'file-stack',
   ai: 'sparkles',
+  whatsapp_agent: 'message-circle',
   logic: 'git-branch',
   integrations: 'plug',
 };
@@ -75,6 +88,7 @@ const STAGE_CATEGORY: Record<WorkflowStageType, string> = {
   review: 'steps',
   automatic: 'steps',
   ai: 'ai',
+  ai_agent: WHATSAPP_AGENT_CATEGORY,
   parallel: 'logic',
   subflow: 'logic',
   wait: 'logic',
@@ -102,12 +116,26 @@ const BUILTIN_CATEGORIES: LibraryCategory[] = [
     note: 'Los disparadores (manual, formulario público, evento, horario, webhook, correo) se configuran en el panel «Disparadores», debajo del lienzo.',
   },
   { key: 'steps', label: 'Pasos', icon: CATEGORY_ICON['steps'], order: 1 },
-  ...WORKFLOW_CAPABILITY_CATEGORIES.filter((c) => c.key !== 'triggers').map((c, index) => ({
-    key: c.key as string,
-    label: c.label as string,
-    icon: CATEGORY_ICON[c.key] ?? 'puzzle',
-    order: 2 + index,
-  })),
+  ...WORKFLOW_CAPABILITY_CATEGORIES.filter((c) => c.key !== 'triggers').flatMap((c, index): LibraryCategory[] => {
+    const category: LibraryCategory = {
+      key: c.key as string,
+      label: c.label as string,
+      icon: CATEGORY_ICON[c.key] ?? 'puzzle',
+      order: 2 + index,
+    };
+    // «Agente de WhatsApp» goes right after «Comunicación» (orders are 2..n; extensions start at 100).
+    return c.key === 'communication'
+      ? [
+          category,
+          {
+            key: WHATSAPP_AGENT_CATEGORY,
+            label: 'Agente de WhatsApp',
+            icon: CATEGORY_ICON[WHATSAPP_AGENT_CATEGORY],
+            order: category.order + 0.5,
+          },
+        ]
+      : [category];
+  }),
 ];
 
 const EXTENSION_ORDER_BASE = 100;
@@ -123,7 +151,7 @@ function stageItems(): LibraryItem[] {
     icon: entry.icon,
     permission: null,
     planFeature: null,
-    aiNode: !!entry.aiTask,
+    aiNode: !!entry.aiTask || entry.type === 'ai_agent',
   }));
   items.push({
     id: LOGIC_SWITCH_ID,
@@ -147,11 +175,12 @@ function stageItems(): LibraryItem[] {
 }
 
 function capabilityItems(): LibraryItem[] {
-  return WORKFLOW_CAPABILITIES.map((c) => ({
+  // `node === false` capabilities (read tools) are AI tools only: never a canvas node.
+  return WORKFLOW_CAPABILITIES.filter((c) => c.node).map((c) => ({
     id: `cap:${c.key}`,
     source: 'capability' as const,
     ref: c.key,
-    category: c.category,
+    category: WHATSAPP_AGENT_CAPABILITIES.has(c.key) ? WHATSAPP_AGENT_CATEGORY : c.category,
     label: c.label,
     description: c.description,
     icon: c.icon,

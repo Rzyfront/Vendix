@@ -85,6 +85,7 @@ export const EVENT_LABEL: Record<string, string> = {
   error_routed: 'Enviada a la ruta de error',
   migrated: 'Solicitud migrada',
   ai_step_completed: 'Paso de IA completado',
+  ai_agent_resolved: 'La IA atendió el turno de WhatsApp',
   ai_step_failed: 'Paso de IA fallido',
   ai_step_paused: 'Paso de IA en pausa',
   ai_tool_call_pending: 'La IA pide permiso',
@@ -171,6 +172,9 @@ export function eventDescription(
       const confidence = confidencePercent(p['confidence']);
       return `${label}${task ? ': ' + task : ''}${confidence ? ` (confianza ${confidence})` : ''}`;
     }
+    // QUI-1215 B: how a «Responder con IA» turn ended.
+    case 'ai_agent_resolved':
+      return `${label}: ${outcomeLabel(text(p['outcome'])).toLowerCase()}`;
     case 'ai_step_failed':
     case 'ai_step_paused':
       return p['reason'] ? `${label}: ${text(p['reason'])}` : label;
@@ -229,6 +233,14 @@ export const OUTCOME_LABEL: Record<string, string> = {
   elapsed: 'Espera cumplida',
   continue: 'Otra vuelta',
   done: 'Terminado',
+  // QUI-1215 B: salidas de «Responder con IA».
+  replied: 'Respondió',
+  no_reply: 'Sin respuesta',
+  handoff: 'Pasó a una persona',
+  ended: 'Terminó el turno',
+  limit: 'Tope o sin tokens',
+  window_closed: 'Ventana de 24 h cerrada',
+  error: 'Error',
 };
 
 export function outcomeLabel(outcome: string): string {

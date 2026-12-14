@@ -6,12 +6,13 @@ import { provideMockStore } from '@ngrx/store/testing';
 import { WorkflowAiDef } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import { AuthFacade } from '../../../../../../../../core/store/auth/auth.facade';
 import { StageAiToolsComponent } from './stage-ai-tools.component';
+import { AiToolsHolder } from './stage-ai-tools.utils';
 
 const BASE: WorkflowAiDef = { task: 'draft', instructions: 'Responde', inputs: ['asunto'], outputs: ['respuesta'] };
 
 describe('StageAiToolsComponent (QUI-1225)', () => {
   let fixture: ComponentFixture<StageAiToolsComponent>;
-  let emitted: WorkflowAiDef[];
+  let emitted: AiToolsHolder[];
 
   async function render(ai: WorkflowAiDef) {
     await TestBed.configureTestingModule({
@@ -72,5 +73,28 @@ describe('StageAiToolsComponent (QUI-1225)', () => {
 
     cmp.remove('vendix.expense.create');
     expect(emitted.at(-1)).toEqual(BASE);
+  });
+
+  it('H10 · in «Responder con IA» a read saved in «Pide permiso» asks to pick another mode', async () => {
+    await render({ ...BASE, tools: [{ capability: 'vendix.catalog.search_products', mode: 'ask' }] });
+    expect(el().querySelector('[data-testid="ai-tool-mode-invalid"]')).toBeNull();
+    fixture.componentRef.setInput('conversation', true);
+    await fixture.whenStable();
+    expect(el().querySelector('[data-testid="ai-tool-mode-invalid"]')?.textContent).toContain(
+      'Las consultas no piden permiso',
+    );
+    fixture.componentInstance.setMode('vendix.catalog.search_products', 'ask');
+    expect(emitted.length).toBe(0);
+    fixture.componentInstance.setMode('vendix.catalog.search_products', 'auto');
+    expect(emitted.at(-1)?.tools).toEqual([{ capability: 'vendix.catalog.search_products', mode: 'auto' }]);
+  });
+
+  it('H2 · only «Responder con IA» offers the reads «del cliente del chat»', async () => {
+    await render(BASE);
+    const offered = () => fixture.componentInstance.addOptions().map((o) => o.value);
+    expect(offered()).not.toContain('vendix.customer.balance');
+    expect(offered()).toContain('vendix.order.create');
+    fixture.componentRef.setInput('conversation', true);
+    expect(offered()).toContain('vendix.customer.balance');
   });
 });

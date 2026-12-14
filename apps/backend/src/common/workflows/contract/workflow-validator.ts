@@ -44,6 +44,7 @@ import {
   WORKFLOW_AI_MEDIA_INPUT_TYPES,
   WORKFLOW_AI_MEDIA_TASKS,
   WORKFLOW_AI_TOOL_MODES,
+  WORKFLOW_AGENT_LIMITS,
   workflowCapability,
   WorkflowAiTask,
   SYSTEM_STAGE_TYPES,
@@ -703,6 +704,7 @@ function run(input: unknown, ctx: WorkflowValidationContext, c: Collector) {
   const stages = checkStages(input["stages"], fields, ctx, c);
   checkGraph(stages, c);
   checkPublicFormTrigger(input, c);
+  checkAgentTrigger(input, c);
   checkEventTriggers(input, fields, c);
   checkScheduleTriggers(input, c);
   checkExternalTriggers(input, fields, ctx, c);
@@ -1278,6 +1280,31 @@ function checkGoverns(input: Json, fields: FieldMap, c: Collector) {
   }
 }
 
+/**
+ * QUI-1215 (review r2 H10): «Responder con IA» answers the chat that started
+ * the request, so the flow needs the «Mensaje de WhatsApp recibido» trigger;
+ * without it every turn would end in `error` (no conversation).
+ */
+function checkAgentTrigger(input: Json, c: Collector) {
+  const stages = input["stages"];
+  if (!Array.isArray(stages)) return;
+  const triggers = Array.isArray(input["triggers"]) ? input["triggers"] : [];
+  const listens = triggers.some(
+    (t) => isObj(t) && t["kind"] === "event" && t["event"] === "whatsapp.message_received",
+  );
+  if (listens) return;
+  stages.forEach((s, index) => {
+    if (!isObj(s) || s["type"] !== "ai_agent") return;
+    const name = isNonEmptyStr(s["name"]) ? s["name"] : "Responder con IA";
+    c.err(
+      "AI_STEP_INVALID",
+      `stages[${index}]`,
+      `La etapa «${name}» solo contesta chats de WhatsApp: agrega el disparador «Mensaje de WhatsApp recibido» en Disparadores.`,
+      isStr(s["key"]) ? s["key"] : undefined,
+    );
+  });
+}
+
 /** `public_form`: the start stage must be a `form` stage filled by the initiator. */
 function checkPublicFormTrigger(input: Json, c: Collector) {
   const triggers = input["triggers"];
@@ -1629,6 +1656,7 @@ function checkStages(
         "wait",
         "loop",
         "ai",
+        "agent",
       ],
       p,
     );
@@ -1827,7 +1855,7 @@ function checkStages(
       }
     }
 
-    if (t === "ai" && s["requirements"] !== undefined)
+    if ((t === "ai" || t === "ai_agent") && s["requirements"] !== undefined)
       c.err(
         "SHAPE_INVALID",
         `${p}.requirements`,
@@ -1898,6 +1926,9 @@ function checkStages(
           ? ["completed"]
           : t === "ai"
             ? [aiReview ? "approve" : "auto"]
+            : t === "ai_agent"
+              ? // QUI-1215: the main path; other outcomes without a branch follow it.
+                ["replied"]
             : (SYSTEM_STAGE_TYPES as readonly string[]).includes(t) || t === "parallel"
               ? [...STAGE_OUTCOMES[t]]
               : [];
@@ -2493,6 +2524,15 @@ function checkVendixAction(
 ) {
   const name = a["action"] as WorkflowVendixActionName;
   checkKeys(c, a, ["action", "map", "on_error", "output"], p, sk);
+  if (workflowCapability(name)?.node === false) {
+    c.err(
+      "ACTION_UNKNOWN",
+      `${p}.action`,
+      `${L}: "${workflowCapability(name)?.label}" solo se usa como herramienta de «Responder con IA», no como acción de una etapa.`,
+      sk,
+    );
+    return;
+  }
   if (a["on_error"] !== undefined) checkErrorPolicy(a["on_error"], `${p}.on_error`, L, sk, c);
   checkHttpOutput(a, name, `${p}.output`, L, sk, fields, c);
   const secretInputs = WORKFLOW_SECRET_INPUTS[name] ?? [];
@@ -2806,7 +2846,9 @@ function checkTransitions(
         ? `${L} es automática y necesita una transición por defecto para "auto".`
         : t === "ai" && !aiReview
           ? `${L} es un paso de IA sin revisión y necesita una transición para "auto".`
-          : `${L} necesita una transición para el resultado "${o}".`,
+          : t === "ai_agent"
+            ? `${L} responde con IA y necesita la salida principal "replied" (las demás salidas sin conectar la siguen).`
+            : `${L} necesita una transición para el resultado "${o}".`,
       sk,
     );
   }
@@ -2918,7 +2960,8 @@ function checkGraph(stages: StageInfo[], c: Collector) {
         (s) =>
           s.type !== "loop" &&
           ((SYSTEM_STAGE_TYPES as readonly string[]).includes(s.type) ||
-            (s.type === "ai" && !s.aiReview)),
+            (s.type === "ai" && !s.aiReview) ||
+            s.type === "ai_agent"),
       )
       .map((s) => [s.key, s]),
   );
@@ -2959,6 +3002,7 @@ const TYPE_CONFIG: Record<string, string> = {
   wait: "wait",
   loop: "loop",
   ai: "ai",
+  ai_agent: "agent",
 };
 
 function checkTypeConfig(
@@ -2985,7 +3029,57 @@ function checkTypeConfig(
   if (t === "subflow") checkSubflow(s["subflow"], `${p}.subflow`, L, sk, fields, ctx, c);
   if (t === "wait") checkWait(s["wait"], `${p}.wait`, L, sk, fields, c);
   if (t === "loop") checkLoop(s["loop"], `${p}.loop`, L, sk, fields, c);
-  if (t === "ai") checkAi(s["ai"], `${p}.ai`, L, sk, fields, c);
+  if (t === "ai") checkAi(s["ai"], `${p}.ai`, L, sk, fields, c, ctx);
+  if (t === "ai_agent") checkAgent(s["agent"], `${p}.agent`, L, sk, fields, ctx, c);
+}
+
+/**
+ * QUI-1215: «Responder con IA». Rules and a per-conversation reply cap are
+ * required (without a cap the node does not publish: a customer could make
+ * the store spend tokens without bound); everything else is optional.
+ */
+function checkAgent(
+  raw: unknown,
+  path: string,
+  L: string,
+  sk: string | undefined,
+  fields: FieldMap,
+  ctx: WorkflowValidationContext,
+  c: Collector,
+) {
+  const bad = (sub: string, message: string) =>
+    c.err("AI_STEP_INVALID", sub ? `${path}.${sub}` : path, `${L}: ${message}`, sk);
+  if (!isObj(raw)) {
+    bad("", "«Responder con IA» necesita sus reglas y el tope de respuestas por conversación.");
+    return;
+  }
+  checkKeys(
+    c,
+    raw,
+    ["rules", "resources", "tools", "max_tool_calls", "history_messages", "replies_cap"],
+    path,
+    sk,
+  );
+  const L2 = WORKFLOW_AGENT_LIMITS;
+  if (!isNonEmptyStr(raw["rules"]) || (raw["rules"] as string).length > L2.max_rules) {
+    bad("rules", `las reglas son obligatorias (hasta ${L2.max_rules} caracteres).`);
+  }
+  const res = raw["resources"];
+  if (res !== undefined && (!isStr(res) || res.length > L2.max_resources)) {
+    bad("resources", `los recursos deben ser texto de hasta ${L2.max_resources} caracteres.`);
+  }
+  const cap = raw["replies_cap"];
+  if (!isInt(cap) || cap < 1 || cap > L2.max_replies_cap) {
+    bad(
+      "replies_cap",
+      `el tope de respuestas por conversación es obligatorio: un entero entre 1 y ${L2.max_replies_cap}.`,
+    );
+  }
+  const hist = raw["history_messages"];
+  if (hist !== undefined && (!isInt(hist) || hist < 1 || hist > L2.max_history)) {
+    bad("history_messages", `los mensajes de historial deben ser un entero entre 1 y ${L2.max_history}.`);
+  }
+  checkAiTools(raw, path, L, sk, false, c, fields, ctx, true);
 }
 
 /** P6.1: shape and field rules of an `ai` stage. */
@@ -2996,6 +3090,7 @@ function checkAi(
   sk: string | undefined,
   fields: FieldMap,
   c: Collector,
+  ctx?: WorkflowValidationContext,
 ) {
   const bad = (sub: string, message: string) =>
     c.err("AI_STEP_INVALID", sub ? `${path}.${sub}` : path, `${L}: ${message}`, sk);
@@ -3119,7 +3214,7 @@ function checkAi(
   if (raw["on_error"] !== undefined) {
     checkErrorPolicy(raw["on_error"], `${path}.on_error`, L, sk, c);
   }
-  checkAiTools(raw, path, L, sk, media, c);
+  checkAiTools(raw, path, L, sk, media, c, fields, ctx);
 }
 
 /**
@@ -3135,6 +3230,9 @@ function checkAiTools(
   sk: string | undefined,
   media: boolean,
   c: Collector,
+  fields?: FieldMap,
+  ctx?: WorkflowValidationContext,
+  agent = false,
 ) {
   const bad = (sub: string, message: string) =>
     c.err("AI_STEP_INVALID", `${path}.${sub}`, `${L}: ${message}`, sk);
@@ -3162,20 +3260,74 @@ function checkAiTools(
       bad(p, "cada herramienta necesita la función del catálogo y su modo.");
       return;
     }
-    checkKeys(c, t, ["capability", "mode"], `${path}.${p}`, sk);
+    checkKeys(c, t, ["capability", "mode", "fixed"], `${path}.${p}`, sk);
     const key = t["capability"] as string;
     const cap = workflowCapability(key);
     if (!cap) {
       bad(`${p}.capability`, `la herramienta "${key}" no existe en el catálogo.`);
     } else if (!cap.ai.enabled) {
       bad(`${p}.capability`, `"${cap.label}" no se puede usar como herramienta de la IA.`);
+    } else if (cap.kind === "read" && cap.scope_input && !agent) {
+      // QUI-1215 r1 H2: the reads of the chat customer take the customer from
+      // the server, which only «Responder con IA» has; elsewhere the AI would
+      // choose whose orders, bookings or balance it reads.
+      bad(
+        `${p}.capability`,
+        `"${cap.label}" solo se puede usar en «Responder con IA», donde el cliente sale del chat.`,
+      );
+    } else if (t["fixed"] !== undefined) {
+      checkToolFixed(t["fixed"], cap, `${path}.${p}.fixed`, L, sk, c, fields, ctx);
     }
     if (seen.has(key)) bad(`${p}.capability`, `la herramienta "${key}" se repite.`);
     seen.add(key);
     if (!(WORKFLOW_AI_TOOL_MODES as readonly unknown[]).includes(t["mode"])) {
       bad(`${p}.mode`, `el modo debe ser ${WORKFLOW_AI_TOOL_MODES.join(", ")}.`);
+    } else if (agent && cap && cap.kind === "read" && t["mode"] === "ask") {
+      // QUI-1215 r1 H10: the WhatsApp turn ends before a person approves, so
+      // an approved read would reach nobody.
+      bad(`${p}.mode`, `"${cap.label}" solo consulta datos: en «Responder con IA» la usa sola o no la usa.`);
     }
   });
+}
+
+/**
+ * QUI-1215: inputs fixed by the designer for every call of a tool: declared
+ * inputs only (never the conversation customer input, which the server
+ * fills), scalars for scalar inputs and a valid assignee for an assignee one.
+ */
+function checkToolFixed(
+  raw: unknown,
+  cap: NonNullable<ReturnType<typeof workflowCapability>>,
+  path: string,
+  L: string,
+  sk: string | undefined,
+  c: Collector,
+  fields?: FieldMap,
+  ctx?: WorkflowValidationContext,
+) {
+  const bad = (sub: string, message: string) =>
+    c.err("AI_STEP_INVALID", sub ? `${path}.${sub}` : path, `${L}: ${message}`, sk);
+  if (!isObj(raw)) {
+    bad("", "los valores fijos de una herramienta deben ser un objeto.");
+    return;
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const input = cap.inputs[key];
+    if (!input || key === cap.scope_input) {
+      bad(key, `"${cap.label}" no admite un valor fijo para "${key}".`);
+      continue;
+    }
+    if (input.type === "assignee") {
+      if (fields && ctx) checkAssignee(value, `${path}.${key}`, L, sk, fields, ctx, c);
+      else if (!isObj(value)) bad(key, `"${key}" debe ser un responsable.`);
+      continue;
+    }
+    const scalar =
+      (isStr(value) && value.length <= 2000) ||
+      (typeof value === "number" && Number.isFinite(value)) ||
+      typeof value === "boolean";
+    if (!scalar) bad(key, `el valor fijo de "${key}" debe ser un texto, número o booleano.`);
+  }
 }
 
 function conditionUsesField(node: unknown, key: string): boolean {

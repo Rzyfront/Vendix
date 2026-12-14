@@ -1,8 +1,9 @@
-import { WorkflowAiDef } from '../../../../../../../../shared/workflows/contract/workflow-contract';
+import { WorkflowAiDef, workflowCapability } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import {
   AI_TOOL_MODE_OPTIONS,
   addableToolOptions,
   aiToolRows,
+  toolModeOptions,
   withMaxToolCalls,
   withTool,
   withToolMode,
@@ -44,7 +45,7 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
   it('bounds the call cap between 1 and 20 and clears it when empty', () => {
     expect(withMaxToolCalls(BASE, 0).max_tool_calls).toBe(1);
     expect(withMaxToolCalls(BASE, 50).max_tool_calls).toBe(20);
-    expect(withMaxToolCalls({ ...BASE, max_tool_calls: 4 }, undefined)).toEqual(BASE);
+    expect(withMaxToolCalls<WorkflowAiDef>({ ...BASE, max_tool_calls: 4 }, undefined)).toEqual(BASE);
   });
 
   it('lists the added tools with their category and why the publisher could not use them', () => {
@@ -68,6 +69,72 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
     expect(values).toContain('vendix.crm_task.create');
     expect(options.find((o) => o.value === 'vendix.crm_task.create')?.label).toBe('Clientes y CRM · Crear tarea CRM');
     expect(options.find((o) => o.value === 'vendix.crm_task.create')?.description).toContain('Requiere el permiso');
+  });
+
+  describe('H2 r1 · reads «del cliente del chat» only in «Responder con IA»', () => {
+    const CHAT_READS = ['vendix.customer.orders_status', 'vendix.customer.bookings_status', 'vendix.customer.balance'];
+    const conversation = { conversation: true };
+
+    it('the AI step does not offer them nor adds them', () => {
+      const values = addableToolOptions(BASE, all).map((o) => o.value);
+      for (const key of CHAT_READS) {
+        expect(values).not.toContain(key);
+        expect(withTool(BASE, key)).toBe(BASE);
+      }
+    });
+
+    it('the AI step keeps the customer-scoped writes (order, booking, customer)', () => {
+      const values = addableToolOptions(BASE, all).map((o) => o.value);
+      expect(values).toContain('vendix.order.create');
+      expect(withTool(BASE, 'vendix.order.create').tools).toEqual([{ capability: 'vendix.order.create', mode: 'ask' }]);
+    });
+
+    it('«Responder con IA» offers and adds them', () => {
+      const values = addableToolOptions(BASE, all, conversation).map((o) => o.value);
+      for (const key of CHAT_READS) {
+        expect(values).toContain(key);
+        expect(withTool(BASE, key, conversation).tools?.length).toBe(1);
+      }
+    });
+
+    it('a chat read saved in an AI step warns to remove it', () => {
+      const ai: WorkflowAiDef = { ...BASE, tools: [{ capability: 'vendix.customer.balance', mode: 'ask' }] };
+      expect(aiToolRows(ai, all)[0].blockedReason).toBe('Solo se puede usar en «Responder con IA»: quítala.');
+      expect(aiToolRows(ai, all, conversation)[0].blockedReason).toBeNull();
+    });
+  });
+
+  describe('H10 r1 · read tools in «Responder con IA» never ask permission', () => {
+    const conversation = { conversation: true };
+    const read = workflowCapability('vendix.catalog.search_products')!;
+    const write = workflowCapability('vendix.expense.create')!;
+
+    it('offers only «La usa sola» and «No la usa» for a read there', () => {
+      expect(toolModeOptions(read, conversation).map((o) => o.label)).toEqual(['La usa sola', 'No la usa']);
+      expect(toolModeOptions(write, conversation).map((o) => o.label)).toEqual(['Pide permiso', 'La usa sola', 'No la usa']);
+    });
+
+    it('the AI step keeps the three modes for reads (it waits for the approval)', () => {
+      expect(toolModeOptions(read).map((o) => o.label)).toEqual(['Pide permiso', 'La usa sola', 'No la usa']);
+      expect(withTool(BASE, 'vendix.catalog.search_products').tools).toEqual([
+        { capability: 'vendix.catalog.search_products', mode: 'ask' },
+      ]);
+      const ai = withTool(BASE, 'vendix.catalog.search_products');
+      expect(withToolMode(withToolMode(ai, 'vendix.catalog.search_products', 'auto'), 'vendix.catalog.search_products', 'ask').tools?.[0].mode).toBe('ask');
+    });
+
+    it('adds a read in «La usa sola» and refuses «Pide permiso» there', () => {
+      const ai = withTool(BASE, 'vendix.catalog.search_products', conversation);
+      expect(ai.tools).toEqual([{ capability: 'vendix.catalog.search_products', mode: 'auto' }]);
+      expect(withToolMode(ai, 'vendix.catalog.search_products', 'ask', conversation)).toBe(ai);
+      expect(withToolMode(ai, 'vendix.catalog.search_products', 'off', conversation).tools?.[0].mode).toBe('off');
+    });
+
+    it('a read saved in «Pide permiso» shows no mode there (the person picks one)', () => {
+      const ai: WorkflowAiDef = { ...BASE, tools: [{ capability: 'vendix.catalog.search_products', mode: 'ask' }] };
+      expect(aiToolRows(ai, all, conversation)[0].mode).toBeNull();
+      expect(aiToolRows(ai, all)[0].mode).toBe('ask');
+    });
   });
 
   it('switching to an audio task drops the tools', () => {

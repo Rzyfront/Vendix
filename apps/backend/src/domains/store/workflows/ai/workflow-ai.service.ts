@@ -93,6 +93,11 @@ export interface WorkflowAiRunInput {
   tools?: AIToolDefinition[];
   /** QUI-1225: `none` forces the final answer once the tool cap is reached. */
   toolChoice?: 'auto' | 'none';
+  /**
+   * QUI-1215 B: an empty answer is a valid decision (the WhatsApp agent
+   * chose to stay quiet), not a provider failure to retry (review r1 H3).
+   */
+  allowEmpty?: boolean;
 }
 
 export type WorkflowAiRunResult =
@@ -228,7 +233,8 @@ export class WorkflowAiService {
     const tokens = tokensOf(response);
     // QUI-1225: a tool request may come without text.
     const toolCalls = input.tools?.length ? (response.tool_calls ?? []) : [];
-    if (!response.success || (!response.content && toolCalls.length === 0)) {
+    const empty = !response.content && toolCalls.length === 0;
+    if (!response.success || (empty && !input.allowEmpty)) {
       await this.recordUsage({
         ...usageRef(input),
         status: 'failed',

@@ -18,6 +18,7 @@ import { WorkflowEditorStore } from '../../../workflow-editor.store';
 import { FIELD_TYPE_TEXT, toWholeNumber } from '../../../workflow-editor.utils';
 import { StageAiTestComponent } from './stage-ai-test.component';
 import { StageAiToolsComponent } from './stage-ai-tools.component';
+import { AiToolsHolder } from './stage-ai-tools.utils';
 import {
   AI_ERROR_THEN_OPTIONS,
   AI_TASK_OPTIONS,
@@ -128,7 +129,7 @@ const EMPTY_AI: WorkflowAiDef = { task: 'classify', instructions: '', inputs: []
       </div>
 
       @if (!media()) {
-        <app-stage-ai-tools [ai]="ai()" (aiChange)="setAi($event)" />
+        <app-stage-ai-tools [ai]="ai()" (aiChange)="setTools($event)" />
       }
 
       <fieldset class="flex flex-col gap-3 rounded-xl border border-border p-3">
@@ -283,9 +284,16 @@ export class StageAiConfigComponent {
     }));
   }
 
-  /** QUI-1225: the «Herramientas» block hands back the whole AI config. */
-  setAi(next: WorkflowAiDef): void {
-    this.update(() => next);
+  /** QUI-1225: the «Herramientas» block hands back `tools` and `max_tool_calls`. */
+  setTools(next: AiToolsHolder): void {
+    this.update((ai) => {
+      const { tools: _tools, max_tool_calls: _max, ...rest } = ai;
+      return {
+        ...rest,
+        ...(next.tools ? { tools: next.tools } : {}),
+        ...(next.max_tool_calls !== undefined ? { max_tool_calls: next.max_tool_calls } : {}),
+      };
+    });
   }
 
   private update(change: (ai: WorkflowAiDef) => WorkflowAiDef): void {

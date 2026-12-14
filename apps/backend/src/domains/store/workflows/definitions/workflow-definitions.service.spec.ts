@@ -1,6 +1,6 @@
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WORKFLOW_SCHEMA_V1 } from '@common/workflows/contract';
-import { WorkflowDefinitionsService, definitionHasAiNodes } from './workflow-definitions.service';
+import { WorkflowDefinitionsService, definitionHasAiNodes, listensWhatsapp } from './workflow-definitions.service';
 import {
   buildWorkflowKit,
   seedDefinition,
@@ -8,6 +8,7 @@ import {
   seedPeople,
   seedWorkGroup,
 } from '../../../../testing/workflows/workflow-test-kit';
+import { WORKFLOW_TEMPLATES } from '../templates/workflow-templates.catalog';
 
 async function fail(p: Promise<unknown>) {
   try {
@@ -548,6 +549,18 @@ describe('WorkflowDefinitionsService', () => {
       expect(definitionHasAiNodes((await gated.getDraft(d.id)).definition)).toBe(true);
     });
 
+    it('«Responder con IA» también es un nodo de IA del plan: sin el plan no se publica (review r2 H2)', async () => {
+      const wa = WORKFLOW_TEMPLATES.find((t) => t.definition.stages.some((st) => st.type === 'ai_agent'))!;
+      const definition = { ...wa.definition, stages: wa.definition.stages.map((st) => ({ ...st })) };
+      expect(definitionHasAiNodes(definition)).toBe(true);
+      expect(definitionHasAiNodes({ stages: [{ type: 'ai_agent' }] })).toBe(true);
+      planFeatures.assertIncludes.mockRejectedValue(denied());
+      const d = await gated.create({ name: 'WA', key: 'wa-agente', definition: definition as any });
+      expect(await codeOf(gated.publish(d.id))).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('ai_workflow_nodes', 1);
+      expect(kit.db.table('workflow_versions')).toHaveLength(0);
+    });
+
     it('plan con nodos de IA: publica normal', async () => {
       const d = await gated.create({ name: 'PQR', key: 'pqr', definition: aiFlow() as any });
       const r = await gated.publish(d.id);
@@ -597,30 +610,64 @@ describe('WorkflowDefinitionsService', () => {
       expect(audit).toHaveLength(1);
     });
 
-    it('ordenar solo algunos renumera todo: los listados primero y los que ya tenían lugar detrás, sin repetir (review r1 H5)', async () => {
+    it('ordenar solo algunos renumera todo sin repetir; los nuevos toman puestos detrás (review r1 H5)', async () => {
       const a = await svc.create({ name: 'A' });
       const b = await svc.create({ name: 'B' });
       const c = await svc.create({ name: 'C' });
       const d = await svc.create({ name: 'D' });
       await svc.setTriggerPriority([b.id, d.id]);
-      expect(await svc.setTriggerPriority([c.id, a.id])).toEqual([
-        { id: c.id, trigger_priority: 1 },
-        { id: a.id, trigger_priority: 2 },
+      expect(await svc.setTriggerPriority([d.id, c.id, b.id, a.id])).toEqual([
+        { id: d.id, trigger_priority: 1 },
+        { id: c.id, trigger_priority: 2 },
         { id: b.id, trigger_priority: 3 },
-        { id: d.id, trigger_priority: 4 },
+        { id: a.id, trigger_priority: 4 },
       ]);
       const listed = await svc.list({ sort: 'priority', limit: 10 });
       expect(listed.data.map((x: any) => [x.id, x.trigger_priority])).toEqual([
-        [c.id, 1],
-        [a.id, 2],
+        [d.id, 1],
+        [c.id, 2],
         [b.id, 3],
-        [d.id, 4],
+        [a.id, 4],
       ]);
       const priorities = kit.db
         .table('workflow_definitions')
         .map((r: any) => r.trigger_priority)
         .filter((v: unknown) => v != null);
       expect(new Set(priorities).size).toBe(priorities.length);
+    });
+
+    it('un flujo que no se envía (no editable) conserva su puesto; los enviados se ordenan entre los suyos (review r4 H3)', async () => {
+      const a = await svc.create({ name: 'A' });
+      const b = await svc.create({ name: 'B' });
+      const c = await svc.create({ name: 'C' });
+      const d = await svc.create({ name: 'D' });
+      await svc.setTriggerPriority([a.id, b.id, c.id]);
+      // A (1.º) no se envía: sigue primero aunque se ordenen B, C y el nuevo D.
+      expect(await svc.setTriggerPriority([c.id, d.id, b.id])).toEqual([
+        { id: a.id, trigger_priority: 1 },
+        { id: c.id, trigger_priority: 2 },
+        { id: d.id, trigger_priority: 3 },
+        { id: b.id, trigger_priority: 4 },
+      ]);
+      const audit = kit.db.table('workflow_audit_log').filter((r: any) => r.action === 'definition.priority_changed');
+      expect(audit[audit.length - 1].details).toMatchObject({ ids: [c.id, d.id, b.id], kept: [a.id] });
+    });
+
+    it('el listado marca los flujos cuya versión publicada escucha WhatsApp (review r1 H14)', async () => {
+      const wa = seedDefinition(
+        kit.db,
+        purchaseDefinition({
+          key: 'wa',
+          name: 'WA',
+          triggers: [{ kind: 'event', event: 'whatsapp.message_received' }] as any,
+        }),
+      ).definitionId;
+      const plain = seedDefinition(kit.db, purchaseDefinition({ key: 'otro', name: 'Otro' })).definitionId;
+      const draft = await svc.create({ name: 'Borrador' });
+      const rows = (await svc.list({ limit: 10 })).data as any[];
+      const flag = (id: number) => rows.find((r) => r.id === id)?.listens_whatsapp;
+      expect([flag(wa), flag(plain), flag(draft.id)]).toEqual([true, false, false]);
+      expect(listensWhatsapp(null)).toBe(false);
     });
 
     it('rechaza ids de otra tienda o inexistentes sin cambiar nada', async () => {

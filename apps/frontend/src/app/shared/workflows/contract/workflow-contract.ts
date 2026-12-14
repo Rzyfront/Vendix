@@ -190,6 +190,7 @@ export type WorkflowStageType =
   | "review"
   | "automatic"
   | "ai"
+  | "ai_agent"
   | "parallel"
   | "subflow"
   | "wait"
@@ -202,6 +203,7 @@ export const WORKFLOW_STAGE_TYPES: readonly WorkflowStageType[] = [
   "review",
   "automatic",
   "ai",
+  "ai_agent",
   "parallel",
   "subflow",
   "wait",
@@ -224,6 +226,16 @@ export const STAGE_OUTCOMES: Record<WorkflowStageType, readonly string[]> = {
   // P6.1: without `review` only `auto`; with `review` only approve / reject
   // (see `stageOutcomes` in workflow-runtime.ts for the per-stage list).
   ai: ["auto", "approve", "reject"],
+  // QUI-1215: «Responder con IA» in a WhatsApp chat (see WORKFLOW_AGENT_OUTCOMES).
+  ai_agent: [
+    "replied",
+    "no_reply",
+    "handoff",
+    "ended",
+    "limit",
+    "window_closed",
+    "error",
+  ],
   parallel: ["joined"],
   subflow: ["completed", "rejected"],
   wait: ["elapsed"],
@@ -471,6 +483,73 @@ export interface WorkflowAiToolDef {
   /** Key of a `WORKFLOW_ACTION_CATALOG` entry whose `ai` is enabled. */
   capability: string;
   mode: WorkflowAiToolMode;
+  /**
+   * QUI-1215: inputs the designer fixes for every call (the AI neither sees
+   * nor changes them), e.g. to whom «Pasar el chat a una persona» assigns.
+   * Scalars for scalar inputs; an assignee for an `assignee` input.
+   */
+  fixed?: Record<string, string | number | boolean | WorkflowAssigneeDef>;
+}
+
+/**
+ * QUI-1215 · How an `ai_agent` stage («Responder con IA») resolves; each is
+ * a branch the designer may connect. `replied` is the main path and is
+ * required; any other outcome without its own transition follows it.
+ * - replied: a reply went to the customer (or the AI asked permission and
+ *   told the customer a person confirms it).
+ * - no_reply: the AI had nothing to say, or a person paused or took the chat
+ *   while it was thinking (the answer is discarded).
+ * - handoff: the AI passed the chat to a person (tool «Pasar el chat a una
+ *   persona»).
+ * - ended: the AI ended its turn (tool «Terminar el turno de la IA»).
+ * - limit: the reply cap of the conversation was reached or the store has
+ *   no AI tokens left (plan or purchased).
+ * - window_closed: the 24-hour window is closed: free text is never sent;
+ *   connect a template node here.
+ * - error: the AI could not answer.
+ */
+export const WORKFLOW_AGENT_OUTCOMES = [
+  "replied",
+  "no_reply",
+  "handoff",
+  "ended",
+  "limit",
+  "window_closed",
+  "error",
+] as const;
+export type WorkflowAgentOutcome = (typeof WORKFLOW_AGENT_OUTCOMES)[number];
+
+/** QUI-1215: limits of the «Responder con IA» node. */
+export const WORKFLOW_AGENT_LIMITS = {
+  max_rules: 4000,
+  max_resources: 8000,
+  max_history: 50,
+  default_history: 20,
+  /** Same bound as the inbox counter (`CRM_AGENT_MAX_REPLIES_CAP`). */
+  max_replies_cap: 500,
+  default_replies_cap: 10,
+} as const;
+
+/**
+ * QUI-1215 · `ai_agent` stages only (required there): «Responder con IA»
+ * answers the customer inside the WhatsApp chat that started the request,
+ * with the owner's rules, resources and tools. Nothing is fixed: no goal or
+ * tone of its own (Rafael R2); the tokens are the store's (plan or
+ * purchased, P2 A) and `replies_cap` bounds each conversation (R6, P3 A).
+ */
+export interface WorkflowAgentDef {
+  /** What the AI must do and must not do, written by the owner (1..max_rules). */
+  rules: string;
+  /** Text the AI may consult: FAQ, policies, hours… (0..max_resources). */
+  resources?: string;
+  /** Catalog tools with their mode (P5 B): `ask` (default), `auto` or `off`. */
+  tools?: WorkflowAiToolDef[];
+  /** Most tool calls of one turn: 1..maxAiToolCalls (default defaultAiToolCalls). */
+  max_tool_calls?: number;
+  /** Last chat messages the AI reads: 1..max_history (default default_history). */
+  history_messages?: number;
+  /** Replies the AI may send in one conversation: 1..max_replies_cap. */
+  replies_cap: number;
 }
 
 /** P2.7: what happens when a `vendix.*` action fails. */
@@ -1004,6 +1083,11 @@ export interface WorkflowActionSpec {
   plan_feature?: string;
   /** As a tool of the AI step; absent = enabled with `description`. */
   ai?: WorkflowCapabilityAiSpec;
+  /**
+   * QUI-1215: false keeps it an AI tool only (out of the canvas library and
+   * never a node action), e.g. the read tools of «Responder con IA».
+   */
+  node?: boolean;
   /**
    * QUI-1225 (F3): the action's `output` may save what it produced into
    * declared fields, with the paths of this kind (WORKFLOW_ACTION_OUTPUT_PATHS).
@@ -2236,6 +2320,86 @@ export const WORKFLOW_ACTION_CATALOG = {
       minutes: { label: "Minutos de silencio", type: "int", min: 1, max: 10080 },
     },
   },
+  /**
+   * QUI-1215 (P6 A, R13) · read tools of «Responder con IA»: the store's
+   * real data. AI tools only (`node: false`); they never change anything.
+   * The customer ones narrow to the chat's customer, whose id the server
+   * puts in `customer_id` (never the customer's text).
+   */
+  "vendix.catalog.search_products": {
+    label: "Buscar productos, precios y disponibilidad",
+    module: "Ventas",
+    permission: "store:products:read",
+    idempotency: "replay_safe",
+    category: "sales",
+    description:
+      "Busca en los productos activos publicados en la tienda online y devuelve nombre, precio, disponibilidad y variantes. Lo que no está publicado en la tienda online no aparece.",
+    icon: "search",
+    kind: "read",
+    node: false,
+    ai: {
+      description:
+        "Busca productos o servicios publicados en la tienda online por lo que pide el cliente. Devuelve id, nombre, precio de catálogo, si hay disponibilidad y sus variantes. Usa solo estos datos para hablar de precios y stock.",
+    },
+    inputs: {
+      query: inText("Qué busca el cliente", true),
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 10 },
+    },
+  },
+  "vendix.customer.orders_status": {
+    label: "Consultar pedidos del cliente del chat",
+    module: "Ventas",
+    permission: "store:orders:read",
+    idempotency: "replay_safe",
+    category: "sales",
+    description: "Lista los pedidos recientes del cliente del chat con su estado, total y lo que falta por pagar.",
+    icon: "package-search",
+    kind: "read",
+    scope: "conversation_customer",
+    node: false,
+    ai: {
+      description:
+        "Consulta los pedidos recientes del cliente de esta conversación (número, fecha, estado, total y saldo pendiente). Opcionalmente filtra por número de pedido.",
+    },
+    inputs: {
+      customer_id: inId("Cliente"),
+      order_number: inText("Número de pedido"),
+    },
+  },
+  "vendix.customer.bookings_status": {
+    label: "Consultar reservas del cliente del chat",
+    module: "Reservas",
+    permission: "store:reservations:read",
+    idempotency: "replay_safe",
+    category: "bookings",
+    description: "Lista las reservas próximas y recientes del cliente del chat con su fecha, servicio y estado.",
+    icon: "calendar-search",
+    kind: "read",
+    scope: "conversation_customer",
+    node: false,
+    ai: {
+      description:
+        "Consulta las reservas próximas y recientes del cliente de esta conversación (fecha, hora, servicio y estado).",
+    },
+    inputs: { customer_id: inId("Cliente") },
+  },
+  "vendix.customer.balance": {
+    label: "Consultar saldo pendiente del cliente del chat",
+    module: "Cartera",
+    permission: "store:accounts_receivable:read",
+    idempotency: "replay_safe",
+    category: "receivables",
+    description: "Devuelve cuánto debe el cliente del chat y sus cuentas por cobrar abiertas.",
+    icon: "wallet",
+    kind: "read",
+    scope: "conversation_customer",
+    node: false,
+    ai: {
+      description:
+        "Consulta cuánto debe el cliente de esta conversación: total pendiente y cuentas por cobrar abiertas con su vencimiento.",
+    },
+    inputs: { customer_id: inId("Cliente") },
+  },
   /** P3.3: issues the electronic invoice of a sale to the DIAN (Vendix module). */
   "vendix.invoice.emit_order": {
     label: "Emitir factura electrónica DIAN de una venta",
@@ -2377,6 +2541,8 @@ export interface WorkflowCapability {
   plan_feature: string | null;
   inputs: Record<string, WorkflowActionInputSpec>;
   ai: { enabled: boolean; tool_name: string; description: string };
+  /** QUI-1215: usable as a canvas node (false = AI tool only). */
+  node: boolean;
 }
 
 /**
@@ -2423,6 +2589,7 @@ export function workflowCapability(key: string): WorkflowCapability | null {
       tool_name: capabilityToolName(name),
       description: spec.ai?.description ?? description,
     },
+    node: spec.node !== false,
   };
 }
 
@@ -2953,6 +3120,8 @@ export interface WorkflowStageDef {
   loop?: WorkflowLoopDef;
   /** P6.1: `ai` stages only (required there). */
   ai?: WorkflowAiDef;
+  /** QUI-1215: `ai_agent` stages only (required there). */
+  agent?: WorkflowAgentDef;
 }
 
 export type WorkflowTriggerDef =
@@ -3829,6 +3998,7 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
                 properties: {
                   capability: { type: "string", minLength: 1 },
                   mode: { enum: [...WORKFLOW_AI_TOOL_MODES] },
+                  fixed: { $ref: "#/$defs/toolFixed" },
                 },
               },
             },
@@ -3839,6 +4009,64 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             },
           },
         },
+        agent: {
+          description: "QUI-1215: ai_agent stages only («Responder con IA»).",
+          type: "object",
+          additionalProperties: false,
+          required: ["rules", "replies_cap"],
+          properties: {
+            rules: {
+              type: "string",
+              minLength: 1,
+              maxLength: WORKFLOW_AGENT_LIMITS.max_rules,
+            },
+            resources: {
+              type: "string",
+              maxLength: WORKFLOW_AGENT_LIMITS.max_resources,
+            },
+            tools: {
+              type: "array",
+              maxItems: WORKFLOW_LIMITS.maxAiTools,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["capability", "mode"],
+                properties: {
+                  capability: { type: "string", minLength: 1 },
+                  mode: { enum: [...WORKFLOW_AI_TOOL_MODES] },
+                  fixed: { $ref: "#/$defs/toolFixed" },
+                },
+              },
+            },
+            max_tool_calls: {
+              type: "integer",
+              minimum: 1,
+              maximum: WORKFLOW_LIMITS.maxAiToolCalls,
+            },
+            history_messages: {
+              type: "integer",
+              minimum: 1,
+              maximum: WORKFLOW_AGENT_LIMITS.max_history,
+            },
+            replies_cap: {
+              type: "integer",
+              minimum: 1,
+              maximum: WORKFLOW_AGENT_LIMITS.max_replies_cap,
+            },
+          },
+        },
+      },
+    },
+    toolFixed: {
+      description: "QUI-1215: inputs fixed by the designer for every call of a tool.",
+      type: "object",
+      additionalProperties: {
+        anyOf: [
+          { type: "string", maxLength: 2000 },
+          { type: "number" },
+          { type: "boolean" },
+          { $ref: "#/$defs/assignee" },
+        ],
       },
     },
   },

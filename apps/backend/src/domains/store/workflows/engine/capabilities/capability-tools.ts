@@ -8,6 +8,7 @@ import {
   workflowCapability,
 } from '@common/workflows/contract';
 import { AIToolDefinition } from '../../../../../ai-engine/interfaces/ai-provider.interface';
+import type { AiToolCallOutcome } from './workflow-capability-tools.service';
 
 /**
  * QUI-1225: a capability of the unique catalog offered to the AI step as a
@@ -17,6 +18,20 @@ export interface OfferedCapabilityTool {
   capability: WorkflowCapability;
   mode: Exclude<WorkflowAiToolMode, 'off'>;
   definition: AIToolDefinition;
+  /**
+   * QUI-1215: inputs the designer fixed (`WorkflowAiToolDef.fixed`); they
+   * win over whatever the AI sends and are never offered to it.
+   */
+  fixed?: Record<string, unknown>;
+}
+
+/** QUI-1215: how the tools are offered (the `ai_agent` stage of a chat). */
+export interface OfferToolsOptions {
+  /**
+   * The AI works on a conversation: the input that receives the chat's
+   * customer (`scope_input`) is filled by the server, so it is hidden.
+   */
+  conversation?: boolean;
 }
 
 /** Longest text the AI may put in one argument (inputs are short business values). */
@@ -56,11 +71,18 @@ function inputSchema(spec: WorkflowActionInputSpec): Record<string, unknown> | n
   }
 }
 
-/** Tool parameters from the capability inputs (the same the node maps). */
-export function capabilityToolParameters(cap: WorkflowCapability): Record<string, unknown> {
+/**
+ * Tool parameters from the capability inputs (the same the node maps),
+ * without the `hidden` ones (fixed by the designer or filled by the server).
+ */
+export function capabilityToolParameters(
+  cap: WorkflowCapability,
+  hidden: readonly string[] = [],
+): Record<string, unknown> {
   const properties: Record<string, unknown> = {};
   const required: string[] = [];
   for (const [key, spec] of Object.entries(cap.inputs)) {
+    if (hidden.includes(key)) continue;
     const schema = inputSchema(spec);
     if (!schema) continue;
     properties[key] = schema;
@@ -70,13 +92,16 @@ export function capabilityToolParameters(cap: WorkflowCapability): Record<string
 }
 
 /** Provider tool definition of a capability. */
-export function capabilityToolDefinition(cap: WorkflowCapability): AIToolDefinition {
+export function capabilityToolDefinition(
+  cap: WorkflowCapability,
+  hidden: readonly string[] = [],
+): AIToolDefinition {
   return {
     type: 'function',
     function: {
       name: cap.ai.tool_name,
       description: `${cap.label}. ${cap.ai.description}`.slice(0, 1000),
-      parameters: capabilityToolParameters(cap),
+      parameters: capabilityToolParameters(cap, hidden),
     },
   };
 }
@@ -90,6 +115,7 @@ export function capabilityToolDefinition(cap: WorkflowCapability): AIToolDefinit
 export function offeredCapabilityTools(
   ai: Pick<WorkflowAiDef, 'tools'>,
   publisherPermissions: readonly string[],
+  options: OfferToolsOptions = {},
 ): OfferedCapabilityTool[] {
   const offered: OfferedCapabilityTool[] = [];
   const seen = new Set<string>();
@@ -98,9 +124,32 @@ export function offeredCapabilityTools(
     const cap = workflowCapability(tool.capability);
     if (!cap || !cap.ai.enabled || !publisherPermissions.includes(cap.permission)) continue;
     seen.add(tool.capability);
-    offered.push({ capability: cap, mode: tool.mode, definition: capabilityToolDefinition(cap) });
+    const fixed = fixedInputs(cap, tool.fixed);
+    const hidden = [
+      ...Object.keys(fixed),
+      ...(options.conversation && cap.scope_input ? [cap.scope_input] : []),
+    ];
+    offered.push({
+      capability: cap,
+      mode: tool.mode,
+      definition: capabilityToolDefinition(cap, hidden),
+      ...(Object.keys(fixed).length > 0 ? { fixed } : {}),
+    });
   }
   return offered;
+}
+
+/** Declared inputs of `fixed` only (never the conversation customer input). */
+function fixedInputs(
+  cap: WorkflowCapability,
+  fixed: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(fixed ?? {})) {
+    if (!cap.inputs[key] || key === cap.scope_input || value === undefined || value === null) continue;
+    out[key] = value;
+  }
+  return out;
 }
 
 /** Most tool calls of one run of the step. */
@@ -112,7 +161,7 @@ export function maxToolCalls(ai: Pick<WorkflowAiDef, 'max_tool_calls'>): number 
 }
 
 export type ParsedToolArgs =
-  | { ok: true; map: Record<string, string | number | boolean> }
+  | { ok: true; map: Record<string, unknown> }
   | { ok: false; error: string };
 
 /**
@@ -130,7 +179,7 @@ export function capabilityArgsToMap(cap: WorkflowCapability, rawArgs: string): P
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     return { ok: false, error: 'Los argumentos de la herramienta deben ser un objeto.' };
   }
-  const map: Record<string, string | number | boolean> = {};
+  const map: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
     const spec = cap.inputs[key];
     if (!spec || spec.type === 'assignee') continue;
@@ -161,4 +210,40 @@ export function toolCallKey(
     .digest('hex')
     .slice(0, 24);
   return `ai_tool:${instance.id}:${instance.stage_entry_seq}:${digest}`;
+}
+
+/** Longest tool data handed to the model (JSON characters). */
+export const AI_TOOL_DATA_MAX_CHARS = 8000;
+
+/**
+ * QUI-1225 (F3): tool data (rows of a search, stock) as the model reads it:
+ * whole when it fits, otherwise cut at the limit and marked as cut, so a
+ * large search never floods the conversation.
+ */
+function boundedToolData(data: unknown): unknown {
+  const text = JSON.stringify(data) ?? 'null';
+  if (text.length <= AI_TOOL_DATA_MAX_CHARS) return data;
+  return { truncated: true, partial_json: text.slice(0, AI_TOOL_DATA_MAX_CHARS) };
+}
+
+/** What the AI reads as the result of one tool call (never secrets). */
+export function toolResultForAi(outcome: AiToolCallOutcome): string {
+  switch (outcome.status) {
+    case 'done':
+      // QUI-1215 / QUI-1225 (F3): a read tool hands over what it found, bounded.
+      return JSON.stringify({
+        status: 'done',
+        record_id: outcome.record_id,
+        ...(outcome.data !== undefined && { data: boundedToolData(outcome.data) }),
+      });
+    case 'pending_approval':
+      return JSON.stringify({
+        status: 'pending_approval',
+        message: 'Quedó pendiente de aprobación de una persona; todavía no está hecho.',
+      });
+    case 'rejected':
+      return JSON.stringify({ status: 'rejected', message: 'Una persona rechazó esta acción; no se hizo.' });
+    default:
+      return JSON.stringify({ status: 'error', message: outcome.error });
+  }
 }

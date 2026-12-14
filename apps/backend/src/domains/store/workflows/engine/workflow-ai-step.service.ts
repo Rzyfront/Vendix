@@ -12,7 +12,12 @@ import {
   WorkflowAiService,
   WorkflowAiTokens,
 } from '../ai/workflow-ai.service';
-import { maxToolCalls, offeredCapabilityTools } from './capabilities/capability-tools';
+import {
+  maxToolCalls,
+  offeredCapabilityTools,
+  toolResultForAi,
+  AI_TOOL_DATA_MAX_CHARS,
+} from './capabilities/capability-tools';
 import {
   AiToolCallOutcome,
   WorkflowCapabilityToolsService,
@@ -42,6 +47,7 @@ import {
   warnIfPlanFeatureGateMissing,
 } from '../../subscriptions/services/plan-feature-gate.service';
 import { WorkflowTickService } from './workflow-tick.service';
+import { WorkflowAgentStepService } from './workflow-agent-step.service';
 
 /** What the dispatcher hands over: the claimed `ai_step` outbox row. */
 export interface AiStepRow {
@@ -102,40 +108,8 @@ export const AI_TOOLS_RESUME_NOTE =
   'con el resultado que muestran: no las repitas; continúa desde ahí. ' +
   'Las búsquedas y consultas no se repiten aquí: si necesitas sus datos, vuelve a pedirlas.';
 
-/** Longest tool data handed to the model (JSON characters). */
-export const AI_TOOL_DATA_MAX_CHARS = 8000;
-
-/**
- * QUI-1225 (F3): tool data (rows of a search, stock) as the model reads it:
- * whole when it fits, otherwise cut at the limit and marked as cut, so a
- * large search never floods the conversation.
- */
-function boundedToolData(data: unknown): unknown {
-  const text = JSON.stringify(data) ?? 'null';
-  if (text.length <= AI_TOOL_DATA_MAX_CHARS) return data;
-  return { truncated: true, partial_json: text.slice(0, AI_TOOL_DATA_MAX_CHARS) };
-}
-
-/** What the AI reads as the result of one tool call (never secrets). */
-export function toolResultForAi(outcome: AiToolCallOutcome): string {
-  switch (outcome.status) {
-    case 'done':
-      return JSON.stringify({
-        status: 'done',
-        record_id: outcome.record_id,
-        ...(outcome.data !== undefined && { data: boundedToolData(outcome.data) }),
-      });
-    case 'pending_approval':
-      return JSON.stringify({
-        status: 'pending_approval',
-        message: 'Quedó pendiente de aprobación de una persona; todavía no está hecho.',
-      });
-    case 'rejected':
-      return JSON.stringify({ status: 'rejected', message: 'Una persona rechazó esta acción; no se hizo.' });
-    default:
-      return JSON.stringify({ status: 'error', message: outcome.error });
-  }
-}
+/** What the AI reads as the result of one tool call (moved to capability-tools, QUI-1215). */
+export { toolResultForAi, AI_TOOL_DATA_MAX_CHARS };
 
 export const AI_STEP_PAUSED_REASON =
   'El paso de IA está en pausa: tu plan no incluye los flujos automatizados impulsados con IA. Mejora tu plan para reanudarlo.';
@@ -166,12 +140,19 @@ export class WorkflowAiStepService {
     @Optional() private readonly media?: WorkflowAiMediaService,
     // QUI-1225: catalog tools of the AI step; absent = the step uses none.
     @Optional() private readonly tools?: WorkflowCapabilityToolsService,
+    // QUI-1215: «Responder con IA» (`ai_agent`) rides the same outbox row kind.
+    @Optional() private readonly agent?: WorkflowAgentStepService,
   ) {
     warnIfPlanFeatureGateMissing(planFeatures, WorkflowAiStepService.name);
   }
 
   /** A retryable provider failure throws so the outbox retries with backoff. */
   async execute(row: AiStepRow): Promise<void> {
+    if (row.payload.agent === true) {
+      if (this.agent) await this.agent.execute(row);
+      else this.logger.warn(`ai_step ${row.id} skipped: «Responder con IA» is not wired`);
+      return;
+    }
     const loaded = await this.load(row);
     if (!loaded) return;
     const { instance, definition, stage } = loaded;
@@ -319,6 +300,10 @@ export class WorkflowAiStepService {
 
   /** The outbox row ran out of attempts: degrade like any other failure. */
   async onDead(row: AiStepRow): Promise<void> {
+    if (row.payload.agent === true) {
+      await this.agent?.onDead(row);
+      return;
+    }
     const loaded = await this.load(row);
     if (loaded) await this.settle(loaded, { failure: aiStepFailure('provider_error') });
   }

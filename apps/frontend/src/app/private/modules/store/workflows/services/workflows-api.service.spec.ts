@@ -128,6 +128,18 @@ describe('WorkflowsApiService — contrato con el backend', () => {
     expect(result).toEqual({ status: 'skipped_quota', message: 'Sin cupo' });
   });
 
+  it('QUI-1215: probar «Responder con IA» usa el mismo ai-step-test con el mensaje de ejemplo', () => {
+    let result: unknown;
+    const body = { stage_key: 'responder', message: 'Hola', run_model: false };
+    api.testAgentStep(3, body).subscribe((r) => (result = r));
+    const req = http.expectOne((r) => r.url.endsWith('/definitions/3/ai-step-test'));
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual(body);
+    const data = { status: 'preview', kind: 'agent', instructions: 'x', tools: [], tools_without_permission: [] };
+    req.flush({ data });
+    expect(result).toEqual(data);
+  });
+
   it('permisos: GET /access devuelve el documento con sus opciones', () => {
     let view: unknown;
     api.getAccess(3).subscribe((r) => (view = r));

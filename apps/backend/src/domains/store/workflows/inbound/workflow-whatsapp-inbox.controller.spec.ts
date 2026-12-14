@@ -4,9 +4,13 @@ import { WorkflowWhatsappInboxController } from './workflow-whatsapp-inbox.contr
 const STORE = 1;
 
 function setup(conversation: Record<string, unknown> | null = { id: 5 }) {
+  // One row per open call; the request 41 holds two.
   const db = {
-    workflow_instances: { findMany: jest.fn(async () => [{ id: 40 }, { id: 41 }]) },
-    workflow_instance_events: { findFirst: jest.fn() },
+    $queryRaw: jest.fn(async () => [
+      { conversation_id: 5, instance_id: 41, call_key: 'a' },
+      { conversation_id: 5, instance_id: 40, call_key: 'b' },
+      { conversation_id: 5, instance_id: 41, call_key: 'c' },
+    ]),
   };
   const prisma = {
     crm_conversations: { findFirst: jest.fn(async () => conversation) },
@@ -44,20 +48,18 @@ function as(permissions: string[], user = 3, extra: Record<string, unknown> = {}
 describe('QUI-1215 · approvals of the AI from the WhatsApp inbox (P1 A)', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('lists the pending calls of every active request of the chat, oldest first', async () => {
+  it('lists the pending calls of every request of the chat holding one (active or recently completed), oldest first', async () => {
     const { controller, db, toolCalls } = setup();
     as(['store:crm_inbox:read', 'store:crm_inbox:assign']);
     const res: any = await controller.pending(5);
     expect(res.data.map((c: any) => c.instance_id)).toEqual([41, 40]);
-    expect(db.workflow_instances.findMany).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: expect.objectContaining({
-          store_id: STORE,
-          status: 'active',
-          events: { some: { type: 'started', payload: { path: ['conversation_id'], equals: 5 } } },
-        }),
-      }),
-    );
+    // Review r1 H5: the requests come from the open calls of the chat (any
+    // number of messages), scoped to the store and the chat; each one once.
+    const sql = (db.$queryRaw.mock.calls[0] as unknown as [{ sql: string; values: unknown[] }])[0];
+    expect(sql.sql).toContain("p.type = 'ai_tool_call_pending'");
+    expect(sql.values).toContain(STORE);
+    expect(sql.values).toContainEqual(['5']);
+    expect(toolCalls.listPending).toHaveBeenCalledTimes(2);
     expect(toolCalls.listPending).toHaveBeenCalledWith(40, {
       userId: 3,
       permissions: ['store:crm_inbox:read', 'store:crm_inbox:assign'],

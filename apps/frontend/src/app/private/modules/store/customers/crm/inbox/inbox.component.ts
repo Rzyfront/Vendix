@@ -24,6 +24,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
 import {
+  CrmAgentStateView,
   CrmConversation,
   CrmConversationStats,
   CrmConversationsQuery,
@@ -191,6 +192,7 @@ const REFRESH_DEBOUNCE_MS = 400;
               (loadOlder)="loadOlder()"
               (action)="onAction($event)"
               (sent)="onSent($event)"
+              (agentChanged)="onAgentChanged()"
               (openEmail)="openEmail($event)"
             ></app-crm-conversation-thread>
           } @else if (selectedId() !== null && detailError()) {
@@ -635,6 +637,20 @@ export class InboxComponent {
       case 'close':
         void this.runAction('close', () => firstValueFrom(this.inbox.close(id)), 'Conversación cerrada');
         return;
+      case 'agent-pause':
+        void this.runAgentAction(
+          'agent-pause',
+          () => firstValueFrom(this.inbox.pauseAgent(id)),
+          'IA en pausa en este chat',
+        );
+        return;
+      case 'agent-resume':
+        void this.runAgentAction(
+          'agent-resume',
+          () => firstValueFrom(this.inbox.resumeAgent(id)),
+          'IA retomada en este chat',
+        );
+        return;
       case 'reopen':
         void this.runAction('reopen', () => firstValueFrom(this.inbox.reopen(id)), 'Conversación reabierta');
         return;
@@ -673,6 +689,48 @@ export class InboxComponent {
     }
   }
 
+  /** QUI-1215 · Pause or resume the AI of the chat, then refresh its state. */
+  private async runAgentAction(
+    action: ThreadAction,
+    request: () => Promise<CrmAgentStateView>,
+    success: string,
+  ): Promise<void> {
+    this.busy.set(action);
+    try {
+      const state = await request();
+      this.patchAgentState(state);
+      this.toast.success(success);
+      this.scheduleRefresh();
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  private patchAgentState(state: CrmAgentStateView): void {
+    const id = state.conversation_id;
+    const current = this.selected();
+    if (current?.id === id) this.selected.set({ ...current, agent_state: state });
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === id ? { ...c, agent_state: state } : c)),
+    );
+  }
+
+  /** An AI action was approved or rejected: re-read the chat and the list. */
+  protected onAgentChanged(): void {
+    this.pendingThreadRefresh = true;
+    this.scheduleRefresh();
+  }
+
+  private patchPending(id: number, count: number): void {
+    const current = this.selected();
+    if (current?.id === id) this.selected.set({ ...current, pending_actions: count });
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === id ? { ...c, pending_actions: count } : c)),
+    );
+  }
+
   private async markRead(id: number, quiet: boolean): Promise<void> {
     if (!quiet) this.busy.set('read');
     try {
@@ -705,8 +763,14 @@ export class InboxComponent {
   private onStream(signal: CrmStreamSignal): void {
     if (signal.kind === 'resync') {
       this.pendingThreadRefresh = true;
-    } else if (signal.event.conversation_id === this.selectedId()) {
-      this.pendingThreadRefresh = true;
+    } else {
+      const event = signal.event;
+      if (typeof event.pending_actions === 'number') {
+        this.patchPending(event.conversation_id, event.pending_actions);
+      }
+      if (event.conversation_id === this.selectedId()) {
+        this.pendingThreadRefresh = true;
+      }
     }
     this.scheduleRefresh();
   }

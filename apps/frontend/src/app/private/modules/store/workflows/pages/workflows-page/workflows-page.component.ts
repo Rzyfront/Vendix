@@ -1,7 +1,7 @@
 import { Component, DestroyRef, OnInit, computed, inject, signal, viewChild, TemplateRef } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { forkJoin } from 'rxjs';
+import { Subscription, forkJoin } from 'rxjs';
 import {
   BadgeComponent,
   CardComponent,
@@ -25,10 +25,12 @@ import { ImportDefinitionModalComponent } from '../../components/import-definiti
 import { NewDefinitionModalComponent } from '../../components/new-definition-modal.component';
 import { PublishIssuesModalComponent } from '../../components/publish-issues-modal.component';
 import { StartInstanceModalComponent } from '../../components/start-instance-modal.component';
+import { WhatsappPriorityModalComponent, listAllDefinitions } from './whatsapp-priority-modal.component';
 import {
   WorkflowDefinitionRow,
   WorkflowInstanceRow,
 } from '../../interfaces/workflow.interfaces';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
@@ -86,6 +88,7 @@ const BADGE_LABEL: Record<string, string> = {
     NewDefinitionModalComponent,
     PublishIssuesModalComponent,
     StartInstanceModalComponent,
+    WhatsappPriorityModalComponent,
     WorkflowPublicLinkModalComponent,
     SelectorComponent,
     ToggleComponent,
@@ -280,6 +283,7 @@ const BADGE_LABEL: Record<string, string> = {
       [flowName]="issuesFlow()"
       [issues]="issues()"
     />
+    <app-whatsapp-priority-modal [(isOpen)]="priorityOpen" (saved)="loadDefinitionsSummary()" />
     <app-workflow-public-link-modal [(isOpen)]="linkOpen" [definition]="linkTarget()" />
     <app-start-instance-modal
       [(isOpen)]="startOpen"
@@ -296,6 +300,7 @@ export class WorkflowsPageComponent implements OnInit {
   private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
 
   readonly limit = 10;
   readonly tabs: StickyHeaderTab[] = [
@@ -303,10 +308,30 @@ export class WorkflowsPageComponent implements OnInit {
     { id: 'requests', label: 'Solicitudes', icon: 'list-checks' },
   ];
   /** P5.7: only this screen's actions; the submodules live in the sidebar. */
-  readonly headerActions = [
+  private readonly baseActions = [
     { id: 'import', label: 'Nuevo desde JSON', icon: 'upload', variant: 'outline' as const },
     { id: 'new', label: 'Nuevo flujo', icon: 'plus', variant: 'primary' as const },
   ];
+  /** H14 (review r1): ordering flows saves them, so it needs `store:workflows:design`. */
+  private readonly canDesign = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:workflows:design'),
+  );
+  /**
+   * QUI-1215: «Prioridad de WhatsApp» only makes sense with 2+ WhatsApp flows
+   * the person may design (r2 H12: `listens_whatsapp && can_design`, the same
+   * flows the modal lists), and for whoever may design them.
+   */
+  private readonly headerActionsView = computed(() =>
+    this.canDesign() && this.whatsappDesignableCount() >= 2
+      ? [
+          { id: 'priority', label: 'Prioridad de WhatsApp', icon: 'list-ordered', variant: 'outline' as const },
+          ...this.baseActions,
+        ]
+      : this.baseActions,
+  );
+  get headerActions() {
+    return this.headerActionsView();
+  }
 
   readonly activeTab = signal<WorkflowsTab>('flows');
   readonly searchTerm = signal('');
@@ -320,6 +345,8 @@ export class WorkflowsPageComponent implements OnInit {
   readonly stats = signal<WorkflowStats>({ published: 0, drafts: 0, active: 0, overdue: 0 });
   readonly statsLoading = signal(true);
 
+  readonly priorityOpen = signal(false);
+  private summarySub: Subscription | null = null;
   readonly importOpen = signal(false);
   readonly newOpen = signal(false);
   readonly issuesOpen = signal(false);
@@ -340,6 +367,8 @@ export class WorkflowsPageComponent implements OnInit {
   readonly definitionOptions = signal<{ value: string; label: string }[]>([
     { value: 'all', label: 'Todos los flujos' },
   ]);
+  /** WhatsApp flows of the listing the person may design (r2 H12). */
+  private readonly whatsappDesignableCount = signal(0);
   readonly instDefinition = signal('all');
   readonly instStatus = signal('all');
   readonly instOverdue = signal(false);
@@ -507,20 +536,34 @@ export class WorkflowsPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
-    this.api
-      .listDefinitions({ limit: 100 })
+    this.loadDefinitionsSummary();
+    this.loadStats();
+    this.load();
+  }
+
+  /**
+   * Filter options and the «Prioridad de WhatsApp» count from every flow, page
+   * by page (r4 H8: not only the first 100). Re-run whenever a flow is
+   * created, imported, published, archived or the priority is saved.
+   */
+  loadDefinitionsSummary(): void {
+    this.summarySub?.unsubscribe();
+    this.summarySub = listAllDefinitions(this.api, {})
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) =>
+        next: (rows) => {
           this.definitionOptions.set([
             { value: 'all', label: 'Todos los flujos' },
-            ...(res.data ?? []).map((d) => ({ value: String(d.id), label: d.name })),
-          ]),
+            ...rows.map((d) => ({ value: String(d.id), label: d.name })),
+          ]);
+          this.whatsappDesignableCount.set(
+            rows.filter((d) => d.status !== 'archived' && d.listens_whatsapp === true && d.can_design === true)
+              .length,
+          );
+        },
         // Only the filter options: the list below reports its own load error.
         error: () => undefined,
       });
-    this.loadStats();
-    this.load();
   }
 
   /** P5.1: a blank flow opens straight in the editor (canvas tab). */
@@ -531,6 +574,7 @@ export class WorkflowsPageComponent implements OnInit {
   onHeaderAction(id: string): void {
     if (id === 'import') this.importOpen.set(true);
     if (id === 'new') this.newOpen.set(true);
+    if (id === 'priority') this.priorityOpen.set(true);
   }
 
   onTabChange(tab: string): void {
@@ -565,6 +609,7 @@ export class WorkflowsPageComponent implements OnInit {
     this.page.set(1);
     this.load();
     this.loadStats();
+    this.loadDefinitionsSummary();
   }
 
   openInstance(row: WorkflowInstanceRow): void {
@@ -593,6 +638,7 @@ export class WorkflowsPageComponent implements OnInit {
         );
         this.load();
         this.loadStats();
+        this.loadDefinitionsSummary();
       },
       error: (error) => {
         const parsed = toWorkflowError(error);
@@ -643,6 +689,7 @@ export class WorkflowsPageComponent implements OnInit {
         this.toast.success(archiving ? 'Flujo archivado' : 'Flujo reactivado');
         this.load();
         this.loadStats();
+        this.loadDefinitionsSummary();
       },
       error: (error) => this.toast.error(toWorkflowError(error).message),
     });

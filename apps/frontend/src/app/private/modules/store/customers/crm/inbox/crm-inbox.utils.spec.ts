@@ -32,8 +32,10 @@ import {
   insertAfterDoctype,
   withStoreDateFilter,
   EMAIL_STATUS_TONE_CLASS,
+  agentChip,
+  clockLabel,
 } from './crm-inbox.utils';
-import { CrmConversation, CrmMessage } from './crm-inbox.interface';
+import { CrmAgentStateView, CrmConversation, CrmMessage } from './crm-inbox.interface';
 
 /** ISO string of a local wall-clock time, so day logic is TZ-independent. */
 const local = (y: number, m: number, d: number, h = 12, min = 0): string =>
@@ -254,6 +256,28 @@ describe('crm-inbox.utils', () => {
       });
       expect(toAdvancedFilters({ channel: 'whatsapp' })).toEqual({ channel: 'whatsapp' });
       expect(toAdvancedFilters({})).toEqual({});
+    });
+
+    it('r4 H11: «Atención de la IA» is dropped with the email channel (the AI never attends emails)', () => {
+      expect(toAdvancedFilters({ channel: 'email', ai: 'attended' })).toEqual({ channel: 'email' });
+      expect(toAdvancedFilters({ message_status: 'bounced', ai: 'paused' })).toEqual({
+        channel: 'email',
+        message_status: 'bounced',
+      });
+      expect(toAdvancedFilters({ channel: 'whatsapp', ai: 'attended' })).toEqual({
+        channel: 'whatsapp',
+        ai: 'attended',
+      });
+      expect(toAdvancedFilters({ ai: 'attended' })).toEqual({ ai: 'attended' });
+      expect(inboxQuery('all', '', { channel: 'email', ai: 'attended' })).toEqual({
+        q: undefined,
+        channel: 'email',
+      });
+      expect(inboxQuery('all', '', { channel: 'whatsapp', ai: 'attended' })).toEqual({
+        q: undefined,
+        ai: 'attended',
+        channel: 'whatsapp',
+      });
     });
 
     it('counts the active advanced filters (a date range counts once)', () => {
@@ -551,5 +575,36 @@ describe('crm-inbox.utils', () => {
 
   it('r9 N11: the neutral status tone uses the theme utilities', () => {
     expect(EMAIL_STATUS_TONE_CLASS.neutral).toBe('border-border text-text-secondary');
+  });
+
+  describe('QUI-1215 r2 H6 · silence chip says until when', () => {
+    const silenced = (until: string): CrmAgentStateView => ({
+      conversation_id: 1,
+      status: 'active',
+      pause_reason: null,
+      paused_by_user_id: null,
+      paused_at: null,
+      silenced_until: until,
+      human_replied_at: null,
+      resumed_at: null,
+      replies_count: 0,
+      replies_cap: null,
+      definition_id: 1,
+      last_instance_id: null,
+      handoff_summary: null,
+      handoff_to_user_id: null,
+      handed_off_at: null,
+    });
+
+    it('reads «IA en silencio hasta HH:MM» in local time, 24 h', () => {
+      const now = new Date(2026, 11, 14, 13, 0).getTime();
+      const until = local(2026, 12, 14, 14, 5);
+      expect(agentChip(silenced(until), now)?.label).toBe('IA en silencio hasta 14:05');
+    });
+
+    it('clockLabel pads the hour and never uses a.m./p.m.', () => {
+      expect(clockLabel(new Date(2026, 11, 14, 9, 7).getTime())).toBe('09:07');
+      expect(clockLabel(new Date(2026, 11, 14, 0, 30).getTime())).toBe('00:30');
+    });
   });
 });

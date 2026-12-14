@@ -5,10 +5,13 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Router, provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 import { NEVER, Observable, of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/index';
 import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { WorkflowsPageComponent } from './workflows-page.component';
+import { WhatsappPriorityModalComponent } from './whatsapp-priority-modal.component';
+import { By } from '@angular/platform-browser';
 
 const row = { id: 3, key: 'compras', name: 'Compras', status: 'active', published_version: { version: 2 } };
 const list = (rows: unknown[]) => ({ data: rows, meta: { total: rows.length } });
@@ -18,6 +21,7 @@ describe('WorkflowsPageComponent', () => {
   let api: jasmine.SpyObj<WorkflowsApiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let aiPlan: jasmine.SpyObj<WorkflowAiPlanService>;
+  let permissions: string[];
 
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
   const render = async () => {
@@ -39,6 +43,7 @@ describe('WorkflowsPageComponent', () => {
     api.listInstances.and.returnValue(of(list([])) as never);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
     aiPlan = jasmine.createSpyObj('WorkflowAiPlanService', ['openPaywall', 'allowAiNode']);
+    permissions = ['store:workflows:design'];
     TestBed.configureTestingModule({
       imports: [WorkflowsPageComponent],
       providers: [
@@ -48,6 +53,10 @@ describe('WorkflowsPageComponent', () => {
         { provide: WorkflowsApiService, useValue: api },
         { provide: ToastService, useValue: toast },
         { provide: WorkflowAiPlanService, useValue: aiPlan },
+        {
+          provide: AuthFacade,
+          useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
+        },
         provideRouter([]),
         provideMockStore({ initialState: { tenant: { domainConfig: null } } }),
       ],
@@ -234,5 +243,85 @@ describe('WorkflowsPageComponent', () => {
       fixture.componentInstance.onHeaderAction(id);
     }
     expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  const wa = { listens_whatsapp: true, can_design: true };
+
+  it('H14: «Prioridad de WhatsApp» aparece con 2+ flujos de WhatsApp diseñables y el permiso de diseñar', async () => {
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, ...wa, id: 4, name: 'Ventas' }])) as never,
+    );
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['priority', 'import', 'new']);
+  });
+
+  it('r2 H12: con 3 flujos y uno solo de WhatsApp no se ofrece «Prioridad de WhatsApp»', async () => {
+    api.listDefinitions.and.returnValue(
+      of(
+        list([
+          { ...row, ...wa },
+          { ...row, id: 4, name: 'Ventas', listens_whatsapp: false, can_design: true },
+          { ...row, id: 5, name: 'Pagos', listens_whatsapp: false, can_design: true },
+        ]),
+      ) as never,
+    );
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
+  });
+
+  it('r2 H12: un flujo de WhatsApp que la persona no puede diseñar no cuenta', async () => {
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, id: 4, name: 'Ventas', listens_whatsapp: true, can_design: false }])) as never,
+    );
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
+  });
+
+  it('H14: sin store:workflows:design no se ofrece «Prioridad de WhatsApp»', async () => {
+    permissions = [];
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, ...wa, id: 4, name: 'Ventas' }])) as never,
+    );
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
+  });
+
+  it('r4 H8: con más de 100 flujos cuenta también los de WhatsApp de las páginas siguientes', async () => {
+    const others = Array.from({ length: 100 }, (_, i) => ({ ...row, id: 100 + i, name: `Flujo ${i}` }));
+    api.listDefinitions.and.callFake(((q?: { page?: number; limit?: number }) => {
+      if (q?.limit !== 100) return of(list([row]));
+      return q.page === 2
+        ? of({ data: [{ ...row, ...wa }, { ...row, ...wa, id: 4, name: 'Ventas' }], meta: { total: 102 } })
+        : of({ data: others, meta: { total: 102 } });
+    }) as never);
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['priority', 'import', 'new']);
+  });
+
+  it('r4 H8: tras importar un segundo flujo de WhatsApp aparece «Prioridad de WhatsApp» sin recargar', async () => {
+    api.listDefinitions.and.returnValue(of(list([{ ...row, ...wa }])) as never);
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, ...wa, id: 4, name: 'Ventas' }])) as never,
+    );
+    fixture.componentInstance.onCreated();
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['priority', 'import', 'new']);
+  });
+
+  it('r4 H8: al guardar la prioridad se vuelve a contar (un flujo archivado en otra pestaña ya no cuenta)', async () => {
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, ...wa, id: 4, name: 'Ventas' }])) as never,
+    );
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['priority', 'import', 'new']);
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, ...wa, id: 4, name: 'Ventas', status: 'archived' }])) as never,
+    );
+    const modal = fixture.debugElement.query(By.directive(WhatsappPriorityModalComponent));
+    (modal.componentInstance as WhatsappPriorityModalComponent).saved.emit();
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
   });
 });

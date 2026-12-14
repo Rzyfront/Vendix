@@ -1,12 +1,18 @@
-import { CrmAgentStateService, pendingActionsSql } from './crm-agent-state.service';
+import {
+  PENDING_COMPLETED_DAYS,
+  CrmAgentStateService,
+  openPendingCallsSql,
+  pendingActionsSql,
+} from './crm-agent-state.service';
 
 type Row = Record<string, any>;
 
-/** Matches the `where` shapes the service uses (equality, `lt`, `in`). */
+/** Matches the `where` shapes the service uses (equality, `lt`, `gt`, `in`). */
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([k, v]) => {
     if (v && typeof v === 'object' && !(v instanceof Date)) {
       if ('lt' in v) return row[k] < v.lt;
+      if ('gt' in v) return row[k] > v.gt;
       if ('in' in v) return (v.in as unknown[]).includes(row[k]);
     }
     return row[k] === v;
@@ -15,7 +21,9 @@ function matches(row: Row, where: Row): boolean {
 
 function apply(row: Row, data: Row): void {
   for (const [k, v] of Object.entries(data)) {
-    row[k] = v && typeof v === 'object' && 'increment' in v ? (row[k] ?? 0) + v.increment : v;
+    if (v && typeof v === 'object' && 'increment' in v) row[k] = (row[k] ?? 0) + v.increment;
+    else if (v && typeof v === 'object' && 'decrement' in v) row[k] = (row[k] ?? 0) - v.decrement;
+    else row[k] = v;
   }
 }
 
@@ -24,6 +32,8 @@ function fakePrisma() {
   const state: Row[] = [];
   const conversations: Row[] = [
     { id: 10, store_id: 1, assigned_user_id: null, status: 'open' },
+    { id: 11, store_id: 1, assigned_user_id: null, status: 'open' },
+    { id: 12, store_id: 1, assigned_user_id: null, status: 'open' },
     { id: 20, store_id: 2, assigned_user_id: 5, status: 'open' },
   ];
   let seq = 0;
@@ -149,6 +159,20 @@ describe('CrmAgentStateService (QUI-1215)', () => {
     });
   });
 
+  it('lists only the chats a flow attended or someone stopped: an untouched or human-only chat has no AI (review r2 H1)', async () => {
+    const { service } = setup();
+    // 10: a person wrote, no flow ever attended (row exists, still «active»).
+    await service.humanReplied(1, 10);
+    // 11: a flow attended it.
+    await service.recordTurn(1, 11, { definitionId: 3 });
+    // 12: paused by a person before any flow attended it.
+    await service.pause(1, 12, { reason: 'manual', userId: 7 });
+    const many = await service.getMany(1, [10, 11, 12, 99]);
+    expect([...many.keys()].sort()).toEqual([11, 12]);
+    expect(many.get(11)).toMatchObject({ status: 'active', definition_id: 3 });
+    expect(many.get(12)).toMatchObject({ status: 'paused', definition_id: null });
+  });
+
   it('never touches a chat of another store', async () => {
     const { service, state } = setup();
     await expect(service.pause(1, 20, { reason: 'manual', userId: 7 })).rejects.toThrow('not found');
@@ -173,21 +197,31 @@ describe('CrmAgentStateService (QUI-1215)', () => {
 
     it('the SQL filters every table by the store and closes a call approved or rejected', () => {
       const sql = pendingActionsSql(7, [10, 11]);
-      expect(sql.values).toEqual([7, 7, ['10', '11'], 7, 7]);
+      // Every placeholder is the store, the days a completed turn keeps its calls or the chats.
+      for (const v of sql.values) expect([7, PENDING_COMPLETED_DAYS, ['10', '11']]).toContainEqual(v);
+      expect(sql.values.filter((v) => v === 7).length).toBeGreaterThanOrEqual(5);
+      expect(sql.values).toContainEqual(['10', '11']);
       expect(sql.sql).toContain("i.status = 'active'");
+      expect(sql.sql).toContain("i.status = 'completed'");
+      expect(sql.sql).toContain('i.completed_at > NOW()');
       expect(sql.sql).toContain("p.type = 'ai_tool_call_pending'");
       expect(sql.sql).toContain("c.type IN ('ai_tool_called', 'ai_tool_call_rejected')");
-      expect(sql.sql).toContain("c.payload->>'call_key' = p.payload->>'call_key'");
+      expect(sql.sql).toContain("c.payload->>'call_key' = a.call_key");
+      expect(sql.sql).toContain('GROUP BY 1');
     });
 
-    it('starts from the active requests of the store, never from its whole event history (review r2 H3)', () => {
-      const sql = pendingActionsSql(7, [10]).sql;
-      // Active requests first, then their events joined by instance.
-      expect(sql).toMatch(/WITH active AS MATERIALIZED \(\s*SELECT i\.id\s+FROM workflow_instances i/);
-      expect(sql).toContain('FROM active a');
-      expect(sql).toContain('ON s.instance_id = a.id');
-      expect(sql).toContain('ON p.instance_id = ch.instance_id');
-      expect(sql).not.toMatch(/FROM workflow_instance_events p\b/);
+    it('starts from the open calls (active requests or asked in the last days), never from the whole history (review r1 H5)', () => {
+      const sql = openPendingCallsSql(7, [10]).sql;
+      // Calls of the active requests, joined by instance...
+      expect(sql).toMatch(/WITH asked AS MATERIALIZED \(\s*SELECT p\.instance_id/);
+      expect(sql).toContain('ON p.instance_id = i.id');
+      // ...plus the calls asked in the last days, by the (store_id, occurred_at) index.
+      expect(sql).toContain('r.occurred_at > NOW()');
+      // No scan of every completed request of the store, and no cap: a chat
+      // with many messages keeps its newest approvals.
+      expect(sql).not.toMatch(/FROM workflow_instances i\s+WHERE i\.store_id = \$\d+\s+AND \(/);
+      expect(sql).not.toMatch(/\bLIMIT\b/i);
+      expect(sql).toContain('o.instance_id, o.call_key');
     });
 
     it('publishes the new count of the chat to the inbox; a chat of another store publishes nothing', async () => {
@@ -217,5 +251,15 @@ describe('CrmAgentStateService (QUI-1215)', () => {
     const { service } = setup();
     expect((await service.claimReply(1, 10, 0)).replies_cap).toBe(1);
     expect((await service.claimReply(1, 10, 9999)).replies_cap).toBe(500);
+  });
+
+  it('gives back a reply that never left, never below zero (review r1 H9)', async () => {
+    const { service } = setup();
+    await service.claimReply(1, 10, 3);
+    expect((await service.get(1, 10)).replies_count).toBe(1);
+    await service.releaseReply(1, 10);
+    expect((await service.get(1, 10)).replies_count).toBe(0);
+    await service.releaseReply(1, 10);
+    expect((await service.get(1, 10)).replies_count).toBe(0);
   });
 });

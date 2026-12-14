@@ -2,6 +2,8 @@ import {
   OPS_BY_FIELD_TYPE,
   WorkflowActionDef,
   WorkflowActionMapValue,
+  WORKFLOW_AGENT_LIMITS,
+  WorkflowAgentDef,
   capabilityFormFields,
   workflowCapability,
   WorkflowAiTask,
@@ -20,6 +22,7 @@ import {
 } from '../../../../../shared/workflows/contract/workflow-contract';
 import { stageFormKeys, stageOutcomes } from '../../../../../shared/workflows/contract/workflow-runtime';
 import { WorkflowIssueView } from '../interfaces/workflow.interfaces';
+import { OUTCOME_LABEL } from '../utils/workflow-labels.util';
 
 export type EditorTab =
   | 'general'
@@ -45,7 +48,7 @@ export const EDITOR_TABS: { id: EditorTab; label: string; icon: string }[] = [
 ];
 
 /** Stage types that carry their own engine config (the "Configuración" tab). */
-export const CONFIG_STAGE_TYPES: readonly WorkflowStageType[] = ['parallel', 'subflow', 'wait', 'loop', 'ai'];
+export const CONFIG_STAGE_TYPES: readonly WorkflowStageType[] = ['parallel', 'subflow', 'wait', 'loop', 'ai', 'ai_agent'];
 
 /** Tabs shown for a stage type: "Configuración" only where the type has config. */
 export function tabsForStage(
@@ -62,6 +65,8 @@ export function tabsForStage(
       if (t.id === 'assignee' || t.id === 'due') return aiReview;
       return true;
     }
+    // QUI-1215: the agent answers in the chat; nobody fills a form or requirement.
+    if (type === 'ai_agent' && t.id === 'requirements') return false;
     // The engine resolves these stages itself (a parallel stage assigns per
     // branch): no stage assignee, form or deadline to edit.
     if (engineStage && (t.id === 'assignee' || t.id === 'form' || t.id === 'due')) return false;
@@ -75,6 +80,7 @@ export const STAGE_TYPE_LABEL: Record<WorkflowStageType, string> = {
   review: 'Revisión',
   automatic: 'Automática',
   ai: 'Paso de IA',
+  ai_agent: 'Responder con IA',
   parallel: 'Paralelo',
   subflow: 'Subflujo',
   wait: 'Espera',
@@ -88,6 +94,7 @@ export const STAGE_TYPE_ICON: Record<WorkflowStageType, string> = {
   review: 'eye',
   automatic: 'zap',
   ai: 'sparkles',
+  ai_agent: 'bot',
   parallel: 'git-merge',
   subflow: 'git-branch',
   wait: 'timer',
@@ -95,18 +102,14 @@ export const STAGE_TYPE_ICON: Record<WorkflowStageType, string> = {
   end: 'flag',
 };
 
+/**
+ * Outcome texts of the editor: the shared `OUTCOME_LABEL` (single source, r4
+ * H11) plus the editor-only wording of the automatic and join outcomes.
+ */
 const OUTCOME_TEXT: Record<string, string> = {
-  submit: 'Enviar',
-  approve: 'Aprobar',
-  reject: 'Rechazar',
-  return: 'Devolver',
+  ...OUTCOME_LABEL,
   auto: 'Automática',
   joined: 'Ramas unidas',
-  completed: 'Completada',
-  rejected: 'Rechazada',
-  elapsed: 'Espera cumplida',
-  continue: 'Otra vuelta',
-  done: 'Terminado',
 };
 
 export function outcomeText(outcome: string): string {
@@ -467,9 +470,25 @@ export function aiNodeName(task: WorkflowAiTask): string {
   return STAGE_TYPE_LABEL.ai;
 }
 
+/** QUI-1215: starting config of «Responder con IA»; the rules are an editable example. */
+export const DEFAULT_AGENT_RULES =
+  'Responde con amabilidad y en pocas palabras. Usa solo los datos de las herramientas para precios, stock y pedidos. Si no sabes algo o el cliente pide una persona, pasa el chat a una persona.';
+
+/**
+ * The default rules promise a hand-off, so the node starts with «Pasar el chat
+ * a una persona» in «La usa sola», as the WhatsApp template does (r2 H12).
+ */
+export function defaultAgent(): WorkflowAgentDef {
+  return {
+    rules: DEFAULT_AGENT_RULES,
+    replies_cap: WORKFLOW_AGENT_LIMITS.default_replies_cap,
+    tools: [{ capability: 'vendix.whatsapp.handoff', mode: 'auto' }],
+  };
+}
+
 // ─── Stage type changes (P2) ──────────────────────────────────────────
 
-const TYPE_CONFIG_PROPS = ['parallel', 'subflow', 'wait', 'loop', 'ai'] as const;
+const TYPE_CONFIG_PROPS = ['parallel', 'subflow', 'wait', 'loop', 'ai', 'ai_agent'] as const;
 
 /** Default config of a stage type that carries its own (parallel, subflow, wait, loop, ai). */
 export function defaultTypeConfig(
@@ -493,6 +512,8 @@ export function defaultTypeConfig(
       return { wait: { kind: 'duration', days: 1 } };
     case 'ai':
       return { ai: { task: 'classify', instructions: '', inputs: [], outputs: [] } };
+    case 'ai_agent':
+      return { agent: defaultAgent() };
     case 'loop': {
       const first = fields[0];
       return {
@@ -529,6 +550,7 @@ export function retypeStage(
     wait: _w,
     loop: _l,
     ai: _a,
+    agent: _g,
     ...rest
   } = stage;
   const human = type === 'form' || type === 'approval' || type === 'review';

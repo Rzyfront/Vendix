@@ -12,7 +12,7 @@ import {
   offeredCapabilityTools,
   toolCallKey,
 } from './capability-tools';
-import { AI_TOOL_EVENT } from './workflow-capability-tools.service';
+import { AI_TOOL_EVENT, SCOPE_MISSING_ERROR } from './workflow-capability-tools.service';
 import { WorkflowNonRetryableError } from '../workflow-engine.types';
 
 const EXPENSE = workflowCapability('vendix.expense.create')!;
@@ -143,6 +143,56 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
       from_stage_key: 'inicio',
       payload: { capability: EXPENSE.key, mode: 'auto', record_id: 77 },
     });
+  });
+
+  it('QUI-1215 r1 H2: a read of the chat customer never runs without the customer the server injects', async () => {
+    const orders = workflowCapability('vendix.customer.orders_status')!;
+    const [readTool] = offeredCapabilityTools({ tools: [{ capability: orders.key, mode: 'auto' }] }, [orders.permission]);
+    const raw = JSON.stringify({ customer_id: 999 });
+    await expect(
+      kit.capabilityTools.call({ instance: instance(), stageKey: 'inicio', tool: readTool, rawArgs: raw }),
+    ).resolves.toEqual({ status: 'failed', error: SCOPE_MISSING_ERROR, refused: 'scope_missing' });
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+    // H15: with the injection the server's customer wins over the AI's argument.
+    kit.capabilityExecutor.runCapability.mockResolvedValue({ record_id: null });
+    await kit.capabilityTools.call({
+      instance: instance(),
+      stageKey: 'inicio',
+      tool: readTool,
+      rawArgs: raw,
+      inject: { customer_id: 400 },
+    });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledWith(
+      orders.key,
+      expect.anything(),
+      expect.objectContaining({ customer_id: 400 }),
+    );
+  });
+
+  it('QUI-1215 r1 H2: customer-scoped writes of the AI step keep working without an injection (QUI-1225)', async () => {
+    const [tagTool] = offeredCapabilityTools({ tools: [{ capability: TAG.key, mode: 'auto' }] }, [TAG.permission]);
+    await expect(
+      kit.capabilityTools.call({
+        instance: instance(),
+        stageKey: 'inicio',
+        tool: tagTool,
+        rawArgs: JSON.stringify({ customer_id: 7, tag_id: 3 }),
+      }),
+    ).resolves.toMatchObject({ status: 'done' });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+  });
+
+  it('QUI-1215 r1 H15: fixed inputs of the designer win over the AI arguments', async () => {
+    const [fixedTool] = offeredCapabilityTools(
+      { tools: [{ capability: EXPENSE.key, mode: 'auto', fixed: { description: 'Fijo' } }] },
+      [EXPENSE.permission],
+    );
+    await kit.capabilityTools.call({ instance: instance(), stageKey: 'inicio', tool: fixedTool, rawArgs: args });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledWith(
+      EXPENSE.key,
+      expect.anything(),
+      expect.objectContaining({ description: 'Fijo', amount: 50000 }),
+    );
   });
 
   it('auto: the same call in a retried run reuses its result instead of repeating the effect', async () => {

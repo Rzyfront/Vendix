@@ -25,7 +25,7 @@ import {
   WorkflowToolApprover,
 } from '../engine/capabilities/workflow-capability-tools.service';
 import { RejectAiToolCallDto } from '../dto/workflow-ai-tool-call.dto';
-import { activeInstancesOfConversation } from './workflow-whatsapp-conversation';
+import { pendingInstancesOfConversation } from './workflow-whatsapp-conversation';
 
 /**
  * QUI-1215 (P1 A) · What the AI of a flow asked permission for in a WhatsApp
@@ -100,7 +100,7 @@ export class WorkflowWhatsappInboxController {
       select: { id: true },
     });
     if (!conversation) throw new VendixHttpException(ErrorCodes.CRM_INBOX_001);
-    return activeInstancesOfConversation(
+    return pendingInstancesOfConversation(
       this.prisma.withoutScope() as never,
       viewer.store_id,
       conversationId,

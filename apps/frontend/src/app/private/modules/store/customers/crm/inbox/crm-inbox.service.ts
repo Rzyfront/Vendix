@@ -3,6 +3,8 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
 import {
+  CrmAgentPendingAction,
+  CrmAgentStateView,
   CrmConversation,
   CrmConversationStats,
   CrmConversationsPage,
@@ -153,6 +155,50 @@ export class CrmInboxService {
         quotation_id: quotationId,
         client_request_id: clientRequestId,
       })
+      .pipe(map((response) => response.data));
+  }
+
+  // ---- QUI-1215 · AI agent of a flow on the chat ----
+
+  pauseAgent(id: number): Observable<CrmAgentStateView> {
+    return this.http
+      .post<ApiResponse<CrmAgentStateView>>(`${this.baseUrl}/${id}/agent/pause`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  resumeAgent(id: number): Observable<CrmAgentStateView> {
+    return this.http
+      .post<ApiResponse<CrmAgentStateView>>(`${this.baseUrl}/${id}/agent/resume`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  pendingActions(id: number): Observable<CrmAgentPendingAction[]> {
+    return this.http
+      .get<ApiResponse<CrmAgentPendingAction[]>>(`${this.baseUrl}/${id}/agent/pending-actions`)
+      .pipe(map((response) => response.data));
+  }
+
+  /** `callKey` carries `:` characters: it travels encoded. */
+  confirmPendingAction(id: number, instanceId: number, callKey: string): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(
+        `${this.baseUrl}/${id}/agent/pending-actions/${instanceId}/${encodeURIComponent(callKey)}/confirm`,
+        {},
+      )
+      .pipe(map((response) => response.data));
+  }
+
+  rejectPendingAction(
+    id: number,
+    instanceId: number,
+    callKey: string,
+    reason?: string,
+  ): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(
+        `${this.baseUrl}/${id}/agent/pending-actions/${instanceId}/${encodeURIComponent(callKey)}/reject`,
+        reason ? { reason } : {},
+      )
       .pipe(map((response) => response.data));
   }
 
