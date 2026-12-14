@@ -2212,7 +2212,7 @@ export const WORKFLOW_ACTION_CATALOG = {
   /**
    * Mercado Pago payment link (Checkout Pro preference) with the store's own
    * access token. `reference` goes as external reference, to look the payment
-   * up later; empty = `vendix-<instance>`.
+   * up later; empty = the request's reference (`{{instance.reference}}`).
    */
   "vendix.mercadopago.payment_link": {
     label: "Generar link de pago de Mercado Pago",
@@ -2221,14 +2221,14 @@ export const WORKFLOW_ACTION_CATALOG = {
     idempotency: "at_most_once",
     category: "sales",
     description:
-      "Crea un link de pago de Mercado Pago con la cuenta de la tienda, por un valor y concepto.",
+      "Crea un link de pago de Mercado Pago con la cuenta de la tienda, por un valor y concepto. Su id es el de la preferencia en Mercado Pago; para consultar el pago usa la referencia.",
     icon: "link",
     kind: "write",
     output: "payment_link",
     inputs: {
       title: inText("Concepto", true),
       amount: inMoney("Valor"),
-      reference: inText("Referencia (vacío: la de la solicitud)"),
+      reference: inText("Referencia (vacío: la de la solicitud, {{instance.reference}})"),
       payer_email: inText("Correo del pagador"),
       credential: inText("Credencial (API key de api.mercadopago.com)"),
     },

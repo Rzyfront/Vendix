@@ -196,22 +196,31 @@ describe('External connector actions — batch 2 (QUI-1225 F6)', () => {
       expect(k.client.mercadoPagoCreateLink).toHaveBeenCalledWith(
         3,
         undefined,
-        { title: 'Pedido 12', amount: 45000, reference: 'vendix-42', payerEmail: undefined },
+        { title: 'Pedido 12', amount: 45000, reference: 'SOL-0042', payerEmail: undefined },
         'wf-9',
       );
       expect(res.fields).toEqual({ link: 'https://mp/link', pref: 'pref-1' });
-      expect(res.data).toEqual({ url: 'https://mp/link', id: 'pref-1', reference: 'vendix-42' });
+      expect(res.data).toEqual({ url: 'https://mp/link', id: 'pref-1', reference: 'SOL-0042' });
+    });
+
+    it('a link with the default reference is found by «Consultar pago» with {{instance.reference}}', async () => {
+      const k = build();
+      await k.run('vendix.mercadopago.payment_link', { title: 'Pedido 12', amount: '45000' }, { outboxId: 9 });
+      const sentReference = k.client.mercadoPagoCreateLink.mock.calls[0][2].reference;
+      // What the designer writes after the template engine renders {{instance.reference}}.
+      await k.run('vendix.mercadopago.payment_status', { reference: instance.reference });
+      expect(k.client.mercadoPagoPaymentStatus.mock.calls[0][2].reference).toBe(sentReference);
     });
 
     it('reads a payment by reference and saves status, paid and amount', async () => {
       const k = build();
       const res = await k.run(
         'vendix.mercadopago.payment_status',
-        { reference: ' vendix-42 ' },
+        { reference: ' SOL-0042 ' },
         { output: { estado: 'status', pagado: 'paid', valor: 'amount' } },
       );
       expect(k.client.mercadoPagoPaymentStatus).toHaveBeenCalledWith(3, undefined, {
-        reference: 'vendix-42',
+        reference: 'SOL-0042',
         paymentId: undefined,
       });
       expect(res.fields).toEqual({ estado: 'approved', pagado: true, valor: 45000 });

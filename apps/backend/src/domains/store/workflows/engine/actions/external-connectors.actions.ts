@@ -338,7 +338,8 @@ export class WorkflowExternalConnectorActions implements WorkflowActionGroup {
     const i = actionInputs('vendix.mercadopago.payment_link', ctx.map);
     const title = must(i.text('title', 250), 'title');
     const amount = must(i.money('amount'), 'amount');
-    const reference = i.text('reference', 64)?.trim() || `vendix-${ctx.instance.id}`;
+    // Empty = the request's reference ({{instance.reference}}), what «Consultar pago» looks up.
+    const reference = i.text('reference', 64)?.trim() || ctx.instance.reference;
     const payerEmail = i.text('payer_email', 320);
     const credential = i.text('credential', 60);
     // A node delivery keeps its outbox id across retries: Mercado Pago drops the repeat.
