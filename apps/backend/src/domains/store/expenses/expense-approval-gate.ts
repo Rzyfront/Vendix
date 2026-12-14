@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import {
@@ -9,14 +10,24 @@ import {
  * Flujos P1.3: the approval gate input of an expense (operation
  * `expense.approve`, amount = the expense amount). Null when the expense does
  * not exist in this store.
+ *
+ * `db` (optional, universal importer u3-15): the caller's transaction, which
+ * already holds the expense it just created (not committed yet). That client
+ * has no store scope, so the reads then carry the tenant of the request
+ * context explicitly. Without it, the scoped client reads as it always did.
  */
 export async function expenseApprovalGateInput(
   prisma: StorePrismaService,
   id: number,
+  db?: Prisma.TransactionClient,
 ): Promise<ApprovalGateInput | null> {
-  if (!(await operationIsGoverned(prisma, 'expense.approve'))) return null;
-  const expense = await prisma.expenses.findFirst({
-    where: { id },
+  const governedIn = db ? { withoutScope: () => db } : prisma;
+  if (!(await operationIsGoverned(governedIn, 'expense.approve'))) return null;
+  const reader = db ?? prisma;
+  const storeId = RequestContextService.getStoreId();
+  const organizationId = RequestContextService.getOrganizationId();
+  const expense = await reader.expenses.findFirst({
+    where: { id, ...(db ? { store_id: storeId } : {}) },
     select: {
       id: true,
       amount: true,
@@ -27,8 +38,11 @@ export async function expenseApprovalGateInput(
   if (!expense) return null;
   const userId = RequestContextService.getUserId();
   const requester = userId
-    ? await prisma.users.findFirst({
-        where: { id: userId },
+    ? await reader.users.findFirst({
+        where: {
+          id: userId,
+          ...(db ? { organization_id: organizationId } : {}),
+        },
         select: { first_name: true, last_name: true },
       })
     : null;
