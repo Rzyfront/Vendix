@@ -54,13 +54,13 @@ const runRow = (over: Row = {}): Row => ({
 
 describe('ImportAiLaneDispatcher', () => {
   let runs: Row[];
-  let queue: { add: jest.Mock };
+  let queue: { add: jest.Mock; getJob: jest.Mock };
   let dispatcher: ImportAiLaneDispatcher;
   const inRequest = <T>(fn: () => Promise<T>) => RequestContextService.runIsolated(ctx, fn);
 
   beforeEach(() => {
     runs = [runRow()];
-    queue = { add: jest.fn(async () => undefined) };
+    queue = { add: jest.fn(async () => undefined), getJob: jest.fn(async () => undefined) };
     dispatcher = new ImportAiLaneDispatcher(fakePrisma(runs) as any, queue as any);
   });
 
@@ -149,5 +149,28 @@ describe('ImportAiLaneDispatcher', () => {
       user_id: 42,
       source: 'job:importador/carril-ia',
     });
+  });
+
+  it('la misma aceptación ya leída (job terminado y retenido) no se reencola en silencio', async () => {
+    for (const state of ['completed', 'failed']) {
+      queue.getJob.mockResolvedValueOnce({ getState: async () => state });
+
+      expect(await inRequest(() => dispatcher.enqueue(1))).toEqual({
+        enqueued: false,
+        reason: 'already_used',
+      });
+    }
+    expect(queue.getJob).toHaveBeenCalledWith(`analyze-ai-${PUBLIC_A}-r2-p1`);
+    expect(queue.add).not.toHaveBeenCalled();
+  });
+
+  it('la misma aceptación aún en cola o leyendo es idempotente: no agrega otro job', async () => {
+    queue.getJob.mockResolvedValueOnce({ getState: async () => 'active' });
+
+    expect(await inRequest(() => dispatcher.enqueue(1))).toEqual({
+      enqueued: true,
+      job_id: `analyze-ai-${PUBLIC_A}-r2-p1`,
+    });
+    expect(queue.add).not.toHaveBeenCalled();
   });
 });

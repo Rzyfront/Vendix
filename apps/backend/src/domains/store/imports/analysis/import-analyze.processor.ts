@@ -155,7 +155,14 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     );
     if (!acquired) {
       const waited = Date.now() - Date.parse(data.enqueued_at);
-      if (Number.isFinite(waited) && waited > IMPORT_ANALYZE_MAX_SLOT_WAIT_MS) {
+      // The pass after a (paid) AI reading never gives up waiting for a
+      // slot: failing it would throw the reading away. Slots expire by TTL,
+      // so the wait always ends.
+      if (
+        phase !== 'after_ai' &&
+        Number.isFinite(waited) &&
+        waited > IMPORT_ANALYZE_MAX_SLOT_WAIT_MS
+      ) {
         await this.fail(
           run,
           initialImportStageProgress(),

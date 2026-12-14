@@ -280,6 +280,23 @@ describe('ImportAnalyzeProcessor', () => {
       expect(job.moveToDelayed).not.toHaveBeenCalled();
     });
 
+    it('el regreso tras una lectura IA pagada (phase after_ai) nunca falla por esperar cupo: se sigue posponiendo', async () => {
+      runs[0].status = 'analyzing';
+      limits.acquireAnalysisSlot.mockResolvedValueOnce(false);
+      const job = fakeJob(
+        snapshot({
+          phase: 'after_ai',
+          enqueued_at: new Date(Date.now() - 31 * 60_000).toISOString(),
+        }),
+      );
+      const processor = processorWith(new ImportAnalysisStubPipeline());
+
+      await expect(processor.process(job as any, 'tok')).rejects.toBeInstanceOf(DelayedError);
+      expect(job.moveToDelayed).toHaveBeenCalledWith(expect.any(Number), 'tok');
+      expect(runs[0].status).toBe('analyzing');
+      expect(runs[0].failure_code).toBeUndefined();
+    });
+
     it('un run ya cancelado se omite sin pedir cupo', async () => {
       runs[0].status = 'cancelled';
       const processor = processorWith(new ImportAnalysisStubPipeline());

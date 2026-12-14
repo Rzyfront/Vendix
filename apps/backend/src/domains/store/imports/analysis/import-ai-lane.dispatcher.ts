@@ -30,8 +30,11 @@ export type ImportAiLaneEnqueueResult =
       /**
        * `no_consent`: no registered acceptance (`ai_consent` NULL or only the
        * pending estimate, `hasRegisteredAiConsent`); nothing was queued.
+       * `already_used`: this acceptance (`revision` + `ai_pause_seq`) was
+       * already read (its job is retained as completed/failed); a new
+       * reading needs a new acceptance that moves `ai_pause_seq` (u4-04/u4-05).
        */
-      reason: 'not_found' | 'no_consent' | 'not_analyzing';
+      reason: 'not_found' | 'no_consent' | 'not_analyzing' | 'already_used';
     };
 
 /** Row of `import_runs` the dispatcher reads. */
@@ -106,6 +109,16 @@ export class ImportAiLaneDispatcher {
       enqueued_at: new Date().toISOString(),
     };
     const jobId = importAnalyzeAiJobId(run.public_id, run.revision, run.ai_pause_seq);
+    // BullMQ ignores an `add` whose jobId is still retained: say so instead
+    // of answering `enqueued` for a job that will never run again.
+    const existing = await this.queue.getJob(jobId);
+    if (existing) {
+      const state = await existing.getState();
+      if (state === 'completed' || state === 'failed') {
+        return { enqueued: false, reason: 'already_used' };
+      }
+      return { enqueued: true, job_id: jobId };
+    }
     await this.queue.add(
       IMPORT_ANALYZE_AI_JOB_NAME,
       withJobOrigin(data, actor ? 'job:importador/carril-ia' : 'http:importador/ai-read', who.user_id),

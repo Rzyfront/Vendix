@@ -37,6 +37,9 @@ import {
 const FAILED_MESSAGE =
   'No pudimos terminar la lectura con IA por un problema técnico. Intenta de nuevo.';
 
+const NO_CONSENT_MESSAGE =
+  'No encontramos tu permiso para leer con IA. Intenta de nuevo.';
+
 /** The AI lane reads the run's consent and pause number too. */
 type AiLaneRunRow = ImportRunRow & {
   ai_consent?: unknown;
@@ -119,14 +122,29 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     ) {
       return 'skipped';
     }
+    // A job of a superseded acceptance belongs to nobody: a newer flow owns
+    // the run.
+    if ((run.ai_pause_seq ?? 0) !== data.pause_seq) return 'skipped';
     const consent = run.ai_consent;
     if (!hasRegisteredAiConsent(consent)) {
+      // Unreachable through the dispatcher (it only queues with an
+      // acceptance). If the acceptance vanished anyway, the AI is never
+      // called and the run does not hang in `analyzing` until the
+      // reconciler: it ends `failed/analysis_infra` and the user retries.
       this.logger.warn(
         `[ImportAnalyzeAi] run=${data.public_id} without ai_consent: the AI is not called`,
       );
+      const progress = markRunningFailed(
+        Array.isArray(run.stage_progress)
+          ? (run.stage_progress as StageProgress[])
+          : initialImportStageProgress(),
+        NO_CONSENT_MESSAGE,
+      );
+      if (await this.writer.fail(run, 'analysis_infra', progress)) {
+        this.publish(run, 'failed', progress);
+      }
       return 'no_consent';
     }
-    if ((run.ai_pause_seq ?? 0) !== data.pause_seq) return 'skipped';
 
     if (!(await this.slots.acquire(data.store_id, data.public_id))) {
       await job.moveToDelayed(Date.now() + IMPORT_ANALYZE_AI_SLOT_RETRY_MS, token);

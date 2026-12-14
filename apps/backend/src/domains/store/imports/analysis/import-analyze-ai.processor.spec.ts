@@ -228,7 +228,7 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
   });
 
   describe('aceptación registrada (§7.2)', () => {
-    it('sin ai_consent no llama a la IA, no consume el pool y no devuelve nada al carril rápido', async () => {
+    it('sin ai_consent no llama a la IA, no consume el pool, no devuelve nada al carril rápido y el run no queda colgado en analyzing', async () => {
       runs[0].ai_consent = null;
       const pool = fakePool();
 
@@ -241,7 +241,22 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       expect(pool.consume).not.toHaveBeenCalled();
       expect(slots.acquire).not.toHaveBeenCalled();
       expect(fastQueue.add).not.toHaveBeenCalled();
+      expect(runs[0]).toMatchObject({ status: 'failed', failure_code: 'analysis_infra' });
+      expect(sse.pushToUser.mock.calls.at(-1)?.[2]).toMatchObject({ status: 'failed' });
+    });
+
+    it('un job sin aceptación de una pausa ya superada (ai_pause_seq movido) se omite sin tocar el run', async () => {
+      runs[0].ai_consent = null;
+      runs[0].ai_pause_seq = 3;
+
+      const result = await aiProcessorWith(chargingReader(fakePool())).process(
+        fakeJob(aiSnapshot({ pause_seq: 2 })) as any,
+        't',
+      );
+
+      expect(result).toEqual({ outcome: 'skipped' });
       expect(runs[0].status).toBe('analyzing');
+      expect(sse.pushToUser).not.toHaveBeenCalled();
     });
 
     it('un ai_consent con solo el estimado (sin accepted_by/accepted_at) no es aceptación: no lee ni consume', async () => {
