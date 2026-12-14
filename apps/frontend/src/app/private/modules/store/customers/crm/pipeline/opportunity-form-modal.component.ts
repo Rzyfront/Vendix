@@ -38,6 +38,9 @@ import {
 } from '../shared/crm.interface';
 import { crmCanSeeAll } from '../shared/crm.utils';
 
+const MAX_PRODUCTS = 20;
+const PRODUCT_SEARCH_DEBOUNCE_MS = 300;
+
 export type OpportunityModalAction = 'saved' | 'won' | 'lose';
 
 /**
@@ -138,6 +141,7 @@ export type OpportunityModalAction = 'saved' | 'won' | 'lose';
             [min]="0"
             [max]="100"
             [placeholder]="stageProbabilityPlaceholder()"
+            [error]="probabilityError() ?? undefined"
             [ngModel]="probability()"
             (ngModelChange)="probability.set($event)"
           ></app-input>
@@ -195,7 +199,7 @@ export type OpportunityModalAction = 'saved' | 'won' | 'lose';
         <div class="flex flex-col gap-2" data-testid="products">
           <div class="flex items-center justify-between gap-2">
             <span class="text-sm font-medium text-[var(--color-text-primary)]">Productos de interés</span>
-            <app-button variant="outline" size="sm" (clicked)="openProductPicker()">
+            <app-button variant="outline" size="sm" [disabled]="productsFull()" (clicked)="openProductPicker()">
               <app-icon slot="icon" name="plus" [size]="14"></app-icon> Agregar
             </app-button>
           </div>
@@ -217,6 +221,11 @@ export type OpportunityModalAction = 'saved' | 'won' | 'lose';
             </ul>
           } @else {
             <p class="text-xs text-[var(--color-text-muted)]">Sin productos de interés.</p>
+          }
+          @if (productsFull()) {
+            <p class="text-xs text-[var(--color-text-muted)]" data-testid="products-limit">
+              Máximo {{ maxProducts }} productos por oportunidad.
+            </p>
           }
         </div>
 
@@ -267,12 +276,14 @@ export type OpportunityModalAction = 'saved' | 'won' | 'lose';
       <!-- After the form in the DOM, so it opens on top of it. -->
       <app-product-picker-modal
         mode="multiple"
+        [remoteSearch]="true"
         [open]="pickerOpen()"
         [products]="pickerProducts()"
         [disabledIds]="productIds()"
         [loading]="pickerLoading()"
         (confirmed)="onProductsPicked($event)"
-        (closed)="pickerOpen.set(false)"
+        (searchChange)="onPickerSearch($event)"
+        (closed)="onPickerClosed()"
       ></app-product-picker-modal>
     }
   `,
@@ -320,6 +331,12 @@ export class OpportunityFormModalComponent {
   protected readonly pickerLoaded = signal(false);
   protected readonly pickerLoading = signal(false);
   private readonly catalog = signal<ProductPickerOption[]>([]);
+  /** Names seen in any search, so a picked product keeps its name. */
+  private readonly productNames = new Map<number, string>();
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private searchRequest = 0;
+  private lastSearch = '';
+  protected readonly maxProducts = MAX_PRODUCTS;
 
   protected readonly personTypeOptions: SelectorOption[] = Object.entries(
     CRM_PERSON_TYPE_LABELS,
@@ -381,8 +398,19 @@ export class OpportunityFormModalComponent {
   protected readonly customerIdForQuotes = computed(
     () => this.opportunity()?.customer?.id ?? this.newCustomerId(),
   );
+  protected readonly productsFull = computed(() => this.products().length >= MAX_PRODUCTS);
+  /** Own probability must be an integer from 0 to 100 (empty = the stage's). */
+  protected readonly probabilityError = computed<string | null>(() => {
+    const raw = this.probability();
+    if (raw === '' || raw === null) return null;
+    const value = Number(raw);
+    return Number.isInteger(value) && value >= 0 && value <= 100
+      ? null
+      : 'La probabilidad debe ser un número entero entre 0 y 100.';
+  });
   protected readonly canSave = computed(
     () =>
+      !this.probabilityError() &&
       !!this.title().trim() &&
       (!!this.opportunity() || (!!this.newCustomerId() && !!this.stageId())),
   );
@@ -442,41 +470,73 @@ export class OpportunityFormModalComponent {
 
   /** The catalog loads the first time the picker opens, never with the form. */
   openProductPicker(): void {
+    if (this.productsFull()) return;
     this.pickerLoaded.set(true);
     this.pickerOpen.set(true);
     if (this.catalog().length || this.pickerLoading()) return;
-    this.pickerLoading.set(true);
-    void this.loadCatalog();
+    void this.loadCatalog('');
   }
 
-  private async loadCatalog(): Promise<void> {
+  /** Searches the whole catalog on the server, debounced while typing. */
+  onPickerSearch(term: string): void {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = null;
+      void this.loadCatalog(term.trim());
+    }, PRODUCT_SEARCH_DEBOUNCE_MS);
+  }
+
+  protected onPickerClosed(): void {
+    this.pickerOpen.set(false);
+    this.resetSearch();
+  }
+
+  /** The picker clears its box on close: bring the default list back. */
+  private resetSearch(): void {
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    if (this.lastSearch) void this.loadCatalog('');
+  }
+
+  private async loadCatalog(search: string): Promise<void> {
+    const request = ++this.searchRequest;
+    this.lastSearch = search;
+    this.pickerLoading.set(true);
     try {
       const response = await firstValueFrom(
-        this.injector.get(ProductsService).getProducts({ limit: 200, state: ProductState.ACTIVE }),
+        this.injector.get(ProductsService).getProducts({
+          limit: search ? 50 : 200,
+          state: ProductState.ACTIVE,
+          ...(search ? { search } : {}),
+        }),
       );
-      this.catalog.set(
-        (response.data ?? []).map((product) => ({
-          id: product.id,
-          name: product.name,
-          category: product.category?.name ?? product.categories?.[0]?.name,
-          imageUrl: product.image_url,
-        })),
-      );
+      if (request !== this.searchRequest) return;
+      const options = (response.data ?? []).map((product) => ({
+        id: product.id,
+        name: product.name,
+        category: product.category?.name ?? product.categories?.[0]?.name,
+        imageUrl: product.image_url,
+      }));
+      options.forEach((option) => this.productNames.set(option.id, option.name));
+      this.catalog.set(options);
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (request === this.searchRequest) this.toast.error(parseApiError(error).userMessage);
     } finally {
-      this.pickerLoading.set(false);
+      if (request === this.searchRequest) this.pickerLoading.set(false);
     }
   }
 
   onProductsPicked(ids: number[]): void {
-    const names = new Map(this.catalog().map((option) => [option.id, option.name]));
+    const names = this.productNames;
     const current = new Set(this.productIds());
     const added = ids
       .filter((id) => !current.has(id))
       .map((id) => ({ id, name: names.get(id) ?? `Producto #${id}` }));
-    this.products.update((list) => [...list, ...added]);
+    this.products.update((list) => [...list, ...added].slice(0, MAX_PRODUCTS));
     this.pickerOpen.set(false);
+    this.resetSearch();
   }
 
   removeProduct(id: number): void {
@@ -540,7 +600,7 @@ export class OpportunityFormModalComponent {
       rawProbability === '' || rawProbability === null ? null : Number(rawProbability);
     const extras: SaveCrmOpportunity = {
       person_type: this.personType() || null,
-      source: this.source() || undefined,
+      source: this.source() || null,
       probability: probability !== null && Number.isFinite(probability) ? probability : null,
       product_ids: this.productIds(),
       ...(this.canSeeAll() ? { assignee_ids: this.assigneeIds() } : {}),
@@ -548,6 +608,7 @@ export class OpportunityFormModalComponent {
     if (!o) {
       // On create the backend derives what is left empty.
       if (!extras.person_type) delete extras.person_type;
+      if (!extras.source) delete extras.source;
       if (extras.probability === null) delete extras.probability;
       if (!extras.product_ids?.length) delete extras.product_ids;
       if (!extras.assignee_ids?.length) delete extras.assignee_ids;
