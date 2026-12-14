@@ -273,7 +273,7 @@ interface ProvisioningDefaultsChanged {
   app_type?: { before: app_type_enum; after: app_type_enum };
 }
 
-type EmployeeProvisioningReceipt = ImportProvisioningReceipt & {
+export type EmployeeProvisioningReceipt = ImportProvisioningReceipt & {
   defaults_changed?: ProvisioningDefaultsChanged;
 };
 
@@ -310,8 +310,11 @@ function defaultsChanged(value: unknown): ProvisioningDefaultsChanged | undefine
   return out;
 }
 
-/** A provisioning receipt with the shape of the contract, or `null`. */
-function provisioningReceipt(value: unknown): EmployeeProvisioningReceipt | null {
+/**
+ * A provisioning receipt with the shape of the contract, or `null`. Exported
+ * for the writer's receipt spec (writer → adapter → undo shape contract).
+ */
+export function provisioningReceipt(value: unknown): EmployeeProvisioningReceipt | null {
   if (!value || typeof value !== 'object') return null;
   const r = value as Record<string, unknown>;
   const userId = r.user_id;
@@ -357,6 +360,8 @@ interface ExistingEmployee {
   document_type: string;
   document_number: string;
   in_store: boolean;
+  /** Linked to the store but the employee or its link is not active (e.g. after an undo). */
+  inactive_in_store?: boolean;
   first_name: string;
   last_name: string;
   hire_date: Date;
@@ -618,6 +623,11 @@ export class EmployeesImportTarget implements ImportTargetHandler {
       if (scope.movement === 'create' && current?.in_store) {
         issues.push(issue('document_number', 'exists_in_store', 'Ya existe un empleado con este documento; para cambiar sus datos usa «Actualizar»'));
       }
+      // An undo leaves the employee inactive; loading it again updates its
+      // data but never reactivates it, so the owner has to know.
+      if (current?.in_store && current.inactive_in_store) {
+        issues.push(issue('document_number', 'inactive_in_store', 'Este empleado está inactivo en la tienda (por ejemplo, porque se deshizo una importación): la carga actualiza sus datos pero no lo reactiva; reactívalo desde Nómina', 'warning'));
+      }
       if (
         floor !== null &&
         typeof dto.base_salary === 'number' &&
@@ -754,7 +764,10 @@ export class EmployeesImportTarget implements ImportTargetHandler {
           e."hire_date", e."contract_type"::text AS contract_type, e."base_salary",
           e."payment_frequency"::text AS payment_frequency, e."arl_risk_level",
           EXISTS (SELECT 1 FROM "employee_stores" es
-            WHERE es."employee_id" = e."id" AND es."store_id" = ${tenant.store_id}) AS in_store
+            WHERE es."employee_id" = e."id" AND es."store_id" = ${tenant.store_id}) AS in_store,
+          EXISTS (SELECT 1 FROM "employee_stores" es
+            WHERE es."employee_id" = e."id" AND es."store_id" = ${tenant.store_id}
+              AND (e."status"::text <> 'active' OR es."status"::text <> 'active')) AS inactive_in_store
         FROM "employees" e
         WHERE ${tenantSql({ organization_id: tenant.organization_id }, 'e')}
           AND e."document_number" = ANY(${unique}::text[])`,
@@ -998,9 +1011,57 @@ export class EmployeesImportTarget implements ImportTargetHandler {
         entity_table: EMPLOYEE_ENTITY_TABLE,
         dependents: EMPLOYEE_DEPENDENTS,
       }),
+      await this.laterAccess(provisioning, probe.run, ctx),
       await probe.changedAfterImport(updated, EMPLOYEE_ENTITY_TABLE),
     );
     return { probe, blocks };
+  }
+
+  /**
+   * A user the run CREATED had only what the run gave it: any store
+   * membership or role outside its receipt was granted after the import (by
+   * an admin), and deactivating the user would take that access away too.
+   * `used_downstream` with the row as reference. Read only, inside `ctx.tx`,
+   * with the organization explicit.
+   */
+  private async laterAccess(
+    items: ImportRunItem[],
+    run: { store_id: number; organization_id: number },
+    ctx: RevertCtx,
+  ): Promise<LaterActivity[]> {
+    const blocks: LaterActivity[] = [];
+    for (const item of items) {
+      const receipt = provisioningReceipt(item.receipt);
+      // A receipt that is not of the item's employee fails closed in `revert`.
+      if (!receipt?.user_created || receipt.user_id === null || receipt.employee_id !== item.entity_id) continue;
+      const userId = receipt.user_id;
+      const membership = await ctx.tx.store_users.findFirst({
+        where: { user_id: userId, store_id: { not: run.store_id }, user: { organization_id: run.organization_id } },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      });
+      if (membership) {
+        blocks.push({ item_id: item.id, reason: 'used_downstream', ref: { ref_table: 'store_users', ref_id: membership.id } });
+        continue;
+      }
+      const role = await ctx.tx.user_roles.findFirst({
+        where: {
+          user_id: userId,
+          users: { organization_id: run.organization_id },
+          OR: [
+            { store_id: null },
+            { store_id: { not: run.store_id } },
+            { role_id: { notIn: receipt.role_ids_added } },
+          ],
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      });
+      if (role) {
+        blocks.push({ item_id: item.id, reason: 'used_downstream', ref: { ref_table: 'user_roles', ref_id: role.id } });
+      }
+    }
+    return blocks;
   }
 
   /**

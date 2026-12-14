@@ -222,6 +222,22 @@ describe('EmployeesImportTarget · validateRows', () => {
     expect(asCreate.issues[0]).toMatchObject({ code: 'exists_in_store', severity: 'error' });
   });
 
+  it('an inactive employee of the store (e.g. after an undo) is warned: the load updates it but does not reactivate it', async () => {
+    const existing = [{
+      id: 44, document_type: 'CC', document_number: '1020', first_name: 'Ana', last_name: 'Pérez',
+      hire_date: new Date('2025-01-01'), contract_type: 'fixed_term', base_salary: new Prisma.Decimal('1500000'),
+      payment_frequency: 'biweekly', arl_risk_level: 3, in_store: true, inactive_in_store: true,
+    }];
+    const [row] = await withContext(() =>
+      build(existing).validateRows([staging(1, { document_number: '1020', position: 'Cajera' })], { table_id: '1', movement: 'update' }),
+    );
+    expect(row).toMatchObject({ status: 'warning', action: 'update', existing_id: 44 });
+    expect(row.issues).toEqual([
+      expect.objectContaining({ code: 'inactive_in_store', field: 'document_number', severity: 'warning' }),
+    ]);
+    expect(row.issues[0].message).toMatch(/inactivo/);
+  });
+
   it('employee of another store of the organization is an error; update without employee too', async () => {
     const [other] = await withContext(() =>
       build([{ id: 45, document_type: 'CC', document_number: '1020', in_store: false, hire_date: new Date() }])
@@ -658,6 +674,53 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
       expect(await defaultsOf(h, userId)).toEqual({ main_store_id: h.a.store_id, app_type: 'STORE_ADMIN' });
       const link = await one<{ n: bigint }>(h, Prisma.sql`SELECT count(*) AS n FROM store_users WHERE user_id = ${userId} AND store_id = ${h.a.store_id}`);
       expect(Number(link.n)).toBe(1);
+    });
+  });
+
+  it('a store membership given after the import to the user the run created blocks (used_downstream) and revert touches nothing', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+      // An admin gave the new user access to store C after the import.
+      const later = (await h.insert('store_users', { store_id: h.c.store_id, user_id: access.user_id })) as number;
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([
+        { item_id: it.id, reason: 'used_downstream', ref: { ref_table: 'store_users', ref_id: later } },
+      ]);
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome).toMatchObject({ status: 'blocked', reason: 'used_downstream' });
+      expect(await state(h, access)).toEqual({
+        employee: 'active', link: 'active', user: 'pending_verification', store_users: 2,
+        roles: [{ role_id: access.role_id, store_id: h.a.store_id }], open_tokens: 1,
+      });
+    });
+  });
+
+  it('a role given after the import to the user the run created (even in the run store) blocks (used_downstream)', async () => {
+    await withTwoStores(async (h) => {
+      const run = await h.createRun(h.a);
+      const access = await createdAccess(h);
+      const it = await item(h, run, {
+        entity_id: access.employee_id,
+        action: 'provisioned',
+        receipt: { employee_id: access.employee_id, user_id: access.user_id, user_created: true, store_user_created: true, role_ids_added: [access.role_id] },
+      });
+      const cashier = await role(h);
+      const later = (await h.insert('user_roles', { user_id: access.user_id, role_id: cashier, store_id: h.a.store_id })) as number;
+
+      expect(await target.laterActivity([it], ctx(h))).toEqual([
+        { item_id: it.id, reason: 'used_downstream', ref: { ref_table: 'user_roles', ref_id: later } },
+      ]);
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome).toMatchObject({ status: 'blocked', reason: 'used_downstream' });
+      expect((await state(h, access)).user).toBe('pending_verification');
     });
   });
 
