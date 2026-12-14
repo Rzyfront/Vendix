@@ -136,10 +136,22 @@ const supportsVision = (settings: unknown): boolean =>
   typeof settings === 'object' &&
   (settings as Record<string, unknown>).supports_vision === true;
 
-/** Same rule as `isOpenRouterProviderConfig` (seeds cannot import `src/`). */
-const isOpenRouterConfig = (config: { provider: string; base_url: string | null }): boolean =>
-  (config.base_url ?? '').includes('openrouter.ai') ||
-  config.provider.toLowerCase().includes('openrouter');
+/**
+ * Same rule as the super admin D14 check `isRetentionOpenRouterConfig`
+ * (seeds cannot import `src/`): `base_url` must be an https `openrouter.ai`
+ * host; the provider name alone is not enough.
+ */
+const isOpenRouterConfig = (config: { base_url: string | null }): boolean => {
+  const raw = (config.base_url ?? '').trim();
+  if (!raw) return false;
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === 'https:' && (host === 'openrouter.ai' || host.endsWith('.openrouter.ai'));
+  } catch {
+    return false;
+  }
+};
 
 /**
  * Links `import_document_extract` to the first ACTIVE OpenRouter config of a
@@ -172,10 +184,7 @@ export async function linkImportDocumentExtractVisionConfig(client: {
       (c) =>
         typeof c.id === 'number' &&
         typeof c.provider === 'string' &&
-        isOpenRouterConfig({
-          provider: c.provider,
-          base_url: typeof c.base_url === 'string' ? c.base_url : null,
-        }) &&
+        isOpenRouterConfig({ base_url: typeof c.base_url === 'string' ? c.base_url : null }) &&
         supportsVision(c.settings),
     );
     if (!match) {

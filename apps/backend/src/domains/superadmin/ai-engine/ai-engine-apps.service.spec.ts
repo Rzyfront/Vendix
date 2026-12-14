@@ -1090,6 +1090,9 @@ describe('AIEngineAppsService', () => {
       1: { id: 1, model_type: 'text', is_active: true, provider: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
       2: { id: 2, model_type: 'text', is_active: true, provider: 'Custom', base_url: 'https://api.example.com/v1' },
       3: { id: 3, model_type: 'text', is_active: true, provider: 'Gateway', base_url: 'https://openrouter.ai/api/v1' },
+      4: { id: 4, model_type: 'text', is_active: true, provider: 'OpenRouter', base_url: 'https://api.example.com/v1' },
+      5: { id: 5, model_type: 'text', is_active: true, provider: 'OpenRouter', base_url: null },
+      6: { id: 6, model_type: 'text', is_active: true, provider: 'Custom', base_url: 'https://openrouter.ai.example.com/v1' },
     };
     let rows: Record<string, unknown>[];
     let prismaLock: {
@@ -1151,7 +1154,18 @@ describe('AIEngineAppsService', () => {
       });
     });
 
-    it('import_document_extract con OpenRouter (por proveedor o por base_url) se guarda', async () => {
+    it('el nombre «OpenRouter» no basta: base_url de otro host, sin base_url o un host que solo contiene openrouter.ai → 422', async () => {
+      const before = JSON.stringify(rows);
+      for (const id of [4, 5, 6]) {
+        await expect(lockService.update(50, { config_id: id } as any)).rejects.toMatchObject({
+          errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
+        });
+      }
+      expect(prismaLock.ai_engine_applications.update).not.toHaveBeenCalled();
+      expect(JSON.stringify(rows)).toBe(before);
+    });
+
+    it('import_document_extract con OpenRouter (host openrouter.ai) se guarda', async () => {
       await lockService.update(50, { config_id: 3, fallback_config_id: 1 } as any);
       expect(prismaLock.ai_engine_applications.update).toHaveBeenCalledTimes(1);
       expect(rows[0]).toMatchObject({ config_id: 3, fallback_config_id: 1 });

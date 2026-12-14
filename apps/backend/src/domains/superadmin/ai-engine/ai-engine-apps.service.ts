@@ -21,7 +21,6 @@ import {
 } from '../../../ai-engine/tasks/agent-deadline';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { isSystemAppKey } from '../../../ai-engine/system-app-keys';
-import { isOpenRouterProviderConfig } from '../../../ai-engine/providers/openai-compatible.provider';
 import { CreateAIAppDto, UpdateAIAppDto, AIAppQueryDto } from './dto';
 
 /**
@@ -35,6 +34,27 @@ import { CreateAIAppDto, UpdateAIAppDto, AIAppQueryDto } from './dto';
 export const AI_APPS_REQUIRING_RETENTION_PROVIDER: ReadonlySet<string> = new Set([
   'import_document_extract',
 ]);
+
+/**
+ * D14 endpoint check, stricter than u1-02's `isOpenRouterProviderConfig`
+ * (which also accepts a provider NAMED OpenRouter, or any URL containing
+ * `openrouter.ai`): the request only reaches OpenRouter — the one gateway
+ * that honors `provider.data_collection` — when `base_url` is an
+ * `openrouter.ai` host. A config named «OpenRouter» without `base_url` goes to
+ * the SDK default (api.openai.com), and `https://openrouter.ai.example.com`
+ * is someone else's host: both are refused.
+ */
+export function isRetentionOpenRouterConfig(config: { base_url?: string | null }): boolean {
+  const raw = (config.base_url ?? '').trim();
+  if (!raw) return false;
+  try {
+    const url = new URL(raw);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === 'https:' && (host === 'openrouter.ai' || host.endsWith('.openrouter.ai'));
+  } catch {
+    return false;
+  }
+}
 
 /**
  * 422 `AI_APP_RETENTION_PROVIDER_REQUIRED` when an app of
@@ -54,7 +74,7 @@ export async function assertRetentionProviderConfigs(
       select: { provider: true, base_url: true },
     });
     if (!config) continue;
-    if (!isOpenRouterProviderConfig({ provider: config.provider ?? '', base_url: config.base_url })) {
+    if (!isRetentionOpenRouterConfig({ base_url: config.base_url })) {
       throw new VendixHttpException(ErrorCodes.AI_APP_RETENTION_PROVIDER_REQUIRED);
     }
   }

@@ -11,8 +11,10 @@ import type { RegisteredTool } from '../../../ai-engine/tools/interfaces/tool.in
 import { AIUsageStatsFilter } from '../../../ai-engine/interfaces/ai-log.interface';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { CreateAIConfigDto, UpdateAIConfigDto, AIConfigQueryDto } from './dto';
-import { isOpenRouterProviderConfig } from '../../../ai-engine/providers/openai-compatible.provider';
-import { AI_APPS_REQUIRING_RETENTION_PROVIDER } from './ai-engine-apps.service';
+import {
+  AI_APPS_REQUIRING_RETENTION_PROVIDER,
+  isRetentionOpenRouterConfig,
+} from './ai-engine-apps.service';
 
 /**
  * Queues visibles en el tab Jobs del módulo super-admin AI Engine (F5).
@@ -271,7 +273,7 @@ export class AIEngineConfigService {
           ? this.cleanBaseUrl(dto.base_url) || null
           : existing.base_url,
     };
-    if (isOpenRouterProviderConfig(next)) return;
+    if (isRetentionOpenRouterConfig(next)) return;
     const linked = await this.prisma.ai_engine_applications.findFirst({
       where: {
         key: { in: [...AI_APPS_REQUIRING_RETENTION_PROVIDER] },
