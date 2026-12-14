@@ -190,12 +190,23 @@ export class ProfileBookingsTabComponent {
 
   constructor() {
     effect(() => {
-      const id = this.customerId();
+      this.customerId();
       const canRead = this.canRead();
       untracked(() => {
         this.page.set(1);
         if (canRead) this.load();
-        this.loadBookingHistory(id);
+      });
+    });
+
+    // Consultation history: cleared on every customer change and only
+    // queried when the section is shown (service stores).
+    effect(() => {
+      const id = this.customerId();
+      const show = this.showConsultationHistory();
+      untracked(() => {
+        this.historySeq++;
+        this.bookingHistory.set([]);
+        if (show) this.loadBookingHistory(id);
       });
     });
   }
@@ -234,13 +245,21 @@ export class ProfileBookingsTabComponent {
       });
   }
 
+  /** Only the latest consultation history request may write state. */
+  private historySeq = 0;
+
   private loadBookingHistory(customerId: number): void {
+    const seq = ++this.historySeq;
     this.historyService
       .getTimeline(customerId)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (result) => this.bookingHistory.set(result.data),
-        error: () => this.bookingHistory.set([]),
+        next: (result) => {
+          if (seq === this.historySeq) this.bookingHistory.set(result.data);
+        },
+        error: () => {
+          if (seq === this.historySeq) this.bookingHistory.set([]);
+        },
       });
   }
 

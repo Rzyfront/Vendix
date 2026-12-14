@@ -22,6 +22,7 @@ import {
   StoreUserSelectComponent,
 } from '../../../../../../../shared/components';
 import { getDocumentTypeLabel } from '../../../../../../../shared/constants/document-types';
+import { getFiscalResponsibilityLabel } from '../../../../../../../shared/constants/fiscal-responsibilities.constants';
 import { formatDateOnlyUTC, formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
@@ -42,14 +43,14 @@ import {
 } from '../../../crm/shared/crm.interface';
 import {
   CRM_CONSENT_LABELS,
+  CRM_SHORT_DATE_TIME,
   CRM_SOURCE_LABELS,
   adLabel,
-  formatDateTime,
   safeAdUrl,
 } from '../../../crm/shared/crm.utils';
 import type { CreateCustomerRequest, UpdateCustomerRequest } from '../../../models/customer.model';
 import { CustomerProfileStore } from '../customer-profile.store';
-import { getFiscalResponsibilityLabel, getTaxRegimeLabel } from './customer-fiscal-labels';
+import { getTaxRegimeLabel } from './customer-fiscal-labels';
 import { CustomerProfileSideGroupComponent } from './profile-side-group.component';
 
 const CONSENT_CHANNELS = [
@@ -63,6 +64,13 @@ const SEGMENT_CHIP =
   'inline-flex h-7 max-w-full items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2.5 text-xs font-semibold text-primary-on-tint';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// Same pattern as the backend customer DTO (`create-customer.dto.ts`).
+const PHONE_PATTERN = /^[\d+#*\s()-]*$/;
+
+
+/** Pencil buttons: 44 px touch target on mobile, compact on desktop. */
+const EDIT_BUTTON =
+  'inline-flex min-h-11 min-w-11 items-center justify-center rounded-md p-1.5 text-text-secondary hover:bg-primary/10 hover:text-primary lg:min-h-0 lg:min-w-0';
 
 /**
  * Collapsible left column of the customer profile: contact, fiscal data,
@@ -101,7 +109,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
             <button
               slot="actions"
               type="button"
-              class="rounded-md p-1.5 text-text-secondary hover:bg-primary/10 hover:text-primary"
+              [class]="editButton"
               aria-label="Editar contacto"
               (click)="startContactEdit()"
             >
@@ -203,7 +211,7 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
             <button
               slot="actions"
               type="button"
-              class="rounded-md p-1.5 text-text-secondary hover:bg-primary/10 hover:text-primary"
+              [class]="editButton"
               aria-label="Editar datos fiscales"
               (click)="fiscalModalOpen.set(true)"
             >
@@ -512,6 +520,7 @@ export class CustomerProfileSidebarComponent {
   protected readonly historyError = signal<string | null>(null);
   protected readonly history = signal<CrmConsentEvent[]>([]);
   protected readonly segmentChip = SEGMENT_CHIP;
+  protected readonly editButton = EDIT_BUTTON;
   protected readonly consentOptions: SelectorOption[] = (Object.keys(CRM_CONSENT_LABELS) as CrmConsent[]).map(
     (value) => ({ value, label: CRM_CONSENT_LABELS[value] }),
   );
@@ -552,7 +561,8 @@ export class CustomerProfileSidebarComponent {
     if (!value) return 'El correo es obligatorio';
     return EMAIL_PATTERN.test(value) ? '' : 'Correo no válido';
   });
-  // Same rules as the customer modal: names >= 2 chars, phone >= 7 when present.
+  // Same rules as the customer modal: names >= 2 chars, phone >= 7 when present and
+  // limited to the backend phone pattern.
   protected readonly firstNameError = computed(() => this.nameError(this.firstName()));
   protected readonly lastNameError = computed(() => this.nameError(this.lastName()));
   protected readonly legalNameError = computed(() =>
@@ -560,7 +570,9 @@ export class CustomerProfileSidebarComponent {
   );
   protected readonly phoneError = computed(() => {
     const value = this.phone().trim();
-    return value && value.length < 7 ? 'El teléfono debe tener al menos 7 caracteres' : '';
+    if (!value) return '';
+    if (!PHONE_PATTERN.test(value)) return 'El teléfono solo puede contener números y los símbolos + # * ( ) -';
+    return value.length < 7 ? 'El teléfono debe tener al menos 7 caracteres' : '';
   });
   protected readonly contactInvalid = computed(
     () =>
@@ -633,7 +645,7 @@ export class CustomerProfileSidebarComponent {
   }
 
   protected adDate(iso: string | null): string {
-    return formatDateTime(iso);
+    return iso ? formatStoreDateTime(iso, this.settings.timezone(), CRM_SHORT_DATE_TIME) : '';
   }
 
   protected adUrl(url: string | null | undefined): string | null {

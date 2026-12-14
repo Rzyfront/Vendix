@@ -9,6 +9,7 @@ import { ProfileBookingsTabComponent } from './profile-bookings-tab.component';
 describe('ProfileBookingsTabComponent', () => {
   let fixture: ComponentFixture<ProfileBookingsTabComponent>;
   let getReservations: jasmine.Spy;
+  let getTimeline: jasmine.Spy;
   const industries = signal<string[]>([]);
 
   async function create(opts: { allowed: boolean; industries?: string[] }) {
@@ -21,7 +22,7 @@ describe('ProfileBookingsTabComponent', () => {
         meta: { total: 1, page: 1, limit: 10, totalPages: 1 },
       }),
     );
-    const getTimeline = jasmine.createSpy('getTimeline').and.returnValue(
+    getTimeline = jasmine.createSpy('getTimeline').and.returnValue(
       of({
         data: [
           { id: 9, booking_number: 'RES-9', date: '2026-01-01', start_time: '09:00', end_time: '10:00', status: 'completed', product: { id: 1, name: 'Consulta general' }, has_intake_data: true, has_prediagnosis: false, notes_count: 0, has_snapshot: false },
@@ -87,5 +88,32 @@ describe('ProfileBookingsTabComponent', () => {
     older.next({ data: [{ id: 1 }], meta: { total: 1, page: 2, limit: 10, totalPages: 3 } });
     expect(component.bookings().map((row: { id: number }) => row.id)).toEqual([2]);
     expect(component.total()).toBe(2);
+  });
+
+  it('does not query the consultation history when the section is hidden (H10)', async () => {
+    await create({ allowed: true });
+    expect(getTimeline).not.toHaveBeenCalled();
+  });
+
+  it('ignores a consultation history response from the previous customer (H10)', async () => {
+    await create({ allowed: true, industries: ['service'] });
+    const component = fixture.componentInstance;
+    const previous = new Subject<{ data: { id: number }[] }>();
+    const current = new Subject<{ data: { id: number }[] }>();
+    getTimeline.and.returnValues(previous, current);
+
+    fixture.componentRef.setInput('customerId', 8);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(component.bookingHistory()).toEqual([]);
+
+    fixture.componentRef.setInput('customerId', 9);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    current.next({ data: [{ id: 90 }] });
+    previous.next({ data: [{ id: 80 }] });
+    expect(getTimeline.calls.mostRecent().args[0]).toBe(9);
+    expect(component.bookingHistory().map((entry) => entry.id)).toEqual([90]);
   });
 });

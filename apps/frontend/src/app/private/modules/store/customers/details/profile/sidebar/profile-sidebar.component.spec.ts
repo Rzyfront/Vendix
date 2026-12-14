@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { SelectorComponent } from '../../../../../../../shared/components';
-import type { Customer } from '../../../models/customer.model';
+import type { CreateCustomerRequest, Customer } from '../../../models/customer.model';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileSidebarComponent } from './profile-sidebar.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
@@ -77,6 +77,7 @@ describe('CustomerProfileSidebarComponent', () => {
   let store: ReturnType<typeof createStoreMock>;
   let fixture: ComponentFixture<CustomerProfileSidebarComponent>;
   let el: HTMLElement;
+  let timezone: ReturnType<typeof signal<string>>;
 
   async function settle() {
     fixture.detectChanges();
@@ -85,6 +86,7 @@ describe('CustomerProfileSidebarComponent', () => {
 
   beforeEach(async () => {
     store = createStoreMock();
+    timezone = signal('America/Bogota');
     await TestBed.configureTestingModule({
       imports: [CustomerProfileSidebarComponent],
       providers: [
@@ -94,7 +96,7 @@ describe('CustomerProfileSidebarComponent', () => {
         },
         provideZonelessChangeDetection(),
         { provide: CustomerProfileStore, useValue: store },
-        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        { provide: StoreSettingsFacade, useValue: { timezone } },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(CustomerProfileSidebarComponent);
@@ -332,5 +334,118 @@ describe('CustomerProfileSidebarComponent', () => {
     expect(component.fiscalModalOpen()).toBeFalse();
     expect(component.locationsModalOpen()).toBeFalse();
   });
-});
 
+  describe('r5 review', () => {
+    type ContactForm = {
+      legalName: { set(v: string): void };
+      phone: { set(v: string): void };
+      saveContact(): Promise<void>;
+    };
+
+    it('H6 · shows the ad date in the store timezone', async () => {
+      const at = '2026-12-01T20:00:00.000Z';
+      timezone.set('Asia/Tokyo');
+      store.profile.set({
+        source: null,
+        owner: null,
+        consents: { whatsapp: 'unknown', sms: 'unknown', email: 'unknown', ai_ads: 'unknown', updated_at: null, source: null },
+        ad_origin: { ad_id: 1, source_id: 'A1', headline: 'Promo', source_url: null, campaign_name: null, at },
+      });
+      await settle();
+      const expected = new Intl.DateTimeFormat('es-CO', {
+        timeZone: 'Asia/Tokyo',
+        day: 'numeric',
+        month: 'short',
+        hour: 'numeric',
+        minute: '2-digit',
+      }).format(new Date(at));
+      expect(el.textContent).toContain('Llegó por el anuncio Promo');
+      expect(el.textContent).toContain(expected);
+    });
+
+    it('H8 · labels a raw RUT responsibility code such as 48', async () => {
+      store.customer.set({ ...CUSTOMER, fiscal_responsibilities: ['48'] });
+      await settle();
+      const badge = el.querySelector('app-badge[title]');
+      expect(badge?.getAttribute('title')).toBe('Responsable del impuesto sobre las ventas (IVA)');
+    });
+
+    it('H16 · legal person edits the business name instead of first and last name', async () => {
+      store.customer.set({ ...CUSTOMER, person_type: 'JURIDICA', legal_name: 'Acme SAS', first_name: '', last_name: '' });
+      await settle();
+      expect(el.textContent).toContain('Razón social');
+      (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
+      await settle();
+      const labels = Array.from(el.querySelectorAll('label')).map((label) => label.textContent?.trim() ?? '');
+      expect(labels.some((label) => label.startsWith('Razón social'))).toBeTrue();
+      expect(labels.some((label) => label.startsWith('Apellido'))).toBeFalse();
+
+      const component = fixture.componentInstance as unknown as ContactForm;
+      component.legalName.set('   ');
+      await settle();
+      await component.saveContact();
+      expect(store.updateCustomer).not.toHaveBeenCalled();
+      expect(el.textContent).toContain('La razón social es obligatoria');
+
+      component.legalName.set('Acme Colombia SAS');
+      await settle();
+      await component.saveContact();
+      expect(store.updateCustomer).toHaveBeenCalledOnceWith({ legal_name: 'Acme Colombia SAS' });
+    });
+
+    it('H16 · saveFiscal closes the modal only when the save succeeds', async () => {
+      const component = fixture.componentInstance as unknown as {
+        fiscalModalOpen: { set(v: boolean): void; (): boolean };
+        saveFiscal(payload: CreateCustomerRequest): Promise<void>;
+      };
+      const payload = { tax_regime: 'COMUN', fiscal_responsibilities: ['O-48'] } as CreateCustomerRequest;
+
+      store.updateCustomer.and.resolveTo(false);
+      component.fiscalModalOpen.set(true);
+      await component.saveFiscal(payload);
+      expect(store.updateCustomer).toHaveBeenCalledOnceWith(payload);
+      expect(component.fiscalModalOpen()).toBeTrue();
+
+      store.updateCustomer.and.resolveTo(true);
+      await component.saveFiscal(payload);
+      expect(component.fiscalModalOpen()).toBeFalse();
+    });
+
+    it('H16 · creates a segment with the trimmed name and clears the field', async () => {
+      store.canManageSegments.set(true);
+      await settle();
+      const component = fixture.componentInstance as unknown as {
+        newSegment: { set(v: string): void; (): string };
+      };
+      component.newSegment.set('  VIP  ');
+      await settle();
+      button('Crear y agregar').click();
+      await settle();
+      await settle();
+      expect(store.createSegment).toHaveBeenCalledOnceWith('VIP');
+      expect(component.newSegment()).toBe('');
+    });
+
+    it('H17 · rejects a phone with letters using the backend pattern', async () => {
+      (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
+      await settle();
+      const component = fixture.componentInstance as unknown as ContactForm;
+      component.phone.set('12a4567');
+      await settle();
+      await component.saveContact();
+      expect(store.updateCustomer).not.toHaveBeenCalled();
+      expect(el.textContent).toContain('El teléfono solo puede contener números y los símbolos + # * ( ) -');
+
+      component.phone.set('+57 (300) 123-4567');
+      await settle();
+      await component.saveContact();
+      expect(store.updateCustomer).toHaveBeenCalledOnceWith({ phone: '+57 (300) 123-4567' });
+    });
+
+    it('H17 · pencil buttons have a 44 px touch target on mobile', () => {
+      const pencil = el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement;
+      expect(pencil.classList).toContain('min-h-11');
+      expect(pencil.classList).toContain('min-w-11');
+    });
+  });
+});
