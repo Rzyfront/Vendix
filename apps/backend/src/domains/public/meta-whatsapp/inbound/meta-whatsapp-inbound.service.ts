@@ -14,6 +14,7 @@ import { isOptOutKeyword } from '../../../../messaging/utils/opt-out-keywords.ut
 import { S3Service } from '../../../../common/services/s3.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 import { CrmInboxEventsService } from '../../../../messaging/events/crm-inbox-events.service';
+import { recordTriggerEvent } from '../../../store/workflows/engine/workflow-trigger.outbox';
 import {
   buildWhatsappDisconnectData,
   resolveWhatsappDisconnectionMessage,
@@ -338,27 +339,46 @@ export class MetaWhatsappInboundService {
       });
     }
 
+    // QUI-1225: whether the customer writes for the first time in this chat.
+    const isFirstMessage = !conversation.last_inbound_at;
+    const body = this.extractBody(message);
     let createdId: number;
     try {
-      const created = await this.prisma.crm_messages.create({
-        data: {
-          store_id: channel.store_id,
-          conversation_id: conversation.id,
-          direction: 'inbound',
-          channel: 'whatsapp',
-          status: 'received',
-          body: this.extractBody(message),
-          media: media
-            ? (media as unknown as Prisma.InputJsonValue)
-            : undefined,
-          provider: PROVIDER,
-          provider_message_id: wamid,
-          webhook_event_id: eventId,
-          sent_at: sentAt,
-          created_at: sentAt,
+      createdId = await this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          const created = await tx.crm_messages.create({
+            data: {
+              store_id: channel.store_id,
+              conversation_id: conversation.id,
+              direction: 'inbound',
+              channel: 'whatsapp',
+              status: 'received',
+              body,
+              media: media
+                ? (media as unknown as Prisma.InputJsonValue)
+                : undefined,
+              provider: PROVIDER,
+              provider_message_id: wamid,
+              webhook_event_id: eventId,
+              sent_at: sentAt,
+              created_at: sentAt,
+            },
+          });
+          // QUI-1225: the flows trigger commits with the message (a re-delivery
+          // never creates the message again, so a flow starts once per message).
+          await recordTriggerEvent(tx as never, 'whatsapp.message_received', {
+            store_id: channel.store_id,
+            message_id: created.id,
+            conversation_id: conversation.id,
+            customer_id: conversation.customer_id ?? null,
+            text: body,
+            contact_phone: contact,
+            is_first_message: isFirstMessage,
+            received_at: sentAt,
+          });
+          return created.id;
         },
-      });
-      createdId = created.id;
+      );
     } catch (error) {
       if ((error as { code?: string })?.code === 'P2002') return false;
       throw error;
