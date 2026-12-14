@@ -172,9 +172,11 @@ const supportsVision = (settings: unknown): boolean =>
 /**
  * Same rule as the super admin D14 check `isRetentionOpenRouterConfig`
  * (seeds cannot import `src/`): `base_url` must be an https `openrouter.ai`
- * host; the provider name alone is not enough.
+ * host and `sdk_type` `openai_compatible` (the only provider that sends
+ * `provider.data_collection`); the provider name alone is not enough.
  */
-const isOpenRouterConfig = (config: { base_url: string | null }): boolean => {
+const isOpenRouterConfig = (config: { base_url: string | null; sdk_type: unknown }): boolean => {
+  if (config.sdk_type !== 'openai_compatible') return false;
   const raw = (config.base_url ?? '').trim();
   if (!raw) return false;
   try {
@@ -227,14 +229,17 @@ export async function linkImportDocumentExtractVisionConfig(client: {
     if (app.config_id != null) return null;
     const configs = (await client.ai_engine_configs.findMany({
       where: { is_active: true, model_type: 'text' },
-      select: { id: true, provider: true, base_url: true, settings: true },
+      select: { id: true, provider: true, base_url: true, sdk_type: true, settings: true },
       orderBy: { id: 'asc' },
-    })) as Array<{ id?: unknown; provider?: unknown; base_url?: unknown; settings?: unknown }>;
+    })) as Array<{ id?: unknown; provider?: unknown; base_url?: unknown; sdk_type?: unknown; settings?: unknown }>;
     const match = configs.find(
       (c) =>
         typeof c.id === 'number' &&
         typeof c.provider === 'string' &&
-        isOpenRouterConfig({ base_url: typeof c.base_url === 'string' ? c.base_url : null }) &&
+        isOpenRouterConfig({
+          base_url: typeof c.base_url === 'string' ? c.base_url : null,
+          sdk_type: c.sdk_type,
+        }) &&
         supportsVision(c.settings),
     );
     if (!match) {

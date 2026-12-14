@@ -262,12 +262,13 @@ export class AIEngineConfigService {
    */
   private async assertRetentionProviderKept(
     id: number,
-    existing: { provider: string; base_url: string | null },
+    existing: { provider: string; base_url: string | null; sdk_type?: string | null },
     dto: UpdateAIConfigDto,
   ): Promise<void> {
-    if (dto.provider === undefined && dto.base_url === undefined) return;
+    if (dto.provider === undefined && dto.base_url === undefined && dto.sdk_type === undefined) return;
     const next = {
       provider: dto.provider ?? existing.provider,
+      sdk_type: dto.sdk_type ?? existing.sdk_type ?? null,
       base_url:
         dto.base_url !== undefined
           ? this.cleanBaseUrl(dto.base_url) || null

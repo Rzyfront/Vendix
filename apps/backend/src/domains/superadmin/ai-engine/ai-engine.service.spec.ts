@@ -487,6 +487,15 @@ describe('AIEngineConfigService', () => {
       expect(prisma.ai_engine_configs.update).not.toHaveBeenCalled();
     });
 
+    it('cambiar solo sdk_type a anthropic_compatible (no envía provider.data_collection) → 422', async () => {
+      prisma.ai_engine_configs.findUnique.mockResolvedValueOnce(openRouter);
+      prisma.ai_engine_applications!.findFirst.mockResolvedValueOnce({ id: 50 });
+      await expect(
+        service.update(9, { sdk_type: 'anthropic_compatible' } as any),
+      ).rejects.toMatchObject({ errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED' });
+      expect(prisma.ai_engine_configs.update).not.toHaveBeenCalled();
+    });
+
     it('sin app ligada, o si sigue siendo OpenRouter, se guarda como hoy', async () => {
       prisma.ai_engine_configs.findUnique.mockResolvedValueOnce(openRouter);
       prisma.ai_engine_configs.update.mockResolvedValueOnce({ ...openRouter, provider: 'Custom' });

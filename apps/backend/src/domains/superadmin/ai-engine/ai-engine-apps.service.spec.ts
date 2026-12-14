@@ -1086,13 +1086,14 @@ describe('AIEngineAppsService', () => {
     });
   });
   describe('D14 · import_document_extract solo con OpenRouter (u4-02)', () => {
-    const configs: Record<number, { id: number; model_type: string; is_active: boolean; provider: string; base_url: string | null }> = {
-      1: { id: 1, model_type: 'text', is_active: true, provider: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
-      2: { id: 2, model_type: 'text', is_active: true, provider: 'Custom', base_url: 'https://api.example.com/v1' },
-      3: { id: 3, model_type: 'text', is_active: true, provider: 'Gateway', base_url: 'https://openrouter.ai/api/v1' },
-      4: { id: 4, model_type: 'text', is_active: true, provider: 'OpenRouter', base_url: 'https://api.example.com/v1' },
-      5: { id: 5, model_type: 'text', is_active: true, provider: 'OpenRouter', base_url: null },
-      6: { id: 6, model_type: 'text', is_active: true, provider: 'Custom', base_url: 'https://openrouter.ai.example.com/v1' },
+    const configs: Record<number, { id: number; model_type: string; is_active: boolean; provider: string; base_url: string | null; sdk_type?: string }> = {
+      1: { id: 1, model_type: 'text', is_active: true, sdk_type: 'openai_compatible', provider: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
+      2: { id: 2, model_type: 'text', is_active: true, sdk_type: 'openai_compatible', provider: 'Custom', base_url: 'https://api.example.com/v1' },
+      3: { id: 3, model_type: 'text', is_active: true, sdk_type: 'openai_compatible', provider: 'Gateway', base_url: 'https://openrouter.ai/api/v1' },
+      4: { id: 4, model_type: 'text', is_active: true, sdk_type: 'openai_compatible', provider: 'OpenRouter', base_url: 'https://api.example.com/v1' },
+      5: { id: 5, model_type: 'text', is_active: true, sdk_type: 'openai_compatible', provider: 'OpenRouter', base_url: null },
+      6: { id: 6, model_type: 'text', is_active: true, sdk_type: 'openai_compatible', provider: 'Custom', base_url: 'https://openrouter.ai.example.com/v1' },
+      7: { id: 7, model_type: 'text', is_active: true, sdk_type: 'anthropic_compatible', provider: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
     };
     let rows: Record<string, unknown>[];
     let prismaLock: {
@@ -1161,6 +1162,18 @@ describe('AIEngineAppsService', () => {
           errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
         });
       }
+      expect(prismaLock.ai_engine_applications.update).not.toHaveBeenCalled();
+      expect(JSON.stringify(rows)).toBe(before);
+    });
+
+    it('host openrouter.ai con sdk_type anthropic_compatible (no envía provider.data_collection) → 422', async () => {
+      const before = JSON.stringify(rows);
+      await expect(lockService.update(50, { config_id: 7 } as any)).rejects.toMatchObject({
+        errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
+      });
+      await expect(lockService.update(50, { fallback_config_id: 7 } as any)).rejects.toMatchObject({
+        errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
+      });
       expect(prismaLock.ai_engine_applications.update).not.toHaveBeenCalled();
       expect(JSON.stringify(rows)).toBe(before);
     });

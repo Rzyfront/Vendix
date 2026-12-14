@@ -42,9 +42,16 @@ export const AI_APPS_REQUIRING_RETENTION_PROVIDER: ReadonlySet<string> = new Set
  * that honors `provider.data_collection` — when `base_url` is an
  * `openrouter.ai` host. A config named «OpenRouter» without `base_url` goes to
  * the SDK default (api.openai.com), and `https://openrouter.ai.example.com`
- * is someone else's host: both are refused.
+ * is someone else's host: both are refused. Only the OpenAI-compatible
+ * provider serializes `provider.data_collection` (`providerRouting`); the
+ * Anthropic-compatible one drops it, so `sdk_type` must be
+ * `openai_compatible` as well (when the caller knows it).
  */
-export function isRetentionOpenRouterConfig(config: { base_url?: string | null }): boolean {
+export function isRetentionOpenRouterConfig(config: {
+  base_url?: string | null;
+  sdk_type?: string | null;
+}): boolean {
+  if (config.sdk_type !== undefined && config.sdk_type !== 'openai_compatible') return false;
   const raw = (config.base_url ?? '').trim();
   if (!raw) return false;
   try {
@@ -71,10 +78,10 @@ export async function assertRetentionProviderConfigs(
     if (!id) continue;
     const config = await prisma.ai_engine_configs.findUnique({
       where: { id },
-      select: { provider: true, base_url: true },
+      select: { provider: true, base_url: true, sdk_type: true },
     });
     if (!config) continue;
-    if (!isRetentionOpenRouterConfig({ base_url: config.base_url })) {
+    if (!isRetentionOpenRouterConfig({ base_url: config.base_url, sdk_type: config.sdk_type ?? null })) {
       throw new VendixHttpException(ErrorCodes.AI_APP_RETENTION_PROVIDER_REQUIRED);
     }
   }
