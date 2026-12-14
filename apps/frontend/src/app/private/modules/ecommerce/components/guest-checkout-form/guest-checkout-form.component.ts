@@ -26,6 +26,16 @@ import { phoneDigitsValidator } from '../../utils/address-validators';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
+const GUEST_FIELDS = [
+  'first_name',
+  'last_name',
+  'phone',
+  'email',
+  'document_type',
+  'legal_name',
+] as const;
+type GuestField = (typeof GUEST_FIELDS)[number];
+
 /**
  * QUI-1227 (decisión 12): datos del comprador sin cuenta DENTRO del checkout,
  * sin ventana obligatoria, para pedidos y reservas.
@@ -74,7 +84,9 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
         <app-input
           label="Apellido"
           formControlName="last_name"
-          placeholder="Opcional"
+          [placeholder]="needsLastName() ? 'Tu apellido' : 'Opcional'"
+          [required]="needsLastName()"
+          [error]="errorFor('last_name')"
         />
         <app-input
           label="Número de celular"
@@ -130,7 +142,9 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
               <app-input
                 label="Razón social"
                 formControlName="legal_name"
-                placeholder="Solo si es empresa"
+                placeholder="Solo si es empresa (NIT)"
+                [required]="isNit()"
+                [error]="errorFor('legal_name')"
               />
               @if (!requireEmail()) {
                 <app-input
@@ -285,6 +299,19 @@ export class GuestCheckoutFormComponent {
     () => this.billingOpen() && !!this.formValue().document_number?.trim(),
   );
 
+  /** Factura a una empresa: la razón social es el nombre del titular. */
+  readonly isNit = computed(
+    () => this.hasDocument() && this.formValue().document_type === 'NIT',
+  );
+
+  /**
+   * Factura a una persona (CC, CE, PP, TI): la DIAN pide nombre y apellido;
+   * sin apellido la venta saldría a Consumidor Final.
+   */
+  readonly needsLastName = computed(
+    () => this.hasDocument() && !!this.formValue().document_type && !this.isNit(),
+  );
+
   constructor() {
     this.form.controls.phone.valueChanges
       .pipe(takeUntilDestroyed())
@@ -304,7 +331,7 @@ export class GuestCheckoutFormComponent {
   }
 
   /** Mensaje del campo (o `undefined`). Solo tras el primer intento. */
-  errorFor(field: 'first_name' | 'phone' | 'email' | 'document_type'): string | undefined {
+  errorFor(field: GuestField): string | undefined {
     this.formValue();
     if (!this.submitted()) return undefined;
     return this.fieldError(field);
@@ -314,9 +341,7 @@ export class GuestCheckoutFormComponent {
   validate(): boolean {
     this.submitted.set(true);
     this.form.markAllAsTouched();
-    return (['first_name', 'phone', 'email', 'document_type'] as const).every(
-      (f) => !this.fieldError(f),
-    );
+    return GUEST_FIELDS.every((f) => !this.fieldError(f));
   }
 
   /** Datos para `guest_customer`: solo lo escrito, recortado. */
@@ -331,14 +356,15 @@ export class GuestCheckoutFormComponent {
       email: this.requireEmail() || billing ? pick(raw.email) : undefined,
       document_type: billing && pick(raw.document_number) ? pick(raw.document_type) : undefined,
       document_number: billing ? pick(raw.document_number) : undefined,
-      legal_name: billing ? pick(raw.legal_name) : undefined,
+      // Razón social solo con NIT: con cédula el titular es la persona.
+      legal_name: this.isNit() ? pick(raw.legal_name) : undefined,
     };
     return Object.fromEntries(
       Object.entries(data).filter(([, v]) => v !== undefined),
     ) as GuestCheckoutData;
   }
 
-  private fieldError(field: 'first_name' | 'phone' | 'email' | 'document_type'): string | undefined {
+  private fieldError(field: GuestField): string | undefined {
     const c = this.form.controls;
     const value = (ctrl: AbstractControl) => String(ctrl.value ?? '').trim();
     switch (field) {
@@ -362,6 +388,14 @@ export class GuestCheckoutFormComponent {
       case 'document_type':
         return this.hasDocument() && !value(c.document_type)
           ? 'Elige el tipo de documento'
+          : undefined;
+      case 'legal_name':
+        return this.isNit() && !value(c.legal_name)
+          ? 'Escribe la razón social de la empresa'
+          : undefined;
+      case 'last_name':
+        return this.needsLastName() && !value(c.last_name)
+          ? 'Escribe tu apellido para la factura'
           : undefined;
     }
   }

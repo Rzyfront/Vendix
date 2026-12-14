@@ -91,6 +91,41 @@ describe('GuestCheckoutFormComponent', () => {
     });
   });
 
+  it('NIT sin razón social no deja seguir (la factura saldría a Consumidor Final)', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({
+      first_name: 'Ana', phone: '3001234567', email: 'compras@andina.co',
+      document_type: 'NIT', document_number: '900123456',
+    });
+    expect(cmp.validate()).toBeFalse();
+    await fixture.whenStable();
+    expect(text(fixture.nativeElement)).toContain('Escribe la razón social de la empresa');
+  });
+
+  it('con cédula pide el apellido y no envía la razón social', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({
+      first_name: 'Ana', phone: '3001234567', email: 'ana@example.com',
+      document_type: 'CC', document_number: '1020304050', legal_name: 'Andina SAS',
+    });
+    expect(cmp.validate()).toBeFalse();
+    expect(cmp.errorFor('last_name')).toBe('Escribe tu apellido para la factura');
+    cmp.form.patchValue({ last_name: 'Gil' });
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value()).toEqual({
+      first_name: 'Ana',
+      last_name: 'Gil',
+      phone: '3001234567',
+      email: 'ana@example.com',
+      document_type: 'CC',
+      document_number: '1020304050',
+    });
+  });
+
   it('sin datos de facturación no envía documento: la venta sale a Consumidor Final', async () => {
     const fixture = await render({ invoicingEnabled: true });
     const cmp = fixture.componentInstance;
