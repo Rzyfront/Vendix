@@ -1,6 +1,6 @@
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WORKFLOW_SCHEMA_V1 } from '@common/workflows/contract';
-import { WorkflowDefinitionsService, definitionHasAiNodes } from './workflow-definitions.service';
+import { WorkflowDefinitionsService, definitionHasAiNodes, listensWhatsapp } from './workflow-definitions.service';
 import {
   buildWorkflowKit,
   seedDefinition,
@@ -594,6 +594,23 @@ describe('WorkflowDefinitionsService', () => {
         .map((r: any) => r.trigger_priority)
         .filter((v: unknown) => v != null);
       expect(new Set(priorities).size).toBe(priorities.length);
+    });
+
+    it('el listado marca los flujos cuya versión publicada escucha WhatsApp (review r1 H14)', async () => {
+      const wa = seedDefinition(
+        kit.db,
+        purchaseDefinition({
+          key: 'wa',
+          name: 'WA',
+          triggers: [{ kind: 'event', event: 'whatsapp.message_received' }] as any,
+        }),
+      ).definitionId;
+      const plain = seedDefinition(kit.db, purchaseDefinition({ key: 'otro', name: 'Otro' })).definitionId;
+      const draft = await svc.create({ name: 'Borrador' });
+      const rows = (await svc.list({ limit: 10 })).data as any[];
+      const flag = (id: number) => rows.find((r) => r.id === id)?.listens_whatsapp;
+      expect([flag(wa), flag(plain), flag(draft.id)]).toEqual([true, false, false]);
+      expect(listensWhatsapp(null)).toBe(false);
     });
 
     it('rechaza ids de otra tienda o inexistentes sin cambiar nada', async () => {

@@ -100,6 +100,21 @@ const isObj = (v: unknown): v is Json =>
  * QUI-1092: true when the definition has an AI node (`ai` stage: LLM, audio
  * transcription, voice, decision/classification). Accepts raw drafts.
  */
+/** QUI-1215 (P4 A): the definition starts on a WhatsApp message. */
+export function listensWhatsapp(definition: WorkflowDefinitionV1 | null | undefined): boolean {
+  const triggers = (definition as { triggers?: unknown } | null | undefined)?.triggers;
+  return (
+    Array.isArray(triggers) &&
+    triggers.some(
+      (t) =>
+        !!t &&
+        typeof t === 'object' &&
+        (t as { kind?: unknown }).kind === 'event' &&
+        (t as { event?: unknown }).event === 'whatsapp.message_received',
+    )
+  );
+}
+
 export function definitionHasAiNodes(definition: unknown): boolean {
   const stages = isObj(definition) ? definition.stages : null;
   return (
@@ -175,11 +190,22 @@ export class WorkflowDefinitionsService {
       store_id,
       rows.map((r: any) => r.published_version_id),
     );
-    const locked = await this.aiLockedIds(store_id, rows);
+    const published = await this.loadVersionDefinitions(
+      store_id,
+      rows.map((r: any) => r.published_version_id),
+    );
+    const locked = await this.aiLockedIds(store_id, rows, published);
+    // QUI-1215 r1 H14: the WhatsApp priority modal lists only the flows whose
+    // published version listens to WhatsApp and that the caller may design.
+    const designable = await this.access.designableIds(rows.map((r: any) => r.id));
     return {
       data: rows.map((r: any) => ({
         ...this.present(r, versions.get(r.published_version_id) ?? null),
         ai_plan_locked: locked.has(r.id),
+        listens_whatsapp: listensWhatsapp(
+          r.published_version_id ? published.get(r.published_version_id) : null,
+        ),
+        can_design: designable.has(r.id),
       })),
       total,
       page,
@@ -680,13 +706,12 @@ export class WorkflowDefinitionsService {
   private async aiLockedIds(
     storeId: number,
     rows: Array<{ id: number; published_version_id?: number | null }>,
+    loaded?: Map<number, WorkflowDefinitionV1>,
   ): Promise<Set<number>> {
     const out = new Set<number>();
     if (!this.planFeatures) return out;
-    const published = await this.loadVersionDefinitions(
-      storeId,
-      rows.map((r) => r.published_version_id),
-    );
+    const published =
+      loaded ?? (await this.loadVersionDefinitions(storeId, rows.map((r) => r.published_version_id)));
     const withAi = rows.filter((r) =>
       definitionHasAiNodes(r.published_version_id ? published.get(r.published_version_id) : null),
     );

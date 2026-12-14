@@ -5,6 +5,7 @@ import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { Router, provideRouter } from '@angular/router';
 import { provideMockStore } from '@ngrx/store/testing';
 import { NEVER, Observable, of, throwError } from 'rxjs';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components/index';
 import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
@@ -18,6 +19,7 @@ describe('WorkflowsPageComponent', () => {
   let api: jasmine.SpyObj<WorkflowsApiService>;
   let toast: jasmine.SpyObj<ToastService>;
   let aiPlan: jasmine.SpyObj<WorkflowAiPlanService>;
+  let permissions: string[];
 
   const text = () => (fixture.nativeElement as HTMLElement).textContent ?? '';
   const render = async () => {
@@ -39,6 +41,7 @@ describe('WorkflowsPageComponent', () => {
     api.listInstances.and.returnValue(of(list([])) as never);
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning']);
     aiPlan = jasmine.createSpyObj('WorkflowAiPlanService', ['openPaywall', 'allowAiNode']);
+    permissions = ['store:workflows:design'];
     TestBed.configureTestingModule({
       imports: [WorkflowsPageComponent],
       providers: [
@@ -48,6 +51,10 @@ describe('WorkflowsPageComponent', () => {
         { provide: WorkflowsApiService, useValue: api },
         { provide: ToastService, useValue: toast },
         { provide: WorkflowAiPlanService, useValue: aiPlan },
+        {
+          provide: AuthFacade,
+          useValue: { isOwner: () => false, hasPermission: (p: string) => permissions.includes(p) },
+        },
         provideRouter([]),
         provideMockStore({ initialState: { tenant: { domainConfig: null } } }),
       ],
@@ -234,5 +241,18 @@ describe('WorkflowsPageComponent', () => {
       fixture.componentInstance.onHeaderAction(id);
     }
     expect(router.navigate).not.toHaveBeenCalled();
+  });
+
+  it('H14: «Prioridad de WhatsApp» aparece con 2+ flujos y el permiso de diseñar', async () => {
+    api.listDefinitions.and.returnValue(of(list([row, { ...row, id: 4, name: 'Ventas' }])) as never);
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['priority', 'import', 'new']);
+  });
+
+  it('H14: sin store:workflows:design no se ofrece «Prioridad de WhatsApp»', async () => {
+    permissions = [];
+    api.listDefinitions.and.returnValue(of(list([row, { ...row, id: 4, name: 'Ventas' }])) as never);
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
   });
 });

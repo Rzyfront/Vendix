@@ -6,7 +6,8 @@ import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components/index';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
-import { WhatsappPriorityModalComponent, moveFlow } from './whatsapp-priority-modal.component';
+import { WhatsappPriorityModalComponent, moveFlow, priorityFlows } from './whatsapp-priority-modal.component';
+import { WorkflowDefinitionRow } from '../../interfaces/workflow.interfaces';
 
 describe('WhatsappPriorityModalComponent', () => {
   let fixture: ComponentFixture<WhatsappPriorityModalComponent>;
@@ -63,6 +64,29 @@ describe('WhatsappPriorityModalComponent', () => {
     expect(api.setDefinitionsPriority).toHaveBeenCalledWith([2, 1]);
     expect(toast.success).toHaveBeenCalled();
     expect(component.isOpen()).toBeFalse();
+  });
+
+  it('H14 · lists only WhatsApp flows the caller can design', () => {
+    const def = (extra: Partial<WorkflowDefinitionRow>): WorkflowDefinitionRow =>
+      ({ id: 1, name: 'A', status: 'active', ...extra }) as WorkflowDefinitionRow;
+    expect(
+      priorityFlows([
+        def({ id: 1, name: 'Ventas', listens_whatsapp: true, can_design: true }),
+        def({ id: 2, name: 'Compras', listens_whatsapp: false, can_design: true }),
+        def({ id: 3, name: 'Ajeno', listens_whatsapp: true, can_design: false }),
+        def({ id: 4, name: 'Viejo', status: 'archived', listens_whatsapp: true }),
+        def({ id: 5, name: 'Sin datos' }),
+      ]).map((f) => f.name),
+    ).toEqual(['Ventas', 'Sin datos']);
+  });
+
+  it('H16 · the empty list is a <li> inside the <ol>', async () => {
+    api.listDefinitions.and.returnValue(of({ data: [], meta: { total: 0 } }) as never);
+    await open();
+    const empty = document.querySelector('[data-testid="priority-empty"]');
+    expect(empty?.tagName).toBe('LI');
+    expect(empty?.parentElement?.tagName).toBe('OL');
+    expect(document.querySelector('[data-testid="priority-list"] > p')).toBeNull();
   });
 
   it('moveFlow ignores moves out of range', () => {

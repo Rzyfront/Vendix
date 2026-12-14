@@ -39,6 +39,13 @@ export interface WorkflowDefinitionRow {
    * IA en flujos». The flow reads as inactive and cannot be switched on.
    */
   ai_plan_locked?: boolean;
+  /**
+   * QUI-1215 (H14, review r1): the flow has the «Mensaje de WhatsApp
+   * recibido» trigger. Absent = unknown (older API): the flow is listed.
+   */
+  listens_whatsapp?: boolean;
+  /** The caller may design (edit) this flow. Absent = unknown: the flow is listed. */
+  can_design?: boolean;
   updated_at: string;
 }
 

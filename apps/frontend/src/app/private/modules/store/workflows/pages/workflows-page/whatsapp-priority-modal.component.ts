@@ -6,12 +6,24 @@ import {
   ModalComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
+import { WorkflowDefinitionRow } from '../../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 
 interface PriorityFlow {
   id: number;
   name: string;
+}
+
+/**
+ * H14 (review r1): flows the owner can order: not archived, listening to
+ * WhatsApp and editable by the caller (the save checks every id). Rows from
+ * an API that does not say it yet are kept.
+ */
+export function priorityFlows(rows: readonly WorkflowDefinitionRow[]): PriorityFlow[] {
+  return rows
+    .filter((d) => d.status !== 'archived' && d.listens_whatsapp !== false && d.can_design !== false)
+    .map((d) => ({ id: d.id, name: d.name }));
 }
 
 /** Moves one item of a list; out-of-range moves return the list untouched. */
@@ -57,7 +69,9 @@ export function moveFlow<T>(list: readonly T[], index: number, delta: -1 | 1): T
               </app-button>
             </li>
           } @empty {
-            <p class="text-sm text-text-secondary">No hay flujos para ordenar.</p>
+            <li class="text-sm text-text-secondary" data-testid="priority-empty">
+              No hay flujos de WhatsApp que puedas ordenar.
+            </li>
           }
         </ol>
       }
@@ -126,10 +140,7 @@ export class WhatsappPriorityModalComponent {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (res) => {
-          // The list does not say which flows listen to WhatsApp: every flow that can run is offered.
-          this.flows.set(
-            (res.data ?? []).filter((d) => d.status !== 'archived').map((d) => ({ id: d.id, name: d.name })),
-          );
+          this.flows.set(priorityFlows(res.data ?? []));
           this.loading.set(false);
         },
         error: (error) => {

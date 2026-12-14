@@ -30,6 +30,7 @@ import {
   WorkflowDefinitionRow,
   WorkflowInstanceRow,
 } from '../../interfaces/workflow.interfaces';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { WorkflowAiPlanService } from '../../services/workflow-ai-plan.service';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
@@ -299,6 +300,7 @@ export class WorkflowsPageComponent implements OnInit {
   private readonly dialog = inject(DialogService);
   private readonly router = inject(Router);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
 
   readonly limit = 10;
   readonly tabs: StickyHeaderTab[] = [
@@ -310,12 +312,16 @@ export class WorkflowsPageComponent implements OnInit {
     { id: 'import', label: 'Nuevo desde JSON', icon: 'upload', variant: 'outline' as const },
     { id: 'new', label: 'Nuevo flujo', icon: 'plus', variant: 'primary' as const },
   ];
+  /** H14 (review r1): ordering flows saves them, so it needs `store:workflows:design`. */
+  private readonly canDesign = computed(
+    () => this.auth.isOwner() || this.auth.hasPermission('store:workflows:design'),
+  );
   /**
-   * QUI-1215: «Prioridad de WhatsApp» only makes sense with 2+ flows (the list
-   * does not say which ones listen to WhatsApp, so every flow counts).
+   * QUI-1215: «Prioridad de WhatsApp» only makes sense with 2+ flows and for
+   * whoever may design them.
    */
   private readonly headerActionsView = computed(() =>
-    this.definitionOptions().length > 2
+    this.canDesign() && this.definitionOptions().length > 2
       ? [
           { id: 'priority', label: 'Prioridad de WhatsApp', icon: 'list-ordered', variant: 'outline' as const },
           ...this.baseActions,
