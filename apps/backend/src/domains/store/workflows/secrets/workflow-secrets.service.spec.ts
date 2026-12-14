@@ -180,7 +180,7 @@ describe('WorkflowSecretsService', () => {
       });
       expect(JSON.stringify(created)).not.toMatch(/key_123456|value_enc|enc\(/);
       const list = await as(1, () => secrets.list());
-      expect(list[0]).toMatchObject({ kind: 'api_key' });
+      expect((list as Array<{ kind: string }>)[0]).toMatchObject({ kind: 'api_key' });
       expect(JSON.stringify(list)).not.toMatch(/key_123456|value_enc|enc\(/);
     });
 

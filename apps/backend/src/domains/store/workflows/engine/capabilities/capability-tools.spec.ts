@@ -257,7 +257,7 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
         tool: readTool,
         rawArgs: JSON.stringify({ search: 'cafe' }),
       });
-    kit.capabilityExecutor.runCapability.mockResolvedValue({ record_id: null, data: { count: 1 } });
+    kit.capabilityExecutor.runCapability.mockResolvedValue({ record_id: null, data: { count: 1 } } as never);
     const pending = (await ask()) as { status: string; call_key: string };
     expect(pending.status).toBe('pending_approval');
     expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
