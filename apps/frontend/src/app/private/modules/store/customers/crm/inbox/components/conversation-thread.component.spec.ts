@@ -3,7 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { CrmAgentStateView, CrmConversation, CrmMessage } from '../crm-inbox.interface';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
-import { ConversationThreadComponent } from './conversation-thread.component';
+import { ConversationThreadComponent, ThreadAction } from './conversation-thread.component';
 import { EmailMessageCardComponent } from './email-message-card.component';
 import { MessageComposerComponent } from './message-composer.component';
 
@@ -233,20 +233,17 @@ describe('ConversationThreadComponent AI agent', () => {
     expect(actions).toEqual(['agent-resume']);
   });
 
-  it('H8 · «Pausar IA» / «Retomar IA» hide their text on mobile and keep an aria-label', async () => {
+  it('H8 · «Pausar IA» / «Retomar IA» keep their text and aria-label (QUI-1251: phones use the «⋯» menu)', async () => {
     await render({ agent_state: agent() });
     const pause = host.querySelector('[data-testid="agent-pause"]') as HTMLButtonElement;
     expect(pause.getAttribute('aria-label')).toBe('Pausar IA');
-    // r4 H11: 40 px touch target on phones, compact from sm up.
-    expect(pause.className).toContain('h-10');
-    expect(pause.className).toContain('sm:h-8');
-    expect(pause.querySelector('span.hidden.sm\\:inline')?.textContent?.trim()).toBe('Pausar IA');
+    expect(pause.textContent?.trim()).toBe('Pausar IA');
     fixture.componentRef.setInput('conversation', { ...base, agent_state: agent({ status: 'paused' }) });
     await fixture.whenStable();
     fixture.detectChanges();
     const resume = host.querySelector('[data-testid="agent-resume"]') as HTMLButtonElement;
     expect(resume.getAttribute('aria-label')).toBe('Retomar IA');
-    expect(resume.querySelector('span.hidden.sm\\:inline')?.textContent?.trim()).toBe('Retomar IA');
+    expect(resume.textContent?.trim()).toBe('Retomar IA');
   });
 
   it('shows «Pasó a una persona» with «Retomar IA»', async () => {
@@ -301,5 +298,257 @@ describe('ConversationThreadComponent AI agent', () => {
   it('does not render the pending-actions card without pending actions', async () => {
     await render({ agent_state: agent(), pending_actions: 0 });
     expect(host.querySelector('app-crm-agent-pending-actions')).toBeNull();
+  });
+});
+
+/**
+ * QUI-1251: on a phone the header was squeezed into a narrow column beside the
+ * action buttons («Mateo Ra…», «Ventana abierta hasta 8:11 a. m.» in 4 lines).
+ * It now lays out by the width of its pane: a narrow pane folds the actions into
+ * a «⋯» menu, gives the name the first row and puts the status chips and the
+ * contact data below at full width; a wide pane keeps the desktop row.
+ */
+describe('ConversationThreadComponent header layout (QUI-1251)', () => {
+  /** The thread pane on a 390 px phone (the card is 380 px wide). */
+  const PHONE = 380;
+  /**
+   * A wide thread pane (desktop): the 822 px of a 1440 px screen plus room for
+   * the back arrow, which shows here because Karma's viewport is below lg.
+   */
+  const DESKTOP = 900;
+
+  const base: CrmConversation = {
+    id: 1,
+    channel: 'whatsapp',
+    contact_address: '+573000000000',
+    status: 'open',
+    customer: { id: 285, first_name: 'Mateo', last_name: 'Ramírez Gutiérrez' },
+    assigned_user: null,
+    social_channel_id: null,
+    unread_count: 0,
+    last_message_at: null,
+    last_inbound_at: null,
+    snoozed_until: null,
+    closed_at: null,
+    created_at: '2026-12-14T15:00:00.000Z',
+    window_open: true,
+    window_expires_at: '2026-12-15T13:11:00.000Z',
+    agent_state: {
+      conversation_id: 1,
+      status: 'active',
+      pause_reason: null,
+      paused_by_user_id: null,
+      paused_at: null,
+      silenced_until: null,
+      human_replied_at: null,
+      resumed_at: null,
+      replies_count: 3,
+      replies_cap: 10,
+      definition_id: 2,
+      last_instance_id: null,
+      handoff_summary: null,
+      handoff_to_user_id: null,
+      handed_off_at: null,
+    },
+  };
+
+  let fixture: ComponentFixture<ConversationThreadComponent>;
+  let host: HTMLElement;
+  let actions: ThreadAction[];
+
+  async function render(
+    width: number,
+    extra: Partial<CrmConversation> = {},
+    options: { canReply?: boolean; canAssign?: boolean; busy?: ThreadAction | null } = {},
+  ): Promise<void> {
+    TestBed.configureTestingModule({
+      imports: [ConversationThreadComponent],
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
+    });
+    TestBed.overrideComponent(ConversationThreadComponent, {
+      remove: {
+        imports: [EmailMessageCardComponent, MessageComposerComponent, AgentPendingActionsComponent],
+      },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    fixture = TestBed.createComponent(ConversationThreadComponent);
+    host = fixture.nativeElement as HTMLElement;
+    host.style.display = 'block';
+    host.style.width = `${width}px`;
+    host.style.maxWidth = 'none';
+    fixture.componentRef.setInput('conversation', { ...base, ...extra });
+    fixture.componentRef.setInput('messages', []);
+    fixture.componentRef.setInput('canReply', options.canReply ?? true);
+    fixture.componentRef.setInput('canAssign', options.canAssign ?? true);
+    fixture.componentRef.setInput('busy', options.busy ?? null);
+    actions = [];
+    fixture.componentInstance.action.subscribe((a) => actions.push(a));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  const el = (testId: string) =>
+    host.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+  const box = (testId: string) => el(testId)!.getBoundingClientRect();
+  /** The name itself (on a wide pane its wrapper has no box of its own). */
+  const nameBox = () => el('thread-name')!.firstElementChild!.getBoundingClientRect();
+  const middle = (rect: DOMRect) => rect.top + rect.height / 2;
+  const shown = (testId: string) => {
+    const element = el(testId);
+    return !!element && getComputedStyle(element).display !== 'none';
+  };
+  const trigger = () =>
+    el('thread-actions-menu')?.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement;
+  const items = () =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="thread-actions-menu"] [role="menuitem"]'));
+  const labels = () => items().map((item) => item.textContent?.trim());
+  const item = (label: string) => items().find((i) => i.textContent?.trim() === label)!;
+
+  async function settle(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  async function openMenu(): Promise<void> {
+    trigger().click();
+    await settle();
+  }
+
+  /** Width the header lays its rows in (without its padding). */
+  function contentWidth(): number {
+    const header = el('thread-header')!;
+    const style = getComputedStyle(header);
+    return header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  }
+
+  /** Line boxes the text of an element takes. */
+  function lines(element: Element): number {
+    const tops = new Set<number>();
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of Array.from(range.getClientRects())) {
+        if (rect.width > 0) tops.add(Math.round(rect.top));
+      }
+    }
+    return tops.size;
+  }
+
+  it('phone: the name gets the first row beside the avatar and a «⋯» menu; the buttons fold away', async () => {
+    await render(PHONE);
+    expect(shown('thread-actions-menu')).toBeTrue();
+    expect(shown('thread-actions')).toBeFalse();
+    const name = box('thread-name');
+    const menu = trigger().getBoundingClientRect();
+    expect(Math.abs(middle(name) - middle(menu))).toBeLessThan(4);
+    // It was a ~70 px column («Mateo Ra…»): now the row is the name's.
+    expect(name.width).toBeGreaterThanOrEqual(180);
+    expect(trigger().textContent?.trim()).toBe('Acciones de la conversación');
+    expect(menu.height).toBeGreaterThanOrEqual(40);
+    expect(menu.width).toBeGreaterThanOrEqual(40);
+  });
+
+  it('phone: chips go on their own row and the contact data below at full width, each text in one line', async () => {
+    await render(PHONE);
+    const name = box('thread-name');
+    const status = box('thread-status');
+    const meta = box('thread-meta');
+    expect(status.top).toBeGreaterThanOrEqual(name.bottom);
+    expect(meta.top).toBeGreaterThanOrEqual(status.bottom);
+    expect(status.width).toBeGreaterThanOrEqual(contentWidth() - 1);
+    expect(meta.width).toBeGreaterThanOrEqual(contentWidth() - 1);
+    const chips = Array.from(el('thread-status')!.children).map((c) => c.getBoundingClientRect());
+    expect(chips.length).toBe(3);
+    for (const chip of chips) expect(Math.abs(middle(chip) - middle(chips[0]))).toBeLessThan(4);
+    const texts = [el('agent-replies')!, ...Array.from(el('thread-meta')!.children)];
+    expect(texts.map((t) => t.textContent?.trim())).toEqual([
+      'Respuestas de IA: 3 de 10',
+      'WhatsApp · +573000000000',
+      'Sin asignar',
+      jasmine.stringMatching(/^Ventana abierta hasta /),
+    ]);
+    for (const text of texts) {
+      expect(lines(text)).withContext(text.textContent!.trim()).toBe(1);
+    }
+  });
+
+  it('a 480 px pane shows the full name «Mateo Ramírez Gutiérrez» with no ellipsis', async () => {
+    await render(480);
+    const link = el('thread-name')!.querySelector('a')!;
+    expect(link.textContent?.trim()).toBe('Mateo Ramírez Gutiérrez');
+    expect(link.getAttribute('title')).toBe('Mateo Ramírez Gutiérrez');
+    expect(link.scrollWidth).toBeLessThanOrEqual(link.clientWidth);
+  });
+
+  it('desktop: keeps one row with name and chips, the data below and the labelled buttons; no «⋯» menu', async () => {
+    await render(DESKTOP);
+    expect(shown('thread-actions')).toBeTrue();
+    expect(shown('thread-actions-menu')).toBeFalse();
+    const name = nameBox();
+    expect(Math.abs(middle(box('agent-chip')) - middle(name))).toBeLessThan(6);
+    expect(Math.abs(middle(box('agent-replies')) - middle(name))).toBeLessThan(6);
+    const meta = box('thread-meta');
+    expect(meta.top).toBeGreaterThanOrEqual(name.bottom - 1);
+    expect(box('thread-actions').left).toBeGreaterThanOrEqual(meta.right);
+    const buttons = Array.from(el('thread-actions')!.querySelectorAll('button'));
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Pausar IA', 'Asignar', 'Cerrar']);
+  });
+
+  it('the «⋯» menu offers the same actions and each emits the same event as its button', async () => {
+    await render(PHONE, { unread_count: 2 });
+    await openMenu();
+    expect(labels()).toEqual(['Marcar leído', 'Pausar IA', 'Asignar', 'Cerrar']);
+    for (const [label, event] of [
+      ['Pausar IA', 'agent-pause'],
+      ['Asignar', 'assign'],
+      ['Cerrar', 'close'],
+      ['Marcar leído', 'read'],
+    ] as const) {
+      if (!items().length) await openMenu();
+      item(label).click();
+      await settle();
+      expect(actions[actions.length - 1]).toBe(event);
+      expect(items().length).withContext(`the menu closes after «${label}»`).toBe(0);
+    }
+    expect(actions).toEqual(['agent-pause', 'assign', 'close', 'read']);
+  });
+
+  it('a paused AI and a closed chat offer «Retomar IA» and «Reabrir» in the menu', async () => {
+    await render(PHONE, {
+      status: 'closed',
+      agent_state: { ...base.agent_state!, status: 'paused' },
+    });
+    await openMenu();
+    expect(labels()).toEqual(['Retomar IA', 'Asignar', 'Reabrir']);
+    item('Retomar IA').click();
+    await settle();
+    await openMenu();
+    item('Reabrir').click();
+    await settle();
+    expect(actions).toEqual(['agent-resume', 'reopen']);
+  });
+
+  it('while an action runs the menu items are disabled and the «⋯» spins', async () => {
+    await render(PHONE, {}, { busy: 'close' });
+    await openMenu();
+    expect(items().length).toBe(3);
+    expect(items().every((i) => i.disabled)).toBeTrue();
+    const icon = trigger().querySelector('i-lucide') as HTMLElement;
+    expect(icon.style.animation).toContain('spin');
+  });
+
+  it('with only permission to assign the menu offers «Asignar»; with no action there is no menu', async () => {
+    await render(PHONE, {}, { canReply: false, canAssign: true });
+    await openMenu();
+    expect(labels()).toEqual(['Asignar']);
+    TestBed.resetTestingModule();
+    await render(PHONE, {}, { canReply: false, canAssign: false });
+    expect(el('thread-actions-menu')).toBeNull();
+    expect(el('thread-actions')).toBeNull();
+    expect(box('thread-name').width).toBeGreaterThanOrEqual(180);
   });
 });

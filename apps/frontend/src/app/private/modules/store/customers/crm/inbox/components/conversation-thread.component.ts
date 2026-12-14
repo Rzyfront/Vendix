@@ -11,6 +11,7 @@ import {
 import { RouterLink } from '@angular/router';
 import {
   BadgeComponent,
+  DropdownComponent,
   EmptyStateComponent,
   IconComponent,
 } from '../../../../../../../shared/components';
@@ -46,6 +47,7 @@ export type ThreadAction =
   imports: [
     RouterLink,
     BadgeComponent,
+    DropdownComponent,
     EmptyStateComponent,
     IconComponent,
     MessageComposerComponent,
@@ -56,177 +58,295 @@ export type ThreadAction =
   template: `
     @let c = conversation();
     <div class="flex h-full min-h-0 flex-col">
-      <!-- Header -->
+      <!-- Header (QUI-1251): lays out by the width of its pane, see styles. -->
       <header
-        class="flex flex-wrap items-center gap-3 border-b border-[var(--color-border)] p-3"
+        class="crm-thread-head relative z-10 border-b border-[var(--color-border)] p-3"
+        data-testid="thread-header"
       >
-        <button
-          type="button"
-          class="flex h-10 w-10 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-primary/10 lg:hidden"
-          aria-label="Volver a la lista"
-          (click)="back.emit()"
-        >
-          <app-icon name="arrow-left" [size]="18"></app-icon>
-        </button>
-        <div
-          class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
-          aria-hidden="true"
-        >
-          {{ avatar() }}
-        </div>
-        <div class="min-w-0 flex-1">
-          <div class="flex flex-wrap items-center gap-2">
-            @if (c.customer) {
-              <a
-                class="truncate text-sm font-bold text-[var(--color-text-primary)] hover:text-primary hover:underline"
-                [routerLink]="['/admin/customers', c.customer.id]"
-                >{{ title() }}</a
-              >
-            } @else {
-              <h2 class="truncate text-sm font-bold text-[var(--color-text-primary)]">
-                {{ title() }}
-              </h2>
-            }
-            <app-badge [variant]="statusMeta().variant" size="xsm">
-              {{ statusMeta().label }}
-            </app-badge>
-            @if (showAgent()) {
-              <app-crm-agent-status-chip [state]="c.agent_state"></app-crm-agent-status-chip>
-              @if (repliesLabel(); as replies) {
-                <span class="text-xs text-[var(--color-text-secondary)]" data-testid="agent-replies">
-                  {{ replies }}
-                </span>
-              }
-            }
-          </div>
-          <div
-            class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]"
+        <div class="crm-thread-head__bar flex flex-wrap items-center gap-y-2">
+          <button
+            type="button"
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-[var(--color-text-secondary)] hover:bg-primary/10 lg:hidden"
+            aria-label="Volver a la lista"
+            (click)="back.emit()"
           >
-            <span class="inline-flex items-center gap-1">
-              <app-icon [name]="channel().icon" [size]="12"></app-icon>
-              {{ channel().label }} · {{ c.contact_address }}
-            </span>
-            <span class="inline-flex items-center gap-1">
-              <app-icon name="user" [size]="12"></app-icon>
-              {{ assignee() || 'Sin asignar' }}
-            </span>
-            @if (c.ad; as ad) {
-              @if (adUrl(ad.source_url); as url) {
-                <a
-                  class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary hover:underline"
-                  [href]="url"
-                  target="_blank"
-                  rel="noopener noreferrer"
+            <app-icon name="arrow-left" [size]="18"></app-icon>
+          </button>
+          <div
+            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-primary/10 text-sm font-semibold text-primary"
+            aria-hidden="true"
+          >
+            {{ avatar() }}
+          </div>
+          <div class="crm-thread-head__info min-w-0 flex-1">
+            <div class="crm-thread-head__line flex-wrap items-center gap-2">
+              <div class="crm-thread-head__name flex min-w-0" data-testid="thread-name">
+                @if (c.customer) {
+                  <a
+                    class="truncate text-sm font-bold text-[var(--color-text-primary)] hover:text-primary hover:underline"
+                    [routerLink]="['/admin/customers', c.customer.id]"
+                    [attr.title]="title()"
+                    >{{ title() }}</a
+                  >
+                } @else {
+                  <h2
+                    class="truncate text-sm font-bold text-[var(--color-text-primary)]"
+                    [attr.title]="title()"
+                  >
+                    {{ title() }}
+                  </h2>
+                }
+              </div>
+              <div
+                class="crm-thread-head__chips flex-wrap items-center gap-2"
+                data-testid="thread-status"
+              >
+                <app-badge [variant]="statusMeta().variant" size="xsm">
+                  {{ statusMeta().label }}
+                </app-badge>
+                @if (showAgent()) {
+                  <app-crm-agent-status-chip [state]="c.agent_state"></app-crm-agent-status-chip>
+                  @if (repliesLabel(); as replies) {
+                    <span
+                      class="text-xs text-[var(--color-text-secondary)]"
+                      data-testid="agent-replies"
+                    >
+                      {{ replies }}
+                    </span>
+                  }
+                }
+              </div>
+            </div>
+            <div
+              class="crm-thread-head__meta flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--color-text-secondary)]"
+              data-testid="thread-meta"
+            >
+              <span class="inline-flex items-center gap-1">
+                <app-icon [name]="channel().icon" [size]="12"></app-icon>
+                {{ channel().label }} · {{ c.contact_address }}
+              </span>
+              <span class="inline-flex items-center gap-1">
+                <app-icon name="user" [size]="12"></app-icon>
+                {{ assignee() || 'Sin asignar' }}
+              </span>
+              @if (c.ad; as ad) {
+                @if (adUrl(ad.source_url); as url) {
+                  <a
+                    class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary hover:underline"
+                    [href]="url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <app-icon name="megaphone" [size]="12"></app-icon>
+                    <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                  </a>
+                } @else {
+                  <span class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary">
+                    <app-icon name="megaphone" [size]="12"></app-icon>
+                    <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                  </span>
+                }
+              }
+              @if (c.channel === 'whatsapp') {
+                <span
+                  class="inline-flex items-center gap-1"
+                  [class.text-warning]="!c.window_open"
                 >
-                  <app-icon name="megaphone" [size]="12"></app-icon>
-                  <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
-                </a>
-              } @else {
-                <span class="inline-flex min-w-0 max-w-full items-center gap-1 font-semibold text-primary">
-                  <app-icon name="megaphone" [size]="12"></app-icon>
-                  <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                  <app-icon name="clock" [size]="12"></app-icon>
+                  {{ windowLabel() }}
                 </span>
               }
-            }
-            @if (c.channel === 'whatsapp') {
-              <span
-                class="inline-flex items-center gap-1"
-                [class.text-warning]="!c.window_open"
-              >
-                <app-icon name="clock" [size]="12"></app-icon>
-                {{ windowLabel() }}
-              </span>
-            }
+            </div>
           </div>
-        </div>
-        <div class="flex items-center gap-1">
-          @if (c.unread_count > 0) {
-            <button
-              type="button"
-              class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
-              [disabled]="busy() !== null"
-              (click)="action.emit('read')"
+          @if (hasActions()) {
+            <!-- Narrow pane: the actions fold into a «⋯» menu so the name keeps its row. -->
+            <app-dropdown
+              #menu
+              align="right"
+              class="crm-thread-head__menu shrink-0"
+              data-testid="thread-actions-menu"
             >
-              <app-icon name="check-check" [size]="12"></app-icon>
-              <span class="hidden sm:inline">Marcar leído</span>
-            </button>
-          }
-          @if (showAgent() && canReply()) {
-            @if (c.agent_state?.status === 'active') {
-              <button
-                type="button"
-                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
-                data-testid="agent-pause"
-                aria-label="Pausar IA"
-                [disabled]="busy() !== null"
-                (click)="action.emit('agent-pause')"
-              >
+              <span dropdown-trigger class="inline-flex items-center">
                 <app-icon
-                  [name]="busy() === 'agent-pause' ? 'loader-2' : 'pause'"
-                  [spin]="busy() === 'agent-pause'"
-                  [size]="12"
+                  [name]="busy() !== null ? 'loader-2' : 'more-horizontal'"
+                  [spin]="busy() !== null"
+                  [size]="16"
+                  aria-hidden="true"
                 ></app-icon>
-                <span class="hidden sm:inline">Pausar IA</span>
-              </button>
-            } @else {
-              <button
-                type="button"
-                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
-                data-testid="agent-resume"
-                aria-label="Retomar IA"
-                [disabled]="busy() !== null"
-                (click)="action.emit('agent-resume')"
-              >
-                <app-icon
-                  [name]="busy() === 'agent-resume' ? 'loader-2' : 'play'"
-                  [spin]="busy() === 'agent-resume'"
-                  [size]="12"
-                ></app-icon>
-                <span class="hidden sm:inline">Retomar IA</span>
-              </button>
-            }
-          }
-          @if (canAssign()) {
-            <button
-              type="button"
-              class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
-              [disabled]="busy() !== null"
-              (click)="action.emit('assign')"
+                <span class="sr-only">Acciones de la conversación</span>
+              </span>
+              @if (c.unread_count > 0) {
+                <button
+                  dropdown-item
+                  type="button"
+                  role="menuitem"
+                  [class]="menuItem"
+                  [disabled]="busy() !== null"
+                  (click)="runFromMenu('read', menu)"
+                >
+                  <app-icon name="check-check" [size]="16"></app-icon>
+                  Marcar leído
+                </button>
+              }
+              @if (canPauseAgent()) {
+                <button
+                  dropdown-item
+                  type="button"
+                  role="menuitem"
+                  [class]="menuItem"
+                  [disabled]="busy() !== null"
+                  (click)="runFromMenu('agent-pause', menu)"
+                >
+                  <app-icon name="pause" [size]="16"></app-icon>
+                  Pausar IA
+                </button>
+              }
+              @if (canResumeAgent()) {
+                <button
+                  dropdown-item
+                  type="button"
+                  role="menuitem"
+                  [class]="menuItem"
+                  [disabled]="busy() !== null"
+                  (click)="runFromMenu('agent-resume', menu)"
+                >
+                  <app-icon name="play" [size]="16"></app-icon>
+                  Retomar IA
+                </button>
+              }
+              @if (canAssign()) {
+                <button
+                  dropdown-item
+                  type="button"
+                  role="menuitem"
+                  [class]="menuItem"
+                  [disabled]="busy() !== null"
+                  (click)="runFromMenu('assign', menu)"
+                >
+                  <app-icon name="user-plus" [size]="16"></app-icon>
+                  Asignar
+                </button>
+              }
+              @if (canReopen()) {
+                <button
+                  dropdown-item
+                  type="button"
+                  role="menuitem"
+                  [class]="menuItem"
+                  [disabled]="busy() !== null"
+                  (click)="runFromMenu('reopen', menu)"
+                >
+                  <app-icon name="rotate-ccw" [size]="16"></app-icon>
+                  Reabrir
+                </button>
+              }
+              @if (canClose()) {
+                <button
+                  dropdown-item
+                  type="button"
+                  role="menuitem"
+                  [class]="menuItem"
+                  [disabled]="busy() !== null"
+                  (click)="runFromMenu('close', menu)"
+                >
+                  <app-icon name="circle-check" [size]="16"></app-icon>
+                  Cerrar
+                </button>
+              }
+            </app-dropdown>
+
+            <!-- Wide pane: the labelled buttons of the desktop. -->
+            <div
+              class="crm-thread-head__actions shrink-0 items-center gap-1"
+              data-testid="thread-actions"
             >
-              <app-icon name="user-plus" [size]="12"></app-icon>
-              <span class="hidden sm:inline">Asignar</span>
-            </button>
-          }
-          @if (canReply()) {
-            @if (c.status === 'closed') {
-              <button
-                type="button"
-                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
-                [disabled]="busy() !== null"
-                (click)="action.emit('reopen')"
-              >
-                <app-icon
-                  [name]="busy() === 'reopen' ? 'loader-2' : 'rotate-ccw'"
-                  [spin]="busy() === 'reopen'"
-                  [size]="12"
-                ></app-icon>
-                Reabrir
-              </button>
-            } @else {
-              <button
-                type="button"
-                class="inline-flex h-10 items-center sm:h-8 gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
-                [disabled]="busy() !== null"
-                (click)="action.emit('close')"
-              >
-                <app-icon
-                  [name]="busy() === 'close' ? 'loader-2' : 'circle-check'"
-                  [spin]="busy() === 'close'"
-                  [size]="12"
-                ></app-icon>
-                Cerrar
-              </button>
-            }
+              @if (c.unread_count > 0) {
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                  [disabled]="busy() !== null"
+                  (click)="action.emit('read')"
+                >
+                  <app-icon name="check-check" [size]="12"></app-icon>
+                  <span>Marcar leído</span>
+                </button>
+              }
+              @if (canPauseAgent()) {
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                  data-testid="agent-pause"
+                  aria-label="Pausar IA"
+                  [disabled]="busy() !== null"
+                  (click)="action.emit('agent-pause')"
+                >
+                  <app-icon
+                    [name]="busy() === 'agent-pause' ? 'loader-2' : 'pause'"
+                    [spin]="busy() === 'agent-pause'"
+                    [size]="12"
+                  ></app-icon>
+                  <span>Pausar IA</span>
+                </button>
+              }
+              @if (canResumeAgent()) {
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
+                  data-testid="agent-resume"
+                  aria-label="Retomar IA"
+                  [disabled]="busy() !== null"
+                  (click)="action.emit('agent-resume')"
+                >
+                  <app-icon
+                    [name]="busy() === 'agent-resume' ? 'loader-2' : 'play'"
+                    [spin]="busy() === 'agent-resume'"
+                    [size]="12"
+                  ></app-icon>
+                  <span>Retomar IA</span>
+                </button>
+              }
+              @if (canAssign()) {
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                  [disabled]="busy() !== null"
+                  (click)="action.emit('assign')"
+                >
+                  <app-icon name="user-plus" [size]="12"></app-icon>
+                  <span>Asignar</span>
+                </button>
+              }
+              @if (canReopen()) {
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
+                  [disabled]="busy() !== null"
+                  (click)="action.emit('reopen')"
+                >
+                  <app-icon
+                    [name]="busy() === 'reopen' ? 'loader-2' : 'rotate-ccw'"
+                    [spin]="busy() === 'reopen'"
+                    [size]="12"
+                  ></app-icon>
+                  Reabrir
+                </button>
+              }
+              @if (canClose()) {
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
+                  [disabled]="busy() !== null"
+                  (click)="action.emit('close')"
+                >
+                  <app-icon
+                    [name]="busy() === 'close' ? 'loader-2' : 'circle-check'"
+                    [spin]="busy() === 'close'"
+                    [size]="12"
+                  ></app-icon>
+                  Cerrar
+                </button>
+              }
+            </div>
           }
         </div>
       </header>
@@ -445,6 +565,69 @@ export type ThreadAction =
       ></app-crm-message-composer>
     </div>
   `,
+  styles: [
+    `
+      /*
+       * QUI-1251 · The header lays out by the width of its pane, not of the
+       * viewport: the pane is narrow on a phone and also beside the list on a
+       * small desktop. Narrow (default): row 1 back + avatar + name + «⋯» menu,
+       * row 2 status chips, row 3 contact data at full width. From 38rem inside
+       * the header: the desktop row (name and chips, data below, labelled
+       * buttons). 38rem keeps that row at 1280 px with the sidebar open (about
+       * 640px inside the header) and below it the column would get too narrow.
+       * «relative z-10» on the header keeps the menu above the messages.
+       */
+      .crm-thread-head {
+        container-type: inline-size;
+      }
+      .crm-thread-head__bar {
+        @apply gap-x-2;
+      }
+      .crm-thread-head__info,
+      .crm-thread-head__line {
+        @apply contents;
+      }
+      .crm-thread-head__name {
+        @apply flex-1;
+      }
+      .crm-thread-head__chips {
+        @apply order-1 flex basis-full;
+      }
+      .crm-thread-head__meta {
+        @apply order-2 basis-full;
+      }
+      .crm-thread-head__actions {
+        @apply hidden;
+      }
+
+      @container (min-width: 38rem) {
+        .crm-thread-head__bar {
+          @apply gap-x-3;
+        }
+        .crm-thread-head__info {
+          @apply block;
+        }
+        .crm-thread-head__line {
+          @apply flex;
+        }
+        .crm-thread-head__name {
+          @apply contents;
+        }
+        .crm-thread-head__chips {
+          @apply contents;
+        }
+        .crm-thread-head__meta {
+          @apply mt-1;
+        }
+        .crm-thread-head__menu {
+          @apply hidden;
+        }
+        .crm-thread-head__actions {
+          @apply flex;
+        }
+      }
+    `,
+  ],
 })
 export class ConversationThreadComponent {
   readonly conversation = input.required<CrmConversation>();
@@ -492,6 +675,26 @@ export class ConversationThreadComponent {
     if (!state || state.replies_cap === null || state.replies_cap === undefined) return '';
     return `Respuestas de IA: ${state.replies_count} de ${state.replies_cap}`;
   });
+  /** QUI-1251 · One rule per action, shared by the «⋯» menu and the buttons. */
+  protected readonly canPauseAgent = computed(
+    () =>
+      this.showAgent() && this.canReply() && this.conversation().agent_state?.status === 'active',
+  );
+  protected readonly canResumeAgent = computed(
+    () =>
+      this.showAgent() && this.canReply() && this.conversation().agent_state?.status !== 'active',
+  );
+  protected readonly canReopen = computed(
+    () => this.canReply() && this.conversation().status === 'closed',
+  );
+  protected readonly canClose = computed(
+    () => this.canReply() && this.conversation().status !== 'closed',
+  );
+  protected readonly hasActions = computed(
+    () => this.conversation().unread_count > 0 || this.canAssign() || this.canReply(),
+  );
+  protected readonly menuItem =
+    'flex w-full items-center gap-2 px-3 py-2 text-left text-sm text-text-primary hover:bg-primary/5 disabled:cursor-not-allowed disabled:opacity-50';
   protected readonly groups = computed(() => groupByDay(this.messages()));
   private readonly lastMessageId = computed(
     () => this.messages()[this.messages().length - 1]?.id ?? null,
@@ -521,6 +724,12 @@ export class ConversationThreadComponent {
         }),
       );
     });
+  }
+
+  /** Closes the «⋯» menu (focus back on it) and runs the action like its button. */
+  protected runFromMenu(action: ThreadAction, menu: DropdownComponent): void {
+    menu.close(true);
+    this.action.emit(action);
   }
 
   protected time(iso: string): string {
