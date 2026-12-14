@@ -49,6 +49,8 @@ import {
   SYSTEM_STAGE_TYPES,
   WorkflowFieldType,
   WORKFLOW_EMAIL_TOKENS,
+  WORKFLOW_WHATSAPP_HUMAN_SILENCE,
+  WORKFLOW_WHATSAPP_LIMITS,
   WORKFLOW_HTTP_OUTPUT_PATH,
   WORKFLOW_RECORD_TOKENS,
   WORKFLOW_SECRET_INPUTS,
@@ -605,7 +607,8 @@ function run(input: unknown, ctx: WorkflowValidationContext, c: Collector) {
             ? Object.keys(t).length === 1
             : t["kind"] === "event"
               ? Object.keys(t).every(
-                  (k) => k === "kind" || k === "event" || k === "map",
+                  (k) =>
+                    k === "kind" || k === "event" || k === "map" || k === "whatsapp",
                 )
               : t["kind"] === "schedule"
                 ? Object.keys(t).every((k) => k === "kind" || k === "cron") &&
@@ -931,6 +934,17 @@ function checkEventTriggers(input: Json, fields: FieldMap, c: Collector) {
       (k) => `event.${k}`,
     );
     checkTokenMap(t["map"], `${path}.map`, fields, allowed, `el evento "${event}"`, c);
+    if (t["whatsapp"] !== undefined) {
+      if (event !== "whatsapp.message_received") {
+        c.err(
+          "SHAPE_INVALID",
+          `${path}.whatsapp`,
+          'Los filtros de WhatsApp solo aplican al evento "Mensaje de WhatsApp recibido".',
+        );
+      } else {
+        checkWhatsappTrigger(t["whatsapp"], `${path}.whatsapp`, c);
+      }
+    }
     const stages = Array.isArray(input["stages"])
       ? (input["stages"] as unknown[]).filter(isObj)
       : [];
@@ -945,6 +959,166 @@ function checkEventTriggers(input: Json, fields: FieldMap, c: Collector) {
       );
     }
   });
+}
+
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** QUI-1215: list of positive integer ids (tags, segments, users). */
+function checkIdList(v: unknown, path: string, what: string, c: Collector) {
+  if (v === undefined) return;
+  if (
+    !Array.isArray(v) ||
+    v.length > WORKFLOW_WHATSAPP_LIMITS.max_ids ||
+    !v.every((x) => Number.isInteger(x) && (x as number) > 0)
+  ) {
+    c.err(
+      "SHAPE_INVALID",
+      path,
+      `${what}: lista de hasta ${WORKFLOW_WHATSAPP_LIMITS.max_ids} identificadores.`,
+    );
+  }
+}
+
+/** QUI-1215: list of words (keywords of the trigger and of the silence). */
+function checkKeywordList(v: unknown, path: string, c: Collector) {
+  if (v === undefined) return;
+  if (
+    !Array.isArray(v) ||
+    v.length > WORKFLOW_WHATSAPP_LIMITS.max_keywords ||
+    !v.every(
+      (x) =>
+        isNonEmptyStr(x) &&
+        (x as string).trim().length > 0 &&
+        (x as string).length <= WORKFLOW_WHATSAPP_LIMITS.max_keyword_length,
+    )
+  ) {
+    c.err(
+      "SHAPE_INVALID",
+      path,
+      `Palabras clave: hasta ${WORKFLOW_WHATSAPP_LIMITS.max_keywords}, de 1 a ${WORKFLOW_WHATSAPP_LIMITS.max_keyword_length} caracteres.`,
+    );
+  }
+}
+
+/**
+ * QUI-1215: chat filters and silence of the WhatsApp trigger (shape only;
+ * whether a tag, segment or user exists is checked when the flow runs).
+ */
+function checkWhatsappTrigger(w: unknown, path: string, c: Collector) {
+  if (!isObj(w)) {
+    c.err("SHAPE_INVALID", path, "Los filtros de WhatsApp deben ser un objeto.");
+    return;
+  }
+  checkKeys(
+    c,
+    w,
+    [
+      "only_unassigned",
+      "assigned_to_user_ids",
+      "tags_any",
+      "tags_all",
+      "segments_any",
+      "keywords",
+      "first_message_only",
+      "hours",
+      "include_opt_out",
+      "debounce_seconds",
+      "silence",
+    ],
+    path,
+  );
+  for (const k of ["only_unassigned", "first_message_only", "include_opt_out"]) {
+    if (w[k] !== undefined && typeof w[k] !== "boolean") {
+      c.err("SHAPE_INVALID", `${path}.${k}`, `"${k}" debe ser verdadero o falso.`);
+    }
+  }
+  checkIdList(w["assigned_to_user_ids"], `${path}.assigned_to_user_ids`, "Asignado a", c);
+  checkIdList(w["tags_any"], `${path}.tags_any`, "Etiquetas (cualquiera)", c);
+  checkIdList(w["tags_all"], `${path}.tags_all`, "Etiquetas (todas)", c);
+  checkIdList(w["segments_any"], `${path}.segments_any`, "Segmentos", c);
+  checkKeywordList(w["keywords"], `${path}.keywords`, c);
+  if (
+    w["only_unassigned"] === true &&
+    Array.isArray(w["assigned_to_user_ids"]) &&
+    w["assigned_to_user_ids"].length > 0
+  ) {
+    c.err(
+      "SHAPE_INVALID",
+      `${path}.assigned_to_user_ids`,
+      "No se puede pedir a la vez «solo chats sin asignar» y «asignado a».",
+    );
+  }
+  const d = w["debounce_seconds"];
+  if (
+    d !== undefined &&
+    (!Number.isInteger(d) ||
+      (d as number) < 0 ||
+      (d as number) > WORKFLOW_WHATSAPP_LIMITS.max_debounce_seconds)
+  ) {
+    c.err(
+      "SHAPE_INVALID",
+      `${path}.debounce_seconds`,
+      `Juntar mensajes: entero entre 0 y ${WORKFLOW_WHATSAPP_LIMITS.max_debounce_seconds} segundos.`,
+    );
+  }
+  const h = w["hours"];
+  if (h !== undefined) {
+    if (
+      !isObj(h) ||
+      !["inside", "outside"].includes(h["mode"] as string) ||
+      !Array.isArray(h["days"]) ||
+      h["days"].length === 0 ||
+      !h["days"].every((x) => Number.isInteger(x) && (x as number) >= 0 && (x as number) <= 6) ||
+      !isStr(h["from"]) ||
+      !HH_MM.test(h["from"]) ||
+      !isStr(h["to"]) ||
+      !HH_MM.test(h["to"]) ||
+      h["from"] === h["to"] ||
+      Object.keys(h).some((k) => !["mode", "days", "from", "to"].includes(k))
+    ) {
+      c.err(
+        "SHAPE_INVALID",
+        `${path}.hours`,
+        'Horario: {"mode":"inside|outside","days":[0-6],"from":"HH:MM","to":"HH:MM"} con al menos un día y horas distintas.',
+      );
+    }
+  }
+  const s = w["silence"];
+  if (s !== undefined) {
+    if (!isObj(s)) {
+      c.err("SHAPE_INVALID", `${path}.silence`, "El silencio debe ser un objeto.");
+      return;
+    }
+    checkKeys(c, s, ["after_human_reply", "after_human_minutes", "when_assigned", "keywords"], `${path}.silence`);
+    const mode = s["after_human_reply"];
+    if (
+      mode !== undefined &&
+      !(WORKFLOW_WHATSAPP_HUMAN_SILENCE as readonly unknown[]).includes(mode)
+    ) {
+      c.err(
+        "SHAPE_INVALID",
+        `${path}.silence.after_human_reply`,
+        `Cuando escribe una persona: ${WORKFLOW_WHATSAPP_HUMAN_SILENCE.join(", ")}.`,
+      );
+    }
+    const m = s["after_human_minutes"];
+    if (
+      m !== undefined &&
+      (!Number.isInteger(m) ||
+        (m as number) < 1 ||
+        (m as number) > WORKFLOW_WHATSAPP_LIMITS.max_silence_minutes)
+    ) {
+      c.err(
+        "SHAPE_INVALID",
+        `${path}.silence.after_human_minutes`,
+        `Minutos de silencio: entero entre 1 y ${WORKFLOW_WHATSAPP_LIMITS.max_silence_minutes}.`,
+      );
+    }
+    if (s["when_assigned"] !== undefined && typeof s["when_assigned"] !== "boolean") {
+      c.err("SHAPE_INVALID", `${path}.silence.when_assigned`, '"when_assigned" debe ser verdadero o falso.');
+    }
+    checkKeywordList(s["keywords"], `${path}.silence.keywords`, c);
+  }
 }
 
 /**
