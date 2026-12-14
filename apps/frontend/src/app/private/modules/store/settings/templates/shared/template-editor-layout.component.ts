@@ -603,6 +603,7 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 }
 
 /** Below the `lg` breakpoint the editor shows one pane at a time. */
-function isPhoneWidth(): boolean {
+/** Below the `lg` breakpoint (phones and small tablets): one panel at a time. */
+export function isPhoneWidth(): boolean {
   return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(max-width: 1023.98px)').matches;
 }

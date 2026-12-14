@@ -26,6 +26,7 @@ import { IconComponent } from '../../../../../../../../shared/components/icon/ic
 import { ICON_REGISTRY } from '../../../../../../../../shared/components/icon/icons.registry';
 import type { TemplateVariableGroup, TemplateVariableGroupKey } from '../../../shared/template-variables.model';
 import { TemplateVariablesService } from '../../../shared/template-variables.service';
+import { isPhoneWidth } from '../../../shared/template-editor-layout.component';
 import {
   IMAGE_PLACEHOLDER,
   buildDesignerBlocks,
@@ -265,6 +266,13 @@ const TOOLBAR_TITLES: Readonly<Record<string, string>> = {
       .vx-email-designer--collapsed .gjs-pn-views { display: none; }
       .vx-email-designer--collapsed .gjs-cv-canvas { width: 100%; }
       .vx-email-designer--collapsed .gjs-pn-options { right: 0; }
+      /* r1 H1 · On a phone the panel covers the canvas instead of leaving it ~40 px wide. */
+      @media (max-width: 1023.98px) {
+        .vx-email-designer .gjs-cv-canvas { width: 100%; }
+        .vx-email-designer .gjs-pn-views-container,
+        .vx-email-designer .gjs-pn-views { width: 100%; z-index: 4; }
+        .vx-email-designer .gjs-pn-options { right: 0; }
+      }
       .vx-email-designer .fa-italic::before { content: 'I'; font-style: italic; }
       .vx-email-designer .fa-underline::before { content: 'U'; text-decoration: underline; }
       .vx-email-designer .fa-strikethrough::before { content: 'S'; text-decoration: line-through; }
@@ -355,7 +363,22 @@ const TOOLBAR_TITLES: Readonly<Record<string, string>> = {
                   </button>
                 }
               } @empty {
-                <p class="px-3 py-2 text-xs text-text-secondary">Cargando las variables...</p>
+                @if (variablesFailed()) {
+                  <div class="px-3 py-2" role="alert" data-testid="email-designer-variables-error">
+                    <p class="text-xs text-text-secondary">No se pudieron cargar las variables.</p>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      class="mt-1 text-xs font-medium text-primary hover:underline focus-visible:underline focus-visible:outline-none"
+                      data-testid="email-designer-variables-retry"
+                      (click)="loadVariables()"
+                    >
+                      Reintentar
+                    </button>
+                  </div>
+                } @else {
+                  <p class="px-3 py-2 text-xs text-text-secondary" role="status">Cargando las variables...</p>
+                }
               }
             </div>
           </app-dropdown>
@@ -474,6 +497,8 @@ const TOOLBAR_TITLES: Readonly<Record<string, string>> = {
 export class EmailDesignerComponent {
   private readonly uploads = inject(ImageUploadService);
   private readonly toast = inject(ToastService);
+  private readonly variables = inject(TemplateVariablesService);
+  private readonly destroyRef = inject(DestroyRef);
 
   /** Initial MJML source (a full `<mjml>` document). */
   readonly mjml = input<string>('');
@@ -496,8 +521,11 @@ export class EmailDesignerComponent {
   protected readonly canUndo = signal(false);
   protected readonly canRedo = signal(false);
   protected readonly selection = signal<DesignerSelection | null>(null);
-  protected readonly sidebarOpen = signal(true);
+  /** Folded on a phone: the canvas needs the whole width there (r1 H1). */
+  protected readonly sidebarOpen = signal(!isPhoneWidth());
   protected readonly variableGroups = signal<TemplateVariableGroup[]>([]);
+  /** The catalog could not be downloaded: the menu offers «Reintentar» (r1 H5). */
+  protected readonly variablesFailed = signal(false);
   protected readonly blocks = computed(() =>
     buildDesignerBlocks({ color: this.brandColor(), fontFamily: this.brandFont() }),
   );
@@ -519,21 +547,25 @@ export class EmailDesignerComponent {
         if (this.editor) this.registerBlocks();
       });
     });
-    // The variable menu offers the groups a person reaches for first (cliente, tienda, pedido, cupón, producto).
-    inject(TemplateVariablesService)
-      .catalog({ channel: 'email' })
-      .pipe(takeUntilDestroyed())
-      .subscribe({
-        next: (catalog) => this.variableGroups.set(pickVariableGroups(catalog.groups)),
-        // The «Variables» side panel stays available and shows its own retry.
-        error: () => undefined,
-      });
-    inject(DestroyRef).onDestroy(() => {
+    this.loadVariables();
+    this.destroyRef.onDestroy(() => {
       this.destroyed = true;
       if (this.timer) clearTimeout(this.timer);
       this.editor?.destroy();
       this.editor = null;
     });
+  }
+
+  /** The variable menu offers the groups a person reaches for first (cliente, tienda, pedido, cupón, producto). */
+  protected loadVariables(): void {
+    this.variablesFailed.set(false);
+    this.variables
+      .catalog({ channel: 'email' })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (catalog) => this.variableGroups.set(pickVariableGroups(catalog.groups)),
+        error: () => this.variablesFailed.set(true),
+      });
   }
 
   /** Inserts `{{token}}` at the caret of the text being edited or, without it, in a new text block. */
@@ -553,8 +585,7 @@ export class EmailDesignerComponent {
       this.schedule();
       return;
     }
-    const wrapper = editor.getWrapper();
-    const body = wrapper?.find('mj-body')[0] ?? wrapper;
+    const body = this.body();
     body?.append(
       `<mj-section background-color="#ffffff" padding="8px 24px"><mj-column><mj-text font-size="15px" line-height="24px" color="#333333">${token}</mj-text></mj-column></mj-section>`,
     );
@@ -705,9 +736,14 @@ export class EmailDesignerComponent {
     this.schedule();
   }
 
+  /**
+   * The `<mj-body>` of the design. By type: `find('mj-body')` matches the
+   * rendered canvas, which has no `mj-*` tags, so it fell back to the wrapper
+   * and a new row landed outside the body (r1 H6).
+   */
   private body(): GjsComponent | undefined {
     const wrapper = this.editor?.getWrapper();
-    return wrapper?.find('mj-body')[0] ?? wrapper;
+    return wrapper?.findType('mj-body')[0] ?? wrapper;
   }
 
   /** Row of the email (direct child of `mj-body`) that holds `component`. */
