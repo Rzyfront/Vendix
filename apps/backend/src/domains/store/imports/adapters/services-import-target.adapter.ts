@@ -322,6 +322,7 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
         const refs = await loadCollateralRefs(client, {
           run_id: runId,
           store_id: storeId,
+          entity: this.key,
           ref_tables: [DEPARTURE_EFFECT_TABLE],
           item_ids: runItems.map((item) => item.id),
         });
@@ -384,6 +385,7 @@ export class ServicesImportTargetAdapter extends BulkImportTargetAdapter {
       await loadCollateralRefs(client, {
         run_id: item.run_id,
         store_id: storeId,
+        entity: this.key,
         ref_tables: [DEPARTURE_EFFECT_TABLE],
         item_ids: [item.id],
       })

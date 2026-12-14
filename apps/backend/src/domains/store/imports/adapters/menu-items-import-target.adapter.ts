@@ -7,9 +7,15 @@ import type {
 } from '../../bulk-import/bulk-import.types';
 import {
   MenuItemsBulkImportHandler,
+  type MenuItemsApplyOptions,
   type MenuItemsApplyRowResult,
 } from '../../bulk-import/handlers/menu-items-bulk-import.handler';
-import type { ImportTenantScope } from '../common/import-tenant-sql';
+import {
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+  type ImportTenantScope,
+} from '../common/import-tenant-sql';
 import type {
   ApplyRowEffect,
   ImportValidateScope,
@@ -662,7 +668,11 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
    * - the menu, section and dish product the writer created for the row
    *   (`MenuItemsApplyRowResult.collateral`);
    * - each visibility flag of an existing dish that was `false` right before
-   *   the page, since `addItem` promotes both to `true`.
+   *   the page, since `addItem` promotes both to `true`;
+   * - on the first created row of the page, what a failed row created and no
+   *   created row reused (`report_unclaimed_collateral`): failed rows are not
+   *   items, so that row's undo sweeps them (`sweepOrphans`). A page without
+   *   any created row has no item to carry them.
    */
   override async applyPage(
     session: BulkImportSessionRecord,
@@ -681,13 +691,42 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
     const visibility = await this.readVisibility([
       ...new Set(productIdByRow.values()),
     ]);
-    const results = (await super.applyPage(
-      session,
-      rows,
-      options,
-    )) as MenuItemsApplyRowResult[];
+    const results = (await super.applyPage(session, rows, {
+      ...options,
+      report_unclaimed_collateral: true,
+    } as MenuItemsApplyOptions)) as MenuItemsApplyRowResult[];
+    const orphans: ApplyRowEffect[] = [];
+    for (const result of results) {
+      if (result.status === 'created' || !result.collateral) continue;
+      const { menu_id, section_id, product_id } = result.collateral;
+      if (product_id !== undefined) {
+        orphans.push(
+          collateralEffect(MENU_ITEM_EFFECT_TABLES.product, product_id),
+        );
+      }
+      if (section_id !== undefined) {
+        orphans.push(
+          collateralEffect(MENU_ITEM_EFFECT_TABLES.section, section_id),
+        );
+      }
+      if (menu_id !== undefined) {
+        orphans.push(collateralEffect(MENU_ITEM_EFFECT_TABLES.menu, menu_id));
+      }
+    }
+    const owner = results.find((result) => result.status === 'created');
+    if (orphans.length > 0 && !owner) {
+      this.logger.warn(
+        `applyPage(menu_items): records of failed rows left without undo item (${orphans
+          .map((e) => `${e.ref_table}#${e.ref_id}`)
+          .join(', ')})`,
+      );
+    }
     return results.map((result) => {
-      if (result.status !== 'created') return result;
+      if (result.status !== 'created') {
+        if (!result.collateral) return result;
+        const { collateral: _orphan, ...rest } = result;
+        return rest;
+      }
       const effects: ApplyRowEffect[] = [];
       const collateral = result.collateral;
       if (collateral?.menu_id !== undefined) {
@@ -724,6 +763,15 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
               ),
             );
           }
+        }
+      }
+      if (result === owner) {
+        for (const orphan of orphans) {
+          const known = effects.some(
+            (e) =>
+              e.ref_table === orphan.ref_table && e.ref_id === orphan.ref_id,
+          );
+          if (!known) effects.push(orphan);
         }
       }
       return effects.length > 0 ? { ...result, effects } : result;
@@ -808,6 +856,7 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
         const created = await loadCollateralRefs(tx, {
           run_id: runId,
           store_id: storeId,
+          entity: this.key,
           ref_tables: [MENU_ITEM_EFFECT_TABLES.product],
           ref_ids: productIds,
         });
@@ -849,8 +898,10 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
    *    and the item is `used_downstream`.
    * 2. The section item is removed (like «quitar del menú»).
    * 3. The visibility flags the run promoted on an existing dish go back to
-   *    `false` when it is left on no menu and they are still the `true`
-   *    `addItem` set (a later manual change is kept).
+   *    `false` when every placement it keeps predates the run (it was on
+   *    those menus with the flags `false`) and they are still the `true`
+   *    `addItem` set (a later manual change, or a placement added since the
+   *    run started, keeps them).
    * 4. The dish product the run created is archived, when it is on no menu.
    * 5. The section and the menu the run created are deleted when they are
    *    empty and have no availability windows (no history of their own,
@@ -891,6 +942,7 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
     const refs = await loadCollateralRefs(client, {
       run_id: item.run_id,
       store_id: storeId,
+      entity: this.key,
       ref_tables: MENU_ITEM_EFFECT_TABLE_LIST,
       ref_ids: [productId, sectionId, ...(menuId !== null ? [menuId] : [])],
     });
@@ -940,11 +992,23 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       } else if (recordedHere(createdProduct)) {
         notes.push('El plato creado sigue en otro menú; no se archiva.');
       }
-    } else if (placements === 0) {
+    } else {
       const promoted = VISIBILITY_FLAGS.filter((flag) =>
         created(MENU_ITEM_EFFECT_TABLES[flag], productId),
       );
-      if (promoted.length > 0) {
+      // Placements that predate the run were there while the flags were
+      // `false`, so they do not hold the promotion; one placed since the run
+      // started (another row of the run, or someone later) keeps it.
+      const placedSinceRun =
+        promoted.length === 0 || placements === 0
+          ? 0
+          : await this.placementsSinceRun(
+              client,
+              item.run_id,
+              productId,
+              storeId,
+            );
+      if (promoted.length > 0 && placedSinceRun === 0) {
         const restored = await this.restoreVisibility(
           client,
           productId,
@@ -977,9 +1041,93 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       }
     }
 
+    notes.push(
+      ...(await this.sweepOrphans(
+        client,
+        item,
+        storeId,
+        new Set([
+          `${MENU_ITEM_EFFECT_TABLES.product}#${productId}`,
+          `${MENU_ITEM_EFFECT_TABLES.section}#${sectionId}`,
+          ...(menuId !== null
+            ? [`${MENU_ITEM_EFFECT_TABLES.menu}#${menuId}`]
+            : []),
+        ]),
+      )),
+    );
+
     return notes.length > 0
       ? { status: 'reverted', message: notes.join(' ') }
       : { status: 'reverted' };
+  }
+
+  /**
+   * Records this item carries for failed rows of its page (see `applyPage`):
+   * the dish product is archived when it is unused and on no menu, then the
+   * sections and the menus are deleted when empty. One that is used or holds
+   * something stays, with a note; it never blocks the item. `handled` are the
+   * item's own records, already settled by `revertCreated`.
+   */
+  private async sweepOrphans(
+    client: RevertClient,
+    item: ImportRunItem,
+    storeId: number,
+    handled: ReadonlySet<string>,
+  ): Promise<string[]> {
+    if (item.id === undefined) return [];
+    const recorded = await loadCollateralRefs(client, {
+      run_id: item.run_id,
+      store_id: storeId,
+      entity: this.key,
+      ref_tables: [
+        MENU_ITEM_EFFECT_TABLES.product,
+        MENU_ITEM_EFFECT_TABLES.section,
+        MENU_ITEM_EFFECT_TABLES.menu,
+      ],
+      item_ids: [item.id],
+    });
+    const orphans = recorded.filter(
+      (ref) => !handled.has(`${ref.ref_table}#${ref.ref_id}`),
+    );
+    const of = (table: string) => [
+      ...new Set(
+        orphans.filter((r) => r.ref_table === table).map((r) => r.ref_id),
+      ),
+    ];
+    const notes: string[] = [];
+    let kept = false;
+    for (const productId of of(MENU_ITEM_EFFECT_TABLES.product)) {
+      const use = await this.findDishUse(client, productId, storeId);
+      const placed = use
+        ? 0
+        : await client.menu_section_items.count({
+            where: {
+              product_id: productId,
+              menu_section: { store_id: storeId },
+            },
+          });
+      if (use || placed > 0) {
+        kept = true;
+        continue;
+      }
+      await client.products.updateMany({
+        where: { id: productId, store_id: storeId, state: { not: 'archived' } },
+        data: { state: 'archived', updated_at: new Date() },
+      });
+    }
+    for (const sectionId of of(MENU_ITEM_EFFECT_TABLES.section)) {
+      if (await this.removeEmptySection(client, sectionId, storeId))
+        kept = true;
+    }
+    for (const menuId of of(MENU_ITEM_EFFECT_TABLES.menu)) {
+      if (await this.removeEmptyMenu(client, menuId, storeId)) kept = true;
+    }
+    if (kept) {
+      notes.push(
+        'Lo que creó una fila fallida de esta carga ya se usa o tiene contenido; se conserva.',
+      );
+    }
+    return notes;
   }
 
   /**
@@ -1011,6 +1159,44 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
       });
     }
     return !changedAfter;
+  }
+
+  /**
+   * Placements of the dish created at or after the run started (or of
+   * unknown age), store-scoped through the section. Compared in SQL, so the
+   * `timestamp` of the placement and the `timestamptz` of the run use the
+   * same session time zone. `null` (keep the flags) when the answer is not a
+   * count; a missing run counts every placement.
+   */
+  private async placementsSinceRun(
+    client: RevertClient,
+    runId: number,
+    productId: number,
+    storeId: number,
+  ): Promise<number | null> {
+    const scope = { store_id: storeId };
+    const rows = await importScopedQueryRaw<{ n: unknown }[]>(
+      client as unknown as Parameters<typeof importScopedQueryRaw>[0],
+      importScopedSql`
+        SELECT count(*)::int AS n
+          FROM "menu_section_items" msi
+          JOIN "menu_sections" s
+            ON s."id" = msi."menu_section_id"
+           AND ${tenantSql(scope, 's')}
+         WHERE msi."product_id" = ${productId}
+           AND (
+             msi."created_at" IS NULL
+             OR msi."created_at" >= COALESCE(
+               (SELECT r."created_at"
+                  FROM "import_runs" r
+                 WHERE r."id" = ${runId}
+                   AND ${tenantSql(scope, 'r')}),
+               '-infinity'::timestamptz
+             )
+           )`,
+    );
+    const n = Number(rows?.[0]?.n);
+    return Number.isSafeInteger(n) && n >= 0 ? n : null;
   }
 
   /** Deletes the section when it holds nothing; `true` when it is kept. */

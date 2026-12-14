@@ -151,6 +151,12 @@ export interface CollateralRef {
 export interface CollateralRefFilter {
   run_id: number;
   store_id: number;
+  /**
+   * Target of the items that recorded the effects (`import_run_items.entity`):
+   * another target of the same run may use the same `ref_table` for records
+   * it does not own, so only this target's effects count.
+   */
+  entity: string;
   ref_tables: readonly string[];
   /** Only these items (default: every item of the run). */
   item_ids?: readonly number[];
@@ -164,8 +170,9 @@ const positiveId = (value: unknown): number | null => {
 };
 
 /**
- * `relation_link` effects of one run, store explicit (`tenantSql`), read in
- * the caller's transaction. The result is filtered again in memory, so a
+ * `relation_link` effects of one run recorded by items of `filter.entity`,
+ * store explicit (`tenantSql`) on both tables, read in the caller's
+ * transaction. The result is filtered again in memory, so a
  * caller can rely on every returned ref matching `filter`.
  */
 export async function loadCollateralRefs(
@@ -194,6 +201,11 @@ export async function loadCollateralRefs(
     importScopedSql`
       SELECT f."item_id"::text AS item_id, f."ref_table", f."ref_id"
         FROM "import_run_effects" f
+        JOIN "import_run_items" i
+          ON i."id" = f."item_id"
+         AND i."run_id" = f."run_id"
+         AND ${tenantSql({ store_id: filter.store_id }, 'i')}
+         AND i."entity" = ${filter.entity}
        WHERE f."run_id" = ${filter.run_id}
          AND ${tenantSql({ store_id: filter.store_id }, 'f')}
          AND f."kind" = ${COLLATERAL_EFFECT_KIND}
