@@ -8,7 +8,7 @@ import { NEVER } from 'rxjs';
 
 import { IMPORTS_ROUTES } from '../../imports.routes';
 import { ImportProgressSse } from '../../services/import-progress.sse';
-import { importRunViewFixture } from '../../state/import-run.fixtures';
+import { importRunViewFixture } from '../../state/import-run.testing';
 import type { ImportRunView } from '../../../../../../../shared/constants/imports-contract';
 import { environment } from '../../../../../../../../environments/environment';
 

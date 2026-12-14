@@ -7,7 +7,7 @@ import { NEVER } from 'rxjs';
 
 import { IMPORTS_ROUTES } from '../../../imports.routes';
 import { ImportProgressSse } from '../../../services/import-progress.sse';
-import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.fixtures';
+import { importRunViewFixture, importSourceFixture } from '../../../state/import-run.testing';
 import { importScreenFor } from '../../../state/import-run-screen';
 import { importStatusBadge } from '../../../components/import-status-badge/import-status-badge';
 import { IMPORT_FAILURE_COPY } from '../../../constants/copy/common';

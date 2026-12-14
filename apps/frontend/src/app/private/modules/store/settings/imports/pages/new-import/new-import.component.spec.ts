@@ -9,7 +9,7 @@ import { NEVER } from 'rxjs';
 import { IMPORTS_ROUTES } from '../../imports.routes';
 import { ImportProgressSse } from '../../services/import-progress.sse';
 import { ImportRunStore } from '../../state/import-run.store';
-import { importRunViewFixture, importSourceFixture } from '../../state/import-run.fixtures';
+import { importRunViewFixture, importSourceFixture } from '../../state/import-run.testing';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
 import type { ImportRunView } from '../../../../../../../shared/constants/imports-contract';
 import { environment } from '../../../../../../../../environments/environment';
