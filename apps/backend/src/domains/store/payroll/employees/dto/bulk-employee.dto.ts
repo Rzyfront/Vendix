@@ -160,6 +160,19 @@ export interface BulkEmployeeProvisioningReceipt {
   store_user_created: boolean;
   /** `roles.id` of the `user_roles` rows the row created. */
   role_ids_added: number[];
+  /**
+   * Only when the row changed them on a user it did NOT create: the start
+   * store (`users.main_store_id`) and `user_settings.app_type` before and
+   * after the provisioning, so undo can put back what the user had (R14)
+   * when nobody changed them since. Additive to the contract receipt.
+   */
+  defaults_changed?: BulkEmployeeDefaultsChanged;
+}
+
+/** Start store and app type a row overwrote on an existing user. */
+export interface BulkEmployeeDefaultsChanged {
+  main_store_id?: { before: number | null; after: number | null };
+  app_type?: { before: string; after: string };
 }
 
 /**
@@ -191,10 +204,12 @@ export class BulkEmployeeItemResultDto {
   receipt?: BulkEmployeeProvisioningReceipt;
   /**
    * Only with `provisioning: 'invite'` on a row that created a user: the
-   * reset email was requested (`false` when the request failed; the access
-   * stays `pending_verification` and the person can ask for it again).
+   * reset email was REQUESTED from `AuthService.forgotPassword` (`false` when
+   * the request failed). It does not prove delivery: `forgotPassword` answers
+   * the same generic message when the provider rejects the email. The access
+   * stays `pending_verification` and the person can ask for it again.
    */
-  invitation_sent?: boolean;
+  invitation_requested?: boolean;
 }
 
 export class BulkEmployeeUploadResultDto {

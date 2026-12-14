@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { Prisma } from '@prisma/client';
+import { Prisma, app_type_enum } from '@prisma/client';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type {
@@ -263,8 +263,55 @@ function rows<T>(db: unknown, query: ImportScopedSql): Promise<T[]> {
   return importScopedQueryRaw<T[]>(db as RawClient, query);
 }
 
+/**
+ * Start store and app type a row overwrote on a user it did not create
+ * (`BulkEmployeeProvisioningReceipt.defaults_changed`, additive to the
+ * contract receipt).
+ */
+interface ProvisioningDefaultsChanged {
+  main_store_id?: { before: number | null; after: number | null };
+  app_type?: { before: app_type_enum; after: app_type_enum };
+}
+
+type EmployeeProvisioningReceipt = ImportProvisioningReceipt & {
+  defaults_changed?: ProvisioningDefaultsChanged;
+};
+
+const APP_TYPES = new Set<string>(Object.values(app_type_enum));
+
+const isStoreRef = (v: unknown): v is number | null =>
+  v === null || (Number.isSafeInteger(v) && (v as number) > 0);
+
+/** `defaults_changed` when well formed; `undefined` when absent; `null` when malformed. */
+function defaultsChanged(value: unknown): ProvisioningDefaultsChanged | undefined | null {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object') return null;
+  const d = value as Record<string, unknown>;
+  const out: ProvisioningDefaultsChanged = {};
+  if (d.main_store_id !== undefined) {
+    const m = d.main_store_id as Record<string, unknown> | null;
+    if (!m || typeof m !== 'object' || !isStoreRef(m.before) || !isStoreRef(m.after)) return null;
+    out.main_store_id = { before: m.before, after: m.after };
+  }
+  if (d.app_type !== undefined) {
+    const a = d.app_type as Record<string, unknown> | null;
+    if (
+      !a ||
+      typeof a !== 'object' ||
+      typeof a.before !== 'string' ||
+      typeof a.after !== 'string' ||
+      !APP_TYPES.has(a.before) ||
+      !APP_TYPES.has(a.after)
+    ) {
+      return null;
+    }
+    out.app_type = { before: a.before as app_type_enum, after: a.after as app_type_enum };
+  }
+  return out;
+}
+
 /** A provisioning receipt with the shape of the contract, or `null`. */
-function provisioningReceipt(value: unknown): ImportProvisioningReceipt | null {
+function provisioningReceipt(value: unknown): EmployeeProvisioningReceipt | null {
   if (!value || typeof value !== 'object') return null;
   const r = value as Record<string, unknown>;
   const userId = r.user_id;
@@ -278,7 +325,12 @@ function provisioningReceipt(value: unknown): ImportProvisioningReceipt | null {
   ) {
     return null;
   }
+  const defaults = defaultsChanged(r.defaults_changed);
+  // A malformed restore block fails the whole receipt: undo leaves the item
+  // untouched rather than half-restoring it.
+  if (defaults === null) return null;
   return {
+    ...(defaults ? { defaults_changed: defaults } : {}),
     employee_id: r.employee_id as number,
     user_id: userId as number | null,
     user_created: r.user_created,
@@ -972,8 +1024,10 @@ export class EmployeesImportTarget implements ImportTargetHandler {
    * §9.4 `provisioned`: deactivates the employee (and its link to the store);
    * deactivates the user only when the run created it, invalidating its
    * pending reset link; deletes the `store_users` / `user_roles` rows the run
-   * created. Every write carries the tenant; a user, store membership or role
-   * the run did not create is never read nor written.
+   * created; gives an existing user back the start store and app type the
+   * run overwrote (`defaults_changed`, compare and set). Every write carries
+   * the tenant; a user, store membership or role the run did not create is
+   * never deleted nor deactivated.
    */
   private async revertProvisioned(
     item: ImportRunItem,
@@ -1026,8 +1080,46 @@ export class EmployeesImportTarget implements ImportTargetHandler {
           },
         });
       }
+      if (!receipt.user_created && receipt.defaults_changed) {
+        await this.restoreDefaults(userId, receipt.defaults_changed, scope, ctx);
+      }
     }
     return { item_id: item.id, status: 'reverted', message_key: EMPLOYEE_REVERT_MESSAGE_KEYS.reverted };
+  }
+
+  /**
+   * Gives an existing user back the start store and app type the run
+   * overwrote, each only while it still holds the value the run set (compare
+   * and set): a change made after the import is never undone. Both writes
+   * carry the organization.
+   */
+  private async restoreDefaults(
+    userId: number,
+    defaults: ProvisioningDefaultsChanged,
+    scope: { store_id: number; organization_id: number },
+    ctx: RevertCtx,
+  ): Promise<void> {
+    const tx = ctx.tx;
+    if (defaults.main_store_id) {
+      const { before, after } = defaults.main_store_id;
+      // The previous start store must still be a store of the organization.
+      const restorable =
+        before === null ||
+        (await tx.stores.count({ where: { id: before, organization_id: scope.organization_id } })) > 0;
+      if (restorable) {
+        await tx.users.updateMany({
+          where: { id: userId, organization_id: scope.organization_id, main_store_id: after },
+          data: { main_store_id: before },
+        });
+      }
+    }
+    if (defaults.app_type) {
+      const { before, after } = defaults.app_type;
+      await tx.user_settings.updateMany({
+        where: { user_id: userId, app_type: after, user: { organization_id: scope.organization_id } },
+        data: { app_type: before },
+      });
+    }
   }
 
   /** §9.4 `update`: restores `before`, column by column (hash checked by the probe). */

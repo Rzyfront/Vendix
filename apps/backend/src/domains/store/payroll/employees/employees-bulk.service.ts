@@ -26,6 +26,7 @@ import {
   BulkEmployeeAnalysisItemDto,
   BulkEmployeeUploadSessionResultDto,
   BulkEmployeeProvisioningReceipt,
+  BulkEmployeeDefaultsChanged,
   MAX_BULK_EMPLOYEE_UPLOAD_PAGE,
   UploadEmployeesOptions,
 } from './dto/bulk-employee.dto';
@@ -33,6 +34,12 @@ import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
 import type { ReportColumn } from '@common/reports/report-column.types';
 import { normalizeEmail } from '@common/utils/email.util';
+
+/** Start store and app type of a user, for the provisioning receipt. */
+interface StaffDefaults {
+  main_store_id: number | null;
+  app_type: string | null;
+}
 
 @Injectable()
 export class EmployeesBulkService {
@@ -793,6 +800,8 @@ export class EmployeesBulkService {
   ): Promise<BulkEmployeeUploadResultDto> {
     const { employees } = dto;
     const invite = options.provisioning === 'invite';
+    // Organization slug per upload, so `invite` reads it once, not per row.
+    const orgSlugs = new Map<number, string | undefined>();
 
     if (employees.length > this.MAX_BATCH_SIZE) {
       throw new VendixHttpException(
@@ -917,6 +926,7 @@ export class EmployeesBulkService {
         // Provisioning receipt (§9.1 regla 3): read-only, never changes writes.
         let storeUserCreated = false;
         let roleIdsAdded: number[] = [];
+        let defaultsChanged: BulkEmployeeDefaultsChanged | undefined;
 
         if (isNewEmployee && empData.is_user) {
           if (!empData.email) {
@@ -1043,8 +1053,10 @@ export class EmployeesBulkService {
             }
 
             await this.prisma.withoutScope().$transaction(async (tx) => {
+              // A user the row creates is deactivated whole by undo; only an
+              // existing user needs its start store and app type back.
               const accessBefore = options.receipt
-                ? await this.readStaffAccess(tx, uid, storeId)
+                ? await this.readStaffAccess(tx, uid, storeId, !userCreated)
                 : null;
               if (highPrivilege) {
                 await this.staffProvisioning.provisionStaffMembership(tx, {
@@ -1069,6 +1081,11 @@ export class EmployeesBulkService {
                   tx,
                   uid,
                   storeId,
+                  !userCreated,
+                );
+                defaultsChanged = this.defaultsChanged(
+                  accessBefore.defaults,
+                  accessAfter.defaults,
                 );
                 storeUserCreated =
                   !accessBefore.storeUser && accessAfter.storeUser;
@@ -1113,12 +1130,13 @@ export class EmployeesBulkService {
         // fails never sends one. A failed request does not fail the row: the
         // user and the employee already exist, and the access stays
         // `pending_verification` (no session) until the person asks again.
-        const invitationSent =
+        const invitationRequested =
           invite && userCreated && userId
             ? await this.sendAccessInvitation(
                 userId,
                 normalizeEmail(empData.email as string),
                 organizationId,
+                orgSlugs,
               )
             : undefined;
 
@@ -1158,11 +1176,14 @@ export class EmployeesBulkService {
                   user_created: userCreated,
                   store_user_created: storeUserCreated,
                   role_ids_added: roleIdsAdded,
+                  ...(defaultsChanged
+                    ? { defaults_changed: defaultsChanged }
+                    : {}),
                 } satisfies BulkEmployeeProvisioningReceipt,
               }
             : {}),
-          ...(invitationSent !== undefined
-            ? { invitation_sent: invitationSent }
+          ...(invitationRequested !== undefined
+            ? { invitation_requested: invitationRequested }
             : {}),
         });
       } catch (error) {
@@ -1220,13 +1241,19 @@ export class EmployeesBulkService {
     userId: number,
     email: string,
     organizationId: number,
+    orgSlugs: Map<number, string | undefined>,
   ): Promise<boolean> {
     try {
-      const organization = await (this.prisma.withoutScope() as any)
-        .organizations.findUnique({
-          where: { id: organizationId },
-          select: { slug: true },
-        });
+      if (!orgSlugs.has(organizationId)) {
+        const organization = await this.prisma
+          .withoutScope()
+          .organizations.findUnique({
+            where: { id: organizationId },
+            select: { slug: true },
+          });
+        orgSlugs.set(organizationId, organization?.slug ?? undefined);
+      }
+      const slug = orgSlugs.get(organizationId);
       // Lazy import: AuthService pulls the auth and email graph, which the
       // legacy path (and its specs) never needs.
       const { AuthService } = await import('../../../auth/auth.service');
@@ -1237,7 +1264,7 @@ export class EmployeesBulkService {
         );
         return false;
       }
-      await auth.forgotPassword(email, organization?.slug ?? undefined);
+      await auth.forgotPassword(email, slug);
       return true;
     } catch (error) {
       this.logger.warn(
@@ -1248,17 +1275,20 @@ export class EmployeesBulkService {
   }
 
   /**
-   * Store membership and roles of `userId`, read inside the provisioning
-   * transaction before and after it to build the receipt. Read-only.
+   * Store membership and roles of `userId` (and, for an existing user, its
+   * start store and app type), read inside the provisioning transaction
+   * before and after it to build the receipt. Read-only.
    */
   private async readStaffAccess(
     tx: Prisma.TransactionClient,
     userId: number,
     storeId: number,
+    withDefaults: boolean,
   ): Promise<{
     storeUser: boolean;
     userRoleIds: Set<number>;
     userRoles: { id: number; role_id: number }[];
+    defaults: StaffDefaults | null;
   }> {
     const storeUser = await tx.store_users.findUnique({
       where: { store_id_user_id: { store_id: storeId, user_id: userId } },
@@ -1271,11 +1301,54 @@ export class EmployeesBulkService {
     const userRoles = rows
       .filter((r): r is { id: number; role_id: number } => r.role_id !== null)
       .map((r) => ({ id: r.id, role_id: r.role_id }));
+    let defaults: StaffDefaults | null = null;
+    if (withDefaults) {
+      const user = await tx.users.findUnique({
+        where: { id: userId },
+        select: { main_store_id: true },
+      });
+      const settings = await tx.user_settings.findUnique({
+        where: { user_id: userId },
+        select: { app_type: true },
+      });
+      defaults = {
+        main_store_id: user?.main_store_id ?? null,
+        app_type: settings?.app_type ?? null,
+      };
+    }
     return {
       storeUser: storeUser !== null,
       userRoleIds: new Set(rows.map((r) => r.id)),
       userRoles,
+      defaults,
     };
+  }
+
+  /**
+   * What the provisioning overwrote on an existing user. A missing
+   * `user_settings` row before is not recorded: there was no app type to
+   * give back (the created row holds the schema default).
+   */
+  private defaultsChanged(
+    before: StaffDefaults | null,
+    after: StaffDefaults | null,
+  ): BulkEmployeeDefaultsChanged | undefined {
+    if (!before || !after) return undefined;
+    const changed: BulkEmployeeDefaultsChanged = {};
+    if (before.main_store_id !== after.main_store_id) {
+      changed.main_store_id = {
+        before: before.main_store_id,
+        after: after.main_store_id,
+      };
+    }
+    if (
+      before.app_type !== null &&
+      after.app_type !== null &&
+      before.app_type !== after.app_type
+    ) {
+      changed.app_type = { before: before.app_type, after: after.app_type };
+    }
+    return Object.keys(changed).length > 0 ? changed : undefined;
   }
 
   validateBulkEmployees(employees: BulkEmployeeItemDto[]): {

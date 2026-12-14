@@ -239,7 +239,7 @@ describe('EmployeesImportTarget · applyPage (writer double)', () => {
   it("always writes with provisioning 'invite' and the receipt, and maps the outcomes", async () => {
     const uploadEmployees = jest.fn().mockResolvedValue({
       results: [
-        { status: 'success', action: 'created', employee: { id: 321 }, receipt, invitation_sent: true },
+        { status: 'success', action: 'created', employee: { id: 321 }, receipt, invitation_requested: true },
         { status: 'success', action: 'created', employee: { id: 322 }, receipt: { ...receipt, employee_id: 322, user_id: null, user_created: false, store_user_created: false, role_ids_added: [] } },
         { status: 'error', employee: null, message: 'Ya existe un usuario con ese correo electronico en la organizacion.' },
       ],
@@ -378,7 +378,7 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
   const item = async (
     h: TwoStoreHarness,
     run: HarnessRun,
-    values: { entity_id: number; action: 'provisioned' | 'updated'; receipt?: ImportProvisioningReceipt; before?: object; after?: object; after_hash?: string; applied_at?: Date },
+    values: { entity_id: number; action: 'provisioned' | 'updated'; receipt?: ImportProvisioningReceipt & { defaults_changed?: unknown }; before?: object; after?: object; after_hash?: string; applied_at?: Date },
   ): Promise<ImportRunItem> => {
     const appliedAt = values.applied_at ?? new Date(Date.now() - HOUR);
     const rowRef = `r${++seq}`;
@@ -522,6 +522,79 @@ describeTwoStores('EmployeesImportTarget · undo over Postgres', () => {
       expect(s.roles).toEqual([{ role_id: previousRole, store_id: h.c.store_id }]);
       const inC = await one<{ n: bigint }>(h, Prisma.sql`SELECT count(*) AS n FROM store_users WHERE user_id = ${userId} AND store_id = ${h.c.store_id}`);
       expect(Number(inC.n)).toBe(1);
+    });
+  });
+
+  /** An existing user of store C that the run linked in store A, overwriting its start store and app type. */
+  const linkedWithDefaults = async (h: TwoStoreHarness) => {
+    const run = await h.createRun(h.a);
+    const addedRole = await role(h);
+    // As the run left it: start store A and STORE_ADMIN (it was C and STORE_ECOMMERCE).
+    const userId = await user(h, h.a, { state: 'active', main_store_id: h.a.store_id });
+    await h.insert('user_settings', { user_id: userId, app_type: 'STORE_ADMIN' });
+    await h.insert('store_users', { store_id: h.c.store_id, user_id: userId });
+    await h.insert('store_users', { store_id: h.a.store_id, user_id: userId });
+    await h.insert('user_roles', { user_id: userId, role_id: addedRole, store_id: h.a.store_id });
+    const employeeId = await employee(h, h.a, userId);
+    const receipt = {
+      employee_id: employeeId, user_id: userId, user_created: false, store_user_created: true, role_ids_added: [addedRole],
+      defaults_changed: {
+        main_store_id: { before: h.c.store_id, after: h.a.store_id },
+        app_type: { before: 'STORE_ECOMMERCE', after: 'STORE_ADMIN' },
+      },
+    };
+    return { run, userId, employeeId, receipt };
+  };
+
+  const defaultsOf = async (h: TwoStoreHarness, userId: number) =>
+    one<{ main_store_id: number | null; app_type: string }>(h, Prisma.sql`
+      SELECT u.main_store_id, s.app_type::text AS app_type
+      FROM users u JOIN user_settings s ON s.user_id = u.id WHERE u.id = ${userId}`);
+
+  it('an existing user linked by the run gets back its start store and app type', async () => {
+    await withTwoStores(async (h) => {
+      const { run, userId, employeeId, receipt } = await linkedWithDefaults(h);
+      const it = await item(h, run, { entity_id: employeeId, action: 'provisioned', receipt });
+
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome.status).toBe('reverted');
+      expect(await defaultsOf(h, userId)).toEqual({ main_store_id: h.c.store_id, app_type: 'STORE_ECOMMERCE' });
+      const user = await one<{ state: string }>(h, Prisma.sql`SELECT state::text AS state FROM users WHERE id = ${userId}`);
+      expect(user.state).toBe('active');
+    });
+  });
+
+  it('a start store or app type changed after the import is not overwritten by the undo', async () => {
+    await withTwoStores(async (h) => {
+      const { run, userId, employeeId, receipt } = await linkedWithDefaults(h);
+      const it = await item(h, run, { entity_id: employeeId, action: 'provisioned', receipt });
+      // Someone changed both after the import.
+      await h.tx.$executeRaw(Prisma.sql`UPDATE users SET main_store_id = NULL WHERE id = ${userId}`);
+      await h.tx.$executeRaw(Prisma.sql`UPDATE user_settings SET app_type = 'ORG_ADMIN' WHERE user_id = ${userId}`);
+
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome.status).toBe('reverted');
+      expect(await defaultsOf(h, userId)).toEqual({ main_store_id: null, app_type: 'ORG_ADMIN' });
+    });
+  });
+
+  it('a malformed restore block in the receipt fails closed and touches nothing', async () => {
+    await withTwoStores(async (h) => {
+      const { run, userId, employeeId, receipt } = await linkedWithDefaults(h);
+      const it = await item(h, run, {
+        entity_id: employeeId,
+        action: 'provisioned',
+        receipt: { ...receipt, defaults_changed: { app_type: { before: 'NOT_AN_APP', after: 'STORE_ADMIN' } } },
+      });
+
+      const [outcome] = await target.revert([it], [], ctx(h));
+
+      expect(outcome.status).toBe('failed');
+      expect(await defaultsOf(h, userId)).toEqual({ main_store_id: h.a.store_id, app_type: 'STORE_ADMIN' });
+      const link = await one<{ n: bigint }>(h, Prisma.sql`SELECT count(*) AS n FROM store_users WHERE user_id = ${userId} AND store_id = ${h.a.store_id}`);
+      expect(Number(link.n)).toBe(1);
     });
   });
 

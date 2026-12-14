@@ -39,6 +39,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   let existingEmployee: { id: number } | null;
   let createOrAssociateAction: 'created' | 'updated' | 'associated';
   let highPrivilegeRoles: string[];
+  let userDefaults: { main_store_id: number | null; app_type: string | null };
 
   let usersCreate: jest.Mock;
   let provisionStaffMembership: jest.Mock;
@@ -68,11 +69,19 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     existingEmployee = null;
     createOrAssociateAction = 'created';
     highPrivilegeRoles = [];
+    // What the real provisioning leaves on a non-privileged user; an existing
+    // user that already had it shows no `defaults_changed`.
+    userDefaults = { main_store_id: STORE_ID, app_type: 'STORE_ADMIN' };
 
     usersCreate = jest.fn().mockResolvedValue({ id: 900 });
     provisionStaffMembership = jest.fn(async (_tx, input) => {
       // Simulates the idempotent upserts of the real provisioning.
       storeUserExists = true;
+      if (input.setMainStore === true) userDefaults.main_store_id = input.storeId;
+      if (input.setMainStore === 'if-empty' && userDefaults.main_store_id === null) {
+        userDefaults.main_store_id = input.storeId;
+      }
+      if (input.setAppType !== false && input.appType) userDefaults.app_type = input.appType;
       if (input.roleName === 'employee') {
         const has = roleRows.some((r) => r.role_id === EMPLOYEE_ROLE_ID);
         if (!has) roleRows = [...roleRows, { id: 500 + roleRows.length, role_id: EMPLOYEE_ROLE_ID }];
@@ -85,6 +94,14 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       },
       user_roles: {
         findMany: jest.fn(async () => roleRows.map((r) => ({ ...r }))),
+      },
+      users: {
+        findUnique: jest.fn(async () => ({ main_store_id: userDefaults.main_store_id })),
+      },
+      user_settings: {
+        findUnique: jest.fn(async () =>
+          userDefaults.app_type === null ? null : { app_type: userDefaults.app_type },
+        ),
       },
     };
 
@@ -190,6 +207,46 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     });
   });
 
+  it('usuario existente con otra tienda de arranque y otro app_type: el recibo guarda los valores previos', async () => {
+    existingUser = { id: 55 };
+    roleRows = [{ id: 10, role_id: 99 }];
+    userDefaults = { main_store_id: 12, app_type: 'STORE_ECOMMERCE' };
+
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
+
+    expect(res.results[0].receipt).toEqual({
+      employee_id: 321,
+      user_id: 55,
+      user_created: false,
+      store_user_created: true,
+      role_ids_added: [EMPLOYEE_ROLE_ID],
+      defaults_changed: {
+        main_store_id: { before: 12, after: STORE_ID },
+        app_type: { before: 'STORE_ECOMMERCE', after: 'STORE_ADMIN' },
+      },
+    });
+  });
+
+  it('usuario existente sin user_settings previo: solo se registra la tienda de arranque', async () => {
+    existingUser = { id: 55 };
+    userDefaults = { main_store_id: null, app_type: null };
+
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
+
+    expect(res.results[0].receipt?.defaults_changed).toEqual({
+      main_store_id: { before: null, after: STORE_ID },
+    });
+  });
+
+  it('usuario nuevo: no lee ni registra tienda de arranque ni app_type', async () => {
+    userDefaults = { main_store_id: null, app_type: null };
+
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
+
+    expect(res.results[0].receipt).not.toHaveProperty('defaults_changed');
+    expect((tx.users as { findUnique: jest.Mock }).findUnique).not.toHaveBeenCalled();
+  });
+
   it('cuenta de alto privilegio existente: no se agrega rol y el recibo lo refleja', async () => {
     existingUser = { id: 55 };
     highPrivilegeRoles = ['owner'];
@@ -280,7 +337,9 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       setMainStore: true,
     });
     // The receipt only reads inside the provisioning transaction.
-    expect(Object.keys(tx)).toEqual(['store_users', 'user_roles']);
+    // (the double only offers reads, so any write would throw).
+    const methods = Object.values(tx).flatMap((delegate) => Object.keys(delegate as object));
+    expect(methods.every((m) => m === 'findUnique' || m === 'findMany')).toBe(true);
     expect(res).toMatchObject({
       success: true,
       successful: 1,
@@ -299,7 +358,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     const res = await service.uploadEmployees({ employees: [row()] } as any, {});
 
     expect(res.results[0]).not.toHaveProperty('receipt');
-    expect(res.results[0]).not.toHaveProperty('invitation_sent');
+    expect(res.results[0]).not.toHaveProperty('invitation_requested');
     expect((tx.store_users as any).findUnique).not.toHaveBeenCalled();
     expect((tx.user_roles as any).findMany).not.toHaveBeenCalled();
   });
@@ -323,7 +382,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
         status: 'success',
         action: 'created',
         user_created: true,
-        invitation_sent: true,
+        invitation_requested: true,
         receipt: {
           employee_id: 321,
           user_id: 900,
@@ -361,7 +420,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
 
       expect(usersCreate).not.toHaveBeenCalled();
       expect(forgotPassword).not.toHaveBeenCalled();
-      expect(res.results[0]).not.toHaveProperty('invitation_sent');
+      expect(res.results[0]).not.toHaveProperty('invitation_requested');
     });
 
     it('sin acceso al sistema: ni usuario ni correo', async () => {
@@ -386,24 +445,24 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       expect(forgotPassword).not.toHaveBeenCalled();
     });
 
-    it('si pedir el correo falla, la fila queda creada con invitation_sent=false', async () => {
+    it('si pedir el correo falla, la fila queda creada con invitation_requested=false', async () => {
       forgotPassword.mockRejectedValue(new Error('smtp down'));
 
       const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
 
       expect(res.results[0]).toMatchObject({
         status: 'success',
-        invitation_sent: false,
+        invitation_requested: false,
       });
       expect(usersCreate.mock.calls[0][0].data.state).toBe('pending_verification');
     });
 
-    it('sin AuthService disponible: invitation_sent=false, sin lanzar', async () => {
+    it('sin AuthService disponible: invitation_requested=false, sin lanzar', async () => {
       moduleRefGet.mockReturnValue(undefined);
 
       const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
 
-      expect(res.results[0]).toMatchObject({ status: 'success', invitation_sent: false });
+      expect(res.results[0]).toMatchObject({ status: 'success', invitation_requested: false });
     });
 
     it('sin la opción: igual que la caracterización de u0-06 (active, Vendix2024!, sin correo)', async () => {
@@ -414,7 +473,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       expect(await bcrypt.compare('Vendix2024!', data.password)).toBe(true);
       expect(forgotPassword).not.toHaveBeenCalled();
       expect(moduleRefGet).not.toHaveBeenCalled();
-      expect(res.results[0]).not.toHaveProperty('invitation_sent');
+      expect(res.results[0]).not.toHaveProperty('invitation_requested');
     });
   });
 });
