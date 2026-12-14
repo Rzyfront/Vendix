@@ -711,6 +711,10 @@ export class ImportApplyRepository {
       where: tenantWhere(store(run.store_id), {
         id: run.id,
         status: from.status,
+        // `needs_input` is one status with several reasons: the CAS pins it.
+        ...(from.status === 'needs_input' && from.needs_input_reason
+          ? { needs_input_reason: from.needs_input_reason }
+          : {}),
         ...(from.job_id !== null ? { apply_job_id: from.job_id } : {}),
       }),
       data: {

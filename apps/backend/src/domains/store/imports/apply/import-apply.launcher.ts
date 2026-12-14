@@ -9,7 +9,12 @@ import {
 } from '../staging/import-apply-launcher';
 import { ImportApplyQueuePort, ImportApplyTransactions } from './import-apply.ports';
 import { ImportApplyRepository } from './import-apply.repository';
-import { importApplyJobId, type ImportApplyJobData } from './import-apply.types';
+import {
+  IMPORT_APPLY_JOB_DEADLINE_MS,
+  importApplyDeadline,
+  importApplyJobId,
+  type ImportApplyJobData,
+} from './import-apply.types';
 
 /**
  * Binds the seam of u2-04 (`ImportApplyLauncher`) to the load queue: once a
@@ -64,6 +69,7 @@ export class ImportApplyQueueLauncher extends ImportApplyLauncher {
       kind: kind === 'confirm' ? 'confirm' : 'continue',
       queued_attempts: 0,
       enqueued_at: new Date().toISOString(),
+      deadline_at: importApplyDeadline(Date.now(), IMPORT_APPLY_JOB_DEADLINE_MS),
     };
     try {
       await this.queue.enqueue(data, jobId, `http:importador/${data.kind}`);

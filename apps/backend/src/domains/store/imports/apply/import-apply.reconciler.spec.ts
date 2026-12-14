@@ -19,8 +19,10 @@ import {
   widgetHandler,
   type Env,
 } from '../runs/import-run.pg-fixtures-spec';
+import { ImportCleanupService } from '../cleanup/import-cleanup.service';
 import { ImportApplyProcessor } from './import-apply.processor';
-import { IMPORT_RUN_INTERRUPTED } from './import-apply.reconciler';
+import { IMPORT_RUN_INTERRUPTED, IMPORT_RUN_JOB_LOST } from './import-apply.reconciler';
+import { IMPORT_APPLY_JOB_DEADLINE_CODE } from './import-apply.types';
 
 /**
  * u2-07 · reconciler of the load and resumption (odd/tasks/
@@ -173,13 +175,21 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       const { run, source, job } = await setupRun(h, h.a, skus('R', 3), {
         status: 'applying',
         heartbeat_at: new Date(env.clock.now()),
+        // Confirmed near the end of its draft life: back in ready it must
+        // not expire in the same pass (it can be loaded again).
+        expires_at: new Date(env.clock.now() + MINUTE),
       });
       const keys = lockKeys(env, h.a.store_id);
       expect((await env.locks.acquireAll(run.public_id, keys)).acquired).toBe(true);
 
-      await env.reconciler.reconcile(new Date(env.clock.now() + 3 * MINUTE));
+      const passAt = new Date(env.clock.now() + 3 * MINUTE);
+      expect(await env.reconciler.reconcile(passAt)).toMatchObject({ back_to_ready: 1, expired: 0 });
       const row = await runRow(h, run.id);
       expect(row).toMatchObject({ status: 'ready', completed_at: null, undo_until: null, failure_code: null });
+      const [life] = await h.tx.$queryRawUnsafe<any[]>('SELECT expires_at FROM import_runs WHERE id = $1', run.id);
+      expect(new Date(life.expires_at).getTime()).toBe(
+        passAt.getTime() + IMPORT_LIMITS.unconfirmedStagingTtlHours * 3_600_000,
+      );
       const [src] = await h.tx.$queryRawUnsafe<any[]>('SELECT storage_status FROM import_sources WHERE id = $1', source);
       expect(src.storage_status).toBe('stored');
       for (const key of keys) expect(await env.redis.get(key)).toBeNull();
@@ -366,6 +376,217 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
       expect(await env.reconciler.reconcile(now)).toMatchObject({ back_to_ready: 1 });
       expect((await runRow(h, dead.id)).status).toBe('ready');
       expect(await count(h, `import_runs WHERE store_id = $1 AND status = 'applying'`, h.a.store_id)).toBe(101);
+    });
+  });
+
+  it('deadline_at (§3.2): un job que arranca vencido no escribe; un run queued vuelve a «Listo para cargar», nunca queda en cola', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run, job } = await setupRun(h, h.a, skus('DL', 3));
+      const late = { ...job, deadline_at: new Date(env.clock.now() - 1).toISOString() };
+      expect(await env.runner.execute(late, JOB)).toBe('ready');
+      const row = await runRow(h, run.id);
+      expect(row.status).toBe('ready');
+      expect(row.error_detail).toMatchObject({ code: IMPORT_APPLY_JOB_DEADLINE_CODE });
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'DL-%'`)).toBe(0);
+      for (const key of lockKeys(env, h.a.store_id)) expect(await env.redis.get(key)).toBeNull();
+      // On time, the same run loads.
+      await h.tx.$executeRawUnsafe(`UPDATE import_runs SET status = 'queued', apply_job_id = $2 WHERE id = $1`, run.id, 'import-apply-u207-dl2');
+      const onTime = { ...job, deadline_at: new Date(env.clock.now() + MINUTE).toISOString() };
+      expect(await env.runner.execute(onTime, 'import-apply-u207-dl2')).toBe('completed');
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'DL-%'`)).toBe(3);
+    });
+  });
+
+  it('deadline_at: la entrega tardía de un job encadenado no escribe ni toca el run (queda para el reconciliador)', async () => {
+    await withTwoStores(async (h) => {
+      let envRef: Env | null = null;
+      const env = await makeEnv(h, [
+        widgetHandler('products', { onPage: () => void (envRef && (envRef.signals.shutdown = true)) }),
+      ]);
+      envRef = env;
+      const { run, job } = await setupRun(h, h.a, skus('DC', 150));
+      expect(await env.runner.execute(job, JOB)).toBe('chained');
+      env.signals.shutdown = false;
+      const before = await runRow(h, run.id);
+      const late = { ...job, kind: 'chain' as const, deadline_at: new Date(env.clock.now() - 1).toISOString() };
+      expect(await env.runner.execute(late, JOB)).toBe('skipped');
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'DC-%'`)).toBe(100);
+      const after = await runRow(h, run.id);
+      expect(after.status).toBe('applying');
+      expect(after.heartbeat_at?.getTime()).toBe(before.heartbeat_at?.getTime());
+    });
+  });
+
+  it('dos entregas del mismo job → una sola escribe', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const { run, job } = await setupRun(h, h.a, skus('DD', 120));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(await env.runner.execute(job, JOB)).toBe('skipped');
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'DD-%'`)).toBe(120);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(120);
+    });
+  });
+
+  it('un run queued cuyo job desapareció de BullMQ vuelve a «Listo para cargar» (o a partial si es continuación); con el job en cola no se toca', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const now = new Date(env.clock.now());
+      const stale = new Date(now.getTime() - 6 * MINUTE);
+      const lost = await setupRun(h, h.a, skus('QL', 2), {}, 'import-apply-u207-lost');
+      const waiting = await setupRun(h, h.a, skus('QW', 2), {}, 'import-apply-u207-wait');
+      const firstDone = new Date(now.getTime() - 24 * 3600 * 1000);
+      const cont = await setupRun(
+        h,
+        h.a,
+        skus('QC', 2),
+        { completed_at: firstDone, undo_until: importUndoUntil(firstDone) },
+        'import-apply-u207-cont',
+      );
+      for (const r of [lost, waiting, cont]) {
+        await h.tx.$executeRawUnsafe('UPDATE import_runs SET updated_at = $2 WHERE id = $1', r.run.id, stale);
+      }
+      env.probe.states.set('import-apply-u207-wait', 'waiting');
+
+      expect(await env.reconciler.reconcile(now)).toMatchObject({ queue_recovered: 2 });
+      const back = await runRow(h, lost.run.id);
+      expect(back.status).toBe('ready');
+      expect(back.error_detail).toMatchObject({ code: IMPORT_RUN_JOB_LOST });
+      expect((await runRow(h, waiting.run.id)).status).toBe('queued');
+      const partial = await runRow(h, cont.run.id);
+      expect(partial.status).toBe('partial');
+      expect(new Date(partial.undo_until).getTime()).toBe(importUndoUntil(firstDone).getTime());
+    });
+  });
+
+  it('el barrido de retención (u2-11) y el reconciliador juntos: una continuación en needs_input(approval) sigue con «Deshacer» → partial', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const now = new Date(env.clock.now());
+      const firstDone = new Date(now.getTime() - 8 * 24 * 3600 * 1000);
+      const cont = await h.createRun(h.a, {
+        status: 'needs_input',
+        needs_input_reason: 'approval',
+        completed_at: firstDone,
+        undo_until: new Date(now.getTime() + MINUTE),
+        expires_at: new Date(now.getTime() - 2 * 24 * 3600 * 1000),
+      });
+      const firstApproval = await h.createRun(h.a, {
+        status: 'needs_input',
+        needs_input_reason: 'approval',
+        completed_at: null,
+        undo_until: null,
+        applied_at: null,
+        expires_at: new Date(now.getTime() - 1),
+      });
+      const draft = await h.createRun(h.a, {
+        status: 'ready',
+        completed_at: null,
+        undo_until: null,
+        applied_at: null,
+        expires_at: new Date(now.getTime() - 1),
+      });
+      const cleanup = new ImportCleanupService({ withoutScope: () => h.tx } as any, {} as any);
+      await cleanup.expireUnconfirmedRuns(now);
+      // The sweep only expires the plain draft; approval is the reconciler's.
+      expect((await runRow(h, cont.id)).status).toBe('needs_input');
+      expect((await runRow(h, firstApproval.id)).status).toBe('needs_input');
+      expect((await runRow(h, draft.id)).status).toBe('expired');
+
+      await env.reconciler.reconcile(new Date(now.getTime() + 2 * MINUTE));
+      const row = await runRow(h, cont.id);
+      expect(row.status).toBe('partial');
+      expect(new Date(row.completed_at).getTime()).toBe(firstDone.getTime());
+      // Never applied anything: expired by the reconciler, with its finished event.
+      expect((await runRow(h, firstApproval.id)).status).toBe('expired');
+      expect(env.finished).toEqual([expect.objectContaining({ run_id: firstApproval.id, status: 'expired' })]);
+    });
+  });
+
+  it('«Revisar aprobaciones» del reconciliador: sin solicitudes pendientes → queued y relanza la carga; con pendientes no se toca', async () => {
+    await withTwoStores(async (h) => {
+      let pending = true;
+      const requestApprovals = jest.fn(async () => {
+        if (pending) {
+          throw Object.assign(new Error('Esperando aprobación'), {
+            name: 'ImportApprovalRequiredError',
+            required: 2,
+            approved: 0,
+            status: 'pending',
+          });
+        }
+        return { required: 2, approved: 2 };
+      });
+      const env = await makeEnv(h, [{ ...widgetHandler('products'), requestApprovals }]);
+      const { run, table } = await setupRun(h, h.a, skus('AP', 2), {
+        status: 'needs_input',
+        needs_input_reason: 'approval',
+        apply_job_id: null,
+        expires_at: new Date(env.clock.now() + 3600_000),
+      });
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_runs SET error_detail = $2::jsonb WHERE id = $1`,
+        run.id,
+        JSON.stringify({ approval: { table_id: String(table), required: 2, approved: 0, pending: 2, row_ids: [] } }),
+      );
+
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ approval_resumed: 0 });
+      expect((await runRow(h, run.id)).status).toBe('needs_input');
+      expect(env.launcher.launch).not.toHaveBeenCalled();
+
+      pending = false;
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ approval_resumed: 1 });
+      expect((await runRow(h, run.id)).status).toBe('queued');
+      expect(env.launcher.launch).toHaveBeenCalledTimes(1);
+      expect(env.launcher.launch).toHaveBeenCalledWith(
+        { id: run.id, public_id: run.public_id, confirmed_revision: 0 },
+        'continue',
+      );
+      expect(requestApprovals.mock.calls[0][1]).toMatchObject({ decisions: expect.any(Object) });
+    });
+  });
+
+  it('reemite en la misma pasada los asientos emit_pending de una carga muerta; nunca los de una carga viva', async () => {
+    await withTwoStores(async (h) => {
+      let envRef: Env | null = null;
+      const base = widgetHandler('products', { onPage: () => void (envRef && (envRef.signals.shutdown = true)) });
+      const afterCommit = jest.fn(async () => ({ emitted: 0 }));
+      const handler = {
+        ...base,
+        afterCommit,
+        async applyPage(rows: any[], ctx: any) {
+          const out = await base.applyPage(rows, ctx);
+          return out.map((r: any) => ({
+            ...r,
+            effects: [
+              ...(r.effects ?? []),
+              { kind: 'accounting_entry', ref_table: 'inventory_adjustments', ref_id: r.entity_id, ref_status: 'emit_pending' },
+            ],
+          }));
+        },
+      };
+      const env = await makeEnv(h, [handler as any]);
+      envRef = env;
+      const { run, job } = await setupRun(h, h.a, skus('EP', 150));
+      expect(await env.runner.execute(job, JOB)).toBe('chained');
+      env.signals.shutdown = false;
+      expect(await count(h, `import_run_effects WHERE run_id = $1 AND ref_status = 'emit_pending'`, run.id)).toBe(100);
+
+      // Alive (active, fresh heartbeat): its job owns the emission.
+      env.probe.states.set(JOB, 'active');
+      afterCommit.mockClear();
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ reemitted: 0 });
+      expect(afterCommit).not.toHaveBeenCalled();
+
+      // Dead: moved to partial and its events emitted again in the same pass.
+      env.probe.states.delete(JOB);
+      expect(await env.reconciler.reconcile(new Date(env.clock.now()))).toMatchObject({ interrupted: 1, reemitted: 1 });
+      expect(afterCommit).toHaveBeenCalledWith(run.public_id, {
+        store_id: h.a.store_id,
+        organization_id: h.a.organization_id,
+        user_id: h.a.user_id,
+      });
     });
   });
 

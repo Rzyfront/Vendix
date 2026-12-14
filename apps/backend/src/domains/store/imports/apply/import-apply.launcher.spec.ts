@@ -3,7 +3,7 @@ import { RequestContextService, type RequestContext } from '@common/context/requ
 import { ImportApplyQueueLauncher } from './import-apply.launcher';
 import type { ImportApplyQueuePort, ImportApplyTransactions } from './import-apply.ports';
 import type { ImportApplyRepository } from './import-apply.repository';
-import type { ImportApplyJobData } from './import-apply.types';
+import { IMPORT_APPLY_JOB_DEADLINE_MS, type ImportApplyJobData } from './import-apply.types';
 
 /**
  * u2-05 · launcher of the load (seam `ImportApplyLauncher` of u2-04, §3.2).
@@ -75,6 +75,10 @@ describe('ImportApplyQueueLauncher', () => {
       kind: 'confirm',
       queued_attempts: 0,
     });
+    // §3.2: each job carries its deadline (1 h to start).
+    const deadline = Date.parse(data.deadline_at!);
+    expect(deadline - Date.parse(data.enqueued_at)).toBeGreaterThanOrEqual(IMPORT_APPLY_JOB_DEADLINE_MS - 1_000);
+    expect(deadline - Date.parse(data.enqueued_at)).toBeLessThanOrEqual(IMPORT_APPLY_JOB_DEADLINE_MS + 1_000);
   });
 
   it('otro actor (reconciliador, aprobación de otra persona) relanza con un snapshot vacío', async () => {

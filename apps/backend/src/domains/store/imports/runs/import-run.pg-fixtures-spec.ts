@@ -148,6 +148,9 @@ export interface Env {
   /** `import.run.finished` payloads, in order. */
   finished: ImportRunFinishedEvent[];
   applyQueue: { getJob: jest.Mock };
+  /** `ImportApplyLauncher.launch` calls of the reconciler («Revisar aprobaciones»). */
+  launcher: { launch: jest.Mock };
+  registry: ImportTargetRegistry;
   analyzeQueue: { getJob: jest.Mock; add: jest.Mock };
   audit: { log: jest.Mock };
 }
@@ -180,13 +183,34 @@ export async function makeEnv(h: TwoStoreHarness, handlers: ImportApplyHandler[]
   const repo = new ImportApplyRepository(outcomes);
   const runner = new ImportApplyRunner(repo, locks, registry, tx, new FixedPermissions('all'), signals, clock);
   const probe = new FakeJobProbe();
-  const reconciler = new ImportApplyReconciler(tx, repo, locks, probe, redis as any);
+  const launcher = { launch: jest.fn(async () => undefined) };
+  const reconciler = new ImportApplyReconciler(tx, repo, locks, probe, redis as any, registry, launcher as any);
   const analyzeQueue = { getJob: jest.fn(async () => null), add: jest.fn() };
   const audit = { log: jest.fn(async () => undefined) };
   const runs = new ImportRunsService(prisma as any, analyzeQueue as any, {} as any, audit as any, redis as any, outcomes);
   const applyQueue = { getJob: jest.fn(async () => null) };
   const control = new ImportRunControlService(runs, tx, repo, locks, applyQueue as any, redis as any, audit as any, outcomes);
-  return { h, redis, clock, signals, locks, legacy, repo, runner, probe, reconciler, runs, control, notified, finished, applyQueue, analyzeQueue, audit };
+  return {
+    h,
+    redis,
+    clock,
+    signals,
+    locks,
+    legacy,
+    repo,
+    runner,
+    probe,
+    reconciler,
+    runs,
+    control,
+    notified,
+    finished,
+    applyQueue,
+    analyzeQueue,
+    audit,
+    launcher,
+    registry,
+  };
 }
 
 export interface SpecRun {

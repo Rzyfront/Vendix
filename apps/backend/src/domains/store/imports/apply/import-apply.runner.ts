@@ -40,7 +40,9 @@ import {
   IMPORT_APPLY_TABLE_FAILED,
   IMPORT_APPLY_TABLE_ROLLED_BACK,
   IMPORT_APPLY_FORBIDDEN,
+  IMPORT_APPLY_JOB_DEADLINE_CODE,
   importAfterColumns,
+  importApplyJobExpired,
   importItemActionOf,
   isApplyCapableHandler,
   isImportApprovalRequiredError,
@@ -287,6 +289,13 @@ export class ImportApplyRunner {
       (run.status !== 'queued' && run.status !== 'applying')
     ) {
       return 'skipped';
+    }
+    // Deadline of the job (§3.2): a stale delivery writes nothing. A chained
+    // run stays `applying` for the reconciler (the job is no longer alive);
+    // a `queued` run goes back to where it came from, never stuck in the queue.
+    if (importApplyJobExpired(data, started)) {
+      this.logger.warn(`[ImportApply] run=${run.public_id} job=${jobId} past its deadline_at ${data.deadline_at}`);
+      return run.status === 'queued' ? this.stopQueued(run, jobId, [], 'deadline') : 'skipped';
     }
 
     const granted = await this.permissions.current(data);
@@ -624,13 +633,18 @@ export class ImportApplyRunner {
     run: ImportApplyRunRow,
     jobId: string,
     keys: string[],
-    reason: 'cancel' | 'queue_exhausted',
+    reason: 'cancel' | 'queue_exhausted' | 'deadline',
   ): Promise<ImportApplyOutcome> {
     const db = this.tx.base();
     const now = new Date(this.clock.now());
     const from = { status: 'queued' as const, job_id: jobId };
     const first: ImportRunStatus = reason === 'cancel' ? 'cancelled' : 'ready';
-    const detail = reason === 'queue_exhausted' ? { code: 'lock_wait_exhausted', message: 'Otra carga sigue activa' } : undefined;
+    const detail =
+      reason === 'queue_exhausted'
+        ? { code: 'lock_wait_exhausted', message: 'Otra carga sigue activa' }
+        : reason === 'deadline'
+          ? { code: IMPORT_APPLY_JOB_DEADLINE_CODE, message: 'La carga esperó demasiado en la cola' }
+          : undefined;
     let outcome: ImportApplyOutcome = 'skipped';
     if (await this.repo.moveRun(db, run, from, { status: first, error_detail: detail }, now)) {
       outcome = first as ImportApplyOutcome;

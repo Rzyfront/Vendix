@@ -13,9 +13,17 @@ import {
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
+import { tenantWhere } from '../common/import-tenant-sql';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportApplyLockService } from './import-apply-lock.service';
 import { ImportApplyTransactions } from './import-apply.ports';
 import { ImportApplyRepository } from './import-apply.repository';
+import {
+  IMPORT_APPLY_CHAIN_DEADLINE_MS,
+  isImportApprovalRequiredError,
+  type ImportApplyHandler,
+} from './import-apply.types';
 
 /** BullMQ states in which a load job still owns its run (it runs or will). */
 const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 'waiting-children']);
@@ -26,7 +34,7 @@ const LIVE_JOB_STATES = new Set(['active', 'waiting', 'delayed', 'prioritized', 
  * since its last beat before it counts as dead. Still well under the 8 min of
  * the acceptance (§13.4: locks free before minute 8 after a crash).
  */
-export const IMPORT_RECONCILER_QUEUED_GRACE_MS = 5 * 60_000;
+export const IMPORT_RECONCILER_QUEUED_GRACE_MS = IMPORT_APPLY_CHAIN_DEADLINE_MS;
 
 /** Runs read per page; a pass walks every page by id cursor. */
 export const IMPORT_RECONCILER_BATCH = 100;
@@ -35,6 +43,14 @@ const IMPORT_RECONCILER_MAX_PAGES = 50;
 
 /** `error_detail.code` of a load the reconciler found dead (§13.4). */
 export const IMPORT_RUN_INTERRUPTED = 'interrupted';
+
+/** `error_detail.code` of a `queued` run whose job vanished from BullMQ. */
+export const IMPORT_RUN_JOB_LOST = 'job_lost';
+
+const HOUR_MS = 3_600_000;
+
+/** Statuses whose `emit_pending` effects belong to a job still at work. */
+const EMIT_OWNED_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', 'reverting'];
 
 /** State of a load job in BullMQ; `null` when the job no longer exists. */
 export abstract class ImportApplyJobProbe {
@@ -59,8 +75,14 @@ export interface ImportReconcileSummary {
   back_to_ready: number;
   /** Dead before its first page after the person asked to discard it. */
   cancelled: number;
+  /** `queued` runs whose job is gone, back to where they came from. */
+  queue_recovered: number;
   approval_closed: number;
+  /** `needs_input(approval)` with nothing pending any more → `queued`. */
+  approval_resumed: number;
   expired: number;
+  /** Runs whose `emit_pending` accounting events were emitted again. */
+  reemitted: number;
 }
 
 interface CandidateRun {
@@ -71,6 +93,7 @@ interface CandidateRun {
   user_id: number;
   status: string;
   needs_input_reason: string | null;
+  confirmed_revision: number | null;
   apply_job_id: string | null;
   heartbeat_at: Date | null;
   completed_at: Date | null;
@@ -103,12 +126,26 @@ const record = (value: unknown): Record<string, unknown> | null =>
  *    way every lock of the run is released (`releaseAllForRun`), so the
  *    legacy upload modal stops answering 409.
  *    The dead job, if it ever wakes, fails its entrance barrier.
- * 2. **Approval that never came.** `needs_input(approval)` past its life
- *    (`expires_at`, or `undo_until` for a continuation) → `partial` when
- *    something was applied, otherwise `expired`.
- * 3. **Expired drafts.** `uploaded`, `ready` and `needs_input` (not
+ *    A run sent back to `ready` gets a fresh draft life (`expires_at`), so
+ *    the same or the next pass never expires what can be loaded again.
+ * 2. **Lost queue job.** A `queued` run untouched for
+ *    `IMPORT_RECONCILER_QUEUED_GRACE_MS` whose job is not alive in BullMQ
+ *    (Redis flushed, job failed) goes back to `ready` (or `partial` for a
+ *    continuation): it never stays «En cola» forever.
+ * 3. **Approval.** `needs_input(approval)` past its life (`expires_at`, or
+ *    `undo_until` for a continuation) → `partial` when something was
+ *    applied, otherwise `expired`. Before that, every pass asks the handler
+ *    again (`requestApprovals`, idempotent, §5.3.2): with nothing pending the
+ *    run goes to `queued` and the load continues from `apply_cursor`.
+ * 4. **Expired drafts.** `uploaded`, `ready` and `needs_input` (not
  *    `approval`) past `expires_at` → `expired` (compare-and-set; the staging
  *    is purged by the retention sweep, u2-11; the original by u2-06).
+ *
+ * 5. **Accounting events left `emit_pending`** (§4.2 rule 5, §13.4): every
+ *    run not owned by a job (`queued`, `applying`, `reverting`) with such
+ *    effects gets its handlers' `afterCommit` again (idempotent by the
+ *    auto-entry `source_type` + `source_id`), in the same pass that moved a
+ *    dead load, and also for a `partial` that is later closed.
  *
  * `reverting` runs belong to the undo engine (u3-13).
  */
@@ -123,6 +160,8 @@ export class ImportApplyReconciler {
     private readonly locks: ImportApplyLockService,
     private readonly jobs: ImportApplyJobProbe,
     @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists'>,
+    private readonly registry: ImportTargetRegistry,
+    private readonly launcher: ImportApplyLauncher,
   ) {}
 
   @Cron(CronExpression.EVERY_MINUTE, { name: 'import-apply-reconciler' })
@@ -143,8 +182,11 @@ export class ImportApplyReconciler {
       interrupted: 0,
       back_to_ready: 0,
       cancelled: 0,
+      queue_recovered: 0,
       approval_closed: 0,
+      approval_resumed: 0,
       expired: 0,
+      reemitted: 0,
     };
     for await (const run of this.candidates({ status: 'applying' })) {
       await this.isolated(run, async () => {
@@ -154,17 +196,19 @@ export class ImportApplyReconciler {
         if (outcome === 'cancelled') summary.cancelled += 1;
       });
     }
-    const approvalDue = {
-      status: 'needs_input',
-      needs_input_reason: 'approval',
-      OR: [
-        { completed_at: null, expires_at: { lte: now } },
-        { completed_at: { not: null }, undo_until: { lte: now } },
-      ],
+    const queuedStale = {
+      status: 'queued',
+      updated_at: { lte: new Date(now.getTime() - IMPORT_RECONCILER_QUEUED_GRACE_MS) },
     };
-    for await (const run of this.candidates(approvalDue)) {
+    for await (const run of this.candidates(queuedStale)) {
+      await this.isolated(run, async () => {
+        if (await this.recoverQueued(run, now)) summary.queue_recovered += 1;
+      });
+    }
+    for await (const run of this.candidates({ status: 'needs_input', needs_input_reason: 'approval' })) {
       await this.isolated(run, async () => {
         if (await this.closeApproval(run, now)) summary.approval_closed += 1;
+        else if (await this.resumeApproval(run)) summary.approval_resumed += 1;
       });
     }
     const draftsDue = {
@@ -179,11 +223,21 @@ export class ImportApplyReconciler {
         if (await this.expireDraft(run, now)) summary.expired += 1;
       });
     }
+    const emitDue = {
+      status: { notIn: [...EMIT_OWNED_STATUSES] },
+      effects: { some: { kind: 'accounting_entry', ref_status: 'emit_pending' } },
+    };
+    for await (const run of this.candidates(emitDue)) {
+      await this.isolated(run, async () => {
+        if (await this.reemitPending(run)) summary.reemitted += 1;
+      });
+    }
     if (Object.values(summary).some((n) => n > 0)) {
       this.logger.log(
         `[ImportReconciler] interrupted=${summary.interrupted} ready=${summary.back_to_ready} ` +
-          `cancelled=${summary.cancelled} ` +
-          `approval_closed=${summary.approval_closed} expired=${summary.expired}`,
+          `cancelled=${summary.cancelled} queue_recovered=${summary.queue_recovered} ` +
+          `approval_closed=${summary.approval_closed} approval_resumed=${summary.approval_resumed} ` +
+          `expired=${summary.expired} reemitted=${summary.reemitted}`,
       );
     }
     return summary;
@@ -211,6 +265,7 @@ export class ImportApplyReconciler {
     const to: ImportRunStatus = applied ? 'partial' : 'ready';
     const moved = await this.repo.moveRun(db, run, from, { status: to, error_detail: detail }, now);
     if (!moved) return null;
+    if (to === 'ready') await this.renewDraftLife(run, now);
     // Same pass: a dead run keeps no key. Only the mover releases — another
     // actor that moved it first released its own, and a «Continuar» after
     // that holds keys with the same value that must survive.
@@ -246,6 +301,99 @@ export class ImportApplyReconciler {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * A run back in «Listo para cargar» gets a fresh draft life: the person
+   * can load it again, and the drafts pass never expires it right away
+   * (its `expires_at` was set when it was analysed, maybe long ago).
+   */
+  private async renewDraftLife(run: CandidateRun, now: Date): Promise<void> {
+    const fresh = new Date(now.getTime() + IMPORT_LIMITS.unconfirmedStagingTtlHours * HOUR_MS);
+    await this.tx.base().import_runs.updateMany({
+      where: tenantWhere(
+        { store_id: run.store_id },
+        { id: run.id, status: 'ready', OR: [{ expires_at: null }, { expires_at: { lt: fresh } }] },
+      ),
+      data: { expires_at: fresh },
+    });
+  }
+
+  /** `queued` with its job gone from BullMQ → back to `ready` (or `partial`). */
+  private async recoverQueued(run: CandidateRun, now: Date): Promise<boolean> {
+    if (run.apply_job_id) {
+      let state: string | null;
+      try {
+        state = await this.jobs.state(run.apply_job_id);
+      } catch {
+        return false; // BullMQ unreachable: never guess on a queued run.
+      }
+      if (state !== null && LIVE_JOB_STATES.has(state)) return false;
+    }
+    const db = this.tx.base();
+    const from = { status: 'queued' as const, job_id: run.apply_job_id };
+    const detail = { ...(record(run.error_detail) ?? {}), code: IMPORT_RUN_JOB_LOST };
+    if (await this.repo.moveRun(db, run, from, { status: 'ready', error_detail: detail }, now)) {
+      await this.renewDraftLife(run, now);
+      return true;
+    }
+    // A continuation never goes back to ready (§13.2).
+    return this.repo.moveRun(db, run, from, { status: 'partial', error_detail: detail }, now);
+  }
+
+  /**
+   * «Revisar aprobaciones» done by the reconciler (§5.3.2, §13.2): asks the
+   * handler again for the rows still ahead of the table that waited (same
+   * input, so no request is duplicated). Nothing pending → `queued` and the
+   * load continues from `apply_cursor`.
+   */
+  private async resumeApproval(run: CandidateRun): Promise<boolean> {
+    const approval = record(record(run.error_detail)?.approval);
+    const tableId = approval?.table_id;
+    if (typeof tableId !== 'string' && typeof tableId !== 'number') return false;
+    const db = this.tx.base();
+    const table = (await this.repo.loadTables(db, run.store_id, run.id)).find((t) => String(t.id) === String(tableId));
+    const handler = table?.target_key ? (this.registry.get(table.target_key) as unknown as ImportApplyHandler | undefined) : undefined;
+    if (!table || !handler?.requestApprovals) return false;
+    const decisions = await this.repo.tableDecisions(db, run.store_id, run.id, table.id);
+    let after = table.cursor.last_row_id;
+    for (;;) {
+      const rows = await this.repo.pageRows(db, run.store_id, run.id, table.id, after, IMPORT_LIMITS.validatePageSize);
+      if (rows.length === 0) break;
+      try {
+        await handler.requestApprovals(rows, { movement: table.movement ?? undefined, decisions });
+      } catch (error) {
+        if (!isImportApprovalRequiredError(error)) throw error;
+        if (error.status === 'pending') return false;
+      }
+      after = rows.reduce((max, r) => (BigInt(r.id) > BigInt(max) ? String(r.id) : max), String(rows[0].id));
+      if (rows.length < IMPORT_LIMITS.validatePageSize) break;
+    }
+    const from = { status: 'needs_input' as const, needs_input_reason: 'approval' as NeedsInputReason, job_id: null };
+    if (!(await this.repo.moveRun(db, run, from, { status: 'queued' }, new Date()))) return false;
+    await this.launcher.launch(
+      { id: run.id, public_id: run.public_id, confirmed_revision: run.confirmed_revision },
+      'continue',
+    );
+    return true;
+  }
+
+  /** Emits again the `emit_pending` accounting events of a run no job owns. */
+  private async reemitPending(run: CandidateRun): Promise<boolean> {
+    const snapshot = { store_id: run.store_id, organization_id: run.organization_id, user_id: run.user_id };
+    let any = false;
+    for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {
+      if (!handler.afterCommit) continue;
+      try {
+        await handler.afterCommit(run.public_id, snapshot);
+        any = true;
+      } catch (error) {
+        this.logger.warn(
+          `[ImportReconciler] afterCommit ${handler.key} run=${run.public_id}: ${(error as Error)?.message ?? error}`,
+        );
+      }
+    }
+    return any;
   }
 
   private async closeApproval(run: CandidateRun, now: Date): Promise<boolean> {
@@ -312,6 +460,7 @@ export class ImportApplyReconciler {
         user_id: true,
         status: true,
         needs_input_reason: true,
+        confirmed_revision: true,
         apply_job_id: true,
         heartbeat_at: true,
         completed_at: true,

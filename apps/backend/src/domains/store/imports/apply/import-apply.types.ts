@@ -45,6 +45,36 @@ export const IMPORT_APPLY_LOCK_DURATION_MS =
  */
 export const IMPORT_APPLY_CHAIN_DELAY_MS = 1_000;
 
+/**
+ * `deadline_at` of a job that waits for a `queued` run (§3.2: «1 h por
+ * job»): a delivery that starts later never takes the run; it goes back to
+ * «Listo para cargar» (or `partial` for a continuation). Renewed each time
+ * the job goes back to the queue while it waits for the locks.
+ */
+export const IMPORT_APPLY_JOB_DEADLINE_MS = 60 * 60_000;
+
+/**
+ * `deadline_at` of a chained job (run still `applying`): the reconciler
+ * gives a job that waits in the queue this much since the last heartbeat
+ * before it counts as dead (u2-07), so a later delivery never writes.
+ */
+export const IMPORT_APPLY_CHAIN_DEADLINE_MS = 5 * 60_000;
+
+/** `error_detail.code` of a `queued` run whose job started past its deadline. */
+export const IMPORT_APPLY_JOB_DEADLINE_CODE = 'job_deadline';
+
+/** ISO instant after which a delivery of a job starting at `now` writes nothing. */
+export function importApplyDeadline(now: number, budgetMs: number): string {
+  return new Date(now + budgetMs).toISOString();
+}
+
+/** `true` when the delivery started past the job's `deadline_at` (absent: no deadline, old jobs). */
+export function importApplyJobExpired(data: Pick<ImportApplyJobData, 'deadline_at'>, now: number): boolean {
+  if (!data.deadline_at) return false;
+  const at = Date.parse(data.deadline_at);
+  return Number.isFinite(at) && now > at;
+}
+
 /** Why a job of the load queue exists. */
 export type ImportApplyJobKind =
   /** «Importar»: `ready → queued`. */
@@ -60,6 +90,12 @@ export interface ImportApplyJobData extends ImportJobSnapshot {
   /** Lock attempts while `queued` (`moveToDelayed` every 30 s, cap 120). */
   queued_attempts: number;
   enqueued_at: string;
+  /**
+   * Latest instant a delivery of this job may START (§3.2). Past it the
+   * runner writes nothing: a stale delivery never takes nor touches the run.
+   * Optional only for jobs enqueued before the field existed.
+   */
+  deadline_at?: string;
 }
 
 const JOB_ID_PREFIX = 'import-apply-';
