@@ -829,6 +829,15 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
+      # Importador (u2-05): el runner import-apply contra Postgres real (orden,
+      # atomicidad por tabla, fusión de ítems, aprobación, encadenado, SIGTERM,
+      # runs de organización). En el carril «Importador» se omite (sin base);
+      # el spec crea los índices parciales desde la migración real.
+      - name: Jest — runner import-apply contra Postgres (importador)
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/imports/apply/import-apply.runner.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.
