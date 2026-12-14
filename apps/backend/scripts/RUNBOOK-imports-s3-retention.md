@@ -33,8 +33,9 @@ de este documento es ítem 5 de alto riesgo (infraestructura) y es
 | Estado | `import_sources.storage_status`: `stored` → `delete_pending` → `deleted` (`deleted_at`, `s3_key = NULL`, `delete_reason` ∈ `load_finished`, `cancelled`, `expired`, `analysis_failed`, `max_age`). Quedan `sha256`, nombre enmascarado, tamaño y tipo. Cada borrado registra `import.source_deleted` en `audit_logs` |
 | Fallos | S3 caído → `delete_failed` y `delete_attempts + 1`; el barrido reintenta con backoff (1, 2, 4, 8 y luego 12 h). Al **5.º** fallo se abre **una** alerta de plataforma crítica (`IMPORT_SOURCE_DELETE_FAILED`, grupo `import-source-delete-failed`) |
 | «Dividir en 2» | Los hermanos comparten el objeto (vive bajo el `public_id` de la parte 1). Con los runs del grupo bloqueados (`FOR UPDATE` por `split_group_id`, en orden de id), mientras quede un hermano vivo no se toca nada; cuando sale el último, todas las fuentes del grupo pasan a `deleted`. El tope de 72 h no espera a nadie |
-| Adjunto del chat de Vex (SP22) | Solo al salir de `applying`: `VexiAttachmentsService.deleteImportedAttachment` borra la fila (`deleteMany` condicional con tienda, organización y los tres campos de vínculo en `NULL`), todas las versiones del objeto y su `derived_text_key`. Si ya es soporte de un registro (gasto, OC…) se conserva (`chat_attachment_kept = 'linked'`). Al cancelar o vencer se borra solo la copia de `imports/`. Si S3 falla tras borrar la fila, las claves quedan en `import_sources.chat_attachment_s3_keys` y el barrido las reintenta |
+| Adjunto del chat de Vex (SP22) | Solo al salir de `applying`: `VexiAttachmentsService.deleteImportedAttachment` borra la fila (`deleteMany` condicional con tienda, organización y los tres campos de vínculo en `NULL`), todas las versiones del objeto y su `derived_text_key`. Si ya es soporte de un registro (gasto, OC…) se conserva (`chat_attachment_kept = 'linked'`). Al cancelar o vencer se borra solo la copia de `imports/`. Si S3 falla tras borrar la fila, las claves quedan en `import_sources.chat_attachment_s3_keys` y el barrido las reintenta con el mismo `delete_attempts`, backoff y alerta que el original (solo claves de `ai-attachments/` de esa misma tienda). `chat_attachment_kept`: `NULL` = sin decidir o conservado por no haber carga (cancelado, vencido, análisis fallido), `deleted`, `linked`, `missing` (el adjunto ya no existía) |
 | Tenencia | Sin contexto de petición (el worker comparte proceso con `ai-scan`): cliente sin scope con `store_id`/`organization_id` explícitos en cada sentencia; `runIsolated` con la tienda, la organización y el usuario del run solo al llamar al servicio del adjunto. Un prefijo solo se arma desde la fila del run |
+| Lo que queda a la regla del punto 4 | La app solo borra bajo los prefijos de los runs del borrado. Quedan para la regla de 4 días: una `s3_key` que apunte fuera de ellos (anomalía; se avisa en el log con `point outside their runs' prefix`), objetos que lleguen **después** de la purga (un PUT prefirmado tardío de una fuente `pending_upload` cancelada, o `pages/` que el análisis escriba tras una cancelación) y las versiones de una clave de adjunto con más de 5000 versiones hasta la pasada siguiente |
 
 El mismo barrido borra por antigüedad (`LEGACY_TEMP_RETENTION_DAYS`, 7 días) los
 temporales heredados (`LEGACY_TEMP_PREFIXES`: `ai-scans/`, `tmp/bulk-*/`).
@@ -46,6 +47,7 @@ Import retention: expired=… staging_runs=… staging_rows=… undo_cleared=…
 Import retention step "<paso>" failed: …
 Import original not deleted (store …, runs …): …
 Chat attachment objects of source … not deleted: …
+Import sources … (store …) point outside their runs' prefix under imports/; left to the S3 lifecycle rule
 ```
 
 ## 1. Permisos IAM del rol del backend

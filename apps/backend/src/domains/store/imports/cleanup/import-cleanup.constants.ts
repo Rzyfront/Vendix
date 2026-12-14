@@ -112,8 +112,18 @@ export type ImportSourceDeleteReason =
 
 /**
  * `import_sources.chat_attachment_kept`: what happened to the Vex chat
- * attachment a source was copied from (SP22). `null` = not decided yet (or
- * the run never left `applying`: a cancelled or expired draft keeps it).
+ * attachment a source was copied from (SP22). The plan names `NULL` and
+ * `'linked'`; u2-06 adds `'deleted'` and `'missing'` so the sweep is
+ * idempotent (the column has no CHECK). Readers (u2-11, the chat of u5-11):
+ *
+ * - `null`: not decided — the run has not left `applying`, or it ended
+ *   without a load (cancelled, expired, analysis failed): the chat
+ *   attachment STAYS. Never paint «Archivo eliminado tras importar» for it.
+ * - `'deleted'`: the attachment row is gone («Archivo eliminado tras importar (#N)»).
+ * - `'linked'`: kept because it is saved into a record; the attachment row
+ *   still exists, so its `linked_entity_type` gives «El archivo se conserva
+ *   porque está guardado en <registro>» (`importChatAttachmentKeptText`).
+ * - `'missing'`: the attachment was already gone (or `origin_ref` broken).
  */
 export type ImportChatAttachmentFate = 'deleted' | 'linked' | 'missing';
 
@@ -157,6 +167,19 @@ export const IMPORT_SOURCE_PENDING_GRACE_MINUTES = 10;
  */
 export const IMPORT_SOURCE_DELETE_BACKOFF_HOURS: readonly number[] = [1, 2, 4, 8, 12];
 
+/** Sources that still hold a file the disposal may claim (`delete_pending` next). */
+export const IMPORT_SOURCE_CLAIMABLE_STATUSES: readonly ImportSourceStorageStatus[] = [
+  'pending_upload',
+  'stored',
+  'delete_failed',
+];
+
+/** Backoff, in hours, after `attempts` failed deletes (0 counts as the first). */
+export function importSourceDeleteBackoffHours(attempts: number): number {
+  const backoff = IMPORT_SOURCE_DELETE_BACKOFF_HOURS;
+  return backoff[Math.min(Math.max(attempts, 1), backoff.length) - 1];
+}
+
 /** Failed attempts that raise one platform alert (§11.3 point 4). */
 export const IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS = 5;
 
@@ -166,11 +189,11 @@ export const IMPORT_SOURCE_DISPOSAL_RUN_BATCH = 50;
 /** Listing pages (1000 versions each) read per prefix in one deletion. */
 export const IMPORT_S3_PURGE_MAX_PAGES = 20;
 
-/** Texts of the run and of the Vex chat (§14, SP22). */
-export const IMPORT_SOURCE_TEXTS = {
-  originalDeleted: 'Archivo original eliminado',
-  chatAttachmentDeleted: 'Archivo del chat eliminado tras importar',
-} as const;
+/**
+ * Label of a source whose file is gone (`storage_status = 'deleted'`, §14).
+ * The run view exposes the status; the screen of O5 (u5-*) paints this text.
+ */
+export const IMPORT_SOURCE_ORIGINAL_DELETED_TEXT = 'Archivo original eliminado';
 
 /** Spanish name of each record a chat attachment can be saved into (`ATTACHABLE_ENTITY_TYPES`). */
 export const IMPORT_LINKED_RECORD_LABELS: Readonly<Record<string, string>> = {

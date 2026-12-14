@@ -196,6 +196,61 @@ describe('VexiAttachmentsService.deleteImportedAttachment (u2-06, SP22)', () => 
     expect(w.sourceRow(source.id).chat_attachment_s3_keys).toEqual([att.s3_key, att.derived_text_key]);
   });
 
+  it('adjunto ligado solo por stored_file_id (sin linked_entity_type): se conserva como «los documentos de un registro»', async () => {
+    const { w, att, input } = setup({ stored_file_id: 45 });
+
+    await expect(w.attachments.deleteImportedAttachment(input)).resolves.toMatchObject({
+      outcome: 'kept_linked',
+      linked_entity_type: 'stored_file',
+    });
+    expect(w.attachmentRow(att.id)).toBeDefined();
+    expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
+  });
+
+  it.each(['applying', 'cancelled', 'expired', 'ready'])(
+    'un run en %s (no salió de applying) no borra el adjunto aunque se llame directo',
+    async (status) => {
+      const { w, att, run, input } = setup();
+      w.runRow(run.id).status = status;
+
+      await expect(w.attachments.deleteImportedAttachment(input)).resolves.toMatchObject({
+        outcome: 'not_found',
+      });
+      expect(w.attachmentRow(att.id)).toBeDefined();
+      expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
+    },
+  );
+
+  it('purgeImportedAttachmentObjects solo borra claves de los adjuntos de la tienda indicada', async () => {
+    const { w, att } = setup();
+    const attB = w.attachment(TENANT_B);
+
+    await expect(
+      w.attachments.purgeImportedAttachmentObjects(
+        { storeId: TENANT_A.store_id, organizationId: TENANT_A.organization_id },
+        [attB.s3_key, 'imports/2/4/otro.xlsx', att.s3_key],
+      ),
+    ).resolves.toEqual({ complete: true });
+
+    expect(w.s3.keys(att.s3_key)).toEqual([]);
+    expect(w.s3.keys(attB.s3_key)).toEqual([attB.s3_key]);
+  });
+
+  it('purgeImportedAttachmentObjects avisa de un listado incompleto en vez de cortar en silencio', async () => {
+    const { w, att } = setup();
+    w.s3.put(att.s3_key, 12);
+    const tenant = { storeId: TENANT_A.store_id, organizationId: TENANT_A.organization_id };
+
+    await expect(w.attachments.purgeImportedAttachmentObjects(tenant, [att.s3_key])).resolves.toEqual({
+      complete: false,
+    });
+    expect(w.s3.keys(att.s3_key)).toEqual([att.s3_key]);
+    await expect(w.attachments.purgeImportedAttachmentObjects(tenant, [att.s3_key])).resolves.toEqual({
+      complete: true,
+    });
+    expect(w.s3.keys(att.s3_key)).toEqual([]);
+  });
+
   describe('GET vex/attachments/:handle/url', () => {
     it('un adjunto borrado responde 404 controlado, no 500', async () => {
       const { w, att, input } = setup();

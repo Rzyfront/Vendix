@@ -106,7 +106,7 @@ export function buildWorld(now: Date) {
   /** A Vex chat attachment (original + derived text) of a tenant. */
   function attachment(tenant: Tenant, extra: Record<string, unknown> = {}) {
     const id = Number(extra.id ?? 700 + mem.tables.ai_attachments.length);
-    const base = `organizations/o${tenant.organization_id}/stores/s${tenant.store_id}/ai-attachments`;
+    const base = `organizations/org-${tenant.organization_id}/stores/tienda-${tenant.store_id}/ai-attachments`;
     const row = mem.insert('ai_attachments', {
       id,
       store_id: tenant.store_id,

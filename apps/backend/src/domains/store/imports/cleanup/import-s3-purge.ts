@@ -13,8 +13,8 @@ export interface S3PurgeResult {
 }
 
 /**
- * Deletes EVERY version and delete marker under `prefix` (or of the exact key
- * `prefix` with `exactKey`), each one with its `VersionId` (§11.3 point 3):
+ * Deletes EVERY version and delete marker under `prefix`, each one with its
+ * `VersionId` (§11.3 point 3):
  * on a versioned bucket a plain `DeleteObject` only adds a marker and the
  * bytes stay. On an unversioned bucket each object comes once with version
  * `'null'`, which S3 accepts as the null version. Throws on the first S3
@@ -24,7 +24,7 @@ export interface S3PurgeResult {
 export async function purgeS3Versions(
   s3: S3VersionPurger,
   prefix: string,
-  opts: { exactKey?: boolean; maxPages?: number } = {},
+  opts: { maxPages?: number } = {},
 ): Promise<S3PurgeResult> {
   const maxPages = opts.maxPages ?? IMPORT_S3_PURGE_MAX_PAGES;
   let deleted = 0;
@@ -33,7 +33,6 @@ export async function purgeS3Versions(
   for (let page = 0; page < maxPages; page++) {
     const listed = await s3.listObjectVersions(prefix, { keyMarker, versionIdMarker });
     for (const v of listed.versions) {
-      if (opts.exactKey && v.key !== prefix) continue;
       await s3.deleteFile(v.key, v.version_id);
       deleted++;
     }

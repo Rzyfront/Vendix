@@ -710,4 +710,135 @@ describe('Borrado del original (D5, u2-06)', () => {
     expect(w.sourceRow(sa.id)).toMatchObject({ storage_status: 'deleted', delete_reason: 'analysis_failed' });
     expect(w.attachmentRow(att.id)).toBeDefined();
   });
+
+  it('grupo «Dividir» con la parte 2 aún en applying a las 72 h: el tope no espera a nadie y las dos fuentes quedan deleted', async () => {
+    const w = buildWorld(NOW);
+    const group = '33333333-3333-4333-8333-333333333333';
+    w.setNow(at('2026-12-04T12:00:00.000Z')); // 72 h antes
+    const p1 = w.run(TENANT_A, 'completed', { split_group_id: group, split_part: 1 });
+    const p2 = w.run(TENANT_A, 'applying', { split_group_id: group, split_part: 2 });
+    const s1 = w.source(p1);
+    const s2 = w.source(p2, {}, { keyRun: p1, putObjects: false });
+    w.setNow(NOW);
+
+    await w.cleanup.sweep(NOW);
+
+    expect(w.s3.keys(w.prefixOf(p1))).toEqual([]);
+    expect(w.sourceRow(s1.id)).toMatchObject({ storage_status: 'deleted', delete_reason: 'load_finished' });
+    expect(w.sourceRow(s2.id)).toMatchObject({ storage_status: 'deleted', delete_reason: 'max_age' });
+    expect(w.runRow(p2.id).status).toBe('applying');
+  });
+
+  it('una clave fuera del prefijo de los runs del borrado (otro run vivo) no se borra: el borrado nunca se abre', async () => {
+    const w = buildWorld(NOW);
+    const alive = w.run(TENANT_A, 'applying');
+    w.source(alive);
+    const a = w.run(TENANT_A, 'completed');
+    // Anomalía: la fuente de `a` apunta al prefijo de `alive` (p. ej. una parte 2 sin split_group_id).
+    w.source(a, {}, { keyRun: alive, putObjects: false });
+
+    await expect(w.disposal.disposeRun(a.id, a.store_id, NOW)).resolves.toBe('deleted');
+
+    expect(w.s3.keys(w.prefixOf(alive))).toHaveLength(5);
+    expect(w.s3.calls.filter((c) => c.startsWith(`list:${w.prefixOf(alive)}`))).toEqual([]);
+  });
+
+  it('un prefijo enorme no cabe en una pasada: waiting sin fallo y el barrido lo termina pasado el margen', async () => {
+    const w = buildWorld(NOW);
+    const a = w.run(TENANT_A, 'completed');
+    const sa = w.source(a);
+    w.s3.put(`${w.prefixOf(a)}pages/extra.jpg`, 45);
+
+    await expect(w.disposal.disposeRun(a.id, a.store_id, NOW)).resolves.toBe('waiting');
+    expect(w.sourceRow(sa.id)).toMatchObject({ storage_status: 'delete_pending', delete_attempts: 0 });
+
+    const later = at('2026-12-07T12:11:00.000Z');
+    w.setNow(later);
+    await w.cleanup.sweep(later);
+
+    expect(w.s3.keys(w.prefixOf(a))).toEqual([]);
+    expect(w.sourceRow(sa.id).storage_status).toBe('deleted');
+  });
+
+  it('las claves del adjunto se reintentan con el backoff del original y al 5.º fallo una alerta del adjunto', async () => {
+    const w = buildWorld(NOW);
+    const att = w.attachment(TENANT_A);
+    const a = w.run(TENANT_A, 'completed');
+    const sa = w.source(
+      a,
+      {
+        storage_status: 'deleted',
+        deleted_at: NOW,
+        s3_key: null,
+        origin_ref: `vex_attachment:${att.id}`,
+        chat_attachment_kept: 'deleted',
+        chat_attachment_s3_keys: [att.s3_key, att.derived_text_key],
+      },
+      { putObjects: false },
+    );
+    w.mem.tables.ai_attachments.length = 0;
+    w.s3.down = true;
+    const keyCalls = () => w.s3.calls.filter((c) => c.includes('/ai-attachments/'));
+
+    // Dentro de la primera hora no se toca.
+    await w.cleanup.sweep(at('2026-12-07T12:30:00.000Z'));
+    expect(keyCalls()).toEqual([]);
+
+    let clock = NOW.getTime();
+    for (const hours of [1, 1, 2, 4, 8]) {
+      clock += hours * 60 * 60 * 1000 + 1;
+      w.setNow(new Date(clock));
+      await w.cleanup.sweep(new Date(clock));
+    }
+    expect(w.sourceRow(sa.id).delete_attempts).toBe(5);
+    expect(w.alerts.capture).toHaveBeenCalledTimes(1);
+    expect(w.alerts.capture).toHaveBeenCalledWith(
+      expect.objectContaining({
+        errorType: 'IMPORT_SOURCE_DELETE_FAILED',
+        storeId: TENANT_A.store_id,
+        details: expect.objectContaining({ what: 'chat_attachment', attempts: 5 }),
+      }),
+    );
+
+    // Dentro del backoff de 12 h no se reintenta; pasado, S3 vuelve y se borran.
+    w.s3.calls.length = 0;
+    await w.cleanup.sweep(new Date(clock + 60 * 60 * 1000));
+    expect(keyCalls()).toEqual([]);
+    w.s3.down = false;
+    clock += 12 * 60 * 60 * 1000 + 1;
+    w.setNow(new Date(clock));
+    await w.cleanup.sweep(new Date(clock));
+    expect(w.s3.keys(att.s3_key)).toEqual([]);
+    expect(w.sourceRow(sa.id).chat_attachment_s3_keys).toBeNull();
+  });
+
+  it('adjuntos cuya decisión falla siempre no bloquean a los siguientes: el barrido sigue con un cursor', async () => {
+    const w = buildWorld(NOW);
+    const sources: { id: number }[] = [];
+    for (let i = 0; i < 51; i++) {
+      const att = w.attachment(TENANT_A, { id: 900 + i });
+      const r = w.run(TENANT_A, 'completed');
+      sources.push(
+        w.source(
+          r,
+          { storage_status: 'deleted', deleted_at: NOW, s3_key: null, origin_ref: `vex_attachment:${att.id}` },
+          { putObjects: false },
+        ),
+      );
+    }
+    const real = w.attachments.deleteImportedAttachment.bind(w.attachments);
+    jest
+      .spyOn(w.attachments, 'deleteImportedAttachment')
+      .mockImplementation(async (input) =>
+        input.attachmentId < 950 ? Promise.reject(new Error('fallo persistente')) : real(input),
+      );
+
+    await w.cleanup.sweep(NOW);
+    expect(w.sourceRow(sources[50].id).chat_attachment_kept).toBeNull();
+    await w.cleanup.sweep(at('2026-12-07T13:00:00.000Z'));
+
+    expect(w.sourceRow(sources[50].id).chat_attachment_kept).toBe('deleted');
+    expect(w.attachmentRow(950)).toBeUndefined();
+    expect(w.sourceRow(sources[0].id).chat_attachment_kept).toBeNull();
+  });
 });

@@ -9,6 +9,11 @@ import { S3PathHelper } from '../../../common/helpers/s3-path.helper';
 import { isSafeS3Key } from '../../../common/helpers/s3-url.helper';
 import { bytesMatchMime } from '../documents/file-signature';
 import {
+  IMPORT_LOAD_FAILURE_CODE,
+  IMPORT_SOURCE_LOAD_EXIT_STATUSES,
+  IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX,
+} from '../imports/cleanup/import-cleanup.constants';
+import {
   ATTACHABLE_ENTITY_TYPES,
   RECORD_READ_PERMISSION,
   XLSX_MIME,
@@ -27,14 +32,17 @@ import {
 
 const HANDLE_PREFIX = 'att_';
 
-/** `import_sources.origin_ref` of a source copied from a chat attachment (importer u1-03). */
-const IMPORT_ATTACHMENT_ORIGIN_PREFIX = 'vex_attachment:';
-
 /** Listing pages (1000 versions each) read per key when purging an attachment. */
 const ATTACHMENT_PURGE_MAX_PAGES = 5;
 
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Tenant whose S3 keys `purgeImportedAttachmentObjects` may delete. */
+export interface ImportedAttachmentTenant {
+  storeId: number;
+  organizationId: number;
+}
 
 /** Who and which import the chat attachment of `deleteImportedAttachment` belongs to. */
 export interface DeleteImportedAttachmentInput {
@@ -54,6 +62,18 @@ export interface ImportedAttachmentDeletion {
   linked_entity_id: number | null;
   /** `deleted` whose S3 objects could not go yet: the import sweep retries them. */
   objects_pending: boolean;
+}
+
+/**
+ * `organizations/<slug>-<org>/stores/<slug>-<store>/ai-attachments/`: the only
+ * layout `upload` writes (`S3PathHelper.buildStorePath`). `null` = invalid tenant.
+ */
+function attachmentTenantKeyPattern(tenant: ImportedAttachmentTenant): RegExp | null {
+  const ok = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
+  if (!ok(tenant?.storeId) || !ok(tenant?.organizationId)) return null;
+  return new RegExp(
+    `^organizations/[^/]+-${tenant.organizationId}/stores/[^/]+-${tenant.storeId}/ai-attachments/`,
+  );
 }
 
 const notFoundDeletion = (): ImportedAttachmentDeletion => ({
@@ -616,15 +636,22 @@ export class VexiAttachmentsService {
       return notFoundDeletion();
     }
     const tenant = { store_id: storeId, organization_id: organizationId };
-    const originRef = `${IMPORT_ATTACHMENT_ORIGIN_PREFIX}${attachmentId}`;
+    const originRef = `${IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX}${attachmentId}`;
     const db = this.prisma.withoutScope();
 
-    const decided = await db.$transaction(async (tx: any) => {
+    const decided = await db.$transaction(async (tx: Prisma.TransactionClient) => {
       const run = await tx.import_runs.findFirst({
         where: { ...tenant, public_id: runPublicId.toLowerCase() },
-        select: { id: true },
+        select: { id: true, status: true, failure_code: true },
       });
       if (!run) return { deletion: notFoundDeletion() };
+      // Only once the import LEFT `applying` (SP22): a run still loading, a
+      // draft that ended (cancelled, expired) or a failed analysis keeps the
+      // chat attachment, whoever calls.
+      const leftApplying =
+        (IMPORT_SOURCE_LOAD_EXIT_STATUSES as readonly string[]).includes(run.status) ||
+        (run.status === 'failed' && run.failure_code === IMPORT_LOAD_FAILURE_CODE);
+      if (!leftApplying) return { deletion: notFoundDeletion() };
       // Only for an import that really came from this attachment: without
       // its source row the keys would have nowhere to wait for a retry.
       const source = await tx.import_sources.findFirst({
@@ -684,18 +711,25 @@ export class VexiAttachmentsService {
         where: { ...tenant, run_id: run.id, origin_ref: originRef },
         data: { chat_attachment_kept: 'deleted', chat_attachment_s3_keys: keys },
       });
-      return { deletion: null, keys, runId: run.id as number };
+      return { deletion: null, keys, runId: run.id };
     });
 
     if (decided.deletion) return decided.deletion;
 
     let objectsPending = false;
     try {
-      await this.purgeImportedAttachmentObjects(decided.keys);
-      await db.import_sources.updateMany({
-        where: { ...tenant, run_id: decided.runId, origin_ref: originRef },
-        data: { chat_attachment_s3_keys: Prisma.DbNull },
-      });
+      const purge = await this.purgeImportedAttachmentObjects(
+        { storeId, organizationId },
+        decided.keys ?? [],
+      );
+      if (purge.complete) {
+        await db.import_sources.updateMany({
+          where: { ...tenant, run_id: decided.runId, origin_ref: originRef },
+          data: { chat_attachment_s3_keys: Prisma.DbNull },
+        });
+      } else {
+        objectsPending = true;
+      }
     } catch (error) {
       objectsPending = true;
       this.logger.warn(
@@ -714,14 +748,22 @@ export class VexiAttachmentsService {
    * Deletes every version (and delete marker) of each key: the original and
    * the derived text of a deleted chat attachment. Throws on the first S3
    * error so the caller keeps the keys for a retry; a key already gone is a
-   * no-op. Unsafe keys are skipped, never sent.
+   * no-op. Only keys of the tenant's own `ai-attachments/` are sent (unsafe
+   * or foreign keys are skipped, never deleted). `complete = false` when a
+   * key had more versions than one call lists: the caller keeps the keys.
    */
-  async purgeImportedAttachmentObjects(keys: readonly string[]): Promise<void> {
+  async purgeImportedAttachmentObjects(
+    tenant: ImportedAttachmentTenant,
+    keys: readonly string[],
+  ): Promise<{ complete: boolean }> {
+    const own = attachmentTenantKeyPattern(tenant);
+    let complete = true;
     for (const key of keys) {
-      if (!isSafeS3Key(key)) {
-        this.logger.warn(`Imported attachment object skipped, unsafe key`);
+      if (!own || !isSafeS3Key(key) || !own.test(key)) {
+        this.logger.warn(`Imported attachment object skipped, key outside the store's attachments`);
         continue;
       }
+      let listedAll = false;
       let keyMarker: string | undefined;
       let versionIdMarker: string | undefined;
       for (let page = 0; page < ATTACHMENT_PURGE_MAX_PAGES; page++) {
@@ -733,11 +775,16 @@ export class VexiAttachmentsService {
           // The listing is by prefix: `a.pdf` must not take `a.pdf.json`.
           if (v.key === key) await this.s3.deleteFile(v.key, v.version_id);
         }
-        if (!listed.next_key_marker) break;
+        if (!listed.next_key_marker) {
+          listedAll = true;
+          break;
+        }
         keyMarker = listed.next_key_marker;
         versionIdMarker = listed.next_version_id_marker ?? undefined;
       }
+      complete = complete && listedAll;
     }
+    return { complete };
   }
 
   // ── Internals ───────────────────────────────────────────────────────────

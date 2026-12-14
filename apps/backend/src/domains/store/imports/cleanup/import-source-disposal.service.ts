@@ -26,6 +26,7 @@ import {
 } from '../runs/import-run-events';
 import {
   IMPORT_LOAD_FAILURE_CODE,
+  IMPORT_SOURCE_CLAIMABLE_STATUSES,
   IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS,
   IMPORT_SOURCE_DELETE_BACKOFF_HOURS,
   IMPORT_SOURCE_DISPOSAL_RUN_BATCH,
@@ -36,6 +37,7 @@ import {
   IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX,
   importChatAttachmentDeletedText,
   importChatAttachmentKeptText,
+  importSourceDeleteBackoffHours,
   type ImportChatAttachmentFate,
   type ImportSourceDeleteReason,
 } from './import-cleanup.constants';
@@ -114,6 +116,16 @@ interface FilesDeletion {
   deleted: number;
   /** Sources marked `delete_failed` by this call. */
   failed: number;
+}
+
+/** A source whose deleted chat attachment still has S3 keys to purge. */
+interface ChatKeyRetry {
+  id: number;
+  run_id: number;
+  store_id: number;
+  organization_id: number;
+  delete_attempts: number;
+  chat_attachment_s3_keys: unknown;
 }
 
 const NOTHING: FilesDeletion = { outcome: 'not_due', deleted: 0, failed: 0 };
@@ -214,6 +226,8 @@ export class ImportSourceDisposalService {
   private readonly logger = new Logger(ImportSourceDisposalService.name);
   /** Last source id read by the sweep, so waiting groups never starve the rest. */
   private sourceCursor = 0;
+  /** Same for the chat attachments still undecided (one that keeps failing never blocks the rest). */
+  private chatDecisionCursor = 0;
   /** Same for the chat keys whose S3 delete keeps failing. */
   private chatKeysCursor = 0;
 
@@ -286,7 +300,7 @@ export class ImportSourceDisposalService {
   /**
    * Hourly net (`ImportCleanupCron`): runs with sources still holding a file
    * whose end or 72 h cap has come, then chat attachments of ended loads
-   * still undecided, then chat keys whose S3 delete failed.
+   * still undecided, then chat keys whose S3 delete failed (with backoff).
    */
   async sweep(now: Date = new Date()): Promise<ImportSourceDisposalSummary> {
     const summary: ImportSourceDisposalSummary = {
@@ -298,6 +312,9 @@ export class ImportSourceDisposalService {
     };
     const db = this.prisma.withoutScope();
     const cutoff = new Date(now.getTime() - IMPORT_ORIGINAL_MAX_AGE_HOURS * HOUR_MS);
+    // Both backoffs read `updated_at` of the same row and each retry bumps
+    // it: the candidates of both are read before either one writes.
+    const keyRows = await this.findChatKeyRetries(now);
 
     const rows = (await db.import_sources.findMany({
       where: {
@@ -344,7 +361,7 @@ export class ImportSourceDisposalService {
     }
 
     summary.chat_attachments = await this.sweepChatAttachments();
-    summary.chat_keys_purged = await this.retryChatAttachmentKeys();
+    summary.chat_keys_purged = await this.retryChatAttachmentKeys(keyRows);
     return summary;
   }
 
@@ -358,7 +375,7 @@ export class ImportSourceDisposalService {
         where: {
           run_id: run.id,
           store_id: run.store_id,
-          storage_status: { in: ['pending_upload', 'stored', 'delete_failed'] },
+          storage_status: { in: [...IMPORT_SOURCE_CLAIMABLE_STATUSES] },
           // A source F0 already deleted keeps `deleted_at` (and its real time).
           deleted_at: null,
         },
@@ -395,7 +412,7 @@ export class ImportSourceDisposalService {
         where: {
           store_id: run.store_id,
           run_id: { in: members.map((m) => m.id) },
-          storage_status: { in: ['pending_upload', 'stored', 'delete_failed'] },
+          storage_status: { in: [...IMPORT_SOURCE_CLAIMABLE_STATUSES] },
           deleted_at: null,
         },
         data: { storage_status: 'delete_pending' },
@@ -408,8 +425,11 @@ export class ImportSourceDisposalService {
 
   /**
    * Deletes every version under the prefixes of the claimed runs and marks
-   * their sources. Prefixes come from the run rows; a stored key adds its
-   * own directory only when it lies under the same tenant's `imports/`.
+   * their sources. Prefixes come ONLY from the run rows (with «Dividir» the
+   * shared object lives under the part 1 prefix, a member of the group). A
+   * stored key outside every member prefix is an anomaly (for example a part
+   * 2 whose run lost its `split_group_id`): it is never deleted here — it may
+   * belong to a run still alive — and the S3 lifecycle rule (4 days) is the net.
    */
   private async deleteFiles(members: DisposalRun[], now: Date): Promise<FilesDeletion> {
     const db = this.prisma.withoutScope();
@@ -427,12 +447,13 @@ export class ImportSourceDisposalService {
 
     const prefixes = new Set<string>();
     for (const m of members) prefixes.add(importRunS3Prefix(m.organization_id, m.store_id, m.public_id));
-    for (const s of sources) {
-      const tenantPrefix = `${IMPORTS_S3_PREFIX}${s.organization_id}/${s.store_id}/`;
-      const dir = s.s3_key ? s.s3_key.slice(0, s.s3_key.lastIndexOf('/') + 1) : '';
-      if (dir.startsWith(tenantPrefix) && dir.length > tenantPrefix.length && !dir.includes('..')) {
-        prefixes.add(dir);
-      }
+    const outside = sources.filter(
+      (s) => s.s3_key && ![...prefixes].some((prefix) => s.s3_key!.startsWith(prefix)),
+    );
+    if (outside.length > 0) {
+      this.logger.warn(
+        `Import sources ${outside.map((s) => s.id).join(',')} (store ${storeId}) point outside their runs' prefix under ${IMPORTS_S3_PREFIX}; left to the S3 lifecycle rule`,
+      );
     }
 
     let complete = true;
@@ -595,19 +616,26 @@ export class ImportSourceDisposalService {
     }
   }
 
-  /** Ended loads whose chat attachment the post-move job never got to. */
+  /**
+   * Ended loads whose chat attachment the post-move job never got to. Walks
+   * with a cursor: a batch whose decisions keep failing never starves the
+   * sources after it (at the end of the table it wraps).
+   */
   private async sweepChatAttachments(): Promise<number> {
     const db = this.prisma.withoutScope();
     const pending = (await db.import_sources.findMany({
       where: {
+        id: { gt: this.chatDecisionCursor },
         origin_ref: { startsWith: IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX },
         chat_attachment_kept: null,
         run: LOAD_EXIT_RUN_FILTER,
       },
-      select: { run_id: true, store_id: true },
+      select: { id: true, run_id: true, store_id: true },
       orderBy: { id: 'asc' },
       take: IMPORT_SOURCE_DISPOSAL_RUN_BATCH,
-    })) as { run_id: number; store_id: number }[];
+    })) as { id: number; run_id: number; store_id: number }[];
+    this.chatDecisionCursor =
+      pending.length < IMPORT_SOURCE_DISPOSAL_RUN_BATCH ? 0 : pending[pending.length - 1].id;
     const seen = new Set<string>();
     let decided = 0;
     for (const p of pending) {
@@ -625,12 +653,19 @@ export class ImportSourceDisposalService {
     return decided;
   }
 
-  /** Keys of deleted chat attachments whose S3 delete failed (§10.2). */
-  private async retryChatAttachmentKeys(): Promise<number> {
-    if (!this.attachments) return 0;
+  /**
+   * Keys of deleted chat attachments whose S3 delete failed (§10.2), with
+   * the same `delete_attempts` and backoff as the original (§11.3 point 4).
+   */
+  private async findChatKeyRetries(now: Date): Promise<ChatKeyRetry[]> {
+    if (!this.attachments) return [];
     const db = this.prisma.withoutScope();
     const rows = (await db.import_sources.findMany({
-      where: { id: { gt: this.chatKeysCursor }, chat_attachment_s3_keys: { not: Prisma.AnyNull } },
+      where: {
+        id: { gt: this.chatKeysCursor },
+        chat_attachment_s3_keys: { not: Prisma.AnyNull },
+        OR: this.backoffElapsedFilter(now),
+      },
       select: {
         id: true,
         run_id: true,
@@ -641,23 +676,40 @@ export class ImportSourceDisposalService {
       },
       orderBy: { id: 'asc' },
       take: IMPORT_SOURCE_DISPOSAL_RUN_BATCH,
-    })) as {
-      id: number;
-      run_id: number;
-      store_id: number;
-      organization_id: number;
-      delete_attempts: number;
-      chat_attachment_s3_keys: unknown;
-    }[];
+    })) as ChatKeyRetry[];
     this.chatKeysCursor =
       rows.length < IMPORT_SOURCE_DISPOSAL_RUN_BATCH ? 0 : rows[rows.length - 1].id;
+    return rows;
+  }
+
+  private async retryChatAttachmentKeys(rows: ChatKeyRetry[]): Promise<number> {
+    if (!this.attachments || rows.length === 0) return 0;
+    const attachments = this.attachments;
+    const db = this.prisma.withoutScope();
     let purged = 0;
     for (const row of rows) {
       const keys = Array.isArray(row.chat_attachment_s3_keys)
         ? row.chat_attachment_s3_keys.filter((k): k is string => typeof k === 'string')
         : [];
+      const run = (await db.import_runs.findFirst({
+        where: { id: row.run_id, store_id: row.store_id },
+        select: RUN_SELECT,
+      })) as DisposalRun | null;
       try {
-        await this.attachments.purgeImportedAttachmentObjects(keys);
+        const tenant = { storeId: row.store_id, organizationId: row.organization_id };
+        const result = await RequestContextService.runIsolated(
+          {
+            store_id: row.store_id,
+            organization_id: row.organization_id,
+            user_id: run?.user_id,
+            is_super_admin: false,
+            is_owner: false,
+            request_id: `import-cleanup-${randomUUID()}`,
+          },
+          () => attachments.purgeImportedAttachmentObjects(tenant, keys),
+        );
+        // A key with more versions than one call lists stays for the next sweep.
+        if (!result.complete) continue;
         await db.import_sources.updateMany({
           where: { id: row.id, store_id: row.store_id },
           data: { chat_attachment_s3_keys: Prisma.DbNull },
@@ -671,10 +723,6 @@ export class ImportSourceDisposalService {
         });
         this.logger.warn(`Chat attachment objects of source ${row.id} not deleted: ${message}`);
         if ((row.delete_attempts + 1) % IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS === 0) {
-          const run = (await db.import_runs.findFirst({
-            where: { id: row.run_id, store_id: row.store_id },
-            select: RUN_SELECT,
-          })) as DisposalRun | null;
           if (run) this.raiseAlert(run, row.id, row.delete_attempts + 1, message, 'chat_attachment');
         }
       }
@@ -683,6 +731,16 @@ export class ImportSourceDisposalService {
   }
 
   // ─── Helpers ──────────────────────────────────────────────────────────────
+
+  /** Rows whose last failed attempt is older than its backoff (`updated_at`). */
+  private backoffElapsedFilter(now: Date): Prisma.import_sourcesWhereInput[] {
+    const ago = (hours: number) => new Date(now.getTime() - hours * HOUR_MS);
+    const last = IMPORT_SOURCE_DELETE_BACKOFF_HOURS.length;
+    return Array.from({ length: last }, (_, i) => ({
+      delete_attempts: i === 0 ? { lte: 1 } : i === last - 1 ? { gte: last } : i + 1,
+      updated_at: { lte: ago(importSourceDeleteBackoffHours(i + 1)) },
+    }));
+  }
 
   /**
    * Sources the sweep may take now: with a file and not claimed, a claim
