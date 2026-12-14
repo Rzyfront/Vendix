@@ -1,7 +1,12 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import Redis from 'ioredis';
 import { AIEngineService } from '../../../../ai-engine/ai-engine.service';
-import { AIMessage, AIResponse } from '../../../../ai-engine/interfaces/ai-provider.interface';
+import {
+  AIMessage,
+  AIResponse,
+  AIToolCall,
+  AIToolDefinition,
+} from '../../../../ai-engine/interfaces/ai-provider.interface';
 import { parseAiJson } from '../../../../ai-engine/utils/ai-json.util';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
@@ -80,6 +85,10 @@ export interface WorkflowAiRunInput {
   definitionId?: number | null;
   instanceId?: number | null;
   stageKey?: string | null;
+  /** QUI-1225: catalog tools the AI step offers (absent = none). */
+  tools?: AIToolDefinition[];
+  /** QUI-1225: `none` forces the final answer once the tool cap is reached. */
+  toolChoice?: 'auto' | 'none';
 }
 
 export type WorkflowAiRunResult =
@@ -90,6 +99,8 @@ export type WorkflowAiRunResult =
       json: unknown;
       model: string | null;
       tokens: WorkflowAiTokens;
+      /** QUI-1225: tools the AI asked to call (only when tools were offered). */
+      toolCalls?: AIToolCall[];
     }
   | { status: 'skipped_quota'; quota: WorkflowAiQuota }
   | { status: 'failed'; error: string; code: string | null; retryable: boolean };
@@ -184,7 +195,13 @@ export class WorkflowAiService {
 
     let response: AIResponse;
     try {
-      response = await this.ai.run(input.appKey, input.variables ?? {}, input.messages);
+      const toolOptions =
+        input.tools && input.tools.length > 0
+          ? { tools: input.tools, tool_choice: input.toolChoice ?? 'auto' }
+          : undefined;
+      response = toolOptions
+        ? await this.ai.run(input.appKey, input.variables ?? {}, input.messages, toolOptions)
+        : await this.ai.run(input.appKey, input.variables ?? {}, input.messages);
     } catch (e) {
       const code = e instanceof VendixHttpException ? e.errorCode : null;
       if (code && QUOTA_PAUSE_CODES.has(code)) {
@@ -205,7 +222,9 @@ export class WorkflowAiService {
     }
 
     const tokens = tokensOf(response);
-    if (!response.success || !response.content) {
+    // QUI-1225: a tool request may come without text.
+    const toolCalls = input.tools?.length ? (response.tool_calls ?? []) : [];
+    if (!response.success || (!response.content && toolCalls.length === 0)) {
       await this.recordUsage({
         ...usageRef(input),
         status: 'failed',
@@ -229,12 +248,14 @@ export class WorkflowAiService {
       costUsd: response.cost_usd ?? null,
     });
     await this.warnAfterSpend(quota, tokens.total);
+    const content = response.content ?? '';
     return {
       status: 'success',
-      content: response.content,
-      json: parseJson(response.content),
+      content,
+      json: parseJson(content),
       model: response.model ?? null,
       tokens,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
     };
   }
 

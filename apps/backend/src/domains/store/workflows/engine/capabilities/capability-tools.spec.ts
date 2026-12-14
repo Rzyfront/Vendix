@@ -1,0 +1,263 @@
+import { WorkflowDefinitionV1, workflowCapability } from '@common/workflows/contract';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import {
+  buildWorkflowKit,
+  seedDefinition,
+  seedPeople,
+} from '../../../../../testing/workflows/workflow-test-kit';
+import {
+  capabilityArgsToMap,
+  capabilityToolParameters,
+  maxToolCalls,
+  offeredCapabilityTools,
+  toolCallKey,
+} from './capability-tools';
+import { AI_TOOL_EVENT } from './workflow-capability-tools.service';
+import { WorkflowNonRetryableError } from '../workflow-engine.types';
+
+const EXPENSE = workflowCapability('vendix.expense.create')!;
+const TAG = workflowCapability('vendix.customer.add_tag')!;
+const TASK = workflowCapability('vendix.crm_task.create')!;
+
+describe('QUI-1225 · capability → AI tool (pure)', () => {
+  it('builds the tool parameters from the same inputs the node maps', () => {
+    expect(capabilityToolParameters(TAG)).toEqual({
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        customer_id: { description: 'Cliente', type: 'integer', minimum: 1 },
+        tag_id: { description: 'Etiqueta', type: 'integer', minimum: 1 },
+      },
+      required: ['customer_id', 'tag_id'],
+    });
+    const params = capabilityToolParameters(TASK) as { properties: Record<string, unknown> };
+    // An assignee is never offered to the AI.
+    expect(Object.keys(params.properties)).toEqual(['title', 'description', 'due_in_days']);
+  });
+
+  it('offers only the configured tools that are not off and whose permission the publisher holds', () => {
+    const ai = {
+      tools: [
+        { capability: 'vendix.expense.create', mode: 'auto' as const },
+        { capability: 'vendix.customer.add_tag', mode: 'ask' as const },
+        { capability: 'vendix.crm_task.create', mode: 'off' as const },
+        { capability: 'vendix.http.request', mode: 'auto' as const },
+        { capability: 'vendix.nope', mode: 'auto' as const },
+      ],
+    };
+    const offered = offeredCapabilityTools(ai, [
+      EXPENSE.permission,
+      TASK.permission,
+      'store:workflows:manage',
+    ]);
+    expect(offered.map((o) => [o.capability.key, o.mode, o.definition.function.name])).toEqual([
+      ['vendix.expense.create', 'auto', 'expense__create'],
+    ]);
+    expect(offeredCapabilityTools(ai, [])).toEqual([]);
+    expect(offeredCapabilityTools({}, [EXPENSE.permission])).toEqual([]);
+  });
+
+  it('caps the tool calls (default 5, at most 20)', () => {
+    expect(maxToolCalls({})).toBe(5);
+    expect(maxToolCalls({ max_tool_calls: 2 })).toBe(2);
+    expect(maxToolCalls({ max_tool_calls: 99 })).toBe(20);
+    expect(maxToolCalls({ max_tool_calls: 0 })).toBe(5);
+  });
+
+  it('keeps only declared scalar inputs of the arguments and rejects non-JSON', () => {
+    expect(
+      capabilityArgsToMap(
+        TASK,
+        JSON.stringify({ title: 'Llamar', due_in_days: 2, assignee: { kind: 'user' }, extra: 'x', description: null }),
+      ),
+    ).toEqual({ ok: true, map: { title: 'Llamar', due_in_days: 2 } });
+    expect(capabilityArgsToMap(TASK, '').ok).toBe(true);
+    expect(capabilityArgsToMap(TASK, '{nope').ok).toBe(false);
+    expect(capabilityArgsToMap(TASK, '[1]').ok).toBe(false);
+  });
+
+  it('keys a call by stage entry, capability and arguments (order of keys does not matter)', () => {
+    const inst = { id: 9, stage_entry_seq: 2 };
+    const a = toolCallKey(inst, EXPENSE.key, { amount: 10, expense_date: '2026-12-13' });
+    const b = toolCallKey(inst, EXPENSE.key, { expense_date: '2026-12-13', amount: 10 });
+    expect(a).toBe(b);
+    expect(a).toMatch(/^ai_tool:9:2:[0-9a-f]{24}$/);
+    expect(toolCallKey({ id: 9, stage_entry_seq: 3 }, EXPENSE.key, { amount: 10, expense_date: '2026-12-13' })).not.toBe(a);
+    expect(toolCallKey(inst, EXPENSE.key, { amount: 11, expense_date: '2026-12-13' })).not.toBe(a);
+  });
+});
+
+const flow: WorkflowDefinitionV1 = {
+  schema: 'vendix.workflow/v1',
+  key: 'gasto',
+  name: 'Gasto',
+  fields: [{ key: 'asunto', type: 'text', label: 'Asunto' }],
+  stages: [
+    {
+      key: 'inicio',
+      name: 'Inicio',
+      type: 'form',
+      start: true,
+      assignee: { kind: 'user', user_id: 1 },
+      form: { fields: ['asunto'] },
+      transitions: [{ to: 'fin', on: 'submit' }],
+    },
+    { key: 'fin', name: 'Fin', type: 'end', outcome: 'completed' },
+  ],
+} as WorkflowDefinitionV1;
+
+describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)', () => {
+  let kit: ReturnType<typeof buildWorkflowKit>;
+  const instance = () => kit.db.table('workflow_instances')[0] as any;
+  const toolEvents = () =>
+    kit.db.table('workflow_instance_events').filter((e) => String(e.type).startsWith('ai_tool'));
+  const args = JSON.stringify({ amount: 50000, expense_date: '2026-12-13', description: 'Taxi' });
+  const tool = (mode: 'auto' | 'ask') => offeredCapabilityTools(
+    { tools: [{ capability: EXPENSE.key, mode }] },
+    [EXPENSE.permission],
+  )[0];
+  const call = (mode: 'auto' | 'ask', rawArgs = args) =>
+    kit.capabilityTools.call({ instance: instance(), stageKey: 'inicio', tool: tool(mode), rawArgs });
+  const approver = (permissions: string[] = [EXPENSE.permission]) => ({ userId: 3, permissions });
+
+  beforeEach(async () => {
+    kit = buildWorkflowKit();
+    seedPeople(kit.db);
+    seedDefinition(kit.db, flow);
+    kit.as({ user_id: 1, permissions: ['store:workflows:manage'] });
+    await kit.engine.start({ definitionKey: 'gasto', idempotencyKey: 'k1' });
+    kit.capabilityExecutor.runCapability.mockReset().mockResolvedValue({ record_id: 77 });
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('auto: runs the capability as the node does and records the call in the history', async () => {
+    await expect(call('auto')).resolves.toEqual({ status: 'done', record_id: 77 });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledWith(EXPENSE.key, expect.objectContaining({ id: instance().id }), {
+      amount: 50000,
+      expense_date: '2026-12-13',
+      description: 'Taxi',
+    });
+    expect(toolEvents().map((e) => e.type)).toEqual([AI_TOOL_EVENT.started, AI_TOOL_EVENT.done]);
+    expect(toolEvents()[1]).toMatchObject({
+      actor_type: 'system',
+      from_stage_key: 'inicio',
+      payload: { capability: EXPENSE.key, mode: 'auto', record_id: 77 },
+    });
+  });
+
+  it('auto: the same call in a retried run reuses its result instead of repeating the effect', async () => {
+    await call('auto');
+    await expect(call('auto')).resolves.toEqual({ status: 'done', record_id: 77, repeated: true });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto: a call interrupted after it started is not repeated', async () => {
+    kit.capabilityExecutor.runCapability.mockImplementationOnce(() => {
+      throw new Error('worker crash');
+    });
+    // Simulate a crash between the started mark and the failure record.
+    const events = (kit.capabilityTools as any).events;
+    const original = events.append.bind(events);
+    const spy = jest.spyOn(events, 'append').mockImplementation(async (tx: any, input: any) => {
+      if (input.type === AI_TOOL_EVENT.failed) throw new Error('crash before recording');
+      return original(tx, input);
+    });
+    await expect(call('auto')).rejects.toThrow('crash before recording');
+    spy.mockRestore();
+    const second = await call('auto');
+    expect(second.status).toBe('failed');
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+  });
+
+  it('auto: a failed effect is recorded, reported to the AI and may be tried again', async () => {
+    kit.capabilityExecutor.runCapability.mockRejectedValueOnce(
+      new WorkflowNonRetryableError('El publicador del flujo ya no tiene el permiso store:expenses:create necesario para crear gasto.'),
+    );
+    const first = await call('auto');
+    expect(first).toEqual({
+      status: 'failed',
+      error: 'El publicador del flujo ya no tiene el permiso store:expenses:create necesario para crear gasto.',
+    });
+    expect(toolEvents().map((e) => e.type)).toEqual([AI_TOOL_EVENT.started, AI_TOOL_EVENT.failed]);
+    await expect(call('auto')).resolves.toEqual({ status: 'done', record_id: 77 });
+  });
+
+  it('auto: arguments that are not JSON never reach the capability', async () => {
+    await expect(call('auto', '{oops')).resolves.toMatchObject({ status: 'failed' });
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+  });
+
+  it('ask: leaves the call pending (once), tells the owners and does not run it', async () => {
+    const first = await call('ask');
+    expect(first.status).toBe('pending_approval');
+    await call('ask');
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+    expect(toolEvents().map((e) => e.type)).toEqual([AI_TOOL_EVENT.pending]);
+    expect(toolEvents()[0].payload).toMatchObject({
+      capability: EXPENSE.key,
+      mode: 'ask',
+      args: { amount: 50000, expense_date: '2026-12-13', description: 'Taxi' },
+    });
+    const notices = kit.db.table('workflow_outbox').filter((o) => o.kind === 'notify');
+    expect(notices.at(-1)?.payload.message).toContain(`pide permiso para "${EXPENSE.label}"`);
+    const pending = await kit.capabilityTools.listPending(instance().id);
+    expect(pending).toEqual([
+      expect.objectContaining({
+        call_key: (first as { call_key: string }).call_key,
+        capability: EXPENSE.key,
+        label: EXPENSE.label,
+        permission: EXPENSE.permission,
+        stage_key: 'inicio',
+      }),
+    ]);
+  });
+
+  it('ask → confirm: a person with the permission approves and it runs once, as the publisher', async () => {
+    const pending = (await call('ask')) as { call_key: string };
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver()),
+    ).resolves.toEqual({ status: 'done', record_id: 77 });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+    const done = toolEvents().find((e) => e.type === AI_TOOL_EVENT.done)!;
+    expect(done).toMatchObject({ actor_type: 'user', actor_id: 3, payload: { mode: 'ask', record_id: 77 } });
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver()),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_TASK_CLOSED.code });
+    expect(await kit.capabilityTools.listPending(instance().id)).toEqual([]);
+    // The AI asking again in a retried run gets the result, not a new request.
+    await expect(call('ask')).resolves.toMatchObject({ status: 'done', record_id: 77 });
+  });
+
+  it('ask → confirm needs the capability permission (the owner holds all)', async () => {
+    const pending = (await call('ask')) as { call_key: string };
+    const denied = kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver([]));
+    await expect(denied).rejects.toBeInstanceOf(VendixHttpException);
+    await expect(denied).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_TASK_FORBIDDEN.code });
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, { userId: 1, permissions: [], isOwner: true }),
+    ).resolves.toMatchObject({ status: 'done' });
+  });
+
+  it('ask → reject: the call never runs and the AI learns it was rejected', async () => {
+    const pending = (await call('ask')) as { call_key: string };
+    await expect(
+      kit.capabilityTools.rejectPending(instance().id, pending.call_key, approver(), 'No aplica'),
+    ).resolves.toEqual({ status: 'rejected', call_key: pending.call_key });
+    expect(toolEvents().find((e) => e.type === AI_TOOL_EVENT.rejected)?.payload).toMatchObject({ reason: 'No aplica' });
+    await expect(call('ask')).resolves.toMatchObject({ status: 'rejected' });
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver()),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_TASK_CLOSED.code });
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+  });
+
+  it('an unknown or foreign call key is not found', async () => {
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, 'ai_tool:999:1:abc', approver()),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_TASK_NOT_FOUND.code });
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, `ai_tool:${instance().id}:1:abc`, approver()),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_TASK_NOT_FOUND.code });
+  });
+});
