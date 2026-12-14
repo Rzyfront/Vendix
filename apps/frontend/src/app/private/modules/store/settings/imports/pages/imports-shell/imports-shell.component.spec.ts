@@ -36,6 +36,7 @@ describe('ImportsShell (u5-01, §14.2)', () => {
         provideRouter([
           { path: 'admin/settings/imports', children: IMPORTS_ROUTES },
           { path: 'admin/products', component: ListStubComponent },
+          { path: 'admin/settings/general', component: ListStubComponent },
         ]),
         provideHttpClient(),
         provideHttpClientTesting(),
@@ -86,6 +87,41 @@ describe('ImportsShell (u5-01, §14.2)', () => {
       expect(await urlBecomes(router, '/admin/settings/imports/history')).toBe('/admin/settings/imports/history');
     });
   }
+
+  it('en «Historial» sin return la flecha va a Configuración, no al mismo historial', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/history');
+    await settle();
+    harness.detectChanges();
+    expect(activeTab()).toBe('history');
+    backButton().click();
+    expect(await urlBecomes(router, '/admin/settings/general')).toBe('/admin/settings/general');
+  });
+
+  it('en «Historial» la flecha usa el return que guardó la visita', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new?context=products&return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft');
+    await settle();
+    await harness.navigateByUrl('/admin/settings/imports/history');
+    await settle();
+    harness.detectChanges();
+    backButton().click();
+    expect(await urlBecomes(router, '/admin/products?status=draft')).toBe('/admin/products?status=draft');
+  });
+
+  it('al abrir otra importación no muestra el estado de la anterior mientras carga', async () => {
+    await openRun(importRunViewFixture({ public_id: 'imp_a', status: 'completed' }));
+    expect(header().textContent).toContain('Completada');
+    await harness.navigateByUrl('/admin/settings/imports/imp_b');
+    harness.detectChanges();
+    expect(header().textContent).not.toContain('Completada');
+    expect(activeTab()).toBe('new');
+    http.expectOne(`${environment.apiUrl}/store/imports/imp_b`).flush({
+      success: true,
+      data: importRunViewFixture({ public_id: 'imp_b', status: 'ready' }),
+    });
+    await settle();
+    harness.detectChanges();
+    expect(header().textContent).toContain('Lista para cargar');
+  });
 
   it('«Historial» activo en completed y badge Completada', async () => {
     await openRun(importRunViewFixture({ status: 'completed' }));

@@ -11,6 +11,7 @@ import { firstValueFrom } from 'rxjs';
 
 import { AlertBannerComponent } from '../../../../../../../shared/components/alert-banner/alert-banner.component';
 import { ButtonComponent } from '../../../../../../../shared/components/button/button.component';
+import { DropdownComponent } from '../../../../../../../shared/components/dropdown/dropdown.component';
 import { ExpandableCardComponent } from '../../../../../../../shared/components/expandable-card/expandable-card.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
@@ -84,6 +85,7 @@ const shortDate = (iso: string): string => {
   imports: [
     AlertBannerComponent,
     ButtonComponent,
+    DropdownComponent,
     ExpandableCardComponent,
     IconComponent,
     ImportDropzoneComponent,
@@ -155,38 +157,24 @@ const shortDate = (iso: string): string => {
             {{ copy.downloadTemplate }}
           </app-button>
         } @else if (showTemplateMenu()) {
-          <div class="relative" (keydown.escape)="templateMenuOpen.set(false)">
-            <button
-              type="button"
-              class="inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-sm font-medium text-text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
-              aria-controls="import-template-menu"
-              [attr.aria-expanded]="templateMenuOpen()"
-              (click)="templateMenuOpen.set(!templateMenuOpen())"
-            >
+          <app-dropdown align="left">
+            <span dropdown-trigger class="inline-flex items-center gap-1.5 font-medium">
               <app-icon name="download" [size]="14" aria-hidden="true" />
               {{ copy.downloadTemplate }}
               <app-icon name="chevron-down" [size]="14" aria-hidden="true" />
-            </button>
-            @if (templateMenuOpen()) {
-              <ul
-                id="import-template-menu"
-                class="absolute left-0 z-20 mt-1 min-w-48 rounded-xl border border-border bg-surface p-1 shadow-lg"
-                [attr.aria-label]="copy.downloadTemplate"
+            </span>
+            @for (template of templates; track template.target) {
+              <button
+                dropdown-item
+                type="button"
+                role="menuitem"
+                class="block w-full px-3 py-2 text-left text-sm text-text-primary transition-colors hover:bg-primary/10 focus-visible:bg-primary/10 focus-visible:outline-none"
+                (click)="download(template)"
               >
-                @for (template of templates; track template.target) {
-                  <li>
-                    <button
-                      type="button"
-                      class="w-full rounded-md px-3 py-2 text-left text-sm text-text-primary transition-colors hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
-                      (click)="download(template)"
-                    >
-                      {{ templateLabel(template) }}
-                    </button>
-                  </li>
-                }
-              </ul>
+                {{ templateLabel(template) }}
+              </button>
             }
-          </div>
+          </app-dropdown>
         }
       </div>
 
@@ -263,7 +251,7 @@ const shortDate = (iso: string): string => {
           <app-alert-banner tone="token" variant="info" icon="alert-circle">
             {{ copy.duplicateOf(dateOf(duplicate.loaded_at), duplicate.via) }}
             <div bannerActions class="mt-2 flex flex-wrap gap-2">
-              <app-button variant="outline" size="sm" (clicked)="store.analyze()">
+              <app-button variant="outline" size="sm" (clicked)="onAnalyze()">
                 {{ copy.analyzeAnyway }}
               </app-button>
               <app-button variant="ghost" size="sm" (clicked)="store.removeSource(source.source_id)">
@@ -304,11 +292,11 @@ export class NewImportComponent {
   private readonly toast = inject(ToastService);
   private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
   private readonly camera = viewChild.required<ElementRef<HTMLInputElement>>('camera');
+  private readonly templateMenu = viewChild(DropdownComponent);
 
   readonly copy = IMPORT_UPLOAD_COPY;
   readonly templates = IMPORT_TEMPLATES;
   readonly pasteOpen = signal(false);
-  readonly templateMenuOpen = signal(false);
 
   readonly hint = this.store.contextHint;
 
@@ -344,10 +332,13 @@ export class NewImportComponent {
     return [...fromServer, ...local];
   });
 
-  /** «Analizar N archivos»: stored files in `uploaded`, once nothing is uploading. */
+  /**
+   * «Analizar N archivos»: stored files in `uploaded`, once nothing is uploading
+   * and the batch is not starting the analysis on its own (§14.3: no primary then).
+   */
   readonly analyzeCount = computed(() => {
     const view = this.store.view();
-    if (!view || view.status !== 'uploaded' || this.store.uploading()) return 0;
+    if (!view || view.status !== 'uploaded' || this.store.uploading() || this.store.autoStarting()) return 0;
     return view.sources.filter((source) => !source.error).length;
   });
 
@@ -374,10 +365,13 @@ export class NewImportComponent {
   rowLimitText(limit: NonNullable<ImportSourceView['row_limit']>): string {
     const rows = importThousands(limit.rows);
     const max = importThousands(limit.max);
-    return this.canSplit(limit) ? this.copy.rowLimit(rows, max) : this.copy.rowLimitTooBig(rows, max);
+    return this.canSplit(limit) ? this.copy.rowLimit(rows, max) : this.copy.rowLimitTooBig(rows);
   }
 
-  /** The primary is never disabled by something pending: it takes the person there (P1). */
+  /**
+   * «Analizar N archivos» and «Analizar igual». The primary is never disabled by
+   * something pending: with `row_limit` unresolved it takes the person to its banner (P1).
+   */
   onAnalyze(): void {
     if (this.store.rowLimitPending()) {
       const banner = this.host.nativeElement.querySelector<HTMLElement>('[data-row-limit]');
@@ -405,7 +399,7 @@ export class NewImportComponent {
   }
 
   async download(template: ImportTemplateEntry): Promise<void> {
-    this.templateMenuOpen.set(false);
+    this.templateMenu()?.close(true);
     try {
       downloadBlob(await firstValueFrom(this.api.downloadTemplate(template)), template.file_name);
     } catch {

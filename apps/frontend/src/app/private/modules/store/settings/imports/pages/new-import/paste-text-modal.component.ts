@@ -36,10 +36,11 @@ import { IMPORT_UPLOAD_COPY, importThousands as thousands } from '../../constant
         class="mt-2 text-xs tabular-nums"
         [class.text-text-secondary]="!overLimit()"
         [class.text-error]="overLimit()"
-        aria-live="polite"
       >
         {{ counter() }}
       </p>
+      <!-- P7: one announcement when the limit is passed, not one per keystroke. -->
+      <p class="sr-only" aria-live="polite">{{ limitAnnouncement() }}</p>
       <div slot="footer" class="flex w-full flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <app-button variant="outline" (clicked)="close()">{{ copy.pasteCancel }}</app-button>
         <app-button variant="primary" [disabled]="empty()" (clicked)="add()">{{ copy.pasteAdd }}</app-button>
@@ -57,6 +58,12 @@ export class ImportPasteTextModalComponent {
 
   readonly empty = computed(() => this.value().trim().length === 0);
   readonly overLimit = computed(() => this.value().length > IMPORT_LIMITS.freeTextMaxChars);
+  /** Stable while typing: it only changes when the text passes the limit or goes back under it. */
+  readonly limitAnnouncement = computed(() =>
+    this.overLimit()
+      ? this.copy.pasteCounter(thousands(IMPORT_LIMITS.freeTextMaxChars), thousands(IMPORT_LIMITS.freeTextMaxChars))
+      : '',
+  );
   readonly counter = computed(() =>
     this.copy.pasteCounter(thousands(this.value().length), thousands(IMPORT_LIMITS.freeTextMaxChars)),
   );

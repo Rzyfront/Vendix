@@ -108,6 +108,9 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     (await next({ method: 'GET', url: `${BASE}/${created.public_id}` })).flush(ok({ ...created, sources }));
 
     const analyze = await next({ method: 'POST', url: `${BASE}/${created.public_id}/analyze` });
+    // Starting on its own: no primary «Analizar N archivos» meanwhile (§14.3).
+    harness.detectChanges();
+    expect(buttonByText('Analizar 2 archivos', step())).toBeUndefined();
     expect(analyze.request.body).toEqual({ revision: 1 });
     analyze.flush(ok({ revision: 2, status: 'analyzing' }));
     (await next({ method: 'GET', url: `${BASE}/${created.public_id}` })).flush(
@@ -118,6 +121,54 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     expect(store().view()?.status).toBe('analyzing');
     expect(root().querySelector('app-import-analyze-step')).not.toBeNull();
     expect(router.url).toBe(`/admin/settings/imports/${created.public_id}?return=%2Fadmin%2Fproducts%3Fstatus%3Ddraft`);
+  });
+
+  it('una tanda que termina mientras otra sigue subiendo no arranca sola; arranca al terminar la última', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    await render();
+    drop([xlsx('a.xlsx')]);
+    const created = importRunViewFixture();
+    (await next({ method: 'POST', url: BASE })).flush(ok(created));
+    const first = await next({ method: 'POST', url: `${BASE}/${created.public_id}/sources` });
+    await render();
+
+    drop([xlsx('b.xlsx')]);
+    const second = await next({ method: 'POST', url: `${BASE}/${created.public_id}/sources` });
+
+    first.flush(ok({ source_id: 1 }));
+    const a = importSourceFixture({ source_id: 1, file_name: 'a.xlsx' });
+    (await next({ method: 'GET', url: `${BASE}/${created.public_id}` })).flush(ok({ ...created, sources: [a] }));
+    await settle();
+    expect(http.match(`${BASE}/${created.public_id}/analyze`).length).toBe(0);
+
+    second.flush(ok({ source_id: 2 }));
+    const b = importSourceFixture({ source_id: 2, file_name: 'b.xlsx' });
+    (await next({ method: 'GET', url: `${BASE}/${created.public_id}` })).flush(ok({ ...created, sources: [a, b] }));
+    const analyze = await next({ method: 'POST', url: `${BASE}/${created.public_id}/analyze` });
+    analyze.flush(ok({ revision: 2, status: 'analyzing' }));
+    (await next({ method: 'GET', url: `${BASE}/${created.public_id}` })).flush(
+      ok({ ...created, sources: [a, b], status: 'analyzing', revision: 2 }),
+    );
+    await render();
+    expect(store().view()?.status).toBe('analyzing');
+  });
+
+  it('«Analizar igual» con otro archivo en row_limit no analiza: lleva al banner de filas', async () => {
+    const view = importRunViewFixture({
+      sources: [
+        importSourceFixture({ source_id: 1, duplicate_of: { via: 'template', loaded_at: '2026-12-04T15:00:00Z' } }),
+        importSourceFixture({
+          source_id: 2,
+          file_name: 'b.xlsx',
+          row_limit: { rows: 73_412, max: 50_000, split_max: 100_000, can_split: null },
+        }),
+      ],
+    });
+    await openRun(view);
+    buttonByText('Analizar igual', step())!.click();
+    await render();
+    expect(http.match(`${BASE}/${view.public_id}/analyze`).length).toBe(0);
+    expect(document.activeElement?.getAttribute('data-row-limit')).toBe('2');
   });
 
   it('con un archivo duplicate_of no arranca: banner y «Analizar 2 archivos»', async () => {
@@ -274,13 +325,42 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     await render();
     const trigger = buttonByText('Descargar plantilla', step())!;
     expect(trigger.getAttribute('aria-expanded')).toBe('false');
+    expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
     trigger.click();
     await render();
-    const items = Array.from(step().querySelectorAll('#import-template-menu button')).map((b) => b.textContent?.trim());
-    expect(items).toEqual(['Productos', 'Servicios', 'Clientes', 'Empleados', 'Ajustes de inventario']);
-    buttonByText('Empleados', step().querySelector('#import-template-menu')!)!.click();
+    const menu = step().querySelector('[role="menu"]')!;
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    expect(items.map((b) => b.textContent?.trim())).toEqual(['Productos', 'Servicios', 'Clientes', 'Empleados', 'Ajustes de inventario']);
+    // Keyboard: the focus opens on the first item and the arrows walk the list.
+    expect(document.activeElement).toBe(items[0]);
+    items[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(document.activeElement).toBe(items[1]);
+    buttonByText('Empleados', menu)!.click();
     (await next(`${environment.apiUrl}/store/payroll/employees/bulk/template/download`)).flush(new Blob(['x']));
     await render();
+    expect(step().querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it('plantillas: el menú se cierra con Escape y al hacer clic fuera', async () => {
+    await harness.navigateByUrl('/admin/settings/imports/new');
+    await render();
+    const trigger = buttonByText('Descargar plantilla', step())!;
+    trigger.click();
+    await render();
+    (step().querySelector('[role="menuitem"]') as HTMLElement).dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+    );
+    await render();
+    expect(step().querySelector('[role="menu"]')).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    trigger.click();
+    await render();
+    expect(step().querySelector('[role="menu"]')).not.toBeNull();
+    document.body.click();
+    await render();
+    expect(step().querySelector('[role="menu"]')).toBeNull();
   });
 
   it('plantillas: con receivables_opening no aparece', async () => {
@@ -317,6 +397,9 @@ describe('Subir (u5-01, §14.4 · fila u5-01 de §14.13)', () => {
     textarea.dispatchEvent(new Event('input'));
     await render();
     expect(modal.textContent).toContain('20 de 200.000 caracteres');
+    // P7: the visible counter is not a live region; only passing the limit is announced.
+    expect(modal.querySelectorAll('[aria-live]').length).toBe(1);
+    expect(modal.querySelector('[aria-live]')!.textContent!.trim()).toBe('');
     expect(add.disabled).toBeFalse();
     add.click();
     const create = await next({ method: 'POST', url: BASE });

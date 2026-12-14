@@ -7,6 +7,13 @@ export const IMPORTS_BASE_ROUTE = '/admin/settings/imports';
 export const IMPORTS_HISTORY_ROUTE = `${IMPORTS_BASE_ROUTE}/history`;
 
 /**
+ * Back arrow of «Historial» without a valid return: the settings page the
+ * importer hangs from (the F0 shell used the same route), so the arrow never
+ * points at the page the person is already on.
+ */
+export const IMPORTS_SETTINGS_ROUTE = '/admin/settings/general';
+
+/**
  * `?return=` of the importer (ODD §2.4 and §14.2): the list the person came
  * from, so the back arrow and «Volver a <módulo>» take them back to it as they
  * left it.

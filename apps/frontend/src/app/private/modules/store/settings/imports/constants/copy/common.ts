@@ -164,8 +164,8 @@ export const IMPORT_UPLOAD_COPY = {
   remove: 'Quitar',
   rowLimit: (rows: string, max: string): string =>
     `Tu archivo tiene ${rows} filas; el máximo por importación es ${max}`,
-  rowLimitTooBig: (rows: string, max: string): string =>
-    `Tu archivo tiene ${rows} filas; el máximo por importación es ${max}, es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo`,
+  rowLimitTooBig: (rows: string): string =>
+    `Tu archivo tiene ${rows} filas: es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo`,
   split: 'Dividir en 2 importaciones',
   splitError: 'No pudimos dividir tu archivo; intenta de nuevo',
   removeSourceFile: 'Quitar archivo',

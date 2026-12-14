@@ -110,6 +110,7 @@ export class ImportRunStore {
   private readonly filesSig = signal<ImportLocalFile[]>([]);
   private readonly progressSig = signal<ImportProgressEvent | null>(null);
   private readonly connectionLostSig = signal(false);
+  private readonly autoStartingSig = signal(false);
   private readonly busySig = signal<'create' | 'analyze' | 'split' | 'discard' | 'hint' | null>(null);
   private readonly entrySig = signal<{
     context: ImportTargetKey | null;
@@ -125,6 +126,8 @@ export class ImportRunStore {
   readonly progress = this.progressSig.asReadonly();
   readonly connectionLost = this.connectionLostSig.asReadonly();
   readonly busy = this.busySig.asReadonly();
+  /** The batch just stored and is about to start the analysis on its own (no primary meanwhile). */
+  readonly autoStarting = this.autoStartingSig.asReadonly();
   /** Valid `return` of this visit (survives the replace to `:public_id`). */
   readonly returnTo = computed(() => this.entrySig().returnTo);
 
@@ -181,6 +184,7 @@ export class ImportRunStore {
     this.filesSig.set([]);
     this.progressSig.set(null);
     this.connectionLostSig.set(false);
+    this.autoStartingSig.set(false);
     this.loadStateSig.set('idle');
   }
 
@@ -237,12 +241,18 @@ export class ImportRunStore {
     }
 
     const results = await Promise.all(accepted.map(({ file, entry }) => this.uploadOne(view.public_id, file, entry.id)));
-    await this.refresh();
-    const current = this.viewSig();
-    if (!current || current.status !== 'uploaded') return;
-    const autoStart =
-      !batchHasReject && results.every(Boolean) && !current.sources.some(importSourceHasNotice);
-    if (autoStart) await this.analyze();
+    const batchClean = !batchHasReject && results.every(Boolean);
+    // A clean batch hides «Analizar N archivos» until it knows whether it starts alone.
+    if (batchClean) this.autoStartingSig.set(true);
+    try {
+      await this.refresh();
+      const current = this.viewSig();
+      // Another batch still uploading decides when it finishes (§14.4: the whole batch stored).
+      if (!current || current.status !== 'uploaded' || this.uploading()) return;
+      if (batchClean && !current.sources.some(importSourceHasNotice)) await this.analyze();
+    } finally {
+      this.autoStartingSig.set(false);
+    }
   }
 
   /** «Pegar texto» → a `.txt` file of the import. */
@@ -298,7 +308,8 @@ export class ImportRunStore {
    */
   async analyze(): Promise<void> {
     const view = this.viewSig();
-    if (!view || this.busySig()) return;
+    // The UI never analyzes with `row_limit` unresolved (§14.4); the server answers 409 anyway.
+    if (!view || this.busySig() || this.rowLimitPending()) return;
     this.busySig.set('analyze');
     try {
       const started = await firstValueFrom(this.api.analyze(view.public_id, view.revision));

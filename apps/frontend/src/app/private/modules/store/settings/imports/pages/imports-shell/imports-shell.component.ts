@@ -12,6 +12,7 @@ import { IMPORT_COMMON_COPY } from '../../constants/copy/common';
 import {
   IMPORTS_BASE_ROUTE,
   IMPORTS_HISTORY_ROUTE,
+  IMPORTS_SETTINGS_ROUTE,
   type ImportReturnTarget,
   parseImportReturn,
 } from '../../constants/import-return';
@@ -38,10 +39,15 @@ export const IMPORTS_TABS: readonly StickyHeaderTab[] = [
   },
 ];
 
-export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree): ImportsSection {
+/** First segment under the importer base (`new`, `history`, a `public_id` or none). */
+function importsChildOf(url: string, parseUrl: (url: string) => UrlTree): string | undefined {
   const segments = parseUrl(url).root.children['primary']?.segments.map((segment) => segment.path) ?? [];
   const base = IMPORTS_BASE_ROUTE.split('/').filter(Boolean);
-  const child = segments[base.length];
+  return segments[base.length];
+}
+
+export function importsSectionOf(url: string, parseUrl: (url: string) => UrlTree): ImportsSection {
+  const child = importsChildOf(url, parseUrl);
   if (child === 'history') return 'history';
   if (child === undefined || child === 'new') return 'new';
   return 'run';
@@ -102,8 +108,16 @@ export class ImportsShellComponent {
 
   readonly section = computed(() => importsSectionOf(this.url(), (url) => this.router.parseUrl(url)));
 
-  /** The run of the current URL (none on `new` and `history`). */
-  private readonly view = computed(() => (this.section() === 'run' ? this.store.view() : null));
+  /**
+   * The run of the current URL (none on `new` and `history`). While another
+   * run is loading, the previous one is not shown in the tab nor the badge.
+   */
+  private readonly view = computed(() => {
+    if (this.section() !== 'run') return null;
+    const publicId = importsChildOf(this.url(), (url) => this.router.parseUrl(url));
+    const view = this.store.view();
+    return view && view.public_id === publicId ? view : null;
+  });
 
   readonly activeTab = computed(() => {
     const section = this.section();
@@ -117,14 +131,18 @@ export class ImportsShellComponent {
     return view ? importStatusBadge(view) : null;
   });
 
-  /** `return` of the URL, else the one this visit kept; invalid → history. */
+  /**
+   * `return` of the URL, else the one this visit kept; invalid → history.
+   * On «Historial» itself the fallback is the settings page, so the arrow
+   * never stays on the same page.
+   */
   readonly back = computed<ImportReturnTarget>(() => {
     const fromUrl = this.router.parseUrl(this.url()).queryParams['return'];
     const parse = (url: string) => this.router.parseUrl(url);
-    const kept = this.section() === 'history' ? null : this.store.returnTo();
+    const fallback = this.section() === 'history' ? IMPORTS_SETTINGS_ROUTE : IMPORTS_HISTORY_ROUTE;
     return (
       parseImportReturn(fromUrl, parse) ??
-      parseImportReturn(kept, parse) ?? { route: IMPORTS_HISTORY_ROUTE, queryParams: {} }
+      parseImportReturn(this.store.returnTo(), parse) ?? { route: fallback, queryParams: {} }
     );
   });
 }
