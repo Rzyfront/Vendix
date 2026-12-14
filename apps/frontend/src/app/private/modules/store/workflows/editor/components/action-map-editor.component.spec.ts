@@ -56,6 +56,28 @@ describe('ActionMapEditorComponent', () => {
     expect(emitted.at(-1)).toEqual({ url: 'https://h.example.com' });
   });
 
+  it('QUI-1225 F6: connector nodes choose their API key among the stored ones, «Automática» when optional', () => {
+    for (const action of [
+      'vendix.telegram.send_message',
+      'vendix.google_sheets.append_row',
+      'vendix.email_api.send',
+    ] as const) {
+      const el = render(action, {});
+      const picker = el.querySelector('[data-testid="stored-credential-picker"]');
+      expect(picker).withContext(action).not.toBeNull();
+      expect(picker?.textContent).toContain('Automática');
+    }
+    const smtp = render('vendix.smtp.send', { credential: 'SMTP_PASS' });
+    const picker = smtp.querySelector('[data-testid="stored-credential-picker"]');
+    expect(picker?.textContent).not.toContain('Automática');
+    const emitted: unknown[] = [];
+    fixture.componentInstance.mapChange.subscribe((m) => emitted.push(m));
+    fixture.componentInstance.setValue('credential', undefined);
+    expect(emitted.at(-1)).toEqual({});
+    // The HTTP node keeps its own editor; other actions keep free inputs.
+    expect(render('vendix.email.send').querySelector('[data-testid="stored-credential-picker"]')).toBeNull();
+  });
+
   it('the send-template node uses the shared <app-template-assignment> with its switch (scope workflow_node)', () => {
     registerEmail();
     fixture = TestBed.createComponent(ActionMapEditorComponent);
