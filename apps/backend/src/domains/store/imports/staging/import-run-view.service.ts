@@ -249,6 +249,16 @@ export class ImportRunViewService {
     const ai = this.aiConsent
       ? await this.aiConsent.forView(run, sources as (StagingSourceRecord & { page_modes: unknown })[])
       : null;
+    // §8.3: K's share of the live balance, only while Analizando shows it
+    // (reuses the balance the consent card already read, if any).
+    const classifierEstimate = this.classifierEstimate(run.ai_estimate);
+    if (classifierEstimate && this.aiConsent && (status === 'uploaded' || status === 'analyzing')) {
+      const balance = ai?.balance ?? (await this.aiConsent.balance(run.store_id));
+      classifierEstimate.percent_of_available = AiConsentService.classifierPercentOfAvailable(
+        classifierEstimate.tokens,
+        balance,
+      );
+    }
 
     return {
       public_id: run.public_id,
@@ -288,7 +298,7 @@ export class ImportRunViewService {
             percent_of_available: null,
           }
         : null,
-      classifier_estimate: this.classifierEstimate(run.ai_estimate),
+      classifier_estimate: classifierEstimate,
       counters: this.counters(run.counters),
       eta_range: null,
       message_key: `imports.status.${status === 'needs_input' && reason ? `needs_input.${reason}` : status}`,

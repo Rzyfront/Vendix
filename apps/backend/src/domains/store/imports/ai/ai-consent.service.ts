@@ -83,9 +83,21 @@ export function composeProviderNote(
   return parts.length ? parts.join(' ') : null;
 }
 
-/** The deferred-kinds note, while `IMPORT_DEFERRED_KINDS` has keys. */
-export function deferredKindsNote(): string | null {
-  return Object.keys(IMPORT_DEFERRED_KINDS).length > 0 ? IMPORT_AI_DEFERRED_NOTE : null;
+/**
+ * The deferred-kinds note, while `IMPORT_DEFERRED_KINDS` has keys and the
+ * pending work holds a photo or a scanned PDF page (the only documents whose
+ * kind is recognized from their first batch); free text alone has no note.
+ */
+export function deferredKindsNote(selection: readonly ProviderNoteSelection[]): string | null {
+  if (Object.keys(IMPORT_DEFERRED_KINDS).length === 0) return null;
+  const scanned = selection.some(({ source, pages }) => {
+    if (pages.length === 0) return false;
+    if (source.format_class === 'image') return true;
+    if (source.format_class !== 'pdf') return false;
+    const modes = pageModesOf(source.page_modes);
+    return pages.some((n) => modes.get(n) === 'image');
+  });
+  return scanned ? IMPORT_AI_DEFERRED_NOTE : null;
 }
 
 // ─── Live balance (§8.3), never stored nor hashed ───────────────────────────
@@ -245,6 +257,16 @@ export class AiConsentService {
     return Math.ceil((tokensWithMargin / balance.available) * 100);
   }
 
+  /**
+   * `classifier_estimate.percent_of_available` (§8.3, K only): share of the
+   * live balance rounded UP to one decimal, so Analizando can still say
+   * «menos del 1 %» (§14) for a small K; `null` unless the state is `ok`.
+   */
+  static classifierPercentOfAvailable(tokens: number, balance: ImportAiBalance): number | null {
+    if (balance.state !== 'ok' || !balance.available) return null;
+    return Math.ceil((tokens / balance.available) * 1000) / 10;
+  }
+
   // ─── Run view ─────────────────────────────────────────────────────────────
 
   /**
@@ -255,12 +277,17 @@ export class AiConsentService {
   async forView(
     run: Pick<StagingRunRecord, 'store_id' | 'status' | 'needs_input_reason' | 'ai_consent'>,
     sources: readonly (ProviderNoteSource & { id: number; pages_pending: number[] })[],
-  ): Promise<{ ai_consent: ImportAiConsentCardView | null; actions: ImportRunActionId[] | null }> {
+  ): Promise<{
+    ai_consent: ImportAiConsentCardView | null;
+    actions: ImportRunActionId[] | null;
+    /** Live balance read for this view (reused for `classifier_estimate`); `null` when not read. */
+    balance: ImportAiBalance | null;
+  }> {
     const waiting = run.status === 'needs_input' && run.needs_input_reason === 'ai_consent';
     const registered = hasRegisteredAiConsent(run.ai_consent);
     const stored = run.ai_consent && typeof run.ai_consent === 'object' ? (run.ai_consent as Partial<ImportAiConsent>) : null;
     const estimate = stored?.estimate && Array.isArray(stored.estimate.by_source) ? stored.estimate : null;
-    if (!waiting && !registered) return { ai_consent: null, actions: null };
+    if (!waiting && !registered) return { ai_consent: null, actions: null, balance: null };
 
     const balance = await this.balance(run.store_id);
     let card: ImportAiConsentCardView | null = null;
@@ -286,7 +313,7 @@ export class AiConsentService {
         ...(stored as ImportAiConsent),
         estimate,
         provider_note: note,
-        deferred_note: waiting ? deferredKindsNote() : null,
+        deferred_note: waiting ? deferredKindsNote(pending.map((s) => ({ source: s, pages: s.pages_pending }))) : null,
         available_state: balance.state,
         available: balance.available,
         // Once accepted, the share is the one of what was accepted (§8.3).
@@ -300,7 +327,15 @@ export class AiConsentService {
         read_range_pages: fitsPages,
       };
     }
-    return { ai_consent: card, actions: waiting ? this.consentActions(estimate, balance, fitsPages, sources) : null };
+    // Without a stored estimate (the estimator failed or timed out while
+    // entering the card) there is no `ai_consent` to serve: `ImportAiConsent`
+    // requires `estimate` (contract owned by the parent). The §8.4 actions
+    // still go out and `ai-read` estimates what is accepted.
+    return {
+      ai_consent: card,
+      actions: waiting ? this.consentActions(estimate, balance, fitsPages, sources) : null,
+      balance,
+    };
   }
 
   /** §8.4 «Reserva blanda»: what the card of `needs_input/ai_consent` offers. */
@@ -381,6 +416,12 @@ export class AiConsentService {
       });
     }
 
+    // §8.4 «reserva blanda»: with `ok` the acceptance goes through even when
+    // the balance does not cover the whole selection (the card simply did not
+    // offer it). Nothing is reserved here: the spend cap per batch and the
+    // pause when the pool runs out are u4-02/u4-05's (`check` before each
+    // batch), so an API client accepting more than fits only reads until the
+    // pool pauses the run.
     const estimate = await this.estimateOf(run, sources, pendingOf);
     const accepted = estimateOfSelection(estimate, new Map([...selection].map(([id, pages]) => [id, new Set(pages)])));
     const byId = new Map(sources.map((s) => [s.id, s]));
@@ -509,7 +550,12 @@ export class AiConsentService {
     }
   }
 
-  /** The lane could not be queued: the run goes back to the card as it was. */
+  /**
+   * The lane could not be queued: the run goes back to the card as it was.
+   * The `revision` keeps the bump of the failed acceptance (the CAS already
+   * spent it), so after `IMPORT_RUN_ENQUEUE_FAILED` the client reloads the
+   * run and retries with the new `revision`.
+   */
   private async rollback(
     run: StagingRunRecord,
     revision: number,

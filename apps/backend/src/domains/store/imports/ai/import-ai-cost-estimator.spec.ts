@@ -8,6 +8,7 @@ jest.mock('@common/services/s3.service', () => ({
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports, @typescript-eslint/no-unsafe-assignment -- same CJS import as image-prep.ts
 
+import { Prisma } from '@prisma/client';
 import type { AiPoolService } from '../../subscriptions/services/ai-pool.service';
 import type { S3Service } from '@common/services/s3.service';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -170,8 +171,10 @@ describe('ImportAiCostEstimator (u4-04, §7.3 y §8.3)', () => {
     ]);
     expect(est!.tokens).toBe(6_000);
     // La ventana de calibración: tienda del run y últimos 30 días.
-    const where = (historyCalls[0] as { where: { store_id: number; created_at: { gte: Date } } }).where;
+    const where = (historyCalls[0] as { where: { store_id: number; created_at: { gte: Date }; ai_batches: unknown } }).where;
     expect(where.store_id).toBe(3);
+    // Solo fuentes con lotes de IA: los CSV y hojas no desplazan el historial útil.
+    expect(where.ai_batches).toEqual({ not: Prisma.AnyNull });
     const days = (Date.now() - where.created_at.gte.getTime()) / 86_400_000;
     expect(days).toBeGreaterThan(29.9);
     expect(days).toBeLessThan(30.1);

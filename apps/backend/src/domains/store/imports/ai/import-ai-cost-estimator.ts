@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { S3Service } from '@common/services/s3.service';
 import { planStrips } from '@common/ai-ingest/images/image-prep';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -319,7 +320,9 @@ export class ImportAiCostEstimator extends AiEstimatePort {
     let rows: CalibrationSourceRow[] = [];
     try {
       rows = (await this.prisma.import_sources.findMany({
-        where: { store_id: storeId, created_at: { gte: since } },
+        // Only sources that went through the AI lane: CSV and sheets have no
+        // batches and would push the useful history out of the window.
+        where: { store_id: storeId, created_at: { gte: since }, ai_batches: { not: Prisma.AnyNull } },
         select: { id: true, format_class: true, ai_batches: true, run: { select: { ai_consent: true } } },
         orderBy: { id: 'desc' },
         take: IMPORT_AI_CALIBRATION_MAX_SOURCES,

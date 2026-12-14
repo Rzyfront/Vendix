@@ -29,6 +29,7 @@ import {
   IMPORT_AI_PROVIDER_NOTE_IMAGES,
   IMPORT_AI_PROVIDER_NOTE_RETENTION,
   composeProviderNote,
+  deferredKindsNote,
 } from './ai-consent.service';
 import { ImportAiCostEstimator, withAiMargin } from './import-ai-cost-estimator';
 import { ImportPlanCapabilitiesService } from './import-plan-capabilities.service';
@@ -666,6 +667,18 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       expect(view.ai_consent?.estimate.tokens).toBe(10 * PAGE);
     });
 
+    it('classifier_estimate en Analizando trae su % del saldo vivo (1 decimal hacia arriba); con Redis caído, null', async () => {
+      const w = build({ windows: windows({ free: 1_000_000 }), topup: 0 });
+      const run = seedRun(w, { status: 'analyzing', needs_input_reason: null, ai_estimate: { tokens: 3_000 } });
+      const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      // 3.000 / 1.000.000 = 0,3 % → «menos del 1 %» en la UI.
+      expect(view.classifier_estimate).toEqual({ tokens: 3_000, percent_of_available: 0.3 });
+      expect(view.ai_consent).toBeNull();
+      w.state.down = true;
+      const down = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(down.classifier_estimate).toEqual({ tokens: 3_000, percent_of_available: null });
+    });
+
     it('PDF solo con páginas de texto nativo (raw) → ready sin ai_consent y ai_usage = 0', async () => {
       const w = build();
       expect(pdfTextLaneOutcome({ ai_pages: [] }, { aiPlanEnabled: true })).toMatchObject({ status: 'ready' });
@@ -698,6 +711,17 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       // Una relectura de una página text+image viaja como imagen (u4-06).
       const mixed = { format_class: 'pdf', page_modes: [{ n: 2, mode: 'text+image' }] };
       expect(composeProviderNote([{ source: mixed, pages: [2] }], { openRouter: false })).toBe(IMPORT_AI_PROVIDER_NOTE_IMAGES);
+    });
+
+    it('nota de tipos diferidos: solo con una foto o una página escaneada pendiente, nunca con texto libre solo', () => {
+      const photo = { format_class: 'image', page_modes: null };
+      const scanned = { format_class: 'pdf', page_modes: [{ n: 1, mode: 'image' }, { n: 2, mode: 'text' }] };
+      const freeText = { format_class: 'text', page_modes: null };
+      expect(deferredKindsNote([{ source: photo, pages: [1] }])).toBe(IMPORT_AI_DEFERRED_NOTE);
+      expect(deferredKindsNote([{ source: scanned, pages: [1] }])).toBe(IMPORT_AI_DEFERRED_NOTE);
+      expect(deferredKindsNote([{ source: scanned, pages: [2] }])).toBeNull();
+      expect(deferredKindsNote([{ source: freeText, pages: [1] }])).toBeNull();
+      expect(deferredKindsNote([{ source: photo, pages: [] }])).toBeNull();
     });
 
     it('la tarjeta con una página escaneada trae provider_note y la nota de tipos diferidos; al aceptar se guarda la nota', async () => {
