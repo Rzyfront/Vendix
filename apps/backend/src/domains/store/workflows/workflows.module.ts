@@ -89,6 +89,8 @@ import { WorkflowOperationsActions } from './engine/actions/operations.actions';
 import { WorkflowConnectorsActions } from './engine/actions/connectors.actions';
 import { WorkflowDocumentSignActions } from './engine/actions/documents-sign.actions';
 import { WorkflowDocumentsActions } from './engine/actions/documents-issue.actions';
+import { WorkflowSalesActions } from './engine/actions/sales.actions';
+import { AccountsReceivableModule } from '../accounts-receivable/accounts-receivable.module';
 import { WorkflowConnectorsController } from './connectors/connectors.controller';
 import { WorkflowConnectorsService } from './connectors/connectors.service';
 import { WorkflowHttpActions } from './engine/actions/http.actions';
@@ -177,6 +179,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     InvoiceDeliveryModule,
     OrderFlowModule,
     OrdersModule,
+    // QUI-1225: «Cobrar cartera» node and AI tool.
+    AccountsReceivableModule,
     // QUI-1131/QUI-1132: nodos «Enviar correo/WhatsApp con plantilla» (TemplateDispatchService).
     TemplateFlowsModule,
     // P7.1 / P7.2: shared with DocumentsModule (storage limit, download audit).
@@ -292,6 +296,7 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowDocumentSignActions,
     // P4.1: emitir un documento desde una plantilla.
     WorkflowDocumentsActions,
+    WorkflowSalesActions,
     WorkflowConnectorsService,
     ApprovalGateProcessor,
     WorkflowLinksService,

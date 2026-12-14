@@ -15,6 +15,7 @@ import { WorkflowPurchasingActions } from './actions/purchasing.actions';
 import { WorkflowOperationsActions } from './actions/operations.actions';
 import { WorkflowDocumentSignActions } from './actions/documents-sign.actions';
 import { WorkflowDocumentsActions } from './actions/documents-issue.actions';
+import { WorkflowSalesActions } from './actions/sales.actions';
 import { WorkflowConnectorsActions } from './actions/connectors.actions';
 import { WorkflowHttpActions } from './actions/http.actions';
 
@@ -253,6 +254,7 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       { handlers: {} } as any,
       { handlers: {} } as any,
       { handlers: {} } as any,
+      { handlers: {} } as any,
     );
   });
   afterEach(() => jest.restoreAllMocks());
@@ -268,6 +270,7 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       new WorkflowConnectorsActions({} as any, {} as any, {} as any, {} as any, {} as any),
       new WorkflowDocumentSignActions({} as any, {} as any),
       new WorkflowDocumentsActions({} as any),
+      new WorkflowSalesActions({} as any, {} as any, {} as any),
     );
     expect([...real.registered()].sort()).toEqual([...WORKFLOW_VENDIX_ACTIONS].sort());
   });
