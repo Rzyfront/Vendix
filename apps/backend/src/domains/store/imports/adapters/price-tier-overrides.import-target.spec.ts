@@ -501,6 +501,8 @@ describeTwoStores('PriceTierOverridesImportTarget · load and undo over Postgres
       await product(h, h.b, skuB);
       await tier(h, h.a, 'Vieja', { is_active: false });
       await tier(h, h.a, 'Caja', { kind: 'sale_unit', units_per_package: 6 });
+      const noCostSku = `SIN-COSTO-${++seq}`;
+      await product(h, h.a, noCostSku, { cost_price: null });
       const adapter = target(h);
 
       const out = await withStore(h.a.store_id, h.a.organization_id, () =>
@@ -512,6 +514,9 @@ describeTwoStores('PriceTierOverridesImportTarget · load and undo over Postgres
             staging(4, { sku: w.sku1, price_tier: 'MAY', override_price: 1100 }),
             staging(5, { sku: w.sku1, price_tier: 'Vieja', override_price: 1000 }),
             staging(6, { sku: w.vsku, price_tier: 'Caja', override_price: 1000 }),
+            // Margin alone: fine with a cost, an error without one.
+            staging(7, { sku: w.sku2, price_tier: 'Mayorista', override_profit_margin: 25 }),
+            staging(8, { sku: noCostSku, price_tier: 'Mayorista', override_profit_margin: 25 }),
           ],
           { table_id: 't1' },
         ),
@@ -524,6 +529,8 @@ describeTwoStores('PriceTierOverridesImportTarget · load and undo over Postgres
         4: ['duplicate_in_file'],
         5: ['inactive'],
         6: ['variants_exclusive'],
+        7: [],
+        8: ['margin_without_cost'],
       });
 
       const byMovement = await withStore(h.a.store_id, h.a.organization_id, async () => ({

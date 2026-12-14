@@ -233,6 +233,8 @@ interface SkuRef {
   variant_id: number | null;
   /** The product has variants (a sale-unit list never applies to it). */
   has_variants: boolean;
+  /** Cost the writer derives a price from a margin with (variant, else product). */
+  unit_cost: number;
 }
 
 interface TierRef {
@@ -338,10 +340,10 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
     const skus = new Map<string, SkuRef>();
     const unique = [...new Set(parsed.map((p) => p.sku))];
     if (unique.length > 0) {
-      const products = await rows<{ id: number; sku: string; has_variants: boolean }>(
+      const products = await rows<{ id: number; sku: string; has_variants: boolean; cost_price: string | null }>(
         db,
         importScopedSql`
-          SELECT p."id", p."sku",
+          SELECT p."id", p."sku", p."cost_price"::text AS cost_price,
             EXISTS (SELECT 1 FROM "product_variants" v WHERE v."product_id" = p."id") AS has_variants
           FROM "products" p
           WHERE ${tenantSql(store, 'p')} AND p."sku" = ANY(${unique}::text[])
@@ -349,14 +351,22 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
           ORDER BY p."id"`,
       );
       for (const p of products) {
-        if (!skus.has(p.sku)) skus.set(p.sku, { product_id: toId(p.id), variant_id: null, has_variants: Boolean(p.has_variants) });
+        if (!skus.has(p.sku)) {
+          skus.set(p.sku, {
+            product_id: toId(p.id),
+            variant_id: null,
+            has_variants: Boolean(p.has_variants),
+            unit_cost: Number(p.cost_price ?? 0),
+          });
+        }
       }
       const missing = unique.filter((s) => !skus.has(s));
       if (missing.length > 0) {
-        const variants = await rows<{ id: number; sku: string; product_id: number }>(
+        const variants = await rows<{ id: number; sku: string; product_id: number; unit_cost: string | null }>(
           db,
           importScopedSql`
-            SELECT v."id", v."sku", v."product_id"
+            SELECT v."id", v."sku", v."product_id",
+              COALESCE(v."cost_price", p."cost_price")::text AS unit_cost
             FROM "product_variants" v
             JOIN "products" p ON p."id" = v."product_id"
             WHERE ${tenantSql(store, 'p')} AND v."sku" = ANY(${missing}::text[])
@@ -364,7 +374,14 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
             ORDER BY v."id"`,
         );
         for (const v of variants) {
-          if (!skus.has(v.sku)) skus.set(v.sku, { product_id: toId(v.product_id), variant_id: toId(v.id), has_variants: true });
+          if (!skus.has(v.sku)) {
+            skus.set(v.sku, {
+              product_id: toId(v.product_id),
+              variant_id: toId(v.id),
+              has_variants: true,
+              unit_cost: Number(v.unit_cost ?? 0),
+            });
+          }
         }
       }
     }
@@ -440,6 +457,20 @@ export class PriceTierOverridesImportTarget implements ImportTargetHandler {
     }
     if (tier.kind === 'sale_unit' && sku.has_variants) {
       return { ok: false, issues: [issue('price_tier', 'variants_exclusive', SALE_UNIT_WITH_VARIANTS)] };
+    }
+    // The writer derives the price from the margin over the cost: without a
+    // cost it stores no price (and an update would erase the current one).
+    if (parsed.price === null && parsed.margin !== null && !(sku.unit_cost > 0)) {
+      return {
+        ok: false,
+        issues: [
+          issue(
+            'override_profit_margin',
+            'margin_without_cost',
+            'El producto no tiene costo: el precio no se puede calcular desde el margen; indica el precio de la lista',
+          ),
+        ],
+      };
     }
     const existing = catalog.overrides.get(overrideKey(sku.product_id, sku.variant_id, tier.id)) ?? null;
     return { ok: true, parsed, sku, tier, existing, issues };
