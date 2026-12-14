@@ -86,7 +86,9 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
   },
   {
     // DT-86 (R13): the wizard Estrella named in Phase 0, visible with any
-    // area state (DT-20: who opens it does not change). Same requirement as
+    // area state (DT-20: who opens it does not change). C6 (Parte C): sale del
+    // menú con la configuración completa (`hiddenWhenFiscalSetupComplete`);
+    // la URL sigue abriendo. Same requirement as
     // its route (`fiscalManagementGuard`): owner, trusted role or
     // `organization:settings:fiscal_status:write`. Configures the entity
     // through `organization/settings/fiscal-status`.
@@ -96,6 +98,7 @@ export const ORG_FISCAL_MENU_CHILDREN: MenuItem[] = [
     panelUiKey: 'fiscal_operations',
     panelUiOptOut: true,
     fiscalSetupPermissions: fiscalSetupPermissionsFor('/admin/fiscal'),
+    hiddenWhenFiscalSetupComplete: true,
   },
 ];
 

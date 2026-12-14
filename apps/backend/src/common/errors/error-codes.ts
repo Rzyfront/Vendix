@@ -375,6 +375,23 @@ export const ErrorCodes = {
     },
     field: 'tax_type',
   },
+  /**
+   * C3 (impuestos-venta, Parte C) — el ICA no se cobra en el precio: lo paga el
+   * negocio. No se crea como impuesto de venta; su tarifa vive en Contabilidad
+   * → Retenciones y declaraciones → Tarifas ICA (la ReteICA sigue siendo una
+   * retención de la factura).
+   */
+  TAX_ICA_NOT_SALES_TAX_001: {
+    code: 'TAX_ICA_NOT_SALES_TAX_001',
+    httpStatus: 400,
+    devMessage:
+      'El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en Retenciones y declaraciones → Tarifas ICA.',
+    suggested_action: {
+      label: 'Ir a Tarifas ICA',
+      route: '/admin/accounting/taxes/ica',
+    },
+    field: 'tax_type',
+  },
   /** FQ2 (RQ2.3) — falta indicar la tienda al trabajar impuestos por tienda. */
   TAX_STORE_REQUIRED_001: {
     code: 'TAX_STORE_REQUIRED_001',
@@ -4697,6 +4714,131 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'Fiscal period covering entry_date is closed; auto-entry cannot be posted',
+  },
+  /** C1 (Parte C) — el mes no está abierto (ya cerrado o cerrado en paralelo). */
+  FISCAL_PERIOD_NOT_OPEN: {
+    code: 'FISCAL_PERIOD_NOT_OPEN',
+    httpStatus: 409,
+    devMessage: 'El mes contable no está abierto: ya está cerrado.',
+  },
+  /** C1 (Parte C) — solo el dueño o un administrador reabre un mes cerrado. */
+  FISCAL_PERIOD_REOPEN_FORBIDDEN: {
+    code: 'FISCAL_PERIOD_REOPEN_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o un administrador puede reabrir un mes cerrado.',
+  },
+  /** C1 (Parte C) — reabrir exige un motivo de al menos 20 caracteres. */
+  FISCAL_PERIOD_REOPEN_REASON_REQUIRED: {
+    code: 'FISCAL_PERIOD_REOPEN_REASON_REQUIRED',
+    httpStatus: 400,
+    devMessage:
+      'Escribe el motivo de la reapertura (mínimo 20 caracteres). Queda en el historial.',
+    field: 'reason',
+  },
+  /** C1 (Parte C) — un año cerrado es irreversible (C. Comercio art. 57). */
+  FISCAL_PERIOD_YEAR_LOCKED: {
+    code: 'FISCAL_PERIOD_YEAR_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'El año está cerrado y no se puede reabrir (C. Comercio art. 57).',
+  },
+  /** C1 (Parte C, r1 H2) — el cierre anual exige los 12 meses creados y cerrados. */
+  FISCAL_PERIOD_YEAR_MONTHS_OPEN: {
+    code: 'FISCAL_PERIOD_YEAR_MONTHS_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Para cerrar el año, los 12 meses deben existir y estar cerrados.',
+  },
+  /** C1 (Parte C, r1 H3) — un mes cerrado no se borra (borrarlo lo reabriría). */
+  FISCAL_PERIOD_DELETE_NOT_OPEN: {
+    code: 'FISCAL_PERIOD_DELETE_NOT_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Un mes cerrado no se puede eliminar. Si hace falta, reábrelo primero con su motivo.',
+  },
+  /** C1 (Parte C, r1 H19) — el mes tiene borradores pendientes y no se cierra. */
+  FISCAL_PERIOD_HAS_DRAFT_ENTRIES: {
+    code: 'FISCAL_PERIOD_HAS_DRAFT_ENTRIES',
+    httpStatus: 409,
+    devMessage:
+      'El mes tiene asientos en borrador. Publícalos o elimínalos antes de cerrarlo.',
+  },
+  /** C1 (Parte C, r1 H1) — la sesión de cierre no tiene un mes contable que la cubra. */
+  FISCAL_CLOSE_PERIOD_UNRESOLVED: {
+    code: 'FISCAL_CLOSE_PERIOD_UNRESOLVED',
+    httpStatus: 409,
+    devMessage:
+      'No se encontró el mes contable de este cierre. Revisa los meses en Contabilidad.',
+  },
+  /** C1 (Parte C, r1 H19) — este control no admite aprobación manual. */
+  FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE: {
+    code: 'FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE',
+    httpStatus: 409,
+    devMessage: 'Este control no se puede aprobar a mano; hay que arreglarlo.',
+  },
+  /** C1/C5 (Parte C, r5 H2) — el cierre anual es irreversible: solo dueño o admin. */
+  FISCAL_ANNUAL_CLOSE_FORBIDDEN: {
+    code: 'FISCAL_ANNUAL_CLOSE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o un administrador puede cerrar el año. El cierre anual es irreversible (C. Comercio art. 57): hazlo después de que la asamblea apruebe los estados financieros.',
+  },
+  /** C1 (Parte C, r1 H17) — la sesión cambió de estado en paralelo. */
+  FISCAL_CLOSE_SESSION_STATE_CHANGED: {
+    code: 'FISCAL_CLOSE_SESSION_STATE_CHANGED',
+    httpStatus: 409,
+    devMessage:
+      'El cierre cambió mientras trabajabas. Recarga la página e inténtalo de nuevo.',
+  },
+  /** C2 (Parte C, r1 H9) — una exógena anulada no se recalcula. */
+  FISCAL_DECLARATION_EXOGENOUS_VOIDED: {
+    code: 'FISCAL_DECLARATION_EXOGENOUS_VOIDED',
+    httpStatus: 409,
+    devMessage:
+      'Esta exógena está anulada y no se recalcula. Prepárala en Contabilidad → Retenciones y declaraciones → Exógena.',
+  },
+  /**
+   * C2 (Parte C) — la exógena se prepara solo en Contabilidad → Retenciones y
+   * declaraciones → Exógena. El servicio sobrescribe `suggested_action.route`
+   * con el año (`?year=`).
+   */
+  FISCAL_DECLARATION_EXOGENOUS_MOVED: {
+    code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+    httpStatus: 422,
+    devMessage:
+      'La exógena se prepara en Contabilidad → Retenciones y declaraciones → Exógena.',
+    suggested_action: {
+      label: 'Ir a Retenciones y declaraciones',
+      route: '/admin/accounting/taxes/exogenous',
+    },
+  },
+  /**
+   * C7 (Parte C) — la configuración DIAN usa el NIT de la identidad fiscal; no
+   * se guarda con un NIT distinto.
+   */
+  DIAN_CONFIG_NIT_MISMATCH_001: {
+    code: 'DIAN_CONFIG_NIT_MISMATCH_001',
+    httpStatus: 400,
+    devMessage:
+      'El NIT de la configuración DIAN debe ser el mismo de la identidad fiscal. Cámbialo en Identidad fiscal.',
+    suggested_action: {
+      label: 'Editar en Identidad fiscal',
+      route: '/admin/fiscal/identity',
+    },
+    field: 'nit',
+  },
+  /**
+   * C7 (Parte C, r4 H5) — una configuración DIAN habilitada en producción
+   * conserva el NIT del certificado; no se reescribe con el NIT nuevo de la
+   * identidad fiscal.
+   */
+  DIAN_CONFIG_NIT_REENABLE_001: {
+    code: 'DIAN_CONFIG_NIT_REENABLE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta configuración DIAN está habilitada en producción con el NIT anterior. Vuelve a habilitar la DIAN con el NIT nuevo.',
+    field: 'nit',
   },
   FISCAL_DOCUMENT_UNSUPPORTED: {
     code: 'FISCAL_DOCUMENT_UNSUPPORTED',
@@ -10385,6 +10527,30 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe un pipeline con ese nombre.',
   },
+  // QUI-1220: el pipeline predeterminado no se archiva; se elige otro antes.
+  CRM_PIPELINE_010: {
+    code: 'CRM_PIPELINE_010',
+    httpStatus: 409,
+    devMessage: 'El pipeline predeterminado no se puede archivar. Marca otro como predeterminado primero.',
+  },
+  // QUI-1220: archivar no esconde negocios en curso.
+  CRM_PIPELINE_011: {
+    code: 'CRM_PIPELINE_011',
+    httpStatus: 409,
+    devMessage: 'El pipeline tiene oportunidades abiertas. Ciérralas o muévelas antes de archivarlo.',
+  },
+  // QUI-1220: un pipeline archivado no puede ser el predeterminado.
+  CRM_PIPELINE_012: {
+    code: 'CRM_PIPELINE_012',
+    httpStatus: 409,
+    devMessage: 'Un pipeline archivado no puede ser el predeterminado. Desarchívalo primero.',
+  },
+  // QUI-1220: el nuevo orden debe nombrar exactamente los elementos actuales.
+  CRM_PIPELINE_013: {
+    code: 'CRM_PIPELINE_013',
+    httpStatus: 422,
+    devMessage: 'El orden enviado no coincide con los pipelines o etapas actuales.',
+  },
   // Plantillas de etapas (QUI-1043).
   CRM_STAGE_TEMPLATE_001: {
     code: 'CRM_STAGE_TEMPLATE_001',
@@ -10435,6 +10601,23 @@ export const ErrorCodes = {
     code: 'CRM_OPPORTUNITY_002',
     httpStatus: 422,
     devMessage: 'La cotización no existe o es de otro cliente.',
+  },
+  // QUI-1220: productos de interés de otra tienda o inexistentes.
+  CRM_OPPORTUNITY_003: {
+    code: 'CRM_OPPORTUNITY_003',
+    httpStatus: 422,
+    devMessage: 'Uno de los productos de interés no existe en la tienda.',
+  },
+  // QUI-1220: tipo de archivo no permitido en los adjuntos de la oportunidad.
+  CRM_OPPORTUNITY_004: {
+    code: 'CRM_OPPORTUNITY_004',
+    httpStatus: 422,
+    devMessage: 'Tipo de archivo no permitido. Sube imágenes, PDF, Word, Excel, PowerPoint o texto.',
+  },
+  CRM_OPPORTUNITY_005: {
+    code: 'CRM_OPPORTUNITY_005',
+    httpStatus: 404,
+    devMessage: 'El adjunto no existe.',
   },
 
   // Segmentos y campañas (PLAN-CRM §4.5, §4.7). El filtro es un catálogo

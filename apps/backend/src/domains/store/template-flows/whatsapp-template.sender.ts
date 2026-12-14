@@ -1,4 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
+import { consentGranted } from '../customers/consent/customer-consent';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
 import Redis from 'ioredis';
@@ -130,10 +131,19 @@ export class WhatsappTemplateSender implements TemplateSender {
           select: { whatsapp_consent: true },
         })
       : null;
-    if (consent?.whatsapp_consent === 'opted_out') return fail('opted_out');
+    // QUI-1217 (CA1): an opt-out (keyword, button, form «No») only stops
+    // MARKETING. Service templates (order, invoice, booking) keep arriving.
+    if (template.category === 'MARKETING' && consent?.whatsapp_consent === 'opted_out') {
+      return fail('opted_out');
+    }
     // A test goes to an unverified profile phone: a MARKETING template needs
     // the explicit opt-in there too, so a test is never a marketing send.
-    if (template.category === 'MARKETING' && consent?.whatsapp_consent !== 'opted_in') {
+    // QUI-1217 decision 7C: `unknown` follows UNKNOWN_CONSENT_COUNTS_AS for
+    // real sends; a test still needs the explicit `opted_in`.
+    const marketingAllowed = request.test
+      ? consent?.whatsapp_consent === 'opted_in'
+      : !!consent && consentGranted(consent.whatsapp_consent);
+    if (template.category === 'MARKETING' && !marketingAllowed) {
       return fail('no_marketing_consent');
     }
 

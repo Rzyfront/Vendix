@@ -155,6 +155,24 @@ export class RequestContextService {
   }
 
   /**
+   * C1 (Parte C, r1 H17) — dueño de la cuenta o rol de SISTEMA `owner` /
+   * `admin` (seed: permissions-roles.seed.ts `findOrCreateSystemRole`).
+   * Comparación exacta: un rol personalizado no puede llamarse igual que uno
+   * de sistema (organization/roles/roles.service.ts:206,
+   * store/roles/store-roles.service.ts:239), así que «Admin» o «ADMIN» no
+   * pasan. `ORG_ADMIN` es un `app_type`, no un rol. Es la regla para reabrir
+   * un mes contable cerrado.
+   */
+  static isOwnerOrAdmin(): boolean {
+    const context = this.getContext();
+    if (!context) return false;
+    if (context.is_owner) return true;
+    return (context.roles || []).some(
+      (role) => role === 'owner' || role === 'admin',
+    );
+  }
+
+  /**
    * Obtiene todos los roles del usuario
    */
   static getRoles(): string[] {

@@ -5,6 +5,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../errors';
 import {
+  resolveCiiu,
   tryResolveTenantFiscalIdentity,
   type MissingFiscalField,
 } from '@common/helpers/fiscal-identity.helper';
@@ -479,7 +480,7 @@ export class FiscalStatusService {
   }> {
     const organization = await client.organizations.findUnique({
       where: { id: organization_id },
-      select: { id: true, legal_name: true, tax_id: true },
+      select: { id: true, legal_name: true, tax_id: true, ciiu_code: true },
     });
     if (!organization) {
       // No organization row ⇒ the strict resolver would throw on `legal_name`,
@@ -513,8 +514,24 @@ export class FiscalStatusService {
 
     const fiscal_regime =
       typeof fiscalData?.tax_regime === 'string' ? fiscalData.tax_regime : null;
-    const ciiu =
-      typeof fiscalData?.ciiu === 'string' ? fiscalData.ciiu : null;
+    // C7d (r1 H6): el CIIU del dueño fiscal con la regla única (`resolveCiiu`):
+    // JSON `ciiu` > `ciiu_code` > columna > legado `ica.ciiu_code`.
+    const ciiuColumn =
+      fiscal_scope === 'ORGANIZATION'
+        ? organization.ciiu_code
+        : store_id
+          ? (
+              await client.stores.findUnique({
+                where: { id: store_id },
+                select: { ciiu_code: true },
+              })
+            )?.ciiu_code
+          : null;
+    const ciiu = resolveCiiu({
+      fiscal_data: fiscalData,
+      ciiu_code: ciiuColumn,
+      ica_ciiu_code: settings.ica?.ciiu_code,
+    });
     const tax_responsibilities =
       Array.isArray(fiscalData?.tax_responsibilities) &&
       fiscalData.tax_responsibilities.every(

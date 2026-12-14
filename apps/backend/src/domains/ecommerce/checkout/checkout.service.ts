@@ -1282,6 +1282,44 @@ export class CheckoutService {
     }
   }
 
+  /**
+   * QUI-1217: the permissions the buyer marked at checkout. A signed-in buyer
+   * or a guest whose customer was just created sets both ways; a guest that
+   * matched an existing account can only withdraw permissions (a typed phone
+   * or email must never opt someone else in). The checkout sends only the
+   * permissions the buyer changed: an absent field leaves the saved value
+   * untouched (a buyer who unsubscribed stays unsubscribed). Called after the
+   * order is created.
+   */
+  private async recordCheckoutConsent(
+    storeId: number | null | undefined,
+    customerId: number | null,
+    dto: { contact_consent?: boolean; smart_ads_consent?: boolean },
+    who: { authenticated: boolean; created: boolean },
+  ): Promise<void> {
+    if (!storeId || !customerId) return;
+    const trusted = who.authenticated || who.created;
+    const keep = (value: boolean | undefined) =>
+      value === undefined || (!trusted && value) ? undefined : value;
+    try {
+      await this.customersService.recordCustomerConsent(
+        storeId,
+        customerId,
+        {
+          contact_consent: keep(dto.contact_consent),
+          smart_ads_consent: keep(dto.smart_ads_consent),
+        },
+        'checkout',
+      );
+    } catch (error) {
+      // The order is already placed: a failed permission write must not turn
+      // a successful purchase into an error for the buyer.
+      this.logger.error(
+        `Checkout consent for customer ${customerId} in store ${storeId} not recorded: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
+  }
+
   private normalizeGuestCustomer(customer?: {
     first_name?: string | null;
     last_name?: string | null;
@@ -2876,6 +2914,7 @@ export class CheckoutService {
     ) {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_014);
     }
+    let guest_was_created = false;
     if (is_guest && guest_customer && store_id_ctx) {
       // With bookings the guest is matched by email only (D1): the phone
       // would attach the booking to (and rewrite) someone else's account.
@@ -2887,6 +2926,7 @@ export class CheckoutService {
           is_guest_booking ? { match_by_phone: false } : undefined,
         );
       resolved_customer_id = resolved?.customer_id ?? null;
+      guest_was_created = resolved?.was_created ?? false;
     }
     // Never create a booking without its customer.
     if (is_guest_booking && !resolved_customer_id) {
@@ -3236,6 +3276,13 @@ export class CheckoutService {
       coupon: discountResult.coupon,
     });
 
+    // QUI-1217: the buyer's permissions are recorded only once the order
+    // exists, so a refused checkout (coupon, stock, booking) records nothing.
+    await this.recordCheckoutConsent(store_id_ctx, resolved_customer_id, dto, {
+      authenticated: !is_guest,
+      created: guest_was_created,
+    });
+
     // Emit order.created event for notifications
     this.eventEmitter.emit('order.created', {
       store_id: order.store_id,
@@ -3555,6 +3602,7 @@ export class CheckoutService {
 
     const wa_store_id_ctx = RequestContextService.getStoreId();
     let resolved_customer_id: number | null = user_id ?? null;
+    let wa_guest_was_created = false;
     if (is_guest && guest_customer && wa_store_id_ctx) {
       const resolved =
         await this.customersService.resolveGuestCustomerForCheckout(
@@ -3562,6 +3610,7 @@ export class CheckoutService {
           guest_customer,
         );
       resolved_customer_id = resolved?.customer_id ?? null;
+      wa_guest_was_created = resolved?.was_created ?? false;
     }
 
     // Fetch customer profile and primary address for authenticated users
@@ -4229,6 +4278,12 @@ export class CheckoutService {
       customerId: resolved_customer_id,
       quote: discountResult.quote,
       coupon: discountResult.coupon,
+    });
+
+    // QUI-1217: recorded only once the order exists (as in the normal checkout).
+    await this.recordCheckoutConsent(wa_store_id_ctx, resolved_customer_id, dto, {
+      authenticated: !is_guest,
+      created: wa_guest_was_created,
     });
 
     // Emit order.created event for notifications

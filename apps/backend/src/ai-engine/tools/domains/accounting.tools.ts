@@ -2295,8 +2295,11 @@ export function createAccountingTools(
           };
         }
         try {
-          const closed: any =
-            await deps.fiscalPeriodsService.close(fiscal_period_id);
+          // C1 (r2 H13): audit the close under the Vex door, like the other Vex tools.
+          const closed: any = await deps.fiscalPeriodsService.close(
+            fiscal_period_id,
+            'vex',
+          );
           const entity = await describeFiscalEntity(context);
           return {
             accounting_entity: entity,

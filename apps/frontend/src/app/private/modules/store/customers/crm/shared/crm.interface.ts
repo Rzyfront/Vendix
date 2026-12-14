@@ -7,6 +7,20 @@ export interface CrmPerson {
 }
 
 export type CrmConsent = 'unknown' | 'opted_in' | 'opted_out';
+export type CrmConsentKind = 'whatsapp' | 'sms' | 'email' | 'ai_ads';
+
+/** One change of a customer permission (newest first from the API). */
+export interface CrmConsentEvent {
+  id: number;
+  consent: CrmConsentKind;
+  previous_value: CrmConsent | null;
+  new_value: CrmConsent;
+  source: string;
+  note: string | null;
+  created_at: string;
+  /** null = the customer did it (e.g. replied «BAJA»). */
+  actor: CrmPerson | null;
+}
 export type CrmCustomerSource =
   | 'pos'
   | 'ecommerce'
@@ -66,6 +80,8 @@ export interface CrmStage {
   on_enter_add_segment_id?: number | null;
   /** QUI-1135: on entering the stage, remove the customer from this segment (null = off). */
   on_enter_remove_segment_id?: number | null;
+  /** QUI-1220: days in the stage before a card shows as stalled (null = no alert). */
+  stale_after_days?: number | null;
 }
 
 /** QUI-1135: where a manual segment change is made from (shown in the customer history). */
@@ -103,7 +119,9 @@ export interface CustomerCrmProfile {
     whatsapp: CrmConsent;
     sms: CrmConsent;
     email: CrmConsent;
+    ai_ads: CrmConsent;
     updated_at: string | null;
+    source: string | null;
   };
   tags: CrmTag[];
   open_tasks: number;
@@ -135,7 +153,7 @@ export interface UpdateCustomerCrmProfile {
   owner_user_id?: number | null;
   source?: CrmCustomerSource | null;
   stage_id?: number | null;
-  consents?: Partial<Record<'whatsapp' | 'sms' | 'email', CrmConsent>>;
+  consents?: Partial<Record<CrmConsentKind, CrmConsent>>;
 }
 
 /** Kind of an item of the customer timeline. */
@@ -319,6 +337,66 @@ export interface CompleteCrmTaskBody extends Partial<CompleteCrmTaskMove> {
 
 export type CrmOpportunityStatus = 'open' | 'won' | 'lost';
 
+/** QUI-1220: natural or legal person. */
+export type CrmPersonType = 'natural' | 'juridica';
+
+/** QUI-1220: where an opportunity came from. */
+export type CrmOpportunitySource =
+  | 'whatsapp'
+  | 'meta_ad'
+  | 'ecommerce'
+  | 'landing'
+  | 'referral'
+  | 'manual'
+  | 'pos'
+  | 'import';
+
+export const CRM_OPPORTUNITY_SOURCE_LABELS: Record<CrmOpportunitySource, string> = {
+  whatsapp: 'WhatsApp',
+  meta_ad: 'Anuncio de Meta',
+  ecommerce: 'Tienda en línea',
+  landing: 'Página de captación',
+  referral: 'Referido',
+  manual: 'Manual',
+  pos: 'Punto de venta',
+  import: 'Importado',
+};
+
+export const CRM_PERSON_TYPE_LABELS: Record<CrmPersonType, string> = {
+  natural: 'Persona natural',
+  juridica: 'Persona jurídica',
+};
+
+/** Lost reasons offered when a pipeline has none configured. */
+export const CRM_DEFAULT_LOST_REASONS = [
+  'Precio',
+  'Eligió a la competencia',
+  'Sin presupuesto',
+  'No respondió',
+];
+
+export interface CrmOpportunityProduct {
+  id: number;
+  name: string;
+  sku: string | null;
+}
+
+export interface CrmCardTask {
+  id: number;
+  title: string;
+  due_at: string | null;
+}
+
+export interface CrmOpportunityAttachment {
+  id: number;
+  file_name: string;
+  mime_type: string;
+  size_bytes: number;
+  created_at: string;
+  url: string | null;
+  uploaded_by: CrmPerson | null;
+}
+
 export interface CrmOpportunity {
   id: number;
   title: string;
@@ -340,17 +418,46 @@ export interface CrmOpportunity {
   sort_order: number;
   created_at: string;
   updated_at: string;
+  // ── QUI-1220 ──
+  /** Own probability; null = follows the stage (`probability` is the effective one). */
+  own_probability?: number | null;
+  /** amount × effective probability / 100. */
+  weighted_amount?: number;
+  person_type?: CrmPersonType | null;
+  source?: CrmOpportunitySource | null;
+  stage_entered_at?: string;
+  days_in_stage?: number;
+  is_stale?: boolean;
+  assignees?: CrmPerson[];
+  products?: CrmOpportunityProduct[];
+  attachments_count?: number;
+  pending_tasks?: number;
+  next_task?: CrmCardTask | null;
+  last_activity_at?: string;
 }
 
 export interface CrmBoardStage extends CrmStage {
   count: number;
   total_amount: string;
+  /** QUI-1220: Σ amount × probability of the column. */
+  weighted_amount?: string;
+  stale_count?: number;
   opportunities: CrmOpportunity[];
 }
 
+export interface CrmBoardPipelineRef {
+  id: number;
+  name: string;
+  is_default: boolean;
+}
+
 export interface CrmBoard {
-  pipeline: { id: number; name: string; is_default: boolean };
-  pipelines: { id: number; name: string; is_default: boolean }[];
+  pipeline: CrmBoardPipelineRef & { is_archived?: boolean; lost_reasons?: string[] };
+  pipelines: CrmBoardPipelineRef[];
+  /** QUI-1220: the viewer's pinned pipeline (null = none). */
+  pinned_pipeline_id?: number | null;
+  /** QUI-1220: open cards of the whole pipeline. */
+  totals?: { open_count: number; open_amount: string; weighted_amount: string };
   stages: CrmBoardStage[];
   truncated: boolean;
 }
@@ -360,6 +467,24 @@ export interface CrmPipeline {
   name: string;
   is_default: boolean;
   stages: CrmStage[];
+  sort_order?: number;
+  is_archived?: boolean;
+  lost_reasons?: string[] | unknown;
+}
+
+/** QUI-1220: a pipeline as the manager sees it. */
+export interface CrmManagedPipeline extends CrmPipeline {
+  sort_order: number;
+  is_archived: boolean;
+  lost_reasons: string[];
+  open_count: number;
+}
+
+export interface UpdateCrmPipeline {
+  name?: string;
+  lost_reasons?: string[];
+  is_archived?: boolean;
+  is_default?: true;
 }
 
 export type CrmStageKind = CrmStage['kind'];
@@ -390,6 +515,12 @@ export interface CrmBoardQuery {
   status?: CrmOpportunityStatus;
   customer_id?: number;
   q?: string;
+  /** QUI-1220 filters. */
+  tag_id?: number;
+  source?: CrmOpportunitySource;
+  close_from?: string;
+  close_to?: string;
+  stale?: 'true';
 }
 
 export interface SaveCrmOpportunity {
@@ -402,6 +533,11 @@ export interface SaveCrmOpportunity {
   quotation_id?: number | null;
   expected_close_date?: string | null;
   lost_reason?: string;
+  person_type?: CrmPersonType | null;
+  probability?: number | null;
+  source?: CrmOpportunitySource | null;
+  assignee_ids?: number[];
+  product_ids?: number[];
 }
 
 export function personName(person: CrmPerson | null | undefined): string {

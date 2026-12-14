@@ -44,6 +44,12 @@ import {
   formatCents,
 } from '../../tables/utils/split-allocation.util';
 import { entryLineStoreId } from '../shared/entry-line-store';
+import {
+  FiscalMonthPeriod,
+  ensureFiscalMonthPeriodInTx,
+  findLockedYear,
+  yearsOfRange,
+} from '../fiscal-periods/fiscal-period-lifecycle.service';
 import { revenueAccountCandidates } from './revenue-account-candidates';
 import {
   ANY_POSTABLE_ACCOUNT_RULE,
@@ -2367,81 +2373,78 @@ export class AutoEntryService {
 
   /**
    * Garantiza (crea si falta) el período fiscal MENSUAL abierto que contiene
-   * `date`, para la organización/entidad contable dada. Idempotente y
-   * tolerante a carreras: si otro asiento concurrente ya lo creó, re-busca y
-   * reutiliza el existente en vez de duplicar.
+   * `date` para la entidad contable dada.
    *
-   * Los bordes se calculan en UTC para coincidir con la convención de
-   * almacenamiento de `fiscal_periods` (Timestamp sin zona) usada por el
-   * resto del módulo. El nombre sigue el formato `YYYY-MM`.
+   * C1 (Parte C, r1 H2): delega en el ÚNICO creador de meses
+   * (`ensureFiscalMonthPeriodInTx`, el mismo de
+   * `FiscalPeriodLifecycleService.ensureMonthPeriod`), que toma el bloqueo
+   * del año, reutiliza por cobertura, es tolerante a carreras y rechaza crear
+   * un mes dentro de un año con cierre anual. Se llama a la función (no al
+   * servicio) para no añadir un proveedor al constructor ni tocar módulos.
+   *
+   * Un año cerrado se traduce a `FISCAL_PERIOD_CLOSED` (decisión
+   * conservadora): es el código que `AccountingEntryFailureService` ya trata
+   * como NO reintentable, igual que un mes cerrado; el asiento queda
+   * registrado como fallo y no se reintenta en bucle sobre un año
+   * irreversible (C. Comercio art. 57).
+   *
+   * `fiscal_periods` no tiene `store_id`: se escribe sin scope de tienda
+   * (org/entidad van explícitos), en su propia transacción corta.
    */
   private async ensureMonthlyFiscalPeriod(
     organization_id: number,
     accounting_entity_id: number,
     date: Date,
-  ) {
+  ): Promise<FiscalMonthPeriod> {
     const year = date.getUTCFullYear();
-    const monthIndex = date.getUTCMonth(); // 0-based
-    const start_date = new Date(Date.UTC(year, monthIndex, 1, 0, 0, 0, 0));
-    const end_date = new Date(
-      Date.UTC(year, monthIndex + 1, 0, 23, 59, 59, 999),
-    );
-    const name = `${year}-${String(monthIndex + 1).padStart(2, '0')}`;
-
-    // `fiscal_periods` no tiene `store_id`: se escribe sin scope de tienda
-    // (org/entidad van explícitos), igual que la resolución de accounting_entities.
-    const db = this.prisma.withoutScope();
+    const month = date.getUTCMonth() + 1;
+    const name = `${year}-${String(month).padStart(2, '0')}`;
+    let period: FiscalMonthPeriod;
     try {
-      const created = await db.fiscal_periods.create({
-        data: {
-          organization_id,
-          accounting_entity_id,
-          name,
-          start_date,
-          end_date,
-          status: 'open',
-        },
-      });
-      this.logger.log(
-        `Auto-created open fiscal period '${name}' (id ${created.id}) for ` +
-          `organization #${organization_id} entity #${accounting_entity_id}`,
-      );
-      return created;
+      period = await this.prisma
+        .withoutScope()
+        .$transaction((tx) =>
+          ensureFiscalMonthPeriodInTx(tx as Prisma.TransactionClient, {
+            organization_id,
+            accounting_entity_id,
+            year,
+            month,
+          }),
+        );
     } catch (error) {
-      // Carrera / solapamiento: otro flujo concurrente ya abrió el período.
-      // Re-buscar cualquier período abierto que cubra la fecha y reutilizarlo.
-      const existing = await db.fiscal_periods.findFirst({
-        where: {
-          organization_id,
-          OR: [{ accounting_entity_id }, { accounting_entity_id: null }],
-          status: 'open',
-          start_date: { lte: date },
-          end_date: { gte: date },
-        },
-        orderBy: { accounting_entity_id: 'desc' },
-      });
-      if (existing) return existing;
-
-      // No hay período abierto que cubra la fecha, pero el create falló. Caso
-      // típico: ya existe un período '${name}' para la entidad en estado
-      // CERRADO (unique parcial entity+name). Postear en un período cerrado es
-      // incorrecto, así que fallamos con un mensaje explícito en vez del error
-      // opaco de constraint — el asiento NO debe perderse en silencio.
-      const sameName = await db.fiscal_periods.findFirst({
-        where: { accounting_entity_id, name },
-        select: { id: true, status: true },
-      });
-      const detail = sameName
-        ? `already exists (id ${sameName.id}, status ${sameName.status}) but does not cover the entry date`
-        : (error as Error).message;
+      if (
+        error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.FISCAL_PERIOD_YEAR_LOCKED.code
+      ) {
+        this.logger.error(
+          `Cannot post auto-entry: year ${year} of entity #${accounting_entity_id} ` +
+            `is closed; fiscal period '${name}' will not be created`,
+        );
+        throw new VendixHttpException(
+          ErrorCodes.FISCAL_PERIOD_CLOSED,
+          `Year ${year} is closed (FISCAL_PERIOD_YEAR_LOCKED); fiscal period '${name}' ` +
+            `cannot be opened for organization #${organization_id} entity #${accounting_entity_id}.`,
+        );
+      }
+      // Mismo contrato que antes: un Error plano (reintentable) cuyo mensaje
+      // nombra el período, para que el fallo quede registrado y legible.
+      const detail = (error as Error).message;
       this.logger.error(
         `Failed to auto-create fiscal period '${name}' for organization ` +
           `#${organization_id}: ${detail}`,
       );
-      throw new Error(
-        `Cannot post auto-entry: fiscal period '${name}' ${detail}`,
+      throw new Error(`Cannot post auto-entry: fiscal period '${name}' ${detail}`);
+    }
+    if (period.status !== 'open') {
+      // Ya existe un período que cubre el mes y no está abierto: postear en
+      // él rompería el cierre.
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_CLOSED,
+        `Fiscal period (id ${period.id}) covering ${name} is ${period.status}; ` +
+          `auto-entry cannot be posted.`,
       );
     }
+    return period;
   }
 
   /**
@@ -2646,8 +2649,31 @@ export class AutoEntryService {
       );
     }
 
+    // C1 (r4 H3): a closed annual close is irreversible (art. 57 C. Comercio)
+    // whatever period row would receive the entry. The lookup above also
+    // matches legacy periods with `accounting_entity_id = NULL`, which the
+    // lifecycle can never close, so the year of the date is checked against
+    // the entity itself (same helper as `isRangeLocked`).
+    const locked_year = await findLockedYear(
+      transaction ?? this.prisma.withoutScope(),
+      accounting_entity.id,
+      yearsOfRange(entry_date, entry_date),
+    );
+    if (locked_year !== null) {
+      this.logger.error(
+        `Cannot post auto-entry for ${source_type}#${source_id}: ` +
+          `year ${locked_year} of entity #${accounting_entity.id} is closed`,
+      );
+      throw new VendixHttpException(
+        ErrorCodes.FISCAL_PERIOD_CLOSED,
+        `Year ${locked_year} is closed (FISCAL_PERIOD_YEAR_LOCKED); auto-entry ` +
+          `${source_type}#${source_id} rejected for entity #${accounting_entity.id}. ` +
+          `Open a corrective period or reverse the original business transaction.`,
+      );
+    }
+
     // Find the open fiscal period for the entry date
-    let fiscal_period = await db.fiscal_periods.findFirst({
+    let fiscal_period: { id: number } | null = await db.fiscal_periods.findFirst({
       where: {
         organization_id,
         OR: [

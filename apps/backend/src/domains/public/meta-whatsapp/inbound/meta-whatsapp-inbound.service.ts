@@ -11,6 +11,7 @@ import {
   toE164,
 } from '../../../../messaging/utils/mask-address.util';
 import { isOptOutKeyword } from '../../../../messaging/utils/opt-out-keywords.util';
+import { recordConsentChanges } from '../../../store/customers/consent/customer-consent';
 import { S3Service } from '../../../../common/services/s3.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 import { CrmInboxEventsService } from '../../../../messaging/events/crm-inbox-events.service';
@@ -32,6 +33,8 @@ import {
 } from '../../../store/notifications/flows/notification-flow-attention.events';
 
 const PROVIDER = 'meta_cloud';
+/** QUI-1217 (9C): any customer message within 72 h counts as a reply. */
+const CAMPAIGN_REPLY_WINDOW_MS = 72 * 60 * 60 * 1000;
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'] as const;
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MEDIA_TIMEOUT_MS = 20_000;
@@ -388,12 +391,16 @@ export class MetaWhatsappInboundService {
       });
     }
 
-    if (isOptOutKeyword(this.extractBody(message))) {
+    await this.markCampaignReply(conversation.id, message, sentAt);
+
+    const optOut = this.optOutSource(message);
+    if (optOut) {
       await this.optOutOfWhatsappMarketing(
         channel.store_id,
         contact,
         conversation.customer_id ?? null,
         sentAt,
+        optOut,
       );
     }
 
@@ -808,24 +815,82 @@ export class MetaWhatsappInboundService {
     contact: string,
     customerId: number | null,
     at: Date,
+    source: 'whatsapp_keyword' | 'whatsapp_button',
   ): Promise<void> {
     const ids = customerId
       ? [customerId]
       : await this.customersByPhone(storeId, contact, 20);
     if (!ids.length) return;
-    const updated = await this.prisma.store_users.updateMany({
-      where: {
+    // QUI-1217 (8B): each opt-out is written to the consent history.
+    let count = 0;
+    for (const id of ids) {
+      const changed = await recordConsentChanges(this.prisma, {
         store_id: storeId,
-        user_id: { in: ids },
-        whatsapp_consent: { not: 'opted_out' },
-      },
-      data: { whatsapp_consent: 'opted_out', consent_updated_at: at },
-    });
-    if (updated.count > 0) {
+        customer_id: id,
+        changes: { whatsapp: 'opted_out' },
+        source,
+        actor_user_id: null,
+        at,
+      });
+      if (changed.length) count += 1;
+    }
+    if (count > 0) {
       this.logger.log(
-        `WhatsApp marketing opt-out from ${maskAddress(contact)} in store ${storeId} (${updated.count} customer(s))`,
+        `WhatsApp marketing opt-out (${source}) from ${maskAddress(contact)} in store ${storeId} (${count} customer(s))`,
       );
     }
+  }
+
+  /**
+   * QUI-1217: the message unsubscribes from marketing when its whole text is
+   * an opt-out keyword («BAJA», «STOP», «No más»…) or it is the template's
+   * opt-out button (its text or payload).
+   */
+  private optOutSource(message: any): 'whatsapp_keyword' | 'whatsapp_button' | null {
+    const isButton =
+      message?.type === 'button' ||
+      (message?.type === 'interactive' && !!message.interactive?.button_reply);
+    const payload: unknown =
+      message?.button?.payload ?? message?.interactive?.button_reply?.id ?? null;
+    const body = this.extractBody(message);
+    if (isButton) {
+      return isOptOutKeyword(body) ||
+        (typeof payload === 'string' && isOptOutKeyword(payload))
+        ? 'whatsapp_button'
+        : null;
+    }
+    return isOptOutKeyword(body) ? 'whatsapp_keyword' : null;
+  }
+
+  /**
+   * QUI-1217 (decision 9C): a customer «responded» to a campaign message when
+   * any message of theirs arrives within 72 h of it, or they tap a button of
+   * that template (the reply quotes it in `context.id`, at any time). Only
+   * the first reply is kept.
+   */
+  private async markCampaignReply(
+    conversationId: number,
+    message: any,
+    at: Date,
+  ): Promise<void> {
+    const quoted =
+      typeof message?.context?.id === 'string' ? message.context.id : null;
+    const since = new Date(at.getTime() - CAMPAIGN_REPLY_WINDOW_MS);
+    await this.prisma.crm_messages.updateMany({
+      where: {
+        conversation_id: conversationId,
+        direction: 'outbound',
+        campaign_id: { not: null },
+        replied_at: null,
+        OR: [
+          { sent_at: { gte: since, lte: at } },
+          ...(quoted
+            ? [{ provider: PROVIDER, provider_message_id: quoted }]
+            : []),
+        ],
+      },
+      data: { replied_at: at },
+    });
   }
 
   /**

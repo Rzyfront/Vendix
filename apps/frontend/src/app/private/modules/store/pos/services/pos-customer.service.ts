@@ -495,6 +495,8 @@ export class PosCustomerService {
       // send the regime empty and the withholding flag as false.
       tax_regime: apiCustomer.tax_regime ?? null,
       is_withholding_agent: apiCustomer.is_withholding_agent,
+      contact_consent: apiCustomer.contact_consent,
+      smart_ads_consent: apiCustomer.smart_ads_consent,
       addresses: (apiCustomer.addresses || []).map((addr: any) => ({
         id: addr.id,
         address_line1: addr.address_line1,

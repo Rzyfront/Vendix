@@ -1,11 +1,22 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
-import { ActivatedRoute } from '@angular/router';
-import { switchMap } from 'rxjs/operators';
+import {
+  Component,
+  DestroyRef,
+  TemplateRef,
+  computed,
+  inject,
+  signal,
+  viewChild,
+} from '@angular/core';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { Subject, combineLatest } from 'rxjs';
+import { startWith, switchMap } from 'rxjs/operators';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
   AlertBannerComponent,
+  BadgeComponent,
   CardComponent,
+  IconComponent,
   FilterConfig,
   FilterValues,
   InputsearchComponent,
@@ -13,8 +24,20 @@ import {
   OptionsDropdownComponent,
   ResponsiveDataViewComponent,
   StatsComponent,
+  TableAction,
   TableColumn,
 } from '../../../../../../shared/components/index';
+import { MenuFilterService } from '../../../../../../core/services/menu-filter.service';
+import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+// C1 (Parte C): one «Reabrir mes» modal and one owner/admin rule for both panels.
+import {
+  ReopenPeriodModalComponent,
+  YEAR_LOCKED_TEXT,
+  yearLockedNotice,
+  canReopenFiscalPeriods,
+  lockedYearsOf,
+} from '../../../../../../shared/components/reopen-period-modal/reopen-period-modal.component';
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { ApiErrorService } from '../../../../../../core/services/api-error.service';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
 import {
@@ -27,7 +50,11 @@ import {
   standalone: true,
   imports: [
     AlertBannerComponent,
+    BadgeComponent,
     CardComponent,
+    IconComponent,
+    ReopenPeriodModalComponent,
+    RouterLink,
     InputsearchComponent,
     OptionsDropdownComponent,
     ResponsiveDataViewComponent,
@@ -37,9 +64,9 @@ import {
     <div class="w-full overflow-x-hidden">
       <div class="stats-container sticky top-0 z-20 bg-background md:static md:bg-transparent">
         <app-stats
-          title="Periodos"
+          title="Meses contables"
           [value]="rows().length"
-          smallText="Calendarios fiscales"
+          smallText="Meses registrados"
           iconName="calendar"
           iconBgColor="bg-blue-100"
           iconColor="text-blue-500"
@@ -64,7 +91,7 @@ import {
           [loading]="loading()"
         />
         <app-stats
-          title="Asientos"
+          title="Movimientos contables"
           [value]="entryCount()"
           smallText="Registros asociados"
           iconName="file-text"
@@ -87,16 +114,25 @@ import {
           <div class="flex flex-col gap-2 md:flex-row md:items-center md:justify-between md:gap-4">
             <div>
               <h2 class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary">
-                Periodos fiscales ({{ filteredRows().length }})
+                Meses contables ({{ filteredRows().length }})
               </h2>
               <p class="hidden text-sm text-text-secondary md:block">
-                Periodos contables del alcance fiscal seleccionado.
+                Meses contables del alcance fiscal seleccionado.
               </p>
+              @if (canOpenCloseChecklist()) {
+                <a
+                  routerLink="/admin/fiscal/close"
+                  class="text-sm text-primary underline"
+                  data-testid="close-checklist-link"
+                >
+                  Ver qué falta para cerrar en Operación fiscal
+                </a>
+              }
             </div>
 
             <div class="flex w-full items-center gap-2 md:w-auto">
               <app-inputsearch
-                class="flex-1 rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:w-72 md:shadow-none"
+                class="flex-1 rounded-md shadow-2xs md:w-72 md:shadow-none"
                 size="sm"
                 placeholder="Buscar periodo o año..."
                 [debounceTime]="300"
@@ -104,7 +140,7 @@ import {
               />
 
               <app-options-dropdown
-                class="rounded-[10px] shadow-[0_2px_8px_rgba(0,0,0,0.07)] md:shadow-none"
+                class="rounded-md shadow-2xs md:shadow-none"
                 [filters]="filterConfigs"
                 [filterValues]="filterValues()"
                 [isLoading]="loading()"
@@ -118,10 +154,21 @@ import {
         </div>
 
         <div class="px-2 pb-2 pt-3 md:p-4">
+          @if (lockedYears().length) {
+            <app-alert-banner
+              class="mb-3 block"
+              variant="info"
+              icon="lock"
+              data-testid="year-locked-notice"
+            >
+              {{ yearLockedNotice(lockedYears()) }}
+            </app-alert-banner>
+          }
           <app-responsive-data-view
             [data]="filteredRows()"
-            [columns]="tableColumns"
+            [columns]="tableColumns()"
             [cardConfig]="cardConfig"
+            [actions]="tableActions"
             [loading]="loading()"
             [sortable]="true"
             emptyTitle="Sin periodos"
@@ -134,20 +181,61 @@ import {
           />
         </div>
       </app-card>
+
+      <!-- C1 (H13): closed-year badge in the «Estado del año» column -->
+      <ng-template #yearLockedTpl let-item>
+        @if (item?.year_locked) {
+          <span [attr.title]="yearLockedText" data-testid="year-locked-badge">
+            <app-badge variant="neutral" size="sm">
+              <app-icon name="lock" [size]="12" class="mr-1" />
+              Año cerrado
+            </app-badge>
+          </span>
+        }
+      </ng-template>
+
+      <vendix-reopen-period-modal
+        [(isOpen)]="reopenOpen"
+        [period]="reopeningPeriod()"
+        [loading]="reopenLoading()"
+        [errorMessage]="reopenError()"
+        (confirmed)="confirmReopen($event)"
+      />
     </div>
   `,
 })
 export class OrgFiscalPeriodsComponent {
   private readonly service = inject(OrgAccountingService);
   private readonly errors = inject(ApiErrorService);
+  private readonly toast = inject(ToastService);
   private readonly route = inject(ActivatedRoute);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly auth = inject(AuthFacade);
+  private readonly reload$ = new Subject<void>();
+  private readonly storeId = signal<string | null>(null);
 
   readonly loading = signal(true);
   readonly rows = signal<FiscalPeriodRow[]>([]);
   readonly errorMessage = signal<string | null>(null);
   readonly searchTerm = signal('');
   readonly filterValues = signal<FilterValues>({});
+
+  // C1 (Parte C) — «Reabrir» (owner/admin, motivo >= 20) and the closed year.
+  readonly yearLockedText = YEAR_LOCKED_TEXT;
+  readonly yearLockedNotice = yearLockedNotice;
+  private readonly menuFilter = inject(MenuFilterService);
+  /** H17: same panel/permission layers the URL guard applies. */
+  readonly canOpenCloseChecklist = (): boolean =>
+    this.menuFilter.canOpenFiscalRoute('/admin/fiscal/close', 'organization');
+  readonly reopenOpen = signal(false);
+  readonly reopeningPeriod = signal<FiscalPeriodRow | null>(null);
+  readonly reopenLoading = signal(false);
+  readonly reopenError = signal<string | null>(null);
+  readonly canReopen = computed(() =>
+    canReopenFiscalPeriods(this.auth.isOwner(), this.auth.userRoles()),
+  );
+  readonly lockedYears = computed(() => lockedYearsOf(this.rows()));
+  private readonly yearLockedTpl = viewChild<TemplateRef<unknown>>('yearLockedTpl');
 
   readonly openCount = computed(() => this.rows().filter((row) => row.status !== 'closed').length);
   readonly closedCount = computed(() => this.rows().filter((row) => row.status === 'closed').length);
@@ -184,7 +272,7 @@ export class OrgFiscalPeriodsComponent {
     },
   ];
 
-  readonly tableColumns: TableColumn[] = [
+  readonly tableColumns = computed<TableColumn[]>(() => [
     { key: 'name', label: 'Nombre', sortable: true, priority: 1, defaultValue: '—' },
     {
       key: 'period_year',
@@ -209,7 +297,7 @@ export class OrgFiscalPeriodsComponent {
     },
     {
       key: '_count.accounting_entries',
-      label: 'Asientos',
+      label: 'Movimientos contables',
       align: 'right',
       priority: 3,
       transform: (value) => String(value || 0),
@@ -225,6 +313,25 @@ export class OrgFiscalPeriodsComponent {
       },
       transform: (value) => this.statusLabel(String(value || '')),
     },
+    {
+      key: 'year_locked',
+      label: 'Estado del año',
+      align: 'center',
+      priority: 2,
+      template: this.yearLockedTpl(),
+      transform: (value) => (value ? 'Año cerrado' : ''),
+    },
+  ]);
+
+  readonly tableActions: TableAction[] = [
+    {
+      label: 'Reabrir',
+      icon: 'rotate-ccw',
+      variant: 'secondary',
+      action: (row: FiscalPeriodRow) => this.onReopen(row),
+      show: (row: FiscalPeriodRow) =>
+        row.status === 'closed' && row.year_locked !== true && this.canReopen(),
+    },
   ];
 
   readonly cardConfig: ItemListCardConfig = {
@@ -239,19 +346,26 @@ export class OrgFiscalPeriodsComponent {
     },
     badgeTransform: (value) => this.statusLabel(String(value || '')),
     detailKeys: [
+      {
+        key: 'year_locked',
+        label: 'Estado del año',
+        icon: 'lock',
+        transform: (value) => (value ? 'Año cerrado' : 'Abierto'),
+      },
       { key: 'start_date', label: 'Inicio', icon: 'calendar', transform: (value) => this.formatDate(value) },
       { key: 'end_date', label: 'Fin', icon: 'calendar', transform: (value) => this.formatDate(value) },
-      { key: '_count.accounting_entries', label: 'Asientos', icon: 'file-text', transform: (value) => String(value || 0) },
+      { key: '_count.accounting_entries', label: 'Movimientos contables', icon: 'file-text', transform: (value) => String(value || 0) },
     ],
   };
 
   constructor() {
-    this.route.queryParamMap
+    combineLatest([this.route.queryParamMap, this.reload$.pipe(startWith(undefined))])
       .pipe(
-        switchMap((params) => {
+        switchMap(([params]) => {
           this.loading.set(true);
           this.errorMessage.set(null);
           const storeId = params.get('store_id');
+          this.storeId.set(storeId);
           return this.service.getFiscalPeriods(
             storeId ? { store_id: storeId } : undefined,
           );
@@ -269,6 +383,36 @@ export class OrgFiscalPeriodsComponent {
           );
           this.rows.set([]);
           this.loading.set(false);
+        },
+      });
+  }
+
+  onReopen(row: FiscalPeriodRow): void {
+    if (row.year_locked === true || !this.canReopen()) return;
+    this.reopeningPeriod.set(row);
+    this.reopenError.set(null);
+    this.reopenOpen.set(true);
+  }
+
+  confirmReopen(reason: string): void {
+    const row = this.reopeningPeriod();
+    if (!row) return;
+    const storeId = this.storeId();
+    this.reopenLoading.set(true);
+    this.reopenError.set(null);
+    this.service
+      .reopenFiscalPeriod(row.id, reason, storeId ? { store_id: storeId } : undefined)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.reopenLoading.set(false);
+          this.reopenOpen.set(false);
+          this.toast.success('Mes reabierto');
+          this.reload$.next();
+        },
+        error: (err) => {
+          this.reopenError.set(this.errors.humanize(err, 'No se pudo reabrir el mes.'));
+          this.reopenLoading.set(false);
         },
       });
   }

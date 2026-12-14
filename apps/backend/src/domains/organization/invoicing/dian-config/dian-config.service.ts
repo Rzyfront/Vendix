@@ -5,6 +5,11 @@ import { OrganizationPrismaService } from '../../../../prisma/services/organizat
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { EncryptionService } from '../../../../common/services/encryption.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import {
+  readOwnerIdentityNit,
+  resolveDianConfigNitFromIdentity,
+  assertDianConfigNitNotRewritten,
+} from '@common/helpers/fiscal-identity.helper';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
   assertProductionDianUuids,
@@ -172,6 +177,14 @@ export class OrgDianConfigService {
         store_id: resolved_store_id,
       });
 
+    // C7a (Parte C): NIT/DV/tipo salen de la identidad fiscal del dueño; un NIT
+    // distinto en el payload se rechaza con DIAN_CONFIG_NIT_MISMATCH_001.
+    const identity = await resolveDianConfigNitFromIdentity(
+      this.prisma.withoutScope(),
+      { organization_id, store_id: resolved_store_id },
+      dto.nit,
+    );
+
     const configuration_type = dto.configuration_type || 'invoicing';
     const operation_mode = dto.operation_mode || 'own_software';
 
@@ -184,7 +197,7 @@ export class OrgDianConfigService {
       .withoutScope()
       .dian_configurations.findFirst({
         where: {
-          nit: dto.nit,
+          nit: identity.nit,
           configuration_type,
           ...(resolved_store_id === null
             ? { organization_id, store_id: null }
@@ -195,12 +208,12 @@ export class OrgDianConfigService {
     if (duplicate) {
       throw new VendixHttpException(
         ErrorCodes.DIAN_CONFIG_002,
-        `Ya existe una configuración DIAN con el NIT ${dto.nit} para ${
+        `Ya existe una configuración DIAN con el NIT ${identity.nit} para ${
           configuration_type === 'invoicing'
             ? 'facturación electrónica'
             : configuration_type
         } en este alcance ("${duplicate.name}"). Edítala en vez de crear otra.`,
-        { configuration_id: duplicate.id, nit: dto.nit, configuration_type },
+        { configuration_id: duplicate.id, nit: identity.nit, configuration_type },
       );
     }
 
@@ -229,8 +242,8 @@ export class OrgDianConfigService {
       prisma: this.prisma.withoutScope(),
       logger: this.logger,
       accounting_entity_id: accounting_entity.id,
-      nit: dto.nit,
-      nit_dv: dto.nit_dv,
+      nit: identity.nit,
+      nit_dv: identity.nit_dv,
     });
 
     const config = await this.prisma
@@ -241,9 +254,9 @@ export class OrgDianConfigService {
           store_id: resolved_store_id,
           accounting_entity_id: accounting_entity.id,
           name: dto.name,
-          nit: dto.nit,
-          nit_type: dto.nit_type || 'NIT',
-          nit_dv: dto.nit_dv,
+          nit: identity.nit,
+          nit_type: identity.nit_type,
+          nit_dv: identity.nit_dv,
           is_default: should_be_default,
           configuration_type,
           operation_mode,
@@ -352,6 +365,19 @@ export class OrgDianConfigService {
     };
   }
 
+  /**
+   * H20 (Parte C): NIT/DV/tipo de la identidad para re-alinear una fila al
+   * editarla sin NIT en el payload. `null` cuando la identidad no tiene NIT:
+   * en ese caso la fila conserva el suyo y la guarda de emisión decide.
+   */
+  private async readIdentityNitForResync(owner: {
+    organization_id: number;
+    store_id: number | null;
+  }) {
+    const identity = await readOwnerIdentityNit(this.prisma.withoutScope(), owner);
+    return identity.nit ? identity : null;
+  }
+
   async update(id: number, dto: UpdateDianConfigDto) {
     const organization_id = this.requireOrganizationId();
     const config = await this.prisma
@@ -363,6 +389,34 @@ export class OrgDianConfigService {
     if (!config) {
       throw new VendixHttpException(ErrorCodes.DIAN_CONFIG_001);
     }
+    // C7a (Parte C): mismo contrato que el servicio de tienda — NIT/DV/tipo
+    // salen de la identidad fiscal del dueño de la fila.
+    // H20: sin NIT en el payload se vuelve a derivar igual de la identidad,
+    // para que una fila que ya divergía quede alineada. Si la identidad no
+    // tiene NIT, la fila conserva el suyo (comportamiento previo).
+    const owner = {
+      organization_id: config.organization_id,
+      store_id: config.store_id,
+    };
+    const touchesNit =
+      dto.nit !== undefined ||
+      dto.nit_type !== undefined ||
+      dto.nit_dv !== undefined;
+    const identity = touchesNit
+      ? await resolveDianConfigNitFromIdentity(
+          this.prisma.withoutScope(),
+          owner,
+          dto.nit,
+        )
+      : // H15: a production-enabled config keeps its stored NIT/DV/type on
+        // edits that do not touch them (C7e: an identity NIT change is not
+        // propagated on its own to `dian_configurations`).
+        config.environment === 'production' &&
+          config.enablement_status === 'enabled'
+        ? null
+        : await this.readIdentityNitForResync(owner);
+    // r4 H5: same rule as the store-level service.
+    if (touchesNit) assertDianConfigNitNotRewritten(config, identity);
     // P1-1: same rule as the store-level service.
     assertProductionDianUuids(
       dto.environment ?? config.environment,
@@ -371,9 +425,11 @@ export class OrgDianConfigService {
 
     const update_data: any = {};
     if (dto.name !== undefined) update_data.name = dto.name;
-    if (dto.nit !== undefined) update_data.nit = dto.nit;
-    if (dto.nit_type !== undefined) update_data.nit_type = dto.nit_type;
-    if (dto.nit_dv !== undefined) update_data.nit_dv = dto.nit_dv;
+    if (identity) {
+      update_data.nit = identity.nit;
+      update_data.nit_type = identity.nit_type;
+      update_data.nit_dv = identity.nit_dv;
+    }
     if (dto.is_default !== undefined) update_data.is_default = dto.is_default;
     if (dto.configuration_type !== undefined) {
       update_data.configuration_type = dto.configuration_type;
@@ -403,10 +459,11 @@ export class OrgDianConfigService {
         dto.certificate_kms_key_id === '' ? null : dto.certificate_kms_key_id;
     }
 
+    // H15: also recompute the accounting entity when the re-alignment itself
+    // changed the NIT (it can move the row to another fiscal owner).
     if (
-      dto.nit !== undefined ||
-      dto.nit_type !== undefined ||
-      dto.nit_dv !== undefined
+      touchesNit ||
+      (identity && this.onlyDigits(identity.nit) !== this.onlyDigits(config.nit))
     ) {
       const entity = await this.fiscalScope.resolveAccountingEntityForFiscal({
         organization_id: config.organization_id,

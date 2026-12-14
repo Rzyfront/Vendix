@@ -622,3 +622,41 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
     expect(result.items[0].unit_price_gross).toBe(100);
   });
 });
+
+/**
+ * QUI-1217 H1: the signed-in buyer's profile carries the permissions saved in
+ * this store, so the checkout toggles show the real state (an unsubscribed
+ * buyer sees them off) instead of a default.
+ */
+describe('AccountService#getProfile — saved contact permissions (QUI-1217)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const createService = (storeUsers: Array<{ whatsapp_consent: string; ai_ads_consent: string }>) => {
+    const findUnique = jest.fn().mockResolvedValue({
+      id: 28,
+      email: 'buyer@example.com',
+      addresses: [],
+      store_users: storeUsers,
+    });
+    const service = new AccountService({ users: { findUnique } } as any, {} as any, {} as any);
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ user_id: 28, store_id: 5, is_super_admin: false, is_owner: false });
+    return { service, findUnique };
+  };
+
+  it('returns the buyer opted out in this store as contact_consent false', async () => {
+    const { service, findUnique } = createService([{ whatsapp_consent: 'opted_out', ai_ads_consent: 'opted_in' }]);
+    const profile = await service.getProfile();
+    expect(profile).toMatchObject({ contact_consent: false, smart_ads_consent: true });
+    expect(profile).not.toHaveProperty('store_users');
+    expect(findUnique.mock.calls[0][0].select.store_users.where).toEqual({ store_id: 5 });
+  });
+
+  it('leaves the permissions out when the buyer has no link to this store', async () => {
+    const { service } = createService([]);
+    const profile = await service.getProfile();
+    expect(profile).not.toHaveProperty('contact_consent');
+    expect(profile).not.toHaveProperty('smart_ads_consent');
+  });
+});

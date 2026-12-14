@@ -11,6 +11,8 @@ import { CrmSegmentsService } from '../../crm/shared/crm-segments.service';
 import type { CrmSegment } from '../../crm/shared/crm-segments.interface';
 import {
   CrmConsent,
+  CrmConsentEvent,
+  CrmConsentKind,
   CrmNote,
   CrmNoteKind,
   CrmOpportunity,
@@ -367,8 +369,13 @@ export class CustomerProfileStore {
     return this.patch({ stage_id: stageId });
   }
 
-  setConsent(channel: 'whatsapp' | 'sms' | 'email', value: CrmConsent): Promise<void> {
+  setConsent(channel: CrmConsentKind, value: CrmConsent): Promise<void> {
     return this.patch({ consents: { [channel]: value } });
+  }
+
+  /** Who changed each contact permission, newest first. */
+  consentHistory(): Promise<CrmConsentEvent[]> {
+    return firstValueFrom(this.crm.consentHistory(this.customerId() ?? 0));
   }
 
   setOwner(ownerId: number | null): Promise<void> {

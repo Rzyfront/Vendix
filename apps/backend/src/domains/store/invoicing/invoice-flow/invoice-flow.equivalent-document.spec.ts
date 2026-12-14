@@ -112,6 +112,7 @@ describe('InvoiceFlowService POS equivalent document', () => {
         update: jest.fn(),
       },
       fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
       store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
       withoutScope: () => configClient,
       ...overrides.prisma,

@@ -35,6 +35,7 @@ describe('InvoicingService · bloqueo pre-numeración del residuo (A.2)', () => 
         }),
       },
       fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findMany: jest.fn().mockResolvedValue([]) },
       withoutScope: () => ({
         dian_configurations: { findFirst: jest.fn().mockResolvedValue(null) },

@@ -13,6 +13,7 @@ import {
   FiscalInvoiceThresholdService,
   POS_EQUIVALENT_DOCUMENT_UVT_LIMIT,
 } from '@common/services/fiscal-invoice-threshold.service';
+import { assertFiscalDateOpenForInvoicing } from '../accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { VendixHttpException, ErrorCodes, FinancialSplitErrors } from 'src/common/errors';
 import type { EmitReadinessFinding } from './invoice-flow/emit-readiness.contract';
 import { exceptionToFinding } from './utils/exception-to-finding.util';
@@ -1436,43 +1437,17 @@ export class InvoicingService {
     accounting_entity_id: number,
     issue_date: Date,
     action: string,
+    organization_id?: number,
   ): Promise<void> {
-    const fiscal_date = new Date(
-      Date.UTC(
-        issue_date.getUTCFullYear(),
-        issue_date.getUTCMonth(),
-        issue_date.getUTCDate(),
-      ),
-    );
-    const closed = await this.prisma.fiscal_close_sessions.findFirst({
-      where: {
-        accounting_entity_id,
-        status: 'closed',
-        period_start: { lte: fiscal_date },
-        period_end: { gte: fiscal_date },
-      },
-      select: {
-        id: true,
-        period_year: true,
-        period_month: true,
-        closed_at: true,
-      },
+    // C1 (r5 H1): un solo cierre. La factura lee el MISMO mes y año cerrados
+    // de Contabilidad (`fiscal_periods` + cierre anual), no una sesión aparte.
+    await assertFiscalDateOpenForInvoicing(this.prisma, {
+      organization_id:
+        organization_id ?? Number(this.getContext().organization_id),
+      accounting_entity_id,
+      issue_date,
+      action,
     });
-
-    if (!closed) return;
-
-    throw new VendixHttpException(
-      ErrorCodes.FISCAL_ACCOUNTING_BLOCKED,
-      `Cannot ${action} fiscal document because the fiscal period is closed.`,
-      {
-        accounting_entity_id,
-        fiscal_close_session_id: closed.id,
-        period_year: closed.period_year,
-        period_month: closed.period_month,
-        issue_date: fiscal_date.toISOString().split('T')[0],
-        closed_at: closed.closed_at,
-      },
-    );
   }
 
   private toFiscalDocumentType(invoice_type: string) {
@@ -5486,6 +5461,7 @@ export class InvoicingService {
       invoice.accounting_entity_id,
       invoice.issue_date,
       'update',
+      Number(invoice.organization_id),
     );
 
     if (dto.issue_date) {
@@ -5493,6 +5469,7 @@ export class InvoicingService {
         invoice.accounting_entity_id,
         new Date(dto.issue_date),
         'update',
+        Number(invoice.organization_id),
       );
     }
 
@@ -6013,6 +5990,7 @@ export class InvoicingService {
       invoice.accounting_entity_id,
       invoice.issue_date,
       'delete',
+      Number(invoice.organization_id),
     );
 
     // R5 · Borrador nunca enviado: su número vuelve a la bolsa en la MISMA

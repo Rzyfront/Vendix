@@ -11,6 +11,7 @@ import { createYearEndCloseVexTools } from '../../ai-engine/tools/domains/year-e
 import { FiscalEmissionPendingService } from '@common/services/fiscal-emission-pending.service';
 import { WithholdingTaxModule } from '../store/withholding-tax/withholding-tax.module';
 import { WithholdingTaxService } from '../store/withholding-tax/withholding-tax.service';
+import { FiscalPeriodLifecycleService } from '../store/accounting/fiscal-periods/fiscal-period-lifecycle.service';
 import { PlanEmissionGateService } from '../store/subscriptions/services/plan-emission-gate.service';
 import { ExogenousModule } from '../store/exogenous/exogenous.module';
 import { StoreFiscalController } from './store-fiscal.controller';
@@ -68,6 +69,8 @@ import {
     FiscalTaxCalendarService,
     TaxDeclarationDraftService,
     FiscalCloseService,
+    // C1 (Parte C): único cierre/reapertura de fiscal_periods (solo GlobalPrisma).
+    FiscalPeriodLifecycleService,
     FiscalEvidenceService,
     FiscalRulesService,
     FiscalAuditService,

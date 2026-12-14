@@ -5475,6 +5475,29 @@ describe('PaymentsService', () => {
    * filas a autoritativas. Cada cuota pasa por `truncMoney` (DIAN Anexo 1.9
    * §11.2) y el total es la suma de cuotas truncadas.
    */
+  describe('calculateTaxCategoryTaxes — C3/H13 non-sales categories', () => {
+    it.each([
+      ['ica', 'TAX_ICA_NOT_SALES_TAX_001'],
+      ['withholding', 'TAX_WITHHOLDING_NOT_SALES_TAX_001'],
+    ])('rejects a %s category declared by id', async (taxType, code) => {
+      const tx = {
+        stores: {
+          findUnique: jest.fn().mockResolvedValue({ organization_id: 1 }),
+        },
+        tax_categories: {
+          findFirst: jest.fn().mockResolvedValue({
+            id: 9,
+            tax_type: taxType,
+            tax_rates: [{ id: 91, name: 'Legacy', rate: 0.01 }],
+          }),
+        },
+      };
+      await expect(
+        (service as any).calculateTaxCategoryTaxes(tx, 9, 100, 1),
+      ).rejects.toMatchObject({ errorCode: code });
+    });
+  });
+
   describe('calculateTaxCategoryTaxes — truncado DIAN (F-018)', () => {
     it('trunca cada cuota y suma truncados, no el float', async () => {
       const tx = {

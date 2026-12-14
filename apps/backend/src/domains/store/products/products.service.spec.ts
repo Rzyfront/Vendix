@@ -93,6 +93,8 @@ describe('ProductsService', () => {
     product_tax_assignments: {
       createMany: jest.fn(),
       deleteMany: jest.fn(),
+      // C3 (Parte C): update lee las asignaciones actuales antes del validador.
+      findMany: jest.fn().mockResolvedValue([]),
     },
     stock_levels: {
       createMany: jest.fn(),
@@ -671,12 +673,13 @@ describe('ProductsService', () => {
       // it found against the requested ids and names the missing ones, so an
       // unmocked findMany makes it fail on `.length` of undefined before ever
       // reaching product_tax_assignments.createMany.
-      // P1-4: tipos distintos y compatibles (INC + ICA). Dos categorías sin
+      // P1-4: tipos distintos y compatibles (INC + IBUA; C3 Parte C: el ICA
+      // ya no se asigna a productos nuevos). Dos categorías sin
       // tipo contarían ambas como IVA y el create las rechazaría. (INC y no
       // IVA: el doble no configura fiscal_data y el gate F4 bloquearía IVA.)
       mockPrismaService.tax_categories.findMany.mockResolvedValue([
         { id: 3, tax_type: 'inc', tax_rates: [{ store_id: 1 }] },
-        { id: 4, tax_type: 'ica', tax_rates: [{ store_id: null }] },
+        { id: 4, tax_type: 'ibua', tax_rates: [{ store_id: null }] },
       ]);
       mockPrismaService.$transaction.mockImplementation((callback) => {
         return callback(mockPrismaService);
@@ -1281,6 +1284,47 @@ describe('ProductsService', () => {
       expect(
         mockPrismaService.product_tax_assignments.deleteMany,
       ).not.toHaveBeenCalled();
+    });
+
+    // C3 (Parte C, D6) — una ICA legada que el producto YA tenía no hace
+    // fallar la edición; una ICA nueva sí se rechaza.
+    it.each([
+      ['ya asignada: se acepta', [{ tax_category_id: 7, is_inclusive: false }], false],
+      ['nueva: 400 TAX_ICA_NOT_SALES_TAX_001', [], true],
+    ])('update con ICA legada %s', async (_label, previous, rejects) => {
+      const existingProduct = {
+        id: 1,
+        store_id: 1,
+        name: 'Original Product',
+        base_price: 99.99,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+      mockPrismaService.products.findFirst.mockResolvedValue(existingProduct);
+      mockPrismaService.products.update.mockResolvedValue(existingProduct);
+      mockPrismaService.tax_categories.findMany.mockResolvedValue([
+        { id: 7, name: 'ICA Bogotá', tax_type: 'ica', tax_rates: [] },
+      ]);
+      mockPrismaService.product_tax_assignments.findMany.mockResolvedValue(
+        previous,
+      );
+      txPassthrough();
+
+      const err: any = await service
+        .update(1, { tax_category_ids: [7] })
+        .catch((e) => e);
+
+      if (rejects) {
+        expect(err).toBeInstanceOf(VendixHttpException);
+        expect(err.errorCode).toBe('TAX_ICA_NOT_SALES_TAX_001');
+      } else {
+        // Positive outcome: the update succeeds and persists the product.
+        expect(err).not.toBeInstanceOf(Error);
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
+      }
     });
 
     // QUI-911 — el payload de la edición masiva de impuestos (solo ids y mapa)

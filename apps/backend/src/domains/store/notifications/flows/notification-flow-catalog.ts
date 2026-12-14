@@ -850,6 +850,19 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     user_preference: { group: 'crm', kind: 'personal' },
   }),
   admin(
+    'crm_opportunity_assigned',
+    'workflows',
+    'Oportunidad asignada',
+    'Cuando alguien te pone como responsable o auxiliar de una oportunidad del pipeline.',
+    {
+      keywords: ['oportunidad', 'crm', 'pipeline', 'responsable', 'auxiliar'],
+      delivery: 'targeted',
+      user_preference: { group: 'crm', kind: 'personal' },
+      // QUI-1220: new notice, it starts off and the store turns it on (D129).
+      new_notice: true,
+    },
+  ),
+  admin(
     'crm_task_reassigned',
     'workflows',
     'Tarea reasignada o reprogramada',

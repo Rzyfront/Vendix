@@ -3,7 +3,10 @@ import { StorePrismaService } from '../../../prisma/services/store-prisma.servic
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { tryResolveTenantFiscalIdentity } from '@common/helpers/fiscal-identity.helper';
+import {
+  resolveCiiu,
+  tryResolveTenantFiscalIdentity,
+} from '@common/helpers/fiscal-identity.helper';
 import { isSimpleRegime } from '../withholding-tax/withholding-classification.util';
 
 export type IcaStoreStatus =
@@ -61,8 +64,8 @@ export class IcaService {
    * fallbacks nor the SIMPLE guard (pending for the declarations phase):
    *  - municipality: `stores.municipality_code`, falling back to the fiscal
    *    identity (fiscal_data / primary address) only when the column is empty;
-   *  - CIIU: `stores.ciiu_code ?? organizations.ciiu_code`, then fiscal_data /
-   *    legacy `ica.ciiu_code` only when both are empty;
+   *  - CIIU: `resolveCiiu` — the store (fiscal_data `ciiu` > `ciiu_code` >
+   *    `stores.ciiu_code` > legacy `ica.ciiu_code`), then the organization;
    *  - rate: `resolveIcaRateForMunicipality` cascade.
    * Never throws for missing data: the status tells the caller what is pending.
    */
@@ -92,15 +95,23 @@ export class IcaService {
       }),
     ]);
 
-    let settings = store_settings?.settings as Record<string, any> | null;
+    const store_data = store_settings?.settings as Record<string, any> | null;
+    let settings = store_data;
+    let org_data: Record<string, any> | null | undefined;
+    const loadOrgData = async () => {
+      if (org_data === undefined) {
+        const org_settings =
+          await this.global_prisma.organization_settings.findUnique({
+            where: { organization_id: store.organization_id },
+          });
+        org_data = (org_settings?.settings as Record<string, any>) ?? null;
+      }
+      return org_data;
+    };
     if (!settings?.fiscal_data) {
-      const org_settings =
-        await this.global_prisma.organization_settings.findUnique({
-          where: { organization_id: store.organization_id },
-        });
-      const org_data = org_settings?.settings as Record<string, any> | null;
-      if (org_data?.fiscal_data) {
-        settings = { ...(settings ?? {}), fiscal_data: org_data.fiscal_data };
+      const org = await loadOrgData();
+      if (org?.fiscal_data) {
+        settings = { ...(settings ?? {}), fiscal_data: org.fiscal_data };
       }
     }
 
@@ -127,12 +138,20 @@ export class IcaService {
       (store.municipality_code ? String(store.municipality_code).trim() : '') ||
       identity.municipality_code ||
       null;
+    // C7d (r1 H6): una sola regla de lectura del CIIU (`resolveCiiu`); la
+    // organización solo se consulta si la tienda no tiene ningún CIIU.
+    const store_ciiu = resolveCiiu({
+      fiscal_data: store_data?.fiscal_data,
+      ciiu_code: store.ciiu_code,
+      ica_ciiu_code: store_data?.ica?.ciiu_code,
+    });
     const ciiu_code: string | null =
-      store.ciiu_code ||
-      organization?.ciiu_code ||
-      identity.ciiu_code ||
-      settings?.ica?.ciiu_code ||
-      null;
+      store_ciiu ??
+      resolveCiiu({
+        fiscal_data: (await loadOrgData())?.fiscal_data,
+        ciiu_code: organization?.ciiu_code,
+        ica_ciiu_code: (await loadOrgData())?.ica?.ciiu_code,
+      });
 
     const base = {
       store_id,

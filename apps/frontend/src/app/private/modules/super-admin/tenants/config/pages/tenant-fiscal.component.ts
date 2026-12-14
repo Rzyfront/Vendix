@@ -4,6 +4,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { RouterLink } from '@angular/router';
 
 import { extractApiErrorMessage } from '../../../../../../core/utils/api-error-handler';
+import { extractSettingsWarnings } from '../../../../../../shared/utils/settings-warnings.util';
 import type { StoreFiscalData } from '../../../../store/settings/general/services/store-settings.service';
 import {
   AlertBannerComponent,
@@ -247,6 +248,10 @@ export class TenantFiscalComponent {
           // backend y el formulario debe reflejar la fila real, no el payload.
           if (response?.data) this.envelope.set(response.data);
           this.toast.success('Identidad fiscal del tenant actualizada');
+          // C7: avisos no bloqueantes del backend (NIT cambiado con DIAN activa).
+          for (const message of extractSettingsWarnings(response)) {
+            this.toast.warning(message);
+          }
         },
         error: (err: unknown) => {
           this.saving.set(false);

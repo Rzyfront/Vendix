@@ -24,10 +24,22 @@ import {
 import { getDocumentTypeLabel } from '../../../../../../../shared/constants/document-types';
 import { formatDateOnlyUTC, formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
+import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import {
+  CONSENT_KIND_LABELS,
+  CONSENT_SOURCE_LABELS,
+} from '../../../../../../../shared/constants/marketing-consent.constants';
 import { CustomerDataSheetComponent } from '../../../components/customer-data-sheet/customer-data-sheet.component';
 import { CustomerLocationsComponent } from '../../../components/customer-locations/customer-locations.component';
 import { CustomerModalComponent } from '../../../components/customer-modal/customer-modal.component';
-import type { CrmConsent, CrmCustomerSource, CrmAdOrigin } from '../../../crm/shared/crm.interface';
+import {
+  personName,
+  type CrmAdOrigin,
+  type CrmConsent,
+  type CrmConsentEvent,
+  type CrmConsentKind,
+  type CrmCustomerSource,
+} from '../../../crm/shared/crm.interface';
 import {
   CRM_CONSENT_LABELS,
   CRM_SOURCE_LABELS,
@@ -44,6 +56,7 @@ const CONSENT_CHANNELS = [
   { key: 'whatsapp', label: 'WhatsApp' },
   { key: 'sms', label: 'SMS' },
   { key: 'email', label: 'Correo' },
+  { key: 'ai_ads', label: 'Publicidad inteligente' },
 ] as const;
 
 const SEGMENT_CHIP =
@@ -279,6 +292,45 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
               @if (p.consents.updated_at) {
                 <p class="text-xs text-text-secondary">Actualizado: {{ consentDate(p.consents.updated_at) }}</p>
               }
+              @if (p.consents.source) {
+                <p class="text-xs text-text-secondary" data-testid="consent-source">
+                  Último cambio: {{ consentSourceLabel(p.consents.source) }}
+                </p>
+              }
+              <button
+                type="button"
+                class="self-start text-xs font-semibold text-primary hover:underline"
+                data-testid="consent-history-toggle"
+                [attr.aria-expanded]="historyOpen()"
+                (click)="toggleHistory()"
+              >
+                {{ historyOpen() ? 'Ocultar historial de permisos' : 'Ver historial de permisos' }}
+              </button>
+              @if (historyOpen()) {
+                <div class="flex flex-col gap-2" data-testid="consent-history">
+                  <span class="text-xs font-semibold text-text-secondary">Historial de permisos</span>
+                  @if (historyLoading()) {
+                    <span class="text-xs text-text-secondary">Cargando…</span>
+                  } @else if (historyError()) {
+                    <span class="text-xs text-error">{{ historyError() }}</span>
+                  } @else if (history().length === 0) {
+                    <span class="text-xs text-text-secondary">Aún no hay cambios registrados.</span>
+                  } @else {
+                    <ul class="flex flex-col gap-2">
+                      @for (event of history(); track event.id) {
+                        <li class="rounded-xl border border-border p-2 text-xs text-text-primary">
+                          <span class="font-semibold">{{ consentKindLabel(event.consent) }}:</span>
+                          {{ consentValueLabel(event.previous_value) }} → {{ consentValueLabel(event.new_value) }}
+                          <span class="block text-text-secondary">
+                            {{ consentSourceLabel(event.source) }} · {{ consentActor(event) }} ·
+                            {{ consentDate(event.created_at) }}
+                          </span>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </div>
+              }
             </div>
           } @else {
             <p class="text-sm text-text-secondary">Sin información de contacto.</p>
@@ -455,6 +507,10 @@ export class CustomerProfileSidebarComponent {
   readonly collapsedByDefault = input(false);
 
   protected readonly consentChannels = CONSENT_CHANNELS;
+  protected readonly historyOpen = signal(false);
+  protected readonly historyLoading = signal(false);
+  protected readonly historyError = signal<string | null>(null);
+  protected readonly history = signal<CrmConsentEvent[]>([]);
   protected readonly segmentChip = SEGMENT_CHIP;
   protected readonly consentOptions: SelectorOption[] = (Object.keys(CRM_CONSENT_LABELS) as CrmConsent[]).map(
     (value) => ({ value, label: CRM_CONSENT_LABELS[value] }),
@@ -556,6 +612,9 @@ export class CustomerProfileSidebarComponent {
         this.locationsModalOpen.set(false);
         this.segmentPick.set(null);
         this.newSegment.set('');
+        this.historyOpen.set(false);
+        this.history.set([]);
+        this.historyError.set(null);
       });
     });
   }
@@ -630,13 +689,46 @@ export class CustomerProfileSidebarComponent {
     if (await this.store.updateCustomer(payload)) this.fiscalModalOpen.set(false);
   }
 
-  protected async onConsent(
-    channel: 'whatsapp' | 'sms' | 'email',
-    value: string | number | null,
-  ): Promise<void> {
+  protected async onConsent(channel: CrmConsentKind, value: string | number | null): Promise<void> {
     this.consentModel.update((current) => ({ ...current, [channel]: value as CrmConsent }));
     await this.store.setConsent(channel, value as CrmConsent);
     this.consentModel.set(this.storedConsents());
+    if (this.historyOpen()) void this.loadHistory();
+  }
+
+  protected consentKindLabel(kind: string): string {
+    return CONSENT_KIND_LABELS[kind] ?? kind;
+  }
+
+  protected consentSourceLabel(source: string): string {
+    return CONSENT_SOURCE_LABELS[source] ?? source;
+  }
+
+  protected consentValueLabel(value: CrmConsent | null): string {
+    return value ? CRM_CONSENT_LABELS[value] : 'Sin registro';
+  }
+
+  protected consentActor(event: CrmConsentEvent): string {
+    return event.actor ? personName(event.actor) || 'Alguien del equipo' : 'El cliente';
+  }
+
+  protected toggleHistory(): void {
+    const open = !this.historyOpen();
+    this.historyOpen.set(open);
+    if (open) void this.loadHistory();
+  }
+
+  private async loadHistory(): Promise<void> {
+    this.historyLoading.set(true);
+    this.historyError.set(null);
+    try {
+      this.history.set(await this.store.consentHistory());
+    } catch (error) {
+      this.history.set([]);
+      this.historyError.set(parseApiError(error).userMessage);
+    } finally {
+      this.historyLoading.set(false);
+    }
   }
 
   protected async onOwner(ownerId: number | null): Promise<void> {
@@ -651,12 +743,13 @@ export class CustomerProfileSidebarComponent {
     this.sourceModel.set(this.storedSource());
   }
 
-  private storedConsents(): Record<'whatsapp' | 'sms' | 'email', CrmConsent | null> {
+  private storedConsents(): Record<CrmConsentKind, CrmConsent | null> {
     const consents = this.store.profile()?.consents;
     return {
       whatsapp: consents?.whatsapp ?? null,
       sms: consents?.sms ?? null,
       email: consents?.email ?? null,
+      ai_ads: consents?.ai_ads ?? null,
     };
   }
 

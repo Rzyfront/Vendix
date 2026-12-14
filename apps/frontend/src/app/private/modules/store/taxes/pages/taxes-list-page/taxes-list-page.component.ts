@@ -406,7 +406,7 @@ export class TaxesListPageComponent implements OnInit {
             ?.categories_processed;
           if (created === 0) {
             this.toastService.info(
-              'No se creó ningún impuesto base: tu RUT no te declara responsable de IVA ni de INC y falta el municipio para el ICA. Revisa tu configuración fiscal.',
+              'No se creó ningún impuesto base: tu RUT no te declara responsable de IVA ni de INC. Revisa tu configuración fiscal.',
               undefined,
               6000,
             );
@@ -505,7 +505,7 @@ export class TaxesListPageComponent implements OnInit {
     return this.hasFilters
       ? 'Ajusta la búsqueda para encontrar impuestos.'
       : this.readOnly
-        ? 'Aquí verás las categorías de impuesto de la organización (IVA, INC, ICA, exentos) en cuanto se registren.'
+        ? 'Aquí verás las categorías de impuesto de la organización (IVA, INC, exentos) en cuanto se registren.'
         : 'Carga los impuestos colombianos base o crea el primero manualmente.';
   }
 }

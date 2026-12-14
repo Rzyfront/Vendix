@@ -36,17 +36,18 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
   const cat = (name: string, tax_type: string | null, rate: number | null = 0.19) =>
     ({ name, tax_type, rate }) as any;
 
-  it('does not forward withholding/reteiva/reteica categories', () => {
+  it('does not forward withholding/reteiva/reteica/ica categories (C3)', () => {
     const cmp = create();
 
     const value = cmp.toTaxesFormValue({
-      total_categories: 4,
-      total_rates: 4,
+      total_categories: 5,
+      total_rates: 5,
       categories: [
         cat('IVA 19%', 'iva'),
         cat('Retención en la fuente', 'withholding', 0.025),
         cat('ReteIVA', 'reteiva', 0.15),
         cat('ReteICA', 'reteica', 0.0069),
+        cat('ICA Bogotá', 'ica', 0.00966),
       ],
     });
 
@@ -63,7 +64,6 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
       total_rates: 4,
       categories: [
         cat('Impoconsumo 8%', 'inc', 0.08),
-        cat('ICA Bogotá', 'ica', 0.00966),
         cat('Retefuente 2.5%', null, 0.025),
         cat('Retención X', null, 0.19),
       ],
@@ -71,18 +71,33 @@ describe('FiscalDefaultTaxesStepComponent (legacy withholding filter)', () => {
 
     expect(value.taxes).toEqual([
       { name: 'Impoconsumo 8%', percentage: 8, type: 'INC' },
-      { name: 'ICA Bogotá', percentage: 0.966, type: 'ICA' },
       { name: 'Retefuente 2.5%', percentage: 2.5, type: 'VAT' },
       { name: 'Retención X', percentage: 19, type: 'VAT' },
     ]);
   });
 
-  it('guessType: untyped names resolve to VAT/INC/ICA, never null (H7)', () => {
+  it('H2: una categoría sin tipo con nombre ICA no se reenvía como IVA; «Electrónica» sí es IVA', () => {
+    const cmp = create();
+
+    const value = cmp.toTaxesFormValue({
+      total_categories: 3,
+      total_rates: 3,
+      categories: [
+        cat('ICA Bogotá', null, 0.0096),
+        cat('Industria y Comercio Cali', null, 0.007),
+        cat('Electrónica 19%', null, 0.19),
+      ],
+    });
+
+    expect(value.taxes).toEqual([{ name: 'Electrónica 19%', percentage: 19, type: 'VAT' }]);
+  });
+
+  it('guessType: untyped names resolve to VAT/INC, never null (H7)', () => {
     const cmp = create();
 
     expect(cmp.guessType('IVA 19%')).toBe('VAT');
     expect(cmp.guessType('Impoconsumo')).toBe('INC');
-    expect(cmp.guessType('ICA Medellín')).toBe('ICA');
+    expect(cmp.guessType('ICA Medellín')).toBe('VAT');
     expect(cmp.guessType('Retención en la fuente')).toBe('VAT');
   });
 

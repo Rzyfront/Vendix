@@ -37,6 +37,8 @@ function membershipRow(overrides: Record<string, unknown> = {}) {
     whatsapp_consent: 'unknown',
     sms_consent: 'unknown',
     email_consent: 'opted_in',
+    ai_ads_consent: 'unknown',
+    consent_source: null,
     consent_updated_at: null,
     crm_owner: null,
     crm_stage: null,
@@ -64,10 +66,15 @@ function setup(
         return options.staff === false ? null : { id: 5 };
       }),
       updateMany: jest.fn(async () => ({ count: 1 })),
+      update: jest.fn(async () => ({})),
       findMany: jest.fn(async () => [
         { user_id: CUSTOMER, crm_owner: { id: SELLER, first_name: 'Sara', last_name: 'V' } },
         { user_id: 20, crm_owner: null },
       ]),
+    },
+    crm_consent_events: {
+      createMany: jest.fn(async () => ({ count: 1 })),
+      findMany: jest.fn(async () => []),
     },
     users: {
       findUnique: jest.fn(async () => ({
@@ -179,6 +186,24 @@ describe('CustomerCrmService', () => {
       segment: 'Campeones',
     });
     expect(profile.rfm.scores).toEqual({ r: 5, f: 5, m: 5 });
+  });
+
+  it('QUI-1220: a seller counts the open opportunities they own or help with', async () => {
+    as('seller');
+    const { service, prisma } = setup();
+    await service.getProfile(CUSTOMER);
+    expect(prisma.crm_opportunities.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          customer_id: CUSTOMER,
+          status: 'open',
+          OR: [
+            { owner_user_id: SELLER },
+            { assignees: { some: { user_id: SELLER } } },
+          ],
+        },
+      }),
+    );
   });
 
   it('QUI-1216: shows the Meta ad the customer arrived through, or null', async () => {
@@ -298,18 +323,51 @@ describe('CustomerCrmService', () => {
 
     const call = (prisma.store_users.updateMany as jest.Mock).mock.calls[0][0];
     expect(call.where).toEqual({ id: 99 });
-    expect(call.data).toMatchObject({
+    expect(call.data).toEqual({
       crm_owner_user_id: STAFF,
       crm_source: 'whatsapp',
       crm_stage_id: 7,
-      whatsapp_consent: 'opted_in',
     });
-    expect(call.data.consent_updated_at).toBeInstanceOf(Date);
+    // QUI-1217: consents go through the recorder, with history and origin.
+    expect(prisma.store_users.update).toHaveBeenCalledWith({
+      where: { id: 99 },
+      data: {
+        whatsapp_consent: 'opted_in',
+        consent_source: 'crm_profile',
+        consent_updated_at: expect.any(Date),
+      },
+    });
+    expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
+      data: [
+        expect.objectContaining({
+          customer_id: CUSTOMER,
+          consent: 'whatsapp',
+          previous_value: 'unknown',
+          new_value: 'opted_in',
+          source: 'crm_profile',
+        }),
+      ],
+    });
     expect(audit.log).toHaveBeenCalledWith(
       expect.objectContaining({
         resource: 'customer_crm_profile',
         resourceId: CUSTOMER,
         oldValues: expect.objectContaining({ crm_owner_user_id: null }),
+        newValues: expect.objectContaining({ whatsapp_consent: 'opted_in' }),
+      }),
+    );
+  });
+
+  it('returns the consent history of the customer, newest first (QUI-1217)', async () => {
+    as('owner');
+    const { service, prisma } = setup();
+    const rows = [{ id: 2, consent: 'whatsapp', new_value: 'opted_out', source: 'whatsapp_keyword', actor: null }];
+    (prisma.crm_consent_events.findMany as jest.Mock).mockResolvedValueOnce(rows);
+    await expect(service.consentHistory(CUSTOMER)).resolves.toEqual(rows);
+    expect(prisma.crm_consent_events.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: { customer_id: CUSTOMER },
+        orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
       }),
     );
   });

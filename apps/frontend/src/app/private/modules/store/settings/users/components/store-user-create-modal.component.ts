@@ -47,6 +47,8 @@ const CREATE_USER_ROLE_OPTIONS: readonly SelectorOption[] = [
   { value: 'cashier', label: 'Cajero' },
   { value: 'supervisor', label: 'Supervisor' },
   { value: 'manager', label: 'Gerente' },
+  // C5 (Parte C) — Contador: contabilidad e impuestos, sin usuarios ni pagos.
+  { value: 'accountant', label: 'Contador' },
   { value: 'carrier', label: 'Repartidor' },
 ];
 

@@ -94,6 +94,8 @@ export const ASSIGNABLE_SYSTEM_ROLES: Record<
   organization: [
     'admin',
     'fiscal_supervisor',
+    // C5 (Parte C) — Contador: rol global de contabilidad e impuestos. Espejo del backend.
+    'accountant',
     'manager',
     'supervisor',
     'employee',
@@ -121,6 +123,8 @@ export const ASSIGNABLE_SYSTEM_ROLES: Record<
     // H0.5 — roles base de hotelería (Recepcionista, Camarera). Espejo del backend.
     'receptionist',
     'housekeeper',
+    // C5 (Parte C) — Contador (el rol global también se asigna en tienda).
+    'accountant',
   ],
 };
 

@@ -39,7 +39,7 @@ type Section = ChildSection & { child_sections: ChildSection[] };
  * that type may carry. Anything else (SVG, HTML, scripts, archives) is
  * refused: files are served from S3 with their content type.
  */
-const ALLOWED_ATTACHMENTS: Record<string, readonly string[]> = {
+export const ALLOWED_ATTACHMENTS: Record<string, readonly string[]> = {
   'image/jpeg': ['jpg', 'jpeg'],
   'image/png': ['png'],
   'image/webp': ['webp'],

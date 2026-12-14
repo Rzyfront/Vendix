@@ -1,22 +1,35 @@
-import { Component, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
+import { Component, Injector, computed, effect, inject, input, model, output, signal, untracked } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import {
   ButtonComponent,
   CustomerSelectComponent,
   type CustomerSelectOption,
+  IconComponent,
   InputComponent,
   ModalComponent,
+  ProductPickerModalComponent,
   SelectorComponent,
+  StoreUserMultiSelectComponent,
   StoreUserSelectComponent,
   ToastService,
 } from '../../../../../../shared/components';
-import type { SelectorOption } from '../../../../../../shared/components';
+import type {
+  ProductPickerOption,
+  SelectorOption,
+  StoreUserOption,
+} from '../../../../../../shared/components';
+import { ProductsService } from '../../../products/services/products.service';
+import { ProductState } from '../../../products/interfaces/product.interface';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
 import {
+  CRM_OPPORTUNITY_SOURCE_LABELS,
+  CRM_PERSON_TYPE_LABELS,
   CrmOpportunity,
+  CrmOpportunitySource,
+  CrmPersonType,
   CrmPerson,
   CrmPipeline,
   CrmStage,
@@ -24,6 +37,9 @@ import {
   personName,
 } from '../shared/crm.interface';
 import { crmCanSeeAll } from '../shared/crm.utils';
+
+const MAX_PRODUCTS = 20;
+const PRODUCT_SEARCH_DEBOUNCE_MS = 300;
 
 export type OpportunityModalAction = 'saved' | 'won' | 'lose';
 
@@ -43,9 +59,12 @@ export type OpportunityModalAction = 'saved' | 'won' | 'lose';
     FormsModule,
     ButtonComponent,
     CustomerSelectComponent,
+    IconComponent,
     InputComponent,
     ModalComponent,
+    ProductPickerModalComponent,
     SelectorComponent,
+    StoreUserMultiSelectComponent,
     StoreUserSelectComponent,
   ],
   template: `
@@ -101,6 +120,33 @@ export type OpportunityModalAction = 'saved' | 'won' | 'lose';
           ></app-input>
         </div>
 
+        <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <app-selector
+            label="Tipo de persona"
+            placeholder="Sin definir"
+            [options]="personTypeOptions"
+            [ngModel]="personType()"
+            (ngModelChange)="personType.set($event || '')"
+          ></app-selector>
+          <app-selector
+            label="Origen"
+            placeholder="Automático"
+            [options]="sourceOptions"
+            [ngModel]="source()"
+            (ngModelChange)="source.set($event || '')"
+          ></app-selector>
+          <app-input
+            label="Probabilidad (%)"
+            type="number"
+            [min]="0"
+            [max]="100"
+            [placeholder]="stageProbabilityPlaceholder()"
+            [error]="probabilityError() ?? undefined"
+            [ngModel]="probability()"
+            (ngModelChange)="probability.set($event)"
+          ></app-input>
+        </div>
+
         @if (!opportunity() && pipelines().length > 1) {
           <app-selector
             label="Pipeline"
@@ -127,10 +173,61 @@ export type OpportunityModalAction = 'saved' | 'won' | 'lose';
               lookupMode="staff"
               [value]="ownerId()"
               [valueLabel]="ownerLabel()"
-              (valueChange)="ownerId.set($event)"
+              (valueChange)="onOwner($event)"
             ></app-store-user-select>
           </div>
         }
+
+        <div class="flex flex-col gap-1" data-testid="assignees">
+          <span class="text-sm font-medium text-[var(--color-text-primary)]">Responsables auxiliares</span>
+          @if (canSeeAll()) {
+            <app-store-user-multi-select
+              placeholder="Agregar personas del equipo..."
+              lookupMode="staff"
+              [excludeIds]="ownerExcluded()"
+              [knownUsers]="knownAssignees()"
+              [ngModel]="assigneeIds()"
+              (ngModelChange)="assigneeIds.set($event ?? [])"
+            ></app-store-user-multi-select>
+          } @else {
+            <p class="text-sm text-[var(--color-text-secondary)]" data-testid="assignees-readonly">
+              {{ assigneeNames() || 'Sin responsables auxiliares' }}
+            </p>
+          }
+        </div>
+
+        <div class="flex flex-col gap-2" data-testid="products">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-sm font-medium text-[var(--color-text-primary)]">Productos de interés</span>
+            <app-button variant="outline" size="sm" [disabled]="productsFull()" (clicked)="openProductPicker()">
+              <app-icon slot="icon" name="plus" [size]="14"></app-icon> Agregar
+            </app-button>
+          </div>
+          @if (products().length) {
+            <ul class="flex flex-wrap gap-2" role="list">
+              @for (product of products(); track product.id) {
+                <li class="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] bg-[var(--color-background)] px-2 py-1 text-xs">
+                  <span class="max-w-[12rem] truncate">{{ product.name }}</span>
+                  <button
+                    type="button"
+                    class="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-[var(--color-error-light)]"
+                    [attr.aria-label]="'Quitar ' + product.name"
+                    (click)="removeProduct(product.id)"
+                  >
+                    <app-icon name="x" [size]="12"></app-icon>
+                  </button>
+                </li>
+              }
+            </ul>
+          } @else {
+            <p class="text-xs text-[var(--color-text-muted)]">Sin productos de interés.</p>
+          }
+          @if (productsFull()) {
+            <p class="text-xs text-[var(--color-text-muted)]" data-testid="products-limit">
+              Máximo {{ maxProducts }} productos por oportunidad.
+            </p>
+          }
+        </div>
 
         @if (canReadQuotations()) {
           <app-selector
@@ -174,12 +271,28 @@ export type OpportunityModalAction = 'saved' | 'won' | 'lose';
         </div>
       </div>
     </app-modal>
+
+    @if (pickerLoaded()) {
+      <!-- After the form in the DOM, so it opens on top of it. -->
+      <app-product-picker-modal
+        mode="multiple"
+        [remoteSearch]="true"
+        [open]="pickerOpen()"
+        [products]="pickerProducts()"
+        [disabledIds]="productIds()"
+        [loading]="pickerLoading()"
+        (confirmed)="onProductsPicked($event)"
+        (searchChange)="onPickerSearch($event)"
+        (closed)="onPickerClosed()"
+      ></app-product-picker-modal>
+    }
   `,
 })
 export class OpportunityFormModalComponent {
   private readonly crm = inject(CrmService);
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
+  private readonly injector = inject(Injector);
 
   readonly isOpen = model(false);
   readonly opportunity = input<CrmOpportunity | null>(null);
@@ -208,6 +321,29 @@ export class OpportunityFormModalComponent {
   protected readonly quotationId = signal<number | null>(null);
   protected readonly quotationOptions = signal<SelectorOption[]>([]);
   protected readonly saving = signal(false);
+  protected readonly personType = signal<CrmPersonType | ''>('');
+  protected readonly source = signal<CrmOpportunitySource | ''>('');
+  /** Own probability; empty = the stage's. */
+  protected readonly probability = signal<string | number | null>('');
+  protected readonly assigneeIds = signal<number[]>([]);
+  protected readonly products = signal<{ id: number; name: string }[]>([]);
+  protected readonly pickerOpen = signal(false);
+  protected readonly pickerLoaded = signal(false);
+  protected readonly pickerLoading = signal(false);
+  private readonly catalog = signal<ProductPickerOption[]>([]);
+  /** Names seen in any search, so a picked product keeps its name. */
+  private readonly productNames = new Map<number, string>();
+  private searchTimer: ReturnType<typeof setTimeout> | null = null;
+  private searchRequest = 0;
+  private lastSearch = '';
+  protected readonly maxProducts = MAX_PRODUCTS;
+
+  protected readonly personTypeOptions: SelectorOption[] = Object.entries(
+    CRM_PERSON_TYPE_LABELS,
+  ).map(([value, label]) => ({ value, label }));
+  protected readonly sourceOptions: SelectorOption[] = Object.entries(
+    CRM_OPPORTUNITY_SOURCE_LABELS,
+  ).map(([value, label]) => ({ value, label }));
 
   protected readonly name = personName;
   protected readonly canSeeAll = computed(() => crmCanSeeAll(this.auth));
@@ -231,14 +367,50 @@ export class OpportunityFormModalComponent {
       .filter((stage) => stage.is_active !== false && stage.kind !== 'lost')
       .map((stage) => ({ value: stage.id, label: stage.name })),
   );
+  protected readonly productIds = computed(() => this.products().map((product) => product.id));
+  protected readonly pickerProducts = computed(() => this.catalog());
+  /** The main owner is never listed again as an auxiliary. */
+  protected readonly ownerExcluded = computed(() => {
+    const id = this.ownerId();
+    return id === null ? [] : [id];
+  });
+  protected readonly knownAssignees = computed<StoreUserOption[]>(() =>
+    (this.opportunity()?.assignees ?? []).map((person) => ({
+      id: person.id,
+      name: personName(person) || `Usuario #${person.id}`,
+    })),
+  );
+  protected readonly assigneeNames = computed(() =>
+    (this.opportunity()?.assignees ?? []).map((person) => personName(person)).filter(Boolean).join(', '),
+  );
+  /** Placeholder shows the probability the stage gives when the field is empty. */
+  protected readonly stageProbabilityPlaceholder = computed(() => {
+    const o = this.opportunity();
+    const stage = o
+      ? o.stage
+      : this.availableStages().find((candidate) => candidate.id === this.stageId());
+    const value = stage?.probability;
+    return value === null || value === undefined ? 'Según la etapa' : `Según la etapa: ${value} %`;
+  });
   private readonly newCustomerId = computed(() =>
     this.customerLocked() ? this.presetCustomer()!.id : (this.customer()?.id ?? null),
   );
   protected readonly customerIdForQuotes = computed(
     () => this.opportunity()?.customer?.id ?? this.newCustomerId(),
   );
+  protected readonly productsFull = computed(() => this.products().length >= MAX_PRODUCTS);
+  /** Own probability must be an integer from 0 to 100 (empty = the stage's). */
+  protected readonly probabilityError = computed<string | null>(() => {
+    const raw = this.probability();
+    if (raw === '' || raw === null) return null;
+    const value = Number(raw);
+    return Number.isInteger(value) && value >= 0 && value <= 100
+      ? null
+      : 'La probabilidad debe ser un número entero entre 0 y 100.';
+  });
   protected readonly canSave = computed(
     () =>
+      !this.probabilityError() &&
       !!this.title().trim() &&
       (!!this.opportunity() || (!!this.newCustomerId() && !!this.stageId())),
   );
@@ -260,6 +432,12 @@ export class OpportunityFormModalComponent {
         this.ownerId.set(o ? (o.owner?.id ?? null) : this.auth.userId());
         this.ownerLabel.set(o ? personName(o.owner) || null : this.auth.userName());
         this.quotationId.set(o?.quotation?.id ?? null);
+        this.personType.set(o?.person_type ?? '');
+        this.source.set(o?.source ?? '');
+        this.probability.set(o?.own_probability ?? '');
+        this.assigneeIds.set((o?.assignees ?? []).map((person) => person.id));
+        this.products.set((o?.products ?? []).map((product) => ({ id: product.id, name: product.name })));
+        this.pickerOpen.set(false);
         this.quotationOptions.set(
           o?.quotation
             ? [{ value: o.quotation.id, label: o.quotation.quotation_number }]
@@ -288,6 +466,92 @@ export class OpportunityFormModalComponent {
     const preset = this.presetStageId();
     if (preset !== null && options.some((option) => option.value === preset)) return preset;
     return (options[0]?.value as number | undefined) ?? null;
+  }
+
+  /** The catalog loads the first time the picker opens, never with the form. */
+  openProductPicker(): void {
+    if (this.productsFull()) return;
+    this.pickerLoaded.set(true);
+    this.pickerOpen.set(true);
+    if (this.catalog().length || this.pickerLoading()) return;
+    void this.loadCatalog('');
+  }
+
+  /** Searches the whole catalog on the server, debounced while typing. */
+  onPickerSearch(term: string): void {
+    if (this.searchTimer) clearTimeout(this.searchTimer);
+    this.searchTimer = setTimeout(() => {
+      this.searchTimer = null;
+      void this.loadCatalog(term.trim());
+    }, PRODUCT_SEARCH_DEBOUNCE_MS);
+  }
+
+  protected onPickerClosed(): void {
+    this.pickerOpen.set(false);
+    this.resetSearch();
+  }
+
+  /** The picker clears its box on close: bring the default list back. */
+  private resetSearch(): void {
+    if (this.searchTimer) {
+      clearTimeout(this.searchTimer);
+      this.searchTimer = null;
+    }
+    if (this.lastSearch) void this.loadCatalog('');
+  }
+
+  private async loadCatalog(search: string): Promise<void> {
+    const request = ++this.searchRequest;
+    this.lastSearch = search;
+    this.pickerLoading.set(true);
+    try {
+      const response = await firstValueFrom(
+        this.injector.get(ProductsService).getProducts({
+          limit: search ? 50 : 200,
+          state: ProductState.ACTIVE,
+          ...(search ? { search } : {}),
+        }),
+      );
+      if (request !== this.searchRequest) return;
+      const options = (response.data ?? []).map((product) => ({
+        id: product.id,
+        name: product.name,
+        category: product.category?.name ?? product.categories?.[0]?.name,
+        imageUrl: product.image_url,
+      }));
+      options.forEach((option) => this.productNames.set(option.id, option.name));
+      this.catalog.set(options);
+    } catch (error) {
+      if (request === this.searchRequest) this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      if (request === this.searchRequest) this.pickerLoading.set(false);
+    }
+  }
+
+  onProductsPicked(ids: number[]): void {
+    const names = this.productNames;
+    const current = new Set(this.productIds());
+    const added = ids
+      .filter((id) => !current.has(id))
+      .map((id) => ({ id, name: names.get(id) ?? `Producto #${id}` }));
+    this.products.update((list) => [...list, ...added].slice(0, MAX_PRODUCTS));
+    this.pickerOpen.set(false);
+    this.resetSearch();
+  }
+
+  removeProduct(id: number): void {
+    this.products.update((list) => list.filter((product) => product.id !== id));
+  }
+
+  /** Changing the main owner drops them from the auxiliaries. */
+  private dropOwnerFromAssignees(ownerId: number | null): void {
+    if (ownerId === null) return;
+    this.assigneeIds.update((ids) => ids.filter((id) => id !== ownerId));
+  }
+
+  onOwner(ownerId: number | null): void {
+    this.ownerId.set(ownerId);
+    this.dropOwnerFromAssignees(ownerId);
   }
 
   onPipeline(value: string | number | null): void {
@@ -331,6 +595,25 @@ export class OpportunityFormModalComponent {
       quotation_id: this.quotationId(),
       ...(this.canSeeAll() ? { owner_user_id: this.ownerId() } : {}),
     };
+    const rawProbability = this.probability();
+    const probability =
+      rawProbability === '' || rawProbability === null ? null : Number(rawProbability);
+    const extras: SaveCrmOpportunity = {
+      person_type: this.personType() || null,
+      source: this.source() || null,
+      probability: probability !== null && Number.isFinite(probability) ? probability : null,
+      product_ids: this.productIds(),
+      ...(this.canSeeAll() ? { assignee_ids: this.assigneeIds() } : {}),
+    };
+    if (!o) {
+      // On create the backend derives what is left empty.
+      if (!extras.person_type) delete extras.person_type;
+      if (!extras.source) delete extras.source;
+      if (extras.probability === null) delete extras.probability;
+      if (!extras.product_ids?.length) delete extras.product_ids;
+      if (!extras.assignee_ids?.length) delete extras.assignee_ids;
+    }
+    Object.assign(body, extras);
     try {
       const result = o
         ? await firstValueFrom(this.crm.updateOpportunity(o.id, body))

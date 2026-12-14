@@ -31,6 +31,7 @@ import {
 } from '../../../../shared/components/fiscal-activation-wizard/interfaces/rut-scan-result.interface';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { parseApiError } from '../../../../core/utils/parse-api-error';
+import { extractSettingsWarnings } from '../../../../shared/utils/settings-warnings.util';
 import {
   ApiResponse,
   FiscalApiScope,
@@ -652,6 +653,11 @@ export class FiscalIdentityPanelComponent {
           // Lo que se generó en la bitácora (F1): contarlo o explicar por qué no.
           const summary = this.unwrapCalendarSummary(response);
           if (summary?.message) this.toast.success(summary.message);
+          // C7 (Parte C, T-C7e): avisos no bloqueantes del guardado (p. ej. NIT
+          // cambiado con DIAN activa). Se muestran tal cual los redacta el backend.
+          for (const message of extractSettingsWarnings(response)) {
+            this.toast.warning(message);
+          }
         },
         error: (error) => {
           this.saving.set(false);

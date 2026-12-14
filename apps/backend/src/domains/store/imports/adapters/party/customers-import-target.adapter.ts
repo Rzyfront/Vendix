@@ -55,6 +55,9 @@ export const CUSTOMER_IMPORT_FIELDS: readonly FieldSpec[] = [
   { key: 'state', label: 'Departamento', type: 'string', required: false, synonyms: syn('state') },
   { key: 'municipality_code', label: 'Código DANE del municipio', type: 'string', required: false, synonyms: syn('municipality_code') },
   { key: 'country', label: 'País', type: 'string', required: false, synonyms: syn('country') },
+  // QUI-1217: permissions captured with the customer (empty = no data).
+  { key: 'contact_consent', label: 'Permiso para comunicarnos', type: 'boolean', required: false, synonyms: syn('contact_consent'), examples: ['Sí', 'No'], description: 'El cliente acepta recibir novedades y promociones por WhatsApp, SMS y correo.' },
+  { key: 'smart_ads_consent', label: 'Publicidad inteligente', type: 'boolean', required: false, synonyms: syn('smart_ads_consent'), examples: ['Sí', 'No'], description: 'El cliente acepta que sistemas inteligentes personalicen la publicidad que recibe.' },
 ];
 
 /**

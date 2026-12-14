@@ -34,7 +34,14 @@ function createStoreMock() {
       source: null,
       ad_origin: null,
       owner: null,
-      consents: { whatsapp: 'unknown', sms: 'unknown', email: 'opted_in', updated_at: null },
+      consents: {
+        whatsapp: 'unknown',
+        sms: 'unknown',
+        email: 'opted_in',
+        ai_ads: 'unknown',
+        updated_at: null,
+        source: 'pos',
+      },
     }),
     memberships: signal<unknown>({ segments: [] }),
     segmentCatalog: signal([]),
@@ -45,6 +52,18 @@ function createStoreMock() {
     ownerName: computed(() => ''),
     updateCustomer: jasmine.createSpy('updateCustomer').and.resolveTo(true),
     setConsent: jasmine.createSpy('setConsent').and.resolveTo(),
+    consentHistory: jasmine.createSpy('consentHistory').and.resolveTo([
+      {
+        id: 1,
+        consent: 'whatsapp',
+        previous_value: 'unknown',
+        new_value: 'opted_out',
+        source: 'whatsapp_keyword',
+        note: null,
+        created_at: '2026-12-01T15:00:00.000Z',
+        actor: null,
+      },
+    ]),
     setOwner: jasmine.createSpy('setOwner'),
     patch: jasmine.createSpy('patch').and.resolveTo(),
     addToSegment: jasmine.createSpy('addToSegment').and.resolveTo(true),
@@ -83,7 +102,9 @@ describe('CustomerProfileSidebarComponent', () => {
     await settle();
   });
 
-  const headers = () => Array.from(el.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'));
+  // Group headers only: the consent history toggle also carries aria-expanded.
+  const headers = () =>
+    Array.from(el.querySelectorAll<HTMLButtonElement>('button[aria-expanded]:not([data-testid="consent-history-toggle"])'));
   const button = (label: string) =>
     Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.trim() === label)!;
 
@@ -143,6 +164,40 @@ describe('CustomerProfileSidebarComponent', () => {
     const selectors = fixture.debugElement.queryAll(By.directive(SelectorComponent));
     selectors[0].triggerEventHandler('valueChange', 'opted_in');
     expect(store.setConsent).toHaveBeenCalledOnceWith('whatsapp', 'opted_in');
+  });
+
+  describe('Permisos de comunicación', () => {
+    it('shows the source of the last change and loads the history on demand', async () => {
+      expect(el.textContent).toContain('Publicidad inteligente');
+      expect(el.textContent).toContain('Último cambio: Punto de venta');
+      expect(store.consentHistory).not.toHaveBeenCalled();
+      el.querySelector<HTMLButtonElement>('[data-testid="consent-history-toggle"]')!.click();
+      await settle();
+      await settle();
+
+      expect(store.consentHistory).toHaveBeenCalledTimes(1);
+      const history = el.querySelector('[data-testid="consent-history"]')!.textContent ?? '';
+      expect(history).toContain('WhatsApp');
+      expect(history).toContain('No acepta');
+      expect(history).toContain('Respondió una palabra de baja por WhatsApp');
+      expect(history).toContain('El cliente');
+    });
+
+    it('changes the smart ads permission through the store', () => {
+      const adsSelector = fixture.debugElement
+        .queryAll(By.directive(SelectorComponent))
+        .find((selector) => selector.componentInstance.label() === 'Publicidad inteligente')!;
+      adsSelector.triggerEventHandler('valueChange', 'opted_out');
+      expect(store.setConsent).toHaveBeenCalledOnceWith('ai_ads', 'opted_out');
+    });
+
+    it('closes the history when switching customer', async () => {
+      el.querySelector<HTMLButtonElement>('[data-testid="consent-history-toggle"]')!.click();
+      await settle();
+      store.customerId.set(8);
+      await settle();
+      expect(el.querySelector('[data-testid="consent-history"]')).toBeNull();
+    });
   });
 
   it('collapses a group from its header', async () => {

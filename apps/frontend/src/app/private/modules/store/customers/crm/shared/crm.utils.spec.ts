@@ -1,4 +1,4 @@
-import { adLabel, formatRoas, isInvalidAmount, parseInvestmentInput, safeAdUrl } from './crm.utils';
+import { adLabel, escapeHtml, formatRoas, isInvalidAmount, parseInvestmentInput, safeAdUrl, stageDisplayColor } from './crm.utils';
 
 describe('CRM ads helpers (QUI-1216)', () => {
   it('labels an ad by headline or «Anuncio <source_id>»', () => {
@@ -31,5 +31,18 @@ describe('CRM ads helpers (QUI-1216)', () => {
     expect(isInvalidAmount(parseInvestmentInput(-5))).toBeTrue();
     expect(isInvalidAmount(parseInvestmentInput('abc'))).toBeTrue();
     expect(isInvalidAmount(parseInvestmentInput(''))).toBeFalse();
+  });
+});
+
+describe('pipeline display helpers (QUI-1220)', () => {
+  it('escapes user text before it reaches an HTML message', () => {
+    expect(escapeHtml('<b>"A" & B</b>')).toBe('&lt;b&gt;&quot;A&quot; &amp; B&lt;/b&gt;');
+  });
+
+  it('uses the stage color, else the color of its kind', () => {
+    expect(stageDisplayColor({ color: '#123456', kind: 'won' })).toBe('#123456');
+    expect(stageDisplayColor({ color: null, kind: 'won' })).toBe('var(--color-success)');
+    expect(stageDisplayColor({ color: null, kind: 'lost' })).toBe('var(--color-error)');
+    expect(stageDisplayColor({ color: null, kind: 'open' })).toBe('var(--color-primary)');
   });
 });

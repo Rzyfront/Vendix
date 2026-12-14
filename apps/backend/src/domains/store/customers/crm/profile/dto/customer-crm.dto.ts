@@ -57,6 +57,11 @@ export class CrmConsentsDto {
   @IsOptional()
   @IsIn(CRM_CONSENT_VALUES)
   email?: CrmConsentValue;
+
+  /** QUI-1217: «Publicidad inteligente a tu medida». */
+  @IsOptional()
+  @IsIn(CRM_CONSENT_VALUES)
+  ai_ads?: CrmConsentValue;
 }
 
 /** `null` clears the field; an absent key leaves it unchanged. */

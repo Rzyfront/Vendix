@@ -141,6 +141,9 @@ export class LandingLeadService {
         status: 'open',
         owner_user_id: null,
         sort_order: last ? last.sort_order + 1 : 0,
+        // QUI-1220: origin and days-in-stage of the card.
+        source: 'landing',
+        stage_entered_at: new Date(),
       },
       select: { id: true },
     });

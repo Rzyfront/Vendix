@@ -124,6 +124,12 @@ import {
   GuestCheckoutData,
   GuestCheckoutDataModalComponent,
 } from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
+import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
+import {
+  MARKETING_CONSENT_COPY,
+  MarketingConsentPayload,
+} from '../../../../../shared/constants/marketing-consent.constants';
+import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { PaymentInstructionsModalComponent } from '../../components/payment-instructions-modal/payment-instructions-modal.component';
 import { LocationPermissionModalComponent } from '../../components/location-permission-modal/location-permission-modal.component';
 import { WhatsappFallbackModalComponent } from '../../components/whatsapp-fallback-modal/whatsapp-fallback-modal.component';
@@ -179,6 +185,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     BookingSlotPickerComponent,
     FulfillmentSlotPickerComponent,
     GuestCheckoutDataModalComponent,
+    ToggleComponent,
     PaymentInstructionsModalComponent,
     CustomerAddressPickerComponent,
     CartPromotionsComponent,
@@ -521,6 +528,14 @@ export class CheckoutComponent implements OnInit {
 
   address_form!: FormGroup;
   readonly notes = signal('');
+  /**
+   * QUI-1217: permisos de marketing del comprador. Con sesión se muestran
+   * los guardados en la tienda; solo se envía lo que el comprador cambia,
+   * así quien se dio de baja no vuelve a quedar aceptado sin tocar nada.
+   */
+  readonly consentCopy = MARKETING_CONSENT_COPY;
+  readonly contact_consent = new ConsentToggle();
+  readonly smart_ads_consent = new ConsentToggle();
   /**
    * Optional coupon code typed by the customer. We only send the raw string
    * to the backend; totals are recomputed there. Empty string = no coupon.
@@ -2003,6 +2018,8 @@ export class CheckoutComponent implements OnInit {
       this.is_loading.set(false);
       return;
     }
+
+    this.loadSavedConsent();
 
     // Load addresses
     this.account_service.getAddresses().subscribe({
@@ -4320,6 +4337,7 @@ export class CheckoutComponent implements OnInit {
           }
         : {}),
       guest_customer: this.toGuestCustomer(this.guest_checkout_data),
+      ...this.consentPayload(),
       // Send coupon code as raw string; backend validates and recomputes
       // the total. Frontend never sends a precomputed grand_total.
       coupon_code: this.coupon_code().trim() || undefined,
@@ -4445,6 +4463,47 @@ export class CheckoutComponent implements OnInit {
       });
   }
 
+  /**
+   * QUI-1217: los interruptores del comprador con sesión muestran el permiso
+   * guardado en la tienda (sin contarlo como respuesta). Si el comprador ya
+   * tocó un interruptor, no se pisa. Un fallo deja el valor por defecto, que
+   * igual no se envía mientras no lo cambie.
+   */
+  loadSavedConsent(): void {
+    this.account_service
+      .getProfile()
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (response) => {
+          const profile = response?.data;
+          if (!profile) return;
+          if (
+            profile.contact_consent !== undefined &&
+            !this.contact_consent.touched()
+          ) {
+            this.contact_consent.reset(profile.contact_consent);
+          }
+          if (
+            profile.smart_ads_consent !== undefined &&
+            !this.smart_ads_consent.touched()
+          ) {
+            this.smart_ads_consent.reset(profile.smart_ads_consent);
+          }
+        },
+        error: () => undefined,
+      });
+  }
+
+  /** Solo los permisos que el comprador cambió (ausente = sin cambio). */
+  private consentPayload(): MarketingConsentPayload {
+    const payload: MarketingConsentPayload = {};
+    const contact = this.contact_consent.payload();
+    const smartAds = this.smart_ads_consent.payload();
+    if (contact !== undefined) payload.contact_consent = contact;
+    if (smartAds !== undefined) payload.smart_ads_consent = smartAds;
+    return payload;
+  }
+
   onGuestDataCompleted(data: GuestCheckoutData | null): void {
     // `null` = el invitado canceló el modal: se aborta, sin reintentar solo.
     // Al pulsar "Finalizar" de nuevo el modal vuelve a abrirse.
@@ -4453,6 +4512,13 @@ export class CheckoutComponent implements OnInit {
       return;
     }
     this.guest_checkout_data = data;
+    // El modal del invitado solo trae los permisos que el invitado cambió.
+    if (data.contact_consent !== undefined) {
+      this.contact_consent.set(data.contact_consent);
+    }
+    if (data.smart_ads_consent !== undefined) {
+      this.smart_ads_consent.set(data.smart_ads_consent);
+    }
     this.guest_data_decision_made = true;
     if (this.whatsapp_fallback_pending_guest_data) {
       this.whatsapp_fallback_pending_guest_data = false;
@@ -4545,6 +4611,7 @@ export class CheckoutComponent implements OnInit {
         ? { schedule: { ...this.scheduled_slot()! } }
         : {}),
       guest_customer: this.toGuestCustomer(this.guest_checkout_data),
+      ...this.consentPayload(),
       coupon_code: this.coupon_code().trim() || undefined,
       ...(shippingAddress.shipping_address
         ? { shipping_address: shippingAddress.shipping_address }
