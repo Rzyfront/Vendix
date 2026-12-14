@@ -1,4 +1,4 @@
-import type { ImportRunStatus } from '../contracts/imports-contract';
+import type { ImportRunStatus, NeedsInputReason } from '../contracts/imports-contract';
 
 /**
  * Retention sweep of the universal importer (ODD importador-universal T0.6,
@@ -20,6 +20,14 @@ export const IMPORT_CLEANUP_EXPIRABLE_STATUSES: readonly ImportRunStatus[] = [
   'needs_input',
   'ready',
 ];
+
+/**
+ * `needs_input` reasons the sweep never expires: `approval` comes from the
+ * load (pages may be applied) and the load reconciler (u2-07) owns its end —
+ * `partial` with «Deshacer» for a continuation, `expired` only when nothing
+ * was applied, always through the guard of u0-03 and its hooks.
+ */
+export const IMPORT_CLEANUP_RECONCILED_NEEDS_INPUT_REASONS: readonly NeedsInputReason[] = ['approval'];
 
 /**
  * Runs the user cancelled before loading: their staging goes once the
