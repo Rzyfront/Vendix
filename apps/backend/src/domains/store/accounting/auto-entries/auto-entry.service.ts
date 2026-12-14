@@ -2345,10 +2345,9 @@ export class AutoEntryService {
   private async resolveEntryDate(
     store_id?: number,
     /** Instante a convertir al día local de la tienda (por defecto, ahora). */
-    at: Date = new Date(),
+    now: Date = new Date(),
   ): Promise<Date> {
     const timezone = await this.resolveStoreTimezone(store_id);
-    const now = at;
     try {
       const parts = new Intl.DateTimeFormat('en-US', {
         timeZone: timezone,
@@ -10483,6 +10482,12 @@ export class AutoEntryService {
   ]);
 
   /**
+   * Llave de anticipos a la que `resolveCashBankKey` manda «saldo a favor» /
+   * `wallet`. Un abono de Cartera no la usa (ver `onArPaymentRegistered`).
+   */
+  private static readonly AR_PAYMENT_ADVANCE_KEY = 'wallet.debit.customer_advance';
+
+  /**
    * ar.payment_registered: DR Caja/Banco → CR Cuentas por Cobrar.
    *
    * Abono registrado en Cartera (`ar_payments` sin `payment_id`). El abono con
@@ -10491,12 +10496,22 @@ export class AutoEntryService {
    * y nunca llega aquí: el servicio de cartera solo emite el evento sin
    * `payment_id`.
    *
-   * Mismas cuentas que el abono POS de cuota (`onInstallmentPaymentReceived`):
-   * caja/banco por `resolveCashBankKey(payment_method)` y la cartera por la
-   * llave canónica del grupo de CxC (`payment.received.accounts_receivable`),
-   * resuelta en el motor (`resolveAccountLine` → `resolveForPosting`, con la
-   * transitoria y su aviso si la cuenta no valida). Así la anulación de la
-   * venta a crédito revierte igual un abono manual y uno POS.
+   * Misma cuenta de cartera que el abono POS de cuota
+   * (`onInstallmentPaymentReceived`): las llaves son distintas, pero
+   * `installment_payment.received.accounts_receivable` es miembro del grupo
+   * de saldo cuya canónica es `payment.received.accounts_receivable`
+   * (`MAPPING_BALANCE_GROUPS`), así que ambas resuelven la misma cuenta y la
+   * anulación de la venta a crédito revierte igual un abono manual y uno POS.
+   * Diferencias deliberadas: el abono de Cartera lleva el cliente como tercero
+   * en la línea de CxC (el POS no) y debita la caja/banco genérica del medio
+   * (`resolveCashBankKey`), no un `bank_account_id` concreto. La cartera se
+   * resuelve en el motor (`resolveAccountLine` → `resolveForPosting`); una
+   * llave sin cuenta o una cuenta que no valida va a la transitoria «Partidas
+   * por clasificar» con aviso (`postAutoEntry`), nunca a otra cuenta.
+   *
+   * Plan sin contabilidad automática (QUI-1092): ni asiento ni fila, como el
+   * resto del motor (la compuerta corre antes de comprobar el origen para no
+   * llenar el informe con avisos que no aplican a ese plan).
    *
    * Solo se asienta si el origen de la CxC tiene su débito en contabilidad;
    * si no, queda una fila `SKIPPED_ORIGIN_UNPOSTED` en el informe de asientos
@@ -10520,6 +10535,23 @@ export class AutoEntryService {
     document_number?: string | null;
     user_id?: number;
   }) {
+    if (
+      !(await this.autoAccountingAllowed({
+        source_type: 'ar_payment',
+        source_id: data.ar_payment_id,
+        organization_id: data.organization_id,
+        store_id: data.store_id,
+        description: '',
+        lines: [],
+      }))
+    ) {
+      this.logger.log(
+        `Auto-entry SKIPPED (plan auto_accounting off) for ar_payment#${data.ar_payment_id} ` +
+          `org=${data.organization_id} store=${data.store_id}`,
+      );
+      return null;
+    }
+
     const amount = Number(data.amount);
     if (!(amount > 0)) {
       await this.entry_failure_service.recordSkip({
@@ -10534,7 +10566,21 @@ export class AutoEntryService {
       return null;
     }
 
-    const origin = await this.resolveArPaymentOrigin(data);
+    let origin: { posted: boolean; detail: string };
+    try {
+      origin = await this.resolveArPaymentOrigin(data);
+    } catch (error) {
+      // Una lectura caída no deja el abono sin asiento y sin rastro: queda la
+      // fila en el informe (el log del contenedor no sobrevive al despliegue).
+      origin = {
+        posted: false,
+        detail:
+          `No se pudo comprobar el origen de la CxC #${data.ar_id} (${data.source_type}` +
+          `${data.source_id ? ` #${data.source_id}` : ''}): ${(error as Error)?.message ?? error}. ` +
+          `El abono quedó registrado en Cartera sin asiento; revisa el origen y, si corresponde, ` +
+          `regístralo con un asiento manual.`,
+      };
+    }
     if (!origin.posted) {
       await this.entry_failure_service.recordSkip({
         organization_id: data.organization_id,
@@ -10553,7 +10599,7 @@ export class AutoEntryService {
     const silent_bank =
       !!payment_method &&
       AutoEntryService.AR_PAYMENT_BANK_METHODS.has(payment_method.toLowerCase());
-    const cash_bank_key = this.resolveCashBankKey(
+    let cash_bank_key = this.resolveCashBankKey(
       payment_method,
       silent_bank
         ? undefined
@@ -10564,30 +10610,77 @@ export class AutoEntryService {
             source_id: data.ar_payment_id,
           },
     );
+    if (cash_bank_key === AutoEntryService.AR_PAYMENT_ADVANCE_KEY) {
+      // Un abono de Cartera no descuenta la billetera del cliente: debitar
+      // anticipos aquí bajaría el pasivo sin que el saldo a favor baje. Va a
+      // Bancos, como un medio no reconocido, con su aviso en la bandeja.
+      cash_bank_key = 'payment.received.bank';
+      void Promise.resolve(
+        this.entry_failure_service.recordSkip({
+          organization_id: data.organization_id,
+          store_id: data.store_id,
+          source_type: fitNoticeType('ar_payment', '.payment_method'),
+          source_id: data.ar_payment_id,
+          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+          detail:
+            `el abono de cartera #${data.ar_payment_id} llegó con el medio «${payment_method}» ` +
+            `(saldo a favor), pero registrar un abono en Cartera no descuenta la billetera del ` +
+            `cliente; el dinero se registró en Bancos (payment.received.bank). Si el cliente ` +
+            `pagó con su saldo a favor, descuéntalo de la billetera y reclasifica el asiento.`,
+        }),
+      ).catch(() => undefined);
+    }
     const customer_third_party: AutoEntryThirdParty = {
       id: data.customer_id,
       type: 'customer',
     };
 
-    const lines = await Promise.all([
+    const cash_desc = `Pago de cartera (CxC)${doc_ref}`;
+    const ar_key = 'payment.received.accounts_receivable';
+    const ar_desc = `Recaudo CxC${doc_ref} #${data.ar_id}`;
+    const [cash_line, ar_line] = await Promise.all([
       this.resolveAccountLine(
         data.organization_id,
         cash_bank_key,
-        `Pago de cartera (CxC)${doc_ref}`,
+        cash_desc,
         amount,
         0,
         data.store_id,
       ),
       this.resolveAccountLine(
         data.organization_id,
-        'payment.received.accounts_receivable',
-        `Recaudo CxC${doc_ref} #${data.ar_id}`,
+        ar_key,
+        ar_desc,
         0,
         amount,
         data.store_id,
         customer_third_party,
       ),
     ]);
+    // Sin cuenta resuelta: la transitoria «Partidas por clasificar» con aviso
+    // (`postAutoEntry`), nunca omitir el asiento ni usar otra cuenta.
+    const lines: AutoEntryLine[] = [
+      cash_line ??
+        this.unresolvedLine(
+          cash_bank_key,
+          cash_desc,
+          amount,
+          0,
+          `el medio de pago del abono no tiene una cuenta de caja o banco definida en los mapeos`,
+        ),
+      ar_line
+        ? ar_line
+        : {
+            ...this.unresolvedLine(
+              ar_key,
+              ar_desc,
+              0,
+              amount,
+              `la cartera (CxC) no tiene una cuenta definida en los mapeos`,
+            ),
+            third_party: customer_third_party,
+          },
+    ];
 
     const payment_instant = data.payment_date ? new Date(data.payment_date) : null;
     const entry_date =
@@ -10612,6 +10705,13 @@ export class AutoEntryService {
    * scope con `organization_id` y `store_id` explícitos (el evento corre fuera
    * de la petición). Venta (`credit_sale`/`order`): mismo criterio que la
    * rama «con factura» de `payment.received` (`resolvePaymentInvoiceBranch`).
+   *
+   * Desvío deliberado frente a §6.8 regla 2: `dispatch_route` cae en «otro
+   * origen» (sin asiento, fila SKIPPED_ORIGIN_UNPOSTED). Hoy ningún código
+   * crea CxC con ese origen (la liquidación de ruta no genera
+   * `accounts_receivable` ni `credit_sale.created`: `cash-settlement.service.ts`,
+   * `route-flow.service.ts`) y una CxC de ruta no apunta a una venta única
+   * cuyo asiento se pueda comprobar; fallar cerrado y visible es lo seguro.
    */
   private async resolveArPaymentOrigin(data: {
     ar_id: number;

@@ -1,3 +1,4 @@
+import { canonicalMappingKey } from '../../../../common/services/data/default-account-mappings.data';
 import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { AutoEntryService } from './auto-entry.service';
 
@@ -16,9 +17,15 @@ const CODES: Record<string, string> = {
   'payment.received.cash': '110505',
   'payment.received.bank': '111005',
   'payment.received.accounts_receivable': '130505',
-  // Miembro del grupo de CxC: en el motor resuelve la misma cuenta canónica.
-  'installment_payment.received.accounts_receivable': '130505',
 };
+
+/**
+ * Como `getMappingRow` en producción: una llave miembro de un grupo de saldo
+ * (`MAPPING_BALANCE_GROUPS`) resuelve la cuenta de su canónica. Se usa la
+ * función REAL, así que si una llave sale del grupo la paridad deja de valer.
+ */
+const codeFor = (codes: Record<string, string>, key: string) =>
+  codes[key] ?? codes[canonicalMappingKey(key)];
 
 const ORG = 7;
 const STORE = 3;
@@ -45,14 +52,19 @@ function buildSpied(opts: {
   creditSalePosted?: boolean;
   realInvoice?: boolean;
   codes?: Record<string, string>;
+  autoAccounting?: boolean;
+  invoiceLookupError?: Error;
 } = {}) {
   const codes = opts.codes ?? CODES;
   const mapping = {
     resolveForPosting: jest.fn(async (_o: number, key: string) =>
-      codes[key] ? { account_code: codes[key], origin: 'default' } : null,
+      codeFor(codes, key) ? { account_code: codeFor(codes, key), origin: 'default' } : null,
     ),
   };
-  const invoicesFindFirst = jest.fn(async () => (opts.realInvoice ? { id: 77 } : null));
+  const invoicesFindFirst = jest.fn(async () => {
+    if (opts.invoiceLookupError) throw opts.invoiceLookupError;
+    return opts.realInvoice ? { id: 77 } : null;
+  });
   const entriesFindFirst = jest.fn(async () => (opts.creditSalePosted ? { id: 5 } : null));
   const unscoped = {
     invoices: { findFirst: invoicesFindFirst },
@@ -75,6 +87,10 @@ function buildSpied(opts: {
       isSubflowEnabled: jest.fn().mockResolvedValue(true),
     } as any,
     failures as any,
+    {
+      isEnabled: jest.fn().mockResolvedValue(opts.autoAccounting ?? true),
+      isEnabledForOrganization: jest.fn().mockResolvedValue(opts.autoAccounting ?? true),
+    } as any,
   );
   const create = jest.spyOn(service, 'createAutoEntry').mockResolvedValue({ id: 1 } as any);
   return { service, create, failures, mapping, invoicesFindFirst, entriesFindFirst };
@@ -166,12 +182,35 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
       );
     });
 
+    it('saldo a favor (wallet): no debita anticipos; Bancos con aviso en la bandeja', async () => {
+      const { service, create, failures } = buildSpied({ creditSalePosted: true });
+
+      await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'wallet' });
+
+      expect(linesOf(create)[0]).toEqual(
+        expect.objectContaining({ account_code: '111005', debit_amount: 300000 }),
+      );
+      expect(failures.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+          source_id: 900,
+          detail: expect.stringContaining('no descuenta la billetera'),
+        }),
+      );
+    });
+
     it('fecha del asiento = día del abono en la zona horaria de la tienda', async () => {
       const { service, create } = buildSpied({ creditSalePosted: true });
 
       await service.onArPaymentRegistered(baseEvent);
 
       expect(argOf(create).entry_date).toEqual(new Date(Date.UTC(2026, 11, 13)));
+    });
+
+    it('la llave de cuota es miembro del grupo de CxC: misma cuenta canónica (regla real)', () => {
+      expect(canonicalMappingKey('installment_payment.received.accounts_receivable')).toBe(
+        'payment.received.accounts_receivable',
+      );
     });
 
     it('mismas cuentas que el abono POS de cuota de la misma venta (paridad para la anulación)', async () => {
@@ -271,6 +310,8 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
       expect(entriesFindFirst).not.toHaveBeenCalled();
     });
 
+    // `dispatch_route`: desvío deliberado de §6.8 regla 2 (hoy ninguna CxC
+    // nace de una ruta; ver el comentario de `resolveArPaymentOrigin`).
     it.each(['manual', 'dispatch_route'])(
       'origen «%s» sin débito comprobable: sin asiento y fila SKIPPED_ORIGIN_UNPOSTED',
       async (source_type) => {
@@ -285,6 +326,39 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
       },
     );
 
+    it('plan sin contabilidad automática: sin asiento y sin fila en el informe (QUI-1092)', async () => {
+      const { service, create, failures, invoicesFindFirst, entriesFindFirst } = buildSpied({
+        autoAccounting: false,
+      });
+
+      const result = await service.onArPaymentRegistered({ ...baseEvent, source_type: 'manual' });
+
+      expect(result).toBeNull();
+      expect(create).not.toHaveBeenCalled();
+      expect(failures.recordSkip).not.toHaveBeenCalled();
+      expect(failures.recordFailure).not.toHaveBeenCalled();
+      expect(invoicesFindFirst).not.toHaveBeenCalled();
+      expect(entriesFindFirst).not.toHaveBeenCalled();
+    });
+
+    it('lectura del origen caída: sin asiento, sin error al usuario y fila en el informe', async () => {
+      const { service, create, failures } = buildSpied({
+        invoiceLookupError: new Error('connection reset'),
+      });
+
+      await expect(service.onArPaymentRegistered(baseEvent)).resolves.toBeNull();
+
+      expect(create).not.toHaveBeenCalled();
+      expect(failures.recordSkip).toHaveBeenCalledWith(
+        expect.objectContaining({
+          cause: 'SKIPPED_ORIGIN_UNPOSTED',
+          source_type: 'ar_payment',
+          source_id: 900,
+          detail: expect.stringContaining('connection reset'),
+        }),
+      );
+    });
+
     it('monto no positivo: sin asiento y fila SKIPPED_ZERO_AMOUNT', async () => {
       const { service, create, failures } = buildSpied({ creditSalePosted: true });
 
@@ -297,6 +371,16 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
     });
   });
 });
+
+const SUSPENSE = {
+  id: 9,
+  code: '289595',
+  name: 'Partidas por clasificar',
+  account_type: 'liability',
+  nature: 'credit',
+  accepts_entries: true,
+  is_active: true,
+};
 
 /**
  * Motor REAL (`createAutoEntry` → `postAutoEntry`) sobre una base falsa que
@@ -352,8 +436,9 @@ function buildEngine(opts: { closedPeriod?: boolean; codes?: Record<string, stri
   const codes = opts.codes ?? CODES;
   const mapping = {
     resolveForPosting: jest.fn(async (_o: number, key: string) =>
-      codes[key] ? { account_code: codes[key], origin: 'default' } : null,
+      codeFor(codes, key) ? { account_code: codeFor(codes, key), origin: 'default' } : null,
     ),
+    ensureSuspenseAccount: jest.fn(async () => SUSPENSE),
   };
   const failures = { recordFailure: jest.fn(), recordSkip: jest.fn() };
   const service = new AutoEntryService(
@@ -430,20 +515,24 @@ describe('AutoEntryService.onArPaymentRegistered — motor real (u3-21)', () => 
     );
   });
 
-  it('llave de cartera sin cuenta imputable: sin asiento y falla SKIPPED_MISSING_MAPPING registrada', async () => {
+  it('cartera sin cuenta resuelta: el asiento va a la transitoria «Partidas por clasificar» con aviso', async () => {
     const { 'payment.received.accounts_receivable': _drop, ...codes } = CODES;
     const { service, tables, failures } = buildEngine({ codes });
 
-    const result = await service.onArPaymentRegistered(openingEvent);
+    await service.onArPaymentRegistered(openingEvent);
 
-    expect(result).toBeNull();
-    expect(tables.accounting_entries).toHaveLength(0);
+    expect(tables.accounting_entries).toHaveLength(1);
+    const credit = tables.accounting_entry_lines.find((l) => Number(l.credit_amount) > 0);
+    expect(credit).toEqual(expect.objectContaining({ account_id: SUSPENSE.id }));
     expect(failures.recordSkip).toHaveBeenCalledWith(
       expect.objectContaining({
-        source_type: 'ar_payment',
         source_id: 900,
-        cause: 'SKIPPED_MISSING_MAPPING',
+        cause: 'DETECTED_ACCOUNT_SUSPENSE',
+        detail: expect.stringContaining('Partidas por clasificar'),
       }),
+    );
+    expect(failures.recordSkip).not.toHaveBeenCalledWith(
+      expect.objectContaining({ cause: 'SKIPPED_MISSING_MAPPING' }),
     );
   });
 });
