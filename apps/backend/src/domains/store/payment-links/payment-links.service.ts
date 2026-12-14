@@ -62,6 +62,18 @@ export class PaymentLinksService {
   }
 
   async create(dto: CreatePaymentLinkDto) {
+    // The sale view reads its links by relation: an id of another store would
+    // tie this store's link to a foreign sale. `orders` is store scoped here,
+    // so a foreign or unknown id is not found. Checked before calling Wompi.
+    if (dto.order_id != null) {
+      const order = await this.prisma.orders.findFirst({
+        where: { id: dto.order_id },
+        select: { id: true },
+      });
+      if (!order) {
+        throw new BadRequestException('La venta del link de pago no existe en esta tienda.');
+      }
+    }
     const config = await this.getWompiConfig();
     const client = this.resolveClient(config);
 
