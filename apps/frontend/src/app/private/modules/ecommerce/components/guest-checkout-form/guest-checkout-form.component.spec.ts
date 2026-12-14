@@ -1,0 +1,111 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency/currency.pipe';
+import { GuestCheckoutFormComponent } from './guest-checkout-form.component';
+
+/** QUI-1227 · S4/S5: datos del invitado dentro del checkout, sin ventana. */
+describe('GuestCheckoutFormComponent', () => {
+  const render = async (inputs: Record<string, unknown> = {}) => {
+    TestBed.configureTestingModule({
+      imports: [GuestCheckoutFormComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CurrencyFormatService,
+          useValue: { currencyCode: signal('COP'), currencySymbol: signal('$'), format: String, loadCurrency: () => undefined },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(GuestCheckoutFormComponent);
+    for (const [k, v] of Object.entries(inputs)) fixture.componentRef.setInput(k, v);
+    await fixture.whenStable();
+    return fixture;
+  };
+
+  const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ') ?? '';
+
+  it('pide solo nombre y número: vacío no deja seguir y muestra los dos errores', async () => {
+    const fixture = await render();
+    const cmp = fixture.componentInstance;
+    expect(cmp.validate()).toBeFalse();
+    await fixture.whenStable();
+    expect(text(fixture.nativeElement)).toContain('El nombre es obligatorio');
+    expect(text(fixture.nativeElement)).toContain('El número es obligatorio');
+  });
+
+  it('con nombre y número sigue y entrega solo lo escrito', async () => {
+    const fixture = await render();
+    const cmp = fixture.componentInstance;
+    cmp.form.patchValue({ first_name: ' Ana ', phone: '300 123 4567' });
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value()).toEqual({ first_name: 'Ana', phone: '300 123 4567' });
+  });
+
+  it('al reservar el correo es obligatorio', async () => {
+    const fixture = await render({ requireEmail: true });
+    const cmp = fixture.componentInstance;
+    cmp.form.patchValue({ first_name: 'Ana', phone: '3001234567' });
+    expect(cmp.validate()).toBeFalse();
+    expect(cmp.errorFor('email')).toBe('El correo es obligatorio para reservar');
+    cmp.form.patchValue({ email: 'ana@example.com' });
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value().email).toBe('ana@example.com');
+  });
+
+  it('«Agregar datos de facturación» solo aparece si la tienda factura electrónicamente', async () => {
+    const off = await render();
+    expect(text(off.nativeElement)).not.toContain('Agregar datos de facturación');
+    TestBed.resetTestingModule();
+    const on = await render({ invoicingEnabled: true });
+    expect(text(on.nativeElement)).toContain('Agregar datos de facturación');
+  });
+
+  it('el despliegue muestra tipo y número de documento, razón social y correo (14A)', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    (fixture.nativeElement.querySelector('.guest-form__billing-link') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    const billing = text(fixture.nativeElement.querySelector('#guest-billing-fields'));
+    expect(billing).toContain('Tipo de documento');
+    expect(billing).toContain('Número de documento');
+    expect(billing).toContain('Razón social');
+    expect(billing).toContain('Correo para la factura');
+  });
+
+  it('con documento pide tipo y correo, y entrega la razón social', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({ first_name: 'Ana', phone: '3001234567', document_number: '900123456' });
+    expect(cmp.validate()).toBeFalse();
+    expect(cmp.errorFor('document_type')).toBe('Elige el tipo de documento');
+    expect(cmp.errorFor('email')).toBe('Escribe el correo donde te llega la factura');
+    cmp.form.patchValue({ document_type: 'NIT', email: 'compras@andina.co', legal_name: 'Comercial Andina SAS' });
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value()).toEqual({
+      first_name: 'Ana',
+      phone: '3001234567',
+      email: 'compras@andina.co',
+      document_type: 'NIT',
+      document_number: '900123456',
+      legal_name: 'Comercial Andina SAS',
+    });
+  });
+
+  it('sin datos de facturación no envía documento: la venta sale a Consumidor Final', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({ first_name: 'Ana', phone: '3001234567', legal_name: 'Andina', document_type: 'NIT', document_number: '9001' });
+    cmp.toggleBilling();
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value()).toEqual({ first_name: 'Ana', phone: '3001234567' });
+  });
+
+  it('avisa el número escrito para prellenar el teléfono de la entrega', async () => {
+    const fixture = await render();
+    const seen: string[] = [];
+    fixture.componentInstance.phoneChange.subscribe((p) => seen.push(p));
+    fixture.componentInstance.form.controls.phone.setValue('3001234567');
+    expect(seen).toEqual(['3001234567']);
+  });
+});

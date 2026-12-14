@@ -249,6 +249,11 @@
     padding: 2rem;
 }
 
+// QUI-1227: datos del invitado encima del paso 1 (sin ventana).
+.checkout-guest {
+    margin-bottom: 1.5rem;
+}
+
 .checkout-section {
     h2 {
         font-size: var(--fs-lg);
