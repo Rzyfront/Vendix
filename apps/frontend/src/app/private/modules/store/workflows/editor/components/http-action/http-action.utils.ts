@@ -42,10 +42,13 @@ export function appendToken(text: string, token: string, key: HttpTextKey): stri
 }
 
 /** Complete rows only (field and valid path); a later row wins over an earlier one for a field. */
-export function toOutputRecord(rows: readonly OutputRow[]): Record<string, string> {
+export function toOutputRecord(
+  rows: readonly OutputRow[],
+  isValid: (path: string) => boolean = isValidOutputPath,
+): Record<string, string> {
   const out: Record<string, string> = {};
   for (const row of rows) {
-    if (row.field !== '' && isValidOutputPath(row.path)) out[row.field] = row.path.trim();
+    if (row.field !== '' && isValid(row.path)) out[row.field] = row.path.trim();
   }
   return out;
 }

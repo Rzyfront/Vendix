@@ -8,10 +8,12 @@ import {
 import {
   WORKFLOW_ACTION_CATALOG,
   WorkflowActionInputSpec,
+  WorkflowActionOutputKind,
   WorkflowActionMapValue,
   WorkflowAssigneeDef,
   WorkflowFieldDef,
   WorkflowVendixActionName,
+  workflowActionOutputKind,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import type { TemplateChannel } from '../../../../../../shared/components/template-assignment/template-assignment.service';
@@ -22,6 +24,7 @@ import {
   WHATSAPP_TEMPLATE_ACTION,
   newNodeKey,
 } from '../workflow-editor.utils';
+import { ActionOutputMapComponent } from './action-output/action-output-map.component';
 import { AssigneeEditorComponent } from './assignee-editor.component';
 import { HttpActionEditorComponent } from './http-action/http-action-editor.component';
 
@@ -53,6 +56,7 @@ interface MapKey {
     SelectorComponent,
     AssigneeEditorComponent,
     HttpActionEditorComponent,
+    ActionOutputMapComponent,
     TemplateAssignmentComponent,
   ],
   template: `
@@ -126,6 +130,16 @@ interface MapKey {
           </div>
         }
       }
+      @if (outputKind(); as kind) {
+        <app-action-output-map
+          [kind]="kind"
+          [outputMap]="outputMap()"
+          [fields]="fields()"
+          (outputMapChange)="outputMapChange.emit($event)"
+        >
+          <p class="text-xs text-text-secondary">Elige qué dato del resultado se guarda en cada campo del flujo.</p>
+        </app-action-output-map>
+      }
       }
     </div>
   `,
@@ -134,7 +148,7 @@ export class ActionMapEditorComponent {
   readonly action = input.required<WorkflowVendixActionName>();
   readonly map = input<Record<string, WorkflowActionMapValue>>({});
   readonly fields = input<WorkflowFieldDef[]>([]);
-  /** P3.2: response mapping of `vendix.http.request` (field ← path). */
+  /** Result mapping (field ← path): HTTP response, or records / stock / payment link result. */
   readonly outputMap = input<Record<string, string> | undefined>(undefined);
   readonly mapChange = output<Record<string, WorkflowActionMapValue>>();
   readonly outputMapChange = output<Record<string, string> | undefined>();
@@ -153,6 +167,12 @@ export class ActionMapEditorComponent {
     const definitionId = this.definitionId();
     const nodeKey = this.map()['node_key'];
     return definitionId && typeof nodeKey === 'string' && nodeKey ? `${definitionId}:${nodeKey}` : null;
+  });
+
+  /** Output kind (records, stock, payment_link) of the action; `http` has its own editor. */
+  readonly outputKind = computed<WorkflowActionOutputKind | null>(() => {
+    const kind = workflowActionOutputKind(this.action());
+    return kind === null || kind === 'http' ? null : kind;
   });
 
   readonly isWhatsappTemplate = computed(() => this.action() === WHATSAPP_TEMPLATE_ACTION);
