@@ -20,7 +20,7 @@ describe('StageAiToolsComponent (QUI-1225)', () => {
         provideZonelessChangeDetection(),
         provideHttpClient(),
         provideHttpClientTesting(),
-        provideMockStore(),
+        provideMockStore({ initialState: { tenant: { domainConfig: null } } }),
         {
           provide: AuthFacade,
           useValue: { isOwner: () => false, hasPermission: (p: string) => p === 'store:expenses:create' },

@@ -227,6 +227,30 @@ export interface FailedActionView {
   failed_at: string;
 }
 
+/** QUI-1225: a tool call of the AI step waiting for a person (mode «pide permiso»). */
+export interface AiToolPendingCall {
+  call_key: string;
+  instance_id: number;
+  stage_key: string | null;
+  capability: string;
+  label: string;
+  permission: string;
+  args: Record<string, unknown>;
+  requested_at: string;
+  /** The current user holds the capability permission (or is the owner). */
+  can_decide: boolean;
+}
+
+export type AiToolCallStatus = 'done' | 'failed' | 'pending_approval' | 'rejected';
+
+/** Result of approving or rejecting a pending AI tool call. */
+export interface AiToolCallDecision {
+  status: AiToolCallStatus;
+  error?: string;
+  record_id?: number | null;
+  [key: string]: unknown;
+}
+
 export interface WorkflowInstanceDetail {
   id: number;
   /** P5.5: branch (store location) of the request. */

@@ -4,6 +4,8 @@ import { Observable, map } from 'rxjs';
 import { environment } from '../../../../../../environments/environment';
 import {
   AiStepTestBody,
+  AiToolCallDecision,
+  AiToolPendingCall,
   AiStepTestResult,
   ApiResponse,
   CompleteTaskBody,
@@ -298,6 +300,34 @@ export class WorkflowsApiService {
       .post<ApiResponse<{ retried: boolean }>>(
         `${this.base}/instances/${instanceId}/failed-actions/${actionId}/retry`,
         {},
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** QUI-1225: AI tool calls of the request waiting for a person's permission. */
+  listPendingAiToolCalls(instanceId: number): Observable<AiToolPendingCall[]> {
+    return this.http
+      .get<ApiResponse<AiToolPendingCall[]>>(`${this.base}/instances/${instanceId}/ai-tool-calls/pending`)
+      .pipe(map((res) => res.data ?? []));
+  }
+
+  /** Approves a pending AI tool call; it runs as the flow publisher. */
+  confirmAiToolCall(instanceId: number, callKey: string): Observable<AiToolCallDecision> {
+    return this.http
+      .post<ApiResponse<AiToolCallDecision>>(
+        `${this.base}/instances/${instanceId}/ai-tool-calls/${encodeURIComponent(callKey)}/confirm`,
+        {},
+      )
+      .pipe(map((res) => res.data));
+  }
+
+  /** Rejects a pending AI tool call, with an optional reason (max 300 chars). */
+  rejectAiToolCall(instanceId: number, callKey: string, reason?: string): Observable<AiToolCallDecision> {
+    const trimmed = reason?.trim();
+    return this.http
+      .post<ApiResponse<AiToolCallDecision>>(
+        `${this.base}/instances/${instanceId}/ai-tool-calls/${encodeURIComponent(callKey)}/reject`,
+        trimmed ? { reason: trimmed } : {},
       )
       .pipe(map((res) => res.data));
   }
