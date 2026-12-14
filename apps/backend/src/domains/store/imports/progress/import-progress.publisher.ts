@@ -71,6 +71,11 @@ function signatureOf(
   ].join('|');
 }
 
+/** Throttle memory key: explicit per store, although `public_id` is a UUID. */
+function throttleKey(run: ImportProgressRunRef): string {
+  return `${run.store_id}:${run.public_id}`;
+}
+
 /**
  * Publishes `import.progress` v2 (§13.1) to the SSE notifications stream,
  * ONLY on the targeted subject of the user that started the run
@@ -94,11 +99,6 @@ function signatureOf(
  * table, source, status or «tardando más» goes out at once. Never throws:
  * progress is best effort and must not break the job.
  */
-/** Throttle memory key: explicit per store, although `public_id` is a UUID. */
-function throttleKey(run: ImportProgressRunRef): string {
-  return `${run.store_id}:${run.public_id}`;
-}
-
 @Injectable()
 export class ImportProgressPublisher {
   private readonly logger = new Logger(ImportProgressPublisher.name);

@@ -256,7 +256,9 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       );
       if (!finished) {
         // A newer revision took the run over (re-analysis): its own job
-        // reports; this superseded one leaves without a word.
+        // reports; this superseded one leaves without a word. On cancel the
+        // run already left `analyzing` (CAS would write 0 rows) and a
+        // cancelled row is not mutated (same as the AI lane).
         const current = await this.runs.findForWorker(run.id);
         if (current && current.revision !== run.revision) return 'skipped';
         await this.publish(run, 'cancelled', lastProgress);
@@ -266,6 +268,8 @@ export class ImportAnalyzeProcessor extends WorkerHost {
       return 'analyzed';
     } catch (error) {
       if (error instanceof ImportAnalysisCancelledError) {
+        // Run already left `analyzing`: do not flush `cadence.pending()` onto
+        // a cancelled row; only notify the author with the last known progress.
         await this.publish(run, 'cancelled', lastProgress);
         return 'cancelled';
       }
