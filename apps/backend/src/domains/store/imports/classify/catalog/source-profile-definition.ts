@@ -15,8 +15,16 @@
  * applied: `TableNormalizer` (u1-05) has no per-column type input and the
  * cascade (u2-02) carries no type op, both outside this unit. Until that
  * channel exists the normalizer infers each column from its header and
- * values (BLOQUEO recorded in the u2-12 report). Pure data: no AI, no I/O,
- * no business writes.
+ * values (BLOQUEO recorded in the u2-12 report).
+ *
+ * Columns the profile knows but the target has no field for («Handle»,
+ * «Token», «Nivel», «Unidad de medida DIAN»…) are declared without `field`
+ * and listed by `sourceProfileUnmappedHeaders`. `SourceProfileSheet` (u2-02)
+ * can only carry header → field, so today the cascade sends them to K (one
+ * AI call per table) and, without AI, leaves them as «Elige tú» cards. The
+ * fix is a u2-02 contract change (known columns R settles as «no importar»);
+ * BLOQUEO recorded in the u2-12 report. Pure data: no AI, no I/O, no
+ * business writes.
  */
 import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
 import type {
@@ -101,8 +109,15 @@ const NUMERIC_SEMANTICS: ReadonlySet<ImportSemanticType> = new Set([
 export function definitionProblems(definition: SourceProfileDefinition): string[] {
   const problems: string[] = [];
   if (!definition.source?.trim()) problems.push('source is required');
+  const signatures = new Map<string, number>();
   for (const [i, sheet] of definition.sheets.entries()) {
     if (!sheet.name?.trim()) problems.push(`sheet ${i}: name is required`);
+    // Two sheets with one signature: the match (and `sourceProfileDefinitionOf`)
+    // could not tell them apart.
+    const signature = [...sheet.required_headers].map((h) => headerKey(h)).sort().join('|');
+    const twin = signatures.get(signature);
+    if (twin !== undefined) problems.push(`sheet ${i}: same required_headers as sheet ${twin}`);
+    else signatures.set(signature, i);
     const keys = new Set<string>();
     const fields = new Set<string>();
     for (const column of sheet.columns) {
@@ -124,6 +139,15 @@ export function definitionProblems(definition: SourceProfileDefinition): string[
     }
   }
   return problems;
+}
+
+/**
+ * Headers the sheet declares without a field: known columns Vendix does not
+ * store. Pending the u2-02 contract change (see the file header) they are
+ * NOT passed to the registry and the cascade treats them as unknown.
+ */
+export function sourceProfileUnmappedHeaders(sheet: SourceProfileSheetDefinition): string[] {
+  return sheet.columns.filter((c) => !c.field).map((c) => c.header);
 }
 
 /** The registry form of a definition (u2-02 `SourceProfile`). */

@@ -34,7 +34,9 @@ export const SIIGO_PYME_8: SourceProfileDefinition = {
       required_headers: ['Nit', 'Sucursal', 'Nombre tercero', 'Ciudad'],
       columns: [
         { header: 'Nit', field: 'document_number', semantic: 'document', document_kind: 'nit' },
-        { header: 'Sucursal', field: 'location_name', semantic: 'text' },
+        // Branch code of the third party («000», «001»), not a place name:
+        // mapping it to `location_name` would create sites called «000».
+        { header: 'Sucursal', semantic: 'text' },
         { header: 'Nombre tercero', field: 'full_name', semantic: 'person_name' },
         { header: 'Dirección', field: 'address_line_1', semantic: 'address' },
         { header: 'Ciudad', field: 'city', semantic: 'city' },

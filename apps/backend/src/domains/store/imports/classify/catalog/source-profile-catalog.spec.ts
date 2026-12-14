@@ -39,7 +39,11 @@ import {
   sourceSystemDetectedText,
   sourceSystemDetectedTextFor,
 } from './source-profile-catalog';
-import { compileSourceProfile, type SourceProfileDefinition } from './source-profile-definition';
+import {
+  compileSourceProfile,
+  sourceProfileUnmappedHeaders,
+  type SourceProfileDefinition,
+} from './source-profile-definition';
 
 /**
  * u2-12 · Source-system profiles (D19, §3.3). Each fixture goes through the
@@ -150,6 +154,38 @@ describe('catálogo de perfiles de origen · contrato', () => {
     expect(() => compileSourceProfile(bad)).toThrow(/field "sku" mapped twice/);
   });
 
+  it('dos hojas de un perfil con la misma firma fallan al compilar (el match no podría distinguirlas)', () => {
+    const sheet = {
+      target: 'products' as const,
+      required_headers: ['Código', 'Nombre'],
+      columns: [
+        { header: 'Código', field: 'sku', semantic: 'sku' as const },
+        { header: 'Nombre', field: 'name', semantic: 'product_name' as const },
+      ],
+    };
+    const twins: SourceProfileDefinition = {
+      system: 'demo',
+      version: '1',
+      label: 'Demo',
+      formats: { date_order: 'dmy', decimal_separator: ',' },
+      source: 'spec',
+      sheets: [
+        { ...sheet, name: 'Productos' },
+        { ...sheet, name: 'Servicios', required_headers: ['Nombre', 'Código'] },
+      ],
+    };
+    expect(() => compileSourceProfile(twins)).toThrow(/sheet 1: same required_headers as sheet 0/);
+  });
+
+  it('las columnas conocidas sin campo no llegan al registro (BLOQUEO u2-02: hoy siguen a K)', () => {
+    const siigo = IMPORT_SOURCE_PROFILE_DEFINITIONS.find((d) => d.system === 'siigo' && d.version === 'nube-2024')!;
+    const products = siigo.sheets.find((x) => x.name === 'Productos')!;
+    expect(sourceProfileUnmappedHeaders(products)).toEqual(['Referencia de fábrica', 'Unidad de medida DIAN']);
+    const compiled = compileSourceProfile(siigo).sheets[siigo.sheets.indexOf(products)];
+    expect(Object.keys(compiled.columns ?? {})).not.toEqual(expect.arrayContaining(['Referencia de fábrica']));
+    expect(Object.keys(compiled.columns ?? {})).toHaveLength(products.columns.length - 2);
+  });
+
   it('cada fixture la reconoce SOLO su perfil (agregar uno no roba la exportación de otro)', () => {
     for (const fixture of SOURCE_EXPORT_FIXTURES) {
       const table = normalize(fixture);
@@ -200,11 +236,15 @@ describe('perfil Siigo', () => {
       'Código del producto': 'sku',
       'Nombre del producto o servicio': 'name',
       Inventariable: 'track_inventory',
+      // Known, no products field: not mapped by R (BLOQUEO u2-02, they go to K).
+      'Referencia de fábrica': null,
       'Código de barras': 'barcode',
+      'Unidad de medida DIAN': null,
       'Impuesto cargo': 'tax_category_names',
       'Precio de venta 1': 'base_price',
       'Costo promedio': 'cost_price',
       Marca: 'brand_name',
+      'Descripción larga': 'description',
     });
     // The title rows of the report are not data.
     expect(r.table.rows).toHaveLength(3);
@@ -249,11 +289,11 @@ describe('perfil Siigo', () => {
     expect(r.cell('Código cuenta contable', 3).value).toBe('110505');
   });
 
-  it('Siigo Pyme 8 · Terceros: NIT, sucursal y datos de contacto', () => {
+  it('Siigo Pyme 8 · Terceros: NIT y datos de contacto; «Sucursal» es un código, nunca el nombre de la sede', () => {
     const r = expectRecognised(SIIGO_PYME_THIRD_PARTIES, 'customers');
     expect(r.fields).toEqual({
       Nit: 'document_number',
-      Sucursal: 'location_name',
+      Sucursal: null,
       'Nombre tercero': 'full_name',
       Dirección: 'address_line_1',
       Ciudad: 'city',
@@ -294,9 +334,14 @@ describe('perfil Alegra', () => {
       DV: 'verification_digit',
       'Nombre o razón social': 'full_name',
       'Tipo de persona': 'person_type',
+      'Responsabilidad tributaria': null,
       Correo: 'email',
       'Teléfono 1': 'phone',
+      Celular: null,
+      Dirección: 'address_line_1',
       Municipio: 'city',
+      Departamento: 'state',
+      'Tipo de contacto': null,
     });
     expect(r.cell('Número de identificación', 0).document).toMatchObject({ kind: 'nit', number: '901555222', dv: '9' });
     expect(r.cell('Correo', 1).value).toBe('ventas@escuadra.example');
@@ -404,7 +449,7 @@ describe('perfil Loggro', () => {
 });
 
 describe('perfil Shopify', () => {
-  it('Productos: mapeo y montos con punto decimal (operación de formato del perfil)', () => {
+  it('Productos: mapeo y montos con punto decimal; «Variant Grams» (gramos) nunca va al peso en kg', () => {
     const r = expectRecognised(SHOPIFY_PRODUCTS, 'products');
     expect(r.fields).toEqual({
       Handle: null,
@@ -412,12 +457,14 @@ describe('perfil Shopify', () => {
       Vendor: 'brand_name',
       Type: 'category_names',
       'Variant SKU': 'sku',
+      'Variant Grams': null,
       'Variant Price': 'base_price',
       'Cost per item': 'cost_price',
       'Variant Barcode': 'barcode',
     });
     expect(r.cell('Variant Price', 0).value).toBe(45000);
     expect(r.cell('Cost per item', 0).value).toBe(18000.5);
+    expect([...r.outcome.columns.values()]).not.toContain('weight');
   });
 
   it('Clientes: nombres, correo y teléfono', () => {
@@ -578,6 +625,8 @@ describe('sin perfil', () => {
       ['Nombres', 'Apellidos', 'Cédula', 'Correo', 'Teléfono'],
       ['Cuenta', 'Nombre', 'Débito', 'Crédito'],
       ['Name', 'SKU', 'Price'],
+      // Alegra's required four alone: an own Excel, not «exportación de Alegra».
+      ['Nombre', 'Referencia', 'Precio base', 'Impuesto'],
     ]) {
       expect({ headers, match: PROFILES.match(headers) }).toEqual({ headers, match: null });
     }

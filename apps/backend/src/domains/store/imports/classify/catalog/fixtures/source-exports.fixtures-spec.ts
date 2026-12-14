@@ -14,6 +14,7 @@ export interface SourceExportFixture {
   rows: string[][];
 }
 
+/** Every column the Siigo Nube profile declares, as the real export writes them. */
 export const SIIGO_NUBE_PRODUCTS: SourceExportFixture = {
   profile: 'siigo@nube-2024',
   sheet: 'Productos',
@@ -27,15 +28,18 @@ export const SIIGO_NUBE_PRODUCTS: SourceExportFixture = {
       'Código del producto',
       'Nombre del producto o servicio',
       'Inventariable',
+      'Referencia de fábrica',
       'Código de barras',
+      'Unidad de medida DIAN',
       'Impuesto cargo',
       'Precio de venta 1',
       'Costo promedio',
       'Marca',
+      'Descripción larga',
     ],
-    ['Producto', 'Abarrotes', 'ARZ-500', 'Arroz blanco', 'Sí', '7701234500017', 'IVA 5%', '4.500,50', '3.100,25', 'Granero'],
-    ['Producto', 'Abarrotes', 'FRJ-001', 'Fríjol cargamanto', 'Sí', '7701234500024', 'IVA 5%', '12.900,00', '9.800,75', 'Granero'],
-    ['Producto', 'Aseo', 'JAB-010', 'Jabón de barra', 'Sí', '7701234500031', 'IVA 19%', '3.200,00', '2.050,00', 'Limpio'],
+    ['Producto', 'Abarrotes', 'ARZ-500', 'Arroz blanco', 'Sí', 'FAB-ARZ-500', '7701234500017', 'Kilogramo', 'IVA 5%', '4.500,50', '3.100,25', 'Granero', 'Arroz blanco de grano largo'],
+    ['Producto', 'Abarrotes', 'FRJ-001', 'Fríjol cargamanto', 'Sí', 'FAB-FRJ-001', '7701234500024', 'Kilogramo', 'IVA 5%', '12.900,00', '9.800,75', 'Granero', 'Fríjol cargamanto rojo'],
+    ['Producto', 'Aseo', 'JAB-010', 'Jabón de barra', 'Sí', 'FAB-JAB-010', '7701234500031', 'Unidad', 'IVA 19%', '3.200,00', '2.050,00', 'Limpio', 'Jabón de barra para ropa'],
   ],
 };
 
@@ -104,6 +108,7 @@ export const SIIGO_PYME_PRODUCTS: SourceExportFixture = {
   ],
 };
 
+/** Every column the Alegra «Contactos» profile declares. */
 export const ALEGRA_THIRD_PARTIES: SourceExportFixture = {
   profile: 'alegra@2024',
   sheet: 'Terceros',
@@ -114,13 +119,18 @@ export const ALEGRA_THIRD_PARTIES: SourceExportFixture = {
       'DV',
       'Nombre o razón social',
       'Tipo de persona',
+      'Responsabilidad tributaria',
       'Correo',
       'Teléfono 1',
+      'Celular',
+      'Dirección',
       'Municipio',
+      'Departamento',
+      'Tipo de contacto',
     ],
-    ['NIT', '901555222', '9', 'Servicios Integrales del Café SAS', 'Persona jurídica', 'contacto@cafe.example', '6065550103', 'Manizales'],
-    ['NIT', '830044781', '4', 'Ferretería La Escuadra SAS', 'Persona jurídica', 'ventas@escuadra.example', '6015550104', 'Bogotá'],
-    ['NIT', '860512330', '3', 'Papelería Central SAS', 'Persona jurídica', 'info@central.example', '6025550105', 'Cali'],
+    ['NIT', '901555222', '9', 'Servicios Integrales del Café SAS', 'Persona jurídica', 'Responsable de IVA', 'contacto@cafe.example', '6065550103', '3005550103', 'Cl 23 # 21-40', 'Manizales', 'Caldas', 'Cliente'],
+    ['NIT', '830044781', '4', 'Ferretería La Escuadra SAS', 'Persona jurídica', 'Responsable de IVA', 'ventas@escuadra.example', '6015550104', '3015550104', 'Cra 15 # 80-12', 'Bogotá', 'Cundinamarca', 'Cliente'],
+    ['NIT', '860512330', '3', 'Papelería Central SAS', 'Persona jurídica', 'No responsable de IVA', 'info@central.example', '6025550105', '3025550105', 'Av 6 # 10-05', 'Cali', 'Valle del Cauca', 'Cliente'],
   ],
 };
 
@@ -215,9 +225,9 @@ export const SHOPIFY_PRODUCTS: SourceExportFixture = {
   profile: 'shopify@2024',
   sheet: 'Productos',
   rows: [
-    ['Handle', 'Title', 'Vendor', 'Type', 'Variant SKU', 'Variant Price', 'Cost per item', 'Variant Barcode'],
-    ['camiseta-basica', 'Camiseta básica', 'Marca Demo', 'Camisetas', 'CAM-001-M', '45000.00', '18000.50', '7701234500048'],
-    ['gorra-plana', 'Gorra plana', 'Marca Demo', 'Accesorios', 'GOR-002', '35000.00', '12000.25', '7701234500055'],
+    ['Handle', 'Title', 'Vendor', 'Type', 'Variant SKU', 'Variant Grams', 'Variant Price', 'Cost per item', 'Variant Barcode'],
+    ['camiseta-basica', 'Camiseta básica', 'Marca Demo', 'Camisetas', 'CAM-001-M', '200', '45000.00', '18000.50', '7701234500048'],
+    ['gorra-plana', 'Gorra plana', 'Marca Demo', 'Accesorios', 'GOR-002', '150', '35000.00', '12000.25', '7701234500055'],
   ],
 };
 

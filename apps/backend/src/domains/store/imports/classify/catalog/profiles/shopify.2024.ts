@@ -31,7 +31,10 @@ export const SHOPIFY_2024: SourceProfileDefinition = {
         // «Default Title» for a simple product): never assumed to be a size.
         { header: 'Option1 Value', semantic: 'text' },
         { header: 'Variant SKU', field: 'sku', semantic: 'sku' },
-        { header: 'Variant Grams', field: 'weight', semantic: 'number' },
+        // Grams, while Vendix `weight` is kilograms: no field until a g→kg
+        // scale op exists (mapping it would make a 200 g shirt weigh 200 kg
+        // and inflate weight-based shipping).
+        { header: 'Variant Grams', semantic: 'number' },
         { header: 'Variant Price', field: 'base_price', semantic: 'money' },
         { header: 'Variant Compare At Price', semantic: 'money' },
         { header: 'Variant Barcode', field: 'barcode', semantic: 'barcode' },

@@ -43,6 +43,9 @@ export const ALEGRA_2024: SourceProfileDefinition = {
       name: 'Productos',
       target: 'products',
       required_headers: ['Nombre', 'Referencia', 'Precio base', 'Impuesto'],
+      // The four required headers fit an own Excel too: Alegra's own columns
+      // keep «Detectado: exportación de Alegra» honest.
+      any_headers: ['Precio total', 'Costo inicial'],
       columns: [
         { header: 'Nombre', field: 'name', semantic: 'product_name' },
         { header: 'Referencia', field: 'sku', semantic: 'sku' },

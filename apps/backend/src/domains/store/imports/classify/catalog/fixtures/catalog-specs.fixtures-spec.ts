@@ -1,13 +1,19 @@
 /**
  * Target specs the catalog specs classify against: the real catalog
  * (registered handlers + legacy mapper profiles), the customers adapter of
- * u3-04 and the accounting targets whose handlers land in O3. Field keys of
- * `chart_of_accounts` are the ones of its adapter (u3-09); the ones of
- * `opening_balances` follow the trial-balance layout of §6.3 and are a
- * PLACEHOLDER until u3-10 publishes its adapter: u3-10 must replace
- * `OPENING_BALANCES_SPEC` with its real `fields` and rerun
- * `source-profile-catalog.spec.ts` («cada campo mapeado existe…»), or R
- * would drop the profile mapping of those columns silently.
+ * u3-04 and the accounting targets whose handlers land in O3.
+ *
+ * PLACEHOLDERS (R drops a profile mapping to a field its target does not
+ * publish, silently, `rule-level.ts`):
+ * - `products` comes from the legacy `bulk-column-mapper` profile until the
+ *   v2 adapter of u3-03 registers;
+ * - `CHART_OF_ACCOUNTS_SPEC` follows the PUC layout until u3-09 publishes its
+ *   adapter (it does not exist yet);
+ * - `OPENING_BALANCES_SPEC` follows the trial-balance layout of §6.3 until
+ *   u3-10 publishes its adapter.
+ * Each of those units must replace its placeholder (or let the real catalog
+ * provide it) and rerun `source-profile-catalog.spec.ts` («cada campo
+ * mapeado existe…»).
  */
 import { CUSTOMER_IMPORT_FIELDS } from '../../../adapters/party/customers-import-target.adapter';
 import {
