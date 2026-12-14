@@ -9,11 +9,15 @@ import { IMPORT_ERROR_CODES, type ImportErrorCode } from '../contracts/imports-c
  * - Every TEXT cell whose first visible character is `=`, `+`, `-`, `@`, a tab
  *   or a carriage return is prefixed with `'`, so no spreadsheet runs it as a
  *   formula (`=HYPERLINK(...)` → `'=HYPERLINK(...)`, `-2+3` → `'-2+3`).
- * - Numbers keep their type: a JS number is a numeric cell, and a signed
- *   numeric literal that `parseMoneyCell` reads (`-5`, `-1.250,50`) is not
- *   text but a number, so it is written as a numeric cell and never prefixed.
- *   Unsigned text (`007`, a SKU) stays text: only what could be read as a
- *   formula is converted, nothing else changes type.
+ * - Values keep the type the pipeline gave them and are never re-parsed: a
+ *   JS number is a numeric cell (`-5` → -5), a `Date` is a date cell, and a
+ *   string is ALWAYS a text cell with its exact characters. Re-parsing text
+ *   would alter it (`+573001234567` → 573001234567, `-0.125` with
+ *   `decimal_sep '.'` → -125, `-007` → -7): the normalizer forbids it
+ *   (normalize.types.ts, «never re-parse raw»).
+ * - A signed numeric literal written as text (`-5`, `+573001234567`,
+ *   `-1.250,50`) is not prefixed: `parseMoneyCell` reads it as a number, so it
+ *   is not a formula, and an XLSX text cell is never evaluated.
  */
 
 /** First characters a spreadsheet may evaluate (§11.2). */
@@ -26,13 +30,13 @@ export type ImportReportCell =
   | { kind: 'empty' }
   | { kind: 'number'; value: number }
   | { kind: 'boolean'; value: boolean }
+  | { kind: 'date'; value: Date }
   | { kind: 'text'; value: string };
 
-/** `-5`, `-1.250,50`: a signed literal `parseMoneyCell` reads as a number. */
-export function signedNumberText(text: string): number | null {
+/** `-5`, `+573001234567`, `-1.250,50`: a signed literal `parseMoneyCell` reads as a number. */
+function isSignedNumberText(text: string): boolean {
   const trimmed = text.trim();
-  if (!SIGNED_NUMBER_TEXT.test(trimmed)) return null;
-  return parseMoneyCell(trimmed);
+  return SIGNED_NUMBER_TEXT.test(trimmed) && parseMoneyCell(trimmed) !== null;
 }
 
 /**
@@ -48,19 +52,21 @@ export function neutralizeReportText(text: string): string {
     IMPORT_REPORT_FORMULA_TRIGGERS.includes(first) ||
     (firstVisible !== undefined && IMPORT_REPORT_FORMULA_TRIGGERS.includes(firstVisible));
   if (!risky) return text;
-  if (signedNumberText(text) !== null) return text;
+  if (isSignedNumberText(text)) return text;
   return `'${text}`;
 }
 
 /**
  * One value of a staged or imported row as a typed report cell: numbers as
- * numbers, signed numeric literals as numbers, everything else as neutralized
- * text (objects and arrays as their JSON).
+ * numbers, dates as dates, strings as neutralized text with their exact
+ * characters (never re-parsed), objects and arrays as their JSON.
  */
 export function toImportReportCell(value: unknown): ImportReportCell {
   if (value === null || value === undefined) return { kind: 'empty' };
   if (typeof value === 'number') {
-    return Number.isFinite(value) ? { kind: 'number', value } : { kind: 'text', value: String(value) };
+    return Number.isFinite(value)
+      ? { kind: 'number', value }
+      : { kind: 'text', value: neutralizeReportText(String(value)) };
   }
   if (typeof value === 'bigint') {
     const asNumber = Number(value);
@@ -70,12 +76,10 @@ export function toImportReportCell(value: unknown): ImportReportCell {
   }
   if (typeof value === 'boolean') return { kind: 'boolean', value };
   if (value instanceof Date) {
-    return Number.isNaN(value.getTime()) ? { kind: 'empty' } : { kind: 'text', value: value.toISOString() };
+    return Number.isNaN(value.getTime()) ? { kind: 'empty' } : { kind: 'date', value };
   }
   if (typeof value === 'string') {
     if (value === '') return { kind: 'empty' };
-    const signed = signedNumberText(value);
-    if (signed !== null) return { kind: 'number', value: signed };
     return { kind: 'text', value: neutralizeReportText(value) };
   }
   let json: string;

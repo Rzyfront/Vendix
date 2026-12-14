@@ -46,6 +46,10 @@ function writeCell(cell: Cell, value: ImportReportCell): void {
     case 'boolean':
       cell.value = value.value;
       break;
+    case 'date':
+      cell.value = value.value;
+      cell.numFmt = 'yyyy-mm-dd';
+      break;
     case 'text':
       // Always a plain string (`t="s"` / inline): ExcelJS only writes a
       // formula for `{ formula }`, never for a string that starts with `=`.

@@ -7,13 +7,11 @@ import { Permissions } from '../../../auth/decorators/permissions.decorator';
 import { IMPORT_PERMISSIONS } from '../contracts/imports-contract';
 import { ImportReportsService, type ImportReportFile } from './import-reports.service';
 
-/** Header naming the target keys left out of the file for lack of permission (§11.1). */
-export const IMPORT_REPORT_OMITTED_HEADER = 'X-Import-Omitted-Tables';
-
 /**
  * Downloads of a run (§11.1, §13.5; u2-08). Reads: `store:imports:use` (own
  * runs) or `store:imports:read` (others'); the service adds the read
- * permission of each table's module. XLSX only (vendix-report-xlsx).
+ * permission of each table's module; tables left out for lack of it are named
+ * in the «Aviso» sheet of the file. XLSX only (vendix-report-xlsx).
  */
 @Controller('store/imports')
 @UseGuards(PermissionsGuard)
@@ -35,9 +33,6 @@ export class ImportReportsController {
   }
 
   private send(res: Response, file: ImportReportFile): void {
-    if (file.omitted_targets.length > 0) {
-      res.setHeader(IMPORT_REPORT_OMITTED_HEADER, file.omitted_targets.join(','));
-    }
     sendXlsxReport(res, file.buffer, file.filename);
   }
 }

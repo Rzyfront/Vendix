@@ -38,10 +38,21 @@ describe('Generador de reportes del importador · celdas (u2-08, §11.2)', () =>
       expect(toImportReportCell(-5)).toEqual({ kind: 'number', value: -5 });
     });
 
-    it('el texto "-5" y "-1.250,50" que parseMoneyCell lee como número salen como número, sin prefijo', () => {
-      expect(toImportReportCell('-5')).toEqual({ kind: 'number', value: -5 });
-      expect(toImportReportCell('-1.250,50')).toEqual({ kind: 'number', value: -1250.5 });
-      expect(neutralizeReportText('-5')).toBe('-5');
+    it('el texto nunca se re-parsea: "-5", teléfonos, decimales con punto y ceros a la izquierda salen idénticos, como texto y sin prefijo', () => {
+      for (const text of ['-5', '-1.250,50', '+573001234567', '-0.125', '-1.500', '-007', '-1.5.3', '+3']) {
+        expect(toImportReportCell(text)).toEqual({ kind: 'text', value: text });
+        expect(neutralizeReportText(text)).toBe(text);
+      }
+    });
+
+    it('un número no finito sale como texto neutralizado', () => {
+      expect(toImportReportCell(-Infinity)).toEqual({ kind: 'text', value: "'-Infinity" });
+    });
+
+    it('una fecha sale como celda de fecha', () => {
+      const date = new Date('2026-12-14T00:00:00.000Z');
+      expect(toImportReportCell(date)).toEqual({ kind: 'date', value: date });
+      expect(toImportReportCell(new Date('x'))).toEqual({ kind: 'empty' });
     });
 
     it('vacíos, booleanos y objetos', () => {
@@ -53,12 +64,19 @@ describe('Generador de reportes del importador · celdas (u2-08, §11.2)', () =>
     });
   });
 
-  it('el XLSX escribe -5 como celda numérica y =1+1 / @SUM( como texto prefijado', async () => {
+  it('el XLSX escribe -5 como celda numérica, =1+1 / @SUM( como texto prefijado, el teléfono como texto idéntico y la fecha como fecha', async () => {
     const buffer = await buildImportReportWorkbook([
       {
         name: 'Inventario',
-        headers: ['cantidad', 'nota', 'formula', '=HEADER'],
-        rows: [[toImportReportCell(-5), toImportReportCell('=1+1'), toImportReportCell('@SUM('), toImportReportCell('=HYPERLINK("http://x")')]],
+        headers: ['cantidad', 'nota', 'formula', '=HEADER', 'telefono', 'fecha'],
+        rows: [[
+          toImportReportCell(-5),
+          toImportReportCell('=1+1'),
+          toImportReportCell('@SUM('),
+          toImportReportCell('=HYPERLINK("http://x")'),
+          toImportReportCell('+573001234567'),
+          toImportReportCell(new Date('2026-12-14T00:00:00.000Z')),
+        ]],
       },
     ]);
     const workbook = new Workbook();
@@ -73,6 +91,10 @@ describe('Generador de reportes del importador · celdas (u2-08, §11.2)', () =>
     expect(sheet.getCell('C2').value).toBe("'@SUM(");
     expect(sheet.getCell('D2').value).toBe(`'=HYPERLINK("http://x")`);
     for (const ref of ['B2', 'C2', 'D2']) expect(sheet.getCell(ref).type).not.toBe(ValueType.Formula);
+    expect(sheet.getCell('E2').type).toBe(ValueType.String);
+    expect(sheet.getCell('E2').value).toBe('+573001234567');
+    expect(sheet.getCell('F2').type).toBe(ValueType.Date);
+    expect((sheet.getCell('F2').value as Date).toISOString()).toBe('2026-12-14T00:00:00.000Z');
   });
 
   it('códigos IMPORT_*: los del catálogo se conservan; el resto es IMPORT_ROW_INVALID', () => {

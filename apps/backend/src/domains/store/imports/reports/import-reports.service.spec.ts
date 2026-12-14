@@ -2,7 +2,7 @@
 import { Workbook, ValueType } from 'exceljs';
 import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
 import { ImportRunAccessService } from '../staging/import-run-access.service';
-import { ImportReportsController, IMPORT_REPORT_OMITTED_HEADER } from './import-reports.controller';
+import { ImportReportsController } from './import-reports.controller';
 import { ImportReportsService, IMPORT_REPORT_PAGE_SIZE } from './import-reports.service';
 
 jest.mock('@common/utils/store-timezone.util', () => ({
@@ -170,11 +170,12 @@ describe('ImportReportsService · «lo importado» (GET store/imports/:public_id
     expect(inventory[0]).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'sku', 'quantity', 'note', 'link']);
     expect(inventory).toHaveLength(3); // header + 2 rows; the item without normalized_row and the other run are left out
     expect(inventory[1].slice(0, 6)).toEqual(['inventario-****.xlsx · Ajustes · fila 2', '90:s1:2', 'Stock fijado', 'A-1', -5, "'=1+1"]);
-    expect(inventory[2]).toEqual(['inventario-****.xlsx · Ajustes · fila 3', '90:s1:3', 'Stock fijado', 'B-2', -5, "'@SUM(A1)", `'=HYPERLINK("http://x")`]);
+    // A staged string is never re-parsed: '-5' stays the text '-5' (u2-05 writes the typed value).
+    expect(inventory[2]).toEqual(['inventario-****.xlsx · Ajustes · fila 3', '90:s1:3', 'Stock fijado', 'B-2', '-5', "'@SUM(A1)", `'=HYPERLINK("http://x")`]);
 
     const sheet = workbook.getWorksheet('Inventario')!;
     expect(sheet.getCell('E2').type).toBe(ValueType.Number);
-    expect(sheet.getCell('E3').type).toBe(ValueType.Number);
+    expect(sheet.getCell('E3').type).toBe(ValueType.String);
     expect(sheet.getCell('F2').type).toBe(ValueType.String);
 
     expect(rowsOf(workbook, 'Clientes')[1]).toEqual(['clientes.xlsx · Hoja1 · fila 2', '91:s1:2', 'Creado', 'Ana', 'ana@x.co']);
@@ -294,7 +295,7 @@ describe('ImportReportsService · «filas con error» (GET store/imports/:public
 });
 
 describe('ImportReportsController', () => {
-  it('envía el XLSX como adjunto y nombra las tablas omitidas en la cabecera', async () => {
+  it('envía el XLSX como adjunto (las tablas omitidas van en la hoja «Aviso», sin cabecera propia)', async () => {
     const reports = {
       imported: jest.fn(async () => ({ buffer: Buffer.from('x'), filename: 'importacion-1_2026-12-14.xlsx', omitted_targets: ['customers'] })),
       errors: jest.fn(async () => ({ buffer: Buffer.from('y'), filename: 'importacion-1-errores_2026-12-14.xlsx', omitted_targets: [] })),
@@ -307,13 +308,12 @@ describe('ImportReportsController', () => {
       end: jest.fn(),
     };
     await controller.imported(PUBLIC_ID, res);
-    expect(headers[IMPORT_REPORT_OMITTED_HEADER]).toBe('customers');
+    expect(Object.keys(headers)).not.toContain('X-Import-Omitted-Tables');
     expect(String(headers['Content-Disposition'])).toContain('importacion-1_2026-12-14.xlsx');
     expect(res.end).toHaveBeenCalledWith(Buffer.from('x'));
 
     const res2: any = { setHeader: jest.fn(), set: jest.fn(), end: jest.fn() };
     await controller.errors(PUBLIC_ID, res2);
-    expect(res2.setHeader).not.toHaveBeenCalled();
     expect(res2.end).toHaveBeenCalledWith(Buffer.from('y'));
   });
 });
