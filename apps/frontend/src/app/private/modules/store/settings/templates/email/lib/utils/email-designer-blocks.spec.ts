@@ -1,5 +1,13 @@
 import { DEFAULT_EMAIL_BRAND_COLOR } from './email-base-templates';
-import { buildDesignerBlocks, designerFontStack, wrapDesignerBlock } from './email-designer-blocks';
+import {
+  LOGO_VARIABLE_PLACEHOLDER,
+  VARIABLE_IMAGE_PLACEHOLDER,
+  buildDesignerBlocks,
+  canvasImageSrc,
+  designerFontStack,
+  designerText,
+  wrapDesignerBlock,
+} from './email-designer-blocks';
 
 /**
  * r5 H18 · Como dueño de una tienda con su color de marca, quiero que los
@@ -116,5 +124,38 @@ describe('buildDesignerBlocks (r5 H18)', () => {
     expect(footerTexts[1].getAttribute('font-size')).toBe('11px');
     expect(footerTexts[1].getAttribute('font-family')).toBe('Open Sans, Arial, Helvetica, sans-serif');
     expect(parse('vx-product').querySelector('mj-button')!.getAttribute('padding')).toBe('4px 0 8px');
+  });
+});
+
+/** Revisión r2 H3 · El lienzo muestra el logo de la tienda o un marcador en lugar de una imagen rota. */
+describe('canvasImageSrc (r2 H3)', () => {
+  it('una imagen real no cambia', () => {
+    expect(canvasImageSrc('https://cdn.example.com/a.png', 'https://cdn.example.com/logo.png')).toBeNull();
+    expect(canvasImageSrc(null)).toBeNull();
+  });
+
+  it('el logo de la tienda reemplaza {{store.logo_url}}; sin logo, un marcador que lo dice', () => {
+    expect(canvasImageSrc('{{store.logo_url}}', 'https://cdn.example.com/logo.png')).toBe('https://cdn.example.com/logo.png');
+    expect(canvasImageSrc('{{ store.logo_url }}', null)).toBe(LOGO_VARIABLE_PLACEHOLDER);
+    expect(canvasImageSrc('{{store.logo_url}}', 'javascript:alert(1)')).toBe(LOGO_VARIABLE_PLACEHOLDER);
+  });
+
+  it('otra variable muestra el marcador de imagen de variable', () => {
+    expect(canvasImageSrc('{{product.image_url}}', 'https://cdn.example.com/logo.png')).toBe(VARIABLE_IMAGE_PLACEHOLDER);
+  });
+});
+
+/** Revisión r2 H4 · Un único texto de paleta para el bloque «Texto» y la variable suelta. */
+describe('designerText (r2 H4)', () => {
+  it('es el mismo texto que el bloque «Texto» de la paleta', () => {
+    const block = buildDesignerBlocks({ fontFamily: 'Montserrat' }).find((b) => b.id === 'vx-text')!;
+    expect(block.content).toBe(designerText('Escribe aquí tu mensaje, {{customer.first_name|amigo}}.', 'Montserrat'));
+  });
+
+  it('lleva la tipografía de la tienda y sin ella no escribe font-family', () => {
+    expect(designerText('{{store.name}}', 'Montserrat')).toBe(
+      '<mj-text font-family="Montserrat, Arial, Helvetica, sans-serif" font-size="15px" line-height="24px" color="#333333">{{store.name}}</mj-text>',
+    );
+    expect(designerText('{{store.name}}')).not.toContain('font-family');
   });
 });

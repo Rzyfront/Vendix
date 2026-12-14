@@ -12,6 +12,37 @@ export const IMAGE_PLACEHOLDER =
     '<svg xmlns="http://www.w3.org/2000/svg" width="552" height="240"><rect width="552" height="240" fill="#e5e7eb"/><text x="276" y="125" font-family="Arial" font-size="16" fill="#6b7280" text-anchor="middle">Doble clic para elegir una imagen</text></svg>',
   );
 
+/** Canvas-only picture of an image whose source is a variable: `{{…}}` is filled when the email is sent. */
+function variableImagePlaceholder(label: string): string {
+  return (
+    'data:image/svg+xml;utf8,' +
+    encodeURIComponent(
+      `<svg xmlns="http://www.w3.org/2000/svg" width="552" height="240"><rect width="552" height="240" fill="#e5e7eb"/><text x="276" y="118" font-family="Arial" font-size="16" fill="#6b7280" text-anchor="middle">${label}</text><text x="276" y="142" font-family="Arial" font-size="13" fill="#6b7280" text-anchor="middle">Se completa al enviar el correo</text></svg>`,
+    )
+  );
+}
+
+/** Placeholder of the store logo in the canvas when the store has none yet. */
+export const LOGO_VARIABLE_PLACEHOLDER = variableImagePlaceholder('Logo de tu tienda');
+/** Placeholder of any other variable image (e.g. `{{product.image_url}}`). */
+export const VARIABLE_IMAGE_PLACEHOLDER = variableImagePlaceholder('Imagen de la variable');
+
+const SAFE_IMAGE_URL = /^(https?:\/\/|data:image\/)/i;
+
+/**
+ * What the canvas shows for an image source (r2 H3): `null` when the source
+ * is a real image; for `{{store.logo_url}}` the store logo (or its
+ * placeholder), for any other variable a placeholder. Only the canvas changes:
+ * the MJML keeps the variable, which the backend fills on send.
+ */
+export function canvasImageSrc(src: string | null | undefined, logoUrl?: string | null): string | null {
+  if (!src?.includes('{{')) return null;
+  if (/\{\{\s*store\.logo_url\s*\}\}/.test(src)) {
+    return logoUrl && SAFE_IMAGE_URL.test(logoUrl) ? logoUrl : LOGO_VARIABLE_PLACEHOLDER;
+  }
+  return VARIABLE_IMAGE_PLACEHOLDER;
+}
+
 /**
  * Where a block can go: `section` blocks are whole rows of the email
  * (`<mj-section>`), `content` blocks live inside a column. Added from the
@@ -55,6 +86,22 @@ export function wrapDesignerBlock(block: Pick<DesignerBlock, 'level' | 'content'
 
 type MjAttributes = Record<string, string>;
 
+/**
+ * A text of the palette (`vx-text`): store font, 15/24 px, dark grey. Shared
+ * by the palette and the text the variable menu creates without a selected
+ * block (r2 H4).
+ */
+export function designerText(content: string, fontFamily?: string | null, overrides: MjAttributes = {}): string {
+  const font = designerFontStack(fontFamily);
+  return `<mj-text${attrs({
+    ...(font ? { 'font-family': font } : {}),
+    'font-size': '15px',
+    'line-height': '24px',
+    color: '#333333',
+    ...overrides,
+  })}>${content}</mj-text>`;
+}
+
 /** `{ align: 'center' }` → ` align="center"`, one entry per name. */
 function attrs(values: MjAttributes): string {
   return Object.entries(values)
@@ -84,7 +131,7 @@ export function buildDesignerBlocks(brandInput?: string | null | DesignerBrand):
   // repeated attribute the HTML parser of GrapesJS keeps the first one, so the
   // block's own color or size would be lost (r1 H2).
   const text = (content: string, overrides: MjAttributes = {}) =>
-    `<mj-text${attrs({ ...fontAttrs, 'font-size': '15px', 'line-height': '24px', color: '#333333', ...overrides })}>${content}</mj-text>`;
+    designerText(content, brandOptions.fontFamily, overrides);
   const button = (label: string, href: string, overrides: MjAttributes = {}) =>
     `<mj-button${attrs({
       ...fontAttrs,

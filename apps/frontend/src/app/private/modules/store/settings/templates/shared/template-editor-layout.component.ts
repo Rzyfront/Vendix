@@ -26,6 +26,7 @@ import {
 } from '../../../../../../shared/components/sticky-header/sticky-header.component';
 import type { TemplateCardAction } from './template-card.component';
 import type { TemplateVariableIssue } from './template-variables.model';
+import { isPhoneWidth } from './templates-ui';
 
 /** A side panel the editor can open next to the preview (Variables, Diseñar con Vex). */
 export interface TemplateEditorSidePanel {
@@ -613,8 +614,3 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
   return typeof document !== 'undefined' ? (document.scrollingElement as HTMLElement | null) : null;
 }
 
-/** Below the `lg` breakpoint the editor shows one pane at a time. */
-/** Below the `lg` breakpoint (phones and small tablets): one panel at a time. */
-export function isPhoneWidth(): boolean {
-  return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(max-width: 1023.98px)').matches;
-}

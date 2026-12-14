@@ -26,9 +26,11 @@ import { IconComponent } from '../../../../../../../../shared/components/icon/ic
 import { ICON_REGISTRY } from '../../../../../../../../shared/components/icon/icons.registry';
 import type { TemplateVariableGroup, TemplateVariableGroupKey } from '../../../shared/template-variables.model';
 import { TemplateVariablesService } from '../../../shared/template-variables.service';
-import { isPhoneWidth } from '../../../shared/template-editor-layout.component';
+import { isPhoneWidth } from '../../../shared/templates-ui';
 import {
   IMAGE_PLACEHOLDER,
+  canvasImageSrc,
+  designerText,
   buildDesignerBlocks,
   wrapDesignerBlock,
   type DesignerBlock,
@@ -506,6 +508,8 @@ export class EmailDesignerComponent {
   readonly brandColor = input<string | null>(null);
   /** Font family of the store: texts and buttons of the palette take it (QUI-1222 S9). */
   readonly brandFont = input<string | null>(null);
+  /** Logo of the store (a loadable URL): the canvas shows it where the email says `{{store.logo_url}}` (r2 H3). */
+  readonly brandLogo = input<string | null>(null);
   /** No edits: nothing can be dragged or typed and `changed` never fires (no permission, or a template that is not editable). */
   readonly readOnly = input<boolean>(false);
 
@@ -585,10 +589,8 @@ export class EmailDesignerComponent {
       this.schedule();
       return;
     }
-    const body = this.body();
-    body?.append(
-      `<mj-section background-color="#ffffff" padding="8px 24px"><mj-column><mj-text font-size="15px" line-height="24px" color="#333333">${token}</mj-text></mj-column></mj-section>`,
-    );
+    // The same text as the palette's «Texto» block, in its own row (r2 H4).
+    this.body()?.append(wrapDesignerBlock({ level: 'content', content: designerText(token, this.brandFont()) }));
     this.schedule();
   }
 
@@ -820,13 +822,39 @@ export class EmailDesignerComponent {
       this.schedule();
     });
     editor.on('load', () => {
-      editor.Canvas.getDocument()?.addEventListener('focusin', focused);
+      const doc = editor.Canvas.getDocument();
+      doc?.addEventListener('focusin', focused);
+      // Images whose source is a variable cannot load in the canvas: show the logo or a placeholder (r2 H3).
+      doc?.addEventListener(
+        'error',
+        (event) => {
+          const target = event.target as HTMLElement | null;
+          if (target?.tagName === 'IMG') this.showVariableImage(target as HTMLImageElement);
+        },
+        true,
+      );
+      doc?.querySelectorAll('img').forEach((img) => this.showVariableImage(img));
       editor.setDevice(this.device());
       this.lastMjml = this.getMjml();
       this.ready.set(true);
       this.refreshState();
       this.compiled.emit(this.snapshot());
     });
+  }
+
+  /**
+   * Canvas only (r2 H3): an image whose source is a variable (`{{store.logo_url}}`,
+   * `{{product.image_url}}`) shows the store logo or a placeholder. The view is
+   * rendered from the component's attributes, so the MJML keeps the variable.
+   */
+  private showVariableImage(img: HTMLImageElement): void {
+    const original = img.dataset['vxVariableSrc'] ?? img.getAttribute('src');
+    // A logo that also failed (e.g. an expired link) falls back to the placeholder.
+    const logo = img.dataset['vxVariableSrc'] ? null : this.brandLogo();
+    const src = canvasImageSrc(original, logo);
+    if (!src || !original || img.getAttribute('src') === src) return;
+    img.dataset['vxVariableSrc'] = original;
+    img.setAttribute('src', src);
   }
 
   /** Plain names for the settings of the block and titles for its canvas toolbar. */

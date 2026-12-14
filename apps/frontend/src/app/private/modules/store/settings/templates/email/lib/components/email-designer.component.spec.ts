@@ -5,7 +5,11 @@ import { ToastService } from '../../../../../../../../shared/components';
 import { ImageUploadService } from '../../../../../../../../shared/services/image-upload.service';
 import type { TemplateVariableCatalog, TemplateVariableGroup } from '../../../shared/template-variables.model';
 import { TemplateVariablesService } from '../../../shared/template-variables.service';
-import { buildDesignerBlocks, type DesignerBlock } from '../utils/email-designer-blocks';
+import {
+  VARIABLE_IMAGE_PLACEHOLDER,
+  buildDesignerBlocks,
+  type DesignerBlock,
+} from '../utils/email-designer-blocks';
 import { DESIGNER_VARIABLE_GROUPS, EmailDesignerComponent, pickVariableGroups } from './email-designer.component';
 
 /**
@@ -99,17 +103,18 @@ describe('EmailDesignerComponent (revisión r1)', () => {
   const text = (content: string) => editor().getWrapper()!.findType('mj-text').find((t: GjsComponent) => t.getInnerHTML().trim() === content)!;
   const block = (id: string) => buildDesignerBlocks(null).find((b) => b.id === id)!;
 
-  function create(): void {
+  function create(inputs: Record<string, unknown> = {}): void {
     fixture = TestBed.createComponent(EmailDesignerComponent);
     fixture.componentRef.setInput('mjml', MJML);
+    for (const [name, value] of Object.entries(inputs)) fixture.componentRef.setInput(name, value);
     fixture.detectChanges();
   }
 
   /** Each click is its own step for the undo history: GrapesJS fuses changes made in the same tick. */
   const click = () => new Promise((resolve) => setTimeout(resolve, 20));
 
-  async function ready(): Promise<void> {
-    create();
+  async function ready(inputs: Record<string, unknown> = {}): Promise<void> {
+    create(inputs);
     const started = Date.now();
     while (!designer().ready()) {
       if (Date.now() - started > 15000) throw new Error('GrapesJS no terminó de cargar');
@@ -215,6 +220,45 @@ describe('EmailDesignerComponent (revisión r1)', () => {
     const rows = editor().getWrapper()!.findType('mj-body')[0].components();
     expect(rows.length).toBe(3);
     expect(texts()[3]).toBe('{{store.name}}');
+  }, 20000);
+
+  /**
+   * Revisión r2 H4 · Como dueño de una tienda con su tipografía, quiero que el
+   * texto que crea «Insertar variable» salga igual que el bloque «Texto», para
+   * no reformatearlo a mano.
+   */
+  it('el texto que crea una variable suelta usa la tipografía de la tienda, como el bloque «Texto» (r2 H4)', async () => {
+    await ready({ brandFont: 'Montserrat, sans-serif' });
+    editor().select(null as unknown as GjsComponent);
+    fixture.componentInstance.insertText('{{store.name}}');
+    const created = text('{{store.name}}');
+    expect(created.getAttributes()['font-family']).toBe('Montserrat, Arial, Helvetica, sans-serif');
+    expect(created.getAttributes()['font-size']).toBe('15px');
+    expect(created.parent()!.parent()!.getAttributes()['background-color']).toBe('#ffffff');
+  }, 20000);
+
+  /**
+   * Revisión r2 H3 · Como persona sin experiencia que arma un correo con
+   * logo, quiero ver el logo de mi tienda en el lienzo y no una imagen rota,
+   * para entender cómo va quedando sin abrir la vista previa.
+   */
+  it('en el lienzo el logo y la imagen del producto no salen rotos, y el correo conserva las variables (r2 H3)', async () => {
+    const LOGO = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    await ready({ brandLogo: LOGO });
+    fixture.componentInstance.setMjml(
+      '<mjml><mj-body><mj-section><mj-column><mj-image src="{{store.logo_url}}" alt="Logo"></mj-image>' +
+        '<mj-image src="{{product.image_url}}" alt="Producto"></mj-image></mj-column></mj-section></mj-body></mjml>',
+    );
+    const canvasSources = () =>
+      Array.from(editor().Canvas.getDocument()!.querySelectorAll('img')).map((img) => img.getAttribute('src'));
+    const started = Date.now();
+    while (!(canvasSources().includes(LOGO) && canvasSources().includes(VARIABLE_IMAGE_PLACEHOLDER))) {
+      if (Date.now() - started > 5000) throw new Error(`El lienzo sigue mostrando ${canvasSources().join(', ')}`);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const mjml = fixture.componentInstance.getMjml();
+    expect(mjml).toContain('src="{{store.logo_url}}"');
+    expect(mjml).toContain('src="{{product.image_url}}"');
   }, 20000);
 
   it('al volver de la vista previa conserva el bloque elegido', async () => {
