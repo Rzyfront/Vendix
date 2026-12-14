@@ -1,0 +1,319 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { Workbook, ValueType } from 'exceljs';
+import { RequestContextService, type RequestContext } from '@common/context/request-context.service';
+import { ImportRunAccessService } from '../staging/import-run-access.service';
+import { ImportReportsController, IMPORT_REPORT_OMITTED_HEADER } from './import-reports.controller';
+import { ImportReportsService, IMPORT_REPORT_PAGE_SIZE } from './import-reports.service';
+
+jest.mock('@common/utils/store-timezone.util', () => ({
+  ...jest.requireActual('@common/utils/store-timezone.util'),
+  resolveStoreTimezone: jest.fn(async () => 'America/Bogota'),
+}));
+
+const STORE = 10;
+const ORG = 3;
+const AUTHOR = 7;
+const OTHER = 8;
+const RUN_ID = 55;
+const PUBLIC_ID = '7c9e6679-7425-40de-944b-e07fc1f90ae7';
+const NOW = new Date('2026-12-14T15:00:00Z');
+
+type Row = Record<string, any>;
+
+/** Equality, `in` and `gt` filters; select, ascending orderBy and take: what the service uses. */
+function delegate(rows: Row[]) {
+  const matches = (row: Row, where: Row = {}) =>
+    Object.entries(where).every(([key, cond]) => {
+      if (cond && typeof cond === 'object' && !(cond instanceof Date)) {
+        if ('in' in cond && !cond.in.some((v: unknown) => String(v) === String(row[key]))) return false;
+        if ('gt' in cond && !(BigInt(row[key]) > BigInt(cond.gt))) return false;
+        return true;
+      }
+      return String(row[key]) === String(cond);
+    });
+  return {
+    findFirst: jest.fn(async ({ where }: any) => rows.find((r) => matches(r, where)) ?? null),
+    findMany: jest.fn(async ({ where, select, take, orderBy }: any) => {
+      const keys: string[] = (Array.isArray(orderBy) ? orderBy : [orderBy ?? { id: 'asc' }]).map((o: Row) => Object.keys(o)[0]);
+      const cmp = (a: Row, b: Row) => {
+        for (const k of keys) {
+          const x = BigInt(a[k] ?? Number.MAX_SAFE_INTEGER);
+          const y = BigInt(b[k] ?? Number.MAX_SAFE_INTEGER);
+          if (x !== y) return x < y ? -1 : 1;
+        }
+        return 0;
+      };
+      const found = rows.filter((r) => matches(r, where)).sort(cmp);
+      const limited = take ? found.slice(0, take) : found;
+      return limited.map((r) => (select ? Object.fromEntries(Object.keys(select).map((k) => [k, r[k]])) : { ...r }));
+    }),
+  };
+}
+
+function runRow(over: Row = {}): Row {
+  return {
+    id: RUN_ID,
+    public_id: PUBLIC_ID,
+    store_id: STORE,
+    organization_id: ORG,
+    user_id: AUTHOR,
+    number: 123,
+    status: 'completed',
+    completed_at: new Date('2026-12-13T15:00:00Z'),
+    undo_until: new Date('2026-12-20T15:00:00Z'),
+    context: {},
+    created_at: new Date('2026-12-13T10:00:00Z'),
+    ...over,
+  };
+}
+
+const tables: Row[] = [
+  { id: 1n, run_id: RUN_ID, store_id: STORE, source_id: 90, locator: 'Ajustes', target_key: 'inventory_adjustments', apply_order: 2 },
+  { id: 2n, run_id: RUN_ID, store_id: STORE, source_id: 91, locator: 'Hoja1', target_key: 'customers', apply_order: 1 },
+];
+const sources: Row[] = [
+  { id: 90, run_id: RUN_ID, store_id: STORE, file_name: 'inventario-****.xlsx' },
+  { id: 91, run_id: RUN_ID, store_id: STORE, file_name: 'clientes.xlsx' },
+];
+
+function items(): Row[] {
+  return [
+    {
+      id: 1n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '90:s1:2', action: 'stock_set',
+      normalized_row: { row_ref: '90:s1:2', data: { sku: 'A-1', quantity: -5, note: '=1+1' } },
+    },
+    {
+      id: 2n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '90:s1:3', action: 'stock_set',
+      normalized_row: [{ row_ref: '90:s1:3', data: { sku: 'B-2', quantity: '-5', note: '@SUM(A1)', link: '=HYPERLINK("http://x")' } }],
+    },
+    {
+      id: 3n, run_id: RUN_ID, store_id: STORE, table_id: 2n, row_ref: '91:s1:2', action: 'created',
+      normalized_row: { row_ref: '91:s1:2', data: { name: 'Ana', email: 'ana@x.co' } },
+    },
+    // Past undo_until D15 clears normalized_row: such an item is skipped.
+    { id: 4n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '90:s1:4', action: 'stock_set', normalized_row: null },
+    // Another run of the store: never read.
+    { id: 5n, run_id: 99, store_id: STORE, table_id: 1n, row_ref: '90:s1:9', action: 'stock_set', normalized_row: { data: { sku: 'ZZ' } } },
+  ];
+}
+
+function stagingRows(): Row[] {
+  return [
+    {
+      // row_ref of part 2 of «Dividir»: its source_id points to part 1 (77); the place comes from the table.
+      id: 11n, run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: '77:s1:5', row_number: 5, status: 'error', excluded: false,
+      data: { sku: '=HYPERLINK("http://x")', quantity: -5 },
+      errors: [
+        { field: 'sku', code: 'not_found', message: 'No existe ese SKU', severity: 'error' },
+        { field: 'quantity', code: 'IMPORT_ROW_RELATION_MISSING', message: 'Falta la bodega', severity: 'error' },
+        { field: 'sku', code: 'too_long', message: 'Aviso', severity: 'warning' },
+      ],
+    },
+    {
+      id: 12n, run_id: RUN_ID, store_id: STORE, table_id: 2n, row_ref: '91:s1:3', row_number: 3, status: 'excluded', excluded: true,
+      data: { email: '@SUM(' }, errors: [{ field: 'email', code: 'invalid', message: 'Correo inválido', severity: 'error' }],
+    },
+  ];
+}
+
+function setup(over: { run?: Row; items?: Row[]; staging?: Row[] } = {}) {
+  const prisma = {
+    import_runs: delegate([runRow(over.run)]),
+    import_tables: delegate(tables),
+    import_sources: delegate(sources),
+    import_run_items: delegate(over.items ?? items()),
+    import_staging_rows: delegate(over.staging ?? stagingRows()),
+  };
+  const access = new ImportRunAccessService(prisma as any);
+  const service = new ImportReportsService(prisma as any, access);
+  return { prisma, service };
+}
+
+function ctx(userId: number, permissions: string[]): RequestContext {
+  return { user_id: userId, store_id: STORE, organization_id: ORG, permissions, is_super_admin: false, is_owner: false };
+}
+
+const READ_ALL = ['store:imports:use', 'store:inventory:adjustments:read', 'store:customers:read'];
+
+async function sheetsOf(buffer: Buffer) {
+  const workbook = new Workbook();
+  await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+  return workbook;
+}
+
+function rowsOf(workbook: Workbook, name: string): any[][] {
+  const sheet = workbook.getWorksheet(name)!;
+  const out: any[][] = [];
+  sheet.eachRow((row) => out.push((row.values as any[]).slice(1)));
+  return out;
+}
+
+async function expectHttp(promise: Promise<unknown>, status: number, code: string) {
+  const error: any = await promise.then(() => null, (e) => e);
+  expect(error).not.toBeNull();
+  expect(error.getStatus()).toBe(status);
+  expect(JSON.stringify(error.getResponse())).toContain(code);
+}
+
+describe('ImportReportsService · «lo importado» (GET store/imports/:public_id/export/imported)', () => {
+  it('dentro de la ventana devuelve las filas de import_run_items con row_ref, -5 como número y fórmulas neutralizadas', async () => {
+    const { service } = setup();
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW));
+
+    expect(file.filename).toMatch(/^importacion-123-lo-importado_.*\.xlsx$/);
+    expect(file.omitted_targets).toEqual([]);
+    const workbook = await sheetsOf(file.buffer);
+    // apply_order: clientes (1) before inventario (2); no «Aviso» sheet.
+    expect(workbook.worksheets.map((s) => s.name)).toEqual(['Clientes', 'Inventario']);
+
+    const inventory = rowsOf(workbook, 'Inventario');
+    expect(inventory[0]).toEqual(['Ubicación', 'Referencia de fila', 'Acción', 'sku', 'quantity', 'note', 'link']);
+    expect(inventory).toHaveLength(3); // header + 2 rows; the item without normalized_row and the other run are left out
+    expect(inventory[1].slice(0, 6)).toEqual(['inventario-****.xlsx · Ajustes · fila 2', '90:s1:2', 'Stock fijado', 'A-1', -5, "'=1+1"]);
+    expect(inventory[2]).toEqual(['inventario-****.xlsx · Ajustes · fila 3', '90:s1:3', 'Stock fijado', 'B-2', -5, "'@SUM(A1)", `'=HYPERLINK("http://x")`]);
+
+    const sheet = workbook.getWorksheet('Inventario')!;
+    expect(sheet.getCell('E2').type).toBe(ValueType.Number);
+    expect(sheet.getCell('E3').type).toBe(ValueType.Number);
+    expect(sheet.getCell('F2').type).toBe(ValueType.String);
+
+    expect(rowsOf(workbook, 'Clientes')[1]).toEqual(['clientes.xlsx · Hoja1 · fila 2', '91:s1:2', 'Creado', 'Ana', 'ana@x.co']);
+  });
+
+  it('pasado undo_until responde 409 IMPORT_UNDO_WINDOW_CLOSED', async () => {
+    const { service, prisma } = setup({ run: { undo_until: new Date('2026-12-14T15:00:00Z') } });
+    await expectHttp(
+      RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW)),
+      409,
+      'IMPORT_UNDO_WINDOW_CLOSED',
+    );
+    expect(prisma.import_run_items.findMany).not.toHaveBeenCalled();
+  });
+
+  it('un run que todavía no cargó (sin undo_until) responde 409 IMPORT_RUN_STATE_CONFLICT', async () => {
+    const { service } = setup({ run: { status: 'ready', completed_at: null, undo_until: null } });
+    await expectHttp(
+      RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW)),
+      409,
+      'IMPORT_RUN_STATE_CONFLICT',
+    );
+  });
+
+  it('403: sin la lectura de ningún módulo destino no descarga «lo importado»', async () => {
+    const { service, prisma } = setup();
+    await expectHttp(
+      RequestContextService.run(ctx(OTHER, ['store:imports:read']), () => service.imported(PUBLIC_ID, NOW)),
+      403,
+      'AUTH_PERM_001',
+    );
+    expect(prisma.import_run_items.findMany).not.toHaveBeenCalled();
+  });
+
+  it('con :read pero sin store:customers:read, el archivo no trae la tabla de clientes y lo dice', async () => {
+    const { service } = setup();
+    const file = await RequestContextService.run(
+      ctx(OTHER, ['store:imports:read', 'store:inventory:adjustments:read']),
+      () => service.imported(PUBLIC_ID, NOW),
+    );
+    expect(file.omitted_targets).toEqual(['customers']);
+    const workbook = await sheetsOf(file.buffer);
+    expect(workbook.worksheets.map((s) => s.name)).toEqual(['Inventario', 'Aviso']);
+    expect(JSON.stringify(rowsOf(workbook, 'Inventario'))).not.toContain('Ana');
+    expect(rowsOf(workbook, 'Aviso')[1][0]).toContain('Clientes');
+  });
+
+  it('otra persona con :use y sin :read no ve el run (404, la regla de visibilidad de u2-04)', async () => {
+    const { service } = setup();
+    await expectHttp(
+      RequestContextService.run(ctx(OTHER, READ_ALL), () => service.imported(PUBLIC_ID, NOW)),
+      404,
+      'IMPORT_RUN_NOT_FOUND',
+    );
+  });
+
+  it('lee import_run_items por páginas (50.000 filas, D6) sin perder filas', async () => {
+    const many: Row[] = [];
+    for (let i = 1; i <= IMPORT_REPORT_PAGE_SIZE + 3; i++) {
+      many.push({
+        id: BigInt(i), run_id: RUN_ID, store_id: STORE, table_id: 1n, row_ref: `90:s1:${i + 1}`, action: 'stock_set',
+        normalized_row: { row_ref: `90:s1:${i + 1}`, data: { quantity: i } },
+      });
+    }
+    const { service, prisma } = setup({ items: many });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.imported(PUBLIC_ID, NOW));
+    expect(prisma.import_run_items.findMany).toHaveBeenCalledTimes(2);
+    const workbook = await sheetsOf(file.buffer);
+    expect(rowsOf(workbook, 'Inventario')).toHaveLength(IMPORT_REPORT_PAGE_SIZE + 4);
+  });
+});
+
+describe('ImportReportsService · «filas con error» (GET store/imports/:public_id/export/errors)', () => {
+  it('cada error trae ubicación desde la tabla, row_ref, código IMPORT_* y el valor neutralizado; los avisos no van', async () => {
+    const { service } = setup({ run: { status: 'ready', completed_at: null, undo_until: null } });
+    const file = await RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW));
+    expect(file.filename).toMatch(/^importacion-123-errores_.*\.xlsx$/);
+
+    const workbook = await sheetsOf(file.buffer);
+    const rows = rowsOf(workbook, 'Filas con error');
+    expect(rows[0]).toEqual(['Módulo', 'Ubicación', 'Referencia de fila', 'Columna', 'Valor', 'Código', 'Detalle', 'Mensaje', 'Sugerencia', 'Estado']);
+    expect(rows).toHaveLength(4);
+    expect(rows[1].slice(0, 8)).toEqual([
+      'Inventario', 'inventario-****.xlsx · Ajustes · fila 5', '77:s1:5', 'sku', `'=HYPERLINK("http://x")`,
+      'IMPORT_ROW_INVALID', 'not_found', 'No existe ese SKU',
+    ]);
+    expect(rows[1][9]).toBe('Con error');
+    expect(rows[2].slice(2, 7)).toEqual(['77:s1:5', 'quantity', -5, 'IMPORT_ROW_RELATION_MISSING', 'IMPORT_ROW_RELATION_MISSING']);
+    expect(workbook.getWorksheet('Filas con error')!.getCell('E3').type).toBe(ValueType.Number);
+    expect(rows[3].slice(0, 6)).toEqual(['Clientes', 'clientes.xlsx · Hoja1 · fila 3', '91:s1:3', 'email', "'@SUM(", 'IMPORT_ROW_INVALID']);
+    expect(rows[3][9]).toBe('Excluida');
+    for (const row of rows.slice(1)) {
+      expect(row[2]).toEqual(expect.any(String));
+      expect(row[5]).toMatch(/^IMPORT_/);
+    }
+  });
+
+  it('sin store:customers:read omite los errores de clientes', async () => {
+    const { service } = setup();
+    const file = await RequestContextService.run(
+      ctx(AUTHOR, ['store:imports:use', 'store:inventory:adjustments:read']),
+      () => service.errors(PUBLIC_ID, NOW),
+    );
+    expect(file.omitted_targets).toEqual(['customers']);
+    const rows = rowsOf(await sheetsOf(file.buffer), 'Filas con error');
+    expect(rows.slice(1).every((r) => r[0] === 'Inventario')).toBe(true);
+  });
+
+  it('pasados los 7 días (undo_until) responde 409 IMPORT_UNDO_WINDOW_CLOSED', async () => {
+    const { service } = setup({ run: { undo_until: new Date('2026-12-01T00:00:00Z') } });
+    await expectHttp(
+      RequestContextService.run(ctx(AUTHOR, READ_ALL), () => service.errors(PUBLIC_ID, NOW)),
+      409,
+      'IMPORT_UNDO_WINDOW_CLOSED',
+    );
+  });
+});
+
+describe('ImportReportsController', () => {
+  it('envía el XLSX como adjunto y nombra las tablas omitidas en la cabecera', async () => {
+    const reports = {
+      imported: jest.fn(async () => ({ buffer: Buffer.from('x'), filename: 'importacion-1_2026-12-14.xlsx', omitted_targets: ['customers'] })),
+      errors: jest.fn(async () => ({ buffer: Buffer.from('y'), filename: 'importacion-1-errores_2026-12-14.xlsx', omitted_targets: [] })),
+    };
+    const controller = new ImportReportsController(reports as any);
+    const headers: Record<string, unknown> = {};
+    const res: any = {
+      setHeader: jest.fn((k: string, v: unknown) => (headers[k] = v)),
+      set: jest.fn((h: Record<string, unknown>) => Object.assign(headers, h)),
+      end: jest.fn(),
+    };
+    await controller.imported(PUBLIC_ID, res);
+    expect(headers[IMPORT_REPORT_OMITTED_HEADER]).toBe('customers');
+    expect(String(headers['Content-Disposition'])).toContain('importacion-1_2026-12-14.xlsx');
+    expect(res.end).toHaveBeenCalledWith(Buffer.from('x'));
+
+    const res2: any = { setHeader: jest.fn(), set: jest.fn(), end: jest.fn() };
+    await controller.errors(PUBLIC_ID, res2);
+    expect(res2.setHeader).not.toHaveBeenCalled();
+    expect(res2.end).toHaveBeenCalledWith(Buffer.from('y'));
+  });
+});

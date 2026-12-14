@@ -27,6 +27,8 @@ import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
+import { ImportReportsController } from './reports/import-reports.controller';
+import { ImportReportsService } from './reports/import-reports.service';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -42,6 +44,7 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
  * - u2-04: staging, decisions and the editable preview API
  *   (`staging/`, `IMPORT_STAGING_PROVIDERS`); sources come through
  *   `ImportIngestModule` (u1-03) and `ai_plan_enabled` from `ImportAiModule`.
+ * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -61,7 +64,7 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
       { name: IMPORT_ANALYZE_AI_QUEUE },
     ),
   ],
-  controllers: [ImportsController],
+  controllers: [ImportsController, ImportReportsController],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,
@@ -76,6 +79,7 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
     { provide: AiEstimatePort, useClass: NoImportAiEstimate },
     { provide: ImportAiLaneReader, useClass: PendingImportAiLaneReader },
     ...IMPORT_STAGING_PROVIDERS,
+    ImportReportsService,
   ],
   exports: [
     ImportTargetRegistry,
