@@ -99,7 +99,8 @@ export const AI_TOOLS_NOTE =
 /** H1 (review r1): told to the AI when earlier calls of this entry are replayed. */
 export const AI_TOOLS_RESUME_NOTE =
   'Las llamadas a herramientas de arriba ya se hicieron en un intento anterior de este mismo paso, ' +
-  'con el resultado que muestran: no las repitas; continúa desde ahí.';
+  'con el resultado que muestran: no las repitas; continúa desde ahí. ' +
+  'Las búsquedas y consultas no se repiten aquí: si necesitas sus datos, vuelve a pedirlas.';
 
 /** Longest tool data handed to the model (JSON characters). */
 export const AI_TOOL_DATA_MAX_CHARS = 8000;

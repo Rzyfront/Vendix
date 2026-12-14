@@ -362,6 +362,10 @@ describe('WorkflowPeopleActions', () => {
     });
 
     it('QUI-1225: reprograma por ReservationsService como quien publicó', async () => {
+      reservations.reschedule.mockImplementationOnce(async () => {
+        record();
+        return { id: 15, date: new Date('2026-12-22T00:00:00.000Z'), start_time: '10:00' };
+      });
       const result = await run('vendix.booking.reschedule', {
         booking_id: '15',
         date: '2026-12-22',
@@ -369,7 +373,7 @@ describe('WorkflowPeopleActions', () => {
         end_time: '11:00',
         provider_id: '3',
       });
-      expect(result).toEqual({ record_id: 15 });
+      expect(result).toEqual({ record_id: 15, data: { rescheduled: true } });
       const [id, dto] = reservations.reschedule.mock.calls[0];
       expect(id).toBe(15);
       expect({ ...dto }).toEqual({
@@ -379,6 +383,30 @@ describe('WorkflowPeopleActions', () => {
         provider_id: 3,
       });
       expect(seen[0]).toMatchObject({ user_id: 9, store_id: 1 });
+    });
+
+    it('review r2 H5: si la tienda exige aprobación, informa la solicitud pendiente en vez de «movida»', async () => {
+      // The service files a request and returns the booking unchanged.
+      reservations.reschedule.mockResolvedValueOnce({
+        id: 15,
+        date: new Date('2026-12-20T00:00:00.000Z'),
+        start_time: '08:00',
+      });
+      const result = await run('vendix.booking.reschedule', {
+        booking_id: '15',
+        date: '2026-12-22',
+        start_time: '10:00',
+        end_time: '11:00',
+      });
+      expect(result).toEqual({
+        record_id: 15,
+        data: {
+          rescheduled: false,
+          pending_approval: true,
+          message:
+            'La tienda exige aprobar los cambios de horario: quedó una solicitud de reprogramación pendiente y la reserva no se movió.',
+        },
+      });
     });
 
     it('QUI-1225: reprogramar con hora mal escrita o sin fecha falla sin llamar al servicio; el dominio decide el resto', async () => {

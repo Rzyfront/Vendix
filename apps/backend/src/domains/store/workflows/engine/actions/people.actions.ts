@@ -272,7 +272,12 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     return { record_id: bookingId };
   }
 
-  /** Availability, status and past-day rules stay in the reservations service. */
+  /**
+   * Availability, status and past-day rules stay in the reservations service.
+   * When the store disabled direct rescheduling, the service only files a
+   * reschedule request and returns the booking unchanged: the result says so
+   * (`data.rescheduled: false`) instead of reading as moved.
+   */
   private async rescheduleBooking(
     ctx: WorkflowActionContext,
   ): Promise<WorkflowActionResult> {
@@ -285,8 +290,22 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
       end_time: must(i.text('end_time'), 'end_time'),
       ...(providerId !== undefined && { provider_id: providerId }),
     });
-    await ctx.asPublisher(() => this.reservations.reschedule(bookingId, dto));
-    return { record_id: bookingId };
+    const booking = (await ctx.asPublisher(() =>
+      this.reservations.reschedule(bookingId, dto),
+    )) as { date?: unknown; start_time?: unknown } | null;
+    const moved =
+      dayOf(booking?.date) === dto.date && booking?.start_time === dto.start_time;
+    return {
+      record_id: bookingId,
+      data: moved
+        ? { rescheduled: true }
+        : {
+            rescheduled: false,
+            pending_approval: true,
+            message:
+              'La tienda exige aprobar los cambios de horario: quedó una solicitud de reprogramación pendiente y la reserva no se movió.',
+          },
+    };
   }
 
   private async createCrmTask(
@@ -327,4 +346,10 @@ export class WorkflowPeopleActions implements WorkflowActionGroup {
     const created = await ctx.asPublisher(() => this.crmTasks.create(dto));
     return { record_id: returnedId(created, 'CRM service') };
   }
+}
+
+/** `YYYY-MM-DD` of a booking day (`@db.Date` arrives as UTC midnight). */
+function dayOf(value: unknown): string | null {
+  if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+  return typeof value === 'string' ? value.slice(0, 10) : null;
 }

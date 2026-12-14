@@ -214,6 +214,12 @@ export class WorkflowCapabilityToolsService {
    * the order they were made, with what each ended in. The AI step replays
    * them into the conversation so the model continues instead of starting
    * over and calling the same capability again with different arguments.
+   *
+   * Review r2 H4: reads are left out. Their rows are never stored, so a
+   * replayed search would reach the model empty (and the note says «do not
+   * repeat it»): the model could invent products or prices. A read repeats
+   * safely (`replay_safe`, and an approved read re-runs directly), so the
+   * model simply asks for it again.
    */
   async priorCalls(instance: WorkflowInstanceRow): Promise<AiToolPriorCall[]> {
     const rows = (await this.prisma.workflow_instance_events.findMany({
@@ -244,6 +250,7 @@ export class WorkflowCapabilityToolsService {
       const withPayload = ledger.filter((r) => isObj(r.payload)) as Array<LedgerRow & { payload: Record<string, unknown> }>;
       const capKey = String(withPayload[0]?.payload.capability ?? '');
       const cap = workflowCapability(capKey);
+      if (cap?.kind === 'read') continue;
       const argsRow = withPayload.find((r) => isObj(r.payload.args));
       prior.push({
         capability: capKey,

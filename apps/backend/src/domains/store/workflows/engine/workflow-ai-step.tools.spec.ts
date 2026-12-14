@@ -364,6 +364,48 @@ describe('Paso de IA con herramientas del catálogo (QUI-1225)', () => {
     expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
   });
 
+  it('review r2 H4 · a resumed run does not replay reads (rows are not stored): the model searches again and gets rows', async () => {
+    kit.capabilityExecutor.resolvePublisher.mockResolvedValue({
+      actingUserId: 1,
+      permissions: [FIND_PRODUCT.permission, EXPENSE.permission],
+    });
+    const rows = { count: 1, items: [{ id: 7, name: 'Café 500 g', price: 18000 }] };
+    kit.capabilityExecutor.runCapability
+      .mockReset()
+      .mockResolvedValueOnce({ record_id: null, data: rows })
+      .mockResolvedValueOnce({ record_id: 321 })
+      .mockResolvedValueOnce({ record_id: null, data: rows });
+    await toAiStage(
+      flow(
+        aiStage({
+          tools: [
+            { capability: FIND_PRODUCT.key, mode: 'auto' },
+            { capability: EXPENSE.key, mode: 'auto' },
+          ],
+        }),
+      ),
+    );
+    kit.aiGateway.run
+      .mockResolvedValueOnce(toolRequest(['c1', FIND_PRODUCT.ai.tool_name, { search: 'café' }]))
+      .mockResolvedValueOnce(toolRequest(['c2', 'expense__create', EXPENSE_ARGS]))
+      .mockResolvedValueOnce({ status: 'failed', error: 'timeout', code: null, retryable: true })
+      .mockResolvedValueOnce(toolRequest(['c3', FIND_PRODUCT.ai.tool_name, { search: 'café' }]))
+      .mockResolvedValueOnce(finalAnswer);
+    const row = aiRow();
+    await expect(kit.aiStep.execute(row)).rejects.toThrow('timeout');
+    await kit.aiStep.execute(row);
+
+    const resumed = gatewayInput(3).messages;
+    const replayed = resumed.find((m: any) => m.role === 'assistant' && m.tool_calls?.[0]?.id === 'prior_1');
+    // Only the write is replayed; the search is not handed back without rows.
+    expect(replayed.tool_calls.map((c: any) => c.function.name)).toEqual(['expense__create']);
+    expect(resumed.at(-1)).toEqual({ role: 'user', content: AI_TOOLS_RESUME_NOTE });
+    expect(AI_TOOLS_RESUME_NOTE).toContain('vuelve a pedirlas');
+    // The search asked again runs and reaches the model with its rows.
+    expect(JSON.parse(gatewayInput(4).messages.at(-1).content)).toEqual({ status: 'done', record_id: null, data: rows });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(3);
+  });
+
   it('H1 · a first run has nothing to replay', async () => {
     await toAiStage(flow(aiStage({ tools: [{ capability: EXPENSE.key, mode: 'auto' }] })));
     kit.aiGateway.run.mockResolvedValueOnce(finalAnswer);

@@ -14,7 +14,7 @@ describe('WorkflowRecordsActions (QUI-1225 F3)', () => {
   const snapshot = () => {
     seen.push(RequestContextService.getContext() as unknown as Record<string, unknown>);
   };
-  const prisma = { products: { findFirst: jest.fn() } };
+  const prisma = { products: { findFirst: jest.fn() }, product_variants: { findFirst: jest.fn() } };
   const customers = { findAll: jest.fn() };
   const products = { findAll: jest.fn() };
   const orders = { findAll: jest.fn() };
@@ -54,6 +54,7 @@ describe('WorkflowRecordsActions (QUI-1225 F3)', () => {
     jest.resetAllMocks();
     seen = [];
     prisma.products.findFirst.mockResolvedValue({ id: 30 });
+    prisma.product_variants.findFirst.mockResolvedValue({ id: 1 });
     customers.findAll.mockImplementation(async () => (snapshot(), {
       data: [
         { id: 7, first_name: 'Ana', last_name: 'Ruiz', legal_name: null, email: 'ana@x.co', phone: '300', document_number: '123', password: 'secret' },
@@ -105,18 +106,23 @@ describe('WorkflowRecordsActions (QUI-1225 F3)', () => {
   });
 
   describe('vendix.customer.find', () => {
-    it('searches as the publisher and projects safe columns', async () => {
-      const result = await run('vendix.customer.find', { search: 'ana', tag_id: '4', limit: '3' });
+    it('searches as the publisher and projects safe columns; the document reaches fields but not the AI (r2 H11)', async () => {
+      const result = await run(
+        'vendix.customer.find',
+        { search: 'ana', tag_id: '4', limit: '3' },
+        { doc: 'first.document_number' },
+      );
       expect(customers.findAll).toHaveBeenCalledWith(1, { search: 'ana', tag_ids: [4], page: 1, limit: 3 });
       expectPublisherContext();
       expect(result.record_id).toBe(7);
       expect(result.data).toEqual({
         count: 2,
         items: [
-          { id: 7, name: 'Ana Ruiz', email: 'ana@x.co', phone: '300', document_number: '123' },
-          { id: 8, name: 'Acme SAS', email: null, phone: null, document_number: '900' },
+          { id: 7, name: 'Ana Ruiz', email: 'ana@x.co', phone: '300' },
+          { id: 8, name: 'Acme SAS', email: null, phone: null },
         ],
       });
+      expect(result.fields).toEqual({ doc: '123' });
     });
 
     it('defaults the limit to 5 and caps it at 20', async () => {
@@ -272,6 +278,18 @@ describe('WorkflowRecordsActions (QUI-1225 F3)', () => {
       stockLevels.findByProduct.mockResolvedValue([]);
       const result = await run('vendix.inventory.get_stock', { product_id: '30' });
       expect(result.data).toEqual({ product_id: 30, available: 0, on_hand: 0, reserved: 0 });
+    });
+
+    it('review r2 H7: rejects a variant of another product instead of reading 0', async () => {
+      prisma.product_variants.findFirst.mockResolvedValue(null);
+      await expect(
+        run('vendix.inventory.get_stock', { product_id: '30', product_variant_id: '77' }),
+      ).rejects.toThrow(new WorkflowActionInputError('La variante 77 no es del producto 30.'));
+      expect(prisma.product_variants.findFirst).toHaveBeenCalledWith({
+        where: { id: 77, product_id: 30 },
+        select: { id: true },
+      });
+      expect(stockLevels.findByProduct).not.toHaveBeenCalled();
     });
 
     it('rejects an unknown product with a Spanish message', async () => {

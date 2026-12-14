@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import {
   DnsResolver,
   WebhookUrlError,
@@ -135,7 +136,11 @@ export class WorkflowWebhookSendActions implements WorkflowActionGroup {
     }
 
     const timestamp = Math.floor(this.now().getTime() / 1000);
-    const deliveryId = ctx.outboxId === undefined ? `wf-${ctx.instance.id}` : `wf-${ctx.outboxId}`;
+    // A node delivery is its outbox row (a retry keeps it). An AI tool call
+    // has no outbox row: each call gets its own id, so a receiver that
+    // dedupes by delivery id never drops a second, different call.
+    const deliveryId =
+      ctx.outboxId === undefined ? `wf-${ctx.instance.id}-${randomUUID()}` : `wf-${ctx.outboxId}`;
     let res;
     try {
       res = await this.transport({

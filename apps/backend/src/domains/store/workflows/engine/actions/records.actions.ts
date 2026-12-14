@@ -143,13 +143,19 @@ export class WorkflowRecordsActions implements WorkflowActionGroup {
     rows: Array<Record<string, unknown>>,
     project: (row: Record<string, unknown>) => RecordRow,
     limit: number,
+    notForAi: readonly string[] = [],
   ): WorkflowActionResult {
     const items = rows.slice(0, limit).map(project);
     const first = items[0]?.id;
+    const forAi = notForAi.length
+      ? items.map((item) =>
+          Object.fromEntries(Object.entries(item).filter(([k]) => !notForAi.includes(k))),
+        )
+      : items;
     return {
       record_id: typeof first === 'number' ? first : null,
       fields: recordsOutput(ctx.output, items),
-      data: { count: items.length, items },
+      data: { count: items.length, items: forAi },
     };
   }
 
@@ -172,7 +178,10 @@ export class WorkflowRecordsActions implements WorkflowActionGroup {
       email: text(row.email),
       phone: text(row.phone),
       document_number: text(row.document_number),
-    }), limit);
+      // Review r2 H11: the identity document stays for the node's fields
+      // but never reaches the AI step (until QUI-1215 scopes the search to
+      // the conversation's customer); name, email and phone let it contact.
+    }), limit, ['document_number']);
   }
 
   private async findProducts(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
@@ -265,6 +274,18 @@ export class WorkflowRecordsActions implements WorkflowActionGroup {
       });
       if (!product) {
         throw new WorkflowActionInputError(`El producto ${productId} no existe en esta tienda`);
+      }
+      // A variant of another product would sum no rows and read as «agotado».
+      if (variantId !== undefined) {
+        const variant = await this.prisma.product_variants.findFirst({
+          where: { id: variantId, product_id: productId },
+          select: { id: true },
+        });
+        if (!variant) {
+          throw new WorkflowActionInputError(
+            `La variante ${variantId} no es del producto ${productId}.`,
+          );
+        }
       }
       const query = validated(StockLevelQueryDto, {
         ...(locationId !== undefined && { location_id: locationId }),

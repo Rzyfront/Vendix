@@ -76,6 +76,16 @@ describe('vendix.webhook.send', () => {
     expect(verifySignatureHeader('otra-clave', sig, req.body as string, { now: Math.floor(NOW.getTime() / 1000) })).toBe(false);
   });
 
+  it('review r2 H13: sin fila de outbox (herramienta de IA) cada llamada lleva su propio id de entrega', async () => {
+    const b = build();
+    await run(b, {});
+    await run(b, {});
+    const [a, c] = b.sent.map((r) => r.headers[WEBHOOK_DELIVERY_HEADER]);
+    expect(a).toMatch(/^wf-42-[0-9a-f-]{36}$/);
+    expect(c).toMatch(/^wf-42-[0-9a-f-]{36}$/);
+    expect(a).not.toBe(c);
+  });
+
   it('un reintento lleva el mismo id de entrega', async () => {
     const b = build();
     await run(b, {}, 5);
