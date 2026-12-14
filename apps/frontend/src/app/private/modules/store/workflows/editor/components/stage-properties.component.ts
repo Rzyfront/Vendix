@@ -1,9 +1,11 @@
+import { NgComponentOutlet } from '@angular/common';
 import { Component, computed, inject } from '@angular/core';
 import { ScrollableTabsComponent } from '../../../../../../shared/components/index';
 import { ScrollableTab } from '../../../../../../shared/components/scrollable-tabs/scrollable-tabs.component';
 import { WorkflowIssueView } from '../../interfaces/workflow.interfaces';
 import { WorkflowEditorStore } from '../workflow-editor.store';
 import { EditorTab, STAGE_TYPE_LABEL, tabForIssue, tabsForStage } from '../workflow-editor.utils';
+import { WORKFLOW_NODE_LIBRARY_EXTENSIONS, extensionPanelsFor } from './library/node-library.registry';
 import { StageActionsTabComponent } from './tabs/stage-actions-tab.component';
 import { StageConfigTabComponent } from './tabs/stage-config-tab.component';
 import { StageGuardsTabComponent } from './tabs/stage-guards-tab.component';
@@ -19,6 +21,7 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
   selector: 'app-stage-properties',
   standalone: true,
   imports: [
+    NgComponentOutlet,
     ScrollableTabsComponent,
     StageGeneralTabComponent,
     StageAssigneeTabComponent,
@@ -68,6 +71,10 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
             @case ('actions') { <app-stage-actions-tab [stage]="item" /> }
           }
         }
+        <!-- QUI-1225 (D4): panels that a registered library node renders for this stage. -->
+        @for (panel of extensionPanels(); track panel.id) {
+          <ng-container [ngComponentOutlet]="panel.component" [ngComponentOutletInputs]="panel.inputs" />
+        }
       } @else {
         <p class="text-sm text-text-secondary">Elige una etapa de la lista o del mapa para editarla.</p>
       }
@@ -76,6 +83,11 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
 })
 export class StagePropertiesComponent {
   protected readonly store = inject(WorkflowEditorStore);
+  private readonly extensions = inject(WORKFLOW_NODE_LIBRARY_EXTENSIONS, { optional: true });
+  readonly extensionPanels = computed(() => {
+    const stage = this.store.selectedStage();
+    return stage ? extensionPanelsFor(this.extensions, stage) : [];
+  });
   readonly tabs = computed<ScrollableTab[]>(() => {
     const stage = this.store.selectedStage();
     return stage ? tabsForStage(stage.type, stage.ai?.review === true) : tabsForStage('form');

@@ -16,10 +16,12 @@ import {
   setTransitionWhen,
   dropPosition,
   edgeId,
+  insertStagesAfter,
   missingPositions,
   nextFreePosition,
   nodeAt,
   outcomesOf,
+  positionsForNew,
 } from './canvas.utils';
 
 function def(stages: WorkflowStageDef[]): WorkflowDefinitionV1 {
@@ -209,5 +211,93 @@ describe('canvas.utils', () => {
     expect(out.transitions.map((t) => t.to)).toEqual(['b', 'a']);
     expect(out.index).toBe(1);
     expect(out.transitions[1].when).toBeUndefined();
+  });
+});
+
+describe('insertStagesAfter (QUI-1225 · insertar después del nodo seleccionado)', () => {
+  const a: WorkflowStageDef = {
+    key: 'a',
+    name: 'A',
+    type: 'form',
+    start: true,
+    assignee: { kind: 'initiator' },
+    transitions: [{ on: 'submit', to: 'z' }],
+  };
+  const z: WorkflowStageDef = { key: 'z', name: 'Z', type: 'end', outcome: 'completed' };
+  const form: WorkflowStageDef = {
+    key: 'n1',
+    name: 'N1',
+    type: 'form',
+    assignee: { kind: 'initiator' },
+    transitions: [{ on: 'submit', to: 'n2' }],
+  };
+  const auto: WorkflowStageDef = { key: 'n2', name: 'N2', type: 'automatic' };
+
+  it('splices the new chain when the selected stage has exactly one transition', () => {
+    const out = insertStagesAfter([a, z], 'a', [form, auto]);
+    expect(out.map((s) => s.key)).toEqual(['a', 'z', 'n1', 'n2']);
+    expect(out[0].transitions).toEqual([{ on: 'submit', to: 'n1' }]);
+    expect(out[3].transitions).toEqual([{ on: 'auto', to: 'z' }]);
+    expect(out[2].transitions).toEqual([{ on: 'submit', to: 'n2' }]);
+  });
+
+  it('keeps the condition and label of the spliced transition on the selected side', () => {
+    const when = { all: [{ field: 'x', op: 'is_true' as const }] };
+    const sel: WorkflowStageDef = { ...a, transitions: [{ on: 'submit', to: 'z', when, label: 'ok' }] };
+    const out = insertStagesAfter([sel, z], 'a', [auto]);
+    expect(out[0].transitions).toEqual([{ on: 'submit', to: 'n2', when, label: 'ok' }]);
+    expect(out[2].transitions).toEqual([{ on: 'auto', to: 'z' }]);
+  });
+
+  it('adds a transition selected -> first when the selected stage has none', () => {
+    const sel: WorkflowStageDef = { ...a, transitions: [] };
+    const out = insertStagesAfter([sel], 'a', [form, auto]);
+    expect(out[0].transitions).toEqual([{ on: 'submit', to: 'n1' }]);
+    expect(out[1].transitions).toEqual([{ on: 'submit', to: 'n2' }]);
+    expect(out[2].transitions).toBeUndefined();
+  });
+
+  it('adds a transition (keeping the others) when the selected stage has several', () => {
+    const sel: WorkflowStageDef = {
+      ...a,
+      type: 'approval',
+      transitions: [
+        { on: 'approve', to: 'z' },
+        { on: 'reject', to: 'z' },
+      ],
+    };
+    const out = insertStagesAfter([sel, z], 'a', [auto]);
+    expect(out[0].transitions?.map((t) => `${t.on}>${t.to}`)).toEqual(['approve>n2', 'approve>z', 'reject>z']);
+    expect(out[2].transitions).toBeUndefined();
+  });
+
+  it('only appends without a selection, an unknown key or an end stage', () => {
+    expect(insertStagesAfter([a, z], null, [auto]).map((s) => s.key)).toEqual(['a', 'z', 'n2']);
+    expect(insertStagesAfter([a, z], 'ghost', [auto])[0]).toBe(a);
+    const out = insertStagesAfter([a, z], 'z', [auto]);
+    expect(out[1]).toBe(z);
+    expect(out[1].transitions).toBeUndefined();
+  });
+
+  it('does not mutate its input', () => {
+    const input = [a, z];
+    insertStagesAfter(input, 'a', [form, auto]);
+    expect(a.transitions).toEqual([{ on: 'submit', to: 'z' }]);
+    expect(input.length).toBe(2);
+  });
+});
+
+describe('positionsForNew', () => {
+  it('uses the next free slots without a drop point', () => {
+    const out = positionsForNew([], 2);
+    expect(out.length).toBe(2);
+    expect(out[1]).not.toEqual(out[0]);
+  });
+
+  it('puts the first node at the drop point and the rest to its right', () => {
+    const out = positionsForNew([], 2, { x: 100, y: 80 });
+    expect(out[0]).toEqual({ x: 100, y: 80 });
+    expect(out[1].x).toBeGreaterThan(100 + CANVAS_NODE_W);
+    expect(out[1].y).toBe(80);
   });
 });

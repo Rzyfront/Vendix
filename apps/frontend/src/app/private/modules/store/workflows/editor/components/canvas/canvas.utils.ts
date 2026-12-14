@@ -59,6 +59,13 @@ const PALETTE_HINT: Record<WorkflowStageType, string> = {
   end: 'Cierra la solicitud',
 };
 
+/**
+ * MIME type of a library item being dragged onto the canvas. The payload is
+ * the item id: a palette id (`wait`, `ai:draft`), `cap:<capability key>`,
+ * `logic:switch` or `ext:<extension node id>`.
+ */
+export const PALETTE_DRAG_TYPE = 'application/x-vendix-stage-type';
+
 export interface PaletteEntry {
   /** Unique id of the entry (drag payload): the type, or `ai:<task>`. */
   id: string;
@@ -376,4 +383,64 @@ export function connectStages(
   const index = lastIsDefault ? lastOfOutcome : lastOfOutcome >= 0 ? lastOfOutcome + 1 : current.length;
   const transitions = [...current.slice(0, index), { on: outcome, to }, ...current.slice(index)];
   return { transitions, index };
+}
+
+/**
+ * QUI-1225 · Stages after adding `added` (already chained among themselves,
+ * first to last) to `stages`, optionally right after `afterKey`:
+ * - the selected stage has exactly one transition: it is spliced
+ *   (selected → first … last → its previous target);
+ * - otherwise a transition selected → first is added with its first outcome
+ *   (nothing is connected when the stage has no outcome, e.g. `end`);
+ * - without `afterKey` (or an unknown one) the stages are only appended.
+ */
+export function insertStagesAfter(
+  stages: readonly WorkflowStageDef[],
+  afterKey: string | null,
+  added: readonly WorkflowStageDef[],
+): WorkflowStageDef[] {
+  const appended = [...stages, ...added];
+  const selected = afterKey ? stages.find((s) => s.key === afterKey) : undefined;
+  if (!selected || added.length === 0) return appended;
+  const first = added[0];
+  const last = added[added.length - 1];
+  const current = selected.transitions ?? [];
+
+  let nextSelected: WorkflowStageDef = selected;
+  let nextLast: WorkflowStageDef = last;
+  if (current.length === 1) {
+    const [previous] = current;
+    nextSelected = { ...selected, transitions: [{ ...previous, to: first.key }] };
+    const outcome = stageOutcomes(last)[0];
+    if (outcome && !(last.transitions ?? []).length) {
+      nextLast = { ...last, transitions: [{ on: outcome, to: previous.to }] };
+    }
+  } else {
+    const outcome = outcomesOf(selected)[0];
+    const connected = outcome ? connectStages(selected, outcome, first.key) : null;
+    if (connected) nextSelected = { ...selected, transitions: connected.transitions };
+  }
+  return appended.map((s) => (s === selected ? nextSelected : s === last ? nextLast : s));
+}
+
+/**
+ * Canvas positions for `count` new nodes: the first at `point` (a drop) or the
+ * next free slot, the rest to its right (drop) or in the next free slots.
+ */
+export function positionsForNew(
+  existing: readonly CanvasPoint[],
+  count: number,
+  point?: CanvasPoint,
+): CanvasPoint[] {
+  const placed: CanvasPoint[] = [];
+  for (let i = 0; i < count; i++) {
+    const next =
+      point && i > 0
+        ? clampPoint({ x: point.x + i * (CANVAS_NODE_W + SLOT_GAP_X), y: point.y })
+        : point && i === 0
+          ? clampPoint(point)
+          : nextFreePosition([...existing, ...placed]);
+    placed.push(next);
+  }
+  return placed;
 }

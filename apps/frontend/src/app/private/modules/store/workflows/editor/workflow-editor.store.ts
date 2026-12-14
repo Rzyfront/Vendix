@@ -2,6 +2,7 @@ import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core'
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { firstValueFrom, forkJoin } from 'rxjs';
 import {
+  WORKFLOW_LIMITS,
   WorkflowAiTask,
   WorkflowDefinitionV1,
   WorkflowFieldDef,
@@ -15,10 +16,12 @@ import {
 } from '../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../services/workflows-api.service';
 import { toWorkflowError } from '../utils/workflow-errors.util';
+import { insertStagesAfter } from './components/canvas/canvas.utils';
 import {
   EditorTab,
   STAGE_TYPE_LABEL,
   aiNodeName,
+  buildCapabilityStagePair,
   defaultTypeConfig,
   issueStageKey,
   moveItem,
@@ -297,11 +300,19 @@ export class WorkflowEditorStore {
     }));
   }
 
-  /** `aiTask` (QUI-1094): an AI node of the palette, an `ai` stage preset with that task. */
-  addStage(type: WorkflowStageType, aiTask?: WorkflowAiTask): string {
+  /**
+   * `aiTask` (QUI-1094): an AI node of the palette, an `ai` stage preset with that task.
+   * `options.afterKey` (QUI-1225): inserts the stage right after that stage (see `insertStagesAfter`);
+   * `name` / `description` preset a library node such as «Switch».
+   */
+  addStage(
+    type: WorkflowStageType,
+    aiTask?: WorkflowAiTask,
+    options: { afterKey?: string | null; name?: string; description?: string } = {},
+  ): string {
     const draft = this.draft();
     if (!draft) return '';
-    const name = type === 'ai' && aiTask ? aiNodeName(aiTask) : STAGE_TYPE_LABEL[type];
+    const name = options.name ?? (type === 'ai' && aiTask ? aiNodeName(aiTask) : STAGE_TYPE_LABEL[type]);
     const key = uniqueKey(
       name,
       draft.stages.map((s) => s.key),
@@ -313,15 +324,45 @@ export class WorkflowEditorStore {
       key,
       name,
       type,
+      ...(options.description ? { description: options.description } : {}),
       ...(type === 'end' ? { outcome: 'completed' as const } : {}),
       ...(type === 'form' || type === 'approval' || type === 'review'
         ? { assignee: { kind: 'initiator' as const } }
         : {}),
       ...config,
     };
-    this.commit((d) => ({ ...d, stages: [...d.stages, stage] }));
+    this.commit((d) => ({
+      ...d,
+      stages: insertStagesAfter(d.stages, options.afterKey ?? null, [stage]),
+    }));
     this.selectStage(key, 'general');
     return key;
+  }
+
+  /**
+   * QUI-1225: inserts a library capability as «formulario → acción» (see
+   * `buildCapabilityStagePair`) in ONE edit, optionally right after
+   * `afterKey`, selects its first stage and returns that key ('' for an
+   * unknown capability or when the flow limits would be exceeded).
+   */
+  addCapability(capabilityKey: string, afterKey: string | null = null): string {
+    const draft = this.draft();
+    const pair = draft ? buildCapabilityStagePair(draft, capabilityKey) : null;
+    if (!draft || !pair) return '';
+    if (
+      draft.stages.length + pair.stages.length > WORKFLOW_LIMITS.maxStages ||
+      draft.fields.length + pair.fields.length > WORKFLOW_LIMITS.maxFields
+    ) {
+      return '';
+    }
+    this.commit((d) => ({
+      ...d,
+      fields: [...d.fields, ...pair.fields],
+      stages: insertStagesAfter(d.stages, afterKey, pair.stages),
+    }));
+    const first = pair.stages[0].key;
+    this.selectStage(first, 'general');
+    return first;
   }
 
   /** Saves the canvas position (`ui`) of several stages in one edit. */

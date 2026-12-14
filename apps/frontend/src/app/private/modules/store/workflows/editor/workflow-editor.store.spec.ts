@@ -95,3 +95,67 @@ describe('QUI-1132 · P2-2 · cada nodo «Enviar WhatsApp con plantilla» tiene 
     expect(store.draft()).toEqual(def);
   });
 });
+
+describe('QUI-1225 · insertar nodos de la biblioteca', () => {
+  let store: WorkflowEditorStore;
+  const inicio = {
+    key: 'inicio',
+    name: 'Inicio',
+    type: 'form',
+    start: true,
+    assignee: { kind: 'initiator' },
+    transitions: [{ on: 'submit', to: 'fin' }],
+  } as unknown as WorkflowStageDef;
+
+  beforeEach(() => {
+    const api = {
+      getDefinition: () => of({ id: 7, name: 'Flujo' }),
+      getDraft: () => of({ definition: definition([inicio, fin]), draft_updated_at: '2026-12-07T00:00:00Z' }),
+      saveDraft: () => of({ draft_updated_at: '2026-12-07T00:00:01Z' }),
+    };
+    TestBed.configureTestingModule({
+      providers: [provideZonelessChangeDetection(), WorkflowEditorStore, { provide: WorkflowsApiService, useValue: api }],
+    });
+    store = TestBed.inject(WorkflowEditorStore);
+    store.load(7);
+  });
+
+  it('addCapability inserta formulario y acción después de la etapa elegida en una sola edición y selecciona el formulario', () => {
+    const key = store.addCapability('vendix.expense.create', 'inicio');
+    const draft = store.draft()!;
+    expect(key).toBe('crear_gasto');
+    expect(store.selectedKey()).toBe('crear_gasto');
+    expect(draft.fields.map((f) => f.key)).toContain('amount');
+    const byKey = new Map(draft.stages.map((s) => [s.key, s]));
+    expect(byKey.get('inicio')!.transitions).toEqual([{ on: 'submit', to: 'crear_gasto' }]);
+    expect(byKey.get('crear_gasto')!.transitions).toEqual([{ on: 'submit', to: 'crear_gasto_accion' }]);
+    expect(byKey.get('crear_gasto_accion')!.transitions).toEqual([{ on: 'auto', to: 'fin' }]);
+  });
+
+  it('addCapability sin etapa elegida solo agrega las etapas, sin conexión', () => {
+    store.addCapability('vendix.expense.create');
+    expect(store.draft()!.stages.find((s) => s.key === 'inicio')!.transitions).toEqual([{ on: 'submit', to: 'fin' }]);
+  });
+
+  it('addCapability con una capacidad desconocida no cambia el borrador', () => {
+    const before = store.draft();
+    expect(store.addCapability('vendix.no.existe', 'inicio')).toBe('');
+    expect(store.draft()).toBe(before);
+  });
+
+  it('addStage con afterKey inserta la etapa en medio y sin afterKey se comporta como antes', () => {
+    const wait = store.addStage('wait', undefined, { afterKey: 'inicio' });
+    expect(store.draft()!.stages.find((s) => s.key === 'inicio')!.transitions).toEqual([{ on: 'submit', to: wait }]);
+    expect(store.draft()!.stages.find((s) => s.key === wait)!.transitions).toEqual([{ on: 'elapsed', to: 'fin' }]);
+    const loose = store.addStage('form');
+    expect(store.draft()!.stages.find((s) => s.key === loose)!.transitions).toBeUndefined();
+  });
+
+  it('addStage acepta nombre y descripción de un nodo de la biblioteca (Switch)', () => {
+    const key = store.addStage('automatic', undefined, { name: 'Switch', description: 'Una transición por condición.' });
+    const stage = store.draft()!.stages.find((s) => s.key === key)!;
+    expect(stage.name).toBe('Switch');
+    expect(stage.type).toBe('automatic');
+    expect(stage.description).toBe('Una transición por condición.');
+  });
+});
