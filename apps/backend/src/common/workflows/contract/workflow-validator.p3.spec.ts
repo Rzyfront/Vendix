@@ -291,3 +291,72 @@ describe('QUI-1225 (F6) validator — external connectors', () => {
     );
   });
 });
+
+describe('QUI-1225 (F6, batch 2) validator — Alegra, Envía, Mercado Pago', () => {
+  const step = (action: string, map: Record<string, unknown>, output?: Record<string, string>) =>
+    flow({}, { on_enter: [{ action, map, ...(output ? { output } : {}) }] });
+  const errs = (d: any, ctx?: any) => validateWorkflowDefinition(d, ctx).errors.map((e) => `${e.code} ${e.message}`);
+  const shipment = {
+    carrier: 'coordinadora',
+    origin_name: 'Tienda',
+    origin_phone: '3001234567',
+    origin_street: 'Calle 1 # 2-3',
+    origin_city: 'Bogotá',
+    origin_state: 'DC',
+    origin_postal_code: '110111',
+    destination_name: '{{fields.nombre}}',
+    destination_phone: '3007654321',
+    destination_street: 'Carrera 4 # 5-6',
+    destination_city: 'Medellín',
+    destination_state: 'AN',
+    destination_postal_code: '050001',
+    weight_kg: '1.5',
+  };
+
+  it('their credential is a stored API key chosen by name; empty is allowed (automatic)', () => {
+    const ctx = { secretNames: ['FIRMA'], apiKeyNames: ['ALEGRA'] };
+    const alegra = (credential?: string) =>
+      step('vendix.alegra.create_contact', {
+        name: 'Ana',
+        identification_type: 'CC',
+        identification: '123',
+        ...(credential !== undefined ? { credential } : {}),
+      });
+    expect(errs(alegra('ALEGRA'), ctx)).toEqual([]);
+    expect(errs(alegra(), ctx)).toEqual([]);
+    expect(errs(alegra('FIRMA'), ctx)).toEqual([expect.stringMatching(/^SECRET_UNKNOWN /)]);
+    expect(
+      errs(step('vendix.mercadopago.payment_link', { title: 'Pedido', amount: '1000', credential: 'FIRMA' }), ctx),
+    ).toEqual([expect.stringMatching(/^SECRET_UNKNOWN /)]);
+  });
+
+  it('validates enums and required inputs', () => {
+    expect(
+      codes(step('vendix.alegra.create_contact', { name: 'Ana', identification_type: 'RUT', identification: '1' })),
+    ).toContain('MAP_INVALID');
+    expect(codes(step('vendix.alegra.create_invoice', { items: '5 | 1 | 1000', status: 'paid' }))).toContain(
+      'MAP_INVALID',
+    );
+    expect(codes(step('vendix.envia.quote', shipment))).toEqual([]);
+    expect(codes(step('vendix.envia.create_guide', { ...shipment, environment: 'test' }))).toContain('MAP_INVALID');
+    const { carrier: _carrier, ...noCarrier } = shipment;
+    expect(codes(step('vendix.envia.quote', noCarrier))).toContain('MAP_INVALID');
+  });
+
+  it('save only the paths of their output kind', () => {
+    expect(
+      codes(step('vendix.alegra.create_invoice', { items: '5 | 1 | 1000' }, { nombre: 'number', monto: 'total' })),
+    ).toEqual([]);
+    expect(codes(step('vendix.envia.quote', shipment, { monto: 'price', nombre: 'carrier' }))).toEqual([]);
+    expect(codes(step('vendix.envia.create_guide', shipment, { nombre: 'tracking_number' }))).toEqual([]);
+    expect(codes(step('vendix.envia.quote', shipment, { nombre: 'tracking_number' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+    expect(
+      codes(step('vendix.mercadopago.payment_status', { reference: 'r-1' }, { nombre: 'status', monto: 'amount' })),
+    ).toEqual([]);
+    expect(
+      codes(step('vendix.mercadopago.payment_link', { title: 'Pedido', amount: '1000' }, { nombre: 'url' })),
+    ).toEqual([]);
+  });
+});

@@ -31,6 +31,11 @@ export const CONNECTOR_HOSTS = {
   google_sheets: 'script.google.com',
   resend: 'api.resend.com',
   sendgrid: 'api.sendgrid.com',
+  // QUI-1225 (F6, batch 2).
+  alegra: 'api.alegra.com',
+  /** Envía uses api.envia.com and queries.envia.com (and their -test hosts): the key allows envia.com. */
+  envia: 'envia.com',
+  mercadopago: 'api.mercadopago.com',
 } as const;
 export type ConnectorService = keyof typeof CONNECTOR_HOSTS;
 
@@ -40,6 +45,9 @@ const SERVICE_LABEL: Record<ConnectorService | 'smtp', string> = {
   resend: 'Resend',
   sendgrid: 'SendGrid',
   smtp: 'SMTP',
+  alegra: 'Alegra',
+  envia: 'Envía',
+  mercadopago: 'Mercado Pago',
 };
 
 export type EmailApiProvider = 'resend' | 'sendgrid';
@@ -67,6 +75,103 @@ const APPS_SCRIPT_ECHO_HOST = 'script.googleusercontent.com';
 /** One address, optionally with a display name: `Tienda <ventas@tienda.co>`. */
 const EMAIL_ADDRESS = /^[^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]{2,}$/;
 const NAMED_ADDRESS = /^([^<>\r\n]{1,100})<([^\s@<>,;]+@[^\s@<>,;]+\.[^\s@<>,;]{2,})>$/;
+
+/** Alegra API value: `correo:token` of Alegra → Configuración → Integraciones → API. */
+const ALEGRA_TOKEN = /^[A-Za-z0-9]{6,128}$/;
+const ALEGRA_BASE = 'https://api.alegra.com/api/v1';
+/** Envía hosts by environment (the key's allowed host is envia.com). */
+const ENVIA_HOSTS = {
+  production: { api: 'api.envia.com', queries: 'queries.envia.com' },
+  sandbox: { api: 'api-test.envia.com', queries: 'queries-test.envia.com' },
+} as const;
+export type EnviaEnvironment = keyof typeof ENVIA_HOSTS;
+const ENVIA_CODE = /^[a-z0-9_-]{2,40}$/;
+const ENVIA_STATE = /^[A-Za-z]{1,5}$/;
+const ENVIA_POSTAL = /^[A-Za-z0-9-]{3,10}$/;
+const ENVIA_PHONE = /^\+?[0-9 ()-]{7,20}$/;
+/** Mercado Pago access token: production `APP_USR-...` or test `TEST-...`. */
+const MP_TOKEN = /^(APP_USR|TEST)-[A-Za-z0-9-]{10,250}$/;
+const MP_BASE = 'https://api.mercadopago.com';
+/** External reference of a link (also what the status looks up). */
+export const PAYMENT_REFERENCE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+export interface AlegraContactInput {
+  name: string;
+  identificationType: string;
+  identification: string;
+  contactType: 'client' | 'provider';
+  email?: string;
+  phone?: string;
+  address?: string;
+  city?: string;
+}
+
+export interface AlegraInvoiceInput {
+  clientId?: number;
+  clientIdentification?: string;
+  items: { id: number; quantity: number; price: number }[];
+  status: 'draft' | 'open';
+  /** YYYY-MM-DD (the store's business day). */
+  date: string;
+  dueDate: string;
+  dueDays: number;
+  observations?: string;
+}
+
+/** A record created in an external system (`external_record` output). */
+export interface ExternalRecord {
+  id: string | null;
+  number: string | null;
+  total: number | null;
+}
+
+export interface EnviaAddress {
+  name: string;
+  phone: string;
+  email?: string;
+  street: string;
+  city: string;
+  state: string;
+  postalCode: string;
+}
+
+export interface EnviaShipment {
+  carrier: string;
+  service?: string;
+  origin: EnviaAddress;
+  destination: EnviaAddress;
+  weightKg: number;
+  lengthCm: number;
+  widthCm: number;
+  heightCm: number;
+  declaredValue: number;
+  content: string;
+  environment: EnviaEnvironment;
+}
+
+export interface EnviaRate {
+  carrier: string;
+  service: string;
+  price: number;
+  currency: string | null;
+  days: string | null;
+}
+
+export interface EnviaGuide {
+  tracking_number: string | null;
+  tracking_url: string | null;
+  label_url: string | null;
+  price: number | null;
+  carrier: string;
+  service: string;
+}
+
+export interface MercadoPagoPayment {
+  status: string;
+  paid: boolean;
+  amount: number | null;
+  transaction_id: string | null;
+}
 
 export interface ConnectorEmail {
   from: string;
@@ -98,6 +203,14 @@ function parseJson(text: string): Record<string, unknown> | null {
 }
 
 const str = (v: unknown): string | null => (typeof v === 'string' && v.trim() !== '' ? v : null);
+const num = (v: unknown): number | null => {
+  const n = typeof v === 'string' && v.trim() !== '' ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
+};
+/** An id the service gave back (number or string), as text. */
+const idText = (v: unknown): string | null =>
+  typeof v === 'number' && Number.isFinite(v) ? String(v) : str(v);
+
 
 /**
  * QUI-1225 (F6, Rafael 13-dic): calls to the external services of the first
@@ -622,5 +735,439 @@ export class ExternalConnectorsClient {
     } finally {
       transport.close();
     }
+  }
+
+  // ---- Alegra (QUI-1225 F6, batch 2) ----
+
+  /** `Basic base64(correo:token)`, after checking the stored value's shape. */
+  private alegraAuth(cred: ApiKeyCredential): string {
+    const v = cred.value.trim();
+    const at = v.lastIndexOf(':');
+    if (at < 1 || !EMAIL_ADDRESS.test(v.slice(0, at)) || !ALEGRA_TOKEN.test(v.slice(at + 1))) {
+      throw invalid(
+        `La credencial "${cred.name}" debe guardar el correo y el token de la API de Alegra así: correo@tienda.co:token.`,
+      );
+    }
+    return `Basic ${Buffer.from(v).toString('base64')}`;
+  }
+
+  /** One Alegra call; a non-2xx answer fails with Alegra's message. */
+  private async alegraCall(
+    storeId: number,
+    cred: ApiKeyCredential,
+    method: string,
+    path: string,
+    body?: Record<string, unknown>,
+  ): Promise<unknown> {
+    const auth = this.alegraAuth(cred);
+    await this.account(storeId, cred, 'alegra', CONNECTOR_HOSTS.alegra);
+    const res = await this.send(cred, {
+      method,
+      url: `${ALEGRA_BASE}${path}`,
+      headers: { Authorization: auth, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    let json: unknown = null;
+    try {
+      json = JSON.parse(res.body);
+    } catch {
+      json = null;
+    }
+    if (res.status < 200 || res.status >= 300) {
+      const reason = json && typeof json === 'object' ? str((json as { message?: unknown }).message) : null;
+      throw this.failure(res.status, 'Alegra', reason, cred);
+    }
+    return json;
+  }
+
+  /** Creates a contact (tercero); returns its Alegra id. */
+  async alegraCreateContact(
+    storeId: number,
+    credentialName: string | undefined,
+    contact: AlegraContactInput,
+  ): Promise<ExternalRecord> {
+    const name = contact.name.trim();
+    const identification = contact.identification.trim();
+    if (name === '' || name.length > 150 || CONTROL_CHARS.test(name)) {
+      throw invalid('El nombre del tercero no es válido.');
+    }
+    if (!/^[A-Za-z0-9-]{3,20}$/.test(identification)) {
+      throw invalid(`El documento "${identification.slice(0, 30)}" no es válido (solo números, letras y guion).`);
+    }
+    const email = contact.email?.trim() ? assertEmailAddress(contact.email, 'Correo') : undefined;
+    const legal = contact.identificationType === 'NIT';
+    const [firstName, ...rest] = name.split(/\s+/);
+    const body: Record<string, unknown> = {
+      ...(legal
+        ? { name }
+        : { name, nameObject: { firstName, lastName: rest.join(' ') || firstName } }),
+      identificationObject: { type: contact.identificationType, number: identification },
+      kindOfPerson: legal ? 'LEGAL_ENTITY' : 'PERSON_ENTITY',
+      type: [contact.contactType],
+      ...(email ? { email } : {}),
+      ...(contact.phone?.trim() ? { phonePrimary: contact.phone.trim().slice(0, 30) } : {}),
+      ...(contact.address?.trim() || contact.city?.trim()
+        ? {
+            address: {
+              ...(contact.address?.trim() ? { address: contact.address.trim().slice(0, 200) } : {}),
+              ...(contact.city?.trim() ? { city: contact.city.trim().slice(0, 100) } : {}),
+            },
+          }
+        : {}),
+    };
+    const cred = await this.credential(storeId, credentialName, 'alegra');
+    const json = (await this.alegraCall(storeId, cred, 'POST', '/contacts', body)) as Record<string, unknown> | null;
+    return { id: idText(json?.id), number: null, total: null };
+  }
+
+  /** Alegra id of the contact with that document, or a permanent error. */
+  private async alegraContactId(storeId: number, cred: ApiKeyCredential, identification: string): Promise<number> {
+    const doc = identification.trim();
+    if (!/^[A-Za-z0-9-]{3,20}$/.test(doc)) {
+      throw invalid(`El documento del cliente "${doc.slice(0, 30)}" no es válido.`);
+    }
+    const json = await this.alegraCall(
+      storeId,
+      cred,
+      'GET',
+      `/contacts?identification=${encodeURIComponent(doc)}&limit=1`,
+    );
+    const first = Array.isArray(json) ? (json[0] as { id?: unknown } | undefined) : undefined;
+    const id = num(first?.id);
+    if (id === null) throw invalid(`No hay un tercero en Alegra con el documento ${doc}.`);
+    return id;
+  }
+
+  /** Creates a sales invoice (not stamped: Vendix issues its own DIAN invoice). */
+  async alegraCreateInvoice(
+    storeId: number,
+    credentialName: string | undefined,
+    invoice: AlegraInvoiceInput,
+  ): Promise<ExternalRecord> {
+    if (invoice.items.length === 0) throw invalid('La factura no tiene ítems.');
+    if (invoice.items.length > 100) throw invalid('Una factura admite máximo 100 ítems.');
+    if ((invoice.clientId === undefined) === !invoice.clientIdentification?.trim()) {
+      throw invalid('Indica el cliente de Alegra por su id o por su documento (solo uno de los dos).');
+    }
+    const cred = await this.credential(storeId, credentialName, 'alegra');
+    const clientId =
+      invoice.clientId ?? (await this.alegraContactId(storeId, cred, invoice.clientIdentification as string));
+    const json = (await this.alegraCall(storeId, cred, 'POST', '/invoices', {
+      date: invoice.date,
+      dueDate: invoice.dueDate,
+      client: { id: clientId },
+      items: invoice.items.map((it) => ({ id: it.id, quantity: it.quantity, price: it.price })),
+      status: invoice.status,
+      paymentForm: invoice.dueDays > 0 ? 'CREDIT' : 'CASH',
+      ...(invoice.observations ? { observations: invoice.observations } : {}),
+    })) as Record<string, unknown> | null;
+    const template = json?.numberTemplate as { fullNumber?: unknown; number?: unknown } | undefined;
+    return {
+      id: idText(json?.id),
+      number: idText(template?.fullNumber) ?? idText(template?.number),
+      total: num(json?.total),
+    };
+  }
+
+  /** «Probar»: the company of the Alegra account (nothing is created). */
+  async alegraCheck(storeId: number, credentialName: string | undefined): Promise<string> {
+    const cred = await this.credential(storeId, credentialName, 'alegra');
+    const json = (await this.alegraCall(storeId, cred, 'GET', '/company')) as Record<string, unknown> | null;
+    const company = str(json?.name);
+    return company
+      ? `Alegra aceptó la credencial "${cred.name}" de la empresa «${company}».`
+      : `Alegra aceptó la credencial "${cred.name}".`;
+  }
+
+  // ---- Envía (QUI-1225 F6, batch 2) ----
+
+  private enviaAddress(a: EnviaAddress, label: string): Record<string, unknown> {
+    const text = (v: string, field: string, max: number) => {
+      const t = v.trim();
+      if (t === '' || t.length > max || CONTROL_CHARS.test(t)) throw invalid(`${label}: ${field} no es válido.`);
+      return t;
+    };
+    const state = a.state.trim().toUpperCase();
+    if (!ENVIA_STATE.test(state)) {
+      throw invalid(`${label}: el departamento debe ser su código de Envía (p. ej. DC, AN, VA).`);
+    }
+    const postal = a.postalCode.trim();
+    if (!ENVIA_POSTAL.test(postal)) throw invalid(`${label}: el código postal "${postal.slice(0, 12)}" no es válido.`);
+    const phone = a.phone.trim();
+    if (!ENVIA_PHONE.test(phone)) throw invalid(`${label}: el teléfono "${phone.slice(0, 20)}" no es válido.`);
+    const email = a.email?.trim() ? assertEmailAddress(a.email, `${label}: correo`) : undefined;
+    return {
+      name: text(a.name, 'el nombre', 100),
+      phone,
+      ...(email ? { email } : {}),
+      street: text(a.street, 'la dirección', 200),
+      number: '',
+      city: text(a.city, 'la ciudad', 100),
+      state,
+      country: 'CO',
+      postalCode: postal,
+    };
+  }
+
+  /** Request body of a rate or a label (the same shipment). */
+  private enviaBody(s: EnviaShipment, service?: string): Record<string, unknown> {
+    const carrier = s.carrier.trim().toLowerCase();
+    if (!ENVIA_CODE.test(carrier)) {
+      throw invalid(`La transportadora "${s.carrier.slice(0, 40)}" no es válida (usa su código de Envía, p. ej. coordinadora).`);
+    }
+    if (service !== undefined && !ENVIA_CODE.test(service)) {
+      throw invalid(`El servicio "${service.slice(0, 40)}" no es válido (usa su código de Envía).`);
+    }
+    if (!(s.weightKg > 0 && s.weightKg <= 1000)) throw invalid('El peso debe estar entre 0,1 y 1000 kg.');
+    return {
+      origin: this.enviaAddress(s.origin, 'Remitente'),
+      destination: this.enviaAddress(s.destination, 'Destinatario'),
+      packages: [
+        {
+          content: s.content.trim().slice(0, 100) || 'Mercancía',
+          amount: 1,
+          type: 'box',
+          weight: s.weightKg,
+          weightUnit: 'KG',
+          lengthUnit: 'CM',
+          dimensions: { length: s.lengthCm, width: s.widthCm, height: s.heightCm },
+          insurance: 0,
+          declaredValue: s.declaredValue,
+        },
+      ],
+      shipment: { carrier, type: 1, ...(service ? { service } : {}) },
+      settings: { currency: 'COP', printFormat: 'PDF', printSize: 'STOCK_4X6' },
+    };
+  }
+
+  /** One Envía call; Envía may answer 200 with `meta: "error"`. */
+  private async enviaCall(
+    storeId: number,
+    cred: ApiKeyCredential,
+    url: string,
+    body?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    await this.account(storeId, cred, 'envia', CONNECTOR_HOSTS.envia);
+    const res = await this.send(cred, {
+      method: body ? 'POST' : 'GET',
+      url,
+      headers: {
+        Authorization: `Bearer ${cred.value.trim()}`,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = parseJson(res.body);
+    const error = json?.error as { message?: unknown; description?: unknown } | undefined;
+    const reason = str(error?.message) ?? str(error?.description) ?? str(json?.message);
+    if (res.status < 200 || res.status >= 300) throw this.failure(res.status, 'Envía', reason, cred);
+    if (!json || json.meta === 'error') throw this.failure(400, 'Envía', reason, cred);
+    return json;
+  }
+
+  private enviaRates(json: Record<string, unknown>): EnviaRate[] {
+    const data = Array.isArray(json.data) ? (json.data as Record<string, unknown>[]) : [];
+    const rates: EnviaRate[] = [];
+    for (const r of data) {
+      const price = num(r.totalPrice);
+      const service = str(r.service);
+      if (price === null || !service) continue;
+      const diff = num((r.deliveryDate as { dateDifference?: unknown } | undefined)?.dateDifference);
+      rates.push({
+        carrier: str(r.carrier) ?? '',
+        service,
+        price,
+        currency: str(r.currency),
+        days: diff !== null ? String(diff) : str(r.deliveryEstimate),
+      });
+    }
+    return rates.sort((a, b) => a.price - b.price);
+  }
+
+  /** Rates of the carrier, cheapest first (only `service` when given). */
+  async enviaQuote(
+    storeId: number,
+    credentialName: string | undefined,
+    shipment: EnviaShipment,
+  ): Promise<EnviaRate[]> {
+    const service = shipment.service?.trim().toLowerCase() || undefined;
+    const body = this.enviaBody(shipment, service);
+    const cred = await this.credential(storeId, credentialName, 'envia');
+    const host = ENVIA_HOSTS[shipment.environment].api;
+    const rates = this.enviaRates(await this.enviaCall(storeId, cred, `https://${host}/ship/rate/`, body));
+    const chosen = service ? rates.filter((r) => r.service === service) : rates;
+    if (chosen.length === 0) {
+      throw invalid(
+        service
+          ? `Envía no tiene el servicio "${service}" de ${(body.shipment as { carrier: string }).carrier} para ese envío.`
+          : 'Envía no devolvió tarifas para ese envío con esa transportadora.',
+      );
+    }
+    return chosen;
+  }
+
+  /** Creates the label with the chosen (or cheapest) service of the carrier. */
+  async enviaCreateGuide(
+    storeId: number,
+    credentialName: string | undefined,
+    shipment: EnviaShipment,
+  ): Promise<EnviaGuide> {
+    const service =
+      shipment.service?.trim().toLowerCase() || (await this.enviaQuote(storeId, credentialName, shipment))[0].service;
+    const body = this.enviaBody(shipment, service);
+    const cred = await this.credential(storeId, credentialName, 'envia');
+    const host = ENVIA_HOSTS[shipment.environment].api;
+    const json = await this.enviaCall(storeId, cred, `https://${host}/ship/generate/`, body);
+    const first = (Array.isArray(json.data) ? json.data[0] : undefined) as Record<string, unknown> | undefined;
+    if (!first) throw invalid('Envía no devolvió la guía creada.');
+    return {
+      tracking_number: idText(first.trackingNumber),
+      tracking_url: str(first.trackUrl),
+      label_url: str(first.label),
+      price: num(first.totalPrice),
+      carrier: str(first.carrier) ?? (body.shipment as { carrier: string }).carrier,
+      service: str(first.service) ?? service,
+    };
+  }
+
+  /** «Probar»: the carriers the account can use in Colombia (nothing is created). */
+  async enviaCheck(
+    storeId: number,
+    credentialName: string | undefined,
+    environment: EnviaEnvironment,
+  ): Promise<string> {
+    const cred = await this.credential(storeId, credentialName, 'envia');
+    const host = ENVIA_HOSTS[environment].queries;
+    const json = await this.enviaCall(storeId, cred, `https://${host}/carrier?country_code=CO`);
+    const count = Array.isArray(json.data) ? json.data.length : 0;
+    const env = environment === 'sandbox' ? 'pruebas' : 'producción';
+    return `Envía aceptó la credencial "${cred.name}" (ambiente de ${env}, ${count} transportadora(s) en Colombia).`;
+  }
+
+  // ---- Mercado Pago (QUI-1225 F6, batch 2) ----
+
+  private mpAuth(cred: ApiKeyCredential): { Authorization: string } {
+    const v = cred.value.trim();
+    if (!MP_TOKEN.test(v)) {
+      throw invalid(
+        `La credencial "${cred.name}" no parece un access token de Mercado Pago (se ve como APP_USR-... o TEST-...).`,
+      );
+    }
+    return { Authorization: `Bearer ${v}` };
+  }
+
+  private async mpCall(
+    storeId: number,
+    cred: ApiKeyCredential,
+    method: string,
+    path: string,
+    body?: Record<string, unknown>,
+    idempotencyKey?: string,
+  ): Promise<Record<string, unknown>> {
+    const auth = this.mpAuth(cred);
+    await this.account(storeId, cred, 'mercadopago', CONNECTOR_HOSTS.mercadopago);
+    const res = await this.send(cred, {
+      method,
+      url: `${MP_BASE}${path}`,
+      headers: {
+        ...auth,
+        ...(body ? { 'Content-Type': 'application/json' } : {}),
+        ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {}),
+      },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const json = parseJson(res.body);
+    if (res.status < 200 || res.status >= 300) {
+      throw this.failure(res.status, 'Mercado Pago', str(json?.message) ?? str(json?.error), cred);
+    }
+    if (!json) throw invalid('Mercado Pago no respondió JSON.');
+    return json;
+  }
+
+  /** Checkout Pro preference: its link (the sandbox one with a TEST- token). */
+  async mercadoPagoCreateLink(
+    storeId: number,
+    credentialName: string | undefined,
+    link: { title: string; amount: number; reference: string; payerEmail?: string },
+    idempotencyKey?: string,
+  ): Promise<{ url: string; id: string | null }> {
+    const title = link.title.trim();
+    if (title === '' || title.length > 250 || CONTROL_CHARS.test(title)) throw invalid('El concepto no es válido.');
+    if (!(link.amount > 0)) throw invalid('El valor del link debe ser mayor que cero.');
+    if (!PAYMENT_REFERENCE.test(link.reference)) {
+      throw invalid(`La referencia "${link.reference.slice(0, 40)}" no es válida (letras, números, guion, punto).`);
+    }
+    const payer = link.payerEmail?.trim() ? assertEmailAddress(link.payerEmail, 'Correo del pagador') : undefined;
+    const cred = await this.credential(storeId, credentialName, 'mercadopago');
+    const json = await this.mpCall(
+      storeId,
+      cred,
+      'POST',
+      '/checkout/preferences',
+      {
+        items: [{ title, quantity: 1, unit_price: link.amount }],
+        external_reference: link.reference,
+        ...(payer ? { payer: { email: NAMED_ADDRESS.exec(payer)?.[2] ?? payer } } : {}),
+      },
+      idempotencyKey,
+    );
+    const test = cred.value.trim().startsWith('TEST-');
+    const url = (test ? str(json.sandbox_init_point) : null) ?? str(json.init_point);
+    if (!url) throw invalid('Mercado Pago no devolvió el link de pago.');
+    return { url, id: idText(json.id) };
+  }
+
+  private mpPayment(p: Record<string, unknown>): MercadoPagoPayment {
+    const status = str(p.status) ?? 'unknown';
+    return {
+      status,
+      paid: status === 'approved',
+      amount: num(p.transaction_amount),
+      transaction_id: idText(p.id),
+    };
+  }
+
+  /**
+   * A payment of the account: by id, or the latest of a reference (an approved
+   * one wins). No payment yet for the reference = `pending` without a transaction.
+   */
+  async mercadoPagoPaymentStatus(
+    storeId: number,
+    credentialName: string | undefined,
+    query: { reference?: string; paymentId?: string },
+  ): Promise<MercadoPagoPayment> {
+    const reference = query.reference?.trim();
+    const paymentId = query.paymentId?.trim();
+    if (!reference === !paymentId) {
+      throw invalid('Indica la referencia o el número de pago de Mercado Pago (solo uno de los dos).');
+    }
+    if (paymentId && !/^\d{1,20}$/.test(paymentId)) {
+      throw invalid(`El pago de Mercado Pago "${paymentId.slice(0, 30)}" no es válido (solo números).`);
+    }
+    if (reference && !PAYMENT_REFERENCE.test(reference)) {
+      throw invalid(`La referencia "${reference.slice(0, 40)}" no es válida.`);
+    }
+    const cred = await this.credential(storeId, credentialName, 'mercadopago');
+    if (paymentId) {
+      return this.mpPayment(await this.mpCall(storeId, cred, 'GET', `/v1/payments/${paymentId}`));
+    }
+    const json = await this.mpCall(
+      storeId,
+      cred,
+      'GET',
+      `/v1/payments/search?external_reference=${encodeURIComponent(reference as string)}&sort=date_created&criteria=desc&limit=20`,
+    );
+    const results = Array.isArray(json.results) ? (json.results as Record<string, unknown>[]) : [];
+    const chosen = results.find((r) => r.status === 'approved') ?? results[0];
+    return chosen ? this.mpPayment(chosen) : { status: 'pending', paid: false, amount: null, transaction_id: null };
+  }
+
+  /** «Probar»: the account of the token (nothing is created). */
+  async mercadoPagoCheck(storeId: number, credentialName: string | undefined): Promise<string> {
+    const cred = await this.credential(storeId, credentialName, 'mercadopago');
+    const json = await this.mpCall(storeId, cred, 'GET', '/users/me');
+    const nickname = str(json.nickname);
+    const env = cred.value.trim().startsWith('TEST-') ? 'pruebas' : 'producción';
+    return `Mercado Pago aceptó la credencial "${cred.name}"${nickname ? ` de la cuenta ${nickname}` : ''} (ambiente de ${env}).`;
   }
 }

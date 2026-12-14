@@ -1023,7 +1023,13 @@ export type WorkflowActionOutputKind =
   | "stock"
   | "payment_link"
   /** QUI-1225 (F6): a Wompi payment (`status`, `paid`, `amount`, `transaction_id`). */
-  | "payment_status";
+  | "payment_status"
+  /** QUI-1225 (F6, batch 2): a record created in an external system (`id`, `number`, `total`). */
+  | "external_record"
+  /** QUI-1225 (F6, batch 2): the cheapest shipping rate (`price`, `carrier`, `service`, `days`). */
+  | "shipping_quote"
+  /** QUI-1225 (F6, batch 2): a shipping label created (`tracking_number`, `tracking_url`, `label_url`, `price`, `carrier`). */
+  | "shipping_guide";
 
 export type WorkflowActionIdempotency = "replay_safe" | "at_most_once";
 
@@ -1081,6 +1087,36 @@ const inMoney = (label: string, required = true): WorkflowActionInputSpec => ({
   required,
   min: 0,
 });
+
+/**
+ * QUI-1225 (F6, batch 2): the shipment of an Envía quote or guide. Addresses
+ * follow Envía (state = its state code, e.g. DC, AN, VA in Colombia).
+ */
+const ENVIA_INPUTS = {
+  carrier: inText("Transportadora (p. ej. coordinadora, servientrega, interrapidisimo)", true),
+  service: inText("Servicio (vacío: el más barato)"),
+  origin_name: inText("Remitente: nombre", true),
+  origin_phone: inText("Remitente: teléfono", true),
+  origin_street: inText("Remitente: dirección", true),
+  origin_city: inText("Remitente: ciudad", true),
+  origin_state: inText("Remitente: departamento (código de Envía)", true),
+  origin_postal_code: inText("Remitente: código postal", true),
+  destination_name: inText("Destinatario: nombre", true),
+  destination_phone: inText("Destinatario: teléfono", true),
+  destination_email: inText("Destinatario: correo"),
+  destination_street: inText("Destinatario: dirección", true),
+  destination_city: inText("Destinatario: ciudad", true),
+  destination_state: inText("Destinatario: departamento (código de Envía)", true),
+  destination_postal_code: inText("Destinatario: código postal", true),
+  weight_kg: { label: "Peso (kg)", type: "number", required: true, min: 0.1, max: 1000 },
+  length_cm: { label: "Largo (cm)", type: "int", min: 1, max: 300 },
+  width_cm: { label: "Ancho (cm)", type: "int", min: 1, max: 300 },
+  height_cm: { label: "Alto (cm)", type: "int", min: 1, max: 300 },
+  declared_value: inMoney("Valor declarado", false),
+  content: inText("Contenido"),
+  environment: { label: "Ambiente", type: "enum", values: ["production", "sandbox"] },
+  credential: inText("Credencial (API key de envia.com)"),
+} as const satisfies Record<string, WorkflowActionInputSpec>;
 
 /**
  * Vendix action registry (P1.2). Each action runs through the SAME domain
@@ -2079,6 +2115,142 @@ export const WORKFLOW_ACTION_CATALOG = {
       smtp_port: { label: "Puerto (465, 587, 25 o 2525; por defecto 587)", type: "int", min: 25, max: 2525 },
     },
   },
+  // ---- QUI-1225 (F6): external connectors, second batch (Alegra, Envía, Mercado Pago) ----
+  /**
+   * Alegra contact (tercero) in the owner's accounting. `credential`: API key
+   * whose allowed host is api.alegra.com and whose value is `correo:token`
+   * (Alegra → Configuración → Integraciones → API).
+   */
+  "vendix.alegra.create_contact": {
+    label: "Crear tercero en Alegra",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "accounting",
+    description:
+      "Crea un cliente o proveedor (tercero) en la contabilidad de Alegra de la tienda.",
+    icon: "user-plus",
+    kind: "write",
+    output: "external_record",
+    inputs: {
+      name: inText("Nombre o razón social", true),
+      identification_type: {
+        label: "Tipo de documento",
+        type: "enum",
+        required: true,
+        values: ["CC", "NIT", "CE", "PP", "TI", "DIE"],
+      },
+      identification: inText("Número de documento (sin dígito de verificación)", true),
+      contact_type: { label: "Tipo de tercero", type: "enum", values: ["client", "provider"] },
+      email: inText("Correo"),
+      phone: inText("Teléfono"),
+      address: inText("Dirección"),
+      city: inText("Ciudad"),
+      credential: inText("Credencial (API key de api.alegra.com)"),
+    },
+  },
+  /**
+   * Alegra sales invoice (not stamped before the DIAN: Vendix keeps issuing
+   * its own electronic invoices). Client by Alegra id or by its document
+   * number; one item per line `id del ítem en Alegra | cantidad | precio`.
+   */
+  "vendix.alegra.create_invoice": {
+    label: "Crear factura en Alegra",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "accounting",
+    description:
+      "Registra una factura de venta en la contabilidad de Alegra de la tienda (borrador por defecto, sin emitirla ante la DIAN).",
+    icon: "file-text",
+    kind: "write",
+    output: "external_record",
+    inputs: {
+      client_id: inText("Cliente en Alegra (id)"),
+      client_identification: inText("Cliente en Alegra (número de documento)"),
+      items: inText("Ítems (uno por línea: id del ítem en Alegra | cantidad | precio)", true),
+      status: { label: "Estado", type: "enum", values: ["draft", "open"] },
+      due_days: { label: "Días de plazo (0: contado)", type: "int", min: 0, max: 365 },
+      observations: inText("Observaciones"),
+      credential: inText("Credencial (API key de api.alegra.com)"),
+    },
+  },
+  /**
+   * Envía (envia.com) rates of one carrier for a package; hands the cheapest
+   * service to fields. `credential`: API key of envia.com (its token).
+   */
+  "vendix.envia.quote": {
+    label: "Cotizar envío con Envía",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "replay_safe",
+    category: "integrations",
+    description:
+      "Cotiza un envío con una transportadora en Envía (envia.com) y devuelve el servicio más barato con su precio y días.",
+    icon: "truck",
+    kind: "read",
+    output: "shipping_quote",
+    inputs: ENVIA_INPUTS,
+  },
+  /**
+   * Envía shipping label: the carrier's guide, its tracking link and the
+   * label PDF. It is charged to the owner's Envía balance.
+   */
+  "vendix.envia.create_guide": {
+    label: "Crear guía con Envía",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "integrations",
+    description:
+      "Crea la guía de un envío en Envía (envia.com) con la transportadora elegida; se cobra del saldo de la cuenta de Envía.",
+    icon: "package",
+    kind: "write",
+    output: "shipping_guide",
+    inputs: ENVIA_INPUTS,
+  },
+  /**
+   * Mercado Pago payment link (Checkout Pro preference) with the store's own
+   * access token. `reference` goes as external reference, to look the payment
+   * up later; empty = `vendix-<instance>`.
+   */
+  "vendix.mercadopago.payment_link": {
+    label: "Generar link de pago de Mercado Pago",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "sales",
+    description:
+      "Crea un link de pago de Mercado Pago con la cuenta de la tienda, por un valor y concepto.",
+    icon: "link",
+    kind: "write",
+    output: "payment_link",
+    inputs: {
+      title: inText("Concepto", true),
+      amount: inMoney("Valor"),
+      reference: inText("Referencia (vacío: la de la solicitud)"),
+      payer_email: inText("Correo del pagador"),
+      credential: inText("Credencial (API key de api.mercadopago.com)"),
+    },
+  },
+  /** Status of a Mercado Pago payment of the store's account, by reference or payment id. */
+  "vendix.mercadopago.payment_status": {
+    label: "Consultar pago de Mercado Pago",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "replay_safe",
+    category: "integrations",
+    description:
+      "Consulta si un pago de Mercado Pago de la tienda ya entró, por su referencia o su número de pago.",
+    icon: "credit-card",
+    kind: "read",
+    output: "payment_status",
+    inputs: {
+      reference: inText("Referencia del link"),
+      payment_id: inText("Pago de Mercado Pago (número)"),
+      credential: inText("Credencial (API key de api.mercadopago.com)"),
+    },
+  },
   /** P3.3: outbound email with the store's layout; `body` is the template. */
   "vendix.email.send": {
     label: "Enviar correo",
@@ -2532,6 +2704,9 @@ export const WORKFLOW_ACTION_OUTPUT_PATHS: Record<WorkflowActionOutputKind, RegE
   stock: /^(available|on_hand|reserved)$/,
   payment_link: /^(url|id)$/,
   payment_status: /^(status|paid|amount|transaction_id)$/,
+  external_record: /^(id|number|total)$/,
+  shipping_quote: /^(price|carrier|service|days)$/,
+  shipping_guide: /^(tracking_number|tracking_url|label_url|price|carrier)$/,
 };
 
 /** Output kind of an action, or null when it saves nothing into fields. */
@@ -2709,6 +2884,31 @@ export const WORKFLOW_CONNECTOR_CATALOG = {
     description: "Envía correos desde el buzón de la tienda con su propio servidor SMTP.",
     connection: "api_key",
     actions: ["vendix.smtp.send"],
+    triggers: [],
+  },
+  // ---- QUI-1225 (F6): second batch (Rafael 13-dic: Alegra, Envía, Mercado Pago) ----
+  alegra: {
+    label: "Alegra",
+    description:
+      "Crea terceros y facturas en la contabilidad de Alegra de la tienda (correo y token de su API).",
+    connection: "api_key",
+    actions: ["vendix.alegra.create_contact", "vendix.alegra.create_invoice"],
+    triggers: [],
+  },
+  envia: {
+    label: "Envía",
+    description:
+      "Cotiza envíos y crea guías con varias transportadoras desde la cuenta de Envía (envia.com) de la tienda.",
+    connection: "api_key",
+    actions: ["vendix.envia.quote", "vendix.envia.create_guide"],
+    triggers: [],
+  },
+  mercadopago: {
+    label: "Mercado Pago",
+    description:
+      "Genera links de pago y consulta si un pago ya entró, con el access token de la cuenta de Mercado Pago de la tienda.",
+    connection: "api_key",
+    actions: ["vendix.mercadopago.payment_link", "vendix.mercadopago.payment_status"],
     triggers: [],
   },
 } as const satisfies Record<string, WorkflowConnectorSpec>;
