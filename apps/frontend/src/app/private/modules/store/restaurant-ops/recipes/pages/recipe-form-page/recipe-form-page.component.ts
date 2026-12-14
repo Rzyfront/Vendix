@@ -254,10 +254,15 @@ export class RecipeFormPageComponent implements OnInit {
   private readonly pinnedYieldOptions = signal<SelectorOption[]>([]);
   /**
    * QUI-1212: el selector busca en el servidor (nombre o SKU), así que las
-   * opciones son la página actual de resultados más las fijadas (sin repetir).
+   * opciones son la página actual de resultados más la fijada (sin repetir).
+   * La fijada solo se muestra mientras sea el valor elegido: si el usuario
+   * cambia de plato no queda encabezando búsquedas que no coinciden.
    */
   readonly yieldOptions = computed<SelectorOption[]>(() => {
-    const pinned = this.pinnedYieldOptions();
+    const selected = this.yieldSelection();
+    const pinned = this.pinnedYieldOptions().filter(
+      (o) => String(o.value) === selected,
+    );
     const pinnedKeys = new Set(pinned.map((o) => String(o.value)));
     return [
       ...pinned,
@@ -342,6 +347,14 @@ export class RecipeFormPageComponent implements OnInit {
     preparation_notes: this.fb.nonNullable.control(''),
     is_active: this.fb.nonNullable.control(true),
   });
+
+  /** Valor del selector de producto como signal (zoneless). */
+  private readonly yieldSelection = toSignal(
+    this.form.controls.yield_selection.valueChanges.pipe(
+      startWith(this.form.controls.yield_selection.value),
+    ),
+    { initialValue: this.form.controls.yield_selection.value },
+  );
 
   /** Bridge form.status to a signal so the StickyHeader can react to validity. */
   private readonly formStatus = toSignal(

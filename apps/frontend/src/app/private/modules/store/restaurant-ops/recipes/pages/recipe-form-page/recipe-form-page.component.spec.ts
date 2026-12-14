@@ -117,6 +117,9 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
 
   beforeEach(() => {
     jasmine.clock().install();
+    // debounceTime compares against scheduler.now() (Date.now): without a
+    // mocked Date, ticking the clock never reaches the debounce target.
+    jasmine.clock().mockDate(new Date(2026, 0, 1));
     getProducts = jasmine.createSpy('getProducts').and.returnValue(page([]));
     getProductById = jasmine.createSpy('getProductById');
     create = jasmine.createSpy('create').and.returnValue(of({ id: 41 }));
@@ -167,7 +170,8 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
       expect(right.querySelectorAll('[data-testid="recipe-item-row"]').length).toBe(1);
       expect(count()).toBe('1');
 
-      (right.querySelector('[aria-label="Quitar ingrediente"] button, button[aria-label="Quitar ingrediente"]') as HTMLButtonElement).click();
+      // The accessible name lives on the inner <button>, not on the host.
+      (right.querySelector('button[aria-label="Quitar ingrediente"]') as HTMLButtonElement).click();
       fixture.detectChanges();
       expect(right.querySelectorAll('[data-testid="recipe-item-row"]').length).toBe(0);
       expect(count()).toBe('0');
@@ -273,6 +277,20 @@ describe('RecipeFormPageComponent — QUI-1212 two-panel editor', () => {
       expect(cmp().form.controls.yield_selection.value).toBe('77:5');
       expect(cmp().yieldOptions()[0].label).toBe('Sopa — Grande');
       expect(cmp().submitError()).toBeNull();
+    });
+
+    it('drops the deep-link option from the list once the user picks another product', () => {
+      getProducts.and.callFake((q: { product_type?: string }) =>
+        q.product_type === 'prepared' ? page([product({ id: 18, name: 'Pizza' })]) : page([]),
+      );
+      getProductById.and.returnValue(of(product({ id: 77, name: 'Sopa' })));
+      setup({ query: { product_id: '77' } });
+      advance(YIELD_SEARCH_DEBOUNCE_MS);
+      expect(cmp().yieldOptions().map((o) => o.value)).toEqual(['77', '18']);
+
+      cmp().form.controls.yield_selection.setValue('18');
+      fixture.detectChanges();
+      expect(cmp().yieldOptions().map((o) => o.value)).toEqual(['18']);
     });
 
     it('preselects a KDS deep-link dish already on the first page without reading its detail', () => {
