@@ -1,6 +1,10 @@
 import * as bcrypt from 'bcryptjs';
 import { EmployeesBulkService } from './employees-bulk.service';
 import { RequestContextService } from '@common/context/request-context.service';
+import {
+  EmployeesImportTarget,
+  provisioningReceipt,
+} from '../../imports/adapters/employees.import-target';
 
 // The writer imports AuthService lazily (only for `provisioning: 'invite'`);
 // the real one pulls the auth and email graph, which this unit never needs.
@@ -92,6 +96,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     });
 
     tx = {
+      $queryRaw: jest.fn(async () => [{ id: 1 }]),
       store_users: {
         findUnique: jest.fn(async () => (storeUserExists ? { id: 1 } : null)),
       },
@@ -347,7 +352,10 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     });
     // The receipt only reads inside the provisioning transaction.
     // (the double only offers reads, so any write would throw).
-    const methods = Object.values(tx).flatMap((delegate) => Object.keys(delegate as object));
+    // `$queryRaw` is the row lock (SELECT … FOR UPDATE), also a read.
+    const methods = Object.entries(tx)
+      .filter(([name]) => name !== '$queryRaw')
+      .flatMap(([, delegate]) => Object.keys(delegate as object));
     expect(methods.every((m) => m === 'findUnique' || m === 'findMany')).toBe(true);
     expect(res).toMatchObject({
       success: true,
@@ -370,6 +378,85 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect(res.results[0]).not.toHaveProperty('invitation_requested');
     expect((tx.store_users as any).findUnique).not.toHaveBeenCalled();
     expect((tx.user_roles as any).findMany).not.toHaveBeenCalled();
+  });
+
+  it('modo recibo: bloquea la fila del usuario antes de leer su acceso (otra provisión concurrente no se atribuye a la fila)', async () => {
+    existingUser = { id: 55 };
+
+    await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
+
+    const lock = tx.$queryRaw as jest.Mock;
+    expect(lock).toHaveBeenCalledTimes(1);
+    const [strings, ...values] = lock.mock.calls[0];
+    expect(strings.join('?')).toMatch(/FROM "users"[\s\S]*FOR UPDATE/);
+    expect(values).toEqual([55]);
+    const readAccess = (tx.store_users as any).findUnique as jest.Mock;
+    expect(lock.mock.invocationCallOrder[0]).toBeLessThan(readAccess.mock.invocationCallOrder[0]);
+    expect(lock.mock.invocationCallOrder[0]).toBeLessThan(provisionStaffMembership.mock.invocationCallOrder[0]);
+  });
+
+  it('sin la opción receipt: no bloquea la fila del usuario (vía vieja igual)', async () => {
+    existingUser = { id: 55 };
+
+    await service.uploadEmployees({ employees: [row()] } as any, {});
+
+    expect(tx.$queryRaw as jest.Mock).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Contrato de punta a punta writer → adaptador del importador → recibo que
+   * lee el deshacer: el recibo que produce `uploadEmployees` llega al ítem y el
+   * mismo lector que usa `revert` lo acepta tal cual (una divergencia de forma
+   * deja de pasar en silencio).
+   */
+  describe('writer → adaptador → recibo del deshacer', () => {
+    const applyCtx = {
+      tx: { $queryRaw: jest.fn(async () => []) },
+      snapshot: {
+        run_id: 1, public_id: 'p', store_id: STORE_ID, organization_id: ORG_ID, user_id: 11,
+        roles: [], permissions: [], request_id: 'r',
+      },
+      run_public_id: '00000000-0000-0000-0000-000000000001',
+    };
+    const stagingRow = {
+      id: 1, table_id: '1', row_ref: 'r1', row_number: 1, action: 'create', status: 'valid', issues: [],
+      data: {
+        first_name: 'Ana', last_name: 'Pérez', document_number: '1020', hire_date: '2026-01-02',
+        base_salary: 1500000, is_user: true, email: 'ana@tienda.co',
+      },
+    };
+    const load = async () => {
+      const target = new EmployeesImportTarget({} as never, service);
+      const [result] = await RequestContextService.runIsolated(
+        { store_id: STORE_ID, organization_id: ORG_ID, user_id: 11 } as never,
+        () => target.applyPage([stagingRow] as never, applyCtx as never),
+      );
+      return result;
+    };
+
+    it('usuario nuevo: el ítem lleva el recibo del writer y el deshacer lo lee completo', async () => {
+      const result = await load();
+
+      expect(result).toMatchObject({ status: 'created', entity_id: 321 });
+      expect(provisioningReceipt((result as { receipt?: unknown }).receipt)).toEqual({
+        employee_id: 321, user_id: 900, user_created: true, store_user_created: true, role_ids_added: [EMPLOYEE_ROLE_ID],
+      });
+    });
+
+    it('usuario existente: también llega la tienda de arranque y el app_type que el deshacer devuelve', async () => {
+      existingUser = { id: 55, email: 'ana.antes@tienda.co' };
+      userDefaults = { main_store_id: 2, app_type: 'STORE_ECOMMERCE' };
+
+      const result = await load();
+
+      expect(provisioningReceipt((result as { receipt?: unknown }).receipt)).toEqual({
+        employee_id: 321, user_id: 55, user_created: false, store_user_created: true, role_ids_added: [EMPLOYEE_ROLE_ID],
+        defaults_changed: {
+          main_store_id: { before: 2, after: STORE_ID },
+          app_type: { before: 'STORE_ECOMMERCE', after: 'STORE_ADMIN' },
+        },
+      });
+    });
   });
 
   /**

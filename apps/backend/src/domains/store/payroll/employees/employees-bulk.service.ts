@@ -1097,6 +1097,12 @@ export class EmployeesBulkService {
               'storeUserCreated' | 'userRoleRowIdsAdded' | 'defaultsChanged'
             > | null = null;
             await this.prisma.withoutScope().$transaction(async (tx) => {
+              // Receipt mode: lock the user row first, so another provisioning
+              // of the same user (which also writes `users`) cannot commit
+              // between the reads before and after and be credited to this row.
+              if (options.receipt) {
+                await tx.$queryRaw`SELECT "id" FROM "users" WHERE "id" = ${uid} FOR UPDATE`;
+              }
               // A user the row creates is deactivated whole by undo; only an
               // existing user needs its start store and app type back.
               const accessBefore = options.receipt
