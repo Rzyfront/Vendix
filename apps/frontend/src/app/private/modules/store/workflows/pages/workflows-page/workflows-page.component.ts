@@ -25,6 +25,7 @@ import { ImportDefinitionModalComponent } from '../../components/import-definiti
 import { NewDefinitionModalComponent } from '../../components/new-definition-modal.component';
 import { PublishIssuesModalComponent } from '../../components/publish-issues-modal.component';
 import { StartInstanceModalComponent } from '../../components/start-instance-modal.component';
+import { WhatsappPriorityModalComponent } from './whatsapp-priority-modal.component';
 import {
   WorkflowDefinitionRow,
   WorkflowInstanceRow,
@@ -86,6 +87,7 @@ const BADGE_LABEL: Record<string, string> = {
     NewDefinitionModalComponent,
     PublishIssuesModalComponent,
     StartInstanceModalComponent,
+    WhatsappPriorityModalComponent,
     WorkflowPublicLinkModalComponent,
     SelectorComponent,
     ToggleComponent,
@@ -280,6 +282,7 @@ const BADGE_LABEL: Record<string, string> = {
       [flowName]="issuesFlow()"
       [issues]="issues()"
     />
+    <app-whatsapp-priority-modal [(isOpen)]="priorityOpen" />
     <app-workflow-public-link-modal [(isOpen)]="linkOpen" [definition]="linkTarget()" />
     <app-start-instance-modal
       [(isOpen)]="startOpen"
@@ -303,10 +306,25 @@ export class WorkflowsPageComponent implements OnInit {
     { id: 'requests', label: 'Solicitudes', icon: 'list-checks' },
   ];
   /** P5.7: only this screen's actions; the submodules live in the sidebar. */
-  readonly headerActions = [
+  private readonly baseActions = [
     { id: 'import', label: 'Nuevo desde JSON', icon: 'upload', variant: 'outline' as const },
     { id: 'new', label: 'Nuevo flujo', icon: 'plus', variant: 'primary' as const },
   ];
+  /**
+   * QUI-1215: «Prioridad de WhatsApp» only makes sense with 2+ flows (the list
+   * does not say which ones listen to WhatsApp, so every flow counts).
+   */
+  private readonly headerActionsView = computed(() =>
+    this.definitionOptions().length > 2
+      ? [
+          { id: 'priority', label: 'Prioridad de WhatsApp', icon: 'list-ordered', variant: 'outline' as const },
+          ...this.baseActions,
+        ]
+      : this.baseActions,
+  );
+  get headerActions() {
+    return this.headerActionsView();
+  }
 
   readonly activeTab = signal<WorkflowsTab>('flows');
   readonly searchTerm = signal('');
@@ -320,6 +338,7 @@ export class WorkflowsPageComponent implements OnInit {
   readonly stats = signal<WorkflowStats>({ published: 0, drafts: 0, active: 0, overdue: 0 });
   readonly statsLoading = signal(true);
 
+  readonly priorityOpen = signal(false);
   readonly importOpen = signal(false);
   readonly newOpen = signal(false);
   readonly issuesOpen = signal(false);
@@ -531,6 +550,7 @@ export class WorkflowsPageComponent implements OnInit {
   onHeaderAction(id: string): void {
     if (id === 'import') this.importOpen.set(true);
     if (id === 'new') this.newOpen.set(true);
+    if (id === 'priority') this.priorityOpen.set(true);
   }
 
   onTabChange(tab: string): void {

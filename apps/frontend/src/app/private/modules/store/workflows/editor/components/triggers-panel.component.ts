@@ -14,6 +14,7 @@ import {
   WORKFLOW_TRIGGER_EVENTS,
   WorkflowTriggerDef,
   WorkflowTriggerEvent,
+  WorkflowWhatsappTriggerDef,
   describeCron,
   parseCron,
 } from '../../../../../../shared/workflows/contract';
@@ -25,7 +26,9 @@ import {
   eventTokenOptions,
   recordDateFieldOptions,
   recordTokenOptions,
+  WHATSAPP_EVENT,
 } from '../workflow-editor-triggers.utils';
+import { TriggerWhatsappConfigComponent } from './trigger-whatsapp-config.component';
 import { CollectionView } from '../../records/interfaces/records.interfaces';
 import { RecordsApiService } from '../../records/services/records-api.service';
 
@@ -47,7 +50,7 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
 @Component({
   selector: 'app-triggers-panel',
   standalone: true,
-  imports: [FormsModule, AlertBannerComponent, ButtonComponent, IconComponent, InputComponent, SelectorComponent, ToggleComponent],
+  imports: [FormsModule, AlertBannerComponent, ButtonComponent, IconComponent, InputComponent, SelectorComponent, ToggleComponent, TriggerWhatsappConfigComponent],
   template: `
     <section class="flex flex-col gap-4" aria-label="Disparadores">
       <div>
@@ -127,6 +130,9 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
                 <app-icon name="trash-2" [size]="12" slot="icon" />
               </app-button>
             </div>
+            @if (trigger.event === whatsappEvent) {
+              <app-trigger-whatsapp-config [value]="trigger.whatsapp" (valueChange)="setWhatsapp(i, $event)" />
+            }
             @if (mappableFields().length === 0) {
               <p class="text-xs text-text-secondary">Declara campos en el formulario para llenarlos con datos del evento.</p>
             } @else {
@@ -280,6 +286,8 @@ export class TriggersPanelComponent {
   /** Custom collections of the store (P3.6); empty until loaded or when the person cannot read them. */
   readonly collections = signal<CollectionView[]>([]);
   readonly maxDaysBefore = WORKFLOW_LIMITS.maxRecordDateDaysBefore;
+  /** QUI-1215: the event whose trigger carries the chat filters and silence. */
+  readonly whatsappEvent = WHATSAPP_EVENT;
 
   readonly triggers = computed<WorkflowTriggerDef[]>(() => this.store.draft()?.triggers ?? [{ kind: 'manual' }]);
   readonly events = computed(() => this.triggers().filter((t): t is EventTrigger => t.kind === 'event'));
@@ -439,6 +447,13 @@ export class TriggersPanelComponent {
     const { map: _m, ...base } = current;
     this.commit(replaceAt(this.events(), index, Object.keys(map).length > 0 ? { ...base, map } : base));
   }
+
+  /** QUI-1215: replaces the `whatsapp` block of an event trigger (`undefined` removes it). */
+  setWhatsapp(index: number, whatsapp: WorkflowWhatsappTriggerDef | undefined): void {
+    const { whatsapp: _old, ...base } = this.events()[index];
+    this.commit(replaceAt(this.events(), index, whatsapp ? { ...base, whatsapp } : base));
+  }
+
   /** Subject `custom_record` + collection; its record-date triggers belong to the previous collection, so they go. */
   setCollection(value: string | number | null): void {
     const key = value ? String(value) : '';

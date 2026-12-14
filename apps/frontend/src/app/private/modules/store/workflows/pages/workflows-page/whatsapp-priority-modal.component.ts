@@ -1,0 +1,141 @@
+import { Component, DestroyRef, effect, inject, model, output, signal } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import {
+  ButtonComponent,
+  IconComponent,
+  ModalComponent,
+  ToastService,
+} from '../../../../../../shared/components/index';
+import { WorkflowsApiService } from '../../services/workflows-api.service';
+import { toWorkflowError } from '../../utils/workflow-errors.util';
+
+interface PriorityFlow {
+  id: number;
+  name: string;
+}
+
+/** Moves one item of a list; out-of-range moves return the list untouched. */
+export function moveFlow<T>(list: readonly T[], index: number, delta: -1 | 1): T[] {
+  const target = index + delta;
+  if (index < 0 || index >= list.length || target < 0 || target >= list.length) return [...list];
+  const next = [...list];
+  [next[index], next[target]] = [next[target], next[index]];
+  return next;
+}
+
+/**
+ * QUI-1215 (P4 A): the owner's order of the flows. When several flows match
+ * the same WhatsApp message only the first one answers.
+ */
+@Component({
+  selector: 'app-whatsapp-priority-modal',
+  standalone: true,
+  imports: [ModalComponent, ButtonComponent, IconComponent],
+  template: `
+    <app-modal
+      [isOpen]="isOpen()"
+      (isOpenChange)="isOpen.set($event)"
+      title="Prioridad de WhatsApp"
+      subtitle="Si varios flujos coinciden con el mismo mensaje, responde solo el primero."
+      size="md"
+    >
+      @if (loading()) {
+        <p class="text-sm text-text-secondary">Cargando flujos...</p>
+      } @else if (loadError()) {
+        <p class="text-sm text-error" data-testid="priority-error">{{ loadError() }}</p>
+      } @else {
+        <ol class="flex flex-col gap-2" data-testid="priority-list">
+          @for (flow of flows(); track flow.id; let i = $index; let first = $first; let last = $last) {
+            <li class="flex items-center gap-2 rounded-xl border border-border bg-surface p-2" data-testid="priority-item">
+              <span class="w-6 text-center text-sm font-bold text-text-secondary">{{ i + 1 }}</span>
+              <span class="min-w-0 flex-1 truncate text-sm font-medium text-text-primary">{{ flow.name }}</span>
+              <app-button variant="outline" size="xsm" [disabled]="first || saving()" [ariaLabel]="'Subir ' + flow.name" (clicked)="move(i, -1)">
+                <app-icon name="chevron-up" [size]="14" slot="icon" />
+              </app-button>
+              <app-button variant="outline" size="xsm" [disabled]="last || saving()" [ariaLabel]="'Bajar ' + flow.name" (clicked)="move(i, 1)">
+                <app-icon name="chevron-down" [size]="14" slot="icon" />
+              </app-button>
+            </li>
+          } @empty {
+            <p class="text-sm text-text-secondary">No hay flujos para ordenar.</p>
+          }
+        </ol>
+      }
+      <div slot="footer" class="flex w-full justify-end gap-2">
+        <app-button variant="outline" (clicked)="isOpen.set(false)">Cancelar</app-button>
+        <app-button
+          variant="primary"
+          [disabled]="loading() || !!loadError() || flows().length < 2 || saving()"
+          [loading]="saving()"
+          (clicked)="save()"
+        >Guardar orden</app-button>
+      </div>
+    </app-modal>
+  `,
+})
+export class WhatsappPriorityModalComponent {
+  private readonly api = inject(WorkflowsApiService);
+  private readonly toast = inject(ToastService);
+  private readonly destroyRef = inject(DestroyRef);
+
+  readonly isOpen = model<boolean>(false);
+  readonly saved = output<void>();
+
+  readonly flows = signal<PriorityFlow[]>([]);
+  readonly loading = signal(false);
+  readonly saving = signal(false);
+  readonly loadError = signal<string | null>(null);
+
+  constructor() {
+    // Fresh order every time the modal opens.
+    effect(() => {
+      if (this.isOpen()) this.load();
+    });
+  }
+
+  move(index: number, delta: -1 | 1): void {
+    this.flows.update((list) => moveFlow(list, index, delta));
+  }
+
+  save(): void {
+    const ids = this.flows().map((f) => f.id);
+    if (ids.length < 2 || this.saving()) return;
+    this.saving.set(true);
+    this.api
+      .setDefinitionsPriority(ids)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: () => {
+          this.saving.set(false);
+          this.toast.success('Prioridad de WhatsApp guardada');
+          this.saved.emit();
+          this.isOpen.set(false);
+        },
+        error: (error) => {
+          this.saving.set(false);
+          this.toast.error(toWorkflowError(error).message);
+        },
+      });
+  }
+
+  private load(): void {
+    this.loading.set(true);
+    this.loadError.set(null);
+    this.api
+      .listDefinitions({ sort: 'priority', limit: 100 })
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (res) => {
+          // The list does not say which flows listen to WhatsApp: every flow that can run is offered.
+          this.flows.set(
+            (res.data ?? []).filter((d) => d.status !== 'archived').map((d) => ({ id: d.id, name: d.name })),
+          );
+          this.loading.set(false);
+        },
+        error: (error) => {
+          this.loading.set(false);
+          this.loadError.set(toWorkflowError(error).message);
+        },
+      });
+  }
+}

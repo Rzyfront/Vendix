@@ -52,6 +52,14 @@ export interface DefinitionQuery {
   limit?: number;
   search?: string;
   status?: string;
+  /** QUI-1215: `priority` lists in the owner's order (who answers a WhatsApp first). */
+  sort?: 'priority';
+}
+
+/** QUI-1215: a flow with its place in the WhatsApp order (1 = answers first). */
+export interface WorkflowPriorityEntry {
+  id: number;
+  trigger_priority: number;
 }
 
 /**
@@ -121,6 +129,16 @@ export class WorkflowsApiService {
       .patch<ApiResponse<WorkflowDefinitionRow>>(`${this.base}/definitions/${id}/enabled`, {
         enabled,
       })
+      .pipe(map((res) => res.data));
+  }
+
+  /**
+   * QUI-1215: saves the owner's order of the flows (`ids` first = answers
+   * first when several match the same WhatsApp message).
+   */
+  setDefinitionsPriority(ids: number[]): Observable<WorkflowPriorityEntry[]> {
+    return this.http
+      .patch<ApiResponse<WorkflowPriorityEntry[]>>(`${this.base}/definitions/priority`, { ids })
       .pipe(map((res) => res.data));
   }
 
