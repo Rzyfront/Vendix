@@ -564,9 +564,11 @@ export class WorkflowDefinitionsService {
 
   /**
    * QUI-1215 (P4 A): the owner orders the flows; when two match the same
-   * WhatsApp message only the first acts. `ids` in order (first = 1); flows
-   * not listed keep their place. Every id must be a flow of the store the
-   * caller can design.
+   * WhatsApp message only the first acts. `ids` in order (first = 1). The
+   * whole order is renumbered so no two flows share a place: the listed
+   * flows first, then the flows that already had a place, keeping their
+   * relative order. Flows that never had one stay unset (last). Every listed
+   * id must be a flow of the store the caller can design.
    */
   async setTriggerPriority(ids: number[]) {
     const { store_id, user_id } = this.ctx();
@@ -579,11 +581,23 @@ export class WorkflowDefinitionsService {
       throw new VendixHttpException(ErrorCodes.WORKFLOW_DEFINITION_NOT_FOUND);
     }
     for (const id of unique) await this.access.assertCanDesign(id);
+    const ranked: Array<{ id: number; trigger_priority: number | null }> =
+      await this.prisma.workflow_definitions.findMany({
+        where: { store_id, trigger_priority: { not: null }, id: { notIn: unique } },
+        select: { id: true, trigger_priority: true },
+      });
+    const rest = ranked
+      .sort((a, b) => (a.trigger_priority ?? 0) - (b.trigger_priority ?? 0) || a.id - b.id)
+      .map((r) => r.id);
+    const order = [...unique, ...rest];
     await this.prisma.$transaction(async (tx: WorkflowTx) => {
-      for (const [index, id] of unique.entries()) {
+      for (const [index, id] of order.entries()) {
+        const listed = index < unique.length;
         await tx.workflow_definitions.updateMany({
           where: { id, store_id },
-          data: { trigger_priority: index + 1, updated_by_user_id: user_id },
+          data: listed
+            ? { trigger_priority: index + 1, updated_by_user_id: user_id }
+            : { trigger_priority: index + 1 },
         });
       }
       await this.audit.append(tx, {
@@ -592,10 +606,10 @@ export class WorkflowDefinitionsService {
         target_id: unique[0],
         definition_id: null,
         summary: `Ordenó la prioridad de ${unique.length} flujo(s)`,
-        details: { ids: unique },
+        details: { ids: unique, ...(rest.length ? { moved_after: rest } : {}) },
       });
     });
-    return unique.map((id, index) => ({ id, trigger_priority: index + 1 }));
+    return order.map((id, index) => ({ id, trigger_priority: index + 1 }));
   }
 
   /** Back to `active` when it has a published version, else `draft`. */
