@@ -35,6 +35,7 @@ import {
 } from './capabilities/workflow-capability-tools.service';
 import {
   AGENT_RESOLVED_EVENT,
+  AGENT_RESUME_NOTE,
   AgentResolution,
   END_TURN_CAPABILITY,
   HANDOFF_CAPABILITY,
@@ -73,14 +74,52 @@ interface AgentChat {
 
 const SYSTEM = { type: 'system', id: null } as const;
 
-/** Seconds one turn holds the chat (longer than a turn with tools). */
+/**
+ * Seconds one turn holds the chat. The turn renews it before every call to
+ * the AI and before sending (review r1 H6), so a slow provider never lets a
+ * second turn of the same chat in.
+ */
 export const AGENT_LOCK_SECONDS = 180;
+
+/**
+ * Times a turn takes in the customer's newer messages before answering
+ * (review r1 H4): a customer that writes «hola» and then «¿tienen X?» gets
+ * one answer to both, never an answer to the first one only.
+ */
+export const AGENT_MAX_REFRESHES = 2;
+
+/** Renews the chat lock only while this turn still holds it. */
+const RENEW_LOCK_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('pexpire', KEYS[1], ARGV[2]) else return 0 end";
+/** Releases the chat lock only while this turn still holds it (atomic). */
+const RELEASE_LOCK_LUA =
+  "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end";
+
+/** The chat lock of one turn: `renew` throws when another turn took it. */
+interface AgentChatLock {
+  renew(): Promise<void>;
+  release(): Promise<void>;
+}
+
+type HistoryRow = {
+  id?: number;
+  direction: string;
+  channel: string;
+  body: string | null;
+  template_name: string | null;
+  media: unknown;
+};
 
 /** Thrown when another turn holds the chat: the outbox retries later. */
 export class AgentChatBusyError extends Error {
   constructor(conversationId: number) {
     super(`WhatsApp chat ${conversationId} is busy with another AI turn`);
   }
+}
+
+/** Id of the newest customer message among `rows` (0 when unknown). */
+function lastInboundId(rows: readonly HistoryRow[]): number {
+  return rows.reduce((max, r) => (r.direction === 'inbound' && (r.id ?? 0) > max ? (r.id ?? 0) : max), 0);
 }
 
 /**
@@ -124,11 +163,11 @@ export class WorkflowAgentStepService {
       await this.settle(loaded, { outcome: 'error', reason: 'no_conversation' });
       return;
     }
-    const release = await this.lock(loaded.instance.store_id, loaded.conversationId);
+    const lock = await this.lock(loaded.instance.store_id, loaded.conversationId);
     try {
-      await this.settle(loaded, await this.run(loaded, loaded.conversationId));
+      await this.settle(loaded, await this.run(loaded, loaded.conversationId, lock));
     } finally {
-      await release();
+      await lock.release();
     }
   }
 
@@ -138,7 +177,11 @@ export class WorkflowAgentStepService {
     if (loaded) await this.settle(loaded, { outcome: 'error', reason: 'provider_error' });
   }
 
-  private async run(loaded: LoadedAgentStep, conversationId: number): Promise<AgentResolution> {
+  private async run(
+    loaded: LoadedAgentStep,
+    conversationId: number,
+    lock: AgentChatLock,
+  ): Promise<AgentResolution> {
     const { instance, stage } = loaded;
     const agent = stage.agent!;
     const storeId = instance.store_id;
@@ -166,13 +209,14 @@ export class WorkflowAgentStepService {
       return { outcome: 'window_closed', reason: 'window_closed' };
     }
 
-    const rows = await this.prisma.crm_messages.findMany({
+    const rows = (await this.prisma.crm_messages.findMany({
       where: { store_id: storeId, conversation_id: conversationId },
       orderBy: { id: 'desc' },
       take: historySize(agent),
-      select: { direction: true, channel: true, body: true, template_name: true, media: true },
-    });
+      select: { id: true, direction: true, channel: true, body: true, template_name: true, media: true },
+    })) as HistoryRow[];
     const history = historyMessages([...rows].reverse());
+    let seenInbound = lastInboundId(rows);
     // The last word is the store's (a person or an earlier turn answered).
     if (!awaitsReply(history)) return { outcome: 'no_reply', reason: 'already_answered' };
 
@@ -203,13 +247,36 @@ export class WorkflowAgentStepService {
           })
         : [];
     const toolCap = maxToolCalls(agent);
-    const maxRounds = toolCap + 2;
+    let maxRounds = toolCap + 2;
     let calls = 0;
+    // Review r1 H11: a retried turn (provider failure, busy chat) first
+    // replays the calls an earlier attempt of this stage entry already made
+    // and what they ended in, so the model continues instead of calling a
+    // «la usa sola» write again with other arguments (a second order).
+    const prior = offered.length > 0 && this.tools ? await this.tools.priorCalls(instance) : [];
+    if (prior.length > 0) {
+      messages.push({
+        role: 'assistant',
+        content: '',
+        tool_calls: prior.map((p, i) => ({
+          id: `prior_${i + 1}`,
+          type: 'function' as const,
+          function: { name: p.tool_name, arguments: JSON.stringify(p.args) },
+        })),
+      });
+      prior.forEach((p, i) =>
+        messages.push({ role: 'tool', tool_call_id: `prior_${i + 1}`, content: toolResultForAi(p.outcome) }),
+      );
+      messages.push({ role: 'user', content: AGENT_RESUME_NOTE });
+      calls = Math.min(prior.length, toolCap);
+    }
     let round = 0;
+    let refreshes = 0;
     let tokens = 0;
     let model: string | null = null;
     for (;;) {
       round += 1;
+      await lock.renew();
       const allowTools = offered.length > 0 && calls < toolCap && round < maxRounds;
       const input: WorkflowAiRunInput = {
         appKey: WORKFLOW_WA_AGENT_APP_KEY,
@@ -218,6 +285,8 @@ export class WorkflowAgentStepService {
         definitionId: instance.definition_id,
         instanceId: instance.id,
         stageKey: stage.key,
+        // Review r1 H3: an empty answer is the AI choosing silence, not a failure.
+        allowEmpty: true,
       };
       if (offered.length > 0) {
         input.tools = offered.map((o) => o.definition);
@@ -235,6 +304,17 @@ export class WorkflowAgentStepService {
       model = result.model ?? model;
       const requested = result.toolCalls ?? [];
       if (!allowTools || requested.length === 0) {
+        // Review r1 H4: the customer wrote again while the AI was thinking:
+        // take the new messages in and answer everything at once.
+        const newer = refreshes < AGENT_MAX_REFRESHES ? await this.newerInbound(storeId, conversationId, seenInbound) : [];
+        if (newer.length > 0) {
+          refreshes += 1;
+          maxRounds += 1;
+          seenInbound = lastInboundId(newer);
+          messages.push(...historyMessages(newer));
+          continue;
+        }
+        await lock.renew();
         return this.reply(loaded, chat, cap, replyText(result.content), {
           tokens,
           tool_calls: calls,
@@ -302,12 +382,41 @@ export class WorkflowAgentStepService {
     }
     const claim = await this.agentState.claimReply(instance.store_id, chat.id, cap);
     if (!claim.claimed) return { outcome: 'limit', reason: 'replies_cap', ...spent };
-    const messageId = await this.conversations.sendAutomatic(chat.id, text, {
-      origin_key: CRM_AI_ORIGIN_KEY,
-      origin_name: definition.name ?? null,
-    });
-    if (!messageId) return { outcome: 'window_closed', reason: 'window_closed', ...spent };
+    // Review r1 H9: a reply that never left gives its place in the cap back.
+    let messageId: number | null;
+    try {
+      messageId = await this.conversations.sendAutomatic(chat.id, text, {
+        origin_key: CRM_AI_ORIGIN_KEY,
+        origin_name: definition.name ?? null,
+      });
+    } catch (e) {
+      await this.giveBackReply(instance.store_id, chat.id);
+      throw e;
+    }
+    if (!messageId) {
+      await this.giveBackReply(instance.store_id, chat.id);
+      return { outcome: 'window_closed', reason: 'window_closed', ...spent };
+    }
     return { outcome: 'replied', reason: 'sent', message_id: messageId, ...spent };
+  }
+
+  /** Best effort: the claim already bounded the replies; never hides the real error. */
+  private async giveBackReply(storeId: number, conversationId: number): Promise<void> {
+    try {
+      await this.agentState.releaseReply(storeId, conversationId);
+    } catch (e) {
+      this.logger.warn(`Could not give back the reply of chat ${conversationId}: ${(e as Error)?.message}`);
+    }
+  }
+
+  /** Customer messages newer than `afterId`, oldest first (same shape as the history). */
+  private async newerInbound(storeId: number, conversationId: number, afterId: number): Promise<HistoryRow[]> {
+    return (await this.prisma.crm_messages.findMany({
+      where: { store_id: storeId, conversation_id: conversationId, direction: 'inbound', id: { gt: afterId } },
+      orderBy: { id: 'asc' },
+      take: 20,
+      select: { id: true, direction: true, channel: true, body: true, template_name: true, media: true },
+    })) as HistoryRow[];
   }
 
   /** Why the AI must keep quiet in the chat now, or null when it may talk. */
@@ -319,19 +428,33 @@ export class WorkflowAgentStepService {
     return null;
   }
 
-  /** One turn per chat at a time; without Redis the claim still bounds replies. */
-  private async lock(storeId: number, conversationId: number): Promise<() => Promise<void>> {
-    if (!this.redis) return async () => undefined;
+  /**
+   * One turn per chat at a time; without Redis the claim still bounds
+   * replies. The turn renews the lock while it works and releases it with a
+   * compare-and-delete, so it never frees a lock another turn took after it
+   * expired (review r1 H6).
+   */
+  private async lock(storeId: number, conversationId: number): Promise<AgentChatLock> {
+    const redis = this.redis;
+    if (!redis) return { renew: async () => undefined, release: async () => undefined };
     const key = `workflows:wa_agent:lock:${storeId}:${conversationId}`;
     const token = randomUUID();
-    const ok = await this.redis.set(key, token, 'EX', AGENT_LOCK_SECONDS, 'NX');
+    const ok = await redis.set(key, token, 'EX', AGENT_LOCK_SECONDS, 'NX');
     if (!ok) throw new AgentChatBusyError(conversationId);
-    return async () => {
-      try {
-        if ((await this.redis!.get(key)) === token) await this.redis!.del(key);
-      } catch (e) {
-        this.logger.warn(`Could not release ${key}: ${(e as Error)?.message}`);
-      }
+    return {
+      renew: async () => {
+        const held = await redis.eval(RENEW_LOCK_LUA, 1, key, token, String(AGENT_LOCK_SECONDS * 1000));
+        // The lock expired and another turn holds the chat: stop before
+        // answering or writing twice; the outbox retries this one later.
+        if (Number(held) !== 1) throw new AgentChatBusyError(conversationId);
+      },
+      release: async () => {
+        try {
+          await redis.eval(RELEASE_LOCK_LUA, 1, key, token);
+        } catch (e) {
+          this.logger.warn(`Could not release ${key}: ${(e as Error)?.message}`);
+        }
+      },
     };
   }
 

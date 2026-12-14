@@ -21,7 +21,9 @@ function matches(row: Row, where: Row): boolean {
 
 function apply(row: Row, data: Row): void {
   for (const [k, v] of Object.entries(data)) {
-    row[k] = v && typeof v === 'object' && 'increment' in v ? (row[k] ?? 0) + v.increment : v;
+    if (v && typeof v === 'object' && 'increment' in v) row[k] = (row[k] ?? 0) + v.increment;
+    else if (v && typeof v === 'object' && 'decrement' in v) row[k] = (row[k] ?? 0) - v.decrement;
+    else row[k] = v;
   }
 }
 
@@ -233,5 +235,15 @@ describe('CrmAgentStateService (QUI-1215)', () => {
     const { service } = setup();
     expect((await service.claimReply(1, 10, 0)).replies_cap).toBe(1);
     expect((await service.claimReply(1, 10, 9999)).replies_cap).toBe(500);
+  });
+
+  it('gives back a reply that never left, never below zero (review r1 H9)', async () => {
+    const { service } = setup();
+    await service.claimReply(1, 10, 3);
+    expect((await service.get(1, 10)).replies_count).toBe(1);
+    await service.releaseReply(1, 10);
+    expect((await service.get(1, 10)).replies_count).toBe(0);
+    await service.releaseReply(1, 10);
+    expect((await service.get(1, 10)).replies_count).toBe(0);
   });
 });

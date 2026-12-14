@@ -5,6 +5,7 @@ import {
   WorkflowAgentStepService,
 } from './workflow-agent-step.service';
 import {
+  AGENT_RESUME_NOTE,
   NO_CUSTOMER_ERROR,
   agentInstructions,
   awaitsReply,
@@ -54,6 +55,12 @@ function setup(opts: {
   redisSet?: string | null;
   publisherPermissions?: string[];
   toolOutcome?: unknown;
+  /** Customer messages that arrive while the AI thinks, one list per check. */
+  newer?: unknown[][];
+  /** Renewals of the chat lock: 1 = still ours, 0 = another turn took it. */
+  renew?: number[];
+  sendError?: Error;
+  priorCalls?: unknown[];
 }) {
   const stage = opts.stage ?? makeStage();
   const chat =
@@ -66,12 +73,14 @@ function setup(opts: {
           customer: { first_name: 'Ana', last_name: 'Ríos' },
         }
       : opts.chat;
+  const newer = [...(opts.newer ?? [])];
   const prisma: any = {
     crm_conversations: { findFirst: jest.fn().mockResolvedValue(chat) },
     crm_messages: {
-      findMany: jest
-        .fn()
-        .mockResolvedValue([...(opts.messages ?? [inbound('¿Tienen camisas talla M?')])].reverse()),
+      findMany: jest.fn().mockImplementation(async (args: { where: { id?: unknown } }) =>
+        // The history read (newest first), then the checks for newer customer messages.
+        args.where.id ? (newer.shift() ?? []) : [...(opts.messages ?? [inbound('¿Tienen camisas talla M?')])].reverse(),
+      ),
     },
     withoutScope: () => ({ stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda Sol' }) } }),
   };
@@ -79,6 +88,7 @@ function setup(opts: {
   const agentState: any = {
     get: jest.fn().mockImplementation(async () => (states.length > 1 ? states.shift() : states[0])),
     claimReply: jest.fn().mockResolvedValue({ claimed: true, replies_count: 1, replies_cap: 3, ...opts.claim }),
+    releaseReply: jest.fn().mockResolvedValue(undefined),
   };
   const windows = [...(opts.windowOpen ?? [true])];
   const messaging: any = {
@@ -97,7 +107,9 @@ function setup(opts: {
   ];
   const ai: any = { run: jest.fn().mockImplementation(async () => aiResults.shift()) };
   const conversations: any = {
-    sendAutomatic: jest.fn().mockResolvedValue(opts.sentId === undefined ? 901 : opts.sentId),
+    sendAutomatic: opts.sendError
+      ? jest.fn().mockRejectedValue(opts.sendError)
+      : jest.fn().mockResolvedValue(opts.sentId === undefined ? 901 : opts.sentId),
   };
   const tools: any = {
     publisherPermissions: jest
@@ -113,11 +125,15 @@ function setup(opts: {
         ],
       ),
     call: jest.fn().mockResolvedValue(opts.toolOutcome ?? { status: 'done', record_id: null, data: { orders: [] } }),
+    priorCalls: jest.fn().mockResolvedValue(opts.priorCalls ?? []),
   };
+  const renewals = [...(opts.renew ?? [1])];
   const redis: any = {
     set: jest.fn().mockResolvedValue(opts.redisSet === undefined ? 'OK' : opts.redisSet),
-    get: jest.fn(),
-    del: jest.fn(),
+    // Renew (pexpire) answers from `renew`; release (del) answers 1.
+    eval: jest.fn().mockImplementation(async (script: string) =>
+      script.includes('pexpire') ? (renewals.length > 1 ? renewals.shift() : renewals[0]) : 1,
+    ),
   };
   const service = new WorkflowAgentStepService(
     prisma,
@@ -364,6 +380,134 @@ describe('QUI-1215 B · WorkflowAgentStepService («Responder con IA»)', () => 
     const second = t.ai.run.mock.calls[1][0].messages;
     expect(second[second.length - 1].content).toContain('pending_approval');
     expect(t.settled[0].outcome).toBe('replied');
+  });
+  describe('review r1 fixes', () => {
+    const ok = (content: string, toolCalls?: unknown[]) => ({
+      status: 'success',
+      content,
+      json: null,
+      model: 'm',
+      tokens: { prompt: 1, completion: 1, total: 2 },
+      ...(toolCalls ? { toolCalls } : {}),
+    });
+
+    it('H3: the AI chooses silence (empty answer): no_reply once, no retry, nothing sent', async () => {
+      const t = setup({ aiResults: [ok('')] });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(1);
+      expect(t.ai.run.mock.calls[0][0].allowEmpty).toBe(true);
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled).toEqual([expect.objectContaining({ outcome: 'no_reply', reason: 'empty_answer', tokens: 2 })]);
+    });
+
+    it('H4: a second customer message arrives while the AI thinks: one answer to both', async () => {
+      const t = setup({
+        messages: [{ id: 10, ...inbound('hola') }],
+        newer: [[{ id: 12, ...inbound('¿tienen camisas talla M?') }], []],
+        aiResults: [ok('¡Hola! ¿En qué te ayudo?'), ok('Sí, la camisa talla M cuesta $50.000.')],
+      });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(2);
+      const second = t.ai.run.mock.calls[1][0].messages;
+      expect(second[second.length - 1]).toEqual({ role: 'user', content: '¿tienen camisas talla M?' });
+      // Looked for messages newer than the last one it had read.
+      const checks = t.prisma.crm_messages.findMany.mock.calls.filter((c: any[]) => c[0].where.id);
+      expect(checks.map((c: any[]) => c[0].where.id)).toEqual([{ gt: 10 }, { gt: 12 }]);
+      expect(t.conversations.sendAutomatic).toHaveBeenCalledTimes(1);
+      expect(t.conversations.sendAutomatic.mock.calls[0][1]).toBe('Sí, la camisa talla M cuesta $50.000.');
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied', tokens: 4 });
+    });
+
+    it('H4: a customer that keeps writing gets an answer after a bounded number of refreshes', async () => {
+      const t = setup({
+        messages: [{ id: 10, ...inbound('a') }],
+        newer: [[{ id: 11, ...inbound('b') }], [{ id: 12, ...inbound('c') }], [{ id: 13, ...inbound('d') }]],
+        aiResults: [ok('1'), ok('2'), ok('3'), ok('4')],
+      });
+      await t.service.execute(row);
+      expect(t.ai.run).toHaveBeenCalledTimes(3);
+      expect(t.conversations.sendAutomatic).toHaveBeenCalledWith(31, '3', expect.any(Object));
+    });
+
+    it('H6: the turn renews its lock before every AI call and before sending, and releases it atomically', async () => {
+      const t = setup({});
+      await t.service.execute(row);
+      const scripts = t.redis.eval.mock.calls.map((c: any[]) => c[0] as string);
+      expect(scripts.filter((x: string) => x.includes('pexpire'))).toHaveLength(2);
+      // Compare-and-delete: only this turn's token frees the chat.
+      const release = t.redis.eval.mock.calls[t.redis.eval.mock.calls.length - 1];
+      expect(release[0]).toContain("redis.call('del'");
+      expect(release[3]).toBe(t.redis.set.mock.calls[0][1]);
+    });
+
+    it('H6: the lock expired and another turn took the chat: stops before sending, the outbox retries', async () => {
+      const t = setup({ renew: [1, 0] });
+      await expect(t.service.execute(row)).rejects.toBeInstanceOf(AgentChatBusyError);
+      expect(t.agentState.claimReply).not.toHaveBeenCalled();
+      expect(t.conversations.sendAutomatic).not.toHaveBeenCalled();
+      expect(t.settled).toEqual([]);
+    });
+
+    it('H15: a provider failure that can be retried throws and still releases the chat', async () => {
+      const t = setup({ aiResults: [{ status: 'failed', error: 'timeout', code: null, retryable: true }] });
+      await expect(t.service.execute(row)).rejects.toThrow('timeout');
+      const last = t.redis.eval.mock.calls[t.redis.eval.mock.calls.length - 1];
+      expect(last[0]).toContain("redis.call('del'");
+      expect(t.settled).toEqual([]);
+    });
+
+    it('H9: the window closed right at sending: the reply slot is given back', async () => {
+      const t = setup({ sentId: null });
+      await t.service.execute(row);
+      expect(t.agentState.claimReply).toHaveBeenCalledTimes(1);
+      expect(t.agentState.releaseReply).toHaveBeenCalledWith(5, 31);
+      expect(t.settled[0]).toMatchObject({ outcome: 'window_closed' });
+    });
+
+    it('H9: the send fails: the slot is given back and the error reaches the outbox', async () => {
+      const t = setup({ sendError: new Error('meta down') });
+      await expect(t.service.execute(row)).rejects.toThrow('meta down');
+      expect(t.agentState.releaseReply).toHaveBeenCalledWith(5, 31);
+      // A sent reply keeps its slot.
+      const sent = setup({});
+      await sent.service.execute(row);
+      expect(sent.agentState.releaseReply).not.toHaveBeenCalled();
+    });
+
+    it('H11: a retried turn replays what an earlier attempt already did, counted against the cap', async () => {
+      const stage = makeStage({
+        tools: [{ capability: 'vendix.order.create', mode: 'auto' }],
+        max_tool_calls: 1,
+      });
+      const t = setup({
+        stage,
+        priorCalls: [
+          {
+            capability: 'vendix.order.create',
+            tool_name: 'order__create',
+            args: { items: [{ product_id: 3, quantity: 1 }] },
+            outcome: { status: 'done', record_id: 55 },
+          },
+        ],
+        aiResults: [ok('Listo, tu pedido quedó creado.')],
+      });
+      await t.service.execute(row);
+      const msgs = t.ai.run.mock.calls[0][0].messages;
+      const replay = msgs.find((m: any) => m.role === 'assistant' && m.tool_calls);
+      expect(replay.tool_calls[0]).toMatchObject({ id: 'prior_1', function: { name: 'order__create' } });
+      expect(msgs.find((m: any) => m.role === 'tool' && m.tool_call_id === 'prior_1').content).toContain('done');
+      expect(msgs[msgs.length - 1]).toEqual({ role: 'user', content: AGENT_RESUME_NOTE });
+      // The cap (1) is already used by the replayed call: no new tool round.
+      expect(t.ai.run.mock.calls[0][0].toolChoice).toBe('none');
+      expect(t.tools.call).not.toHaveBeenCalled();
+      expect(t.settled[0]).toMatchObject({ outcome: 'replied' });
+    });
+
+    it('H15: the outbox gave up on the turn (onDead): it ends in error once', async () => {
+      const t = setup({});
+      await t.service.onDead(row);
+      expect(t.settled).toEqual([{ outcome: 'error', reason: 'provider_error' }]);
+    });
   });
 });
 

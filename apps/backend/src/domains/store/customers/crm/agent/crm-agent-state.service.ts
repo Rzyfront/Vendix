@@ -281,6 +281,18 @@ export class CrmAgentStateService {
     return { claimed: count === 1, replies_count: state.replies_count, replies_cap: limit };
   }
 
+  /**
+   * Gives back a reply claimed for a message that never left (the window
+   * closed or the send failed): the cap only counts what reached the
+   * customer (review r1 H9). Never below zero.
+   */
+  async releaseReply(storeId: number, conversationId: number): Promise<void> {
+    await this.db.crm_conversation_agent_state.updateMany({
+      where: { store_id: storeId, conversation_id: conversationId, replies_count: { gt: 0 } },
+      data: { replies_count: { decrement: 1 }, row_version: { increment: 1 } },
+    });
+  }
+
   /** A person (or a keyword of the customer) stops the AI in the chat. */
   async pause(
     storeId: number,

@@ -159,6 +159,29 @@ describe('WorkflowAiService', () => {
       await expect(service.run(input)).resolves.toMatchObject({ status: 'failed' });
     });
 
+    it('QUI-1215 B: with allowEmpty an empty answer is a success (the agent chose silence), recorded once (review r1 H3)', async () => {
+      const { service, ai, create } = build({ used: 100 });
+      ai.run.mockResolvedValue({
+        success: true,
+        content: '',
+        model: 'model-x',
+        usage: { promptTokens: 4, completionTokens: 1, totalTokens: 5 },
+      });
+      await expect(service.run({ ...input, allowEmpty: true })).resolves.toMatchObject({
+        status: 'success',
+        content: '',
+        tokens: { total: 5 },
+      });
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(create.mock.calls[0][0].data).toMatchObject({ status: 'success' });
+      // A provider failure is still a failure with allowEmpty.
+      ai.run.mockResolvedValue({ success: false, content: '', error: 'boom', retryable: true });
+      await expect(service.run({ ...input, allowEmpty: true })).resolves.toMatchObject({
+        status: 'failed',
+        retryable: true,
+      });
+    });
+
     it('warns once at 80 % when a call crosses the threshold', async () => {
       const { service, ai, notifications } = build({ used: 790 });
       ai.run.mockResolvedValue({ success: true, content: '{}', usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 } });

@@ -143,3 +143,11 @@ export const END_TURN_CAPABILITY = 'vendix.whatsapp.end_turn';
 /** Told to the AI when a customer tool cannot run (chat without customer). */
 export const NO_CUSTOMER_ERROR =
   'El chat no tiene un cliente identificado: no hay datos suyos que consultar. Pide sus datos o pasa el chat a una persona.';
+
+/**
+ * Review r1 H11: told to the AI when a retried turn replays the tool calls
+ * an earlier attempt of this same turn already made.
+ */
+export const AGENT_RESUME_NOTE =
+  'Las llamadas a herramientas de arriba ya se hicieron en un intento anterior de este mismo turno, ' +
+  'con el resultado que muestran: no las repitas; continúa desde ahí y responde al cliente.';
