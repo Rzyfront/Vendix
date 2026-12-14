@@ -1,6 +1,8 @@
 import { signal } from '@angular/core';
 import { FormControl, FormGroup } from '@angular/forms';
 import { CheckoutComponent } from './checkout.component';
+import { GuestCheckoutDataModalComponent } from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
+import { GuestCheckoutFormComponent } from '../../components/guest-checkout-form/guest-checkout-form.component';
 
 /**
  * QUI-1227 · S4 (decisión 12): el invitado pide o reserva sin ventana. Sus
@@ -85,5 +87,12 @@ describe('CheckoutComponent — invitado sin ventana (QUI-1227)', () => {
     h.address_form.get('phone_number').setValue('3110000000');
     h.onGuestPhoneChange('3009999999');
     expect(h.address_form.get('phone_number').value).toBe('3110000000');
+  });
+
+  it('la plantilla usa el formulario en línea y ya no monta la ventana de invitado', () => {
+    const raw = (CheckoutComponent as any).ɵcmp.dependencies;
+    const deps: unknown[] = (typeof raw === 'function' ? raw() : raw) ?? [];
+    expect(deps).toContain(GuestCheckoutFormComponent);
+    expect(deps).not.toContain(GuestCheckoutDataModalComponent);
   });
 });
