@@ -1,4 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import { throwError } from 'rxjs';
 import { TestBed } from '@angular/core/testing';
 import { of } from 'rxjs';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
@@ -120,6 +122,37 @@ describe('CartBarComponent', () => {
     fixture.componentInstance.updateQuantity(item(), 3);
     expect(cartService.updateCartItem).not.toHaveBeenCalled();
     expect(toast.warning).toHaveBeenCalled();
+  });
+
+  it('un rechazo del servidor al cambiar la cantidad muestra su mensaje (nombra el producto)', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    cartService.updateCartItem.and.returnValue(
+      throwError(() => new HttpErrorResponse({ status: 409, error: { message: 'Solo quedan 2 unidades de Café 500 g' } })),
+    );
+    fixture.componentInstance.updateQuantity(item(), 3);
+    expect(toast.error).toHaveBeenCalledWith('Solo quedan 2 unidades de Café 500 g', 'Error al actualizar');
+    expect(fixture.componentInstance.updatingLineKey()).toBeNull();
+  });
+
+  it('si quitar una línea falla, avisa', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    cartService.removeCartItem.and.returnValue(
+      throwError(() => new HttpErrorResponse({ status: 500, error: { message: 'No pudimos quitar el producto' } })),
+    );
+    fixture.componentInstance.removeItem(item());
+    expect(toast.error).toHaveBeenCalledWith('No pudimos quitar el producto', 'Error al quitar el producto');
+  });
+
+  it('el detalle se cierra con Escape y bloquea el scroll del fondo mientras está abierto', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    const cmp = fixture.componentInstance;
+    cmp.openDetail();
+    await fixture.whenStable();
+    expect(document.body.style.overflow).toBe('hidden');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await fixture.whenStable();
+    expect(cmp.detailOpen()).toBeFalse();
+    expect(document.body.style.overflow).toBe('');
   });
 
   it('tienda con registro obligatorio y sin sesión: el botón dice «Iniciar sesión»', async () => {

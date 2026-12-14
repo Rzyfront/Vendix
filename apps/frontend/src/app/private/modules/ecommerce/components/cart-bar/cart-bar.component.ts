@@ -10,10 +10,10 @@ import {
   signal,
   untracked,
 } from '@angular/core';
+import { DOCUMENT } from '@angular/common';
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
-import { ToastService } from '../../../../../shared/components/toast/toast.service';
 import { CartPromotionsComponent } from '../cart-promotions/cart-promotions.component';
 import {
   OrderLineItemComponent,
@@ -23,7 +23,8 @@ import {
   CurrencyPipe,
   CurrencyFormatService,
 } from '../../../../../shared/pipes/currency';
-import { Cart, CartItem, CartService } from '../../services/cart.service';
+import { Cart, CartItem } from '../../services/cart.service';
+import { CartLineEditService } from '../../services/cart-line-edit.service';
 import { cartLineKey } from '../../utils/cart-line-key.util';
 import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
 
@@ -39,7 +40,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
  *
  * Solo celular/tablet (`<1024px`); en escritorio manda la columna lateral
  * del carrito y del checkout. Las intenciones de compra salen por outputs;
- * editar cantidad o quitar usa `CartService` directamente, como la página
+ * editar cantidad o quitar usa `CartLineEditService`, igual que la página
  * del carrito.
  *
  * El `CurrencyPipe` de Vendix es impuro y lee la moneda del tenant: por eso
@@ -56,6 +57,7 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
     CurrencyPipe,
   ],
   changeDetection: ChangeDetectionStrategy.OnPush,
+  host: { '(document:keydown.escape)': 'closeDetail()' },
   template: `
     <div class="cart-bar" [attr.data-currency]="currencyCode()">
       <button
@@ -553,9 +555,9 @@ import { cartPayableTotal, cartTaxIncluded } from '../../utils/cart-tax.util';
 })
 export class CartBarComponent {
   private readonly currencyFormat = inject(CurrencyFormatService);
-  private readonly cartService = inject(CartService);
-  private readonly toast = inject(ToastService);
+  private readonly lineEdit = inject(CartLineEditService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly document = inject(DOCUMENT);
 
   /** Carrito de origen; totales y líneas se leen reactivamente de aquí. */
   readonly cart = input<Cart | null>(null);
@@ -631,8 +633,12 @@ export class CartBarComponent {
       });
     });
 
+    // Con el cajón abierto el fondo no se desplaza (iOS incluido).
+    effect(() => this.lockBodyScroll(this.detailOpen()));
+
     this.destroyRef.onDestroy(() => {
       if (this.pulseTimer) clearTimeout(this.pulseTimer);
+      this.lockBodyScroll(false);
     });
   }
 
@@ -653,50 +659,21 @@ export class CartBarComponent {
     this.whatsapp.emit();
   }
 
-  /** Misma regla que la página del carrito: 0 quita, respeta el tope. */
+  /** Misma regla que la página del carrito (`CartLineEditService`). */
   updateQuantity(item: CartItem, quantity: number): void {
-    if (quantity <= 0) {
-      this.removeItem(item);
-      return;
-    }
-    if (quantity === item.quantity) return;
-    const max = this.maxQuantity();
-    if (max && quantity > max) {
-      this.toast.warning(`Puedes agregar máximo ${max} unidades por producto.`);
-      return;
-    }
     const key = this.lineKey(item);
-    this.updatingLineKey.set(key);
-    const result = this.cartService.updateCartItem(
-      {
-        item_id: item.id,
-        product_id: item.product_id,
-        product_variant_id: item.product_variant_id || undefined,
-        price_tier_id: item.price_tier?.id,
-      },
-      quantity,
-    );
-    if (!result) {
-      this.updatingLineKey.set(null);
-      return;
-    }
-    result.subscribe({
-      next: () => this.updatingLineKey.set(null),
-      error: () => {
-        this.updatingLineKey.set(null);
-        this.toast.error('No pudimos actualizar la cantidad.', 'Error al actualizar');
-      },
+    this.lineEdit.changeQuantity(item, quantity, {
+      maxQuantity: this.maxQuantity(),
+      onBusy: (busy) => this.updatingLineKey.set(busy ? key : null),
     });
   }
 
   removeItem(item: CartItem): void {
-    const result = this.cartService.removeCartItem({
-      item_id: item.id,
-      product_id: item.product_id,
-      product_variant_id: item.product_variant_id || undefined,
-      price_tier_id: item.price_tier?.id,
-    });
-    if (result) result.subscribe();
+    this.lineEdit.remove(item);
+  }
+
+  private lockBodyScroll(lock: boolean): void {
+    this.document.body.style.overflow = lock ? 'hidden' : '';
   }
 
   private lineKey(item: CartItem): string {
