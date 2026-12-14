@@ -121,6 +121,44 @@ describe('WorkflowAiService', () => {
       expect(notifications.createAndBroadcast).not.toHaveBeenCalled();
     });
 
+    it('QUI-1225: offers the catalog tools and returns the calls the AI asks for, even without text', async () => {
+      const { service, ai, create } = build({ used: 100 });
+      const tools = [
+        { type: 'function' as const, function: { name: 'expense__create', description: 'x', parameters: {} } },
+      ];
+      const toolCalls = [
+        { id: 'c1', type: 'function' as const, function: { name: 'expense__create', arguments: '{}' } },
+      ];
+      ai.run.mockResolvedValue({
+        success: true,
+        content: '',
+        tool_calls: toolCalls,
+        model: 'model-x',
+        usage: { promptTokens: 30, completionTokens: 12, totalTokens: 42 },
+      });
+
+      const result = await service.run({ ...input, tools, toolChoice: 'none' });
+
+      expect(ai.run).toHaveBeenCalledWith(WORKFLOW_AI_STEP_APP_KEY, {}, input.messages, {
+        tools,
+        tool_choice: 'none',
+      });
+      expect(result).toMatchObject({ status: 'success', content: '', json: null, toolCalls });
+      expect(create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ status: 'success' }) }));
+    });
+
+    it('QUI-1225: without tools an empty answer is still a failure and tool calls are ignored', async () => {
+      const { service, ai } = build({ used: 100 });
+      ai.run.mockResolvedValue({
+        success: true,
+        content: '',
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'x', arguments: '{}' } }],
+        model: 'model-x',
+        usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 },
+      });
+      await expect(service.run(input)).resolves.toMatchObject({ status: 'failed' });
+    });
+
     it('warns once at 80 % when a call crosses the threshold', async () => {
       const { service, ai, notifications } = build({ used: 790 });
       ai.run.mockResolvedValue({ success: true, content: '{}', usage: { promptTokens: 10, completionTokens: 10, totalTokens: 20 } });

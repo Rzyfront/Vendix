@@ -43,6 +43,10 @@ export const WORKFLOW_LIMITS = {
   maxAiInputs: 20,
   maxAiOutputs: 20,
   maxAiInstructions: 2000,
+  /** QUI-1225: catalog tools of one AI step and tool calls per run (default). */
+  maxAiTools: 20,
+  maxAiToolCalls: 20,
+  defaultAiToolCalls: 5,
   /** P3.6: how many days before a record date a flow may start. */
   maxRecordDateDaysBefore: 365,
 } as const;
@@ -442,6 +446,31 @@ export interface WorkflowAiDef {
   review?: boolean;
   /** Retries and what happens when the AI cannot answer (default continue). */
   on_error?: WorkflowActionErrorPolicy;
+  /**
+   * QUI-1225: catalog capabilities the AI may call while it works (text tasks
+   * only), each with the mode the flow designer chose. Calls run as the
+   * publisher, who must hold the capability permission (checked again on
+   * every call); every call is recorded in the request history.
+   */
+  tools?: WorkflowAiToolDef[];
+  /** Most tool calls of one run: 1..maxAiToolCalls (default defaultAiToolCalls). */
+  max_tool_calls?: number;
+}
+
+/**
+ * QUI-1225 (Rafael P5 B): what the AI may do with one tool. `ask` (default
+ * when added) leaves the call pending until a person approves it; `auto`
+ * runs it directly (never blocked, no cap by role beyond the capability
+ * permission); `off` keeps it configured but never offered.
+ */
+export const WORKFLOW_AI_TOOL_MODES = ["ask", "auto", "off"] as const;
+export type WorkflowAiToolMode = (typeof WORKFLOW_AI_TOOL_MODES)[number];
+export const WORKFLOW_AI_TOOL_DEFAULT_MODE: WorkflowAiToolMode = "ask";
+
+export interface WorkflowAiToolDef {
+  /** Key of a `WORKFLOW_ACTION_CATALOG` entry whose `ai` is enabled. */
+  capability: string;
+  mode: WorkflowAiToolMode;
 }
 
 /** P2.7: what happens when a `vendix.*` action fails. */
@@ -881,6 +910,26 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("subject_id", "Id del sujeto", "id"),
     ],
   },
+  /**
+   * QUI-1225 (for QUI-1215): a customer message reaches the store's WhatsApp
+   * inbox, once per stored message (its id is the business id). Filters and
+   * the conversation agent belong to QUI-1215.
+   */
+  "whatsapp.message_received": {
+    label: "Mensaje de WhatsApp recibido",
+    module: "Comunicación",
+    subject: { type: "customer", key: "customer_id" },
+    tokens: [
+      tok("message_id", "Id del mensaje", "id"),
+      tok("conversation_id", "Id de la conversación", "id"),
+      tok("customer_id", "Id del cliente", "id"),
+      tok("text", "Texto del mensaje"),
+      tok("contact_phone", "Teléfono del contacto"),
+      tok("is_first_message", "Primer mensaje de la conversación", "boolean"),
+      tok("is_opt_out", "Pide darse de baja (STOP)", "boolean"),
+      tok("received_at", "Recibido el"),
+    ],
+  },
 } as const satisfies Record<string, WorkflowEventSpec>;
 
 export type WorkflowTriggerEvent = keyof typeof WORKFLOW_EVENT_CATALOG;
@@ -932,9 +981,70 @@ export interface WorkflowActionSpec {
    */
   idempotency: WorkflowActionIdempotency;
   inputs: Record<string, WorkflowActionInputSpec>;
+  // ---- QUI-1225: unique capability catalog (node + AI tool), all optional ----
+  /** Library category; absent = derived from `module` (`workflowCapability`). */
+  category?: WorkflowCapabilityCategory;
+  /** Short description shown in the library and given to the AI. */
+  description?: string;
+  /** Registered Lucide icon name of the frontend. */
+  icon?: string;
+  /** `read` only looks data up; `write` changes something (default). */
+  kind?: WorkflowCapabilityKind;
+  /**
+   * Whom the capability narrows to when an AI uses it from a conversation:
+   * the whole store (default) or only the conversation's customer. Only a
+   * mark for now: QUI-1215 (the WhatsApp inbox) will put the conversation's
+   * customer id in `scope_input` (never the customer's text); until then
+   * nothing narrows the capability by this mark.
+   */
+  scope?: WorkflowCapabilityScope;
+  /** Input that receives the conversation's customer id (default `customer_id`). */
+  scope_input?: string;
+  /** Plan feature the store needs to use it (library shows it disabled). */
+  plan_feature?: string;
+  /** As a tool of the AI step; absent = enabled with `description`. */
+  ai?: WorkflowCapabilityAiSpec;
 }
 
 export type WorkflowActionIdempotency = "replay_safe" | "at_most_once";
+
+/**
+ * QUI-1225: categories of the node library (R4 of the ticket, without the
+ * cash register: Rafael's decision 25). Every capability belongs to one.
+ */
+export const WORKFLOW_CAPABILITY_CATEGORIES = [
+  { key: "triggers", label: "Disparadores" },
+  { key: "sales", label: "Ventas y POS" },
+  { key: "inventory", label: "Inventario" },
+  { key: "purchasing", label: "Compras y proveedores" },
+  { key: "invoicing", label: "Facturación y DIAN" },
+  { key: "accounting", label: "Contabilidad" },
+  { key: "receivables", label: "Cartera" },
+  { key: "crm", label: "Clientes y CRM" },
+  { key: "communication", label: "Comunicación" },
+  { key: "bookings", label: "Reservas y servicios" },
+  { key: "restaurant", label: "Restaurante" },
+  { key: "people", label: "Personas y nómina" },
+  { key: "documents", label: "Documentos" },
+  { key: "ai", label: "IA" },
+  { key: "logic", label: "Lógica" },
+  { key: "integrations", label: "Integraciones externas" },
+] as const;
+
+export type WorkflowCapabilityCategory =
+  (typeof WORKFLOW_CAPABILITY_CATEGORIES)[number]["key"];
+
+export type WorkflowCapabilityKind = "read" | "write";
+
+export const WORKFLOW_CAPABILITY_SCOPES = ["store", "conversation_customer"] as const;
+export type WorkflowCapabilityScope = (typeof WORKFLOW_CAPABILITY_SCOPES)[number];
+
+export interface WorkflowCapabilityAiSpec {
+  /** Default true. False keeps it a canvas node only (never an AI tool). */
+  enabled?: boolean;
+  /** What the AI reads about the tool; default the capability description. */
+  description?: string;
+}
 
 const inId = (label: string, required = true): WorkflowActionInputSpec => ({
   label,
@@ -966,6 +1076,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Clientes",
     permission: "store:customers:create",
     idempotency: "at_most_once",
+    category: "crm",
+    description: "Registra un cliente nuevo con nombre, correo y datos de contacto.",
+    icon: "user-plus",
+    kind: "write",
     inputs: {
       first_name: inText("Nombre", true),
       last_name: inText("Apellido", true),
@@ -980,6 +1094,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Clientes",
     permission: "store:customers:update",
     idempotency: "replay_safe",
+    category: "crm",
+    description: "Actualiza el nombre o el teléfono de un cliente.",
+    icon: "user-check",
+    kind: "write",
+    scope: "conversation_customer",
     inputs: {
       customer_id: inId("Cliente"),
       first_name: inText("Nombre"),
@@ -992,6 +1111,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Clientes",
     permission: "store:customers:update",
     idempotency: "replay_safe",
+    category: "crm",
+    description: "Agrega una etiqueta a un cliente para segmentarlo.",
+    icon: "tag",
+    kind: "write",
+    scope: "conversation_customer",
     inputs: {
       customer_id: inId("Cliente"),
       tag_id: inId("Etiqueta"),
@@ -1002,6 +1126,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Proveedores",
     permission: "store:inventory:suppliers:create",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Registra un proveedor nuevo.",
+    icon: "building-2",
+    kind: "write",
     inputs: {
       name: inText("Nombre", true),
       tax_id: inText("NIT"),
@@ -1015,6 +1143,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Proveedores",
     permission: "store:inventory:suppliers:update",
     idempotency: "replay_safe",
+    category: "purchasing",
+    description: "Actualiza los datos de contacto de un proveedor.",
+    icon: "building-2",
+    kind: "write",
     inputs: {
       supplier_id: inId("Proveedor"),
       name: inText("Nombre"),
@@ -1028,6 +1160,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Empleados",
     permission: "store:payroll:employees:create",
     idempotency: "at_most_once",
+    category: "people",
+    description: "Registra un empleado nuevo en nómina.",
+    icon: "user-plus",
+    kind: "write",
     inputs: {
       first_name: inText("Nombre", true),
       last_name: inText("Apellido", true),
@@ -1044,6 +1180,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Empleados",
     permission: "store:payroll:employees:update",
     idempotency: "replay_safe",
+    category: "people",
+    description: "Actualiza los datos de un empleado.",
+    icon: "user-cog",
+    kind: "write",
     inputs: {
       employee_id: inId("Empleado"),
       position: inText("Cargo"),
@@ -1057,6 +1197,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Gastos",
     permission: "store:expenses:create",
     idempotency: "at_most_once",
+    category: "accounting",
+    description: "Registra un gasto pendiente de aprobación.",
+    icon: "receipt",
+    kind: "write",
     inputs: {
       amount: inMoney("Monto"),
       category_id: inId("Categoría", false),
@@ -1069,6 +1213,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Gastos",
     permission: "store:expenses:approve",
     idempotency: "at_most_once",
+    category: "accounting",
+    description: "Aprueba un gasto pendiente.",
+    icon: "check-circle",
+    kind: "write",
     inputs: { expense_id: inId("Gasto") },
   },
   "vendix.expense.pay": {
@@ -1076,6 +1224,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Gastos",
     permission: "store:expenses:pay",
     idempotency: "at_most_once",
+    category: "accounting",
+    description: "Marca un gasto aprobado como pagado.",
+    icon: "wallet",
+    kind: "write",
     inputs: { expense_id: inId("Gasto") },
   },
   "vendix.purchase_order.create_draft": {
@@ -1083,6 +1235,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Compras",
     permission: "store:orders:purchase_orders:create",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Crea una orden de compra en borrador para un proveedor.",
+    icon: "shopping-cart",
+    kind: "write",
     inputs: {
       supplier_id: inId("Proveedor"),
       location_id: inId("Bodega"),
@@ -1098,6 +1254,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Compras",
     permission: "store:orders:purchase_orders:approve",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Aprueba una orden de compra en borrador.",
+    icon: "check-circle",
+    kind: "write",
     inputs: { purchase_order_id: inId("Orden de compra") },
   },
   "vendix.purchase_order.cancel": {
@@ -1105,6 +1265,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Compras",
     permission: "store:orders:purchase_orders:cancel",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Anula una orden de compra.",
+    icon: "x-circle",
+    kind: "write",
     inputs: {
       purchase_order_id: inId("Orden de compra"),
       reason: inText("Motivo"),
@@ -1115,6 +1279,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Pagos",
     permission: "store:orders:purchase_orders:pay",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Registra un pago a una orden de compra.",
+    icon: "credit-card",
+    kind: "write",
     inputs: {
       purchase_order_id: inId("Orden de compra"),
       amount: inMoney("Monto"),
@@ -1127,6 +1295,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Pagos",
     permission: "store:accounts_payable:payment",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Abona a una cuenta por pagar a un proveedor.",
+    icon: "hand-coins",
+    kind: "write",
     inputs: {
       payable_id: inId("Cuenta por pagar"),
       amount: inMoney("Monto"),
@@ -1139,6 +1311,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Inventario",
     permission: "store:inventory:adjustments:create",
     idempotency: "at_most_once",
+    category: "inventory",
+    description: "Ajusta la cantidad en stock de un producto en una bodega.",
+    icon: "package",
+    kind: "write",
     inputs: {
       product_id: inId("Producto"),
       location_id: inId("Bodega"),
@@ -1169,6 +1345,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Inventario",
     permission: "store:stock-transfers:create",
     idempotency: "at_most_once",
+    category: "inventory",
+    description: "Traslada stock de un producto entre bodegas.",
+    icon: "arrow-left-right",
+    kind: "write",
     inputs: {
       from_location_id: inId("Bodega origen"),
       to_location_id: inId("Bodega destino"),
@@ -1182,6 +1362,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Facturación",
     permission: "invoicing:write",
     idempotency: "at_most_once",
+    category: "invoicing",
+    description: "Crea la factura de una venta.",
+    icon: "file-text",
+    kind: "write",
     inputs: { order_id: inId("Venta") },
   },
   "vendix.credit_note.create": {
@@ -1189,6 +1373,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Facturación",
     permission: "invoicing:write",
     idempotency: "at_most_once",
+    category: "invoicing",
+    description: "Crea una nota crédito total sobre una factura.",
+    icon: "file-minus",
+    kind: "write",
     inputs: {
       invoice_id: inId("Factura"),
       reason: inText("Motivo", true),
@@ -1199,6 +1387,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Facturación",
     permission: "invoicing:write",
     idempotency: "at_most_once",
+    category: "invoicing",
+    description: "Envía una factura por correo al cliente u otro destinatario.",
+    icon: "mail",
+    kind: "write",
     inputs: {
       invoice_id: inId("Factura"),
       email: inText("Correo (opcional: el del cliente)"),
@@ -1209,6 +1401,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Pagos",
     permission: "store:orders:order_flow:create",
     idempotency: "at_most_once",
+    category: "sales",
+    description: "Registra un pago a una venta con un medio de pago de la tienda.",
+    icon: "credit-card",
+    kind: "write",
     inputs: {
       order_id: inId("Venta"),
       store_payment_method_id: inId("Medio de pago de la tienda"),
@@ -1221,6 +1417,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Ventas",
     permission: "store:orders:order_flow:create",
     idempotency: "at_most_once",
+    category: "sales",
+    description: "Cambia el estado de una venta (enviada, entregada o anulada).",
+    icon: "refresh-cw",
+    kind: "write",
     inputs: {
       order_id: inId("Venta"),
       to_state: {
@@ -1237,6 +1437,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Reservas",
     permission: "store:reservations:update",
     idempotency: "at_most_once",
+    category: "bookings",
+    description: "Confirma una reserva pendiente.",
+    icon: "calendar-check",
+    kind: "write",
     inputs: { booking_id: inId("Reserva") },
   },
   "vendix.crm_task.create": {
@@ -1244,6 +1448,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "CRM",
     permission: "store:crm_tasks:manage",
     idempotency: "at_most_once",
+    category: "crm",
+    description: "Crea una tarea de seguimiento en el CRM.",
+    icon: "clipboard-list",
+    kind: "write",
     inputs: {
       title: inText("Título", true),
       description: inText("Descripción"),
@@ -1264,6 +1472,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Integraciones",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "integrations",
+    description: "Llama a un servicio externo por HTTP, con credenciales guardadas de la tienda.",
+    icon: "globe",
+    kind: "write",
+    ai: { enabled: false },
     inputs: {
       method: {
         label: "Método",
@@ -1288,6 +1501,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Conectores",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "communication",
+    description: "Envía un correo con el diseño de la tienda.",
+    icon: "mail",
+    kind: "write",
     inputs: {
       to: inText("Para (correo)", true),
       subject: inText("Asunto", true),
@@ -1308,6 +1525,13 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Conectores",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "communication",
+    description: "Envía una plantilla de correo de la tienda con los datos del destinatario.",
+    icon: "mail",
+    kind: "write",
+    // Bound to a canvas node (`node_key`), which the AI cannot know: not an
+    // AI tool until it has its own template choice (review r1, H3).
+    ai: { enabled: false },
     inputs: {
       node_key: inText("Nodo (identificador interno)", false),
       to: inText("Para (correo)", true),
@@ -1325,6 +1549,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Conectores",
     permission: "store:crm_campaigns:send",
     idempotency: "at_most_once",
+    category: "communication",
+    description: "Envía un mensaje de WhatsApp dentro de la ventana de conversación.",
+    icon: "message-circle",
+    kind: "write",
     inputs: {
       to: inText("Teléfono (con indicativo)", true),
       template: inText("Plantilla aprobada", true),
@@ -1346,6 +1574,13 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Conectores",
     permission: "store:crm_campaigns:send",
     idempotency: "at_most_once",
+    category: "communication",
+    description: "Envía una plantilla aprobada de WhatsApp.",
+    icon: "message-square",
+    kind: "write",
+    // Bound to a canvas node (`node_key`), which the AI cannot know: not an
+    // AI tool until it has its own template choice (review r1, H3).
+    ai: { enabled: false },
     inputs: {
       node_key: inText("Nodo (identificador interno)", false),
       to: inText("Teléfono (con indicativo, opcional)"),
@@ -1362,6 +1597,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Facturación",
     permission: "invoicing:write",
     idempotency: "at_most_once",
+    category: "invoicing",
+    description: "Factura una venta y la emite a la DIAN.",
+    icon: "file-check",
+    kind: "write",
     inputs: { order_id: inId("Venta") },
   },
   /**
@@ -1374,6 +1613,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Documentos",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "documents",
+    description: "Genera un documento desde una plantilla de la tienda.",
+    icon: "file-plus",
+    kind: "write",
     inputs: {
       template_key: inText("Plantilla (clave)", true),
       title: inText("Título del documento"),
@@ -1390,6 +1633,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Documentos",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "documents",
+    description: "Pide la firma de un documento.",
+    icon: "file-signature",
+    kind: "write",
     inputs: {
       document_key: inText("Documento (clave del requisito)", true),
       signer_name: inText("Nombre del firmante", true),
@@ -1440,6 +1687,112 @@ export const WORKFLOW_VENDIX_ACTION_MAP_KEYS = Object.fromEntries(
   WorkflowVendixActionName,
   { required: readonly string[]; optional: readonly string[] }
 >;
+
+/** Category of an entry that declares none, from its module (new entries). */
+const CAPABILITY_CATEGORY_BY_MODULE: Record<string, WorkflowCapabilityCategory> = {
+  Clientes: "crm",
+  CRM: "crm",
+  Proveedores: "purchasing",
+  Compras: "purchasing",
+  Empleados: "people",
+  Nómina: "people",
+  Gastos: "accounting",
+  Contabilidad: "accounting",
+  Cartera: "receivables",
+  Pagos: "sales",
+  Ventas: "sales",
+  Inventario: "inventory",
+  Facturación: "invoicing",
+  Reservas: "bookings",
+  Restaurante: "restaurant",
+  Conectores: "communication",
+  Comunicación: "communication",
+  Documentos: "documents",
+  Integraciones: "integrations",
+};
+
+/**
+ * QUI-1225: one capability of the unique catalog, resolved with its defaults.
+ * The SAME entry is a canvas node (a step action) and, when `ai.enabled`, a
+ * tool of the AI step, with the same permission, inputs and idempotency.
+ */
+export interface WorkflowCapability {
+  key: WorkflowVendixActionName;
+  label: string;
+  description: string;
+  module: string;
+  category: WorkflowCapabilityCategory;
+  icon: string;
+  kind: WorkflowCapabilityKind;
+  scope: WorkflowCapabilityScope;
+  /** Input that receives the conversation's customer id (scope `conversation_customer`). */
+  scope_input: string | null;
+  permission: string;
+  idempotency: WorkflowActionIdempotency;
+  plan_feature: string | null;
+  inputs: Record<string, WorkflowActionInputSpec>;
+  ai: { enabled: boolean; tool_name: string; description: string };
+}
+
+/**
+ * Stable tool name of a capability (`vendix.expense.create` →
+ * `expense__create`): letters, digits and "_" only, as providers require.
+ */
+export function capabilityToolName(key: string): string {
+  return key.replace(/^vendix\./, "").replace(/\./g, "__").replace(/[^a-zA-Z0-9_]/g, "_");
+}
+
+/**
+ * Resolved capability of a registry entry, or null for an unknown key. An
+ * entry without the QUI-1225 fields still appears in the library and as an
+ * AI tool (category from its module, kind `write`), so a new action needs no
+ * extra work to be both a node and a tool. An input of type `assignee` that
+ * is required keeps it a node only (the AI cannot build an assignee).
+ */
+export function workflowCapability(key: string): WorkflowCapability | null {
+  if (!Object.prototype.hasOwnProperty.call(WORKFLOW_ACTION_CATALOG, key)) return null;
+  const name = key as WorkflowVendixActionName;
+  const spec = WORKFLOW_ACTION_CATALOG[name] as WorkflowActionSpec;
+  const inputs = spec.inputs as Record<string, WorkflowActionInputSpec>;
+  const description = spec.description ?? spec.label;
+  const scope = spec.scope ?? "store";
+  const needsAssignee = Object.values(inputs).some(
+    (i) => i.type === "assignee" && i.required === true,
+  );
+  return {
+    key: name,
+    label: spec.label,
+    description,
+    module: spec.module,
+    category: spec.category ?? CAPABILITY_CATEGORY_BY_MODULE[spec.module] ?? "integrations",
+    icon: spec.icon ?? "zap",
+    kind: spec.kind ?? "write",
+    scope,
+    scope_input: scope === "conversation_customer" ? spec.scope_input ?? "customer_id" : null,
+    permission: spec.permission,
+    idempotency: spec.idempotency,
+    plan_feature: spec.plan_feature ?? null,
+    inputs,
+    ai: {
+      enabled: spec.ai?.enabled !== false && !needsAssignee,
+      tool_name: capabilityToolName(name),
+      description: spec.ai?.description ?? description,
+    },
+  };
+}
+
+/** Every capability of the registry, resolved (library and AI tools). */
+export const WORKFLOW_CAPABILITIES: readonly WorkflowCapability[] =
+  WORKFLOW_VENDIX_ACTIONS.map((k) => workflowCapability(k) as WorkflowCapability);
+
+/** Capabilities the AI step may offer as tools. */
+export const WORKFLOW_AI_TOOL_CAPABILITIES: readonly WorkflowCapability[] =
+  WORKFLOW_CAPABILITIES.filter((c) => c.ai.enabled);
+
+/** Capability behind a tool name, when it is an AI tool. */
+export function capabilityOfToolName(toolName: string): WorkflowCapability | null {
+  return WORKFLOW_AI_TOOL_CAPABILITIES.find((c) => c.ai.tool_name === toolName) ?? null;
+}
 
 /**
  * `map` of a Vendix action: a literal (string, number, boolean) or a string
@@ -2556,6 +2909,24 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
                 then: { enum: [...WORKFLOW_ERROR_THEN] },
                 route_to: { $ref: "#/$defs/key" },
               },
+            },
+            tools: {
+              type: "array",
+              maxItems: WORKFLOW_LIMITS.maxAiTools,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["capability", "mode"],
+                properties: {
+                  capability: { type: "string", minLength: 1 },
+                  mode: { enum: [...WORKFLOW_AI_TOOL_MODES] },
+                },
+              },
+            },
+            max_tool_calls: {
+              type: "integer",
+              minimum: 1,
+              maximum: WORKFLOW_LIMITS.maxAiToolCalls,
             },
           },
         },

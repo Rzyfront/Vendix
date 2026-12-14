@@ -43,6 +43,8 @@ import {
   WORKFLOW_AI_FORBIDDEN_INPUT_TYPES,
   WORKFLOW_AI_MEDIA_INPUT_TYPES,
   WORKFLOW_AI_MEDIA_TASKS,
+  WORKFLOW_AI_TOOL_MODES,
+  workflowCapability,
   WorkflowAiTask,
   SYSTEM_STAGE_TYPES,
   WorkflowFieldType,
@@ -2719,7 +2721,17 @@ function checkAi(
   checkKeys(
     c,
     raw,
-    ["task", "instructions", "inputs", "outputs", "confidence_field", "review", "on_error"],
+    [
+      "task",
+      "instructions",
+      "inputs",
+      "outputs",
+      "confidence_field",
+      "review",
+      "on_error",
+      "tools",
+      "max_tool_calls",
+    ],
     path,
     sk,
   );
@@ -2822,6 +2834,63 @@ function checkAi(
   if (raw["on_error"] !== undefined) {
     checkErrorPolicy(raw["on_error"], `${path}.on_error`, L, sk, c);
   }
+  checkAiTools(raw, path, L, sk, media, c);
+}
+
+/**
+ * QUI-1225: catalog tools of an AI step. Each one names a capability of the
+ * registry that may be an AI tool, once, with a valid mode; audio tasks take
+ * none. The publisher's permission is checked on every call (it can change
+ * after publishing), like the step actions.
+ */
+function checkAiTools(
+  raw: Json,
+  path: string,
+  L: string,
+  sk: string | undefined,
+  media: boolean,
+  c: Collector,
+) {
+  const bad = (sub: string, message: string) =>
+    c.err("AI_STEP_INVALID", `${path}.${sub}`, `${L}: ${message}`, sk);
+  const tools = raw["tools"];
+  const max = raw["max_tool_calls"];
+  if (max !== undefined && (!isInt(max) || max < 1 || max > WORKFLOW_LIMITS.maxAiToolCalls)) {
+    bad(
+      "max_tool_calls",
+      `el tope de llamadas a herramientas debe ser un entero entre 1 y ${WORKFLOW_LIMITS.maxAiToolCalls}.`,
+    );
+  }
+  if (tools === undefined) return;
+  if (!Array.isArray(tools) || tools.length > WORKFLOW_LIMITS.maxAiTools) {
+    bad("tools", `las herramientas deben ser una lista de hasta ${WORKFLOW_LIMITS.maxAiTools}.`);
+    return;
+  }
+  if (media && tools.length > 0) {
+    bad("tools", "las tareas de audio no usan herramientas.");
+    return;
+  }
+  const seen = new Set<string>();
+  tools.forEach((t, i) => {
+    const p = `tools[${i}]`;
+    if (!isObj(t) || !isStr(t["capability"])) {
+      bad(p, "cada herramienta necesita la función del catálogo y su modo.");
+      return;
+    }
+    checkKeys(c, t, ["capability", "mode"], `${path}.${p}`, sk);
+    const key = t["capability"] as string;
+    const cap = workflowCapability(key);
+    if (!cap) {
+      bad(`${p}.capability`, `la herramienta "${key}" no existe en el catálogo.`);
+    } else if (!cap.ai.enabled) {
+      bad(`${p}.capability`, `"${cap.label}" no se puede usar como herramienta de la IA.`);
+    }
+    if (seen.has(key)) bad(`${p}.capability`, `la herramienta "${key}" se repite.`);
+    seen.add(key);
+    if (!(WORKFLOW_AI_TOOL_MODES as readonly unknown[]).includes(t["mode"])) {
+      bad(`${p}.mode`, `el modo debe ser ${WORKFLOW_AI_TOOL_MODES.join(", ")}.`);
+    }
+  });
 }
 
 function conditionUsesField(node: unknown, key: string): boolean {

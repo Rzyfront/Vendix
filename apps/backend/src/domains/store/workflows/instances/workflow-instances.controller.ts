@@ -36,6 +36,13 @@ import {
 } from '../dto/workflow-operation.dto';
 import { WorkflowCommentsService } from './workflow-comments.service';
 import { WorkflowInstancesService } from './workflow-instances.service';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { RequestContextService } from '@common/context/request-context.service';
+import {
+  WorkflowCapabilityToolsService,
+  WorkflowToolApprover,
+} from '../engine/capabilities/workflow-capability-tools.service';
+import { RejectAiToolCallDto } from '../dto/workflow-ai-tool-call.dto';
 
 /** Instances: start, list/detail (read model) and admin commands. */
 @Controller('store/workflows/instances')
@@ -48,6 +55,7 @@ export class WorkflowInstancesController {
     private readonly responseService: ResponseService,
     private readonly workflowFiles: WorkflowFilesService,
     private readonly comments: WorkflowCommentsService,
+    private readonly toolCalls: WorkflowCapabilityToolsService,
   ) {}
 
   @Post()
@@ -141,6 +149,61 @@ export class WorkflowInstancesController {
       await this.instances.retryFailedAction(id, actionId),
       'Acción reenviada a la cola',
     );
+  }
+
+  /**
+   * QUI-1225: tool calls of the AI step waiting for a person (mode «pide
+   * permiso»). Whoever sees the request lists them; deciding one needs the
+   * capability permission, and an approved call runs as the publisher.
+   */
+  @Get(':id/ai-tool-calls/pending')
+  @Permissions('store:workflows:read', 'store:workflows:start', 'store:workflows:task')
+  async pendingToolCalls(@Param('id', ParseIntPipe) id: number) {
+    await this.assertVisible(id);
+    return this.responseService.success(await this.toolCalls.listPending(id, this.approver()));
+  }
+
+  @Post(':id/ai-tool-calls/:callKey/confirm')
+  @Permissions('store:workflows:read', 'store:workflows:start', 'store:workflows:task')
+  async confirmToolCall(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('callKey') callKey: string,
+  ) {
+    await this.assertVisible(id);
+    return this.responseService.success(
+      await this.toolCalls.confirmPending(id, callKey, this.approver()),
+      'Llamada aprobada',
+    );
+  }
+
+  @Post(':id/ai-tool-calls/:callKey/reject')
+  @Permissions('store:workflows:read', 'store:workflows:start', 'store:workflows:task')
+  async rejectToolCall(
+    @Param('id', ParseIntPipe) id: number,
+    @Param('callKey') callKey: string,
+    @Body() dto: RejectAiToolCallDto,
+  ) {
+    await this.assertVisible(id);
+    return this.responseService.success(
+      await this.toolCalls.rejectPending(id, callKey, this.approver(), dto.reason),
+      'Llamada rechazada',
+    );
+  }
+
+  private async assertVisible(id: number): Promise<void> {
+    if (!(await this.instances.canSee(id))) {
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_NOT_FOUND);
+    }
+  }
+
+  private approver(): WorkflowToolApprover {
+    const c = RequestContextService.getContext();
+    if (!c?.user_id) throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_FORBIDDEN);
+    return {
+      userId: c.user_id,
+      permissions: c.permissions ?? [],
+      isOwner: !!c.is_owner || !!c.is_super_admin,
+    };
   }
 
   /**

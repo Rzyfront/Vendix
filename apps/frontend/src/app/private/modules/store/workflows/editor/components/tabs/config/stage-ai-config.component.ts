@@ -17,6 +17,7 @@ import {
 import { WorkflowEditorStore } from '../../../workflow-editor.store';
 import { FIELD_TYPE_TEXT, toWholeNumber } from '../../../workflow-editor.utils';
 import { StageAiTestComponent } from './stage-ai-test.component';
+import { StageAiToolsComponent } from './stage-ai-tools.component';
 import {
   AI_ERROR_THEN_OPTIONS,
   AI_TASK_OPTIONS,
@@ -40,7 +41,7 @@ const EMPTY_AI: WorkflowAiDef = { task: 'classify', instructions: '', inputs: []
 @Component({
   selector: 'app-stage-ai-config',
   standalone: true,
-  imports: [FormsModule, InputComponent, MultiSelectorComponent, SelectorComponent, TextareaComponent, ToggleComponent, StageAiTestComponent],
+  imports: [FormsModule, InputComponent, MultiSelectorComponent, SelectorComponent, TextareaComponent, ToggleComponent, StageAiTestComponent, StageAiToolsComponent],
   template: `
     <div class="flex flex-col gap-4">
       <p class="text-xs text-text-secondary">
@@ -125,6 +126,10 @@ const EMPTY_AI: WorkflowAiDef = { task: 'classify', instructions: '', inputs: []
           Sin revisión, el paso avanza solo.
         </p>
       </div>
+
+      @if (!media()) {
+        <app-stage-ai-tools [ai]="ai()" (aiChange)="setAi($event)" />
+      }
 
       <fieldset class="flex flex-col gap-3 rounded-xl border border-border p-3">
         <legend class="px-1 text-xs font-semibold text-text-primary">Si la IA falla</legend>
@@ -276,6 +281,11 @@ export class StageAiConfigComponent {
       ...ai,
       on_error: { ...ai.on_error, then: 'route', ...(value === null ? {} : { route_to: String(value) }) },
     }));
+  }
+
+  /** QUI-1225: the «Herramientas» block hands back the whole AI config. */
+  setAi(next: WorkflowAiDef): void {
+    this.update(() => next);
   }
 
   private update(change: (ai: WorkflowAiDef) => WorkflowAiDef): void {

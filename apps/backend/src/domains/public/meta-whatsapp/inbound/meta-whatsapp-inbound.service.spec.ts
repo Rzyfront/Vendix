@@ -90,7 +90,14 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
     },
     crm_consent_events: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
     $queryRaw: jest.fn().mockResolvedValue([{ user_id: 42 }]),
+    // QUI-1225: the flows trigger (no active flow unless a test says so).
+    workflow_definitions: { findFirst: jest.fn().mockResolvedValue(null) },
+    workflow_outbox: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+    $transaction: jest.fn(),
   };
+  prisma.$transaction.mockImplementation(
+    (work: (tx: unknown) => Promise<unknown>) => work(prisma),
+  );
   const messaging = {
     toResolvedChannel: jest.fn().mockResolvedValue({
       id: 5,
@@ -229,6 +236,74 @@ describe('MetaWhatsappInboundService', () => {
         status: 'received',
         direction: 'inbound',
       });
+    });
+
+    it('starts the flows of the store once per stored message (QUI-1225)', async () => {
+      const { service, prisma } = setup('message-text');
+      prisma.workflow_definitions.findFirst.mockResolvedValue({ id: 8 });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.workflow_outbox.create).toHaveBeenCalledTimes(1);
+      const row = prisma.workflow_outbox.create.mock.calls[0][0].data;
+      expect(row).toMatchObject({
+        store_id: 10,
+        instance_id: null,
+        kind: 'business_event',
+        status: 'pending',
+      });
+      expect(row.payload).toMatchObject({
+        event: 'whatsapp.message_received',
+        business_id: '500',
+        context: {
+          message_id: 500,
+          conversation_id: 3,
+          customer_id: 42,
+          contact_phone: FROM,
+          is_first_message: true,
+          is_opt_out: false,
+        },
+      });
+      expect(typeof row.payload.context.text).toBe('string');
+      expect(typeof row.payload.context.received_at).toBe('string');
+    });
+
+    it('marks a message of a chat that already had customer messages as not the first', async () => {
+      const { service, prisma } = setup('message-text');
+      prisma.workflow_definitions.findFirst.mockResolvedValue({ id: 8 });
+      prisma.crm_conversations.findUnique.mockResolvedValue({
+        id: 3,
+        store_id: 10,
+        customer_id: 42,
+        status: 'open',
+        last_inbound_at: new Date(1700000000 * 1000),
+        last_message_at: new Date(1700000000 * 1000),
+      });
+
+      await service.processEvent(99, defaults);
+
+      const row = prisma.workflow_outbox.create.mock.calls[0]?.[0]?.data;
+      expect(row?.payload?.context?.is_first_message).toBe(false);
+    });
+
+    it('writes no trigger for a store without active flows', async () => {
+      const { service, prisma } = setup('message-text');
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.workflow_definitions.findFirst).toHaveBeenCalled();
+      expect(prisma.workflow_outbox.create).not.toHaveBeenCalled();
+    });
+
+    it('does not start a flow again when Meta re-delivers the message', async () => {
+      const { service, prisma } = setup('message-text');
+      prisma.workflow_definitions.findFirst.mockResolvedValue({ id: 8 });
+      prisma.crm_messages.findUnique.mockResolvedValue({ id: 500 });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.workflow_outbox.create).not.toHaveBeenCalled();
     });
 
     it('does not publish a re-delivered message', async () => {
@@ -762,6 +837,17 @@ describe('MetaWhatsappInboundService', () => {
         payload,
       });
     };
+
+    it('marks the flows trigger of an opt-out message so a flow can skip it (QUI-1225 r1)', async () => {
+      const { service, prisma } = setup('message-text');
+      prisma.workflow_definitions.findFirst.mockResolvedValue({ id: 8 });
+      withBody(prisma, 'STOP');
+
+      await service.processEvent(99, defaults);
+
+      const row = prisma.workflow_outbox.create.mock.calls[0]?.[0]?.data;
+      expect(row?.payload?.context?.is_opt_out).toBe(true);
+    });
 
     it('"BAJA" opts the linked customer out of WhatsApp marketing in that store, with history', async () => {
       const { service, prisma } = setup('message-text');

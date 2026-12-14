@@ -305,6 +305,8 @@ function matchValue(actual: any, cond: any): boolean {
               typeof v === 'string' &&
               actual.toLowerCase() === v.toLowerCase())
           );
+        case 'startsWith':
+          return typeof actual === 'string' && actual.startsWith(String(v));
         case 'contains':
           return (
             typeof actual === 'string' &&
