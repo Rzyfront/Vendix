@@ -926,6 +926,7 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("text", "Texto del mensaje"),
       tok("contact_phone", "Teléfono del contacto"),
       tok("is_first_message", "Primer mensaje de la conversación", "boolean"),
+      tok("is_opt_out", "Pide darse de baja (STOP)", "boolean"),
       tok("received_at", "Recibido el"),
     ],
   },
@@ -991,8 +992,10 @@ export interface WorkflowActionSpec {
   kind?: WorkflowCapabilityKind;
   /**
    * Whom the capability narrows to when an AI uses it from a conversation:
-   * the whole store (default) or only the conversation's customer, whose id
-   * the server puts in `scope_input` (never the customer's text).
+   * the whole store (default) or only the conversation's customer. Only a
+   * mark for now: QUI-1215 (the WhatsApp inbox) will put the conversation's
+   * customer id in `scope_input` (never the customer's text); until then
+   * nothing narrows the capability by this mark.
    */
   scope?: WorkflowCapabilityScope;
   /** Input that receives the conversation's customer id (default `customer_id`). */
@@ -1526,6 +1529,9 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Envía una plantilla de correo de la tienda con los datos del destinatario.",
     icon: "mail",
     kind: "write",
+    // Bound to a canvas node (`node_key`), which the AI cannot know: not an
+    // AI tool until it has its own template choice (review r1, H3).
+    ai: { enabled: false },
     inputs: {
       node_key: inText("Nodo (identificador interno)", false),
       to: inText("Para (correo)", true),
@@ -1572,6 +1578,9 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Envía una plantilla aprobada de WhatsApp.",
     icon: "message-square",
     kind: "write",
+    // Bound to a canvas node (`node_key`), which the AI cannot know: not an
+    // AI tool until it has its own template choice (review r1, H3).
+    ai: { enabled: false },
     inputs: {
       node_key: inText("Nodo (identificador interno)", false),
       to: inText("Teléfono (con indicativo, opcional)"),

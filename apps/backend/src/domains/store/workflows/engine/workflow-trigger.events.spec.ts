@@ -72,6 +72,7 @@ describe('workflow trigger events: registry and payload reader', () => {
       text: 'Hola, ¿tienen talla M?',
       contact_phone: '+573001112233',
       is_first_message: true,
+      is_opt_out: false,
       received_at: new Date('2026-12-13T15:00:00Z'),
     });
     expect(info?.business_id).toBe('501');
@@ -82,6 +83,7 @@ describe('workflow trigger events: registry and payload reader', () => {
       text: 'Hola, ¿tienen talla M?',
       contact_phone: '+573001112233',
       is_first_message: true,
+      is_opt_out: false,
       received_at: '2026-12-13T15:00:00.000Z',
     });
   });

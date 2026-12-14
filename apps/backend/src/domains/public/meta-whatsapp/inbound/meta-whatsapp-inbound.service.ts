@@ -374,6 +374,8 @@ export class MetaWhatsappInboundService {
             text: body,
             contact_phone: contact,
             is_first_message: isFirstMessage,
+            // A flow can skip a customer who just asked to stop (review r1, H7).
+            is_opt_out: isOptOutKeyword(body),
             received_at: sentAt,
           });
           return created.id;

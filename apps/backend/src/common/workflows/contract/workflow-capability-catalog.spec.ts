@@ -52,11 +52,16 @@ describe('QUI-1225 — unique capability catalog (node + AI tool)', () => {
     expect(capabilityOfToolName('nope')).toBeNull();
   });
 
-  it('offers every write action as an AI tool except the generic HTTP call', () => {
+  it('offers every write action as an AI tool except the generic HTTP call and the node-bound templates', () => {
     expect(workflowCapability('vendix.expense.create')?.ai.enabled).toBe(true);
     expect(workflowCapability('vendix.crm_task.create')?.ai.enabled).toBe(true);
     expect(workflowCapability('vendix.http.request')?.ai.enabled).toBe(false);
     expect(capabilityOfToolName('http__request')).toBeNull();
+    // H3 (review r1): a template is resolved by a canvas node the AI cannot know.
+    expect(workflowCapability('vendix.email.send_template')?.ai.enabled).toBe(false);
+    expect(workflowCapability('vendix.whatsapp.send_template')?.ai.enabled).toBe(false);
+    expect(capabilityOfToolName('email__send_template')).toBeNull();
+    expect(workflowCapability('vendix.email.send')?.ai.enabled).toBe(true);
     expect(workflowCapability('vendix.nope')).toBeNull();
     expect(workflowCapability('toString')).toBeNull();
   });
@@ -84,6 +89,7 @@ describe('QUI-1225 — unique capability catalog (node + AI tool)', () => {
       'text',
       'contact_phone',
       'is_first_message',
+      'is_opt_out',
       'received_at',
     ]);
   });

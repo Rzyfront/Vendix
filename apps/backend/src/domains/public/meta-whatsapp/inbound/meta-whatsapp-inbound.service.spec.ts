@@ -249,6 +249,7 @@ describe('MetaWhatsappInboundService', () => {
           customer_id: 42,
           contact_phone: FROM,
           is_first_message: true,
+          is_opt_out: false,
         },
       });
       expect(typeof row.payload.context.text).toBe('string');
@@ -823,6 +824,17 @@ describe('MetaWhatsappInboundService', () => {
         payload,
       });
     };
+
+    it('marks the flows trigger of an opt-out message so a flow can skip it (QUI-1225 r1)', async () => {
+      const { service, prisma } = setup('message-text');
+      prisma.workflow_definitions.findFirst.mockResolvedValue({ id: 8 });
+      withBody(prisma, 'STOP');
+
+      await service.processEvent(99, defaults);
+
+      const row = prisma.workflow_outbox.create.mock.calls[0]?.[0]?.data;
+      expect(row?.payload?.context?.is_opt_out).toBe(true);
+    });
 
     it('"BAJA" opts the linked customer out of WhatsApp marketing in that store', async () => {
       const { service, prisma } = setup('message-text');
