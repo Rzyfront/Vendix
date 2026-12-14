@@ -1,3 +1,4 @@
+import { isSaleNature } from '../../products/services/product-usage-nature.util';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type {
@@ -201,6 +202,17 @@ export const DISH_PRODUCT_DEPENDENTS: readonly ImportTargetDependent[] = [
     label: 'producciones',
   },
   { model: 'recipes', foreignKey: 'product_id', label: 'recetas' },
+  {
+    model: 'recipe_items',
+    foreignKey: 'component_product_id',
+    label: 'componente de otra receta',
+  },
+  {
+    model: 'order_item_options',
+    foreignKey: 'component_product_id',
+    label: 'opciones de pedido',
+  },
+  { model: 'cart_items', foreignKey: 'product_id', label: 'carritos' },
   { model: 'invoice_items', foreignKey: 'product_id', label: 'facturas' },
   { model: 'quotation_items', foreignKey: 'product_id', label: 'cotizaciones' },
   {
@@ -342,6 +354,13 @@ const placementKey = (
  *   withdraws what the writer created for that row (dish product, section,
  *   menu; ids in the item's `before`), and puts back the visibility flags
  *   `addItem` promoted on an existing dish. See `revertCreated`.
+ * - A collateral belongs to one item only (the first created row that used
+ *   it). The full undo runs in reverse row order (§9.1), so that item is the
+ *   last one reverted and finds the section or menu empty. Undoing that row
+ *   alone first keeps a section or menu other rows still use, and a later undo
+ *   of those rows does not withdraw it: the ordering belongs to the runner.
+ * - Visibility flags: each run knows only its own `before`; when two runs
+ *   place the same existing dish, the second sees the flags the first set.
  */
 export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
   constructor(handler: MenuItemsBulkImportHandler, prisma: StorePrismaService) {
@@ -437,15 +456,19 @@ export class MenuItemsImportTargetAdapter extends BulkImportTargetAdapter {
         ),
       );
     }
+    // Same rule as `MenuSectionsService.addItem`: only products of sale go on
+    // a menu (an internal-use product would pass here and fail on load).
     if (
-      product.usage_nature === 'ingredient' ||
+      !isSaleNature(product.usage_nature) ||
       (product.is_ingredient && !product.is_sellable)
     ) {
       issues.push(
         rowError(
           'product_name',
           'menu_item_not_sale_nature',
-          `«${product.name}» es un insumo puro y no se vende en el menú.`,
+          product.usage_nature === 'internal_use'
+            ? `«${product.name}» es un producto de uso interno y no se vende en el menú.`
+            : `«${product.name}» es un insumo puro y no se vende en el menú.`,
         ),
       );
     }

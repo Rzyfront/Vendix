@@ -258,6 +258,7 @@ describe('MenuItemsImportTargetAdapter.validateRows', () => {
         is_sellable: false,
       }),
       dish({ id: 3, name: 'Cabaña', lodging_unit_type: { id: 1 } }),
+      dish({ id: 4, name: 'Servilletas', usage_nature: 'internal_use' }),
     ]);
     prisma.menus.findMany.mockResolvedValue([
       {
@@ -266,7 +267,7 @@ describe('MenuItemsImportTargetAdapter.validateRows', () => {
       },
     ]);
 
-    const [placed, otherSection, ingredient, lodging] =
+    const [placed, otherSection, ingredient, lodging, internalUse] =
       await adapter.validateRows(
         [
           row(1, { menu_name: 'carta', section_name: 'FUERTES', sku: 'hamb' }),
@@ -285,6 +286,11 @@ describe('MenuItemsImportTargetAdapter.validateRows', () => {
             section_name: 'Postres',
             product_name: 'Cabaña',
           }),
+          row(5, {
+            menu_name: 'Carta',
+            section_name: 'Postres',
+            product_name: 'Servilletas',
+          }),
         ],
         { table_id: '1', movement: 'create' },
       );
@@ -302,6 +308,10 @@ describe('MenuItemsImportTargetAdapter.validateRows', () => {
     expect(ingredient).toMatchObject({ status: 'error', action: 'error' });
     expect(codes(ingredient.issues)).toEqual(['menu_item_not_sale_nature']);
     expect(codes(lodging.issues)).toEqual(['menu_item_lodging_forbidden']);
+    // Same rule as addItem: an internal-use product is rejected up front.
+    expect(internalUse).toMatchObject({ status: 'error', action: 'error' });
+    expect(codes(internalUse.issues)).toEqual(['menu_item_not_sale_nature']);
+    expect(internalUse.issues[0].message).toContain('uso interno');
     // Store-scoped reads only: non-archived products, the menus the rows name.
     expect(prisma.products.findMany.mock.calls[0][0].where.state).toEqual({
       not: 'archived',
@@ -420,6 +430,52 @@ describe('MenuItemsImportTargetAdapter.applyPage — before del deshacer', () =>
       ['created', { dish_visibility: null, collateral: { section_id: 30 } }],
     ]);
     expect(w.productsService.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands the records a failed row created to the next created row that reuses them', async () => {
+    const w = realWriter();
+    w.menuSectionsService.addItem.mockRejectedValueOnce(
+      new Error('El plato ya está en la sección.'),
+    );
+    const store = {
+      products: { findMany: jest.fn().mockResolvedValue([]) },
+    };
+    const adapter = new MenuItemsImportTargetAdapter(
+      w.writer,
+      store as unknown as StorePrismaService,
+    );
+    const empanada = {
+      product_name: 'Empanada',
+      will_create_product: true,
+      base_price: 3000,
+    };
+    const results = await inStore(() =>
+      adapter.applyPage(
+        {} as never,
+        [
+          prepared(1, empanada),
+          prepared(2, empanada),
+          prepared(3, { ...empanada, product_name: 'Arepa', sku: 'arepa' }),
+        ],
+        {} as never,
+      ),
+    );
+    expect(results.map((r) => [r.status, r.before ?? null])).toEqual([
+      // Row 1 created the menu, the section and the dish, then failed.
+      ['failed', null],
+      // Row 2 reuses them: it now carries them, so its undo withdraws them.
+      [
+        'created',
+        {
+          dish_visibility: null,
+          collateral: { menu_id: 20, section_id: 30, product_id: 500 },
+        },
+      ],
+      // Already claimed: row 3 only reports the dish it created itself.
+      ['created', { dish_visibility: null, collateral: { product_id: 500 } }],
+    ]);
+    expect(w.menusService.create).toHaveBeenCalledTimes(1);
+    expect(w.menuSectionsService.createSection).toHaveBeenCalledTimes(1);
   });
 
   it('captures the visibility of an existing dish before addItem promotes it', async () => {
