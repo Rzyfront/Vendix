@@ -113,6 +113,8 @@ interface RunFacts {
   /** Job of the load that just ended: one per «Importar» / «Continuar». */
   apply_job_id: string | null;
   counters: unknown;
+  /** u4-05: each entry to `ai_quota` is a new pause (`ai_pause_seq`). */
+  ai_pause_seq?: number | null;
 }
 
 const counter = (counters: unknown, key: string): number => {
@@ -220,6 +222,7 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
         completed_at: true,
         apply_job_id: true,
         counters: true,
+        ai_pause_seq: true,
       },
     })) as RunFacts | null;
   }
@@ -229,7 +232,10 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
       move.to.status === 'needs_input' && move.to.needs_input_reason
         ? move.to.needs_input_reason
         : 'review';
-    const dedupeKey = `import_needs_review:${run.public_id}:${run.revision}:${motive}`;
+    // A resume does not bump the revision: each `ai_quota` pause of the same
+    // revision is a new entry with its own bell (u4-05, §13.1).
+    const pause = motive === 'ai_quota' ? `:p${run.ai_pause_seq ?? 0}` : '';
+    const dedupeKey = `import_needs_review:${run.public_id}:${run.revision}:${motive}${pause}`;
     const first = await this.redis
       .set(needsReviewGuardKey(dedupeKey), '1', 'EX', NEEDS_REVIEW_GUARD_TTL_SECONDS, 'NX')
       .catch(() => 'OK');
