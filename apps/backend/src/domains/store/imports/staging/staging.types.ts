@@ -178,6 +178,8 @@ export interface StagingRunRecord {
   counters: unknown;
   ai_consent: unknown;
   ai_estimate: unknown;
+  /** `import_runs.ai_usage`: «IA usada» of `counters.ai_tokens` (u2-09). */
+  ai_usage?: unknown;
   expires_at: Date | null;
   confirmed_revision: number | null;
   completed_at: Date | null;

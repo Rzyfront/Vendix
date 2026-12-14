@@ -1821,6 +1821,16 @@ export interface StageProgress {
   done: number;
   /** `null` while the total is unknown. */
   total: number | null;
+  /** Source in progress (AI lane page by page, u2-09); never its file name. */
+  source_id?: number;
+  /**
+   * AI lane: pages of `source_id` read (`0..pages_total`) and to read in THIS
+   * job («página N de M»). On a continuation (`retry_pages`), `pages_total` is
+   * the remaining pages of that source; full source totals stay in
+   * `ImportRunView.sources[].pages_done/pages_total`.
+   */
+  pages_done?: number;
+  pages_total?: number;
   target?: ImportTargetKey;
   counts?: ImportRowCounts;
   eta_seconds?: number | null;
@@ -1851,6 +1861,15 @@ export interface ImportProgressEvent {
   message_key: string;
   source_id?: number;
   target?: ImportTargetKey;
+  /**
+   * AI lane (`imports.progress.reading_ai`): pages of `source_id` already read
+   * (`0..pages_total`) and planned in THIS job («Leyendo la página N de M»).
+   * On continuations (`retry_pages`) `pages_total` is the remaining batch of
+   * that source; the UI decides whether to label `pages_done` or
+   * `Math.min(pages_done + 1, pages_total)` as «página N».
+   */
+  pages_done?: number;
+  pages_total?: number;
 }
 
 /** New `notification_type_enum` values (u1-01), only to the run's author. */

@@ -130,7 +130,7 @@ describe('ImportAnalyzeProcessor', () => {
       service,
       limits as any,
       pipeline,
-      new ImportProgressPublisher(sse as any),
+      new ImportProgressPublisher(sse as any, prisma as any),
       new ImportAnalysisRunWriter(prisma as any),
       estimates,
     );
@@ -322,6 +322,36 @@ describe('ImportAnalyzeProcessor', () => {
       expect(await processor.process(fakeJob(snapshot()) as any, 't')).toEqual({ outcome: 'cancelled' });
       expect(runs[0].status).toBe('cancelled');
       expect(limits.releaseAnalysisSlot).toHaveBeenCalledWith(7, PUBLIC_A);
+    });
+
+    it('entre escrituras (cada 5 s) una cancelación se nota en ~1 s, sin escribir la fila', async () => {
+      jest.useFakeTimers({ now: Date.parse('2026-12-14T10:00:00.000Z') });
+      try {
+        const reported: boolean[] = [];
+        const reading = (done: number) => [
+          { stage: 'reading', phase: 'analysis', status: 'running', unit: 'files', done, total: 10 },
+        ] as any;
+        const processor = processorWith(
+          new ScriptedPipeline(async (ctx) => {
+            reported.push(await ctx.report(reading(1))); // first report: written
+            runs[0].status = 'cancelled'; // POST :public_id/cancel meanwhile
+            reported.push(await ctx.report(reading(2))); // same second: no read
+            jest.setSystemTime(Date.now() + IMPORT_PROGRESS_TUNING.cancelCheckMinIntervalMs);
+            reported.push(await ctx.report(reading(3))); // 1 s later: noticed
+            return { status: 'ready', stage_progress: reading(3) };
+          }),
+        );
+
+        await processor.process(fakeJob(snapshot()) as any, 't');
+
+        expect(reported).toEqual([true, true, false]);
+        expect(runs[0].status).toBe('cancelled');
+        expect(runs[0].stage_progress).toEqual([
+          expect.objectContaining({ stage: 'reading', done: 1 }),
+        ]);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('a los 10 minutos corta el análisis: run «failed» con la etapa en curso marcada y su mensaje', async () => {
@@ -779,7 +809,17 @@ describe('ImportAnalyzeProcessor', () => {
       // payload mínimo: sin mensajes, fechas ni ids numéricos
       for (const event of events) {
         expect(Object.keys(event).sort()).toEqual(
-          expect.arrayContaining(['type', 'public_id', 'status', 'stage', 'percent', 'counts']),
+          expect.arrayContaining([
+            'type',
+            'public_id',
+            'status',
+            'needs_input_reason',
+            'stage',
+            'percent',
+            'counters',
+            'eta_range',
+            'message_key',
+          ]),
         );
         expect(event).not.toHaveProperty('message');
         expect(event).not.toHaveProperty('run_id');
@@ -816,8 +856,17 @@ describe('ImportAnalyzeProcessor', () => {
       await processor.process(fakeJob(snapshot()) as any, 't');
 
       const running = progressEvents().find((e) => e.status === 'analyzing' && e.stage === 'validating');
-      expect(running).toMatchObject({ eta_seconds: expect.any(Number), slow: false });
-      expect(progressEvents().at(-1)).toMatchObject({ status: 'needs_input', percent: 100 });
+      expect(running).toMatchObject({
+        eta_range: [expect.any(Number), expect.any(Number)],
+        message_key: 'imports.progress.validating',
+      });
+      expect(progressEvents().at(-1)).toMatchObject({
+        status: 'needs_input',
+        needs_input_reason: 'decisions',
+        percent: 100,
+        eta_range: null,
+        message_key: 'imports.status.needs_input.decisions',
+      });
       expect(runs[0].stage_progress[4]).toMatchObject({ status: 'done', eta_seconds: 0 });
     });
 

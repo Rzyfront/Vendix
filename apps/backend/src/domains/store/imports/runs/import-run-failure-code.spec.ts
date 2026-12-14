@@ -75,3 +75,24 @@ describe('ImportRunView · failure_code (u2-07)', () => {
     expect(out.failure_code).toBeNull();
   });
 });
+
+/**
+ * u2-09 · §13.1 «Persistencia»: otra pestaña o quien no recibe el SSE ve por
+ * polling lo mismo que el stream del autor, incluido «IA usada».
+ */
+describe('ImportRunView · respaldo por polling del progreso (u2-09)', () => {
+  it('durante la lectura con IA da la clave del carril IA y counters.ai_tokens del uso de IA del run', async () => {
+    const { db, view } = build();
+    const run = seed(db, {
+      status: 'analyzing',
+      counters: {},
+      ai_usage: { total: 12_000, llm_tokens: 12_000, since_consent: 12_000, entries: [] },
+      stage_progress: [
+        { stage: 'reading', phase: 'analysis', status: 'running', unit: 'pages', done: 4, total: 12, source_id: 5 },
+      ],
+    });
+    const out = await asUser(AUTHOR, () => view.view(run as any));
+    expect(out.counters.ai_tokens).toBe(12_000);
+    expect(out.message_key).toBe('imports.progress.reading_ai');
+  });
+});

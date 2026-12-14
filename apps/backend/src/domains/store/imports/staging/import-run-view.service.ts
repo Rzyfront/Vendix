@@ -52,6 +52,7 @@ import { toImportRunStatus } from '../runs/import-run.view';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingTenant } from './import-staging.repository';
+import { importProgressSummary, importRunAiTokens } from '../progress/import-progress.event';
 import {
   applyStructural,
   compileLayout,
@@ -329,9 +330,16 @@ export class ImportRunViewService {
           }
         : null,
       classifier_estimate: classifierEstimate,
-      counters: this.counters(run.counters),
-      eta_range: null,
-      message_key: `imports.status.${status === 'needs_input' && reason ? `needs_input.${reason}` : status}`,
+      counters: this.counters(run.counters, run.ai_usage),
+      // Same estimate and text as the `import.progress` stream, from the
+      // persisted `stage_progress` (u2-09): the backup polling and another
+      // tab see what the author's stream shows.
+      ...importProgressSummary({
+        public_id: run.public_id,
+        status,
+        needs_input_reason: reason,
+        stage_progress: run.stage_progress,
+      }),
       decisions_open: openDecisions.length,
       // §14.12: the cards themselves (id, options…), so the UI can answer them
       // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
@@ -830,7 +838,8 @@ export class ImportRunViewService {
     return tokens > 0 ? { tokens, percent_of_available: null } : null;
   }
 
-  private counters(value: unknown): ImportRunCounters {
+  /** `ai_tokens` live from `ai_usage`, same as the stream (u2-09). */
+  private counters(value: unknown, aiUsage: unknown): ImportRunCounters {
     const c = record(value);
     return {
       created: num(c.created),
@@ -839,7 +848,7 @@ export class ImportRunViewService {
       errors: num(c.errors),
       reverted: num(c.reverted),
       blocked: num(c.blocked),
-      ai_tokens: num(c.ai_tokens),
+      ai_tokens: importRunAiTokens(value, aiUsage),
     };
   }
 

@@ -152,7 +152,7 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
       slots as any,
       reader,
       new ImportAnalysisRunWriter(prisma as any),
-      new ImportProgressPublisher(sse as any),
+      new ImportProgressPublisher(sse as any, prisma as any),
       fastQueue as any,
     );
 
@@ -322,6 +322,43 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
 
       expect(result).toEqual({ outcome: 'paused' });
       expect(fastQueue.add).not.toHaveBeenCalled();
+    });
+
+    it('u2-09: al pausar, el autor recibe el run pausado sin esperar al polling', async () => {
+      const result = await aiProcessorWith(
+        new ScriptedReader(async () => {
+          Object.assign(runs[0], { status: 'needs_input', needs_input_reason: 'ai_quota' });
+          return { outcome: 'paused' };
+        }),
+      ).process(fakeJob(aiSnapshot()) as any, 't');
+
+      expect(result).toEqual({ outcome: 'paused' });
+      expect(sse.push).not.toHaveBeenCalled();
+      expect(sse.pushToUser.mock.calls.map((c) => [c[0], c[1], c[2].status, c[2].needs_input_reason])).toEqual([
+        [7, 42, 'needs_input', 'ai_quota'],
+      ]);
+    });
+
+    it('u2-09: las últimas páginas retenidas por la cadencia de 5 s se guardan antes de devolver al carril rápido', async () => {
+      const reading = (done: number) => ({
+        stage: 'reading' as const,
+        phase: 'analysis' as const,
+        status: 'running' as const,
+        unit: 'pages' as const,
+        done,
+        total: 4,
+        source_id: 11,
+      });
+      await aiProcessorWith(
+        new ScriptedReader(async (ctx) => {
+          await ctx.report([reading(1)]);
+          await ctx.report([reading(3)]);
+          return { outcome: 'read' };
+        }),
+      ).process(fakeJob(aiSnapshot()) as any, 't');
+
+      expect(runs[0].stage_progress.map((s: Row) => [s.stage, s.done, s.source_id])).toEqual([['reading', 3, 11]]);
+      expect(fastQueue.add).toHaveBeenCalledTimes(1);
     });
 
     it('un job de una aceptación anterior (ai_pause_seq cambió) o de otra revisión se omite', async () => {
@@ -558,7 +595,7 @@ describe('ImportAnalyzeAiProcessor (carril IA, u2-03)', () => {
           releaseAnalysisSlot: jest.fn(async () => undefined),
         } as any,
         new ImportAnalysisStubPipeline(),
-        new ImportProgressPublisher(sse as any),
+        new ImportProgressPublisher(sse as any, prisma as any),
         new ImportAnalysisRunWriter(prisma as any),
         new NoImportAiEstimate(),
       );

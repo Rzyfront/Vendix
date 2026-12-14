@@ -10,6 +10,7 @@ import {
   type StageProgress,
 } from '../contracts/imports-contract';
 import { ImportProgressPublisher } from '../progress/import-progress.publisher';
+import { ImportProgressCadence } from '../progress/import-progress.cadence';
 import { initialImportStageProgress } from '../runs/import-run-state';
 import type { ImportRunRow } from '../runs/import-run.view';
 import { ImportRunsService } from '../runs/import-runs.service';
@@ -142,7 +143,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         NO_CONSENT_MESSAGE,
       );
       if (await this.writer.fail(run, 'analysis_infra', progress)) {
-        this.publish(run, 'failed', progress);
+        await this.publish(run, 'failed', progress);
       }
       return 'no_consent';
     }
@@ -156,6 +157,15 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     }
 
     const controller = new AbortController();
+    const cadence = new ImportProgressCadence();
+    const isCancelled = async (): Promise<boolean> => {
+      const current = await this.runs.findForWorker(run.id);
+      return (
+        !current ||
+        current.status !== 'analyzing' ||
+        current.revision !== run.revision
+      );
+    };
     let lastProgress: StageProgress[] = Array.isArray(run.stage_progress)
       ? (run.stage_progress as StageProgress[])
       : initialImportStageProgress();
@@ -167,22 +177,32 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         // A newer revision (re-analysis, u2-04) stops this reading too: it
         // must not keep reading (and charging) nor write the new revision's
         // progress.
-        isCancelled: async () => {
-          const current = await this.runs.findForWorker(run.id);
-          return (
-            !current ||
-            current.status !== 'analyzing' ||
-            current.revision !== run.revision
-          );
-        },
+        isCancelled,
+        // «Leyendo la página N de M» (§13.1): ETA by page, saved at most
+        // every 5 s (at once on a new stage or source); the stream keeps the
+        // author's screen live in between. Cancellation and a newer revision
+        // are checked between batches (`isCancelled`) and, between writes,
+        // at most every second.
         report: async (progress) => {
-          lastProgress = progress;
-          const saved = await this.writer.saveStageProgress(run, progress);
-          if (saved) this.publish(run, 'analyzing', progress);
+          const step = cadence.step(progress);
+          lastProgress = step.progress;
+          const saved = step.persist
+            ? await this.writer.saveStageProgress(run, step.progress)
+            : !(step.checkCancelled && (await isCancelled()));
+          if (saved) await this.publish(run, 'analyzing', step.progress);
           return saved;
         },
       });
-      if (result.outcome === 'paused') return 'paused';
+      if (result.outcome === 'paused') {
+        // The reader already wrote the pause (`needs_input`, its stages):
+        // the author's screen leaves «Leyendo» without waiting for polling.
+        await this.progress.publishPersisted({
+          public_id: run.public_id,
+          store_id: run.store_id,
+          revision: run.revision,
+        });
+        return 'paused';
+      }
     } catch (error) {
       this.logger.error(
         `[ImportAnalyzeAi] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
@@ -190,7 +210,7 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
       const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
       const failed = await this.writer.fail(run, 'analysis_infra', progress);
       if (!failed) return 'cancelled';
-      this.publish(run, 'failed', progress);
+      await this.publish(run, 'failed', progress);
       throw new UnrecoverableError('IMPORT_AI_LANE_FAILED');
     } finally {
       if (!controller.signal.aborted) controller.abort();
@@ -213,13 +233,21 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     if (!current || current.status !== 'analyzing') return 'cancelled';
     if (current.revision !== run.revision) return 'skipped';
 
+    // The last pages read may still be held back by the 5-second cadence:
+    // write them before handing back, so the backup polling is not behind.
+    const pending = cadence.pending();
+    if (pending) {
+      await this.writer.saveStageProgress(run, pending).catch(() => false);
+      cadence.flushed();
+    }
+
     // Outside the reader's catch: a hiccup handing the tables back never
     // turns a finished (paid) reading into `failed` on the first error.
     if (await this.handBackWithRetry(data)) return 'read';
     const progress = markRunningFailed(lastProgress, FAILED_MESSAGE);
     const failed = await this.writer.fail(run, 'analysis_infra', progress);
     if (!failed) return 'cancelled';
-    this.publish(run, 'failed', progress);
+    await this.publish(run, 'failed', progress);
     throw new UnrecoverableError('IMPORT_AI_LANE_HANDBACK_FAILED');
   }
 
@@ -279,13 +307,16 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
   }
 
   /** `import.progress` only to the user that started the run. */
-  private publish(
+  private async publish(
     run: ImportRunRow,
     status: ImportRunStatus,
     progress: StageProgress[],
-  ): void {
-    this.progress.publish(
-      { public_id: run.public_id, store_id: run.store_id, user_id: run.user_id },
+  ): Promise<boolean> {
+    // The publisher reads the run by store + public_id and sends to ITS
+    // author, only while the run is still at this job's revision (a
+    // superseded job says nothing); it never throws.
+    return this.progress.publish(
+      { public_id: run.public_id, store_id: run.store_id, revision: run.revision },
       status,
       progress.length > 0 ? progress : initialImportStageProgress(),
     );

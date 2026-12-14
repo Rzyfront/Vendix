@@ -176,6 +176,32 @@ describe('ImportProgressEtaTracker', () => {
     expect(second[1].eta_seconds).toBeNull();
   });
 
+  it('carga con una sola barra: cambiar de tabla o de fuente no reinicia la medición', () => {
+    let now = T0;
+    const tracker = new ImportProgressEtaTracker(() => now);
+    const bar = (target: 'products' | 'customers', done: number, source_id?: number) =>
+      stage({ stage: 'apply', phase: 'apply', target, done, total: 400, source_id });
+    tracker.apply([bar('products', 0, 1)]);
+    now = T0 + RECAL;
+    expect(tracker.apply([bar('products', 100, 1)])[0].eta_seconds).toBe(roundImportEtaSeconds(300 / 50));
+    // nueva tabla y nueva fuente: el estimado medido sigue, no vuelve a null
+    expect(tracker.apply([bar('customers', 120, 2)])[0].eta_seconds).toBe(roundImportEtaSeconds(300 / 50));
+  });
+
+  it('carga por módulo: si un reporte trae una sola tabla, su medición sigue (la llave no cambia de modo)', () => {
+    let now = T0;
+    const tracker = new ImportProgressEtaTracker(() => now);
+    const apply = (target: 'products' | 'customers', done: number) =>
+      stage({ stage: 'apply', phase: 'apply', target, done, total: 400 });
+    tracker.apply([apply('products', 0), apply('customers', 0)]);
+    now = T0 + RECAL;
+    expect(tracker.apply([apply('products', 100), apply('customers', 0)])[0].eta_seconds).toBe(
+      roundImportEtaSeconds(300 / 50),
+    );
+    // solo llega la tabla en curso: sigue con su propio estimador, no vuelve a null
+    expect(tracker.apply([apply('products', 120)])[0].eta_seconds).toBe(roundImportEtaSeconds(300 / 50));
+  });
+
   it('marca «tardando más» en la etapa que pasa el doble de su estimación', () => {
     let now = T0;
     const tracker = new ImportProgressEtaTracker(() => now);
