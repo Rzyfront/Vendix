@@ -764,6 +764,11 @@
                 label="Soporte de pago obligatorio"
                 description="Exigir comprobante en transferencia"
               ></app-setting-toggle>
+              <app-setting-toggle
+                [formControl]="showTaxBreakdownControl"
+                label="Mostrar impuestos en el detalle del carrito"
+                description="Por defecto se ocultan: los precios ya incluyen impuestos"
+              ></app-setting-toggle>
               @if (whatsappCheckoutControl.value) {
                 <div class="col-span-1 md:col-span-2">
                   <div
