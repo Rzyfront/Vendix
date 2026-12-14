@@ -27,10 +27,8 @@ import { InputComponent } from '../../../../../shared/components/input/input.com
 import { PasswordRequirementsComponent } from '../../../../../shared/components/password-requirements/password-requirements.component';
 import { passwordPolicyValidator } from '../../../../../core/utils/password-policy';
 import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
-import {
-  MARKETING_CONSENT_COPY,
-  ConsentToggle,
-} from '../../../../../shared/constants/marketing-consent.constants';
+import { MARKETING_CONSENT_COPY } from '../../../../../shared/constants/marketing-consent.constants';
+import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { RateLimitLockModalComponent } from '../../../../../shared/components/rate-limit-lock-modal/rate-limit-lock-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';

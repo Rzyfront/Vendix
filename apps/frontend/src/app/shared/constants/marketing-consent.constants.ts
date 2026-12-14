@@ -1,5 +1,3 @@
-import { signal } from '@angular/core';
-
 /**
  * QUI-1217 · The two customer permissions asked wherever a customer is created
  * or edited (admin, POS, checkout, sign-up, import). One wording for every
@@ -13,44 +11,21 @@ import { signal } from '@angular/core';
  */
 export const MARKETING_CONSENT_DEFAULT = true;
 
-/**
- * A permission toggle that remembers whether the person changed it. Only a
- * changed toggle is sent (`payload()`): an untouched one leaves the saved
- * value as is, so an unsubscribed customer is never opted back in by a
- * pre-checked box.
- */
-export class ConsentToggle {
-  readonly value = signal(MARKETING_CONSENT_DEFAULT);
-  readonly touched = signal(false);
-
-  /** The person flipped the toggle. */
-  set(value: boolean): void {
-    this.value.set(value);
-    this.touched.set(true);
-  }
-
-  /** Shows a saved (or default) value without counting it as an answer. */
-  reset(value: boolean = MARKETING_CONSENT_DEFAULT): void {
-    this.value.set(value);
-    this.touched.set(false);
-  }
-
-  /** The answer to send, or `undefined` when the person did not change it. */
-  payload(): boolean | undefined {
-    return this.touched() ? this.value() : undefined;
-  }
-}
-
 export const MARKETING_CONSENT_COPY = {
   contact: {
     label: 'Permiso para comunicarnos contigo',
     description:
       'Entérate primero de ofertas, lanzamientos y beneficios por WhatsApp, SMS o correo. Te das de baja cuando quieras respondiendo BAJA.',
+    /** Staff forms (admin, POS): the cashier records the customer's answer. */
+    staffDescription:
+      'El cliente acepta recibir ofertas y novedades por WhatsApp, SMS o correo. Puede darse de baja cuando quiera.',
   },
   smartAds: {
     label: 'Publicidad inteligente a tu medida',
     description:
       'Usamos sistemas inteligentes para mostrarte lo que de verdad te interesa y menos publicidad que no te sirve.',
+    staffDescription:
+      'El cliente acepta que usemos sistemas inteligentes para ajustar la publicidad que recibe.',
   },
 } as const;
 

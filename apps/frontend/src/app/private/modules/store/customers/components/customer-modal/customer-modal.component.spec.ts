@@ -323,6 +323,14 @@ describe('CustomerModalComponent', () => {
   });
 
   describe('permisos de comunicación', () => {
+    it('el personal ve el texto para el personal, no el dirigido al cliente', async () => {
+      await open();
+      const text = (fixture.nativeElement as HTMLElement).ownerDocument.body.textContent ?? '';
+      expect(text).toContain('Permiso para comunicarnos contigo');
+      expect(text).toContain('El cliente acepta recibir ofertas y novedades');
+      expect(text).not.toContain('respondiendo BAJA');
+    });
+
     it('crear sin tocar los permisos los muestra encendidos pero no los envía (queda «sin dato», decisión 7C)', async () => {
       await open();
       fillNaturalBasics();

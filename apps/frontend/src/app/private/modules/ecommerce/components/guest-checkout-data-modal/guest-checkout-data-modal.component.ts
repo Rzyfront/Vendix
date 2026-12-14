@@ -11,10 +11,8 @@ import { ModalComponent } from '../../../../../shared/components/modal/modal.com
 import { InputComponent } from '../../../../../shared/components/input/input.component';
 import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
-import {
-  MARKETING_CONSENT_COPY,
-  ConsentToggle,
-} from '../../../../../shared/constants/marketing-consent.constants';
+import { MARKETING_CONSENT_COPY } from '../../../../../shared/constants/marketing-consent.constants';
+import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 
 export interface GuestCheckoutData {
   first_name?: string;

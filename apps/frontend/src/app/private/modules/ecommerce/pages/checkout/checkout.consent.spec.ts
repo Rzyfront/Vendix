@@ -1,5 +1,5 @@
 import { of } from 'rxjs';
-import { ConsentToggle } from '../../../../../shared/constants/marketing-consent.constants';
+import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { CheckoutComponent } from './checkout.component';
 
 /**

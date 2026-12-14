@@ -126,10 +126,10 @@ import {
 } from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
 import {
-  ConsentToggle,
   MARKETING_CONSENT_COPY,
   MarketingConsentPayload,
 } from '../../../../../shared/constants/marketing-consent.constants';
+import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { PaymentInstructionsModalComponent } from '../../components/payment-instructions-modal/payment-instructions-modal.component';
 import { LocationPermissionModalComponent } from '../../components/location-permission-modal/location-permission-modal.component';
 import { WhatsappFallbackModalComponent } from '../../components/whatsapp-fallback-modal/whatsapp-fallback-modal.component';

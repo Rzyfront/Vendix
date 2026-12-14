@@ -543,12 +543,12 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
                 <app-setting-toggle
                   formControlName="contact_consent"
                   [label]="consentCopy.contact.label"
-                  [description]="consentCopy.contact.description"
+                  [description]="consentCopy.contact.staffDescription"
                 ></app-setting-toggle>
                 <app-setting-toggle
                   formControlName="smart_ads_consent"
                   [label]="consentCopy.smartAds.label"
-                  [description]="consentCopy.smartAds.description"
+                  [description]="consentCopy.smartAds.staffDescription"
                 ></app-setting-toggle>
               </div>
             </form>
