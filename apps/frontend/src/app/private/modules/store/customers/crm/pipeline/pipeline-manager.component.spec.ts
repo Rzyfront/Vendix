@@ -1,9 +1,13 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { of } from 'rxjs';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { By } from '@angular/platform-browser';
+import { of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { ToastService } from '../../../../../../shared/components';
+import { EmptyStateComponent, ToastService } from '../../../../../../shared/components';
+import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { CrmService } from '../shared/crm.service';
 import { CrmManagedPipeline, CrmStage } from '../shared/crm.interface';
 import { PipelineManagerComponent } from './pipeline-manager.component';
@@ -48,7 +52,12 @@ describe('PipelineManagerComponent', () => {
       'updatePipeline',
       'reorderPipelines',
       'reorderStages',
+      'updateStage',
+      'createStage',
     ]);
+    const anyStage = stage(1, 'Nuevo');
+    crm.updateStage.and.returnValue(of(anyStage));
+    crm.createStage.and.returnValue(of(anyStage));
     crm.managedPipelines.and.callFake(() => of(rows));
     crm.updatePipeline.and.returnValue(of(rows[0]));
     crm.reorderPipelines.and.returnValue(of(rows));
@@ -59,8 +68,11 @@ describe('PipelineManagerComponent', () => {
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
+        provideHttpClient(),
+        provideHttpClientTesting(),
         { provide: CrmService, useValue: crm },
         { provide: ToastService, useValue: toast },
+        { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) } },
         { provide: AuthFacade, useValue: { isOwner: () => owner, hasPermission: () => owner } },
       ],
     })
@@ -127,5 +139,74 @@ describe('PipelineManagerComponent', () => {
     await setup();
     expect(component().canConfigure()).toBeFalse();
     expect(component().headerActions()).toEqual([]);
+  });
+
+  it('editing a stage without color does not send one unless the user picks it', async () => {
+    await setup();
+    const s = rows[0].stages[0];
+    component().openEditStage(s);
+    expect(component().stageColor()).toBeNull();
+    expect(component().stagePreviewColor()).toBe('var(--color-primary)');
+    // The picker echoes the color it displays on init: not a user pick.
+    component().onStageColor('#3b82f6');
+    expect(component().stageColor()).toBeNull();
+    component().stageStaleDays.set(5);
+    await component().saveStage();
+    const body = crm.updateStage.calls.mostRecent().args[1] as Record<string, unknown>;
+    expect('color' in body).toBeFalse();
+    expect(body['stale_after_days']).toBe(5);
+
+    component().openEditStage(s);
+    component().onStageColor('#FF0000');
+    await component().saveStage();
+    expect(crm.updateStage.calls.mostRecent().args[1]).toEqual(jasmine.objectContaining({ color: '#FF0000' }));
+  });
+
+  it('rejects a decimal stage probability before calling the API', async () => {
+    await setup();
+    component().openEditStage(rows[0].stages[0]);
+    component().stageProbability.set('12.5');
+    expect(component().stageError()).toContain('entero entre 0 y 100');
+    await component().saveStage();
+    expect(crm.updateStage).not.toHaveBeenCalled();
+    component().stageProbability.set('40');
+    expect(component().stageError()).toBeNull();
+  });
+
+  it('previews the color of the kind for a won stage without color', async () => {
+    await setup();
+    component().openEditStage(rows[0].stages[2]);
+    expect(component().stagePreviewColor()).toBe('var(--color-success)');
+  });
+
+  it('reloads from the error state and creates from the empty state', async () => {
+    await setup();
+    crm.managedPipelines.and.returnValue(throwError(() => new Error('boom')));
+    await component().load();
+    fixture.detectChanges();
+    const callsBefore = crm.managedPipelines.calls.count();
+    const empty = fixture.debugElement.query(By.directive(EmptyStateComponent));
+    empty.componentInstance.retry.emit();
+    expect(crm.managedPipelines.calls.count()).toBe(callsBefore + 1);
+    // Let the retried (still failing) load settle before the next answer.
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+
+    crm.managedPipelines.and.returnValue(of([]));
+    await component().load();
+    fixture.detectChanges();
+    const emptyList = fixture.debugElement.query(By.directive(EmptyStateComponent));
+    expect(emptyList.componentInstance.mode()).toBe('empty');
+    expect(emptyList.componentInstance.showActionButton()).toBeTrue();
+    emptyList.componentInstance.actionClick.emit();
+    expect(component().templatesOpen()).toBeTrue();
+  });
+
+  it('hides the create action of the empty state in read-only mode', async () => {
+    owner = false;
+    rows = [];
+    await setup();
+    const empty = fixture.debugElement.query(By.directive(EmptyStateComponent));
+    expect(empty.componentInstance.showActionButton()).toBeFalse();
   });
 });

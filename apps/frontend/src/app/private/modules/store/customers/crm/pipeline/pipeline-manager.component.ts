@@ -10,13 +10,15 @@ import {
   ConfirmationModalComponent,
   EmptyStateComponent,
   IconComponent,
+  InputComponent,
   ModalComponent,
+  SelectorComponent,
   SpinnerComponent,
   StickyHeaderComponent,
   ToastService,
   ToggleComponent,
 } from '../../../../../../shared/components';
-import type { StickyHeaderActionButton } from '../../../../../../shared/components';
+import type { SelectorOption, StickyHeaderActionButton } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
@@ -26,7 +28,7 @@ import {
   CrmStage,
   CrmStageKind,
 } from '../shared/crm.interface';
-import { crmCanSeeAll } from '../shared/crm.utils';
+import { crmCanSeeAll, escapeHtml, stageDisplayColor } from '../shared/crm.utils';
 import { StageTemplatesModalComponent } from './stage-templates-modal.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 
@@ -39,15 +41,6 @@ const KIND_LABELS: Record<CrmStageKind, string> = {
   won: 'Ganada',
   lost: 'Perdida',
 };
-
-/** The confirmation modal renders its message as HTML: escape user text. */
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 
 /** Empty input becomes null; anything else becomes a number (NaN when invalid). */
 function toNumberOrNull(value: unknown): number | null {
@@ -79,7 +72,9 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
     ConfirmationModalComponent,
     EmptyStateComponent,
     IconComponent,
+    InputComponent,
     ModalComponent,
+    SelectorComponent,
     SpinnerComponent,
     StickyHeaderComponent,
     ToggleComponent,
@@ -99,7 +94,7 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
       ></app-sticky-header>
 
       @if (!canConfigure()) {
-        <p class="mb-3 rounded-lg border border-[var(--color-border)] bg-surface p-3 text-sm text-[var(--color-text-secondary)]" role="status">
+        <p class="mb-3 rounded-xl border border-[var(--color-border)] bg-surface p-3 text-sm text-[var(--color-text-secondary)]" role="status">
           Solo el dueño o un administrador con permiso puede modificar los pipelines. Aquí los ves en modo lectura.
         </p>
       }
@@ -107,12 +102,15 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
       @if (loading() && !pipelines().length) {
         <div class="flex justify-center py-16"><app-spinner></app-spinner></div>
       } @else if (loadError(); as message) {
-        <app-empty-state mode="error" title="No pudimos cargar los pipelines" [description]="message"></app-empty-state>
+        <app-empty-state mode="error" title="No pudimos cargar los pipelines" [description]="message" (retry)="reload()"></app-empty-state>
       } @else if (!pipelines().length) {
         <app-empty-state
           icon="git-branch"
           title="Aún no hay pipelines"
           description="Crea uno desde una plantilla de etapas."
+          actionButtonText="Crear pipeline"
+          [showActionButton]="canConfigure()"
+          (actionClick)="onHeaderAction('new')"
         ></app-empty-state>
       } @else {
         <div class="grid grid-cols-1 gap-4 lg:grid-cols-[22rem_1fr] lg:items-start">
@@ -137,11 +135,11 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
                 >
                   <div class="flex items-center gap-2">
                     @if (canConfigure()) {
-                      <span cdkDragHandle class="inline-flex h-8 w-6 cursor-grab touch-none items-center justify-center text-[var(--color-text-muted)]" aria-label="Arrastrar para ordenar">
+                      <span cdkDragHandle class="inline-flex h-11 w-8 cursor-grab touch-none items-center justify-center text-[var(--color-text-muted)]" aria-label="Arrastrar para ordenar">
                         <app-icon name="grip-vertical" [size]="16"></app-icon>
                       </span>
                     }
-                    <button type="button" class="min-w-0 flex-1 text-left" (click)="select(pipeline.id)">
+                    <button type="button" class="min-h-[44px] min-w-0 flex-1 text-left" (click)="select(pipeline.id)">
                       <span class="block truncate text-sm font-semibold text-[var(--color-text-primary)]">{{ pipeline.name }}</span>
                       <span class="mt-0.5 flex flex-wrap items-center gap-1">
                         @if (pipeline.is_default) {
@@ -207,17 +205,12 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
                 }
               </div>
 
-              <label class="relative mb-3 block">
-                <span class="sr-only">Buscar etapa</span>
-                <app-icon name="search" [size]="15" class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)]"></app-icon>
-                <input
-                  type="search"
-                  class="h-10 w-full rounded-lg border border-[var(--color-border)] bg-surface pl-9 pr-3 text-sm"
-                  placeholder="Buscar etapa por nombre"
-                  [ngModel]="stageSearch()"
-                  (ngModelChange)="stageSearch.set($event)"
-                />
-              </label>
+              <app-input
+                customWrapperClass="mb-3"
+                placeholder="Buscar etapa por nombre"
+                [ngModel]="stageSearch()"
+                (ngModelChange)="stageSearch.set($event ?? '')"
+              ></app-input>
               @if (stageSearch().trim() && canConfigure()) {
                 <p class="mb-2 text-xs text-[var(--color-text-muted)]">Borra la búsqueda para reordenar las etapas arrastrando.</p>
               }
@@ -232,11 +225,11 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
                 @for (stage of visibleStages(); track stage.id) {
                   <li cdkDrag class="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--color-border)] bg-surface p-2" [class.opacity-60]="stage.is_active === false">
                     @if (canReorderStages()) {
-                      <span cdkDragHandle class="inline-flex h-8 w-6 cursor-grab touch-none items-center justify-center text-[var(--color-text-muted)]" aria-label="Arrastrar para ordenar">
+                      <span cdkDragHandle class="inline-flex h-11 w-8 cursor-grab touch-none items-center justify-center text-[var(--color-text-muted)]" aria-label="Arrastrar para ordenar">
                         <app-icon name="grip-vertical" [size]="16"></app-icon>
                       </span>
                     }
-                    <span class="h-3 w-3 shrink-0 rounded-full" [style.background]="stage.color || defaultColor"></span>
+                    <span class="h-3 w-3 shrink-0 rounded-full" [style.background]="displayColor(stage)"></span>
                     <div class="min-w-0 flex-1">
                       <p class="truncate text-sm font-medium text-[var(--color-text-primary)]">{{ stage.name }}</p>
                       <p class="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--color-text-muted)]">
@@ -298,14 +291,13 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
       size="md"
     >
       <label class="flex flex-col gap-1 text-sm font-medium">
-        Nombre del pipeline
-        <input
-          class="h-10 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm font-normal"
-          maxlength="80"
+        <span>Nombre del pipeline</span>
+        <app-input
+          [maxlength]="80"
           [ngModel]="nameDraft()"
-          (ngModelChange)="nameDraft.set($event)"
+          (ngModelChange)="nameDraft.set($event ?? '')"
           (keydown.enter)="saveName()"
-        />
+        ></app-input>
       </label>
       <div slot="footer" class="flex justify-end gap-3">
         <app-button variant="outline" size="md" (clicked)="closeDialog()">Cancelar</app-button>
@@ -322,18 +314,18 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
       title="Motivos de pérdida"
       subtitle="Se ofrecen al mover una oportunidad a «Perdido». Vacío = los de siempre."
       size="md"
+      [fullScreenOnMobile]="true"
     >
       <div class="flex flex-col gap-3">
         <div class="flex gap-2">
-          <input
-            class="h-10 min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm"
+          <app-input
+            class="min-w-0 flex-1"
             placeholder="Ej.: Precio"
-            [attr.maxlength]="maxReasonLength"
-            aria-label="Nuevo motivo"
+            [maxlength]="maxReasonLength"
             [ngModel]="reasonInput()"
-            (ngModelChange)="reasonInput.set($event)"
+            (ngModelChange)="reasonInput.set($event ?? '')"
             (keydown.enter)="addReason()"
-          />
+          ></app-input>
           <app-button variant="outline" size="md" [disabled]="!reasonInput().trim() || reasonsDraft().length >= maxReasons" (clicked)="addReason()">
             <app-icon slot="icon" name="plus" [size]="14"></app-icon> Agregar
           </app-button>
@@ -342,7 +334,7 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
           @for (reason of reasonsDraft(); track reason) {
             <li class="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] py-0.5 pl-2.5 pr-1 text-xs">
               {{ reason }}
-              <button type="button" class="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-[var(--color-background)]" aria-label="Quitar motivo" (click)="removeReason(reason)">
+              <button type="button" class="-my-3 inline-flex h-11 w-11 items-center justify-center rounded-full hover:bg-[var(--color-background)]" aria-label="Quitar motivo" (click)="removeReason(reason)">
                 <app-icon name="x" [size]="12"></app-icon>
               </button>
             </li>
@@ -367,60 +359,49 @@ type PipelineDialog = 'rename' | 'duplicate' | 'lost-reasons' | null;
       [fullScreenOnMobile]="true"
     >
       <div class="flex flex-col gap-4">
-        <label class="flex flex-col gap-1 text-sm font-medium">
-          Nombre
-          <input
-            class="h-10 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm font-normal"
-            maxlength="80"
-            [ngModel]="stageName()"
-            (ngModelChange)="stageName.set($event)"
-          />
-        </label>
+        <app-input
+          label="Nombre"
+          [maxlength]="80"
+          [ngModel]="stageName()"
+          (ngModelChange)="stageName.set($event ?? '')"
+        ></app-input>
         @if (!editingStage()) {
-          <label class="flex flex-col gap-1 text-sm font-medium">
-            Tipo
-            <select
-              class="h-10 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm font-normal"
-              [ngModel]="stageKind()"
-              (ngModelChange)="stageKind.set($event)"
-            >
-              @for (kind of kinds; track kind) {
-                <option [value]="kind">{{ kindLabel(kind) }}</option>
-              }
-            </select>
-          </label>
+          <app-selector
+            label="Tipo"
+            [options]="kindOptions"
+            [value]="stageKind()"
+            (valueChange)="onStageKind($event)"
+          ></app-selector>
         } @else {
           <p class="text-sm text-[var(--color-text-secondary)]">Tipo: {{ kindLabel(stageKind()) }} (no se puede cambiar)</p>
         }
         <div class="flex flex-col gap-1 text-sm font-medium">
           Color
-          <app-color-picker [value]="stageColor()" (valueChange)="stageColor.set($event)"></app-color-picker>
+          <div class="flex items-center gap-2 text-xs font-normal text-[var(--color-text-secondary)]">
+            <span class="h-4 w-4 shrink-0 rounded-full border border-[var(--color-border)]" data-testid="stage-color-preview" [style.background]="stagePreviewColor()"></span>
+            {{ stageColor() ? 'Color propio' : 'Color según el tipo de etapa' }}
+          </div>
+          <app-color-picker [value]="stageColor() ?? defaultColor" (valueChange)="onStageColor($event)"></app-color-picker>
         </div>
         <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <label class="flex flex-col gap-1 text-sm font-medium">
-            Probabilidad (0 a 100)
-            <input
-              type="number"
-              min="0"
-              max="100"
-              class="h-10 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm font-normal"
-              placeholder="Sin probabilidad"
-              [ngModel]="stageProbability()"
-              (ngModelChange)="stageProbability.set($event)"
-            />
-          </label>
-          <label class="flex flex-col gap-1 text-sm font-medium">
-            Días para marcar como estancada
-            <input
-              type="number"
-              min="1"
-              max="365"
-              class="h-10 rounded-lg border border-[var(--color-border)] bg-surface px-3 text-sm font-normal"
-              placeholder="Sin alerta"
-              [ngModel]="stageStaleDays()"
-              (ngModelChange)="stageStaleDays.set($event)"
-            />
-          </label>
+          <app-input
+            label="Probabilidad (0 a 100)"
+            type="number"
+            [min]="0"
+            [max]="100"
+            placeholder="Sin probabilidad"
+            [ngModel]="stageProbability()"
+            (ngModelChange)="stageProbability.set($event)"
+          ></app-input>
+          <app-input
+            label="Días para marcar como estancada"
+            type="number"
+            [min]="1"
+            [max]="365"
+            placeholder="Sin alerta"
+            [ngModel]="stageStaleDays()"
+            (ngModelChange)="stageStaleDays.set($event)"
+          ></app-input>
         </div>
         @if (editingStage()) {
           <app-toggle label="Etapa activa" [checked]="stageActive()" (toggled)="stageActive.set($event)"></app-toggle>
@@ -471,8 +452,10 @@ export class PipelineManagerComponent {
   private readonly toast = inject(ToastService);
 
   protected readonly iconBtn =
-    'inline-flex h-8 w-8 items-center justify-center rounded-md hover:bg-[var(--color-background)]';
-  protected readonly kinds: CrmStageKind[] = ['open', 'won', 'lost'];
+    'inline-flex h-11 w-11 items-center justify-center rounded-md hover:bg-[var(--color-background)]';
+  protected readonly kindOptions: SelectorOption[] = (['open', 'won', 'lost'] as CrmStageKind[]).map(
+    (kind) => ({ value: kind, label: KIND_LABELS[kind] }),
+  );
   protected readonly maxReasons = MAX_LOST_REASONS;
   protected readonly maxReasonLength = MAX_LOST_REASON_LENGTH;
   protected readonly defaultReasons = CRM_DEFAULT_LOST_REASONS;
@@ -530,10 +513,15 @@ export class PipelineManagerComponent {
   protected readonly editingStage = signal<CrmStage | null>(null);
   protected readonly stageName = signal('');
   protected readonly stageKind = signal<CrmStageKind>('open');
-  protected readonly stageColor = signal(DEFAULT_STAGE_COLOR);
+  /** null = the stage keeps (or gets) the color of its kind; only a user pick sets it. */
+  protected readonly stageColor = signal<string | null>(null);
   protected readonly stageProbability = signal<number | string | null>(null);
   protected readonly stageStaleDays = signal<number | string | null>(null);
   protected readonly stageActive = signal(true);
+
+  protected readonly stagePreviewColor = computed(() =>
+    stageDisplayColor({ color: this.stageColor(), kind: this.stageKind() }),
+  );
 
   protected readonly archiveMessage = computed(
     () =>
@@ -543,8 +531,8 @@ export class PipelineManagerComponent {
     if (!this.stageDialogOpen()) return null;
     if (!this.stageName().trim()) return 'Escribe el nombre de la etapa.';
     const probability = toNumberOrNull(this.stageProbability());
-    if (probability !== null && (!Number.isFinite(probability) || probability < 0 || probability > 100)) {
-      return 'La probabilidad debe estar entre 0 y 100.';
+    if (probability !== null && (!Number.isInteger(probability) || probability < 0 || probability > 100)) {
+      return 'La probabilidad debe ser un número entero entre 0 y 100.';
     }
     const days = toNumberOrNull(this.stageStaleDays());
     if (days !== null && (!Number.isInteger(days) || days < 1 || days > 365)) {
@@ -560,6 +548,20 @@ export class PipelineManagerComponent {
       untracked(() => this.stageSearch.set(''));
     });
     void this.load();
+  }
+
+  protected onStageKind(value: string | number | null): void {
+    if (value === 'open' || value === 'won' || value === 'lost') this.stageKind.set(value);
+  }
+
+  protected displayColor(stage: CrmStage): string {
+    return stageDisplayColor(stage);
+  }
+
+  /** The picker echoes the color it displays on init: only a different one is a user pick. */
+  protected onStageColor(color: string): void {
+    if (color === (this.stageColor() ?? DEFAULT_STAGE_COLOR)) return;
+    this.stageColor.set(color);
   }
 
   protected kindLabel(kind: CrmStageKind): string {
@@ -760,7 +762,7 @@ export class PipelineManagerComponent {
     this.editingStage.set(null);
     this.stageName.set('');
     this.stageKind.set('open');
-    this.stageColor.set(DEFAULT_STAGE_COLOR);
+    this.stageColor.set(null);
     this.stageProbability.set(null);
     this.stageStaleDays.set(null);
     this.stageActive.set(true);
@@ -771,7 +773,7 @@ export class PipelineManagerComponent {
     this.editingStage.set(stage);
     this.stageName.set(stage.name);
     this.stageKind.set(stage.kind);
-    this.stageColor.set(stage.color || DEFAULT_STAGE_COLOR);
+    this.stageColor.set(stage.color || null);
     this.stageProbability.set(stage.probability ?? null);
     this.stageStaleDays.set(stage.stale_after_days ?? null);
     this.stageActive.set(stage.is_active !== false);
@@ -789,7 +791,7 @@ export class PipelineManagerComponent {
         await firstValueFrom(
           this.crm.updateStage(stage.id, {
             name: this.stageName().trim(),
-            color: this.stageColor(),
+            ...(this.stageColor() !== null ? { color: this.stageColor() as string } : {}),
             probability,
             stale_after_days: staleDays,
             is_active: this.stageActive(),
@@ -800,7 +802,7 @@ export class PipelineManagerComponent {
           this.crm.createStage(pipeline.id, {
             name: this.stageName().trim(),
             kind: this.stageKind(),
-            color: this.stageColor(),
+            ...(this.stageColor() !== null ? { color: this.stageColor() as string } : {}),
             ...(probability !== null ? { probability } : {}),
             stale_after_days: staleDays,
           }),

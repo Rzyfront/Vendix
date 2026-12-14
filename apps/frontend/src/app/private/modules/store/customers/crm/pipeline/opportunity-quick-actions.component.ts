@@ -6,6 +6,7 @@ import {
   StoreUserSelectComponent,
 } from '../../../../../../shared/components';
 import { CrmBoardStage, CrmOpportunity, personName } from '../shared/crm.interface';
+import { stageDisplayColor } from '../shared/crm.utils';
 
 export type OpportunityQuickAction = 'task' | 'segment' | 'tags' | 'edit' | 'delete';
 
@@ -69,7 +70,7 @@ type QuickView = 'menu' | 'stage' | 'owner';
         <div class="flex flex-col gap-1">
           @for (stage of targetStages(); track stage.id) {
             <button type="button" class="quick-action" (click)="stageSelected.emit(stage.id)">
-              <span class="h-2.5 w-2.5 shrink-0 rounded-full" [style.background]="stage.color || 'var(--color-primary)'"></span>
+              <span class="h-2.5 w-2.5 shrink-0 rounded-full" [style.background]="stageColor(stage)"></span>
               {{ stage.name }}
             </button>
           } @empty {
@@ -120,6 +121,7 @@ type QuickView = 'menu' | 'stage' | 'owner';
   ],
 })
 export class OpportunityQuickActionsComponent {
+  protected readonly stageColor = stageDisplayColor;
   readonly isOpen = model(false);
   readonly opportunity = input<CrmOpportunity | null>(null);
   readonly stages = input<CrmBoardStage[]>([]);
