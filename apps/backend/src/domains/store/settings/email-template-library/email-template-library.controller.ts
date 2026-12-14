@@ -49,15 +49,20 @@ export class EmailTemplateLibraryController {
     return this.responseService.success(await this.library.preview(dto));
   }
 
-  /** The saved template rendered with sample data (card thumbnail and quick preview). */
+  /**
+   * The saved template rendered with sample data (card thumbnail and quick
+   * preview). Also «Correo» of the customer profile (QUI-1219), with the
+   * permission that sends it (`crm_inbox:manage`); read-only, no customer data.
+   */
   @Post(':id/preview')
-  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
+  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE, 'store:crm_inbox:manage')
   async previewSaved(@Param('id', ParseIntPipe) id: number) {
     return this.responseService.success(await this.library.previewSaved(id));
   }
 
+  /** Also the template picker of «Correo» in the customer profile (QUI-1219). */
   @Get()
-  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE)
+  @Permissions('store:email_templates:read', 'store:email_templates:write', TEMPLATES_PERMISSIONS.READ, TEMPLATES_PERMISSIONS.MANAGE, 'store:crm_inbox:manage')
   async findAll(@Query() query: QueryEmailTemplatesDto) {
     return this.responseService.success(await this.library.findAll(query));
   }

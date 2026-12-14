@@ -145,6 +145,9 @@ export interface CheckoutRequest {
     fulfillment_type?: 'pickup' | 'delivery';
   };
   guest_customer?: GuestCheckoutCustomer;
+  /** QUI-1217: permisos de marketing del comprador (invitado o con sesión). */
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
   /**
    * Optional coupon code typed by the customer. Backend validates against
    * {@link CouponsService.validate} and rejects the checkout if invalid.

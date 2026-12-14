@@ -11,6 +11,7 @@ import {
 } from '../../../../../../shared/components';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
+import { escapeHtml } from '../shared/crm.utils';
 import {
   CrmStageKind,
   CrmStageTemplate,
@@ -29,14 +30,6 @@ interface DraftStage {
 
 const MAX_STAGES = 20;
 
-/** The confirmation modal renders its message as HTML: escape user text. */
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;');
-}
 const KIND_LABELS: Record<CrmStageKind, string> = {
   open: 'Abierta',
   won: 'Ganada',

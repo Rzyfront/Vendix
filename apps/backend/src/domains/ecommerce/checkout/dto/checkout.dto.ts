@@ -178,6 +178,16 @@ export class CheckoutDto {
   @Type(() => GuestCheckoutCustomerDto)
   guest_customer?: GuestCheckoutCustomerDto;
 
+  /** QUI-1217 · «Permiso para comunicarnos contigo». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  contact_consent?: boolean;
+
+  /** QUI-1217 · «Publicidad inteligente a tu medida». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  smart_ads_consent?: boolean;
+
   /**
    * pago opcional solo cuando `pending_shipping_assignment` es true: la
    * orden se crea sin fila de `payments`, la tienda cobra por fuera del

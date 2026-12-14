@@ -368,6 +368,7 @@ describe('CheckoutService - promotions and coupons', () => {
           provide: CustomersService,
           useValue: {
             resolveGuestCustomerForCheckout: jest.fn().mockResolvedValue(null),
+            recordCustomerConsent: jest.fn().mockResolvedValue(undefined),
           },
         },
         { provide: PromotionEngineService, useValue: promotionEngine },
@@ -435,6 +436,11 @@ describe('CheckoutService - promotions and coupons', () => {
   afterEach(() => {
     jest.restoreAllMocks();
   });
+
+  /** The CustomersService double the checkout received. */
+  function customersDouble(): { recordCustomerConsent: jest.Mock } {
+    return (service as any).customersService;
+  }
 
   function mockOrderCreate(grandTotal: number) {
     prisma.orders.create.mockImplementation(({ data }: any) =>
@@ -908,6 +914,49 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.payments.create).not.toHaveBeenCalled();
       expect(promotionEngine.applyPromotion).not.toHaveBeenCalled();
       expect(couponsService.registerUse).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1217: a checkout refused by its coupon records no permission', async () => {
+      const customers = customersDouble();
+      couponsService.validate.mockRejectedValue(
+        new VendixHttpException({
+          code: 'CPN_FIND_001',
+          httpStatus: 404,
+          devMessage: 'Coupon not found',
+        }),
+      );
+
+      await expect(
+        service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          coupon_code: 'NOPE',
+          contact_consent: false,
+        } as any),
+      ).rejects.toBeInstanceOf(VendixHttpException);
+
+      expect(customers.recordCustomerConsent).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1217: a placed checkout records the permission the buyer changed, after the order', async () => {
+      const customers = customersDouble();
+      mockOrderCreate(10000);
+
+      await service.checkout({
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        contact_consent: false,
+      } as any);
+
+      expect(customers.recordCustomerConsent).toHaveBeenCalledWith(
+        STORE_ID,
+        USER_ID,
+        { contact_consent: false, smart_ads_consent: undefined },
+        'checkout',
+      );
+      expect(prisma.orders.create.mock.invocationCallOrder[0]).toBeLessThan(
+        customers.recordCustomerConsent.mock.invocationCallOrder[0],
+      );
     });
 
     // Paso 4 — compuerta invoicing.ecommerce.auto_emit en

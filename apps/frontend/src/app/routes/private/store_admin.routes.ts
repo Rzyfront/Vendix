@@ -704,6 +704,14 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.PipelineComponent,
               ),
           },
+          // QUI-1220: pipeline manager (create, order, archive, stages).
+          {
+            path: 'pipeline/manage',
+            loadComponent: () =>
+              import(
+                '../../private/modules/store/customers/crm/pipeline/pipeline-manager.component'
+              ).then((c) => c.PipelineManagerComponent),
+          },
           {
             path: 'tasks',
             loadComponent: () =>

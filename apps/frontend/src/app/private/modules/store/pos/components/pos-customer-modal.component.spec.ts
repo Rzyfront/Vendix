@@ -174,6 +174,31 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     return { created, closed: () => closed };
   };
 
+  it('alta sin tocar los permisos: no los envía (queda «sin dato», decisión 7C)', () => {
+    service.createCustomer.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+
+    save();
+
+    const payload = service.createCustomer.calls.mostRecent().args[0];
+    expect('contact_consent' in payload).toBeFalse();
+    expect('smart_ads_consent' in payload).toBeFalse();
+    expect('consent_source' in payload).toBeFalse();
+  });
+
+  it('alta con el permiso de comunicación apagado: envía solo ese y consent_source pos', () => {
+    service.createCustomer.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    const contact = component.customerForm.controls['contact_consent'];
+    contact.setValue(false);
+    contact.markAsDirty();
+
+    save();
+
+    const payload = service.createCustomer.calls.mostRecent().args[0];
+    expect(payload.contact_consent).toBeFalse();
+    expect('smart_ads_consent' in payload).toBeFalse();
+    expect(payload.consent_source).toBe('pos');
+  });
+
   it('409 por correo: toast con el mensaje del backend y error duplicate en el correo', () => {
     service.createCustomer.and.returnValue(
       throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),

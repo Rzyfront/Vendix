@@ -10321,6 +10321,33 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'No tienes permiso para cambiar el responsable del cliente.',
   },
+  // QUI-1219 · acciones rápidas del perfil del cliente.
+  CRM_PROFILE_002: {
+    code: 'CRM_PROFILE_002',
+    httpStatus: 422,
+    devMessage: 'El cliente no tiene un teléfono válido para escribirle por WhatsApp.',
+  },
+  CRM_PROFILE_003: {
+    code: 'CRM_PROFILE_003',
+    httpStatus: 422,
+    devMessage: 'El cliente no tiene un correo válido.',
+  },
+  CRM_PROFILE_004: {
+    code: 'CRM_PROFILE_004',
+    httpStatus: 403,
+    devMessage: 'La conversación de WhatsApp de este cliente no está asignada a ti. Pide en la Bandeja que te la asignen.',
+  },
+  CRM_PROFILE_005: {
+    code: 'CRM_PROFILE_005',
+    httpStatus: 422,
+    devMessage: 'No se pudo enviar el correo: la plantilla no existe, está inactiva o el proveedor lo rechazó.',
+  },
+  // r2 H6: dos clientes con el mismo teléfono; el chat ya es del otro.
+  CRM_PROFILE_006: {
+    code: 'CRM_PROFILE_006',
+    httpStatus: 409,
+    devMessage: 'Este teléfono ya tiene una conversación de WhatsApp ligada a otro cliente. Ábrela desde la Bandeja o corrige el teléfono.',
+  },
   CRM_TAG_001: {
     code: 'CRM_TAG_001',
     httpStatus: 404,
@@ -10500,6 +10527,30 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe un pipeline con ese nombre.',
   },
+  // QUI-1220: el pipeline predeterminado no se archiva; se elige otro antes.
+  CRM_PIPELINE_010: {
+    code: 'CRM_PIPELINE_010',
+    httpStatus: 409,
+    devMessage: 'El pipeline predeterminado no se puede archivar. Marca otro como predeterminado primero.',
+  },
+  // QUI-1220: archivar no esconde negocios en curso.
+  CRM_PIPELINE_011: {
+    code: 'CRM_PIPELINE_011',
+    httpStatus: 409,
+    devMessage: 'El pipeline tiene oportunidades abiertas. Ciérralas o muévelas antes de archivarlo.',
+  },
+  // QUI-1220: un pipeline archivado no puede ser el predeterminado.
+  CRM_PIPELINE_012: {
+    code: 'CRM_PIPELINE_012',
+    httpStatus: 409,
+    devMessage: 'Un pipeline archivado no puede ser el predeterminado. Desarchívalo primero.',
+  },
+  // QUI-1220: el nuevo orden debe nombrar exactamente los elementos actuales.
+  CRM_PIPELINE_013: {
+    code: 'CRM_PIPELINE_013',
+    httpStatus: 422,
+    devMessage: 'El orden enviado no coincide con los pipelines o etapas actuales.',
+  },
   // Plantillas de etapas (QUI-1043).
   CRM_STAGE_TEMPLATE_001: {
     code: 'CRM_STAGE_TEMPLATE_001',
@@ -10550,6 +10601,23 @@ export const ErrorCodes = {
     code: 'CRM_OPPORTUNITY_002',
     httpStatus: 422,
     devMessage: 'La cotización no existe o es de otro cliente.',
+  },
+  // QUI-1220: productos de interés de otra tienda o inexistentes.
+  CRM_OPPORTUNITY_003: {
+    code: 'CRM_OPPORTUNITY_003',
+    httpStatus: 422,
+    devMessage: 'Uno de los productos de interés no existe en la tienda.',
+  },
+  // QUI-1220: tipo de archivo no permitido en los adjuntos de la oportunidad.
+  CRM_OPPORTUNITY_004: {
+    code: 'CRM_OPPORTUNITY_004',
+    httpStatus: 422,
+    devMessage: 'Tipo de archivo no permitido. Sube imágenes, PDF, Word, Excel, PowerPoint o texto.',
+  },
+  CRM_OPPORTUNITY_005: {
+    code: 'CRM_OPPORTUNITY_005',
+    httpStatus: 404,
+    devMessage: 'El adjunto no existe.',
   },
 
   // Segmentos y campañas (PLAN-CRM §4.5, §4.7). El filtro es un catálogo

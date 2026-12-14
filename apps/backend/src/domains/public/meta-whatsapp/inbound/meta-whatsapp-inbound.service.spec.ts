@@ -75,7 +75,20 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
       create: jest.fn().mockResolvedValue({ id: 500 }),
       updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
-    store_users: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    store_users: {
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      findFirst: jest.fn().mockImplementation(({ where }) =>
+        Promise.resolve({
+          id: where.user_id + 1000,
+          whatsapp_consent: 'unknown',
+          sms_consent: 'unknown',
+          email_consent: 'unknown',
+          ai_ads_consent: 'unknown',
+        }),
+      ),
+      update: jest.fn().mockResolvedValue({}),
+    },
+    crm_consent_events: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
     $queryRaw: jest.fn().mockResolvedValue([{ user_id: 42 }]),
     // QUI-1225: the flows trigger (no active flow unless a test says so).
     workflow_definitions: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -836,22 +849,38 @@ describe('MetaWhatsappInboundService', () => {
       expect(row?.payload?.context?.is_opt_out).toBe(true);
     });
 
-    it('"BAJA" opts the linked customer out of WhatsApp marketing in that store', async () => {
+    it('"BAJA" opts the linked customer out of WhatsApp marketing in that store, with history', async () => {
       const { service, prisma } = setup('message-text');
       withBody(prisma, 'Baja');
 
       await service.processEvent(99, defaults);
 
-      expect(prisma.store_users.updateMany).toHaveBeenCalledWith({
-        where: {
-          store_id: 10,
-          user_id: { in: [42] },
-          whatsapp_consent: { not: 'opted_out' },
-        },
+      const at = new Date(1761900000 * 1000);
+      expect(prisma.store_users.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { store_id: 10, user_id: 42 } }),
+      );
+      expect(prisma.store_users.update).toHaveBeenCalledWith({
+        where: { id: 1042 },
         data: {
           whatsapp_consent: 'opted_out',
-          consent_updated_at: new Date(1761900000 * 1000),
+          consent_updated_at: at,
+          consent_source: 'whatsapp_keyword',
         },
+      });
+      // QUI-1217 (8B): the opt-out is in the consent history, made by the customer.
+      expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
+        data: [
+          expect.objectContaining({
+            store_id: 10,
+            customer_id: 42,
+            consent: 'whatsapp',
+            previous_value: 'unknown',
+            new_value: 'opted_out',
+            source: 'whatsapp_keyword',
+            actor_user_id: null,
+            created_at: at,
+          }),
+        ],
       });
     });
 
@@ -866,13 +895,42 @@ describe('MetaWhatsappInboundService', () => {
       expect(prisma.crm_conversations.create).toHaveBeenCalledWith({
         data: expect.objectContaining({ customer_id: null }),
       });
-      expect(prisma.store_users.updateMany).toHaveBeenCalledWith(
+      expect(prisma.store_users.update).toHaveBeenCalledTimes(2);
+      expect(prisma.store_users.update).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 1043 }, data: expect.objectContaining({ whatsapp_consent: 'opted_out' }) }),
+      );
+      expect(prisma.crm_consent_events.createMany).toHaveBeenCalledTimes(2);
+    });
+
+    it("the template's opt-out button unsubscribes with the button as origin (QUI-1217)", async () => {
+      const { service, prisma } = setup('message-text');
+      const payload = fixture('message-text');
+      const message = payload.entry[0].changes[0].value.messages[0];
+      payload.entry[0].changes[0].value.messages[0] = {
+        ...message,
+        type: 'button',
+        text: undefined,
+        button: { text: 'Detener promociones', payload: 'Detener promociones' },
+        context: { from: '573000000000', id: 'wamid.CAMPAIGN1' },
+      };
+      prisma.social_webhook_events.findUnique.mockResolvedValue({
+        id: 99,
+        provider: 'meta_cloud',
+        processing_status: 'received',
+        payload,
+      });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_consent_events.createMany).toHaveBeenCalledWith({
+        data: [expect.objectContaining({ consent: 'whatsapp', new_value: 'opted_out', source: 'whatsapp_button' })],
+      });
+      // The button reply also counts as «respondió» for the quoted template.
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: expect.objectContaining({
-            store_id: 10,
-            user_id: { in: [42, 43] },
+            OR: expect.arrayContaining([{ provider: 'meta_cloud', provider_message_id: 'wamid.CAMPAIGN1' }]),
           }),
-          data: expect.objectContaining({ whatsapp_consent: 'opted_out' }),
         }),
       );
     });
@@ -880,9 +938,28 @@ describe('MetaWhatsappInboundService', () => {
     it('a normal message never changes consent', async () => {
       const { service, prisma } = setup('message-text');
       await service.processEvent(99, defaults);
+      expect(prisma.store_users.update).not.toHaveBeenCalled();
+      expect(prisma.crm_consent_events.createMany).not.toHaveBeenCalled();
       for (const call of prisma.store_users.updateMany.mock.calls) {
         expect(call[0].data).not.toHaveProperty('whatsapp_consent');
       }
+    });
+
+    it('any customer message marks the campaign messages of the last 72 h as replied (decision 9C)', async () => {
+      const { service, prisma } = setup('message-text');
+      await service.processEvent(99, defaults);
+
+      const at = new Date(1761900000 * 1000);
+      expect(prisma.crm_messages.updateMany).toHaveBeenCalledWith({
+        where: {
+          conversation_id: 3,
+          direction: 'outbound',
+          campaign_id: { not: null },
+          replied_at: null,
+          OR: [{ sent_at: { gte: new Date(at.getTime() - 72 * 60 * 60 * 1000), lte: at } }],
+        },
+        data: { replied_at: at },
+      });
     });
   });
 

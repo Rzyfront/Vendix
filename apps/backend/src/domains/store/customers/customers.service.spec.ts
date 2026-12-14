@@ -162,6 +162,30 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
     });
   });
 
+  describe('create() — QUI-1217 permisos en la misma transacción', () => {
+    const dto = {
+      first_name: 'Ana',
+      last_name: 'Pérez',
+      document_type: 'CC',
+      document_number: '12345678',
+      contact_consent: false,
+      consent_source: 'pos',
+    } as any;
+
+    it('records the permissions with the transaction that creates the customer', async () => {
+      const record = jest.spyOn(service, 'recordCustomerConsent').mockResolvedValue(undefined);
+      await service.create(1, dto);
+      expect(record).toHaveBeenCalledWith(1, 42, dto, 'pos', mockPrismaService);
+      expect(mockEventEmitter.emit).toHaveBeenCalledWith('customer.created', expect.anything());
+    });
+
+    it('a failure recording the permissions fails the creation (rolled back) and announces nothing', async () => {
+      jest.spyOn(service, 'recordCustomerConsent').mockRejectedValue(new Error('db down'));
+      await expect(service.create(1, dto)).rejects.toThrow('db down');
+      expect(mockEventEmitter.emit).not.toHaveBeenCalledWith('customer.created', expect.anything());
+    });
+  });
+
   describe('create() — persona jurídica', () => {
     it('persists legal_name and clears first/last names', async () => {
       const result = await service.create(1, {

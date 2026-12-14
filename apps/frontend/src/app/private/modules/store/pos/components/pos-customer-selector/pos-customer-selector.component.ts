@@ -28,8 +28,13 @@ import {
   IconComponent,
   InputComponent,
   InputsearchComponent,
+  SettingToggleComponent,
   ToastService,
 } from '../../../../../../shared/components';
+import {
+  MARKETING_CONSENT_COPY,
+  MARKETING_CONSENT_DEFAULT,
+} from '../../../../../../shared/constants/marketing-consent.constants';
 import { computeDocumentFormatHint } from '../../utils/document-format-hint.util';
 import { computePhoneFormatHint } from '../../utils/phone-format-hint.util';
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
@@ -82,6 +87,7 @@ export type CustomerSelectorView = 'overview' | 'search';
     IconComponent,
     InputComponent,
     InputsearchComponent,
+    SettingToggleComponent,
   ],
   templateUrl: './pos-customer-selector.component.html',
   styleUrl: './pos-customer-selector.component.scss',
@@ -311,7 +317,13 @@ export class PosCustomerSelectorComponent {
     // los dos controles sueltos `documentType`/`documentNumber` que tenía
     // esta pantalla antes de extraer el par compartido.
     documentIdentity: [{ ...EMPTY_DOCUMENT_IDENTITY }],
+    // QUI-1217 — permisos del cliente (decisión 6). Solo viajan si el cajero
+    // los cambia; `reset()` los devuelve al valor por defecto (nonNullable).
+    contact_consent: this.fb.nonNullable.control(MARKETING_CONSENT_DEFAULT),
+    smart_ads_consent: this.fb.nonNullable.control(MARKETING_CONSENT_DEFAULT),
   });
+
+  readonly consentCopy = MARKETING_CONSENT_COPY;
 
   /** Estado de validez del form como signal (Zoneless-safe). */
   private readonly formStatus = toSignal(
@@ -656,6 +668,12 @@ export class PosCustomerSelectorComponent {
       // documento (la prioridad de match es email → documento → nombre).
       name_only: !hasEmail && !hasDocument ? true : undefined,
     };
+    // QUI-1217 — solo los permisos que el cajero tocó (ausente = sin cambio).
+    const contactCtrl = this.form.controls['contact_consent'];
+    const smartAdsCtrl = this.form.controls['smart_ads_consent'];
+    if (contactCtrl.dirty) request.contact_consent = !!contactCtrl.value;
+    if (smartAdsCtrl.dirty) request.smart_ads_consent = !!smartAdsCtrl.value;
+    if (contactCtrl.dirty || smartAdsCtrl.dirty) request.consent_source = 'pos';
 
     this.resolving.set(true);
 
