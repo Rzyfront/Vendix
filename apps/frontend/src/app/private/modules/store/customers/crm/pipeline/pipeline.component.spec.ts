@@ -6,17 +6,30 @@ import { CdkScrollable, ScrollDispatcher } from '@angular/cdk/scrolling';
 import { provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
-import { OptionsDropdownComponent, ToastService } from '../../../../../../shared/components';
+import { OptionsDropdownComponent, SelectorComponent, ToastService } from '../../../../../../shared/components';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency/currency.pipe';
 import { CrmService } from '../shared/crm.service';
-import { CrmBoard, CrmOpportunity } from '../shared/crm.interface';
+import { CRM_DEFAULT_LOST_REASONS, CrmBoard, CrmOpportunity, CrmTag } from '../shared/crm.interface';
 import { TaskFormModalComponent } from '../shared/task-form-modal.component';
 import { OpportunityDetailModalComponent } from './opportunity-detail-modal.component';
 import { OpportunityFormModalComponent } from './opportunity-form-modal.component';
+import { OpportunityQuickActionsComponent } from './opportunity-quick-actions.component';
+import { OpportunityTagsModalComponent } from './opportunity-tags-modal.component';
 import { PipelineComponent } from './pipeline.component';
-import { StageTemplatesModalComponent } from './stage-templates-modal.component';
 import { StageSegmentRuleModalComponent } from './stage-segment-rule-modal.component';
 import { CrmCustomerSegmentsComponent } from '../shared/crm-customer-segments.component';
+
+const STUBBED_MODALS = [
+  OpportunityFormModalComponent,
+  OpportunityDetailModalComponent,
+  OpportunityQuickActionsComponent,
+  OpportunityTagsModalComponent,
+  TaskFormModalComponent,
+  CrmCustomerSegmentsComponent,
+  StageSegmentRuleModalComponent,
+];
+
+const CRM_METHODS = ['board', 'tags', 'pinPipeline', 'moveOpportunity', 'updateOpportunity', 'loseOpportunity'] as const;
 
 const board = (pipelines = 2): CrmBoard => ({
   pipeline: { id: 1, name: 'Ventas', is_default: true },
@@ -25,40 +38,44 @@ const board = (pipelines = 2): CrmBoard => ({
     name: index === 0 ? 'Ventas' : `Pipeline ${index + 1}`,
     is_default: index === 0,
   })),
+  pinned_pipeline_id: null,
   stages: [],
   truncated: false,
 });
 
-describe('PipelineComponent — header filters and actions', () => {
+describe('PipelineComponent — header selector, filters and pin', () => {
   let crm: jasmine.SpyObj<CrmService>;
+  let toast: jasmine.SpyObj<ToastService>;
   let fixture: ComponentFixture<PipelineComponent>;
   let owner = true;
 
-  async function setup(pipelines = 2): Promise<OptionsDropdownComponent> {
-    crm = jasmine.createSpyObj<CrmService>('CrmService', ['board']);
+  async function setup(pipelines = 2, tags: CrmTag[] = []): Promise<OptionsDropdownComponent> {
+    // Desktop viewport whatever the headless window size: the dropdown holds the filters.
+    if (!jasmine.isSpy(window.matchMedia)) {
+      spyOn(window, 'matchMedia').and.returnValue({
+        matches: false,
+        addEventListener: () => undefined,
+        removeEventListener: () => undefined,
+      } as unknown as MediaQueryList);
+    }
+    crm = jasmine.createSpyObj<CrmService>('CrmService', [...CRM_METHODS]);
     crm.board.and.returnValue(of(board(pipelines)));
+    crm.tags.and.returnValue(of(tags));
+    crm.pinPipeline.and.returnValue(of({ pipeline_id: 1 }));
+    toast = jasmine.createSpyObj('ToastService', ['success', 'error']);
     await TestBed.configureTestingModule({
       imports: [PipelineComponent],
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: CrmService, useValue: crm },
-        { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['success', 'error']) },
+        { provide: ToastService, useValue: toast },
         { provide: CurrencyFormatService, useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) } },
         { provide: AuthFacade, useValue: { isOwner: () => owner, hasPermission: () => owner } },
       ],
     })
       .overrideComponent(PipelineComponent, {
-        remove: {
-          imports: [
-            OpportunityFormModalComponent,
-            OpportunityDetailModalComponent,
-            StageTemplatesModalComponent,
-            TaskFormModalComponent,
-            CrmCustomerSegmentsComponent,
-            StageSegmentRuleModalComponent,
-          ],
-        },
+        remove: { imports: STUBBED_MODALS },
         add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
       })
       .compileComponents();
@@ -73,58 +90,100 @@ describe('PipelineComponent — header filters and actions', () => {
 
   beforeEach(() => (owner = true));
 
-  it('moves pipeline and owner filters into the dropdown and keeps only the view switch visible', async () => {
-    const dropdown = await setup(2);
-    expect(dropdown.filters().map((filter) => filter.key)).toEqual(['pipeline_id', 'owner']);
-    expect(dropdown.filters()[0].options?.map((option) => option.label)).toEqual(['Ventas', 'Pipeline 2']);
-    expect(dropdown.filters()[1].options?.map((option) => option.value)).toEqual(['', 'me']);
+  it('puts the pipeline selector in the header (marking the default) and the filters in the dropdown', async () => {
+    const dropdown = await setup(2, [{ id: 3, name: 'VIP', color: null, group_name: null, description: null }]);
+    expect(dropdown.filters().map((filter) => filter.key)).toEqual([
+      'owner',
+      'tag_id',
+      'source',
+      'close_from',
+      'close_to',
+      'stale',
+    ]);
+    expect(dropdown.filters()[0].options?.map((option) => option.value)).toEqual(['', 'me']);
+    const selector = fixture.debugElement.query(By.directive(SelectorComponent)).componentInstance as SelectorComponent;
+    expect(selector.options().map((option) => option.label)).toEqual(['Ventas · Predeterminado', 'Pipeline 2']);
+    expect(selector.value()).toBe(1);
     const header: HTMLElement = fixture.nativeElement.querySelector('[slot="header"]');
-    expect(header.querySelectorAll('select').length).toBe(0);
-    expect(header.querySelector('[role="group"][aria-label="Vista"]')).toBeTruthy();
-    // The templates action is owned by the options dropdown, not a standalone header button.
-    const standaloneButtons = Array.from(header.querySelectorAll('app-button')).filter(
-      (button) => !button.closest('app-options-dropdown'),
-    );
-    expect(standaloneButtons.length).toBe(0);
-    // With a single action, the dropdown still shows the Acciones menu trigger, not a labelled button.
-    expect(dropdown.singleActionAsMenu()).toBeTrue();
-    expect(header.querySelector('.single-action-trigger')).toBeNull();
+    expect(header.textContent).toContain('Predeterminado');
     expect(header.textContent).not.toContain('Plantillas de etapas');
-    expect(header.querySelector('.actions-trigger')!.textContent).toContain('Acciones');
-  });
-
-  it('omits the pipeline filter with a single pipeline and the owner filter without see-all', async () => {
-    owner = false;
-    const dropdown = await setup(1);
-    expect(dropdown.filters()).toEqual([]);
     expect(dropdown.actions()).toEqual([]);
   });
 
-  it('reloads the board when a filter changes, and the defaults do not count as active', async () => {
-    const dropdown = await setup(2);
-    expect(dropdown.filterValues()).toEqual({ pipeline_id: null, owner: null });
-    dropdown.filterChange.emit({ pipeline_id: '2', owner: 'me' });
-    await fixture.whenStable();
-    expect(crm.board).toHaveBeenCalledWith({ pipeline_id: 2, owner: 'me', q: undefined });
-    fixture.detectChanges();
-    expect(dropdown.filterValues()).toEqual({ pipeline_id: '2', owner: 'me' });
-    dropdown.clearAllFilters.emit();
-    expect(component().pipelineId()).toBeNull();
-    expect(component().owner()).toBe('');
+  it('omits the owner filter without see-all and the tag filter without store tags', async () => {
+    owner = false;
+    const dropdown = await setup(1);
+    expect(dropdown.filters().map((filter) => filter.key)).toEqual(['source', 'close_from', 'close_to', 'stale']);
   });
 
-  it('opens the stage templates modal from the "templates" item of the Acciones menu', async () => {
+  it('reloads the board with tag_id, source, close_from, close_to and stale when filters change', async () => {
     const dropdown = await setup(2);
-    expect(dropdown.actions()).toEqual([{ label: 'Plantillas de etapas', icon: 'layers', action: 'templates' }]);
-    const host: HTMLElement = fixture.nativeElement;
-    (host.querySelector('app-options-dropdown .actions-trigger') as HTMLButtonElement).click();
+    expect(dropdown.filterValues()).toEqual({
+      owner: null,
+      tag_id: null,
+      source: null,
+      close_from: null,
+      close_to: null,
+      stale: null,
+    });
+    dropdown.filterChange.emit({
+      owner: 'me',
+      tag_id: '3',
+      source: 'whatsapp',
+      close_from: '2026-12-01',
+      close_to: '2026-12-31',
+      stale: 'true',
+    });
+    await fixture.whenStable();
+    expect(crm.board).toHaveBeenCalledWith({
+      pipeline_id: undefined,
+      owner: 'me',
+      q: undefined,
+      tag_id: 3,
+      source: 'whatsapp',
+      close_from: '2026-12-01',
+      close_to: '2026-12-31',
+      stale: 'true',
+    });
+    dropdown.clearAllFilters.emit();
+    expect(component().owner()).toBe('');
+    expect(component().tagId()).toBeNull();
+    expect(component().staleOnly()).toBeFalse();
+  });
+
+  it('switches pipeline from the header selector', async () => {
+    await setup(2);
+    fixture.debugElement.query(By.directive(SelectorComponent)).triggerEventHandler('valueChange', 2);
+    await fixture.whenStable();
+    expect(component().pipelineId()).toBe(2);
+    expect(crm.board).toHaveBeenCalledWith(jasmine.objectContaining({ pipeline_id: 2 }));
+  });
+
+  it('pins the shown pipeline with pinPipeline and unpins it on a second click', async () => {
+    await setup(2);
+    const pin = () => fixture.nativeElement.querySelector('[aria-label="Fijar este pipeline"], [aria-label="Quitar pipeline fijado"]') as HTMLButtonElement;
+    expect(pin().getAttribute('aria-pressed')).toBe('false');
+    pin().click();
     await fixture.whenStable();
     fixture.detectChanges();
-    const item = host.querySelector('app-options-dropdown .actions-dropdown .action-item') as HTMLButtonElement;
-    expect(item.textContent).toContain('Plantillas de etapas');
-    item.click();
+    expect(crm.pinPipeline).toHaveBeenCalledWith(1);
+    expect(toast.success).toHaveBeenCalled();
+    expect(pin().getAttribute('aria-pressed')).toBe('true');
+    pin().click();
     await fixture.whenStable();
-    expect(component().templatesOpen()).toBeTrue();
+    expect(crm.pinPipeline).toHaveBeenCalledWith(null);
+  });
+
+  it('links «Gestionar pipelines» to the manager only for who can configure', async () => {
+    await setup(2);
+    const link = fixture.nativeElement.querySelector('[slot="header"] a') as HTMLAnchorElement;
+    expect(link.textContent).toContain('Gestionar');
+    expect(link.getAttribute('href')).toBe('/admin/customers/pipeline/manage');
+    fixture.destroy();
+    TestBed.resetTestingModule();
+    owner = false;
+    await setup(2);
+    expect(fixture.nativeElement.querySelector('[slot="header"] a')).toBeNull();
   });
 
   it('gives the board air under the card header', async () => {
@@ -158,7 +217,7 @@ const card = (overrides: Partial<CrmOpportunity> = {}): CrmOpportunity => ({
   ...overrides,
 });
 
-const boardWithCard = (): CrmBoard => ({
+const boardWithCard = (cardOverrides: Partial<CrmOpportunity> = {}, extra: Partial<CrmBoard> = {}): CrmBoard => ({
   ...board(1),
   stages: [
     {
@@ -170,9 +229,23 @@ const boardWithCard = (): CrmBoard => ({
       color: null,
       count: 1,
       total_amount: '1000',
-      opportunities: [card()],
+      weighted_amount: '200',
+      stale_count: 1,
+      opportunities: [card(cardOverrides)],
+    },
+    {
+      id: 11,
+      pipeline_id: 1,
+      name: 'Perdido',
+      kind: 'lost',
+      probability: 0,
+      color: null,
+      count: 0,
+      total_amount: '0',
+      opportunities: [],
     },
   ],
+  ...extra,
 });
 
 describe('PipelineComponent — board cards', () => {
@@ -184,9 +257,14 @@ describe('PipelineComponent — board cards', () => {
   const component = () => fixture.componentInstance as any;
   const host = () => fixture.nativeElement as HTMLElement;
 
-  async function setup(): Promise<void> {
-    crm = jasmine.createSpyObj<CrmService>('CrmService', ['board']);
-    crm.board.and.returnValue(of(boardWithCard()));
+  async function setup(
+    options: { mobile?: boolean; board?: CrmBoard } = {},
+  ): Promise<void> {
+    crm = jasmine.createSpyObj<CrmService>('CrmService', [...CRM_METHODS]);
+    crm.board.and.returnValue(of(options.board ?? boardWithCard()));
+    crm.tags.and.returnValue(of([]));
+    crm.moveOpportunity.and.returnValue(of(card()));
+    crm.updateOpportunity.and.returnValue(of(card()));
     await TestBed.configureTestingModule({
       imports: [PipelineComponent],
       providers: [
@@ -205,16 +283,7 @@ describe('PipelineComponent — board cards', () => {
       ],
     })
       .overrideComponent(PipelineComponent, {
-        remove: {
-          imports: [
-            OpportunityFormModalComponent,
-            OpportunityDetailModalComponent,
-            StageTemplatesModalComponent,
-            TaskFormModalComponent,
-            CrmCustomerSegmentsComponent,
-            StageSegmentRuleModalComponent,
-          ],
-        },
+        remove: { imports: STUBBED_MODALS },
         add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
       })
       .compileComponents();
@@ -226,6 +295,7 @@ describe('PipelineComponent — board cards', () => {
     pageScroller.appendChild(fixture.nativeElement);
     fixture.detectChanges();
     await fixture.whenStable();
+    component().isMobile.set(!!options.mobile);
     fixture.detectChanges();
   }
 
@@ -238,29 +308,52 @@ describe('PipelineComponent — board cards', () => {
     pageScroller?.remove();
   });
 
-  it('drags a card only from its grip handle, a full-height strip of at least 44 px', async () => {
+  it('desktop: drags from the whole card with no handle, and shows the «…» button', async () => {
     await setup();
+    expect(fixture.debugElement.queryAll(By.directive(CdkDragHandle)).length).toBe(0);
+    expect(fixture.debugElement.queryAll(By.directive(CdkDrag)).length).toBe(1);
+    expect(host().querySelector('[aria-label="Más acciones"]')).toBeTruthy();
+  });
+
+  it('desktop: «…» opens the quick actions without opening the detail', async () => {
+    await setup();
+    (host().querySelector('[aria-label="Más acciones"]') as HTMLButtonElement).click();
+    fixture.detectChanges();
+    expect(component().quickOpen()).toBeTrue();
+    expect(component().quickCard().id).toBe(50);
+    expect(component().detailOpen()).toBeFalse();
+    const sheet = host().querySelector('app-crm-opportunity-quick-actions') as any;
+    expect(sheet.canTask).toBeTrue();
+    expect(sheet.canManage).toBeTrue();
+    expect(sheet.canAssign).toBeFalse(); // not see-all
+    expect(sheet.canTags).toBeFalse(); // no store:customers:update
+  });
+
+  it('mobile: only a slim tab on top of the card is the drag handle, a full-height strip is gone', async () => {
+    await setup({ mobile: true });
     const handles = fixture.debugElement.queryAll(By.directive(CdkDragHandle));
     expect(handles.length).toBe(1);
     const handle = handles[0].nativeElement as HTMLElement;
-    expect(handle.getAttribute('aria-label')).toBe('Arrastrar Cotización X');
-    expect(handle.classList).toContain('w-11');
-    expect(handle.classList).toContain('self-stretch');
+    expect(handle.getAttribute('aria-label')).toBe('Acciones de Cotización X');
     expect(handle.classList).toContain('touch-none');
-    // The handle belongs to the card's drag, so the rest of the card scrolls natively.
+    expect(handle.classList).toContain('w-full');
+    expect(handle.classList).not.toContain('w-11');
     expect(handles[0].injector.get(CdkDrag)).toBe(
       fixture.debugElement.query(By.directive(CdkDrag)).injector.get(CdkDrag),
     );
+    expect(host().querySelector('[aria-label="Más acciones"]')).toBeNull();
+    expect(host().querySelector('select[aria-label="Mover a"]')).toBeNull();
   });
 
-  it('opens nothing when the handle is tapped without dragging', async () => {
-    await setup();
+  it('mobile: tapping the tab (no drag) opens the quick actions, not the detail', async () => {
+    await setup({ mobile: true });
     (host().querySelector('[cdkDragHandle]') as HTMLElement).click();
+    expect(component().quickOpen()).toBeTrue();
     expect(component().detailOpen()).toBeFalse();
   });
 
-  it('keeps a touch on the handle from the page pull-to-refresh, but not a touch elsewhere', async () => {
-    await setup();
+  it('keeps a touch on the tab from the page pull-to-refresh, but not a touch elsewhere', async () => {
+    await setup({ mobile: true });
     const reached: EventTarget[] = [];
     pageScroller.addEventListener('touchstart', (event) => reached.push(event.target!));
     const touch = (target: Element) => {
@@ -280,10 +373,13 @@ describe('PipelineComponent — board cards', () => {
     expect(reached.length).toBe(1);
   });
 
-  it('shows no handle without the pipeline manage permission', async () => {
-    permissions = ['store:crm_tasks:manage'];
-    await setup();
+  it('shows neither tab nor «…» without any permission to act on a card', async () => {
+    permissions = [];
+    await setup({ mobile: true });
     expect(fixture.debugElement.queryAll(By.directive(CdkDragHandle)).length).toBe(0);
+    component().isMobile.set(false);
+    fixture.detectChanges();
+    expect(host().querySelector('[aria-label="Más acciones"]')).toBeNull();
   });
 
   it('auto-scrolls the stages row, every column and the page while dragging', async () => {
@@ -311,12 +407,52 @@ describe('PipelineComponent — board cards', () => {
     expect(isPage()).toBeFalse();
   });
 
-  it('creates a task for the card customer and opportunity without opening the detail', async () => {
+  it('the column header shows count, total, weighted value and stale count', async () => {
     await setup();
-    const button = host().querySelector('[aria-label="Crear tarea"]') as HTMLButtonElement;
-    expect(button).toBeTruthy();
-    button.click();
+    const column = host().querySelector('.board-column') as HTMLElement;
+    expect(column.textContent).toContain('Prospecto');
+    expect(column.querySelector('[data-test="stage-totals"]')!.textContent).toContain('1000');
+    expect(column.querySelector('[data-test="stage-totals"]')!.textContent).toContain('pond. 200');
+    expect(column.querySelector('[data-test="stale-count"]')!.textContent).toContain('1');
+  });
+
+  it('the card shows days in stage with warning style when stale, indicators and next task', async () => {
+    await setup({
+      board: boardWithCard({
+        is_stale: true,
+        days_in_stage: 12,
+        pending_tasks: 2,
+        attachments_count: 3,
+        products: [{ id: 1, name: 'Mesa', sku: null }],
+        source: 'whatsapp',
+        owner: { id: 4, first_name: 'Ana', last_name: 'Gómez' },
+        next_task: { id: 9, title: 'Llamar', due_at: '2026-12-20T10:00:00Z' },
+      }),
+    });
+    const days = host().querySelector('[data-test="days-in-stage"]') as HTMLElement;
+    expect(days.textContent).toContain('12 d');
+    expect(days.style.color).toContain('var(--color-warning)');
+    expect(host().querySelector('[data-test="pending-tasks"]')!.textContent).toContain('2');
+    expect(host().querySelector('[data-test="attachments"]')!.textContent).toContain('3');
+    expect(host().querySelector('[data-test="products"]')!.textContent).toContain('1');
+    expect(host().querySelector('[data-test="next-task"]')!.textContent).toContain('Llamar');
+    expect(host().querySelector('[data-test="card-people"]')!.textContent).toContain('AG');
+    expect(host().querySelector('article')!.textContent).toContain('WhatsApp');
+  });
+
+  it('uses the server totals for the stats when present', async () => {
+    await setup({
+      board: boardWithCard({}, { totals: { open_count: 7, open_amount: '5000', weighted_amount: '900' } }),
+    });
+    expect(component().totals()).toEqual({ openCount: 7, openAmount: 5000, weighted: 900, wonCount: 0 });
+  });
+
+  it('quick action «Crear tarea» opens the task form for the card customer and opportunity', async () => {
+    await setup();
+    component().openQuickActions(card());
+    component().onQuickAction('task');
     fixture.detectChanges();
+    expect(component().quickOpen()).toBeFalse();
     expect(component().detailOpen()).toBeFalse();
     expect(component().taskFormOpen()).toBeTrue();
     const modal = host().querySelector('app-crm-task-form-modal') as any;
@@ -331,26 +467,86 @@ describe('PipelineComponent — board cards', () => {
     expect(crm.board).toHaveBeenCalledTimes(1);
   });
 
-  it('hides "Crear tarea" without the tasks permission', async () => {
-    permissions = ['store:crm_pipeline:manage'];
+  it('reloads the board when the detail modal reports a change', async () => {
     await setup();
-    expect(host().querySelector('[aria-label="Crear tarea"]')).toBeNull();
+    crm.board.calls.reset();
+    fixture.debugElement.query(By.css('app-crm-opportunity-detail-modal')).triggerEventHandler('changed', undefined);
+    expect(crm.board).toHaveBeenCalledTimes(1);
   });
 
-  it('«Agregar a segmento» on a card opens the customer segments of that opportunity (QUI-1135)', async () => {
+  it('hides task creation in the sheet without the tasks permission', async () => {
+    permissions = ['store:crm_pipeline:manage'];
+    await setup();
+    component().openQuickActions(card());
+    fixture.detectChanges();
+    expect((host().querySelector('app-crm-opportunity-quick-actions') as any).canTask).toBeFalse();
+  });
+
+  it('quick action «Agregar a segmento» opens the customer segments of that opportunity (QUI-1135)', async () => {
     permissions = ['store:crm_pipeline:read', 'store:customers:update'];
     await setup();
-    const button = host().querySelector<HTMLButtonElement>('[aria-label="Agregar a segmento"]');
-    expect(button).not.toBeNull();
-    button!.click();
+    component().openQuickActions(card());
+    fixture.detectChanges();
+    const sheet = host().querySelector('app-crm-opportunity-quick-actions') as any;
+    expect(sheet.canSegment).toBeTrue();
+    expect(sheet.canTags).toBeTrue();
+    component().onQuickAction('segment');
     fixture.detectChanges();
     expect(component().segmentsCard()?.id).toBe(card().id);
     expect(component().segmentsOrigin()).toEqual({ source: 'pipeline', opportunity_id: card().id });
   });
 
-  it('hides «Agregar a segmento» without permission to update customers', async () => {
-    permissions = ['store:crm_pipeline:manage'];
+  it('quick action «Etiquetas» opens the tags modal for the card customer', async () => {
+    permissions = ['store:crm_pipeline:read', 'store:customers:update'];
     await setup();
-    expect(host().querySelector('[aria-label="Agregar a segmento"]')).toBeNull();
+    component().openQuickActions(card());
+    component().onQuickAction('tags');
+    fixture.detectChanges();
+    expect((host().querySelector('app-crm-opportunity-tags-modal') as any).customer.id).toBe(7);
+  });
+
+  it('quick action «Asignar responsable» updates the owner and only for see-all', async () => {
+    await setup();
+    component().openQuickActions(card());
+    expect(component().canConfigure()).toBeFalse();
+    component().onQuickOwner(9);
+    await fixture.whenStable();
+    expect(crm.updateOpportunity).toHaveBeenCalledWith(50, { owner_user_id: 9 });
+  });
+
+  it('quick action «Cambiar etapa» moves the card, and a lost stage asks the reason first', async () => {
+    await setup();
+    component().openQuickActions(card());
+    component().onQuickStage(11);
+    expect(component().loseOpen()).toBeTrue();
+    expect(crm.moveOpportunity).not.toHaveBeenCalled();
+  });
+
+  it('the lost modal offers the pipeline reasons and requires one before moving', async () => {
+    await setup({
+      board: boardWithCard({}, { pipeline: { id: 1, name: 'Ventas', is_default: true, lost_reasons: ['Sin stock', 'Muy caro'] } }),
+    });
+    component().moveTo(card(), 11);
+    fixture.detectChanges();
+    expect(component().lostReasons()).toEqual(['Sin stock', 'Muy caro']);
+    await component().confirmLose();
+    expect(crm.moveOpportunity).not.toHaveBeenCalled();
+    component().lostReason.set('Sin stock');
+    await component().confirmLose();
+    expect(crm.moveOpportunity).toHaveBeenCalledWith(50, { stage_id: 11, lost_reason: 'Sin stock' });
+  });
+
+  it('falls back to the default lost reasons when the pipeline has none', async () => {
+    await setup();
+    expect(component().lostReasons()).toEqual(CRM_DEFAULT_LOST_REASONS);
+  });
+
+  it('the list view adds Origen and Días en etapa columns', async () => {
+    await setup();
+    component().view.set('list');
+    fixture.detectChanges();
+    const headers = Array.from(host().querySelectorAll('th')).map((th) => th.textContent!.trim());
+    expect(headers).toContain('Origen');
+    expect(headers).toContain('Días en etapa');
   });
 });

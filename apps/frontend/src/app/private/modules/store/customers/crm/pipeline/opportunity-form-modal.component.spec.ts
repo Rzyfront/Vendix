@@ -208,4 +208,58 @@ describe('OpportunityFormModalComponent — presets from the customer profile', 
     form().title.set('Sin cliente');
     expect(form().canSave()).toBeFalse();
   });
+  it('sends the new fields on create and omits the empty ones', async () => {
+    await open({ pipelines: [SALES], presetCustomer: CARLA, lockCustomer: true });
+    form().title.set('Solo título');
+    await form().save();
+    const empty = crm.createOpportunity.calls.mostRecent().args[0];
+    expect(empty.person_type).toBeUndefined();
+    expect(empty.probability).toBeUndefined();
+    expect(empty.product_ids).toBeUndefined();
+    expect(empty.assignee_ids).toBeUndefined();
+    expect(empty.source).toBeUndefined();
+  });
+
+  it('sends person type, source, probability, assignees and products when filled', async () => {
+    await open({ pipelines: [SALES], presetCustomer: CARLA, lockCustomer: true });
+    const f = form() as any;
+    f.title.set('Completa');
+    f.personType.set('juridica');
+    f.source.set('referral');
+    f.probability.set('40');
+    f.assigneeIds.set([3, 4]);
+    f.products.set([{ id: 9, name: 'Uniforme' }]);
+    await form().save();
+    expect(crm.createOpportunity.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({
+        person_type: 'juridica',
+        source: 'referral',
+        probability: 40,
+        assignee_ids: [3, 4],
+        product_ids: [9],
+      }),
+    );
+  });
+
+  it('editing with an empty probability sends null so the stage rules again', async () => {
+    await open({ pipelines: [SALES], presetCustomer: CARLA, lockCustomer: true });
+    crm.updateOpportunity.and.callFake((id: number) => of({ id } as CrmOpportunity));
+    fixture.componentRef.setInput('opportunity', {
+      id: 5,
+      title: 'Vieja',
+      stage_id: 10,
+      stage: SALES.stages[0],
+      own_probability: 60,
+      customer: CARLA,
+      owner: null,
+      amount: null,
+      expected_close_date: null,
+      status: 'open',
+    } as unknown as CrmOpportunity);
+    await settle();
+    expect((form() as any).probability()).toBe(60);
+    (form() as any).probability.set('');
+    await form().save();
+    expect(crm.updateOpportunity.calls.mostRecent().args[1].probability).toBeNull();
+  });
 });
