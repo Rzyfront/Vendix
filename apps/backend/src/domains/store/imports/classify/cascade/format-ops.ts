@@ -5,7 +5,7 @@
  * Columnas panel into the same op (D20: without AI the partition is done by
  * hand and gives the same result). Pure.
  */
-import type { ImportFormatOp } from '../../contracts/imports-contract';
+import type { CascadeFormatOp } from './cascade.types';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
 import { unitOf } from '../../normalize/value-parsers';
 
@@ -87,28 +87,30 @@ export function splitSecondColumn(header: string, separator: string): string {
  * The deterministic op for a choice, by K or by hand (same builder, D20).
  * `keep` and unknown choices give `null` (nothing to apply).
  */
-export function formatOpForChoice(doubt: FormatDoubt, choice: string): ImportFormatOp | null {
+export function formatOpForChoice(doubt: FormatDoubt, choice: string): CascadeFormatOp | null {
   const column = doubt.header;
+  const column_index = doubt.index;
   switch (doubt.kind) {
     case 'date_order':
       return choice === 'dmy' || choice === 'mdy' || choice === 'ymd'
-        ? { op: 'date_order', column, order: choice }
+        ? { op: 'date_order', column, column_index, order: choice }
         : null;
     case 'decimal_separator':
-      if (choice === 'comma') return { op: 'decimal_separator', column, separator: ',' };
-      if (choice === 'dot') return { op: 'decimal_separator', column, separator: '.' };
+      if (choice === 'comma') return { op: 'decimal_separator', column, column_index, separator: ',' };
+      if (choice === 'dot') return { op: 'decimal_separator', column, column_index, separator: '.' };
       return null;
     case 'split':
       return choice === 'split' && doubt.separator
         ? {
             op: 'split',
             column,
+            column_index,
             pattern: doubt.separator,
             into: [column, splitSecondColumn(column, doubt.separator)],
           }
         : null;
     case 'unit':
-      return choice === 'strip' && doubt.unit ? { op: 'unit', column, unit: doubt.unit } : null;
+      return choice === 'strip' && doubt.unit ? { op: 'unit', column, column_index, unit: doubt.unit } : null;
   }
 }
 
@@ -139,15 +141,21 @@ export function formatCriteria(doubt: FormatDoubt): Record<string, string> {
   }
 }
 
-/** Option labels of the `format` decision card. */
+/**
+ * Option labels of the `format` decision card. They name the separator /
+ * unit seen in the sample, never the header: `import_decisions.options`
+ * outlives the run (§4.2 rule 3, D15); the card shows the column from
+ * `column_map` while it exists.
+ */
 export function formatOptionLabels(doubt: FormatDoubt): { value: string; label: string }[] {
+  const separator = (doubt.separator ?? '').trim() || (doubt.separator ?? '');
   const labels: Record<string, string> = {
     dmy: 'Día / mes / año',
     mdy: 'Mes / día / año',
     ymd: 'Año / mes / día',
     comma: 'Coma decimal',
     dot: 'Punto decimal',
-    split: `Partir en «${doubt.header}» y «${doubt.separator ? splitSecondColumn(doubt.header, doubt.separator) : ''}»`,
+    split: `Partir en dos columnas por «${separator}»`,
     strip: `Separar la unidad (${doubt.unit ?? ''})`,
     keep: 'Dejar como está',
   };

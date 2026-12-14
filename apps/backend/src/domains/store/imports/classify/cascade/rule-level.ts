@@ -12,13 +12,12 @@ import { headerKey, mapColumnsBySynonyms } from '@common/ai-ingest/sheets/column
 import type {
   ImportDeferredKind,
   ImportDeferredKindEntry,
-  ImportFormatOp,
   ImportTargetKey,
   ImportUnsupportedKind,
   MovementKind,
 } from '../../contracts/imports-contract';
 import type { NormalizedColumn, NormalizedRow } from '../../normalize/normalize.types';
-import type { CascadeTableInput } from './cascade.types';
+import type { CascadeFormatOp, CascadeTableInput } from './cascade.types';
 import {
   SUPPLIER_DOCUMENT_HEADERS,
   SUPPLIER_NAME_HEADERS,
@@ -79,7 +78,7 @@ export type RuleOutcome =
       columns: Map<number, string>;
       /** Columns matched exactly (confidence 1). */
       exact: Set<number>;
-      format_ops: ImportFormatOp[];
+      format_ops: CascadeFormatOp[];
       /** Every target scored, best first (K reads the top ones). */
       candidates: RuleCandidate[];
     };
@@ -172,17 +171,17 @@ function isVendixTemplate(spec: CascadeTargetSpec, columns: readonly NormalizedC
 function profileFormatOps(
   formats: NonNullable<SourceProfile['sheets'][number]['formats']>,
   columns: readonly NormalizedColumn[],
-): ImportFormatOp[] {
-  const ops: ImportFormatOp[] = [];
+): CascadeFormatOp[] {
+  const ops: CascadeFormatOp[] = [];
   for (const column of columns) {
     if (
       formats.date_order &&
       column.semantic === 'date' &&
       (column.date_ambiguous || column.date_order !== formats.date_order)
     )
-      ops.push({ op: 'date_order', column: column.header, order: formats.date_order });
+      ops.push({ op: 'date_order', column: column.header, column_index: column.index, order: formats.date_order });
     if (formats.decimal_separator && column.decimal_ambiguous)
-      ops.push({ op: 'decimal_separator', column: column.header, separator: formats.decimal_separator });
+      ops.push({ op: 'decimal_separator', column: column.header, column_index: column.index, separator: formats.decimal_separator });
   }
   return ops;
 }
@@ -268,7 +267,10 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   }
 
   // 2. Vendix templates and synonyms over EVERY target (D11: no filter).
+  // A target whose kind is still deferred is not loadable here (SP4), even
+  // if a unit registered its handler before removing the key.
   const candidates = options.catalog
+    .filter((spec) => !options.deferredKinds[spec.key as ImportDeferredKind])
     .map((spec) => score(spec, table.columns, table.rows))
     .filter((c) => c.columns.size > 0);
   for (const candidate of candidates) {
@@ -343,5 +345,28 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     exact: winner.exact,
     format_ops: [],
     candidates,
+  };
+}
+
+/**
+ * R for a target the PERSON chose (re-analysis): no signature, profile or
+ * scoring against other targets, only the synonyms of that target fill the
+ * columns. Movement and the rest follow the cascade (high impact still asks).
+ */
+export function forcedTargetRule(
+  input: CascadeTableInput,
+  spec: CascadeTargetSpec,
+): Extract<RuleOutcome, { kind: 'target' }> {
+  const table = input.table;
+  const candidate = table && table.columns.length ? score(spec, table.columns, table.rows) : null;
+  return {
+    kind: 'target',
+    target: spec.key,
+    decided_by: null,
+    confidence: null,
+    columns: candidate?.columns ?? new Map(),
+    exact: candidate?.exact ?? new Set(),
+    format_ops: [],
+    candidates: candidate ? [candidate] : [],
   };
 }

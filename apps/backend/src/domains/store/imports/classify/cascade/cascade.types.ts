@@ -68,6 +68,14 @@ export interface CascadeRunInput {
   context_hint?: ImportTargetKey | null;
   /** «Seguir sin IA» (D20): no K call at all, the rest goes to U. */
   ai_disabled?: boolean;
+  /**
+   * Targets the PERSON already chose in Revisar, by `cascadeTableRef`
+   * (`<target_key>` / `deferred:<kind>` / `unsupported:<kind>`). A
+   * re-analysis classifies those tables for that target (movement card,
+   * columns, format), never for the one the levels would pick. `run()`
+   * reads them from the run's live decisions when the caller omits them.
+   */
+  person_targets?: Readonly<Record<string, string>>;
   tables: readonly CascadeTableInput[];
 }
 
@@ -85,6 +93,10 @@ export type CascadeUserReason =
   | 'platform_unavailable'
   /** The run already used its `IMPORT_CASCADE_MAX_K_CALLS` K calls. */
   | 'call_cap'
+  /** The table had more questions than one K call takes; these were left out. */
+  | 'question_cap'
+  /** K was asked but its answer was unusable (invalid or refused by the model). */
+  | 'unusable_answer'
   /** K answered `uncertain` or below the «no reconocido» threshold. */
   | 'low_confidence'
   /** K was not asked about it (no candidate, nothing to ask). */
@@ -103,19 +115,39 @@ export interface CascadeDecisionDraft {
     ImportDecisionKind,
     'target' | 'movement' | 'column' | 'column_movement' | 'format' | 'relation'
   >;
-  /** Header of the column (the card names the column, not a value). */
+  /**
+   * Header of the column, in memory only (the analysis view, the specs).
+   * Never persisted: `import_decisions` lives as long as the store and keeps
+   * only ids, field keys and codes (§4.2 rule 3, D15) → `column_index`.
+   */
   column?: string | null;
+  /** Position of the column in the normalized table (`null` + `split_of` for a split's new column). */
+  column_index?: number | null;
+  split_of?: number;
   impact: ImportDecisionImpact;
   status: 'open' | 'resolved';
   options: ImportDecisionOption[];
   suggested: string | null;
   suggested_by: ImportDecisionSuggestedBy | null;
   chosen: string | null;
-  chosen_by: 'suggested' | null;
+  /** `user`: the person's own choice carried into a re-analysis (forced target). */
+  chosen_by: 'suggested' | 'user' | null;
   /** Confidence reported by K (`null` for chat adapters and U). */
   confidence?: number | null;
   /** Kind data without values (e.g. `reason`, `format_kind`). */
   details?: Record<string, unknown>;
+}
+
+/**
+ * A format op of the cascade: the contract op (`column` = header, in memory)
+ * plus the column position. `import_tables.layout_ops` stores it by index
+ * only (§4.2 rule 3, §7.6), never by header.
+ */
+export type CascadeFormatOp = ImportFormatOp & { column_index: number };
+
+/** Key of a table of the run in `CascadeRunInput.person_targets`. */
+export function cascadeTableRef(sourceId: number, tableKey: string): string {
+  return `${sourceId}|${tableKey}`;
 }
 
 /** A non-blocking notice shown in Revisar (copy keys of §14.9, u5-03). */
@@ -178,7 +210,7 @@ export interface CascadeTableResult {
   /** One entry per column, in column order (`field: null` = ignored / open). */
   column_map: CascadeColumnDecision[];
   /** Resolved `format` answers, applied deterministically by u2-04. */
-  format_ops: ImportFormatOp[];
+  format_ops: CascadeFormatOp[];
   /** Columns flagged «Formato dudoso» that no level resolved. */
   doubtful_columns: string[];
   deferred_kind?: ImportDeferredKind;

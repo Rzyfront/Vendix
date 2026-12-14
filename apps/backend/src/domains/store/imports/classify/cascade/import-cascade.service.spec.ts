@@ -467,13 +467,15 @@ describe('ImportCascadeService · nivel K (clasificador) y cobro al pool (D1)', 
     expect(result.k_stopped).toBe('call_cap');
   });
 
-  it('una respuesta inválida puntual solo manda esa tabla a U; K sigue con las demás y no cobra la mala', async () => {
+  it('una respuesta inválida puntual solo manda esa tabla a U (unusable_answer); K sigue con las demás y la mala también se cobra (D1)', async () => {
     const h = harness({ respond: oddResponder, invalidCalls: [0] });
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS), sheet('s2', ODD_PRODUCTS)] });
     expect(h.http).toHaveBeenCalledTimes(2);
-    expect(table(result, 's1').target).toMatchObject({ key: null, reason: 'not_asked' });
+    expect(table(result, 's1').target).toMatchObject({ key: null, reason: 'unusable_answer' });
     expect(table(result, 's2').target).toMatchObject({ key: 'products', decided_by: 'classifier' });
-    expect(h.pool.consume).toHaveBeenCalledTimes(1);
+    // The provider billed both calls: both are charged, each with its own dedup id.
+    expect(h.pool.consume.mock.calls.map((c) => c[2])).toEqual(['import-run-run7:k:3:1:0:pool', 'import-run-run7:k:3:1:1:pool']);
+    expect(result.k.calls).toBe(2);
     expect(result.k_stopped).toBeUndefined();
   });
 
@@ -484,7 +486,46 @@ describe('ImportCascadeService · nivel K (clasificador) y cobro al pool (D1)', 
     expect(h.http).toHaveBeenCalledTimes(2);
     expect(result.k_stopped).toBe('platform_unavailable');
     expect(table(result, 's3').target).toMatchObject({ key: null, reason: 'platform_unavailable' });
-    expect(h.pool.consume).not.toHaveBeenCalled();
+    // Both calls reached the provider: charged; the third was never sent.
+    expect(h.pool.consume).toHaveBeenCalledTimes(2);
+  });
+
+  it('K sugiere «No importar esta columna» con confianza 0,3 → tarjeta abierta con la sugerencia; la columna no se descarta sola', async () => {
+    const h = harness({
+      respond: (id) =>
+        id === 'target' ? { choice: 'products', confidence: 0.92 }
+        : id === 'col_0' ? { choice: 'name' }
+        : id === 'col_1' ? { choice: 'ignore', confidence: 0.3 }
+        : id === 'col_2' ? { choice: 'base_price' }
+        : undefined,
+    });
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
+    const t = table(result, 's1');
+    expect(t.decisions.find((d) => d.kind === 'column' && d.column_index === 1)).toMatchObject({
+      status: 'open',
+      suggested: 'ignore',
+      suggested_by: 'classifier',
+      chosen: null,
+      impact: 'low',
+    });
+    expect(t.column_map[1]).toMatchObject({ field: null, decided_by: 'user' });
+  });
+
+  it('K sugiere «No importar» con confianza alta → resuelta, pero queda la tarjeta para cambiarla', async () => {
+    const h = harness({
+      respond: (id) =>
+        id === 'target' ? { choice: 'products', confidence: 0.92 }
+        : id === 'col_1' ? { choice: 'ignore', confidence: 0.9 }
+        : oddResponder(id, {}),
+    });
+    const t = table(await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] }), 's1');
+    expect(t.decisions.find((d) => d.kind === 'column' && d.column_index === 1)).toMatchObject({
+      status: 'resolved',
+      suggested: 'ignore',
+      chosen: 'ignore',
+      chosen_by: 'suggested',
+    });
+    expect(t.column_map[1]).toMatchObject({ field: null, decided_by: 'classifier' });
   });
 
   it('sin candidatos de R, las preguntas de columna ofrecen primero los campos del módulo de la pista', async () => {
@@ -529,8 +570,11 @@ describe('ImportCascadeService · degradación a U sin error (D20, D3)', () => {
     expect(h.pool.consume).not.toHaveBeenCalled();
     expect(t.target).toMatchObject({ key: null, decided_by: 'user', reason: 'pool_paused' });
     const open = t.decisions.filter((d) => d.status === 'open');
-    expect(open.map((d) => d.kind)).toEqual(['target', 'column', 'column', 'column']);
+    // Without a target there are no fields to offer: only the target card;
+    // the columns are asked once the person picks it (or in Columnas, D20).
+    expect(open.map((d) => d.kind)).toEqual(['target']);
     expect(open.every((d) => d.suggested === null && d.suggested_by === null)).toBe(true);
+    expect(t.column_map.every((c) => c.field === null && c.decided_by === 'user')).toBe(true);
     expect(result.k_stopped).toBe('pool_paused');
   });
 
@@ -646,6 +690,71 @@ describe('ImportCascadeService · stock y contabilidad siempre preguntan (§3.3,
     );
     expect(cascadeCanConfirm(result.tables)).toBe(false);
   });
+
+  it('K sugiere «No importar» una columna de una tabla de inventario (0,9) → tarjeta abierta de alto impacto, K nunca decide ahí', async () => {
+    const h = harness({ respond: (id) => (id === 'col_2' ? { choice: 'ignore', confidence: 0.9 } : undefined) });
+    const rows = [['SKU', 'Cantidad', 'Sucursal destino zz'], ['A1', '10', 'Norte'], ['B2', '4', 'Sur']];
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    const t = table(result, 's1');
+    expect(t.target.key).toBe('inventory_adjustments');
+    expect(t.decisions.find((d) => d.kind === 'column' && d.column_index === 2)).toMatchObject({
+      impact: 'high',
+      status: 'open',
+      suggested: 'ignore',
+      chosen: null,
+    });
+    expect(cascadeCanConfirm(result.tables)).toBe(false);
+  });
+});
+
+describe('ImportCascadeService · destino elegido por la persona (reanálisis)', () => {
+  it('la persona pasó una hoja de Productos a Inventario → el reanálisis la clasifica PARA Inventario: movimiento de alto impacto abierto y can_confirm = false', async () => {
+    const h = harness({ paused: true });
+    const rows = [['Nombre', 'Sku', 'Cantidad'], ['Arroz', 'A1', '10'], ['Frijol', 'F1', '4']];
+    const result = await h.service.classify({
+      ...RUN,
+      person_targets: { '1|s1': 'inventory_adjustments' },
+      tables: [sheet('s1', rows)],
+    });
+    const t = table(result, 's1');
+    expect(t.target).toMatchObject({ key: 'inventory_adjustments', decided_by: 'user' });
+    expect(t.movement.kind).toBeNull();
+    expect(t.decisions.find((d) => d.kind === 'movement')).toMatchObject({
+      impact: 'high',
+      status: 'open',
+      options: expect.arrayContaining([expect.objectContaining({ value: 'initial_stock' })]),
+    });
+    expect(t.column_map.map((c) => c.field)).toEqual([null, 'sku', 'quantity']);
+    // No products column card survives under the inventory target.
+    expect(t.decisions.filter((d) => d.kind === 'column').every((d) => d.options.every((o) => ['sku', 'quantity', 'location', 'ignore'].includes(o.value)))).toBe(true);
+    expect(cascadeCanConfirm(result.tables)).toBe(false);
+  });
+
+  it('la persona marcó una tabla como no soportada → queda unsupported por la persona, sin K ni L', async () => {
+    const h = harness({ respond: oddResponder });
+    const result = await h.service.classify({
+      ...RUN,
+      person_targets: { '1|s1': 'unsupported:historical_sales' },
+      tables: [sheet('s1', ODD_PRODUCTS)],
+    });
+    const t = table(result, 's1');
+    expect(h.http).not.toHaveBeenCalled();
+    expect(t).toMatchObject({ status: 'unsupported', unsupported_kind: 'historical_sales' });
+    expect(t.target.decided_by).toBe('user');
+    expect(t.decisions).toEqual([
+      expect.objectContaining({ kind: 'target', status: 'resolved', chosen: 'unsupported:historical_sales', chosen_by: 'user' }),
+    ]);
+  });
+
+  it('una elección vieja que ya no vale (módulo fuera del catálogo) se ignora y los niveles deciden', async () => {
+    const h = harness({ paused: true });
+    const result = await h.service.classify({
+      ...RUN,
+      person_targets: { '1|s1': 'no_such_target' },
+      tables: [sheet('s1', PRODUCT_TEMPLATE)],
+    });
+    expect(table(result, 's1').target).toMatchObject({ key: 'products', decided_by: 'rule' });
+  });
 });
 
 describe('ImportCascadeService · nivel C (caché de la tienda)', () => {
@@ -690,6 +799,31 @@ describe('ImportCascadeService · nivel C (caché de la tienda)', () => {
     const result = await second.service.run({ ...RUN, run_id: 8, run_public_id: 'run8', tables: [sheet('s1', ODD_PRODUCTS)] });
     expect(second.http).not.toHaveBeenCalled();
     expect(table(result, 's1').column_map.map((c) => c.field)).toEqual(['name', 'barcode', 'base_price']);
+  });
+
+  it('lo confirmado gana al sinónimo de R (no exacto) y sale «Recordado» aunque R decidiera el módulo', async () => {
+    const cachePrisma = memoryCachePrisma();
+    const h = harness({ paused: true, cachePrisma });
+    const rows = [['Nombre', 'Sku', 'Precio', 'Costo prom'], ['Arroz', 'A1', '3000', '1000'], ['Frijol', 'F1', '5000', '2000']];
+    const first = table(await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] }), 's1');
+    expect(first.target).toMatchObject({ key: 'products', decided_by: 'rule' });
+    expect(first.column_map[3]).toMatchObject({ field: 'cost_price', decided_by: 'rule', confidence: 0.95 });
+    // At confirm the person moved «Costo prom» (a synonym guess) to the barcode.
+    await h.service.rememberConfirmed(
+      confirmed(sheet('s1', rows), {
+        ...first,
+        column_map: first.column_map.map((c) => (c.column_index === 3 ? { ...c, field: 'barcode', decided_by: 'user' as const } : c)),
+      }),
+    );
+    const second = table(await h.service.classify({ ...RUN, run_id: 8, tables: [sheet('s1', rows)] }), 's1');
+    expect(second.target).toMatchObject({ key: 'products', decided_by: 'rule' });
+    expect(second.column_map.map((c) => [c.field, c.decided_by])).toEqual([
+      ['name', 'rule'],
+      ['sku', 'rule'],
+      ['base_price', 'rule'],
+      ['barcode', 'cache'],
+    ]);
+    expect(second.notices.map((n) => n.key)).toContain(IMPORT_CASCADE_NOTICES.remembered);
   });
 
   it('un acierto parcial de caché (1 de 4 columnas) no decide el módulo por sí solo', async () => {
@@ -866,7 +1000,7 @@ describe('ImportCascadeService · formateo asistido (D19) y a mano (D20)', () =>
     const [body] = h.bodies();
     const fmt = Object.entries(body.questions).find(([id]) => id.startsWith('fmt_'))!;
     expect(Object.keys(fmt[1].criteria).filter((c) => c !== 'uncertain')).toEqual(['dmy', 'mdy', 'ymd']);
-    expect(table(result, 's1').format_ops).toEqual([{ op: 'date_order', column: 'Fecha compra', order: 'dmy' }]);
+    expect(table(result, 's1').format_ops).toEqual([{ op: 'date_order', column: 'Fecha compra', column_index: 3, order: 'dmy' }]);
   });
 
   it('tope 0 → 0 llamadas, format_ops vacío y la columna queda «Formato dudoso»', async () => {
@@ -886,7 +1020,9 @@ describe('ImportCascadeService · formateo asistido (D19) y a mano (D20)', () =>
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', SHIRTS)] });
     const t = table(result, 's1');
     expect(h.http).toHaveBeenCalledTimes(1);
-    expect(t.format_ops).toEqual([{ op: 'split', column: 'Producto', pattern: ' talla ', into: ['Producto', 'Talla'] }]);
+    expect(t.format_ops).toEqual([{ op: 'split', column: 'Producto', column_index: 0, pattern: ' talla ', into: ['Producto', 'Talla'] }]);
+    // The card's options never name the header (import_decisions outlives the run, D15).
+    expect(JSON.stringify(t.decisions.find((d) => d.kind === 'format')!.options)).not.toContain('Producto');
     expect(t.column_map.map((c) => [c.column, c.field])).toEqual([
       ['Producto', 'name'],
       ['Talla', 'variant_size'],
@@ -904,6 +1040,7 @@ describe('ImportCascadeService · formateo asistido (D19) y a mano (D20)', () =>
     expect(formatOpForChoice(doubt, 'split')).toEqual({
       op: 'split',
       column: 'Producto',
+      column_index: 0,
       pattern: ' talla ',
       into: ['Producto', 'Talla'],
     });
