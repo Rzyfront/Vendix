@@ -21,7 +21,44 @@ import {
 } from '../../../ai-engine/tasks/agent-deadline';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { isSystemAppKey } from '../../../ai-engine/system-app-keys';
+import { isOpenRouterProviderConfig } from '../../../ai-engine/providers/openai-compatible.provider';
 import { CreateAIAppDto, UpdateAIAppDto, AIAppQueryDto } from './dto';
+
+/**
+ * Importador universal §8.2 / §3.4 regla 10 (D14, u4-02): apps that send full
+ * images to the provider and ask it not to retain them. Only OpenRouter
+ * serializes that request (`providerPreferences` → `provider`), so these apps
+ * may only be saved with OpenRouter configs (primary and fallback). The other
+ * apps are not affected. `import_classifier` is NOT here: it calls its own
+ * endpoint outside the engine and its no-retention is best effort.
+ */
+export const AI_APPS_REQUIRING_RETENTION_PROVIDER: ReadonlySet<string> = new Set([
+  'import_document_extract',
+]);
+
+/**
+ * 422 `AI_APP_RETENTION_PROVIDER_REQUIRED` when an app of
+ * {@link AI_APPS_REQUIRING_RETENTION_PROVIDER} would point to a config that is
+ * not OpenRouter. A missing config is left to the existing validations.
+ */
+export async function assertRetentionProviderConfigs(
+  prisma: Pick<GlobalPrismaService, 'ai_engine_configs'>,
+  appKey: string | null | undefined,
+  configIds: Array<number | null | undefined>,
+): Promise<void> {
+  if (!appKey || !AI_APPS_REQUIRING_RETENTION_PROVIDER.has(appKey)) return;
+  for (const id of configIds) {
+    if (!id) continue;
+    const config = await prisma.ai_engine_configs.findUnique({
+      where: { id },
+      select: { provider: true, base_url: true },
+    });
+    if (!config) continue;
+    if (!isOpenRouterProviderConfig({ provider: config.provider ?? '', base_url: config.base_url })) {
+      throw new VendixHttpException(ErrorCodes.AI_APP_RETENTION_PROVIDER_REQUIRED);
+    }
+  }
+}
 
 const DEFAULT_TEXT_TEST_MESSAGE =
   'Responde brevemente "OK" para confirmar que la aplicación funciona.';
@@ -140,6 +177,11 @@ export class AIEngineAppsService {
       dto.config_id,
       effectiveModelType,
     );
+
+    await assertRetentionProviderConfigs(this.prisma, dto.key, [
+      dto.config_id,
+      dto.fallback_config_id,
+    ]);
 
     return this.prisma.ai_engine_applications.create({
       data: {
@@ -338,6 +380,14 @@ export class AIEngineAppsService {
     ) {
       throw new VendixHttpException(ErrorCodes.AI_APP_005);
     }
+
+    // D14: the effective key and configs after this update (u4-02).
+    await assertRetentionProviderConfigs(this.prisma, dto.key ?? existing.key, [
+      dto.config_id !== undefined ? dto.config_id : existing.config_id,
+      dto.fallback_config_id !== undefined
+        ? dto.fallback_config_id
+        : (existing as { fallback_config_id?: number | null }).fallback_config_id,
+    ]);
 
     const updated = await this.prisma.ai_engine_applications.update({
       where: { id },

@@ -1085,4 +1085,86 @@ describe('AIEngineAppsService', () => {
       );
     });
   });
+  describe('D14 · import_document_extract solo con OpenRouter (u4-02)', () => {
+    const configs: Record<number, { id: number; model_type: string; is_active: boolean; provider: string; base_url: string | null }> = {
+      1: { id: 1, model_type: 'text', is_active: true, provider: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
+      2: { id: 2, model_type: 'text', is_active: true, provider: 'Custom', base_url: 'https://api.example.com/v1' },
+      3: { id: 3, model_type: 'text', is_active: true, provider: 'Gateway', base_url: 'https://openrouter.ai/api/v1' },
+    };
+    let rows: Record<string, unknown>[];
+    let prismaLock: {
+      ai_engine_applications: { findUnique: jest.Mock; create: jest.Mock; update: jest.Mock };
+      ai_engine_configs: { findUnique: jest.Mock };
+    };
+    let lockService: AIEngineAppsService;
+
+    beforeEach(() => {
+      rows = [
+        { id: 50, key: 'import_document_extract', model_type: 'text', config_id: 1, fallback_config_id: null },
+        { id: 51, key: 'invoice_ocr', model_type: 'text', config_id: 1, fallback_config_id: null },
+      ];
+      prismaLock = {
+        ai_engine_applications: {
+          findUnique: jest.fn(async ({ where }: { where: { id?: number; key?: string } }) =>
+            rows.find((r) => (where.id !== undefined ? r.id === where.id : r.key === where.key)) ?? null,
+          ),
+          create: jest.fn(async ({ data }: { data: Record<string, unknown> }) => ({ id: 99, ...data })),
+          update: jest.fn(async ({ where, data }: { where: { id: number }; data: Record<string, unknown> }) => {
+            const row = rows.find((r) => r.id === where.id)!;
+            Object.assign(row, data);
+            return row;
+          }),
+        },
+        ai_engine_configs: {
+          findUnique: jest.fn(async ({ where }: { where: { id: number } }) => configs[where.id] ?? null),
+        },
+      };
+      lockService = new AIEngineAppsService(prismaLock as any, aiEngine as any);
+    });
+
+    it('guardar import_document_extract con una configuración no OpenRouter → 422 y nada cambia', async () => {
+      const before = JSON.stringify(rows);
+      await expect(lockService.update(50, { config_id: 2 } as any)).rejects.toMatchObject({
+        errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
+      });
+      await expect(lockService.update(50, { fallback_config_id: 2 } as any)).rejects.toMatchObject({
+        errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
+      });
+      expect(prismaLock.ai_engine_applications.update).not.toHaveBeenCalled();
+      expect(JSON.stringify(rows)).toBe(before);
+      expect(
+        new VendixHttpException(ErrorCodes.AI_APP_RETENTION_PROVIDER_REQUIRED).getStatus(),
+      ).toBe(422);
+    });
+
+    it('crear import_document_extract con una configuración no OpenRouter → 422; renombrar otra app a esa clave también', async () => {
+      prismaLock.ai_engine_applications.findUnique.mockResolvedValueOnce(null);
+      await expect(
+        lockService.create({ key: 'import_document_extract', name: 'X', config_id: 2 } as any),
+      ).rejects.toMatchObject({ errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED' });
+      expect(prismaLock.ai_engine_applications.create).not.toHaveBeenCalled();
+
+      rows.splice(0, 1); // the key is free: only the rename is checked
+      rows[0].config_id = 2;
+      await expect(lockService.update(51, { key: 'import_document_extract' } as any)).rejects.toMatchObject({
+        errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
+      });
+    });
+
+    it('import_document_extract con OpenRouter (por proveedor o por base_url) se guarda', async () => {
+      await lockService.update(50, { config_id: 3, fallback_config_id: 1 } as any);
+      expect(prismaLock.ai_engine_applications.update).toHaveBeenCalledTimes(1);
+      expect(rows[0]).toMatchObject({ config_id: 3, fallback_config_id: 1 });
+    });
+
+    it('otra app con esa configuración no OpenRouter se guarda como hoy', async () => {
+      await lockService.update(51, { config_id: 2 } as any);
+      expect(rows[1]).toMatchObject({ config_id: 2 });
+      prismaLock.ai_engine_applications.findUnique.mockResolvedValueOnce(null);
+      await lockService.create({ key: 'otra_app', name: 'Otra', config_id: 2 } as any);
+      expect(prismaLock.ai_engine_applications.create).toHaveBeenCalledWith(
+        expect.objectContaining({ data: expect.objectContaining({ key: 'otra_app', config_id: 2 }) }),
+      );
+    });
+  });
 });

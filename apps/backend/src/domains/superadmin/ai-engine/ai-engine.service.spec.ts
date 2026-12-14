@@ -3,6 +3,7 @@ import { AIEngineConfigService } from './ai-engine.service';
 describe('AIEngineConfigService', () => {
   let service: AIEngineConfigService;
   let prisma: {
+    ai_engine_applications?: { findFirst: jest.Mock };
     ai_engine_configs: {
       findUnique: jest.Mock;
       update: jest.Mock;
@@ -18,6 +19,8 @@ describe('AIEngineConfigService', () => {
 
   beforeEach(() => {
     prisma = {
+      // u4-02: the D14 lock looks for apps linked to the edited config.
+      ai_engine_applications: { findFirst: jest.fn().mockResolvedValue(null) },
       ai_engine_configs: {
         findUnique: jest.fn(),
         update: jest.fn(),
@@ -440,6 +443,53 @@ describe('AIEngineConfigService', () => {
         error: null,
         progress: 100,
       });
+    });
+  });
+  describe('D14 · configuración ligada a import_document_extract (u4-02)', () => {
+    const openRouter = {
+      id: 9,
+      provider: 'OpenRouter',
+      sdk_type: 'openai_compatible',
+      label: 'Visión',
+      model_id: 'vision-model',
+      base_url: 'https://openrouter.ai/api/v1',
+      api_key_ref: null,
+      is_default: false,
+      is_active: true,
+      model_type: 'text',
+      settings: {},
+    };
+
+    it('cambiarla a un proveedor que no es OpenRouter → 422 y nada cambia', async () => {
+      prisma.ai_engine_configs.findUnique.mockResolvedValueOnce(openRouter);
+      prisma.ai_engine_applications!.findFirst.mockResolvedValueOnce({ id: 50 });
+
+      await expect(
+        service.update(9, { provider: 'Custom', base_url: 'https://api.example.com/v1' } as any),
+      ).rejects.toMatchObject({ errorCode: 'AI_APP_RETENTION_PROVIDER_REQUIRED' });
+      expect(prisma.ai_engine_applications!.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            key: { in: ['import_document_extract'] },
+            OR: [{ config_id: 9 }, { fallback_config_id: 9 }],
+          }),
+        }),
+      );
+      expect(prisma.ai_engine_configs.update).not.toHaveBeenCalled();
+    });
+
+    it('sin app ligada, o si sigue siendo OpenRouter, se guarda como hoy', async () => {
+      prisma.ai_engine_configs.findUnique.mockResolvedValueOnce(openRouter);
+      prisma.ai_engine_configs.update.mockResolvedValueOnce({ ...openRouter, provider: 'Custom' });
+      await service.update(9, { provider: 'Custom', base_url: 'https://api.example.com/v1' } as any);
+      expect(prisma.ai_engine_configs.update).toHaveBeenCalledTimes(1);
+
+      prisma.ai_engine_configs.findUnique.mockResolvedValueOnce(openRouter);
+      prisma.ai_engine_configs.update.mockResolvedValueOnce(openRouter);
+      prisma.ai_engine_applications!.findFirst.mockClear();
+      await service.update(9, { base_url: 'https://openrouter.ai/api/v1/' } as any);
+      expect(prisma.ai_engine_applications!.findFirst).not.toHaveBeenCalled();
+      expect(prisma.ai_engine_configs.update).toHaveBeenCalledTimes(2);
     });
   });
 });
