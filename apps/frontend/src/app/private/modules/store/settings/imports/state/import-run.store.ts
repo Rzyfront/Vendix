@@ -1,0 +1,646 @@
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
+import { Router } from '@angular/router';
+import { Subscription, firstValueFrom } from 'rxjs';
+
+import { ToastService } from '../../../../../../shared/components/toast/toast.service';
+import { IMPORT_LIMITS } from '../../../../../../shared/constants/import-decisions';
+import {
+  type ImportFormatClass,
+  type ImportProgressEvent,
+  type ImportRunView,
+  type ImportSourceView,
+  type ImportTargetKey,
+  type MovementKind,
+  isImportMovementKind,
+  isImportTargetKey,
+} from '../../../../../../shared/constants/imports-contract';
+import { parseApiError } from '../../../../../../core/utils/parse-api-error';
+import { IMPORT_FILE_ERROR_COPY, IMPORT_UPLOAD_COPY, IMPORT_COMMON_COPY } from '../constants/copy/common';
+import { IMPORTS_BASE_ROUTE, isValidImportReturn } from '../constants/import-return';
+import { ImportRunApi, importFileExtension } from '../services/import-run.api';
+import { ImportProgressSse } from '../services/import-progress.sse';
+import { IMPORT_IN_FLIGHT_STATUSES } from './import-run-screen';
+
+/** A file the person added in this tab (the server view knows only stored ones). */
+export interface ImportLocalFile {
+  id: number;
+  name: string;
+  size: number;
+  format: ImportFormatClass | null;
+  status: 'uploading' | 'uploaded' | 'failed' | 'rejected';
+  percent: number;
+  /** What happened and what to do, for `rejected` and `failed`. */
+  error: string | null;
+  source_id: number | null;
+}
+
+/** Query params the importer reads on entry (§14.2, §10.4). */
+export interface ImportEntryParams {
+  context?: unknown;
+  movement?: unknown;
+  return?: unknown;
+  from?: unknown;
+  conversation?: unknown;
+}
+
+export type ImportLoadState = 'idle' | 'loading' | 'ready' | 'not_found' | 'error';
+
+const FORMAT_BY_EXTENSION: Readonly<Record<string, ImportFormatClass>> = {
+  xlsx: 'sheet',
+  xls: 'sheet',
+  ods: 'sheet',
+  csv: 'sheet',
+  tsv: 'sheet',
+  txt: 'text',
+  docx: 'text',
+  json: 'json',
+  xml: 'xml',
+  ofx: 'bank',
+  qfx: 'bank',
+  mt940: 'bank',
+  pdf: 'pdf',
+  png: 'image',
+  jpg: 'image',
+  jpeg: 'image',
+  webp: 'image',
+  heic: 'image',
+  zip: 'zip',
+};
+
+export const importFormatOf = (name: string): ImportFormatClass | null =>
+  FORMAT_BY_EXTENSION[importFileExtension(name)] ?? null;
+
+const maxBytesOf = (format: ImportFormatClass): number => {
+  const table = IMPORT_LIMITS.maxBytesByFormat as Readonly<Record<string, number>>;
+  return table[format] ?? IMPORT_LIMITS.maxBytesByFormat.sheet;
+};
+
+const megabytes = (bytes: number): string => `${Math.round(bytes / (1024 * 1024))} MB`;
+
+/** A source with something the person must see before analyzing (§14.4). */
+export const importSourceHasNotice = (source: ImportSourceView): boolean =>
+  !!source.error || !!source.duplicate_of || !!source.row_limit;
+
+/** Polling delays while the stream is down or for other readers (backoff, §13.1). */
+export const IMPORT_POLL_MS: readonly number[] = [2_000, 4_000, 8_000, 15_000, 30_000];
+
+/** Consecutive stream drops before «Perdimos la conexión» (§14.6). */
+export const IMPORT_SSE_FAILURES_BEFORE_NOTICE = 3;
+
+/**
+ * State of the import open in this tab (ODD §14.11): the server view, the
+ * files being uploaded, progress over SSE with polling as backup and the
+ * shared actions (analyze, split, discard, remove the hint). Provided by the
+ * imports shell, so it survives the `new` → `:public_id` replace and the
+ * screens only read signals.
+ */
+@Injectable()
+export class ImportRunStore {
+  private readonly api = inject(ImportRunApi);
+  private readonly sse = inject(ImportProgressSse);
+  private readonly router = inject(Router);
+  private readonly toast = inject(ToastService);
+
+  private readonly viewSig = signal<ImportRunView | null>(null);
+  private readonly loadStateSig = signal<ImportLoadState>('idle');
+  private readonly filesSig = signal<ImportLocalFile[]>([]);
+  private readonly progressSig = signal<ImportProgressEvent | null>(null);
+  private readonly connectionLostSig = signal(false);
+  private readonly autoStartingSig = signal(false);
+  private readonly busySig = signal<'create' | 'analyze' | 'split' | 'discard' | 'hint' | null>(null);
+  private readonly entrySig = signal<{
+    context: ImportTargetKey | null;
+    movement: MovementKind | null;
+    returnTo: string | null;
+    from: string | null;
+    conversation: string | null;
+  }>({
+    context: null,
+    movement: null,
+    returnTo: null,
+    from: null,
+    conversation: null,
+  });
+
+  readonly view = this.viewSig.asReadonly();
+  readonly loadState = this.loadStateSig.asReadonly();
+  readonly files = this.filesSig.asReadonly();
+  readonly progress = this.progressSig.asReadonly();
+  readonly connectionLost = this.connectionLostSig.asReadonly();
+  readonly busy = this.busySig.asReadonly();
+  /** The batch just stored and is about to start the analysis on its own (no primary meanwhile). */
+  readonly autoStarting = this.autoStartingSig.asReadonly();
+  /** Valid `return` of this visit (survives the replace to `:public_id`). */
+  readonly returnTo = computed(() => this.entrySig().returnTo);
+
+  /** «Desde: <módulo>»: from the URL before the import exists, then from the server. */
+  readonly contextHint = computed<ImportTargetKey | null>(() => {
+    const view = this.viewSig();
+    if (view) return view.context_hint ?? null;
+    return this.entrySig().context;
+  });
+
+  readonly uploading = computed(() => this.filesSig().some((file) => file.status === 'uploading'));
+  readonly sourcesWithNotice = computed(() => (this.viewSig()?.sources ?? []).filter(importSourceHasNotice));
+  /** A source over 50.000 rows not split yet: the UI never analyzes it (D6). */
+  readonly rowLimitPending = computed(() => (this.viewSig()?.sources ?? []).some((source) => !!source.row_limit));
+
+  private creating: Promise<ImportRunView | null> | null = null;
+  private nextFileId = 1;
+  private pastedCount = 0;
+  private watcher: Subscription | null = null;
+  private watchedKey: string | null = null;
+  private pollTimer: ReturnType<typeof setTimeout> | null = null;
+  private pollStep = 0;
+  private streamOpen = false;
+  /** Consecutive stream drops and whether the last backup poll answered (§14.6 «SSE caído»). */
+  private streamFailures = 0;
+  private pollAnswered = true;
+  private readonly uploads = new Map<number, Subscription>();
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => {
+      this.stopWatching();
+      this.uploads.forEach((upload) => upload.unsubscribe());
+      this.uploads.clear();
+    });
+  }
+
+  /** Reads the entry query params; invalid values are ignored. */
+  setEntry(params: ImportEntryParams): void {
+    this.entrySig.set({
+      context: isImportTargetKey(params.context) ? params.context : null,
+      movement: isImportMovementKind(params.movement) ? params.movement : null,
+      returnTo: isValidImportReturn(params.return) ? params.return : null,
+      from: typeof params.from === 'string' && params.from.length <= 40 ? params.from : null,
+      conversation:
+        typeof params.conversation === 'string' && /^[\w-]{1,64}$/.test(params.conversation)
+          ? params.conversation
+          : null,
+    });
+  }
+
+  /** Back to an empty «Subir» (route `new`). */
+  reset(): void {
+    this.stopWatching();
+    this.uploads.forEach((upload) => upload.unsubscribe());
+    this.uploads.clear();
+    this.viewSig.set(null);
+    this.filesSig.set([]);
+    this.progressSig.set(null);
+    this.connectionLostSig.set(false);
+    this.autoStartingSig.set(false);
+    this.loadStateSig.set('idle');
+  }
+
+  /** Opens an import by `public_id` (reload, bell, Vex link, history). */
+  async load(publicId: string): Promise<void> {
+    const current = this.viewSig();
+    if (current?.public_id === publicId) {
+      // Just created here (`new` → `:public_id`): the upload batch refreshes on its own.
+      if (this.creating || this.uploading()) return;
+      await this.refresh();
+      return;
+    }
+    this.reset();
+    this.loadStateSig.set('loading');
+    try {
+      this.setView(await firstValueFrom(this.api.get(publicId)));
+      this.loadStateSig.set('ready');
+    } catch (error) {
+      const status = (error as { status?: number })?.status;
+      this.loadStateSig.set(status === 404 || status === 403 ? 'not_found' : 'error');
+    }
+  }
+
+  /** Re-reads the server view; a failure keeps the last one on screen. `true` when the server answered. */
+  async refresh(): Promise<boolean> {
+    const current = this.viewSig();
+    if (!current) return false;
+    try {
+      this.setView(await firstValueFrom(this.api.get(current.public_id)));
+      this.loadStateSig.set('ready');
+      return true;
+    } catch {
+      // The next poll or the stream tries again.
+      return false;
+    }
+  }
+
+  /**
+   * Drop, picker, paste or «Pegar texto». The import is created with the
+   * first file; when the whole batch is stored and no file brings a notice
+   * (`error`, `duplicate_of`, `row_limit`) the analysis starts on its own.
+   */
+  async addFiles(files: readonly File[]): Promise<void> {
+    if (files.length === 0) return;
+    const accepted = this.screenFiles(files);
+    if (accepted.length === 0) return;
+    const batchHasReject = accepted.length < files.length;
+
+    // Files dropped while the import is being created join that same import.
+    this.creating ??= this.viewSig() ? null : this.createImport();
+    const view = this.viewSig() ?? (await this.creating);
+    this.creating = null;
+    if (!view) {
+      this.filesSig.update((list) => list.filter((entry) => !accepted.some((a) => a.entry.id === entry.id)));
+      return;
+    }
+
+    const results = await Promise.all(
+      accepted.map(({ file, entry }) => this.uploadOne(view.public_id, file, entry.id)),
+    );
+    const batchClean = !batchHasReject && results.every(Boolean);
+    // A clean batch hides «Analizar N archivos» until it knows whether it starts alone.
+    if (batchClean) this.autoStartingSig.set(true);
+    try {
+      await this.refresh();
+      const current = this.viewSig();
+      // Another batch still uploading decides when it finishes (§14.4: the whole batch stored).
+      if (!current || current.status !== 'uploaded' || this.uploading()) return;
+      if (batchClean && !current.sources.some(importSourceHasNotice)) await this.analyze();
+    } finally {
+      this.autoStartingSig.set(false);
+    }
+  }
+
+  /** «Pegar texto» → a `.txt` file of the import. */
+  addText(text: string): Promise<void> {
+    // Over `freeTextMaxChars` the analysis warns and offers to split (§12.1).
+    if (text.trim().length === 0) return Promise.resolve();
+    this.pastedCount += 1;
+    const file = new File([text], IMPORT_UPLOAD_COPY.pastedFileName(this.pastedCount), {
+      type: 'text/plain',
+    });
+    return this.addFiles([file]);
+  }
+
+  /** «x» of a local line: aborts an upload in flight or forgets a rejected file. */
+  async removeFile(fileId: number): Promise<void> {
+    const entry = this.filesSig().find((file) => file.id === fileId);
+    if (!entry) return;
+    this.uploads.get(fileId)?.unsubscribe();
+    this.uploads.delete(fileId);
+    if (entry.source_id !== null) {
+      await this.removeSource(entry.source_id);
+      return;
+    }
+    this.filesSig.update((list) => list.filter((file) => file.id !== fileId));
+  }
+
+  /**
+   * «Quitar» / «Quitar archivo» of a stored file. When it is the only file of
+   * the import, the draft is discarded and «Subir» starts empty again, keeping
+   * the «Desde: <módulo>» hint and the `return`.
+   */
+  async removeSource(sourceId: number): Promise<void> {
+    const view = this.viewSig();
+    if (!view) return;
+    const others = view.sources.filter((source) => source.source_id !== sourceId);
+    try {
+      if (others.length === 0 && view.status === 'uploaded') {
+        // Read before `goToNew` resets the view: on `:public_id` the hint lives only there.
+        const context = this.contextHint();
+        await firstValueFrom(this.api.cancel(view.public_id));
+        await this.goToNew(context);
+        return;
+      }
+      await firstValueFrom(this.api.removeSource(view.public_id, sourceId));
+      this.filesSig.update((list) => list.filter((file) => file.source_id !== sourceId));
+      await this.refresh();
+    } catch {
+      this.toast.error(IMPORT_UPLOAD_COPY.removeError);
+    }
+  }
+
+  /**
+   * «Analizar N archivos» (also «Analizar igual»). A 409
+   * `IMPORT_RUN_ROW_LIMIT` re-reads the import so its banner comes back.
+   */
+  async analyze(): Promise<void> {
+    const view = this.viewSig();
+    // The UI never analyzes with `row_limit` unresolved (§14.4); the server answers 409 anyway.
+    if (!view || this.busySig() || this.rowLimitPending()) return;
+    this.busySig.set('analyze');
+    try {
+      const started = await firstValueFrom(this.api.analyze(view.public_id, view.revision));
+      this.patchView({
+        status: started.status,
+        revision: started.revision,
+        needs_input_reason: null,
+      });
+      this.filesSig.set([]);
+      void this.refresh();
+    } catch (error) {
+      const code = parseApiError(error).errorCode;
+      if (code === 'IMPORT_RUN_ROW_LIMIT' || code === 'IMPORT_RUN_REVISION_CONFLICT') {
+        await this.refresh();
+      } else {
+        this.toast.error(IMPORT_UPLOAD_COPY.analyzeError);
+      }
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  /** «Dividir en 2 importaciones» (§12.1): 202 and the analysis starts by itself. */
+  async split(): Promise<void> {
+    const view = this.viewSig();
+    if (!view || this.busySig()) return;
+    this.busySig.set('split');
+    try {
+      await firstValueFrom(this.api.split(view.public_id));
+      this.patchView({ status: 'analyzing', needs_input_reason: null });
+      this.filesSig.set([]);
+      void this.refresh();
+    } catch (error) {
+      if (parseApiError(error).errorCode === 'IMPORT_RUN_ROW_LIMIT') await this.refresh();
+      else this.toast.error(IMPORT_UPLOAD_COPY.splitError);
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  /** «Descartar» confirmed: `cancel` and the closure «Descartaste esta importación». */
+  async discard(): Promise<boolean> {
+    const view = this.viewSig();
+    if (!view || this.busySig()) return false;
+    this.busySig.set('discard');
+    try {
+      this.setView(await firstValueFrom(this.api.cancel(view.public_id)));
+      this.uploads.forEach((upload) => upload.unsubscribe());
+      this.uploads.clear();
+      this.filesSig.set([]);
+      return true;
+    } catch {
+      this.toast.error(IMPORT_COMMON_COPY.discardError);
+      await this.refresh();
+      return false;
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  /** «x» of «Desde: <módulo>»: drops `context` from the URL or `PATCH context_hint: null`. */
+  async removeContextHint(): Promise<void> {
+    const view = this.viewSig();
+    if (!view) {
+      this.entrySig.update((entry) => ({
+        ...entry,
+        context: null,
+        movement: null,
+      }));
+      await this.router.navigate([], {
+        queryParams: { context: null, movement: null },
+        queryParamsHandling: 'merge',
+        replaceUrl: true,
+      });
+      return;
+    }
+    this.busySig.set('hint');
+    try {
+      this.setView(await firstValueFrom(this.api.patch(view.public_id, { context_hint: null })));
+    } catch {
+      this.toast.error(IMPORT_UPLOAD_COPY.hintError);
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  /** `new?context=…&return=…` again («Subir de nuevo»). */
+  async goToNew(context: ImportTargetKey | null = this.contextHint()): Promise<void> {
+    const entry = this.entrySig();
+    this.reset();
+    await this.router.navigate([IMPORTS_BASE_ROUTE, 'new'], {
+      queryParams: {
+        context: context ?? undefined,
+        return: entry.returnTo ?? undefined,
+      },
+    });
+  }
+
+  // ─── Internals ───────────────────────────────────────────────────────────
+
+  private setView(view: ImportRunView): void {
+    this.viewSig.set(view);
+    this.syncWatcher(view);
+  }
+
+  private patchView(patch: Partial<ImportRunView>): void {
+    const current = this.viewSig();
+    if (current) this.setView({ ...current, ...patch });
+  }
+
+  /** Local checks before uploading: format, size and counts (§12.1). */
+  private screenFiles(files: readonly File[]): { file: File; entry: ImportLocalFile }[] {
+    const accepted: { file: File; entry: ImportLocalFile }[] = [];
+    const view = this.viewSig();
+    const liveLocal = this.filesSig().filter((file) => file.status === 'uploading');
+    let count = (view?.sources.length ?? 0) + liveLocal.length;
+    let bytes =
+      (view?.sources ?? []).reduce((sum, source) => sum + (source.size ?? 0), 0) +
+      liveLocal.reduce((sum, file) => sum + file.size, 0);
+    const added: ImportLocalFile[] = [];
+
+    for (const file of files) {
+      const format = importFormatOf(file.name);
+      const accepted_ext = IMPORT_LIMITS.acceptedExtensions.includes(importFileExtension(file.name));
+      let error: string | null = null;
+      if (!format || !accepted_ext) error = IMPORT_FILE_ERROR_COPY.format;
+      else if (file.size === 0) error = IMPORT_FILE_ERROR_COPY.empty;
+      else if (file.size > maxBytesOf(format)) error = IMPORT_FILE_ERROR_COPY.tooBig(megabytes(maxBytesOf(format)));
+      else if (count >= IMPORT_LIMITS.maxFilesPerRun)
+        error = IMPORT_FILE_ERROR_COPY.tooMany(IMPORT_LIMITS.maxFilesPerRun);
+      else if (bytes + file.size > IMPORT_LIMITS.maxBytesPerRun)
+        error = IMPORT_FILE_ERROR_COPY.runTooBig(megabytes(IMPORT_LIMITS.maxBytesPerRun));
+
+      const entry: ImportLocalFile = {
+        id: this.nextFileId++,
+        name: file.name,
+        size: file.size,
+        format,
+        status: error ? 'rejected' : 'uploading',
+        percent: 0,
+        error,
+        source_id: null,
+      };
+      added.push(entry);
+      if (!error) {
+        count += 1;
+        bytes += file.size;
+        accepted.push({ file, entry });
+      }
+    }
+    this.filesSig.update((list) => [...list, ...added]);
+    return accepted;
+  }
+
+  /** `POST store/imports` and the URL moves to `:public_id` keeping `return`. */
+  private async createImport(): Promise<ImportRunView | null> {
+    const entry = this.entrySig();
+    this.busySig.set('create');
+    try {
+      const view = await firstValueFrom(
+        this.api.create(
+          entry.context
+            ? {
+                module: entry.context,
+                ...(entry.movement ? { movement: entry.movement } : {}),
+              }
+            : null,
+        ),
+      );
+      this.setView(view);
+      this.loadStateSig.set('ready');
+      await this.router.navigate([IMPORTS_BASE_ROUTE, view.public_id], {
+        replaceUrl: true,
+        queryParams: {
+          return: entry.returnTo ?? undefined,
+          from: entry.from ?? undefined,
+          conversation: entry.conversation ?? undefined,
+        },
+      });
+      return view;
+    } catch {
+      this.toast.error(IMPORT_UPLOAD_COPY.createError);
+      return null;
+    } finally {
+      this.busySig.set(null);
+    }
+  }
+
+  private uploadOne(publicId: string, file: File, fileId: number): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const update = (patch: Partial<ImportLocalFile>): void =>
+        this.filesSig.update((list) => list.map((entry) => (entry.id === fileId ? { ...entry, ...patch } : entry)));
+      const subscription = this.api.upload(publicId, file).subscribe({
+        next: (progress) => {
+          if (progress.kind === 'progress') update({ percent: progress.percent });
+          else
+            update({
+              status: 'uploaded',
+              percent: 100,
+              source_id: progress.source_id,
+            });
+        },
+        error: () => {
+          this.uploads.delete(fileId);
+          update({ status: 'failed', error: IMPORT_UPLOAD_COPY.uploadFailed });
+          resolve(false);
+        },
+        complete: () => {
+          this.uploads.delete(fileId);
+          resolve(true);
+        },
+      });
+      // Removing the line aborts the upload; the batch then goes on without it.
+      subscription.add(() => {
+        if (this.uploads.has(fileId)) {
+          this.uploads.delete(fileId);
+          resolve(false);
+        }
+      });
+      if (!subscription.closed) this.uploads.set(fileId, subscription);
+    });
+  }
+
+  /** Follows an import while the server works on it: SSE for its author, polling for the rest. */
+  private syncWatcher(view: ImportRunView): void {
+    const inFlight = IMPORT_IN_FLIGHT_STATUSES.includes(view.status);
+    const key = inFlight ? `${view.public_id}:${view.actor?.is_me === false ? 'poll' : 'sse'}` : null;
+    if (key === this.watchedKey) return;
+    this.stopWatching();
+    if (!key) return;
+    this.watchedKey = key;
+    this.pollStep = 0;
+    if (view.actor?.is_me === false) {
+      this.schedulePoll();
+      return;
+    }
+    this.watcher = this.sse.watch(view.public_id).subscribe((signal) => {
+      if (signal.kind === 'open') {
+        this.streamOpen = true;
+        this.streamFailures = 0;
+        this.pollAnswered = true;
+        this.connectionLostSig.set(false);
+        this.clearPoll();
+        // Whatever happened while disconnected.
+        void this.refresh();
+      } else if (signal.kind === 'error') {
+        this.streamOpen = false;
+        this.streamFailures = signal.failures;
+        this.updateConnectionLost();
+        if (!this.pollTimer) this.schedulePoll();
+      } else {
+        this.onProgress(signal.event);
+      }
+    });
+    // Until the stream opens, polling covers the screen.
+    if (!this.streamOpen) this.schedulePoll();
+  }
+
+  private onProgress(event: ImportProgressEvent): void {
+    const view = this.viewSig();
+    if (!view || event.public_id !== view.public_id) return;
+    this.progressSig.set(event);
+    if (event.status !== view.status || event.needs_input_reason !== view.needs_input_reason) {
+      void this.refresh();
+      return;
+    }
+    this.viewSig.set({
+      ...view,
+      counters: event.counters ?? view.counters,
+      eta_range: event.eta_range,
+      message_key: event.message_key || view.message_key,
+    });
+  }
+
+  private schedulePoll(): void {
+    this.clearPoll();
+    const delay = IMPORT_POLL_MS[Math.min(this.pollStep, IMPORT_POLL_MS.length - 1)];
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = null;
+      void this.poll();
+    }, delay);
+  }
+
+  private async poll(): Promise<void> {
+    const before = this.viewSig();
+    this.pollAnswered = await this.refresh();
+    this.updateConnectionLost();
+    const after = this.viewSig();
+    if (!after || !this.watchedKey || this.streamOpen) return;
+    const changed =
+      before?.status !== after.status ||
+      before?.revision !== after.revision ||
+      before?.message_key !== after.message_key;
+    this.pollStep = changed ? 0 : this.pollStep + 1;
+    if (IMPORT_IN_FLIGHT_STATUSES.includes(after.status)) this.schedulePoll();
+  }
+
+  /**
+   * «Perdimos la conexión; seguimos intentando» only when the stream dropped
+   * 3 times AND the backup polling does not answer either (§14.6 «SSE caído»).
+   */
+  private updateConnectionLost(): void {
+    this.connectionLostSig.set(
+      !this.streamOpen && this.streamFailures >= IMPORT_SSE_FAILURES_BEFORE_NOTICE && !this.pollAnswered,
+    );
+  }
+
+  private clearPoll(): void {
+    if (this.pollTimer) clearTimeout(this.pollTimer);
+    this.pollTimer = null;
+  }
+
+  private stopWatching(): void {
+    this.watcher?.unsubscribe();
+    this.watcher = null;
+    this.watchedKey = null;
+    this.streamOpen = false;
+    this.streamFailures = 0;
+    this.pollAnswered = true;
+    this.clearPoll();
+    this.connectionLostSig.set(false);
+  }
+}
