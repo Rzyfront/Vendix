@@ -8,8 +8,9 @@ import { CheckoutService } from './checkout.service';
 describe('CheckoutService consent (QUI-1217)', () => {
   const setup = () => {
     const customersService = { recordCustomerConsent: jest.fn().mockResolvedValue(undefined) };
+    const logger = { error: jest.fn() };
     const service = Object.create(CheckoutService.prototype) as CheckoutService;
-    Object.assign(service, { customersService });
+    Object.assign(service, { customersService, logger });
     const record = (
       storeId: number | null,
       customerId: number | null,
@@ -19,7 +20,7 @@ describe('CheckoutService consent (QUI-1217)', () => {
       (service as unknown as {
         recordCheckoutConsent: (...args: unknown[]) => Promise<void>;
       }).recordCheckoutConsent(storeId, customerId, dto, who);
-    return { customersService, record };
+    return { customersService, logger, record };
   };
 
   it('a signed-in buyer records both permissions from the checkout', async () => {
@@ -60,5 +61,25 @@ describe('CheckoutService consent (QUI-1217)', () => {
     await record(1, null, { contact_consent: true }, { authenticated: true, created: false });
     await record(null, 9, { contact_consent: true }, { authenticated: true, created: false });
     expect(customersService.recordCustomerConsent).not.toHaveBeenCalled();
+  });
+
+  it('a signed-in buyer who did not touch the toggles keeps the saved permission (unsubscribed stays unsubscribed)', async () => {
+    const { customersService, record } = setup();
+    await record(1, 9, {}, { authenticated: true, created: false });
+    expect(customersService.recordCustomerConsent).toHaveBeenCalledWith(
+      1,
+      9,
+      { contact_consent: undefined, smart_ads_consent: undefined },
+      'checkout',
+    );
+  });
+
+  it('a failed permission write after the order is placed is logged, not thrown', async () => {
+    const { customersService, logger, record } = setup();
+    customersService.recordCustomerConsent.mockRejectedValueOnce(new Error('db down'));
+    await expect(
+      record(1, 9, { contact_consent: false }, { authenticated: true, created: false }),
+    ).resolves.toBeUndefined();
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('db down'));
   });
 });

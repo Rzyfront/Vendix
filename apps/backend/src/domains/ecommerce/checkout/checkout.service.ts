@@ -1286,7 +1286,10 @@ export class CheckoutService {
    * QUI-1217: the permissions the buyer marked at checkout. A signed-in buyer
    * or a guest whose customer was just created sets both ways; a guest that
    * matched an existing account can only withdraw permissions (a typed phone
-   * or email must never opt someone else in).
+   * or email must never opt someone else in). The checkout sends only the
+   * permissions the buyer changed: an absent field leaves the saved value
+   * untouched (a buyer who unsubscribed stays unsubscribed). Called after the
+   * order is created.
    */
   private async recordCheckoutConsent(
     storeId: number | null | undefined,
@@ -1298,15 +1301,23 @@ export class CheckoutService {
     const trusted = who.authenticated || who.created;
     const keep = (value: boolean | undefined) =>
       value === undefined || (!trusted && value) ? undefined : value;
-    await this.customersService.recordCustomerConsent(
-      storeId,
-      customerId,
-      {
-        contact_consent: keep(dto.contact_consent),
-        smart_ads_consent: keep(dto.smart_ads_consent),
-      },
-      'checkout',
-    );
+    try {
+      await this.customersService.recordCustomerConsent(
+        storeId,
+        customerId,
+        {
+          contact_consent: keep(dto.contact_consent),
+          smart_ads_consent: keep(dto.smart_ads_consent),
+        },
+        'checkout',
+      );
+    } catch (error) {
+      // The order is already placed: a failed permission write must not turn
+      // a successful purchase into an error for the buyer.
+      this.logger.error(
+        `Checkout consent for customer ${customerId} in store ${storeId} not recorded: ${error instanceof Error ? error.message : 'unknown error'}`,
+      );
+    }
   }
 
   private normalizeGuestCustomer(customer?: {
@@ -2917,10 +2928,6 @@ export class CheckoutService {
       resolved_customer_id = resolved?.customer_id ?? null;
       guest_was_created = resolved?.was_created ?? false;
     }
-    await this.recordCheckoutConsent(store_id_ctx, resolved_customer_id, dto, {
-      authenticated: !is_guest,
-      created: guest_was_created,
-    });
     // Never create a booking without its customer.
     if (is_guest_booking && !resolved_customer_id) {
       throw new VendixHttpException(ErrorCodes.STATION_BOOKING_014);
@@ -3269,6 +3276,13 @@ export class CheckoutService {
       coupon: discountResult.coupon,
     });
 
+    // QUI-1217: the buyer's permissions are recorded only once the order
+    // exists, so a refused checkout (coupon, stock, booking) records nothing.
+    await this.recordCheckoutConsent(store_id_ctx, resolved_customer_id, dto, {
+      authenticated: !is_guest,
+      created: guest_was_created,
+    });
+
     // Emit order.created event for notifications
     this.eventEmitter.emit('order.created', {
       store_id: order.store_id,
@@ -3598,10 +3612,6 @@ export class CheckoutService {
       resolved_customer_id = resolved?.customer_id ?? null;
       wa_guest_was_created = resolved?.was_created ?? false;
     }
-    await this.recordCheckoutConsent(wa_store_id_ctx, resolved_customer_id, dto, {
-      authenticated: !is_guest,
-      created: wa_guest_was_created,
-    });
 
     // Fetch customer profile and primary address for authenticated users
     let customer_data: {
@@ -4268,6 +4278,12 @@ export class CheckoutService {
       customerId: resolved_customer_id,
       quote: discountResult.quote,
       coupon: discountResult.coupon,
+    });
+
+    // QUI-1217: recorded only once the order exists (as in the normal checkout).
+    await this.recordCheckoutConsent(wa_store_id_ctx, resolved_customer_id, dto, {
+      authenticated: !is_guest,
+      created: wa_guest_was_created,
     });
 
     // Emit order.created event for notifications
