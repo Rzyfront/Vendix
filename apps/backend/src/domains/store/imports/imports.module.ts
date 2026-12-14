@@ -2,18 +2,29 @@ import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
 import { ResponseModule } from '@common/responses/response.module';
 import { NotificationsModule } from '../notifications/notifications.module';
-import { IMPORT_ANALYZE_QUEUE } from './contracts/imports-contract';
+import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
+import {
+  IMPORT_ANALYZE_AI_QUEUE,
+  IMPORT_ANALYZE_QUEUE,
+} from './contracts/imports-contract';
+import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
 import { ImportRunsService } from './runs/import-runs.service';
 import { ImportRunLimitsService } from './runs/import-run-limits.service';
 import { ImportAnalyzeProcessor } from './analysis/import-analyze.processor';
+import { ImportAnalyzeAiProcessor } from './analysis/import-analyze-ai.processor';
+import { ImportAnalysisPipeline } from './analysis/import-analysis-pipeline';
+import { ImportFastLanePipeline } from './analysis/import-fast-lane.pipeline';
+import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
+import { AiEstimatePort, NoImportAiEstimate } from './analysis/ai-estimate.port';
 import {
-  ImportAnalysisPipeline,
-  ImportAnalysisStubPipeline,
-} from './analysis/import-analysis-pipeline';
+  ImportAiLaneReader,
+  PendingImportAiLaneReader,
+} from './analysis/import-ai-lane-reader';
+import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
+import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
-import { ImportAiModule } from './ai/import-ai.module';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 
@@ -22,9 +33,12 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
  *
  * - `ImportTargetRegistry`: target adapters (products, customers, …) register
  *   themselves on it in `onModuleInit`.
- * - F0 · T0.5: runs, base endpoints and the isolated `import-analyze` queue.
- *   The analysis pipeline is a stub until f1-07 binds the real one to
- *   `ImportAnalysisPipeline`.
+ * - Two analysis lanes (u2-03, §3.2), both restoring the tenant with
+ *   `runIsolated`: `import-analyze` (fast: E0–E2 and stages 4–7, never AI)
+ *   and `import-analyze-ai` (AI reading, enqueued only by
+ *   `ImportAiLaneDispatcher` once `ai_consent` exists). `AiEstimatePort`
+ *   and `ImportAiLaneReader` are placeholders until u4-04 / u4-02 bind
+ *   theirs.
  * - u2-04: staging, decisions and the editable preview API
  *   (`staging/`, `IMPORT_STAGING_PROVIDERS`); sources come through
  *   `ImportIngestModule` (u1-03) and `ai_plan_enabled` from `ImportAiModule`.
@@ -39,9 +53,13 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
   imports: [
     ResponseModule,
     NotificationsModule,
-    BullModule.registerQueue({ name: IMPORT_ANALYZE_QUEUE }),
+    AiIngestModule,
     ImportIngestModule,
     ImportAiModule,
+    BullModule.registerQueue(
+      { name: IMPORT_ANALYZE_QUEUE },
+      { name: IMPORT_ANALYZE_AI_QUEUE },
+    ),
   ],
   controllers: [ImportsController],
   providers: [
@@ -49,10 +67,22 @@ import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/impo
     ImportRunsService,
     ImportRunLimitsService,
     ImportAnalyzeProcessor,
+    ImportAnalyzeAiProcessor,
     ImportProgressPublisher,
-    { provide: ImportAnalysisPipeline, useClass: ImportAnalysisStubPipeline },
+    ImportAnalysisRunWriter,
+    ImportAiLaneSlotsService,
+    ImportAiLaneDispatcher,
+    { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
+    { provide: AiEstimatePort, useClass: NoImportAiEstimate },
+    { provide: ImportAiLaneReader, useClass: PendingImportAiLaneReader },
     ...IMPORT_STAGING_PROVIDERS,
   ],
-  exports: [ImportTargetRegistry, ImportRunsService, ImportProgressPublisher, ...IMPORT_STAGING_EXPORTS],
+  exports: [
+    ImportTargetRegistry,
+    ImportRunsService,
+    ImportProgressPublisher,
+    ImportAiLaneDispatcher,
+    ...IMPORT_STAGING_EXPORTS,
+  ],
 })
 export class ImportsModule {}

@@ -16,7 +16,7 @@ import {
 } from '../bulk-import.types';
 import { BulkColumnMapperService } from '../services/bulk-column-mapper.service';
 
-const VALID_STATION_TYPES = new Set([
+export const VALID_STATION_TYPES = new Set([
   'carro',
   'moto',
   'peluqueria',
@@ -30,10 +30,19 @@ const VALID_STATION_TYPES = new Set([
   'finca',
 ]);
 
-const VALID_DEPARTURE_MODES = new Set(['fixed', 'on_demand', 'both']);
-const VALID_DEPOSIT_POLICIES = new Set(['none', 'optional', 'required']);
-const VALID_PREPAY_MODES = new Set(['none', 'full', 'partial']);
-const VALID_DURATION_MODES = new Set(['fixed', 'free']);
+export const VALID_DEPARTURE_MODES = new Set(['fixed', 'on_demand', 'both']);
+export const VALID_DEPOSIT_POLICIES = new Set(['none', 'optional', 'required']);
+export const VALID_PREPAY_MODES = new Set(['none', 'full', 'partial']);
+export const VALID_DURATION_MODES = new Set(['fixed', 'free']);
+
+/** Row result of this writer: the shared shape plus the additive collateral. */
+export interface ServicesApplyRowResult extends BulkImportApplyRowResult {
+  /**
+   * Present only on plan rows (`created` or `updated`) whose departure the
+   * writer created: the id lets the universal importer undo it.
+   */
+  collateral?: { departure_id: number };
+}
 
 /**
  * Services bulk import handler (F2): supports both Service Plans (`products` with
@@ -108,9 +117,9 @@ export class ServicesBulkImportHandler implements BulkImportEntityHandler {
     session: BulkImportSessionRecord,
     rows: BulkPreparedRow[],
     _options: BulkImportApplyOptions,
-  ): Promise<BulkImportApplyRowResult[]> {
+  ): Promise<ServicesApplyRowResult[]> {
     const kind = session.handler_meta?.service_kind === 'station' ? 'station' : 'plan';
-    const out: BulkImportApplyRowResult[] = [];
+    const out: ServicesApplyRowResult[] = [];
 
     for (const row of rows) {
       const d = row.data as Record<string, any>;
@@ -151,11 +160,14 @@ export class ServicesBulkImportHandler implements BulkImportEntityHandler {
             productId = created.id;
           }
 
+          let departureId: number | undefined;
           if (departure) {
-            await this.servicePlansService.createDeparture(
-              productId,
-              departure,
-            );
+            const createdDeparture =
+              await this.servicePlansService.createDeparture(
+                productId,
+                departure,
+              );
+            departureId = createdDeparture?.id;
           }
 
           out.push({
@@ -163,6 +175,9 @@ export class ServicesBulkImportHandler implements BulkImportEntityHandler {
             status,
             id: productId,
             label: d.name,
+            ...(departureId !== undefined
+              ? { collateral: { departure_id: departureId } }
+              : {}),
           });
         }
       } catch (err: any) {

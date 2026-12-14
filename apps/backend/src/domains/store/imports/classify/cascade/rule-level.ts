@@ -28,6 +28,7 @@ import {
 } from './signatures';
 import type { ImportSourceProfileRegistry, SourceProfile } from './source-profiles';
 import { IMPORT_TARGET_SPECIALIZES, type CascadeTargetSpec } from './target-catalog';
+import { IMPORT_IGNORE_COLUMN } from './target-labels';
 
 /** `source_system` of a table recognised as a Vendix template. */
 export const VENDIX_TEMPLATE_SYSTEM = 'vendix_template';
@@ -249,7 +250,10 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     const targetKey = sheet.target ?? (sheet.deferred as ImportTargetKey | undefined);
     const spec = options.catalog.find((s) => s.key === targetKey);
     if (spec) {
-      const known = new Set(spec.fields.map((f) => f.key));
+      // A profile also names the columns it knows but the target has no
+      // field for: R settles them as «No importar esta columna» (u2-12), so
+      // a recognised export costs no K call and opens no «Elige tú» card.
+      const known = new Set([...spec.fields.map((f) => f.key), IMPORT_IGNORE_COLUMN]);
       const columns = new Map([...match.columns].filter(([, field]) => known.has(field)));
       return {
         kind: 'target',
