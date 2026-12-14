@@ -2,6 +2,13 @@ import {
   WorkflowDefinitionRow,
   WorkflowInstanceStatus,
 } from '../interfaces/workflow.interfaces';
+import { workflowCapability } from '../../../../../shared/workflows/contract/workflow-contract';
+
+/** Name of a catalog capability for the history (its key when unknown). */
+function capabilityText(key: unknown): string {
+  const k = typeof key === 'string' ? key : '';
+  return workflowCapability(k)?.label ?? (k || '—');
+}
 
 export type BadgeTone = 'success' | 'neutral' | 'error' | 'primary' | 'warning' | 'info';
 
@@ -80,6 +87,11 @@ export const EVENT_LABEL: Record<string, string> = {
   ai_step_completed: 'Paso de IA completado',
   ai_step_failed: 'Paso de IA fallido',
   ai_step_paused: 'Paso de IA en pausa',
+  ai_tool_call_pending: 'La IA pide permiso',
+  ai_tool_call_started: 'La IA empezó a usar una herramienta',
+  ai_tool_called: 'La IA usó una herramienta',
+  ai_tool_call_failed: 'Herramienta de la IA fallida',
+  ai_tool_call_rejected: 'Permiso de la IA rechazado',
   external_upload: 'Documento enviado por el solicitante',
   external_message: 'Respuesta del solicitante',
   email_received: 'Correo recibido',
@@ -162,6 +174,16 @@ export function eventDescription(
     case 'ai_step_failed':
     case 'ai_step_paused':
       return p['reason'] ? `${label}: ${text(p['reason'])}` : label;
+    // QUI-1225: tool calls of the AI step (one entry per call).
+    case 'ai_tool_call_pending':
+    case 'ai_tool_call_started':
+      return `${label}: ${capabilityText(p['capability'])}`;
+    case 'ai_tool_called':
+      return `${label}: ${capabilityText(p['capability'])}${p['mode'] === 'ask' ? ' (aprobada)' : ''}`;
+    case 'ai_tool_call_failed':
+      return `${label}: ${capabilityText(p['capability'])}${p['error'] ? ' — ' + text(p['error']) : ''}`;
+    case 'ai_tool_call_rejected':
+      return `${label}: ${capabilityText(p['capability'])}${p['reason'] ? ' — ' + text(p['reason']) : ''}`;
     case 'migrated':
       return `Migrada de v${text(p['from_version'])} a v${text(p['to_version'])}`;
     case 'started':

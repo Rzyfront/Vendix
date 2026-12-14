@@ -102,3 +102,24 @@ describe('workflow-labels.util — datos de la solicitud (P6)', () => {
     expect(eventLabel('transitioned')).toBe('Avanzó de etapa');
   });
 });
+
+describe('workflow-labels.util — herramientas del paso de IA (QUI-1225)', () => {
+  it('cada llamada queda en el historial con el nombre de la función', () => {
+    expect(eventLabel('ai_tool_called')).toBe('La IA usó una herramienta');
+    expect(eventDescription('ai_tool_called', { capability: 'vendix.expense.create', mode: 'auto' })).toBe(
+      'La IA usó una herramienta: Crear gasto',
+    );
+    expect(eventDescription('ai_tool_called', { capability: 'vendix.expense.create', mode: 'ask' })).toBe(
+      'La IA usó una herramienta: Crear gasto (aprobada)',
+    );
+    expect(eventDescription('ai_tool_call_pending', { capability: 'vendix.crm_task.create' })).toBe(
+      'La IA pide permiso: Crear tarea CRM',
+    );
+    expect(eventDescription('ai_tool_call_failed', { capability: 'vendix.expense.create', error: 'Sin permiso' })).toBe(
+      'Herramienta de la IA fallida: Crear gasto — Sin permiso',
+    );
+    expect(eventDescription('ai_tool_call_rejected', { capability: 'vendix.nope' })).toBe(
+      'Permiso de la IA rechazado: vendix.nope',
+    );
+  });
+});
