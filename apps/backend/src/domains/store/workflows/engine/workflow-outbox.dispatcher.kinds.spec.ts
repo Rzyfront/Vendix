@@ -2,7 +2,8 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { FakeWorkflowDb } from '../../../../testing/workflows/fake-workflow-prisma';
 import { seedPeople } from '../../../../testing/workflows/workflow-test-kit';
-import { WorkflowNonRetryableError } from './workflow-engine.types';
+import { WorkflowBusyError, WorkflowNonRetryableError } from './workflow-engine.types';
+import { OUTBOX_BUSY_MAX_RETRIES } from './workflow-outbox.dispatcher.constants';
 import { WorkflowOutboxDispatcher } from './workflow-outbox.dispatcher';
 
 describe('WorkflowOutboxDispatcher · webhook / start_instance / action', () => {
@@ -249,5 +250,24 @@ describe('WorkflowOutboxDispatcher · webhook / start_instance / action', () => 
     expect(row()).toMatchObject({ status: 'dead', attempts: 2 });
     expect(aiStep.onDead).toHaveBeenCalledTimes(1);
     expect(actions.recordFailure).not.toHaveBeenCalled();
+  });
+
+  it('ai_step (r4 H10): un chat ocupado reintenta en 1 minuto sin gastar intentos, con un límite', async () => {
+    aiStep.execute.mockRejectedValue(new WorkflowBusyError('chat ocupado'));
+    enqueue('ai_step', { instance_id: 1, stage_key: 'ia', stage_entry_seq: 1, max_attempts: 2 });
+    for (let i = 1; i <= OUTBOX_BUSY_MAX_RETRIES; i++) {
+      const now = new Date();
+      expect(await dispatcher.dispatchBatch(20, now)).toMatchObject({ retried: 1, dead: 0 });
+      expect(row()).toMatchObject({ status: 'pending', attempts: 0 });
+      expect(row().payload.busy_retries).toBe(i);
+      expect(row().available_at.getTime() - now.getTime()).toBe(MIN);
+      row().available_at = new Date(Date.now() - MIN);
+    }
+    // Agotado el margen de ocupado, gasta intentos como cualquier falla.
+    expect(await dispatcher.dispatchBatch()).toMatchObject({ retried: 1, dead: 0 });
+    expect(row()).toMatchObject({ status: 'pending', attempts: 1 });
+    row().available_at = new Date(Date.now() - MIN);
+    expect(await dispatcher.dispatchBatch()).toMatchObject({ dead: 1 });
+    expect(aiStep.onDead).toHaveBeenCalledTimes(1);
   });
 });

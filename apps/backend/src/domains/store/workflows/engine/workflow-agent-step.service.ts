@@ -54,6 +54,7 @@ import {
   repliesCap,
 } from './workflow-agent-step.logic';
 import {
+  WorkflowBusyError,
   WorkflowIdempotencyConflict,
   WorkflowInstanceRow,
   WorkflowTx,
@@ -116,7 +117,7 @@ type HistoryRow = {
 };
 
 /** Thrown when another turn holds the chat: the outbox retries later. */
-export class AgentChatBusyError extends Error {
+export class AgentChatBusyError extends WorkflowBusyError {
   constructor(conversationId: number) {
     super(`WhatsApp chat ${conversationId} is busy with another AI turn`);
   }

@@ -13,6 +13,8 @@ import {
   DISPATCHER_HEARTBEAT_TTL_SECONDS,
   OUTBOX_BACKOFF_MINUTES,
   OUTBOX_BATCH,
+  OUTBOX_BUSY_MAX_RETRIES,
+  OUTBOX_BUSY_RETRY_SECONDS,
   OUTBOX_MAX_ATTEMPTS,
 } from './workflow-outbox.dispatcher.constants';
 import { VendixHttpException } from '@common/errors';
@@ -34,6 +36,7 @@ import {
   BusinessEventOutboxPayload,
 } from './workflow-trigger.outbox';
 import {
+  WorkflowBusyError,
   WorkflowInstanceRow,
   WorkflowNonRetryableError,
   WorkflowNotifyPayload,
@@ -285,6 +288,24 @@ export class WorkflowOutboxDispatcher {
     now: Date,
   ): Promise<'retried' | 'dead'> {
     const message = ((error as Error)?.message ?? String(error)).slice(0, 1000);
+    // Review r4 H10: a busy resource (a chat in another AI turn) is not a
+    // failure: wait a minute and give the attempt back, a bounded number of
+    // times, so four clashes never end the turn as a provider error.
+    const busyRetries = Number(row.payload?.busy_retries ?? 0) || 0;
+    if (error instanceof WorkflowBusyError && busyRetries < OUTBOX_BUSY_MAX_RETRIES) {
+      await this.prisma.withoutScope().workflow_outbox.updateMany({
+        where: { id: row.id },
+        data: {
+          status: 'pending',
+          attempts: Math.max(0, row.attempts - 1),
+          payload: { ...(row.payload ?? {}), busy_retries: busyRetries + 1 } as Prisma.InputJsonValue,
+          last_error: message,
+          available_at: new Date(now.getTime() + OUTBOX_BUSY_RETRY_SECONDS * 1000),
+        },
+      });
+      this.logger.log(`Outbox ${row.id} (${row.kind}) busy, retry ${busyRetries + 1} without spending an attempt`);
+      return 'retried';
+    }
     // P2.7: an action may ask for fewer retries before its error policy applies.
     const own = row.payload?.max_attempts;
     const maxAttempts =
