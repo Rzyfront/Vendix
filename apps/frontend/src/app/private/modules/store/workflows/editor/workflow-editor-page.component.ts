@@ -25,6 +25,7 @@ import { StageListComponent } from './components/stage-list.component';
 import { ApprovalGatePanelComponent } from './components/approval-gate-panel.component';
 import { TriggersPanelComponent } from './components/triggers-panel.component';
 import { StagePropertiesComponent } from './components/stage-properties.component';
+import { TriggerPropertiesComponent } from './components/trigger-properties.component';
 import { TransitionMatrixComponent } from './components/transition-matrix.component';
 import { WorkflowCanvasComponent } from './components/canvas/workflow-canvas.component';
 import { WorkflowNodeLibraryService } from './components/library/workflow-node-library.service';
@@ -63,6 +64,7 @@ type CenterView = 'canvas' | 'map' | 'matrix';
     SimulatorPanelComponent,
     StageListComponent,
     StagePropertiesComponent,
+    TriggerPropertiesComponent,
     TransitionMatrixComponent,
     WorkflowCanvasComponent,
     TriggersPanelComponent,
@@ -178,6 +180,12 @@ type CenterView = 'canvas' | 'map' | 'matrix';
               } @else {
                 <app-transition-matrix />
               }
+              @if (vexOpen() && store.triggerSelection()) {
+                <!-- QUI-1252: with Vex on the properties column is hidden; the selected trigger is edited here. -->
+                <div class="rounded-xl border border-border p-3">
+                  <app-trigger-properties />
+                </div>
+              }
             </div>
           </app-card>
           @if (!vexOpen() && propertiesCollapsed()) {
@@ -192,7 +200,12 @@ type CenterView = 'canvas' | 'map' | 'matrix';
                 <app-icon name="panel-right-close" [size]="16" />
               </button>
             </div>
-            <app-stage-properties />
+            <!-- QUI-1252: a trigger node selected in the canvas shows its configuration instead of the stage. -->
+            @if (store.triggerSelection()) {
+              <app-trigger-properties />
+            } @else {
+              <app-stage-properties />
+            }
           </app-card>
         </div>
         @if (!vexOpen()) {
@@ -295,6 +308,14 @@ export class WorkflowEditorPageComponent implements OnInit {
     const previous = this.lastSelectedKey;
     this.lastSelectedKey = key;
     if (!previous || !key || key === previous) return;
+    untracked(() => {
+      if (this.propertiesCollapsed()) this.propertiesCollapsed.set(false);
+    });
+  });
+
+  /** QUI-1252: opening a trigger node means editing it, so a collapsed Propiedades panel opens too. */
+  private readonly expandPropertiesOnTrigger = effect(() => {
+    if (!this.store.triggerSelection()) return;
     untracked(() => {
       if (this.propertiesCollapsed()) this.propertiesCollapsed.set(false);
     });

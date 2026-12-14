@@ -1,4 +1,4 @@
-import { Component, DestroyRef, computed, inject, signal } from '@angular/core';
+import { Component, DestroyRef, computed, inject, input, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import {
@@ -29,6 +29,7 @@ import {
   WHATSAPP_EVENT,
 } from '../workflow-editor-triggers.utils';
 import { TriggerWhatsappConfigComponent } from './trigger-whatsapp-config.component';
+import { RECORD_DATE_NEW_KEY } from './library/trigger-library.utils';
 import { CollectionView } from '../../records/interfaces/records.interfaces';
 import { RecordsApiService } from '../../records/services/records-api.service';
 
@@ -52,25 +53,39 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
   standalone: true,
   imports: [FormsModule, AlertBannerComponent, ButtonComponent, IconComponent, InputComponent, SelectorComponent, ToggleComponent, TriggerWhatsappConfigComponent],
   template: `
-    <section class="flex flex-col gap-4" aria-label="Disparadores">
-      <div>
-        <h2 class="text-sm font-bold text-text-primary">Disparadores</h2>
-        <p class="text-xs text-text-secondary">Define cómo puede empezar una solicitud de este flujo.</p>
-      </div>
+    <section class="flex flex-col gap-4" aria-label="Disparadores" [attr.data-focus]="focus()">
+      @if (!focus()) {
+        <div>
+          <h2 class="text-sm font-bold text-text-primary">Disparadores</h2>
+          <p class="text-xs text-text-secondary">Define cómo puede empezar una solicitud de este flujo.</p>
+        </div>
+      }
 
-      <div class="flex flex-col gap-1 rounded-xl border border-border bg-surface p-3">
-        <p class="text-sm font-semibold text-text-primary">Manual</p>
-        <p class="text-xs text-text-secondary">Siempre disponible: una persona inicia la solicitud desde Flujos.</p>
-      </div>
+      @if (shows('manual')) {
+        <div class="flex flex-col gap-1 rounded-xl border border-border bg-surface p-3">
+          <p class="text-sm font-semibold text-text-primary">Manual</p>
+          <p class="text-xs text-text-secondary">Siempre disponible: una persona inicia la solicitud desde Flujos.</p>
+        </div>
+      }
 
-      <div class="flex flex-col gap-1 rounded-xl border border-border bg-surface p-3">
-        <app-toggle label="Formulario público" [checked]="hasPublicForm()" (toggled)="setPublicForm($event)" />
-        <p class="text-xs text-text-secondary">El enlace público se crea y se administra desde la lista de flujos (acción "Enlace público").</p>
-      </div>
+      @if (shows('public_form')) {
+        <div class="flex flex-col gap-1 rounded-xl border border-border bg-surface p-3" data-testid="public-form-trigger">
+          @if (focus()) {
+            <p class="text-sm font-semibold text-text-primary">Formulario público</p>
+          } @else {
+            <app-toggle label="Formulario público" [checked]="hasPublicForm()" (toggled)="setPublicForm($event)" />
+          }
+          <p class="text-xs text-text-secondary">El enlace público se crea y se administra desde la lista de flujos (acción "Enlace público").</p>
+        </div>
+      }
 
+      @if (shows('schedule')) {
       <div class="flex flex-col gap-3">
-        <p class="text-sm font-semibold text-text-primary">Programado</p>
+        @if (!focus()) {
+          <p class="text-sm font-semibold text-text-primary">Programado</p>
+        }
         @for (trigger of schedules(); track $index; let i = $index) {
+          @if (showsNth('schedule', i)) {
           <div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-3" data-testid="schedule-trigger">
             <div class="flex items-end gap-2">
               <div class="min-w-0 flex-1">
@@ -81,9 +96,11 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
                   (ngModelChange)="setCron(i, $event)"
                 />
               </div>
-              <app-button variant="outline-danger" size="xsm" ariaLabel="Quitar programación" (clicked)="removeSchedule(i)">
-                <app-icon name="trash-2" [size]="12" slot="icon" />
-              </app-button>
+              @if (!focus()) {
+                <app-button variant="outline-danger" size="xsm" ariaLabel="Quitar programación" (clicked)="removeSchedule(i)">
+                  <app-icon name="trash-2" [size]="12" slot="icon" />
+                </app-button>
+              }
             </div>
             <div class="flex flex-wrap gap-2" role="group" aria-label="Programaciones frecuentes">
               @for (preset of presets; track preset.cron) {
@@ -96,40 +113,50 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
               </p>
             }
           </div>
+          }
         } @empty {
           <p class="text-sm text-text-secondary">Sin programación: la solicitud no se crea sola.</p>
         }
-        <div>
-          <app-button variant="outline" size="sm" [disabled]="schedules().length >= maxSchedules" (clicked)="addSchedule()">
-            <app-icon name="plus" [size]="14" slot="icon" />
-            Agregar programación
-          </app-button>
-        </div>
+        @if (!focus()) {
+          <div>
+            <app-button variant="outline" size="sm" [disabled]="schedules().length >= maxSchedules" (clicked)="addSchedule()">
+              <app-icon name="plus" [size]="14" slot="icon" />
+              Agregar programación
+            </app-button>
+          </div>
+        }
       </div>
+      }
 
+      @if (shows('event')) {
       <div class="flex flex-col gap-3">
-        <p class="text-sm font-semibold text-text-primary">Por eventos del negocio</p>
+        @if (!focus()) {
+          <p class="text-sm font-semibold text-text-primary">Por eventos del negocio</p>
+        }
         @if (events().length > 0 && startsWithInitiator()) {
           <app-alert-banner variant="warning" icon="alert-triangle" data-testid="trigger-initiator-hint">
             Un disparador por evento no tiene a nadie que inicie la solicitud: asigna la etapa inicial a un rol, un grupo, una persona o un campo (pestaña Responsable).
           </app-alert-banner>
         }
         @for (trigger of events(); track trigger.event; let i = $index) {
+          @if (showsEvent(trigger.event)) {
           <div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-3" data-testid="event-trigger">
-            <div class="flex items-end gap-2">
-              <div class="min-w-0 flex-1">
-                <app-selector
-                  label="Cuando"
-                  size="sm"
-                  [options]="eventOptionsFor(trigger.event)"
-                  [value]="trigger.event"
-                  (valueChange)="setEvent(i, $event)"
-                />
+            @if (!focus()) {
+              <div class="flex items-end gap-2">
+                <div class="min-w-0 flex-1">
+                  <app-selector
+                    label="Cuando"
+                    size="sm"
+                    [options]="eventOptionsFor(trigger.event)"
+                    [value]="trigger.event"
+                    (valueChange)="setEvent(i, $event)"
+                  />
+                </div>
+                <app-button variant="outline-danger" size="xsm" ariaLabel="Quitar disparador" (clicked)="remove(i)">
+                  <app-icon name="trash-2" [size]="12" slot="icon" />
+                </app-button>
               </div>
-              <app-button variant="outline-danger" size="xsm" ariaLabel="Quitar disparador" (clicked)="remove(i)">
-                <app-icon name="trash-2" [size]="12" slot="icon" />
-              </app-button>
-            </div>
+            }
             @if (trigger.event === whatsappEvent) {
               <app-trigger-whatsapp-config [value]="trigger.whatsapp" (valueChange)="setWhatsapp(i, $event)" />
             }
@@ -148,33 +175,51 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
               }
             }
           </div>
+          }
         } @empty {
           <p class="text-sm text-text-secondary">Sin disparadores por evento.</p>
         }
-        <div>
-          <app-button variant="outline" size="sm" [disabled]="available().length === 0" (clicked)="add()">
-            <app-icon name="plus" [size]="14" slot="icon" />
-            Agregar disparador por evento
-          </app-button>
-        </div>
+        @if (!focus()) {
+          <div>
+            <app-button variant="outline" size="sm" [disabled]="available().length === 0" (clicked)="add()">
+              <app-icon name="plus" [size]="14" slot="icon" />
+              Agregar disparador por evento
+            </app-button>
+          </div>
+        }
       </div>
+      }
 
+      @if (shows('webhook') || shows('email')) {
       <div class="flex flex-col gap-3">
-        <p class="text-sm font-semibold text-text-primary">Desde otros sistemas</p>
+        @if (!focus()) {
+          <p class="text-sm font-semibold text-text-primary">Desde otros sistemas</p>
+        }
         @if ((hasWebhook() || email()) && startsWithInitiator()) {
           <app-alert-banner variant="warning" icon="alert-triangle" data-testid="trigger-external-initiator-hint">
             Estos disparadores no tienen a nadie que inicie la solicitud: asigna la etapa inicial a un rol, un grupo, una persona o un campo (pestaña Responsable).
           </app-alert-banner>
         }
+        @if (shows('webhook')) {
         <div class="flex flex-col gap-1 rounded-xl border border-border bg-surface p-3" data-testid="webhook-trigger">
-          <app-toggle label="Webhook de entrada" [checked]="hasWebhook()" (toggled)="setWebhook($event)" />
+          @if (focus()) {
+            <p class="text-sm font-semibold text-text-primary">Webhook de entrada</p>
+          } @else {
+            <app-toggle label="Webhook de entrada" [checked]="hasWebhook()" (toggled)="setWebhook($event)" />
+          }
           <p class="text-xs text-text-secondary">
             Otro sistema (tu web, un CRM) inicia la solicitud con una llamada firmada; los datos llegan en los campos del formulario.
             Tras publicar, activa la URL y el secreto en "Conexiones del flujo".
           </p>
         </div>
+        }
+        @if (shows('email')) {
         <div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-3" data-testid="email-trigger">
-          <app-toggle label="Correo entrante" [checked]="!!email()" (toggled)="setEmail($event)" />
+          @if (focus()) {
+            <p class="text-sm font-semibold text-text-primary">Correo entrante</p>
+          } @else {
+            <app-toggle label="Correo entrante" [checked]="!!email()" (toggled)="setEmail($event)" />
+          }
           <p class="text-xs text-text-secondary">
             Un correo enviado al buzón del flujo inicia la solicitud; los adjuntos van al expediente.
             Tras publicar, activa el buzón en "Conexiones del flujo".
@@ -196,10 +241,15 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
             }
           }
         </div>
+        }
       </div>
+      }
 
+      @if (shows('record_date')) {
       <div class="flex flex-col gap-3" data-testid="record-section">
-        <p class="text-sm font-semibold text-text-primary">Sobre un registro personalizado</p>
+        @if (!focus()) {
+          <p class="text-sm font-semibold text-text-primary">Sobre un registro personalizado</p>
+        }
         @if (otherSubject(); as other) {
           <p class="text-xs text-text-secondary">Este flujo trabaja sobre «{{ other }}»; los registros personalizados se eligen en flujos sin otro sujeto.</p>
         } @else {
@@ -221,6 +271,7 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
               </app-alert-banner>
             }
             @for (trigger of recordDates(); track $index; let i = $index) {
+              @if (showsNth('record_date', i)) {
               <div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-3" data-testid="record-date-trigger">
                 <div class="flex items-end gap-2">
                   <div class="grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-2">
@@ -241,9 +292,11 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
                       (ngModelChange)="setRecordDays(i, $event)"
                     />
                   </div>
-                  <app-button variant="outline-danger" size="xsm" ariaLabel="Quitar disparador por fecha" (clicked)="removeRecordDate(i)">
-                    <app-icon name="trash-2" [size]="12" slot="icon" />
-                  </app-button>
+                  @if (!focus()) {
+                    <app-button variant="outline-danger" size="xsm" ariaLabel="Quitar disparador por fecha" (clicked)="removeRecordDate(i)">
+                      <app-icon name="trash-2" [size]="12" slot="icon" />
+                    </app-button>
+                  }
                 </div>
                 @if (mappableFields().length === 0) {
                   <p class="text-xs text-text-secondary">Declara campos en el formulario para llenarlos con datos del registro.</p>
@@ -260,9 +313,11 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
                   }
                 }
               </div>
+              }
             } @empty {
               <p class="text-sm text-text-secondary">Sin disparador por fecha: las solicitudes sobre {{ c.name }} se inician a mano.</p>
             }
+            @if (!focus() || focus() === recordDateNewKey) {
             <div>
               <app-button variant="outline" size="sm" [disabled]="dateFieldOptions().length === 0" (clicked)="addRecordDate()">
                 <app-icon name="plus" [size]="14" slot="icon" />
@@ -272,14 +327,24 @@ const CRON_PRESETS: { label: string; cron: string }[] = [
                 <p class="mt-1 text-xs text-text-secondary">«{{ c.name }}» no tiene campos de tipo fecha.</p>
               }
             </div>
+            }
           }
         }
       </div>
+      }
     </section>
   `,
 })
 export class TriggersPanelComponent {
   protected readonly store = inject(WorkflowEditorStore);
+  /**
+   * QUI-1252: key of one trigger node (`flowTriggerNodes`) or `record_date:new`.
+   * Shows only that trigger's configuration, for the properties panel of a
+   * selected node; adding and removing are the node's job there. Null = the
+   * whole panel.
+   */
+  readonly focus = input<string | null>(null);
+  readonly recordDateNewKey = RECORD_DATE_NEW_KEY;
   private readonly records = inject(RecordsApiService);
   private readonly destroyRef = inject(DestroyRef);
 
@@ -349,6 +414,23 @@ export class TriggersPanelComponent {
         // Only the collection choices depend on it: the rest of the panel keeps working.
         error: () => this.collections.set([]),
       });
+  }
+
+  /** Whether the part of `kind` is shown (always without focus). */
+  shows(kind: string): boolean {
+    const focus = this.focus();
+    return !focus || focus.split(':')[0] === kind;
+  }
+
+  /** Whether the `index`-th schedule or record date is shown (`record_date:new` shows them all). */
+  showsNth(kind: 'schedule' | 'record_date', index: number): boolean {
+    const focus = this.focus();
+    return !focus || focus === `${kind}:${index}` || (kind === 'record_date' && focus === RECORD_DATE_NEW_KEY);
+  }
+
+  showsEvent(event: WorkflowTriggerEvent): boolean {
+    const focus = this.focus();
+    return !focus || focus === `event:${event}`;
   }
 
   eventOptionsFor(current: WorkflowTriggerEvent): { value: string; label: string }[] {
@@ -467,7 +549,10 @@ export class TriggersPanelComponent {
   addRecordDate(): void {
     const field = this.dateFieldOptions()[0]?.value;
     if (!field) return;
+    const index = this.recordDates().length;
     this.commitExternal([...this.recordDates(), { kind: 'record_date', field, days_before: 30 }], ['record_date']);
+    // Created from the «Fecha de un registro» node: its canvas node is now selected.
+    if (this.focus() === RECORD_DATE_NEW_KEY) this.store.selectTrigger(`record_date:${index}`);
   }
 
   removeRecordDate(index: number): void {
