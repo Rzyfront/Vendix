@@ -7,26 +7,33 @@ import {
   WorkflowStageDef,
 } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowEditorStore } from '../../../workflow-editor.store';
-import { defaultAgent, toWholeNumber } from '../../../workflow-editor.utils';
+import { defaultAgent, outcomeText, toWholeNumber } from '../../../workflow-editor.utils';
+import { StageAgentTestComponent } from './stage-agent-test.component';
 import { StageAiToolsComponent } from './stage-ai-tools.component';
 import { AiToolsHolder } from './stage-ai-tools.utils';
 
-/** Outputs of «Responder con IA», as the person sees them (read-only). */
-export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string; note: string }[] = [
-  { outcome: 'replied', label: 'Respondió', note: 'Principal y obligatoria.' },
-  { outcome: 'no_reply', label: 'Sin respuesta', note: 'La IA no tenía nada que decir.' },
-  { outcome: 'handoff', label: 'Pasó a una persona', note: 'La IA pasó el chat al equipo.' },
-  { outcome: 'ended', label: 'Terminó el turno', note: 'La IA dejó de responder en este turno.' },
-  { outcome: 'limit', label: 'Tope o sin tokens', note: 'Se llegó al tope de respuestas o se acabaron los tokens.' },
-  { outcome: 'window_closed', label: 'Ventana de 24 h cerrada', note: 'Conecta aquí un nodo de plantilla.' },
-  { outcome: 'error', label: 'Error', note: 'La IA no pudo responder.' },
+/**
+ * Outputs of «Responder con IA», as the person sees them (read-only). The
+ * label comes from the editor's single outcome map (`outcomeText`), so the
+ * canvas, the transitions and this panel never drift (review r2 H15).
+ */
+const AGENT_OUTPUT_NOTES: readonly { outcome: string; note: string }[] = [
+  { outcome: 'replied', note: 'Principal y obligatoria.' },
+  { outcome: 'no_reply', note: 'La IA no tenía nada que decir.' },
+  { outcome: 'handoff', note: 'La IA pasó el chat al equipo.' },
+  { outcome: 'ended', note: 'La IA dejó de responder en este turno.' },
+  { outcome: 'limit', note: 'Se llegó al tope de respuestas o se acabaron los tokens.' },
+  { outcome: 'window_closed', note: 'Conecta aquí un nodo de plantilla.' },
+  { outcome: 'error', note: 'La IA no pudo responder.' },
 ];
+export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string; note: string }[] =
+  AGENT_OUTPUT_NOTES.map((o) => ({ ...o, label: outcomeText(o.outcome) }));
 
 /** Configuración of «Responder con IA»: rules, resources, tools with their mode, caps and outputs (QUI-1215). */
 @Component({
   selector: 'app-stage-agent-config',
   standalone: true,
-  imports: [FormsModule, InputComponent, TextareaComponent, StageAiToolsComponent],
+  imports: [FormsModule, InputComponent, TextareaComponent, StageAiToolsComponent, StageAgentTestComponent],
   template: `
     <div class="flex flex-col gap-4" data-testid="agent-config">
       <p class="text-xs text-text-secondary">
@@ -118,6 +125,8 @@ export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string
           Se conectan en la pestaña Transiciones. Las salidas que no conectes siguen la principal.
         </p>
       </section>
+
+      <app-stage-agent-test [stage]="stage()" />
     </div>
   `,
 })

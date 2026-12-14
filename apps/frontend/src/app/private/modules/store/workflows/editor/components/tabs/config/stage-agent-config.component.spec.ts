@@ -1,6 +1,6 @@
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideMockStore } from '@ngrx/store/testing';
 import { AuthFacade } from '../../../../../../../../core/store/auth/auth.facade';
@@ -10,8 +10,8 @@ import {
 } from '../../../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowEditorLookups } from '../../../workflow-editor-lookups.service';
 import { WorkflowEditorStore } from '../../../workflow-editor.store';
-import { defaultAgent } from '../../../workflow-editor.utils';
-import { StageAgentConfigComponent } from './stage-agent-config.component';
+import { defaultAgent, outcomeText } from '../../../workflow-editor.utils';
+import { AGENT_OUTPUT_EXPLANATION, StageAgentConfigComponent } from './stage-agent-config.component';
 
 const STAGE: WorkflowStageDef = {
   key: 'responder',
@@ -24,12 +24,22 @@ const STAGE: WorkflowStageDef = {
 describe('StageAgentConfigComponent (QUI-1215)', () => {
   let fixture: ComponentFixture<StageAgentConfigComponent>;
   let stage: WorkflowStageDef;
-  let store: { updateStage: jasmine.Spy; draft: () => null };
+  let store: {
+    updateStage: jasmine.Spy;
+    draft: () => null;
+    dirty: () => boolean;
+    savingNow: () => boolean;
+    definitionId: () => number | null;
+  };
 
   async function render(initial: WorkflowStageDef = STAGE) {
     stage = initial;
     store = {
       draft: () => null,
+      // QUI-1215 T13: «Probar con un mensaje de ejemplo» reads the save state.
+      dirty: signal(false),
+      savingNow: signal(false),
+      definitionId: signal(7),
       updateStage: jasmine.createSpy('updateStage').and.callFake((_key: string, change: (s: WorkflowStageDef) => WorkflowStageDef) => {
         stage = change(stage);
         fixture.componentRef.setInput('stage', stage);
@@ -136,5 +146,13 @@ describe('StageAgentConfigComponent (QUI-1215)', () => {
     expect(stage.agent?.tools).toEqual([
       { capability: 'vendix.whatsapp.handoff', mode: 'ask', fixed: { to: { kind: 'role', role_key: 'ventas' } } },
     ]);
+  });
+
+  it('review r2 H15: the outputs use the same labels as the transitions (one source)', () => {
+    expect(AGENT_OUTPUT_EXPLANATION.map((o) => o.outcome)).toEqual([
+      'replied', 'no_reply', 'handoff', 'ended', 'limit', 'window_closed', 'error',
+    ]);
+    for (const o of AGENT_OUTPUT_EXPLANATION) expect(o.label).toBe(outcomeText(o.outcome));
+    expect(AGENT_OUTPUT_EXPLANATION[5].label).toBe('Ventana de 24 h cerrada');
   });
 });

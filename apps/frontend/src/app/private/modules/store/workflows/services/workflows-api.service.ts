@@ -217,6 +217,17 @@ export class WorkflowsApiService {
       .pipe(map((res) => res.data));
   }
 
+  /**
+   * QUI-1215 · «Probar con un mensaje de ejemplo» of «Responder con IA» (same
+   * endpoint). Without `run_model` it only previews what the AI would receive
+   * (no tokens); with it, one real call. Nothing is sent and no tool runs.
+   */
+  testAgentStep(id: number, body: AgentStepTestBody): Observable<AgentStepTestResult> {
+    return this.http
+      .post<ApiResponse<AgentStepTestResult>>(`${this.base}/definitions/${id}/ai-step-test`, body)
+      .pipe(map((res) => res.data));
+  }
+
   listVersions(id: number): Observable<WorkflowVersionRow[]> {
     return this.http
       .get<ApiResponse<WorkflowVersionRow[]>>(
@@ -451,3 +462,47 @@ export class WorkflowsApiService {
     return params;
   }
 }
+
+// ─── QUI-1215 · «Probar con un mensaje de ejemplo» (Responder con IA) ──
+
+export interface AgentStepTestBody {
+  stage_key: string;
+  /** Sample customer message (1..2000 characters). */
+  message: string;
+  /** `true` = one real call of the AI (spends the store's tokens). */
+  run_model?: boolean;
+}
+
+/** A tool the AI would be offered. */
+export interface AgentTestTool {
+  name: string;
+  label: string;
+  mode: 'auto' | 'ask';
+  kind: 'read' | 'write';
+}
+
+/** A tool call the AI asked for in the test (never executed). */
+export interface AgentTestToolCall {
+  name: string;
+  label: string;
+  mode: 'auto' | 'ask' | null;
+  args: unknown;
+}
+
+interface AgentTestPreview {
+  kind: 'agent';
+  instructions: string;
+  tools: AgentTestTool[];
+  tools_without_permission: { name: string; label: string }[];
+}
+
+export type AgentStepTestResult =
+  | (AgentTestPreview & { status: 'preview' })
+  | (AgentTestPreview & {
+      status: 'success';
+      reply: string;
+      tool_calls: AgentTestToolCall[];
+      model: string | null;
+      tokens: number;
+    })
+  | (AgentTestPreview & { status: 'skipped_quota' | 'failed'; message: string });
