@@ -89,112 +89,153 @@
       </app-button>
     </div>
   }
-  <!-- overflow visible so the searchable selector dropdown (yield_unit)
-       is not clipped by the card's md:overflow-hidden. -->
-  <app-card [responsive]="true" [padding]="true" [overflow]="'visible'">
-    <div class="space-y-4">
-      <div class="flex items-start gap-2">
-        <app-icon
-          name="utensils"
-          size="18"
-          class="text-primary-600 mt-0.5"
-        ></app-icon>
-        <div>
-          <h2 class="text-base font-bold text-gray-900">
-            Producto de rendimiento
-          </h2>
-          <p class="text-xs text-gray-500 mt-0.5">
-            El plato o sub-receta que se produce con esta lista de insumos.
-            Solo se muestran productos
-            <span class="font-semibold">preparados</span> o marcados como
-            <span class="font-semibold">producidos en lote</span>.
-            Si un plato tiene variantes, elige la variante: el producto base
-            no es seleccionable.
-          </p>
+  <!--
+    QUI-1212: dos paneles. Desde lg (1024 px) la configuración ocupa 3/8 del
+    ancho (entre un tercio y dos quintos) y los ingredientes con las
+    indicaciones 5/8. En tablet y celular se apilan en el orden del DOM:
+    primero configuración, luego ingredientes e indicaciones.
+  -->
+  <div class="recipe-editor-grid" data-testid="recipe-editor-grid">
+    <!-- Panel izquierdo: configuración. overflow visible para que el panel
+         de los selectores con búsqueda no lo recorte la tarjeta. -->
+    <section
+      class="recipe-editor-panel"
+      data-testid="recipe-config-panel"
+      aria-labelledby="recipe-config-title"
+    >
+      <app-card [responsive]="true" [padding]="true" [overflow]="'visible'">
+        <div class="space-y-4">
+          <div class="flex items-start gap-2">
+            <app-icon
+              name="utensils"
+              size="18"
+              class="text-primary-600 mt-0.5"
+            ></app-icon>
+            <div>
+              <h2
+                id="recipe-config-title"
+                class="text-base font-bold text-text-primary"
+              >
+                Configuración
+              </h2>
+              <p class="text-xs text-text-secondary mt-0.5">
+                El plato o sub-receta que se produce y cuánto rinde. Solo se
+                muestran productos
+                <span class="font-semibold">preparados</span> o
+                <span class="font-semibold">producidos en lote</span>; si el
+                plato tiene variantes, elige la variante.
+              </p>
+            </div>
+          </div>
+
+          <div>
+            <app-selector
+              formControlName="yield_selection"
+              label="Producto"
+              placeholder="Busca un plato o sub-receta"
+              searchPlaceholder="Buscar por nombre o código…"
+              [options]="yieldOptions()"
+              [searchable]="true"
+              [remoteSearch]="true"
+              [required]="true"
+              [disabled]="isEditMode() || isLoadingProducts()"
+              [helpText]="yieldHelpText()"
+              tooltipText="El plato o sub-receta que produces con estos insumos. Su nombre es el nombre de la receta. Una receta por producto o por variante. En modo edición este campo se bloquea."
+              (searchChange)="onYieldSearch($event)"
+            />
+
+            <!--
+              Paso 7 (detalle) — la variante va como SUB-LÍNEA propia bajo el
+              selector, NUNCA concatenada en el nombre del producto. Mismo
+              contrato que el KDS (QUI-736): el <span class="sr-only"> evita
+              que un lector de pantalla oiga "Pollo… Picante" indistinguible
+              de otro plato. Solo se pinta cuando la API devuelve
+              `product_variant` (include del paso 4).
+            -->
+            @if (loadedRecipe()?.product_variant; as variant) {
+              <p class="recipe-variant-line">
+                <span class="sr-only">Variante: </span
+                >{{ variantDisplayName(variant) }}
+              </p>
+            }
+          </div>
+
+          <div class="recipe-config-pair">
+            <app-input
+              formControlName="yield_quantity"
+              label="Rendimiento"
+              type="number"
+              placeholder="1"
+              [min]="0"
+              step="0.0001"
+              [required]="true"
+              tooltipText="Cuánto produce un lote de la receta, en la unidad de rendimiento."
+            />
+
+            <app-selector
+              formControlName="yield_unit"
+              label="Unidad de rendimiento"
+              placeholder="Selecciona una unidad"
+              [options]="yieldUnitOptions"
+              [searchable]="true"
+              [required]="true"
+              tooltipText="En qué unidad mides lo que produce la receta (porción, plato, g, ml…)."
+            />
+          </div>
+
+          <app-input
+            formControlName="waste_percent"
+            label="Merma global (%)"
+            type="number"
+            placeholder="0"
+            [min]="0"
+            [max]="100"
+            step="0.5"
+            tooltipText="Pérdida del plato terminado por el proceso (cocción, evaporación, residuo). Se aplica sobre el rendimiento total."
+          />
+
+          <app-setting-toggle
+            formControlName="is_active"
+            label="Receta activa"
+            description="Disponible para producción y costeo."
+          />
         </div>
-      </div>
+      </app-card>
+    </section>
 
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <app-selector
-          formControlName="yield_selection"
-          label="Producto"
-          placeholder="Selecciona un plato o sub-receta"
-          [options]="yieldOptions()"
-          [required]="true"
-          [disabled]="isEditMode() || isLoadingProducts()"
-          tooltipText="El plato o sub-receta que produces con estos insumos. Una receta por producto o por variante. En modo edición este campo se bloquea."
-        />
+    <!-- Panel derecho: ingredientes y, debajo, indicaciones de preparación. -->
+    <section
+      class="recipe-editor-panel space-y-4 md:space-y-6"
+      data-testid="recipe-items-panel"
+      aria-label="Ingredientes e indicaciones"
+    >
+      <!-- overflow visible so the searchable component dropdown is not
+           clipped by the card (default card overflow is hidden on md+). -->
+      <app-card [responsive]="true" [padding]="true" [overflow]="'visible'">
+        <app-recipe-items-editor [items]="itemsArray" />
+      </app-card>
 
-        <app-selector
-          formControlName="yield_unit"
-          label="Unidad de rendimiento"
-          placeholder="Selecciona una unidad"
-          [options]="yieldUnitOptions"
-          [searchable]="true"
-          [required]="true"
-          tooltipText="En qué unidad mides lo que produce la receta (porción, plato, g, ml…)."
-        />
-      </div>
-
-      <!--
-        Paso 7 (detalle) — la variante va como SUB-LÍNEA propia bajo el
-        selector, NUNCA concatenada en el nombre del producto. Mismo contrato
-        que el KDS (QUI-736): el <span class="sr-only"> evita que un lector de
-        pantalla oiga "Pollo… Picante" indistinguible de otro plato. Solo se
-        pinta cuando la API devuelve `product_variant` (include del paso 4).
-      -->
-      @if (loadedRecipe()?.product_variant; as variant) {
-        <p class="recipe-variant-line">
-          <span class="sr-only">Variante: </span
-          >{{ variantDisplayName(variant) }}
-        </p>
-      }
-
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <app-input
-          formControlName="yield_quantity"
-          label="Rendimiento"
-          type="number"
-          placeholder="1"
-          [min]="0"
-          step="0.0001"
-          [required]="true"
-          tooltipText="Cuánto produce un lote de la receta, en la unidad de rendimiento."
-        />
-
-        <app-input
-          formControlName="waste_percent"
-          label="Merma global (%)"
-          type="number"
-          placeholder="0"
-          [min]="0"
-          [max]="100"
-          step="0.5"
-          tooltipText="Pérdida del plato terminado por el proceso (cocción, evaporación, residuo). Se aplica sobre el rendimiento total."
-        />
-
-        <app-setting-toggle
-          formControlName="is_active"
-          label="Receta activa"
-          description="Disponible para producción y costeo."
-        />
-      </div>
-
-      <app-textarea
-        formControlName="preparation_notes"
-        label="Notas de preparación"
-        placeholder="Pasos, técnica, recomendaciones, temperatura, etc."
-        [rows]="4"
-        [maxlength]="2000"
-      />
-    </div>
-  </app-card>
-
-  <!-- overflow visible so the searchable component dropdown is not clipped by
-       the card (default card overflow is hidden on md+). -->
-  <app-card [responsive]="true" [padding]="true" [overflow]="'visible'">
-    <app-recipe-items-editor [items]="itemsArray" />
-  </app-card>
+      <app-card [responsive]="true" [padding]="true">
+        <div class="space-y-3" data-testid="recipe-notes-section">
+          <div>
+            <h2 class="text-base md:text-lg font-semibold text-text-primary">
+              Indicaciones de preparación
+            </h2>
+            <p class="text-sm text-text-secondary">
+              Pasos, técnica y recomendaciones para quien prepara el plato.
+            </p>
+          </div>
+          <app-textarea
+            formControlName="preparation_notes"
+            label="Notas de preparación"
+            placeholder="Pasos, técnica, recomendaciones, temperatura, etc."
+            [rows]="6"
+            [maxlength]="2000"
+          />
+        </div>
+      </app-card>
+    </section>
+  </div>
 </form>
 
 }
