@@ -174,8 +174,9 @@ const supportsVision = (settings: unknown): boolean =>
  * (seeds cannot import `src/`): `base_url` must be an https `openrouter.ai`
  * host and `sdk_type` `openai_compatible` (the only provider that sends
  * `provider.data_collection`); the provider name alone is not enough.
+ * Exported only so a spec pins it to the super admin rule (no drift).
  */
-const isOpenRouterConfig = (config: { base_url: string | null; sdk_type: unknown }): boolean => {
+export const isOpenRouterConfig = (config: { base_url: string | null; sdk_type: unknown }): boolean => {
   if (config.sdk_type !== 'openai_compatible') return false;
   const raw = (config.base_url ?? '').trim();
   if (!raw) return false;

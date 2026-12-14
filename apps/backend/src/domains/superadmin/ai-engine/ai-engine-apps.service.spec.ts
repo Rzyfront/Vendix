@@ -2,7 +2,9 @@ import {
   AIEngineAppsService,
   AI_APP_TEST_TIMEOUT_BY_TYPE_MS,
   AI_APP_TEST_TIMEOUT_MS,
+  isRetentionOpenRouterConfig,
 } from './ai-engine-apps.service';
+import { isOpenRouterConfig as seedIsOpenRouterConfig } from '../../../../prisma/seeds/import-ai.application';
 import { agentDeadlineContext } from '../../../ai-engine/tasks/agent-deadline';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '../../../common/errors';
@@ -1086,6 +1088,27 @@ describe('AIEngineAppsService', () => {
     });
   });
   describe('D14 · import_document_extract solo con OpenRouter (u4-02)', () => {
+    it('la regla de la semilla y la del candado de superadmin dicen lo mismo (sin deriva entre las dos copias)', () => {
+      const cases: Array<{ base_url: string | null; sdk_type: string }> = [
+        { base_url: 'https://openrouter.ai/api/v1', sdk_type: 'openai_compatible' },
+        { base_url: ' https://eu.openrouter.ai/api/v1 ', sdk_type: 'openai_compatible' },
+        { base_url: 'https://OpenRouter.ai/api/v1', sdk_type: 'openai_compatible' },
+        { base_url: 'https://openrouter.ai/api/v1', sdk_type: 'anthropic_compatible' },
+        { base_url: 'http://openrouter.ai/api/v1', sdk_type: 'openai_compatible' },
+        { base_url: 'https://openrouter.ai.example.com/v1', sdk_type: 'openai_compatible' },
+        { base_url: 'https://api.openai.com/v1', sdk_type: 'openai_compatible' },
+        { base_url: 'https://example.com/?r=openrouter.ai', sdk_type: 'openai_compatible' },
+        { base_url: '', sdk_type: 'openai_compatible' },
+        { base_url: null, sdk_type: 'openai_compatible' },
+        { base_url: 'no es una url', sdk_type: 'openai_compatible' },
+      ];
+      const verdicts = cases.map((c) => [isRetentionOpenRouterConfig(c), seedIsOpenRouterConfig(c)]);
+      expect(verdicts.map(([admin, seed]) => admin === seed)).toEqual(cases.map(() => true));
+      expect(verdicts.map(([admin]) => admin)).toEqual([
+        true, true, true, false, false, false, false, false, false, false, false,
+      ]);
+    });
+
     const configs: Record<number, { id: number; model_type: string; is_active: boolean; provider: string; base_url: string | null; sdk_type?: string }> = {
       1: { id: 1, model_type: 'text', is_active: true, sdk_type: 'openai_compatible', provider: 'OpenRouter', base_url: 'https://openrouter.ai/api/v1' },
       2: { id: 2, model_type: 'text', is_active: true, sdk_type: 'openai_compatible', provider: 'Custom', base_url: 'https://api.example.com/v1' },
