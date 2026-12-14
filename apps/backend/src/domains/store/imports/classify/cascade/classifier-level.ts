@@ -83,7 +83,9 @@ export interface KQuestionSet {
 function safeCriteria(criteria: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [choice, text] of Object.entries(criteria)) {
-    if (Object.keys(out).length >= MAX_CRITERIA_PER_QUESTION - 1) break;
+    // Room for the two choices added after: `ignore` (columns) and the
+    // client's `uncertain`. One criterion too many refuses the whole call.
+    if (Object.keys(out).length >= MAX_CRITERIA_PER_QUESTION - 2) break;
     if (isClassifierSafeText(choice) && isClassifierSafeText(text)) out[choice] = text;
   }
   return out;
@@ -204,11 +206,16 @@ const PLATFORM_FAILURES: ReadonlySet<ClassifierDegradation> = new Set<Classifier
   'timeout',
   'network_error',
   'http_error',
-  'invalid_response',
-  'refusal',
 ]);
 
-/** `ok`: answers usable (and charged). `platform`: provider failed, no charge, stop K. `refused`: our request was refused without I/O. */
+/**
+ * `ok`: answers usable (and charged). `platform`: the provider failed, no
+ * charge, K stops for the run (D3). `refused`: this call's answer is unusable
+ * (request refused without I/O, an invalid answer or a model refusal): no
+ * charge, only this table goes to U; the cascade stops K after repeated ones.
+ * `turn_cap` counts as the platform: the profile's per-turn limit is the
+ * provider configuration, never a plan limit.
+ */
 export function kCallOutcome(
   result: ClassifierBatchResult<ClassifierQuestions>,
 ): 'ok' | 'platform' | 'refused' {

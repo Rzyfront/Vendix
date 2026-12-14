@@ -4,7 +4,7 @@ import { ClassifierClientService } from '../../../../../ai-engine/classifier/cla
 import {
   IMPORT_DEFERRED_KINDS,
   type Decider,
-    type ImportDecisionOption,
+  type ImportDecisionOption,
   type ImportDeferredKind,
   type ImportDeferredKindEntry,
   type ImportFormatOp,
@@ -38,18 +38,27 @@ import {
   type KAnswer,
 } from './classifier-level';
 import { decisionStatus } from './decision-rule';
-import { formatDoubts, formatOpForChoice, formatOptionLabels, splitSecondColumn, type FormatDoubt } from './format-ops';
-import { RULE_SYNONYM_CONFIDENCE, defaultMovement, ruleLevel, type RuleOutcome } from './rule-level';
+import { formatDoubts, formatOpForChoice, formatOptionLabels, type FormatDoubt } from './format-ops';
+import {
+  RULE_MIN_COVERAGE,
+  RULE_SYNONYM_CONFIDENCE,
+  VENDIX_TEMPLATE_SYSTEM,
+  defaultMovement,
+  ruleLevel,
+  type RuleOutcome,
+} from './rule-level';
 import { SUPPLIER_DOCUMENT_HEADERS, SUPPLIER_NAME_HEADERS, findHeader } from './signatures';
 import { ImportCascadePersistenceService } from './cascade-persistence.service';
 import { ImportSourceProfileRegistry } from './source-profiles';
 import { CascadeTargetCatalog, type CascadeTargetSpec } from './target-catalog';
 import {
   IMPORT_CASCADE_NOTICES,
+  IMPORT_DEFERRED_LABELS,
   IMPORT_IGNORE_COLUMN,
   IMPORT_IGNORE_COLUMN_LABEL,
   IMPORT_MOVEMENT_LABELS,
   IMPORT_TARGET_LABELS,
+  IMPORT_UNSUPPORTED_LABELS,
 } from './target-labels';
 
 /**
@@ -65,6 +74,21 @@ const STOCK_FIELDS = new Set(['stock_quantity', 'stock', 'initial_stock', 'quant
 const STOCK_MOVEMENTS: MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
 /** Column questions offer the fields of at most this many candidate targets. */
 const K_CANDIDATE_TARGETS = 3;
+/** Targets whose fields K is offered when R has no candidate (after the hint). */
+const K_DEFAULT_FIELD_TARGETS: readonly ImportTargetKey[] = ['products', 'customers', 'suppliers'];
+/** Unusable K answers in a row (invalid / refused) before K stops for the run. */
+const K_MAX_BAD_ANSWERS = 2;
+
+/** A table as it was confirmed in Revisar, for the store cache (level C). */
+export interface CascadeConfirmedTable {
+  /** Headers of the source table, in column order (hashed, never stored). */
+  headers: readonly string[];
+  format: CascadeTableResult['format'];
+  target_key: ImportTargetKey;
+  movement: MovementKind | null;
+  /** Final `column_map`, the person's choices included. */
+  column_map: readonly { column_index: number | null; field: string | null }[];
+}
 
 interface ColumnState {
   field: string | null;
@@ -163,10 +187,10 @@ export class ImportCascadeService {
   }
 
   /**
-   * Classifies the run, writes `import_tables` / `import_decisions`
-   * (idempotent per source) and remembers in the store cache every table
-   * whose target was decided without the person (§3.3 level C). Called by
-   * the analysis lane (u2-03) inside the job's tenant context.
+   * Classifies the run and writes `import_tables` / `import_decisions`
+   * (idempotent per source). Called by the analysis lane (u2-03) inside the
+   * job's tenant context. It does NOT teach the store cache: suggestions are
+   * not confirmed yet (see `rememberConfirmed`).
    */
   async run(input: CascadeRunInput): Promise<CascadeRunResult & { table_ids: Map<string, bigint> }> {
     const result = await this.classify(input);
@@ -182,30 +206,35 @@ export class ImportCascadeService {
           result,
         )
       : new Map<string, bigint>();
-    await this.rememberDecided(input, result);
     return { ...result, table_ids };
   }
 
-  /** Level C learns: header keys → fields of every table decided without U. */
-  private async rememberDecided(input: CascadeRunInput, result: CascadeRunResult): Promise<void> {
+  /**
+   * Level C learns (§3.3 «decisión confirmada en esta tienda», §3.1 stage
+   * 10): header keys → fields of every table of a run the person CONFIRMED,
+   * with the final target, movement and columns, their own choices
+   * included. Cancelled, expired or unconfirmed runs teach nothing. Called
+   * by the post-process of the applied run (u2-05). Never throws.
+   */
+  async rememberConfirmed(input: {
+    store_id: number;
+    organization_id: number;
+    tables: readonly CascadeConfirmedTable[];
+  }): Promise<void> {
     if (!this.cache) return;
-    for (const table of result.tables) {
-      if (table.status !== 'classified' || table.derived || !table.target.key) continue;
-      if (table.target.decided_by === 'user') continue;
-      const source = input.tables.find((t) => t.table_id === table.table_id)?.table;
-      if (!source) continue;
+    for (const table of input.tables) {
       const columns = new Map<number, string>();
       for (const entry of table.column_map) {
-        if (entry.column_index === null || !entry.field || entry.decided_by === 'user') continue;
+        if (entry.column_index === null || !entry.field || entry.field === IMPORT_IGNORE_COLUMN) continue;
         columns.set(entry.column_index, entry.field);
       }
       await this.cache.remember({
         store_id: input.store_id,
         organization_id: input.organization_id,
-        headers: source.columns.map((c) => c.header),
+        headers: table.headers,
         format: table.format,
-        target_key: table.target.key,
-        movement: table.movement.kind,
+        target_key: table.target_key,
+        movement: table.movement,
         columns,
       });
     }
@@ -217,6 +246,7 @@ export class ImportCascadeService {
     const results: CascadeTableResult[] = [];
     const work: WorkTable[] = [];
     const k = { calls: 0, tokens: 0, estimated: false };
+    let badAnswers = 0;
     let kStopped: CascadeUserReason | undefined = input.ai_disabled ? 'ai_disabled' : undefined;
 
     // ── R ──
@@ -228,12 +258,19 @@ export class ImportCascadeService {
         deferredKinds: this.deferredKinds,
         contextHint: input.context_hint ?? null,
       });
+      // A header shape is a guess from a few words: it leaves a resolved
+      // target card so the person can move the table to a module (M1).
+      const correctable = rule.kind !== 'target' && rule.via === 'headers';
       if (rule.kind === 'deferred') {
-        results.push(this.deferredResult(result, rule.deferred_kind, rule.entry, 'rule', rule.profile?.system));
+        const out = this.deferredResult(result, rule.deferred_kind, rule.entry, 'rule', rule.profile?.system);
+        if (correctable) out.decisions = [this.kindCard(specs, `${DEFERRED_CHOICE_PREFIX}${rule.deferred_kind}`, 'rule', 1)];
+        results.push(out);
         continue;
       }
       if (rule.kind === 'unsupported') {
-        results.push(this.unsupportedResult(result, rule.unsupported_kind, 'rule', rule.profile?.system));
+        const out = this.unsupportedResult(result, rule.unsupported_kind, 'rule', rule.profile?.system);
+        if (correctable) out.decisions = [this.kindCard(specs, `${UNSUPPORTED_CHOICE_PREFIX}${rule.unsupported_kind}`, 'rule', 1)];
+        results.push(out);
         continue;
       }
       if (!table.table) {
@@ -259,7 +296,7 @@ export class ImportCascadeService {
 
     // ── K ──
     for (const w of work) {
-      const plan = this.kPlan(w, specs);
+      const plan = this.kPlan(w, specs, input.context_hint ?? null);
       if (!plan) continue;
       if (kStopped) {
         w.userReason = kStopped;
@@ -295,15 +332,22 @@ export class ImportCascadeService {
         continue;
       }
       if (outcome === 'refused') {
+        // One unusable answer only sends THIS table to U; K stops for the
+        // run (as the platform's failure, D3) after K_MAX_BAD_ANSWERS in a row.
         this.logger.warn(`IMPORT_CASCADE_K_REFUSED run=${input.run_public_id} reason=${answer.reason}`);
+        badAnswers += 1;
         w.userReason = 'not_asked';
+        if (badAnswers >= K_MAX_BAD_ANSWERS) kStopped = 'platform_unavailable';
         continue;
       }
+      badAnswers = 0;
       if (answer.usage.requests > 0) {
+        // Estimate (no usage reported): the whole prompt, payload AND questions.
+        const promptChars = serializeClassifierPayload(payload).length + JSON.stringify(request).length;
         const charge = await this.quota.charge(
           input.store_id,
           { runPublicId: input.run_public_id, revision: input.revision, attempt: input.attempt, call: k.calls - 1 },
-          { usage: answer.usage, promptChars: serializeClassifierPayload(payload).length },
+          { usage: answer.usage, promptChars },
         );
         k.tokens += charge.tokens;
         k.estimated = k.estimated || charge.estimated;
@@ -395,8 +439,9 @@ export class ImportCascadeService {
     w.target = target;
     w.targetBy = by;
     w.targetConfidence = confidence;
-    // Supplier columns of a products table derive the suppliers table (§5.3.1).
-    if (target === 'products' && specs.some((s) => s.key === 'suppliers')) {
+    // Supplier columns of a products table derive the suppliers table
+    // (§5.3.1); suppliers need a name, so a lone «NIT proveedor» does not.
+    if (target === 'products' && w.supplierColumns.name >= 0 && specs.some((s) => s.key === 'suppliers')) {
       for (const index of [w.supplierColumns.name, w.supplierColumns.document]) {
         if (index >= 0) w.state.set(index, { field: null, decided_by: 'rule', confidence: 1, fixed: true });
       }
@@ -428,6 +473,9 @@ export class ImportCascadeService {
     if (w.target && w.target !== hit.target_key) return;
     const spec = specs.find((s) => s.key === hit.target_key);
     if (!spec) return;
+    // Deciding the target needs the same coverage R asks for: one or two
+    // generic remembered headers («Nombre») never pick the module alone.
+    if (!w.target && hit.columns.size < Math.max(1, w.dataColumns.length) * RULE_MIN_COVERAGE) return;
     if (!w.target) this.setTarget(w, hit.target_key, 'cache', 1, specs);
     // The remembered movement beats R's default (never a profile's own).
     const remembered = hit.movement && spec.movements.includes(hit.movement) ? hit.movement : null;
@@ -452,21 +500,36 @@ export class ImportCascadeService {
   // ─── K ────────────────────────────────────────────────────────────────────
 
   /** What K would be asked about this table; `null` when nothing is open. */
-  private kPlan(w: WorkTable, specs: readonly CascadeTargetSpec[]) {
+  private kPlan(w: WorkTable, specs: readonly CascadeTargetSpec[], hint: ImportTargetKey | null) {
+    // R's own template is enough (§3.3): never an AI call, the rest is U.
+    if (w.rule.source_system === VENDIX_TEMPLATE_SYSTEM && w.targetBy === 'rule') return null;
     const askTarget = !w.target;
     const spec = w.target ? specs.find((s) => s.key === w.target) : undefined;
-    const candidates = askTarget
-      ? (w.rule.candidates.length
-          ? w.rule.candidates.slice(0, K_CANDIDATE_TARGETS).map((c) => specs.find((s) => s.key === c.key)!)
-          : specs.slice(0, K_CANDIDATE_TARGETS)
-        ).filter(Boolean)
+    const bySpecKey = (key: ImportTargetKey | null | undefined) => (key ? specs.find((s) => s.key === key) : undefined);
+    // Column questions offer the fields of the likely targets: R's top
+    // candidates; without them the context hint first, then the most common
+    // modules (never the catalog order, which starts with accounting).
+    const fallback = [hint, ...K_DEFAULT_FIELD_TARGETS].filter((key, i, all) => !!key && all.indexOf(key) === i);
+    const keys: (ImportTargetKey | null)[] = w.rule.candidates.length
+      ? w.rule.candidates.map((c) => c.key)
+      : fallback;
+    const candidates: CascadeTargetSpec[] = askTarget
+      ? keys
+          .map((key) => bySpecKey(key))
+          .filter((x): x is CascadeTargetSpec => !!x)
+          .slice(0, K_CANDIDATE_TARGETS)
       : spec
         ? [spec]
         : [];
-    const highImpactSpec = !!spec && spec.movements.some((m) => spec.impact(m) === 'high');
+    // The movement is asked only when K's answer can decide it: a target
+    // whose movements are all high impact keeps the card open anyway (D13).
+    const allHigh = !!spec && spec.movements.every((m) => spec.impact(m) === 'high');
+    const mixed = !!spec && !allHigh && spec.movements.some((m) => spec.impact(m) === 'high');
     const movements =
-      spec && spec.movements.length > 1 && (!w.movement || highImpactSpec) ? spec.movements : [];
-    const columns = w.dataColumns.filter((index) => !w.state.has(index));
+      spec && spec.movements.length > 1 && !allHigh && (!w.movement || (mixed && w.movementBy !== 'cache' && !w.rule.profile))
+        ? spec.movements
+        : [];
+    const columns = candidates.length ? w.dataColumns.filter((index) => !w.state.has(index)) : [];
     if (!askTarget && movements.length <= 1 && columns.length === 0 && w.doubts.length === 0) return null;
     return { askTarget, fieldSpecs: candidates, movements, columns, doubts: w.doubts };
   }
@@ -521,6 +584,34 @@ export class ImportCascadeService {
       .map((s) => ({ value: s.key, label: IMPORT_TARGET_LABELS[s.key] }));
   }
 
+  /**
+   * Target card of a table recognised as deferred / unsupported
+   * (`deferred:<kind>` / `unsupported:<kind>`), resolved: the person can move
+   * it to a module of the catalog from Revisar. It never counts in
+   * `can_confirm` (the table is outside it).
+   */
+  private kindCard(
+    specs: readonly CascadeTargetSpec[],
+    value: string,
+    by: 'rule' | 'classifier',
+    confidence: number | null,
+  ): CascadeDecisionDraft {
+    const label = value.startsWith(DEFERRED_CHOICE_PREFIX)
+      ? IMPORT_DEFERRED_LABELS[value.slice(DEFERRED_CHOICE_PREFIX.length) as ImportDeferredKind]
+      : IMPORT_UNSUPPORTED_LABELS[value.slice(UNSUPPORTED_CHOICE_PREFIX.length) as keyof typeof IMPORT_UNSUPPORTED_LABELS];
+    return {
+      kind: 'target',
+      impact: 'low',
+      status: 'resolved',
+      options: [...this.targetOptions(specs), { value, label: label ?? value }],
+      suggested: value,
+      suggested_by: by,
+      chosen: value,
+      chosen_by: 'suggested',
+      confidence,
+    };
+  }
+
   private assemble(
     base: CascadeTableResult,
     w: WorkTable,
@@ -534,24 +625,56 @@ export class ImportCascadeService {
     }
     const reason: CascadeUserReason = w.userReason ?? 'not_asked';
 
-    // K said the table is deferred / unsupported: no staging, no L, no U.
+    // K said the table is deferred / unsupported. Same confidence × impact
+    // rule as any suggestion (§3.3): ≥ 0,5 → no staging, no L, no U, with a
+    // resolved card to move it back; below → the table stays classified with
+    // an OPEN target card that carries the suggestion.
+    let kindSuggestion: { value: string; confidence: number | null } | null = null;
     if (w.kTarget?.kind === 'choice') {
       const value = w.kTarget.value;
+      const confidence = w.kTarget.confidence;
+      const resolved = decisionStatus({ confidence, impact: 'low', suggested: true }) === 'resolved';
       if (value.startsWith(DEFERRED_CHOICE_PREFIX)) {
         const kind = value.slice(DEFERRED_CHOICE_PREFIX.length) as ImportDeferredKind;
         const entry = this.deferredKinds[kind];
-        if (entry) return [this.deferredResult(result, kind, entry, 'classifier')];
+        if (entry && resolved) {
+          const out = this.deferredResult(result, kind, entry, 'classifier');
+          out.target.confidence = confidence;
+          out.decisions = [this.kindCard(specs, value, 'classifier', confidence)];
+          return [out];
+        }
+        if (entry) kindSuggestion = { value, confidence };
       }
       if (value.startsWith(UNSUPPORTED_CHOICE_PREFIX)) {
         const kind = value.slice(UNSUPPORTED_CHOICE_PREFIX.length);
-        if (isImportUnsupportedKind(kind)) return [this.unsupportedResult(result, kind, 'classifier')];
+        if (isImportUnsupportedKind(kind) && resolved) {
+          const out = this.unsupportedResult(result, kind, 'classifier');
+          out.target.confidence = confidence;
+          out.decisions = [this.kindCard(specs, value, 'classifier', confidence)];
+          return [out];
+        }
+        if (isImportUnsupportedKind(kind)) kindSuggestion = { value, confidence };
       }
     }
 
     // ── Target ──
     let spec = w.target ? specs.find((s) => s.key === w.target) : undefined;
     const options = this.targetOptions(specs);
-    if (!w.target) {
+    /** The target card is open: columns are hints for it, never decided. */
+    let targetOpen = false;
+    const lowConfidenceTarget =
+      w.kTarget?.kind === 'uncertain' ||
+      (w.kTarget?.kind === 'choice' && decisionStatus({ confidence: w.kTarget.confidence, impact: 'low', suggested: true }) === 'open');
+    if (!w.target && kindSuggestion) {
+      targetOpen = true;
+      result.decisions.push({
+        ...this.kindCard(specs, kindSuggestion.value, 'classifier', kindSuggestion.confidence),
+        status: 'open',
+        chosen: null,
+        chosen_by: null,
+        details: { reason: 'low_confidence' },
+      });
+    } else if (!w.target) {
       const k = w.kTarget;
       const suggestion =
         k?.kind === 'choice' ? specs.find((s) => s.key === k.value && !this.deferredKinds[s.key as ImportDeferredKind]) : undefined;
@@ -573,8 +696,14 @@ export class ImportCascadeService {
         });
         spec = suggestion;
         if (status === 'resolved') this.setTarget(w, suggestion.key, 'classifier', confidence, specs);
-        // R's synonyms for the target K chose fill the columns K left open.
-        const candidate = w.rule.candidates.find((c) => c.key === suggestion.key);
+        else {
+          targetOpen = true;
+          // High-impact targets are open whatever the confidence (D13).
+          if (lowConfidenceTarget) result.decisions[result.decisions.length - 1].details = { reason: 'low_confidence' };
+        }
+        // R's synonyms for the target K chose fill the columns K left open
+        // (only once the target is decided: an open card decides nothing).
+        const candidate = status === 'resolved' ? w.rule.candidates.find((c) => c.key === suggestion.key) : undefined;
         for (const [index, field] of candidate?.columns ?? []) {
           const current = w.state.get(index);
           if (current?.fixed || w.kColumns.get(index)?.kind === 'choice') continue;
@@ -594,7 +723,7 @@ export class ImportCascadeService {
           suggested_by: null,
           chosen: null,
           chosen_by: null,
-          details: { reason: k?.kind === 'uncertain' ? 'low_confidence' : reason },
+          details: { reason: lowConfidenceTarget ? 'low_confidence' : reason },
         });
       }
     }
@@ -602,7 +731,7 @@ export class ImportCascadeService {
       key: w.target,
       decided_by: w.target ? w.targetBy : 'user',
       confidence: w.target ? w.targetConfidence : null,
-      ...(w.target ? {} : { reason: w.kTarget?.kind === 'uncertain' ? 'low_confidence' : reason }),
+      ...(w.target ? {} : { reason: lowConfidenceTarget ? 'low_confidence' : reason }),
     };
     if (w.rule.source_system && w.target === w.rule.target) result.source_system = w.rule.source_system;
     if (spec) result.required_groups = spec.required_groups.map((g) => [...g]);
@@ -686,14 +815,14 @@ export class ImportCascadeService {
       }
       const k = w.kColumns.get(column.index);
       const kField = k?.kind === 'choice' ? k.value : null;
-      if (kField === IMPORT_IGNORE_COLUMN) {
+      if (kField === IMPORT_IGNORE_COLUMN && !targetOpen) {
         columnMap.push({ column_index: column.index, column: column.header, field: null, confidence: k!.kind === 'choice' ? k!.confidence : null, decided_by: 'classifier' });
         continue;
       }
       if (kField && fieldKeys.has(kField) && !usedFields.has(kField)) {
         const impact = highTarget ? 'high' : 'low';
         const confidence = k!.kind === 'choice' ? k!.confidence : null;
-        const status = decisionStatus({ confidence, impact, suggested: true });
+        const status = targetOpen ? 'open' : decisionStatus({ confidence, impact, suggested: true });
         result.decisions.push({
           kind: 'column',
           column: column.header,
@@ -891,9 +1020,11 @@ export class ImportCascadeService {
     const suppliers = specs.find((s) => s.key === 'suppliers');
     if (!suppliers) return null;
     const { name, document } = w.supplierColumns;
-    if (name < 0 && document < 0) return null;
+    // `suppliers` requires a name: without it nothing could be created.
+    if (name < 0) return null;
     const fields = new Set(suppliers.fields.map((f) => f.key));
     const nameField = fields.has('name') ? 'name' : null;
+    if (!nameField) return null;
     const documentField = ['tax_id', 'document_number'].find((f) => fields.has(f)) ?? null;
     const columnMap: CascadeColumnDecision[] = [];
     const matchBy: string[] = [];
@@ -903,12 +1034,11 @@ export class ImportCascadeService {
       matchBy.push(documentField);
       fromColumns.push(w.columns[document].header);
     }
-    if (name >= 0 && nameField) {
+    {
       columnMap.push({ column_index: name, column: w.columns[name].header, field: nameField, confidence: 1, decided_by: 'rule' });
       matchBy.push(nameField);
       fromColumns.push(w.columns[name].header);
     }
-    if (columnMap.length === 0) return null;
     const movement = defaultMovement(suppliers) ?? null;
     return {
       ...emptyResult(w.input),

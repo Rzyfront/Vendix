@@ -125,10 +125,11 @@ function score(
   // Supplier columns of a products table derive the suppliers table: they
   // are explained, not unmapped (§5.3.1).
   const headers0 = columns.map((c) => c.header);
+  const supplierName = findHeader(headers0, SUPPLIER_NAME_HEADERS);
   const derivedOut =
-    spec.key === 'products'
+    spec.key === 'products' && supplierName >= 0
       ? new Set(
-          [findHeader(headers0, SUPPLIER_NAME_HEADERS), findHeader(headers0, SUPPLIER_DOCUMENT_HEADERS)]
+          [supplierName, findHeader(headers0, SUPPLIER_DOCUMENT_HEADERS)]
             .filter((i) => i >= 0)
             .map((i) => columns[i].index),
         )
@@ -152,6 +153,11 @@ function score(
   const coverage = withData.length ? mapped.size / withData.length : 0;
   const scoreValue = coverage + (required_ok && mapped.size > 0 ? 0.25 : 0) + exact.size * 0.001;
   return { key: spec.key, score: scoreValue, coverage, required_ok, columns: mapped, exact };
+}
+
+/** A target R could decide alone: its required fields and half the columns. */
+function isStrongCandidate(c: RuleCandidate): boolean {
+  return !c.dominated_by && c.required_ok && c.coverage >= RULE_MIN_COVERAGE;
 }
 
 /** Every column of the table equals a field label or key of the target. */
@@ -261,16 +267,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
     }
   }
 
-  // 2. Header shapes of unsupported / deferred data.
-  const headerSig = headerSignature(headers);
-  if (headerSig?.outcome === 'unsupported')
-    return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers' };
-  if (headerSig?.outcome === 'deferrable') {
-    const deferred = deferrableOutcome(headerSig.kind, 'headers', options);
-    if (deferred) return deferred;
-  }
-
-  // 3. Vendix templates and synonyms over EVERY target (D11: no filter).
+  // 2. Vendix templates and synonyms over EVERY target (D11: no filter).
   const candidates = options.catalog
     .map((spec) => score(spec, table.columns, table.rows))
     .filter((c) => c.columns.size > 0);
@@ -283,6 +280,19 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
   }
   // Dominated candidates go last: still offered to K, never a tie in R.
   candidates.sort((a, b) => Number(!!a.dominated_by) - Number(!!b.dominated_by) || b.score - a.score);
+
+  // 3. Header shapes of unsupported / deferred data. A shape is a few loose
+  // words, so it only decides when no supported target explains the table:
+  // a customers list with «Segmento» or an employees sheet with «Centro de
+  // costos» stays in its module (D11: classified by its content).
+  const supported = candidates.some(isStrongCandidate);
+  const headerSig = supported ? null : headerSignature(headers);
+  if (headerSig?.outcome === 'unsupported')
+    return { kind: 'unsupported', unsupported_kind: headerSig.kind, via: 'headers' };
+  if (headerSig?.outcome === 'deferrable') {
+    const deferred = deferrableOutcome(headerSig.kind, 'headers', options);
+    if (deferred) return deferred;
+  }
   if (candidates.length === 0) return empty;
 
   for (const candidate of candidates) {
@@ -305,7 +315,7 @@ export function ruleLevel(input: CascadeTableInput, options: RuleLevelOptions): 
 
   const [best, second] = candidates.filter((c) => !c.dominated_by);
   if (!best) return { ...empty, candidates } as RuleOutcome;
-  const strong = (c: RuleCandidate) => !c.dominated_by && c.required_ok && c.coverage >= RULE_MIN_COVERAGE;
+  const strong = isStrongCandidate;
   let winner: RuleCandidate | null = null;
   let decidedBy: 'rule' | 'context' | null = null;
   if (strong(best) && (!second || best.score - second.score >= RULE_MIN_MARGIN)) {

@@ -31,11 +31,17 @@ import { finishClassifierText, maskClassifierText } from './masker';
  * cascade (K / U). Entries unused for 180 days are swept.
  */
 
-/** Server secret of the cache keys; falls back to `JWT_SECRET`. */
+/**
+ * Server secret of the cache keys. Without it the keys fall back to
+ * `JWT_SECRET` (domain-separated by the HMAC prefix) with a warning: rotating
+ * that secret then empties the cache in practice (every lookup misses, the
+ * cascade goes on to K / U, nothing breaks). Set a secret of its own.
+ */
 export const IMPORT_MAPPING_CACHE_SECRET_ENV = 'IMPORT_MAPPING_CACHE_SECRET';
 const FALLBACK_SECRET_ENV = 'JWT_SECRET';
-/** Documented dev-only secret: production must provide one of the two above. */
+/** Dev / test-only secret. Any other environment needs one of the two above. */
 const DEV_SECRET = 'vendix-dev-import-mapping-cache-do-not-use-in-prod';
+const DEV_ENVIRONMENTS = new Set(['development', 'test']);
 
 /** Entries read per lookup when the exact signature is not stored. */
 export const IMPORT_MAPPING_CACHE_SCAN_LIMIT = 200;
@@ -148,15 +154,27 @@ export class MappingCacheService {
     @Optional() private readonly config?: ConfigService,
   ) {}
 
+  private fallbackWarned = false;
+
+  /**
+   * Secret of the store keys. Outside development / test a missing secret
+   * throws, which `lookup` / `remember` turn into a miss (never a failed run).
+   */
   private secret(): string {
     const read = (name: string) =>
       (this.config?.get<string>(name) ?? process.env[name] ?? '').trim();
-    const secret = read(IMPORT_MAPPING_CACHE_SECRET_ENV) || read(FALLBACK_SECRET_ENV);
-    if (secret) return secret;
-    if (read('NODE_ENV') === 'production') {
-      throw new Error(`${IMPORT_MAPPING_CACHE_SECRET_ENV} (or ${FALLBACK_SECRET_ENV}) is required in production`);
+    const own = read(IMPORT_MAPPING_CACHE_SECRET_ENV);
+    if (own) return own;
+    const fallback = read(FALLBACK_SECRET_ENV);
+    if (fallback) {
+      if (!this.fallbackWarned) {
+        this.fallbackWarned = true;
+        this.logger.warn(`IMPORT_MAPPING_CACHE_SECRET_FALLBACK: ${IMPORT_MAPPING_CACHE_SECRET_ENV} is not set, using ${FALLBACK_SECRET_ENV}`);
+      }
+      return fallback;
     }
-    return DEV_SECRET;
+    if (DEV_ENVIRONMENTS.has(read('NODE_ENV'))) return DEV_SECRET;
+    throw new Error(`${IMPORT_MAPPING_CACHE_SECRET_ENV} (or ${FALLBACK_SECRET_ENV}) is required outside development`);
   }
 
   /** `header_key` of each header for this store, in column order. */
@@ -284,7 +302,8 @@ export class MappingCacheService {
    * Platform sweep (cron, no store context): deletes entries unused for
    * `IMPORT_MAPPING_CACHE_TTL_DAYS` (180) days, by chunks. Returns how many.
    * Unscoped on purpose: the only predicate is `last_used_at` and nothing is
-   * read back but ids. The cron that calls it belongs to the retention unit.
+   * read back but ids. The cron that calls it belongs to the retention unit
+   * (D15 purge job); nothing in u2-02 schedules it.
    */
   async purgeUnused(now = new Date()): Promise<number> {
     const cutoff = new Date(now.getTime() - IMPORT_MAPPING_CACHE_TTL_DAYS * DAY_MS);

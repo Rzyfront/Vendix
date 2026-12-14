@@ -98,7 +98,10 @@ const HEADER_SIGNATURES: readonly {
   {
     outcome: 'unsupported',
     kind: 'cost_centers',
-    test: (h) => h.has('centro de costo', 'centro de costos', 'centros de costo') && !h.has(...DEBIT, ...CREDIT),
+    test: (h) =>
+      h.has('centro de costo', 'centro de costos', 'centros de costo') &&
+      // An expense with its cost center is an expense (deferred), not the list.
+      !h.has(...DEBIT, ...CREDIT, 'gasto', 'gastos', 'tipo de gasto', 'categoria de gasto'),
   },
   {
     outcome: 'unsupported',

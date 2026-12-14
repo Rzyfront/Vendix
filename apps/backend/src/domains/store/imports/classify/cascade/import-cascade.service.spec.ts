@@ -115,10 +115,15 @@ function harness(
     cachePrisma?: ReturnType<typeof memoryCachePrisma>;
     profiles?: ImportSourceProfileRegistry;
     usage?: typeof USAGE;
+    /** Calls (0-based) whose body is not JSON: `invalid_response`. */
+    invalidCalls?: number[];
   } = {},
 ): Harness {
+  let callIndex = 0;
   const http = jest.fn(async (_url: string, init: { body: string }) => {
     if (options.httpStatus && options.httpStatus !== 200) return { status: options.httpStatus, json: async () => ({}) };
+    if (options.invalidCalls?.includes(callIndex++))
+      return { status: 200, json: async () => { throw new SyntaxError('not json'); } };
     const body = JSON.parse(init.body);
     const answers: Record<string, unknown> = {};
     for (const [id, q] of Object.entries(body.questions as Record<string, { criteria: Record<string, string> }>)) {
@@ -281,6 +286,55 @@ describe('ImportCascadeService · nivel R (reglas)', () => {
     expect(h.http).not.toHaveBeenCalled();
   });
 
+  it('una columna incidental que parece firma (Segmento, Centro de costos, Pedido mínimo, Requiere serial) no saca la tabla de su módulo', async () => {
+    const h = harness({
+      paused: true,
+      deferredKinds: {
+        crm_segment_members: { label_key: 'imports.deferred.crm_segment_members', route: '/admin/crm', unit: 'u3-xx' },
+        document_lines: { label_key: 'imports.deferred.document_lines', route: '/admin/purchases', unit: 'u3-16' },
+        serial_numbers: { label_key: 'imports.deferred.serial_numbers', route: '/admin/products', unit: 'u3-xx' },
+      },
+    });
+    const customers = [[...CUSTOMERS[0], 'Segmento'], [...CUSTOMERS[1], 'VIP'], [...CUSTOMERS[2], 'Regular']];
+    const employees = [
+      ['Nombre', 'Cédula', 'Salario', 'Centro de costos', 'Fecha ingreso'],
+      ['Juan Pérez', '1020304050', '1500000', 'Ventas', '2026-01-10'],
+      ['Ana Gómez', '52987654', '1800000', 'Bodega', '2026-02-01'],
+    ];
+    const distributor = [
+      ['Nombre', 'Sku', 'Precio', 'Pedido mínimo', 'Unidades por caja'],
+      ['Arroz', 'A1', '3000', '10', '24'],
+      ['Frijol', 'F1', '5000', '5', '12'],
+    ];
+    const serial = [['Nombre', 'Sku', 'Precio', 'Requiere serial'], ['Celular', 'C1', '900000', 'Sí'], ['Funda', 'F1', '20000', 'No']];
+    const result = await h.service.classify({
+      ...RUN,
+      tables: [sheet('s1', customers), sheet('s2', employees), sheet('s3', distributor), sheet('s4', serial)],
+    });
+    expect(result.tables.map((t) => [t.table_id, t.status, t.deferred_kind ?? null])).toEqual([
+      ['s1', 'classified', null],
+      ['s2', 'classified', null],
+      ['s3', 'classified', null],
+      ['s4', 'classified', null],
+    ]);
+    expect(table(result, 's1').target.key).toBe('customers');
+    expect(table(result, 's2').target.key).toBe('employees');
+    expect(table(result, 's4').target.key).toBe('products');
+    // «Pedido mínimo» / «Unidades por caja» also fit other targets: R leaves
+    // the tie to K / U, but the table stays loadable (never deferred).
+    expect(['products', null]).toContain(table(result, 's3').target.key);
+  });
+
+  it('una firma de encabezados sin destino que la explique decide unsupported con una tarjeta para corregirla', async () => {
+    const h = harness({ paused: true });
+    const rows = [['Centro de costo', 'Responsable'], ['Ventas', 'Juan'], ['Bodega', 'Ana']];
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    const t = table(result, 's1');
+    expect(t).toMatchObject({ status: 'unsupported', unsupported_kind: 'cost_centers' });
+    expect(t.decisions[0]).toMatchObject({ kind: 'target', status: 'resolved', chosen: 'unsupported:cost_centers' });
+    expect(t.decisions[0].options.map((o) => o.value)).toContain('employees');
+  });
+
   it('registerSourceProfile rechaza un perfil mal formado al arrancar', () => {
     const profiles = new ImportSourceProfileRegistry();
     expect(() =>
@@ -413,6 +467,46 @@ describe('ImportCascadeService · nivel K (clasificador) y cobro al pool (D1)', 
     expect(result.k_stopped).toBe('call_cap');
   });
 
+  it('una respuesta inválida puntual solo manda esa tabla a U; K sigue con las demás y no cobra la mala', async () => {
+    const h = harness({ respond: oddResponder, invalidCalls: [0] });
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS), sheet('s2', ODD_PRODUCTS)] });
+    expect(h.http).toHaveBeenCalledTimes(2);
+    expect(table(result, 's1').target).toMatchObject({ key: null, reason: 'not_asked' });
+    expect(table(result, 's2').target).toMatchObject({ key: 'products', decided_by: 'classifier' });
+    expect(h.pool.consume).toHaveBeenCalledTimes(1);
+    expect(result.k_stopped).toBeUndefined();
+  });
+
+  it('respuestas inválidas seguidas → K se detiene para el run como falla de la plataforma', async () => {
+    const h = harness({ respond: oddResponder, invalidCalls: [0, 1] });
+    const tables = [sheet('s1', ODD_PRODUCTS), sheet('s2', ODD_PRODUCTS), sheet('s3', ODD_PRODUCTS)];
+    const result = await h.service.classify({ ...RUN, tables });
+    expect(h.http).toHaveBeenCalledTimes(2);
+    expect(result.k_stopped).toBe('platform_unavailable');
+    expect(table(result, 's3').target).toMatchObject({ key: null, reason: 'platform_unavailable' });
+    expect(h.pool.consume).not.toHaveBeenCalled();
+  });
+
+  it('sin candidatos de R, las preguntas de columna ofrecen primero los campos del módulo de la pista', async () => {
+    const h = harness({ respond: oddResponder });
+    await h.service.classify({ ...RUN, context_hint: 'customers', tables: [sheet('s1', ODD_PRODUCTS)] });
+    const criteria = Object.keys(h.bodies()[0].questions.col_0.criteria);
+    expect(criteria).not.toContain('account_code');
+    expect(criteria.length).toBeLessThanOrEqual(99);
+  });
+
+  it('confianza baja del destino (0,4) → tarjeta abierta con low_confidence y las columnas quedan como pistas, sin decidir', async () => {
+    const h = harness({
+      respond: (id) => (id === 'target' ? { choice: 'products', confidence: 0.4 } : id === 'col_1' ? { choice: 'sku', confidence: 0.95 } : undefined),
+    });
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
+    const t = table(result, 's1');
+    expect(t.target).toMatchObject({ key: null, reason: 'low_confidence' });
+    expect(t.decisions.find((d) => d.kind === 'target')).toMatchObject({ status: 'open', suggested: 'products', details: { reason: 'low_confidence' } });
+    expect(t.decisions.find((d) => d.column === 'Ref int')).toMatchObject({ status: 'open', suggested: 'sku', chosen: null });
+    expect(t.column_map.every((c) => c.field === null)).toBe(true);
+  });
+
   it('respuesta incierta → «no reconocido» abierto, sin preselección', async () => {
     const h = harness({ respond: (id) => (id === 'target' ? { choice: 'uncertain' } : undefined) });
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
@@ -488,16 +582,59 @@ describe('ImportCascadeService · stock y contabilidad siempre preguntan (§3.3,
     expect(cascadeCanConfirm(result.tables)).toBe(false);
   });
 
-  it('K sugiere el movimiento de stock pero no lo preselecciona', async () => {
+  it('plantilla de inventario con pool disponible → 0 llamadas de IA y el movimiento queda abierto', async () => {
     const h = harness({ respond: (id) => (id === 'movement' ? { choice: 'stock_count', confidence: 0.99 } : undefined) });
     const rows = [['SKU', 'Cantidad'], ['A1', '10'], ['B2', '5']];
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    expect(h.http).not.toHaveBeenCalled();
+    expect(h.pool.consume).not.toHaveBeenCalled();
     expect(table(result, 's1').decisions.find((d) => d.kind === 'movement')).toMatchObject({
+      impact: 'high',
       status: 'open',
-      suggested: 'stock_count',
-      suggested_by: 'classifier',
+      suggested_by: 'rule',
       chosen: null,
     });
+    expect(cascadeCanConfirm(result.tables)).toBe(false);
+  });
+
+  it('una tabla de stock con columnas desconocidas: K no pregunta el movimiento (todos de alto impacto), solo las columnas', async () => {
+    const h = harness({ respond: () => undefined });
+    const rows = [['SKU', 'Cantidad', 'Zona rara'], ['A1', '10', 'x'], ['B2', '5', 'y']];
+    await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    expect(h.http).toHaveBeenCalledTimes(1);
+    expect(Object.keys(h.bodies()[0].questions)).toEqual(['col_2']);
+  });
+
+  it('contabilidad: el movimiento de saldos iniciales siempre pregunta (alto impacto) y bloquea can_confirm', async () => {
+    const ACCOUNTING: CascadeTargetSpec = {
+      key: 'opening_balances',
+      fields: [
+        { key: 'account_code', label: 'Código cuenta', type: 'string', required: true, synonyms: ['codigo cuenta', 'cuenta'] },
+        { key: 'debit', label: 'Débito', type: 'money', required: false, synonyms: ['debito', 'debe'] },
+        { key: 'credit', label: 'Crédito', type: 'money', required: false, synonyms: ['credito', 'haber'] },
+      ],
+      required_groups: [['account_code'], ['debit', 'credit']],
+      movements: ['opening_balance'],
+      impact: defaultMovementImpact,
+    };
+    const quota = { check: jest.fn(), charge: jest.fn() };
+    const askPayload = jest.fn();
+    const service = new ImportCascadeService(
+      new StaticCascadeTargetCatalog([ACCOUNTING]),
+      { openBudget: jest.fn(), askPayload } as any,
+      quota as any,
+      undefined,
+      undefined,
+      {},
+    );
+    const rows = [['Código cuenta', 'Débito', 'Crédito'], ['110505', '1000', '0'], ['310505', '0', '1000']];
+    const result = await service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    const t = table(result, 's1');
+    expect(t.target.key).toBe('opening_balances');
+    expect(t.movement.kind).toBeNull();
+    expect(t.decisions.find((d) => d.kind === 'movement')).toMatchObject({ impact: 'high', status: 'open', chosen: null });
+    expect(askPayload).not.toHaveBeenCalled();
+    expect(cascadeCanConfirm(result.tables)).toBe(false);
   });
 
   it('columna de stock dentro de Productos → tarjeta column_movement abierta de alto impacto', async () => {
@@ -512,11 +649,69 @@ describe('ImportCascadeService · stock y contabilidad siempre preguntan (§3.3,
 });
 
 describe('ImportCascadeService · nivel C (caché de la tienda)', () => {
-  it('segunda subida del mismo Excel → «Recordado», 0 llamadas; la caché no guarda ningún encabezado en claro', async () => {
+  /** What the confirm / apply post-process (u2-05) hands to `rememberConfirmed`. */
+  const confirmed = (input: CascadeTableInput, t: CascadeTableResult) => ({
+    store_id: RUN.store_id,
+    organization_id: RUN.organization_id,
+    tables: [
+      {
+        headers: input.table!.columns.map((c) => c.header),
+        format: t.format,
+        target_key: t.target.key!,
+        movement: t.movement.kind,
+        column_map: t.column_map,
+      },
+    ],
+  });
+
+  it('el análisis NO enseña a la caché: una sugerencia sin confirmar no vuelve como «Recordado»', async () => {
     const cachePrisma = memoryCachePrisma();
     const first = harness({ respond: oddResponder, cachePrisma });
     await first.service.run({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
+    expect(cachePrisma.rows).toHaveLength(0);
+    const second = harness({ respond: oddResponder, cachePrisma });
+    const result = await second.service.run({ ...RUN, run_id: 8, run_public_id: 'run8', tables: [sheet('s1', ODD_PRODUCTS)] });
+    expect(second.http).toHaveBeenCalledTimes(1);
+    expect(table(result, 's1').target.decided_by).toBe('classifier');
+  });
+
+  it('lo que la persona corrigió al confirmar es lo que se recuerda', async () => {
+    const cachePrisma = memoryCachePrisma();
+    const first = harness({ respond: oddResponder, cachePrisma });
+    const input = sheet('s1', ODD_PRODUCTS);
+    const analysed = table(await first.service.run({ ...RUN, tables: [input] }), 's1');
+    // In Revisar the person moves «Ref int» from sku to barcode.
+    const corrected = {
+      ...analysed,
+      column_map: analysed.column_map.map((c) => (c.column_index === 1 ? { ...c, field: 'barcode', decided_by: 'user' as const } : c)),
+    };
+    await first.service.rememberConfirmed(confirmed(input, corrected));
+    const second = harness({ respond: oddResponder, cachePrisma });
+    const result = await second.service.run({ ...RUN, run_id: 8, run_public_id: 'run8', tables: [sheet('s1', ODD_PRODUCTS)] });
+    expect(second.http).not.toHaveBeenCalled();
+    expect(table(result, 's1').column_map.map((c) => c.field)).toEqual(['name', 'barcode', 'base_price']);
+  });
+
+  it('un acierto parcial de caché (1 de 4 columnas) no decide el módulo por sí solo', async () => {
+    const cachePrisma = memoryCachePrisma();
+    const h = harness({ paused: true, cachePrisma });
+    await h.service.rememberConfirmed({
+      store_id: RUN.store_id,
+      organization_id: RUN.organization_id,
+      tables: [{ headers: ['Nombre'], format: 'sheet', target_key: 'suppliers', movement: 'create', column_map: [{ column_index: 0, field: 'name' }] }],
+    });
+    const rows = [['Nombre', 'Zeta x', 'Yy w', 'Qq v'], ['Uno', 'a', 'b', 'c'], ['Dos', 'd', 'e', 'f']];
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    expect(table(result, 's1').target.decided_by).not.toBe('cache');
+  });
+
+  it('segunda subida del mismo Excel (ya confirmado) → «Recordado», 0 llamadas; la caché no guarda ningún encabezado en claro', async () => {
+    const cachePrisma = memoryCachePrisma();
+    const first = harness({ respond: oddResponder, cachePrisma });
+    const input = sheet('s1', ODD_PRODUCTS);
+    const analysed = await first.service.run({ ...RUN, tables: [input] });
     expect(first.http).toHaveBeenCalledTimes(1);
+    await first.service.rememberConfirmed(confirmed(input, table(analysed, 's1')));
     const stored = JSON.stringify(cachePrisma.rows);
     for (const header of ODD_PRODUCTS[0]) {
       expect(stored.toLowerCase()).not.toContain(header.toLowerCase());
@@ -581,9 +776,38 @@ describe('ImportCascadeService · tipos diferidos (SP4)', () => {
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
     const t = table(result, 's1');
     expect(h.http).toHaveBeenCalledTimes(1);
-    expect(t).toMatchObject({ status: 'deferred', deferred_kind: 'expenses', decisions: [] });
-    expect(t.target.decided_by).toBe('classifier');
+    expect(t).toMatchObject({ status: 'deferred', deferred_kind: 'expenses' });
+    expect(t.target).toMatchObject({ decided_by: 'classifier', confidence: 0.8 });
+    // A resolved card lets the person move it to a module; it never blocks.
+    expect(t.decisions).toEqual([
+      expect.objectContaining({ kind: 'target', status: 'resolved', suggested: 'deferred:expenses', chosen: 'deferred:expenses' }),
+    ]);
+    expect(t.decisions[0].options.map((o) => o.value)).toEqual(expect.arrayContaining(['products', 'deferred:expenses']));
     expect(cascadeCanConfirm(result.tables)).toBe(false);
+  });
+
+  it('K con confianza baja (0,3) en deferred: / unsupported: → la tabla sigue clasificable con la tarjeta de destino abierta', async () => {
+    const h = harness({
+      deferredKinds: BANK,
+      respond: (id) =>
+        id === 'target' ? { choice: 'deferred:expenses', confidence: 0.3 } : id === 'col_0' ? { choice: 'name', confidence: 0.9 } : undefined,
+    });
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
+    const t = table(result, 's1');
+    expect(t.status).toBe('classified');
+    expect(t.target).toMatchObject({ key: null, decided_by: 'user', reason: 'low_confidence' });
+    expect(t.decisions.find((d) => d.kind === 'target')).toMatchObject({
+      status: 'open',
+      suggested: 'deferred:expenses',
+      suggested_by: 'classifier',
+      chosen: null,
+      details: { reason: 'low_confidence' },
+    });
+    expect(t.column_map.every((c) => c.field === null)).toBe(true);
+
+    const low = harness({ respond: (id) => (id === 'target' ? { choice: 'unsupported:other', confidence: 0.1 } : undefined) });
+    const r2 = await low.service.classify({ ...RUN, tables: [sheet('s1', ODD_PRODUCTS)] });
+    expect(table(r2, 's1')).toMatchObject({ status: 'classified', target: { key: null } });
   });
 
   it('con la clave fuera de la lista (u3-14 integrada) el mismo OFX va a bank_statement', async () => {
@@ -606,7 +830,10 @@ describe('ImportCascadeService · datos que Vendix no importa', () => {
     ];
     const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows), sheet('s2', PRODUCT_TEMPLATE)] });
     const t = table(result, 's1');
-    expect(t).toMatchObject({ status: 'unsupported', unsupported_kind: 'historical_sales', decisions: [] });
+    expect(t).toMatchObject({ status: 'unsupported', unsupported_kind: 'historical_sales' });
+    expect(t.decisions).toEqual([
+      expect.objectContaining({ kind: 'target', status: 'resolved', suggested_by: 'rule', chosen: 'unsupported:historical_sales' }),
+    ]);
     expect(IMPORT_UNSUPPORTED_LABELS[t.unsupported_kind!]).toBe('Ventas históricas');
     expect(h.http).not.toHaveBeenCalled();
     expect(cascadeCanConfirm(result.tables)).toBe(true);
@@ -727,6 +954,16 @@ describe('ImportCascadeService · columna Proveedor en productos', () => {
       ['Proveedor', 'name'],
     ]);
     expect(derived.notices).toEqual([{ key: IMPORT_CASCADE_NOTICES.productSupplierLinkLater }]);
+  });
+});
+
+describe('ImportCascadeService · proveedor solo con NIT', () => {
+  it('sin columna de nombre no se deriva Proveedores (exige nombre) y la columna queda para elegir', async () => {
+    const h = harness({ paused: true });
+    const rows = [['Nombre', 'Sku', 'Precio', 'NIT proveedor'], ['Arroz', 'A1', '3000', '900123456'], ['Frijol', 'F1', '5000', '900123456']];
+    const result = await h.service.classify({ ...RUN, tables: [sheet('s1', rows)] });
+    expect(result.tables.map((t) => t.table_id)).toEqual(['s1']);
+    expect(table(result, 's1').notices.map((n) => n.key)).not.toContain(IMPORT_CASCADE_NOTICES.productSupplierLinkLater);
   });
 });
 

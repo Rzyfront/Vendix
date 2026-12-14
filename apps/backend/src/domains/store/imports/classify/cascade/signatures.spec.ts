@@ -42,6 +42,8 @@ describe('firmas del nivel R', () => {
     // Supplier bank data is not «cuentas bancarias de la empresa».
     expect(headerSignature(['Razón social', 'NIT', 'Banco', 'Número de cuenta'])).toBeNull();
     expect(headerSignature(['Nombre', 'SKU', 'Precio'])).toBeNull();
+    // A cost center inside an expense keeps the expense shape.
+    expect(headerSignature(['Tipo de gasto', 'Valor', 'Centro de costos'])).toMatchObject({ kind: 'expenses' });
   });
 });
 
