@@ -150,7 +150,10 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       // The run is applying (job claimed): the API only leaves the request.
       expect(await asAuthor(h.a, () => env.control.cancel(run.public_id))).toBe('requested');
       expect(await env.redis.get(importCancelKey(run.public_id))).toBe('1');
-      expect((await runRow(h, run.id)).status).toBe('applying');
+      const asked = await runRow(h, run.id);
+      expect(asked.status).toBe('applying');
+      // When the person asked stays on the run (audit, §13.3).
+      expect(asked.cancel_requested_at).not.toBeNull();
 
       // The job that owns the run sees the key before its first page.
       const keys = env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]);
@@ -385,6 +388,46 @@ describeTwoStores('ImportRunControlService · Postgres (u2-07)', () => {
       await expect(asAuthor(h.b, () => env.control.retryErrors(run.public_id))).rejects.toMatchObject({
         errorCode: 'IMPORT_RUN_NOT_FOUND',
       });
+    });
+  });
+
+  it('«Reintentar filas con error» lleva al hijo las decisiones ya tomadas (del run y de la tabla); las obsoletas no', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products', { failSku: 'W-2' })]);
+      const { run, job } = await setupRun(h, h.a, skus('W', 3));
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const [table] = await h.tx.$queryRawUnsafe<any[]>(`SELECT id FROM import_tables WHERE run_id = $1`, run.id);
+      const decide = (tableId: bigint | null, kind: string, status: string) =>
+        h.tx.$executeRawUnsafe(
+          `INSERT INTO import_decisions (run_id, store_id, organization_id, table_id, kind, impact, options, chosen, chosen_by, chosen_at, status)
+           VALUES ($1, $2, $3, $4, $5, 'high', '[]'::jsonb, '{"value":"2026-12-01"}'::jsonb, 'user', now(), $6)`,
+          run.id,
+          h.a.store_id,
+          h.a.organization_id,
+          tableId,
+          kind,
+          status,
+        );
+      await decide(null, 'accounting_date', 'resolved');
+      await decide(table.id, 'movement', 'resolved');
+      await decide(table.id, 'old_choice', 'obsolete');
+
+      const child = await asAuthor(h.a, () => env.control.retryErrors(run.public_id));
+      const [childRun] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT id FROM import_runs WHERE public_id = $1::uuid`,
+        child.public_id,
+      );
+      const [childTable] = await h.tx.$queryRawUnsafe<any[]>(`SELECT id FROM import_tables WHERE run_id = $1`, childRun.id);
+      const copied = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT kind, table_id, store_id, status, chosen, chosen_by FROM import_decisions WHERE run_id = $1 ORDER BY id`,
+        childRun.id,
+      );
+      expect(copied).toEqual([
+        expect.objectContaining({ kind: 'accounting_date', table_id: null, store_id: h.a.store_id, status: 'resolved', chosen_by: 'user' }),
+        expect.objectContaining({ kind: 'movement', table_id: childTable.id, status: 'resolved', chosen: { value: '2026-12-01' } }),
+      ]);
+      // The parent keeps its own three.
+      expect(await count(h, 'import_decisions WHERE run_id = $1', run.id)).toBe(3);
     });
   });
 

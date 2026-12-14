@@ -44,6 +44,7 @@ describe('ImportCleanupService', () => {
       expect(db.import_runs.updateMany).toHaveBeenCalledWith({
         where: {
           completed_at: null,
+          vex_row_reservation: { equals: Prisma.AnyNull },
           AND: [
             {
               OR: [

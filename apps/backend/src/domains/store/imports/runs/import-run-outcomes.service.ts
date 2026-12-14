@@ -16,10 +16,12 @@ import {
   type ImportRunFinishedEvent,
 } from './import-run-events';
 import {
+  importScopedExecuteRaw,
   importScopedQueryRaw,
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
+import { renewImportDraftLife } from './import-run-draft-life';
 import {
   IMPORT_RUN_LOAD_END_STATUSES,
   ImportRunTransitionHooks,
@@ -33,6 +35,9 @@ export const importRunDetailUrl = (publicId: string): string =>
 
 /** `import_needs_review` is sent once per (run, revision, reason): 8 days covers a draft. */
 const NEEDS_REVIEW_GUARD_TTL_SECONDS = 8 * 24 * 60 * 60;
+
+/** Staging rows deleted per statement when a load ends `cancelled` (§4.3). */
+export const IMPORT_STAGING_DELETE_CHUNK = 5_000;
 
 const needsReviewGuardKey = (dedupeKey: string): string =>
   `import:notified:${dedupeKey}`;
@@ -150,34 +155,55 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
   }
 
   async afterMove(move: ImportRunMove): Promise<void> {
+    let run: RunFacts | null;
     try {
-      const run = await this.facts(move);
-      if (!run) return;
-      const fromLoad =
-        move.from.status === 'applying' || move.from.status === 'queued';
-      if (fromLoad) await this.clearCancelKey(run.public_id);
-      const fromLoadOrApproval =
-        fromLoad || (move.from.status === 'needs_input' && move.from.needs_input_reason === 'approval');
-      if (fromLoadOrApproval && move.to.status === 'cancelled') await this.discardStaging(run);
-
-      if (
-        move.from.status === 'analyzing' &&
-        (move.to.status === 'ready' || move.to.status === 'needs_input')
-      ) {
-        await this.notifyNeedsReview(run, move);
-      }
-      if (
-        move.from.status === 'applying' &&
-        IMPORT_RUN_LOAD_END_STATUSES.includes(move.to.status)
-      ) {
-        await this.notifyCompleted(run, move.to.status);
-      }
-      if (importRunMoveFinishes(move)) await this.emitFinished(run, move.to.status);
+      run = await this.facts(move);
     } catch (error) {
-      this.logger.warn(
-        `[ImportRun] after move run=${move.run_id} ${move.from.status}→${move.to.status}: ${(error as Error)?.message ?? error}`,
+      this.warn(move, 'facts', error);
+      return;
+    }
+    if (!run) return;
+    const facts = run;
+    const fromLoad = move.from.status === 'applying' || move.from.status === 'queued';
+    const fromApproval =
+      move.from.status === 'needs_input' && move.from.needs_input_reason === 'approval';
+    // Each effect is independent: one that fails (a slow staging delete)
+    // never takes away the bell nor `import.run.finished` of the move.
+    if (fromLoad) await this.step(move, 'cancel-key', () => this.clearCancelKey(facts.public_id));
+    if ((fromLoad || fromApproval) && move.to.status === 'cancelled') {
+      await this.step(move, 'staging', () => this.discardStaging(facts));
+    }
+    if (fromLoad && move.to.status === 'ready') {
+      await this.step(move, 'draft-life', () =>
+        renewImportDraftLife(this.prisma.withoutScope(), facts, new Date()),
       );
     }
+    if (
+      move.from.status === 'analyzing' &&
+      (move.to.status === 'ready' || move.to.status === 'needs_input')
+    ) {
+      await this.step(move, 'needs-review', () => this.notifyNeedsReview(facts, move));
+    }
+    if (move.from.status === 'applying' && IMPORT_RUN_LOAD_END_STATUSES.includes(move.to.status)) {
+      await this.step(move, 'completed', () => this.notifyCompleted(facts, move.to.status));
+    }
+    if (importRunMoveFinishes(move)) {
+      await this.step(move, 'finished', () => this.emitFinished(facts, move.to.status));
+    }
+  }
+
+  private async step(move: ImportRunMove, name: string, fn: () => Promise<unknown>): Promise<void> {
+    try {
+      await fn();
+    } catch (error) {
+      this.warn(move, name, error);
+    }
+  }
+
+  private warn(move: ImportRunMove, step: string, error: unknown): void {
+    this.logger.warn(
+      `[ImportRun] after move run=${move.run_id} ${move.from.status}→${move.to.status} (${step}): ${(error as Error)?.message ?? error}`,
+    );
   }
 
   private async facts(move: ImportRunMove): Promise<RunFacts | null> {
@@ -297,10 +323,20 @@ export class ImportRunOutcomesService extends ImportRunTransitionHooks {
     this.events.emit(IMPORT_RUN_FINISHED_EVENT, event);
   }
 
+  /** In chunks of `IMPORT_STAGING_DELETE_CHUNK` (§4.3), never one statement. */
   private async discardStaging(run: RunFacts): Promise<void> {
-    await this.prisma.withoutScope().import_staging_rows.deleteMany({
-      where: { run_id: run.id, store_id: run.store_id },
-    });
+    const store = { store_id: run.store_id };
+    for (;;) {
+      const deleted = await importScopedExecuteRaw(
+        this.prisma.withoutScope(),
+        importScopedSql`DELETE FROM "import_staging_rows" WHERE "id" IN (
+            SELECT "id" FROM "import_staging_rows"
+            WHERE "run_id" = ${run.id} AND ${tenantSql(store)}
+            LIMIT ${IMPORT_STAGING_DELETE_CHUNK}
+          )`,
+      );
+      if (deleted < IMPORT_STAGING_DELETE_CHUNK) return;
+    }
   }
 
   private async clearCancelKey(publicId: string): Promise<void> {

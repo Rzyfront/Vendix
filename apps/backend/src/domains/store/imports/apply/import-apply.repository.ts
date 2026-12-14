@@ -22,7 +22,7 @@ import {
   type ImportTenantScope,
 } from '../common/import-tenant-sql';
 import { isStagingTableReplaced } from '../staging/staging.types';
-import { ImportRunTransitionHooks } from '../runs/import-run-hooks';
+import { ImportRunTransitionHooks, type ImportRunMove } from '../runs/import-run-hooks';
 import type {
   ImportApplyCursor,
   ImportApplyRowEffect,
@@ -154,6 +154,21 @@ const jsonb = (value: unknown): Prisma.Sql =>
   value === null || value === undefined
     ? Prisma.sql`NULL::jsonb`
     : Prisma.sql`${JSON.stringify(value)}::jsonb`;
+
+/** Source of a move: compare-and-set on status, reason and owner job. */
+export interface ImportRunMoveFrom {
+  status: ImportRunStatus;
+  needs_input_reason?: NeedsInputReason | null;
+  job_id: string | null;
+}
+
+/** Target of a move along the state machine (§13.2). */
+export interface ImportRunMoveTo {
+  status: ImportRunStatus;
+  needs_input_reason?: NeedsInputReason | null;
+  failure_code?: ImportRunFailureCode | null;
+  error_detail?: Record<string, unknown> | null;
+}
 
 @Injectable()
 export class ImportApplyRepository {
@@ -691,15 +706,29 @@ export class ImportApplyRepository {
   async moveRun(
     db: ImportApplyDb,
     run: Pick<ImportApplyRunRow, 'id' | 'store_id' | 'completed_at' | 'error_detail'>,
-    from: { status: ImportRunStatus; needs_input_reason?: NeedsInputReason | null; job_id: string | null },
-    to: {
-      status: ImportRunStatus;
-      needs_input_reason?: NeedsInputReason | null;
-      failure_code?: ImportRunFailureCode | null;
-      error_detail?: Record<string, unknown> | null;
-    },
+    from: ImportRunMoveFrom,
+    to: ImportRunMoveTo,
     now: Date,
   ): Promise<boolean> {
+    const move = await this.casMove(db, run, from, to, now);
+    if (!move) return false;
+    await this.afterMove(move);
+    return true;
+  }
+
+  /**
+   * The compare-and-set of `moveRun` WITHOUT its post-move hooks: for a
+   * caller that moves inside its own transaction (the reconciler holds the
+   * run row) and fires `afterMove` once it committed — the hooks read and
+   * lock the row from another connection.
+   */
+  async casMove(
+    db: ImportApplyDb,
+    run: Pick<ImportApplyRunRow, 'id' | 'store_id' | 'completed_at' | 'error_detail'>,
+    from: ImportRunMoveFrom,
+    to: ImportRunMoveTo,
+    now: Date,
+  ): Promise<ImportRunMove | null> {
     const pagesDone = await this.pagesDone(db, run.store_id, run.id);
     const check = checkImportRunTransition(
       { status: from.status, needs_input_reason: from.needs_input_reason ?? null },
@@ -727,14 +756,18 @@ export class ImportApplyRepository {
         ...(check.sets_completion ? { completed_at: now, undo_until: importUndoUntil(now) } : {}),
       },
     });
-    if (moved.count === 0) return false;
-    await this.hooks?.afterMove({
+    if (moved.count === 0) return null;
+    return {
       run_id: run.id,
       store_id: run.store_id,
       from: { status: from.status, needs_input_reason: from.needs_input_reason ?? null },
       to: { status: to.status, needs_input_reason: to.needs_input_reason ?? null },
       sets_completion: check.sets_completion,
-    });
-    return true;
+    };
+  }
+
+  /** Post-move hooks (bell, `import.run.finished`) of a committed move. */
+  async afterMove(move: ImportRunMove): Promise<void> {
+    await this.hooks?.afterMove(move);
   }
 }

@@ -154,8 +154,11 @@ export class ImportCleanupService {
         // Never a run that already wrote data (a continuation keeps its
         // «Deshacer», §13.2) nor one waiting for approval: both belong to
         // the load reconciler (u2-07), which moves them with the guard of
-        // u0-03 and its hooks (bell, `import.run.finished`).
+        // u0-03 and its hooks (bell, `import.run.finished`). Neither one
+        // holding a Vex row reservation: only the reconciler's move emits the
+        // `import.run.finished` that gives it back (u5-12a).
         completed_at: null,
+        vex_row_reservation: { equals: Prisma.AnyNull },
         AND: [
           {
             OR: [

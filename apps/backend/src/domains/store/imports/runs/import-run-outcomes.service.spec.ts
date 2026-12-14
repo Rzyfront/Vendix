@@ -5,6 +5,7 @@ import { FakeRedis } from '../apply/import-apply.fakes-spec';
 import { IMPORT_RUN_FINISHED_EVENT } from './import-run-events';
 import { importRunMoveFinishes, type ImportRunMove } from './import-run-hooks';
 import {
+  IMPORT_STAGING_DELETE_CHUNK,
   ImportRunOutcomesService,
   importCompletedText,
   importNeedsReviewText,
@@ -44,8 +45,10 @@ function build(run: Record<string, any> = {}) {
     ...run,
   };
   const db = {
-    import_staging_rows: { deleteMany: jest.fn(async () => ({ count: 0 })) },
+    // `DELETE … LIMIT chunk` of the staging of a cancelled load.
+    $executeRaw: jest.fn(async () => 0),
     import_runs: {
+      updateMany: jest.fn(async () => ({ count: 1 })),
       findFirst: jest.fn(async ({ where }: any) => (where.id === row.id && where.store_id === row.store_id ? { ...row } : null)),
     },
     // `SET vex_row_reservation = NULL … RETURNING prev` of the real statement.
@@ -193,14 +196,45 @@ describe('ImportRunOutcomesService (u2-07)', () => {
     expect(keyOf(second.dispatcher)).toBe(`import_completed:${PUBLIC_ID}:import-apply-x-r2`);
   });
 
-  it('una carga que termina cancelled borra su staging en el acto (§13.3); un borrador no lo hace aquí', async () => {
+  it('una carga que termina cancelled borra su staging en el acto y por trozos (§13.3, §4.3); un borrador no lo hace aquí', async () => {
     const { service, db } = build();
+    // Two full chunks and a last short one: three statements, never one of 50.000 rows.
+    db.$executeRaw
+      .mockResolvedValueOnce(IMPORT_STAGING_DELETE_CHUNK)
+      .mockResolvedValueOnce(IMPORT_STAGING_DELETE_CHUNK)
+      .mockResolvedValueOnce(12);
     await service.afterMove(move({ from: { status: 'queued' }, to: { status: 'cancelled' } }));
-    expect(db.import_staging_rows.deleteMany).toHaveBeenCalledWith({ where: { run_id: 500, store_id: STORE } });
-    db.import_staging_rows.deleteMany.mockClear();
+    expect(db.$executeRaw).toHaveBeenCalledTimes(3);
+    const sql = (db.$executeRaw.mock.calls[0] as any[])[0];
+    expect(sql.strings.join('?')).toMatch(/DELETE FROM "import_staging_rows"[\s\S]*LIMIT/);
+    expect(sql.values).toEqual(expect.arrayContaining([500, STORE, IMPORT_STAGING_DELETE_CHUNK]));
+    db.$executeRaw.mockClear();
     await service.afterMove(move({ from: { status: 'applying' }, to: { status: 'partial' } }));
     await service.afterMove(move({ from: { status: 'ready' }, to: { status: 'cancelled' } }));
-    expect(db.import_staging_rows.deleteMany).not.toHaveBeenCalled();
+    expect(db.$executeRaw).not.toHaveBeenCalled();
+  });
+
+  it('un paso que falla no se lleva los demás: si el borrado del staging falla igual salen la campana y import.run.finished', async () => {
+    const { service, db, dispatcher, finished } = build({ vex_row_reservation: { key: 'vex:import-rows:7:2026-12-14', reserved: 40 } });
+    db.$executeRaw.mockRejectedValueOnce(new Error('statement timeout'));
+    await expect(
+      service.afterMove(move({ from: { status: 'applying' }, to: { status: 'cancelled' } })),
+    ).resolves.toBeUndefined();
+    expect(dispatcher.notify).toHaveBeenCalledTimes(1);
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject({ status: 'cancelled', vex_row_reservation: { reserved: 40 } });
+  });
+
+  it('una carga que vuelve a ready (cola agotada, deadline_at, worker caído) renueva su vida de borrador; un análisis no', async () => {
+    const { service, db } = build();
+    await service.afterMove(move({ from: { status: 'queued' }, to: { status: 'ready' } }));
+    expect(db.import_runs.updateMany).toHaveBeenCalledTimes(1);
+    const arg = (db.import_runs.updateMany.mock.calls[0] as any[])[0];
+    expect(arg.where).toMatchObject({ id: 500, store_id: STORE, status: 'ready' });
+    expect(arg.data.expires_at.getTime()).toBeGreaterThan(Date.now() + 23 * 3_600_000);
+    db.import_runs.updateMany.mockClear();
+    await service.afterMove(move({ from: { status: 'analyzing' }, to: { status: 'ready' } }));
+    expect(db.import_runs.updateMany).not.toHaveBeenCalled();
   });
 
   it('textos del fin de la carga por estado', () => {

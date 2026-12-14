@@ -13,7 +13,8 @@ import {
   type NeedsInputReason,
 } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
-import { tenantWhere } from '../common/import-tenant-sql';
+import { importScopedQueryRaw, importScopedSql, tenantSql } from '../common/import-tenant-sql';
+import { renewImportDraftLife } from '../runs/import-run-draft-life';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { ImportApplyLauncher } from '../staging/import-apply-launcher';
 import { ImportApplyLockService } from './import-apply-lock.service';
@@ -48,6 +49,16 @@ export const IMPORT_RUN_INTERRUPTED = 'interrupted';
 export const IMPORT_RUN_JOB_LOST = 'job_lost';
 
 const HOUR_MS = 3_600_000;
+
+/**
+ * A run whose `emit_pending` events were emitted again waits this long before
+ * the next attempt: a handler that keeps failing is retried every 15 min, not
+ * every minute (the first attempt, in the pass that found the dead load, is
+ * immediate).
+ */
+export const IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS = 15 * 60;
+
+const reemitGuardKey = (publicId: string): string => `import:reemit:${publicId}`;
 
 /** Statuses whose `emit_pending` effects belong to a job still at work. */
 const EMIT_OWNED_STATUSES: readonly ImportRunStatus[] = ['queued', 'applying', 'reverting'];
@@ -125,6 +136,10 @@ const record = (value: unknown): Record<string, unknown> | null =>
  *    person had asked to discard it (`import:cancel:{public_id}`). Either
  *    way every lock of the run is released (`releaseAllForRun`), so the
  *    legacy upload modal stops answering 409.
+ *    The decision and the move run while the pass holds the run row
+ *    (`FOR UPDATE SKIP LOCKED`): a page in flight keeps the row under its
+ *    owner barrier, so the run is skipped and `pages_done` cannot change
+ *    between the count and the compare-and-set.
  *    The dead job, if it ever wakes, fails its entrance barrier.
  *    A run sent back to `ready` gets a fresh draft life (`expires_at`), so
  *    the same or the next pass never expires what can be loaded again.
@@ -138,14 +153,16 @@ const record = (value: unknown): Record<string, unknown> | null =>
  *    again (`requestApprovals`, idempotent, §5.3.2): with nothing pending the
  *    run goes to `queued` and the load continues from `apply_cursor`.
  * 4. **Expired drafts.** `uploaded`, `ready` and `needs_input` (not
- *    `approval`) past `expires_at` → `expired` (compare-and-set; the staging
+ *    `approval`) past `expires_at` (or 24 h from creation without it) →
+ *    `expired` (compare-and-set; the staging
  *    is purged by the retention sweep, u2-11; the original by u2-06).
  *
  * 5. **Accounting events left `emit_pending`** (§4.2 rule 5, §13.4): every
  *    run not owned by a job (`queued`, `applying`, `reverting`) with such
  *    effects gets its handlers' `afterCommit` again (idempotent by the
  *    auto-entry `source_type` + `source_id`), in the same pass that moved a
- *    dead load, and also for a `partial` that is later closed.
+ *    dead load, and also for a `partial` that is later closed. At most once
+ *    per run every `IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS`.
  *
  * `reverting` runs belong to the undo engine (u3-13).
  */
@@ -159,7 +176,7 @@ export class ImportApplyReconciler {
     private readonly repo: ImportApplyRepository,
     private readonly locks: ImportApplyLockService,
     private readonly jobs: ImportApplyJobProbe,
-    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists'>,
+    @Inject(REDIS_CLIENT) private readonly redis: Pick<Redis, 'exists' | 'set'>,
     private readonly registry: ImportTargetRegistry,
     private readonly launcher: ImportApplyLauncher,
   ) {}
@@ -211,11 +228,25 @@ export class ImportApplyReconciler {
         else if (await this.resumeApproval(run)) summary.approval_resumed += 1;
       });
     }
+    // Same life as the retention sweep (u2-11): an explicit `expires_at`, or
+    // 24 h from creation when it has none. The reconciler (every minute)
+    // gets there before the hourly sweep, so the move goes through the guard
+    // and its hooks (`import.run.finished` frees the Vex reservation).
+    const draftLifeCutoff = new Date(now.getTime() - IMPORT_LIMITS.unconfirmedStagingTtlHours * HOUR_MS);
     const draftsDue = {
-      expires_at: { lte: now },
-      OR: [
-        { status: { in: ['uploaded', 'ready'] } },
-        { status: 'needs_input', needs_input_reason: { not: 'approval' } },
+      AND: [
+        {
+          OR: [
+            { status: { in: ['uploaded', 'ready'] } },
+            { status: 'needs_input', needs_input_reason: { not: 'approval' } },
+          ],
+        },
+        {
+          OR: [
+            { expires_at: { lte: now } },
+            { expires_at: null, created_at: { lte: draftLifeCutoff } },
+          ],
+        },
       ],
     };
     for await (const run of this.candidates(draftsDue)) {
@@ -249,28 +280,47 @@ export class ImportApplyReconciler {
     now: Date,
   ): Promise<'alive' | 'partial' | 'ready' | 'cancelled' | null> {
     if (await this.alive(run, now)) return 'alive';
-    const db = this.tx.base();
-    const from = { status: 'applying' as const, job_id: run.apply_job_id };
-    const detail = { ...(record(run.error_detail) ?? {}), code: IMPORT_RUN_INTERRUPTED };
-    const applied =
-      run.completed_at !== null || (await this.repo.pagesDone(db, run.store_id, run.id)) > 0;
-    // The person asked to discard it before the worker died: nothing was
-    // applied, so it ends `cancelled` (not back to «Listo para cargar»).
-    if (!applied && (await this.cancelRequested(run.public_id))) {
-      if (await this.repo.moveRun(db, run, from, { status: 'cancelled' }, now)) {
-        await this.releaseLocks(run);
-        return 'cancelled';
+    const cancelAsked = await this.cancelRequested(run.public_id);
+    // The decision `ready` vs `partial` and the move happen while THIS pass
+    // holds the run row (`FOR UPDATE`, which conflicts with the `FOR KEY
+    // SHARE` owner barrier every page transaction takes first). A page in
+    // flight of a job only late on its heartbeat keeps the row locked: the
+    // run is skipped (`SKIP LOCKED`, alive). A page that starts after the
+    // lock waits for it and then fails its barrier. So `pages_done` cannot
+    // change between the count and the compare-and-set.
+    const decided = await this.tx.run(async (db) => {
+      const held = await importScopedQueryRaw<{ id: number }[]>(
+        db,
+        importScopedSql`SELECT "id" FROM "import_runs"
+          WHERE "id" = ${run.id} AND ${tenantSql({ store_id: run.store_id })} AND "status" = 'applying'
+          FOR UPDATE SKIP LOCKED`,
+      );
+      if (held.length === 0) return { outcome: 'busy' as const };
+      const from = { status: 'applying' as const, job_id: run.apply_job_id };
+      const detail = { ...(record(run.error_detail) ?? {}), code: IMPORT_RUN_INTERRUPTED };
+      const applied =
+        run.completed_at !== null || (await this.repo.pagesDone(db, run.store_id, run.id)) > 0;
+      // The person asked to discard it before the worker died: nothing was
+      // applied, so it ends `cancelled` (not back to «Listo para cargar»).
+      if (!applied && cancelAsked) {
+        const move = await this.repo.casMove(db, run, from, { status: 'cancelled' }, now);
+        if (move) return { outcome: 'cancelled' as const, move };
       }
-    }
-    const to: ImportRunStatus = applied ? 'partial' : 'ready';
-    const moved = await this.repo.moveRun(db, run, from, { status: to, error_detail: detail }, now);
-    if (!moved) return null;
-    if (to === 'ready') await this.renewDraftLife(run, now);
-    // Same pass: a dead run keeps no key. Only the mover releases — another
+      const to = applied ? ('partial' as const) : ('ready' as const);
+      const move = await this.repo.casMove(db, run, from, { status: to, error_detail: detail }, now);
+      if (!move) return { outcome: null };
+      if (to === 'ready') await renewImportDraftLife(db, run, now);
+      return { outcome: to, move };
+    }, IMPORT_LIMITS.tx.applyPage);
+    if (decided.outcome === 'busy') return 'alive';
+    if (!decided.outcome || !decided.move) return null;
+    // Committed: hooks (bell, `import.run.finished`, cancel key) and, in the
+    // same pass, every key of the dead run. Only the mover releases — another
     // actor that moved it first released its own, and a «Continuar» after
     // that holds keys with the same value that must survive.
+    await this.repo.afterMove(decided.move);
     await this.releaseLocks(run);
-    return to;
+    return decided.outcome;
   }
 
   /**
@@ -303,22 +353,6 @@ export class ImportApplyReconciler {
     }
   }
 
-  /**
-   * A run back in «Listo para cargar» gets a fresh draft life: the person
-   * can load it again, and the drafts pass never expires it right away
-   * (its `expires_at` was set when it was analysed, maybe long ago).
-   */
-  private async renewDraftLife(run: CandidateRun, now: Date): Promise<void> {
-    const fresh = new Date(now.getTime() + IMPORT_LIMITS.unconfirmedStagingTtlHours * HOUR_MS);
-    await this.tx.base().import_runs.updateMany({
-      where: tenantWhere(
-        { store_id: run.store_id },
-        { id: run.id, status: 'ready', OR: [{ expires_at: null }, { expires_at: { lt: fresh } }] },
-      ),
-      data: { expires_at: fresh },
-    });
-  }
-
   /** `queued` with its job gone from BullMQ → back to `ready` (or `partial`). */
   private async recoverQueued(run: CandidateRun, now: Date): Promise<boolean> {
     if (run.apply_job_id) {
@@ -334,7 +368,7 @@ export class ImportApplyReconciler {
     const from = { status: 'queued' as const, job_id: run.apply_job_id };
     const detail = { ...(record(run.error_detail) ?? {}), code: IMPORT_RUN_JOB_LOST };
     if (await this.repo.moveRun(db, run, from, { status: 'ready', error_detail: detail }, now)) {
-      await this.renewDraftLife(run, now);
+      await renewImportDraftLife(this.tx.base(), run, now);
       return true;
     }
     // A continuation never goes back to ready (§13.2).
@@ -380,6 +414,12 @@ export class ImportApplyReconciler {
 
   /** Emits again the `emit_pending` accounting events of a run no job owns. */
   private async reemitPending(run: CandidateRun): Promise<boolean> {
+    // Bounded cost: one attempt per run every REEMIT_BACKOFF. An unreachable
+    // Redis does not stop the emission (it is idempotent).
+    const first = await this.redis
+      .set(reemitGuardKey(run.public_id), '1', 'EX', IMPORT_RECONCILER_REEMIT_BACKOFF_SECONDS, 'NX')
+      .catch(() => 'OK');
+    if (first !== 'OK') return false;
     const snapshot = { store_id: run.store_id, organization_id: run.organization_id, user_id: run.user_id };
     let any = false;
     for (const handler of this.registry.list() as unknown as ImportApplyHandler[]) {

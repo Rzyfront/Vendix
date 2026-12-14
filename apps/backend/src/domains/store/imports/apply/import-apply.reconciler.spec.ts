@@ -268,6 +268,39 @@ describeTwoStores('ImportApplyReconciler · Postgres (u2-07)', () => {
     });
   });
 
+  it('un borrador con reserva de Vex lo vence el reconciliador (con import.run.finished), nunca el barrido; también sin expires_at', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, [widgetHandler('products')]);
+      const now = new Date(env.clock.now());
+      const old = new Date(now.getTime() - (IMPORT_LIMITS.unconfirmedStagingTtlHours + 1) * 3600 * 1000);
+      const draft = await h.createRun(h.a, {
+        status: 'ready',
+        completed_at: null,
+        undo_until: null,
+        applied_at: null,
+        expires_at: null,
+        created_at: old,
+      });
+      const reservation = { key: `vex:import-rows:${h.a.store_id}:2026-12-14`, reserved: 120 };
+      await h.tx.$executeRawUnsafe(
+        'UPDATE import_runs SET vex_row_reservation = $2::jsonb WHERE id = $1',
+        draft.id,
+        JSON.stringify(reservation),
+      );
+      const cleanup = new ImportCleanupService({ withoutScope: () => h.tx } as any, {} as any);
+      expect(await cleanup.expireUnconfirmedRuns(now)).toBe(0);
+      expect((await runRow(h, draft.id)).status).toBe('ready');
+
+      expect(await env.reconciler.reconcile(now)).toMatchObject({ expired: 1 });
+      const row = await runRow(h, draft.id);
+      expect(row.status).toBe('expired');
+      expect(row.vex_row_reservation).toBeNull();
+      expect(env.finished).toEqual([
+        expect.objectContaining({ run_id: draft.id, status: 'expired', vex_row_reservation: reservation }),
+      ]);
+    });
+  });
+
   it('needs_input(approval) de una continuación vence en undo_until → partial con «Deshacer» disponible', async () => {
     await withTwoStores(async (h) => {
       const env = await makeEnv(h, [widgetHandler('products')]);

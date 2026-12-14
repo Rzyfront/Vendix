@@ -198,6 +198,11 @@ export class ImportRunControlService {
       }
       return this.cancel(run.public_id, true);
     }
+    // When the person asked (audit of §13.3; the first request wins).
+    await this.tx.base().import_runs.updateMany({
+      where: tenantWhere({ store_id: run.store_id }, { id: run.id, status: 'applying', cancel_requested_at: null }),
+      data: { cancel_requested_at: new Date() },
+    });
     await this.audit.log({
       userId,
       storeId: run.store_id,
@@ -329,6 +334,7 @@ export class ImportRunControlService {
           orderBy: { id: 'asc' },
         });
         const sourceMap = new Map<number, number>();
+        const tableMap = new Map<bigint, bigint>();
         for (const table of parentTables) {
           let sourceId = sourceMap.get(table.source_id);
           if (sourceId === undefined) {
@@ -359,6 +365,7 @@ export class ImportRunControlService {
             },
             select: { id: true },
           });
+          tableMap.set(BigInt(table.id), BigInt(copy.id));
           await importScopedExecuteRaw(
             tx,
             importScopedSql`INSERT INTO "import_staging_rows"
@@ -373,6 +380,7 @@ export class ImportRunControlService {
                 AND s."status" = 'error' AND s."excluded" = false`,
           );
         }
+        await this.copyDecisions(tx, parent, created.id, tableMap);
         return { child: created, created: true };
       },
       IMPORT_LIMITS.tx.applyPage,
@@ -393,6 +401,52 @@ export class ImportRunControlService {
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────
+
+  /**
+   * The decisions the person already took on the parent (run-wide ones and
+   * those of the copied tables: movement, accounting date, approvals…) go
+   * with the child, so loading it applies the retried rows under the same
+   * choices instead of asking again or loading without them. Obsolete ones
+   * stay behind.
+   */
+  private async copyDecisions(
+    tx: ImportApplyDb,
+    parent: LoadRun,
+    childRunId: number,
+    tableMap: ReadonlyMap<bigint, bigint>,
+  ): Promise<void> {
+    const decisions = await tx.import_decisions.findMany({
+      where: tenantWhere(
+        { store_id: parent.store_id },
+        {
+          run_id: parent.id,
+          status: { not: 'obsolete' },
+          OR: [{ table_id: null }, { table_id: { in: [...tableMap.keys()] } }],
+        },
+      ),
+      orderBy: { id: 'asc' },
+    });
+    if (decisions.length === 0) return;
+    const json = (value: Prisma.JsonValue | null): Prisma.InputJsonValue | typeof Prisma.DbNull =>
+      value === null ? Prisma.DbNull : (value as Prisma.InputJsonValue);
+    await tx.import_decisions.createMany({
+      data: decisions.map((d) => ({
+        run_id: childRunId,
+        store_id: parent.store_id,
+        organization_id: parent.organization_id,
+        table_id: d.table_id === null ? null : (tableMap.get(BigInt(d.table_id)) ?? null),
+        kind: d.kind,
+        impact: d.impact,
+        options: d.options as Prisma.InputJsonValue,
+        suggested: json(d.suggested),
+        suggested_by: d.suggested_by,
+        chosen: json(d.chosen),
+        chosen_by: d.chosen_by,
+        chosen_at: d.chosen_at,
+        status: d.status,
+      })),
+    });
+  }
 
   private async copySource(
     tx: ImportApplyDb,
