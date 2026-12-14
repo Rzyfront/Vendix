@@ -158,6 +158,14 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
 
     const controller = new AbortController();
     const cadence = new ImportProgressCadence();
+    const isCancelled = async (): Promise<boolean> => {
+      const current = await this.runs.findForWorker(run.id);
+      return (
+        !current ||
+        current.status !== 'analyzing' ||
+        current.revision !== run.revision
+      );
+    };
     let lastProgress: StageProgress[] = Array.isArray(run.stage_progress)
       ? (run.stage_progress as StageProgress[])
       : initialImportStageProgress();
@@ -169,24 +177,18 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
         // A newer revision (re-analysis, u2-04) stops this reading too: it
         // must not keep reading (and charging) nor write the new revision's
         // progress.
-        isCancelled: async () => {
-          const current = await this.runs.findForWorker(run.id);
-          return (
-            !current ||
-            current.status !== 'analyzing' ||
-            current.revision !== run.revision
-          );
-        },
+        isCancelled,
         // «Leyendo la página N de M» (§13.1): ETA by page, saved at most
         // every 5 s (at once on a new stage or source); the stream keeps the
         // author's screen live in between. Cancellation and a newer revision
-        // are still checked between batches (`isCancelled`).
+        // are checked between batches (`isCancelled`) and, between writes,
+        // at most every second.
         report: async (progress) => {
           const step = cadence.step(progress);
           lastProgress = step.progress;
           const saved = step.persist
             ? await this.writer.saveStageProgress(run, step.progress)
-            : true;
+            : !(step.checkCancelled && (await isCancelled()));
           if (saved) await this.publish(run, 'analyzing', step.progress);
           return saved;
         },

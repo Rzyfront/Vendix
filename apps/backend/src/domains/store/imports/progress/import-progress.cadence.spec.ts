@@ -39,6 +39,22 @@ describe('ImportProgressCadence', () => {
     expect(cadence.step([apply({ done: 501 })]).persist).toBe(false);
   });
 
+  it('entre escrituras pide revisar la cancelación como mucho cada segundo', () => {
+    let now = T0;
+    const cadence = new ImportProgressCadence(() => now);
+    const CHECK = IMPORT_PROGRESS_TUNING.cancelCheckMinIntervalMs;
+
+    expect(cadence.step([apply({ done: 0 })])).toMatchObject({ persist: true, checkCancelled: false });
+    now += CHECK - 1;
+    expect(cadence.step([apply({ done: 10 })])).toMatchObject({ persist: false, checkCancelled: false });
+    now += 1;
+    expect(cadence.step([apply({ done: 20 })])).toMatchObject({ persist: false, checkCancelled: true });
+    now += 1;
+    expect(cadence.step([apply({ done: 21 })])).toMatchObject({ persist: false, checkCancelled: false });
+    now += CHECK;
+    expect(cadence.step([apply({ done: 30 })])).toMatchObject({ persist: false, checkCancelled: true });
+  });
+
   it('una tabla, fuente, etapa o estado de etapa nuevos se guardan al instante', () => {
     const cadence = new ImportProgressCadence(() => T0);
     cadence.step([apply()]);

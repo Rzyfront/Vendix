@@ -8,6 +8,11 @@ export interface ImportProgressStep {
   progress: StageProgress[];
   /** Write `import_runs.stage_progress` now (§13.1: at most every 5 s). */
   persist: boolean;
+  /**
+   * Not written now, but check for a cancellation / newer revision (at most
+   * every `cancelCheckMinIntervalMs`): the write used to be that check.
+   */
+  checkCancelled: boolean;
 }
 
 /** What makes a report «a new moment» that is written at once. */
@@ -25,7 +30,9 @@ function shapeOf(progress: readonly StageProgress[]): string {
  *   «Tiempo estimado»);
  * - decides when the executor persists `stage_progress`: the first report,
  *   any change of stage, status, table, source or «tardando más», and
- *   otherwise at most every `persistMinIntervalMs` (5 s). Between writes the
+ *   otherwise at most every `persistMinIntervalMs` (5 s); between writes it
+ *   asks the executor to check for a cancellation at most every
+ *   `cancelCheckMinIntervalMs` (1 s). Between writes the
  *   SSE keeps the author's screen live (throttled by the publisher), and the
  *   persisted row is what the backup polling and other tabs read.
  *
@@ -34,6 +41,8 @@ function shapeOf(progress: readonly StageProgress[]): string {
 export class ImportProgressCadence {
   private readonly eta: ImportProgressEtaTracker;
   private lastPersistAt: number | null = null;
+  /** Last write or cancellation check (both see the run's status). */
+  private lastCheckAt: number | null = null;
   private lastShape = '';
   /** Last report held back by the cadence (not written yet). */
   private unsaved: StageProgress[] | null = null;
@@ -54,8 +63,13 @@ export class ImportProgressCadence {
       this.lastPersistAt = nowMs;
       this.lastShape = shape;
     }
+    const checkCancelled =
+      !persist &&
+      (this.lastCheckAt === null ||
+        nowMs - this.lastCheckAt >= IMPORT_PROGRESS_TUNING.cancelCheckMinIntervalMs);
+    if (persist || checkCancelled) this.lastCheckAt = nowMs;
     this.unsaved = persist ? null : estimated;
-    return { progress: estimated, persist };
+    return { progress: estimated, persist, checkCancelled };
   }
 
   /**

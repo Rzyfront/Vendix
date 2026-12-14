@@ -199,6 +199,12 @@ function validTotal(total: number | null | undefined): number | null {
  */
 export class ImportProgressEtaTracker {
   private readonly estimators = new Map<string, ImportEtaEstimator>();
+  /**
+   * `phase:stage` that ever reported more than one entry: they keep one
+   * estimator per entry for the rest of the job, so the key never flips back
+   * and forth (which would restart the measurement at every flip).
+   */
+  private readonly perEntry = new Set<string>();
 
   constructor(private readonly now: () => number = Date.now) {}
 
@@ -214,12 +220,14 @@ export class ImportProgressEtaTracker {
       const base = `${stage.phase}:${stage.stage}`;
       entries.set(base, (entries.get(base) ?? 0) + 1);
     }
+    for (const [base, count] of entries) {
+      if (count > 1) this.perEntry.add(base);
+    }
     return progress.map((stage) => {
       const base = `${stage.phase}:${stage.stage}`;
-      const key =
-        (entries.get(base) ?? 0) > 1
-          ? `${base}:${stage.target ?? ''}:${stage.source_id ?? ''}`
-          : base;
+      const key = this.perEntry.has(base)
+        ? `${base}:${stage.target ?? ''}:${stage.source_id ?? ''}`
+        : base;
       if (stage.status === 'done') {
         this.estimators.delete(key);
         return { ...stage, eta_seconds: 0, slow: false };

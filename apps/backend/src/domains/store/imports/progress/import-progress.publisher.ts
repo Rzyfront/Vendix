@@ -94,10 +94,15 @@ function signatureOf(
  * table, source, status or «tardando más» goes out at once. Never throws:
  * progress is best effort and must not break the job.
  */
+/** Throttle memory key: explicit per store, although `public_id` is a UUID. */
+function throttleKey(run: ImportProgressRunRef): string {
+  return `${run.store_id}:${run.public_id}`;
+}
+
 @Injectable()
 export class ImportProgressPublisher {
   private readonly logger = new Logger(ImportProgressPublisher.name);
-  /** public_id → last publication (Map keeps insertion order for eviction). */
+  /** `store_id:public_id` → last publication (Map keeps insertion order for eviction). */
   private readonly last = new Map<string, { at: number; signature: string }>();
 
   constructor(
@@ -127,7 +132,7 @@ export class ImportProgressPublisher {
       const stages = importStagesOf(progress);
       const signature = signatureOf(status, stages);
       if (IN_FLIGHT_STATUSES.has(status)) {
-        const previous = this.last.get(run.public_id);
+        const previous = this.last.get(throttleKey(run));
         if (
           previous &&
           previous.signature === signature &&
@@ -219,9 +224,10 @@ export class ImportProgressPublisher {
       stage_progress: stages,
     });
 
-    this.last.delete(run.public_id);
+    const key = throttleKey(run);
+    this.last.delete(key);
     if (signature !== null) {
-      this.last.set(run.public_id, { at: Date.now(), signature });
+      this.last.set(key, { at: Date.now(), signature });
       while (this.last.size > IMPORT_PROGRESS_TUNING.publishTrackedRunsMax) {
         const oldest = this.last.keys().next().value;
         if (oldest === undefined) break;

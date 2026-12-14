@@ -324,6 +324,36 @@ describe('ImportAnalyzeProcessor', () => {
       expect(limits.releaseAnalysisSlot).toHaveBeenCalledWith(7, PUBLIC_A);
     });
 
+    it('entre escrituras (cada 5 s) una cancelación se nota en ~1 s, sin escribir la fila', async () => {
+      jest.useFakeTimers({ now: Date.parse('2026-12-14T10:00:00.000Z') });
+      try {
+        const reported: boolean[] = [];
+        const reading = (done: number) => [
+          { stage: 'reading', phase: 'analysis', status: 'running', unit: 'files', done, total: 10 },
+        ] as any;
+        const processor = processorWith(
+          new ScriptedPipeline(async (ctx) => {
+            reported.push(await ctx.report(reading(1))); // first report: written
+            runs[0].status = 'cancelled'; // POST :public_id/cancel meanwhile
+            reported.push(await ctx.report(reading(2))); // same second: no read
+            jest.setSystemTime(Date.now() + IMPORT_PROGRESS_TUNING.cancelCheckMinIntervalMs);
+            reported.push(await ctx.report(reading(3))); // 1 s later: noticed
+            return { status: 'ready', stage_progress: reading(3) };
+          }),
+        );
+
+        await processor.process(fakeJob(snapshot()) as any, 't');
+
+        expect(reported).toEqual([true, true, false]);
+        expect(runs[0].status).toBe('cancelled');
+        expect(runs[0].stage_progress).toEqual([
+          expect.objectContaining({ stage: 'reading', done: 1 }),
+        ]);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('a los 10 minutos corta el análisis: run «failed» con la etapa en curso marcada y su mensaje', async () => {
       jest.useFakeTimers();
       const processor = processorWith(

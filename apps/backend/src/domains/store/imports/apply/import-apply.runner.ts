@@ -287,7 +287,9 @@ export class ImportApplyRunner {
    * One execution of a job of `import-apply`. When the job leaves (finished,
    * chained, queued again, stopped or failed) the author receives the run as
    * persisted, so the screen leaves «Cargando» without waiting for polling.
-   * A job that does not own the run (`skipped`) says nothing.
+   * A job that does not own the run (`skipped`) says nothing. When the job
+   * throws (`outcome` stays `undefined`) the persisted run is published too:
+   * it goes only to its author and shows whatever the failure left saved.
    */
   async execute(data: ImportApplyJobData, jobId: string): Promise<ImportApplyOutcome> {
     let outcome: ImportApplyOutcome | undefined;

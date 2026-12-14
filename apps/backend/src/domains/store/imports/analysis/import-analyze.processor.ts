@@ -189,6 +189,10 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     const controller = new AbortController();
     const cadence = new ImportProgressCadence();
     let timer: NodeJS.Timeout | undefined;
+    const isCancelled = async (): Promise<boolean> => {
+      const current = await this.runs.findForWorker(run.id);
+      return !current || current.status !== 'analyzing';
+    };
 
     try {
       if (run.status === 'uploaded') {
@@ -213,18 +217,16 @@ export class ImportAnalyzeProcessor extends WorkerHost {
         run,
         phase,
         signal: controller.signal,
-        isCancelled: async () => {
-          const current = await this.runs.findForWorker(run.id);
-          return !current || current.status !== 'analyzing';
-        },
+        isCancelled,
         report: async (progress) => {
           const step = cadence.step(progress);
           lastProgress = step.progress;
           // Between writes (§13.1: every 5 s) the stream keeps the screen
-          // live; cancellation is still checked at every stage start.
+          // live; a cancellation is still noticed within ~1 s (the write
+          // used to be that check).
           const saved = step.persist
             ? await this.runs.saveStageProgress(run.id, 'analyzing', step.progress)
-            : true;
+            : !(step.checkCancelled && (await isCancelled()));
           if (saved) await this.publish(run, 'analyzing', step.progress);
           return saved;
         },

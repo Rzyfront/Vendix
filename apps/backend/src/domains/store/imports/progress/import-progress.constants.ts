@@ -31,6 +31,11 @@ export const IMPORT_PROGRESS_TUNING = {
    * written at once.
    */
   persistMinIntervalMs: 5_000,
+  /**
+   * Between those writes the executor still checks for a cancellation (or a
+   * newer revision) at most this often, so stopping does not wait up to 5 s.
+   */
+  cancelCheckMinIntervalMs: 1_000,
   /** Same-stage progress events of one run go out at most this often. */
   publishMinIntervalMs: 1_000,
   /** Runs whose last publication is remembered (bounded memory). */
