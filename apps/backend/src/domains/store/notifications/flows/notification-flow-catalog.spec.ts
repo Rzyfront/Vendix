@@ -702,6 +702,30 @@ describe('notification flow catalog', () => {
       'vexi_task_failed',
     ];
 
+    /**
+     * New personal notices a later approved plan promises in the bell of the
+     * person who caused them: the universal importer (SP13, 12-dic-2026,
+     * u2-07). They start on, bell only, without email nor padlock.
+     */
+    const ON_BY_PLAN = ['import_needs_review', 'import_completed'];
+
+    it('the importer notices start on in the bell of a store without configuration (SP13)', () => {
+      const snapshots = [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})];
+      for (const key of ON_BY_PLAN) {
+        const flow = adminFlows.find((f) => f.key === key)!;
+        expect([key, flow.delivery, flow.defaults, flow.lock]).toEqual([
+          key,
+          'targeted',
+          { enabled: true, in_app: true, email: false, whatsapp: false },
+          null,
+        ]);
+        for (const settings of snapshots) {
+          const effective = computeEffectiveNotificationFlow(flow, undefined, settings);
+          expect([key, effective.enabled, effective.in_app]).toEqual([key, true, true]);
+        }
+      }
+    });
+
     it('every staff flow of today is on, in the bell (unless email only) and without WhatsApp', () => {
       for (const flow of adminFlows.filter((f) => STAFF_SENT_TODAY.includes(f.key))) {
         expect({ key: flow.key, ...flow.defaults }).toEqual({
@@ -716,7 +740,7 @@ describe('notification flow catalog', () => {
     });
 
     it('any other staff flow is new: it starts off, without email nor padlock', () => {
-      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key));
+      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key) && !ON_BY_PLAN.includes(f.key));
       expect(fresh.map((f) => f.key)).toEqual(
         expect.arrayContaining(['subscription_blocked', 'notification_flow_attention']),
       );
@@ -731,7 +755,7 @@ describe('notification flow catalog', () => {
     });
 
     it('any other staff flow resolves off in a store without configuration, binding included', () => {
-      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key));
+      const fresh = adminFlows.filter((f) => !STAFF_SENT_TODAY.includes(f.key) && !ON_BY_PLAN.includes(f.key));
       // A store with today's default settings, and one whose settings miss every key.
       const snapshots = [notificationFlowSettingsSnapshot(getDefaultStoreSettings()), notificationFlowSettingsSnapshot({})];
       for (const flow of fresh) {

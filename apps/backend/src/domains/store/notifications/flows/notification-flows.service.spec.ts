@@ -3,6 +3,7 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException } from '../../../../common/errors';
 import {
   NOTIFICATION_FLOWS,
+  NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE,
   NOTIFICATION_FLOW_MODULES,
   getNotificationFlow,
   getNotificationFlowVariables,
@@ -201,7 +202,9 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       const customer = await service.list('customer');
 
       expect(admin.flows.map((f) => f.key)).toEqual(
-        NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin').map((f) => f.key),
+        NOTIFICATION_FLOWS.filter((f) => f.audience === 'admin' && !NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE.has(f.key)).map(
+          (f) => f.key,
+        ),
       );
       expect(customer.flows.every((f) => f.audience === 'customer')).toBe(true);
       expect(customer.flows).toHaveLength(NOTIFICATION_FLOWS.filter((f) => f.audience === 'customer').length);
@@ -209,6 +212,17 @@ describe('NotificationFlowsService (QUI-1196 · API de flujos)', () => {
       expect(admin.modules.map((m) => m.key)).toEqual(
         NOTIFICATION_FLOW_MODULES.filter((m) => groups.has(m.key)).map((m) => m.key),
       );
+    });
+
+    it('hides the importer notices until its release (O5): not listed nor editable', async () => {
+      expect([...NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE].sort()).toEqual(['import_completed', 'import_needs_review']);
+      const admin = await service.list('admin');
+      for (const key of NOTIFICATION_FLOWS_HIDDEN_UNTIL_RELEASE) {
+        expect(getNotificationFlow(key)).toBeDefined();
+        expect(admin.flows.some((f) => f.key === key)).toBe(false);
+        await expect(service.update(key, { enabled: false })).rejects.toEqual(reject('NOTIFICATION_FLOW_NOT_FOUND'));
+      }
+      expect(storePrisma.store_notification_flows.upsert).not.toHaveBeenCalled();
     });
 
     it('without configuration shows what every store receives today (S1.15)', async () => {
