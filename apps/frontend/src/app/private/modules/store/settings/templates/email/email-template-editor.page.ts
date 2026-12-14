@@ -746,6 +746,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       const draft = this.draftSnapshot();
       if (!draft) return;
       const key = this.draftKey();
+      if (!key) return;
       const timer = setTimeout(() => {
         if (writeEmailDraft(key, draft)) this.draftSavedAt.set(formatDraftTime(new Date(draft.saved_at)));
       }, EMAIL_DRAFT_DEBOUNCE_MS);
@@ -918,7 +919,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     };
   });
 
-  private draftKey(): string {
+  private draftKey(): string | null {
     const store = this.auth.userStore?.() as { id?: number } | null | undefined;
     const user = this.auth.userId?.();
     return emailDraftKey(store?.id, user, this.templateId());
@@ -932,7 +933,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       return;
     }
     const key = this.draftKey();
-    const draft = readEmailDraft(key);
+    const draft = key ? readEmailDraft(key) : null;
     const current = {
       name: this.name(),
       subject: this.subject(),
@@ -940,7 +941,7 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       mjml: this.hasDesign() ? this.mjml() : null,
       html: this.html(),
     };
-    if (draft && this.templateId() !== null && sameEmailDraftContent(draft, current)) {
+    if (key && draft && this.templateId() !== null && sameEmailDraftContent(draft, current)) {
       clearEmailDraft(key);
       this.draftOffer.set(null);
       return;
@@ -980,9 +981,20 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
     this.markDirty();
   }
 
+  /**
+   * «Descartar» drops the offered draft only: if the person kept editing, the
+   * key already holds the draft of the work open now, and that one stays (r1 H3).
+   */
   protected discardDraft(): void {
-    clearEmailDraft(this.draftKey());
+    const offered = this.draftOffer();
+    const key = this.draftKey();
     this.draftOffer.set(null);
+    if (!offered || !key) return;
+    const stored = readEmailDraft(key);
+    if (stored && stored.saved_at === offered.saved_at) {
+      clearEmailDraft(key);
+      this.draftSavedAt.set(null);
+    }
   }
 
   protected setEditView(view: EditView): void {
@@ -1169,7 +1181,8 @@ export class EmailTemplateEditorPage implements UnsavedChangesAware {
       );
       if (this.edits === revision) {
         this.dirty.set(false);
-        clearEmailDraft(this.draftKey());
+        const key = this.draftKey();
+        if (key) clearEmailDraft(key);
         this.draftSavedAt.set(null);
       }
       this.toast.success('Plantilla guardada.');

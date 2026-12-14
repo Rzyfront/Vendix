@@ -1,4 +1,5 @@
 import {
+  EMAIL_DRAFT_MAX_AGE_DAYS,
   clearEmailDraft,
   emailDraftKey,
   readEmailDraft,
@@ -22,7 +23,7 @@ describe('email-template-draft (QUI-1222)', () => {
     html: '<p>x</p>',
     saved_at: '2026-12-13T10:00:00.000Z',
   };
-  const key = emailDraftKey(7, 3, 5);
+  const key = emailDraftKey(7, 3, 5)!;
 
   afterEach(() => clearEmailDraft(key));
 
@@ -53,5 +54,25 @@ describe('email-template-draft (QUI-1222)', () => {
     const legacy = { ...draft, mjml: null };
     expect(sameEmailDraftContent(legacy, { ...current, mjml: null, html: '<p>x</p>' })).toBeTrue();
     expect(sameEmailDraftContent(legacy, { ...current, mjml: null })).toBeFalse();
+  });
+  /**
+   * Revisión r1 H9 · Como dueño de varias tiendas, quiero que un borrador no
+   * aparezca en otra tienda ni se quede para siempre en el equipo, para no
+   * recuperar algo viejo o ajeno.
+   */
+  it('sin tienda o sin usuario no hay clave: no se guarda con una tienda 0 compartida (r1 H9)', () => {
+    expect(emailDraftKey(null, 3, 5)).toBeNull();
+    expect(emailDraftKey(undefined, 3, 5)).toBeNull();
+    expect(emailDraftKey(7, null, 5)).toBeNull();
+    expect(emailDraftKey(0, 3, 5)).toBe('vx:email-template-draft:0:3:5');
+  });
+
+  it(`descarta y borra el borrador de más de ${EMAIL_DRAFT_MAX_AGE_DAYS} días al leerlo (r1 H9)`, () => {
+    const saved = new Date(draft.saved_at).getTime();
+    const day = 24 * 60 * 60 * 1000;
+    writeEmailDraft(key, draft);
+    expect(readEmailDraft(key, saved + EMAIL_DRAFT_MAX_AGE_DAYS * day)).toEqual(draft);
+    expect(readEmailDraft(key, saved + (EMAIL_DRAFT_MAX_AGE_DAYS + 1) * day)).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
   });
 });

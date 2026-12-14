@@ -1293,6 +1293,29 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
       expect(localStorage.getItem(DRAFT_KEY_5)).toBeNull();
     });
 
+    /**
+     * Revisión r1 H3 · Como dueño de tienda que sigue editando con el aviso de
+     * borrador a la vista, quiero que «Descartar» quite solo el borrador viejo,
+     * para no perder como borrador lo que estoy escribiendo ahora.
+     */
+    it('«Descartar» después de seguir editando conserva el borrador del trabajo actual (r1 H3)', async () => {
+      localStorage.setItem(
+        DRAFT_KEY_5,
+        JSON.stringify({ v: 1, name: 'Navidad', subject: 'Viejo', preheader: 'Solo hoy', mjml: MJML, html: '', saved_at: '2026-12-12T10:00:00.000Z' }),
+      );
+      await setup();
+      expect(byTestId('email-editor-draft-offer')).toBeTruthy();
+      page().onSubject('Lo que escribo ahora');
+      await settle(1600);
+      expect(JSON.parse(localStorage.getItem(DRAFT_KEY_5)!).subject).toBe('Lo que escribo ahora');
+
+      byTestId('email-editor-draft-discard')!.querySelector('button')!.click();
+      await settle();
+      expect(byTestId('email-editor-draft-offer')).toBeNull();
+      expect(JSON.parse(localStorage.getItem(DRAFT_KEY_5)!).subject).toBe('Lo que escribo ahora');
+      expect(byTestId('email-editor-draft-saved')?.textContent).toContain('Borrador guardado');
+    });
+
     it('un borrador igual a lo guardado no se ofrece', async () => {
       localStorage.setItem(
         DRAFT_KEY_5,

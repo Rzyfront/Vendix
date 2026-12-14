@@ -6,6 +6,7 @@
  * lost connection does not lose the work: the next time the template opens,
  * the editor offers «Recuperar borrador». Saving the template removes it.
  * The draft never reaches the server: it is not a version and sends nothing.
+ * A draft older than `EMAIL_DRAFT_MAX_AGE_DAYS` is dropped when read (r1 H9).
  */
 
 export interface EmailTemplateDraft {
@@ -21,11 +22,25 @@ export interface EmailTemplateDraft {
 }
 
 export const EMAIL_DRAFT_DEBOUNCE_MS = 1500;
+/** Days a draft is kept in the browser before it is dropped. */
+export const EMAIL_DRAFT_MAX_AGE_DAYS = 30;
 const KEY_PREFIX = 'vx:email-template-draft';
+const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** One draft per store, user and template (`new` for a template not saved yet). */
-export function emailDraftKey(storeId: number | string | null | undefined, userId: number | string | null | undefined, templateId: number | null): string {
-  return `${KEY_PREFIX}:${storeId ?? 0}:${userId ?? 0}:${templateId ?? 'new'}`;
+/**
+ * One draft per store, user and template (`new` for a template not saved
+ * yet). Null while the store or the user is unknown: a shared `0` would mix
+ * the drafts of different stores (r1 H9).
+ */
+export function emailDraftKey(
+  storeId: number | string | null | undefined,
+  userId: number | string | null | undefined,
+  templateId: number | null,
+): string | null {
+  if (storeId === null || storeId === undefined || storeId === '' || userId === null || userId === undefined || userId === '') {
+    return null;
+  }
+  return `${KEY_PREFIX}:${storeId}:${userId}:${templateId ?? 'new'}`;
 }
 
 function storage(): Storage | null {
@@ -37,7 +52,7 @@ function storage(): Storage | null {
   }
 }
 
-export function readEmailDraft(key: string): EmailTemplateDraft | null {
+export function readEmailDraft(key: string, now: number = Date.now()): EmailTemplateDraft | null {
   const raw = storage()?.getItem(key);
   if (!raw) return null;
   try {
@@ -50,7 +65,13 @@ export function readEmailDraft(key: string): EmailTemplateDraft | null {
       (value.mjml === null || typeof value.mjml === 'string') &&
       typeof value.html === 'string' &&
       typeof value.saved_at === 'string';
-    return valid ? (value as EmailTemplateDraft) : null;
+    if (!valid) return null;
+    const savedAt = new Date(value.saved_at as string).getTime();
+    if (Number.isNaN(savedAt) || now - savedAt > EMAIL_DRAFT_MAX_AGE_DAYS * DAY_MS) {
+      clearEmailDraft(key);
+      return null;
+    }
+    return value as EmailTemplateDraft;
   } catch {
     return null;
   }
