@@ -1028,6 +1028,8 @@ jobs:
           --include='**/general/components/scheduled-orders-settings-form/scheduled-orders-settings-form.component.spec.ts'
           --include='**/ecommerce/utils/online-product-options.util.spec.ts'
           --include='**/ecommerce/utils/service-booking-cta.util.spec.ts'
+          --include='**/ecommerce/utils/cart-tax.util.spec.ts'
+          --include='**/ecommerce/components/cart-bar/cart-bar.component.spec.ts'
           --include='**/workflows/pages/board-all-page/board-all-page.component.spec.ts'
           --include='**/workflows/pages/board-all-page/board-all.utils.spec.ts'
           --include='**/workflows/pages/templates-gallery-page/templates-gallery-page.component.spec.ts'

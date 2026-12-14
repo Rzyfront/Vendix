@@ -37,7 +37,7 @@ import {
 } from '../../utils/booking-schedule.util';
 import { isDateOnlyBookingService } from '../../../store/reservations/utils/service-duration.util';
 import { fromEvent, merge } from 'rxjs';
-import { CartMobileFooterComponent } from '../../components/cart-mobile-footer/cart-mobile-footer.component';
+import { cartTaxIncluded } from '../../utils/cart-tax.util';
 import {
   CurrencyPipe,
   CurrencyFormatService,
@@ -56,7 +56,6 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
     ProductQuickViewModalComponent,
     CartPromotionsComponent,
     OrderLineItemComponent,
-    CartMobileFooterComponent,
     CurrencyPipe,
   ],
   templateUrl: './cart.component.html',
@@ -119,6 +118,15 @@ export class CartComponent implements OnInit {
     const config = this.tenantFacade.getCurrentDomainConfig();
     return !!config?.customConfig?.ecommerce?.checkout?.whatsapp_checkout;
   }
+
+  /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
+  showTaxes(): boolean {
+    const config = this.tenantFacade.getCurrentDomainConfig();
+    return config?.customConfig?.ecommerce?.checkout?.show_tax_breakdown === true;
+  }
+
+  /** Impuestos ya incluidos en el total (informativo). */
+  readonly taxIncluded = computed(() => cartTaxIncluded(this.cart()));
 
   requiresRegistration(): boolean {
     const config = this.tenantFacade.getCurrentDomainConfig();

@@ -2140,8 +2140,8 @@
     padding-bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
   }
 
-  // Clearance de la barra mini del carrito (52px de alto + holgura).
+  // Clearance de la barra única del carrito (64px de alto + holgura).
   .ecommerce-layout--mini-bar .ecommerce-footer {
-    padding-bottom: calc(52px + 1rem + env(safe-area-inset-bottom, 0px));
+    padding-bottom: calc(64px + 1rem + env(safe-area-inset-bottom, 0px));
   }
 }

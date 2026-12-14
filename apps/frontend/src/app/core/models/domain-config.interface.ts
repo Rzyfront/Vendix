@@ -174,6 +174,9 @@ export interface EcommerceConfig {
     whatsapp_number?: string;
     whatsapp_pitch?: string;
     require_payment_receipt?: boolean;
+    // Opt-in (QUI-1227): «Mostrar impuestos en el detalle del carrito».
+    // Ausente ⇒ oculto (se lee `=== true`).
+    show_tax_breakdown?: boolean;
     // Opt-in (QUI-1138): paso «¿Se te olvidó algo?» antes de pagar.
     // Ausente o `enabled !== true` ⇒ el checkout no cambia.
     cross_sell?: {
