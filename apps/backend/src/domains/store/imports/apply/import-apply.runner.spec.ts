@@ -1,0 +1,771 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import {
+  closeTwoStoreHarness,
+  describeTwoStores,
+  withTwoStores,
+  type HarnessRun,
+  type HarnessStore,
+  type TwoStoreHarness,
+} from '../../../../../test/imports/two-store.harness';
+import { BulkUploadJobLockService } from '../../bulk-uploads/bulk-upload-job-lock.service';
+import { bulkJobLockKey } from '../../bulk-uploads/bulk-upload-job.types';
+import {
+  IMPORT_TARGET_MOVEMENTS,
+  IMPORT_TARGET_PERMISSIONS,
+  importApplyLockKey,
+  importLockValue,
+  importSourceModule,
+  type FieldSpec,
+  type ImportStagingRow,
+  type ImportTargetKey,
+} from '../contracts/imports-contract';
+import { IMPORT_LIMITS, importUndoUntil } from '../contracts/import-decisions';
+import type { ApplyCtx } from '../contracts/import-target-handler.types';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { computeImportAfterHash } from '../adapters/bulk-import-target.adapter';
+import { ImportApprovalRequiredError } from '../adapters/inventory-adjustments.import-target';
+import { ImportApplyLockService } from './import-apply-lock.service';
+import { ImportApplyRepository } from './import-apply.repository';
+import { ImportApplyRunner } from './import-apply.runner';
+import {
+  FakeClock,
+  FakeRedis,
+  FixedPermissions,
+  ManualSignals,
+  RecordingQueue,
+  SavepointTransactions,
+} from './import-apply.fakes-spec';
+import type {
+  ImportApplyHandler,
+  ImportApplyJobData,
+  ImportApplyPageCtx,
+  ImportApplyRowResult,
+} from './import-apply.types';
+
+/**
+ * u2-05 · the load runner on real Postgres (odd/tasks/importador-universal.md
+ * §3.1 etapa 9, §3.2, §4.2 rule 4, §5.4, C5, §13.2–§13.4).
+ *
+ * Como dueño de una tienda que confirmó una importación, quiero que la carga
+ * escriba cada tabla en orden, sin mezclarse con las cargas con plantilla ni
+ * dejar una tabla contable a medias, para poder confiar en lo cargado y
+ * deshacerlo.
+ *
+ * Test handlers (no real targets): they write `spec_widgets`, a TEMP table of
+ * the harness transaction, ALWAYS with the snapshot's `store_id` (rule C2).
+ * Transactions are SAVEPOINTs of the harness transaction (a failing page
+ * rolls back exactly what it wrote); locks use the REAL lock services over an
+ * in-memory Redis. Everything rolls back.
+ *
+ *   VENDIX_DESTRUCTIVE_E2E=1 DATABASE_URL=…/vendix_e2e npx jest … <this spec>
+ */
+
+const JOB = 'import-apply-spec-l1';
+
+interface Env {
+  h: TwoStoreHarness;
+  registry: ImportTargetRegistry;
+  redis: FakeRedis;
+  locks: ImportApplyLockService;
+  legacy: BulkUploadJobLockService;
+  perms: FixedPermissions;
+  signals: ManualSignals;
+  clock: FakeClock;
+  queue: RecordingQueue;
+  runner: ImportApplyRunner;
+  order: string[];
+}
+
+interface HandlerOptions {
+  atomicity?: 'page' | 'table';
+  /** Fails this row (by row_number) with a row error. */
+  failRow?: number;
+  /** Called once per `applyPage` with the page and its context. */
+  onPage?: (rows: ImportStagingRow[], ctx: ImportApplyPageCtx) => Promise<void> | void;
+  requestApprovals?: ImportApplyHandler['requestApprovals'];
+  affectedStoreIds?: (rows: ImportStagingRow[]) => Promise<number[]>;
+  undo?: 'exact' | 'best_effort';
+}
+
+const FIELDS: FieldSpec[] = [
+  { key: 'sku', label: 'SKU', type: 'string', required: true, synonyms: ['sku'] },
+  { key: 'name', label: 'Nombre', type: 'string', required: false, synonyms: ['nombre'] },
+  { key: 'price', label: 'Precio', type: 'money', required: false, synonyms: ['precio'] },
+  // Not a business column of the import: must never enter `after`.
+  { key: 'stock_quantity', label: 'Stock', type: 'integer', required: false, synonyms: ['stock'] },
+];
+
+/** A handler of the v2 contract over `spec_widgets` (no real destination). */
+function widgetHandler(env: Pick<Env, 'order'>, key: ImportTargetKey, options: HandlerOptions = {}): ImportApplyHandler {
+  const read = async (ids: number[], ctx: ApplyCtx): Promise<Record<number, object>> => {
+    const rows = await ctx.tx.$queryRawUnsafe<any[]>(
+      `SELECT id, sku, name, price::text AS price, stock_quantity, updated_at FROM spec_widgets
+       WHERE id = ANY($1::int[]) AND store_id = $2`,
+      ids,
+      ctx.snapshot.store_id,
+    );
+    return Object.fromEntries(rows.map((r) => [r.id, r]));
+  };
+  return {
+    key,
+    movements: IMPORT_TARGET_MOVEMENTS[key],
+    fields: FIELDS,
+    relations: [],
+    dependsOn: [],
+    matchKeys: [['sku']],
+    requiredPermission: IMPORT_TARGET_PERMISSIONS[key].load,
+    revertPermission: IMPORT_TARGET_PERMISSIONS[key].revert,
+    atomicity: options.atomicity ?? 'page',
+    undo: options.undo ?? 'exact',
+    impact: () => 'low',
+    validateRows: async () => [],
+    snapshotBefore: (ids, _fields, ctx) => read(ids, ctx),
+    captureAfter: (ids, _fields, ctx) => read(ids, ctx),
+    laterActivity: async () => [],
+    revert: async () => [],
+    ...(options.requestApprovals ? { requestApprovals: options.requestApprovals } : {}),
+    ...(options.affectedStoreIds ? { affectedStoreIds: options.affectedStoreIds } : {}),
+    async applyPage(rows: ImportStagingRow[], ctx: ApplyCtx): Promise<ImportApplyRowResult[]> {
+      env.order.push(key);
+      await options.onPage?.(rows, ctx as ImportApplyPageCtx);
+      const out: ImportApplyRowResult[] = [];
+      for (const row of rows) {
+        const data = row.data as { sku: string; name?: string; price?: string };
+        if (row.row_number === options.failRow) {
+          out.push({ row_id: BigInt(row.id), status: 'error', error: { code: 'IMPORT_ROW_INVALID', message: 'Cuenta inválida' } });
+          continue;
+        }
+        if (row.action === 'update') {
+          // Tenant explicit (C2): the existing record is looked up in THIS store only.
+          const found = await ctx.tx.$queryRawUnsafe<{ id: number }[]>(
+            row.existing_id
+              ? `SELECT id FROM spec_widgets WHERE id = $1 AND store_id = $2`
+              : `SELECT id FROM spec_widgets WHERE sku = $1 AND store_id = $2`,
+            row.existing_id ?? data.sku,
+            ctx.snapshot.store_id,
+          );
+          if (!found[0]) {
+            out.push({ row_id: BigInt(row.id), status: 'error', error: { code: 'not_found', message: 'No existe' } });
+            continue;
+          }
+          await ctx.tx.$executeRawUnsafe(
+            `UPDATE spec_widgets SET price = $1::numeric, updated_at = now() WHERE id = $2 AND store_id = $3`,
+            data.price ?? '0',
+            found[0].id,
+            ctx.snapshot.store_id,
+          );
+          out.push({ row_id: BigInt(row.id), status: 'updated', entity_id: found[0].id, effects: [{ kind: 'price_change', ref_table: 'spec_widgets', ref_id: found[0].id }] });
+          continue;
+        }
+        const [created] = await ctx.tx.$queryRawUnsafe<{ id: number }[]>(
+          `INSERT INTO spec_widgets (store_id, sku, name, price, source_module) VALUES ($1, $2, $3, $4::numeric, $5) RETURNING id`,
+          ctx.snapshot.store_id,
+          data.sku,
+          data.name ?? data.sku,
+          data.price ?? '0',
+          importSourceModule(ctx.run_public_id),
+        );
+        out.push({ row_id: BigInt(row.id), status: 'created', entity_id: created.id, effects: [{ kind: 'relation_link', ref_table: 'spec_widgets', ref_id: created.id }] });
+      }
+      return out;
+    },
+  } as ImportApplyHandler;
+}
+
+async function makeEnv(h: TwoStoreHarness, handlers: (env: Pick<Env, 'order'>) => ImportApplyHandler[]): Promise<Env> {
+  await h.tx.$executeRawUnsafe(`CREATE TEMP TABLE IF NOT EXISTS spec_widgets (
+    id serial PRIMARY KEY, store_id int NOT NULL, sku text NOT NULL, name text, price numeric,
+    stock_quantity int NOT NULL DEFAULT 0, source_module text, updated_at timestamptz NOT NULL DEFAULT now())`);
+  const order: string[] = [];
+  const registry = new ImportTargetRegistry();
+  for (const handler of handlers({ order })) registry.register(handler);
+  const redis = new FakeRedis();
+  const locks = new ImportApplyLockService(redis as any);
+  const legacy = new BulkUploadJobLockService(redis as any);
+  const perms = new FixedPermissions('all');
+  const signals = new ManualSignals();
+  const clock = new FakeClock();
+  const queue = new RecordingQueue();
+  const runner = new ImportApplyRunner(
+    new ImportApplyRepository(),
+    locks,
+    registry,
+    new SavepointTransactions(h.tx),
+    queue,
+    perms,
+    signals,
+    clock,
+  );
+  return { h, registry, redis, locks, legacy, perms, signals, clock, queue, runner, order };
+}
+
+interface TableSpec {
+  target: ImportTargetKey;
+  movement?: string;
+  rows: { sku: string; price?: string; action?: 'create' | 'update'; existing_id?: number }[];
+}
+
+interface SpecRun {
+  run: HarnessRun;
+  tables: number[];
+  job: ImportApplyJobData;
+}
+
+async function setupRun(
+  h: TwoStoreHarness,
+  store: HarnessStore,
+  tables: TableSpec[],
+  values: Record<string, any> = {},
+): Promise<SpecRun> {
+  const run = await h.createRun(store, {
+    status: 'queued',
+    apply_job_id: JOB,
+    applied_at: null,
+    completed_at: null,
+    undo_until: null,
+    confirmed_revision: 0,
+    ...values,
+  });
+  const [{ source_id }] = await h.tx.$queryRawUnsafe<{ source_id: number }[]>(
+    'SELECT source_id FROM import_tables WHERE id = $1',
+    run.table_id,
+  );
+  const ids: number[] = [];
+  let rowNumber = 0;
+  for (const [i, t] of tables.entries()) {
+    let tableId: number;
+    if (i === 0) {
+      tableId = run.table_id;
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET target_key = $1, movement = $2, status = 'ready' WHERE id = $3`,
+        t.target,
+        t.movement ?? null,
+        tableId,
+      );
+    } else {
+      tableId = (await h.insert('import_tables', {
+        run_id: run.id,
+        store_id: store.store_id,
+        organization_id: store.organization_id,
+        source_id,
+        table_key: `s${i + 1}`,
+        target_key: t.target,
+        movement: t.movement ?? null,
+        status: 'ready',
+      })) as number;
+    }
+    ids.push(tableId);
+    for (const r of t.rows) {
+      rowNumber += 1;
+      await h.insert('import_staging_rows', {
+        run_id: run.id,
+        store_id: store.store_id,
+        organization_id: store.organization_id,
+        table_id: tableId,
+        row_ref: `${source_id}:s${i + 1}:${rowNumber}`,
+        row_number: rowNumber,
+        group_key: `${source_id}:s${i + 1}:${rowNumber}`,
+        action: r.action ?? 'create',
+        status: 'valid',
+        existing_id: r.existing_id ?? null,
+        data: { sku: r.sku, ...(r.price ? { price: r.price } : {}) },
+      });
+    }
+  }
+  const job: ImportApplyJobData = {
+    run_id: run.id,
+    public_id: run.public_id,
+    store_id: store.store_id,
+    organization_id: store.organization_id,
+    user_id: store.user_id,
+    roles: [],
+    permissions: [],
+    request_id: `import-run-${run.public_id}`,
+    kind: 'confirm',
+    queued_attempts: 0,
+    enqueued_at: new Date().toISOString(),
+  };
+  return { run, tables: ids, job };
+}
+
+const skus = (prefix: string, n: number) =>
+  Array.from({ length: n }, (_, i) => ({ sku: `${prefix}-${i + 1}`, price: String(1000 + i) }));
+
+async function runRow(h: TwoStoreHarness, runId: number): Promise<any> {
+  const [row] = await h.tx.$queryRawUnsafe<any[]>(
+    `SELECT status, needs_input_reason, apply_job_id, completed_at, undo_until, applied_at,
+            failure_code, error_detail, counters, stage_progress
+     FROM import_runs WHERE id = $1`,
+    runId,
+  );
+  return row;
+}
+
+async function items(h: TwoStoreHarness, runId: number): Promise<any[]> {
+  return h.tx.$queryRawUnsafe<any[]>(
+    `SELECT id::text AS id, table_id::text AS table_id, entity, entity_id, action, movement, row_ref,
+            normalized_row, before, after, after_hash, undo_mode, group_key
+     FROM import_run_items WHERE run_id = $1 ORDER BY id`,
+    runId,
+  );
+}
+
+async function count(h: TwoStoreHarness, sql: string, ...params: unknown[]): Promise<number> {
+  const [{ n }] = await h.tx.$queryRawUnsafe<{ n: number }[]>(`SELECT count(*)::int AS n FROM ${sql}`, ...params);
+  return n;
+}
+
+const allLocksFree = async (env: Env, keys: string[]) => {
+  for (const key of keys) expect(await env.redis.get(key)).toBeNull();
+};
+
+describeTwoStores('ImportApplyRunner · Postgres', () => {
+  afterAll(() => closeTwoStoreHarness());
+
+  it('dos tablas: orden topológico, un ítem por registro, un efecto por movimiento, completed con undo_until y locks liberados', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products'), widgetHandler(e, 'customers')]);
+      // products is inserted FIRST: the order must come from §5.4, not the ids.
+      const { run, tables, job } = await setupRun(h, h.a, [
+        { target: 'products', rows: skus('P', 3) },
+        { target: 'customers', rows: skus('C', 2) },
+      ]);
+      const outcome = await env.runner.execute(job, JOB);
+      expect(outcome).toBe('completed');
+      expect(env.order).toEqual(['customers', 'products']);
+
+      const all = await items(h, run.id);
+      expect(all).toHaveLength(5);
+      expect(all.every((i) => i.action === 'created' && i.undo_mode === 'exact')).toBe(true);
+      expect(await count(h, 'import_run_effects WHERE run_id = $1', run.id)).toBe(5);
+      expect(await count(h, `import_run_effects f JOIN import_run_items i ON i.id = f.item_id
+        WHERE f.run_id = $1 AND f.ref_id = i.entity_id AND f.store_id = $2`, run.id, h.a.store_id)).toBe(5);
+      // source_module of the run (importSourceModule, u0-03).
+      expect(await count(h, `spec_widgets WHERE source_module = $1`, `imports:${run.public_id}`)).toBe(5);
+
+      const row = await runRow(h, run.id);
+      expect(row.status).toBe('completed');
+      expect(row.completed_at).not.toBeNull();
+      expect(new Date(row.undo_until).getTime()).toBe(importUndoUntil(row.completed_at).getTime());
+      expect(row.counters).toMatchObject({ created: 5, updated: 0, errors: 0 });
+      const plan = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT id, apply_order, atomicity, status, apply_cursor FROM import_tables WHERE run_id = $1 ORDER BY apply_order`,
+        run.id,
+      );
+      expect(plan.map((t) => Number(t.id))).toEqual([tables[1], tables[0]]);
+      expect(plan.every((t) => t.status === 'applied' && t.atomicity === 'page')).toBe(true);
+      expect(plan[0].apply_cursor).toMatchObject({ pages_done: 1 });
+      await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products', 'customers'] }]));
+    });
+  });
+
+  it("atomicity 'table' (tabla contable) que falla en la fila 3 no deja ninguna escritura; el resto del run sigue", async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'chart_of_accounts', { atomicity: 'table', failRow: 3 }),
+        widgetHandler(e, 'products'),
+      ]);
+      const { run, tables, job } = await setupRun(h, h.a, [
+        { target: 'chart_of_accounts', movement: 'chart_upsert', rows: skus('PUC', 5) },
+        { target: 'products', rows: skus('P', 2) },
+      ]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'PUC-%'`)).toBe(0);
+      expect(await count(h, 'import_run_items WHERE run_id = $1 AND table_id = $2', run.id, tables[0])).toBe(0);
+      expect(await count(h, 'import_run_effects f JOIN import_run_items i ON i.id = f.item_id WHERE i.table_id = $1', tables[0])).toBe(0);
+      const [table] = await h.tx.$queryRawUnsafe<any[]>(`SELECT status, apply_cursor FROM import_tables WHERE id = $1`, tables[0]);
+      expect(table.status).toBe('failed');
+      expect(table.apply_cursor?.pages_done ?? 0).toBe(0);
+      const [failed] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT status, errors FROM import_staging_rows WHERE table_id = $1 AND row_number = 3`,
+        tables[0],
+      );
+      expect(failed.status).toBe('error');
+      expect(failed.errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'IMPORT_ROW_INVALID', stage: 'apply' })]));
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%' AND store_id = $1`, h.a.store_id)).toBe(2);
+      expect((await runRow(h, run.id)).counters).toMatchObject({ created: 2, errors: 1 });
+    });
+  });
+
+  it('sin :post de asientos la tabla contable recibe 403 en el worker y el resto del run sigue', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'journal_entries'), widgetHandler(e, 'products')]);
+      env.perms.granted = [
+        'store:products:create',
+        'store:products:update',
+        'store:accounting:journal_entries:create',
+      ];
+      const { run, tables, job } = await setupRun(h, h.a, [
+        { target: 'journal_entries', movement: 'journal_entry', rows: skus('JE', 2) },
+        { target: 'products', rows: skus('P', 2) },
+      ]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(env.order).toEqual(['products']);
+      const rows = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT status, errors FROM import_staging_rows WHERE table_id = $1`,
+        tables[0],
+      );
+      expect(rows).toHaveLength(2);
+      for (const r of rows) {
+        expect(r.status).toBe('error');
+        expect(r.errors).toEqual(expect.arrayContaining([expect.objectContaining({ http_status: 403, code: 'SYS_FORBIDDEN_001' })]));
+      }
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'JE-%'`)).toBe(0);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(2);
+    });
+  });
+
+  it('sin permiso para ninguna tabla nada se aplica: failed (apply_nothing_applied), sin completed_at', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
+      env.perms.granted = ['store:customers:create'];
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 2) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('failed');
+      const row = await runRow(h, run.id);
+      expect(row).toMatchObject({ status: 'failed', failure_code: 'apply_nothing_applied', completed_at: null, undo_until: null });
+    });
+  });
+
+  it('dos tiendas: creada en una tabla y re-preciada en otra del mismo run → un solo ítem created con el after del último estado', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
+      // Store B has the same SKU: it must stay untouched.
+      await h.tx.$executeRawUnsafe(`INSERT INTO spec_widgets (store_id, sku, price) VALUES ($1, 'SKU-1', 5)`, h.b.store_id);
+      const { run, job } = await setupRun(h, h.a, [
+        { target: 'products', movement: 'create', rows: [{ sku: 'SKU-1', price: '100' }] },
+        { target: 'products', movement: 'price_update', rows: [{ sku: 'SKU-1', price: '99', action: 'update' }] },
+      ]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      const all = await items(h, run.id);
+      expect(all).toHaveLength(1);
+      const [item] = all;
+      expect(item.action).toBe('created');
+      expect(item.before).toBeNull();
+      expect(item.normalized_row.map((r: any) => r.row_ref)).toHaveLength(2);
+      expect(item.after.price).toBe('99');
+      expect(item.after_hash).toBe(computeImportAfterHash(item.after, Object.keys(item.after)));
+      // Both effects hang from the merged item.
+      expect(await count(h, 'import_run_effects WHERE item_id = $1::bigint', item.id)).toBe(2);
+      const [b] = await h.tx.$queryRawUnsafe<any[]>(`SELECT price::text AS price FROM spec_widgets WHERE store_id = $1`, h.b.store_id);
+      expect(b.price).toBe('5');
+    });
+  });
+
+  it('dos tiendas: un existing_id de la tienda B aplicado desde la tienda A → not_found y 0 escrituras en B', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
+      const [foreign] = await h.tx.$queryRawUnsafe<{ id: number }[]>(
+        `INSERT INTO spec_widgets (store_id, sku, price) VALUES ($1, 'B-1', 5) RETURNING id`,
+        h.b.store_id,
+      );
+      const { run, tables, job } = await setupRun(h, h.a, [
+        { target: 'products', movement: 'update', rows: [{ sku: 'B-1', price: '1', action: 'update', existing_id: foreign.id }] },
+      ]);
+      await env.runner.execute(job, JOB);
+      const [b] = await h.tx.$queryRawUnsafe<any[]>(`SELECT price::text AS price, updated_at FROM spec_widgets WHERE id = $1`, foreign.id);
+      expect(b.price).toBe('5');
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(0);
+      const [row] = await h.tx.$queryRawUnsafe<any[]>(`SELECT status, errors FROM import_staging_rows WHERE table_id = $1`, tables[0]);
+      expect(row.errors).toEqual(expect.arrayContaining([expect.objectContaining({ code: 'not_found' })]));
+      expect(await count(h, 'import_run_items WHERE store_id = $1', h.b.store_id)).toBe(0);
+    });
+  });
+
+  it('after_hash solo con las columnas importadas: un cambio de stock posterior no lo altera', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: [{ sku: 'S-1', price: '10' }] }]);
+      await env.runner.execute(job, JOB);
+      const [item] = await items(h, run.id);
+      expect(Object.keys(item.after).sort()).toEqual(['name', 'price', 'sku']);
+      // A later sale moves stock and updated_at only.
+      await h.tx.$executeRawUnsafe(
+        `UPDATE spec_widgets SET stock_quantity = stock_quantity - 3, updated_at = now() + interval '1 hour' WHERE id = $1`,
+        item.entity_id,
+      );
+      const [current] = await h.tx.$queryRawUnsafe<any[]>(
+        `SELECT sku, name, price::text AS price, stock_quantity FROM spec_widgets WHERE id = $1`,
+        item.entity_id,
+      );
+      expect(computeImportAfterHash(current, Object.keys(item.after))).toBe(item.after_hash);
+    });
+  });
+
+  it('ítem único bajo reintento: una página con error transitorio se reintenta y no duplica ítems ni escrituras', async () => {
+    await withTwoStores(async (h) => {
+      let failures = 0;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products', {
+          onPage: async (_rows, ctx) => {
+            // Write something, THEN fail like a serialization conflict.
+            if (failures < 2) {
+              failures += 1;
+              await ctx.tx.$executeRawUnsafe(`INSERT INTO spec_widgets (store_id, sku) VALUES ($1, 'GHOST')`, ctx.snapshot.store_id);
+              throw Object.assign(new Error('could not serialize access'), { code: 'P2034' });
+            }
+          },
+        }),
+      ]);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('R', 3) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('completed');
+      expect(failures).toBe(2);
+      expect(await count(h, `spec_widgets WHERE sku = 'GHOST'`)).toBe(0);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'R-%'`)).toBe(3);
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(3);
+      // Backoff of §13.4 on the fake clock (no real wait).
+      expect(env.clock.now()).toBeGreaterThanOrEqual(new FakeClock().now() + 2000 + 4000);
+    });
+  });
+
+  it('un handler que lanza ImportApprovalRequiredError deja el run en needs_input/approval, conserva el cursor y suelta los locks; al aprobarse termina', async () => {
+    await withTwoStores(async (h) => {
+      let pending = true;
+      const seen: boolean[] = [];
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products'),
+        widgetHandler(e, 'inventory_adjustments', {
+          onPage: (_rows, ctx) => {
+            seen.push(ctx.options.approval);
+            if (pending) throw new ImportApprovalRequiredError('pending', 3, 1, 9);
+          },
+        }),
+      ]);
+      const { run, tables, job } = await setupRun(h, h.a, [
+        { target: 'products', rows: skus('P', 2) },
+        { target: 'inventory_adjustments', movement: 'stock_count', rows: skus('A', 3) },
+      ]);
+      expect(await env.runner.execute(job, JOB)).toBe('needs_input');
+      let row = await runRow(h, run.id);
+      expect(row).toMatchObject({ status: 'needs_input', needs_input_reason: 'approval' });
+      expect(row.error_detail.approval).toMatchObject({ table_id: String(tables[1]), required: 3, approved: 1, pending: 2 });
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'A-%'`)).toBe(0);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%'`)).toBe(2);
+      await allLocksFree(env, env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products', 'inventory_adjustments'] }]));
+      const [adjTable] = await h.tx.$queryRawUnsafe<any[]>(`SELECT apply_cursor FROM import_tables WHERE id = $1`, tables[0]);
+      expect(adjTable.apply_cursor).toMatchObject({ pages_done: 1 });
+
+      // Approved («Revisar aprobaciones» / reconciler): needs_input → queued + new job.
+      pending = false;
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_runs SET status = 'queued', needs_input_reason = NULL, apply_job_id = 'import-apply-spec-r2' WHERE id = $1`,
+        run.id,
+      );
+      expect(await env.runner.execute({ ...job, kind: 'continue' }, 'import-apply-spec-r2')).toBe('completed');
+      expect(seen).toEqual([false, true]);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'P-%'`)).toBe(2);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'A-%'`)).toBe(3);
+      row = await runRow(h, run.id);
+      expect(row.status).toBe('completed');
+      expect(row.error_detail?.approval).toBeUndefined();
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(5);
+    });
+  });
+
+  it('requestApprovals con solicitudes pendientes (SP21) → needs_input/approval antes de escribir la tabla', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'inventory_adjustments', {
+          requestApprovals: async (rows) => {
+            throw new ImportApprovalRequiredError('pending', rows.length, 0, 4);
+          },
+        }),
+      ]);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'inventory_adjustments', movement: 'stock_count', rows: skus('A', 2) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('needs_input');
+      expect(env.order).toEqual([]);
+      const row = await runRow(h, run.id);
+      expect(row.error_detail.approval).toMatchObject({ required: 2, pending: 2 });
+      // Nothing applied yet: no completed_at, no undo window.
+      expect(row.completed_at).toBeNull();
+    });
+  });
+
+  it('reloj simulado: a los 55 min el job se encadena sin pasar por queued ni soltar los locks, y termina completed', async () => {
+    await withTwoStores(async (h) => {
+      let envRef: Env | null = null;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products', { onPage: () => envRef?.clock.advance(30 * 60_000) }),
+      ]);
+      envRef = env;
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('L', 250) }]);
+      const keys = env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]);
+
+      expect(await env.runner.execute(job, JOB)).toBe('chained');
+      let row = await runRow(h, run.id);
+      expect(row.status).toBe('applying');
+      expect(env.queue.jobs).toHaveLength(1);
+      const next = env.queue.jobs[0];
+      expect(next.jobId).toMatch(/^import-apply-[0-9a-f-]{36}-c[0-9a-z]+$/);
+      expect(next.jobId.length).toBeLessThanOrEqual(64);
+      expect(next.data).toMatchObject({ kind: 'chain', run_id: run.id, queued_attempts: 0 });
+      expect(row.apply_job_id).toBe(next.jobId);
+      for (const key of keys) expect(await env.redis.get(key)).toBe(importLockValue(run.public_id));
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(200);
+      // A late redelivery of the first job never writes (entrance barrier).
+      expect(await env.runner.execute(job, JOB)).toBe('skipped');
+
+      expect(await env.runner.execute(next.data, next.jobId)).toBe('completed');
+      row = await runRow(h, run.id);
+      expect(row.status).toBe('completed');
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(250);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'L-%'`)).toBe(250);
+      await allLocksFree(env, keys);
+    });
+  });
+
+  it('SIGTERM a mitad de la carga: termina la página, se encadena y el run termina completed con un ítem por registro', async () => {
+    await withTwoStores(async (h) => {
+      let envRef: Env | null = null;
+      let pages = 0;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products', {
+          onPage: () => {
+            pages += 1;
+            if (pages === 1 && envRef) envRef.signals.shutdown = true;
+          },
+        }),
+      ]);
+      envRef = env;
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('T', 230) }]);
+      expect(await env.runner.execute(job, JOB)).toBe('chained');
+      expect((await runRow(h, run.id)).status).toBe('applying');
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(100);
+
+      // The new worker (no SIGTERM) takes the chained job.
+      env.signals.shutdown = false;
+      const next = env.queue.jobs[0];
+      expect(await env.runner.execute(next.data, next.jobId)).toBe('completed');
+      const row = await runRow(h, run.id);
+      expect(row.status).toBe('completed');
+      expect(await count(h, 'import_run_items WHERE run_id = $1', run.id)).toBe(230);
+      expect(await count(h, `(SELECT entity_id FROM import_run_items WHERE run_id = $1 GROUP BY entity_id HAVING count(*) > 1) d`, run.id)).toBe(0);
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'T-%'`)).toBe(230);
+    });
+  });
+
+  it('con una carga vieja de productos activa el run queda «En cola»; con el run cargando, la carga vieja no obtiene el lock', async () => {
+    await withTwoStores(async (h) => {
+      const legacyDuringLoad: unknown[] = [];
+      let envRef: Env | null = null;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'products', {
+          onPage: async () => {
+            legacyDuringLoad.push(await envRef?.legacy.acquire(h.a.store_id, 'products', 4242));
+          },
+        }),
+        widgetHandler(e, 'inventory_adjustments'),
+      ]);
+      envRef = env;
+      await env.legacy.acquire(h.a.store_id, 'products', 42);
+      const products = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 2) }]);
+      expect(await env.runner.execute(products.job, JOB)).toBe('queued');
+      const row = await runRow(h, products.run.id);
+      expect(row.status).toBe('queued');
+      expect(row.stage_progress.find((s: any) => s.stage === 'apply')?.message).toBe(
+        `En cola · intento 1 de ${IMPORT_LIMITS.queuedMaxAttempts}`,
+      );
+      expect(await env.redis.get(importApplyLockKey(h.a.store_id))).toBeNull();
+
+      // A count run (inventory adjustments) also waits for the products job.
+      const count2 = await setupRun(h, h.a, [{ target: 'inventory_adjustments', movement: 'stock_count', rows: skus('A', 1) }], { apply_job_id: 'import-apply-spec-l2' });
+      expect(await env.runner.execute(count2.job, 'import-apply-spec-l2')).toBe('queued');
+      expect((await runRow(h, count2.run.id)).status).toBe('queued');
+
+      // The legacy job ends; the products run loads and blocks the legacy path.
+      await env.legacy.release(h.a.store_id, 'products', 42);
+      expect(await env.runner.execute({ ...products.job, queued_attempts: 1 }, JOB)).toBe('completed');
+      expect(legacyDuringLoad).toEqual([{ acquired: false, holder: null }]);
+      expect(await env.redis.get(bulkJobLockKey(h.a.store_id, 'products'))).toBeNull();
+    });
+  });
+
+  it('agotados los intentos en cola el run vuelve a ready con «Otra carga sigue activa»', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
+      await env.legacy.acquire(h.a.store_id, 'products', 42);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
+      expect(await env.runner.execute({ ...job, queued_attempts: IMPORT_LIMITS.queuedMaxAttempts - 1 }, JOB)).toBe('ready');
+      const row = await runRow(h, run.id);
+      expect(row).toMatchObject({ status: 'ready', completed_at: null });
+      expect(row.error_detail).toMatchObject({ code: 'lock_wait_exhausted', message: 'Otra carga sigue activa' });
+    });
+  });
+
+  it('«Continuar» retoma su propio lock y sigue desde apply_cursor (continuación: completed_at no cambia)', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
+      const firstDone = new Date(Date.UTC(2026, 11, 13, 10, 0, 0));
+      const { run, tables, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('K', 3) }], {
+        completed_at: firstDone,
+        undo_until: importUndoUntil(firstDone),
+        apply_job_id: 'import-apply-spec-r1',
+      });
+      // Row 1 was applied by the first load (cursor after it).
+      const [first] = await h.tx.$queryRawUnsafe<{ id: string }[]>(
+        `SELECT id::text AS id FROM import_staging_rows WHERE table_id = $1 ORDER BY id LIMIT 1`,
+        tables[0],
+      );
+      await h.tx.$executeRawUnsafe(
+        `UPDATE import_tables SET status = 'applying', apply_cursor = $1::jsonb WHERE id = $2`,
+        JSON.stringify({ last_row_id: first.id, pages_done: 1, pages_seen: 1 }),
+        tables[0],
+      );
+      // Its own lock is still there (value import:<public_id>).
+      const keys = env.locks.keysFor([{ store_id: h.a.store_id, targets: ['products'] }]);
+      await env.locks.acquireAll(run.public_id, keys);
+      expect(await env.runner.execute({ ...job, kind: 'continue' }, 'import-apply-spec-r1')).toBe('completed');
+      expect(await count(h, `spec_widgets WHERE sku LIKE 'K-%'`)).toBe(2);
+      const row = await runRow(h, run.id);
+      expect(row.status).toBe('completed');
+      expect(new Date(row.completed_at).getTime()).toBe(firstDone.getTime());
+      await allLocksFree(env, keys);
+    });
+  });
+
+  it('run de organización: tiendas A y C, job viejo de ajustes en C → queued sin ninguna llave de A; sin locks ajenos toma A y C', async () => {
+    await withTwoStores(async (h) => {
+      const held: (string | null)[][] = [];
+      let envRef: Env | null = null;
+      const env = await makeEnv(h, (e) => [
+        widgetHandler(e, 'org_inventory_adjustments', {
+          affectedStoreIds: async () => [h.c.store_id, h.a.store_id],
+          onPage: async () => {
+            const keys = envRef!.locks.keysFor([
+              { store_id: h.a.store_id, targets: ['org_inventory_adjustments'] },
+              { store_id: h.c.store_id, targets: ['org_inventory_adjustments'] },
+            ]);
+            held.push(await Promise.all(keys.map((k) => envRef!.redis.get(k))));
+          },
+        }),
+      ]);
+      envRef = env;
+      await env.legacy.acquire(h.c.store_id, 'inventory_adjustments', 77);
+      const { run, job } = await setupRun(
+        h,
+        h.a,
+        [{ target: 'org_inventory_adjustments', movement: 'stock_adjustment', rows: skus('O', 2) }],
+        { context: { module: 'org_inventory_adjustments', scope: 'organization' } },
+      );
+      expect(await env.runner.execute(job, JOB)).toBe('queued');
+      for (const key of env.locks.keysFor([{ store_id: h.a.store_id, targets: ['org_inventory_adjustments'] }])) {
+        expect(await env.redis.get(key)).toBeNull();
+      }
+      await env.legacy.release(h.c.store_id, 'inventory_adjustments', 77);
+      expect(await env.runner.execute({ ...job, queued_attempts: 1 }, JOB)).toBe('completed');
+      expect(held).toHaveLength(1);
+      expect(held[0]).toHaveLength(6);
+      expect(held[0].every((v) => v === importLockValue(run.public_id))).toBe(true);
+      expect(await env.redis.get(bulkJobLockKey(h.c.store_id, 'inventory_adjustments'))).toBeNull();
+    });
+  });
+
+  it('barrera de entrada: un job que no es dueño del run no escribe', async () => {
+    await withTwoStores(async (h) => {
+      const env = await makeEnv(h, (e) => [widgetHandler(e, 'products')]);
+      const { run, job } = await setupRun(h, h.a, [{ target: 'products', rows: skus('P', 1) }]);
+      expect(await env.runner.execute(job, 'import-apply-otro')).toBe('skipped');
+      expect((await runRow(h, run.id)).status).toBe('queued');
+      expect(env.order).toEqual([]);
+    });
+  });
+});
