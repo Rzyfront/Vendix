@@ -59,8 +59,10 @@ export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
   // A guest order whose buyer sent their invoice data: the customer linked by
   // email or phone is NOT the holder (the guest only proved they know that
   // contact). The holder is what the buyer sent — at checkout («Agregar datos
-  // de facturación», QUI-1227) or through the «Datos de factura» link — until
-  // `processRequest` links the customer that owns that document.
+  // de facturación», QUI-1227) or through the «Datos de factura» link. A
+  // request completed at checkout never goes through `processRequest`, so the
+  // order may stay linked to that other customer: the credit lock reads the
+  // same rule (`isCreditDebtorUnidentified`) so their ledger never carries it.
   if (
     order.is_guest_checkout === true &&
     !isSameDocument(users?.document_number, order.invoice_data_requests?.[0]?.document_number)
@@ -177,6 +179,20 @@ export function hasBuyerInvoiceDataRequest(order: OrderHolderSourceRows): boolea
  */
 export function isGuestCheckoutOrder(order: OrderHolderSourceRows): boolean {
   return order.is_guest_checkout === true && !hasBuyerInvoiceDataRequest(order);
+}
+
+/**
+ * The order has no customer that can carry its debt: a guest order invoiced to
+ * Consumidor Final, or a guest order whose invoice holder (the buyer's
+ * invoice data) is not the customer linked by email or phone. Converting it
+ * to credit would load the receivable onto someone other than the holder.
+ */
+export function isCreditDebtorUnidentified(order: OrderHolderSourceRows): boolean {
+  if (isGuestCheckoutOrder(order)) return true;
+  return (
+    order.is_guest_checkout === true &&
+    buildDeclaredAcquirer(order).source !== 'customer'
+  );
 }
 
 /** The order's customer record IS the Consumidor final (sentinel document). */

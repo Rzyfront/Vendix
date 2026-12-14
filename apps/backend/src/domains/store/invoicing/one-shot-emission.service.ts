@@ -23,6 +23,7 @@ import {
   evaluateOrderHolder,
   holderCurrentData,
   isCfOverridable,
+  isCreditDebtorUnidentified,
   isFinalConsumerCustomer,
   isGuestCheckoutOrder,
   isUnidentifiedHolder,
@@ -546,6 +547,7 @@ export class OneShotEmissionService {
       state: string;
       customer_id: number | null;
       is_guest_checkout?: boolean | null;
+      users?: OrderHolderSourceRows['users'];
       invoice_data_requests?: OrderHolderSourceRows['invoice_data_requests'];
       payment_form: string | null;
       grand_total: Prisma.Decimal | number | string | null;
@@ -586,6 +588,7 @@ export class OneShotEmissionService {
       state: string;
       customer_id: number | null;
       is_guest_checkout?: boolean | null;
+      users?: OrderHolderSourceRows['users'];
       invoice_data_requests?: OrderHolderSourceRows['invoice_data_requests'];
       payments?: ReadonlyArray<{ state: string | null } & CodPromiseProbe> | null;
     },
@@ -594,8 +597,9 @@ export class OneShotEmissionService {
     if (['cancelled', 'refunded'].includes(order.state)) return 'order_state';
     // Compra sin sesión: se factura a Consumidor final, que no es un deudor
     // identificable; el cliente vinculado por correo o teléfono no cuenta.
-    // Si el comprador envió «Datos de factura», su ficha es el titular.
-    if (order.customer_id == null || isGuestCheckoutOrder(order)) {
+    // Si el comprador envió sus datos de factura, el deudor solo puede ser
+    // la ficha dueña de ese documento, no otra emparejada por contacto.
+    if (order.customer_id == null || isCreditDebtorUnidentified(order)) {
       return 'customer_required';
     }
     // Un cobro en vuelo (Wompi pendiente, tarjeta autorizada) cuenta como
