@@ -19,6 +19,7 @@ import {
 import {
   IMPORT_SOURCE_PROFILE_DEFINITIONS,
   ImportSourceProfileCatalog,
+  sourceProfileColumnSemantics,
   sourceSystemDetectedText,
 } from './source-profile-catalog';
 import { sourceProfileUnmappedHeaders } from './source-profile-definition';
@@ -47,6 +48,21 @@ const normalizer = new TableNormalizer({ today: '2026-12-13' });
 
 function input(id: string, fixture: SourceExportFixture): CascadeTableInput {
   const [table] = normalizer.normalize({ table_key: id, locator: id, rows: fixture.rows });
+  return { table_id: id, source_id: 1, table_key: id, locator: id, format: 'sheet', table, sheet_name: fixture.sheet_name };
+}
+
+/**
+ * The declared path the analysis lane follows (handoff in
+ * `source-profile-catalog.ts`): a first pass finds the header row, the
+ * profile gives `column_semantics` for those headers, and the table is
+ * normalized again with them.
+ */
+function declaredInput(id: string, fixture: SourceExportFixture, profiles: ImportSourceProfileRegistry): CascadeTableInput {
+  const [first] = normalizer.normalize({ table_key: id, locator: id, rows: fixture.rows });
+  const headers = first.columns.map((c) => c.header);
+  const column_semantics = sourceProfileColumnSemantics(profiles, headers, fixture.sheet_name);
+  expect(Object.keys(column_semantics).length).toBeGreaterThan(0);
+  const [table] = normalizer.normalize({ table_key: id, locator: id, rows: fixture.rows, column_semantics });
   return { table_id: id, source_id: 1, table_key: id, locator: id, format: 'sheet', table, sheet_name: fixture.sheet_name };
 }
 
@@ -81,7 +97,7 @@ function harness(options: { paused?: boolean } = {}) {
   const profiles = new ImportSourceProfileRegistry();
   new ImportSourceProfileCatalog(profiles).onModuleInit();
   const service = new ImportCascadeService(catalogForSpecs(), classifier, quota, undefined, profiles, IMPORT_DEFERRED_KINDS);
-  return { service, http, pool };
+  return { service, http, pool, profiles };
 }
 
 const RUN = { run_id: 7, run_public_id: 'run7', revision: 1, attempt: 1, store_id: 11, organization_id: 5, user_id: 2 };
@@ -159,6 +175,50 @@ describe('perfiles de origen en la cascada · aceptación u2-12', () => {
     expect(created).toMatchObject({ field: null, decided_by: 'rule' });
     expect(terceros.table!.rows.map((r) => r.cells[created.column_index!].value)).toEqual(['2024-03-15', '2023-11-28']);
 
+    expect(cascadeCanConfirm(result.tables)).toBe(true);
+  });
+
+  it('camino declarado de punta a punta (perfil → column_semantics → normalizador → cascada): montos con coma decimal, NIT y fechas como dice el perfil, 0 IA', async () => {
+    const h = harness();
+    // Siigo writes «,» as decimal: «320,125» is 320.125, never 320125.
+    const siigoRows = SIIGO_NUBE_PRODUCTS.rows.map((row, i) => (i === 3 ? row.map((v, j) => (j === 10 ? '320,125' : v)) : row));
+    const siigo = declaredInput('s1', { ...SIIGO_NUBE_PRODUCTS, rows: siigoRows }, h.profiles);
+    const alegra = declaredInput('s2', ALEGRA_THIRD_PARTIES, h.profiles);
+    const terceros = declaredInput('s3', SIIGO_NUBE_THIRD_PARTIES, h.profiles);
+    const result = await h.service.classify({ ...RUN, tables: [siigo, alegra, terceros] });
+
+    expect(h.http).not.toHaveBeenCalled();
+    expect(result.k).toEqual({ calls: 0, tokens: 0, estimated: false });
+
+    const s1 = table(result, 's1');
+    expect(detected(s1)).toBe('Detectado: exportación de Siigo · Productos');
+    expect(s1.decisions).toEqual([]);
+    const price = s1.column_map.find((c) => c.field === 'base_price')!.column_index!;
+    const cost = s1.column_map.find((c) => c.field === 'cost_price')!.column_index!;
+    expect(siigo.table!.columns[cost]).toMatchObject({ semantic: 'money', decimal_separator: ',' });
+    expect(siigo.table!.columns[cost].decimal_ambiguous).toBeUndefined();
+    expect(siigo.table!.rows.map((r) => r.cells[price].value)).toEqual([4500.5, 12900, 3200]);
+    expect(siigo.table!.rows.map((r) => r.cells[cost].value)).toEqual([320.125, 9800.75, 2050]);
+    expect(siigo.table!.rows.every((r) => r.cells.every((c) => !c.issue))).toBe(true);
+
+    const s2 = table(result, 's2');
+    expect(detected(s2)).toBe('Detectado: exportación de Alegra · Clientes');
+    expect(s2.decisions).toEqual([]);
+    const nit = s2.column_map.find((c) => c.field === 'document_number')!.column_index!;
+    // Alegra contacts mix CC and NIT: declared `document`, the kind stays per cell.
+    expect(alegra.table!.columns[nit]).toMatchObject({ semantic: 'document', confidence: 1 });
+    expect(alegra.table!.rows.map((r) => r.cells[nit].document)).toEqual([
+      expect.objectContaining({ kind: 'nit', number: '901555222', dv: '9' }),
+      expect.objectContaining({ kind: 'nit', number: '830044781', dv: '4' }),
+      expect.objectContaining({ kind: 'nit', number: '860512330', dv: '3' }),
+    ]);
+
+    const s3 = table(result, 's3');
+    expect(s3.decisions).toEqual([]);
+    const created = s3.column_map.find((c) => c.column === 'Fecha de creación')!.column_index!;
+    expect(terceros.table!.columns[created]).toMatchObject({ semantic: 'date', date_order: 'dmy' });
+    expect(terceros.table!.columns[created].date_ambiguous).toBeUndefined();
+    expect(terceros.table!.rows.map((r) => r.cells[created].value)).toEqual(['2024-03-15', '2023-11-28']);
     expect(cascadeCanConfirm(result.tables)).toBe(true);
   });
 
