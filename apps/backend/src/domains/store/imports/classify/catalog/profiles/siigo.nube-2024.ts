@@ -66,7 +66,8 @@ export const SIIGO_NUBE_2024: SourceProfileDefinition = {
         { header: 'Código cuenta contable', field: 'code', semantic: 'account_code' },
         { header: 'Nombre cuenta contable', field: 'name', semantic: 'text' },
         // «Nivel» is the PUC hierarchy (Clase, Grupo, Cuenta, Subcuenta,
-        // Auxiliar), NOT the account type: no field, it goes on to C/K.
+        // Auxiliar), NOT the account type: no field, R settles it as
+        // «No importar esta columna».
         { header: 'Nivel', semantic: 'text' },
         { header: 'Naturaleza', field: 'nature', semantic: 'text' },
         { header: 'Transaccional', field: 'accepts_entries', semantic: 'boolean' },

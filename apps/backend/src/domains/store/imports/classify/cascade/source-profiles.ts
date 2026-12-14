@@ -14,9 +14,10 @@ import {
  * Source-system profiles of the R level (D19, §3.3 «Perfiles de sistemas de
  * origen»). u2-12 fills this registry with one versioned profile per system
  * (Siigo, Alegra, World Office, Loggro, Shopify…) through
- * `registerSourceProfile`, from its own module and without editing
- * `classify/cascade/`. A recognised sheet is decided without AI; the columns
- * the profile does not know go on to C/K (and to U without AI, D20).
+ * `registerSourceProfile`, from its own module. A recognised sheet is
+ * decided without AI; a column the profile knows without a Vendix field maps
+ * to `IMPORT_IGNORE_COLUMN` («No importar», by rule); the columns the profile
+ * does not know go on to C/K (and to U without AI, D20).
  */
 
 /** How one sheet of an export is recognised and mapped. */

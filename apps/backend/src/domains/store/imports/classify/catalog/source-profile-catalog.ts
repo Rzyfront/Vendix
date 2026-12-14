@@ -1,7 +1,9 @@
 /**
  * Catalog of the source-system profiles (D19, §3.3, u2-12): the versioned
  * definitions of `profiles/` registered on the R level through
- * `registerSourceProfile` of u2-02, without touching `classify/cascade/`.
+ * `registerSourceProfile` of u2-02. The only cascade change it needed is that
+ * R accepts `IMPORT_IGNORE_COLUMN` from a profile («No importar esta
+ * columna» for a known column without a Vendix field).
  *
  * Adding a system or a new export layout is ONE new file in `profiles/` plus
  * its line in `IMPORT_SOURCE_PROFILE_DEFINITIONS`; the cascade stays as is.
@@ -154,9 +156,18 @@ export function sourceSystemDetectedTextFor(label: string, target: ImportTargetK
 
 /**
  * Fills `ImportSourceProfileRegistry` with the built-in profiles at boot.
- * Goes in the module that provides `IMPORT_CASCADE_PROVIDERS` (the analysis
- * lane, u2-03), next to them. Without it the registry stays empty in
- * production and R recognises no export (pending, u2-12 report).
+ *
+ * HANDOFF to whoever mounts `IMPORT_CASCADE_PROVIDERS` (the analysis lane,
+ * u2-03 / u2-04): nothing is wired in production by this unit.
+ * 1. Add `IMPORT_SOURCE_PROFILE_PROVIDERS` next to `IMPORT_CASCADE_PROVIDERS`;
+ *    without it the registry stays empty and R recognises no export.
+ * 2. Declared types need the headers, which the normalizer finds itself
+ *    (exports carry title rows): normalize once, take
+ *    `columns.map((c) => c.header)`, call `sourceProfileColumnSemantics`
+ *    and, when it is not empty, normalize again with `column_semantics`
+ *    (`declaredInput` in `source-profile-cascade.spec.ts` is that path).
+ *    Without step 2 the inference still reads the columns and R emits the
+ *    profile's `format` ops for the ambiguous ones.
  */
 @Injectable()
 export class ImportSourceProfileCatalog implements OnModuleInit {

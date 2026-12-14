@@ -147,8 +147,8 @@ export function definitionProblems(definition: SourceProfileDefinition): string[
 
 /**
  * Headers the sheet declares without a field: known columns Vendix does not
- * store. Pending the u2-02 contract change (see the file header) they are
- * NOT passed to the registry and the cascade treats them as unknown.
+ * store. `compileSourceProfile` passes them to the registry as
+ * `IMPORT_IGNORE_COLUMN`, so R settles them as «No importar esta columna».
  */
 export function sourceProfileUnmappedHeaders(sheet: SourceProfileSheetDefinition): string[] {
   return sheet.columns.filter((c) => !c.field).map((c) => c.header);
@@ -184,8 +184,8 @@ export function compileSourceProfile(definition: SourceProfileDefinition): Sourc
 }
 
 /**
- * Semantic type per column of a table a profile sheet recognised (contract
- * pending its consumer, see the file header): what the normalizer of u1-05
+ * Semantic type per column of a table a profile sheet recognised (read by
+ * `sourceProfileColumnSemantics`, see the file header): what the normalizer of u1-05
  * must read in each column (dates in the system's order,
  * money with its decimal separator, NIT with DV, PUC codes as text). Columns
  * the profile does not declare are absent (they go on to C/K).
