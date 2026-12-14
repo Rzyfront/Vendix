@@ -1,0 +1,1681 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { randomUUID } from 'crypto';
+import { VendixHttpException } from '@common/errors';
+import { IMPORT_TARGET_PERMISSIONS, type FieldSpec } from '../contracts/imports-contract';
+import { readFileSync, readdirSync } from 'fs';
+import { join } from 'path';
+import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
+import { ImportRunAccessService, STAGING_EDIT_LEASE_KEY, stagingEditLease } from './import-run-access.service';
+import { ImportRunLifecycleService } from './import-run-lifecycle.service';
+import { ImportRunViewService } from './import-run-view.service';
+import { ImportStagingDecisionsService } from './import-staging-decisions.service';
+import { ImportStagingValidationService } from './import-staging-validation.service';
+import { ImportStagingWriterService } from './import-staging-writer.service';
+import { ImportStagingService } from './import-staging.service';
+import {
+  MemoryDb,
+  MemoryStagingRepository,
+  asUser,
+  fakeHandler,
+  fakeRegistry,
+  memoryPrisma,
+} from './testing/staging-memory.double';
+
+/**
+ * u2-04 · staging and editable preview (§3.1 etapas 5–8, §4, §7.6, §11.1)
+ * over in-memory doubles of Prisma and the raw-SQL repository. D20: no AI is
+ * wired into any of these services — proven by the structural spec «ningún
+ * servicio del staging ni el controlador dependen del motor de IA» (an AI
+ * double that nothing injects would prove nothing).
+ */
+
+const ORG = 10;
+const STORE_A = { store_id: 1, organization_id: ORG };
+const STORE_B = { store_id: 2, organization_id: ORG };
+/** «Cargar» (§5.5) of every target the fixtures load. */
+const LOAD_PERMISSIONS = [
+  ...new Set(
+    (['products', 'chart_of_accounts', 'customers', 'suppliers', 'inventory_adjustments'] as const).flatMap((t) =>
+      Object.values(IMPORT_TARGET_PERMISSIONS[t].load).flatMap((list) => [...(list ?? [])]),
+    ),
+  ),
+];
+const AUTHOR = { ...STORE_A, user_id: 100, permissions: ['store:imports:use', ...LOAD_PERMISSIONS] };
+const COLLEAGUE = { ...STORE_A, user_id: 200, permissions: ['store:imports:use', 'store:imports:read'] };
+const AUTHOR_B = { ...STORE_B, user_id: 300 };
+
+const field = (key: string, label: string, required = false, synonyms: string[] = []): FieldSpec => ({
+  key,
+  label,
+  type: 'string',
+  required,
+  synonyms,
+});
+
+const products = fakeHandler({
+  key: 'products',
+  fields: [
+    field('sku', 'SKU', true, ['sku', 'codigo', 'referencia']),
+    field('name', 'Nombre', true, ['nombre', 'producto', 'nombre del producto']),
+    field('price', 'Precio', false, ['precio']),
+    field('category', 'Categoría', false, ['categoria']),
+    field('quantity', 'Cantidad', false, ['cantidad', 'stock']),
+    field('supplier', 'Proveedor', false, ['proveedor']),
+  ],
+  matchKeys: [['sku']],
+  movements: ['create', 'update', 'upsert', 'price_update', 'initial_stock'],
+  relations: [
+    { field: 'category', target: 'categories', target_field: 'name', cardinality: 'many_to_one', on_missing: 'ask_create' },
+    { field: 'supplier', target: 'suppliers', target_field: 'name', cardinality: 'many_to_one', on_missing: 'ask_create' },
+  ],
+  // Fixture rule: the full product sheets (they carry a price) need a category.
+  rule: (row) =>
+    row.data.price !== undefined && !String(row.data.category ?? '').trim()
+      ? [{ code: 'category_empty', field: 'category', message: 'Categoría vacía', severity: 'error' }]
+      : [],
+});
+
+const accounts = fakeHandler({
+  key: 'chart_of_accounts',
+  fields: [field('code', 'Código', true, ['codigo', 'cuenta']), field('name', 'Nombre', true, ['nombre'])],
+  matchKeys: [['code']],
+  movements: ['chart_upsert'],
+});
+
+// Customers: composite match key; `state` is the address «Departamento» (FieldSpec of the real adapter).
+const customers = fakeHandler({
+  key: 'customers',
+  fields: [
+    field('document_type', 'Tipo de documento', true, ['tipo de documento']),
+    field('document_number', 'Número de documento', true, ['numero de documento']),
+    field('first_name', 'Nombre', false, ['nombre']),
+    field('state', 'Departamento', false, ['departamento']),
+  ],
+  matchKeys: [['document_type', 'document_number'], ['email']],
+});
+
+const suppliers = fakeHandler({
+  key: 'suppliers',
+  fields: [field('code', 'Código', true, ['codigo']), field('name', 'Nombre', true, ['nombre']), field('state', 'Estado', false, ['estado'])],
+  matchKeys: [['code']],
+});
+
+const CUSTOMER_MAP = [
+  { column_index: 0, header: 'Tipo de documento', field: 'document_type', decided_by: 'rule' },
+  { column_index: 1, header: 'Número de documento', field: 'document_number', decided_by: 'rule' },
+  { column_index: 2, header: 'Nombre', field: 'first_name', decided_by: 'rule' },
+  { column_index: 3, header: 'Departamento', field: 'state', decided_by: 'rule' },
+];
+
+const SUPPLIER_MAP = [
+  { column_index: 0, header: 'Código', field: 'code', decided_by: 'rule' },
+  { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
+  { column_index: 2, header: 'Estado', field: 'state', decided_by: 'rule' },
+];
+
+const PRODUCT_MAP = [
+  { column_index: 0, header: 'SKU', field: 'sku', decided_by: 'rule' },
+  { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
+  { column_index: 2, header: 'Precio', field: 'price', decided_by: 'rule' },
+  { column_index: 3, header: 'Categoría', field: 'category', decided_by: 'rule' },
+  { column_index: 4, header: 'Cantidad', field: 'quantity', decided_by: 'rule' },
+];
+
+function build(opts: { tokensCap?: number } = {}) {
+  const db = new MemoryDb();
+  const prisma = memoryPrisma(db);
+  const repo = new MemoryStagingRepository(db);
+  const registry = fakeRegistry([products, accounts, customers, suppliers]);
+  const access = new ImportRunAccessService(prisma);
+  const decisions = new ImportStagingDecisionsService(prisma);
+  const validation = new ImportStagingValidationService(prisma, repo as any, registry, decisions);
+  // The real capabilities service over a pool double: the monthly window's cap decides `ai_plan_enabled`.
+  const pool = {
+    getStatus: jest.fn(async () => ({ windows: [{ key: 'month', tokens_cap: opts.tokensCap ?? 1000 }] })),
+  };
+  const capabilities = new ImportPlanCapabilitiesService(pool as any);
+  const view = new ImportRunViewService(prisma, repo as any, registry, decisions, access, capabilities as any);
+  const staging = new ImportStagingService(prisma, repo as any, registry, access, view, validation, decisions);
+  const writer = new ImportStagingWriterService(prisma, repo as any, access, validation, decisions);
+  const queue = { add: jest.fn(async () => undefined) };
+  const ingest = { presignUpload: jest.fn(), storeSmallSource: jest.fn(), copyVexAttachment: jest.fn() };
+  const launcher = { launch: jest.fn(async () => undefined) };
+  const lifecycle = new ImportRunLifecycleService(prisma, queue as any, access, view, decisions, ingest as any, launcher as any);
+  for (const h of [products, accounts, customers, suppliers]) h.validateRows.mockClear();
+  return { db, prisma, repo, registry, access, decisions, validation, view, staging, writer, lifecycle, queue, launcher, capabilities, ingest };
+}
+
+type World = ReturnType<typeof build>;
+
+let runNumber = 0;
+function seedRun(w: World, owner: { store_id: number; organization_id: number; user_id: number }, data: Record<string, unknown> = {}) {
+  const created = new Date();
+  return w.db.insert('import_runs', {
+    public_id: randomUUID(),
+    store_id: owner.store_id,
+    organization_id: owner.organization_id,
+    user_id: owner.user_id,
+    number: ++runNumber,
+    origin: 'importer',
+    status: 'analyzing',
+    revision: 0,
+    created_at: created,
+    expires_at: new Date(created.getTime() + 24 * 3_600_000),
+    confirmed_revision: null,
+    completed_at: null,
+    undo_until: null,
+    close_reason: null,
+    failure_code: null,
+    split_group_id: null,
+    split_part: null,
+    stage_progress: [],
+    row_count: null,
+    ...data,
+  });
+}
+
+function seedSource(w: World, run: any, data: Record<string, unknown> = {}) {
+  return w.db.insert('import_sources', {
+    run_id: run.id,
+    store_id: run.store_id,
+    organization_id: run.organization_id,
+    sha256: 'a'.repeat(64),
+    file_name: 'productos.xlsx',
+    size_bytes: BigInt(1000),
+    format_class: 'sheet',
+    mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    storage_status: 'stored',
+    ...data,
+  });
+}
+
+const productRow = (i: number, over: Partial<Record<'sku' | 'name' | 'price' | 'category' | 'qty', string>> = {}) => [
+  over.sku ?? `SKU-${i}`,
+  over.name ?? `Producto ${i}`,
+  over.price ?? '1000',
+  over.category ?? 'Bebidas',
+  over.qty ?? '5',
+];
+
+/** Analysis of one table (stages 5–6) and the run left in review, like the worker does. */
+async function analyzed(
+  w: World,
+  owner: typeof AUTHOR,
+  rows: string[][],
+  table: Record<string, unknown> = {},
+  runData: Record<string, unknown> = {},
+) {
+  const run = seedRun(w, owner, runData);
+  const source = seedSource(w, run, (table.source as Record<string, unknown>) ?? {});
+  return asUser(owner, async () => {
+    const record = await w.access.reload(run);
+    const tableId = (await w.writer.ensureTable(record, {
+      source_id: source.id,
+      table_key: (table.table_key as string) ?? 's1',
+      locator: 'Hoja 1',
+      layout: (table.layout as 'grid' | 'raw') ?? 'grid',
+    }))!;
+    w.db.rows('import_tables', { id: tableId })[0].target_key = table.target_key === undefined ? 'products' : table.target_key;
+    w.db.rows('import_tables', { id: tableId })[0].movement = table.movement === undefined ? 'upsert' : table.movement;
+    w.db.rows('import_tables', { id: tableId })[0].column_map = table.column_map ?? PRODUCT_MAP;
+    w.db.rows('import_tables', { id: tableId })[0].status = (table.status as string) ?? 'pending';
+    if (table.layout_ops !== undefined) w.db.rows('import_tables', { id: tableId })[0].layout_ops = table.layout_ops;
+    await w.writer.writeRows(
+      record,
+      { id: tableId, source_id: source.id, table_key: (table.table_key as string) ?? 's1' },
+      rows.map((cells, i) => ({ row_number: i + 1, cells })),
+    );
+    await w.writer.prepareTable(record, tableId);
+    // The worker ends the analysis in review (`ready`, or what the cards say).
+    w.db.rows('import_runs', { id: run.id })[0].status = (runData.final_status as string) ?? 'ready';
+    w.db.rows('import_runs', { id: run.id })[0].needs_input_reason = (runData.final_reason as string) ?? null;
+    await w.decisions.settle(await w.access.reload(run));
+    return { run: await w.access.reload(run), source, tableId };
+  });
+}
+
+const fresh = (w: World, run: { id: number }) => w.db.rows('import_runs', { id: run.id })[0];
+const rowsOf = (w: World, tableId: bigint) =>
+  w.db.rows('import_staging_rows', { table_id: tableId }).sort((a, b) => a.row_number - b.row_number);
+
+async function expectHttp(promise: Promise<unknown>, status: number, code?: string) {
+  try {
+    await promise;
+  } catch (error) {
+    expect(error).toBeInstanceOf(VendixHttpException);
+    const e = error as VendixHttpException;
+    expect(e.getStatus()).toBe(status);
+    if (code) expect((e.getResponse() as { error_code: string }).error_code).toBe(code);
+    return e;
+  }
+  throw new Error(`expected HTTP ${status}`);
+}
+
+describe('ImportStagingService · vista previa editable (u2-04)', () => {
+  // ─── Acceptance ─────────────────────────────────────────────────────────
+
+  it('la página 3 de una tabla devuelve 200 filas', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, Array.from({ length: 650 }, (_, i) => productRow(i + 1)));
+    const page = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { page: 3 }));
+    expect(page.rows).toHaveLength(200);
+    expect(page.total).toBe(650);
+    expect(page.rows[0].row_number).toBe(401);
+    // page_size never above 200
+    const big = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, { page: 1, page_size: 1000 }));
+    expect(big.rows).toHaveLength(200);
+  });
+
+  it('editar una celda revalida la fila y sus hermanas (duplicados por match_key)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2, { sku: 'SKU-1' }), productRow(3)]);
+    let rows = rowsOf(w, tableId);
+    // keep_last by default: row 1 is left out
+    expect(rows[0].action).toBe('skip');
+    expect(rows[0].status).toBe('warning');
+    expect(rows[0].errors.map((e: any) => e.code)).toContain('duplicate_in_file');
+    expect(rows[1].action).toBe('create');
+
+    const result = await asUser(AUTHOR, () =>
+      w.staging.editRow(run.public_id, tableId, rows[1].row_ref, { revision: run.revision, cells: { '0': 'SKU-NEW' } }),
+    );
+    expect(result.revision).toBe(run.revision + 1);
+    rows = rowsOf(w, tableId);
+    expect(rows[1].data.sku).toBe('SKU-NEW');
+    expect(rows[1].edited).toBe(true);
+    // the sibling that lost the duplicate is back
+    expect(rows[0].action).toBe('create');
+    expect(rows[0].errors).toEqual([]);
+    expect(result.row?.cells.find((c) => c.column === '0')?.value).toBe('SKU-NEW');
+  });
+
+  it('un conflicto de versión responde 409 sin escribir', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const row = rowsOf(w, tableId)[0];
+    await asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, row.row_ref, { revision: run.revision, cells: { '1': 'A' } }));
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, row.row_ref, { revision: run.revision, cells: { '1': 'B' } })),
+      409,
+      'IMPORT_RUN_REVISION_CONFLICT',
+    );
+    expect(rowsOf(w, tableId)[0].data.name).toBe('A');
+    // the row lock too
+    await expectHttp(
+      asUser(AUTHOR, () =>
+        w.staging.editRow(run.public_id, tableId, row.row_ref, { revision: run.revision + 1, row_version: 0, cells: { '1': 'C' } }),
+      ),
+      409,
+      'IMPORT_RUN_REVISION_CONFLICT',
+    );
+  });
+
+  it('una decisión de stock abierta deja el run fuera de «Listo»; column_movement guarda columns[].movement', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+    expect(fresh(w, run).status).toBe('ready');
+    const card = await asUser(AUTHOR, async () => {
+      const c = await w.decisions.ensure(await w.access.reload(run), {
+        kind: 'column_movement',
+        table_id: tableId,
+        impact: 'high',
+        column: '4',
+        options: [
+          { value: 'initial_stock', label: 'Stock inicial' },
+          { value: 'not_stock', label: 'No es stock' },
+        ],
+      });
+      await w.decisions.settle(await w.access.reload(run));
+      return c;
+    });
+    expect(fresh(w, run).status).toBe('needs_input');
+    expect(fresh(w, run).needs_input_reason).toBe('decisions');
+    let view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.status).not.toBe('ready');
+    expect(view.can_confirm).toBe(false);
+
+    await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'initial_stock' }));
+    view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.status).toBe('ready');
+    const table = view.tables.find((t) => t.table_id === tableId.toString())!;
+    expect(table.columns.find((c) => c.column === '4')?.movement).toBe('initial_stock');
+    expect(table.movement).toBe('upsert');
+    expect(view.can_confirm).toBe(true);
+  });
+
+  it('§5.5 · sin el permiso «Cargar» del movimiento, confirmar responde 403 y el run sigue «Listo»', async () => {
+    const w = build();
+    // Products create only: an `upsert` table also needs `store:products:update`.
+    const LIMITED = { ...AUTHOR, permissions: ['store:imports:use', ...IMPORT_TARGET_PERMISSIONS.products.load.create!] };
+    const { run, tableId } = await analyzed(w, LIMITED, [productRow(1), productRow(2)]);
+    const view = await asUser(LIMITED, async () => w.view.view(await w.access.reload(run)));
+    expect(view.can_confirm).toBe(false);
+    expect(view.missing_permissions).toEqual([
+      expect.objectContaining({ table_id: tableId.toString(), target: 'products', movement: 'upsert', message: 'No tienes permiso para cargar Productos.' }),
+    ]);
+    const error = await expectHttp(asUser(LIMITED, () => w.lifecycle.confirm(run.public_id, { revision: run.revision })), 403, 'SYS_FORBIDDEN_001');
+    expect((error.getResponse() as any).details.missing_permissions).toHaveLength(1);
+    expect(fresh(w, run).status).toBe('ready');
+    expect(fresh(w, run).confirmed_revision).toBeNull();
+    expect(w.launcher.launch).not.toHaveBeenCalled();
+  });
+
+  it('§5.5 · una columna de stock (column_movement) exige el permiso de ajustes de inventario', async () => {
+    const w = build();
+    const NO_STOCK = { ...AUTHOR, permissions: ['store:imports:use', ...IMPORT_TARGET_PERMISSIONS.products.load.upsert!] };
+    const map = PRODUCT_MAP.map((c) => (c.field === 'quantity' ? { ...c, movement: 'initial_stock' } : c));
+    const { run, tableId } = await analyzed(w, NO_STOCK, [productRow(1)], { column_map: map });
+    const view = await asUser(NO_STOCK, async () => w.view.view(await w.access.reload(run)));
+    expect(view.missing_permissions).toEqual([
+      expect.objectContaining({ table_id: tableId.toString(), target: 'inventory_adjustments', movement: 'initial_stock', column: '4' }),
+    ]);
+    await expectHttp(asUser(NO_STOCK, () => w.lifecycle.confirm(run.public_id, { revision: run.revision })), 403);
+    expect(fresh(w, run).status).toBe('ready');
+    // With the permission, the same run confirms.
+    const res = await asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision }));
+    expect(res.status).toBe('queued');
+  });
+
+  it('D20 · sin IA: módulo, columnas, relación y movimiento por API dejan el run «Listo»', async () => {
+    const w = build({ tokensCap: 0 });
+    const { run, tableId } = await analyzed(
+      w,
+      AUTHOR,
+      [
+        ['A-1', 'Café', 'Andina', '3'],
+        ['A-2', 'Té', 'Andina', '4'],
+      ],
+      { target_key: null, movement: null, column_map: [] },
+    );
+    let r = fresh(w, run).revision;
+    await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: r, target_key: 'products' }));
+    r = fresh(w, run).revision;
+    await asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '0', { revision: r++, field: 'sku' }));
+    await asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '1', { revision: r++, field: 'name' }));
+    await asUser(AUTHOR, () =>
+      w.staging.setRelation(run.public_id, tableId, { revision: r++, column: '2', to_target: 'suppliers', to_field: 'name' }),
+    );
+    await asUser(AUTHOR, () => w.staging.setMovement(run.public_id, tableId, { revision: r++, movement: 'create' }));
+
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.status).toBe('ready');
+    expect(view.can_confirm).toBe(true);
+    expect(view.ai_plan_enabled).toBe(false);
+    const table = view.tables[0];
+    expect(table.target).toBe('products');
+    expect(table.movement).toBe('create');
+    expect(table.columns.map((c) => [c.column, c.field])).toEqual([
+      ['0', 'sku'],
+      ['1', 'name'],
+      ['2', 'supplier'],
+    ]);
+    const relation = view.relations.find((rel) => rel.to_target === 'suppliers');
+    expect(relation).toMatchObject({ from_table_id: tableId.toString(), from_column: '2', to_field: 'name', new_count: 1, matched_count: 0 });
+  });
+
+  it('tope 0 + foto → tabla manual de Productos + 2 filas → «Listo», 0 llamadas de IA y sin ai_review_ack', async () => {
+    const w = build({ tokensCap: 0 });
+    const run = seedRun(w, AUTHOR, { status: 'needs_input', needs_input_reason: 'ai_consent' });
+    const photo = seedSource(w, run, { file_name: 'foto.jpg', format_class: 'image', mime: 'image/jpeg', pages_total: 1, pages_pending: [1] });
+
+    const created = await asUser(AUTHOR, () =>
+      w.staging.createManualTable(run.public_id, { revision: 0, target_key: 'products', source_id: photo.id, page: 1 }),
+    );
+    const tableId = BigInt(created.table_id);
+    const table = w.db.rows('import_tables', { id: tableId })[0];
+    expect(table.is_manual).toBe(true);
+    expect(table.locator).toBe('pág. 1 · a mano');
+    expect(table.column_map.map((c: any) => c.field)).toEqual(['sku', 'name']);
+    expect(fresh(w, run).status).toBe('ready');
+
+    const added = await asUser(AUTHOR, () => w.staging.addRows(run.public_id, tableId, { revision: created.revision, count: 2 }));
+    let r = added.revision;
+    for (const [i, ref] of added.row_refs.entries()) {
+      await asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, ref, { revision: r++, cells: { '0': `M-${i}`, '1': `Manual ${i}` } }));
+    }
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.status).toBe('ready');
+    expect(view.can_confirm).toBe(true);
+    expect(view.tables[0].extracted_by).toBe('manual');
+    const confirmed = await asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: r }));
+    expect(confirmed.status).toBe('queued');
+  });
+
+  it('sin IA, una tabla cruda de PDF se arregla con layout y se asignan los datos del documento', async () => {
+    const w = build({ tokensCap: 0 });
+    const { run, tableId } = await analyzed(
+      w,
+      AUTHOR,
+      [
+        ['Código', 'Nombre', 'del producto', 'Precio', 'Cant'],
+        ['P-1', 'Arroz', 'Diana', '3.000', '2'],
+        ['P-2', 'Frijol', 'Rojo', '5.000', '1'],
+      ],
+      { layout: 'raw', table_key: 'p1', column_map: [], source: { format_class: 'pdf_text', file_name: 'factura.pdf' } },
+    );
+    w.db.rows('import_tables', { id: tableId })[0].document_header = [
+      { key: 'nit', label: 'NIT', value: '900123456', row_ref: '1:p1:1', page: 1, extracted_by: 'pdf_text' },
+    ];
+    const header = rowsOf(w, tableId)[0];
+    const r = fresh(w, run).revision;
+    await asUser(AUTHOR, () =>
+      w.staging.setLayout(run.public_id, tableId, {
+        revision: r,
+        ops: [
+          { op: 'header_row', row_ref: header.row_ref },
+          { op: 'merge', cols: [1, 2] },
+        ],
+      }),
+    );
+    const columns = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
+    expect(columns.columns.map((c) => c.header)).toEqual(['Código', 'Nombre del producto', 'Precio', 'Cant']);
+    expect(columns.columns.find((c) => c.header === 'Nombre del producto')?.field).toBe('name');
+    expect(columns.columns.find((c) => c.header === 'Código')?.field).toBe('sku');
+    const rows = rowsOf(w, tableId);
+    expect(rows[0].excluded).toBe(true); // the header row leaves the data
+    expect(rows[1].data).toMatchObject({ sku: 'P-1', name: 'Arroz Diana' });
+
+    await asUser(AUTHOR, () =>
+      w.staging.setHeader(run.public_id, tableId, {
+        revision: r + 1,
+        fields: { nit: { header_key: 'nit' }, date: { value: '05/03/2026' } },
+      }),
+    );
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    const doc = view.tables[0].document_header as any;
+    const flat = JSON.stringify(doc);
+    expect(flat).toContain('900123456');
+    expect(flat).toContain('2026-03-05');
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.setHeader(run.public_id, tableId, { revision: r + 2, fields: { date: { value: 'ayer' } } })),
+      422,
+      'IMPORT_ROW_INVALID',
+    );
+  });
+
+  it('matar el worker a mitad de 10.000 filas y reintentar → 10.000 filas, una tabla por table_key, sin «SKU repetidos»', async () => {
+    const w = build();
+    const run = seedRun(w, AUTHOR);
+    const source = seedSource(w, run);
+    const all = Array.from({ length: 10_000 }, (_, i) => ({ row_number: i + 1, cells: productRow(i + 1) }));
+    await asUser(AUTHOR, async () => {
+      const record = await w.access.reload(run);
+      const t1 = (await w.writer.ensureTable(record, { source_id: source.id, table_key: 's1', locator: 'Hoja 1', layout: 'grid' }))!;
+      w.repo.failAfterRows = 4_000;
+      await expect(w.writer.writeRows(record, { id: t1, source_id: source.id, table_key: 's1' }, all)).rejects.toThrow('worker killed');
+      expect(rowsOf(w, t1)).toHaveLength(4_000);
+
+      // retry: same table, resumes from max(row_number); re-sent rows are ignored
+      const t2 = (await w.writer.ensureTable(record, { source_id: source.id, table_key: 's1', locator: 'Hoja 1', layout: 'grid' }))!;
+      expect(t2).toBe(t1);
+      const from = await w.writer.resumeFrom(record, t2);
+      expect(from).toBe(4_000);
+      const inserted = await w.writer.writeRows(record, { id: t2, source_id: source.id, table_key: 's1' }, all.slice(from - 500));
+      expect(inserted).toBe(6_000);
+      const table = w.db.rows('import_tables', { id: t2 })[0];
+      Object.assign(table, { target_key: 'products', movement: 'upsert', column_map: PRODUCT_MAP });
+      await w.writer.prepareTable(record, t2);
+    });
+    expect(w.db.rows('import_staging_rows', { run_id: run.id })).toHaveLength(10_000);
+    expect(w.db.rows('import_tables', { run_id: run.id, table_key: 's1' })).toHaveLength(1);
+    expect(w.db.rows('import_decisions', { run_id: run.id, kind: 'duplicate' })).toHaveLength(0);
+    expect(w.db.rows('import_staging_rows', { run_id: run.id, action: 'skip' })).toHaveLength(0);
+    // validateRows in pages of ≤ 500
+    for (const call of products.validateRows.mock.calls) expect(call[0].length).toBeLessThanOrEqual(500);
+  });
+
+  // ─── Tenancy and author rule ────────────────────────────────────────────
+
+  it('un SKU que solo existe en la tienda B no resuelve existing_id para un run de la tienda A', async () => {
+    const w = build();
+    w.db.lookups.push({
+      entity: 'products',
+      store_id: STORE_B.store_id,
+      organization_id: ORG,
+      key: 'sku-1',
+      hit: { id: 77, label: 'De B', inactive: false, before: { state: 'active' } },
+    });
+    const { tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    expect(rowsOf(w, tableId)[0].existing_id).toBeNull();
+    expect(rowsOf(w, tableId)[0].action).toBe('create');
+
+    w.db.lookups.push({
+      entity: 'products',
+      store_id: STORE_A.store_id,
+      organization_id: ORG,
+      key: 'sku-1',
+      hit: { id: 55, label: 'De A', inactive: false, before: { state: 'active' } },
+    });
+    const second = await analyzed(w, AUTHOR, [productRow(1)]);
+    // Resolver before validateRows: the first analysis already says «update».
+    expect(rowsOf(w, second.tableId)[0]).toMatchObject({ existing_id: 55, action: 'update' });
+    const page = await asUser(AUTHOR, () => w.view.rowsPage(second.run as any, second.tableId, {}));
+    expect(page.rows[0].action).toBe('update');
+
+    // Moving the table to another module drops the match of the old one.
+    await asUser(AUTHOR, () =>
+      w.staging.moveTable(second.run.public_id, second.tableId, { revision: second.run.revision, target_key: 'chart_of_accounts' }),
+    );
+    expect(rowsOf(w, second.tableId)[0].existing_id).toBeNull();
+  });
+
+  it('GET de un run de otra tienda responde 404; un lector con :read lo ve (200) pero no actúa (403)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    await expectHttp(asUser(AUTHOR_B, () => w.access.visible(run.public_id)), 404, 'IMPORT_RUN_NOT_FOUND');
+    await expectHttp(
+      asUser({ ...STORE_A, user_id: 999, permissions: ['store:imports:use'] }, () => w.access.visible(run.public_id)),
+      404,
+      'IMPORT_RUN_NOT_FOUND',
+    );
+    const view = await asUser(COLLEAGUE, async () => w.view.view(await w.access.visible(run.public_id)));
+    expect(view.public_id).toBe(run.public_id);
+    expect(view.can_confirm).toBe(false);
+    expect(view.available_actions).toEqual([]);
+
+    const row = rowsOf(w, tableId)[0];
+    await expectHttp(
+      asUser(COLLEAGUE, () => w.staging.editRow(run.public_id, tableId, row.row_ref, { revision: run.revision, cells: { '1': 'x' } })),
+      403,
+      'IMPORT_RUN_AUTHOR_ONLY',
+    );
+  });
+
+  it('confirmar, extender y continuar por otro usuario responden 403 IMPORT_RUN_AUTHOR_ONLY', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    await expectHttp(asUser(COLLEAGUE, () => w.lifecycle.confirm(run.public_id, { revision: run.revision })), 403, 'IMPORT_RUN_AUTHOR_ONLY');
+    await expectHttp(asUser(COLLEAGUE, () => w.lifecycle.extend(run.public_id)), 403, 'IMPORT_RUN_AUTHOR_ONLY');
+    const partial = seedRun(w, AUTHOR, { status: 'partial', undo_until: new Date(Date.now() + 48 * 3_600_000) });
+    await expectHttp(asUser(COLLEAGUE, () => w.lifecycle.continuePartial(partial.public_id)), 403, 'IMPORT_RUN_AUTHOR_ONLY');
+    await expectHttp(asUser(COLLEAGUE, () => w.access.authored(run.public_id)), 403, 'IMPORT_RUN_AUTHOR_ONLY');
+    // the author can
+    const done = await asUser(AUTHOR, () => w.lifecycle.continuePartial(partial.public_id));
+    expect(done.status).toBe('queued');
+    expect(w.launcher.launch).toHaveBeenCalledWith(expect.objectContaining({ public_id: partial.public_id }), 'continue');
+  });
+
+  // ─── Reactivation (§9.4) ────────────────────────────────────────────────
+
+  describe('reactivación de registros inactivos', () => {
+    const ACCOUNT_MAP = [
+      { column_index: 0, header: 'Código', field: 'code', decided_by: 'rule' },
+      { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
+    ];
+    const inactive = (w: World) => {
+      w.db.accountingEntities.set(STORE_A.store_id, 501);
+      w.db.lookups.push({
+        entity: 'chart_of_accounts',
+        store_id: null,
+        organization_id: ORG,
+        accounting_entity_id: 501,
+        key: '110505',
+        hit: { id: 9, label: 'Caja general', inactive: true, before: { is_active: false } },
+      });
+    };
+
+    it('desactivado por el deshacer del importador → update con is_active=true, «Se reactivará» y before.is_active=false', async () => {
+      const w = build();
+      inactive(w);
+      // Undone from another store of the organization: accounts are shared, the item still counts.
+      w.db.insert('import_run_items', { store_id: STORE_B.store_id, organization_id: ORG, entity: 'chart_of_accounts', entity_id: 9, action: 'created', revert_status: 'reverted' });
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505', 'Caja general']], {
+        target_key: 'chart_of_accounts',
+        movement: 'chart_upsert',
+        column_map: ACCOUNT_MAP,
+      });
+      const row = rowsOf(w, tableId)[0];
+      expect(row.action).toBe('update');
+      expect(row.existing_id).toBe(9);
+      expect(row.data.__reactivate).toEqual({ is_active: true });
+      expect(row.raw.before).toEqual({ is_active: false });
+      expect(row.errors.map((e: any) => e.message)).toContain('Se reactivará');
+      expect(w.db.rows('import_decisions', { run_id: run.id, kind: 'reactivate_inactive' })).toHaveLength(0);
+      const page = await asUser(AUTHOR, () => w.view.rowsPage(run as any, tableId, {}));
+      expect(page.rows[0].before).toEqual({ is_active: false });
+    });
+
+    it('desactivado por una persona → decisión «Reactivar / omitir» de alto impacto (cuentas)', async () => {
+      const w = build();
+      inactive(w);
+      const { run, tableId } = await analyzed(w, AUTHOR, [['110505', 'Caja general']], {
+        target_key: 'chart_of_accounts',
+        movement: 'chart_upsert',
+        column_map: ACCOUNT_MAP,
+      });
+      const card = w.db.rows('import_decisions', { run_id: run.id, kind: 'reactivate_inactive' })[0];
+      expect(card).toMatchObject({ impact: 'high', status: 'open' });
+      expect(card.options.map((o: any) => o.value)).toEqual(['reactivate', 'skip']);
+      expect(fresh(w, run).status).toBe('needs_input');
+
+      await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'reactivate' }));
+      const row = rowsOf(w, tableId)[0];
+      expect(row.action).toBe('update');
+      expect(row.data.__reactivate).toEqual({ is_active: true });
+      expect(fresh(w, run).status).toBe('ready');
+    });
+  });
+
+  // ─── Edit API ───────────────────────────────────────────────────────────
+
+  it('cambiar el mapeo de una columna revalida la tabla y sube la revisión; revisión vieja → 409', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+    const res = await asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '1', { revision: run.revision, field: null }));
+    expect(res.revision).toBe(run.revision + 1);
+    expect(rowsOf(w, tableId)[0].status).toBe('error'); // name is required
+    const cols = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
+    expect(cols.required_missing).toEqual(['name']);
+    expect(cols.columns[0].samples).toEqual(['SKU-1', 'SKU-2']);
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '1', { revision: run.revision, field: 'name' })),
+      409,
+      'IMPORT_RUN_REVISION_CONFLICT',
+    );
+  });
+
+  it('excluir e incluir una fila (con revisión y 409)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+    const row = rowsOf(w, tableId)[0];
+    await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, row.row_ref, run.revision, true));
+    expect(rowsOf(w, tableId)[0]).toMatchObject({ excluded: true, status: 'excluded' });
+    let view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.tables[0].counts.excluded).toBe(1);
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, row.row_ref, run.revision, false)),
+      409,
+      'IMPORT_RUN_REVISION_CONFLICT',
+    );
+    await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, row.row_ref, run.revision + 1, false));
+    expect(rowsOf(w, tableId)[0]).toMatchObject({ excluded: false, status: 'valid' });
+    view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.tables[0].counts.excluded).toBe(0);
+  });
+
+  it('mover la tabla a otro módulo (con revisión y 409) y «No importar esta hoja»', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [['110505', 'Caja', 'x', 'y', 'z']]);
+    await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision, target_key: 'chart_of_accounts' }));
+    const table = w.db.rows('import_tables', { id: tableId })[0];
+    expect(table.target_key).toBe('chart_of_accounts');
+    expect(table.movement).toBe('chart_upsert');
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision, target_key: 'products' })),
+      409,
+      'IMPORT_RUN_REVISION_CONFLICT',
+    );
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision + 1, target_key: 'products', movement: 'chart_upsert' })),
+      422,
+      'IMPORT_ROW_INVALID',
+    );
+    await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision + 1, target_key: null }));
+    expect(w.db.rows('import_tables', { id: tableId })[0].status).toBe('skipped');
+  });
+
+  it('«Importar esta hoja»: una tabla ignorada recibe destino y vuelve al análisis', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)], { target_key: null, movement: null, status: 'skipped' });
+    w.db.rows('import_tables', { id: tableId })[0].decided_by = { ignored_reason: 'totals' };
+    let view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.tables[0].ignored_reason).toBe('totals');
+    await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision, target_key: 'products' }));
+    const table = w.db.rows('import_tables', { id: tableId })[0];
+    expect(table.status).toBe('pending');
+    expect(table.target_key).toBe('products');
+    expect(table.decided_by.ignored_reason).toBeUndefined();
+    expect(rowsOf(w, tableId)[0].data.sku).toBe('SKU-1');
+    view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.tables[0].ignored_reason).toBeUndefined();
+  });
+
+  it('excluir por código de error solo excluye esas filas y sube la revisión', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1, { category: '' }), productRow(2), productRow(3, { category: '' })]);
+    const res = await asUser(AUTHOR, () =>
+      w.staging.excludeByError(run.public_id, tableId, { revision: run.revision, error_code: 'category_empty' }),
+    );
+    expect(res).toEqual({ updated: 2, revision: run.revision + 1 });
+    expect(rowsOf(w, tableId).map((r) => r.excluded)).toEqual([true, false, true]);
+  });
+
+  it('PATCH bulk: 212 filas «Categoría vacía» → «General» deja 0 errores de ese código', async () => {
+    const w = build();
+    const rows = Array.from({ length: 600 }, (_, i) => productRow(i + 1, i < 212 ? { category: '' } : {}));
+    const { run, tableId } = await analyzed(w, AUTHOR, rows);
+    expect(w.db.rows('import_staging_rows', { table_id: tableId }).filter((r) => r.errors.some((e: any) => e.code === 'category_empty'))).toHaveLength(212);
+    const res = await asUser(AUTHOR, () =>
+      w.staging.bulk(run.public_id, tableId, {
+        revision: run.revision,
+        filter: { error_code: 'category_empty', column: '3' },
+        set: { column: '3', value: 'General' },
+      }),
+    );
+    expect(res).toEqual({ updated: 212, revision: run.revision + 1 });
+    const after = w.db.rows('import_staging_rows', { table_id: tableId });
+    expect(after.filter((r) => r.errors.some((e: any) => e.code === 'category_empty'))).toHaveLength(0);
+    expect(after.filter((r) => r.data.category === 'General')).toHaveLength(212);
+  });
+
+  it('DELETE de una fila que no es manual → 409', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.deleteRow(run.public_id, tableId, rowsOf(w, tableId)[0].row_ref, run.revision)),
+      409,
+      'IMPORT_RUN_STATE_CONFLICT',
+    );
+    expect(rowsOf(w, tableId)).toHaveLength(1);
+  });
+
+  // ─── Layout (§7.6) ──────────────────────────────────────────────────────
+
+  describe('layout', () => {
+    it('separar por «;» crea N columnas', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [['P-1;Arroz;3000'], ['P-2;Frijol;5000']], {
+        layout: 'raw',
+        column_map: [],
+        source: { format_class: 'text' },
+      });
+      await asUser(AUTHOR, () =>
+        w.staging.setLayout(run.public_id, tableId, { revision: run.revision, ops: [{ op: 'split', col: 0, separator: ';' }] }),
+      );
+      const cols = await asUser(AUTHOR, async () => w.view.columns(await w.access.reload(run), tableId));
+      expect(cols.columns).toHaveLength(3);
+      expect(cols.columns.map((c) => c.samples[0])).toEqual(['P-1', 'Arroz', '3000']);
+    });
+
+    it('una operación estructural sobre una tabla leída con IA (L) → 422 con details', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], { table_key: 'ai-p1' });
+      const e = await expectHttp(
+        asUser(AUTHOR, () =>
+          w.staging.setLayout(run.public_id, tableId, { revision: run.revision, ops: [{ op: 'merge', cols: [1, 2] }] }),
+        ),
+        422,
+        'IMPORT_TABLE_LAYOUT_INVALID',
+      );
+      expect(JSON.stringify((e.getResponse() as any).details)).toContain('"index":0');
+      expect(fresh(w, run).revision).toBe(run.revision);
+    });
+
+    it('merge sobre una hoja (grid) → 422 grid_table; drop_rows con más de 2.000 filas → 422', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+      const e = await expectHttp(
+        asUser(AUTHOR, () => w.staging.setLayout(run.public_id, tableId, { revision: run.revision, ops: [{ op: 'merge', cols: [1, 2] }] })),
+        422,
+        'IMPORT_TABLE_LAYOUT_INVALID',
+      );
+      expect(JSON.stringify((e.getResponse() as any).details)).toContain('grid_table');
+      const refs = Array.from({ length: 2_001 }, (_, i) => `r${i}`);
+      await expectHttp(
+        asUser(AUTHOR, () => w.staging.setLayout(run.public_id, tableId, { revision: run.revision, ops: [{ op: 'drop_rows', row_refs: refs }] })),
+        422,
+        'IMPORT_TABLE_LAYOUT_INVALID',
+      );
+      expect(fresh(w, run).revision).toBe(run.revision);
+    });
+  });
+
+  // ─── Pages, extension, budget, row limit ────────────────────────────────
+
+  it('páginas 3–4 con failed_ai → excluirlas: can_confirm=true y sus filas se van', async () => {
+    const w = build();
+    const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], {
+      source: { format_class: 'pdf_scan', pages_total: 4, pages_failed_ai: [{ page: 3, code: 'timeout' }, { page: 4, code: 'timeout' }], ai_batches: [{ pages: [3, 4], status: 'failed' }] },
+    });
+    // two rows came from pages 3-4 of the document
+    const pageRows = await asUser(AUTHOR, async () => {
+      const t = w.db.rows('import_tables', { id: tableId })[0];
+      const record = await w.access.reload(run);
+      w.db.rows('import_runs', { id: run.id })[0].status = 'analyzing';
+      await w.writer.writeRows(await w.access.reload(run), t as any, [
+        { row_number: 3, cells: productRow(3), page: 3, row_in_page: 1 },
+        { row_number: 4, cells: productRow(4), page: 4, row_in_page: 1 },
+      ]);
+      w.db.rows('import_runs', { id: run.id })[0].status = record.status;
+      await w.writer.prepareTable(await w.access.reload(run), tableId);
+      return rowsOf(w, tableId).filter((r) => /:p[34]:/.test(r.row_ref));
+    });
+    expect(pageRows).toHaveLength(2);
+    let view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.can_confirm).toBe(false);
+
+    const res = await asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [3, 4] }));
+    expect(res.rows_removed).toBe(2);
+    expect(rowsOf(w, tableId)).toHaveLength(2);
+    const s = w.db.rows('import_sources', { id: source.id })[0];
+    expect(s.pages_failed_ai).toEqual([]);
+    expect(s.ai_batches[0].status).toBe('excluded');
+    view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.can_confirm).toBe(true);
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [9] })),
+      422,
+      'IMPORT_AI_RANGE_INVALID',
+    );
+  });
+
+  it('extender dos veces → la segunda responde 409', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const first = await asUser(AUTHOR, () => w.lifecycle.extend(run.public_id));
+    expect(new Date(first.expires_at).getTime()).toBeGreaterThan(run.expires_at.getTime());
+    expect(fresh(w, run).context.draft.manual_extension_used).toBe(true);
+    await expectHttp(asUser(AUTHOR, () => w.lifecycle.extend(run.public_id)), 409, 'IMPORT_RUN_STATE_CONFLICT');
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.can_extend).toBe(false);
+  });
+
+  it('confirmar con filas leídas por IA exige ai_review_ack (422) y congela la revisión', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)], { table_key: 'ai-p1' });
+    await expectHttp(asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision })), 422, 'IMPORT_RUN_AI_REVIEW_REQUIRED');
+    const res = await asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision, ai_review_ack: true }));
+    expect(res).toMatchObject({ status: 'queued', confirmed_revision: run.revision });
+    expect(fresh(w, run)).toMatchObject({ status: 'queued', confirmed_revision: run.revision, confirmed_by: AUTHOR.user_id });
+    expect(w.launcher.launch).toHaveBeenCalledWith(expect.objectContaining({ confirmed_revision: run.revision }), 'confirm');
+    await expectHttp(asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision, ai_review_ack: true })), 409);
+  });
+
+  describe('presupuesto de staging (§4.3)', () => {
+    const seedLive = (w: World, status: string, rows: number, extra: Record<string, unknown> = {}) => {
+      const other = seedRun(w, AUTHOR, { status, ...extra });
+      const src = seedSource(w, other);
+      const t = w.db.insert('import_tables', { run_id: other.id, store_id: other.store_id, organization_id: ORG, source_id: src.id, table_key: 's1' });
+      for (let i = 1; i <= rows; i++) {
+        w.db.insert('import_staging_rows', { run_id: other.id, store_id: other.store_id, organization_id: ORG, table_id: t.id, row_ref: `${src.id}:s1:${i}`, row_number: i });
+      }
+      return other;
+    };
+
+    it('un borrador «Listo» de 60.000 filas deja la nueva sin cupo → needs_input(decisions) + staging_capacity, nunca failed', async () => {
+      const w = build();
+      seedLive(w, 'ready', 60_000);
+      const run = seedRun(w, AUTHOR);
+      seedSource(w, run);
+      const out = await asUser(AUTHOR, async () => w.writer.reserveCapacity(await w.access.reload(run), 95_000));
+      expect(out).toEqual({ fits: false, live_rows: 60_000 });
+      expect(fresh(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      const card = w.db.rows('import_decisions', { run_id: run.id, kind: 'staging_capacity' })[0];
+      expect(card).toMatchObject({ impact: 'high', status: 'open' });
+      expect(card.options).toEqual([{ value: 'retry', label: 'Reintentar análisis' }]);
+
+      // «Reintentar análisis» → analyzing with a new job
+      const retried = await asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: fresh(w, run).revision }));
+      expect(retried.status).toBe('analyzing');
+      expect(w.queue.add).toHaveBeenCalledWith('analyze', expect.objectContaining({ revision: retried.revision }), expect.objectContaining({ jobId: expect.stringContaining(run.public_id) }));
+    });
+
+    it.each(['partial', 'failed', 'completed'])('un run en %s no cuenta para el cupo', async (status) => {
+      const w = build();
+      seedLive(w, status, 60_000);
+      const run = seedRun(w, AUTHOR);
+      const out = await asUser(AUTHOR, async () => w.writer.reserveCapacity(await w.access.reload(run), 95_000));
+      expect(out).toEqual({ fits: true });
+      expect(w.db.rows('import_decisions', { run_id: run.id, kind: 'staging_capacity' })).toHaveLength(0);
+    });
+
+    it('dos hermanas de una división en partial no generan tarjeta (§4.3)', async () => {
+      const w = build();
+      const group = randomUUID();
+      seedLive(w, 'partial', 50_000, { split_group_id: group, split_part: 1 });
+      seedLive(w, 'partial', 50_000, { split_group_id: group, split_part: 2 });
+      const run = seedRun(w, AUTHOR);
+      const out = await asUser(AUTHOR, async () => w.writer.reserveCapacity(await w.access.reload(run), 95_000));
+      expect(out).toEqual({ fits: true });
+    });
+  });
+
+  it('al cerrar la lectura con IA se recuenta: 48.000 + 4.000 → row_limit reabre el run', async () => {
+    const w = build();
+    const run = seedRun(w, AUTHOR, { status: 'needs_input', needs_input_reason: 'decisions' });
+    const src = seedSource(w, run);
+    const t = w.db.insert('import_tables', { run_id: run.id, store_id: run.store_id, organization_id: ORG, source_id: src.id, table_key: 's1' });
+    for (let i = 1; i <= 52_000; i++) {
+      w.db.insert('import_staging_rows', { run_id: run.id, store_id: run.store_id, organization_id: ORG, table_id: t.id, row_ref: `${src.id}:s1:${i}`, row_number: i });
+    }
+    w.db.rows('import_runs', { id: run.id })[0].status = 'ready';
+    const over = await asUser(AUTHOR, async () => w.writer.closeAiRead(await w.access.reload(run)));
+    expect(over).toBe(true);
+    const card = w.db.rows('import_decisions', { run_id: run.id, kind: 'row_limit' })[0];
+    expect(card.suggested.details).toMatchObject({ rows: 52_000, max: 50_000 });
+    expect(fresh(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+  });
+
+  it('ai_plan_enabled es false con tope 0 y true con tope > 0', async () => {
+    for (const [cap, expected] of [
+      [0, false],
+      [5000, true],
+    ] as const) {
+      const w = build({ tokensCap: cap });
+      const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+      const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(view.ai_plan_enabled).toBe(expected);
+    }
+  });
+
+  it('GET sirve fuentes, tablas con counts.excluded y relaciones con new_count / matched_count', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(
+      w,
+      AUTHOR,
+      [
+        [...productRow(1), 'Andina'],
+        [...productRow(2), 'Postobón'],
+        [...productRow(3), 'Andina'],
+      ],
+      { column_map: [...PRODUCT_MAP, { column_index: 5, header: 'Proveedor', field: 'supplier', decided_by: 'rule' }] },
+    );
+    await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, rowsOf(w, tableId)[1].row_ref, run.revision, true));
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.sources).toHaveLength(1);
+    expect(view.tables[0].counts).toMatchObject({ total: 3, excluded: 1 });
+    expect(view.sources[0]).toMatchObject({ file_name: 'productos.xlsx' });
+    // «Postobón» was only in the excluded row: one new supplier
+    expect(view.relations).toEqual([
+      expect.objectContaining({ from_table_id: tableId.toString(), to_target: 'suppliers', new_count: 1, matched_count: 0, derived_preview: expect.any(Array) }),
+    ]);
+  });
+  // ─── Review 1 (fixes) ───────────────────────────────────────────────────
+
+  it('relación y tipo de movimiento manuales con revisión vieja → 409, sin IA', async () => {
+    const w = build({ tokensCap: 0 });
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    await asUser(AUTHOR, () => w.staging.setMovement(run.public_id, tableId, { revision: run.revision, movement: 'create' }));
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.setMovement(run.public_id, tableId, { revision: run.revision, movement: 'update' })),
+      409,
+      'IMPORT_RUN_REVISION_CONFLICT',
+    );
+    await expectHttp(
+      asUser(AUTHOR, () =>
+        w.staging.setRelation(run.public_id, tableId, { revision: run.revision, column: '3', to_target: 'categories', to_field: 'name' }),
+      ),
+      409,
+      'IMPORT_RUN_REVISION_CONFLICT',
+    );
+    expect(w.db.rows('import_tables', { id: tableId })[0].movement).toBe('create');
+    expect(fresh(w, run).revision).toBe(run.revision + 1);
+  });
+
+  it('un archivo agregado a un run «Listo» sube la revisión y bloquea confirmar hasta «Analizar»', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)]);
+    expect((await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)))).can_confirm).toBe(true);
+    (w.ingest.storeSmallSource as jest.Mock).mockResolvedValue({ s3_key: 'k/corregido.csv', s3_version_id: null, sha256: 'b'.repeat(64), size_bytes: 10 });
+
+    const added = await asUser(AUTHOR, () =>
+      w.lifecycle.uploadSmall(
+        run.public_id,
+        { buffer: Buffer.from('x'), mimetype: 'text/csv', originalname: 'corregido.csv' },
+        { replaces_source_id: source.id },
+      ),
+    );
+    expect(fresh(w, run).revision).toBe(run.revision + 1);
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    expect(view.can_confirm).toBe(false);
+    // The old revision no longer confirms; the current one is refused until analyzed.
+    await expectHttp(asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision })), 409, 'IMPORT_RUN_REVISION_CONFLICT');
+    await expectHttp(asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision + 1 })), 409, 'IMPORT_RUN_STATE_CONFLICT');
+
+    const analysis = await asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: run.revision + 1 }));
+    expect(analysis.status).toBe('analyzing');
+    expect(fresh(w, run).context.pending_analysis_sources).toEqual([]);
+    expect(w.queue.add).toHaveBeenCalledTimes(1);
+    expect(added.source_id).toBeGreaterThan(0);
+  });
+
+  describe('archivo corregido (§3.1 etapa 0, reconcileCorrectedTable)', () => {
+    /** The run back in analysis with the corrected file's table written, like the pipeline does. */
+    async function corrected(w: World, run: any, rows: string[][], columnMap: unknown[] = []) {
+      const fixed = seedSource(w, run, { file_name: 'corregido.xlsx', origin_ref: 'replaces_source:1' });
+      fresh(w, run).status = 'analyzing';
+      return asUser(AUTHOR, async () => {
+        const record = await w.access.reload(run);
+        const newId = (await w.writer.ensureTable(record, { source_id: fixed.id, table_key: 's1', locator: 'Hoja 1', layout: 'grid' }))!;
+        w.db.rows('import_tables', { id: newId })[0].column_map = columnMap;
+        await w.writer.writeRows(record, { id: newId, source_id: fixed.id, table_key: 's1' }, rows.map((cells, i) => ({ row_number: i + 1, cells })));
+        return { record, newId };
+      });
+    }
+
+    it('solo cambian las filas distintas: las iguales conservan su edición y su exclusión; la tabla vieja sale con sus filas', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3)]);
+      const [r1, r2, r3] = rowsOf(w, tableId);
+      let r = fresh(w, run).revision;
+      await asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, r1.row_ref, { revision: r++, cells: { '1': 'Editado 1' } }));
+      await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, r2.row_ref, r++, true));
+      await asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, r3.row_ref, { revision: r++, cells: { '1': 'Editado 3' } }));
+
+      // Corrected file: rows 1 and 2 unchanged, row 3 with a new price, a new row 4.
+      const { record, newId } = await corrected(w, run, [productRow(1), productRow(2), productRow(3, { price: '2500' }), productRow(4)]);
+      const kept = await asUser(AUTHOR, () => w.writer.reconcileCorrectedTable(record, tableId, newId));
+      expect(kept).toBe(2);
+
+      const rows = rowsOf(w, newId);
+      expect(rows).toHaveLength(4);
+      // The mapping of the replaced table comes along.
+      expect(w.db.rows('import_tables', { id: newId })[0].column_map).toEqual(PRODUCT_MAP);
+      expect(rows[0]).toMatchObject({ edited: true, excluded: false });
+      expect(rows[0].data.name).toBe('Editado 1');
+      expect(rows[1]).toMatchObject({ excluded: true, status: 'excluded' });
+      expect(rows[2]).toMatchObject({ edited: false, excluded: false });
+      expect(rows[2].data.name).toBe('Producto 3');
+      expect(rows[2].data.price).toBe('2500');
+      expect(rows[3]).toMatchObject({ edited: false, excluded: false });
+
+      // The old table leaves the run: skipped, no rows, not served.
+      expect(w.db.rows('import_tables', { id: tableId })[0].status).toBe('skipped');
+      expect(rowsOf(w, tableId)).toHaveLength(0);
+      const tables = await asUser(AUTHOR, () => w.view.tables(run.id));
+      expect(tables.map((t) => t.id)).toEqual([newId]);
+      await expectHttp(asUser(AUTHOR, async () => w.view.table(run.id, tableId)), 404);
+      // It weighs once: the row cap counts the 3 rows that would load, the store budget the 4 staged.
+      expect(await w.repo.countRunRows(STORE_A, run.id)).toBe(3);
+      const other = seedRun(w, AUTHOR);
+      const live = await w.repo.liveStagingRuns(STORE_A, other.id);
+      expect(live.find((l) => l.public_id === run.public_id)?.rows).toBe(4);
+    });
+
+    it('una tabla sin clave de coincidencia cruza por número de fila', async () => {
+      const w = build();
+      // No SKU column: rows have no match_key.
+      const NAME_ONLY = [{ column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' }];
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], { column_map: NAME_ONLY });
+      expect(rowsOf(w, tableId)[0].match_key).toBeNull();
+      const r = fresh(w, run).revision;
+      await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, rowsOf(w, tableId)[1].row_ref, r, true));
+
+      const { record, newId } = await corrected(w, run, [productRow(1), productRow(2)]);
+      const kept = await asUser(AUTHOR, () => w.writer.reconcileCorrectedTable(record, tableId, newId));
+      expect(kept).toBe(1);
+      expect(rowsOf(w, newId).map((x) => x.excluded)).toEqual([false, true]);
+    });
+  });
+
+  it('el recuento de row_limit no cuenta filas excluidas ni de tablas ignoradas', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2), productRow(3)]);
+    await asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, rowsOf(w, tableId)[0].row_ref, fresh(w, run).revision, true));
+    expect(await w.repo.countRunRows(STORE_A, run.id)).toBe(2);
+    w.db.rows('import_tables', { id: tableId })[0].status = 'skipped';
+    expect(await w.repo.countRunRows(STORE_A, run.id)).toBe(0);
+  });
+
+  it('si Redis falla al encolar «Analizar», el run vuelve a «Listo» con su archivo pendiente (nunca failed)', async () => {
+    const w = build();
+    const { run, source } = await analyzed(w, AUTHOR, [productRow(1)]);
+    (w.ingest.storeSmallSource as jest.Mock).mockResolvedValue({ s3_key: 'k/c.csv', s3_version_id: null, sha256: 'b'.repeat(64), size_bytes: 10 });
+    const added = await asUser(AUTHOR, () =>
+      w.lifecycle.uploadSmall(run.public_id, { buffer: Buffer.from('x'), mimetype: 'text/csv', originalname: 'c.csv' }, { replaces_source_id: source.id }),
+    );
+    const r = fresh(w, run).revision;
+    w.queue.add.mockRejectedValueOnce(new Error('redis down'));
+    await expectHttp(asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: r })), 503, 'IMPORT_RUN_ENQUEUE_FAILED');
+    expect(fresh(w, run).status).toBe('ready');
+    expect(fresh(w, run).revision).toBe(r + 2);
+    expect(fresh(w, run).context.pending_analysis_sources).toEqual([added.source_id]);
+    // Retried: the job knows which file to read.
+    await asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: r + 2 }));
+    expect(fresh(w, run).status).toBe('analyzing');
+    expect(fresh(w, run).context.analysis_sources).toEqual([added.source_id]);
+    expect(fresh(w, run).context.pending_analysis_sources).toEqual([]);
+  });
+
+  it('responder «none» a una tarjeta relation quita la relación de la columna (igual que PATCH …/relation)', async () => {
+    const w = build();
+    const map = [...PRODUCT_MAP, { column_index: 5, header: 'Proveedor', field: 'supplier', decided_by: 'rule', relation: { to_target: 'suppliers', to_field: 'name' } }];
+    const { run, tableId } = await analyzed(w, AUTHOR, [[...productRow(1), 'Proveedor A']], { column_map: map });
+    const card = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'relation',
+        table_id: tableId,
+        impact: 'low',
+        column: '5',
+        options: [
+          { value: 'link', label: 'Relacionar' },
+          { value: 'none', label: 'Sin relación' },
+        ],
+      }),
+    );
+    await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'none' }));
+    const entry = w.db.rows('import_tables', { id: tableId })[0].column_map.find((c: any) => c.column_index === 5);
+    expect(entry.relation).toBeUndefined();
+    expect(entry.field).toBe('supplier');
+  });
+
+  it('editar una celda con un valor que no es texto → 422 sin mover la revisión', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const row = rowsOf(w, tableId)[0];
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.editRow(run.public_id, tableId, row.row_ref, { revision: run.revision, cells: { '1': { x: 1 } as any } })),
+      422,
+      'IMPORT_ROW_INVALID',
+    );
+    expect(fresh(w, run).revision).toBe(run.revision);
+  });
+
+  it('«Incluir» una fila que quitó un ajuste de la tabla responde 409 sin mover la revisión', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [['P-1;Arroz'], ['P-2;Frijol']], {
+      layout: 'raw',
+      column_map: [],
+      source: { format_class: 'text' },
+    });
+    const dropped = rowsOf(w, tableId)[1];
+    await asUser(AUTHOR, () =>
+      w.staging.setLayout(run.public_id, tableId, { revision: run.revision, ops: [{ op: 'drop_rows', row_refs: [dropped.row_ref] }] }),
+    );
+    expect(rowsOf(w, tableId)[1]).toMatchObject({ excluded: true, status: 'excluded' });
+    const revision = fresh(w, run).revision;
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, dropped.row_ref, revision, false)),
+      409,
+      'IMPORT_RUN_STATE_CONFLICT',
+    );
+    expect(fresh(w, run).revision).toBe(revision);
+    expect(rowsOf(w, tableId)[1].excluded).toBe(true);
+  });
+
+  it('la tarjeta de columna valida el campo del módulo y desmapea la otra columna que lo tenía', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const card = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'column',
+        table_id: tableId,
+        impact: 'low',
+        column: '2',
+        options: [
+          { value: 'name', label: 'Nombre' },
+          { value: 'code', label: 'Código' },
+        ],
+      }),
+    );
+    const revision = fresh(w, run).revision;
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision, value: 'code' })),
+      422,
+      'IMPORT_ROW_INVALID',
+    );
+    expect(fresh(w, run).revision).toBe(revision);
+    await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision, value: 'name' }));
+    const map = w.db.rows('import_tables', { id: tableId })[0].column_map as { column_index: number; field: string | null }[];
+    expect(map.find((c) => c.column_index === 2)?.field).toBe('name');
+    expect(map.find((c) => c.column_index === 1)?.field ?? null).toBeNull();
+  });
+
+  it('excluir en bloque sube row_version de las filas excluidas', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1, { category: '' }), productRow(2)]);
+    await asUser(AUTHOR, () => w.staging.excludeByError(run.public_id, tableId, { revision: run.revision, error_code: 'category_empty' }));
+    const rows = rowsOf(w, tableId);
+    expect(rows[0]).toMatchObject({ excluded: true, row_version: 1 });
+    expect(rows[1]).toMatchObject({ excluded: false, row_version: 0 });
+  });
+
+  it('crear una tabla manual sin módulo responde 422', async () => {
+    const w = build({ tokensCap: 0 });
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    await expectHttp(
+      asUser(AUTHOR, () => w.staging.createManualTable(run.public_id, { revision: run.revision })),
+      422,
+      'IMPORT_ROW_INVALID',
+    );
+  });
+  // ─── Review 2 (u2-04) ───────────────────────────────────────────────────
+
+  it('clave compuesta (Clientes: tipo + número): match_key sin U+0000 y los duplicados se detectan', async () => {
+    const w = build();
+    const { tableId } = await analyzed(
+      w,
+      AUTHOR,
+      [
+        ['CC', '123', 'Ana', 'Antioquia'],
+        ['CC', '123', 'Ana B', 'Antioquia'],
+        ['NIT', '123', 'Ana SAS', 'Antioquia'],
+      ],
+      { target_key: 'customers', movement: 'upsert', column_map: CUSTOMER_MAP },
+    );
+    const rows = rowsOf(w, tableId);
+    expect(rows[0].match_key).toBe('cc\u001f123');
+    for (const r of rows) {
+      expect(r.match_key).not.toContain('\u0000');
+      // What travels to Postgres in `jsonb_to_recordset(${payload}::jsonb)`.
+      expect(JSON.stringify({ k: r.match_key })).not.toContain('\\u0000');
+    }
+    expect(rows.map((r) => r.action)).toEqual(['skip', 'create', 'create']);
+  });
+
+  it('las tarjetas que se cierran con su acción (row_limit, staging_capacity, fiscal_not_ready) no se resuelven con PATCH decisions → 409', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    for (const [kind, value] of [['row_limit', 'split'], ['staging_capacity', 'retry'], ['fiscal_not_ready', 'ok']] as const) {
+      const card = await asUser(AUTHOR, async () => {
+        const c = await w.decisions.ensure(await w.access.reload(run), {
+          kind,
+          table_id: null,
+          impact: 'high',
+          options: [{ value, label: value }],
+        });
+        await w.decisions.settle(await w.access.reload(run));
+        return c;
+      });
+      expect(fresh(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      const revision = fresh(w, run).revision;
+      await expectHttp(
+        asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision, value })),
+        409,
+        'IMPORT_RUN_STATE_CONFLICT',
+      );
+      expect(fresh(w, run).revision).toBe(revision);
+      expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('open');
+      w.db.rows('import_decisions', { id: card.id })[0].status = 'obsolete';
+      await asUser(AUTHOR, async () => w.decisions.settle(await w.access.reload(run)));
+    }
+  });
+
+  it('can_confirm vuelve a contar filas: por encima de IMPORT_MAX_ROWS es false aunque no queden tarjetas (D6)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const record = await asUser(AUTHOR, () => w.access.reload(run));
+    const tables = await w.view.tables(run.id);
+    const sources = await w.view.sources(run.id);
+    const counts = (n: number, excluded = 0) =>
+      new Map([[tableId.toString(), { total: n, create: n - excluded, update: 0, skip: 0, error: 0, warning: 0, excluded }]]);
+    expect(w.view.canConfirm(record, tables, sources, [], counts(50_000))).toBe(true);
+    expect(w.view.canConfirm(record, tables, sources, [], counts(52_000))).toBe(false);
+    // Excluding rows to get under the cap is a way out.
+    expect(w.view.canConfirm(record, tables, sources, [], counts(52_000, 2_000))).toBe(true);
+  });
+
+  it('GET …/decisions y la vista sirven las tarjetas con id y opciones; relations[] lleva decision_id', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [[...productRow(1), 'Proveedor A']], {
+      column_map: [...PRODUCT_MAP, { column_index: 5, header: 'Proveedor', field: 'supplier', decided_by: 'rule' }],
+    });
+    const card = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'column_movement',
+        table_id: tableId,
+        impact: 'high',
+        column: '4',
+        options: [
+          { value: 'initial_stock', label: 'Stock inicial' },
+          { value: 'not_stock', label: 'No es stock' },
+        ],
+      }),
+    );
+    const relation = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'relation',
+        table_id: tableId,
+        impact: 'low',
+        options: [{ value: 'create', label: 'Crear las nuevas' }],
+      }),
+    );
+    const list = await asUser(AUTHOR, async () => w.view.decisionsOf(await w.access.reload(run)));
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    for (const decisions of [list.decisions, view.decisions]) {
+      expect(decisions.find((d) => d.id === card.id.toString())).toMatchObject({
+        kind: 'column_movement',
+        table_id: tableId.toString(),
+        column: '4',
+        impact: 'high',
+        status: 'open',
+        options: [
+          { value: 'initial_stock', label: 'Stock inicial' },
+          { value: 'not_stock', label: 'No es stock' },
+        ],
+        requires_typed_confirmation: false,
+      });
+    }
+    expect(list.revision).toBe(fresh(w, run).revision);
+    const supplierRelation = view.relations.find((r) => r.to_target === 'suppliers');
+    expect(supplierRelation).toMatchObject({ from_table_id: tableId.toString(), decision_id: relation.id.toString(), new_count: 1 });
+  });
+
+  it('cuentas: un código de la entidad contable de la tienda B (misma organización) no resuelve existing_id para la tienda A', async () => {
+    const w = build();
+    w.db.accountingEntities.set(STORE_A.store_id, 501);
+    w.db.accountingEntities.set(STORE_B.store_id, 502);
+    w.db.lookups.push({
+      entity: 'chart_of_accounts',
+      store_id: null,
+      organization_id: ORG,
+      accounting_entity_id: 502,
+      key: '110505',
+      hit: { id: 88, label: 'Caja de B', inactive: false, before: { is_active: true } },
+    });
+    const accountTable = {
+      target_key: 'chart_of_accounts',
+      movement: 'chart_upsert',
+      column_map: [
+        { column_index: 0, header: 'Código', field: 'code', decided_by: 'rule' },
+        { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
+      ],
+    };
+    const a = await analyzed(w, AUTHOR, [['110505', 'Caja']], accountTable);
+    expect(rowsOf(w, a.tableId)[0]).toMatchObject({ existing_id: null, action: 'create' });
+    const b = await analyzed(w, AUTHOR_B, [['110505', 'Caja']], accountTable);
+    expect(rowsOf(w, b.tableId)[0]).toMatchObject({ existing_id: 88, action: 'update' });
+  });
+
+  it('reactivación de clientes: no pisa «Departamento»; deshacer del importador → update con __reactivate', async () => {
+    const w = build();
+    w.db.lookups.push({
+      entity: 'customers',
+      store_id: null,
+      organization_id: ORG,
+      key: '123',
+      hit: { id: 41, label: 'Ana', inactive: true, before: { state: 'inactive' } },
+    });
+    w.db.insert('import_run_items', { store_id: STORE_A.store_id, organization_id: ORG, entity: 'customers', entity_id: 41, action: 'created', revert_status: 'reverted' });
+    const { tableId } = await analyzed(w, AUTHOR, [['CC', '123', 'Ana', 'Antioquia']], {
+      target_key: 'customers',
+      movement: 'upsert',
+      column_map: CUSTOMER_MAP,
+    });
+    const row = rowsOf(w, tableId)[0];
+    expect(row).toMatchObject({ action: 'update', existing_id: 41 });
+    expect(row.data.state).toBe('Antioquia');
+    expect(row.data.__reactivate).toEqual({ state: 'active' });
+    expect(row.raw.before).toEqual({ state: 'inactive' });
+    expect(row.errors.map((e: any) => e.message)).toContain('Se reactivará');
+  });
+
+  it('reactivación de proveedores: desactivado por una persona → tarjeta; «Reactivar» → update con __reactivate sin pisar «Estado»', async () => {
+    const w = build();
+    w.db.lookups.push({
+      entity: 'suppliers',
+      store_id: null,
+      organization_id: ORG,
+      key: 'p-1',
+      hit: { id: 61, label: 'Proveedor 1', inactive: true, before: { state: 'inactive' } },
+    });
+    const { run, tableId } = await analyzed(w, AUTHOR, [['P-1', 'Proveedor 1', 'activo']], {
+      target_key: 'suppliers',
+      movement: 'upsert',
+      column_map: SUPPLIER_MAP,
+    });
+    const card = w.db.rows('import_decisions', { run_id: run.id, kind: 'reactivate_inactive' })[0];
+    expect(card).toMatchObject({ status: 'open', impact: 'low' });
+    expect(rowsOf(w, tableId)[0].errors.map((e: any) => e.code)).toContain('inactive_record');
+    await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'reactivate' }));
+    const row = rowsOf(w, tableId)[0];
+    expect(row).toMatchObject({ action: 'update', existing_id: 61 });
+    expect(row.data.state).toBe('activo');
+    expect(row.data.__reactivate).toEqual({ state: 'active' });
+  });
+
+  it('salir de needs_input(ai_quota) sin tarjetas llega a «Listo» (paso legal por decisions)', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    w.db.rows('import_runs', { id: run.id })[0].status = 'needs_input';
+    w.db.rows('import_runs', { id: run.id })[0].needs_input_reason = 'ai_quota';
+    const settled = await asUser(AUTHOR, async () => w.decisions.settle(await w.access.reload(run), { leaveAiWait: true }));
+    expect(settled.status).toBe('ready');
+    expect(fresh(w, run)).toMatchObject({ status: 'ready', needs_input_reason: null });
+  });
+  it('D20 · ningún servicio del staging ni el controlador dependen del motor de IA', () => {
+    const files = [
+      ...readdirSync(__dirname)
+        .filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts'))
+        .map((f) => join(__dirname, f)),
+      join(__dirname, '..', 'imports.controller.ts'),
+    ];
+    expect(files.length).toBeGreaterThan(5);
+    for (const file of files) {
+      const source = readFileSync(file, 'utf8');
+      expect({ file, ai: /AIEngineService|ai-engine|AiQuotaService|runStream\(/.test(source) }).toEqual({ file, ai: false });
+    }
+  });
+
+  // ─── Lista cerrada · revisión 4 (4a / 4b) ───────────────────────────────
+
+  describe('revisión 4 · lista cerrada', () => {
+    it('M1 · las format_ops de u2-02 guardadas en layout_ops (split y parse con suggested_by) se aplican en data', async () => {
+      const w = build();
+      const { tableId } = await analyzed(w, AUTHOR, [['P-1', 'Arroz; Diana', '3.500,50', 'Granos', '2']], {
+        // Exactly what CascadePersistenceService writes for `format_ops` (u2-02): by column index, never by header.
+        layout_ops: [
+          { op: 'split', col: 1, separator: ';', suggested_by: 'rule' },
+          { op: 'parse', col: 2, decimal: ',', suggested_by: 'classifier' },
+        ],
+      });
+      const [row] = rowsOf(w, tableId);
+      expect(row.data).toMatchObject({ sku: 'P-1', name: 'Arroz', price: '3500.50', category: 'Granos' });
+    });
+
+    it('MINOR-1 · con una edición en curso no se confirma, no se analiza y no entra otra edición; al liberar, sí', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+      // The edit took the revision and is still writing its staging.
+      const bumped = await asUser(AUTHOR, async () => w.access.bump(await w.access.reload(run), run.revision));
+      expect(stagingEditLease(fresh(w, run))).not.toBeNull();
+      let view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(view.revision).toBe(run.revision + 1);
+      expect(view.can_confirm).toBe(false);
+      await expectHttp(asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision + 1 })), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      await expectHttp(asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: run.revision + 1 })), 409, 'IMPORT_RUN_STATE_CONFLICT');
+      const row = rowsOf(w, tableId)[0];
+      await expectHttp(
+        asUser(AUTHOR, () => w.staging.setRowExcluded(run.public_id, tableId, row.row_ref, run.revision + 1, true)),
+        409,
+        'IMPORT_RUN_STATE_CONFLICT',
+      );
+      expect(fresh(w, run).revision).toBe(run.revision + 1);
+      expect(w.launcher.launch).not.toHaveBeenCalled();
+
+      await asUser(AUTHOR, () => w.access.release(bumped));
+      expect(fresh(w, run).context?.[STAGING_EDIT_LEASE_KEY]).toBeUndefined();
+      view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(view.can_confirm).toBe(true);
+      const confirmed = await asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision + 1 }));
+      expect(confirmed).toMatchObject({ status: 'queued', confirmed_revision: run.revision + 1 });
+    });
+
+    it('MINOR-1 / m3 · una edición que falla libera el candado; uno vencido (proceso caído) no bloquea', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+      const spy = jest.spyOn(w.validation, 'revalidateTable').mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '2', { revision: run.revision, field: null })),
+      ).rejects.toThrow('db down');
+      spy.mockRestore();
+      expect(stagingEditLease(fresh(w, run))).toBeNull();
+      // The next edit goes through (the revision already moved: the client reloads it).
+      await asUser(AUTHOR, () => w.staging.setColumn(run.public_id, tableId, '2', { revision: run.revision + 1, field: 'price' }));
+      expect(fresh(w, run).revision).toBe(run.revision + 2);
+
+      // A request that died with the lease taken: after STAGING_EDIT_LEASE_MS it no longer blocks.
+      fresh(w, run).context = {
+        ...fresh(w, run).context,
+        [STAGING_EDIT_LEASE_KEY]: { token: 't', revision: run.revision + 2, until: new Date(Date.now() - 1).toISOString() },
+      };
+      const confirmed = await asUser(AUTHOR, () => w.lifecycle.confirm(run.public_id, { revision: run.revision + 2 }));
+      expect(confirmed.status).toBe('queued');
+    });
+
+    it('MINOR-2 · una relación manual por nombre (Proveedor → suppliers.name) cuenta el proveedor que ya existe', async () => {
+      const w = build();
+      w.db.lookups.push({
+        entity: 'suppliers',
+        store_id: null,
+        organization_id: ORG,
+        key: 'andina',
+        column: 'name',
+        hit: { id: 7, label: 'Andina', inactive: false, before: { state: 'active' } },
+      });
+      // Same name in another organization: never counted.
+      w.db.lookups.push({
+        entity: 'suppliers',
+        store_id: null,
+        organization_id: ORG + 1,
+        key: 'nativa',
+        column: 'name',
+        hit: { id: 8, label: 'Nativa', inactive: false, before: { state: 'active' } },
+      });
+      const { run, tableId } = await analyzed(
+        w,
+        AUTHOR,
+        [
+          ['A-1', 'Café', 'Andina'],
+          ['A-2', 'Té', 'Nativa'],
+        ],
+        {
+          column_map: [
+            { column_index: 0, header: 'SKU', field: 'sku', decided_by: 'rule' },
+            { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
+            { column_index: 2, header: 'Proveedor', field: 'supplier', decided_by: 'rule' },
+          ],
+        },
+      );
+      await asUser(AUTHOR, () =>
+        w.staging.setRelation(run.public_id, tableId, { revision: run.revision, column: '2', to_target: 'suppliers', to_field: 'name' }),
+      );
+      const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      const relation = view.relations.find((rel) => rel.to_target === 'suppliers');
+      expect(relation).toMatchObject({ to_field: 'name', matched_count: 1, new_count: 1 });
+    });
+
+    it('MINOR-4 · un ajuste de estructura reabre la tarjeta de stock en la columna nueva y la relación sigue a su campo', async () => {
+      const w = build();
+      const { run, tableId } = await analyzed(
+        w,
+        AUTHOR,
+        [
+          ['Código', 'Nombre', 'del producto', 'Categoría', 'Cantidad', 'Proveedor'],
+          ['P-1', 'Arroz', 'Diana', 'Granos', '2', 'Andina'],
+        ],
+        { layout: 'raw', table_key: 'p1', column_map: [], source: { format_class: 'pdf_text', file_name: 'inventario.pdf' } },
+      );
+      const header = rowsOf(w, tableId)[0];
+      let r = fresh(w, run).revision;
+      await asUser(AUTHOR, () => w.staging.setLayout(run.public_id, tableId, { revision: r, ops: [{ op: 'header_row', row_ref: header.row_ref }] }));
+      r = fresh(w, run).revision;
+      // Cantidad (ref 4) = «Stock inicial»; Proveedor (ref 5) → suppliers.name.
+      const card = await asUser(AUTHOR, async () =>
+        w.decisions.ensure(await w.access.reload(run), {
+          kind: 'column_movement',
+          table_id: tableId,
+          impact: 'high',
+          column: '4',
+          options: [
+            { value: 'initial_stock', label: 'Stock inicial' },
+            { value: 'ignore', label: 'No importar esta columna' },
+          ],
+        }),
+      );
+      await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: r, value: 'initial_stock' }));
+      r = fresh(w, run).revision;
+      await asUser(AUTHOR, () =>
+        w.staging.setRelation(run.public_id, tableId, { revision: r, column: '5', to_target: 'suppliers', to_field: 'name' }),
+      );
+      r = fresh(w, run).revision;
+      let view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(view.tables[0].columns.find((c) => c.column === '4')).toMatchObject({ field: 'quantity', movement: 'initial_stock' });
+      expect(view.status).toBe('ready');
+
+      // «Unir» Nombre + «del producto»: every column from 2 on shifts one to the left.
+      await asUser(AUTHOR, () =>
+        w.staging.setLayout(run.public_id, tableId, {
+          revision: r,
+          ops: [
+            { op: 'header_row', row_ref: header.row_ref },
+            { op: 'merge', cols: [1, 2] },
+          ],
+        }),
+      );
+      view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      const columns = view.tables[0].columns;
+      expect(columns.find((c) => c.column === '3')).toMatchObject({ field: 'quantity' });
+      expect(columns.find((c) => c.column === '3')?.movement).toBeUndefined();
+      expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('obsolete');
+      const reopened = w.db.rows('import_decisions', { table_id: tableId, kind: 'column_movement', status: 'open' });
+      expect(reopened).toHaveLength(1);
+      expect(reopened[0].suggested.column).toBe('3');
+      expect(view.status).toBe('needs_input');
+      expect(view.needs_input_reason).toBe('decisions');
+      const map = w.db.rows('import_tables', { id: tableId })[0].column_map as any[];
+      expect(map.find((c) => c.field === 'supplier')?.relation).toEqual({ to_target: 'suppliers', to_field: 'name' });
+    });
+
+    it('m2 · «Importar esta hoja» sobre una hoja sin filas leídas deja su archivo pendiente de «Analizar» y can_confirm=false', async () => {
+      const w = build();
+      const { run, source, tableId } = await analyzed(w, AUTHOR, [], { target_key: null, movement: null, status: 'skipped' });
+      await asUser(AUTHOR, () => w.staging.moveTable(run.public_id, tableId, { revision: run.revision, target_key: 'products' }));
+      expect(fresh(w, run).context.pending_analysis_sources).toEqual([source.id]);
+      expect(stagingEditLease(fresh(w, run))).toBeNull();
+      const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+      expect(view.can_confirm).toBe(false);
+    });
+
+    it('m5 · «Analizar» deja obsoletas staging_capacity y row_limit antes de encolar; si encolar falla, vuelven', async () => {
+      const w = build();
+      const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+      const card = await asUser(AUTHOR, async () => {
+        const c = await w.decisions.ensure(await w.access.reload(run), {
+          kind: 'staging_capacity',
+          table_id: null,
+          impact: 'high',
+          options: [{ value: 'retry', label: 'Reintentar análisis' }],
+        });
+        await w.decisions.settle(await w.access.reload(run));
+        return c;
+      });
+      expect(fresh(w, run).needs_input_reason).toBe('decisions');
+      const statusAtEnqueue: string[] = [];
+      w.queue.add.mockImplementationOnce(async () => {
+        statusAtEnqueue.push(w.db.rows('import_decisions', { id: card.id })[0].status);
+        throw new Error('redis down');
+      });
+      await expectHttp(asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: fresh(w, run).revision })), 503);
+      expect(statusAtEnqueue).toEqual(['obsolete']);
+      expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('open');
+
+      await asUser(AUTHOR, () => w.lifecycle.analyze(run.public_id, { revision: fresh(w, run).revision }));
+      expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('obsolete');
+      expect(fresh(w, run).status).toBe('analyzing');
+    });
+
+    it('m6 · excluir páginas: si un borrado falla a mitad, row_count sigue a las filas y el candado se libera', async () => {
+      const w = build();
+      const { run, source, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)], {
+        source: { format_class: 'pdf_scan', pages_total: 4 },
+      });
+      await asUser(AUTHOR, async () => {
+        const t = w.db.rows('import_tables', { id: tableId })[0];
+        const status = fresh(w, run).status;
+        fresh(w, run).status = 'analyzing';
+        await w.writer.writeRows(
+          await w.access.reload(run),
+          t as any,
+          Array.from({ length: 600 }, (_, i) => ({ row_number: i + 3, cells: productRow(i + 3), page: 3, row_in_page: i + 1 })),
+        );
+        fresh(w, run).status = status;
+      });
+      const original = w.prisma.import_staging_rows.deleteMany;
+      let calls = 0;
+      w.prisma.import_staging_rows.deleteMany = async (args: any) => {
+        calls++;
+        if (calls === 2) throw new Error('db down');
+        return original(args);
+      };
+      await expect(
+        asUser(AUTHOR, () => w.staging.excludePages(run.public_id, source.id, { revision: fresh(w, run).revision, pages: [3] })),
+      ).rejects.toThrow('db down');
+      w.prisma.import_staging_rows.deleteMany = original;
+      const left = rowsOf(w, tableId).length;
+      expect(left).toBe(602 - 500);
+      expect(w.db.rows('import_tables', { id: tableId })[0].row_count).toBe(left);
+      expect(stagingEditLease(fresh(w, run))).toBeNull();
+    });
+  });
+});

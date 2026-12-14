@@ -25,6 +25,8 @@ import { ImportAiLaneDispatcher } from './analysis/import-ai-lane.dispatcher';
 import { ImportAiLaneSlotsService } from './analysis/import-ai-lane-slots.service';
 import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
+import { ImportIngestModule } from './ingest/import-ingest.module';
+import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -37,6 +39,9 @@ import { ImportTargetRegistry } from './registry/import-target-registry';
  *   `ImportAiLaneDispatcher` once `ai_consent` exists). `AiEstimatePort`
  *   and `ImportAiLaneReader` are placeholders until u4-04 / u4-02 bind
  *   theirs.
+ * - u2-04: staging, decisions and the editable preview API
+ *   (`staging/`, `IMPORT_STAGING_PROVIDERS`); sources come through
+ *   `ImportIngestModule` (u1-03) and `ai_plan_enabled` from `ImportAiModule`.
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -49,6 +54,7 @@ import { ImportTargetRegistry } from './registry/import-target-registry';
     ResponseModule,
     NotificationsModule,
     AiIngestModule,
+    ImportIngestModule,
     ImportAiModule,
     BullModule.registerQueue(
       { name: IMPORT_ANALYZE_QUEUE },
@@ -69,12 +75,14 @@ import { ImportTargetRegistry } from './registry/import-target-registry';
     { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
     { provide: AiEstimatePort, useClass: NoImportAiEstimate },
     { provide: ImportAiLaneReader, useClass: PendingImportAiLaneReader },
+    ...IMPORT_STAGING_PROVIDERS,
   ],
   exports: [
     ImportTargetRegistry,
     ImportRunsService,
     ImportProgressPublisher,
     ImportAiLaneDispatcher,
+    ...IMPORT_STAGING_EXPORTS,
   ],
 })
 export class ImportsModule {}

@@ -1,0 +1,942 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
+import { maskClassifierCell } from '../classify/masker';
+import {
+  IMPORT_LIMITS,
+  IMPORT_MAX_ROWS,
+  IMPORT_SPLIT_MAX_ROWS,
+  importCanContinueUntil,
+  importRunCanExtend,
+} from '../contracts/import-decisions';
+import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
+import {
+  IMPORT_FORMAT_CLASSES,
+  IMPORT_TARGET_MOVEMENTS,
+  importCanLoad,
+  importRunRequestId,
+  isImportMovementKind,
+  isImportTargetKey,
+  isImportDeferredKind,
+  isImportUnsupportedKind,
+  isNeedsInputReason,
+  type FieldSpec,
+  type ImportAiBatchReason,
+  type ImportDecisionView,
+  type ImportDocumentHeaderField,
+  type ImportExtractedBy,
+  type ImportFormatClass,
+  type ImportRelationView,
+  type ImportRowAction,
+  type ImportRowIssue,
+  type ImportRowStatus,
+  type ImportRunActionId,
+  type ImportRunCounters,
+  type ImportRunFailureCode,
+  type ImportRunView,
+  type ImportSourceView,
+  type ImportTableCounts,
+  type ImportTableView,
+  type ImportTargetKey,
+  type MovementKind,
+  type RelationSpec,
+} from '../contracts/imports-contract';
+import type { ApplyCtx } from '../contracts/import-target-handler.types';
+import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
+import { ImportTargetRegistry } from '../registry/import-target-registry';
+import { toImportRunStatus } from '../runs/import-run.view';
+import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
+import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
+import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingTenant } from './import-staging.repository';
+import {
+  applyStructural,
+  compileLayout,
+  entryRef,
+  layoutRow,
+  readColumnMap,
+  readLayoutOps,
+  readRaw,
+  tableColumns,
+  type StagingColumn,
+} from './staging-layout';
+import {
+  STAGING_IGNORED_TABLE_STATUSES,
+  STAGING_UNCONFIRMABLE_TABLE_STATUSES,
+  importPendingAnalysis,
+  isStagingTableReplaced,
+  type StagingRowRecord,
+  type StagingRunRecord,
+  type StagingTableRecord,
+} from './staging.types';
+
+/** Column of a table in the run view: its field and its own movement (`column_movement`). */
+export interface StagingTableColumnSummary {
+  column: string;
+  field: string | null;
+  movement?: MovementKind;
+}
+
+/** `ImportTableView` plus the mapped columns (`columns[].movement`, §7.6). */
+export type StagingTableView = ImportTableView & { columns: StagingTableColumnSummary[] };
+
+/**
+ * A movement of an included table the person cannot load (§5.5 «Cargar»,
+ * re-checked in the preview and at confirm, §3.1 etapa 8). A
+ * `column_movement` is an inventory adjustment of the same group, so it is
+ * checked as `inventory_adjustments`.
+ */
+export interface StagingMissingPermission {
+  table_id: string;
+  target: ImportTargetKey;
+  movement: MovementKind;
+  column?: string;
+  message: string;
+}
+
+/** Row of `import_sources` as the view reads it. */
+export interface StagingSourceRecord {
+  id: number;
+  file_name: string;
+  size_bytes: bigint | number;
+  format_class: string | null;
+  storage_status: string;
+  pages_total: number | null;
+  pages_done: number | null;
+  pages_pending: number[];
+  pages_failed_ai: unknown;
+  ai_batches: unknown;
+  row_count_estimate: number | null;
+  origin_ref: string | null;
+}
+
+export interface StagingRowsQuery {
+  page?: number;
+  page_size?: number;
+  status?: ImportRowStatus;
+  action?: ImportRowAction;
+  error_code?: string;
+}
+
+export interface StagingRowCell {
+  column: string;
+  value: string;
+  /** Value of the matched record, when the update changes it. */
+  before?: string;
+  error?: { code: string; message: string };
+}
+
+export interface StagingRowView {
+  row_ref: string;
+  row_number: number;
+  row_version: number;
+  action: ImportRowAction;
+  status: ImportRowStatus;
+  excluded: boolean;
+  edited: boolean;
+  cells: StagingRowCell[];
+  issues: ImportRowIssue[];
+  /** Values a reactivation replaces (`{ is_active: false }`, §9.4). */
+  before?: Record<string, unknown>;
+  match?: { id: number; label?: string; code?: string };
+}
+
+export interface StagingRowsPageView {
+  table_id: string;
+  revision: number;
+  page: number;
+  page_size: number;
+  total: number;
+  rows: StagingRowView[];
+}
+
+export interface StagingColumnView {
+  column: string;
+  header: string;
+  samples: string[];
+  field: string | null;
+  decided_by: string;
+  required_missing: boolean;
+  movement?: string;
+  relation?: { to_target: string; to_field: string };
+}
+
+export interface StagingColumnsView {
+  table_id: string;
+  revision: number;
+  layout: 'grid' | 'raw' | null;
+  columns: StagingColumnView[];
+  /** Required fields of the target without a column (§14.5 `column`). */
+  required_missing: string[];
+}
+
+const RELATION_SAMPLE_LIMIT = 2_000;
+
+const toIso = (d: Date | null | undefined): string | null => (d ? d.toISOString() : null);
+
+const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+
+const num = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+
+/** `pages_failed_ai` as `[{ page, code }]` (tolerant of empty columns). */
+export function failedPagesOf(value: unknown): { page: number; code: ImportAiBatchReason }[] {
+  if (!Array.isArray(value)) return [];
+  return value
+    .filter((p) => p && typeof p === 'object' && Number.isInteger((p as { page?: unknown }).page))
+    .map((p) => ({ page: (p as { page: number }).page, code: (p as { code: ImportAiBatchReason }).code }));
+}
+
+/**
+ * The read side of the preview: `GET store/imports/:public_id`
+ * (`ImportRunView` v2, §3.5 / §14.12), the 200-row page of a table and its
+ * columns with 3 samples. Reads only; never calls AI.
+ */
+@Injectable()
+export class ImportRunViewService {
+  private readonly logger = new Logger(ImportRunViewService.name);
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly repo: ImportStagingRepository,
+    private readonly registry: ImportTargetRegistry,
+    private readonly decisions: ImportStagingDecisionsService,
+    private readonly access: ImportRunAccessService,
+    private readonly capabilities: ImportPlanCapabilitiesService,
+  ) {}
+
+  // ─── Run view ───────────────────────────────────────────────────────────
+
+  async view(
+    run: StagingRunRecord,
+  ): Promise<
+    ImportRunView & {
+      tables: StagingTableView[];
+      decisions: ImportDecisionView[];
+      missing_permissions: StagingMissingPermission[];
+    }
+  > {
+    const tenant = this.access.tenantOf(run);
+    const [sources, tables, decisions, counts, plan] = await Promise.all([
+      this.sources(run.id),
+      this.tables(run.id),
+      this.decisions.list(run.id),
+      this.repo.tableCounts(tenant, run.id),
+      this.capabilities.forStore(run.store_id),
+    ]);
+    const isAuthor = this.access.isAuthor(run);
+    const status = toImportRunStatus(run.status);
+    const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
+    const countsByTable = this.countsByTable(counts);
+    const sourceById = new Map(sources.map((s) => [s.id, s]));
+    const tableViews = tables.map((t) => this.tableView(t, sourceById.get(t.source_id), countsByTable));
+    const openDecisions = decisions.filter((d) => d.status === 'open');
+    const canConfirm = this.canConfirm(run, tables, sources, openDecisions, countsByTable);
+    // §5.5: what the person asking cannot load blocks their «Importar».
+    const missingPermissions = isAuthor
+      ? this.missingLoadPermissions(tables, countsByTable, this.access.context().permissions ?? [])
+      : [];
+    const ctx = record(run.context);
+    const draft = record(ctx.draft);
+    const expiresAt = run.expires_at ?? new Date(run.created_at.getTime() + IMPORT_LIMITS.unconfirmedStagingTtlHours * 3_600_000);
+    const editable = this.access.isEditable(run);
+    const now = Date.now();
+    const canContinueUntil = status === 'partial' ? importCanContinueUntil(run.undo_until) : null;
+
+    return {
+      public_id: run.public_id,
+      number: run.number,
+      origin: run.origin === 'vex' ? 'vex' : 'importer',
+      status,
+      needs_input_reason: status === 'needs_input' ? reason : null,
+      failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
+      available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil) : [],
+      revision: run.revision,
+      // While an edit is still writing its staging the preview is not whole (§7.6).
+      can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
+      missing_permissions: missingPermissions,
+      close_reason: (run.close_reason as ImportRunView['close_reason']) ?? null,
+      expires_at: expiresAt.toISOString(),
+      can_extend:
+        isAuthor &&
+        editable &&
+        importRunCanExtend({
+          created_at: run.created_at,
+          expires_at: expiresAt,
+          manual_extension_used: draft.manual_extension_used === true,
+        }),
+      completed_at: toIso(run.completed_at),
+      undo_until: toIso(run.undo_until),
+      can_continue_until: toIso(canContinueUntil),
+      detail_level: run.undo_until && run.undo_until.getTime() < now ? 'summary' : 'full',
+      context_hint: isImportTargetKey(ctx.module) ? ctx.module : null,
+      ...(run.split_group_id ? { split: await this.splitOf(run) } : {}),
+      ai_plan_enabled: plan.ai_plan_enabled,
+      ai_consent: run.ai_consent
+        ? {
+            ...(run.ai_consent as ImportRunView['ai_consent'] & object),
+            available_state: 'unknown',
+            percent_of_available: null,
+          }
+        : null,
+      classifier_estimate: this.classifierEstimate(run.ai_estimate),
+      counters: this.counters(run.counters),
+      eta_range: null,
+      message_key: `imports.status.${status === 'needs_input' && reason ? `needs_input.${reason}` : status}`,
+      decisions_open: openDecisions.length,
+      // §14.12: the cards themselves (id, options…), so the UI can answer them
+      // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
+      decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
+      sources: sources.map((s) => this.sourceView(s)),
+      tables: tableViews,
+      relations: await this.relations(run, tenant, tables, decisions),
+    };
+  }
+
+  async decisionsOf(run: StagingRunRecord): Promise<{ revision: number; decisions: ImportDecisionView[] }> {
+    const rows = await this.decisions.list(run.id);
+    return { revision: run.revision, decisions: rows.map((d) => this.decisions.toView(d)) };
+  }
+
+  // ─── Rows of a table (200 per page) ────────────────────────────────────
+
+  async rowsPage(run: StagingRunRecord, tableId: bigint, query: StagingRowsQuery): Promise<StagingRowsPageView> {
+    const table = await this.table(run.id, tableId);
+    const pageSize = Math.min(
+      Math.max(1, Math.floor(query.page_size ?? IMPORT_LIMITS.stagingPageSize)),
+      IMPORT_LIMITS.stagingPageSize,
+    );
+    const page = Math.max(1, Math.floor(query.page ?? 1));
+    const where: Record<string, unknown> = { run_id: run.id, table_id: tableId };
+    if (query.status === 'excluded') where.excluded = true;
+    else if (query.status) Object.assign(where, { status: query.status, excluded: false });
+    if (query.action) Object.assign(where, { action: query.action, excluded: false });
+    if (query.error_code) {
+      where.errors = { array_contains: [{ code: query.error_code }] };
+      where.excluded = false;
+    }
+
+    const [total, rows] = await Promise.all([
+      this.prisma.import_staging_rows.count({ where }),
+      this.prisma.import_staging_rows.findMany({
+        where,
+        orderBy: { row_number: 'asc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize,
+      }) as Promise<StagingRowRecord[]>,
+    ]);
+    const columns = await this.columnsOf(run, table);
+    const matches = await this.matchesOf(run, table, rows, columns);
+    return {
+      table_id: tableId.toString(),
+      revision: run.revision,
+      page,
+      page_size: pageSize,
+      total,
+      rows: rows.map((row) => this.rowView(row, table, columns, matches)),
+    };
+  }
+
+  // ─── Columns with 3 samples ─────────────────────────────────────────────
+
+  async columns(run: StagingRunRecord, tableId: bigint): Promise<StagingColumnsView> {
+    const table = await this.table(run.id, tableId);
+    const columns = await this.columnsOf(run, table);
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const sampleRows = (await this.prisma.import_staging_rows.findMany({
+      where: { run_id: run.id, table_id: tableId, excluded: false },
+      orderBy: { row_number: 'asc' },
+      take: 50,
+    })) as StagingRowRecord[];
+    const samples = new Map<string, string[]>();
+    for (const row of sampleRows) {
+      const values = layoutRow(row.row_ref, readRaw(row.raw), layout);
+      if (!values) continue;
+      for (const column of columns) {
+        const list = samples.get(column.ref) ?? [];
+        const v = values[column.ref];
+        if (v && list.length < 3) list.push(v);
+        samples.set(column.ref, list);
+      }
+    }
+    const fields = this.fieldsOf(table);
+    const mapped = new Set(columns.map((c) => c.field).filter(Boolean));
+    const required_missing = fields.filter((f) => f.required && !mapped.has(f.key)).map((f) => f.key);
+    return {
+      table_id: tableId.toString(),
+      revision: run.revision,
+      layout: table.layout === 'raw' ? 'raw' : table.layout === 'grid' ? 'grid' : null,
+      columns: columns.map((c) => ({
+        column: c.ref,
+        header: c.header,
+        samples: samples.get(c.ref) ?? [],
+        field: c.field,
+        decided_by: c.decided_by,
+        required_missing: false,
+        ...(c.movement ? { movement: c.movement } : {}),
+        ...(c.relation ? { relation: c.relation } : {}),
+      })),
+      required_missing,
+    };
+  }
+
+  /** Every column of a table after its layout (shared with the edit service). */
+  async columnsOf(run: StagingRunRecord, table: StagingTableRecord): Promise<StagingColumn[]> {
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const map = readColumnMap(table.column_map);
+    const maxIndex = map.reduce((m, e) => (typeof e.column_index === 'number' ? Math.max(m, e.column_index + 1) : m), 0);
+    const width = Math.max(
+      await this.repo.maxWidth(this.access.tenantOf(run), run.id, table.id),
+      maxIndex + layout.merges.length,
+    );
+    let headerCells: string[] | null = null;
+    if (layout.headerRowRef) {
+      const header = (await this.prisma.import_staging_rows.findFirst({
+        where: { run_id: run.id, table_id: table.id, row_ref: layout.headerRowRef },
+      })) as StagingRowRecord | null;
+      if (header) headerCells = applyStructural(readRaw(header.raw).cells, layout);
+    }
+    return tableColumns(width, map, layout, headerCells);
+  }
+
+  fieldsOf(table: Pick<StagingTableRecord, 'target_key'>): readonly FieldSpec[] {
+    if (!table.target_key || !isImportTargetKey(table.target_key)) return [];
+    return (this.registry.get(table.target_key)?.fields ?? []) as readonly FieldSpec[];
+  }
+
+  async table(runId: number, tableId: bigint): Promise<StagingTableRecord> {
+    const table = (await this.prisma.import_tables.findFirst({
+      where: { id: tableId, run_id: runId },
+    })) as StagingTableRecord | null;
+    // A table replaced by a corrected file is gone from the preview.
+    if (!table || isStagingTableReplaced(table)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    return table;
+  }
+
+  // ─── can_confirm (§4.6, §7.6, §13.4) ────────────────────────────────────
+
+  canConfirm(
+    run: StagingRunRecord,
+    tables: StagingTableRecord[],
+    sources: StagingSourceRecord[],
+    open: { table_id: bigint | null }[],
+    counts: Map<string, ImportTableCounts>,
+  ): boolean {
+    if (run.status !== 'ready') return false;
+    // A file added or corrected after the analysis waits for «Analizar».
+    if (importPendingAnalysis(run).length > 0) return false;
+    if (open.some((d) => d.table_id === null)) return false;
+    const failedSources = new Set(sources.filter((s) => failedPagesOf(s.pages_failed_ai).length > 0).map((s) => s.id));
+    const included = tables.filter((t) => this.isIncluded(t));
+    if (included.length === 0) return false;
+    let loadable = 0;
+    let rows = 0;
+    for (const table of included) {
+      if (STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(table.status)) return false;
+      if (failedSources.has(table.source_id)) return false;
+      if (open.some((d) => d.table_id !== null && d.table_id.toString() === table.id.toString())) return false;
+      const handler = table.target_key && isImportTargetKey(table.target_key) ? this.registry.get(table.target_key) : null;
+      if (!handler) return false;
+      const mapped = new Set(readColumnMap(table.column_map).map((c) => c.field).filter(Boolean));
+      if ((handler.fields as readonly FieldSpec[]).some((f) => f.required && !mapped.has(f.key))) return false;
+      const c = counts.get(table.id.toString());
+      loadable += (c?.create ?? 0) + (c?.update ?? 0);
+      rows += (c?.total ?? 0) - (c?.excluded ?? 0);
+    }
+    // D6 again at confirm time: the cap holds whatever card was answered.
+    if (rows > IMPORT_MAX_ROWS) return false;
+    return loadable > 0;
+  }
+
+  /**
+   * §5.5 «Cargar» per movement (§3.1 etapa 8): every included table's
+   * movement — without one, the row actions it would apply — and every
+   * `column_movement` (an `inventory_adjustments` item of the same group)
+   * against the granted permissions. Empty = the person can load it all.
+   */
+  missingLoadPermissions(
+    tables: StagingTableRecord[],
+    counts: Map<string, ImportTableCounts>,
+    granted: readonly string[],
+  ): StagingMissingPermission[] {
+    const out: StagingMissingPermission[] = [];
+    const deny = (table: StagingTableRecord, target: ImportTargetKey, movement: MovementKind, column?: string) =>
+      out.push({
+        table_id: table.id.toString(),
+        target,
+        movement,
+        ...(column !== undefined ? { column } : {}),
+        message: `No tienes permiso para cargar ${IMPORT_TARGET_LABELS[target] ?? target}.`,
+      });
+    for (const table of tables) {
+      if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
+      const target = table.target_key;
+      for (const movement of this.tableMovements(table, target, counts.get(table.id.toString()))) {
+        if (!importCanLoad(target, movement, granted)) deny(table, target, movement);
+      }
+      for (const column of this.tableColumnsSummary(table)) {
+        if (column.movement && !importCanLoad('inventory_adjustments', column.movement, granted)) {
+          deny(table, 'inventory_adjustments', column.movement, column.column);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The movement of a table, or (none chosen) the ones its row actions imply. */
+  private tableMovements(
+    table: StagingTableRecord,
+    target: ImportTargetKey,
+    counts: ImportTableCounts | undefined,
+  ): MovementKind[] {
+    if (isImportMovementKind(table.movement)) return [table.movement];
+    const allowed = IMPORT_TARGET_MOVEMENTS[target] ?? [];
+    const implied: MovementKind[] = [];
+    if (allowed.includes('create') && (counts?.create ?? 0) > 0) implied.push('create');
+    if (allowed.includes('update') && (counts?.update ?? 0) > 0) implied.push('update');
+    if (implied.length > 0) return implied;
+    return allowed.length > 0 ? [allowed.includes('create') ? 'create' : allowed[0]] : [];
+  }
+
+  isIncluded(table: Pick<StagingTableRecord, 'status' | 'target_key'>): boolean {
+    return !!table.target_key && !STAGING_IGNORED_TABLE_STATUSES.includes(table.status);
+  }
+
+  /** Tables read with AI (L): `table_key` with prefix `ai-` (§7.6). */
+  hasAiTables(tables: Pick<StagingTableRecord, 'table_key' | 'status' | 'target_key'>[]): boolean {
+    return tables.some((t) => this.isIncluded(t) && t.table_key.startsWith('ai-'));
+  }
+
+  async sources(runId: number): Promise<StagingSourceRecord[]> {
+    return (await this.prisma.import_sources.findMany({
+      where: { run_id: runId },
+      orderBy: { id: 'asc' },
+    })) as StagingSourceRecord[];
+  }
+
+  async tables(runId: number): Promise<StagingTableRecord[]> {
+    const tables = (await this.prisma.import_tables.findMany({
+      where: { run_id: runId },
+      orderBy: { id: 'asc' },
+    })) as StagingTableRecord[];
+    return tables.filter((t) => !isStagingTableReplaced(t));
+  }
+
+  countsByTable(
+    rows: { table_id: bigint; action: string; status: string; excluded: boolean; n: number }[],
+  ): Map<string, ImportTableCounts> {
+    const out = new Map<string, ImportTableCounts>();
+    for (const row of rows) {
+      const key = row.table_id.toString();
+      const c = out.get(key) ?? { total: 0, create: 0, update: 0, skip: 0, error: 0, warning: 0, excluded: 0 };
+      c.total += row.n;
+      if (row.excluded) c.excluded += row.n;
+      else {
+        if (row.action === 'create') c.create += row.n;
+        else if (row.action === 'update') c.update += row.n;
+        else if (row.action === 'skip') c.skip += row.n;
+        else if (row.action === 'error') c.error += row.n;
+        if (row.status === 'warning') c.warning += row.n;
+      }
+      out.set(key, c);
+    }
+    return out;
+  }
+
+  // ─── Pieces ─────────────────────────────────────────────────────────────
+
+  private extractedBy(table: StagingTableRecord, source: StagingSourceRecord | undefined): ImportExtractedBy {
+    if (table.is_manual) return 'manual';
+    if (table.table_key.startsWith('ai-')) return 'ai';
+    const format = source?.format_class ?? '';
+    if (format.startsWith('pdf') || format === 'text') return 'pdf_text';
+    return 'sheet';
+  }
+
+  private tableView(
+    table: StagingTableRecord,
+    source: StagingSourceRecord | undefined,
+    counts: Map<string, ImportTableCounts>,
+  ): StagingTableView {
+    const decidedBy = record(table.decided_by);
+    const ignored = decidedBy.ignored_reason;
+    const header = this.documentHeaderView(table);
+    return {
+      table_id: table.id.toString(),
+      source_id: table.source_id,
+      locator: table.locator ?? '',
+      target: table.target_key && isImportTargetKey(table.target_key) ? table.target_key : null,
+      movement: isImportMovementKind(table.movement) ? table.movement : null,
+      source_system: table.source_system,
+      decided_by: typeof record(decidedBy.target).decided_by === 'string'
+        ? (record(decidedBy.target).decided_by as string)
+        : typeof decidedBy.by === 'string'
+          ? (decidedBy.by as string)
+          : 'rule',
+      extracted_by: this.extractedBy(table, source),
+      layout: table.layout === 'raw' ? 'raw' : table.layout === 'grid' ? 'grid' : null,
+      ...(header ? { document_header: header } : {}),
+      ...(table.status === 'skipped' && (ignored === 'totals' || ignored === 'empty' || ignored === 'duplicate')
+        ? { ignored_reason: ignored }
+        : {}),
+      ...(isImportDeferredKind(table.deferred_kind) ? { deferred_kind: table.deferred_kind } : {}),
+      ...(isImportUnsupportedKind(table.unsupported_kind) ? { unsupported_kind: table.unsupported_kind } : {}),
+      counts: counts.get(table.id.toString()) ?? {
+        total: 0,
+        create: 0,
+        update: 0,
+        skip: 0,
+        error: 0,
+        warning: 0,
+        excluded: 0,
+      },
+      columns: this.tableColumnsSummary(table),
+    };
+  }
+
+  /**
+   * Mapped columns of a table as served in `GET …/:public_id`, with the
+   * `column_movement` choice (`columns[].movement`, §7.6): the quantity
+   * column of a Products table can be initial stock while `movement` of the
+   * table stays as it was.
+   */
+  tableColumnsSummary(table: Pick<StagingTableRecord, 'column_map'>): StagingTableColumnSummary[] {
+    const out: StagingTableColumnSummary[] = [];
+    for (const entry of readColumnMap(table.column_map)) {
+      const ref = entryRef(entry);
+      if (ref === null || (!entry.field && !entry.movement)) continue;
+      out.push({
+        column: ref,
+        field: entry.field ?? null,
+        ...(isImportMovementKind(entry.movement) ? { movement: entry.movement } : {}),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * `document_header` (§7.6): detected pairs (u4-01) + what the person
+   * assigned (`{ <field>: { value } | { header_key } }`), as view fields.
+   */
+  documentHeaderView(table: StagingTableRecord): ImportTableView['document_header'] | null {
+    const stored = table.document_header;
+    if (!stored) return null;
+    const detected = Array.isArray(stored)
+      ? (stored as Record<string, unknown>[])
+      : Array.isArray(record(stored).detected)
+        ? (record(stored).detected as Record<string, unknown>[])
+        : Array.isArray(record(stored).fields)
+          ? (record(stored).fields as Record<string, unknown>[])
+          : [];
+    const assigned = record(record(stored).assigned);
+    const fields: ImportDocumentHeaderField[] = [];
+    const keys = new Set<string>([
+      ...detected.map((d) => String(d.key)),
+      ...Object.keys(assigned),
+    ]);
+    for (const key of keys) {
+      const pair = detected.find((d) => d.key === key);
+      const choice = record(assigned[key]);
+      let value = typeof pair?.value === 'string' ? pair.value : '';
+      let extracted_by: ImportExtractedBy = (pair?.extracted_by as ImportExtractedBy) ?? 'pdf_text';
+      if (typeof choice.value === 'string') {
+        value = choice.value;
+        extracted_by = 'manual';
+      } else if (typeof choice.header_key === 'string') {
+        const linked = detected.find((d) => d.key === choice.header_key);
+        value = typeof linked?.value === 'string' ? linked.value : '';
+        extracted_by = (linked?.extracted_by as ImportExtractedBy) ?? 'pdf_text';
+      }
+      fields.push({
+        key,
+        label: (DOCUMENT_HEADER_LABELS as Record<string, string>)[key] ?? (typeof pair?.label === 'string' ? pair.label : key),
+        value,
+        extracted_by,
+        required: false,
+      });
+    }
+    return fields.length ? { fields } : null;
+  }
+
+  private sourceView(s: StagingSourceRecord): ImportSourceView {
+    const format = (IMPORT_FORMAT_CLASSES as readonly string[]).includes(s.format_class ?? '')
+      ? (s.format_class as ImportFormatClass)
+      : ('sheet' as ImportFormatClass);
+    const rows = s.row_count_estimate ?? 0;
+    return {
+      source_id: s.id,
+      file_name: s.file_name,
+      format,
+      size: Number(s.size_bytes),
+      pages_total: s.pages_total,
+      pages_done: s.pages_done,
+      pages_unread: [...(s.pages_pending ?? [])],
+      pages_failed_ai: failedPagesOf(s.pages_failed_ai),
+      status: s.storage_status,
+      ...(rows > IMPORT_MAX_ROWS
+        ? {
+            row_limit: {
+              rows,
+              max: IMPORT_MAX_ROWS,
+              split_max: IMPORT_SPLIT_MAX_ROWS,
+              can_split: rows > IMPORT_SPLIT_MAX_ROWS ? false : null,
+              ...(rows > IMPORT_SPLIT_MAX_ROWS ? { reason: 'over_split_max' } : {}),
+            },
+          }
+        : {}),
+    };
+  }
+
+  /** Ids of §8.5 / §14.9 the author can act on now; others get `[]`. */
+  private actionsOf(
+    run: StagingRunRecord,
+    sources: StagingSourceRecord[],
+    aiPlanEnabled: boolean,
+    canContinueUntil: Date | null,
+  ): ImportRunActionId[] {
+    const out = new Set<ImportRunActionId>();
+    const reason = run.needs_input_reason;
+    if (run.status === 'needs_input') {
+      if (reason === 'ai_consent') {
+        if (aiPlanEnabled) {
+          out.add('read_all');
+          out.add('read_range');
+        }
+        out.add('skip_ai');
+        out.add('manual_entry');
+      } else if (reason === 'ai_quota') {
+        out.add('resume_now');
+        out.add('resume_at_reset');
+        out.add('buy_topup');
+        out.add('manual_entry');
+      } else if (reason === 'ai_unavailable') {
+        out.add('skip_ai');
+        out.add('manual_entry');
+      } else if (reason === 'subscription_state') {
+        out.add('go_to_subscription');
+        out.add('manual_entry');
+      }
+    }
+    if (this.access.isEditable(run) && sources.some((s) => failedPagesOf(s.pages_failed_ai).length > 0)) {
+      if (aiPlanEnabled) out.add('retry_pages');
+      out.add('exclude_pages');
+      out.add('manual_entry');
+    }
+    if (run.status === 'partial' && canContinueUntil && canContinueUntil.getTime() > Date.now()) {
+      out.add('continue_partial');
+    }
+    return [...out];
+  }
+
+  private async splitOf(run: StagingRunRecord): Promise<ImportRunView['split']> {
+    const siblings = (await this.prisma.import_runs.findMany({
+      where: { split_group_id: run.split_group_id, id: { not: run.id } },
+      select: { public_id: true, number: true, split_part: true, status: true },
+    })) as { public_id: string; number: number; split_part: number | null; status: string }[];
+    return {
+      group_id: run.split_group_id as string,
+      part: run.split_part === 2 ? 2 : 1,
+      total: 2,
+      requested: true,
+      siblings: siblings.map((s) => ({
+        public_id: s.public_id,
+        number: s.number,
+        part: s.split_part === 2 ? 2 : 1,
+        status: toImportRunStatus(s.status),
+      })),
+    };
+  }
+
+  private classifierEstimate(value: unknown): ImportRunView['classifier_estimate'] {
+    const est = record(value);
+    const tokens = num(est.tokens_max) || num(est.tokens);
+    return tokens > 0 ? { tokens, percent_of_available: null } : null;
+  }
+
+  private counters(value: unknown): ImportRunCounters {
+    const c = record(value);
+    return {
+      created: num(c.created),
+      updated: num(c.updated),
+      skipped: num(c.skipped),
+      errors: num(c.errors),
+      reverted: num(c.reverted),
+      blocked: num(c.blocked),
+      ai_tokens: num(c.ai_tokens),
+    };
+  }
+
+  /**
+   * `relations[]` (§3.5): manual relations (column → target and its key,
+   * §7.6) and the target's declared ones whose field is mapped, with how
+   * many values match another table of the run or a record of the store.
+   */
+  async relations(
+    run: StagingRunRecord,
+    tenant: StagingTenant,
+    tables: StagingTableRecord[],
+    decisions: StagingDecisionRecord[] = [],
+  ): Promise<ImportRelationView[]> {
+    const out: ImportRelationView[] = [];
+    const relationCards = decisions
+      .filter((d) => d.kind === 'relation' && d.status !== 'obsolete' && d.table_id !== null)
+      .map((d) => this.decisions.toView(d));
+    for (const table of tables.filter((t) => this.isIncluded(t))) {
+      const map = readColumnMap(table.column_map);
+      const declared = (this.registry.get(table.target_key as ImportTargetKey)?.relations ?? []) as readonly RelationSpec[];
+      const pairs = new Map<string, { field: string; to_target: string; to_field: string; column?: string }>();
+      for (const spec of declared) {
+        if (map.some((c) => c.field === spec.field)) {
+          pairs.set(spec.field, { field: spec.field, to_target: spec.target, to_field: spec.target_field });
+        }
+      }
+      for (const entry of map) {
+        if (entry.relation && entry.field) {
+          pairs.set(entry.field, {
+            field: entry.field,
+            to_target: entry.relation.to_target,
+            to_field: entry.relation.to_field,
+            column: typeof entry.column_index === 'number' ? String(entry.column_index) : undefined,
+          });
+        }
+      }
+      for (const pair of pairs.values()) {
+        const values = await this.repo.distinctValues(tenant, run.id, table.id, pair.field, RELATION_SAMPLE_LIMIT);
+        const peers = tables.filter((t) => t.id !== table.id && t.target_key === pair.to_target && this.isIncluded(t)).map((t) => t.id);
+        const matched = await this.repo.valuesInTables(tenant, run.id, peers, pair.to_field, values);
+        const base = IMPORT_LOOKUPS[pair.to_target];
+        const lookup = base ? importLookupBy(base, pair.to_field) : null;
+        if (lookup) {
+          const rest = values.filter((v) => !matched.has(v));
+          const hits = await this.repo.lookup(lookup, tenant, rest);
+          for (const [key, hit] of hits) if (!hit.inactive || lookup.reactivate) matched.add(key);
+        }
+        const fresh = values.filter((v) => !matched.has(v));
+        if (!isImportTargetKey(pair.to_target)) continue;
+        // The `relation` card of this table (and column, when it names one).
+        const card = relationCards.find(
+          (d) => d.table_id === table.id.toString() && (!d.column || !pair.column || d.column === pair.column),
+        );
+        out.push({
+          ...(card ? { decision_id: card.id } : {}),
+          from_table_id: table.id.toString(),
+          to_target: pair.to_target,
+          ...(pair.column ? { from_column: pair.column } : {}),
+          to_field: pair.to_field,
+          new_count: fresh.length,
+          matched_count: values.length - fresh.length,
+          derived_preview: fresh.slice(0, 3).map((v) => maskClassifierCell(v)),
+        });
+      }
+    }
+    return out;
+  }
+
+  private async matchesOf(
+    run: StagingRunRecord,
+    table: StagingTableRecord,
+    rows: StagingRowRecord[],
+    columns: StagingColumn[],
+  ): Promise<{ labels: Map<number, { label: string; code: string }>; before: Map<number, Record<string, unknown>> }> {
+    const labels = new Map<number, { label: string; code: string }>();
+    const before = new Map<number, Record<string, unknown>>();
+    const updates = rows.filter((r) => r.action === 'update' && r.existing_id !== null);
+    if (updates.length === 0 || !table.target_key) return { labels, before };
+    const lookup = IMPORT_LOOKUPS[table.target_key];
+    if (lookup) {
+      const keys = updates
+        .map((r) => record(r.data)[lookup.key_field])
+        .filter((v): v is string | number => v !== undefined && v !== null)
+        .map((v) => String(v).trim().toLowerCase());
+      const hits = await this.repo.lookup(lookup, this.access.tenantOf(run), [...new Set(keys)]);
+      for (const [code, hit] of hits) labels.set(hit.id, { label: hit.label, code });
+    }
+    const handler = isImportTargetKey(table.target_key) ? this.registry.get(table.target_key) : undefined;
+    const fields = columns.map((c) => c.field).filter((f): f is string => !!f);
+    if (handler && fields.length) {
+      try {
+        const snapshot = await (
+          handler as unknown as {
+            snapshotBefore(ids: number[], fields: string[], ctx: ApplyCtx): Promise<Record<number, Record<string, unknown>>>;
+          }
+        ).snapshotBefore(
+          updates.map((r) => r.existing_id as number),
+          fields,
+          this.readCtx(run),
+        );
+        for (const [id, values] of Object.entries(snapshot ?? {})) before.set(Number(id), record(values));
+      } catch (err) {
+        this.logger.debug(`before of ${table.target_key} not available: ${(err as Error)?.message}`);
+      }
+    }
+    return { labels, before };
+  }
+
+  /**
+   * Read-only context for `snapshotBefore` outside the load: the store-scoped
+   * client as `tx` and the run's tenant explicit (adapters such as employees
+   * read `ctx.tx` and `ctx.snapshot.organization_id`).
+   */
+  private readCtx(run: StagingRunRecord): ApplyCtx {
+    const ctx = this.access.context();
+    return {
+      tx: this.prisma as unknown as ApplyCtx['tx'],
+      snapshot: {
+        run_id: run.id,
+        public_id: run.public_id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        user_id: ctx.user_id,
+        roles: ctx.roles ?? [],
+        permissions: ctx.permissions ?? [],
+        request_id: importRunRequestId(run.public_id),
+      },
+      run_public_id: run.public_id,
+    };
+  }
+
+  private rowView(
+    row: StagingRowRecord,
+    table: StagingTableRecord,
+    columns: StagingColumn[],
+    matches: { labels: Map<number, { label: string; code: string }>; before: Map<number, Record<string, unknown>> },
+  ): StagingRowView {
+    const layout = compileLayout(readLayoutOps(table.layout_ops));
+    const raw = readRaw(row.raw);
+    const values = layoutRow(row.row_ref, raw, layout) ?? {};
+    const issues = Array.isArray(row.errors) ? (row.errors as ImportRowIssue[]) : [];
+    const prior = row.existing_id !== null ? matches.before.get(row.existing_id) : undefined;
+    const reactivated = record(raw.before);
+    const cells: StagingRowCell[] = columns.map((column) => {
+      const value = values[column.ref] ?? '';
+      const error = column.field ? issues.find((i) => i.field === column.field && i.severity === 'error') : undefined;
+      const was = column.field && prior ? prior[column.field] : undefined;
+      return {
+        column: column.ref,
+        value,
+        ...(was !== undefined && was !== null && String(was) !== value ? { before: String(was) } : {}),
+        ...(error ? { error: { code: error.code, message: error.message } } : {}),
+      };
+    });
+    const match =
+      row.existing_id !== null
+        ? {
+            id: row.existing_id,
+            ...(matches.labels.get(row.existing_id) ?? {}),
+          }
+        : undefined;
+    return {
+      row_ref: row.row_ref,
+      row_number: row.row_number,
+      row_version: row.row_version,
+      action: row.action as ImportRowAction,
+      status: (row.excluded ? 'excluded' : row.status) as ImportRowStatus,
+      excluded: row.excluded,
+      edited: row.edited,
+      cells,
+      issues,
+      ...(Object.keys(reactivated).length ? { before: reactivated } : {}),
+      ...(match ? { match } : {}),
+    };
+  }
+}

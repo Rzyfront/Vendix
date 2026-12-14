@@ -1,0 +1,227 @@
+import type {
+  Decider,
+  ImportRowAction,
+  ImportRowIssue,
+  ImportRowStatus,
+  MovementKind,
+  NeedsInputReason,
+} from '../contracts/imports-contract';
+
+/**
+ * Internal shapes of the staging unit (odd/tasks/importador-universal.md §4.6,
+ * §7.6, u2-04). Only ids, field keys, column indexes, opaque `row_ref`s and
+ * literal separators live in `layout_ops` / `column_map` (§4.2 rule 3).
+ */
+
+// ─── import_staging_rows.raw ────────────────────────────────────────────────
+
+/**
+ * `import_staging_rows.raw`: the row as it was extracted (`cells`, never
+ * rewritten) plus the person's cell edits keyed by column ref («restaurar
+ * celda» = drop the edit). `before` holds the values a reactivation replaces
+ * («Se reactivará», §9.4). `layout_dropped` marks a row removed by a layout
+ * op (`header_row` / `drop_rows`), so it comes back when the op is removed.
+ */
+export interface StagingRaw {
+  cells: string[];
+  edits?: Record<string, string>;
+  before?: Record<string, unknown>;
+  layout_dropped?: boolean;
+}
+
+// ─── import_tables.column_map ───────────────────────────────────────────────
+
+/**
+ * One column of `import_tables.column_map` (u2-02 writes the same shape):
+ * `column_index` addresses the table after its structural layout ops; the
+ * extra parts of a `split` carry `column_index: null`, `split_of` and
+ * `split_part` (1 for the second part, as u2-02's `split_of`).
+ */
+export interface StagingColumnMapEntry {
+  column_index: number | null;
+  split_of?: number;
+  split_part?: number;
+  header?: string | null;
+  field: string | null;
+  confidence?: number | null;
+  decided_by: Decider | string;
+  /** `column_movement` (§5.3.2 b): quantity column inside Products. */
+  movement?: MovementKind;
+  /** Manual relation of this column (§7.6): target and its key field. */
+  relation?: { to_target: string; to_field: string };
+}
+
+// ─── import_tables.layout_ops (§7.6, §7.7) ──────────────────────────────────
+
+export type LayoutSeparator = ';' | '|' | '\t' | '  ' | { text: string };
+
+export type StagingLayoutOp =
+  | {
+      op: 'split';
+      col: number;
+      separator: LayoutSeparator;
+      /** Parts the widest row produced (computed by the server). */
+      parts?: number;
+      suggested_by?: string;
+    }
+  | {
+      op: 'parse';
+      col: number;
+      date_order?: 'dmy' | 'mdy' | 'ymd';
+      decimal?: ',' | '.';
+      unit?: string;
+      suggested_by?: string;
+    }
+  | { op: 'header_row'; row_ref: string; suggested_by?: string }
+  | { op: 'merge'; cols: [number, number]; suggested_by?: string }
+  | { op: 'drop_rows'; row_refs: string[]; suggested_by?: string };
+
+export type LayoutInvalidReason =
+  | 'column_out_of_range'
+  | 'not_contiguous'
+  | 'unknown_row'
+  | 'grid_table'
+  | 'invalid_op';
+
+export interface LayoutInvalidDetail {
+  index: number;
+  reason: LayoutInvalidReason;
+}
+
+// ─── Row and table rows as the services read them ───────────────────────────
+
+export interface StagingRowRecord {
+  id: bigint;
+  run_id: number;
+  store_id: number;
+  table_id: bigint;
+  row_ref: string;
+  row_number: number;
+  group_key: string | null;
+  data: unknown;
+  raw: unknown;
+  match_key: string | null;
+  action: string;
+  status: string;
+  existing_id: number | null;
+  errors: unknown;
+  edited: boolean;
+  excluded: boolean;
+  row_version: number;
+  extraction_confidence: unknown;
+}
+
+export interface StagingTableRecord {
+  id: bigint;
+  run_id: number;
+  store_id: number;
+  organization_id: number;
+  source_id: number;
+  table_key: string;
+  locator: string | null;
+  target_key: string | null;
+  movement: string | null;
+  source_system: string | null;
+  column_map: unknown;
+  decided_by: unknown;
+  status: string;
+  deferred_kind: string | null;
+  unsupported_kind: string | null;
+  is_manual: boolean;
+  layout: string | null;
+  layout_ops: unknown;
+  document_header: unknown;
+  row_count: number;
+  created_at?: Date;
+}
+
+/** `import_runs.context` key: sources added since the last analysis (§3.1 etapa 0). */
+export const IMPORT_PENDING_ANALYSIS_KEY = 'pending_analysis_sources';
+
+/**
+ * `import_runs.context` key: the sources the current «Analizar» covers (the
+ * ones that were pending). Empty = analyze every source (first analysis).
+ * The analysis pipeline reads it so only an added or corrected file is read.
+ */
+export const IMPORT_ANALYSIS_SOURCES_KEY = 'analysis_sources';
+
+/** Sources of the run still waiting for «Analizar»: the run cannot be confirmed. */
+export function importPendingAnalysis(run: Pick<StagingRunRecord, 'context'>): number[] {
+  const context = run.context && typeof run.context === 'object' && !Array.isArray(run.context)
+    ? (run.context as Record<string, unknown>)
+    : {};
+  const list = context[IMPORT_PENDING_ANALYSIS_KEY];
+  return Array.isArray(list) ? list.filter((v): v is number => typeof v === 'number') : [];
+}
+
+export interface StagingRunRecord {
+  id: number;
+  public_id: string;
+  store_id: number;
+  organization_id: number;
+  user_id: number;
+  number: number;
+  origin: string;
+  context: unknown;
+  status: string;
+  needs_input_reason: string | null;
+  revision: number;
+  row_count: number | null;
+  counters: unknown;
+  ai_consent: unknown;
+  ai_estimate: unknown;
+  expires_at: Date | null;
+  confirmed_revision: number | null;
+  completed_at: Date | null;
+  undo_until: Date | null;
+  close_reason: string | null;
+  failure_code: string | null;
+  split_group_id: string | null;
+  split_part: number | null;
+  stage_progress: unknown;
+  created_at: Date;
+  updated_at: Date;
+}
+
+/** One row update the validation writes back in a single statement. */
+export interface StagingRowUpdate {
+  id: bigint;
+  data?: Record<string, unknown>;
+  raw?: StagingRaw;
+  match_key?: string | null;
+  action?: ImportRowAction;
+  status?: ImportRowStatus;
+  existing_id?: number | null;
+  errors?: ImportRowIssue[];
+  excluded?: boolean;
+}
+
+/** Statuses (and reasons) in which the preview can be edited (§7.6). */
+export const STAGING_EDITABLE_REASONS: readonly NeedsInputReason[] = [
+  'decisions',
+  'ai_consent',
+  'ai_quota',
+  'ai_unavailable',
+];
+
+/** `decided_by` key of a table replaced by a corrected file (§3.1 etapa 0): the preview hides it. */
+export const STAGING_REPLACED_BY_KEY = 'replaced_by';
+
+/** A table a corrected file replaced: gone from the preview and from every count. */
+export function isStagingTableReplaced(table: { decided_by: unknown }): boolean {
+  const d = table.decided_by;
+  return !!d && typeof d === 'object' && !Array.isArray(d) && (d as Record<string, unknown>)[STAGING_REPLACED_BY_KEY] != null;
+}
+
+/** Table statuses that never load nor count (§4.6). */
+export const STAGING_IGNORED_TABLE_STATUSES: readonly string[] = [
+  'skipped',
+  'deferred',
+  'unsupported',
+];
+
+/** Table statuses that keep a run from confirming (§7.6, §13.4). */
+export const STAGING_UNCONFIRMABLE_TABLE_STATUSES: readonly string[] = [
+  'pending_ai',
+  'rereading',
+];
