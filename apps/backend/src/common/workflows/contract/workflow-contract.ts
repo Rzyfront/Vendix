@@ -1274,6 +1274,30 @@ export const WORKFLOW_ACTION_CATALOG = {
       reason: inText("Motivo"),
     },
   },
+  /**
+   * QUI-1225 (F1): receives every pending unit of an approved (or partial)
+   * purchase order through the same service as the reception screen: moves
+   * stock and costs. A pending line of a serialized product is rejected by
+   * the handler (the flow has no serials and the service would create
+   * placeholder serials): those receptions stay on the reception screen.
+   */
+  "vendix.purchase_order.receive": {
+    label: "Recibir orden de compra",
+    module: "Compras",
+    permission: "store:orders:purchase_orders:receive",
+    idempotency: "at_most_once",
+    category: "purchasing",
+    description:
+      "Recibe en bodega todo lo pendiente de una orden de compra aprobada: suma el stock y actualiza costos. Los productos con número de serie se reciben en la pantalla de recepción.",
+    icon: "package-check",
+    kind: "write",
+    inputs: {
+      purchase_order_id: inId("Orden de compra"),
+      supplier_invoice_number: inText("Número de factura del proveedor"),
+      supplier_invoice_date: { label: "Fecha de la factura del proveedor", type: "date" },
+      notes: inText("Notas"),
+    },
+  },
   "vendix.purchase_order.register_payment": {
     label: "Registrar pago a proveedor",
     module: "Pagos",
@@ -1442,6 +1466,76 @@ export const WORKFLOW_ACTION_CATALOG = {
     icon: "calendar-check",
     kind: "write",
     inputs: { booking_id: inId("Reserva") },
+  },
+  /**
+   * QUI-1225 (F1): books a service through the same service as the agenda
+   * (availability, provider and the booking's order follow its rules).
+   */
+  "vendix.booking.create": {
+    label: "Crear reserva",
+    module: "Reservas",
+    permission: "store:reservations:create",
+    idempotency: "at_most_once",
+    category: "bookings",
+    description:
+      "Agenda un servicio para un cliente en una fecha y hora, si el horario está disponible.",
+    icon: "calendar-plus",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      product_id: inId("Servicio"),
+      date: { label: "Fecha", type: "date", required: true },
+      start_time: inText("Hora de inicio (HH:mm)", true),
+      end_time: inText("Hora de fin (HH:mm)", true),
+      customer_id: inId("Cliente", false),
+      provider_id: inId("Profesional", false),
+      product_variant_id: inId("Variante", false),
+      notes: inText("Notas"),
+    },
+  },
+  /**
+   * QUI-1225 (F1): one-line sale through the same service as the POS and
+   * Vex's create_order (stock reserved, oversell rule of the store). Without
+   * a unit price it uses the product's shelf price (sale, variant override
+   * or base price).
+   */
+  "vendix.order.create": {
+    label: "Vender",
+    module: "Ventas",
+    permission: "store:orders:create",
+    idempotency: "at_most_once",
+    category: "sales",
+    description:
+      "Crea una venta de un producto con su cantidad, para un cliente o de mostrador, y reserva el stock.",
+    icon: "shopping-bag",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      product_id: inId("Producto"),
+      quantity: { label: "Cantidad", type: "int", required: true, min: 1 },
+      product_variant_id: inId("Variante", false),
+      unit_price: inMoney("Precio unitario (vacío: el de la tienda)", false),
+      customer_id: inId("Cliente", false),
+      notes: inText("Notas"),
+    },
+  },
+  /** QUI-1225 (F1): payment of a customer's receivable (cash-session rule of the store applies). */
+  "vendix.receivable.register_payment": {
+    label: "Cobrar cartera",
+    module: "Cartera",
+    permission: "store:accounts_receivable:payment",
+    idempotency: "at_most_once",
+    category: "receivables",
+    description:
+      "Registra un abono o el pago total de una cuenta por cobrar de un cliente, sin exceder el saldo.",
+    icon: "hand-coins",
+    kind: "write",
+    inputs: {
+      receivable_id: inId("Cuenta por cobrar"),
+      amount: inMoney("Monto"),
+      payment_method: inText("Medio de pago"),
+      reference: inText("Referencia"),
+    },
   },
   "vendix.crm_task.create": {
     label: "Crear tarea CRM",
@@ -1851,6 +1945,45 @@ export const WORKFLOW_AI_TOOL_CAPABILITIES: readonly WorkflowCapability[] =
 /** Capability behind a tool name, when it is an AI tool. */
 export function capabilityOfToolName(toolName: string): WorkflowCapability | null {
   return WORKFLOW_AI_TOOL_CAPABILITIES.find((c) => c.ai.tool_name === toolName) ?? null;
+}
+
+/** QUI-1225 (P4 A): form field type that captures each input type. */
+const CAPABILITY_FIELD_TYPE: Partial<Record<WorkflowValueType, WorkflowFieldType>> = {
+  id: "number",
+  int: "number",
+  number: "number",
+  money: "money",
+  text: "text",
+  date: "date",
+  boolean: "boolean",
+  enum: "select",
+};
+
+/**
+ * QUI-1225 (Rafael P4 A): the step form fields generated from a capability's
+ * inputs (one per input, same key, label and required mark), so a library
+ * node is a form that feeds its action. `assignee` inputs are configured on
+ * the action itself and get no field. Empty for an unknown key.
+ */
+export function capabilityFormFields(key: string): WorkflowFieldDef[] {
+  const capability = workflowCapability(key);
+  if (!capability) return [];
+  const fields: WorkflowFieldDef[] = [];
+  for (const [inputKey, input] of Object.entries(capability.inputs)) {
+    const type = CAPABILITY_FIELD_TYPE[input.type];
+    if (!type) continue;
+    fields.push({
+      key: inputKey,
+      type,
+      label: input.label,
+      ...(input.required === true && { required: true }),
+      ...(input.type === "id" && { help: "Número (id) del registro en Vendix." }),
+      ...(type === "select" && {
+        options: (input.values ?? []).map((value) => ({ value, label: value })),
+      }),
+    });
+  }
+  return fields;
 }
 
 /**

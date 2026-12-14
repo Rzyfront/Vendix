@@ -881,9 +881,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && needs.audits.outputs.frontend == 'true'
-    # Estimación: build medido ~3 min + Karma <=2 min, menos el setup duplicado.
-    # Se conserva el subconjunto zoneless ya acotado, nunca la suite global.
-    timeout-minutes: 10
+    # Medido en develop (dic-2026): npm ci ~1m45s + build AOT ~3 min + Karma
+    # ~4m30s = 9m15s-9m20s; con 10 min el job se cancelaba con todos los specs
+    # en verde. 15 min deja margen sin abrir la puerta a la suite global: se
+    # conserva el subconjunto zoneless ya acotado.
+    timeout-minutes: 15
     # El build AOT de producción supera el heap por defecto de Node desde
     # #1871 («Worker terminated due to reaching memory limit: JS heap out of
     # memory» en todos los PR). Mismo tope que los demás jobs.
@@ -1022,8 +1024,12 @@ jobs:
           --include='**/workflows/editor/components/action-test/action-test-button.component.spec.ts'
           --include='**/workflows/editor/components/action-test/action-test.utils.spec.ts'
           --include='**/workflows/editor/components/canvas/canvas.utils.spec.ts'
+          --include='**/workflows/editor/components/library/node-library.utils.spec.ts'
+          --include='**/workflows/editor/components/library/node-library.registry.spec.ts'
+          --include='**/workflows/editor/components/library/workflow-node-library.component.spec.ts'
           --include='**/workflows/editor/components/simulator-panel.component.spec.ts'
           --include='**/workflows/editor/components/variable-picker/variable-picker.utils.spec.ts'
+          --include='**/workflows/editor/workflow-editor.store.spec.ts'
           --include='**/workflows/editor/workflow-editor.utils.spec.ts'
           --include='**/general/components/scheduled-orders-settings-form/scheduled-orders-settings-form.component.spec.ts'
           --include='**/ecommerce/utils/online-product-options.util.spec.ts'

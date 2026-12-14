@@ -42,14 +42,14 @@ interface TaxAssignmentLike {
   } | null;
 }
 
-interface ProductLike extends ServicePricingFields {
+export interface ProductLike extends ServicePricingFields {
   base_price?: number | string | null;
   is_on_sale?: boolean | null;
   sale_price?: number | string | null;
   product_tax_assignments?: TaxAssignmentLike[] | null;
 }
 
-interface VariantLike extends ServicePricingOverrideFields {
+export interface VariantLike extends ServicePricingOverrideFields {
   is_on_sale?: boolean | null;
   sale_price?: number | string | null;
   price_override?: number | string | null;
