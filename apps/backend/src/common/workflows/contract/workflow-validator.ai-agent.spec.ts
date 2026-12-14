@@ -159,6 +159,23 @@ describe('QUI-1215 B validator — ai_agent «Responder con IA»', () => {
     expect(codes(def)).toContain('ACTION_UNKNOWN stages[1].on_enter[0].action');
   });
 
+  it('review r2 H10: «Responder con IA» needs the «Mensaje de WhatsApp recibido» trigger', () => {
+    const noTrigger = { ...agentFlow(base), triggers: [] };
+    const result = validateWorkflowDefinition(noTrigger);
+    expect(result.errors).toContainEqual(
+      expect.objectContaining({
+        code: 'AI_STEP_INVALID',
+        path: 'stages[0]',
+        stage_key: 'responder',
+        message: expect.stringContaining('Mensaje de WhatsApp recibido'),
+      }),
+    );
+    const manualOnly = { ...agentFlow(base), triggers: [{ kind: 'manual' }] };
+    expect(codes(manualOnly)).toContain('AI_STEP_INVALID stages[0]');
+    // With the WhatsApp trigger (among others) it is valid.
+    expect(codes(agentFlow(base))).not.toContain('AI_STEP_INVALID stages[0]');
+  });
+
   it('an outcome without a branch follows the main path', () => {
     const stage = agentFlow(base, [
       { to: 'humano', on: 'handoff' },

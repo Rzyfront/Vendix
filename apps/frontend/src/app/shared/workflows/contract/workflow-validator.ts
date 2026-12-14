@@ -682,6 +682,7 @@ function run(input: unknown, ctx: WorkflowValidationContext, c: Collector) {
   const stages = checkStages(input["stages"], fields, ctx, c);
   checkGraph(stages, c);
   checkPublicFormTrigger(input, c);
+  checkAgentTrigger(input, c);
   checkEventTriggers(input, fields, c);
   checkScheduleTriggers(input, c);
   checkExternalTriggers(input, fields, ctx, c);
@@ -1255,6 +1256,31 @@ function checkGoverns(input: Json, fields: FieldMap, c: Collector) {
       );
     }
   }
+}
+
+/**
+ * QUI-1215 (review r2 H10): «Responder con IA» answers the chat that started
+ * the request, so the flow needs the «Mensaje de WhatsApp recibido» trigger;
+ * without it every turn would end in `error` (no conversation).
+ */
+function checkAgentTrigger(input: Json, c: Collector) {
+  const stages = input["stages"];
+  if (!Array.isArray(stages)) return;
+  const triggers = Array.isArray(input["triggers"]) ? input["triggers"] : [];
+  const listens = triggers.some(
+    (t) => isObj(t) && t["kind"] === "event" && t["event"] === "whatsapp.message_received",
+  );
+  if (listens) return;
+  stages.forEach((s, index) => {
+    if (!isObj(s) || s["type"] !== "ai_agent") return;
+    const name = isNonEmptyStr(s["name"]) ? s["name"] : "Responder con IA";
+    c.err(
+      "AI_STEP_INVALID",
+      `stages[${index}]`,
+      `La etapa «${name}» solo contesta chats de WhatsApp: agrega el disparador «Mensaje de WhatsApp recibido» en Disparadores.`,
+      isStr(s["key"]) ? s["key"] : undefined,
+    );
+  });
 }
 
 /** `public_form`: the start stage must be a `form` stage filled by the initiator. */
