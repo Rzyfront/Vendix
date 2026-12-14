@@ -32,14 +32,14 @@ import { finishClassifierText, maskClassifierText } from './masker';
  */
 
 /**
- * Server secret of the cache keys. Without it the keys fall back to
- * `JWT_SECRET` (domain-separated by the HMAC prefix) with a warning: rotating
- * that secret then empties the cache in practice (every lookup misses, the
- * cascade goes on to K / U, nothing breaks). Set a secret of its own.
+ * Server secret of the cache keys, its own (never another secret such as
+ * `JWT_SECRET`: rotating that one would silently empty the cache of every
+ * store). Without it outside development / test the cache is off: every
+ * lookup misses, nothing is remembered, the cascade goes on to K / U and
+ * nothing breaks; an error is logged once so the deploy sets it.
  */
 export const IMPORT_MAPPING_CACHE_SECRET_ENV = 'IMPORT_MAPPING_CACHE_SECRET';
-const FALLBACK_SECRET_ENV = 'JWT_SECRET';
-/** Dev / test-only secret. Any other environment needs one of the two above. */
+/** Dev / test-only secret. Any other environment needs the variable above. */
 const DEV_SECRET = 'vendix-dev-import-mapping-cache-do-not-use-in-prod';
 const DEV_ENVIRONMENTS = new Set(['development', 'test']);
 
@@ -154,7 +154,7 @@ export class MappingCacheService {
     @Optional() private readonly config?: ConfigService,
   ) {}
 
-  private fallbackWarned = false;
+  private missingLogged = false;
 
   /**
    * Secret of the store keys. Outside development / test a missing secret
@@ -165,16 +165,12 @@ export class MappingCacheService {
       (this.config?.get<string>(name) ?? process.env[name] ?? '').trim();
     const own = read(IMPORT_MAPPING_CACHE_SECRET_ENV);
     if (own) return own;
-    const fallback = read(FALLBACK_SECRET_ENV);
-    if (fallback) {
-      if (!this.fallbackWarned) {
-        this.fallbackWarned = true;
-        this.logger.warn(`IMPORT_MAPPING_CACHE_SECRET_FALLBACK: ${IMPORT_MAPPING_CACHE_SECRET_ENV} is not set, using ${FALLBACK_SECRET_ENV}`);
-      }
-      return fallback;
-    }
     if (DEV_ENVIRONMENTS.has(read('NODE_ENV'))) return DEV_SECRET;
-    throw new Error(`${IMPORT_MAPPING_CACHE_SECRET_ENV} (or ${FALLBACK_SECRET_ENV}) is required outside development`);
+    if (!this.missingLogged) {
+      this.missingLogged = true;
+      this.logger.error(`IMPORT_MAPPING_CACHE_SECRET_MISSING: ${IMPORT_MAPPING_CACHE_SECRET_ENV} is not set; the store mapping cache is off`);
+    }
+    throw new Error(`${IMPORT_MAPPING_CACHE_SECRET_ENV} is required outside development`);
   }
 
   /** `header_key` of each header for this store, in column order. */

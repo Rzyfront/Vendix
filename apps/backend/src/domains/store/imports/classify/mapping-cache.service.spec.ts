@@ -214,4 +214,22 @@ describe('MappingCacheService', () => {
     );
     expect(global.import_mapping_cache.deleteMany).toHaveBeenCalledTimes(2);
   });
+
+  it('fuera de desarrollo sin IMPORT_MAPPING_CACHE_SECRET la caché se apaga (miss, nada se guarda), aunque exista JWT_SECRET', async () => {
+    const env = { ...process.env };
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_SECRET = 'jwt-secret';
+    delete process.env.IMPORT_MAPPING_CACHE_SECRET;
+    try {
+      const { prisma, cache } = service();
+      await remember(cache);
+      expect(prisma.rows).toHaveLength(0);
+      await expect(cache.lookup({ store_id: 11, headers: HEADERS, format: 'sheet', requiredGroupsFor })).resolves.toBeNull();
+      process.env.IMPORT_MAPPING_CACHE_SECRET = 'own-secret';
+      await remember(cache);
+      expect(prisma.rows).toHaveLength(1);
+    } finally {
+      process.env = env;
+    }
+  });
 });
