@@ -2207,7 +2207,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     idempotency: "at_most_once",
     category: "integrations",
     description:
-      "Crea la guía de un envío en Envía (envia.com) con la transportadora elegida; se cobra del saldo de la cuenta de Envía.",
+      "Crea la guía de un envío en Envía (envia.com) con la transportadora elegida; se cobra del saldo de la cuenta de Envía. Sin servicio, primero cotiza y usa el más barato (dos llamadas a Envía).",
     icon: "package",
     kind: "write",
     output: "shipping_guide",

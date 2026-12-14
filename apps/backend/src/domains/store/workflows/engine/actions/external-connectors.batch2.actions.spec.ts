@@ -180,6 +180,16 @@ describe('External connector actions — batch 2 (QUI-1225 F6)', () => {
       expect(res.fields).toEqual({ guia: '123', etiqueta: 'https://s3/label.pdf' });
     });
 
+    it('a dimension rendered below 1 cm fails the step before calling Envía', async () => {
+      const k = build();
+      // The contract's `min: 1` is enforced at run time by actionInputs().int.
+      await expect(k.run('vendix.envia.quote', { ...shipmentMap, length_cm: '0' })).rejects.toThrow(/"length_cm".*>= 1/);
+      await expect(k.run('vendix.envia.quote', { ...shipmentMap, width_cm: '-5' })).rejects.toBeInstanceOf(
+        WorkflowActionInputError,
+      );
+      expect(k.client.enviaQuote).not.toHaveBeenCalled();
+    });
+
     it('a missing required address input fails the step', async () => {
       const k = build();
       const { destination_city: _city, ...map } = shipmentMap;

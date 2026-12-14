@@ -225,6 +225,13 @@ describe('ExternalConnectorsClient — batch 2 (QUI-1225 F6)', () => {
       expect(e.message).toContain('Código postal inválido');
     });
 
+    it('rejects a value that is not an Envía token before sending anything', async () => {
+      const k = build([key('ENVIA', 'mi token de envia', 'envia.com')]);
+      await expect(k.client.enviaQuote(3, undefined, shipment())).rejects.toThrow(/token de la API de Envía/);
+      expect(k.sent).toHaveLength(0);
+      expect(k.limits.consume).not.toHaveBeenCalled();
+    });
+
     it('validates the shipment before calling', async () => {
       const k = build([key('ENVIA', 'tok-envia-123', 'envia.com')]);
       await expect(
@@ -255,6 +262,10 @@ describe('ExternalConnectorsClient — batch 2 (QUI-1225 F6)', () => {
         ],
       );
       const out = await k.client.enviaCreateGuide(3, undefined, shipment());
+      // Quote + label are two calls with one credential lookup.
+      expect(k.secrets.apiKeyNamesForHost).toHaveBeenCalledTimes(1);
+      expect(k.secrets.resolveCredential).toHaveBeenCalledTimes(1);
+      expect(k.sent).toHaveLength(2);
       expect(k.sent[1].url).toBe('https://api.envia.com/ship/generate/');
       expect(body(k.sent[1]).shipment).toEqual({ carrier: 'coordinadora', type: 1, service: 'ground' });
       expect(out).toEqual({

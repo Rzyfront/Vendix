@@ -90,6 +90,8 @@ const ENVIA_STATE = /^[A-Za-z]{1,5}$/;
 const ENVIA_POSTAL = /^[A-Za-z0-9-]{3,10}$/;
 const ENVIA_PHONE = /^\+?[0-9 ()-]{7,20}$/;
 /** Mercado Pago access token: production `APP_USR-...` or test `TEST-...`. */
+/** Envía API token (envia.com → Desarrolladores). */
+const ENVIA_TOKEN = /^[A-Za-z0-9._-]{10,512}$/;
 const MP_TOKEN = /^(APP_USR|TEST)-[A-Za-z0-9-]{10,250}$/;
 const MP_BASE = 'https://api.mercadopago.com';
 /** External reference of a link (also what the status looks up). */
@@ -953,12 +955,16 @@ export class ExternalConnectorsClient {
     url: string,
     body?: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
+    const token = cred.value.trim();
+    if (!ENVIA_TOKEN.test(token)) {
+      throw invalid(`La credencial "${cred.name}" no parece un token de la API de Envía (letras, números, punto o guion).`);
+    }
     await this.account(storeId, cred, 'envia', CONNECTOR_HOSTS.envia);
     const res = await this.send(cred, {
       method: body ? 'POST' : 'GET',
       url,
       headers: {
-        Authorization: `Bearer ${cred.value.trim()}`,
+        Authorization: `Bearer ${token}`,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
@@ -996,9 +1002,13 @@ export class ExternalConnectorsClient {
     credentialName: string | undefined,
     shipment: EnviaShipment,
   ): Promise<EnviaRate[]> {
+    const cred = await this.credential(storeId, credentialName, 'envia');
+    return this.enviaRatesWith(storeId, cred, shipment);
+  }
+
+  private async enviaRatesWith(storeId: number, cred: ApiKeyCredential, shipment: EnviaShipment): Promise<EnviaRate[]> {
     const service = shipment.service?.trim().toLowerCase() || undefined;
     const body = this.enviaBody(shipment, service);
-    const cred = await this.credential(storeId, credentialName, 'envia');
     const host = ENVIA_HOSTS[shipment.environment].api;
     const rates = this.enviaRates(await this.enviaCall(storeId, cred, `https://${host}/ship/rate/`, body));
     const chosen = service ? rates.filter((r) => r.service === service) : rates;
@@ -1012,16 +1022,19 @@ export class ExternalConnectorsClient {
     return chosen;
   }
 
-  /** Creates the label with the chosen (or cheapest) service of the carrier. */
+  /**
+   * Creates the label with the chosen service of the carrier; without one it
+   * first quotes (a second call, with the same credential) and takes the cheapest.
+   */
   async enviaCreateGuide(
     storeId: number,
     credentialName: string | undefined,
     shipment: EnviaShipment,
   ): Promise<EnviaGuide> {
-    const service =
-      shipment.service?.trim().toLowerCase() || (await this.enviaQuote(storeId, credentialName, shipment))[0].service;
-    const body = this.enviaBody(shipment, service);
     const cred = await this.credential(storeId, credentialName, 'envia');
+    const service =
+      shipment.service?.trim().toLowerCase() || (await this.enviaRatesWith(storeId, cred, shipment))[0].service;
+    const body = this.enviaBody(shipment, service);
     const host = ENVIA_HOSTS[shipment.environment].api;
     const json = await this.enviaCall(storeId, cred, `https://${host}/ship/generate/`, body);
     const first = (Array.isArray(json.data) ? json.data[0] : undefined) as Record<string, unknown> | undefined;
