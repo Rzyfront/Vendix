@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import { IMPORT_IGNORE_COLUMN } from '../classify/cascade/target-labels';
+import { IMPORT_IGNORE_COLUMN, IMPORT_IGNORE_COLUMN_LABEL, IMPORT_MOVEMENT_LABELS } from '../classify/cascade/target-labels';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   IMPORT_LOOKUP_ENTITIES,
@@ -39,7 +39,9 @@ import {
   type StagingColumn,
 } from './staging-layout';
 import {
+  IMPORT_PENDING_ANALYSIS_KEY,
   STAGING_IGNORED_TABLE_STATUSES,
+  importPendingAnalysis,
   type StagingColumnMapEntry,
   type StagingLayoutOp,
   type StagingRaw,
@@ -53,6 +55,9 @@ const PAGE = IMPORT_LIMITS.validatePageSize;
 
 /** Cards closed by their own action (§12.1, §14.5), never by `PATCH …/decisions/:id`. */
 const ACTION_CLOSED_DECISION_KINDS: readonly string[] = ['row_limit', 'staging_capacity', 'fiscal_not_ready'];
+
+/** Movements a stock column inside a non-inventory table offers (`column_movement`, §5.3.2 b). */
+const STOCK_COLUMN_MOVEMENTS: readonly MovementKind[] = ['initial_stock', 'stock_count', 'stock_adjustment'];
 
 /** «Agregar fila»: at most this many per call. */
 export const STAGING_ADD_ROWS_MAX = 100;
@@ -124,25 +129,26 @@ export class ImportStagingService {
     const unknown = entries.filter(([ref]) => !refs.has(ref)).map(([ref]) => ref);
     if (unknown.length) throw invalid('Alguna columna no existe en esta tabla.', { columns: unknown });
 
-    const bumped = await this.access.bump(run, body.revision);
-    const raw = readRaw(row.raw);
-    const edits = { ...(raw.edits ?? {}) };
-    for (const [ref, value] of entries) {
-      if (value === null) delete edits[ref];
-      else edits[ref] = String(value).slice(0, 2_000);
-    }
-    const nextRaw: StagingRaw = { ...raw, edits };
-    const moved = await this.prisma.import_staging_rows.updateMany({
-      where: { id: row.id, run_id: run.id, row_version: row.row_version },
-      data: { raw: json(nextRaw), edited: Object.keys(edits).length > 0, row_version: row.row_version + 1 },
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const raw = readRaw(row.raw);
+      const edits = { ...(raw.edits ?? {}) };
+      for (const [ref, value] of entries) {
+        if (value === null) delete edits[ref];
+        else edits[ref] = String(value).slice(0, 2_000);
+      }
+      const nextRaw: StagingRaw = { ...raw, edits };
+      const moved = await this.prisma.import_staging_rows.updateMany({
+        where: { id: row.id, run_id: run.id, row_version: row.row_version },
+        data: { raw: json(nextRaw), edited: Object.keys(edits).length > 0, row_version: row.row_version + 1 },
+      });
+      if ((moved?.count ?? 0) === 0) {
+        throw new VendixHttpException(ErrorCodes.IMPORT_RUN_REVISION_CONFLICT, undefined, { revision: bumped.revision });
+      }
+      await this.validation.revalidateRows(bumped, tableId, [row.id]);
+      await this.decisions.settle(bumped);
+      const [view] = await this.rowViews(bumped, tableId, [rowRef]);
+      return { revision: bumped.revision, row: view ?? null };
     });
-    if ((moved?.count ?? 0) === 0) {
-      throw new VendixHttpException(ErrorCodes.IMPORT_RUN_REVISION_CONFLICT, undefined, { revision: bumped.revision });
-    }
-    await this.validation.revalidateRows(bumped, tableId, [row.id]);
-    await this.decisions.settle(bumped);
-    const [view] = await this.rowViews(bumped, tableId, [rowRef]);
-    return { revision: bumped.revision, row: view ?? null };
   }
 
   /** «Excluir» / «Incluir» one row (it stays in the table, never loads). */
@@ -157,18 +163,19 @@ export class ImportStagingService {
         'Esta fila la quitó un ajuste de la tabla: cambia ese ajuste para incluirla.',
       );
     }
-    const bumped = await this.access.bump(run, revision);
-    await this.prisma.import_staging_rows.updateMany({
-      where: { id: row.id, run_id: run.id },
-      data: {
-        excluded,
-        status: excluded ? 'excluded' : 'valid',
-        row_version: row.row_version + 1,
-      },
+    return this.access.edit(run, revision, async (bumped) => {
+      await this.prisma.import_staging_rows.updateMany({
+        where: { id: row.id, run_id: run.id },
+        data: {
+          excluded,
+          status: excluded ? 'excluded' : 'valid',
+          row_version: row.row_version + 1,
+        },
+      });
+      await this.validation.revalidateRows(bumped, tableId, [row.id]);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision };
     });
-    await this.validation.revalidateRows(bumped, tableId, [row.id]);
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision };
   }
 
   /** «Excluir estas N filas»: every row with an error code (and column). */
@@ -214,50 +221,51 @@ export class ImportStagingService {
         ],
       },
     };
-    const bumped = await this.access.bump(run, body.revision);
-    let updated = 0;
-    if (body.exclude) {
-      const res = await this.prisma.import_staging_rows.updateMany({
-        where,
-        data: { excluded: true, status: 'excluded', row_version: { increment: 1 } },
-      });
-      updated = res?.count ?? 0;
-    } else if (body.set) {
-      const set = body.set;
-      let cursor: bigint | null = null;
-      for (;;) {
-        // Keyset cursor by id: a row whose error survives the value is not
-        // read twice, and no query carries the ids already touched.
-        const rows = (await this.prisma.import_staging_rows.findMany({
-          where: { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
-          orderBy: { id: 'asc' },
-          take: PAGE,
-        })) as StagingRowRecord[];
-        if (rows.length === 0) break;
-        // One statement for the page's cells and one for its flags (no per-row round trip).
-        const value = String(set.value).slice(0, 2_000);
-        await this.repo.updateRows(
-          this.access.tenantOf(run),
-          run.id,
-          rows.map((row) => {
-            const raw = readRaw(row.raw);
-            return { id: row.id, raw: { ...raw, edits: { ...(raw.edits ?? {}), [set.column]: value } } };
-          }),
-        );
-        const ids = rows.map((r) => r.id);
-        await this.prisma.import_staging_rows.updateMany({
-          where: { run_id: run.id, table_id: tableId, id: { in: ids } },
-          data: { edited: true, row_version: { increment: 1 } },
+    return this.access.edit(run, body.revision, async (bumped) => {
+      let updated = 0;
+      if (body.exclude) {
+        const res = await this.prisma.import_staging_rows.updateMany({
+          where,
+          data: { excluded: true, status: 'excluded', row_version: { increment: 1 } },
         });
-        cursor = ids[ids.length - 1];
-        updated += rows.length;
-        await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
-        if (rows.length < PAGE) break;
+        updated = res?.count ?? 0;
+      } else if (body.set) {
+        const set = body.set;
+        let cursor: bigint | null = null;
+        for (;;) {
+          // Keyset cursor by id: a row whose error survives the value is not
+          // read twice, and no query carries the ids already touched.
+          const rows = (await this.prisma.import_staging_rows.findMany({
+            where: { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
+            orderBy: { id: 'asc' },
+            take: PAGE,
+          })) as StagingRowRecord[];
+          if (rows.length === 0) break;
+          // One statement for the page's cells and one for its flags (no per-row round trip).
+          const value = String(set.value).slice(0, 2_000);
+          await this.repo.updateRows(
+            this.access.tenantOf(run),
+            run.id,
+            rows.map((row) => {
+              const raw = readRaw(row.raw);
+              return { id: row.id, raw: { ...raw, edits: { ...(raw.edits ?? {}), [set.column]: value } } };
+            }),
+          );
+          const ids = rows.map((r) => r.id);
+          await this.prisma.import_staging_rows.updateMany({
+            where: { run_id: run.id, table_id: tableId, id: { in: ids } },
+            data: { edited: true, row_version: { increment: 1 } },
+          });
+          cursor = ids[ids.length - 1];
+          updated += rows.length;
+          await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
+          if (rows.length < PAGE) break;
+        }
       }
-    }
-    if (updated > 0 && body.exclude) await this.validation.revalidateTable(bumped, tableId);
-    await this.decisions.settle(bumped);
-    return { updated, revision: bumped.revision };
+      if (updated > 0 && body.exclude) await this.validation.revalidateTable(bumped, tableId);
+      await this.decisions.settle(bumped);
+      return { updated, revision: bumped.revision };
+    });
   }
 
   /** «Agregar fila» (any table): `count` empty rows at the end. */
@@ -269,23 +277,24 @@ export class ImportStagingService {
     }
     const columns = await this.view.columnsOf(run, table);
     const width = Math.max(1, columns.filter((c) => c.column_index !== null).length + compileLayout(readLayoutOps(table.layout_ops)).merges.length);
-    const bumped = await this.access.bump(run, body.revision);
-    const tenant = this.access.tenantOf(run);
-    const last = await this.repo.maxRowNumber(tenant, run.id, tableId);
-    const rows = Array.from({ length: count }, (_, i) => {
-      const row_number = last + i + 1;
-      const row_ref = stagingRowRef(table.source_id, table.table_key, row_number);
-      return { row_ref, row_number, group_key: row_ref, raw: { cells: Array<string>(width).fill('') } };
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const tenant = this.access.tenantOf(run);
+      const last = await this.repo.maxRowNumber(tenant, run.id, tableId);
+      const rows = Array.from({ length: count }, (_, i) => {
+        const row_number = last + i + 1;
+        const row_ref = stagingRowRef(table.source_id, table.table_key, row_number);
+        return { row_ref, row_number, group_key: row_ref, raw: { cells: Array<string>(width).fill('') } };
+      });
+      await this.repo.insertChunk(tenant, run.id, tableId, rows, this.editableStatuses(bumped));
+      const inserted = (await this.prisma.import_staging_rows.findMany({
+        where: { run_id: run.id, table_id: tableId, row_ref: { in: rows.map((r) => r.row_ref) } },
+        select: { id: true },
+      })) as { id: bigint }[];
+      await this.validation.revalidateRows(bumped, tableId, inserted.map((r) => r.id));
+      await this.touchRowCount(run.id, tableId);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision, row_refs: rows.map((r) => r.row_ref) };
     });
-    await this.repo.insertChunk(tenant, run.id, tableId, rows, this.editableStatuses(bumped));
-    const inserted = (await this.prisma.import_staging_rows.findMany({
-      where: { run_id: run.id, table_id: tableId, row_ref: { in: rows.map((r) => r.row_ref) } },
-      select: { id: true },
-    })) as { id: bigint }[];
-    await this.validation.revalidateRows(bumped, tableId, inserted.map((r) => r.id));
-    await this.touchRowCount(run.id, tableId);
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision, row_refs: rows.map((r) => r.row_ref) };
   }
 
   /** Removes a row of a MANUAL table; any other table excludes instead (409). */
@@ -293,11 +302,12 @@ export class ImportStagingService {
     const { run, table } = await this.start(publicId, tableId, revision);
     if (!table.is_manual) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'Solo se quitan filas de una tabla escrita a mano; en las demás, exclúyelas.');
     const row = await this.row(run.id, tableId, rowRef);
-    const bumped = await this.access.bump(run, revision);
-    await this.prisma.import_staging_rows.deleteMany({ where: { id: row.id, run_id: run.id, table_id: tableId } });
-    await this.validation.revalidateTable(bumped, tableId);
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision };
+    return this.access.edit(run, revision, async (bumped) => {
+      await this.prisma.import_staging_rows.deleteMany({ where: { id: row.id, run_id: run.id, table_id: tableId } });
+      await this.validation.revalidateTable(bumped, tableId);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision };
+    });
   }
 
   // ─── Columns, target, movement, relations ───────────────────────────────
@@ -311,19 +321,20 @@ export class ImportStagingService {
     const columns = await this.view.columnsOf(run, table);
     const target = columns.find((c) => c.ref === column);
     if (!target) throw invalid('La columna no existe en esta tabla.');
-    const bumped = await this.access.bump(run, body.revision);
-    const next = columns.map((c) => {
-      if (c.ref === column) return { ...c, field, decided_by: 'user' };
-      // A field goes to one column: the other one is left unmapped.
-      if (field && c.field === field) return { ...c, field: null, decided_by: 'user' };
-      return c;
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const next = columns.map((c) => {
+        if (c.ref === column) return { ...c, field, decided_by: 'user' };
+        // A field goes to one column: the other one is left unmapped.
+        if (field && c.field === field) return { ...c, field: null, decided_by: 'user' };
+        return c;
+      });
+      await this.saveColumns(run.id, tableId, next);
+      const card = await this.decisions.find(run.id, tableId, 'column', column);
+      if (card) await this.decisions.choose(run.id, card.id, field ?? IMPORT_IGNORE_COLUMN);
+      await this.validation.revalidateTable(bumped, tableId);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision };
     });
-    await this.saveColumns(run.id, tableId, next);
-    const card = await this.decisions.find(run.id, tableId, 'column', column);
-    if (card) await this.decisions.choose(run.id, card.id, field ?? IMPORT_IGNORE_COLUMN);
-    await this.validation.revalidateTable(bumped, tableId);
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision };
   }
 
   /**
@@ -335,20 +346,22 @@ export class ImportStagingService {
   async moveTable(publicId: string, tableId: bigint, body: { revision: number; target_key: string | null; movement?: string | null }): Promise<StagingEditResult> {
     const { run, table } = await this.start(publicId, tableId, body.revision);
     const plan = this.planMove(body.target_key, body.movement ?? null);
-    const bumped = await this.access.bump(run, body.revision);
-    await this.applyMove(bumped, table, plan);
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision };
+    return this.access.edit(run, body.revision, async (bumped) => {
+      await this.applyMove(bumped, table, plan);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision };
+    });
   }
 
   /** «Qué hacer» of a table (create, update, initial stock…). */
   async setMovement(publicId: string, tableId: bigint, body: { revision: number; movement: string }): Promise<StagingEditResult> {
     const { run, table } = await this.start(publicId, tableId, body.revision);
     const movement = this.assertMovement(table.target_key, body.movement);
-    const bumped = await this.access.bump(run, body.revision);
-    await this.applyMovement(bumped, table, movement);
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision };
+    return this.access.edit(run, body.revision, async (bumped) => {
+      await this.applyMovement(bumped, table, movement);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision };
+    });
   }
 
   /**
@@ -392,13 +405,14 @@ export class ImportStagingService {
       }
       next = { ...column, field, decided_by: 'user', relation: { to_target: target, to_field: toField } };
     }
-    const bumped = await this.access.bump(run, body.revision);
-    await this.saveColumns(run.id, tableId, columns.map((c) => (c.ref === column.ref ? next : c)));
-    const card = await this.decisions.find(run.id, tableId, 'relation', column.ref);
-    if (card) await this.decisions.choose(run.id, card.id, body.to_target === null ? 'none' : 'link');
-    if (next.field !== column.field) await this.validation.revalidateTable(bumped, tableId);
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision };
+    return this.access.edit(run, body.revision, async (bumped) => {
+      await this.saveColumns(run.id, tableId, columns.map((c) => (c.ref === column.ref ? next : c)));
+      const card = await this.decisions.find(run.id, tableId, 'relation', column.ref);
+      if (card) await this.decisions.choose(run.id, card.id, body.to_target === null ? 'none' : 'link');
+      if (next.field !== column.field) await this.validation.revalidateTable(bumped, tableId);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision };
+    });
   }
 
   // ─── Layout and document header (§7.6) ──────────────────────────────────
@@ -438,44 +452,68 @@ export class ImportStagingService {
     const signature = (list: StagingLayoutOp[]) => JSON.stringify(list.filter(isStructuralOp).map((o) => ({ ...o, suggested_by: undefined })));
     const structuralChanged = signature(previous) !== signature(ops);
 
-    const bumped = await this.access.bump(run, body.revision);
-    // Parts of each split: the widest row decides.
-    const layout = compileLayout(ops);
-    for (const split of layout.splits) {
-      let parts = 2;
-      await this.forEachRow(run.id, tableId, async (rows) => {
-        for (const row of rows) {
-          const base = applyStructural(readRaw(row.raw).cells, layout);
-          parts = Math.max(parts, splitPartsOf(base[split.col] ?? '', split.separator));
-        }
-      });
-      split.parts = parts;
-    }
+    return this.access.edit(run, body.revision, async (bumped) => {
+      // Parts of each split: the widest row decides.
+      const layout = compileLayout(ops);
+      for (const split of layout.splits) {
+        let parts = 2;
+        await this.forEachRow(run.id, tableId, async (rows) => {
+          for (const row of rows) {
+            const base = applyStructural(readRaw(row.raw).cells, layout);
+            parts = Math.max(parts, splitPartsOf(base[split.col] ?? '', split.separator));
+          }
+        });
+        split.parts = parts;
+      }
 
-    let edits_lost = 0;
-    if (structuralChanged) {
-      await this.forEachRow(run.id, tableId, async (rows) => {
-        for (const row of rows.filter((r) => r.edited)) {
-          const raw = readRaw(row.raw);
-          edits_lost += Object.keys(raw.edits ?? {}).length;
-          await this.prisma.import_staging_rows.updateMany({
-            where: { id: row.id, run_id: run.id },
-            data: { raw: json({ ...raw, edits: {} }), edited: false, row_version: row.row_version + 1 },
+      let edits_lost = 0;
+      if (structuralChanged) {
+        await this.forEachRow(run.id, tableId, async (rows) => {
+          for (const row of rows.filter((r) => r.edited)) {
+            const raw = readRaw(row.raw);
+            edits_lost += Object.keys(raw.edits ?? {}).length;
+            await this.prisma.import_staging_rows.updateMany({
+              where: { id: row.id, run_id: run.id },
+              data: { raw: json({ ...raw, edits: {} }), edited: false, row_version: row.row_version + 1 },
+            });
+          }
+        });
+      }
+      await this.prisma.import_tables.updateMany({
+        where: { id: tableId, run_id: run.id },
+        data: { layout_ops: ops.length ? json(ops) : Prisma.DbNull },
+      });
+      const before = structuralChanged ? await this.view.columnsOf(bumped, table) : [];
+      const fresh = { ...table, layout_ops: ops, column_map: structuralChanged ? [] : table.column_map };
+      let columns = await this.view.columnsOf(bumped, fresh);
+      if (structuralChanged) {
+        // The columns are rebuilt: their cards point to old refs. A relation
+        // follows its field; a stock movement (§5.3.2 b, high impact) is never
+        // carried in silence — its card opens again on the new column.
+        const relationOf = new Map(before.filter((c) => c.field && c.relation).map((c) => [c.field as string, c.relation]));
+        const stockFields = new Set(before.filter((c) => c.field && c.movement).map((c) => c.field as string));
+        columns = autoMapColumns(columns, this.fields(table)).map((c) =>
+          c.field && relationOf.has(c.field) ? { ...c, relation: relationOf.get(c.field) } : c,
+        );
+        await this.decisions.obsoleteColumns(run.id, tableId);
+        for (const column of columns.filter((c) => c.field && stockFields.has(c.field))) {
+          await this.decisions.ensure(bumped, {
+            kind: 'column_movement',
+            table_id: tableId,
+            column: column.ref,
+            impact: 'high',
+            options: [
+              ...STOCK_COLUMN_MOVEMENTS.map((m) => ({ value: m, label: IMPORT_MOVEMENT_LABELS[m] })),
+              { value: IMPORT_IGNORE_COLUMN, label: IMPORT_IGNORE_COLUMN_LABEL },
+            ],
           });
         }
-      });
-    }
-    await this.prisma.import_tables.updateMany({
-      where: { id: tableId, run_id: run.id },
-      data: { layout_ops: ops.length ? json(ops) : Prisma.DbNull },
+      }
+      await this.saveColumns(run.id, tableId, columns);
+      await this.validation.revalidateTable(bumped, tableId);
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision, edits_lost };
     });
-    const fresh = { ...table, layout_ops: ops, column_map: structuralChanged ? [] : table.column_map };
-    let columns = await this.view.columnsOf(bumped, fresh);
-    if (structuralChanged) columns = autoMapColumns(columns, this.fields(table));
-    await this.saveColumns(run.id, tableId, columns);
-    await this.validation.revalidateTable(bumped, tableId);
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision, edits_lost };
   }
 
   /**
@@ -523,13 +561,14 @@ export class ImportStagingService {
       else assigned[key] = { value: normalized };
     }
     if (problems.length) throw invalid('Algún dato del documento no es válido.', { problems });
-    const bumped = await this.access.bump(run, body.revision);
-    await this.prisma.import_tables.updateMany({
-      where: { id: tableId, run_id: run.id },
-      data: { document_header: json({ detected, assigned }) },
+    return this.access.edit(run, body.revision, async (bumped) => {
+      await this.prisma.import_tables.updateMany({
+        where: { id: tableId, run_id: run.id },
+        data: { document_header: json({ detected, assigned }) },
+      });
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision };
     });
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision };
   }
 
   // ─── «Escribir a mano» and pages (§7.6, D20) ────────────────────────────
@@ -567,42 +606,43 @@ export class ImportStagingService {
       field: f.key,
       decided_by: 'user',
     }));
-    const bumped = await this.access.bump(run, body.revision);
-    const tables = await this.view.tables(run.id);
-    const manualCount = tables.filter((t) => t.is_manual && t.source_id === source.id).length;
-    const id = await this.repo.ensureTable(
-      this.access.tenantOf(run),
-      run.id,
-      {
-        source_id: source.id,
-        table_key: `m${manualCount + 1}`,
-        locator: body.page !== undefined ? `pág. ${body.page} · a mano` : 'a mano',
-        layout: 'grid',
-        is_manual: true,
-        target_key: target,
-        movement,
-        column_map: columns,
-      },
-      this.editableStatuses(bumped),
-    );
-    if (id === null) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
-    await this.prisma.import_tables.updateMany({
-      where: { id, run_id: run.id },
-      data: { atomicity: (handler as { atomicity?: string }).atomicity ?? 'page', decided_by: json({ target: { key: target, decided_by: 'user' }, movement: { kind: movement, decided_by: 'user' } }) },
-    });
-    if (IMPORT_MOVEMENT_CATALOG[movement].vex_handoff && !body.movement) {
-      await this.openMovementCard(bumped, id, target, movement);
-    }
-    let leaveAiWait = false;
-    if (body.page !== undefined) {
-      await this.prisma.import_sources.updateMany({
-        where: { id: source.id, run_id: run.id },
-        data: { pages_pending: (source.pages_pending ?? []).filter((p) => p !== body.page) },
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const tables = await this.view.tables(run.id);
+      const manualCount = tables.filter((t) => t.is_manual && t.source_id === source.id).length;
+      const id = await this.repo.ensureTable(
+        this.access.tenantOf(run),
+        run.id,
+        {
+          source_id: source.id,
+          table_key: `m${manualCount + 1}`,
+          locator: body.page !== undefined ? `pág. ${body.page} · a mano` : 'a mano',
+          layout: 'grid',
+          is_manual: true,
+          target_key: target,
+          movement,
+          column_map: columns,
+        },
+        this.editableStatuses(bumped),
+      );
+      if (id === null) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+      await this.prisma.import_tables.updateMany({
+        where: { id, run_id: run.id },
+        data: { atomicity: (handler as { atomicity?: string }).atomicity ?? 'page', decided_by: json({ target: { key: target, decided_by: 'user' }, movement: { kind: movement, decided_by: 'user' } }) },
       });
-      leaveAiWait = await this.noAiPagesLeft(run.id);
-    }
-    await this.decisions.settle(bumped, { leaveAiWait });
-    return { revision: bumped.revision, table_id: id.toString() };
+      if (IMPORT_MOVEMENT_CATALOG[movement].vex_handoff && !body.movement) {
+        await this.openMovementCard(bumped, id, target, movement);
+      }
+      let leaveAiWait = false;
+      if (body.page !== undefined) {
+        await this.prisma.import_sources.updateMany({
+          where: { id: source.id, run_id: run.id },
+          data: { pages_pending: (source.pages_pending ?? []).filter((p) => p !== body.page) },
+        });
+        leaveAiWait = await this.noAiPagesLeft(run.id);
+      }
+      await this.decisions.settle(bumped, { leaveAiWait });
+      return { revision: bumped.revision, table_id: id.toString() };
+    });
   }
 
   /**
@@ -626,44 +666,50 @@ export class ImportStagingService {
     if (pages.length === 0 || pages.some((p) => !Number.isInteger(p) || p < 1 || p > known)) {
       throw new VendixHttpException(ErrorCodes.IMPORT_AI_RANGE_INVALID, undefined, { reason: 'out_of_bounds' });
     }
-    const bumped = await this.access.bump(run, body.revision);
-    const set = new Set(pages);
-    const tables = (await this.view.tables(run.id)).filter((t) => t.source_id === sourceId);
-    let rows_removed = 0;
-    for (const table of tables) {
-      const doomed: bigint[] = [];
-      await this.forEachRow(run.id, table.id, async (rows) => {
-        for (const row of rows) {
-          const page = rowPage(row.row_ref);
-          const tablePage = /^(?:ai-)?p(\d+)$/.exec(table.table_key);
-          if ((page !== null && set.has(page)) || (page === null && tablePage && set.has(Number(tablePage[1])))) doomed.push(row.id);
-        }
-      });
-      for (let i = 0; i < doomed.length; i += PAGE) {
-        const res = await this.prisma.import_staging_rows.deleteMany({
-          where: { run_id: run.id, table_id: table.id, id: { in: doomed.slice(i, i + PAGE) } },
+    return this.access.edit(run, body.revision, async (bumped) => {
+      const set = new Set(pages);
+      const tables = (await this.view.tables(run.id)).filter((t) => t.source_id === sourceId);
+      let rows_removed = 0;
+      for (const table of tables) {
+        const doomed: bigint[] = [];
+        await this.forEachRow(run.id, table.id, async (rows) => {
+          for (const row of rows) {
+            const page = rowPage(row.row_ref);
+            const tablePage = /^(?:ai-)?p(\d+)$/.exec(table.table_key);
+            if ((page !== null && set.has(page)) || (page === null && tablePage && set.has(Number(tablePage[1])))) doomed.push(row.id);
+          }
         });
-        rows_removed += res?.count ?? 0;
+        try {
+          for (let i = 0; i < doomed.length; i += PAGE) {
+            const res = await this.prisma.import_staging_rows.deleteMany({
+              where: { run_id: run.id, table_id: table.id, id: { in: doomed.slice(i, i + PAGE) } },
+            });
+            rows_removed += res?.count ?? 0;
+          }
+        } finally {
+          // `row_count` follows the rows even when a delete fails half way.
+          if (doomed.length) await this.touchRowCount(run.id, table.id);
+        }
+        if (doomed.length) await this.validation.revalidateTable(bumped, table.id);
       }
-      if (doomed.length) await this.validation.revalidateTable(bumped, table.id);
-    }
-    const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
-    await this.prisma.import_sources.updateMany({
-      where: { id: sourceId, run_id: run.id },
-      data: {
-        pages_failed_ai: json(failed.filter((p) => !set.has(p.page))),
-        pages_pending: (source.pages_pending ?? []).filter((p) => !set.has(p)),
-        ai_batches: json(
-          batches.map((b) =>
-            b.status === 'failed' && Array.isArray(b.pages) && (b.pages as number[]).some((p) => set.has(p))
-              ? { ...b, status: 'excluded' }
-              : b,
+      const batches = Array.isArray(source.ai_batches) ? (source.ai_batches as Record<string, unknown>[]) : [];
+      await this.prisma.import_sources.updateMany({
+        where: { id: sourceId, run_id: run.id },
+        data: {
+          pages_failed_ai: json(failed.filter((p) => !set.has(p.page))),
+          pages_pending: (source.pages_pending ?? []).filter((p) => !set.has(p)),
+          ai_batches: json(
+            batches.map((b) =>
+              b.status === 'failed' && Array.isArray(b.pages) && (b.pages as number[]).some((p) => set.has(p))
+                ? { ...b, status: 'excluded' }
+                : b,
+            ),
           ),
-        ),
-      },
+        },
+      });
+      await this.decisions.settle(bumped, { leaveAiWait: await this.noAiPagesLeft(run.id) });
+      return { revision: bumped.revision, rows_removed };
     });
-    await this.decisions.settle(bumped, { leaveAiWait: await this.noAiPagesLeft(run.id) });
-    return { revision: bumped.revision, rows_removed };
   }
 
   // ─── Decisions ──────────────────────────────────────────────────────────
@@ -709,40 +755,41 @@ export class ImportStagingService {
       throw invalid('Ese campo no existe en el módulo de esta tabla.');
     }
 
-    const bumped = await this.access.bump(run, body.revision);
-    await this.decisions.choose(run.id, card.id, body.value);
-    if (table) {
-      if (movePlan) {
-        await this.applyMove(bumped, table, movePlan, card.id);
-      } else if (card.kind === 'movement') {
-        await this.applyMovement(bumped, table, body.value as MovementKind);
-      } else if ((card.kind === 'column' || card.kind === 'column_movement') && column !== null) {
-        const columns = await this.view.columnsOf(bumped, table);
-        const mapped = card.kind === 'column' && body.value !== IMPORT_IGNORE_COLUMN ? body.value : null;
-        const next = columns.map((c) => {
-          // A field goes to one column: the other one is left unmapped (as `setColumn`).
-          if (c.ref !== column) return mapped && c.field === mapped ? { ...c, field: null, decided_by: 'user' } : c;
-          if (card.kind === 'column') return { ...c, field: body.value === IMPORT_IGNORE_COLUMN ? null : body.value, decided_by: 'user' };
-          if (isImportMovementKind(body.value)) return { ...c, movement: body.value, decided_by: 'user' };
-          // «No es stock»: the column is not imported.
-          return { ...c, movement: undefined, field: null, decided_by: 'user' };
-        });
-        await this.saveColumns(run.id, table.id, next);
-        await this.validation.revalidateTable(bumped, table.id);
-      } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
-        // Same outcome as `PATCH …/relation` with `to_target: null`.
-        const columns = await this.view.columnsOf(bumped, table);
-        await this.saveColumns(
-          run.id,
-          table.id,
-          columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
-        );
-      } else if (['duplicate', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
-        await this.validation.revalidateTable(bumped, table.id);
+    return this.access.edit(run, body.revision, async (bumped) => {
+      await this.decisions.choose(run.id, card.id, body.value);
+      if (table) {
+        if (movePlan) {
+          await this.applyMove(bumped, table, movePlan, card.id);
+        } else if (card.kind === 'movement') {
+          await this.applyMovement(bumped, table, body.value as MovementKind);
+        } else if ((card.kind === 'column' || card.kind === 'column_movement') && column !== null) {
+          const columns = await this.view.columnsOf(bumped, table);
+          const mapped = card.kind === 'column' && body.value !== IMPORT_IGNORE_COLUMN ? body.value : null;
+          const next = columns.map((c) => {
+            // A field goes to one column: the other one is left unmapped (as `setColumn`).
+            if (c.ref !== column) return mapped && c.field === mapped ? { ...c, field: null, decided_by: 'user' } : c;
+            if (card.kind === 'column') return { ...c, field: body.value === IMPORT_IGNORE_COLUMN ? null : body.value, decided_by: 'user' };
+            if (isImportMovementKind(body.value)) return { ...c, movement: body.value, decided_by: 'user' };
+            // «No es stock»: the column is not imported.
+            return { ...c, movement: undefined, field: null, decided_by: 'user' };
+          });
+          await this.saveColumns(run.id, table.id, next);
+          await this.validation.revalidateTable(bumped, table.id);
+        } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
+          // Same outcome as `PATCH …/relation` with `to_target: null`.
+          const columns = await this.view.columnsOf(bumped, table);
+          await this.saveColumns(
+            run.id,
+            table.id,
+            columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
+          );
+        } else if (['duplicate', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
+          await this.validation.revalidateTable(bumped, table.id);
+        }
       }
-    }
-    await this.decisions.settle(bumped);
-    return { revision: bumped.revision };
+      await this.decisions.settle(bumped);
+      return { revision: bumped.revision };
+    });
   }
 
   // ─── Internals ──────────────────────────────────────────────────────────
@@ -927,7 +974,24 @@ export class ImportStagingService {
     if (plan.movement && IMPORT_MOVEMENT_CATALOG[plan.movement].vex_handoff && !plan.explicitMovement) {
       await this.openMovementCard(run, table.id, plan.target, plan.movement);
     }
+    if (STAGING_IGNORED_TABLE_STATUSES.includes(table.status)) {
+      const staged = await this.prisma.import_staging_rows.count({ where: { run_id: run.id, table_id: table.id } });
+      // «Importar esta hoja» on a sheet the extractor left unread: its file
+      // waits for «Analizar» (and `can_confirm` stays false until then).
+      if (staged === 0) await this.markSourcePending(run, table.source_id);
+    }
     await this.validation.revalidateTable(run, table.id);
+  }
+
+  /** Adds a source to `context.pending_analysis_sources` (compare-and-set on the edit's revision; keeps the lease). */
+  private async markSourcePending(run: StagingRunRecord, sourceId: number): Promise<void> {
+    const current = await this.access.reload(run);
+    const pending = importPendingAnalysis(current);
+    if (pending.includes(sourceId)) return;
+    await this.prisma.import_runs.updateMany({
+      where: { id: run.id, revision: current.revision, status: current.status },
+      data: { context: json({ ...record(current.context), [IMPORT_PENDING_ANALYSIS_KEY]: [...pending, sourceId] }) },
+    });
   }
 
   private async noAiPagesLeft(runId: number): Promise<boolean> {

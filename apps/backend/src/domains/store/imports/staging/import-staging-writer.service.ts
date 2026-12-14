@@ -145,7 +145,9 @@ export class ImportStagingWriterService {
 
   /**
    * Stage 6 of one table: projects the rows through its column map and
-   * layout ops (u2-02 `format_ops` included), resolves relations by batches,
+   * layout ops — the u2-02 `format_ops` included: `CascadePersistenceService`
+   * stores them in `import_tables.layout_ops` as `split` / `parse` ops with
+   * `suggested_by`, applied here like the manual ones —, resolves relations by batches,
    * finds in-file duplicates in SQL and validates in pages of 500.
    */
   async prepareTable(run: StagingRunRecord, tableId: bigint): Promise<void> {

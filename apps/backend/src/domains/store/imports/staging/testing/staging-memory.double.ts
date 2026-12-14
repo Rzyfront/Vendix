@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { RequestContextService } from '@common/context/request-context.service';
 import type { FieldSpec, ImportRowValidation, ImportStagingRow, MovementKind, RelationSpec } from '../../contracts/imports-contract';
-import type { ImportLookupHit, ImportLookupSpec, StagingDuplicateGroup, StagingInsertRow, StagingLiveRun, StagingTenant } from '../import-staging.repository';
+import { IMPORT_LOOKUPS, type ImportLookupHit, type ImportLookupSpec, type StagingDuplicateGroup, type StagingInsertRow, type StagingLiveRun, type StagingTenant } from '../import-staging.repository';
 import { STAGING_IGNORED_TABLE_STATUSES, type StagingRowUpdate } from '../staging.types';
 import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contract';
 
@@ -112,6 +112,8 @@ export class MemoryDb {
     hit: ImportLookupHit;
     /** Chart of accounts: fiscal accounting entity of the record. */
     accounting_entity_id?: number;
+    /** Column `key` is in (default: the entity's `key_column`), e.g. `name` for `alt_keys`. */
+    column?: string;
   }[] = [];
   /** Fiscal accounting entity of each store (`FiscalScopeService.findFiscalAccountingEntityId`). */
   readonly accountingEntities = new Map<number, number>();
@@ -392,6 +394,7 @@ export class MemoryStagingRepository {
     const out = new Map<string, ImportLookupHit>();
     for (const rec of this.db.lookups) {
       if (rec.entity !== spec.entity || !keys.includes(rec.key)) continue;
+      if ((rec.column ?? IMPORT_LOOKUPS[rec.entity]?.key_column) !== spec.key_column) continue;
       const entityId = await this.accountingEntityOf(tenant);
       const tenantOk =
         spec.tenant === 'store'

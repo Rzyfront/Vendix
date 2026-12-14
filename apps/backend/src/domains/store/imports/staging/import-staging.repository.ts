@@ -91,6 +91,19 @@ export interface ImportLookupSpec {
    * fields (customers' `state` is «Departamento»).
    */
   reactivate?: Record<string, unknown>;
+  /**
+   * Other fields a manual relation may point to (§7.6), with their column:
+   * `relations[].matched_count` looks the store up by them too (a relation
+   * to `suppliers.name` finds «Andina» when it already exists).
+   */
+  alt_keys?: Readonly<Record<string, string>>;
+}
+
+/** The lookup of `spec` by `field` (its key or an `alt_keys` field); `null` when the store cannot be searched by it. */
+export function importLookupBy(spec: ImportLookupSpec, field: string): ImportLookupSpec | null {
+  if (field === spec.key_field) return spec;
+  const column = spec.alt_keys?.[field];
+  return column ? { ...spec, key_field: field, key_column: column } : null;
 }
 
 /** Closed lookup table (identifiers below are code, never input). */
@@ -104,6 +117,7 @@ export const IMPORT_LOOKUPS: Readonly<Record<string, ImportLookupSpec>> = {
     tenant: 'store',
     inactive_sql: `t.state::text = 'archived'`,
     state_columns: ['state'],
+    alt_keys: { name: 'name' },
   },
   chart_of_accounts: {
     entity: 'chart_of_accounts',
@@ -115,6 +129,7 @@ export const IMPORT_LOOKUPS: Readonly<Record<string, ImportLookupSpec>> = {
     inactive_sql: `t.is_active = false`,
     state_columns: ['is_active'],
     reactivate: { is_active: true },
+    alt_keys: { name: 'name' },
   },
   suppliers: {
     entity: 'suppliers',
@@ -126,6 +141,7 @@ export const IMPORT_LOOKUPS: Readonly<Record<string, ImportLookupSpec>> = {
     inactive_sql: `t.state::text IN ('archived', 'inactive')`,
     state_columns: ['state'],
     reactivate: { state: 'active' },
+    alt_keys: { name: 'name' },
   },
   customers: {
     entity: 'customers',

@@ -46,9 +46,9 @@ import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
-import { ImportRunAccessService } from './import-run-access.service';
+import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
-import { IMPORT_LOOKUPS, ImportStagingRepository, type StagingTenant } from './import-staging.repository';
+import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingTenant } from './import-staging.repository';
 import {
   applyStructural,
   compileLayout,
@@ -252,7 +252,8 @@ export class ImportRunViewService {
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
       available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil) : [],
       revision: run.revision,
-      can_confirm: isAuthor && canConfirm && missingPermissions.length === 0,
+      // While an edit is still writing its staging the preview is not whole (§7.6).
+      can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
       missing_permissions: missingPermissions,
       close_reason: (run.close_reason as ImportRunView['close_reason']) ?? null,
       expires_at: expiresAt.toISOString(),
@@ -803,8 +804,9 @@ export class ImportRunViewService {
         const values = await this.repo.distinctValues(tenant, run.id, table.id, pair.field, RELATION_SAMPLE_LIMIT);
         const peers = tables.filter((t) => t.id !== table.id && t.target_key === pair.to_target && this.isIncluded(t)).map((t) => t.id);
         const matched = await this.repo.valuesInTables(tenant, run.id, peers, pair.to_field, values);
-        const lookup = IMPORT_LOOKUPS[pair.to_target];
-        if (lookup && lookup.key_field === pair.to_field) {
+        const base = IMPORT_LOOKUPS[pair.to_target];
+        const lookup = base ? importLookupBy(base, pair.to_field) : null;
+        if (lookup) {
           const rest = values.filter((v) => !matched.has(v));
           const hits = await this.repo.lookup(lookup, tenant, rest);
           for (const [key, hit] of hits) if (!hit.inactive || lookup.reactivate) matched.add(key);

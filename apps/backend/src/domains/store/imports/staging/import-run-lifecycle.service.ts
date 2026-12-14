@@ -86,6 +86,8 @@ export class ImportRunLifecycleService {
     const run = await this.access.authored(publicId);
     if (run.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     this.assertRevision(run, body.revision);
+    // An edit still writing its staging: the revision to freeze is not whole yet.
+    this.access.assertNoEditInFlight(run);
     const view = await this.view.view(run);
     if (view.missing_permissions.length > 0) {
       throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, view.missing_permissions[0].message, {
@@ -168,6 +170,7 @@ export class ImportRunLifecycleService {
   async analyze(publicId: string, body: { revision: number }): Promise<{ revision: number; status: 'analyzing' }> {
     const run = await this.access.authored(publicId);
     this.assertRevision(run, body.revision);
+    this.access.assertNoEditInFlight(run);
     const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
     const from = { status: run.status as ImportRunStatus, needs_input_reason: reason };
     const allowed =
@@ -196,15 +199,27 @@ export class ImportRunLifecycleService {
       },
     });
     if ((moved?.count ?? 0) === 0) throw await this.conflict(run);
-    // A queue failure gives back the reviewed preview (never `failed`).
-    await this.enqueue(run, revision, {
-      status: run.status,
-      needs_input_reason: run.needs_input_reason ?? null,
-      context: (run.context ?? {}) as Prisma.InputJsonValue,
-    });
-    // The new analysis recounts and reserves again: it reopens them if they still hold.
+    // The new analysis recounts and reserves again: it reopens them if they
+    // still hold. They go BEFORE the job exists, so a fast worker's fresh
+    // card is never the one marked obsolete.
+    const recounted = (await this.decisions.list(run.id)).filter(
+      (d) => d.table_id === null && (d.kind === 'staging_capacity' || d.kind === 'row_limit') && d.status !== 'obsolete',
+    );
     await this.decisions.obsolete(run.id, null, 'staging_capacity');
     await this.decisions.obsolete(run.id, null, 'row_limit');
+    try {
+      // A queue failure gives back the reviewed preview (never `failed`), with its cards.
+      await this.enqueue(run, revision, {
+        status: run.status,
+        needs_input_reason: run.needs_input_reason ?? null,
+        context: (run.context ?? {}) as Prisma.InputJsonValue,
+      });
+    } catch (error) {
+      for (const card of recounted) {
+        await this.prisma.import_decisions.updateMany({ where: { id: card.id, run_id: run.id }, data: { status: card.status } });
+      }
+      throw error;
+    }
     return { revision, status: 'analyzing' };
   }
 

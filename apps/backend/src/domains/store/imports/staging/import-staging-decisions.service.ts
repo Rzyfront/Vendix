@@ -190,6 +190,23 @@ export class ImportStagingDecisionsService {
     });
   }
 
+  /**
+   * Cards about a column of the table (`column`, `column_movement`,
+   * `relation`, `format`): a structural layout change rebuilds the columns,
+   * so their column refs point to something else (§7.6).
+   */
+  async obsoleteColumns(runId: number, tableId: bigint): Promise<void> {
+    await this.prisma.import_decisions.updateMany({
+      where: {
+        run_id: runId,
+        table_id: tableId,
+        status: { not: 'obsolete' },
+        kind: { in: ['column', 'column_movement', 'relation', 'format'] },
+      },
+      data: { status: 'obsolete' },
+    });
+  }
+
   /** The person's answer (`chosen_by = 'user'`). */
   async choose(runId: number, decisionId: bigint, value: string): Promise<void> {
     await this.prisma.import_decisions.updateMany({
