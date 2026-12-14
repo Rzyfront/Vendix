@@ -1,5 +1,6 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import { AiPoolService } from '../../subscriptions/services/ai-pool.service';
+import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { initialImportStageProgress } from '../runs/import-run-state';
 import { ImportAnalysisUnreadableError, type ImportAnalysisContext } from './import-analysis-pipeline';
 import { ImportFastLanePipeline } from './import-fast-lane.pipeline';
@@ -83,9 +84,18 @@ function harness(sources: Row[], opts: { planEnabled?: boolean; pages?: string[]
       })),
     })),
   };
-  const plan = {
-    forStore: jest.fn(async () => ({ ai_plan_enabled: opts.planEnabled ?? true })),
+  // The real capabilities service over a fake store pool: whatever the
+  // pipeline does with the plan reaches these mocks, so «consume/check no se
+  // llaman» is proven by execution.
+  const pool = {
+    getStatus: jest.fn(async () => ({
+      windows: [{ key: 'month', tokens_cap: opts.planEnabled === false ? 0 : 100_000 }],
+    })),
+    check: jest.fn(),
+    consume: jest.fn(),
   };
+  const plan = new ImportPlanCapabilitiesService(pool as unknown as AiPoolService);
+  jest.spyOn(plan, 'forStore');
   const pipeline = new ImportFastLanePipeline(
     prisma as any,
     s3 as any,
@@ -108,14 +118,13 @@ function harness(sources: Row[], opts: { planEnabled?: boolean; pages?: string[]
     RequestContextService.runIsolated({ store_id: 7, organization_id: 3, user_id: 42 }, () =>
       pipeline.analyze(ctx(over)),
     );
-  return { analyze, updates, s3, pages, plan, reports };
+  return { analyze, updates, s3, pages, plan, pool, reports };
 }
 
 describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('un PDF escaneado termina en needs_input/ai_consent con sus páginas image como trabajo L, sin tocar el pool', async () => {
-    const consume = jest.spyOn(AiPoolService.prototype, 'consume');
     const h = harness([source(31, 'escaneo.pdf', 'application/pdf', PDF_SCAN)]);
 
     const result = await h.analyze();
@@ -140,7 +149,10 @@ describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
         lane: 'ai',
       }),
     ]);
-    expect(consume).not.toHaveBeenCalled();
+    // The plan WAS read (only `getStatus`), and nothing was checked or charged.
+    expect(h.pool.getStatus).toHaveBeenCalledWith(7);
+    expect(h.pool.check).not.toHaveBeenCalled();
+    expect(h.pool.consume).not.toHaveBeenCalled();
     expect(result.stage_progress.map((s) => s.status)).toEqual([
       'done',
       'done',
@@ -189,6 +201,7 @@ describe('ImportFastLanePipeline (E0–E2 y decisión de carril)', () => {
       ai_work: [{ source_id: 34, kind: 'photo', pages: [1] }],
     });
     expect(h.updates[0]).toMatchObject({ format_class: 'image', pages_pending: [1], lane: 'ai' });
+    expect(h.pool.consume).not.toHaveBeenCalled();
   });
 
   it('texto libre sin delimitadores es trabajo L de un bloque', async () => {

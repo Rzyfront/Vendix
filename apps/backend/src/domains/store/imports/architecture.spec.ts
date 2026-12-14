@@ -1152,7 +1152,7 @@ const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
   'domains/store/notifications/notifications-sse.service.ts':
     'Transporte SSE del progreso (import.progress al usuario que inició); no escribe datos de negocio.',
   'domains/store/subscriptions/services/ai-pool.service.ts':
-    'Cuota de IA: el carril rápido solo lee getStatus (ImportPlanCapabilitiesService); nunca consume (spec del procesador).',
+    'Cuota de IA: el carril rápido solo lee getStatus (ImportPlanCapabilitiesService); el cobro .consume está prohibido en el grafo (abajo).',
   'domains/store/bulk-uploads/bulk-file-fingerprint.util.ts':
     'Función pura de la huella C4 (paridad con la vía vieja); sin E/S.',
 };
@@ -1212,6 +1212,33 @@ const COMMON_PREFIX = 'common/';
 const PRISMA_MODEL_RE = /\bprisma\s*\.\s*([A-Za-z_$][\w$]*)\s*\./g;
 const PRISMA_RAW_RE = /\$(?:transaction|executeRaw|executeRawUnsafe|queryRaw|queryRawUnsafe)\b/;
 
+/** Cobro de la cuota de IA (`AiPoolService.consume`). */
+const AI_POOL_SPEND_RE = /\.\s*consume\s*\(/;
+const AI_LANE_INJECT_RE = /InjectQueue\(\s*(?:IMPORT_ANALYZE_AI_QUEUE|'import-analyze-ai')/;
+const AI_LANE_DISPATCHER = `${ANALYSIS_DIR}/import-ai-lane.dispatcher.ts`;
+/** El carril rápido: nunca alcanza el despachador del carril IA. */
+const FAST_LANE_ENTRIES = [
+  `${ANALYSIS_DIR}/import-analyze.processor.ts`,
+  `${ANALYSIS_DIR}/import-fast-lane.pipeline.ts`,
+];
+
+/** Archivos del importador y de common/ alcanzables con valor desde `entry`. */
+function reachableFrom(host: SourceHost, entry: string): Set<string> {
+  const seen = new Set<string>([entry]);
+  const queue = [entry];
+  while (queue.length) {
+    const file = queue.shift() as string;
+    for (const match of (host.read(file) ?? '').matchAll(VALUE_IMPORT_RE)) {
+      const target = resolveImport(host, file, match[1]);
+      if (!target || seen.has(target)) continue;
+      if (!target.startsWith(IMPORTS_PREFIX) && !target.startsWith(COMMON_PREFIX)) continue;
+      seen.add(target);
+      queue.push(target);
+    }
+  }
+  return seen;
+}
+
 /** Violaciones del grafo de los workers de análisis. */
 function analysisWorkerViolations(host: SourceHost): {
   reached: string[];
@@ -1233,6 +1260,15 @@ function analysisWorkerViolations(host: SourceHost): {
       /InjectQueue\(\s*(?:IMPORT_APPLY_QUEUE|'import-apply')/.test(text)
     ) {
       violations.push(`${file} usa la cola de carga IMPORT_APPLY_QUEUE`);
+    }
+    // La cuota de IA: el grafo de análisis solo LEE el pool (getStatus); el
+    // cobro (`consume`) es del lector real (u4-02) tras la aceptación.
+    if (AI_POOL_SPEND_RE.test(text)) {
+      violations.push(`${file} cobra la cuota de IA (.consume)`);
+    }
+    // El carril IA solo se encola por el despachador (que exige aceptación).
+    if (AI_LANE_INJECT_RE.test(text) && file !== AI_LANE_DISPATCHER) {
+      violations.push(`${file} inyecta la cola del carril IA fuera del despachador`);
     }
     if (file.startsWith(`${ANALYSIS_DIR}/`)) {
       for (const [, model] of text.matchAll(PRISMA_MODEL_RE)) {
@@ -1258,6 +1294,11 @@ function analysisWorkerViolations(host: SourceHost): {
       } else if (target.startsWith('domains/') && !ANALYSIS_ALLOWED_OUTSIDE[target]) {
         violations.push(`${file} → ${target}`);
       }
+    }
+  }
+  for (const entry of FAST_LANE_ENTRIES) {
+    if (host.read(entry) !== null && reachableFrom(host, entry).has(AI_LANE_DISPATCHER)) {
+      violations.push(`${entry} alcanza el despachador del carril IA`);
     }
   }
   return { reached: [...via.keys()], violations };
@@ -1366,6 +1407,32 @@ describe('Workers de análisis sin servicios de escritura de dominio (u2-03)', (
       }),
     );
     expect(violations).toEqual([`${ANALYSIS_DIR}/x.processor.ts usa la cola de carga IMPORT_APPLY_QUEUE`]);
+  });
+
+  it('negativo: cobrar la cuota de IA desde el grafo de análisis rompe la prueba', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-fast-lane.pipeline.ts`]: `
+          class P { async go() { await this.pool.getStatus(7); await this.pool.consume(7, 10); } }`,
+      }),
+    );
+    expect(violations).toEqual([`${ANALYSIS_DIR}/import-fast-lane.pipeline.ts cobra la cuota de IA (.consume)`]);
+  });
+
+  it('negativo: el carril rápido no puede alcanzar el despachador ni inyectar la cola del carril IA', () => {
+    const { violations } = analysisWorkerViolations(
+      memorySourceHost({
+        [`${ANALYSIS_DIR}/import-analyze.processor.ts`]: `
+          import { ImportAiLaneDispatcher } from './import-ai-lane.dispatcher';
+          class X { constructor(@InjectQueue(IMPORT_ANALYZE_AI_QUEUE) q: unknown) {} }`,
+        [AI_LANE_DISPATCHER]: `
+          class D { constructor(@InjectQueue(IMPORT_ANALYZE_AI_QUEUE) q: unknown) {} }`,
+      }),
+    );
+    expect(violations).toEqual([
+      `${ANALYSIS_DIR}/import-analyze.processor.ts inyecta la cola del carril IA fuera del despachador`,
+      `${ANALYSIS_DIR}/import-analyze.processor.ts alcanza el despachador del carril IA`,
+    ]);
   });
 
   it('positivo: un import type de otro dominio no da acceso al servicio y no rompe la prueba', () => {
