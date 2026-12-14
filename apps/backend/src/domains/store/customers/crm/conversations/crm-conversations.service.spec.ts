@@ -962,6 +962,20 @@ describe('CrmConversationsService', () => {
       expect((await service.findOne(1)).agent_state).toMatchObject({ status: 'active' });
     });
 
+    it('los chats de correo o SMS no traen estado de la IA (review r2 H2)', async () => {
+      const agent = agentMock();
+      const { service, prisma } = setup(agent);
+      prisma.crm_conversations.rows.push(SMS_CONVERSATION());
+      as('ownerA');
+      const list = await service.list({});
+      const sms = list.data.find((c: any) => c.id === 6);
+      expect(sms).toBeDefined();
+      expect(sms.agent_state).toBeNull();
+      expect(list.data.filter((c: any) => c.id !== 6).every((c: any) => c.agent_state?.status === 'active')).toBe(true);
+      expect(agent.getMany.mock.calls[0][1]).not.toContain(6);
+      expect((await service.findOne(6)).agent_state).toBeNull();
+    });
+
     it('pausar y retomar: con la tienda y la persona del contexto, solo sobre chats visibles', async () => {
       const agent = agentMock();
       const { service } = setup(agent);

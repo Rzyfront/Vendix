@@ -165,7 +165,7 @@ export class CrmConversationsService {
     );
     const ids = rows.map((row) => row.id);
     const [agents, pending] = await Promise.all([
-      this.agentStates(viewer.store_id, ids),
+      this.agentStates(viewer.store_id, rows),
       this.pendingActions(viewer.store_id, ids),
     ]);
     const data = rows.map((row, index) => ({
@@ -204,7 +204,7 @@ export class CrmConversationsService {
     const viewer = this.viewer();
     const row = await this.findVisible(viewer, id);
     const [agents, pending] = await Promise.all([
-      this.agentStates(viewer.store_id, [row.id]),
+      this.agentStates(viewer.store_id, [row]),
       this.pendingActions(viewer.store_id, [row.id]),
     ]);
     return {
@@ -651,12 +651,17 @@ export class CrmConversationsService {
     return true;
   }
 
-  /** QUI-1215 · AI state of each listed chat (empty when not wired). */
+  /**
+   * QUI-1215 · AI state of each listed WhatsApp chat (empty when not wired).
+   * Email and SMS chats are absent (`agent_state: null`): the flows' AI never
+   * acts there (review r2 H2).
+   */
   private async agentStates(
     storeId: number,
-    ids: number[],
+    rows: Array<{ id: number; channel: string }>,
   ): Promise<Map<number, CrmAgentStateView>> {
-    if (!this.agentState) return new Map();
+    const ids = rows.filter((row) => row.channel === 'whatsapp').map((row) => row.id);
+    if (!this.agentState || ids.length === 0) return new Map();
     return this.agentState.getMany(storeId, ids);
   }
 
