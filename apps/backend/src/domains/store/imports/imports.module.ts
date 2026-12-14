@@ -6,6 +6,7 @@ import { AiIngestModule } from '@common/ai-ingest/ai-ingest.module';
 import {
   IMPORT_ANALYZE_AI_QUEUE,
   IMPORT_ANALYZE_QUEUE,
+  IMPORT_APPLY_QUEUE,
 } from './contracts/imports-contract';
 import { ImportAiModule } from './ai/import-ai.module';
 import { ImportsController } from './imports.controller';
@@ -16,8 +17,11 @@ import { ImportAnalyzeAiProcessor } from './analysis/import-analyze-ai.processor
 import { ImportAnalysisPipeline } from './analysis/import-analysis-pipeline';
 import { ImportFastLanePipeline } from './analysis/import-fast-lane.pipeline';
 import { ImportAnalysisRunWriter } from './analysis/import-analysis-run.writer';
-import { AiEstimatePort, NoImportAiEstimate } from './analysis/ai-estimate.port';
+import { AiEstimatePort } from './analysis/ai-estimate.port';
 import { ImportAiLaneReader } from './analysis/import-ai-lane-reader';
+import { AiConsentService } from './ai/ai-consent.service';
+import { ImportAiController } from './ai/import-ai.controller';
+import { ImportAiCostEstimator } from './ai/import-ai-cost-estimator';
 import {
   GenericDocumentExtractor,
   ImportAiReadPause,
@@ -29,6 +33,13 @@ import { ImportProgressPublisher } from './progress/import-progress.publisher';
 import { ImportTargetRegistry } from './registry/import-target-registry';
 import { ImportIngestModule } from './ingest/import-ingest.module';
 import { IMPORT_STAGING_EXPORTS, IMPORT_STAGING_PROVIDERS } from './staging/import-staging.providers';
+import { ImportApplyLauncher } from './staging/import-apply-launcher';
+import { ImportApplyLockService } from './apply/import-apply-lock.service';
+import { ImportApplyRepository } from './apply/import-apply.repository';
+import { ImportApplyRunner } from './apply/import-apply.runner';
+import { ImportApplyProcessor } from './apply/import-apply.processor';
+import { ImportApplyQueueLauncher } from './apply/import-apply.launcher';
+import { IMPORT_APPLY_PORT_PROVIDERS } from './apply/import-apply.providers';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
 
@@ -41,12 +52,19 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   `runIsolated`: `import-analyze` (fast: E0–E2 and stages 4–7, never AI)
  *   and `import-analyze-ai` (AI reading, enqueued only by
  *   `ImportAiLaneDispatcher` once `ai_consent` exists). `AiEstimatePort`
- *   is a placeholder until u4-04 binds its own; `ImportAiLaneReader` is the
+ *   is `ImportAiCostEstimator` (u4-04); `ImportAiLaneReader` is the
  *   generic document reader of u4-02 (`extract/document/`), and
  *   `ImportAiReadPause` only moves the run until u4-05 binds the full pause.
+ * - u4-04: `POST …/ai-read` (`ImportAiController`, `AiConsentService`) and
+ *   the live `ai_consent` of the run view.
  * - u2-04: staging, decisions and the editable preview API
  *   (`staging/`, `IMPORT_STAGING_PROVIDERS`); sources come through
  *   `ImportIngestModule` (u1-03) and `ai_plan_enabled` from `ImportAiModule`.
+ * - u2-05: the load (`apply/`): queue `import-apply`, its runner and the
+ *   cross locks with the legacy jobs (`ImportApplyLockService`, exported for
+ *   the reconciler of u2-07). `ImportApplyQueueLauncher` replaces the
+ *   placeholder launcher of u2-04 (declared after the staging providers, so
+ *   it wins the token).
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
@@ -65,9 +83,10 @@ import { ImportReportsService } from './reports/import-reports.service';
     BullModule.registerQueue(
       { name: IMPORT_ANALYZE_QUEUE },
       { name: IMPORT_ANALYZE_AI_QUEUE },
+      { name: IMPORT_APPLY_QUEUE },
     ),
   ],
-  controllers: [ImportsController, ImportReportsController],
+  controllers: [ImportsController, ImportReportsController, ImportAiController],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,
@@ -79,10 +98,17 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportAiLaneSlotsService,
     ImportAiLaneDispatcher,
     { provide: ImportAnalysisPipeline, useClass: ImportFastLanePipeline },
-    { provide: AiEstimatePort, useClass: NoImportAiEstimate },
+    { provide: AiEstimatePort, useClass: ImportAiCostEstimator },
+    AiConsentService,
     { provide: ImportAiLaneReader, useClass: GenericDocumentExtractor },
     { provide: ImportAiReadPause, useClass: StateImportAiReadPause },
     ...IMPORT_STAGING_PROVIDERS,
+    ImportApplyRepository,
+    ImportApplyLockService,
+    ImportApplyRunner,
+    ImportApplyProcessor,
+    ...IMPORT_APPLY_PORT_PROVIDERS,
+    { provide: ImportApplyLauncher, useClass: ImportApplyQueueLauncher },
     ImportReportsService,
   ],
   exports: [
@@ -91,6 +117,7 @@ import { ImportReportsService } from './reports/import-reports.service';
     ImportProgressPublisher,
     ImportAiLaneDispatcher,
     ...IMPORT_STAGING_EXPORTS,
+    ImportApplyLockService,
   ],
 })
 export class ImportsModule {}

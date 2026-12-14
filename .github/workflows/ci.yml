@@ -336,8 +336,22 @@ jobs:
     needs: audits
     if: needs.audits.outputs.run_ci == 'true' && (needs.audits.outputs.backend == 'true' || needs.audits.outputs.frontend == 'true')
     timeout-minutes: 10
+    # Redis real (u2-05): el spec de locks del runner import-apply corre sus
+    # scripts Lua (todo o nada, renovación, compare-and-delete) contra Redis,
+    # no solo contra la emulación en memoria. DB 15, vacía al terminar.
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
     env:
       NODE_OPTIONS: --max-old-space-size=6144
+      IMPORT_APPLY_REDIS_URL: redis://localhost:6379/15
     steps:
       - uses: actions/checkout@v4
       # Selección independiente del diff: el spec
@@ -815,6 +829,15 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
+      # Importador (u2-05): el runner import-apply contra Postgres real (orden,
+      # atomicidad por tabla, fusión de ítems, aprobación, encadenado, SIGTERM,
+      # runs de organización). En el carril «Importador» se omite (sin base);
+      # el spec crea los índices parciales desde la migración real.
+      - name: Jest — runner import-apply contra Postgres (importador)
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/imports/apply/import-apply.runner.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.

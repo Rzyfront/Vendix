@@ -1460,6 +1460,11 @@ export interface ImportAiEstimatePage {
   n: number;
   mode: string;
   tokens: number;
+  /**
+   * Photos only (`mode: 'strip'`): strips measured when estimating (§8.3).
+   * The store's calibration divides a photo's real tokens by it.
+   */
+  strips?: number;
 }
 
 /** Stable estimate, computed ONCE when entering `needs_input/ai_consent`. */
@@ -1497,10 +1502,17 @@ export type ImportAiAvailableState = 'ok' | 'exhausted' | 'unknown';
 /** `ai_consent` as the run view serves it (computed on read, §8.3). */
 export type ImportAiConsentView = ImportAiConsent & {
   available_state: ImportAiAvailableState;
-  /** Only with `available_state = 'ok'`. */
-  available?: number;
+  /**
+   * Live balance (§8.3): a number with `ok` (and `0` with `exhausted`);
+   * `null` only with `unknown` (pool unreadable).
+   */
+  available?: number | null;
   percent_of_available: number | null;
   resets_at?: string;
+  /** Deferred-kinds note of the card (§7.2); `null` without deferred kinds. */
+  deferred_note?: string | null;
+  /** N of `read_range` (§8.4); `null` when everything fits within the limits. */
+  read_range_pages?: number | null;
 };
 
 /** One AI attempt that got a response (the engine only charges successes). */
