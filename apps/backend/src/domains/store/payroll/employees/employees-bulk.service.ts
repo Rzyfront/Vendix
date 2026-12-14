@@ -1,4 +1,11 @@
-import { Injectable, BadRequestException } from '@nestjs/common';
+import {
+  Injectable,
+  BadRequestException,
+  Logger,
+  Optional,
+} from '@nestjs/common';
+import { ModuleRef } from '@nestjs/core';
+import { randomBytes } from 'crypto';
 import { v4 as uuidv4 } from 'uuid';
 import * as XLSX from 'xlsx';
 import * as bcrypt from 'bcryptjs';
@@ -20,6 +27,7 @@ import {
   BulkEmployeeUploadSessionResultDto,
   BulkEmployeeProvisioningReceipt,
   MAX_BULK_EMPLOYEE_UPLOAD_PAGE,
+  UploadEmployeesOptions,
 } from './dto/bulk-employee.dto';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
 import { buildReportBuffer } from '@common/reports/report-builder';
@@ -29,6 +37,7 @@ import { normalizeEmail } from '@common/utils/email.util';
 @Injectable()
 export class EmployeesBulkService {
   private readonly MAX_BATCH_SIZE = 10000;
+  private readonly logger = new Logger(EmployeesBulkService.name);
 
   private readonly HEADER_MAP: Record<string, string> = {
     nombre: 'first_name',
@@ -112,6 +121,9 @@ export class EmployeesBulkService {
     private readonly defaultPanelUIService: DefaultPanelUIService,
     private readonly s3Service: S3Service,
     private readonly staffProvisioning: StaffProvisioningService,
+    // Resolves AuthService lazily for `provisioning: 'invite'` only (the same
+    // pattern as settings.service.ts): PayrollModule does not import AuthModule.
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
 
   async generateExcelTemplate(): Promise<Buffer> {
@@ -777,8 +789,10 @@ export class EmployeesBulkService {
   async uploadEmployees(
     dto: BulkEmployeeUploadDto,
     user: any,
+    options: UploadEmployeesOptions = {},
   ): Promise<BulkEmployeeUploadResultDto> {
     const { employees } = dto;
+    const invite = options.provisioning === 'invite';
 
     if (employees.length > this.MAX_BATCH_SIZE) {
       throw new VendixHttpException(
@@ -950,8 +964,13 @@ export class EmployeesBulkService {
             userId = existingUser.id;
             userLinked = true;
           } else {
-            // Create new user
-            const hashedPassword = await bcrypt.hash('Vendix2024!', 10);
+            // Create new user. `invite` (§11): a random password nobody sees
+            // (only its hash is stored); the person sets their own with the
+            // reset email. The legacy path keeps its fixed password (R-K19).
+            const hashedPassword = await bcrypt.hash(
+              invite ? randomBytes(32).toString('hex') : 'Vendix2024!',
+              10,
+            );
             let username = `${empData.first_name.toLowerCase().replace(/\s+/g, '')}.${empData.last_name.toLowerCase().replace(/\s+/g, '')}`;
 
             // Check if username already exists in the organization
@@ -992,7 +1011,7 @@ export class EmployeesBulkService {
                 document_type: docType as any,
                 document_number: docNumber,
                 phone: empData.phone || null,
-                state: 'active',
+                state: invite ? 'pending_verification' : 'active',
                 updated_at: new Date(),
               },
             });
@@ -1024,7 +1043,9 @@ export class EmployeesBulkService {
             }
 
             await this.prisma.withoutScope().$transaction(async (tx) => {
-              const accessBefore = await this.readStaffAccess(tx, uid, storeId);
+              const accessBefore = options.receipt
+                ? await this.readStaffAccess(tx, uid, storeId)
+                : null;
               if (highPrivilege) {
                 await this.staffProvisioning.provisionStaffMembership(tx, {
                   userId: uid,
@@ -1043,12 +1064,18 @@ export class EmployeesBulkService {
                   setMainStore: true,
                 });
               }
-              const accessAfter = await this.readStaffAccess(tx, uid, storeId);
-              storeUserCreated =
-                !accessBefore.storeUser && accessAfter.storeUser;
-              roleIdsAdded = accessAfter.userRoles
-                .filter((r) => !accessBefore.userRoleIds.has(r.id))
-                .map((r) => r.role_id);
+              if (accessBefore) {
+                const accessAfter = await this.readStaffAccess(
+                  tx,
+                  uid,
+                  storeId,
+                );
+                storeUserCreated =
+                  !accessBefore.storeUser && accessAfter.storeUser;
+                roleIdsAdded = accessAfter.userRoles
+                  .filter((r) => !accessBefore.userRoleIds.has(r.id))
+                  .map((r) => r.role_id);
+              }
             });
           }
         }
@@ -1082,6 +1109,19 @@ export class EmployeesBulkService {
         const employee = result.employee;
         const action = result.action;
 
+        // The reset email goes once the whole row is written, so a row that
+        // fails never sends one. A failed request does not fail the row: the
+        // user and the employee already exist, and the access stays
+        // `pending_verification` (no session) until the person asks again.
+        const invitationSent =
+          invite && userCreated && userId
+            ? await this.sendAccessInvitation(
+                userId,
+                normalizeEmail(empData.email as string),
+                organizationId,
+              )
+            : undefined;
+
         if (userCreated) users_created++;
         if (userLinked) users_linked++;
         if (action === 'created') successful++;
@@ -1110,13 +1150,20 @@ export class EmployeesBulkService {
                 : 'Empleado vinculado a esta tienda',
           user_created: userCreated,
           user_linked: userLinked,
-          receipt: {
-            employee_id: employee.id,
-            user_id: userId ?? null,
-            user_created: userCreated,
-            store_user_created: storeUserCreated,
-            role_ids_added: roleIdsAdded,
-          } satisfies BulkEmployeeProvisioningReceipt,
+          ...(options.receipt
+            ? {
+                receipt: {
+                  employee_id: employee.id,
+                  user_id: userId ?? null,
+                  user_created: userCreated,
+                  store_user_created: storeUserCreated,
+                  role_ids_added: roleIdsAdded,
+                } satisfies BulkEmployeeProvisioningReceipt,
+              }
+            : {}),
+          ...(invitationSent !== undefined
+            ? { invitation_sent: invitationSent }
+            : {}),
         });
       } catch (error) {
         failed++;
@@ -1160,6 +1207,44 @@ export class EmployeesBulkService {
       users_linked,
       results,
     };
+  }
+
+  /**
+   * Requests the password reset email of `AuthService.forgotPassword` for a
+   * user the row created with `provisioning: 'invite'`. The organization slug
+   * goes as the V-link, so the recovery resolves exactly this organization's
+   * account (the staff email is globally unique, `assertEmailAvailableForStaff`).
+   * Never throws: `false` when the request could not be made. Logs ids only.
+   */
+  private async sendAccessInvitation(
+    userId: number,
+    email: string,
+    organizationId: number,
+  ): Promise<boolean> {
+    try {
+      const organization = await (this.prisma.withoutScope() as any)
+        .organizations.findUnique({
+          where: { id: organizationId },
+          select: { slug: true },
+        });
+      // Lazy import: AuthService pulls the auth and email graph, which the
+      // legacy path (and its specs) never needs.
+      const { AuthService } = await import('../../../auth/auth.service');
+      const auth = this.moduleRef?.get(AuthService, { strict: false });
+      if (!auth) {
+        this.logger.warn(
+          `invite of user ${userId}: AuthService is not available; reset email not requested`,
+        );
+        return false;
+      }
+      await auth.forgotPassword(email, organization?.slug ?? undefined);
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        `invite of user ${userId}: reset email request failed: ${(error as Error)?.message ?? String(error)}`,
+      );
+      return false;
+    }
   }
 
   /**

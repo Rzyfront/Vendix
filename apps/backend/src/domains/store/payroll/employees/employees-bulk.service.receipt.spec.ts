@@ -1,13 +1,32 @@
+import * as bcrypt from 'bcryptjs';
 import { EmployeesBulkService } from './employees-bulk.service';
 import { RequestContextService } from '@common/context/request-context.service';
 
+// The writer imports AuthService lazily (only for `provisioning: 'invite'`);
+// the real one pulls the auth and email graph, which this unit never needs.
+jest.mock('../../../auth/auth.service', () => ({
+  AuthService: class AuthService {},
+}));
+
 /**
  * Provisioning receipt of `uploadEmployees` (universal importer §9.1 regla 3,
- * T0.4): one additive field per row that tells what the row created, so undo
- * never touches access the user already had (R14). What the writer writes
- * must not change.
+ * u3-06): one additive field per row that tells what the row created, so undo
+ * never touches access the user already had (R14). Opt-in
+ * (`{ receipt: true }`): without it the legacy result is byte-identical (u0-06
+ * characterization).
+ *
+ * Also `provisioning: 'invite'` (§11 «Aprovisionamiento de accesos», SP31):
+ * Como dueño de una tienda que carga su planilla de empleados en el
+ * Importador, quiero que cada acceso nuevo reciba un correo para crear su
+ * propia contraseña, para que nadie entre con una clave fija conocida.
+ * Pasos (cuando exista la UI de O5): Importar → planilla con «Acceso al
+ * sistema = Sí» y correo → Cargar. Lo que se ve: el empleado queda creado, su
+ * usuario aparece «pendiente de verificación» y le llega el correo «Restablecer
+ * contraseña»; con «Vendix2024!» no puede iniciar sesión.
  */
 describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
+  const RECEIPT = { receipt: true } as const;
+  const INVITE = { provisioning: 'invite', receipt: true } as const;
   const STORE_ID = 7;
   const ORG_ID = 3;
   const EMPLOYEE_ROLE_ID = 41;
@@ -23,6 +42,8 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
 
   let usersCreate: jest.Mock;
   let provisionStaffMembership: jest.Mock;
+  let forgotPassword: jest.Mock;
+  let moduleRefGet: jest.Mock;
   let tx: Record<string, unknown>;
   let service: EmployeesBulkService;
 
@@ -78,6 +99,9 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
           highPrivilegeRoles.map((name) => ({ roles: { name } })),
         ),
       },
+      organizations: {
+        findUnique: jest.fn(async () => ({ slug: 'tienda-ana' })),
+      },
       $transaction: jest.fn(async (fn: (client: unknown) => unknown) => fn(tx)),
     };
 
@@ -103,6 +127,9 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       provisionStaffMembership,
     };
 
+    forgotPassword = jest.fn().mockResolvedValue({ message: 'ok' });
+    moduleRefGet = jest.fn(() => ({ forgotPassword }));
+
     service = new EmployeesBulkService(
       prisma as any,
       employeesService as any,
@@ -110,6 +137,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       {} as any,
       {} as any,
       staffProvisioning as any,
+      { get: moduleRefGet } as any,
     );
     jest
       .spyOn(RequestContextService, 'getContext')
@@ -119,7 +147,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('usuario nuevo: recibo con usuario, store_users y rol creados por la fila', async () => {
-    const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
 
     expect(res.results[0].status).toBe('success');
     expect(res.results[0].receipt).toEqual({
@@ -136,7 +164,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     storeUserExists = true;
     roleRows = [{ id: 10, role_id: EMPLOYEE_ROLE_ID }];
 
-    const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
 
     expect(res.results[0].receipt).toEqual({
       employee_id: 321,
@@ -151,7 +179,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     existingUser = { id: 55 };
     roleRows = [{ id: 10, role_id: 99 }];
 
-    const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
 
     expect(res.results[0].receipt).toEqual({
       employee_id: 321,
@@ -167,7 +195,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     highPrivilegeRoles = ['owner'];
     roleRows = [{ id: 10, role_id: 1 }];
 
-    const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
 
     expect(provisionStaffMembership).toHaveBeenCalledWith(tx, {
       userId: 55,
@@ -187,6 +215,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     const res = await service.uploadEmployees(
       { employees: [row({ is_user: false, email: undefined })] } as any,
       {},
+      RECEIPT,
     );
 
     expect(res.results[0].receipt).toEqual({
@@ -203,7 +232,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     existingEmployee = { id: 321 };
     createOrAssociateAction = 'updated';
 
-    const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
 
     expect(res.results[0].action).toBe('updated');
     expect(res.results[0].receipt).toEqual({
@@ -221,6 +250,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     const res = await service.uploadEmployees(
       { employees: [row({ base_salary: -1 })] } as any,
       {},
+      RECEIPT,
     );
 
     expect(res.results[0].status).toBe('error');
@@ -228,7 +258,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   });
 
   it('regresión: el writer escribe lo mismo que antes (usuario y aprovisionamiento)', async () => {
-    const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
 
     expect(usersCreate).toHaveBeenCalledTimes(1);
     expect(usersCreate.mock.calls[0][0].data).toMatchObject({
@@ -263,6 +293,128 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
       message: 'Empleado creado y usuario del sistema generado',
       user_created: true,
       user_linked: false,
+    });
+  });
+  it('sin la opción receipt: el resultado no lleva recibo ni lee el acceso', async () => {
+    const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+
+    expect(res.results[0]).not.toHaveProperty('receipt');
+    expect(res.results[0]).not.toHaveProperty('invitation_sent');
+    expect((tx.store_users as any).findUnique).not.toHaveBeenCalled();
+    expect((tx.user_roles as any).findMany).not.toHaveBeenCalled();
+  });
+
+  describe("provisioning: 'invite' (§11)", () => {
+    it('usuario nuevo: pending_verification, contraseña aleatoria (no Vendix2024!) y 1 correo de restablecimiento', async () => {
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(usersCreate).toHaveBeenCalledTimes(1);
+      const data = usersCreate.mock.calls[0][0].data;
+      expect(data.state).toBe('pending_verification');
+      expect(data.password).toMatch(/^\$2[aby]\$/);
+      expect(await bcrypt.compare('Vendix2024!', data.password)).toBe(false);
+      // The random secret is never returned nor stored outside its hash.
+      expect(JSON.stringify(res)).not.toContain(data.password);
+
+      expect(forgotPassword).toHaveBeenCalledTimes(1);
+      expect(forgotPassword).toHaveBeenCalledWith('ana@tienda.co', 'tienda-ana');
+      expect(moduleRefGet).toHaveBeenCalledWith(expect.any(Function), { strict: false });
+      expect(res.results[0]).toMatchObject({
+        status: 'success',
+        action: 'created',
+        user_created: true,
+        invitation_sent: true,
+        receipt: {
+          employee_id: 321,
+          user_id: 900,
+          user_created: true,
+          store_user_created: true,
+          role_ids_added: [EMPLOYEE_ROLE_ID],
+        },
+      });
+    });
+
+    it('dos usuarios nuevos: contraseñas distintas entre sí', async () => {
+      usersCreate
+        .mockResolvedValueOnce({ id: 900 })
+        .mockResolvedValueOnce({ id: 901 });
+      await service.uploadEmployees(
+        {
+          employees: [
+            row(),
+            row({ document_number: '1021', email: 'luis@tienda.co', first_name: 'Luis' }),
+          ],
+        } as any,
+        {},
+        INVITE,
+      );
+
+      const [a, b] = usersCreate.mock.calls.map((c) => c[0].data.password);
+      expect(a).not.toBe(b);
+      expect(forgotPassword).toHaveBeenCalledTimes(2);
+    });
+
+    it('usuario existente vinculado: no se crea usuario ni se envía correo', async () => {
+      existingUser = { id: 55 };
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(usersCreate).not.toHaveBeenCalled();
+      expect(forgotPassword).not.toHaveBeenCalled();
+      expect(res.results[0]).not.toHaveProperty('invitation_sent');
+    });
+
+    it('sin acceso al sistema: ni usuario ni correo', async () => {
+      await service.uploadEmployees(
+        { employees: [row({ is_user: false, email: undefined })] } as any,
+        {},
+        INVITE,
+      );
+
+      expect(usersCreate).not.toHaveBeenCalled();
+      expect(forgotPassword).not.toHaveBeenCalled();
+    });
+
+    it('fila que falla después de crear el usuario: no envía correo', async () => {
+      (service as any).employeesService.createOrAssociate = jest
+        .fn()
+        .mockRejectedValue(new Error('boom'));
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0].status).toBe('error');
+      expect(forgotPassword).not.toHaveBeenCalled();
+    });
+
+    it('si pedir el correo falla, la fila queda creada con invitation_sent=false', async () => {
+      forgotPassword.mockRejectedValue(new Error('smtp down'));
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0]).toMatchObject({
+        status: 'success',
+        invitation_sent: false,
+      });
+      expect(usersCreate.mock.calls[0][0].data.state).toBe('pending_verification');
+    });
+
+    it('sin AuthService disponible: invitation_sent=false, sin lanzar', async () => {
+      moduleRefGet.mockReturnValue(undefined);
+
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {}, INVITE);
+
+      expect(res.results[0]).toMatchObject({ status: 'success', invitation_sent: false });
+    });
+
+    it('sin la opción: igual que la caracterización de u0-06 (active, Vendix2024!, sin correo)', async () => {
+      const res = await service.uploadEmployees({ employees: [row()] } as any, {});
+
+      const data = usersCreate.mock.calls[0][0].data;
+      expect(data.state).toBe('active');
+      expect(await bcrypt.compare('Vendix2024!', data.password)).toBe(true);
+      expect(forgotPassword).not.toHaveBeenCalled();
+      expect(moduleRefGet).not.toHaveBeenCalled();
+      expect(res.results[0]).not.toHaveProperty('invitation_sent');
     });
   });
 });

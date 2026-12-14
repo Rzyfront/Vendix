@@ -162,6 +162,23 @@ export interface BulkEmployeeProvisioningReceipt {
   role_ids_added: number[];
 }
 
+/**
+ * Additive options of `EmployeesBulkService.uploadEmployees` (universal
+ * importer §11 «Aprovisionamiento de accesos», SP31). Without them the legacy
+ * path writes exactly what it wrote before (u0-06 characterization; the fixed
+ * password of the legacy path goes to its own ticket, R-K19).
+ */
+export interface UploadEmployeesOptions {
+  /**
+   * `'invite'`: a user the row creates gets a random password nobody sees
+   * (only its hash is stored), stays `pending_verification` and receives the
+   * password reset email of `AuthService.forgotPassword`.
+   */
+  provisioning?: 'invite';
+  /** Adds the provisioning `receipt` to every successful row. */
+  receipt?: boolean;
+}
+
 export class BulkEmployeeItemResultDto {
   employee: any;
   status: 'success' | 'error';
@@ -170,8 +187,14 @@ export class BulkEmployeeItemResultDto {
   action?: 'created' | 'updated' | 'associated';
   user_created?: boolean;
   user_linked?: boolean;
-  /** Only on successful rows. */
+  /** Only on successful rows, with `UploadEmployeesOptions.receipt`. */
   receipt?: BulkEmployeeProvisioningReceipt;
+  /**
+   * Only with `provisioning: 'invite'` on a row that created a user: the
+   * reset email was requested (`false` when the request failed; the access
+   * stays `pending_verification` and the person can ask for it again).
+   */
+  invitation_sent?: boolean;
 }
 
 export class BulkEmployeeUploadResultDto {
