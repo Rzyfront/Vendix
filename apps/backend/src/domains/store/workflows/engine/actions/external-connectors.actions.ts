@@ -113,11 +113,7 @@ export class WorkflowExternalConnectorActions implements WorkflowActionGroup {
       amount: result.amount,
       transaction_id: result.transaction_id,
     };
-    const fields: Record<string, unknown> = {};
-    for (const [field, path] of Object.entries(ctx.output ?? {})) {
-      if (values[path] !== undefined && values[path] !== null) fields[field] = values[path];
-    }
-    return { record_id: linkId ?? null, fields, data: result };
+    return { record_id: linkId ?? null, fields: this.fields(ctx, values), data: result };
   }
 
   private async telegram(ctx: WorkflowActionContext): Promise<WorkflowActionResult> {
