@@ -157,47 +157,58 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
       );
     });
 
-    it('cheque (opción de Cartera): Bancos sin aviso de medio no reconocido', async () => {
-      const { service, create, failures } = buildSpied({ creditSalePosted: true });
+    // El cheque (opción de Cartera) no tiene llave propia en el motor: cae a
+    // Bancos por el fallback de `resolveCashBankKey` y deja su aviso, igual
+    // que en CxP; nunca en silencio.
+    it.each(['check', 'trueque'])(
+      'medio «%s» sin llave propia: Bancos con el aviso del motor en la bandeja',
+      async (payment_method) => {
+        const { service, create, failures } = buildSpied({ creditSalePosted: true });
 
-      await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'check' });
+        await service.onArPaymentRegistered({ ...baseEvent, payment_method });
+        await new Promise((r) => setImmediate(r));
 
-      expect(linesOf(create)[0]).toEqual(expect.objectContaining({ account_code: '111005' }));
-      expect(failures.recordSkip).not.toHaveBeenCalled();
-    });
+        expect(linesOf(create)[0]).toEqual(expect.objectContaining({ account_code: '111005' }));
+        expect(failures.recordSkip).toHaveBeenCalledWith(
+          expect.objectContaining({
+            cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
+            source_id: 900,
+            organization_id: ORG,
+          }),
+        );
+      },
+    );
 
-    it('medio desconocido: Bancos con el aviso del motor en la bandeja', async () => {
-      const { service, create, failures } = buildSpied({ creditSalePosted: true });
+    it.each(['wallet', 'Saldo a favor'])(
+      'medio «%s»: ni anticipos ni otra cuenta real; la partida va a la transitoria con su motivo',
+      async (payment_method) => {
+        const { service, create, failures, mapping } = buildSpied({ creditSalePosted: true });
 
-      await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'trueque' });
-      await new Promise((r) => setImmediate(r));
+        await service.onArPaymentRegistered({ ...baseEvent, payment_method });
+        await new Promise((r) => setImmediate(r));
 
-      expect(linesOf(create)[0]).toEqual(expect.objectContaining({ account_code: '111005' }));
-      expect(failures.recordSkip).toHaveBeenCalledWith(
-        expect.objectContaining({
-          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
-          source_id: 900,
-          organization_id: ORG,
-        }),
-      );
-    });
-
-    it('saldo a favor (wallet): no debita anticipos; Bancos con aviso en la bandeja', async () => {
-      const { service, create, failures } = buildSpied({ creditSalePosted: true });
-
-      await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'wallet' });
-
-      expect(linesOf(create)[0]).toEqual(
-        expect.objectContaining({ account_code: '111005', debit_amount: 300000 }),
-      );
-      expect(failures.recordSkip).toHaveBeenCalledWith(
-        expect.objectContaining({
-          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
-          source_id: 900,
-          detail: expect.stringContaining('no descuenta la billetera'),
-        }),
-      );
-    });
+        const [debit, credit] = linesOf(create);
+        expect(debit).toEqual(
+          expect.objectContaining({
+            account_code: '',
+            debit_amount: 300000,
+            unresolved: expect.objectContaining({
+              key: 'wallet.debit.customer_advance',
+              reason_text: expect.stringContaining('no descuenta la billetera'),
+            }),
+          }),
+        );
+        expect(credit).toEqual(
+          expect.objectContaining({ account_code: '130505', credit_amount: 300000 }),
+        );
+        expect(mapping.resolveForPosting).not.toHaveBeenCalledWith(
+          ORG,
+          'wallet.debit.customer_advance',
+          STORE,
+        );
+        expect(failures.recordSkip).not.toHaveBeenCalled();
+      },
+    );
 
     it('fecha del asiento = día del abono en la zona horaria de la tienda', async () => {
       const { service, create } = buildSpied({ creditSalePosted: true });
@@ -291,9 +302,43 @@ describe('AutoEntryService.onArPaymentRegistered — asiento del abono de Carter
           source_type: 'ar_payment',
           source_id: 900,
           cause: 'SKIPPED_ORIGIN_UNPOSTED',
+          detail: expect.stringContaining('Reintentar'),
         }),
       );
       expect(failures.recordFailure).not.toHaveBeenCalled();
+    });
+
+    it('la fila guarda el asiento del abono como payload reintentable; el origen de la CxC va aparte', async () => {
+      const { service, failures } = buildSpied();
+
+      await service.onArPaymentRegistered({ ...baseEvent, payment_method: 'trueque' });
+      await new Promise((r) => setImmediate(r));
+
+      expect(failures.recordSkip).toHaveBeenCalledTimes(1); // sin aviso de medio: no hay asiento
+      const payload = failures.recordSkip.mock.calls[0][0].event_payload as Row;
+      expect(payload).toEqual(
+        expect.objectContaining({
+          source_type: 'ar_payment',
+          source_id: 900,
+          organization_id: ORG,
+          store_id: STORE,
+          entry_date: new Date(Date.UTC(2026, 11, 13)),
+          ar_payment: expect.objectContaining({
+            ar_id: 50,
+            ar_source_type: 'credit_sale',
+            ar_source_id: 42,
+            amount: 300000,
+          }),
+        }),
+      );
+      expect(payload.lines).toEqual([
+        expect.objectContaining({ account_code: '111005', debit_amount: 300000 }),
+        expect.objectContaining({
+          account_code: '130505',
+          credit_amount: 300000,
+          third_party: { id: 21, type: 'customer' },
+        }),
+      ]);
     });
 
     it('CxC de apertura importada: asienta siempre, sin buscar la venta', async () => {
@@ -533,6 +578,66 @@ describe('AutoEntryService.onArPaymentRegistered — motor real (u3-21)', () => 
     );
     expect(failures.recordSkip).not.toHaveBeenCalledWith(
       expect.objectContaining({ cause: 'SKIPPED_MISSING_MAPPING' }),
+    );
+  });
+
+  it('saldo a favor (wallet): el débito va a la transitoria con aviso, no a anticipos ni a Bancos', async () => {
+    const { service, tables, failures } = buildEngine();
+
+    await service.onArPaymentRegistered({ ...openingEvent, payment_method: 'wallet' });
+
+    expect(tables.accounting_entries).toHaveLength(1);
+    const debit = tables.accounting_entry_lines.find((l) => Number(l.debit_amount) > 0);
+    expect(debit).toEqual(expect.objectContaining({ account_id: SUSPENSE.id }));
+    expect(failures.recordSkip).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source_id: 900,
+        cause: 'DETECTED_ACCOUNT_SUSPENSE',
+        detail: expect.stringContaining('no descuenta la billetera'),
+      }),
+    );
+  });
+
+  it('«Reintentar» la fila SKIPPED_ORIGIN_UNPOSTED (payload por JSON, como la bandeja) genera el asiento del abono', async () => {
+    const { service, tables, failures } = buildEngine();
+
+    await expect(service.onArPaymentRegistered(baseEvent)).resolves.toBeNull();
+    expect(tables.accounting_entries).toHaveLength(0);
+    const skip = failures.recordSkip.mock.calls.find(
+      ([s]) => s.cause === 'SKIPPED_ORIGIN_UNPOSTED',
+    )![0];
+
+    // Lo que hace el procesador de reintentos: JSON de la fila + `revive` de la fecha.
+    const stored = JSON.parse(JSON.stringify(skip.event_payload)) as Row;
+    const replayed = await service.postAutoEntry({
+      ...stored,
+      entry_date: new Date(stored.entry_date),
+    } as any);
+    const again = await service.postAutoEntry({
+      ...stored,
+      entry_date: new Date(stored.entry_date),
+    } as any);
+
+    expect(tables.accounting_entries).toHaveLength(1);
+    expect((again as Row).id).toBe((replayed as Row).id);
+    expect(tables.accounting_entries[0]).toEqual(
+      expect.objectContaining({
+        entry_type: 'auto_payment',
+        source_type: 'ar_payment',
+        source_id: 900,
+        entry_date: new Date(Date.UTC(2026, 11, 13)),
+      }),
+    );
+    const accounts = tables.accounting_entry_lines.map((l) => [
+      l.account_id,
+      Number(l.debit_amount),
+      Number(l.credit_amount),
+    ]);
+    expect(accounts).toEqual(
+      expect.arrayContaining([
+        [1, 300000, 0],
+        [3, 0, 300000],
+      ]),
     );
   });
 });

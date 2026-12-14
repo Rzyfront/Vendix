@@ -10473,21 +10473,6 @@ export class AutoEntryService {
   ]);
 
   /**
-   * Medios que la propia pantalla de Cartera ofrece y que entran a Bancos por
-   * el fallback documentado de `resolveCashBankKey` (cheque): no dejan el
-   * aviso de «medio de pago no reconocido», que aquí sería falso.
-   */
-  private static readonly AR_PAYMENT_BANK_METHODS: ReadonlySet<string> = new Set([
-    'check',
-  ]);
-
-  /**
-   * Llave de anticipos a la que `resolveCashBankKey` manda «saldo a favor» /
-   * `wallet`. Un abono de Cartera no la usa (ver `onArPaymentRegistered`).
-   */
-  private static readonly AR_PAYMENT_ADVANCE_KEY = 'wallet.debit.customer_advance';
-
-  /**
    * ar.payment_registered: DR Caja/Banco → CR Cuentas por Cobrar.
    *
    * Abono registrado en Cartera (`ar_payments` sin `payment_id`). El abono con
@@ -10515,7 +10500,8 @@ export class AutoEntryService {
    *
    * Solo se asienta si el origen de la CxC tiene su débito en contabilidad;
    * si no, queda una fila `SKIPPED_ORIGIN_UNPOSTED` en el informe de asientos
-   * no generados y el abono sigue registrado. Idempotente por
+   * no generados (con el asiento listo como payload: «Reintentar» lo genera
+   * cuando el origen esté contabilizado) y el abono sigue registrado. Idempotente por
    * `('ar_payment', ar_payments.id)` (chequeo de `postAutoEntry` + índice
    * `accounting_entries_source_entity_uq`). La fecha del asiento es la del
    * abono en la zona horaria de la tienda.
@@ -10577,10 +10563,19 @@ export class AutoEntryService {
         detail:
           `No se pudo comprobar el origen de la CxC #${data.ar_id} (${data.source_type}` +
           `${data.source_id ? ` #${data.source_id}` : ''}): ${(error as Error)?.message ?? error}. ` +
-          `El abono quedó registrado en Cartera sin asiento; revisa el origen y, si corresponde, ` +
-          `regístralo con un asiento manual.`,
+          `El abono quedó registrado en Cartera sin asiento; cuando el origen esté disponible, ` +
+          `pulsa «Reintentar» en esta fila para generar el asiento del abono.`,
       };
     }
+
+    // Sin origen contabilizado se arma el mismo asiento (sin avisos de medio
+    // de pago, que no aplican a un asiento que no se crea) y se guarda como
+    // payload de la fila: «Reintentar» en la bandeja re-ejecuta
+    // `postAutoEntry` con él y genera el asiento del abono (idempotente por
+    // `('ar_payment', ar_payments.id)`), una vez que el contador contabilizó
+    // el origen. El origen de la CxC viaja aparte (`ar_payment`), nunca en
+    // `source_type`/`source_id`, que son los del asiento.
+    const entry = await this.buildArPaymentEntry(data, amount, origin.posted);
     if (!origin.posted) {
       await this.entry_failure_service.recordSkip({
         organization_id: data.organization_id,
@@ -10589,47 +10584,71 @@ export class AutoEntryService {
         source_id: data.ar_payment_id,
         cause: 'SKIPPED_ORIGIN_UNPOSTED',
         detail: origin.detail,
-        event_payload: data,
+        event_payload: {
+          ...entry,
+          ar_payment: {
+            ar_id: data.ar_id,
+            ar_source_type: data.source_type,
+            ar_source_id: data.source_id ?? null,
+            customer_id: data.customer_id,
+            amount,
+            payment_method: data.payment_method ?? null,
+            payment_date: data.payment_date ?? null,
+            document_number: data.document_number ?? null,
+          },
+        },
       });
       return null;
     }
 
+    return this.createAutoEntry(entry);
+  }
+
+  /**
+   * Asiento del abono de Cartera: DR caja/banco del medio
+   * (`resolveCashBankKey`) / CR cartera (`payment.received.accounts_receivable`)
+   * con el cliente como tercero. Toda línea sin cuenta va a la transitoria
+   * «Partidas por clasificar» con aviso (`postAutoEntry`), nunca a otra cuenta.
+   *
+   * Medio `wallet` / «saldo a favor»: `resolveCashBankKey` lo manda a
+   * anticipos, pero un abono de Cartera no descuenta la billetera (debitar
+   * anticipos bajaría el pasivo sin que el saldo a favor baje) y tampoco se
+   * sabe si entró dinero. Va a la transitoria con aviso para que el contador
+   * lo clasifique (contrato §3), no a otra cuenta real.
+   *
+   * `notify = false` (origen sin contabilizar): no deja el aviso de medio no
+   * reconocido, porque el asiento no se crea ahora.
+   */
+  private async buildArPaymentEntry(
+    data: {
+      ar_id: number;
+      ar_payment_id: number;
+      organization_id: number;
+      store_id: number;
+      customer_id: number;
+      payment_method?: string | null;
+      payment_date?: Date | string | null;
+      document_number?: string | null;
+      user_id?: number;
+    },
+    amount: number,
+    notify: boolean,
+  ): Promise<AutoEntryEventData> {
     const doc_ref = data.document_number ? ` - Doc ${data.document_number}` : '';
     const payment_method = data.payment_method?.trim() || undefined;
-    const silent_bank =
-      !!payment_method &&
-      AutoEntryService.AR_PAYMENT_BANK_METHODS.has(payment_method.toLowerCase());
-    let cash_bank_key = this.resolveCashBankKey(
+    const is_customer_balance =
+      this.normalizePaymentMethodCode(payment_method) === 'wallet';
+    const cash_bank_key = this.resolveCashBankKey(
       payment_method,
-      silent_bank
-        ? undefined
-        : {
+      notify
+        ? {
             organization_id: data.organization_id,
             store_id: data.store_id,
             source_type: 'ar_payment',
             source_id: data.ar_payment_id,
-          },
+          }
+        : undefined,
     );
-    if (cash_bank_key === AutoEntryService.AR_PAYMENT_ADVANCE_KEY) {
-      // Un abono de Cartera no descuenta la billetera del cliente: debitar
-      // anticipos aquí bajaría el pasivo sin que el saldo a favor baje. Va a
-      // Bancos, como un medio no reconocido, con su aviso en la bandeja.
-      cash_bank_key = 'payment.received.bank';
-      void Promise.resolve(
-        this.entry_failure_service.recordSkip({
-          organization_id: data.organization_id,
-          store_id: data.store_id,
-          source_type: fitNoticeType('ar_payment', '.payment_method'),
-          source_id: data.ar_payment_id,
-          cause: 'DETECTED_ENTITY_ACCOUNT_FALLBACK',
-          detail:
-            `el abono de cartera #${data.ar_payment_id} llegó con el medio «${payment_method}» ` +
-            `(saldo a favor), pero registrar un abono en Cartera no descuenta la billetera del ` +
-            `cliente; el dinero se registró en Bancos (payment.received.bank). Si el cliente ` +
-            `pagó con su saldo a favor, descuéntalo de la billetera y reclasifica el asiento.`,
-        }),
-      ).catch(() => undefined);
-    }
     const customer_third_party: AutoEntryThirdParty = {
       id: data.customer_id,
       type: 'customer',
@@ -10639,14 +10658,16 @@ export class AutoEntryService {
     const ar_key = 'payment.received.accounts_receivable';
     const ar_desc = `Recaudo CxC${doc_ref} #${data.ar_id}`;
     const [cash_line, ar_line] = await Promise.all([
-      this.resolveAccountLine(
-        data.organization_id,
-        cash_bank_key,
-        cash_desc,
-        amount,
-        0,
-        data.store_id,
-      ),
+      is_customer_balance
+        ? Promise.resolve(null)
+        : this.resolveAccountLine(
+            data.organization_id,
+            cash_bank_key,
+            cash_desc,
+            amount,
+            0,
+            data.store_id,
+          ),
       this.resolveAccountLine(
         data.organization_id,
         ar_key,
@@ -10657,8 +10678,6 @@ export class AutoEntryService {
         customer_third_party,
       ),
     ]);
-    // Sin cuenta resuelta: la transitoria «Partidas por clasificar» con aviso
-    // (`postAutoEntry`), nunca omitir el asiento ni usar otra cuenta.
     const lines: AutoEntryLine[] = [
       cash_line ??
         this.unresolvedLine(
@@ -10666,7 +10685,12 @@ export class AutoEntryService {
           cash_desc,
           amount,
           0,
-          `el medio de pago del abono no tiene una cuenta de caja o banco definida en los mapeos`,
+          is_customer_balance
+            ? `el abono llegó con el medio «${payment_method}» (saldo a favor), pero registrar ` +
+                `un abono en Cartera no descuenta la billetera del cliente. Si pagó con su saldo ` +
+                `a favor, descuéntalo de la billetera y reclasifica esta partida a anticipos; si ` +
+                `entró dinero, reclasifícala a la caja o el banco donde entró`
+            : `el medio de pago del abono no tiene una cuenta de caja o banco definida en los mapeos`,
         ),
       ar_line
         ? ar_line
@@ -10688,7 +10712,7 @@ export class AutoEntryService {
         ? await this.resolveEntryDate(data.store_id, payment_instant)
         : undefined;
 
-    return this.createAutoEntry({
+    return {
       source_type: 'ar_payment',
       source_id: data.ar_payment_id,
       organization_id: data.organization_id,
@@ -10697,7 +10721,7 @@ export class AutoEntryService {
       description: `Pago de cartera (CxC)${doc_ref} #${data.ar_id}`,
       lines,
       user_id: data.user_id,
-    });
+    };
   }
 
   /**
@@ -10749,7 +10773,8 @@ export class AutoEntryService {
           `La CxC #${data.ar_id} nace de la venta #${data.source_id}, que no tiene asiento de venta ` +
           `a crédito (credit_sale.created) contabilizado ni factura vigente: asentar el abono ` +
           `acreditaría una cartera que contabilidad nunca debitó. El abono quedó registrado en ` +
-          `Cartera sin asiento; contabiliza primero la venta y registra el cobro con un asiento manual.`,
+          `Cartera sin asiento; contabiliza primero la venta y luego pulsa «Reintentar» en esta fila ` +
+          `para generar el asiento del abono.`,
       };
     }
     return {
@@ -10757,7 +10782,8 @@ export class AutoEntryService {
       detail:
         `La CxC #${data.ar_id} tiene origen «${data.source_type}», cuyo débito a la cartera no se ` +
         `puede comprobar en contabilidad. El abono quedó registrado en Cartera sin asiento; ` +
-        `si corresponde, regístralo con un asiento manual.`,
+        `si su débito a la cartera ya está en contabilidad, pulsa «Reintentar» en esta fila para ` +
+        `generar el asiento del abono.`,
     };
   }
 
