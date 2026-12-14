@@ -212,7 +212,9 @@ export const IMPORT_RUN_NODE_TRANSITIONS: Readonly<
     'expired',
   ],
   'needs_input:approval': ['queued', 'partial', 'cancelled', 'expired'],
-  ready: ['queued', 'analyzing', 'needs_input:decisions', 'cancelled', 'expired'],
+  // `completed` only with `close_reason = 'handed_off'`: a run of document
+  // lines handed to POP or dispatch notes, 0 writes (u3-16).
+  ready: ['queued', 'analyzing', 'needs_input:decisions', 'cancelled', 'expired', 'completed'],
   queued: ['applying', 'ready', 'cancelled', 'partial'],
   applying: [
     'completed',
@@ -268,7 +270,7 @@ export interface ImportRunTransitionContext {
   pages_done: number;
   /** Not null = the run already wrote data: it is a continuation. */
   completed_at: Date | string | null;
-  /** Required by `partial → completed`. */
+  /** Required by `partial → completed` and `ready → completed` (`handed_off`). */
   close_reason?: ImportRunCloseReason | null;
   /** Required by the atomic «Reemplazar» edge. */
   revert_reason?: ImportRevertTransitionReason | null;
@@ -361,6 +363,13 @@ export function checkImportRunTransition(
   if (b === 'partial' && CONTINUATION_SOURCES.includes(a)) {
     if (!applied && !continuation) {
       return { ok: false, rejection: 'nothing_applied' };
+    }
+  }
+  // Document lines handed to an assistant (u3-16): the draft ends without
+  // a load, so only `handed_off` closes it.
+  if (a === 'ready' && b === 'completed') {
+    if (ctx.close_reason !== 'handed_off') {
+      return { ok: false, rejection: 'close_reason_required' };
     }
   }
   if (a === 'partial' && b === 'completed') {
