@@ -452,7 +452,12 @@ export class EmployeesImportTarget implements ImportTargetHandler {
     else issues.push(issue('first_name', 'required', 'Falta el nombre del empleado'));
     if (last) set('last_name', last, 'last_name');
     else if (existing) set('last_name', existing.last_name);
-    else if (first) set('last_name', '-', 'last_name');
+    else if (first) {
+      // The writer needs a last name: a placeholder, visible as a warning so
+      // the person fixes it in Revisar instead of saving invented data.
+      set('last_name', '-', 'last_name');
+      issues.push(issue('last_name', 'defaulted', 'Sin apellidos: se guardará «-»; complétalos si los tienes', 'warning'));
+    }
 
     const hire = isoDate(data.hire_date);
     if (hire === 'invalid') {

@@ -35,7 +35,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
 
   let storeUserExists: boolean;
   let roleRows: RoleRow[];
-  let existingUser: { id: number } | null;
+  let existingUser: { id: number; email?: string } | null;
   let existingEmployee: { id: number } | null;
   let createOrAssociateAction: 'created' | 'updated' | 'associated';
   let highPrivilegeRoles: string[];
@@ -73,7 +73,10 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     // user that already had it shows no `defaults_changed`.
     userDefaults = { main_store_id: STORE_ID, app_type: 'STORE_ADMIN' };
 
-    usersCreate = jest.fn().mockResolvedValue({ id: 900 });
+    usersCreate = jest.fn(async ({ data }: { data: { email: string } }) => ({
+      id: 900,
+      email: data.email,
+    }));
     provisionStaffMembership = jest.fn(async (_tx, input) => {
       // Simulates the idempotent upserts of the real provisioning.
       storeUserExists = true;
@@ -170,6 +173,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect(res.results[0].receipt).toEqual({
       employee_id: 321,
       user_id: 900,
+      user_email: 'ana@tienda.co',
       user_created: true,
       store_user_created: true,
       role_ids_added: [EMPLOYEE_ROLE_ID],
@@ -177,7 +181,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   });
 
   it('usuario existente con acceso previo: el recibo no reclama nada de lo que ya tenía', async () => {
-    existingUser = { id: 55 };
+    existingUser = { id: 55, email: 'ana.antes@tienda.co' };
     storeUserExists = true;
     roleRows = [{ id: 10, role_id: EMPLOYEE_ROLE_ID }];
 
@@ -186,6 +190,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect(res.results[0].receipt).toEqual({
       employee_id: 321,
       user_id: 55,
+      user_email: 'ana.antes@tienda.co',
       user_created: false,
       store_user_created: false,
       role_ids_added: [],
@@ -193,7 +198,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   });
 
   it('usuario existente sin acceso a la tienda: solo lo que la fila agregó', async () => {
-    existingUser = { id: 55 };
+    existingUser = { id: 55, email: 'ana.antes@tienda.co' };
     roleRows = [{ id: 10, role_id: 99 }];
 
     const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
@@ -201,6 +206,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect(res.results[0].receipt).toEqual({
       employee_id: 321,
       user_id: 55,
+      user_email: 'ana.antes@tienda.co',
       user_created: false,
       store_user_created: true,
       role_ids_added: [EMPLOYEE_ROLE_ID],
@@ -208,7 +214,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   });
 
   it('usuario existente con otra tienda de arranque y otro app_type: el recibo guarda los valores previos', async () => {
-    existingUser = { id: 55 };
+    existingUser = { id: 55, email: 'ana.antes@tienda.co' };
     roleRows = [{ id: 10, role_id: 99 }];
     userDefaults = { main_store_id: 12, app_type: 'STORE_ECOMMERCE' };
 
@@ -217,6 +223,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect(res.results[0].receipt).toEqual({
       employee_id: 321,
       user_id: 55,
+      user_email: 'ana.antes@tienda.co',
       user_created: false,
       store_user_created: true,
       role_ids_added: [EMPLOYEE_ROLE_ID],
@@ -228,7 +235,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   });
 
   it('usuario existente sin user_settings previo: solo se registra la tienda de arranque', async () => {
-    existingUser = { id: 55 };
+    existingUser = { id: 55, email: 'ana.antes@tienda.co' };
     userDefaults = { main_store_id: null, app_type: null };
 
     const res = await service.uploadEmployees({ employees: [row()] } as any, {}, RECEIPT);
@@ -248,7 +255,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
   });
 
   it('cuenta de alto privilegio existente: no se agrega rol y el recibo lo refleja', async () => {
-    existingUser = { id: 55 };
+    existingUser = { id: 55, email: 'ana.antes@tienda.co' };
     highPrivilegeRoles = ['owner'];
     roleRows = [{ id: 10, role_id: 1 }];
 
@@ -278,6 +285,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect(res.results[0].receipt).toEqual({
       employee_id: 321,
       user_id: null,
+      user_email: null,
       user_created: false,
       store_user_created: false,
       role_ids_added: [],
@@ -295,6 +303,7 @@ describe('EmployeesBulkService — recibo de aprovisionamiento', () => {
     expect(res.results[0].receipt).toEqual({
       employee_id: 321,
       user_id: null,
+      user_email: null,
       user_created: false,
       store_user_created: false,
       role_ids_added: [],

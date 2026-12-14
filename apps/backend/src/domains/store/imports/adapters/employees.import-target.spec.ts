@@ -151,6 +151,25 @@ describe('EmployeesImportTarget · validateRows', () => {
     ]);
   });
 
+  it('a name without last name is saved with «-» and warned, never silently invented', async () => {
+    const out = await withContext(() =>
+      build().validateRows(
+        [
+          staging(1, employeeRow({ last_name: '' })),
+          staging(2, employeeRow({ first_name: '', last_name: '', full_name: 'Ana', document_number: '1021' })),
+          staging(3, employeeRow({ first_name: '', last_name: '', full_name: 'Ana María Pérez Gómez', document_number: '1022' })),
+        ],
+        { table_id: '1' },
+      ),
+    );
+    expect(out.map((v) => v.status)).toEqual(['warning', 'warning', 'valid']);
+    for (const v of out.slice(0, 2)) {
+      expect(v.issues).toEqual([
+        expect.objectContaining({ field: 'last_name', code: 'defaulted', severity: 'warning' }),
+      ]);
+    }
+  });
+
   it('the same document twice in the file marks both rows', async () => {
     const out = await withContext(() =>
       build().validateRows(
@@ -232,15 +251,16 @@ describe('EmployeesImportTarget · applyPage (writer double)', () => {
     run_public_id: '00000000-0000-0000-0000-000000000001',
   });
 
-  const receipt: ImportProvisioningReceipt = {
-    employee_id: 321, user_id: 900, user_created: true, store_user_created: true, role_ids_added: [41],
+  // §11: the item receipt keeps the user and its email, never the password.
+  const receipt: ImportProvisioningReceipt & { user_email: string | null } = {
+    employee_id: 321, user_id: 900, user_email: 'ana@tienda.co', user_created: true, store_user_created: true, role_ids_added: [41],
   };
 
   it("always writes with provisioning 'invite' and the receipt, and maps the outcomes", async () => {
     const uploadEmployees = jest.fn().mockResolvedValue({
       results: [
         { status: 'success', action: 'created', employee: { id: 321 }, receipt, invitation_requested: true },
-        { status: 'success', action: 'created', employee: { id: 322 }, receipt: { ...receipt, employee_id: 322, user_id: null, user_created: false, store_user_created: false, role_ids_added: [] } },
+        { status: 'success', action: 'created', employee: { id: 322 }, receipt: { ...receipt, employee_id: 322, user_id: null, user_email: null, user_created: false, store_user_created: false, role_ids_added: [] } },
         { status: 'error', employee: null, message: 'Ya existe un usuario con ese correo electronico en la organizacion.' },
       ],
     });
@@ -265,7 +285,7 @@ describe('EmployeesImportTarget · applyPage (writer double)', () => {
     });
     expect(out).toEqual([
       { row_id: 1n, status: 'created', entity_id: 321, receipt, effects: [{ kind: 'user_provisioning', ref_table: 'users', ref_id: 900 }] },
-      { row_id: 2n, status: 'created', entity_id: 322, receipt: expect.objectContaining({ user_id: null }), effects: [] },
+      { row_id: 2n, status: 'created', entity_id: 322, receipt: expect.objectContaining({ user_id: null, user_email: null }), effects: [] },
       { row_id: 3n, status: 'error', error: { code: 'writer_rejected', message: 'Ya existe un usuario con ese correo electronico en la organizacion.' } },
       { row_id: 4n, status: 'skipped' },
     ]);

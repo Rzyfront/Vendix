@@ -154,6 +154,12 @@ export interface BulkEmployeeProvisioningReceipt {
   employee_id: number;
   /** User linked or created by the row; `null` without system access. */
   user_id: number | null;
+  /**
+   * Email of that user account (§11: the receipt keeps user and email, never
+   * the password); `null` without system access. Personal data: purged with
+   * the item receipt by the retention rule (§4.4, D15). Not used by undo.
+   */
+  user_email: string | null;
   /** The row created the `users` record. */
   user_created: boolean;
   /** The row created the `store_users` row of this store. */

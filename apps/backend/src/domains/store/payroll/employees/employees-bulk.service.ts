@@ -927,6 +927,7 @@ export class EmployeesBulkService {
         let storeUserCreated = false;
         let roleIdsAdded: number[] = [];
         let defaultsChanged: BulkEmployeeDefaultsChanged | undefined;
+        let userEmail: string | null = null;
 
         if (isNewEmployee && empData.is_user) {
           if (!empData.email) {
@@ -972,6 +973,7 @@ export class EmployeesBulkService {
             }
 
             userId = existingUser.id;
+            userEmail = existingUser.email ?? null;
             userLinked = true;
           } else {
             // Create new user. `invite` (§11): a random password nobody sees
@@ -1027,6 +1029,7 @@ export class EmployeesBulkService {
             });
 
             userId = newUser.id;
+            userEmail = newUser.email ?? null;
             userCreated = true;
           }
 
@@ -1173,6 +1176,7 @@ export class EmployeesBulkService {
                 receipt: {
                   employee_id: employee.id,
                   user_id: userId ?? null,
+                  user_email: userId != null ? userEmail : null,
                   user_created: userCreated,
                   store_user_created: storeUserCreated,
                   role_ids_added: roleIdsAdded,
