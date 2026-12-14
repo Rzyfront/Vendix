@@ -1,0 +1,177 @@
+/**
+ * Authoring format of the source-system profiles (D19, §3.3 «Perfiles de
+ * sistemas de origen», u2-12). One versioned file per system and export
+ * layout (`profiles/<system>.<version>.ts`) declares its sheets with the
+ * header → field mapping AND the semantic type of each column (dates, money,
+ * NIT with DV, PUC codes…), so the normalizer of u1-05 reads every known
+ * column the way that system writes it.
+ *
+ * `compileSourceProfile` turns a definition into the `SourceProfile` that
+ * `ImportSourceProfileRegistry.registerSourceProfile` (u2-02) stores; the
+ * semantic types stay here, read with `sourceProfileColumnHints`. Pure data:
+ * no AI, no I/O, no business writes.
+ */
+import { headerKey } from '@common/ai-ingest/sheets/column-mapper';
+import type {
+  ImportDeferredKind,
+  ImportTargetKey,
+  ImportUnsupportedKind,
+  MovementKind,
+} from '../../contracts/imports-contract';
+import {
+  IMPORT_SEMANTIC_TYPES,
+  type ImportDateOrder,
+  type ImportDocumentKind,
+  type ImportSemanticType,
+} from '../../normalize/normalize.types';
+import type { SourceProfile, SourceProfileSheet } from '../cascade/source-profiles';
+
+/** One column of an export the profile knows. */
+export interface SourceProfileColumnDefinition {
+  /** Header as the system writes it (compared with `headerKey`). */
+  header: string;
+  /** Field of the sheet's target. Unset: a column the target has no field for. */
+  field?: string;
+  /** How the normalizer must read it (u1-05 semantic type). */
+  semantic: ImportSemanticType;
+  /** `document` columns: which document the system writes there. */
+  document_kind?: Exclude<ImportDocumentKind, 'mixed'>;
+}
+
+/** One sheet (or CSV) of an export. */
+export interface SourceProfileSheetDefinition {
+  /** Short Spanish name of the export («Productos», «Balance de prueba»). */
+  name: string;
+  target?: ImportTargetKey;
+  deferred?: ImportDeferredKind;
+  unsupported?: ImportUnsupportedKind;
+  movement?: MovementKind;
+  /** Headers that must ALL be present: the signature of this export. */
+  required_headers: readonly string[];
+  /** At least one of these must also be present, when given. */
+  any_headers?: readonly string[];
+  sheet_names?: readonly RegExp[];
+  columns: readonly SourceProfileColumnDefinition[];
+}
+
+export interface SourceProfileDefinition {
+  /** `import_tables.source_system` (≤ 32 chars, `[a-z0-9_]`). */
+  system: string;
+  /** Layout version, e.g. «nube-2024». Two layouts of a system are two files. */
+  version: string;
+  /** «Detectado: exportación de <label> · <módulo>». */
+  label: string;
+  /** Formats of every export of this version (applied as rule `format` ops). */
+  formats: {
+    date_order: ImportDateOrder;
+    decimal_separator: ',' | '.';
+  };
+  /** Where the layout was taken from (public documentation, client file with permission). */
+  source: string;
+  sheets: readonly SourceProfileSheetDefinition[];
+}
+
+/** What the profile says about one column of a matched table. */
+export interface SourceProfileColumnHint {
+  field: string | null;
+  semantic: ImportSemanticType;
+  document_kind?: Exclude<ImportDocumentKind, 'mixed'>;
+  /** `date` columns: the order the system writes. */
+  date_order?: ImportDateOrder;
+  /** numeric columns: the decimal separator the system writes. */
+  decimal_separator?: ',' | '.';
+}
+
+const NUMERIC_SEMANTICS: ReadonlySet<ImportSemanticType> = new Set([
+  'money',
+  'number',
+  'integer',
+  'percent',
+  'quantity',
+]);
+
+/** Problems of a definition beyond the registry's own checks (fail at boot). */
+export function definitionProblems(definition: SourceProfileDefinition): string[] {
+  const problems: string[] = [];
+  if (!definition.source?.trim()) problems.push('source is required');
+  for (const [i, sheet] of definition.sheets.entries()) {
+    if (!sheet.name?.trim()) problems.push(`sheet ${i}: name is required`);
+    const keys = new Set<string>();
+    const fields = new Set<string>();
+    for (const column of sheet.columns) {
+      const key = headerKey(column.header);
+      if (keys.has(key)) problems.push(`sheet ${i}: header "${column.header}" repeated`);
+      keys.add(key);
+      if (column.field) {
+        if (fields.has(column.field)) problems.push(`sheet ${i}: field "${column.field}" mapped twice`);
+        fields.add(column.field);
+      }
+      if (!(IMPORT_SEMANTIC_TYPES as readonly string[]).includes(column.semantic))
+        problems.push(`sheet ${i}: unknown semantic "${column.semantic}"`);
+      if (column.document_kind && column.semantic !== 'document')
+        problems.push(`sheet ${i}: document_kind on a non-document column "${column.header}"`);
+    }
+    for (const header of [...sheet.required_headers, ...(sheet.any_headers ?? [])]) {
+      if (!keys.has(headerKey(header)))
+        problems.push(`sheet ${i}: signature header "${header}" is not a declared column`);
+    }
+  }
+  return problems;
+}
+
+/** The registry form of a definition (u2-02 `SourceProfile`). */
+export function compileSourceProfile(definition: SourceProfileDefinition): SourceProfile {
+  const problems = definitionProblems(definition);
+  if (problems.length > 0) {
+    throw new Error(`Source profile "${definition.system}@${definition.version}": ${problems.join('; ')}`);
+  }
+  return {
+    system: definition.system,
+    version: definition.version,
+    label: definition.label,
+    sheets: definition.sheets.map(
+      (sheet): SourceProfileSheet => ({
+        ...(sheet.target ? { target: sheet.target } : {}),
+        ...(sheet.deferred ? { deferred: sheet.deferred } : {}),
+        ...(sheet.unsupported ? { unsupported: sheet.unsupported } : {}),
+        ...(sheet.movement ? { movement: sheet.movement } : {}),
+        required_headers: [...sheet.required_headers],
+        ...(sheet.any_headers ? { any_headers: [...sheet.any_headers] } : {}),
+        ...(sheet.sheet_names ? { sheet_names: [...sheet.sheet_names] } : {}),
+        columns: Object.fromEntries(
+          sheet.columns.filter((c) => c.field).map((c) => [c.header, c.field!]),
+        ),
+        formats: { ...definition.formats },
+      }),
+    ),
+  };
+}
+
+/**
+ * Semantic type per column of a table a profile sheet recognised: what the
+ * normalizer of u1-05 must read in each column (dates in the system's order,
+ * money with its decimal separator, NIT with DV, PUC codes as text). Columns
+ * the profile does not declare are absent (they go on to C/K).
+ */
+export function sourceProfileColumnHints(
+  definition: SourceProfileDefinition,
+  sheet: SourceProfileSheetDefinition,
+  headers: readonly string[],
+): Map<number, SourceProfileColumnHint> {
+  const byKey = new Map(sheet.columns.map((c) => [headerKey(c.header), c]));
+  const hints = new Map<number, SourceProfileColumnHint>();
+  headers.forEach((header, index) => {
+    const column = byKey.get(headerKey(header));
+    if (!column) return;
+    hints.set(index, {
+      field: column.field ?? null,
+      semantic: column.semantic,
+      ...(column.document_kind ? { document_kind: column.document_kind } : {}),
+      ...(column.semantic === 'date' ? { date_order: definition.formats.date_order } : {}),
+      ...(NUMERIC_SEMANTICS.has(column.semantic)
+        ? { decimal_separator: definition.formats.decimal_separator }
+        : {}),
+    });
+  });
+  return hints;
+}

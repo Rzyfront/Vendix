@@ -1,0 +1,81 @@
+import type { SourceProfileDefinition } from '../source-profile-definition';
+
+/**
+ * Siigo Nube (2024): «Gestión de productos y servicios», «Terceros», «Catálogo
+ * de cuentas» and «Balance de prueba» exported to Excel. Dates d/m/a, comma
+ * decimals when the figures come as text; NIT written with its DV.
+ */
+export const SIIGO_NUBE_2024: SourceProfileDefinition = {
+  system: 'siigo',
+  version: 'nube-2024',
+  label: 'Siigo',
+  formats: { date_order: 'dmy', decimal_separator: ',' },
+  source: 'Plantillas públicas de importación y exportación de Siigo Nube (portal de ayuda), 2024',
+  sheets: [
+    {
+      name: 'Productos',
+      target: 'products',
+      required_headers: ['Código del producto', 'Nombre del producto o servicio'],
+      columns: [
+        { header: 'Tipo de producto', field: 'product_type', semantic: 'text' },
+        { header: 'Categoría de inventarios o servicios', field: 'category_names', semantic: 'category' },
+        { header: 'Código del producto', field: 'sku', semantic: 'sku' },
+        { header: 'Nombre del producto o servicio', field: 'name', semantic: 'product_name' },
+        { header: 'Inventariable', field: 'track_inventory', semantic: 'boolean' },
+        { header: 'Referencia de fábrica', semantic: 'text' },
+        { header: 'Código de barras', field: 'barcode', semantic: 'barcode' },
+        { header: 'Unidad de medida DIAN', semantic: 'unit' },
+        { header: 'Impuesto cargo', field: 'tax_category_names', semantic: 'text' },
+        { header: 'Precio de venta 1', field: 'base_price', semantic: 'money' },
+        { header: 'Costo promedio', field: 'cost_price', semantic: 'money' },
+        { header: 'Marca', field: 'brand_name', semantic: 'brand' },
+        { header: 'Descripción larga', field: 'description', semantic: 'text' },
+      ],
+    },
+    {
+      name: 'Terceros',
+      target: 'customers',
+      required_headers: ['Tipo de identificación', 'Identificación', 'Nombre tercero', 'Tipo de régimen IVA'],
+      columns: [
+        { header: 'Tipo de identificación', field: 'document_type', semantic: 'text' },
+        { header: 'Identificación', field: 'document_number', semantic: 'document', document_kind: 'nit' },
+        { header: 'Nombre tercero', field: 'full_name', semantic: 'person_name' },
+        { header: 'Tipo de persona', field: 'person_type', semantic: 'text' },
+        { header: 'Tipo de régimen IVA', semantic: 'text' },
+        { header: 'Correo electrónico', field: 'email', semantic: 'email' },
+        { header: 'Teléfono', field: 'phone', semantic: 'phone' },
+        { header: 'Dirección', field: 'address_line_1', semantic: 'address' },
+        { header: 'Ciudad', field: 'city', semantic: 'city' },
+        { header: 'Departamento', field: 'state', semantic: 'city' },
+        { header: 'Fecha de creación', semantic: 'date' },
+      ],
+    },
+    {
+      name: 'Catálogo de cuentas',
+      target: 'chart_of_accounts',
+      required_headers: ['Código cuenta contable', 'Nombre cuenta contable', 'Nivel'],
+      columns: [
+        { header: 'Código cuenta contable', field: 'code', semantic: 'account_code' },
+        { header: 'Nombre cuenta contable', field: 'name', semantic: 'text' },
+        { header: 'Nivel', field: 'account_type', semantic: 'text' },
+        { header: 'Naturaleza', field: 'nature', semantic: 'text' },
+        { header: 'Transaccional', field: 'accepts_entries', semantic: 'boolean' },
+        { header: 'Activa', field: 'is_active', semantic: 'boolean' },
+      ],
+    },
+    {
+      name: 'Balance de prueba',
+      target: 'opening_balances',
+      movement: 'opening_balance',
+      required_headers: ['Código cuenta contable', 'Nombre cuenta contable', 'Saldo inicial', 'Saldo final'],
+      columns: [
+        { header: 'Código cuenta contable', field: 'account_code', semantic: 'account_code' },
+        { header: 'Nombre cuenta contable', field: 'account_name', semantic: 'text' },
+        { header: 'Saldo inicial', field: 'previous_balance', semantic: 'money' },
+        { header: 'Movimiento débito', field: 'debit', semantic: 'money' },
+        { header: 'Movimiento crédito', field: 'credit', semantic: 'money' },
+        { header: 'Saldo final', field: 'final_balance', semantic: 'money' },
+      ],
+    },
+  ],
+};
