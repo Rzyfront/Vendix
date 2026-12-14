@@ -170,6 +170,12 @@ export interface WorkflowValidationContext {
 const NAMED_CREDENTIAL_INPUTS: Partial<Record<string, Record<string, "api_key" | "secret">>> = {
   "vendix.http.request": { credential: "api_key" },
   "vendix.webhook.send": { signing_secret: "secret" },
+  // QUI-1225 (F6): external connectors; the engine sends the key only to the
+  // service's own domain.
+  "vendix.telegram.send_message": { credential: "api_key" },
+  "vendix.google_sheets.append_row": { credential: "api_key" },
+  "vendix.email_api.send": { credential: "api_key" },
+  "vendix.smtp.send": { credential: "api_key" },
 };
 
 type Json = Record<string, unknown>;
@@ -2498,6 +2504,7 @@ const OUTPUT_PATH_HINT: Record<WorkflowActionOutputKind, string> = {
   records: "count, ids, items o first.columna",
   stock: "available, on_hand o reserved",
   payment_link: "url o id",
+  payment_status: "status, paid, amount o transaction_id",
 };
 
 /**

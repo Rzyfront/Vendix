@@ -626,8 +626,11 @@ jobs:
           src/domains/received-documents/services/document-email-sqs-consumer.service.spec.ts
           src/domains/store/workflows/connectors/connectors.controller.spec.ts
           src/domains/store/workflows/connectors/connectors.service.spec.ts
+          src/domains/store/workflows/connectors/external-connectors.client.spec.ts
           src/domains/store/workflows/definitions/workflow-definitions.service.spec.ts
           src/domains/store/workflows/engine/actions/connectors.actions.spec.ts
+          src/domains/store/workflows/engine/actions/external-connectors.actions.spec.ts
+          src/domains/store/payment-links/payment-links.service.spec.ts
           src/domains/store/workflows/engine/actions/http.actions.spec.ts
           src/domains/store/workflows/engine/workflow-action-registry.spec.ts
           src/domains/store/workflows/engine/workflow-actions.spec.ts
@@ -1023,6 +1026,8 @@ jobs:
           --include='**/workflows/components/new-definition-modal.component.spec.ts'
           --include='**/workflows/editor/components/action-output/action-output-map.component.spec.ts'
           --include='**/workflows/editor/components/credential-picker/stored-credential-picker.component.spec.ts'
+          --include='**/workflows/connectors/components/connector-test-modal.component.spec.ts'
+          --include='**/workflows/editor/components/action-map-editor.component.spec.ts'
           --include='**/workflows/secrets/secret-form-modal.component.spec.ts'
           --include='**/workflows/editor/components/action-test/action-test-button.component.spec.ts'
           --include='**/workflows/editor/components/action-test/action-test.utils.spec.ts'

@@ -23,6 +23,14 @@ import {
   parseTemplateParams,
 } from './connector-delivery';
 import { requireActionPermission } from '../engine/actions/action-test-permission';
+import { HttpCallError } from '../engine/actions/http.actions';
+import { PaymentLinksService } from '../../payment-links/payment-links.service';
+import { WorkflowSecretsService } from '../secrets/workflow-secrets.service';
+import {
+  CONNECTOR_HOSTS,
+  ConnectorService,
+  ExternalConnectorsClient,
+} from './external-connectors.client';
 
 export type ConnectorState = 'connected' | 'not_connected' | 'available';
 
@@ -69,7 +77,24 @@ export interface ConnectorTestResult {
 }
 
 /** Connectors whose "Probar" runs here; the rest are tested from their flow. */
-const TESTABLE: ReadonlySet<WorkflowConnectorKey> = new Set(['email_out', 'whatsapp', 'dian']);
+const TESTABLE: ReadonlySet<WorkflowConnectorKey> = new Set([
+  'email_out',
+  'whatsapp',
+  'dian',
+  // QUI-1225 (F6): their «Probar» only checks the credential (nothing is sent).
+  'wompi',
+  'telegram',
+  'google_sheets',
+  'email_api',
+  'smtp',
+]);
+
+/** QUI-1225 (F6): connectors whose credential is an API key of a fixed domain. */
+const API_KEY_SERVICES: Partial<Record<WorkflowConnectorKey, { services: ConnectorService[]; label: string }>> = {
+  telegram: { services: ['telegram'], label: 'Telegram' },
+  google_sheets: { services: ['google_sheets'], label: 'Google Sheets' },
+  email_api: { services: ['resend', 'sendgrid'], label: 'Resend o SendGrid' },
+};
 
 const DAY_MS = 86_400_000;
 
@@ -85,6 +110,9 @@ export class WorkflowConnectorsService {
     private readonly prisma: StorePrismaService,
     private readonly email: EmailService,
     private readonly messaging: MessagingService,
+    private readonly secrets: WorkflowSecretsService,
+    private readonly external: ExternalConnectorsClient,
+    private readonly paymentLinks: PaymentLinksService,
   ) {}
 
   async list(): Promise<ConnectorView[]> {
@@ -128,9 +156,74 @@ export class WorkflowConnectorsService {
           checks: report.checks,
         };
       }
+      case 'wompi':
+        requireActionPermission('vendix.wompi.payment_status');
+        return this.testWompi();
+      case 'telegram':
+        requireActionPermission('vendix.telegram.send_message');
+        return this.externalTest(() => this.external.telegramCheck(this.storeId(), dto?.credential), (bot) =>
+          `Telegram reconoce el bot ${bot}. Para recibir avisos, escríbele al bot o agrégalo al grupo.`,
+        );
+      case 'google_sheets':
+        requireActionPermission('vendix.google_sheets.append_row');
+        return this.externalTest(() => this.external.sheetsCheck(this.storeId(), dto?.credential), (name) =>
+          name ? `El Apps Script respondió desde la hoja «${name}».` : 'El Apps Script respondió correctamente.',
+        );
+      case 'email_api':
+        requireActionPermission('vendix.email_api.send');
+        return this.externalTest(
+          () => this.external.emailApiCheck(this.storeId(), dto?.provider ?? 'resend', dto?.credential),
+          (message) => message,
+        );
+      case 'smtp':
+        requireActionPermission('vendix.smtp.send');
+        if (!dto?.credential || !dto.smtp_user) {
+          throw new VendixHttpException(
+            ErrorCodes.SYS_VALIDATION_001,
+            'Indica la credencial del servidor y el usuario SMTP para la prueba.',
+          );
+        }
+        return this.externalTest(
+          () => this.external.smtpCheck(this.storeId(), dto.credential as string, dto.smtp_user as string, dto.smtp_port),
+          (message) => message,
+        );
       default:
         throw new VendixHttpException(ErrorCodes.WORKFLOW_CONNECTOR_NOT_TESTABLE);
     }
+  }
+
+  /** A credential check of an external service: its refusal is a failed test, not an error. */
+  private async externalTest<T>(
+    run: () => Promise<T>,
+    ok: (value: T) => string,
+  ): Promise<ConnectorTestResult> {
+    try {
+      return { ok: true, simulated: false, message: ok(await run()) };
+    } catch (e) {
+      if (e instanceof HttpCallError) return { ok: false, simulated: false, message: e.message };
+      throw e;
+    }
+  }
+
+  private async testWompi(): Promise<ConnectorTestResult> {
+    if (!(await this.paymentLinks.isConfigured())) {
+      return {
+        ok: false,
+        simulated: false,
+        message: 'Wompi no está configurado para esta tienda. Configúralo en Ajustes > Pagos.',
+      };
+    }
+    const report = await this.paymentLinks.checkConnection();
+    const ok = report.checks.every((c) => c.ok);
+    const env = report.environment === 'production' ? 'producción' : 'pruebas (sandbox)';
+    return {
+      ok,
+      simulated: false,
+      message: ok
+        ? `Wompi acepta las llaves de la tienda (ambiente de ${env}).`
+        : `Wompi rechazó la configuración: ${report.checks.filter((c) => !c.ok).map((c) => c.message).join(' ')}`,
+      checks: report.checks,
+    };
   }
 
   private requireKey(raw: string): WorkflowConnectorKey {
@@ -178,7 +271,67 @@ export class WorkflowConnectorsService {
         return this.whatsappStatus();
       case 'dian':
         return this.dianStatus();
+      case 'wompi':
+        return this.wompiStatus();
+      case 'telegram':
+      case 'google_sheets':
+      case 'email_api':
+        return this.apiKeyStatus(key);
+      case 'smtp':
+        return this.smtpStatus();
     }
+  }
+
+  private async wompiStatus(): Promise<ConnectorStatus> {
+    return (await this.paymentLinks.isConfigured())
+      ? {
+          state: 'connected',
+          summary: 'Wompi configurado en los pagos de la tienda',
+          missing: null,
+          details: {},
+        }
+      : {
+          state: 'not_connected',
+          summary: 'La tienda no tiene Wompi configurado',
+          missing: 'Configura Wompi en Ajustes > Pagos con las llaves de tu cuenta.',
+          details: {},
+        };
+  }
+
+  /** API keys of the store whose allowed host is the service's domain (names only). */
+  private async apiKeyStatus(key: WorkflowConnectorKey): Promise<ConnectorStatus> {
+    const spec = API_KEY_SERVICES[key];
+    if (!spec) throw new VendixHttpException(ErrorCodes.WORKFLOW_CONNECTOR_NOT_FOUND);
+    const storeId = this.storeId();
+    const names = (
+      await Promise.all(
+        spec.services.map((s) => this.secrets.apiKeyNamesForHost(storeId, CONNECTOR_HOSTS[s])),
+      )
+    ).flat();
+    const hosts = spec.services.map((s) => CONNECTOR_HOSTS[s]).join(' o ');
+    return names.length > 0
+      ? {
+          state: 'connected',
+          summary: `Credencial: ${names.join(', ')}`,
+          missing: null,
+          details: { credentials: names.length },
+        }
+      : {
+          state: 'not_connected',
+          summary: `Sin credencial de ${spec.label}`,
+          missing: `Crea una API key en Integraciones → Secretos con el dominio permitido ${hosts}.`,
+          details: { credentials: 0 },
+        };
+  }
+
+  private async smtpStatus(): Promise<ConnectorStatus> {
+    return {
+      state: 'available',
+      summary: 'Disponible con el servidor SMTP de la tienda',
+      missing:
+        'Crea una API key en Integraciones → Secretos: dominio permitido = tu servidor SMTP (p. ej. smtp.tudominio.com) y valor = la contraseña.',
+      details: {},
+    };
   }
 
   private async httpStatus(): Promise<ConnectorStatus> {

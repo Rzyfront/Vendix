@@ -120,6 +120,8 @@ import { StockLevelsModule } from '../inventory/stock-levels/stock-levels.module
 import { WorkflowRecordsActions } from './engine/actions/records.actions';
 import { WorkflowCrmActions } from './engine/actions/crm.actions';
 import { WorkflowWebhookSendActions } from './engine/actions/webhook-send.actions';
+import { WorkflowExternalConnectorActions } from './engine/actions/external-connectors.actions';
+import { ExternalConnectorsClient } from './connectors/external-connectors.client';
 import { PaymentLinksModule } from '../payment-links/payment-links.module';
 import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 import { DocumentEmailMimeService } from '../../received-documents/services/document-email-mime.service';
@@ -335,6 +337,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowRecordsActions,
     WorkflowCrmActions,
     WorkflowWebhookSendActions,
+    WorkflowExternalConnectorActions,
+    ExternalConnectorsClient,
     WorkflowConnectorsService,
     ApprovalGateProcessor,
     WorkflowLinksService,

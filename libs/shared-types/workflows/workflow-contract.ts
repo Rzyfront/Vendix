@@ -1101,7 +1101,13 @@ export interface WorkflowActionSpec {
  * `first.<column>` of the first row). `stock`: units of a product.
  * `payment_link`: the link created (`url`, `id`).
  */
-export type WorkflowActionOutputKind = "http" | "records" | "stock" | "payment_link";
+export type WorkflowActionOutputKind =
+  | "http"
+  | "records"
+  | "stock"
+  | "payment_link"
+  /** QUI-1225 (F6): a Wompi payment (`status`, `paid`, `amount`, `transaction_id`). */
+  | "payment_status";
 
 export type WorkflowActionIdempotency = "replay_safe" | "at_most_once";
 
@@ -2038,6 +2044,125 @@ export const WORKFLOW_ACTION_CATALOG = {
       body: inText("Cuerpo JSON (vacío: los campos de la solicitud)"),
     },
   },
+  // ---- QUI-1225 (F6): external connectors of the first batch ----
+  /**
+   * Status of a Wompi payment of the store: a payment link of Vendix (by its
+   * id, e.g. the `id` saved by «Generar link de pago») or a Wompi transaction
+   * (by its id), read with the store's Wompi keys (Ajustes > Pagos). The
+   * `output` hands `status`, `paid`, `amount` and `transaction_id` to fields.
+   */
+  "vendix.wompi.payment_status": {
+    label: "Consultar pago de Wompi",
+    module: "Integraciones",
+    permission: "store:payments:view",
+    idempotency: "replay_safe",
+    category: "integrations",
+    description:
+      "Consulta si un link de pago o una transacción de Wompi de la tienda ya se pagó, con su estado y valor.",
+    icon: "credit-card",
+    kind: "read",
+    output: "payment_status",
+    inputs: {
+      payment_link_id: inId("Link de pago (Vendix)", false),
+      transaction_id: inText("Transacción de Wompi (id)"),
+    },
+  },
+  /**
+   * Telegram bot message. `credential` is an API key whose allowed host is
+   * api.telegram.org (its value = the bot token of BotFather); empty = the
+   * store's only API key for that host.
+   */
+  "vendix.telegram.send_message": {
+    label: "Enviar mensaje por Telegram",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "Envía un mensaje de texto con el bot de Telegram de la tienda a un chat, grupo o canal.",
+    icon: "send",
+    kind: "write",
+    inputs: {
+      chat_id: inText("Chat de Telegram (id o @canal)", true),
+      text: inText("Mensaje", true),
+      credential: inText("Credencial (API key de api.telegram.org)"),
+    },
+  },
+  /**
+   * Google Sheets through an Apps Script web app published by the owner: the
+   * API key's value is the web app URL (allowed host script.google.com). One
+   * value per line of `values` becomes one cell of the new row.
+   */
+  "vendix.google_sheets.append_row": {
+    label: "Agregar fila a Google Sheets",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "integrations",
+    description:
+      "Agrega una fila al final de una hoja de Google Sheets de la tienda (un valor por línea, una celda por valor).",
+    icon: "file-spreadsheet",
+    kind: "write",
+    inputs: {
+      values: inText("Valores de la fila (uno por línea)", true),
+      sheet: inText("Pestaña (vacío: la primera)"),
+      credential: inText("Credencial (API key de script.google.com)"),
+    },
+  },
+  /**
+   * Email sent with the store's own Resend or SendGrid account (its domain),
+   * not the platform's. `credential`: API key of api.resend.com or
+   * api.sendgrid.com; empty = the store's only one for the provider.
+   */
+  "vendix.email_api.send": {
+    label: "Enviar correo con Resend o SendGrid",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "Envía un correo desde el dominio de la tienda con su propia cuenta de Resend o SendGrid.",
+    icon: "mail",
+    kind: "write",
+    inputs: {
+      provider: {
+        label: "Proveedor",
+        type: "enum",
+        required: true,
+        values: ["resend", "sendgrid"],
+      },
+      from: inText("De (correo verificado en el proveedor)", true),
+      to: inText("Para (correo)", true),
+      subject: inText("Asunto", true),
+      body: inText("Mensaje", true),
+      credential: inText("Credencial (API key del proveedor)"),
+    },
+  },
+  /**
+   * Email through the store's own SMTP server. The server is the allowed host
+   * of the `credential` API key and its value is the password, so the
+   * password only ever goes to that server.
+   */
+  "vendix.smtp.send": {
+    label: "Enviar correo por SMTP",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "Envía un correo desde el buzón de la tienda con su propio servidor SMTP.",
+    icon: "server",
+    kind: "write",
+    inputs: {
+      credential: inText("Credencial (API key: dominio = servidor SMTP, valor = contraseña)", true),
+      smtp_user: inText("Usuario SMTP", true),
+      from: inText("De (correo; vacío: el usuario SMTP)"),
+      to: inText("Para (correo)", true),
+      subject: inText("Asunto", true),
+      body: inText("Mensaje", true),
+      smtp_port: { label: "Puerto (465, 587, 25 o 2525; por defecto 587)", type: "int", min: 25, max: 2525 },
+    },
+  },
   /** P3.3: outbound email with the store's layout; `body` is the template. */
   "vendix.email.send": {
     label: "Enviar correo",
@@ -2573,6 +2698,7 @@ export const WORKFLOW_ACTION_OUTPUT_PATHS: Record<WorkflowActionOutputKind, RegE
   records: /^(count|ids|items|first\.[a-z][a-z0-9_]{0,59})$/,
   stock: /^(available|on_hand|reserved)$/,
   payment_link: /^(url|id)$/,
+  payment_status: /^(status|paid|amount|transaction_id)$/,
 };
 
 /** Output kind of an action, or null when it saves nothing into fields. */
@@ -2637,7 +2763,11 @@ export type WorkflowConnectionKind =
   | "inbound_webhook"
   | "mailbox"
   | "whatsapp_channel"
-  | "dian";
+  | "dian"
+  /** QUI-1225 (F6): an API key of Integraciones → Secretos for the service's domain. */
+  | "api_key"
+  /** QUI-1225 (F6): a payment method configured in Ajustes > Pagos (Wompi). */
+  | "payment_method";
 
 /** Pluggable connector (P3.3, R6): schema = its actions and triggers. */
 export interface WorkflowConnectorSpec {
@@ -2706,6 +2836,46 @@ export const WORKFLOW_CONNECTOR_CATALOG = {
     description: "Emite la factura electrónica de una venta con el módulo de facturación de Vendix.",
     connection: "dian",
     actions: ["vendix.invoice.emit_order"],
+    triggers: [],
+  },
+  // ---- QUI-1225 (F6): first batch of external connectors (Rafael 13-dic) ----
+  wompi: {
+    label: "Wompi",
+    description:
+      "Genera links de pago y consulta si un pago ya entró, con la cuenta de Wompi configurada en Ajustes > Pagos.",
+    connection: "payment_method",
+    actions: ["vendix.payment_link.create", "vendix.wompi.payment_status"],
+    triggers: [],
+  },
+  telegram: {
+    label: "Telegram",
+    description:
+      "Avisa al dueño o al equipo con el bot de Telegram de la tienda (token de BotFather guardado como API key).",
+    connection: "api_key",
+    actions: ["vendix.telegram.send_message"],
+    triggers: [],
+  },
+  google_sheets: {
+    label: "Google Sheets",
+    description:
+      "Agrega filas a una hoja de cálculo de la tienda mediante un Apps Script publicado por el dueño.",
+    connection: "api_key",
+    actions: ["vendix.google_sheets.append_row"],
+    triggers: [],
+  },
+  email_api: {
+    label: "Resend / SendGrid",
+    description:
+      "Envía correos desde el dominio de la tienda con su propia cuenta de Resend o SendGrid.",
+    connection: "api_key",
+    actions: ["vendix.email_api.send"],
+    triggers: [],
+  },
+  smtp: {
+    label: "SMTP",
+    description: "Envía correos desde el buzón de la tienda con su propio servidor SMTP.",
+    connection: "api_key",
+    actions: ["vendix.smtp.send"],
     triggers: [],
   },
 } as const satisfies Record<string, WorkflowConnectorSpec>;

@@ -254,3 +254,40 @@ describe('P3 connector registry (R6)', () => {
     }
   });
 });
+
+describe('QUI-1225 (F6) validator — external connectors', () => {
+  const step = (action: string, map: Record<string, unknown>, output?: Record<string, string>) =>
+    flow({}, { on_enter: [{ action, map, ...(output ? { output } : {}) }] });
+  const errs = (d: any, ctx?: any) => validateWorkflowDefinition(d, ctx).errors.map((e) => `${e.code} ${e.message}`);
+
+  it('the credential of a connector is a stored API key chosen by name; empty is allowed (automatic)', () => {
+    const tg = (credential?: string) =>
+      step('vendix.telegram.send_message', { chat_id: '-100', text: 'Hola', ...(credential !== undefined ? { credential } : {}) });
+    const ctx = { secretNames: ['FIRMA'], apiKeyNames: ['TELEGRAM_BOT'] };
+    expect(errs(tg('TELEGRAM_BOT'), ctx)).toEqual([]);
+    expect(errs(tg(), ctx)).toEqual([]);
+    expect(errs(tg('FIRMA'), ctx)).toEqual([expect.stringMatching(/^SECRET_UNKNOWN /)]);
+    expect(errs(tg('{{fields.nombre}}'), ctx)).toEqual([
+      expect.stringMatching(/^SECRET_UNKNOWN .*no admite tokens/),
+    ]);
+  });
+
+  it('SMTP needs its credential; Sheets, Resend/SendGrid validate their inputs', () => {
+    expect(
+      codes(step('vendix.smtp.send', { smtp_user: 'u', to: 'a@b.co', subject: 's', body: 'b' })),
+    ).toContain('MAP_INVALID');
+    expect(codes(step('vendix.google_sheets.append_row', { values: '{{fields.nombre}}' }))).toEqual([]);
+    expect(
+      codes(step('vendix.email_api.send', { provider: 'mailchimp', from: 'a@b.co', to: 'c@d.co', subject: 's', body: 'b' })),
+    ).toContain('MAP_INVALID');
+  });
+
+  it('«Consultar pago de Wompi» saves status, paid, amount and transaction_id only', () => {
+    expect(
+      codes(step('vendix.wompi.payment_status', { payment_link_id: '9' }, { nombre: 'status', monto: 'amount' })),
+    ).toEqual([]);
+    expect(codes(step('vendix.wompi.payment_status', { payment_link_id: '9' }, { nombre: 'url' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+  });
+});

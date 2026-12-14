@@ -21,6 +21,7 @@ import { WorkflowSalesActions } from './actions/sales.actions';
 import { WorkflowRecordsActions } from './actions/records.actions';
 import { WorkflowCrmActions } from './actions/crm.actions';
 import { WorkflowWebhookSendActions } from './actions/webhook-send.actions';
+import { WorkflowExternalConnectorActions } from './actions/external-connectors.actions';
 import { WorkflowConnectorsActions } from './actions/connectors.actions';
 import { WorkflowHttpActions } from './actions/http.actions';
 
@@ -285,6 +286,7 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       new WorkflowWhatsappAgentActions({} as any, {} as any, {} as any, {} as any, {} as any),
       // QUI-1215 B: read tools of «Responder con IA».
       new WorkflowWhatsappAgentReadActions({} as any, {} as any),
+      new WorkflowExternalConnectorActions({} as any, {} as any, {} as any),
     );
     expect([...real.registered()].sort()).toEqual([...WORKFLOW_VENDIX_ACTIONS].sort());
   });
@@ -439,6 +441,7 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
       'vendix.supplier.update',
       // QUI-1215: ending the AI turn only sets the chat state again.
       'vendix.whatsapp.end_turn',
+      'vendix.wompi.payment_status',
     ]);
     // QUI-1225 (F3): every read is replay-safe and only reads are `kind: read`.
     for (const [name, spec] of Object.entries(WORKFLOW_ACTION_CATALOG)) {
