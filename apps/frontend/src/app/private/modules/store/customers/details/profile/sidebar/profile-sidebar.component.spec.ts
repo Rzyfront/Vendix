@@ -7,6 +7,8 @@ import type { CreateCustomerRequest, Customer } from '../../../models/customer.m
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileSidebarComponent } from './profile-sidebar.component';
 import { CurrencyFormatService } from '../../../../../../../shared/pipes/currency/currency.pipe';
+import { StoreUserLookupService } from '../../../../../../../shared/services/store-user-lookup.service';
+import { of } from 'rxjs';
 
 const CUSTOMER: Customer = {
   id: 7,
@@ -97,6 +99,8 @@ describe('CustomerProfileSidebarComponent', () => {
         provideZonelessChangeDetection(),
         { provide: CustomerProfileStore, useValue: store },
         { provide: StoreSettingsFacade, useValue: { timezone } },
+        // The owner picker is rendered when the user can assign; it never hits the API here.
+        { provide: StoreUserLookupService, useValue: { search: () => of([]), getById: () => of(null) } },
       ],
     }).compileComponents();
     fixture = TestBed.createComponent(CustomerProfileSidebarComponent);
@@ -110,61 +114,71 @@ describe('CustomerProfileSidebarComponent', () => {
   const button = (label: string) =>
     Array.from(el.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent?.trim() === label)!;
 
-  it('renders the groups in order', () => {
+  const groupHeader = (title: string) => headers().find((h) => h.textContent?.trim() === title)!;
+  const selectorByLabel = (label: string) =>
+    fixture.debugElement
+      .queryAll(By.directive(SelectorComponent))
+      .find((selector) => selector.componentInstance.label() === label)!;
+
+  it('renders the groups in order and has no «Contacto» group', () => {
     expect(headers().map((h) => h.textContent?.trim())).toEqual([
-      'Contacto',
       'Datos fiscales y facturación',
       'Direcciones',
-      'Preferencias y permisos de contacto',
+      'Responsable y origen',
       'Segmentos',
-      'Responsable',
-      'Origen del cliente',
+      'Preferencias y permisos de contacto',
       'Ficha de datos',
     ]);
-    expect(el.textContent).toContain('ana@example.com');
-  });
-
-  it('edits the contact inline and sends only the changed fields', async () => {
-    (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
-    await settle();
-
-    const component = fixture.componentInstance as unknown as {
-      firstName: { set(v: string): void };
-      phone: { set(v: string): void };
-    };
-    component.firstName.set('Ana María');
-    component.phone.set('3009998877');
-    await settle();
-
-    button('Guardar').click();
-    await settle();
-    // The save resolves asynchronously; render again once it closes the form.
-    await settle();
-
-    expect(store.updateCustomer).toHaveBeenCalledOnceWith({ first_name: 'Ana María', phone: '3009998877' });
-    expect(el.querySelector('[aria-label="Editar contacto"]')).not.toBeNull();
-  });
-
-  it('keeps the form open when the save fails', async () => {
-    store.updateCustomer.and.resolveTo(false);
-    (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
-    await settle();
-    (fixture.componentInstance as unknown as { phone: { set(v: string): void } }).phone.set('300');
-    await settle();
-    button('Guardar').click();
-    await settle();
-    expect(button('Guardar')).toBeDefined();
-  });
-
-  it('does not offer the contact pencil without update permission', async () => {
-    store.canUpdate.set(false);
-    await settle();
     expect(el.querySelector('[aria-label="Editar contacto"]')).toBeNull();
+    expect(headers().some((h) => h.textContent?.trim() === 'Contacto')).toBeFalse();
+  });
+
+  it('«Responsable y origen» holds the owner and the origin selector, without «Cliente desde»', () => {
+    const group = Array.from(el.querySelectorAll('app-customer-profile-side-group')).find(
+      (node) => node.getAttribute('title') === 'Responsable y origen',
+    )!;
+    expect(group.textContent).toContain('Sin asignar');
+    expect(group.querySelector('app-selector')).not.toBeNull();
+    expect(selectorByLabel('Origen').nativeElement.closest('app-customer-profile-side-group')).toBe(group);
+    expect(el.textContent).not.toContain('Cliente desde');
+    expect(headers().some((h) => h.textContent?.trim() === 'Origen del cliente')).toBeFalse();
+  });
+
+  it('«Responsable y origen» shows the owner selector when the user can assign', async () => {
+    store.canAssign.set(true);
+    await settle();
+    const group = Array.from(el.querySelectorAll('app-customer-profile-side-group')).find(
+      (node) => node.getAttribute('title') === 'Responsable y origen',
+    )!;
+    expect(group.querySelector('app-store-user-select')).not.toBeNull();
+    expect(group.querySelector('app-selector')).not.toBeNull();
+  });
+
+  it('«Datos fiscales» has no «Documento» row but keeps the fiscal rows and the pencil', () => {
+    const group = Array.from(el.querySelectorAll('app-customer-profile-side-group')).find(
+      (node) => node.getAttribute('title') === 'Datos fiscales y facturación',
+    )!;
+    const labels = Array.from(group.querySelectorAll('dt')).map((dt) => dt.textContent?.trim());
+    expect(labels).not.toContain('Documento');
+    expect(labels).toContain('Régimen tributario');
+    expect(labels).toContain('Código CIIU');
+    expect(labels).toContain('Agente retenedor');
+    expect(labels).toContain('Dirección de facturación');
+    expect(group.querySelector('[aria-label="Editar datos fiscales"]')).not.toBeNull();
+  });
+
+  it('on desktop Datos fiscales, Direcciones and Responsable start open; Segmentos and Preferencias start collapsed', () => {
+    const state = (title: string) => groupHeader(title).getAttribute('aria-expanded');
+    expect(state('Datos fiscales y facturación')).toBe('true');
+    expect(state('Direcciones')).toBe('true');
+    expect(state('Responsable y origen')).toBe('true');
+    expect(state('Segmentos')).toBe('false');
+    expect(state('Preferencias y permisos de contacto')).toBe('false');
+    expect(state('Ficha de datos')).toBe('false');
   });
 
   it('changes a consent through the store', async () => {
-    const selectors = fixture.debugElement.queryAll(By.directive(SelectorComponent));
-    selectors[0].triggerEventHandler('valueChange', 'opted_in');
+    selectorByLabel('WhatsApp').triggerEventHandler('valueChange', 'opted_in');
     expect(store.setConsent).toHaveBeenCalledOnceWith('whatsapp', 'opted_in');
   });
 
@@ -186,9 +200,7 @@ describe('CustomerProfileSidebarComponent', () => {
     });
 
     it('changes the smart ads permission through the store', () => {
-      const adsSelector = fixture.debugElement
-        .queryAll(By.directive(SelectorComponent))
-        .find((selector) => selector.componentInstance.label() === 'Publicidad inteligente')!;
+      const adsSelector = selectorByLabel('Publicidad inteligente');
       adsSelector.triggerEventHandler('valueChange', 'opted_out');
       expect(store.setConsent).toHaveBeenCalledOnceWith('ai_ads', 'opted_out');
     });
@@ -229,55 +241,19 @@ describe('CustomerProfileSidebarComponent', () => {
     expect(headers().length).toBe(0);
   });
 
-  it('startContactEdit expands the Contacto group when it starts collapsed (H9)', async () => {
-    const collapsed = TestBed.createComponent(CustomerProfileSidebarComponent);
-    collapsed.componentRef.setInput('collapsedByDefault', true);
-    collapsed.detectChanges();
-    await collapsed.whenStable();
-    const root = collapsed.nativeElement as HTMLElement;
-    const contact = () => root.querySelector<HTMLButtonElement>('button[aria-expanded]')!;
-    expect(contact().getAttribute('aria-expanded')).toBe('false');
-    (root.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
-    collapsed.detectChanges();
-    await collapsed.whenStable();
-    collapsed.detectChanges();
-    expect(contact().getAttribute('aria-expanded')).toBe('true');
-  });
-
-  it('does not save an empty name or a short phone (H9)', async () => {
-    (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
-    await settle();
-    const component = fixture.componentInstance as unknown as {
-      firstName: { set(v: string): void };
-      phone: { set(v: string): void };
-      saveContact(): Promise<void>;
-    };
-    component.firstName.set('  ');
-    await settle();
-    await component.saveContact();
-    expect(store.updateCustomer).not.toHaveBeenCalled();
-    component.firstName.set('Ana María');
-    component.phone.set('300');
-    await settle();
-    await component.saveContact();
-    expect(store.updateCustomer).not.toHaveBeenCalled();
-  });
-
   describe('r2 H5 · a rejected change goes back to the stored value', () => {
     const flushAll = async () => {
       await new Promise<void>((resolve) => setTimeout(resolve));
       await settle();
     };
-    const selectorValue = (index: number) =>
-      fixture.debugElement.queryAll(By.directive(SelectorComponent))[index].componentInstance.value();
+    const selectorValue = (label: string) => selectorByLabel(label).componentInstance.value();
 
     it('consent: the selector shows the stored consent again when the patch fails', async () => {
       // The store keeps the profile as it was (rejected change).
-      const selectors = fixture.debugElement.queryAll(By.directive(SelectorComponent));
-      selectors[0].triggerEventHandler('valueChange', 'opted_out');
+      selectorByLabel('WhatsApp').triggerEventHandler('valueChange', 'opted_out');
       await flushAll();
       expect(store.setConsent).toHaveBeenCalledOnceWith('whatsapp', 'opted_out');
-      expect(selectorValue(0)).toBe('unknown');
+      expect(selectorValue('WhatsApp')).toBe('unknown');
     });
 
     it('consent: a saved change stays', async () => {
@@ -289,15 +265,13 @@ describe('CustomerProfileSidebarComponent', () => {
           consents: { whatsapp: 'opted_out', sms: 'unknown', email: 'opted_in', updated_at: null },
         });
       });
-      fixture.debugElement.queryAll(By.directive(SelectorComponent))[0].triggerEventHandler('valueChange', 'opted_out');
+      selectorByLabel('WhatsApp').triggerEventHandler('valueChange', 'opted_out');
       await flushAll();
-      expect(selectorValue(0)).toBe('opted_out');
+      expect(selectorValue('WhatsApp')).toBe('opted_out');
     });
 
     it('source: the selector goes back to «Sin origen» when the patch fails', async () => {
-      const source = fixture.debugElement
-        .queryAll(By.directive(SelectorComponent))
-        .find((selector) => selector.componentInstance.label() === 'Origen')!;
+      const source = selectorByLabel('Origen');
       source.triggerEventHandler('valueChange', 'referral');
       await flushAll();
       expect(store.patch).toHaveBeenCalledOnceWith({ source: 'referral' });
@@ -336,12 +310,6 @@ describe('CustomerProfileSidebarComponent', () => {
   });
 
   describe('r5 review', () => {
-    type ContactForm = {
-      legalName: { set(v: string): void };
-      phone: { set(v: string): void };
-      saveContact(): Promise<void>;
-    };
-
     it('H6 · shows the ad date in the store timezone', async () => {
       const at = '2026-12-01T20:00:00.000Z';
       timezone.set('Asia/Tokyo');
@@ -368,29 +336,6 @@ describe('CustomerProfileSidebarComponent', () => {
       await settle();
       const badge = el.querySelector('app-badge[title]');
       expect(badge?.getAttribute('title')).toBe('Responsable del impuesto sobre las ventas (IVA)');
-    });
-
-    it('H16 · legal person edits the business name instead of first and last name', async () => {
-      store.customer.set({ ...CUSTOMER, person_type: 'JURIDICA', legal_name: 'Acme SAS', first_name: '', last_name: '' });
-      await settle();
-      expect(el.textContent).toContain('Razón social');
-      (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
-      await settle();
-      const labels = Array.from(el.querySelectorAll('label')).map((label) => label.textContent?.trim() ?? '');
-      expect(labels.some((label) => label.startsWith('Razón social'))).toBeTrue();
-      expect(labels.some((label) => label.startsWith('Apellido'))).toBeFalse();
-
-      const component = fixture.componentInstance as unknown as ContactForm;
-      component.legalName.set('   ');
-      await settle();
-      await component.saveContact();
-      expect(store.updateCustomer).not.toHaveBeenCalled();
-      expect(el.textContent).toContain('La razón social es obligatoria');
-
-      component.legalName.set('Acme Colombia SAS');
-      await settle();
-      await component.saveContact();
-      expect(store.updateCustomer).toHaveBeenCalledOnceWith({ legal_name: 'Acme Colombia SAS' });
     });
 
     it('H16 · saveFiscal closes the modal only when the save succeeds', async () => {
@@ -426,24 +371,8 @@ describe('CustomerProfileSidebarComponent', () => {
       expect(component.newSegment()).toBe('');
     });
 
-    it('H17 · rejects a phone with letters using the backend pattern', async () => {
-      (el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement).click();
-      await settle();
-      const component = fixture.componentInstance as unknown as ContactForm;
-      component.phone.set('12a4567');
-      await settle();
-      await component.saveContact();
-      expect(store.updateCustomer).not.toHaveBeenCalled();
-      expect(el.textContent).toContain('El teléfono solo puede contener números y los símbolos + # * ( ) -');
-
-      component.phone.set('+57 (300) 123-4567');
-      await settle();
-      await component.saveContact();
-      expect(store.updateCustomer).toHaveBeenCalledOnceWith({ phone: '+57 (300) 123-4567' });
-    });
-
     it('H17 · pencil buttons have a 44 px touch target on mobile', () => {
-      const pencil = el.querySelector('[aria-label="Editar contacto"]') as HTMLButtonElement;
+      const pencil = el.querySelector('[aria-label="Editar datos fiscales"]') as HTMLButtonElement;
       expect(pencil.classList).toContain('min-h-11');
       expect(pencil.classList).toContain('min-w-11');
     });

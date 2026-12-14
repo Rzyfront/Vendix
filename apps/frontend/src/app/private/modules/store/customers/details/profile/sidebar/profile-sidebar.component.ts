@@ -21,9 +21,8 @@ import {
   SpinnerComponent,
   StoreUserSelectComponent,
 } from '../../../../../../../shared/components';
-import { getDocumentTypeLabel } from '../../../../../../../shared/constants/document-types';
 import { getFiscalResponsibilityLabel } from '../../../../../../../shared/constants/fiscal-responsibilities.constants';
-import { formatDateOnlyUTC, formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
+import { formatStoreDateTime } from '../../../../../../../shared/utils/date.util';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
 import {
@@ -48,7 +47,7 @@ import {
   adLabel,
   safeAdUrl,
 } from '../../../crm/shared/crm.utils';
-import type { CreateCustomerRequest, UpdateCustomerRequest } from '../../../models/customer.model';
+import type { CreateCustomerRequest } from '../../../models/customer.model';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { getTaxRegimeLabel } from './customer-fiscal-labels';
 import { CustomerProfileSideGroupComponent } from './profile-side-group.component';
@@ -63,20 +62,16 @@ const CONSENT_CHANNELS = [
 const SEGMENT_CHIP =
   'inline-flex h-7 max-w-full items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-2.5 text-xs font-semibold text-primary-on-tint';
 
-const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-// Same pattern as the backend customer DTO (`create-customer.dto.ts`).
-const PHONE_PATTERN = /^[\d+#*\s()-]*$/;
-
 
 /** Pencil buttons: 44 px touch target on mobile, compact on desktop. */
 const EDIT_BUTTON =
   'inline-flex min-h-11 min-w-11 items-center justify-center rounded-md p-1.5 text-text-secondary hover:bg-primary/10 hover:text-primary lg:min-h-0 lg:min-w-0';
 
 /**
- * Collapsible left column of the customer profile: contact, fiscal data,
- * addresses, contact permissions, segments, owner, origin and data sheet.
- * Everything is edited in place; the fiscal form and the addresses reuse the
- * existing modals over the profile.
+ * Data groups of the customer profile side panel: fiscal data, addresses,
+ * owner and origin, segments, contact permissions and data sheet. Contact data
+ * is edited from the header «Editar»; the fiscal form and the addresses reuse
+ * the existing modals over the profile.
  */
 @Component({
   selector: 'app-customer-profile-sidebar',
@@ -102,105 +97,7 @@ const EDIT_BUTTON =
     @if (store.customerLoading() && !store.customer()) {
       <div class="flex justify-center py-8"><app-spinner></app-spinner></div>
     } @else if (store.customer(); as customer) {
-      <div class="flex flex-col gap-3">
-        <!-- Contacto -->
-        <app-customer-profile-side-group title="Contacto" icon="user" [(expanded)]="contactExpanded">
-          @if (store.canUpdate() && !editingContact()) {
-            <button
-              slot="actions"
-              type="button"
-              [class]="editButton"
-              aria-label="Editar contacto"
-              (click)="startContactEdit()"
-            >
-              <app-icon name="pencil" [size]="14"></app-icon>
-            </button>
-          }
-          @if (editingContact()) {
-            <form class="flex flex-col gap-2" (submit)="$event.preventDefault(); saveContact()">
-              @if (isJuridica()) {
-                <app-input
-                  label="Razón social"
-                  size="sm"
-                  [maxlength]="200"
-                  [required]="true"
-                  [error]="legalNameError()"
-                  [ngModel]="legalName()"
-                  [ngModelOptions]="{ standalone: true }"
-                  (ngModelChange)="legalName.set($event)"
-                ></app-input>
-              } @else {
-                <app-input
-                  label="Nombre"
-                  size="sm"
-                  [maxlength]="100"
-                  [required]="true"
-                  [error]="firstNameError()"
-                  [ngModel]="firstName()"
-                  [ngModelOptions]="{ standalone: true }"
-                  (ngModelChange)="firstName.set($event)"
-                ></app-input>
-                <app-input
-                  label="Apellido"
-                  size="sm"
-                  [maxlength]="100"
-                  [required]="true"
-                  [error]="lastNameError()"
-                  [ngModel]="lastName()"
-                  [ngModelOptions]="{ standalone: true }"
-                  (ngModelChange)="lastName.set($event)"
-                ></app-input>
-              }
-              <app-input
-                label="Correo"
-                type="email"
-                size="sm"
-                [required]="true"
-                [error]="emailError()"
-                [ngModel]="email()"
-                [ngModelOptions]="{ standalone: true }"
-                (ngModelChange)="email.set($event)"
-              ></app-input>
-              <app-input
-                label="Teléfono"
-                type="tel"
-                size="sm"
-                [error]="phoneError()"
-                [ngModel]="phone()"
-                [ngModelOptions]="{ standalone: true }"
-                (ngModelChange)="phone.set($event)"
-              ></app-input>
-              <div class="mt-1 flex justify-end gap-2">
-                <app-button variant="outline" size="sm" (clicked)="cancelContactEdit()">Cancelar</app-button>
-                <app-button
-                  variant="primary"
-                  size="sm"
-                  [loading]="store.customerSaving()"
-                  [disabled]="contactInvalid() || store.customerSaving()"
-                  (clicked)="saveContact()"
-                >
-                  Guardar
-                </app-button>
-              </div>
-            </form>
-          } @else {
-            <dl class="flex flex-col gap-2 text-sm">
-              <div class="flex flex-col">
-                <dt class="text-xs text-text-secondary">{{ isJuridica() ? 'Razón social' : 'Nombre' }}</dt>
-                <dd class="font-medium text-text-primary">{{ store.displayName() }}</dd>
-              </div>
-              <div class="flex flex-col">
-                <dt class="text-xs text-text-secondary">Correo</dt>
-                <dd class="break-words font-medium text-text-primary">{{ customer.email || '—' }}</dd>
-              </div>
-              <div class="flex flex-col">
-                <dt class="text-xs text-text-secondary">Teléfono</dt>
-                <dd class="font-medium text-text-primary">{{ customer.phone || '—' }}</dd>
-              </div>
-            </dl>
-          }
-        </app-customer-profile-side-group>
-
+      <div class="flex flex-col">
         <!-- Datos fiscales y facturación -->
         <app-customer-profile-side-group
           title="Datos fiscales y facturación"
@@ -219,10 +116,6 @@ const EDIT_BUTTON =
             </button>
           }
           <dl class="flex flex-col gap-2 text-sm">
-            <div class="flex flex-col">
-              <dt class="text-xs text-text-secondary">Documento</dt>
-              <dd class="font-medium text-text-primary">{{ documentLine() }}</dd>
-            </div>
             <div class="flex flex-col">
               <dt class="text-xs text-text-secondary">Régimen tributario</dt>
               <dd class="font-medium text-text-primary">{{ taxRegimeLabel() }}</dd>
@@ -279,74 +172,59 @@ const EDIT_BUTTON =
           }
         </app-customer-profile-side-group>
 
-        <!-- Preferencias y permisos de contacto -->
-        <app-customer-profile-side-group
-          title="Preferencias y permisos de contacto"
-          icon="shield-check"
-          [expanded]="!collapsedByDefault()"
-        >
-          @if (store.profile(); as p) {
-            <div class="flex flex-col gap-2">
-              @for (channel of consentChannels; track channel.key) {
-                <app-selector
-                  size="sm"
-                  [label]="channel.label"
-                  [options]="consentOptions"
-                  [disabled]="!store.canUpdate() || store.saving()"
-                  [value]="consentModel()[channel.key]"
-                  (valueChange)="onConsent(channel.key, $event)"
-                ></app-selector>
-              }
-              @if (p.consents.updated_at) {
-                <p class="text-xs text-text-secondary">Actualizado: {{ consentDate(p.consents.updated_at) }}</p>
-              }
-              @if (p.consents.source) {
-                <p class="text-xs text-text-secondary" data-testid="consent-source">
-                  Último cambio: {{ consentSourceLabel(p.consents.source) }}
-                </p>
-              }
-              <button
-                type="button"
-                class="self-start text-xs font-semibold text-primary hover:underline"
-                data-testid="consent-history-toggle"
-                [attr.aria-expanded]="historyOpen()"
-                (click)="toggleHistory()"
-              >
-                {{ historyOpen() ? 'Ocultar historial de permisos' : 'Ver historial de permisos' }}
-              </button>
-              @if (historyOpen()) {
-                <div class="flex flex-col gap-2" data-testid="consent-history">
-                  <span class="text-xs font-semibold text-text-secondary">Historial de permisos</span>
-                  @if (historyLoading()) {
-                    <span class="text-xs text-text-secondary">Cargando…</span>
-                  } @else if (historyError()) {
-                    <span class="text-xs text-error">{{ historyError() }}</span>
-                  } @else if (history().length === 0) {
-                    <span class="text-xs text-text-secondary">Aún no hay cambios registrados.</span>
-                  } @else {
-                    <ul class="flex flex-col gap-2">
-                      @for (event of history(); track event.id) {
-                        <li class="rounded-xl border border-border p-2 text-xs text-text-primary">
-                          <span class="font-semibold">{{ consentKindLabel(event.consent) }}:</span>
-                          {{ consentValueLabel(event.previous_value) }} → {{ consentValueLabel(event.new_value) }}
-                          <span class="block text-text-secondary">
-                            {{ consentSourceLabel(event.source) }} · {{ consentActor(event) }} ·
-                            {{ consentDate(event.created_at) }}
-                          </span>
-                        </li>
-                      }
-                    </ul>
-                  }
-                </div>
+        <!-- Responsable y origen -->
+        <app-customer-profile-side-group title="Responsable y origen" icon="user-check" [expanded]="!collapsedByDefault()">
+          <div class="flex flex-col gap-2">
+            <div class="flex flex-col gap-1">
+              <span class="text-xs font-semibold text-text-secondary">Responsable</span>
+              @if (store.canAssign()) {
+                <app-store-user-select
+                  placeholder="Sin asignar"
+                  lookupMode="staff"
+                  [disabled]="store.saving()"
+                  [value]="ownerModel()"
+                  [valueLabel]="store.ownerName() || null"
+                  (valueChange)="onOwner($event)"
+                ></app-store-user-select>
+              } @else {
+                <span class="text-sm text-text-primary">{{ store.ownerName() || 'Sin asignar' }}</span>
               }
             </div>
-          } @else {
-            <p class="text-sm text-text-secondary">Sin información de contacto.</p>
-          }
+            <app-selector
+              size="sm"
+              label="Origen"
+              placeholder="Sin origen"
+              [options]="sourceOptions"
+              [disabled]="!store.canUpdate() || store.saving()"
+              [value]="sourceModel()"
+              (valueChange)="onSource($event)"
+            ></app-selector>
+            @if (store.profile()?.ad_origin; as ad) {
+              <div class="flex flex-col gap-1 text-xs text-text-secondary">
+                <span
+                  class="inline-flex w-fit max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary-on-tint"
+                >
+                  <app-icon name="megaphone" [size]="12"></app-icon>
+                  <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                </span>
+                @if (ad.campaign_name) {
+                  <span>Campaña: {{ ad.campaign_name }}</span>
+                }
+                @if (adDate(ad.at); as when) {
+                  <span>{{ when }}</span>
+                }
+                @if (adUrl(ad.source_url); as url) {
+                  <a class="font-semibold text-primary hover:underline" [href]="url" target="_blank" rel="noopener noreferrer">
+                    Ver anuncio
+                  </a>
+                }
+              </div>
+            }
+          </div>
         </app-customer-profile-side-group>
 
         <!-- Segmentos -->
-        <app-customer-profile-side-group title="Segmentos" icon="users" [expanded]="!collapsedByDefault()">
+        <app-customer-profile-side-group title="Segmentos" icon="users" [expanded]="false">
           <div class="flex flex-wrap gap-1.5">
             @for (segment of store.memberships()?.segments ?? []; track segment.id) {
               <span [class]="segmentChip" [attr.title]="segment.via === 'manual' ? 'Agregado a mano' : 'Por reglas'">
@@ -413,60 +291,70 @@ const EDIT_BUTTON =
           }
         </app-customer-profile-side-group>
 
-        <!-- Responsable -->
-        <app-customer-profile-side-group title="Responsable" icon="user-check" [expanded]="!collapsedByDefault()">
-          @if (store.canAssign()) {
-            <app-store-user-select
-              placeholder="Sin asignar"
-              lookupMode="staff"
-              [disabled]="store.saving()"
-              [value]="ownerModel()"
-              [valueLabel]="store.ownerName() || null"
-              (valueChange)="onOwner($event)"
-            ></app-store-user-select>
-          } @else {
-            <span class="text-sm text-text-primary">{{ store.ownerName() || 'Sin asignar' }}</span>
-          }
-        </app-customer-profile-side-group>
-
-        <!-- Origen del cliente -->
-        <app-customer-profile-side-group title="Origen del cliente" icon="megaphone" [expanded]="!collapsedByDefault()">
-          <div class="flex flex-col gap-2">
-            <app-selector
-              size="sm"
-              label="Origen"
-              placeholder="Sin origen"
-              [options]="sourceOptions"
-              [disabled]="!store.canUpdate() || store.saving()"
-              [value]="sourceModel()"
-              (valueChange)="onSource($event)"
-            ></app-selector>
-            @if (store.profile()?.ad_origin; as ad) {
-              <div class="flex flex-col gap-1 text-xs text-text-secondary">
-                <span
-                  class="inline-flex w-fit max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 font-semibold text-primary-on-tint"
-                >
-                  <app-icon name="megaphone" [size]="12"></app-icon>
-                  <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
-                </span>
-                @if (ad.campaign_name) {
-                  <span>Campaña: {{ ad.campaign_name }}</span>
-                }
-                @if (adDate(ad.at); as when) {
-                  <span>{{ when }}</span>
-                }
-                @if (adUrl(ad.source_url); as url) {
-                  <a class="font-semibold text-primary hover:underline" [href]="url" target="_blank" rel="noopener noreferrer">
-                    Ver anuncio
-                  </a>
-                }
-              </div>
-            }
-            <div class="flex flex-col border-t border-border pt-2 text-sm">
-              <span class="text-xs text-text-secondary">Cliente desde</span>
-              <span class="font-medium text-text-primary">{{ customerSince() }}</span>
+        <!-- Preferencias y permisos de contacto -->
+        <app-customer-profile-side-group
+          title="Preferencias y permisos de contacto"
+          icon="shield-check"
+          [expanded]="false"
+        >
+          @if (store.profile(); as p) {
+            <div class="flex flex-col gap-2">
+              @for (channel of consentChannels; track channel.key) {
+                <app-selector
+                  size="sm"
+                  [label]="channel.label"
+                  [options]="consentOptions"
+                  [disabled]="!store.canUpdate() || store.saving()"
+                  [value]="consentModel()[channel.key]"
+                  (valueChange)="onConsent(channel.key, $event)"
+                ></app-selector>
+              }
+              @if (p.consents.updated_at) {
+                <p class="text-xs text-text-secondary">Actualizado: {{ consentDate(p.consents.updated_at) }}</p>
+              }
+              @if (p.consents.source) {
+                <p class="text-xs text-text-secondary" data-testid="consent-source">
+                  Último cambio: {{ consentSourceLabel(p.consents.source) }}
+                </p>
+              }
+              <button
+                type="button"
+                class="self-start text-xs font-semibold text-primary hover:underline"
+                data-testid="consent-history-toggle"
+                [attr.aria-expanded]="historyOpen()"
+                (click)="toggleHistory()"
+              >
+                {{ historyOpen() ? 'Ocultar historial de permisos' : 'Ver historial de permisos' }}
+              </button>
+              @if (historyOpen()) {
+                <div class="flex flex-col gap-2" data-testid="consent-history">
+                  <span class="text-xs font-semibold text-text-secondary">Historial de permisos</span>
+                  @if (historyLoading()) {
+                    <span class="text-xs text-text-secondary">Cargando…</span>
+                  } @else if (historyError()) {
+                    <span class="text-xs text-error">{{ historyError() }}</span>
+                  } @else if (history().length === 0) {
+                    <span class="text-xs text-text-secondary">Aún no hay cambios registrados.</span>
+                  } @else {
+                    <ul class="flex flex-col gap-2">
+                      @for (event of history(); track event.id) {
+                        <li class="rounded-xl border border-border p-2 text-xs text-text-primary">
+                          <span class="font-semibold">{{ consentKindLabel(event.consent) }}:</span>
+                          {{ consentValueLabel(event.previous_value) }} → {{ consentValueLabel(event.new_value) }}
+                          <span class="block text-text-secondary">
+                            {{ consentSourceLabel(event.source) }} · {{ consentActor(event) }} ·
+                            {{ consentDate(event.created_at) }}
+                          </span>
+                        </li>
+                      }
+                    </ul>
+                  }
+                </div>
+              }
             </div>
-          </div>
+          } @else {
+            <p class="text-sm text-text-secondary">Sin información de contacto.</p>
+          }
         </app-customer-profile-side-group>
 
         <!-- Ficha de datos -->
@@ -528,16 +416,6 @@ export class CustomerProfileSidebarComponent {
     (value) => ({ value, label: CRM_SOURCE_LABELS[value] }),
   );
 
-  // Contact inline edit
-  protected readonly editingContact = signal(false);
-  /** Starts collapsed on mobile; editing always opens it. */
-  protected readonly contactExpanded = linkedSignal(() => !this.collapsedByDefault());
-  protected readonly firstName = signal('');
-  protected readonly lastName = signal('');
-  protected readonly legalName = signal('');
-  protected readonly email = signal('');
-  protected readonly phone = signal('');
-
   // Modals and local UI state
   protected readonly fiscalModalOpen = signal(false);
   protected readonly locationsModalOpen = signal(false);
@@ -555,50 +433,12 @@ export class CustomerProfileSidebarComponent {
   protected readonly ownerModel = linkedSignal<number | null>(() => this.storedOwner());
   protected readonly sourceModel = linkedSignal<string>(() => this.storedSource());
 
-  protected readonly isJuridica = computed(() => this.store.customer()?.person_type === 'JURIDICA');
-  protected readonly emailError = computed(() => {
-    const value = this.email().trim();
-    if (!value) return 'El correo es obligatorio';
-    return EMAIL_PATTERN.test(value) ? '' : 'Correo no válido';
-  });
-  // Same rules as the customer modal: names >= 2 chars, phone >= 7 when present and
-  // limited to the backend phone pattern.
-  protected readonly firstNameError = computed(() => this.nameError(this.firstName()));
-  protected readonly lastNameError = computed(() => this.nameError(this.lastName()));
-  protected readonly legalNameError = computed(() =>
-    this.legalName().trim() ? '' : 'La razón social es obligatoria',
-  );
-  protected readonly phoneError = computed(() => {
-    const value = this.phone().trim();
-    if (!value) return '';
-    if (!PHONE_PATTERN.test(value)) return 'El teléfono solo puede contener números y los símbolos + # * ( ) -';
-    return value.length < 7 ? 'El teléfono debe tener al menos 7 caracteres' : '';
-  });
-  protected readonly contactInvalid = computed(
-    () =>
-      !!this.emailError() ||
-      !!this.phoneError() ||
-      (this.isJuridica()
-        ? !!this.legalNameError()
-        : !!this.firstNameError() || !!this.lastNameError()),
-  );
   protected readonly taxRegimeLabel = computed(() => getTaxRegimeLabel(this.store.customer()?.tax_regime));
-  protected readonly documentLine = computed(() => {
-    const c = this.store.customer();
-    if (!c?.document_number) return '—';
-    const type = c.document_type ? getDocumentTypeLabel(c.document_type) : '';
-    const dv = c.verification_digit ? `-${c.verification_digit}` : '';
-    return `${type} ${c.document_number}${dv}`.trim();
-  });
   protected readonly billingLine = computed(() => {
     const a = this.store.customer()?.billing_address;
     if (!a) return '—';
     const line = [a.address_line1, a.city, a.state_province].filter(Boolean).join(', ');
     return line || '—';
-  });
-  protected readonly customerSince = computed(() => {
-    const created = this.store.customer()?.created_at;
-    return created ? formatDateOnlyUTC(created) : '—';
   });
   protected readonly availableSegmentOptions = computed<SelectorOption[]>(() => {
     const current = new Set((this.store.memberships()?.segments ?? []).map((segment) => segment.id));
@@ -612,14 +452,12 @@ export class CustomerProfileSidebarComponent {
   });
 
   constructor() {
-    // Leave the contact form when the profile moves to another customer.
     // Another customer: nothing picked or opened for the previous one
     // survives (r2 H9). «Agregar» must never add the new customer to the
     // segment picked for the previous one.
     effect(() => {
       this.store.customerId();
       untracked(() => {
-        this.editingContact.set(false);
         this.fiscalModalOpen.set(false);
         this.locationsModalOpen.set(false);
         this.segmentPick.set(null);
@@ -654,47 +492,6 @@ export class CustomerProfileSidebarComponent {
 
   protected consentDate(iso: string): string {
     return formatStoreDateTime(iso, this.settings.timezone());
-  }
-
-  private nameError(raw: string): string {
-    const value = raw.trim();
-    if (!value) return 'Este campo es obligatorio';
-    return value.length < 2 ? 'Debe tener al menos 2 caracteres' : '';
-  }
-
-  protected startContactEdit(): void {
-    const c = this.store.customer();
-    if (!c) return;
-    this.firstName.set(c.first_name ?? '');
-    this.lastName.set(c.last_name ?? '');
-    this.legalName.set(c.legal_name ?? '');
-    this.email.set(c.email ?? '');
-    this.phone.set(c.phone ?? '');
-    this.contactExpanded.set(true);
-    this.editingContact.set(true);
-  }
-
-  protected cancelContactEdit(): void {
-    this.editingContact.set(false);
-  }
-
-  protected async saveContact(): Promise<void> {
-    const c = this.store.customer();
-    if (!c || this.contactInvalid()) return;
-    const changes: UpdateCustomerRequest = {};
-    if (this.isJuridica()) {
-      if (this.legalName().trim() !== (c.legal_name ?? '')) changes.legal_name = this.legalName().trim();
-    } else {
-      if (this.firstName().trim() !== (c.first_name ?? '')) changes.first_name = this.firstName().trim();
-      if (this.lastName().trim() !== (c.last_name ?? '')) changes.last_name = this.lastName().trim();
-    }
-    if (this.email().trim() !== (c.email ?? '')) changes.email = this.email().trim();
-    if (this.phone().trim() !== (c.phone ?? '')) changes.phone = this.phone().trim();
-    if (!Object.keys(changes).length) {
-      this.editingContact.set(false);
-      return;
-    }
-    if (await this.store.updateCustomer(changes)) this.editingContact.set(false);
   }
 
   protected async saveFiscal(payload: CreateCustomerRequest): Promise<void> {

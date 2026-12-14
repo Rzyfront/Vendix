@@ -58,4 +58,13 @@ describe('CustomerProfileSideGroupComponent', () => {
     expect(el.querySelector('#action')).not.toBeNull();
     expect(header().contains(el.querySelector('#action'))).toBeFalse();
   });
+
+  it('is a borderless section with a top hairline, not a card', () => {
+    const section = el.querySelector('section')!;
+    expect(section.classList).toContain('border-t');
+    expect(section.classList).toContain('border-border');
+    expect(section.classList).not.toContain('rounded-xl');
+    expect(section.classList).not.toContain('bg-surface');
+    expect(body().classList).not.toContain('border-t');
+  });
 });
