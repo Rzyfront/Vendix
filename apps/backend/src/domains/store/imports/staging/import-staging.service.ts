@@ -566,6 +566,9 @@ export class ImportStagingService {
         where: { id: tableId, run_id: run.id },
         data: { document_header: json({ detected, assigned }) },
       });
+      // A handler that folds the document (header + lines) validates its rows
+      // with the header: a date or total assigned here must reach them.
+      await this.validation.revalidateTable(bumped, tableId);
       await this.decisions.settle(bumped);
       return { revision: bumped.revision };
     });

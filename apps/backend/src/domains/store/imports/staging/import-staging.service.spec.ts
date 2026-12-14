@@ -493,6 +493,45 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
     );
   });
 
+  it('asignar «Datos del documento» revalida la tabla: un handler que lee el encabezado ve la fecha nueva (u3-15)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1), productRow(2)]);
+    w.db.rows('import_tables', { id: tableId })[0].document_header = [
+      { key: 'total', label: 'Total', value: '12000', row_ref: '1:p1:1', page: 1, extracted_by: 'ai' },
+    ];
+    // Fixture of a document handler: its rows are in error until the header has a date.
+    const headerDate = () => {
+      const stored = w.db.rows('import_tables', { id: tableId })[0].document_header as any;
+      return stored?.assigned?.date?.value ?? null;
+    };
+    const original = products.validateRows.getMockImplementation()!;
+    products.validateRows.mockClear();
+    products.validateRows.mockImplementation(async (rows: any[]) =>
+      rows.map((row) => {
+        const ok = headerDate() !== null;
+        return {
+          row_id: row.id,
+          status: ok ? 'valid' : 'error',
+          action: ok ? 'create' : 'error',
+          existing_id: null,
+          issues: ok ? [] : [{ code: 'document_date_required', field: 'expense_date', message: 'Falta la fecha del documento', severity: 'error' as const }],
+        };
+      }),
+    );
+    try {
+      const r = fresh(w, run).revision;
+      await asUser(AUTHOR, () => w.staging.setHeader(run.public_id, tableId, { revision: r, fields: { date: { value: '07/12/2026' } } }));
+      expect(products.validateRows).toHaveBeenCalled();
+      const loadable = rowsOf(w, tableId).filter((row: any) => !row.excluded);
+      expect(loadable.map((row: any) => [row.status, row.action])).toEqual([
+        ['valid', 'create'],
+        ['valid', 'create'],
+      ]);
+    } finally {
+      products.validateRows.mockImplementation(original);
+    }
+  });
+
   it('matar el worker a mitad de 10.000 filas y reintentar → 10.000 filas, una tabla por table_key, sin «SKU repetidos»', async () => {
     const w = build();
     const run = seedRun(w, AUTHOR);

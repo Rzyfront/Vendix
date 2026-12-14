@@ -410,7 +410,8 @@ export class ImportRunViewService {
     }
     const fields = this.fieldsOf(table);
     const mapped = new Set(columns.map((c) => c.field).filter(Boolean));
-    const required_missing = fields.filter((f) => f.required && !mapped.has(f.key)).map((f) => f.key);
+    const covered = this.headerCovered(table);
+    const required_missing = fields.filter((f) => f.required && !mapped.has(f.key) && !covered.has(f.key)).map((f) => f.key);
     return {
       table_id: tableId.toString(),
       revision: run.revision,
@@ -446,6 +447,13 @@ export class ImportRunViewService {
       if (header) headerCells = applyStructural(readRaw(header.raw).cells, layout);
     }
     return tableColumns(width, map, layout, headerCells);
+  }
+
+  /** Required fields «Datos del documento» supplies for `table` (handler hook; none by default). */
+  headerCovered(table: Pick<StagingTableRecord, 'target_key' | 'document_header' | 'column_map'>): Set<string> {
+    if (!table.target_key || !isImportTargetKey(table.target_key)) return new Set();
+    const handler = this.registry.get(table.target_key);
+    return new Set(handler?.headerCoveredFields?.(table) ?? []);
   }
 
   fieldsOf(table: Pick<StagingTableRecord, 'target_key'>): readonly FieldSpec[] {
@@ -487,7 +495,8 @@ export class ImportRunViewService {
       const handler = table.target_key && isImportTargetKey(table.target_key) ? this.registry.get(table.target_key) : null;
       if (!handler) return false;
       const mapped = new Set(readColumnMap(table.column_map).map((c) => c.field).filter(Boolean));
-      if ((handler.fields as readonly FieldSpec[]).some((f) => f.required && !mapped.has(f.key))) return false;
+      const covered = this.headerCovered(table);
+      if ((handler.fields as readonly FieldSpec[]).some((f) => f.required && !mapped.has(f.key) && !covered.has(f.key))) return false;
       const c = counts.get(table.id.toString());
       loadable += (c?.create ?? 0) + (c?.update ?? 0);
       rows += (c?.total ?? 0) - (c?.excluded ?? 0);
