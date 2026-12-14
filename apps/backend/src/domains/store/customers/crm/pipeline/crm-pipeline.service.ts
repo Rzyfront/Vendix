@@ -1,4 +1,5 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
+import { S3Service } from '@common/services/s3.service';
 import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
@@ -8,6 +9,8 @@ import {
   CrmViewer,
   isActiveStoreStaff,
   isStoreCustomer,
+  opportunityOwnedBy,
+  opportunityVisibility,
   resolveCrmViewer,
 } from '../shared/crm-access';
 import { CrmSegmentMembersService } from '../segments/crm-segment-members.service';
@@ -126,7 +129,8 @@ export class CrmPipelineService {
     private readonly audit: AuditService,
     private readonly bootstrap: StoreBootstrapHelper,
     private readonly segmentMembers: CrmSegmentMembersService,
-    @Optional() private readonly dispatcher?: NotificationDispatcher,
+    private readonly dispatcher: NotificationDispatcher,
+    private readonly s3: S3Service,
   ) {}
 
   /**
@@ -240,10 +244,10 @@ export class CrmPipelineService {
 
     const and: Prisma.crm_opportunitiesWhereInput[] = [
       { pipeline_id: pipeline.id },
-      this.visibility(viewer),
+      opportunityVisibility(viewer),
     ];
-    if (query.owner === 'me') and.push(this.ownedBy(viewer.user_id));
-    else if (query.owner) and.push(this.ownedBy(Number(query.owner)));
+    if (query.owner === 'me') and.push(opportunityOwnedBy(viewer.user_id));
+    else if (query.owner) and.push(opportunityOwnedBy(Number(query.owner)));
     if (query.status) and.push({ status: query.status });
     if (query.customer_id) and.push({ customer_id: query.customer_id });
     if (query.source) and.push({ source: query.source });
@@ -375,7 +379,7 @@ export class CrmPipelineService {
     const viewer = this.viewer();
     const open: Prisma.crm_opportunitiesWhereInput[] = [
       { customer_id: query.customer_id, status: 'open' },
-      this.visibility(viewer),
+      opportunityVisibility(viewer),
     ];
     const select = {
       id: true,
@@ -559,6 +563,7 @@ export class CrmPipelineService {
       dto.owner_user_id !== undefined &&
       dto.owner_user_id !== current.owner_user_id
     ) {
+      this.assertMainOwner(viewer, current);
       await this.assertOwner(viewer, dto.owner_user_id);
       data.owner_user_id = dto.owner_user_id;
     }
@@ -592,6 +597,7 @@ export class CrmPipelineService {
       addedAssignees = wanted.filter((userId) => !currentAssignees.includes(userId));
       const removed = currentAssignees.some((userId) => !wanted.includes(userId));
       if (addedAssignees.length || removed) {
+        this.assertAssigneeChange(viewer, current, currentAssignees, wanted);
         assigneeIds = await this.assertAssignees(viewer, wanted, owner, currentAssignees);
       }
     } else if (owner !== null && currentAssignees.includes(owner)) {
@@ -602,6 +608,7 @@ export class CrmPipelineService {
       dto.product_ids !== undefined ? await this.assertProducts(dto.product_ids) : null;
 
     if (Object.keys(data).length) {
+      Object.assign(data, this.keepStageEntered(current));
       await this.prisma.crm_opportunities.updateMany({ where: { id }, data });
       if (data.owner_user_id !== undefined) {
         await this.auditChange(viewer, id, 'crm_opportunity_owner', {
@@ -628,6 +635,12 @@ export class CrmPipelineService {
   async remove(id: number) {
     const viewer = this.viewer();
     const current = await this.findVisible(viewer, id);
+    this.assertMainOwner(viewer, current);
+    // The FK cascade drops the attachment rows; their S3 objects go here.
+    const attachments = await this.prisma.crm_opportunity_attachments.findMany({
+      where: { opportunity_id: id },
+      select: { id: true, file_key: true, file_name: true },
+    });
     await this.prisma.crm_opportunities.deleteMany({ where: { id } });
     await this.audit.log({
       userId: viewer.user_id,
@@ -635,8 +648,9 @@ export class CrmPipelineService {
       action: 'DELETE',
       resource: 'crm_opportunities',
       resourceId: id,
-      oldValues: this.toOpportunity(current),
+      oldValues: { ...this.toOpportunity(current), attachments },
     });
+    await this.deleteAttachmentFiles(id, attachments);
     const latest = await this.prisma.crm_opportunities.findFirst({
       where: { customer_id: current.customer_id },
       orderBy: [{ updated_at: 'desc' }, { id: 'desc' }],
@@ -734,24 +748,6 @@ export class CrmPipelineService {
     return (
       stage.pipeline_id === pipelineId && stage.is_active && stage.kind !== 'lost'
     );
-  }
-
-  /**
-   * Without see-all a seller sees what they own or help with (QUI-1220:
-   * auxiliary owners see the opportunity in «mis oportunidades» too).
-   */
-  private visibility(viewer: CrmViewer): Prisma.crm_opportunitiesWhereInput {
-    return viewer.can_see_all ? {} : this.ownedBy(viewer.user_id);
-  }
-
-  /** Main owner or auxiliary. */
-  private ownedBy(userId: number): Prisma.crm_opportunitiesWhereInput {
-    return {
-      OR: [
-        { owner_user_id: userId },
-        { assignees: { some: { user_id: userId } } },
-      ],
-    };
   }
 
   private assertCanConfigure(viewer: CrmViewer): void {
@@ -943,7 +939,6 @@ export class CrmPipelineService {
     opportunity: { id: number; title: string; customer: { first_name: string | null; last_name: string | null } | null },
     userIds: (number | null)[],
   ): Promise<void> {
-    if (!this.dispatcher) return;
     const targets = [
       ...new Set(userIds.filter((id): id is number => !!id && id !== viewer.user_id)),
     ];
@@ -1126,11 +1121,82 @@ export class CrmPipelineService {
     id: number,
   ): Promise<OpportunityRow> {
     const row = await this.prisma.crm_opportunities.findFirst({
-      where: { AND: [{ id }, this.visibility(viewer)] },
+      where: { AND: [{ id }, opportunityVisibility(viewer)] },
       include: OPPORTUNITY_INCLUDE,
     });
     if (!row) throw new VendixHttpException(ErrorCodes.CRM_OPPORTUNITY_001);
     return row;
+  }
+
+  /**
+   * Rows from before QUI-1220 have no `stage_entered_at` and count their days
+   * in stage from `updated_at`. Any write bumps `updated_at`, so it first pins
+   * that date: editing or attaching never restarts the stale counter.
+   */
+  keepStageEntered(row: {
+    stage_entered_at: Date | null;
+    updated_at: Date | null;
+  }): { stage_entered_at?: Date } {
+    return !row.stage_entered_at && row.updated_at
+      ? { stage_entered_at: row.updated_at }
+      : {};
+  }
+
+  /** Activity on the card ("última actividad") that keeps its days in stage. */
+  async touch(id: number): Promise<void> {
+    const row = await this.prisma.crm_opportunities.findFirst({
+      where: { id },
+      select: { stage_entered_at: true, updated_at: true },
+    });
+    if (!row) return;
+    await this.prisma.crm_opportunities.updateMany({
+      where: { id },
+      data: { updated_at: new Date(), ...this.keepStageEntered(row) },
+    });
+  }
+
+  /** Best effort: a failed S3 delete is logged, never undoes the delete. */
+  private async deleteAttachmentFiles(
+    opportunityId: number,
+    attachments: { id: number; file_key: string }[],
+  ): Promise<void> {
+    for (const attachment of attachments) {
+      try {
+        await this.s3.deleteFile(attachment.file_key);
+      } catch (error) {
+        this.logger.warn(
+          `Opportunity ${opportunityId} attachment ${attachment.id}: S3 delete failed: ${(error as Error).message}`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Ownership is the main owner's (QUI-1220): an auxiliary owner sees and
+   * works the opportunity but cannot reassign it nor delete it. See-all may.
+   */
+  private assertMainOwner(viewer: CrmViewer, current: OpportunityRow): void {
+    if (viewer.can_see_all || current.owner_user_id === viewer.user_id) return;
+    throw new VendixHttpException(ErrorCodes.CRM_ASSIGN_001);
+  }
+
+  /**
+   * An auxiliary owner may only leave the opportunity (remove themselves);
+   * changing anyone else's place is the main owner's or see-all's call.
+   */
+  private assertAssigneeChange(
+    viewer: CrmViewer,
+    current: OpportunityRow,
+    currentAssignees: number[],
+    wanted: number[],
+  ): void {
+    if (viewer.can_see_all || current.owner_user_id === viewer.user_id) return;
+    const leavingOnly =
+      wanted.every((userId) => currentAssignees.includes(userId)) &&
+      currentAssignees.every(
+        (userId) => wanted.includes(userId) || userId === viewer.user_id,
+      );
+    if (!leavingOnly) throw new VendixHttpException(ErrorCodes.CRM_ASSIGN_001);
   }
 
   /** Without see-all an opportunity can only be owned by its creator. */

@@ -126,6 +126,9 @@ function setup(options: { staff?: boolean } = {}) {
       deleteMany: jest.fn(async (..._args: any[]) => ({ count: 0 })),
       createMany: jest.fn(async (..._args: any[]) => ({ count: 0 })),
     },
+    crm_opportunity_attachments: {
+      findMany: jest.fn(async (..._args: any[]) => []),
+    },
     crm_opportunity_products: {
       deleteMany: jest.fn(async (..._args: any[]) => ({ count: 0 })),
       createMany: jest.fn(async (..._args: any[]) => ({ count: 0 })),
@@ -140,14 +143,16 @@ function setup(options: { staff?: boolean } = {}) {
     applyStageRule: jest.fn(async (..._args: any[]) => ({ added: null, removed: null })),
   };
   const dispatcher = { notify: jest.fn(async (..._args: any[]) => []) };
+  const s3 = { deleteFile: jest.fn(async (..._args: any[]) => undefined) };
   const service = new CrmPipelineService(
     prisma as any,
     audit as any,
     bootstrap as any,
     segmentMembers as any,
     dispatcher as any,
+    s3 as any,
   );
-  return { service, prisma, audit, bootstrap, segmentMembers, dispatcher };
+  return { service, prisma, audit, bootstrap, segmentMembers, dispatcher, s3 };
 }
 
 async function codeOf(promise: Promise<unknown>) {
@@ -774,6 +779,125 @@ describe('CrmPipelineService · QUI-1220 board and opportunity data', () => {
       await codeOf(ctx.service.update(500, { assignee_ids: [STAFF] })),
     ).toBe('CRM_ASSIGN_001');
     expect(ctx.prisma.crm_opportunity_assignees.createMany).not.toHaveBeenCalled();
+  });
+
+  describe('auxiliary owner (QUI-1220 H1)', () => {
+    /** STAFF owns it; the seller only helps. */
+    const helped = (assignees: number[] = [SELLER]) =>
+      opportunity({
+        owner_user_id: STAFF,
+        owner: { id: STAFF, first_name: 'Ana', last_name: null },
+        assignees: assignees.map((id) => ({ user: { id, first_name: `U${id}`, last_name: null } })),
+      });
+
+    it('cannot take the opportunity from its main owner', async () => {
+      as('seller');
+      const ctx = setup();
+      ctx.prisma.crm_opportunities.findFirst.mockResolvedValue(helped());
+      expect(await codeOf(ctx.service.update(500, { owner_user_id: SELLER }))).toBe(
+        'CRM_ASSIGN_001',
+      );
+      expect(ctx.prisma.crm_opportunities.updateMany).not.toHaveBeenCalled();
+      expect(ctx.prisma.crm_opportunity_assignees.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('cannot delete it', async () => {
+      as('seller');
+      const ctx = setup();
+      ctx.prisma.crm_opportunities.deleteMany = jest.fn(async (..._args: any[]) => ({ count: 1 }));
+      ctx.prisma.crm_opportunities.findFirst.mockResolvedValue(helped());
+      expect(await codeOf(ctx.service.remove(500))).toBe('CRM_ASSIGN_001');
+      expect(ctx.prisma.crm_opportunities.deleteMany).not.toHaveBeenCalled();
+      expect(ctx.audit.log).not.toHaveBeenCalled();
+    });
+
+    it('cannot remove another auxiliary', async () => {
+      as('seller');
+      const ctx = setup();
+      ctx.prisma.crm_opportunities.findFirst.mockResolvedValue(helped([SELLER, 7]));
+      expect(await codeOf(ctx.service.update(500, { assignee_ids: [SELLER] }))).toBe(
+        'CRM_ASSIGN_001',
+      );
+      expect(ctx.prisma.crm_opportunity_assignees.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it('can leave the opportunity (remove only themselves)', async () => {
+      as('seller');
+      const ctx = setup();
+      ctx.prisma.crm_opportunities.findFirst.mockResolvedValue(helped([SELLER, 7]));
+      await ctx.service.update(500, { assignee_ids: [7] });
+      expect(ctx.prisma.crm_opportunity_assignees.deleteMany).toHaveBeenCalled();
+      expect(ctx.prisma.crm_opportunity_assignees.createMany.mock.calls[0][0].data).toEqual([
+        expect.objectContaining({ user_id: 7 }),
+      ]);
+    });
+
+    it('the main owner seller still deletes their own opportunity', async () => {
+      as('seller');
+      const ctx = setup();
+      ctx.prisma.crm_opportunities.deleteMany = jest.fn(async (..._args: any[]) => ({ count: 1 }));
+      ctx.prisma.crm_opportunities.findFirst
+        .mockResolvedValueOnce(opportunity())
+        .mockResolvedValueOnce(null);
+      await expect(ctx.service.remove(500)).resolves.toEqual({ id: 500 });
+      expect(ctx.prisma.crm_opportunities.deleteMany).toHaveBeenCalledWith({ where: { id: 500 } });
+    });
+  });
+
+  it('deleting an opportunity deletes its attachment files and audits them (H12)', async () => {
+    as('owner');
+    const ctx = setup();
+    ctx.prisma.crm_opportunities.deleteMany = jest.fn(async (..._args: any[]) => ({ count: 1 }));
+    ctx.prisma.crm_opportunities.findFirst
+      .mockResolvedValueOnce(opportunity())
+      .mockResolvedValueOnce(null);
+    const files = [
+      { id: 1, file_key: 'stores/x/a.pdf', file_name: 'a.pdf' },
+      { id: 2, file_key: 'stores/x/b.docx', file_name: 'b.docx' },
+    ];
+    ctx.prisma.crm_opportunity_attachments.findMany.mockResolvedValueOnce(files);
+    ctx.s3.deleteFile.mockRejectedValueOnce(new Error('S3 down'));
+
+    await expect(ctx.service.remove(500)).resolves.toEqual({ id: 500 });
+
+    expect(ctx.s3.deleteFile.mock.calls.map((call) => call[0])).toEqual([
+      'stores/x/a.pdf',
+      'stores/x/b.docx',
+    ]);
+    expect(ctx.audit.log).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'DELETE',
+        oldValues: expect.objectContaining({ attachments: files }),
+      }),
+    );
+  });
+
+  it('editing a row from before QUI-1220 keeps its days in stage (H12)', async () => {
+    as('owner');
+    const ctx = setup();
+    const before = new Date('2026-12-01T10:00:00Z');
+    ctx.prisma.crm_opportunities.findFirst.mockResolvedValue(
+      opportunity({ stage_entered_at: null, updated_at: before }),
+    );
+    await ctx.service.update(500, { title: 'Nuevo título' });
+    expect(ctx.prisma.crm_opportunities.updateMany.mock.calls[0][0].data).toEqual({
+      title: 'Nuevo título',
+      stage_entered_at: before,
+    });
+  });
+
+  it('touch (attachment activity) pins the stage date of an old row (H12)', async () => {
+    const ctx = setup();
+    const before = new Date('2026-12-01T10:00:00Z');
+    ctx.prisma.crm_opportunities.findFirst.mockResolvedValueOnce({
+      stage_entered_at: null,
+      updated_at: before,
+    });
+    await ctx.service.touch(500);
+    expect(ctx.prisma.crm_opportunities.updateMany).toHaveBeenCalledWith({
+      where: { id: 500 },
+      data: { updated_at: expect.any(Date), stage_entered_at: before },
+    });
   });
 
   it('changing stage restarts days in stage and drops the own probability', async () => {

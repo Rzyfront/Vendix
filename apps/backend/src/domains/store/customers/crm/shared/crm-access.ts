@@ -46,6 +46,29 @@ export function canSeeAllCrmTasks(context: CrmAccessContext): boolean {
   );
 }
 
+/**
+ * Opportunities a viewer reaches (QUI-1220): see-all reaches every one; a
+ * seller reaches the ones they own or help with as auxiliary owner. One rule
+ * for the board, the tasks and the customer profile.
+ */
+export function opportunityVisibility(
+  viewer: CrmViewer,
+): Prisma.crm_opportunitiesWhereInput {
+  return viewer.can_see_all ? {} : opportunityOwnedBy(viewer.user_id);
+}
+
+/** Main owner or auxiliary owner of the opportunity. */
+export function opportunityOwnedBy(
+  userId: number,
+): Prisma.crm_opportunitiesWhereInput {
+  return {
+    OR: [
+      { owner_user_id: userId },
+      { assignees: { some: { user_id: userId } } },
+    ],
+  };
+}
+
 /** Store and user of the request; `missing` is thrown when there is none. */
 export function resolveCrmViewer(missing: ErrorCodeEntry): CrmViewer {
   const context = RequestContextService.getContext();

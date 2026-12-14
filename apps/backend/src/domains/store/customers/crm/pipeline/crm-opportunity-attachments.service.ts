@@ -130,10 +130,7 @@ export class CrmOpportunityAttachmentsService {
 
   /** An attachment is activity on the card ("última actividad"). */
   private async touch(opportunityId: number) {
-    await this.prisma.crm_opportunities.updateMany({
-      where: { id: opportunityId },
-      data: { updated_at: new Date() },
-    });
+    await this.pipeline.touch(opportunityId);
   }
 
   /** `organizations/{org}/stores/{store}`. */

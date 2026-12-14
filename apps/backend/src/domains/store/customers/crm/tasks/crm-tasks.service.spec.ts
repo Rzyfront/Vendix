@@ -12,6 +12,11 @@ const CUSTOMER = 4;
 const LUIS = 5;
 const MARTA = 6;
 
+/** Opportunities a seller reaches (QUI-1220): main owner or auxiliary. */
+const SELLER_REACHES = {
+  OR: [{ owner_user_id: SELLER }, { assignees: { some: { user_id: SELLER } } }],
+};
+
 /** Visibility of a seller: assignee, creator or support person. */
 const sellerSees = (user: number) => ({
   OR: [
@@ -460,7 +465,7 @@ describe('CrmTasksService', () => {
     expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
   });
 
-  it('a seller only links opportunities they own', async () => {
+  it('a seller only links opportunities they own or help with', async () => {
     as('seller');
     const { service, prisma } = setup();
     prisma.crm_opportunities.count.mockResolvedValueOnce(0);
@@ -468,7 +473,7 @@ describe('CrmTasksService', () => {
       'CRM_OPPORTUNITY_001',
     );
     expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({
-      where: { id: 9, owner_user_id: SELLER },
+      where: { id: 9, ...SELLER_REACHES },
     });
   });
 
@@ -669,7 +674,7 @@ describe('CrmTasksService', () => {
         'CRM_OPPORTUNITY_001',
       );
       expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({
-        where: { id: 500, owner_user_id: SELLER },
+        where: { id: 500, ...SELLER_REACHES },
       });
       expect(pipeline.assertTaskTargetStage).not.toHaveBeenCalled();
       expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
@@ -943,7 +948,7 @@ describe('CrmTasksService', () => {
           id: 500,
           customer_id: CUSTOMER,
           status: 'open',
-          owner_user_id: SELLER,
+          ...SELLER_REACHES,
         },
       });
       expect(pipeline.assertTaskTargetStage).toHaveBeenCalledWith(500, 103);
@@ -997,9 +1002,9 @@ describe('CrmTasksService', () => {
       });
       prisma.crm_opportunities.count.mockResolvedValueOnce(0);
       expect(await codeOf(service.complete(50, chosen))).toBe('CRM_OPPORTUNITY_001');
-      expect(prisma.crm_opportunities.count.mock.calls[0][0].where).toMatchObject({
-        owner_user_id: SELLER,
-      });
+      expect(prisma.crm_opportunities.count.mock.calls[0][0].where).toMatchObject(
+        SELLER_REACHES,
+      );
       expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
       expect(pipeline.moveForTask).not.toHaveBeenCalled();
     });
@@ -1078,7 +1083,22 @@ describe('CrmTasksService', () => {
       const { service, prisma } = setup();
       await service.create({ title: 'X', customer_id: CUSTOMER, opportunity_id: 9 });
       expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({
-        where: { id: 9, customer_id: CUSTOMER, owner_user_id: SELLER },
+        where: { id: 9, customer_id: CUSTOMER, ...SELLER_REACHES },
+      });
+    });
+
+    it('an auxiliary owner creates a task linked to the opportunity (QUI-1220 H2)', async () => {
+      as('seller');
+      const { service, prisma } = setup();
+      prisma.crm_opportunities.count.mockResolvedValueOnce(1);
+      await service.create({ title: 'Llamar', customer_id: CUSTOMER, opportunity_id: 9 });
+      // Reached through `assignees`, not only `owner_user_id`.
+      expect(prisma.crm_opportunities.count.mock.calls[0][0].where.OR).toContainEqual({
+        assignees: { some: { user_id: SELLER } },
+      });
+      expect(prisma.crm_tasks.create.mock.calls[0][0].data).toMatchObject({
+        opportunity_id: 9,
+        customer_id: CUSTOMER,
       });
     });
   });
@@ -1510,7 +1530,7 @@ describe('CrmTasksService', () => {
       await service.complete(50, { next_task: { title: 'Seguimiento' } });
       expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({ where: { id: 500 } });
       expect(prisma.crm_opportunities.count).not.toHaveBeenCalledWith(
-        expect.objectContaining({ where: expect.objectContaining({ owner_user_id: SELLER }) }),
+        expect.objectContaining({ where: expect.objectContaining(SELLER_REACHES) }),
       );
       expect(prisma.crm_tasks.create.mock.calls[0][0].data).toMatchObject({
         opportunity_id: 500,

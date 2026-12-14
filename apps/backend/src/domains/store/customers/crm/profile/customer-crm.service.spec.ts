@@ -148,6 +148,24 @@ describe('CustomerCrmService', () => {
     expect(profile.rfm.scores).toEqual({ r: 5, f: 5, m: 5 });
   });
 
+  it('QUI-1220: a seller counts the open opportunities they own or help with', async () => {
+    as('seller');
+    const { service, prisma } = setup();
+    await service.getProfile(CUSTOMER);
+    expect(prisma.crm_opportunities.aggregate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        where: {
+          customer_id: CUSTOMER,
+          status: 'open',
+          OR: [
+            { owner_user_id: SELLER },
+            { assignees: { some: { user_id: SELLER } } },
+          ],
+        },
+      }),
+    );
+  });
+
   it('QUI-1216: shows the Meta ad the customer arrived through, or null', async () => {
     as('owner');
     const { service, prisma } = setup();

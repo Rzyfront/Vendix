@@ -16,6 +16,7 @@ import {
   CrmViewer,
   isActiveStoreStaff,
   isStoreCustomer,
+  opportunityVisibility,
   resolveCrmViewer,
 } from '../shared/crm-access';
 import {
@@ -58,9 +59,7 @@ export class CustomerCrmService {
             { supporters: { some: { user_id: viewer.user_id } } },
           ],
         };
-    const ownOpportunities = viewer.can_see_all
-      ? {}
-      : { owner_user_id: viewer.user_id };
+    const ownOpportunities = opportunityVisibility(viewer);
 
     const [customer, tags, openTasks, overdueTasks, opportunities, rfm] =
       await Promise.all([
