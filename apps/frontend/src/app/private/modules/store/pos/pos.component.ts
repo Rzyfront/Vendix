@@ -10,7 +10,11 @@ import {
   viewChildren,
   afterNextRender,
 } from '@angular/core';
-import { applyCustomerParam } from './utils/pos-customer-param.util';
+import {
+  applyCustomerParam,
+  CLEAR_CUSTOMER_PARAM_EXTRAS,
+  readCustomerParam,
+} from './utils/pos-customer-param.util';
 import { FormsModule } from '@angular/forms';
 import type {
   FirePreview,
@@ -4414,14 +4418,12 @@ export class PosComponent {
    * saved cart may be recovered meanwhile) and the param is always dropped.
    */
   private checkCustomerParam(): void {
-    const params = this.route.snapshot.queryParamMap;
-    const customerId = Number(params.get('customer'));
-    if (!Number.isInteger(customerId) || customerId <= 0) return;
-    if (params.has('editOrder') || params.has('editQuotation')) return;
+    const customerId = readCustomerParam(this.route.snapshot.queryParamMap);
+    if (customerId == null) return;
     applyCustomerParam<PosCustomer>(customerId, {
       getCartState: () => this.cartService.getCurrentState(),
       fetchCustomer: (id) =>
-        this.customerService.fetchCustomerById(id).pipe(takeUntilDestroyed(this.destroyRef)),
+        this.customerService.lookupCustomerById(id).pipe(takeUntilDestroyed(this.destroyRef)),
       selectCustomer: (customer) => this.onCustomerSelected(customer),
       warn: (message) => this.toastService.warning(message),
       clearParam: () => this.clearCustomerParam(),
@@ -4429,12 +4431,7 @@ export class PosComponent {
   }
 
   private clearCustomerParam(): void {
-    this.router.navigate([], {
-      relativeTo: this.route,
-      queryParams: { customer: null },
-      queryParamsHandling: 'merge',
-      replaceUrl: true,
-    });
+    this.router.navigate([], { relativeTo: this.route, ...CLEAR_CUSTOMER_PARAM_EXTRAS });
   }
 
   private checkLayawayMode(): void {
