@@ -83,7 +83,7 @@ export const IMPORT_CLEANUP_RUN_BATCH = 50;
 export const IMPORT_CLEANUP_STAGING_CHUNK = 5_000;
 /** Staging chunks per sweep (bounds one tick; the next tick continues). */
 export const IMPORT_CLEANUP_STAGING_MAX_CHUNKS = 100;
-/** Sources (original files) handled per sweep (≤ 1000: one DeleteObjects). */
+/** Sources (original files) read per sweep to find the runs whose files go. */
 export const IMPORT_CLEANUP_SOURCE_BATCH = 500;
 /** Run items whose undo data is cleared per statement. */
 export const IMPORT_CLEANUP_ITEM_CHUNK = 5_000;
@@ -91,3 +91,106 @@ export const IMPORT_CLEANUP_ITEM_CHUNK = 5_000;
 export const IMPORT_CLEANUP_ITEM_MAX_CHUNKS = 20;
 /** Listing pages (1000 objects each) read per legacy prefix per sweep. */
 export const LEGACY_TEMP_MAX_PAGES_PER_PREFIX = 20;
+
+// ─── Original file deletion (D5, §11.3, u2-06) ──────────────────────────────
+
+/** `import_sources.storage_status` (§11.3). */
+export type ImportSourceStorageStatus =
+  | 'pending_upload'
+  | 'stored'
+  | 'delete_pending'
+  | 'deleted'
+  | 'delete_failed';
+
+/** `import_sources.delete_reason` (§11.3). */
+export type ImportSourceDeleteReason =
+  | 'load_finished'
+  | 'cancelled'
+  | 'expired'
+  | 'analysis_failed'
+  | 'max_age';
+
+/**
+ * `import_sources.chat_attachment_kept`: what happened to the Vex chat
+ * attachment a source was copied from (SP22). `null` = not decided yet (or
+ * the run never left `applying`: a cancelled or expired draft keeps it).
+ */
+export type ImportChatAttachmentFate = 'deleted' | 'linked' | 'missing';
+
+/**
+ * Statuses of a run that already left the load (`applying`) towards an end:
+ * its original goes and, if it came from Vex, the chat attachment too
+ * (SP22). `reverting`/`reverted`/`partially_reverted` only come after one of
+ * them, so they count as «salió de applying». `failed` counts only for a
+ * load failure (`failure_code = 'apply_nothing_applied'` or a load job).
+ */
+export const IMPORT_SOURCE_LOAD_EXIT_STATUSES: readonly ImportRunStatus[] = [
+  'completed',
+  'partial',
+  'reverting',
+  'reverted',
+  'partially_reverted',
+];
+
+/** Statuses that end a run before any load: the copy goes, the chat attachment stays. */
+export const IMPORT_SOURCE_DRAFT_END_STATUSES: readonly ImportRunStatus[] = [
+  'cancelled',
+  'expired',
+];
+
+/** `import_runs.failure_code` of a load that applied nothing (the rest are analysis failures). */
+export const IMPORT_LOAD_FAILURE_CODE = 'apply_nothing_applied';
+
+/** `import_sources.origin_ref` of a source copied from a Vex chat attachment. */
+export const IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX = 'vex_attachment:';
+
+/**
+ * A `delete_pending` source younger than this belongs to the job that is
+ * deleting it right now (the post-move hook); the sweep only takes it after.
+ */
+export const IMPORT_SOURCE_PENDING_GRACE_MINUTES = 10;
+
+/**
+ * Backoff of a failed delete, in hours, by `delete_attempts` (1 → 1 h,
+ * 2 → 2 h, 3 → 4 h, 4 → 8 h, 5+ → 12 h). The 72 h cap and the S3 lifecycle
+ * rule (4 days) stay as the net.
+ */
+export const IMPORT_SOURCE_DELETE_BACKOFF_HOURS: readonly number[] = [1, 2, 4, 8, 12];
+
+/** Failed attempts that raise one platform alert (§11.3 point 4). */
+export const IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS = 5;
+
+/** Runs whose files are deleted per sweep (each one lists and deletes its prefix). */
+export const IMPORT_SOURCE_DISPOSAL_RUN_BATCH = 50;
+
+/** Listing pages (1000 versions each) read per prefix in one deletion. */
+export const IMPORT_S3_PURGE_MAX_PAGES = 20;
+
+/** Texts of the run and of the Vex chat (§14, SP22). */
+export const IMPORT_SOURCE_TEXTS = {
+  originalDeleted: 'Archivo original eliminado',
+  chatAttachmentDeleted: 'Archivo del chat eliminado tras importar',
+} as const;
+
+/** Spanish name of each record a chat attachment can be saved into (`ATTACHABLE_ENTITY_TYPES`). */
+export const IMPORT_LINKED_RECORD_LABELS: Readonly<Record<string, string>> = {
+  customer: 'un cliente',
+  order: 'un pedido',
+  purchase_order: 'una orden de compra',
+  supplier: 'un proveedor',
+  expense: 'un gasto',
+  product: 'un producto',
+  stored_file: 'los documentos de un registro',
+};
+
+/** «El archivo se conserva porque está guardado en <registro>» (SP22). */
+export function importChatAttachmentKeptText(linkedEntityType: string | null | undefined): string {
+  const record =
+    (linkedEntityType && IMPORT_LINKED_RECORD_LABELS[linkedEntityType]) || 'un registro';
+  return `El archivo se conserva porque está guardado en ${record}`;
+}
+
+/** «Archivo eliminado tras importar (#N)» (§10.2). */
+export function importChatAttachmentDeletedText(runNumber: number): string {
+  return `Archivo eliminado tras importar (#${runNumber})`;
+}

@@ -1,0 +1,737 @@
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
+import { Prisma } from '@prisma/client';
+import { randomUUID } from 'node:crypto';
+
+import { AuditService } from '@common/audit/audit.service';
+import { RequestContextService } from '@common/context/request-context.service';
+import { PlatformAlertService } from '@common/platform-alerts/platform-alert.service';
+import { S3Service } from '@common/services/s3.service';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import { VexiAttachmentsService } from '../../vexi/vexi-attachments.service';
+import { IMPORT_ORIGINAL_MAX_AGE_HOURS } from '../contracts/import-decisions';
+import {
+  IMPORTS_S3_PREFIX,
+  importRunS3Prefix,
+  type ImportRunStatus,
+} from '../contracts/imports-contract';
+import {
+  importScopedQueryRaw,
+  importScopedSql,
+  tenantSql,
+} from '../common/import-tenant-sql';
+import {
+  IMPORT_RUN_FINISHED_EVENT,
+  type ImportRunFinishedEvent,
+} from '../runs/import-run-events';
+import {
+  IMPORT_LOAD_FAILURE_CODE,
+  IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS,
+  IMPORT_SOURCE_DELETE_BACKOFF_HOURS,
+  IMPORT_SOURCE_DISPOSAL_RUN_BATCH,
+  IMPORT_SOURCE_DRAFT_END_STATUSES,
+  IMPORT_SOURCE_LOAD_EXIT_STATUSES,
+  IMPORT_SOURCE_PENDING_GRACE_MINUTES,
+  IMPORT_CLEANUP_SOURCE_BATCH,
+  IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX,
+  importChatAttachmentDeletedText,
+  importChatAttachmentKeptText,
+  type ImportChatAttachmentFate,
+  type ImportSourceDeleteReason,
+} from './import-cleanup.constants';
+import { purgeS3Versions } from './import-s3-purge';
+
+const HOUR_MS = 60 * 60 * 1000;
+const MINUTE_MS = 60 * 1000;
+
+/** `audit_logs.resource` / actions of the importer (§9.3, §11.3). */
+const AUDIT_RESOURCE = 'import_run';
+export const IMPORT_SOURCE_DELETED_ACTION = 'import.source_deleted';
+
+/** Run facts the disposal needs (always read with an explicit `store_id`). */
+interface DisposalRun {
+  id: number;
+  public_id: string;
+  number: number;
+  store_id: number;
+  organization_id: number;
+  user_id: number;
+  status: string;
+  failure_code: string | null;
+  apply_job_id: string | null;
+  split_group_id: string | null;
+}
+
+const RUN_SELECT = {
+  id: true,
+  public_id: true,
+  number: true,
+  store_id: true,
+  organization_id: true,
+  user_id: true,
+  status: true,
+  failure_code: true,
+  apply_job_id: true,
+  split_group_id: true,
+} as const;
+
+interface DisposalSource {
+  id: number;
+  run_id: number;
+  store_id: number;
+  organization_id: number;
+  s3_key: string | null;
+  storage_status: string;
+  delete_attempts: number;
+  origin_ref: string | null;
+  chat_attachment_kept: string | null;
+}
+
+const SOURCE_SELECT = {
+  id: true,
+  run_id: true,
+  store_id: true,
+  organization_id: true,
+  s3_key: true,
+  storage_status: true,
+  delete_attempts: true,
+  origin_ref: true,
+  chat_attachment_kept: true,
+} as const;
+
+/** What one `disposeRun` did. */
+export type ImportRunDisposalOutcome =
+  /** The run (and, with «Dividir», its whole group) lost its files. */
+  | 'deleted'
+  /** S3 failed: `delete_failed`, retried by the sweep with backoff. */
+  | 'failed'
+  /** A sibling of «Dividir» is still alive: the shared object stays. */
+  | 'waiting'
+  /** Nothing to delete (not due yet, or already deleted). */
+  | 'not_due';
+
+interface FilesDeletion {
+  outcome: ImportRunDisposalOutcome;
+  /** Sources marked `deleted` by this call. */
+  deleted: number;
+  /** Sources marked `delete_failed` by this call. */
+  failed: number;
+}
+
+const NOTHING: FilesDeletion = { outcome: 'not_due', deleted: 0, failed: 0 };
+
+export interface ImportSourceDisposalSummary {
+  runs: number;
+  sources_deleted: number;
+  sources_failed: number;
+  chat_attachments: number;
+  chat_keys_purged: number;
+}
+
+/**
+ * Why a run's files go now, or `null` while they must stay (§11.3 point 1):
+ * the load ended (`completed`, `partial`, a load `failed`, and the undo
+ * statuses that only come after them), the draft ended (`cancelled`,
+ * `expired`) or the analysis failed. `applying → ready` is not an end: the
+ * run is back in review and keeps its original until the 72 h cap.
+ */
+export function importSourceDisposalReason(run: {
+  status: string;
+  failure_code: string | null;
+  apply_job_id: string | null;
+}): ImportSourceDeleteReason | null {
+  const status = run.status as ImportRunStatus;
+  if (IMPORT_SOURCE_LOAD_EXIT_STATUSES.includes(status)) return 'load_finished';
+  if (status === 'failed') {
+    return run.failure_code === IMPORT_LOAD_FAILURE_CODE || run.apply_job_id
+      ? 'load_finished'
+      : 'analysis_failed';
+  }
+  if (IMPORT_SOURCE_DRAFT_END_STATUSES.includes(status)) {
+    return status === 'cancelled' ? 'cancelled' : 'expired';
+  }
+  return null;
+}
+
+/** Prisma filter of the runs `importSourceDisposalReason` gives a reason. */
+const DISPOSABLE_RUN_FILTER = {
+  status: {
+    in: [
+      ...IMPORT_SOURCE_LOAD_EXIT_STATUSES,
+      ...IMPORT_SOURCE_DRAFT_END_STATUSES,
+      'failed',
+    ],
+  },
+};
+
+/** Prisma filter of the runs that LEFT `applying` (the chat attachment goes, SP22). */
+const LOAD_EXIT_RUN_FILTER = {
+  OR: [
+    { status: { in: [...IMPORT_SOURCE_LOAD_EXIT_STATUSES] } },
+    {
+      status: 'failed',
+      OR: [{ failure_code: IMPORT_LOAD_FAILURE_CODE }, { apply_job_id: { not: null } }],
+    },
+  ],
+};
+
+/** Attachment id of `vex_attachment:<id>`, or null. */
+export function importVexAttachmentId(originRef: string | null | undefined): number | null {
+  if (!originRef?.startsWith(IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX)) return null;
+  const raw = originRef.slice(IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX.length);
+  if (!/^\d+$/.test(raw)) return null;
+  const id = Number(raw);
+  return Number.isSafeInteger(id) && id > 0 ? id : null;
+}
+
+/**
+ * D5 (§11.3, §4.4, SP22, u2-06): the original file of an import, everything
+ * derived from it under `imports/<org>/<store>/<public_id>/` (`pages/` of
+ * u4-02 included) and, once the load is over, the Vex chat attachment it
+ * came from.
+ *
+ * - **When:** right after the move that ends the run (`import.run.finished`,
+ *   in the process that moved it) and, as the durable net, on every hourly
+ *   sweep, which derives what is due from the run status itself — a lost
+ *   event or a crash between the move and the delete never keeps a file. At
+ *   72 h from the upload every file goes whatever the status (`queued` and
+ *   `applying` included: the load reads the staging, not the file).
+ * - **How:** the sources go `delete_pending`, then every version of every
+ *   object under the prefix is deleted by `VersionId` (a plain delete on a
+ *   versioned bucket only adds a marker), then `deleted` + `deleted_at`,
+ *   `s3_key = NULL`, `delete_reason` and `import.source_deleted` in
+ *   `audit_logs`. An S3 failure → `delete_failed`, `delete_attempts + 1`,
+ *   retried with backoff; at 5 attempts one platform alert.
+ * - **«Dividir»:** siblings share the object (it lives under the part 1
+ *   prefix). Under a lock of the group's runs (`FOR UPDATE`, by id) nothing
+ *   happens while a sibling is alive; when none is, every source of the
+ *   group goes. The 72 h cap waits for nobody.
+ * - **Tenancy:** runs in the worker without a request (next to `ai-scan`,
+ *   which leaves a stale static context), so every statement goes through
+ *   the unscoped client with an explicit `store_id`, and the only call into
+ *   another domain (the chat attachment) runs inside `runIsolated` with the
+ *   run's store, organization and user. A prefix is only ever built from the
+ *   run row, and a stored key is only used under that tenant's prefix.
+ */
+@Injectable()
+export class ImportSourceDisposalService {
+  private readonly logger = new Logger(ImportSourceDisposalService.name);
+  /** Last source id read by the sweep, so waiting groups never starve the rest. */
+  private sourceCursor = 0;
+
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly s3: S3Service,
+    @Optional() private readonly attachments?: VexiAttachmentsService,
+    @Optional() private readonly audit?: AuditService,
+    @Optional() private readonly alerts?: PlatformAlertService,
+  ) {}
+
+  /**
+   * Same job as the move (§11.3 point 3): `import.run.finished` leaves once
+   * per end of a run. Never throws: the sweep is the net.
+   */
+  @OnEvent(IMPORT_RUN_FINISHED_EVENT, { async: true })
+  async onRunFinished(event: ImportRunFinishedEvent): Promise<void> {
+    try {
+      await this.disposeRun(event.run_id, event.store_id);
+    } catch (error) {
+      this.logger.warn(
+        `Import files of run ${event.run_id} not deleted after its end (the sweep retries): ${(error as Error)?.message}`,
+      );
+    }
+  }
+
+  /**
+   * Deletes the files of one run (or of its «Dividir» group) when due, and
+   * then decides the Vex chat attachment of a load that ended. `maxAge`
+   * (the sweep's 72 h cap) deletes whatever the status.
+   */
+  async disposeRun(
+    runId: number,
+    storeId: number,
+    now: Date = new Date(),
+    opts: { maxAge?: boolean } = {},
+  ): Promise<ImportRunDisposalOutcome> {
+    return (await this.dispose(runId, storeId, now, opts)).outcome;
+  }
+
+  private async dispose(
+    runId: number,
+    storeId: number,
+    now: Date,
+    opts: { maxAge?: boolean },
+  ): Promise<FilesDeletion> {
+    const db = this.prisma.withoutScope();
+    const run = (await db.import_runs.findFirst({
+      where: { id: runId, store_id: storeId },
+      select: RUN_SELECT,
+    })) as DisposalRun | null;
+    if (!run) return NOTHING;
+    if (!opts.maxAge && !importSourceDisposalReason(run)) return NOTHING;
+
+    const members = run.split_group_id
+      ? await this.claimGroup(run, opts.maxAge === true)
+      : await this.claimRuns([run]);
+    const result: FilesDeletion = members
+      ? await this.deleteFiles(members, now)
+      : { outcome: 'waiting', deleted: 0, failed: 0 };
+    // The chat attachment follows its own run's end, not the group's.
+    for (const member of members ?? [run]) {
+      if (importSourceDisposalReason(member) === 'load_finished') {
+        await this.decideChatAttachments(member);
+      }
+    }
+    return result;
+  }
+
+  /**
+   * Hourly net (`ImportCleanupCron`): runs with sources still holding a file
+   * whose end or 72 h cap has come, then chat attachments of ended loads
+   * still undecided, then chat keys whose S3 delete failed.
+   */
+  async sweep(now: Date = new Date()): Promise<ImportSourceDisposalSummary> {
+    const summary: ImportSourceDisposalSummary = {
+      runs: 0,
+      sources_deleted: 0,
+      sources_failed: 0,
+      chat_attachments: 0,
+      chat_keys_purged: 0,
+    };
+    const db = this.prisma.withoutScope();
+    const cutoff = new Date(now.getTime() - IMPORT_ORIGINAL_MAX_AGE_HOURS * HOUR_MS);
+
+    const rows = (await db.import_sources.findMany({
+      where: {
+        id: { gt: this.sourceCursor },
+        AND: [
+          this.retryReadyFilter(now),
+          { OR: [{ created_at: { lte: cutoff } }, { run: DISPOSABLE_RUN_FILTER }] },
+        ],
+      },
+      select: { id: true, run_id: true, store_id: true, created_at: true },
+      orderBy: { id: 'asc' },
+      take: IMPORT_CLEANUP_SOURCE_BATCH,
+    })) as { id: number; run_id: number; store_id: number; created_at: Date }[];
+    this.sourceCursor =
+      rows.length < IMPORT_CLEANUP_SOURCE_BATCH ? 0 : rows[rows.length - 1].id;
+
+    const due = new Map<string, { run_id: number; store_id: number; maxAge: boolean }>();
+    for (const r of rows) {
+      const key = `${r.store_id}:${r.run_id}`;
+      const entry = due.get(key) ?? { run_id: r.run_id, store_id: r.store_id, maxAge: false };
+      if (r.created_at.getTime() <= cutoff.getTime()) entry.maxAge = true;
+      due.set(key, entry);
+    }
+
+    for (const entry of [...due.values()].slice(0, IMPORT_SOURCE_DISPOSAL_RUN_BATCH)) {
+      try {
+        const result = await this.dispose(entry.run_id, entry.store_id, now, {
+          maxAge: entry.maxAge,
+        });
+        if (result.outcome === 'deleted' || result.outcome === 'failed') summary.runs++;
+        summary.sources_deleted += result.deleted;
+        summary.sources_failed += result.failed;
+      } catch (error) {
+        this.logger.warn(
+          `Import files of run ${entry.run_id} (store ${entry.store_id}) not deleted: ${(error as Error)?.message}`,
+        );
+      }
+    }
+
+    summary.chat_attachments = await this.sweepChatAttachments();
+    summary.chat_keys_purged = await this.retryChatAttachmentKeys();
+    return summary;
+  }
+
+  // ─── Claim ────────────────────────────────────────────────────────────────
+
+  /** Single run: its sources with a file go `delete_pending`. */
+  private async claimRuns(runs: DisposalRun[]): Promise<DisposalRun[]> {
+    const db = this.prisma.withoutScope();
+    for (const run of runs) {
+      await db.import_sources.updateMany({
+        where: {
+          run_id: run.id,
+          store_id: run.store_id,
+          storage_status: { in: ['pending_upload', 'stored', 'delete_failed'] },
+        },
+        data: { storage_status: 'delete_pending' },
+      });
+    }
+    return runs;
+  }
+
+  /**
+   * «Dividir» (§11.3 point 1b): locks the group's runs in id order and, only
+   * when no sibling is alive (or at the 72 h cap), moves EVERY source of the
+   * group to `delete_pending` in the same transaction. `null` = wait.
+   */
+  private async claimGroup(run: DisposalRun, maxAge: boolean): Promise<DisposalRun[] | null> {
+    const store = { store_id: run.store_id };
+    const groupId = run.split_group_id as string;
+    return this.prisma.withoutScope().$transaction(async (tx: Prisma.TransactionClient) => {
+      await importScopedQueryRaw(
+        tx,
+        importScopedSql`SELECT "id" FROM "import_runs"
+          WHERE "split_group_id" = ${groupId}::uuid AND ${tenantSql(store)}
+          ORDER BY "id" FOR UPDATE`,
+      );
+      const members = (await tx.import_runs.findMany({
+        where: { split_group_id: groupId, store_id: run.store_id },
+        select: RUN_SELECT,
+        orderBy: { id: 'asc' },
+      })) as DisposalRun[];
+      if (!maxAge && members.some((m) => importSourceDisposalReason(m) === null)) {
+        return null;
+      }
+      await tx.import_sources.updateMany({
+        where: {
+          store_id: run.store_id,
+          run_id: { in: members.map((m) => m.id) },
+          storage_status: { in: ['pending_upload', 'stored', 'delete_failed'] },
+        },
+        data: { storage_status: 'delete_pending' },
+      });
+      return members;
+    });
+  }
+
+  // ─── Delete ───────────────────────────────────────────────────────────────
+
+  /**
+   * Deletes every version under the prefixes of the claimed runs and marks
+   * their sources. Prefixes come from the run rows; a stored key adds its
+   * own directory only when it lies under the same tenant's `imports/`.
+   */
+  private async deleteFiles(members: DisposalRun[], now: Date): Promise<FilesDeletion> {
+    const db = this.prisma.withoutScope();
+    const storeId = members[0].store_id;
+    const sources = (await db.import_sources.findMany({
+      where: {
+        store_id: storeId,
+        run_id: { in: members.map((m) => m.id) },
+        storage_status: 'delete_pending',
+      },
+      select: SOURCE_SELECT,
+      orderBy: { id: 'asc' },
+    })) as DisposalSource[];
+    if (sources.length === 0) return NOTHING;
+
+    const prefixes = new Set<string>();
+    for (const m of members) prefixes.add(importRunS3Prefix(m.organization_id, m.store_id, m.public_id));
+    for (const s of sources) {
+      const tenantPrefix = `${IMPORTS_S3_PREFIX}${s.organization_id}/${s.store_id}/`;
+      const dir = s.s3_key ? s.s3_key.slice(0, s.s3_key.lastIndexOf('/') + 1) : '';
+      if (dir.startsWith(tenantPrefix) && dir.length > tenantPrefix.length && !dir.includes('..')) {
+        prefixes.add(dir);
+      }
+    }
+
+    try {
+      for (const prefix of prefixes) {
+        const result = await purgeS3Versions(this.s3, prefix);
+        if (!result.complete) {
+          throw new Error(`prefix ${prefix} still has versions after one pass`);
+        }
+      }
+    } catch (error) {
+      const failed = await this.recordFailure(members, sources, error);
+      return { outcome: 'failed', deleted: 0, failed };
+    }
+
+    let deleted = 0;
+    for (const m of members) {
+      const reason: ImportSourceDeleteReason = importSourceDisposalReason(m) ?? 'max_age';
+      const res = await db.import_sources.updateMany({
+        where: { store_id: m.store_id, run_id: m.id, storage_status: 'delete_pending' },
+        data: {
+          storage_status: 'deleted',
+          deleted_at: now,
+          s3_key: null,
+          delete_reason: reason,
+        },
+      });
+      deleted += res.count;
+      if (res.count > 0) {
+        await this.auditDeleted(m, {
+          scope: 'original',
+          reason,
+          sources: res.count,
+          split_group: m.split_group_id !== null,
+        });
+      }
+    }
+    return { outcome: 'deleted', deleted, failed: 0 };
+  }
+
+  private async recordFailure(
+    members: DisposalRun[],
+    sources: DisposalSource[],
+    error: unknown,
+  ): Promise<number> {
+    const db = this.prisma.withoutScope();
+    const message = (error as Error)?.message ?? String(error);
+    const storeId = members[0].store_id;
+    const res = await db.import_sources.updateMany({
+      where: {
+        store_id: storeId,
+        id: { in: sources.map((s) => s.id) },
+        storage_status: 'delete_pending',
+      },
+      data: { storage_status: 'delete_failed', delete_attempts: { increment: 1 } },
+    });
+    this.logger.warn(
+      `Import original not deleted (store ${storeId}, runs ${members.map((m) => m.id).join(',')}): ${message}`,
+    );
+    const after = (await db.import_sources.findMany({
+      where: { store_id: storeId, id: { in: sources.map((s) => s.id) } },
+      select: { id: true, delete_attempts: true },
+    })) as { id: number; delete_attempts: number }[];
+    for (const s of after) {
+      if (s.delete_attempts === IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS) {
+        this.raiseAlert(members[0], s.id, s.delete_attempts, message, 'original');
+      }
+    }
+    return res.count;
+  }
+
+  // ─── Vex chat attachment (SP22) ───────────────────────────────────────────
+
+  /** Chat attachments of a run that left `applying`, still undecided. */
+  private async decideChatAttachments(run: DisposalRun): Promise<number> {
+    const db = this.prisma.withoutScope();
+    const sources = (await db.import_sources.findMany({
+      where: {
+        run_id: run.id,
+        store_id: run.store_id,
+        origin_ref: { startsWith: IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX },
+        chat_attachment_kept: null,
+      },
+      select: SOURCE_SELECT,
+      orderBy: { id: 'asc' },
+    })) as DisposalSource[];
+    let decided = 0;
+    for (const source of sources) {
+      if (await this.decideChatAttachment(run, source)) decided++;
+    }
+    return decided;
+  }
+
+  private async decideChatAttachment(run: DisposalRun, source: DisposalSource): Promise<boolean> {
+    const db = this.prisma.withoutScope();
+    const attachmentId = importVexAttachmentId(source.origin_ref);
+    const mark = async (fate: ImportChatAttachmentFate) =>
+      db.import_sources.updateMany({
+        where: { id: source.id, store_id: run.store_id, chat_attachment_kept: null },
+        data: { chat_attachment_kept: fate },
+      });
+    if (!attachmentId || !this.attachments) {
+      if (!attachmentId) await mark('missing');
+      return !attachmentId;
+    }
+    const attachments = this.attachments;
+    try {
+      const result = await RequestContextService.runIsolated(
+        {
+          store_id: run.store_id,
+          organization_id: run.organization_id,
+          user_id: run.user_id,
+          is_super_admin: false,
+          is_owner: false,
+          request_id: `import-cleanup-${randomUUID()}`,
+        },
+        () =>
+          attachments.deleteImportedAttachment({
+            storeId: run.store_id,
+            organizationId: run.organization_id,
+            attachmentId,
+            runPublicId: run.public_id,
+          }),
+      );
+      if (result.outcome === 'kept_linked') {
+        const res = await mark('linked');
+        if (res.count > 0) {
+          await this.auditDeleted(run, {
+            scope: 'imports_copy',
+            chat_attachment_kept: 'linked',
+            linked_entity_type: result.linked_entity_type,
+            linked_entity_id: result.linked_entity_id,
+            chat_notice: importChatAttachmentKeptText(result.linked_entity_type),
+          });
+        }
+      } else if (result.outcome === 'deleted') {
+        // `chat_attachment_kept = 'deleted'` was set in the attachment's own
+        // transaction, together with the keys still to purge.
+        await this.auditDeleted(run, {
+          scope: 'chat_attachment',
+          chat_attachment_kept: 'deleted',
+          objects_pending: result.objects_pending,
+          chat_notice: importChatAttachmentDeletedText(run.number),
+        });
+      } else {
+        await mark('missing');
+      }
+      return true;
+    } catch (error) {
+      this.logger.warn(
+        `Chat attachment of import ${run.public_id} not decided (the sweep retries): ${(error as Error)?.message}`,
+      );
+      return false;
+    }
+  }
+
+  /** Ended loads whose chat attachment the post-move job never got to. */
+  private async sweepChatAttachments(): Promise<number> {
+    const db = this.prisma.withoutScope();
+    const pending = (await db.import_sources.findMany({
+      where: {
+        origin_ref: { startsWith: IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX },
+        chat_attachment_kept: null,
+        run: LOAD_EXIT_RUN_FILTER,
+      },
+      select: { run_id: true, store_id: true },
+      orderBy: { id: 'asc' },
+      take: IMPORT_SOURCE_DISPOSAL_RUN_BATCH,
+    })) as { run_id: number; store_id: number }[];
+    const seen = new Set<string>();
+    let decided = 0;
+    for (const p of pending) {
+      const key = `${p.store_id}:${p.run_id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const run = (await db.import_runs.findFirst({
+        where: { id: p.run_id, store_id: p.store_id },
+        select: RUN_SELECT,
+      })) as DisposalRun | null;
+      if (run && importSourceDisposalReason(run) === 'load_finished') {
+        decided += await this.decideChatAttachments(run);
+      }
+    }
+    return decided;
+  }
+
+  /** Keys of deleted chat attachments whose S3 delete failed (§10.2). */
+  private async retryChatAttachmentKeys(): Promise<number> {
+    if (!this.attachments) return 0;
+    const db = this.prisma.withoutScope();
+    const rows = (await db.import_sources.findMany({
+      where: { chat_attachment_s3_keys: { not: Prisma.AnyNull } },
+      select: {
+        id: true,
+        run_id: true,
+        store_id: true,
+        organization_id: true,
+        delete_attempts: true,
+        chat_attachment_s3_keys: true,
+      },
+      orderBy: { id: 'asc' },
+      take: IMPORT_SOURCE_DISPOSAL_RUN_BATCH,
+    })) as {
+      id: number;
+      run_id: number;
+      store_id: number;
+      organization_id: number;
+      delete_attempts: number;
+      chat_attachment_s3_keys: unknown;
+    }[];
+    let purged = 0;
+    for (const row of rows) {
+      const keys = Array.isArray(row.chat_attachment_s3_keys)
+        ? row.chat_attachment_s3_keys.filter((k): k is string => typeof k === 'string')
+        : [];
+      try {
+        await this.attachments.purgeImportedAttachmentObjects(keys);
+        await db.import_sources.updateMany({
+          where: { id: row.id, store_id: row.store_id },
+          data: { chat_attachment_s3_keys: Prisma.DbNull },
+        });
+        purged++;
+      } catch (error) {
+        const message = (error as Error)?.message ?? String(error);
+        await db.import_sources.updateMany({
+          where: { id: row.id, store_id: row.store_id },
+          data: { delete_attempts: { increment: 1 } },
+        });
+        this.logger.warn(`Chat attachment objects of source ${row.id} not deleted: ${message}`);
+        if (row.delete_attempts + 1 === IMPORT_SOURCE_DELETE_ALERT_ATTEMPTS) {
+          const run = (await db.import_runs.findFirst({
+            where: { id: row.run_id, store_id: row.store_id },
+            select: RUN_SELECT,
+          })) as DisposalRun | null;
+          if (run) this.raiseAlert(run, row.id, row.delete_attempts + 1, message, 'chat_attachment');
+        }
+      }
+    }
+    return purged;
+  }
+
+  // ─── Helpers ──────────────────────────────────────────────────────────────
+
+  /**
+   * Sources the sweep may take now: with a file and not claimed, a claim
+   * older than the grace (its job died) or a failure whose backoff elapsed.
+   */
+  private retryReadyFilter(now: Date): Prisma.import_sourcesWhereInput {
+    const ago = (ms: number) => new Date(now.getTime() - ms);
+    const backoff = IMPORT_SOURCE_DELETE_BACKOFF_HOURS;
+    // Attempt n waits backoff[n - 1]; the last step covers every later attempt.
+    const failed: Prisma.import_sourcesWhereInput[] = backoff.map((hours, i) => ({
+      storage_status: 'delete_failed',
+      delete_attempts: i === backoff.length - 1 ? { gte: i + 1 } : i + 1,
+      updated_at: { lte: ago(hours * HOUR_MS) },
+    }));
+    return {
+      OR: [
+        { storage_status: { in: ['pending_upload', 'stored'] } },
+        {
+          storage_status: 'delete_pending',
+          updated_at: { lte: ago(IMPORT_SOURCE_PENDING_GRACE_MINUTES * MINUTE_MS) },
+        },
+        ...failed,
+      ],
+    };
+  }
+
+  private async auditDeleted(run: DisposalRun, metadata: Record<string, unknown>): Promise<void> {
+    if (!this.audit) return;
+    await this.audit.log({
+      userId: run.user_id,
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      action: IMPORT_SOURCE_DELETED_ACTION,
+      resource: AUDIT_RESOURCE,
+      resourceId: run.id,
+      metadata: { public_id: run.public_id, ...metadata },
+    });
+  }
+
+  private raiseAlert(
+    run: DisposalRun,
+    sourceId: number,
+    attempts: number,
+    message: string,
+    what: 'original' | 'chat_attachment',
+  ): void {
+    this.alerts?.capture({
+      source: 'job',
+      process: 'cron import-retention-sweep · borrado de archivos del importador',
+      errorType: 'IMPORT_SOURCE_DELETE_FAILED',
+      severity: 'critical',
+      title:
+        what === 'original'
+          ? 'El importador no logra borrar el archivo original de una importación'
+          : 'El importador no logra borrar el adjunto del chat de una importación',
+      message: `Tras ${attempts} intentos S3 sigue fallando: ${message}`.slice(0, 500),
+      details: { source_id: sourceId, run_id: run.id, attempts, what },
+      storeId: run.store_id,
+      organizationId: run.organization_id,
+      groupKey: 'import-source-delete-failed',
+      context: {
+        module: 'Importador',
+        action: 'borrar el archivo original de la importación (D5)',
+        origin: 'cron:import-retention-sweep',
+      },
+    });
+  }
+}
