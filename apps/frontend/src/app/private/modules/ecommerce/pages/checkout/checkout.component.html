@@ -1458,6 +1458,13 @@
               }
             </div>
 
+            @if (showTaxBreakdown() && taxIncluded() > 0) {
+              <div class="summary-row" data-testid="checkout-taxes">
+                <span>Impuestos incluidos</span>
+                <span>{{ taxIncluded() | currency }}</span>
+              </div>
+            }
+
             <hr />
 
             <div

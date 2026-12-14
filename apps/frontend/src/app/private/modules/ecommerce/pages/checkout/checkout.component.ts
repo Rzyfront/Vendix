@@ -122,6 +122,7 @@ import { AuthFacade } from '../../../../../core/store';
 import { TenantFacade } from '../../../../../core/store/tenant/tenant.facade';
 import { GuestCheckoutData } from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { GuestCheckoutFormComponent } from '../../components/guest-checkout-form/guest-checkout-form.component';
+import { cartTaxIncluded } from '../../utils/cart-tax.util';
 import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
 import {
   MARKETING_CONSENT_COPY,
@@ -869,6 +870,17 @@ export class CheckoutComponent implements OnInit {
    * al avanzar del paso 1 y otra vez al confirmar.
    */
   readonly guestForm = viewChild(GuestCheckoutFormComponent);
+
+  /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
+  showTaxBreakdown(): boolean {
+    return (
+      this.tenant_facade.getCurrentDomainConfig()?.customConfig?.ecommerce
+        ?.checkout?.show_tax_breakdown === true
+    );
+  }
+
+  /** Impuestos ya incluidos en los productos del carrito (informativo). */
+  readonly taxIncluded = computed(() => cartTaxIncluded(this.cart()));
   private guest_checkout_data: GuestCheckoutData | null = null;
   /** Último número del invitado copiado al teléfono de la entrega. */
   private last_guest_phone = '';
