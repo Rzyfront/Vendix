@@ -13,6 +13,7 @@ import type {
   FilterConfig,
   FilterValues,
 } from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import { AgentStatusChipComponent } from './agent-status-chip.component';
 import { adLabel } from '../../shared/crm.utils';
 import {
   CrmAdRef,
@@ -22,6 +23,7 @@ import {
   InboxFilter,
 } from '../crm-inbox.interface';
 import {
+  AI_FILTER_OPTIONS,
   CHANNEL_META,
   CONVERSATION_STATUS_META,
   EMAIL_ORIGIN_OPTIONS,
@@ -58,6 +60,13 @@ const ADVANCED_FILTERS: FilterConfig[] = [
       label: CHANNEL_META[channel].label,
       value: channel,
     })),
+  },
+  {
+    key: 'ai',
+    label: 'Atención de la IA',
+    type: 'select',
+    placeholder: 'Todos',
+    options: AI_FILTER_OPTIONS,
   },
   {
     key: 'origin',
@@ -97,6 +106,7 @@ const ADVANCED_FILTERS: FilterConfig[] = [
     InputsearchComponent,
     OptionsDropdownComponent,
     ScrollableTabsComponent,
+    AgentStatusChipComponent,
   ],
   template: `
     <div class="flex h-full min-h-0 flex-col">
@@ -243,6 +253,18 @@ const ADVANCED_FILTERS: FilterConfig[] = [
                   <span class="truncate text-xs text-[var(--color-text-secondary)]">
                     {{ assigneeLabel(conversation) }}
                   </span>
+                  @if (conversation.agent_state) {
+                    <app-crm-agent-status-chip [state]="conversation.agent_state"></app-crm-agent-status-chip>
+                  }
+                  @if ((conversation.pending_actions ?? 0) > 0) {
+                    <span
+                      class="inline-flex animate-pulse items-center gap-1 rounded-full border border-warning/25 bg-warning/10 px-2 py-0.5 text-[11px] font-semibold text-warning motion-reduce:animate-none"
+                      data-testid="pending-badge"
+                    >
+                      <app-icon name="bell" [size]="11"></app-icon>
+                      Pide permiso ({{ conversation.pending_actions }})
+                    </span>
+                  }
                   @if (conversation.ad; as ad) {
                     <span
                       class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary-on-tint"
@@ -307,7 +329,9 @@ export class ConversationListComponent {
     return configs.map((config) =>
       config.key === 'channel'
         ? config
-        : { ...config, disabled: true, helpText: 'Solo correos: elige el canal Correo para usarlo.' },
+        : config.key === 'ai'
+          ? config
+          : { ...config, disabled: true, helpText: 'Solo correos: elige el canal Correo para usarlo.' },
     );
   });
   protected readonly toFilters = toAdvancedFilters;
@@ -316,6 +340,7 @@ export class ConversationListComponent {
     const a = this.advanced();
     return {
       channel: a.channel ?? null,
+      ai: a.ai ?? null,
       origin: a.origin ?? null,
       message_status: a.message_status ?? null,
       ...dateFilterValues(a),

@@ -7,6 +7,8 @@ import type {
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import {
+  CrmAgentStateView,
+  CrmAiFilter,
   CrmChannel,
   CrmConversation,
   CrmConversationsQuery,
@@ -29,6 +31,25 @@ export const CHANNEL_META: Record<CrmChannel, { label: string; icon: string }> =
   sms: { label: 'SMS', icon: 'smartphone' },
   email: { label: 'Correo', icon: 'mail' },
 };
+
+/** QUI-1215 · Chip of the AI state of a chat; null when no AI attends it. */
+export function agentChip(
+  state: CrmAgentStateView | null | undefined,
+  now: number = Date.now(),
+): { label: string; variant: BadgeVariant; icon: string } | null {
+  if (!state) return null;
+  if (state.status === 'handed_off') {
+    return { label: 'Pasó a una persona', variant: 'info', icon: 'user' };
+  }
+  if (state.status === 'paused') {
+    return { label: 'IA en pausa', variant: 'warning', icon: 'pause' };
+  }
+  const until = state.silenced_until ? Date.parse(state.silenced_until) : NaN;
+  if (!Number.isNaN(until) && until > now) {
+    return { label: 'IA en silencio', variant: 'neutral', icon: 'bell-off' };
+  }
+  return { label: 'IA activa', variant: 'success', icon: 'bot' };
+}
 
 export const CONVERSATION_STATUS_META: Record<
   CrmConversationStatus,
@@ -318,6 +339,7 @@ export function inboxQuery(
 ): CrmConversationsQuery {
   const q = searchTerm(search, INBOX_SEARCH_MAX_LENGTH);
   const query: CrmConversationsQuery = { ...tabQuery(filter), q };
+  if (advanced.ai) query.ai = advanced.ai;
   // Same rule as `toAdvancedFilters` (r8 H7): another channel wins.
   if (advanced.channel && advanced.channel !== 'email') {
     query.channel = advanced.channel;
@@ -374,6 +396,7 @@ export function countAdvancedFilters(advanced: InboxAdvancedFilters): number {
     advanced.origin,
     advanced.message_status,
     advanced.date_from || advanced.date_to,
+    advanced.ai,
   ].filter(Boolean).length;
 }
 
@@ -388,12 +411,24 @@ function day(value: string | string[] | null | undefined): string | undefined {
   return raw && DAY.test(raw) ? raw : undefined;
 }
 
+/** QUI-1215 · «IA» filter of the list. */
+export const AI_FILTER_OPTIONS: { label: string; value: CrmAiFilter }[] = [
+  { label: 'Atendidos por IA', value: 'attended' },
+  { label: 'IA activa', value: 'active' },
+  { label: 'IA en pausa', value: 'paused' },
+  { label: 'Pasó a una persona', value: 'handed_off' },
+];
+
 /** Filter dropdown values → typed filters; unknown values are dropped. */
 export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
   const channel = text(values['channel']);
   const origin = text(values['origin']);
   const status = text(values['message_status']);
   const filters: InboxAdvancedFilters = {};
+  const ai = text(values['ai']);
+  if (ai && AI_FILTER_OPTIONS.some((o) => o.value === ai)) {
+    filters.ai = ai as CrmAiFilter;
+  }
   if (channel && Object.prototype.hasOwnProperty.call(CHANNEL_META, channel)) {
     filters.channel = channel as CrmChannel;
   }
