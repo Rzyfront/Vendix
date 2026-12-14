@@ -1,4 +1,4 @@
-import {Component, OnInit, OnDestroy, ViewChild, signal, computed, HostListener, DestroyRef, inject, viewChild, effect} from '@angular/core';
+import {Component, OnInit, OnDestroy, ViewChild, signal, computed, HostListener, DestroyRef, Injector, inject, viewChild, effect} from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
 import { FormsModule } from '@angular/forms';
@@ -105,8 +105,21 @@ import type { PurchaseOrderStatus } from '../interfaces';
 import {
   PopBulkImport,
   PopBulkImportSummary,
+  documentLinesToPopBulkRows,
 } from './components/pop-bulk-data-modal.component';
 import { BulkUploadLogService } from '../../bulk-uploads/services/bulk-upload-log.service';
+import {
+  DOCUMENT_LINES_COPY,
+  DocumentLinesApi,
+  DocumentLinesNoticeGroup,
+  ImportDocumentLinesHandoff,
+  clearDocumentLinesHandoff,
+  documentLinesErrorMessage,
+  documentLinesHandOffWarning,
+  documentLinesNotice,
+  readDocumentLinesHandoff,
+} from '../../settings/imports/services/document-lines.api';
+import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { toLocalDateString } from '../../../../../shared/utils/date.util';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
 import { extractApiErrorMessage } from '../../../../../core/utils/api-error-handler';
@@ -171,11 +184,53 @@ function isReadOnlyPurchaseOrder(status: PurchaseOrderStatus | undefined): boole
     PopOrderConfirmationModalComponent,
     InvoiceScannerModalComponent,
     PopBulkProgressComponent,
+    IconComponent,
   ],
   template: `
     <div
       class="h-full flex flex-col gap-4 overflow-hidden bg-[var(--color-background)]"
     >
+      <!-- u5-20 — líneas de «Llevar al asistente» que no entraron al carrito -->
+      @if (importLinesNotice().length > 0) {
+        <div
+          role="status"
+          class="flex-none rounded-card border p-3 text-sm"
+          style="border-color: color-mix(in srgb, var(--color-warning) 40%, var(--color-border)); background: color-mix(in srgb, var(--color-warning) 8%, var(--color-surface));"
+        >
+          <div class="flex items-start gap-2">
+            <app-icon
+              name="alert-triangle"
+              [size]="16"
+              color="var(--color-warning)"
+              class="shrink-0 mt-0.5"
+            ></app-icon>
+            <div class="flex-1 min-w-0 space-y-2">
+              @for (group of importLinesNotice(); track group.key) {
+                <div>
+                  <p class="font-semibold text-[var(--color-text-primary)]">{{ group.title }}</p>
+                  <p class="text-xs text-[var(--color-text-secondary)]">{{ group.hint }}</p>
+                  <ul
+                    class="mt-1 list-disc list-inside space-y-0.5 max-h-24 overflow-y-auto text-xs text-[var(--color-text-muted)] break-words"
+                  >
+                    @for (label of group.labels; track $index) {
+                      <li>{{ label }}</li>
+                    }
+                  </ul>
+                </div>
+              }
+            </div>
+            <button
+              type="button"
+              class="p-1 rounded-md shrink-0 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-surface-elevated)] transition-colors"
+              [attr.aria-label]="importLinesCopy.dismiss"
+              (click)="dismissImportLinesNotice()"
+            >
+              <app-icon name="x" [size]="14"></app-icon>
+            </button>
+          </div>
+        </div>
+      }
+
       <!-- Main Content Container with Shadow/Card styling like POS -->
       <div
         class="flex-1 flex flex-col bg-surface rounded-card shadow-card border border-border min-h-0 overflow-hidden"
@@ -420,6 +475,13 @@ export class PopComponent implements OnInit, OnDestroy {
   > = [];
   private vexiHosts = inject(VexiUiHostRegistry);
   private dispatchNotesService = inject(DispatchNotesService);
+  private injector = inject(Injector);
+  readonly importLinesCopy = DOCUMENT_LINES_COPY;
+  /**
+   * u5-20 — líneas de «Llevar al asistente» que no entraron al carrito
+   * («2 líneas sin producto» con su etiqueta). Vacío sin `?import_run`.
+   */
+  readonly importLinesNotice = signal<DocumentLinesNoticeGroup[]>([]);
   /**
    * PASO 1 — Acción diferida. Cuando el usuario dispara guardar/crear/recibir
    * sin proveedor+bodega, la recordamos, abrimos el config modal y la
@@ -894,6 +956,62 @@ export class PopComponent implements OnInit, OnDestroy {
     if (params['scan'] === 'invoice') {
       this.showInvoiceScanner.set(true);
     }
+
+    // u5-20 — `?import_run&table` llega de «Llevar a la orden de compra» del
+    // Importador. Solo en una orden nueva; sin los parámetros, POP es el de hoy.
+    const handoff = readDocumentLinesHandoff(params);
+    if (handoff && !this.orderId) {
+      this.takeImportedLines(handoff);
+    }
+  }
+
+  /**
+   * u5-20 — toma las líneas de una importación (u3-16): las emparejadas entran
+   * al carrito por el mismo camino que la carga masiva de hoy, las demás quedan
+   * en el aviso con su etiqueta y la importación se cierra (`handed-off`, 0
+   * escrituras del Importador). La OC la guarda la persona con el flujo de hoy.
+   * No se anota en el registro de cargas masivas: su rastro es la importación.
+   */
+  private takeImportedLines(handoff: ImportDocumentLinesHandoff): void {
+    // Se resuelve solo con `?import_run`: sin él POP no crea nada nuevo (D4).
+    const api = this.injector.get(DocumentLinesApi);
+    api
+      .lines(handoff)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (view) => {
+          // El carrito persiste: sin los parámetros, recargar no las repite.
+          void clearDocumentLinesHandoff(this.router, this.route);
+          const rows = documentLinesToPopBulkRows(view.lines);
+          const { requests } = this.bulkRowsToCartRequests(rows.items);
+          this.importLinesNotice.set(documentLinesNotice(view.unmatched, rows.without_code));
+          if (requests.length === 0 && view.unmatched.length === 0 && rows.without_code.length === 0) {
+            this.toastService.warning(DOCUMENT_LINES_COPY.empty);
+            return;
+          }
+          if (requests.length > 0) {
+            this.popCartService
+              .addPrebulkItems(requests)
+              .pipe(takeUntilDestroyed(this.destroyRef))
+              .subscribe();
+            this.toastService.success(DOCUMENT_LINES_COPY.loaded(requests.length));
+          }
+          // Sin atarlo a la pantalla: salir de POP no debe cancelar el cierre.
+          firstValueFrom(api.handedOff(handoff)).catch((err: unknown) =>
+            this.toastService.warning(documentLinesHandOffWarning(err)),
+          );
+        },
+        error: (err: unknown) => {
+          void clearDocumentLinesHandoff(this.router, this.route);
+          this.toastService.error(
+            documentLinesErrorMessage(err, DOCUMENT_LINES_COPY.readError),
+          );
+        },
+      });
+  }
+
+  dismissImportLinesNotice(): void {
+    this.importLinesNotice.set([]);
   }
 
   @HostListener('window:resize')
@@ -1522,6 +1640,39 @@ export class PopComponent implements OnInit, OnDestroy {
     const items = event?.items ?? [];
     if (items.length === 0) return;
 
+    const { requests, createdRows } = this.bulkRowsToCartRequests(items);
+
+    this.pendingBulkUploads.push({
+      ...event.summary,
+      valid_rows: items.length,
+      loaded_rows: requests.length,
+      created_rows: createdRows,
+    });
+
+    if (requests.length > 0) {
+      this.popCartService
+        .addPrebulkItems(requests)
+        .pipe(takeUntilDestroyed(this.destroyRef))
+        .subscribe();
+      this.toastService.success(
+        `Se importaron ${requests.length} productos al carrito`,
+      );
+    } else {
+      this.toastService.warning(
+        'No se encontraron productos válidos en el archivo (requiere nombre y SKU o código de barras)',
+      );
+    }
+  }
+
+  /**
+   * Filas de la carga masiva → líneas del carrito (la usan la carga de hoy y,
+   * desde u5-20, las líneas que entrega el Importador). La fila sin nombre o
+   * sin código se omite.
+   */
+  private bulkRowsToCartRequests(items: readonly object[]): {
+    requests: AddToPopCartRequest[];
+    createdRows: number;
+  } {
     // Se acumulan y se agregan de una vez: un solo set del carrito y un solo
     // cálculo de resumen (fila por fila era O(N²) con 10.000 filas).
     const requests: AddToPopCartRequest[] = [];
@@ -1712,26 +1863,7 @@ export class PopComponent implements OnInit, OnDestroy {
         });
     });
 
-    this.pendingBulkUploads.push({
-      ...event.summary,
-      valid_rows: items.length,
-      loaded_rows: requests.length,
-      created_rows: createdRows,
-    });
-
-    if (requests.length > 0) {
-      this.popCartService
-        .addPrebulkItems(requests)
-        .pipe(takeUntilDestroyed(this.destroyRef))
-        .subscribe();
-      this.toastService.success(
-        `Se importaron ${requests.length} productos al carrito`,
-      );
-    } else {
-      this.toastService.warning(
-        'No se encontraron productos válidos en el archivo (requiere nombre y SKU o código de barras)',
-      );
-    }
+    return { requests, createdRows };
   }
 
   onPrebulkAdded(event: {
