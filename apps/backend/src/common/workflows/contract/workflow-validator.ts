@@ -176,6 +176,13 @@ const NAMED_CREDENTIAL_INPUTS: Partial<Record<string, Record<string, "api_key" |
   "vendix.google_sheets.append_row": { credential: "api_key" },
   "vendix.email_api.send": { credential: "api_key" },
   "vendix.smtp.send": { credential: "api_key" },
+  // QUI-1225 (F6, batch 2).
+  "vendix.alegra.create_contact": { credential: "api_key" },
+  "vendix.alegra.create_invoice": { credential: "api_key" },
+  "vendix.envia.quote": { credential: "api_key" },
+  "vendix.envia.create_guide": { credential: "api_key" },
+  "vendix.mercadopago.payment_link": { credential: "api_key" },
+  "vendix.mercadopago.payment_status": { credential: "api_key" },
 };
 
 type Json = Record<string, unknown>;
@@ -2505,6 +2512,9 @@ const OUTPUT_PATH_HINT: Record<WorkflowActionOutputKind, string> = {
   stock: "available, on_hand o reserved",
   payment_link: "url o id",
   payment_status: "status, paid, amount o transaction_id",
+  external_record: "id, number o total",
+  shipping_quote: "price, carrier, service o days",
+  shipping_guide: "tracking_number, tracking_url, label_url, price o carrier",
 };
 
 /**

@@ -14,6 +14,9 @@ export const CONNECTOR_ICON: Record<ConnectorKey, string> = {
   google_sheets: 'file-spreadsheet',
   email_api: 'mail',
   smtp: 'server',
+  alegra: 'calculator',
+  envia: 'truck',
+  mercadopago: 'wallet',
 };
 
 export const CONNECTOR_STATE_LABEL: Record<ConnectorState, string> = {
@@ -41,6 +44,9 @@ export const CONNECTOR_FIX_LINK: Partial<Record<ConnectorKey, { route: string; l
   google_sheets: { route: '/admin/workflows/integrations', label: 'Crear la API key' },
   email_api: { route: '/admin/workflows/integrations', label: 'Crear la API key' },
   smtp: { route: '/admin/workflows/integrations', label: 'Crear la API key' },
+  alegra: { route: '/admin/workflows/integrations', label: 'Crear la API key' },
+  envia: { route: '/admin/workflows/integrations', label: 'Crear la API key' },
+  mercadopago: { route: '/admin/workflows/integrations', label: 'Crear la API key' },
 };
 
 /**
@@ -75,6 +81,12 @@ export const CONNECTOR_SETUP_HINT: Partial<Record<ConnectorKey, string>> = {
     'Guarda la API key de tu cuenta como API key con el dominio permitido api.resend.com (Resend) o api.sendgrid.com (SendGrid).',
   smtp:
     'Guarda la contraseña como API key cuyo dominio permitido es tu servidor SMTP (p. ej. smtp.tudominio.com).',
+  alegra:
+    'En Alegra ve a Configuración → Integraciones → API y guarda «tu correo de Alegra:token» (por ejemplo contabilidad@tienda.co:a1b2c3) como API key con el dominio permitido api.alegra.com.',
+  envia:
+    'En Envía (envia.com) ve a Desarrolladores → API y guarda tu token como API key con el dominio permitido envia.com.',
+  mercadopago:
+    'En Mercado Pago Developers → Tus integraciones → Credenciales copia el access token (APP_USR-... o TEST-... para pruebas) y guárdalo como API key con el dominio permitido api.mercadopago.com.',
 };
 
 const TRIGGER_LABEL: Record<string, string> = {

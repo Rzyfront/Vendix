@@ -24,6 +24,9 @@ const API_KEY_CONNECTORS: ReadonlySet<ConnectorKey> = new Set([
   'google_sheets',
   'email_api',
   'smtp',
+  'alegra',
+  'envia',
+  'mercadopago',
 ]);
 import { ConnectorsApiService } from '../services/connectors-api.service';
 
@@ -123,6 +126,14 @@ import { ConnectorsApiService } from '../services/connectors-api.service';
               (valueChange)="provider.set($event === 'sendgrid' ? 'sendgrid' : 'resend')"
             />
           }
+          @if (connector()?.key === 'envia') {
+            <app-selector
+              label="Ambiente"
+              [options]="environmentOptions"
+              [value]="enviaEnvironment()"
+              (valueChange)="enviaEnvironment.set($event === 'sandbox' ? 'sandbox' : 'production')"
+            />
+          }
           <app-stored-credential-picker
             kind="api_key"
             label="Credencial"
@@ -209,6 +220,11 @@ export class ConnectorTestModalComponent {
   readonly smtpPort = signal(587);
   readonly copied = signal(false);
   readonly appsScript = GOOGLE_SHEETS_APPS_SCRIPT;
+  readonly enviaEnvironment = signal<'production' | 'sandbox'>('production');
+  readonly environmentOptions = [
+    { value: 'production', label: 'Producción' },
+    { value: 'sandbox', label: 'Pruebas (sandbox)' },
+  ];
   readonly providerOptions = [
     { value: 'resend', label: 'Resend' },
     { value: 'sendgrid', label: 'SendGrid' },
@@ -230,6 +246,7 @@ export class ConnectorTestModalComponent {
         this.busy.set(false);
         this.copied.set(false);
         this.credential.set(undefined);
+        this.enviaEnvironment.set('production');
       });
     });
   }
@@ -278,6 +295,9 @@ export class ConnectorTestModalComponent {
       case 'email_api':
       case 'smtp':
       case 'wompi':
+      case 'alegra':
+      case 'envia':
+      case 'mercadopago':
         return 'Probar conexión';
       default:
         return 'Revisar';
@@ -313,6 +333,7 @@ export class ConnectorTestModalComponent {
         ...(connector.key === 'smtp'
           ? { smtp_user: this.smtpUser().trim(), smtp_port: this.smtpPort() }
           : {}),
+        ...(connector.key === 'envia' ? { environment: this.enviaEnvironment() } : {}),
       };
     } else if (connector.key === 'whatsapp') {
       const language = this.language().trim();

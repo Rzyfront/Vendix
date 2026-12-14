@@ -37,6 +37,13 @@ const CONNECTOR_CREDENTIAL_ACTIONS: ReadonlySet<WorkflowVendixActionName> = new 
   'vendix.google_sheets.append_row',
   'vendix.email_api.send',
   'vendix.smtp.send',
+  // QUI-1225 (F6, batch 2).
+  'vendix.alegra.create_contact',
+  'vendix.alegra.create_invoice',
+  'vendix.envia.quote',
+  'vendix.envia.create_guide',
+  'vendix.mercadopago.payment_link',
+  'vendix.mercadopago.payment_status',
 ]);
 const NONE = '__none__';
 
