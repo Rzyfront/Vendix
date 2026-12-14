@@ -191,6 +191,26 @@ export class WorkflowSecretsService {
     return rows.map((r: { name: string }) => r.name);
   }
 
+  /**
+   * QUI-1225 (F6): names of the store's API keys whose allowed host is `host`
+   * (exact, case-insensitive), sorted. A connector with a fixed service host
+   * uses the only one when the flow names none; never reads values.
+   */
+  async apiKeyNamesForHost(storeId: number, host: string): Promise<string[]> {
+    const rows = (await this.prisma.workflow_secrets.findMany({
+      where: { store_id: storeId, kind: 'api_key' },
+      select: { name: true, meta: true },
+      orderBy: { name: 'asc' },
+    })) as { name: string; meta: unknown }[];
+    const wanted = host.toLowerCase();
+    return rows
+      .filter((r) => {
+        const allowed = (r.meta as Partial<WorkflowApiKeyMeta> | null)?.allowed_host;
+        return typeof allowed === 'string' && allowed.toLowerCase() === wanted;
+      })
+      .map((r) => r.name);
+  }
+
   async create(dto: CreateWorkflowSecretDto) {
     const { store_id, organization_id, user_id } = this.ctx();
     const km = normalizeKindMeta(dto.kind ?? 'secret', dto.meta);

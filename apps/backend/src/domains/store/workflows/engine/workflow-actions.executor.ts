@@ -39,6 +39,7 @@ import { WorkflowSalesActions } from './actions/sales.actions';
 import { WorkflowRecordsActions } from './actions/records.actions';
 import { WorkflowCrmActions } from './actions/crm.actions';
 import { WorkflowWebhookSendActions } from './actions/webhook-send.actions';
+import { WorkflowExternalConnectorActions } from './actions/external-connectors.actions';
 
 export interface ActionOutboxRow {
   id: number;
@@ -106,6 +107,8 @@ export class WorkflowActionsExecutor {
     webhookSend: WorkflowWebhookSendActions,
     // QUI-1215: optional so the specs that wire the executor by hand keep working.
     @Optional() whatsappAgent?: WorkflowWhatsappAgentActions,
+    // QUI-1225 (F6): external connectors; optional for the same reason.
+    @Optional() external?: WorkflowExternalConnectorActions,
   ) {
     this.handlers = {
       ...people.handlers,
@@ -120,6 +123,7 @@ export class WorkflowActionsExecutor {
       ...crm.handlers,
       ...webhookSend.handlers,
       ...(whatsappAgent?.handlers ?? {}),
+      ...(external?.handlers ?? {}),
     };
   }
 
