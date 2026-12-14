@@ -208,9 +208,7 @@ export function buildProductTree(
     const rowTypeNorm = m['row_type'] ? headerKey(m['row_type']) : '';
     const isMarkedVariant =
       hasRowTypeCol &&
-      ['variante', 'variant', 'hija', 'subproducto', 'si', 'true'].includes(
-        rowTypeNorm,
-      );
+      PRODUCT_VARIANT_ROW_TYPE_VALUES.includes(rowTypeNorm);
 
     const multiAxisValues = extractMultiValueAttributes(
       m,
