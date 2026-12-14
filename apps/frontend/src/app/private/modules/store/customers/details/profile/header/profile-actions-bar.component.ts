@@ -61,9 +61,12 @@ const ACTION_CHIP =
     CustomerProfileWhatsappModalComponent,
   ],
   template: `
-    <!-- Contact: what exists is a clickable chip; what is missing, a short «Agregar». -->
+    <!--
+      Contact: what exists is a clickable chip; what is missing, a short
+      «Agregar». Desktop: indented under the name (48 px avatar + 16 px gap).
+    -->
     <div
-      class="order-2 flex min-w-0 basis-full flex-wrap items-center gap-1.5 lg:flex-1 lg:basis-0"
+      class="order-2 flex min-w-0 basis-full flex-wrap items-center gap-1.5 lg:flex-1 lg:basis-0 lg:pl-16"
       role="group"
       aria-label="Contacto del cliente"
       data-testid="contact-chips"
