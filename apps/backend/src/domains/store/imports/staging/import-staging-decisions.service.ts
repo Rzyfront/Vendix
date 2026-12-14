@@ -255,7 +255,7 @@ export class ImportStagingDecisionsService {
   /**
    * «revisión» after a change (§13.2): from `ready` / `needs_input(decisions)`
    * the run goes where its open cards say. From `needs_input(ai_unavailable |
-   * ai_consent | ai_quota)` it only moves when `leaveAiWait` (the person
+   * ai_consent | ai_quota | subscription_state)` it only moves when `leaveAiWait` (the person
    * removed the last page waiting for AI: «Escribir a mano», excluded pages).
    * Compare-and-set on status + reason; returns the run as it ended.
    */
@@ -264,7 +264,11 @@ export class ImportStagingDecisionsService {
     const inReview = run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions');
     const inAiWait =
       run.status === 'needs_input' &&
-      (reason === 'ai_unavailable' || reason === 'ai_consent' || reason === 'ai_quota');
+      (reason === 'ai_unavailable' ||
+        reason === 'ai_consent' ||
+        reason === 'ai_quota' ||
+        // u4-05: «Seguir sin IA» from a subscription blocked by state (§8.5).
+        reason === 'subscription_state');
     if (!inReview && !(inAiWait && opts.leaveAiWait)) return run;
 
     const blocking = await this.blockingOpen(run.id);

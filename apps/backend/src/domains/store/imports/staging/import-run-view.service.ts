@@ -2,6 +2,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { AiConsentService } from '../ai/ai-consent.service';
+import { AiPauseService } from '../analysis/ai-pause.service';
 import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { maskClassifierCell } from '../classify/masker';
 import {
@@ -238,6 +239,8 @@ export class ImportRunViewService {
     private readonly capabilities: ImportPlanCapabilitiesService,
     /** u4-04: live `ai_consent` (balance, % and §8.4 actions). */
     @Optional() private readonly aiConsent?: AiConsentService,
+    /** u4-05: actions of the AI pauses (`ai_quota`, `subscription_state`, §8.5). */
+    @Optional() private readonly aiPause?: AiPauseService,
   ) {}
 
   // ─── Run view ───────────────────────────────────────────────────────────
@@ -310,7 +313,9 @@ export class ImportRunViewService {
       status,
       needs_input_reason: status === 'needs_input' ? reason : null,
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
-      available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null) : [],
+      available_actions: isAuthor
+        ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil, ai?.actions ?? null, await this.pauseActions(run, sources))
+        : [],
       revision: run.revision,
       // While an edit is still writing its staging the preview is not whole (§7.6).
       can_confirm: isAuthor && canConfirm && missingPermissions.length === 0 && !stagingEditLease(run),
@@ -769,6 +774,21 @@ export class ImportRunViewService {
     };
   }
 
+  /** §8.5 actions of a run paused by the AI (live pool); `null` otherwise. */
+  private async pauseActions(
+    run: StagingRunRecord,
+    sources: StagingSourceRecord[],
+  ): Promise<ImportRunActionId[] | null> {
+    const reason = run.needs_input_reason;
+    if (!this.aiPause || run.status !== 'needs_input') return null;
+    if (reason !== 'ai_quota' && reason !== 'subscription_state') return null;
+    const resetsAt = (run as StagingRunRecord & { ai_resets_at?: Date | null }).ai_resets_at ?? null;
+    return this.aiPause.actionsFor(
+      { ...run, ai_resets_at: resetsAt },
+      sources.map((s) => ({ storage_status: s.storage_status, pages_pending: s.pages_pending ?? [] })),
+    );
+  }
+
   /** Ids of §8.5 / §14.9 the author can act on now; others get `[]`. */
   private actionsOf(
     run: StagingRunRecord,
@@ -777,6 +797,8 @@ export class ImportRunViewService {
     canContinueUntil: Date | null,
     /** §8.4 actions of `ai_consent` computed with the live balance (u4-04). */
     consentActions: ImportRunActionId[] | null = null,
+    /** §8.5 actions of `ai_quota` / `subscription_state` with the live pool (u4-05). */
+    pauseActions: ImportRunActionId[] | null = null,
   ): ImportRunActionId[] {
     const out = new Set<ImportRunActionId>();
     const reason = run.needs_input_reason;
@@ -790,17 +812,18 @@ export class ImportRunViewService {
         }
         out.add('skip_ai');
         out.add('manual_entry');
+      } else if ((reason === 'ai_quota' || reason === 'subscription_state') && pauseActions) {
+        pauseActions.forEach((id) => out.add(id));
       } else if (reason === 'ai_quota') {
-        out.add('resume_now');
-        out.add('resume_at_reset');
-        out.add('buy_topup');
+        out.add('continue_partial');
         out.add('manual_entry');
       } else if (reason === 'ai_unavailable') {
         out.add('skip_ai');
         out.add('manual_entry');
       } else if (reason === 'subscription_state') {
+        // Never a top-up: the subscription blocks, not the balance (§8.5).
         out.add('go_to_subscription');
-        out.add('manual_entry');
+        out.add('skip_ai');
       }
     }
     if (this.access.isEditable(run) && sources.some((s) => failedPagesOf(s.pages_failed_ai).length > 0)) {
