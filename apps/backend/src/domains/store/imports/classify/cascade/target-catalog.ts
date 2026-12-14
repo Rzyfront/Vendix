@@ -42,6 +42,17 @@ export const IMPORT_TARGET_SPECIALIZES: Partial<Record<ImportTargetKey, ImportTa
 };
 
 /**
+ * Targets R only recognises by a column that names the document. Lines of a
+ * purchase order or a dispatch note («SKU · Producto · Cantidad · Costo»)
+ * look like a stock count or a products list: without a «Pedido» /
+ * «Remisión» column (or the POP/Remisiones context) document lines never win
+ * nor tie in R, so those files keep the classification they had (D4).
+ */
+export const IMPORT_TARGET_SIGNAL_FIELDS: Partial<Record<ImportTargetKey, readonly string[]>> = {
+  document_lines: ['order_ref'],
+};
+
+/**
  * Port of the targets the cascade may choose. Every table is classified
  * against ALL of them: the context hint never filters (D11).
  */

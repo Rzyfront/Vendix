@@ -265,7 +265,12 @@ export class ImportRunViewService {
     const sourceById = new Map(sources.map((s) => [s.id, s]));
     // Document lines go to the assistant of POP or Remisiones (u3-16): the
     // server builds the link («Llevar al asistente», §14.4).
-    const viewer = { is_author: isAuthor, permissions: this.access.context().permissions ?? [] };
+    const viewerCtx = this.access.context();
+    const viewer = {
+      is_author: isAuthor,
+      permissions: viewerCtx.permissions ?? [],
+      is_super_admin: !!viewerCtx.is_super_admin,
+    };
     const tableViews = tables.map((t) => {
       const view = this.tableView(t, sourceById.get(t.source_id), countsByTable);
       return { ...view, ...documentLinesDeliveryView(view, run, viewer) };

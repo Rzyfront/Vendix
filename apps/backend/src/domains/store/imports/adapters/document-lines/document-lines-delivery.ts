@@ -38,9 +38,10 @@ function returnPath(context: unknown): string | null {
 export function documentLinesAssistant(
   context: unknown,
   permissions: readonly string[],
+  isSuperAdmin = false,
 ): DocumentLinesAssistant | null {
-  const canPo = permissions.includes(PO_CREATE);
-  const canDispatch = permissions.includes(DISPATCH_CREATE);
+  const canPo = isSuperAdmin || permissions.includes(PO_CREATE);
+  const canDispatch = isSuperAdmin || permissions.includes(DISPATCH_CREATE);
   const from = returnPath(context);
   if (canDispatch && from?.startsWith(DOCUMENT_LINES_ASSISTANT_ROUTES.dispatch_notes)) return 'dispatch_notes';
   if (canPo) return 'purchase_orders';
@@ -65,10 +66,12 @@ export function documentLinesHandoffUrl(
 export function documentLinesDeliveryView(
   table: { table_id: string; target: string | null },
   run: { public_id: string; context: unknown },
-  viewer: { is_author: boolean; permissions: readonly string[] },
+  viewer: { is_author: boolean; permissions: readonly string[]; is_super_admin?: boolean },
 ): { delivery?: 'assistant'; handoff_url?: string } {
   if (table.target !== 'document_lines') return {};
-  const assistant = viewer.is_author ? documentLinesAssistant(run.context, viewer.permissions) : null;
+  const assistant = viewer.is_author
+    ? documentLinesAssistant(run.context, viewer.permissions, !!viewer.is_super_admin)
+    : null;
   return {
     delivery: 'assistant',
     ...(assistant ? { handoff_url: documentLinesHandoffUrl(assistant, run.public_id, table.table_id) } : {}),

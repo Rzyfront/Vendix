@@ -114,7 +114,7 @@ describe('ImportDocumentLinesService · rules (doubles)', () => {
     expect(call.where).toEqual({ id: 7, status: 'ready', store_id: 11 });
     expect(call.data).toMatchObject({ status: 'completed', close_reason: 'handed_off' });
     expect(call.data.completed_at).toBeInstanceOf(Date);
-    expect(call.data.undo_until).toBeInstanceOf(Date);
+    expect(call.data.undo_until).toBeUndefined();
     const move = (hooks.afterMove.mock.calls[0] as unknown as [ImportRunMove])[0];
     expect(move).toEqual({ run_id: 7, store_id: 11, from: { status: 'ready' }, to: { status: 'completed' }, sets_completion: true });
     expect(importRunMoveFinishes(move)).toBe(true);
@@ -158,6 +158,49 @@ describe('ImportDocumentLinesService · rules (doubles)', () => {
     await expect(service.handOff(RUN.public_id, '3')).resolves.toMatchObject({ moved: false, run: { close_reason: 'handed_off' } });
     expect(hooks.afterMove).not.toHaveBeenCalled();
   });
+
+  it('ready → completed (handed_off) emits import.run.finished and never fires the import_completed bell', async () => {
+    const emit = jest.fn();
+    const notify = jest.fn(async () => undefined);
+    const db = {
+      import_runs: {
+        findFirst: jest.fn(async () => ({
+          id: RUN.id,
+          public_id: RUN.public_id,
+          number: 7,
+          user_id: RUN.user_id,
+          store_id: RUN.store_id,
+          revision: 1,
+          completed_at: new Date(),
+          apply_job_id: null,
+          counters: {},
+        })),
+      },
+      $queryRaw: jest.fn(async () => []),
+    };
+    const outcomes = new ImportRunOutcomesService(
+      { withoutScope: () => db } as never,
+      { notify } as never,
+      { emit } as never,
+      { del: jest.fn(async () => 0), set: jest.fn(async () => 'OK') } as never,
+    );
+    await outcomes.afterMove({
+      run_id: RUN.id,
+      store_id: RUN.store_id,
+      from: { status: 'ready' },
+      to: { status: 'completed' },
+      sets_completion: true,
+    });
+    expect(notify).not.toHaveBeenCalled();
+    expect(emit).toHaveBeenCalledTimes(1);
+    expect(emit).toHaveBeenCalledWith(IMPORT_RUN_FINISHED_EVENT, {
+      run_id: RUN.id,
+      store_id: RUN.store_id,
+      status: 'completed',
+      applied_rows: 0,
+      vex_row_reservation: null,
+    });
+  });
 });
 
 // ─── Postgres (two stores) ───────────────────────────────────────────────────
@@ -170,6 +213,7 @@ describeTwoStores('ImportDocumentLinesService · Postgres (two stores)', () => {
     run: HarnessRun;
     service: ImportDocumentLinesService;
     emit: jest.Mock;
+    notify: jest.Mock;
     as<T>(fn: () => Promise<T>, who?: { store?: HarnessStore; user_id?: number; permissions?: string[] }): Promise<T>;
     productIds: number[];
   }
@@ -229,9 +273,10 @@ describeTwoStores('ImportDocumentLinesService · Postgres (two stores)', () => {
     }
     const prisma = scoped(h);
     const emit = jest.fn();
+    const notify = jest.fn(async () => undefined);
     const outcomes = new ImportRunOutcomesService(
       prisma,
-      { dispatch: jest.fn(async () => undefined) } as never,
+      { notify } as never,
       { emit } as never,
       { del: jest.fn(async () => 0), set: jest.fn(async () => 'OK') } as never,
     );
@@ -243,6 +288,7 @@ describeTwoStores('ImportDocumentLinesService · Postgres (two stores)', () => {
       run,
       service,
       emit,
+      notify,
       productIds,
       as: (fn, who = {}) => {
         const store = who.store ?? h.a;
@@ -330,15 +376,17 @@ describeTwoStores('ImportDocumentLinesService · Postgres (two stores)', () => {
       ).toEqual({ code: ErrorCodes.IMPORT_RUN_AUTHOR_ONLY.code, status: 403 });
     }));
 
-  it('POST handed-off: completed (handed_off), 0 writes, import.run.finished for D5; again → same answer; the lines can still be read', () =>
+  it('POST handed-off: completed (handed_off), undo_until null, 0 writes, no bell, emits import.run.finished (D5 seam); idempotent; lines stay readable', () =>
     withTwoStores(async (h) => {
       const w = await world(h);
       const before = await footprint(w);
       const first = await w.as(() => w.service.handOff(w.run.public_id, String(w.run.table_id)));
       expect(first.moved).toBe(true);
-      expect(first.run).toMatchObject({ status: 'completed', close_reason: 'handed_off' });
+      expect(first.run).toMatchObject({ status: 'completed', close_reason: 'handed_off', undo_until: null });
       expect(first.run.completed_at).toBeInstanceOf(Date);
-      // The move every end of a run reports: the original is deleted from it (D5, u2-06).
+      // Ready → completed emits `import.run.finished` (D5 seam for u2-06)
+      // without firing the `import_completed` bell (which only fires from `applying`).
+      expect(w.notify).not.toHaveBeenCalled();
       expect(w.emit).toHaveBeenCalledTimes(1);
       expect(w.emit).toHaveBeenCalledWith(IMPORT_RUN_FINISHED_EVENT, {
         run_id: w.run.id,
@@ -352,6 +400,7 @@ describeTwoStores('ImportDocumentLinesService · Postgres (two stores)', () => {
       const again = await w.as(() => w.service.handOff(w.run.public_id, String(w.run.table_id)));
       expect(again.moved).toBe(false);
       expect(w.emit).toHaveBeenCalledTimes(1);
+      expect(w.notify).not.toHaveBeenCalled();
       const reread = await w.as(() => w.service.lines(w.run.public_id, String(w.run.table_id)));
       expect(reread.lines).toHaveLength(28);
     }));

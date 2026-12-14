@@ -4,7 +4,6 @@ import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import type { BulkLineLookupClient } from '../../../orders/purchase-orders/purchase-order-bulk-lines.util';
 import { tenantWhere } from '../../common/import-tenant-sql';
-import { importUndoUntil } from '../../contracts/import-decisions';
 import { checkImportRunTransition } from '../../contracts/imports-contract';
 import { ImportRunTransitionHooks } from '../../runs/import-run-hooks';
 import { ImportRunAccessService } from '../../staging/import-run-access.service';
@@ -144,7 +143,9 @@ export class ImportDocumentLinesService {
       data: {
         status: 'completed',
         close_reason: DOCUMENT_LINES_CLOSE_REASON,
-        ...(check.sets_completion ? { completed_at: now, undo_until: importUndoUntil(now) } : {}),
+        // Handed-off runs write 0 items and have no undo (§5.3), so
+        // `undo_until` stays null (no fake undo window in the history UI).
+        ...(check.sets_completion ? { completed_at: now } : {}),
       },
     });
     if (moved.count === 0) {
