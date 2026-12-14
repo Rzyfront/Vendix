@@ -370,7 +370,7 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
       const first = await load(h, h.a, run, rows, decisions);
       const created = first.results.filter((r) => r.status === 'created');
       expect(created).toHaveLength(2);
-      expect(first.results.find((r) => r.row_id === BigInt(3))).toMatchObject({ status: 'skipped', warnings: [BANK_STATEMENT_ALREADY_IN_VENDIX] });
+      expect(first.results.find((r) => r.row_id === BigInt(3))).toEqual({ row_id: BigInt(3), status: 'skipped' });
 
       const stored = await transactionsOf(h, accountId);
       expect(stored).toHaveLength(3);
@@ -466,6 +466,7 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
         store_id: h.a.store_id,
         transaction_date: new Date('2026-12-01T00:00:00Z'),
         description: ' Pago\u00a0 proveedor\t',
+        reference: 'CH\u202f1',
         amount: '150000.00',
         type: 'debit',
         external_id: null,
@@ -475,10 +476,64 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
         h,
         h.a,
         run,
-        [staging(1, { transaction_date: '01/12/2026', description: 'Pago proveedor', debit: '150.000' })],
+        [staging(1, { transaction_date: '01/12/2026', description: 'Pago proveedor', debit: '150.000', reference: 'CH 1' })],
         { bank_account: String(accountId) },
       );
       expect(results.map((r) => r.status)).toEqual(['skipped']);
+    });
+  });
+
+  it('espacio fino (U+202F) en una fila de otra página → cuenta para el ordinal: las dos filas se crean', async () => {
+    await withTwoStores(async (h) => {
+      const accountId = await account(h, h.a);
+      const run = await h.createRun(h.a);
+      const insertRow = async (n: number, description: string) => {
+        const data = { transaction_date: '05/12/2026', description, debit: '5.000' };
+        const id = (await h.insert('import_staging_rows', {
+          run_id: run.id,
+          store_id: run.store_id,
+          organization_id: run.organization_id,
+          table_id: run.table_id,
+          row_ref: `s1:${n}`,
+          row_number: n,
+          data,
+          action: 'create',
+          status: 'valid',
+        })) as number;
+        return { ...staging(id, data), table_id: String(run.table_id) };
+      };
+      const r1 = await insertRow(1, 'Pago\u202fPSE');
+      const r2 = await insertRow(2, 'Pago PSE');
+      const decisions = { bank_account: String(accountId) };
+      const p1 = await load(h, h.a, run, [r1], decisions);
+      const p2 = await load(h, h.a, run, [r2], decisions);
+      expect([...p1.results, ...p2.results].map((r) => r.status)).toEqual(['created', 'created']);
+      expect(new Set((await transactionsOf(h, accountId)).map((t) => t.external_id)).size).toBe(2);
+    });
+  });
+
+  it('una fila sin ID igual a un movimiento con ID real del banco (FITID) es un movimiento propio → se crea', async () => {
+    await withTwoStores(async (h) => {
+      const accountId = await account(h, h.a);
+      await h.insert('bank_transactions', {
+        bank_account_id: accountId,
+        store_id: h.a.store_id,
+        transaction_date: new Date('2026-12-01T00:00:00Z'),
+        description: 'Pago proveedor',
+        amount: '150000.00',
+        type: 'debit',
+        external_id: 'FITID-0001',
+      } as never);
+      const run = await h.createRun(h.a);
+      const { results } = await load(
+        h,
+        h.a,
+        run,
+        [staging(1, { transaction_date: '01/12/2026', description: 'Pago proveedor', debit: '150.000' })],
+        { bank_account: String(accountId) },
+      );
+      expect(results.map((r) => r.status)).toEqual(['created']);
+      expect(await transactionsOf(h, accountId)).toHaveLength(2);
     });
   });
 
@@ -587,6 +642,49 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
     });
   });
 
+  it('deshacer: una transacción que se concilia entre la revisión y el borrado → blocked entry_reconciled (no «no encontrada»)', async () => {
+    await withTwoStores(async (h) => {
+      const accountId = await account(h, h.a);
+      const run = await h.createRun(h.a);
+      const { items } = await load(h, h.a, run, ROWS.map((d, i) => staging(i + 1, d)), { bank_account: String(accountId) });
+      const adapter = target(h);
+      const internals = adapter as unknown as { assess: (...args: unknown[]) => Promise<unknown> };
+      const assess = internals.assess.bind(adapter);
+      // Someone reconciles the first movement right after the check.
+      internals.assess = async (...args: unknown[]) => {
+        const out = await assess(...args);
+        await h.tx.$executeRaw(Prisma.sql`UPDATE bank_transactions SET is_reconciled = true WHERE id = ${items[0].entity_id as number}`);
+        return out;
+      };
+      const outcomes = await withStore(h.a, () => adapter.revert(items, [], revertCtx(h, run)));
+      expect(outcomes[0]).toMatchObject({
+        status: 'blocked',
+        reason: 'entry_reconciled',
+        ref: { ref_table: 'bank_transactions', ref_id: items[0].entity_id },
+      });
+      expect(outcomes.slice(1).map((o) => o.status)).toEqual(['reverted', 'reverted']);
+      expect((await transactionsOf(h, accountId)).map((t) => Number(t.id))).toEqual([items[0].entity_id]);
+    });
+  });
+
+  it('deshacer desde el worker una carga del dueño en la cuenta de otra sucursal (ámbito ORGANIZATION) → revierte y deja el saldo de antes', async () => {
+    await withTwoStores(async (h) => {
+      // Account of another store of the organization: the owner sees it and
+      // loads into it; the worker (no roles) must still recalculate it.
+      const branch = await account(h, h.c);
+      const before = await balanceOf(h, branch);
+      const run = await h.createRun(h.a);
+      const adapter = target(h, 'ORGANIZATION');
+      const { items } = await load(h, h.a, run, ROWS.map((d, i) => staging(i + 1, d)), { bank_account: String(branch) }, adapter);
+      expect(items).toHaveLength(3);
+      expect(await balanceOf(h, branch)).not.toBe(before);
+      const outcomes = await adapter.revert(items, [], revertCtx(h, run));
+      expect(outcomes.map((o) => o.status)).toEqual(['reverted', 'reverted', 'reverted']);
+      expect(await transactionsOf(h, branch)).toHaveLength(0);
+      expect(await balanceOf(h, branch)).toBe(before);
+    });
+  });
+
   it('cuenta de otra tienda → not_found en cada fila y sin escrituras', async () => {
     await withTwoStores(async (h) => {
       const foreign = await account(h, h.b);
@@ -612,14 +710,19 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
   it('cuenta con can_edit = false (cuenta de organización, admin de tienda) → error de tabla, sin escrituras', async () => {
     await withTwoStores(async (h) => {
       // ORGANIZATION fiscal scope: an account of another store of the
-      // organization is visible to its owner but not editable by a store admin.
+      // organization is visible to its owner, not to a store admin (legacy
+      // visibility of findOne): not found, nothing written.
       const orgAccount = await account(h, h.c);
       const run = await h.createRun(h.a);
       const rows = ROWS.map((d, i) => staging(i + 1, d));
       const adapter = target(h, 'ORGANIZATION');
       const ctx = { ...applyCtx(h.a, run, { bank_account: String(orgAccount) }), tx: h.tx };
       const results = await withStore(h.a, () => adapter.applyPage(rows, ctx), ['store_admin']);
-      expect(results.every((r) => r.status === 'error' && ['bank_account_org_managed', 'not_found'].includes(r.error?.code as string))).toBe(true);
+      expect(results.map((r) => [r.status, r.error?.code])).toEqual([
+        ['error', 'not_found'],
+        ['error', 'not_found'],
+        ['error', 'not_found'],
+      ]);
       expect(await transactionsOf(h, orgAccount)).toHaveLength(0);
 
       // An organization account (store_id NULL) the store admin cannot edit.
@@ -649,6 +752,36 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
       expect(preview[0]).toMatchObject({ status: 'warning', issues: [expect.objectContaining({ code: 'decision_required' })] });
       const two = await load(h, h.a, run, [staging(2, ROWS[1])], {});
       expect(two.results.map((r) => [r.status, r.error?.code])).toEqual([['error', 'decision_required']]);
+    });
+  });
+
+  it('varias cuentas sin tarjeta: el número que trae el extracto (OFX ACCTID / MT940 :25:) elige la cuenta; la tarjeta manda sobre él', async () => {
+    await withTwoStores(async (h) => {
+      const first = await account(h, h.a, { account_number: '001-234567-89' });
+      const second = await account(h, h.a, { account_number: '0009876543' });
+      const run = await h.createRun(h.a);
+      const row = (n: number, statement_account: string) =>
+        staging(n, { ...ROWS[n - 1], statement_account });
+
+      const preview = await withStore(h.a, () =>
+        target(h).validateRows([row(1, '00123456789'), row(2, '9876543'), row(3, '555')], { table_id: String(run.table_id), run_id: run.id }),
+      );
+      expect(preview.map((v) => [v.status, v.issues[0]?.code ?? null])).toEqual([
+        ['valid', null],
+        ['valid', null],
+        ['warning', 'decision_required'],
+      ]);
+      const { results } = await load(h, h.a, run, [row(1, '00123456789'), row(2, '9876543')], {});
+      expect(results.map((r) => r.status)).toEqual(['created', 'created']);
+      expect(await transactionsOf(h, first)).toHaveLength(1);
+      expect(await transactionsOf(h, second)).toHaveLength(1);
+
+      // The card the person chose wins over the statement's number.
+      const run2 = await h.createRun(h.a);
+      const chosen = await load(h, h.a, run2, [row(3, '00123456789')], { bank_account: String(second) });
+      expect(chosen.results.map((r) => r.status)).toEqual(['created']);
+      expect(await transactionsOf(h, second)).toHaveLength(2);
+      expect(await transactionsOf(h, first)).toHaveLength(1);
     });
   });
 });

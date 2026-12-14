@@ -214,6 +214,17 @@ export const BANK_STATEMENT_IMPORT_FIELDS: readonly FieldSpec[] = [
     examples: ['123-456789-01'],
     description: 'Número o nombre de la cuenta de la tienda; si falta, se usa la cuenta elegida en la tabla.',
   },
+  {
+    key: 'statement_account',
+    label: 'Cuenta del extracto',
+    type: 'reference',
+    required: false,
+    max_length: 100,
+    synonyms: ['cuenta del extracto'],
+    examples: ['123456789'],
+    description:
+      'Número de cuenta que trae el propio extracto (OFX, MT940). Si coincide con una sola cuenta de la tienda se usa cuando la tabla no tiene cuenta elegida; si no, se ignora.',
+  },
 ];
 
 const RELATIONS: readonly RelationSpec[] = [];
@@ -282,6 +293,37 @@ const accountKey = (value: string): string => looseKey(value).replace(/[^a-z0-9]
 
 const toId = (value: unknown): number => Number(value);
 
+/**
+ * Runs of whitespace, for Postgres `regexp_replace`: the same characters as
+ * JS `\s` (what `cellText` collapses), listed explicitly so the comparison
+ * does not depend on the database locale.
+ */
+export const BANK_STATEMENT_SQL_WHITESPACE = '[\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]+';
+
+/**
+ * Ids the legacy parsers derive themselves when the bank gives none (CSV
+ * and MT940: the first 16 hex of a sha256). Only these and `NULL` are
+ * compared by content with a row without a file id.
+ */
+const LEGACY_DERIVED_ID_PATTERN = '^[0-9a-f]{16}$';
+
+/**
+ * Account of the statement number: exact digits, or one ends with the
+ * other (banks print the number with or without office/check digits),
+ * with at least 4 digits in common. Only a single match counts.
+ */
+function accountByStatementNumber(candidates: readonly AccountRef[], statementNumber: string): AccountRef | null {
+  const key = accountKey(statementNumber);
+  if (key.length < 4) return null;
+  const exact = candidates.filter((a) => accountKey(a.account_number) === key);
+  if (exact.length > 0) return exact.length === 1 ? exact[0] : null;
+  const loose = candidates.filter((a) => {
+    const own = accountKey(a.account_number);
+    return own.length >= 4 && (own.endsWith(key) || key.endsWith(own));
+  });
+  return loose.length === 1 ? loose[0] : null;
+}
+
 function rowsOf<T>(db: unknown, query: ImportScopedSql): Promise<T[]> {
   return importScopedQueryRaw<T[]>(db as RawClient, query);
 }
@@ -308,6 +350,8 @@ export interface ParsedBankRow {
   file_external_id: string | null;
   counterparty: string | null;
   bank_account: string | null;
+  /** Account number the statement itself carries (OFX `ACCTID`, MT940 `:25:`). */
+  statement_account: string | null;
 }
 
 /** Account the store can load into (`can_edit ≠ false`). */
@@ -441,6 +485,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         file_external_id: externalId,
         counterparty,
         bank_account: text(data.bank_account),
+        statement_account: text(data.statement_account),
       },
       issues,
     };
@@ -507,7 +552,8 @@ export class BankStatementImportTarget implements ImportTargetHandler {
 
   /**
    * Account of a row: its column (number or name), else the table card,
-   * else the only candidate. An id the card names that is not a candidate
+   * else the single account the statement's own number matches (OFX
+   * `ACCTID`, MT940 `:25:`), else the only candidate. An id the card names that is not a candidate
    * is checked with `findOne` (another store → not found; `can_edit = false`
    * → the legacy «administrada por la organización»).
    */
@@ -515,6 +561,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
     catalog: AccountCatalog,
     column: string | null,
     checked: Map<number, AccountResolution>,
+    statementNumber: string | null = null,
   ): Promise<AccountResolution> {
     if (column) {
       const key = accountKey(column);
@@ -538,6 +585,10 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       const resolution = await this.checkAccount(id, catalog);
       checked.set(id, resolution);
       return resolution;
+    }
+    if (statementNumber) {
+      const byStatement = accountByStatementNumber(catalog.candidates, statementNumber);
+      if (byStatement) return { account: byStatement };
     }
     if (catalog.candidates.length === 1) return { account: catalog.candidates[0] };
     if (catalog.candidates.length === 0) {
@@ -603,7 +654,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
           WHERE ${tenantSql({ store_id: target.storeId }, 's')}
             AND s."run_id" = ${target.runId} AND s."table_id"::text = ${target.tableId}
             AND s."id" < ${maxId} AND s."id"::text <> ALL(${ownIds}::text[])
-            AND btrim(regexp_replace(s."data"->>'description', '[\\s\u00a0]+', ' ', 'g')) = ANY(${descriptions}::text[])
+            AND btrim(regexp_replace(s."data"->>'description', ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')) = ANY(${descriptions}::text[])
           ORDER BY s."id"`,
       );
       for (const row of others) {
@@ -647,10 +698,13 @@ export class BankStatementImportTarget implements ImportTargetHandler {
    * Transactions of the account the importer did not derive an id for, by
    * (date, type, amount, description, reference): how many of each. That is
    * `external_id` NULL (legacy path without a bank id, H17) and also the ids
-   * the legacy parsers derive themselves (CSV and MT940 hash their own), so
-   * a statement loaded by «Importar extracto» and then by the importer
-   * without a bank id never doubles. Rows WITH a file id are never compared
-   * this way: the unique `(bank_account_id, external_id)` decides them.
+   * the legacy parsers derive themselves (CSV and MT940 hash their own: 16
+   * hex), so a statement loaded by «Importar extracto» and then by the
+   * importer without a bank id never doubles. Movements with a real bank id
+   * (OFX `FITID`, an id column) are NOT compared: a row without id that
+   * happens to look like one of them is still a movement of its own. Rows
+   * WITH a file id are never compared this way: the unique
+   * `(bank_account_id, external_id)` decides them.
    */
   private async legacyCounts(db: unknown, organizationId: number, planned: PlannedRow[]): Promise<Map<string, number>> {
     const out = new Map<string, number>();
@@ -673,14 +727,14 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         importScopedSql`
           SELECT to_char(t."transaction_date", 'YYYY-MM-DD') AS transaction_date, t."type"::text AS type,
             t."amount"::text AS amount,
-            btrim(regexp_replace(t."description", '[\\s\u00a0]+', ' ', 'g')) AS description,
-            COALESCE(btrim(regexp_replace(t."reference", '[\\s\u00a0]+', ' ', 'g')), '') AS reference,
+            btrim(regexp_replace(t."description", ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')) AS description,
+            COALESCE(btrim(regexp_replace(t."reference", ${BANK_STATEMENT_SQL_WHITESPACE}, ' ', 'g')), '') AS reference,
             count(*)::int AS n
           FROM "bank_transactions" t
           JOIN "bank_accounts" b ON b."id" = t."bank_account_id"
           WHERE ${tenantSql({ organization_id: organizationId }, 'b')}
             AND t."bank_account_id" = ${accountId}
-            AND (t."external_id" IS NULL OR t."external_id" NOT LIKE ${`${BANK_STATEMENT_GENERATED_ID_PREFIX}%`})
+            AND (t."external_id" IS NULL OR t."external_id" ~ ${LEGACY_DERIVED_ID_PATTERN})
             AND t."transaction_date" = ANY(${dates}::date[])
           GROUP BY 1, 2, 3, 4, 5`,
       );
@@ -724,7 +778,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         failed.set(row.id, issues);
         continue;
       }
-      const resolution = await this.resolveAccount(catalog, parsed.bank_account, checked);
+      const resolution = await this.resolveAccount(catalog, parsed.bank_account, checked, parsed.statement_account);
       if ('issue' in resolution) {
         if (resolution.issue.severity === 'warning') waiting.set(row.id, resolution.issue);
         else failed.set(row.id, [resolution.issue]);
@@ -733,7 +787,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       base.push({ row, parsed, account: resolution.account });
     }
     const ordinals = await this.ordinals(db, target, base, async (data) => {
-      const r = await this.resolveAccount(catalog, text(data.bank_account), checked);
+      const r = await this.resolveAccount(catalog, text(data.bank_account), checked, text(data.statement_account));
       return 'account' in r ? r.account : null;
     });
     const planned: PlannedRow[] = base.map((p) => {
@@ -915,7 +969,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       const p = byRow.get(row.id) as PlannedRow;
       const key = `${p.account.id}|${p.external_id}`;
       if (duplicates.has(row.id) || claimed.has(key)) {
-        results.push({ row_id: BigInt(row.id), status: 'skipped', warnings: [BANK_STATEMENT_ALREADY_IN_VENDIX] } as ApplyRowResult);
+        results.push({ row_id: BigInt(row.id), status: 'skipped' });
         continue;
       }
       claimed.add(key);
@@ -942,7 +996,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         const id = createdBy.get(p.external_id);
         results.push(
           id === undefined
-            ? ({ row_id: BigInt(p.row.id), status: 'skipped', warnings: [BANK_STATEMENT_ALREADY_IN_VENDIX] } as ApplyRowResult)
+            ? { row_id: BigInt(p.row.id), status: 'skipped' }
             : { row_id: BigInt(p.row.id), status: 'created', entity_id: id },
         );
       }
@@ -1070,12 +1124,32 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       const gone = new Set(deleted.map((d) => toId(d.id)));
       const accounts = [...new Set(deleted.map((d) => toId(d.bank_account_id)))];
       if (accounts.length > 0) await this.recalculate(accounts, run, ctx);
+      // Not deleted: reconciled between the check and the DELETE (still in
+      // Bancos, so blocked with its reason) or really gone (not found).
+      const kept = ids.filter((id) => !gone.has(id));
+      const reconciledNow = new Set(
+        kept.length === 0
+          ? []
+          : (
+              await rowsOf<{ id: number }>(
+                ctx.tx,
+                importScopedSql`
+                  SELECT t."id" FROM "bank_transactions" t
+                  JOIN "bank_accounts" b ON b."id" = t."bank_account_id"
+                  WHERE ${tenantSql({ organization_id: run.organization_id }, 'b')}
+                    AND t."id" = ANY(${kept}::int[])`,
+              )
+            ).map((r) => toId(r.id)),
+      );
       for (const item of free) {
+        const id = item.entity_id as number;
         outcomes.set(
           item.id,
-          gone.has(item.entity_id as number)
+          gone.has(id)
             ? { item_id: item.id, status: 'reverted', message_key: BANK_STATEMENT_REVERT_MESSAGE_KEYS.removed }
-            : this.blockedOutcome(item, 'not_found'),
+            : reconciledNow.has(id)
+              ? this.blockedOutcome(item, 'entry_reconciled', { ref_table: 'bank_transactions', ref_id: id })
+              : this.blockedOutcome(item, 'not_found'),
         );
       }
     }

@@ -10,6 +10,7 @@ import {
   type ImportDeferredKindEntry,
   type RawTableChunk,
 } from '../../contracts/imports-contract';
+import { TabularExtractorRegistry } from '../../extract/tabular/tabular-extractors';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import {
   BANK_STATEMENT_TABLE_HEADERS,
@@ -137,6 +138,19 @@ describe('BankStatementExtractor · reconocimiento por contenido', () => {
     });
   });
 
+  it('separador decimal con varias líneas: un «.dd» en otra línea gana a una última columna «,d» ambigua', () => {
+    const headers = ['Fecha', 'Descripción', 'Valor', 'Saldo'];
+    expect(bankCsvColumnMapping(headers, ['2026-12-01,Pago,1500.50,3', '2026-12-02,Abono,200.00,12'])?.decimal_separator).toBe('.');
+    expect(bankCsvColumnMapping(headers, ['01/12/2026;Pago;1.500,50;3.000,00'])?.decimal_separator).toBe(',');
+    expect(bankCsvColumnMapping(headers, ['01/12/2026,Pago,"1,500.50","3,000.00"'])?.decimal_separator).toBe('.');
+  });
+
+  it('el registro de extractores de hoy no toma una fuente bank: el padre agrega este extractor al integrar (§16.4)', () => {
+    const meta = { source_id: 1, mime: 'text/plain', size_bytes: 10, file_name: 'banco.ofx', format: 'bank' as const };
+    expect(new TabularExtractorRegistry().pick(meta)).toBeNull();
+    expect(new BankStatementExtractor().canHandle(meta)).toBe(true);
+  });
+
   it('acepta las fuentes de clase bank y las extensiones de extracto; no un Excel', () => {
     const extractor = new BankStatementExtractor();
     const meta = { source_id: 1, mime: 'text/plain', size_bytes: 10 };
@@ -155,8 +169,8 @@ describe('BankStatementExtractor · lectura con los parsers de Bancos', () => {
     expect(chunks).toHaveLength(1);
     expect(chunks[0]).toMatchObject({ table_key: 'b1', headers: [...BANK_STATEMENT_TABLE_HEADERS], first_row_number: 1, done: true });
     expect(chunks[0].rows).toEqual([
-      ['2026-12-01', '', '[DEBIT] Distribuidora El Sol - Pago factura', '150000.00', '', '', 'F001', 'Distribuidora El Sol'],
-      ['2026-12-02', '', '[CREDIT] Cliente Uno', '', '2500000.50', 'CH-77', 'F002', 'Cliente Uno'],
+      ['2026-12-01', '', '[DEBIT] Distribuidora El Sol - Pago factura', '150000.00', '', '', 'F001', 'Distribuidora El Sol', '123456789'],
+      ['2026-12-02', '', '[CREDIT] Cliente Uno', '', '2500000.50', 'CH-77', 'F002', 'Cliente Uno', '123456789'],
     ]);
   });
 
@@ -168,6 +182,62 @@ describe('BankStatementExtractor · lectura con los parsers de Bancos', () => {
       ['2026-12-02', '', '2500000.00'],
     ]);
     expect(chunk.rows.every((r) => String(r[6]).length > 0)).toBe(true);
+    // «Cuenta del extracto» = :25:, para elegir la cuenta sin tarjeta.
+    expect(chunk.rows.every((r) => r[8] === '12345678')).toBe(true);
+  });
+
+  it('MT940 con dos comisiones iguales el mismo día → las dos filas, sin el ID derivado repetido (el importador las numera)', async () => {
+    const twice = [
+      ':20:REF123',
+      ':25:12345678',
+      ':60F:C261130COP1000000,00',
+      ':61:2612011201D9000,00NCHGNONREF',
+      ':86:Comision',
+      ':61:2612011201D9000,00NCHGNONREF',
+      ':86:Comision',
+      ':61:2612021202C2500000,00NTRFREF2',
+      ':86:Consignacion cliente',
+    ].join('\n');
+    const [chunk] = await chunksOf(extractor, Buffer.from(twice), 'mov.sta');
+    expect(chunk.rows).toHaveLength(3);
+    expect(chunk.rows.map((r) => [r[0], r[3], r[6] === '' ? 'sin id' : 'con id'])).toEqual([
+      ['2026-12-01', '9000.00', 'sin id'],
+      ['2026-12-01', '9000.00', 'sin id'],
+      ['2026-12-02', '', 'con id'],
+    ]);
+  });
+
+  it('OFX dañado (el parser devuelve errores y ningún movimiento) → «No pudimos leer el extracto», no una tabla vacía', async () => {
+    const parse = jest.fn().mockResolvedValue({ transactions: [], errors: ['Failed to parse OFX: unexpected end'] });
+    const broken = new BankStatementExtractor({}, { parse } as never);
+    await expect(chunksOf(broken, Buffer.from('OFXHEADER:100\n<OFX><BANKTRANLIST>'), 'banco.ofx')).rejects.toMatchObject({
+      name: 'ImportExtractError',
+      message: expect.stringContaining('No pudimos leer el extracto (Failed to parse OFX: unexpected end)'),
+    });
+  });
+
+  it('una línea que el parser no lee queda como fila con error en Revisar, no desaparece', async () => {
+    const badLine = [
+      ':20:REF123',
+      ':25:12345678',
+      ':61:2612011201D150000,00NTRFREF1',
+      ':86:Pago proveedor',
+      ':61:XXXXXX',
+      ':86:Linea dañada',
+    ].join('\n');
+    const [chunk] = await chunksOf(extractor, Buffer.from(badLine), 'mov.sta');
+    expect(chunk.rows).toHaveLength(2);
+    const failed = chunk.rows[1] as string[];
+    expect(failed[0]).toBe('');
+    expect(failed[2]).toMatch(/^No se pudo leer esta línea del extracto: Transaction 2/);
+    const row = Object.fromEntries(handler.fields.map((f) => [f.key, undefined])) as Record<string, unknown>;
+    BANK_STATEMENT_TABLE_HEADERS.forEach((label, i) => {
+      const field = handler.fields.find((f) => f.label === label);
+      if (field) row[field.key] = failed[i] === '' ? null : failed[i];
+    });
+    expect(handler.parse(row).issues).toEqual(
+      expect.arrayContaining([expect.objectContaining({ field: 'transaction_date', code: 'required', severity: 'error' })]),
+    );
   });
 
   it('CSV de banco → el parser CSV de Bancos con el mapeo por encabezados', async () => {
@@ -202,7 +272,7 @@ describe('BankStatementExtractor · la cascada lo lleva a bank_statement (u2-02 
     const fields = [...(outcome as { columns: Map<number, string> }).columns.values()];
     // «Fecha valor» viene vacía en este OFX: una columna sin datos no se asigna.
     expect(fields.sort()).toEqual(
-      ['counterparty', 'credit', 'debit', 'description', 'external_id', 'reference', 'transaction_date'],
+      ['counterparty', 'credit', 'debit', 'description', 'external_id', 'reference', 'statement_account', 'transaction_date'],
     );
   });
 

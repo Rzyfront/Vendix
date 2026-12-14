@@ -3,7 +3,6 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { BankAccountsService } from '../../../accounting/bank-reconciliation/bank-accounts.service';
 import { BankTransactionsService } from '../../../accounting/bank-reconciliation/bank-transactions.service';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
-import { BankStatementExtractor } from './bank-statement.extractor';
 import { BankStatementImportTarget } from './bank-statement.import-target';
 
 /**
@@ -12,10 +11,12 @@ import { BankStatementImportTarget } from './bank-statement.import-target';
  * the shared writer `BankTransactionsService.insertParsedTransactions` with
  * `{ tx }`, the same one «Importar extracto» of Bancos uses (D4).
  *
- * It also owns the statement extractor (OFX, MT940 and bank CSV through the
- * legacy `StatementParserFactory`): `extractor` is what the analysis lane
- * uses for a source of class `bank` (§16.4: `IMPORT_DEFERRED_KINDS` loses
- * `bank_statement` in the same integration).
+ * The statement extractor (`BankStatementExtractor`, OFX and MT940 through
+ * the legacy `StatementParserFactory`) is NOT registered here: extractors
+ * live in `TabularExtractorRegistry` (`extract/tabular/`, u1-04), which has
+ * no registration API. The parent adds `new BankStatementExtractor(deps)`
+ * to that list when it integrates the unit (§16.4), in the same change that
+ * takes `bank_statement` out of `IMPORT_DEFERRED_KINDS`.
  *
  * Provider of `ImportsModule` (§16.3: the parent adds the line when it
  * integrates the unit, imports `AccountingModule`, which exports both
@@ -23,8 +24,6 @@ import { BankStatementImportTarget } from './bank-statement.import-target';
  */
 @Injectable()
 export class BankStatementsImportTargetsRegistrar implements OnModuleInit {
-  readonly extractor = new BankStatementExtractor();
-
   constructor(
     private readonly registry: ImportTargetRegistry,
     private readonly prisma: StorePrismaService,
