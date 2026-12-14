@@ -5,7 +5,7 @@ import {
   ImportProgressPublisher,
   buildImportProgressEvent,
 } from './import-progress.publisher';
-import { importEtaRange, importProgressSummary } from './import-progress.event';
+import { importEtaRange, importProgressSummary, importRunAiTokens } from './import-progress.event';
 import { IMPORT_PROGRESS_TUNING } from './import-progress.constants';
 
 /**
@@ -178,6 +178,32 @@ describe('buildImportProgressEvent (v2)', () => {
     expect(event).toMatchObject({ message_key: 'imports.progress.queued', percent: 0, eta_range: null, stage: 'apply' });
   });
 
+  it('en cola tras el análisis: la etapa es la carga, no la última del análisis', () => {
+    const event = buildImportProgressEvent({
+      public_id: PUBLIC_A,
+      status: 'queued',
+      stage_progress: [
+        stage({ stage: 'reading', status: 'done', done: 10, total: 10 }),
+        stage({ stage: 'validating', status: 'done', done: 10, total: 10 }),
+      ],
+    });
+    expect(event).toMatchObject({ stage: 'apply', message_key: 'imports.progress.queued', percent: 0 });
+  });
+
+  it('counters.ai_tokens («IA usada») sale del uso de IA del run mientras se lee', () => {
+    const event = buildImportProgressEvent({
+      public_id: PUBLIC_A,
+      status: 'analyzing',
+      counters: { created: 0 },
+      ai_usage: { total: 30_000, llm_tokens: 30_000, since_consent: 30_000, entries: [] },
+      stage_progress: [stage({ stage: 'reading', unit: 'pages', done: 4, total: 12 })],
+    });
+    expect(event.counters.ai_tokens).toBe(30_000);
+    expect(importRunAiTokens({ ai_tokens: 50 }, { total: 20 })).toBe(50);
+    expect(importRunAiTokens(null, { llm_tokens: 7 })).toBe(7);
+    expect(importRunAiTokens({}, 'x')).toBe(0);
+  });
+
   it('«tardando más»: la clave de la etapa lleva .slow', () => {
     const event = buildImportProgressEvent({
       public_id: PUBLIC_A,
@@ -292,6 +318,45 @@ describe('ImportProgressPublisher', () => {
       needs_input_reason: 'ai_quota',
       counters: { ai_tokens: 1200 },
     });
+  });
+
+  it('el chip «IA usada» del autor sube con el uso de IA guardado del run', async () => {
+    const sse = fakeSse();
+    const publisher = new ImportProgressPublisher(
+      sse as any,
+      fakePrisma([runRow({ counters: { ...COUNTERS, ai_tokens: 0 }, ai_usage: { total: 4_500 } })]) as any,
+    );
+
+    await publisher.publish({ public_id: PUBLIC_A, store_id: 7 }, 'analyzing', [stage()]);
+
+    expect(sse.pushToUser.mock.calls[0][2].counters.ai_tokens).toBe(4_500);
+  });
+
+  it('un job de una revisión superada no publica sus etapas sobre la nueva', async () => {
+    const sse = fakeSse();
+    const publisher = new ImportProgressPublisher(sse as any, fakePrisma([runRow({ revision: 3 })]) as any);
+
+    expect(await publisher.publish({ public_id: PUBLIC_A, store_id: 7, revision: 2 }, 'analyzing', [stage()])).toBe(false);
+    expect(await publisher.publishPersisted({ public_id: PUBLIC_A, store_id: 7, revision: 2 })).toBe(false);
+    expect(sse.pushToUser).not.toHaveBeenCalled();
+
+    expect(await publisher.publish({ public_id: PUBLIC_A, store_id: 7, revision: 3 }, 'analyzing', [stage()])).toBe(true);
+    expect(sse.pushToUser).toHaveBeenCalledTimes(1);
+  });
+
+  it('cancelado en la fila pero el job aún reporta: el mismo momento sigue limitado sin leer la fila', async () => {
+    jest.spyOn(Date, 'now').mockImplementation(() => 1_000_000);
+    const sse = fakeSse();
+    const prisma = fakePrisma([runRow({ status: 'cancelled' })]);
+    const publisher = new ImportProgressPublisher(sse as any, prisma as any);
+    const ref = { public_id: PUBLIC_A, store_id: 7 };
+
+    expect(await publisher.publish(ref, 'analyzing', [stage({ done: 100 })])).toBe(true);
+    expect(sse.pushToUser.mock.calls[0][2].status).toBe('cancelled');
+    expect(await publisher.publish(ref, 'analyzing', [stage({ done: 200 })])).toBe(false);
+    expect(prisma.import_runs.findFirst).toHaveBeenCalledTimes(1);
+    // El cierre del job (estado final) siempre sale.
+    expect(await publisher.publish(ref, 'cancelled', [stage({ done: 200 })])).toBe(true);
   });
 
   it('un run de otra tienda (o inexistente) no se publica', async () => {

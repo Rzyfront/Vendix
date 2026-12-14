@@ -416,8 +416,13 @@ export class ImportApplyRunner {
       // §13.3): nothing written yet → `cancelled` (or `partial` for a
       // continuation); otherwise the check runs between pages.
       const early = (await this.signals.cancelRequested(run.public_id)) ? ({ kind: 'cancel' } as const) : null;
-      const stop = early ?? (await this.loadTables(plans, state));
-      await this.flushProgress(state);
+      let stop: LoopStop | null;
+      try {
+        stop = early ?? (await this.loadTables(plans, state));
+      } finally {
+        // Also when a page throws: the persisted bar is never left behind.
+        await this.flushProgress(state);
+      }
       if (stop) return await this.exit(state.run, jobId, keys, stop);
       return await this.finish(state, plans);
     } finally {

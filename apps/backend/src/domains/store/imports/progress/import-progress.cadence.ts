@@ -35,6 +35,8 @@ export class ImportProgressCadence {
   private readonly eta: ImportProgressEtaTracker;
   private lastPersistAt: number | null = null;
   private lastShape = '';
+  /** Last report held back by the cadence (not written yet). */
+  private unsaved: StageProgress[] | null = null;
 
   constructor(private readonly now: () => number = Date.now) {
     this.eta = new ImportProgressEtaTracker(now);
@@ -52,7 +54,22 @@ export class ImportProgressCadence {
       this.lastPersistAt = nowMs;
       this.lastShape = shape;
     }
+    this.unsaved = persist ? null : estimated;
     return { progress: estimated, persist };
+  }
+
+  /**
+   * The last report held back since the last write, or `null`: the executor
+   * writes it before its job leaves, so the backup polling does not stay up
+   * to 5 s behind.
+   */
+  pending(): StageProgress[] | null {
+    return this.unsaved;
+  }
+
+  /** The executor wrote `pending()` (or the run left its working status). */
+  flushed(): void {
+    this.unsaved = null;
   }
 
   /** Estimates without touching the persistence clock (final writes). */

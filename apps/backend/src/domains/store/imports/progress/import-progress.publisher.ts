@@ -24,6 +24,12 @@ export { buildImportProgressEvent } from './import-progress.event';
 export interface ImportProgressRunRef {
   public_id: string;
   store_id: number;
+  /**
+   * Revision the executor works on (analysis jobs). When given, a run that
+   * moved to another revision (re-analysis) is not published: a superseded
+   * job never paints its stale stages over the new revision's.
+   */
+  revision?: number;
 }
 
 /** Statuses during which the executors keep reporting (throttled). */
@@ -42,8 +48,10 @@ interface PublishedRunRow {
   store_id: number;
   user_id: number;
   status: string;
+  revision: number;
   needs_input_reason: string | null;
   counters: unknown;
+  ai_usage: unknown;
   stage_progress?: unknown;
 }
 
@@ -130,7 +138,10 @@ export class ImportProgressPublisher {
       }
       const row = await this.load(run, false);
       if (!row) return false;
-      return this.emit(run, row, stages);
+      // The throttle remembers the executor's view (the same one compared
+      // above), even if the row already says otherwise (e.g. cancelled while
+      // the job has not noticed yet): same-moment reports stay throttled.
+      return this.emit(run, row, stages, IN_FLIGHT_STATUSES.has(status) ? signature : null);
     } catch (error) {
       return this.failed(run, error);
     }
@@ -147,7 +158,9 @@ export class ImportProgressPublisher {
       if (!this.validRef(run)) return false;
       const row = await this.load(run, true);
       if (!row) return false;
-      return this.emit(run, row, importStagesOf(row.stage_progress));
+      const stages = importStagesOf(row.stage_progress);
+      const status = row.status as ImportRunStatus;
+      return this.emit(run, row, stages, IN_FLIGHT_STATUSES.has(status) ? signatureOf(status, stages) : null);
     } catch (error) {
       return this.failed(run, error);
     }
@@ -158,7 +171,9 @@ export class ImportProgressPublisher {
       !!run &&
       isId(run.store_id) &&
       typeof run.public_id === 'string' &&
-      run.public_id !== ''
+      run.public_id !== '' &&
+      (run.revision === undefined ||
+        (Number.isInteger(run.revision) && run.revision >= 0))
     );
   }
 
@@ -172,8 +187,10 @@ export class ImportProgressPublisher {
         store_id: true,
         user_id: true,
         status: true,
+        revision: true,
         needs_input_reason: true,
         counters: true,
+        ai_usage: true,
         ...(withStages && { stage_progress: true }),
       },
     })) as PublishedRunRow | null;
@@ -181,6 +198,7 @@ export class ImportProgressPublisher {
     // run of THAT store, with an author.
     if (!row || row.store_id !== run.store_id || !isId(row.user_id)) return null;
     if (!isImportRunStatusValue(row.status)) return null;
+    if (run.revision !== undefined && row.revision !== run.revision) return null;
     return row;
   }
 
@@ -188,6 +206,8 @@ export class ImportProgressPublisher {
     run: ImportProgressRunRef,
     row: PublishedRunRow,
     stages: readonly StageProgress[],
+    /** Throttle key to remember; `null` ends the run's memory (phase over). */
+    signature: string | null,
   ): boolean {
     const status = row.status as ImportRunStatus;
     const event = buildImportProgressEvent({
@@ -195,15 +215,13 @@ export class ImportProgressPublisher {
       status,
       needs_input_reason: row.needs_input_reason,
       counters: row.counters,
+      ai_usage: row.ai_usage,
       stage_progress: stages,
     });
 
     this.last.delete(run.public_id);
-    if (IN_FLIGHT_STATUSES.has(status)) {
-      this.last.set(run.public_id, {
-        at: Date.now(),
-        signature: signatureOf(status, stages),
-      });
+    if (signature !== null) {
+      this.last.set(run.public_id, { at: Date.now(), signature });
       while (this.last.size > IMPORT_PROGRESS_TUNING.publishTrackedRunsMax) {
         const oldest = this.last.keys().next().value;
         if (oldest === undefined) break;

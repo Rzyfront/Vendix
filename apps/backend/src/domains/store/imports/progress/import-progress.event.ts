@@ -24,6 +24,8 @@ export interface ImportProgressState {
   status: ImportRunStatus;
   needs_input_reason?: unknown;
   counters?: unknown;
+  /** `import_runs.ai_usage` (raw JSON): source of `counters.ai_tokens`. */
+  ai_usage?: unknown;
   stage_progress: unknown;
 }
 
@@ -111,12 +113,39 @@ function percentOf(stage: StageProgress | null, status: ImportRunStatus): number
   return Math.max(0, Math.min(100, Math.floor(ratio * 100)));
 }
 
-/** `import_runs.counters` with every key of the contract, as integers ≥ 0. */
-export function importRunCountersOf(value: unknown): ImportRunCounters {
-  const source =
-    value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+const recordOf = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+/**
+ * AI tokens the run has used so far («IA usada», §13.1). The AI lanes
+ * account every attempt with a response in `import_runs.ai_usage` (`total`,
+ * `llm_tokens`; §8.2, §13.4) as it happens, so that is the live source; a
+ * `counters.ai_tokens` written by an executor wins only when it is higher.
+ * Derived on read: no second counter to keep in sync.
+ */
+export function importRunAiTokens(counters: unknown, aiUsage: unknown): number {
+  const usage = recordOf(aiUsage);
+  return Math.max(
+    nonNegative(recordOf(counters).ai_tokens),
+    nonNegative(usage.total),
+    nonNegative(usage.llm_tokens),
+  );
+}
+
+/**
+ * `import_runs.counters` with every key of the contract, as integers ≥ 0;
+ * `ai_tokens` from `importRunAiTokens` (with the run's `ai_usage`).
+ */
+export function importRunCountersOf(
+  value: unknown,
+  aiUsage?: unknown,
+): ImportRunCounters {
+  const source = recordOf(value);
   const counters = {} as ImportRunCounters;
   for (const key of COUNTER_KEYS) counters[key] = nonNegative(source[key]);
+  counters.ai_tokens = importRunAiTokens(value, aiUsage);
   return counters;
 }
 
@@ -180,7 +209,11 @@ export function buildImportProgressEvent(
   state: ImportProgressState,
 ): ImportProgressEvent {
   const stages = importStagesOf(state.stage_progress);
-  const stage = currentImportStage(stages);
+  // While queued, the analysis stages are history: the run waits for its
+  // load (`apply`), whatever stage finished last.
+  const current = currentImportStage(stages);
+  const stage =
+    state.status === 'queued' && current?.stage !== 'apply' ? null : current;
   const reason =
     state.status === 'needs_input' && isNeedsInputReason(state.needs_input_reason)
       ? state.needs_input_reason
@@ -193,7 +226,7 @@ export function buildImportProgressEvent(
     needs_input_reason: reason,
     stage: stage?.stage ?? fallbackStage(state.status),
     percent: percentOf(stage, state.status),
-    counters: importRunCountersOf(state.counters),
+    counters: importRunCountersOf(state.counters, state.ai_usage),
     eta_range:
       working && stage?.status === 'running'
         ? importEtaRange(stage.eta_seconds)

@@ -388,9 +388,10 @@ export class ImportAnalyzeProcessor extends WorkerHost {
     progress: StageProgress[],
   ): Promise<boolean> {
     // The publisher reads the run by store + public_id and sends to ITS
-    // author; it never throws.
+    // author, only while the run is still at this job's revision (a
+    // superseded job says nothing); it never throws.
     return this.progress.publish(
-      { public_id: run.public_id, store_id: run.store_id },
+      { public_id: run.public_id, store_id: run.store_id, revision: run.revision },
       status,
       progress.length > 0 ? progress : initialImportStageProgress(),
     );

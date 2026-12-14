@@ -52,7 +52,7 @@ import { toImportRunStatus } from '../runs/import-run.view';
 import { ImportRunAccessService, stagingEditLease } from './import-run-access.service';
 import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, importLookupBy, type StagingTenant } from './import-staging.repository';
-import { importProgressSummary } from '../progress/import-progress.event';
+import { importProgressSummary, importRunAiTokens } from '../progress/import-progress.event';
 import {
   applyStructural,
   compileLayout,
@@ -330,7 +330,7 @@ export class ImportRunViewService {
           }
         : null,
       classifier_estimate: classifierEstimate,
-      counters: this.counters(run.counters),
+      counters: this.counters(run.counters, run.ai_usage),
       // Same estimate and text as the `import.progress` stream, from the
       // persisted `stage_progress` (u2-09): the backup polling and another
       // tab see what the author's stream shows.
@@ -829,7 +829,8 @@ export class ImportRunViewService {
     return tokens > 0 ? { tokens, percent_of_available: null } : null;
   }
 
-  private counters(value: unknown): ImportRunCounters {
+  /** `ai_tokens` live from `ai_usage`, same as the stream (u2-09). */
+  private counters(value: unknown, aiUsage: unknown): ImportRunCounters {
     const c = record(value);
     return {
       created: num(c.created),
@@ -838,7 +839,7 @@ export class ImportRunViewService {
       errors: num(c.errors),
       reverted: num(c.reverted),
       blocked: num(c.blocked),
-      ai_tokens: num(c.ai_tokens),
+      ai_tokens: importRunAiTokens(value, aiUsage),
     };
   }
 

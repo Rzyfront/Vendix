@@ -191,7 +191,16 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
           return saved;
         },
       });
-      if (result.outcome === 'paused') return 'paused';
+      if (result.outcome === 'paused') {
+        // The reader already wrote the pause (`needs_input`, its stages):
+        // the author's screen leaves «Leyendo» without waiting for polling.
+        await this.progress.publishPersisted({
+          public_id: run.public_id,
+          store_id: run.store_id,
+          revision: run.revision,
+        });
+        return 'paused';
+      }
     } catch (error) {
       this.logger.error(
         `[ImportAnalyzeAi] run=${data.public_id} failed: ${(error as Error)?.message ?? error}`,
@@ -221,6 +230,14 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     const current = await this.runs.findForWorker(run.id);
     if (!current || current.status !== 'analyzing') return 'cancelled';
     if (current.revision !== run.revision) return 'skipped';
+
+    // The last pages read may still be held back by the 5-second cadence:
+    // write them before handing back, so the backup polling is not behind.
+    const pending = cadence.pending();
+    if (pending) {
+      await this.writer.saveStageProgress(run, pending).catch(() => false);
+      cadence.flushed();
+    }
 
     // Outside the reader's catch: a hiccup handing the tables back never
     // turns a finished (paid) reading into `failed` on the first error.
@@ -294,9 +311,10 @@ export class ImportAnalyzeAiProcessor extends WorkerHost {
     progress: StageProgress[],
   ): Promise<boolean> {
     // The publisher reads the run by store + public_id and sends to ITS
-    // author; it never throws.
+    // author, only while the run is still at this job's revision (a
+    // superseded job says nothing); it never throws.
     return this.progress.publish(
-      { public_id: run.public_id, store_id: run.store_id },
+      { public_id: run.public_id, store_id: run.store_id, revision: run.revision },
       status,
       progress.length > 0 ? progress : initialImportStageProgress(),
     );

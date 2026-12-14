@@ -65,6 +65,21 @@ describe('ImportProgressCadence', () => {
     expect(step.progress[0].slow).toBe(false);
   });
 
+  it('pending devuelve el último reporte retenido hasta que se escribe', () => {
+    let now = T0;
+    const cadence = new ImportProgressCadence(() => now);
+    cadence.step([apply({ done: 1 })]);
+    expect(cadence.pending()).toBeNull();
+    now += 1;
+    cadence.step([apply({ done: 2 })]);
+    expect(cadence.pending()?.[0].done).toBe(2);
+    cadence.flushed();
+    expect(cadence.pending()).toBeNull();
+    now += IMPORT_PROGRESS_TUNING.persistMinIntervalMs;
+    cadence.step([apply({ done: 3 })]);
+    expect(cadence.pending()).toBeNull();
+  });
+
   it('estimate no mueve el reloj de guardado', () => {
     let now = T0;
     const cadence = new ImportProgressCadence(() => now);
