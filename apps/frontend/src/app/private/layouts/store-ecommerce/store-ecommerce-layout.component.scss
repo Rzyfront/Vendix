@@ -1997,7 +1997,7 @@
 // ── Móvil (< lg): banner de mesa como barra fija inferior ─────────────────────
 // Override colocado al FINAL del archivo para ganar la cascada por orden de
 // fuente (los @media móviles deben ir DESPUÉS de las reglas base — gotcha
-// conocido del repo). Modelado a partir de cart-mobile-footer: fija abajo,
+// conocido del repo). Modelado a partir de la barra del carrito (app-cart-bar): fija abajo,
 // blur, sombra hacia arriba, safe-area, y gate a < 1024px (paridad carrito/POS).
 @media (max-width: 1023px) {
   .table-banner {
