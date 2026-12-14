@@ -117,6 +117,10 @@ export class ImportStagingService {
     const refs = new Set(columns.map((c) => c.ref));
     const entries = Object.entries(body.cells ?? {});
     if (entries.length === 0) throw invalid('No hay celdas para editar.');
+    // A cell is text (or `null` to drop the edit): never an object stored as "[object Object]".
+    if (entries.some(([, value]) => value !== null && typeof value !== 'string' && typeof value !== 'number')) {
+      throw invalid('El valor de una celda debe ser texto.');
+    }
     const unknown = entries.filter(([ref]) => !refs.has(ref)).map(([ref]) => ref);
     if (unknown.length) throw invalid('Alguna columna no existe en esta tabla.', { columns: unknown });
 
@@ -725,6 +729,14 @@ export class ImportStagingService {
         });
         await this.saveColumns(run.id, table.id, next);
         await this.validation.revalidateTable(bumped, table.id);
+      } else if (card.kind === 'relation' && column !== null && body.value === 'none') {
+        // Same outcome as `PATCH …/relation` with `to_target: null`.
+        const columns = await this.view.columnsOf(bumped, table);
+        await this.saveColumns(
+          run.id,
+          table.id,
+          columns.map((c) => (c.ref === column ? { ...c, relation: undefined, decided_by: 'user' } : c)),
+        );
       } else if (['duplicate', 'reactivate_inactive', 'price_change'].includes(card.kind)) {
         await this.validation.revalidateTable(bumped, table.id);
       }

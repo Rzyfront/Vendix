@@ -148,6 +148,14 @@ describeTwoStores('ImportStagingRepository · Postgres', () => {
       const live = await repo.liveStagingRuns(tenantOf(h.a), current.id);
       expect(live.map((r) => [r.public_id, r.rows])).toEqual([[ready.public_id, 30]]);
       expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(5);
+      // The row cap counts only rows that would load: not excluded, table not ignored.
+      await h.tx.$executeRawUnsafe(
+        'UPDATE import_staging_rows SET excluded = true WHERE run_id = $1 AND row_number = 1',
+        current.id,
+      );
+      expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(4);
+      await h.tx.$executeRawUnsafe("UPDATE import_tables SET status = 'skipped' WHERE id = $1", BigInt(current.table_id));
+      expect(await repo.countRunRows(tenantOf(h.a), current.id)).toBe(0);
     });
   });
 

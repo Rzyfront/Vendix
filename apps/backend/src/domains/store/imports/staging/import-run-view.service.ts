@@ -10,8 +10,11 @@ import {
   importCanContinueUntil,
   importRunCanExtend,
 } from '../contracts/import-decisions';
+import { IMPORT_TARGET_LABELS } from '../classify/cascade/target-labels';
 import {
   IMPORT_FORMAT_CLASSES,
+  IMPORT_TARGET_MOVEMENTS,
+  importCanLoad,
   importRunRequestId,
   isImportMovementKind,
   isImportTargetKey,
@@ -61,12 +64,12 @@ import {
   STAGING_IGNORED_TABLE_STATUSES,
   STAGING_UNCONFIRMABLE_TABLE_STATUSES,
   importPendingAnalysis,
+  isStagingTableReplaced,
   type StagingRowRecord,
   type StagingRunRecord,
   type StagingTableRecord,
 } from './staging.types';
 
-/** Row of `import_sources` as the view reads it. */
 /** Column of a table in the run view: its field and its own movement (`column_movement`). */
 export interface StagingTableColumnSummary {
   column: string;
@@ -77,6 +80,21 @@ export interface StagingTableColumnSummary {
 /** `ImportTableView` plus the mapped columns (`columns[].movement`, §7.6). */
 export type StagingTableView = ImportTableView & { columns: StagingTableColumnSummary[] };
 
+/**
+ * A movement of an included table the person cannot load (§5.5 «Cargar»,
+ * re-checked in the preview and at confirm, §3.1 etapa 8). A
+ * `column_movement` is an inventory adjustment of the same group, so it is
+ * checked as `inventory_adjustments`.
+ */
+export interface StagingMissingPermission {
+  table_id: string;
+  target: ImportTargetKey;
+  movement: MovementKind;
+  column?: string;
+  message: string;
+}
+
+/** Row of `import_sources` as the view reads it. */
 export interface StagingSourceRecord {
   id: number;
   file_name: string;
@@ -191,7 +209,13 @@ export class ImportRunViewService {
 
   async view(
     run: StagingRunRecord,
-  ): Promise<ImportRunView & { tables: StagingTableView[]; decisions: ImportDecisionView[] }> {
+  ): Promise<
+    ImportRunView & {
+      tables: StagingTableView[];
+      decisions: ImportDecisionView[];
+      missing_permissions: StagingMissingPermission[];
+    }
+  > {
     const tenant = this.access.tenantOf(run);
     const [sources, tables, decisions, counts, plan] = await Promise.all([
       this.sources(run.id),
@@ -208,6 +232,10 @@ export class ImportRunViewService {
     const tableViews = tables.map((t) => this.tableView(t, sourceById.get(t.source_id), countsByTable));
     const openDecisions = decisions.filter((d) => d.status === 'open');
     const canConfirm = this.canConfirm(run, tables, sources, openDecisions, countsByTable);
+    // §5.5: what the person asking cannot load blocks their «Importar».
+    const missingPermissions = isAuthor
+      ? this.missingLoadPermissions(tables, countsByTable, this.access.context().permissions ?? [])
+      : [];
     const ctx = record(run.context);
     const draft = record(ctx.draft);
     const expiresAt = run.expires_at ?? new Date(run.created_at.getTime() + IMPORT_LIMITS.unconfirmedStagingTtlHours * 3_600_000);
@@ -224,7 +252,8 @@ export class ImportRunViewService {
       failure_code: status === 'failed' ? ((run.failure_code as ImportRunFailureCode | null) ?? null) : null,
       available_actions: isAuthor ? this.actionsOf(run, sources, plan.ai_plan_enabled, canContinueUntil) : [],
       revision: run.revision,
-      can_confirm: isAuthor && canConfirm,
+      can_confirm: isAuthor && canConfirm && missingPermissions.length === 0,
+      missing_permissions: missingPermissions,
       close_reason: (run.close_reason as ImportRunView['close_reason']) ?? null,
       expires_at: expiresAt.toISOString(),
       can_extend:
@@ -378,7 +407,8 @@ export class ImportRunViewService {
     const table = (await this.prisma.import_tables.findFirst({
       where: { id: tableId, run_id: runId },
     })) as StagingTableRecord | null;
-    if (!table) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    // A table replaced by a corrected file is gone from the preview.
+    if (!table || isStagingTableReplaced(table)) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
     return table;
   }
 
@@ -417,6 +447,56 @@ export class ImportRunViewService {
     return loadable > 0;
   }
 
+  /**
+   * §5.5 «Cargar» per movement (§3.1 etapa 8): every included table's
+   * movement — without one, the row actions it would apply — and every
+   * `column_movement` (an `inventory_adjustments` item of the same group)
+   * against the granted permissions. Empty = the person can load it all.
+   */
+  missingLoadPermissions(
+    tables: StagingTableRecord[],
+    counts: Map<string, ImportTableCounts>,
+    granted: readonly string[],
+  ): StagingMissingPermission[] {
+    const out: StagingMissingPermission[] = [];
+    const deny = (table: StagingTableRecord, target: ImportTargetKey, movement: MovementKind, column?: string) =>
+      out.push({
+        table_id: table.id.toString(),
+        target,
+        movement,
+        ...(column !== undefined ? { column } : {}),
+        message: `No tienes permiso para cargar ${IMPORT_TARGET_LABELS[target] ?? target}.`,
+      });
+    for (const table of tables) {
+      if (!this.isIncluded(table) || !isImportTargetKey(table.target_key)) continue;
+      const target = table.target_key;
+      for (const movement of this.tableMovements(table, target, counts.get(table.id.toString()))) {
+        if (!importCanLoad(target, movement, granted)) deny(table, target, movement);
+      }
+      for (const column of this.tableColumnsSummary(table)) {
+        if (column.movement && !importCanLoad('inventory_adjustments', column.movement, granted)) {
+          deny(table, 'inventory_adjustments', column.movement, column.column);
+        }
+      }
+    }
+    return out;
+  }
+
+  /** The movement of a table, or (none chosen) the ones its row actions imply. */
+  private tableMovements(
+    table: StagingTableRecord,
+    target: ImportTargetKey,
+    counts: ImportTableCounts | undefined,
+  ): MovementKind[] {
+    if (isImportMovementKind(table.movement)) return [table.movement];
+    const allowed = IMPORT_TARGET_MOVEMENTS[target] ?? [];
+    const implied: MovementKind[] = [];
+    if (allowed.includes('create') && (counts?.create ?? 0) > 0) implied.push('create');
+    if (allowed.includes('update') && (counts?.update ?? 0) > 0) implied.push('update');
+    if (implied.length > 0) return implied;
+    return allowed.length > 0 ? [allowed.includes('create') ? 'create' : allowed[0]] : [];
+  }
+
   isIncluded(table: Pick<StagingTableRecord, 'status' | 'target_key'>): boolean {
     return !!table.target_key && !STAGING_IGNORED_TABLE_STATUSES.includes(table.status);
   }
@@ -434,10 +514,11 @@ export class ImportRunViewService {
   }
 
   async tables(runId: number): Promise<StagingTableRecord[]> {
-    return (await this.prisma.import_tables.findMany({
+    const tables = (await this.prisma.import_tables.findMany({
       where: { run_id: runId },
       orderBy: { id: 'asc' },
     })) as StagingTableRecord[];
+    return tables.filter((t) => !isStagingTableReplaced(t));
   }
 
   countsByTable(

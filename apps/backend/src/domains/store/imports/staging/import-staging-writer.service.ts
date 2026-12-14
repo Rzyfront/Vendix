@@ -24,7 +24,7 @@ import { ImportStagingDecisionsService } from './import-staging-decisions.servic
 import { ImportStagingValidationService } from './import-staging-validation.service';
 import { ImportStagingRepository, type StagingInsertRow } from './import-staging.repository';
 import { readRaw } from './staging-layout';
-import type { StagingRowRecord, StagingRunRecord, StagingTableRecord } from './staging.types';
+import { STAGING_REPLACED_BY_KEY, type StagingRowRecord, type StagingRunRecord, type StagingTableRecord } from './staging.types';
 
 /** Statuses in which the analysis may still write staging rows. */
 const WRITABLE: readonly ImportRunStatus[] = ['analyzing'];
@@ -184,7 +184,8 @@ export class ImportStagingWriterService {
    * A corrected file uploaded to the same run (§7.6): its rows replace the
    * old table's. Rows that did not change keep the person's edits and
    * exclusions (matched by `match_key`, else by `row_number`); the old table
-   * leaves the run (`skipped`).
+   * leaves the run (`skipped`, `decided_by.replaced_by`, rows deleted) and the
+   * preview no longer serves it.
    */
   async reconcileCorrectedTable(run: StagingRunRecord, oldTableId: bigint, newTableId: bigint): Promise<number> {
     const [oldTable, newTable] = (await Promise.all([
@@ -261,7 +262,19 @@ export class ImportStagingWriterService {
         await this.validation.revalidateRows(run, newTableId, touched.slice(i, i + IMPORT_LIMITS.validatePageSize));
       }
     }
-    await this.prisma.import_tables.updateMany({ where: { id: oldTableId, run_id: run.id }, data: { status: 'skipped' } });
+    // The old table leaves the run: its rows go (they would weigh twice in the
+    // store budget and in the row cap) and it stays only as a trace.
+    await this.prisma.import_staging_rows.deleteMany({ where: { run_id: run.id, table_id: oldTableId } });
+    await this.prisma.import_tables.updateMany({
+      where: { id: oldTableId, run_id: run.id },
+      data: {
+        status: 'skipped',
+        decided_by: {
+          ...((oldTable.decided_by && typeof oldTable.decided_by === 'object' ? oldTable.decided_by : {}) as Record<string, unknown>),
+          [STAGING_REPLACED_BY_KEY]: newTableId.toString(),
+        } as Prisma.InputJsonValue,
+      },
+    });
     await this.decisions.obsoleteTable(run.id, oldTableId);
     return kept;
   }

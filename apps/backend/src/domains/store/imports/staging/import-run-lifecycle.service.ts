@@ -31,7 +31,12 @@ import { ImportApplyLauncher } from './import-apply-launcher';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportRunViewService } from './import-run-view.service';
 import { ImportStagingDecisionsService } from './import-staging-decisions.service';
-import { IMPORT_PENDING_ANALYSIS_KEY, importPendingAnalysis, type StagingRunRecord } from './staging.types';
+import {
+  IMPORT_ANALYSIS_SOURCES_KEY,
+  IMPORT_PENDING_ANALYSIS_KEY,
+  importPendingAnalysis,
+  type StagingRunRecord,
+} from './staging.types';
 
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -39,7 +44,6 @@ const record = (value: unknown): Record<string, unknown> =>
 /** Statuses in which files can be added (before confirming, §7.6). */
 const ADD_FILES_STATUSES: readonly string[] = ['uploaded', 'ready', 'needs_input'];
 
-/** Drafts that can be extended («Guardar 2 días más», §4.4). */
 /** A file name as stored: base name, no control characters, masked (§4). */
 export function importSourceFileName(name: string | undefined): string {
   const base = (name ?? '').split(/[\\/]/).pop() ?? '';
@@ -71,7 +75,9 @@ export class ImportRunLifecycleService {
    * «Importar»: freezes the confirmed revision and hands the run to the load
    * (`ready → queued`, compare-and-set on revision + status). With rows read
    * by AI the person must acknowledge the review (`ai_review_ack`, 422
-   * `IMPORT_RUN_AI_REVIEW_REQUIRED`).
+   * `IMPORT_RUN_AI_REVIEW_REQUIRED`). The «Cargar» permission of every
+   * movement is re-checked here (§3.1 etapa 8, §5.5): without it, 403 and
+   * the run stays `ready`.
    */
   async confirm(
     publicId: string,
@@ -81,6 +87,11 @@ export class ImportRunLifecycleService {
     if (run.status !== 'ready') throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     this.assertRevision(run, body.revision);
     const view = await this.view.view(run);
+    if (view.missing_permissions.length > 0) {
+      throw new VendixHttpException(ErrorCodes.SYS_FORBIDDEN_001, view.missing_permissions[0].message, {
+        missing_permissions: view.missing_permissions,
+      });
+    }
     if (!view.can_confirm) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT, 'La importación todavía no está lista para cargar.');
     }
@@ -175,15 +186,25 @@ export class ImportRunLifecycleService {
         status: 'analyzing',
         needs_input_reason: null,
         revision,
-        // The new analysis covers every file added since the last one.
-        context: { ...context, [IMPORT_PENDING_ANALYSIS_KEY]: [] } as Prisma.InputJsonValue,
+        // The new analysis covers every file added since the last one; the
+        // pipeline reads which ones in `analysis_sources` (only those are analyzed).
+        context: {
+          ...context,
+          [IMPORT_PENDING_ANALYSIS_KEY]: [],
+          [IMPORT_ANALYSIS_SOURCES_KEY]: importPendingAnalysis(run),
+        } as Prisma.InputJsonValue,
       },
     });
     if ((moved?.count ?? 0) === 0) throw await this.conflict(run);
+    // A queue failure gives back the reviewed preview (never `failed`).
+    await this.enqueue(run, revision, {
+      status: run.status,
+      needs_input_reason: run.needs_input_reason ?? null,
+      context: (run.context ?? {}) as Prisma.InputJsonValue,
+    });
     // The new analysis recounts and reserves again: it reopens them if they still hold.
     await this.decisions.obsolete(run.id, null, 'staging_capacity');
     await this.decisions.obsolete(run.id, null, 'row_limit');
-    await this.enqueue(run, revision);
     return { revision, status: 'analyzing' };
   }
 
@@ -357,7 +378,11 @@ export class ImportRunLifecycleService {
     return created.id;
   }
 
-  private async enqueue(run: StagingRunRecord, revision: number): Promise<void> {
+  private async enqueue(
+    run: StagingRunRecord,
+    revision: number,
+    restore: { status: string; needs_input_reason: string | null; context: Prisma.InputJsonValue },
+  ): Promise<void> {
     const ctx = this.access.context();
     const data: ImportAnalyzeJobData = {
       run_id: run.id,
@@ -380,9 +405,10 @@ export class ImportRunLifecycleService {
       });
     } catch (error) {
       this.logger.error(`Import run ${run.public_id} could not be re-enqueued: ${(error as Error)?.message ?? error}`);
+      // Back where it was, with a new revision (an open preview reloads).
       await this.prisma.import_runs.updateMany({
         where: { id: run.id, status: 'analyzing', revision },
-        data: { status: 'failed', failure_code: 'IMPORT_RUN_ENQUEUE_FAILED' },
+        data: { ...restore, revision: revision + 1 },
       });
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_ENQUEUE_FAILED);
     }

@@ -12,7 +12,7 @@ import {
   importScopedSql,
   tenantSql,
 } from '../common/import-tenant-sql';
-import type { StagingRaw, StagingRowUpdate } from './staging.types';
+import { STAGING_IGNORED_TABLE_STATUSES, type StagingRaw, type StagingRowUpdate } from './staging.types';
 
 /**
  * The raw SQL of the staging (§4.3, §4.5): everything the scoped client does
@@ -364,13 +364,20 @@ export class ImportStagingRepository {
     return Number(rows[0]?.w ?? 0);
   }
 
-  /** Every staging row of a run (row cap after the AI read, §12.1). */
+  /**
+   * Rows of a run that would load (row cap after the AI read, §12.1): not
+   * excluded and in a table that is not ignored (`skipped`, `deferred`,
+   * `unsupported`) — the same rows `can_confirm` holds to the cap.
+   */
   async countRunRows(tenant: StagingTenant, runId: number): Promise<number> {
+    const ignored = [...STAGING_IGNORED_TABLE_STATUSES];
     const rows = await importScopedQueryRaw<{ n: number }[]>(
       this.client,
       importScopedSql`
-      SELECT count(*)::int AS n FROM import_staging_rows
-      WHERE ${tenantSql(storeScope(tenant))} AND run_id = ${runId}`,
+      SELECT count(*)::int AS n FROM import_staging_rows s
+      JOIN import_tables t ON t.id = s.table_id AND t.run_id = s.run_id
+      WHERE ${tenantSql(storeScope(tenant), 's')} AND s.run_id = ${runId}
+        AND s.excluded = false AND NOT (t.status = ANY(${ignored}::text[]))`,
     );
     return Number(rows[0]?.n ?? 0);
   }

@@ -1,4 +1,7 @@
 import type { FieldSpec } from '../contracts/imports-contract';
+
+/** Rows one `drop_rows` op may name (bounded `IN`, §7.6). */
+export const STAGING_MAX_DROP_ROWS = 2_000;
 import { cellText, parseDateCell } from '../normalize/value-parsers';
 import type {
   LayoutInvalidDetail,
@@ -139,7 +142,12 @@ export function validateLayoutOps(
       }
       case 'drop_rows': {
         const refs = op.row_refs;
-        if (!Array.isArray(refs) || refs.length === 0 || refs.some((r) => typeof r !== 'string')) {
+        if (
+          !Array.isArray(refs) ||
+          refs.length === 0 ||
+          refs.length > STAGING_MAX_DROP_ROWS ||
+          refs.some((r) => typeof r !== 'string')
+        ) {
           errors.push({ index, reason: 'invalid_op' });
           return;
         }

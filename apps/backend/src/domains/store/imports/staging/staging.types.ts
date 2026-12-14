@@ -138,6 +138,13 @@ export interface StagingTableRecord {
 /** `import_runs.context` key: sources added since the last analysis (§3.1 etapa 0). */
 export const IMPORT_PENDING_ANALYSIS_KEY = 'pending_analysis_sources';
 
+/**
+ * `import_runs.context` key: the sources the current «Analizar» covers (the
+ * ones that were pending). Empty = analyze every source (first analysis).
+ * The analysis pipeline reads it so only an added or corrected file is read.
+ */
+export const IMPORT_ANALYSIS_SOURCES_KEY = 'analysis_sources';
+
 /** Sources of the run still waiting for «Analizar»: the run cannot be confirmed. */
 export function importPendingAnalysis(run: Pick<StagingRunRecord, 'context'>): number[] {
   const context = run.context && typeof run.context === 'object' && !Array.isArray(run.context)
@@ -196,6 +203,15 @@ export const STAGING_EDITABLE_REASONS: readonly NeedsInputReason[] = [
   'ai_quota',
   'ai_unavailable',
 ];
+
+/** `decided_by` key of a table replaced by a corrected file (§3.1 etapa 0): the preview hides it. */
+export const STAGING_REPLACED_BY_KEY = 'replaced_by';
+
+/** A table a corrected file replaced: gone from the preview and from every count. */
+export function isStagingTableReplaced(table: { decided_by: unknown }): boolean {
+  const d = table.decided_by;
+  return !!d && typeof d === 'object' && !Array.isArray(d) && (d as Record<string, unknown>)[STAGING_REPLACED_BY_KEY] != null;
+}
 
 /** Table statuses that never load nor count (§4.6). */
 export const STAGING_IGNORED_TABLE_STATUSES: readonly string[] = [

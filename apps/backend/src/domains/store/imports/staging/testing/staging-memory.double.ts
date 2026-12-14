@@ -2,7 +2,7 @@
 import { RequestContextService } from '@common/context/request-context.service';
 import type { FieldSpec, ImportRowValidation, ImportStagingRow, MovementKind, RelationSpec } from '../../contracts/imports-contract';
 import type { ImportLookupHit, ImportLookupSpec, StagingDuplicateGroup, StagingInsertRow, StagingLiveRun, StagingTenant } from '../import-staging.repository';
-import type { StagingRowUpdate } from '../staging.types';
+import { STAGING_IGNORED_TABLE_STATUSES, type StagingRowUpdate } from '../staging.types';
 import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contract';
 
 /**
@@ -346,7 +346,15 @@ export class MemoryStagingRepository {
   }
 
   async countRunRows(tenant: StagingTenant, runId: number): Promise<number> {
-    return this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId }).length;
+    const ignored = new Set(
+      this.db
+        .rows('import_tables', { run_id: runId })
+        .filter((t) => STAGING_IGNORED_TABLE_STATUSES.includes(t.status))
+        .map((t) => String(t.id)),
+    );
+    return this.db
+      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId })
+      .filter((r) => !r.excluded && !ignored.has(String(r.table_id))).length;
   }
 
   async tableCounts(tenant: StagingTenant, runId: number) {
