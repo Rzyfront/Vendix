@@ -18,6 +18,7 @@ import {
   BulkEmployeeAnalysisResultDto,
   BulkEmployeeAnalysisItemDto,
   BulkEmployeeUploadSessionResultDto,
+  BulkEmployeeProvisioningReceipt,
   MAX_BULK_EMPLOYEE_UPLOAD_PAGE,
 } from './dto/bulk-employee.dto';
 import { CreateEmployeeDto } from './dto/create-employee.dto';
@@ -899,6 +900,9 @@ export class EmployeesBulkService {
         let userId: number | undefined;
         let userCreated = false;
         let userLinked = false;
+        // Provisioning receipt (§9.1 regla 3): read-only, never changes writes.
+        let storeUserCreated = false;
+        let roleIdsAdded: number[] = [];
 
         if (isNewEmployee && empData.is_user) {
           if (!empData.email) {
@@ -1020,6 +1024,7 @@ export class EmployeesBulkService {
             }
 
             await this.prisma.withoutScope().$transaction(async (tx) => {
+              const accessBefore = await this.readStaffAccess(tx, uid, storeId);
               if (highPrivilege) {
                 await this.staffProvisioning.provisionStaffMembership(tx, {
                   userId: uid,
@@ -1038,6 +1043,12 @@ export class EmployeesBulkService {
                   setMainStore: true,
                 });
               }
+              const accessAfter = await this.readStaffAccess(tx, uid, storeId);
+              storeUserCreated =
+                !accessBefore.storeUser && accessAfter.storeUser;
+              roleIdsAdded = accessAfter.userRoles
+                .filter((r) => !accessBefore.userRoleIds.has(r.id))
+                .map((r) => r.role_id);
             });
           }
         }
@@ -1099,6 +1110,13 @@ export class EmployeesBulkService {
                 : 'Empleado vinculado a esta tienda',
           user_created: userCreated,
           user_linked: userLinked,
+          receipt: {
+            employee_id: employee.id,
+            user_id: userId ?? null,
+            user_created: userCreated,
+            store_user_created: storeUserCreated,
+            role_ids_added: roleIdsAdded,
+          } satisfies BulkEmployeeProvisioningReceipt,
         });
       } catch (error) {
         failed++;
@@ -1141,6 +1159,37 @@ export class EmployeesBulkService {
       users_created,
       users_linked,
       results,
+    };
+  }
+
+  /**
+   * Store membership and roles of `userId`, read inside the provisioning
+   * transaction before and after it to build the receipt. Read-only.
+   */
+  private async readStaffAccess(
+    tx: Prisma.TransactionClient,
+    userId: number,
+    storeId: number,
+  ): Promise<{
+    storeUser: boolean;
+    userRoleIds: Set<number>;
+    userRoles: { id: number; role_id: number }[];
+  }> {
+    const storeUser = await tx.store_users.findUnique({
+      where: { store_id_user_id: { store_id: storeId, user_id: userId } },
+      select: { id: true },
+    });
+    const rows = await tx.user_roles.findMany({
+      where: { user_id: userId },
+      select: { id: true, role_id: true },
+    });
+    const userRoles = rows
+      .filter((r): r is { id: number; role_id: number } => r.role_id !== null)
+      .map((r) => ({ id: r.id, role_id: r.role_id }));
+    return {
+      storeUser: storeUser !== null,
+      userRoleIds: new Set(rows.map((r) => r.id)),
+      userRoles,
     };
   }
 

@@ -145,6 +145,23 @@ export class BulkEmployeeUploadDto {
   employees: BulkEmployeeItemDto[];
 }
 
+/**
+ * What one successful row provisioned (universal importer §9.1 regla 3): lets
+ * undo remove only the access this row created and never the access the user
+ * already had (R14). Additive: it does not change what the writer writes.
+ */
+export interface BulkEmployeeProvisioningReceipt {
+  employee_id: number;
+  /** User linked or created by the row; `null` without system access. */
+  user_id: number | null;
+  /** The row created the `users` record. */
+  user_created: boolean;
+  /** The row created the `store_users` row of this store. */
+  store_user_created: boolean;
+  /** `roles.id` of the `user_roles` rows the row created. */
+  role_ids_added: number[];
+}
+
 export class BulkEmployeeItemResultDto {
   employee: any;
   status: 'success' | 'error';
@@ -153,6 +170,8 @@ export class BulkEmployeeItemResultDto {
   action?: 'created' | 'updated' | 'associated';
   user_created?: boolean;
   user_linked?: boolean;
+  /** Only on successful rows. */
+  receipt?: BulkEmployeeProvisioningReceipt;
 }
 
 export class BulkEmployeeUploadResultDto {
