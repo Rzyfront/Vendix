@@ -417,10 +417,10 @@ export class ChartOfAccountsService {
    *   importer resolves type and nature by its own precedence, §6.2).
    * Returns the id of each created account so the importer can record it.
    *
-   * Tenancy: this method does NOT check that the entity belongs to the
-   * caller's tenant. Call it only with an entity already resolved for the
-   * tenant (the request context in `importAccounts`, the run snapshot through
-   * `FiscalScopeService.resolveAccountingEntityForFiscal` in the importer).
+   * Tenancy: with `tx` (the worker path) the entity is always read, and
+   * when `organization_id` is given it must belong to it (otherwise
+   * `ACC_FIND_001`, nothing written). Without `tx` the entity comes already
+   * resolved for the request tenant (`importAccounts`) and is not re-read.
    */
   async importAccountsForEntity(
     accounting_entity_id: number,
@@ -430,9 +430,12 @@ export class ChartOfAccountsService {
     const { tx } = options;
     const read = tx ?? (options.organization_id === undefined ? this.prisma.withoutScope() : this.prisma);
     let organization_id = options.organization_id;
-    if (organization_id === undefined) {
+    if (organization_id === undefined || tx) {
       const entity = await (tx ?? this.prisma.withoutScope()).accounting_entities.findFirst({
-        where: { id: accounting_entity_id },
+        where: {
+          id: accounting_entity_id,
+          ...(organization_id === undefined ? {} : { organization_id }),
+        },
         select: { organization_id: true },
       });
       if (!entity) {

@@ -162,6 +162,22 @@ describe('ChartOfAccountsService · importAccountsForEntity (u3-09, worker sin r
     expect(tx.chart_of_accounts.create).not.toHaveBeenCalled();
   });
 
+  it('con tx y organization_id: la entidad debe ser de esa organización; si no, falla sin escribir', async () => {
+    const own = build([ROOT]);
+    await own.service.importAccountsForEntity(25, [{ code: '11', name: 'Disponible' }], { tx: own.tx, organization_id: 1 });
+    expect(own.tx.accounting_entities.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { id: 25, organization_id: 1 } }),
+    );
+    expect(own.tx.chart_of_accounts.create.mock.calls[0][0].data).toMatchObject({ organization_id: 1, accounting_entity_id: 25 });
+
+    const foreign = build([ROOT], null);
+    await expect(
+      foreign.service.importAccountsForEntity(25, [{ code: '11', name: 'Disponible' }], { tx: foreign.tx, organization_id: 2 }),
+    ).rejects.toThrow('La entidad contable 25 no existe');
+    expect(foreign.tx.chart_of_accounts.findMany).not.toHaveBeenCalled();
+    expect(foreign.tx.chart_of_accounts.create).not.toHaveBeenCalled();
+  });
+
   it('con errores de plan lanza el error por fila y no escribe', async () => {
     const { service, tx } = build([]);
     const err: any = await service

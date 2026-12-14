@@ -393,9 +393,19 @@ const TYPE_LABEL: Record<AccountType, string> = {
 };
 
 /** Hierarchy levels of the Colombian PUC: 1 → 2 → 4 → 6 → 8 → 10… digits. */
+function isStandardLength(length: number): boolean {
+  return length === 1 || (length % 2 === 0 && length > 0);
+}
+
+/**
+ * Standard levels above a code. A code of non-standard length (`1105001`, 7
+ * digits) has no standard level right above it: the importer never invents
+ * that one (`110500`), only the standard ones the code fully contains.
+ */
 function standardLengthsBelow(length: number): number[] {
   const out: number[] = [];
-  for (let l = 1; l < length; l = l === 1 ? 2 : l + 2) out.push(l);
+  const top = isStandardLength(length) ? length : length - 1;
+  for (let l = 1; l < top; l = l === 1 ? 2 : l + 2) out.push(l);
   return out;
 }
 
@@ -523,6 +533,12 @@ interface PlanInput {
    * inherited plan yet (case outside the accounting contract) and says so.
    */
   inherited_plan?: boolean;
+  /**
+   * Mapping concepts by account code for the PUC template, read through
+   * `getMappings` when the plan is empty and the seed is chosen: the preview
+   * opens the same `puc_leaf_mapped` card the load opens after the seed.
+   */
+  template_mapped?: Map<string, string[]>;
   decisions: Partial<Record<ImportDecisionKind, string>>;
 }
 
@@ -543,6 +559,16 @@ function parseRow(row: ImportStagingRow): ParsedRow {
     );
   } else if (code.charAt(0) === '0') {
     issues.push(issue('code', 'invalid_code', `El código «${code}» no es válido: una cuenta empieza por su clase (1 a 9).`));
+  } else if (typeof rawCode === 'number' && !Number.isInteger(rawCode)) {
+    // A spreadsheet number drops trailing zeros (`1105.50` → 1105.5).
+    issues.push(
+      issue(
+        'code',
+        'numeric_code',
+        `El código llegó como número decimal (${rawCode}) y se lee como ${code}: si en tu archivo terminaba en cero, guarda la columna como texto y vuelve a cargarlo.`,
+        'warning',
+      ),
+    );
   }
   const name = text(data.name);
   if (!name) issues.push(issue('name', 'required', `La cuenta ${code ?? ''} no tiene nombre.`.replace('  ', ' ')));
@@ -789,7 +815,7 @@ export function planChartImport(input: PlanInput): ChartPlan {
           is_active: true,
           accepts_entries: t.accepts_entries,
           has_lines: false,
-          mapped: [],
+          mapped: input.template_mapped?.get(t.code) ?? [],
           undone_by_import: false,
         });
       }
@@ -809,12 +835,18 @@ export function planChartImport(input: PlanInput): ChartPlan {
     for (const other of universe) if (other !== code && other.startsWith(code)) return true;
     return false;
   };
-  /** A subaccount that stays active after this file (plan or file row). */
+  /**
+   * A subaccount that stays active after this file (plan or file row). A new
+   * account is always created active (`importAccountsForEntity`), even when
+   * its row says «Activa = No».
+   */
   const activeChildOf = (code: string): string | null => {
     for (const other of universe) {
       if (other === code || !other.startsWith(code)) continue;
       const fromFile = fileByCode.get(other);
-      if (fromFile ? fromFile.is_active !== false : effective.get(other)?.is_active) return other;
+      const existing = effective.get(other);
+      if (fromFile && !existing) return other;
+      if (fromFile ? fromFile.is_active !== false : existing?.is_active) return other;
     }
     return null;
   };
@@ -1010,9 +1042,25 @@ export function planChartImport(input: PlanInput): ChartPlan {
         );
         continue;
       }
-      parent = p.declared_parent;
+      const byPrefix = longestPrefixIn(code, universe);
+      if (byPrefix && byPrefix.length > p.declared_parent.length) {
+        // The hierarchy goes by prefix (§6.2): a nearer ancestor wins.
+        warn(
+          p.row.id,
+          issue('parent_code', 'parent_by_prefix', `${code} viene bajo ${p.declared_parent}, pero ${byPrefix} está más cerca en la jerarquía: queda bajo ${byPrefix}.`, 'warning'),
+        );
+        parent = byPrefix;
+      } else {
+        parent = p.declared_parent;
+      }
     } else {
       parent = longestPrefixIn(code, universe);
+      if (!isStandardLength(code.length)) {
+        warn(
+          p.row.id,
+          issue('code', 'nonstandard_length', `${code} tiene ${code.length} dígitos (el PUC usa 1, 2, 4, 6, 8… dígitos): cuelga del nivel estándar más cercano; no se inventa una cuenta de ${code.length - 1} dígitos.`, 'warning'),
+        );
+      }
       // Intermediate levels between the nearest ancestor and the account.
       const missing = standardLengthsBelow(code.length).filter(
         (len) => len > (parent?.length ?? 0) && !universe.has(code.slice(0, len)),
@@ -1306,6 +1354,9 @@ export function planChartImport(input: PlanInput): ChartPlan {
     }
     if (p.accepts_entries === false && !childrenOf(acc.code)) {
       issues.push(issue('accepts_entries', 'leaf_accepts_entries', `${acc.code} no tiene subcuentas: se crea recibiendo movimientos.`, 'warning'));
+    }
+    if (p.is_active === false) {
+      issues.push(issue('is_active', 'created_active', `${acc.code} es nueva: se crea activa. Desactívala en Vendix después de la carga si no la vas a usar.`, 'warning'));
     }
     if (pending) {
       const message =
@@ -1635,20 +1686,11 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
     const undone = accountsUndoneByImport(
       history.map((h) => ({ ...h, entity_id: toId(h.entity_id), id: toId(h.id) })),
     );
-    const mapped = new Map<string, string[]>();
-    try {
-      const entries = await this.mappings.getMappings(organization_id, undefined, store_id);
-      for (const m of entries) {
-        for (const code of new Set([m.account_code, m.effective_account_code].filter((c): c is string => !!c))) {
-          mapped.set(code, [...(mapped.get(code) ?? []), mappingConceptLabel(m.mapping_key)]);
-        }
-      }
-    } catch (error) {
-      // Fail closed: without the mapping reader no leaf is turned into a
-      // group account silently; every postable parent is treated as mapped.
-      this.logger.warn(`chart import: mappings unreadable (${(error as Error).message}); treating leaves as mapped`);
-      for (const a of accounts) if (a.accepts_entries) mapped.set(a.code, ['Mapeo de cuentas']);
-    }
+    const mapped = await this.mappedCodes(
+      organization_id,
+      store_id,
+      accounts.filter((a) => a.accepts_entries).map((a) => a.code),
+    );
     for (const a of accounts) {
       plan.set(a.code, {
         id: a.id,
@@ -1665,6 +1707,48 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       });
     }
     return plan;
+  }
+
+  /**
+   * Mapping concepts by account code, read ONLY through
+   * `AccountMappingService.getMappings` (CONTRATO-CONTABLE). Fail closed:
+   * when the reader fails, every postable code of `postable` counts as mapped,
+   * so no leaf becomes a group account silently.
+   */
+  private async mappedCodes(
+    organization_id: number,
+    store_id: number,
+    postable: string[],
+  ): Promise<Map<string, string[]>> {
+    const mapped = new Map<string, string[]>();
+    try {
+      const entries = await this.mappings.getMappings(organization_id, undefined, store_id);
+      for (const m of entries) {
+        for (const code of new Set([m.account_code, m.effective_account_code].filter((c): c is string => !!c))) {
+          mapped.set(code, [...(mapped.get(code) ?? []), mappingConceptLabel(m.mapping_key)]);
+        }
+      }
+    } catch (error) {
+      this.logger.warn(`chart import: mappings unreadable (${(error as Error).message}); treating leaves as mapped`);
+      for (const code of postable) mapped.set(code, ['Mapeo de cuentas']);
+    }
+    return mapped;
+  }
+
+  /**
+   * With an empty plan and the seed chosen, the template is the plan of the
+   * preview: its mapped leaves come from the same reader the load uses after
+   * the seed (the defaults point at template codes even with no plan yet).
+   */
+  private async templateMapped(
+    organization_id: number,
+    store_id: number,
+    planSize: number,
+    decisions: Partial<Record<ImportDecisionKind, string>>,
+  ): Promise<Map<string, string[]> | undefined> {
+    if (planSize > 0 || decisions.puc_seed !== CHART_DECISION_VALUES.puc_seed.seed) return undefined;
+    const postable = [...pucTemplate().values()].filter((t) => t.accepts_entries).map((t) => t.code);
+    return this.mappedCodes(organization_id, store_id, postable);
   }
 
   /** Every non-excluded staging row of the table (context of a subset). */
@@ -1709,6 +1793,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       plan,
       empty_plan: plan.size === 0,
       inherited_plan: plan.size === 0 && (await this.hasInheritedPlan(db, tenant.organization_id)),
+      template_mapped: await this.templateMapped(tenant.organization_id, tenant.store_id, plan.size, scope.decisions),
       decisions: scope.decisions,
     });
   }
@@ -1743,6 +1828,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
       plan,
       empty_plan: plan.size === 0,
       inherited_plan: plan.size === 0 && (await this.hasInheritedPlan(db, organization_id)),
+      template_mapped: await this.templateMapped(organization_id, store_id, plan.size, scope.decisions ?? {}),
       decisions: scope.decisions ?? {},
     });
   }
@@ -2006,7 +2092,7 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
         parent_code: a.parent_code,
       }));
       try {
-        const res = await this.accounts.importAccountsForEntity(accounting_entity_id, input, { tx });
+        const res = await this.accounts.importAccountsForEntity(accounting_entity_id, input, { tx, organization_id });
         for (const c of res.created_accounts) created.set(c.code, c.id);
         if (res.created_accounts.length !== plan.creates.length) {
           // Another writer created one of the codes inside the lock window
@@ -2298,8 +2384,6 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
     _effects: ImportRunEffect[],
     ctx: RevertCtx,
   ): Promise<RevertOutcome[]> {
-    const blocks = new Map<number, LaterActivity>();
-    for (const b of await this.laterActivity(items, ctx)) if (!blocks.has(b.item_id)) blocks.set(b.item_id, b);
     const outcomes = new Map<number, RevertOutcome>();
     const pending: ImportRunItem[] = [];
     for (const item of items) {
@@ -2331,6 +2415,15 @@ export class ChartOfAccountsImportTarget implements ImportTargetHandler {
         : [];
     const codeOf = new Map(accounts.map((a) => [a.id, a.code]));
     const entityOf = new Map(accounts.map((a) => [a.id, a.accounting_entity_id]));
+    // Same advisory lock as the load (`puc:<entity>`), taken before the guards
+    // read the plan: a load and an undo of one plan never interleave (a child
+    // created under a parent this undo is deactivating). Ascending order.
+    const entities = [...new Set(accounts.map((a) => a.accounting_entity_id).filter((e): e is number => e !== null))].sort(
+      (a, b) => a - b,
+    );
+    for (const entity of entities) await this.lockPlan(ctx.tx, organization_id, entity);
+    const blocks = new Map<number, LaterActivity>();
+    for (const b of await this.laterActivity(items, ctx)) if (!blocks.has(b.item_id)) blocks.set(b.item_id, b);
     const sorted = [...pending].sort((a, b) => {
       const ra = deactivates(a) ? 0 : 1;
       const rb = deactivates(b) ? 0 : 1;

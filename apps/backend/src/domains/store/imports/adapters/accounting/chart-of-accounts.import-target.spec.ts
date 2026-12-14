@@ -454,6 +454,105 @@ describe('planChartImport · correcciones de la revisión 2', () => {
   });
 });
 
+describe('planChartImport · correcciones de la revisión 3', () => {
+  it('plan vacío + «Sembrar» + auxiliares bajo una hoja mapeada de la plantilla → puc_leaf_mapped en la vista previa', () => {
+    const r = row({ code: '11050501', name: 'Caja menor' });
+    const base = { table_id: '10', rows: [r], outside: [], plan: new Map(), empty_plan: true, decisions: { puc_seed: 'seed' } };
+    const out = planChartImport({ ...base, template_mapped: new Map([['110505', ['Pagos recibidos en efectivo']]]) });
+    expect(out.cards.map((c) => c.kind)).toEqual(['puc_seed', 'puc_leaf_mapped']);
+    expect(out.cards[1].message).toContain('110505 está en Mapeo de cuentas (Pagos recibidos en efectivo)');
+    expect(out.rows.get(r.id)?.issues).toEqual([expect.objectContaining({ code: 'decision_required' })]);
+    expect(out.creates).toEqual([]);
+    const omitted = planChartImport({
+      ...base,
+      decisions: { puc_seed: 'seed', puc_leaf_mapped: 'omit' },
+      template_mapped: new Map([['110505', ['Pagos recibidos en efectivo']]]),
+    });
+    expect(omitted.rows.get(r.id)?.action).toBe('skip');
+  });
+
+  it('«Activa = No» en una cuenta nueva avisa que se crea activa y cuenta como subcuenta activa', () => {
+    const fresh = row({ code: '139910', name: 'Deudores varios', is_active: 'No' });
+    const out = plan([fresh], BASE);
+    expect(out.creates.map((a) => a.code)).toEqual(['139910']);
+    expect(out.rows.get(fresh.id)?.issues).toContainEqual(
+      expect.objectContaining({ code: 'created_active', severity: 'warning', message: '139910 es nueva: se crea activa. Desactívala en Vendix después de la carga si no la vas a usar.' }),
+    );
+    const parent = row({ code: '1399', name: 'Provisiones (CR)', is_active: 'No' });
+    const child = row({ code: '139915', name: 'Otros deudores', is_active: 'No' });
+    const both = plan([parent, child], BASE);
+    expect(both.rows.get(parent.id)?.issues[0]).toMatchObject({ code: 'cannot_deactivate' });
+    expect(both.updates).toEqual([]);
+  });
+
+  it('un padre declarado más corto que el prefijo existente: queda bajo el prefijo más cercano, con aviso', () => {
+    const r = row({ code: '110510', name: 'Caja menor', parent_code: '11' });
+    const out = plan([r], BASE);
+    expect(out.rows.get(r.id)?.data).toMatchObject({ parent_code: '1105' });
+    expect(out.rows.get(r.id)?.issues).toContainEqual(
+      expect.objectContaining({ code: 'parent_by_prefix', message: '110510 viene bajo 11, pero 1105 está más cerca en la jerarquía: queda bajo 1105.' }),
+    );
+  });
+
+  it('código de longitud no estándar (7 dígitos): no inventa la intermedia de 6 y avisa', () => {
+    const r = row({ code: '1105001', name: 'Caja sede norte' });
+    const out = plan([r], BASE);
+    expect(out.cards).toEqual([]);
+    expect(out.creates.map((a) => [a.code, a.parent_code])).toEqual([['1105001', '1105']]);
+    expect(out.rows.get(r.id)?.issues).toContainEqual(expect.objectContaining({ code: 'nonstandard_length', severity: 'warning' }));
+    const deep = plan([row({ code: '1110001', name: 'Banco sede norte' })], BASE);
+    expect(deep.cards[0].message).toContain('Se crearán 1 cuenta intermedia: 1110');
+  });
+
+  it('un código que llega como número decimal (1105.5) avisa que pudo perder ceros', () => {
+    const r = row({ code: 1105.5, name: 'Caja' });
+    const out = plan([r], BASE);
+    expect(out.rows.get(r.id)?.issues).toContainEqual(
+      expect.objectContaining({ code: 'numeric_code', severity: 'warning', message: expect.stringContaining('se lee como 11055') }),
+    );
+  });
+});
+
+describe('ChartOfAccountsImportTarget · vista previa con siembra lee los mapeos (revisión 3, M1)', () => {
+  const build = (getMappings: jest.Mock) => {
+    const db = {
+      chart_of_accounts: { findMany: jest.fn().mockResolvedValue([]), count: jest.fn().mockResolvedValue(0) },
+      $queryRaw: jest.fn().mockResolvedValue([]),
+    };
+    const prisma = { withoutScope: () => db };
+    const fiscal = { findFiscalAccountingEntityId: jest.fn().mockResolvedValue(null) };
+    return new ChartOfAccountsImportTarget(prisma as never, {} as never, fiscal as never, { getMappings } as never, {} as never);
+  };
+  const ctx = { store_id: 70, organization_id: 1, app_type: 'STORE_ADMIN' } as never;
+  const rows = [row({ code: '11050501', name: 'Caja menor' })];
+
+  it('tienda sin plan + «Sembrar y seguir»: la tarjeta puc_leaf_mapped sale ya en la vista previa (getMappings)', async () => {
+    const getMappings = jest.fn().mockResolvedValue([
+      { mapping_key: 'payment.received.cash', account_code: '110505', effective_account_code: null },
+    ]);
+    const cards = await RequestContextService.run(ctx, () =>
+      build(getMappings).decisionCards(rows, { table_id: 'x', decisions: { puc_seed: 'seed' } }),
+    );
+    expect(cards.map((c) => c.kind)).toEqual(['puc_seed', 'puc_leaf_mapped']);
+    expect(getMappings).toHaveBeenCalledWith(1, undefined, 70);
+  });
+
+  it('si el lector de mapeos falla, las hojas de la plantilla cuentan como mapeadas (falla cerrado)', async () => {
+    const getMappings = jest.fn().mockRejectedValue(new Error('down'));
+    const cards = await RequestContextService.run(ctx, () =>
+      build(getMappings).decisionCards(rows, { table_id: 'x', decisions: { puc_seed: 'seed' } }),
+    );
+    expect(cards.map((c) => c.kind)).toEqual(['puc_seed', 'puc_leaf_mapped']);
+  });
+
+  it('sin elegir la siembra no lee mapeos (solo la tarjeta puc_seed)', async () => {
+    const getMappings = jest.fn();
+    const cards = await RequestContextService.run(ctx, () => build(getMappings).decisionCards(rows, { table_id: 'x' }));
+    expect(cards.map((c) => c.kind)).toEqual(['puc_seed']);
+    expect(getMappings).not.toHaveBeenCalled();
+  });
+});
+
 describe('ChartOfAccountsImportTarget · P2002 → IMPORT_TABLE_CODE_CONFLICT y un reintento', () => {
   const p2002 = () =>
     new Prisma.PrismaClientKnownRequestError('Unique constraint failed', {
@@ -847,7 +946,14 @@ describeTwoStores('ChartOfAccountsImportTarget · Postgres (writer y sonda reale
       expect(later).toEqual([
         expect.objectContaining({ reason: 'used_downstream', ref: { ref_table: 'accounting_entries', ref_id: entry } }),
       ]);
+      // The undo takes the plan lock (`puc:<entity>`) before its guards read.
+      const lock = jest.spyOn(w.target as never as { lockPlan: () => Promise<void> }, 'lockPlan');
+      const probe = jest.spyOn(w.target, 'laterActivity');
       const outcomes = await w.target.revert(items, [], await revertCtx(w, run));
+      expect(lock).toHaveBeenCalledWith(w.h.tx, w.store.organization_id, w.entity);
+      expect(lock.mock.invocationCallOrder[0]).toBeLessThan(probe.mock.invocationCallOrder[0]);
+      lock.mockRestore();
+      probe.mockRestore();
       expect(outcomes.map((o) => [o.status, o.reason ?? null])).toEqual([
         ['reverted', null],
         ['reverted', null],
