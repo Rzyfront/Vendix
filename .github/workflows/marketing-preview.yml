@@ -31,8 +31,16 @@ jobs:
       - run: node infra/cloudfront/spa-rewrite.test.cjs
       - run: node apps/frontend/scripts/make-noindex-shell.test.cjs
       - name: Produce neutral production artifact
+        # 6 GB: el build de producción ya roza el heap por defecto (~4,2 GB) y
+        # muere con OOM de forma intermitente (igual que en ci.yml); runner de 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build:prod -w apps/frontend
       - name: Produce separate marketing preview
+        # 6 GB: el build de producción ya roza el heap por defecto (~4,2 GB) y
+        # muere con OOM de forma intermitente (igual que en ci.yml); runner de 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build:marketing-preview -w apps/frontend
       - run: node apps/frontend/scripts/check-marketing-preview.cjs
       # SEO-TECH-04: la shell noindex sale del artefacto real de producción (HTML ya procesado por el build).

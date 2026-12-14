@@ -899,6 +899,11 @@ jobs:
       # Mismo build AOT que deploy-s3.yml.
       - name: Build AOT de producción
         working-directory: apps/frontend
+        # 6 GB: con el heap por defecto (~4,2 GB) el worker del compilador
+        # Angular ya rozaba el límite (falla con 3,8 GB) y moría con OOM de
+        # forma intermitente; el runner ubuntu-latest tiene 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build:prod
       # Sin Zone.js; watch=false para terminar y launcher CI sin sandbox.
       - name: Karma zoneless (subconjunto de regresiones)
@@ -930,6 +935,7 @@ jobs:
           --include='**/pos/services/pos-order.service.spec.ts'
           --include='**/pos/services/pos-scheduled-order.service.spec.ts'
           --include='**/pos/components/pos-scheduled-order-picker/pos-scheduled-order-picker.component.spec.ts'
+          --include='**/pos/components/pos-variant-selector/pos-variant-selector.component.spec.ts'
           --include='**/pos/services/pos-cash-register.service.spec.ts'
           --include='**/pos/services/pos-ticket.service.spec.ts'
           --include='**/pos/services/pos-pre-cuenta-print.service.spec.ts'
