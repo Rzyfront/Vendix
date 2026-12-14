@@ -89,6 +89,49 @@ describe('AgentStatusChipComponent', () => {
     }
   });
 
+  describe('r2 H6 · the clock follows the state, not the creation time', () => {
+    function mount(at: Date): HTMLElement {
+      jasmine.clock().mockDate(at);
+      TestBed.configureTestingModule({
+        imports: [AgentStatusChipComponent],
+        providers: [provideZonelessChangeDetection()],
+      });
+      fixture = TestBed.createComponent(AgentStatusChipComponent);
+      fixture.componentRef.setInput('state', state({}));
+      fixture.detectChanges();
+      return fixture.nativeElement as HTMLElement;
+    }
+
+    beforeEach(() => jasmine.clock().install());
+    afterEach(() => {
+      fixture?.destroy();
+      jasmine.clock().uninstall();
+    });
+
+    it('a silence that arrives later ends at its own time, with «hasta HH:MM»', () => {
+      const created = new Date(2026, 11, 14, 9, 0);
+      const host = mount(created);
+      // One hour later a silence of 20 minutes arrives (10:00 → 10:20).
+      jasmine.clock().mockDate(new Date(2026, 11, 14, 10, 0));
+      const until = new Date(2026, 11, 14, 10, 20);
+      fixture.componentRef.setInput('state', state({ silenced_until: until.toISOString() }));
+      fixture.detectChanges();
+      expect(host.textContent).toContain('IA en silencio hasta 10:20');
+      jasmine.clock().tick(20 * 60_000 + 1_000);
+      fixture.detectChanges();
+      expect(host.textContent).toContain('IA activa');
+    });
+
+    it('a silence already over at the real time reads «IA activa»', () => {
+      const host = mount(new Date(2026, 11, 14, 9, 0));
+      jasmine.clock().mockDate(new Date(2026, 11, 14, 10, 0));
+      const until = new Date(2026, 11, 14, 9, 30);
+      fixture.componentRef.setInput('state', state({ silenced_until: until.toISOString() }));
+      fixture.detectChanges();
+      expect(host.textContent).toContain('IA activa');
+    });
+  });
+
   it('without state draws nothing', async () => {
     expect(await text(null)).toBe('');
   });

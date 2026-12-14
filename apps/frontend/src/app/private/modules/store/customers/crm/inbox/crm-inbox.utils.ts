@@ -45,6 +45,15 @@ export function agentSilenceEndsAt(
   return !Number.isNaN(until) && until > now ? until : null;
 }
 
+/** HH:MM in the browser's local time, 24 h (es-CO), e.g. «14:05». */
+export function clockLabel(epochMs: number): string {
+  return new Date(epochMs).toLocaleTimeString('es-CO', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+}
+
 /** QUI-1215 · Chip of the AI state of a chat; null when no AI attends it. */
 export function agentChip(
   state: CrmAgentStateView | null | undefined,
@@ -57,8 +66,13 @@ export function agentChip(
   if (state.status === 'paused') {
     return { label: 'IA en pausa', variant: 'warning', icon: 'pause' };
   }
-  if (agentSilenceEndsAt(state, now) !== null) {
-    return { label: 'IA en silencio', variant: 'neutral', icon: 'bell-off' };
+  const silenceEndsAt = agentSilenceEndsAt(state, now);
+  if (silenceEndsAt !== null) {
+    return {
+      label: `IA en silencio hasta ${clockLabel(silenceEndsAt)}`,
+      variant: 'neutral',
+      icon: 'bell-off',
+    };
   }
   return { label: 'IA activa', variant: 'success', icon: 'bot' };
 }

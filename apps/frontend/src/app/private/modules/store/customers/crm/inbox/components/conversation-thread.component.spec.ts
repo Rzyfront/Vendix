@@ -284,6 +284,17 @@ describe('ConversationThreadComponent AI agent', () => {
     expect(host.querySelector('app-crm-agent-pending-actions')).not.toBeNull();
   });
 
+  it('r2 H9 · passes canManage (store:crm_inbox:manage) to the pending-actions card', async () => {
+    const canManage = () =>
+      (host.querySelector('app-crm-agent-pending-actions') as unknown as { canManage: boolean })
+        .canManage;
+    await render({ agent_state: agent(), pending_actions: 1 }, [], true);
+    expect(canManage()).toBeTrue();
+    TestBed.resetTestingModule();
+    await render({ agent_state: agent(), pending_actions: 1 }, [], false);
+    expect(canManage()).toBeFalse();
+  });
+
   it('does not render the pending-actions card without pending actions', async () => {
     await render({ agent_state: agent(), pending_actions: 0 });
     expect(host.querySelector('app-crm-agent-pending-actions')).toBeNull();

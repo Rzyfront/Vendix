@@ -240,7 +240,13 @@ describe('ConversationListComponent AI agent', () => {
     const badges = host.querySelectorAll('[data-testid="pending-badge"]');
     expect(badges.length).toBe(1);
     expect(badges[0].textContent).toContain('Pide permiso (2)');
-    expect(badges[0].className).toContain('animate-pulse');
-    expect(badges[0].className).toContain('motion-reduce:animate-none');
+    // r2 H13: an app-badge «warning»; only the icon blinks; no arbitrary sizes.
+    expect(badges[0].tagName).toBe('APP-BADGE');
+    expect(badges[0].getAttribute('variant')).toBe('warning');
+    expect(badges[0].querySelectorAll('.animate-pulse').length).toBe(1);
+    const pulse = badges[0].querySelector('[data-testid="pending-badge-pulse"]')!;
+    expect(pulse.className).toContain('animate-pulse');
+    expect(pulse.className).toContain('motion-reduce:animate-none');
+    expect(badges[0].innerHTML).not.toContain('text-[11px]');
   });
 });

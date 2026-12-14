@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components';
 import { CrmAgentPendingAction } from '../crm-inbox.interface';
 import { CrmInboxService } from '../crm-inbox.service';
@@ -26,7 +26,11 @@ describe('AgentPendingActionsComponent', () => {
   let host: HTMLElement;
   let decided: number;
 
-  async function render(list: CrmAgentPendingAction[], count = list.length): Promise<void> {
+  async function render(
+    list: CrmAgentPendingAction[],
+    count = list.length,
+    canManage = true,
+  ): Promise<void> {
     inbox = jasmine.createSpyObj<CrmInboxService>('CrmInboxService', [
       'pendingActions',
       'confirmPendingAction',
@@ -47,6 +51,7 @@ describe('AgentPendingActionsComponent', () => {
     fixture = TestBed.createComponent(AgentPendingActionsComponent);
     fixture.componentRef.setInput('conversationId', 3);
     fixture.componentRef.setInput('count', count);
+    fixture.componentRef.setInput('canManage', canManage);
     decided = 0;
     fixture.componentInstance.decided.subscribe(() => decided++);
     host = fixture.nativeElement as HTMLElement;
@@ -178,5 +183,43 @@ describe('AgentPendingActionsComponent', () => {
     expect((q('reject') as HTMLButtonElement).disabled).toBeTrue();
     expect(q('pending-hint')!.textContent).toContain('No tienes permiso para aprobar esta acción');
     expect(q('pending-hint')!.textContent).not.toContain('store:orders:create');
+  });
+
+  it('r2 H9 · without store:crm_inbox:manage both buttons stay disabled and explain why', async () => {
+    await render([action({ can_decide: true })], 1, false);
+    expect((q('approve') as HTMLButtonElement).disabled).toBeTrue();
+    expect((q('reject') as HTMLButtonElement).disabled).toBeTrue();
+    expect(q('pending-hint')!.textContent).toContain('No tienes permiso para aprobar esta acción');
+  });
+
+  it('r2 H9 · changing chat clears the previous actions and the reject draft before loading', async () => {
+    await render([action()]);
+    q('reject')!.click();
+    await settle();
+    expect(q('reject-confirm')).not.toBeNull();
+    const next = new Subject<CrmAgentPendingAction[]>();
+    inbox.pendingActions.and.returnValue(next);
+    fixture.componentRef.setInput('conversationId', 4);
+    await settle();
+    expect(inbox.pendingActions).toHaveBeenCalledWith(4);
+    expect(q('pending-card')).toBeNull();
+    next.next([action({ instance_id: 9 })]);
+    next.complete();
+    await settle();
+    expect(q('pending-card')).not.toBeNull();
+    expect(q('reject-confirm')).toBeNull();
+    expect(q('approve')).not.toBeNull();
+  });
+
+  it('r2 H13 · the list scrolls past a max height and the reason field does not zoom on iOS', async () => {
+    await render([action()]);
+    const list = q('pending-list')!;
+    expect(list.className).toContain('max-h-60');
+    expect(list.className).toContain('overflow-y-auto');
+    q('reject')!.click();
+    await settle();
+    const input = host.querySelector('input') as HTMLInputElement;
+    expect(input.className).toContain('text-base');
+    expect(input.className).toContain('sm:text-xs');
   });
 });

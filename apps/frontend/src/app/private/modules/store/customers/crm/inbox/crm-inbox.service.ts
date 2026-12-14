@@ -160,12 +160,6 @@ export class CrmInboxService {
 
   // ---- QUI-1215 · AI agent of a flow on the chat ----
 
-  agentState(id: number): Observable<CrmAgentStateView> {
-    return this.http
-      .get<ApiResponse<CrmAgentStateView>>(`${this.baseUrl}/${id}/agent`)
-      .pipe(map((response) => response.data));
-  }
-
   pauseAgent(id: number): Observable<CrmAgentStateView> {
     return this.http
       .post<ApiResponse<CrmAgentStateView>>(`${this.baseUrl}/${id}/agent/pause`, {})

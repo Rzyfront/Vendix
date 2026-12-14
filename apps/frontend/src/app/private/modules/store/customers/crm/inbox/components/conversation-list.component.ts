@@ -257,13 +257,18 @@ const ADVANCED_FILTERS: FilterConfig[] = [
                     <app-crm-agent-status-chip [state]="conversation.agent_state"></app-crm-agent-status-chip>
                   }
                   @if ((conversation.pending_actions ?? 0) > 0) {
-                    <span
-                      class="inline-flex animate-pulse items-center gap-1 rounded-full border border-warning/25 bg-warning/10 px-2 py-0.5 text-[11px] font-semibold text-warning motion-reduce:animate-none"
-                      data-testid="pending-badge"
-                    >
-                      <app-icon name="bell" [size]="11"></app-icon>
-                      Pide permiso ({{ conversation.pending_actions }})
-                    </span>
+                    <app-badge variant="warning" size="xsm" data-testid="pending-badge">
+                      <span class="inline-flex items-center gap-1">
+                        <span
+                          class="inline-flex animate-pulse motion-reduce:animate-none"
+                          data-testid="pending-badge-pulse"
+                          aria-hidden="true"
+                        >
+                          <app-icon name="bell" [size]="12"></app-icon>
+                        </span>
+                        Pide permiso ({{ conversation.pending_actions }})
+                      </span>
+                    </app-badge>
                   }
                   @if (conversation.ad; as ad) {
                     <span

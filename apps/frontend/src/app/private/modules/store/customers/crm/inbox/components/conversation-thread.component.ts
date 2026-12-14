@@ -235,6 +235,7 @@ export type ThreadAction =
         <app-crm-agent-pending-actions
           [conversationId]="c.id"
           [count]="c.pending_actions ?? 0"
+          [canManage]="canReply()"
           (decided)="agentChanged.emit()"
         ></app-crm-agent-pending-actions>
       }

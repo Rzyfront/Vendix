@@ -39,7 +39,7 @@ const MAX_REASON_LENGTH = 300;
           </span>
           La IA pide permiso
         </h3>
-        <ul class="space-y-2">
+        <ul class="max-h-60 space-y-2 overflow-y-auto" data-testid="pending-list">
           @for (action of actions(); track action.instance_id + ':' + action.call_key) {
             <li
               class="rounded-xl border border-[var(--color-border)] bg-surface p-3"
@@ -52,7 +52,7 @@ const MAX_REASON_LENGTH = 300;
               <p class="mt-1 text-xs text-[var(--color-text-secondary)]">
                 Pedido a las {{ time(action.requested_at) }}
               </p>
-              @if (!action.can_decide) {
+              @if (!canDecide(action)) {
                 <p class="mt-1 text-xs text-warning" data-testid="pending-hint">
                   No tienes permiso para aprobar esta acción
                 </p>
@@ -61,7 +61,7 @@ const MAX_REASON_LENGTH = 300;
                 <div class="mt-2 flex flex-wrap items-center gap-2">
                   <input
                     type="text"
-                    class="h-8 min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-surface px-2 text-xs text-[var(--color-text-primary)]"
+                    class="h-9 min-w-0 flex-1 rounded-lg border border-[var(--color-border)] bg-surface px-2 text-base text-[var(--color-text-primary)] sm:h-8 sm:text-xs"
                     placeholder="Motivo (opcional)"
                     aria-label="Motivo del rechazo"
                     [attr.maxlength]="maxReason"
@@ -91,7 +91,7 @@ const MAX_REASON_LENGTH = 300;
                     type="button"
                     class="inline-flex h-8 items-center gap-1 rounded-full border border-primary/25 bg-primary/10 px-3 text-xs font-semibold text-primary-on-tint hover:bg-primary/15 disabled:opacity-50"
                     data-testid="approve"
-                    [disabled]="!action.can_decide || busy() !== null"
+                    [disabled]="!canDecide(action) || busy() !== null"
                     (click)="approve(action)"
                   >
                     <app-icon name="check" [size]="12"></app-icon>
@@ -101,7 +101,7 @@ const MAX_REASON_LENGTH = 300;
                     type="button"
                     class="inline-flex h-8 items-center gap-1 rounded-full border border-[var(--color-border)] px-3 text-xs font-semibold text-[var(--color-text-primary)] hover:bg-primary/5 disabled:opacity-50"
                     data-testid="reject"
-                    [disabled]="!action.can_decide || busy() !== null"
+                    [disabled]="!canDecide(action) || busy() !== null"
                     (click)="startReject(action)"
                   >
                     <app-icon name="x" [size]="12"></app-icon>
@@ -124,6 +124,11 @@ export class AgentPendingActionsComponent {
   readonly conversationId = input.required<number>();
   /** `pending_actions` of the conversation: a change reloads the list. */
   readonly count = input(0);
+  /**
+   * `store:crm_inbox:manage` of the user (r2 H9): the decision endpoints
+   * require it besides the capability permission behind `can_decide`.
+   */
+  readonly canManage = input(false);
   /** A decision was taken: the parent re-reads the conversation. */
   readonly decided = output<void>();
 
@@ -133,6 +138,7 @@ export class AgentPendingActionsComponent {
   protected readonly rejecting = signal<string | null>(null);
   protected readonly reason = signal('');
   private seq = 0;
+  private loadedId: number | null = null;
 
   /** Announced by the live region (empty when nothing is pending). */
   protected readonly liveMessage = computed(() => {
@@ -146,6 +152,13 @@ export class AgentPendingActionsComponent {
       const id = this.conversationId();
       const count = this.count();
       untracked(() => {
+        // r2 H9: another chat never shows (or lets decide) the previous one's actions.
+        if (id !== this.loadedId) {
+          this.loadedId = id;
+          this.seq++;
+          this.actions.set([]);
+          this.cancelReject();
+        }
         if (count <= 0) {
           this.seq++;
           this.actions.set([]);
@@ -155,6 +168,10 @@ export class AgentPendingActionsComponent {
       });
     });
     this.destroyRef.onDestroy(() => this.seq++);
+  }
+
+  protected canDecide(action: CrmAgentPendingAction): boolean {
+    return this.canManage() && action.can_decide;
   }
 
   protected keyOf(action: CrmAgentPendingAction): string {
