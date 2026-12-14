@@ -485,8 +485,16 @@ export function aiNodeName(task: WorkflowAiTask): string {
 export const DEFAULT_AGENT_RULES =
   'Responde con amabilidad y en pocas palabras. Usa solo los datos de las herramientas para precios, stock y pedidos. Si no sabes algo o el cliente pide una persona, pasa el chat a una persona.';
 
+/**
+ * The default rules promise a hand-off, so the node starts with «Pasar el chat
+ * a una persona» in «La usa sola», as the WhatsApp template does (r2 H12).
+ */
 export function defaultAgent(): WorkflowAgentDef {
-  return { rules: DEFAULT_AGENT_RULES, replies_cap: WORKFLOW_AGENT_LIMITS.default_replies_cap, tools: [] };
+  return {
+    rules: DEFAULT_AGENT_RULES,
+    replies_cap: WORKFLOW_AGENT_LIMITS.default_replies_cap,
+    tools: [{ capability: 'vendix.whatsapp.handoff', mode: 'auto' }],
+  };
 }
 
 // ─── Stage type changes (P2) ──────────────────────────────────────────

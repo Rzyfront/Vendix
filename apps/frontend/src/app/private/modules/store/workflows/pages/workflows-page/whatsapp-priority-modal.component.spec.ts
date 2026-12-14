@@ -53,7 +53,7 @@ describe('WhatsappPriorityModalComponent', () => {
 
   it('loads the flows in the owner order (sort=priority) without archived ones', async () => {
     await open();
-    expect(api.listDefinitions).toHaveBeenCalledWith({ sort: 'priority', limit: 100 });
+    expect(api.listDefinitions).toHaveBeenCalledOnceWith({ sort: 'priority', limit: 100, page: 1 });
     expect(component.flows().map((f) => f.name)).toEqual(['Ventas', 'Soporte']);
   });
 
@@ -87,6 +87,24 @@ describe('WhatsappPriorityModalComponent', () => {
     expect(empty?.tagName).toBe('LI');
     expect(empty?.parentElement?.tagName).toBe('OL');
     expect(document.querySelector('[data-testid="priority-list"] > p')).toBeNull();
+  });
+
+  it('r2 H12 · pages through every flow (100 per page, the API max) before filtering', async () => {
+    const flow = (id: number, extra: Partial<WorkflowDefinitionRow> = {}) =>
+      ({ id, name: `Flujo ${id}`, status: 'active', listens_whatsapp: false, can_design: true, ...extra }) as WorkflowDefinitionRow;
+    const page1 = Array.from({ length: 100 }, (_, i) => flow(i + 1, i === 0 ? { listens_whatsapp: true } : {}));
+    const page2 = [flow(101), flow(150, { name: 'Último WhatsApp', listens_whatsapp: true })];
+    api.listDefinitions.and.callFake(((q: { page?: number }) =>
+      of({
+        data: q.page === 2 ? page2 : page1,
+        meta: { total: 102, page: q.page, limit: 100, totalPages: 2, hasNextPage: q.page === 1, hasPreviousPage: q.page === 2 },
+      })) as never);
+    await open();
+    expect(api.listDefinitions.calls.allArgs()).toEqual([
+      [{ sort: 'priority', limit: 100, page: 1 }],
+      [{ sort: 'priority', limit: 100, page: 2 }],
+    ]);
+    expect(component.flows().map((f) => f.name)).toEqual(['Flujo 1', 'Último WhatsApp']);
   });
 
   it('moveFlow ignores moves out of range', () => {

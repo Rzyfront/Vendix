@@ -1,6 +1,6 @@
 import { Component, DestroyRef, computed, inject, input, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { FormsModule } from '@angular/forms';
+import { FormsModule, NgModel } from '@angular/forms';
 import {
   ButtonComponent,
   IconComponent,
@@ -45,11 +45,16 @@ import {
         <div class="flex flex-wrap gap-1.5">
           @for (word of keywords(); track word) {
             <span
-              class="inline-flex items-center gap-1 rounded-full border border-primary-200 bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-600"
+              class="inline-flex items-center gap-0.5 rounded-full border border-primary/25 bg-primary/10 py-0.5 pl-2.5 pr-0.5 text-xs font-semibold text-primary-on-tint"
               data-testid="keyword-chip"
             >
               {{ word }}
-              <button type="button" class="hover:text-primary-800" [attr.aria-label]="'Quitar ' + word" (click)="remove(word)">
+              <button
+                type="button"
+                class="inline-flex h-6 w-6 items-center justify-center rounded-full hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                [attr.aria-label]="'Quitar ' + word"
+                (click)="remove(word)"
+              >
                 <app-icon name="x" [size]="12" />
               </button>
             </span>
@@ -104,7 +109,7 @@ export class TriggerKeywordChipsComponent {
   standalone: true,
   imports: [
     FormsModule,
-    ButtonComponent,
+    IconComponent,
     InputComponent,
     MultiSelectorComponent,
     SelectorComponent,
@@ -194,11 +199,21 @@ export class TriggerKeywordChipsComponent {
             />
             <div class="flex flex-wrap gap-1.5" role="group" aria-label="Días del horario">
               @for (day of dayOptions; track day.value) {
-                <app-button
-                  size="xsm"
-                  [variant]="hours.days.includes(day.value) ? 'primary' : 'outline'"
-                  (clicked)="toggleDay(day.value)"
-                >{{ day.label }}</app-button>
+                @let on = hours.days.includes(day.value);
+                <button
+                  type="button"
+                  class="inline-flex h-8 items-center gap-1 rounded-full border px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary"
+                  [class]="on
+                    ? 'border-primary/25 bg-primary/10 text-primary-on-tint hover:bg-primary/15'
+                    : 'border-border bg-surface text-text-secondary hover:bg-primary/5'"
+                  [attr.aria-pressed]="on"
+                  (click)="toggleDay(day.value)"
+                >
+                  @if (on) {
+                    <app-icon name="check" [size]="12" data-testid="day-check" />
+                  }
+                  {{ day.label }}
+                </button>
               }
             </div>
             <div class="grid grid-cols-2 gap-2">
@@ -230,7 +245,9 @@ export class TriggerKeywordChipsComponent {
             label="Minutos de silencio"
             [max]="maxSilence"
             [ngModel]="'' + minutes()"
+            #minutesModel="ngModel"
             (ngModelChange)="setMinutes($event)"
+            (inputBlur)="restoreMinutes(minutesModel)"
           />
         }
         <app-toggle
@@ -331,7 +348,9 @@ export class TriggerWhatsappConfigComponent {
     this.valueChange.emit(setSilenceMode(this.value(), mode));
   }
 
+  /** An empty field is ignored while typing (r2 H12); the blur restores the saved value. */
   setMinutes(raw: string | number | null): void {
+    if (raw === null || String(raw).trim() === '') return;
     const minutes = Math.trunc(Number(raw));
     if (!Number.isFinite(minutes)) return;
     this.valueChange.emit(
@@ -340,6 +359,12 @@ export class TriggerWhatsappConfigComponent {
         after_human_minutes: Math.min(this.maxSilence, Math.max(1, minutes)),
       }),
     );
+  }
+
+  restoreMinutes(model: NgModel): void {
+    const saved = '' + this.minutes();
+    // Only the field changes: the saved value is already the right one.
+    if (model.value !== saved) model.control.setValue(saved, { emitViewToModelChange: false });
   }
 
   setSilence(patch: NonNullable<WorkflowWhatsappTriggerDef['silence']>): void {

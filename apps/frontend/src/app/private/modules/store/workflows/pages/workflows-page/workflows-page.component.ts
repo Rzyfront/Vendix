@@ -317,11 +317,12 @@ export class WorkflowsPageComponent implements OnInit {
     () => this.auth.isOwner() || this.auth.hasPermission('store:workflows:design'),
   );
   /**
-   * QUI-1215: «Prioridad de WhatsApp» only makes sense with 2+ flows and for
-   * whoever may design them.
+   * QUI-1215: «Prioridad de WhatsApp» only makes sense with 2+ WhatsApp flows
+   * the person may design (r2 H12: `listens_whatsapp && can_design`, the same
+   * flows the modal lists), and for whoever may design them.
    */
   private readonly headerActionsView = computed(() =>
-    this.canDesign() && this.definitionOptions().length > 2
+    this.canDesign() && this.whatsappDesignableCount() >= 2
       ? [
           { id: 'priority', label: 'Prioridad de WhatsApp', icon: 'list-ordered', variant: 'outline' as const },
           ...this.baseActions,
@@ -365,6 +366,8 @@ export class WorkflowsPageComponent implements OnInit {
   readonly definitionOptions = signal<{ value: string; label: string }[]>([
     { value: 'all', label: 'Todos los flujos' },
   ]);
+  /** WhatsApp flows of the listing the person may design (r2 H12). */
+  private readonly whatsappDesignableCount = signal(0);
   readonly instDefinition = signal('all');
   readonly instStatus = signal('all');
   readonly instOverdue = signal(false);
@@ -536,11 +539,17 @@ export class WorkflowsPageComponent implements OnInit {
       .listDefinitions({ limit: 100 })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) =>
+        next: (res) => {
+          const rows = res.data ?? [];
           this.definitionOptions.set([
             { value: 'all', label: 'Todos los flujos' },
-            ...(res.data ?? []).map((d) => ({ value: String(d.id), label: d.name })),
-          ]),
+            ...rows.map((d) => ({ value: String(d.id), label: d.name })),
+          ]);
+          this.whatsappDesignableCount.set(
+            rows.filter((d) => d.status !== 'archived' && d.listens_whatsapp === true && d.can_design === true)
+              .length,
+          );
+        },
         // Only the filter options: the list below reports its own load error.
         error: () => undefined,
       });

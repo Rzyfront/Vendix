@@ -243,15 +243,43 @@ describe('WorkflowsPageComponent', () => {
     expect(router.navigate).not.toHaveBeenCalled();
   });
 
-  it('H14: «Prioridad de WhatsApp» aparece con 2+ flujos y el permiso de diseñar', async () => {
-    api.listDefinitions.and.returnValue(of(list([row, { ...row, id: 4, name: 'Ventas' }])) as never);
+  const wa = { listens_whatsapp: true, can_design: true };
+
+  it('H14: «Prioridad de WhatsApp» aparece con 2+ flujos de WhatsApp diseñables y el permiso de diseñar', async () => {
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, ...wa, id: 4, name: 'Ventas' }])) as never,
+    );
     await render();
     expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['priority', 'import', 'new']);
   });
 
+  it('r2 H12: con 3 flujos y uno solo de WhatsApp no se ofrece «Prioridad de WhatsApp»', async () => {
+    api.listDefinitions.and.returnValue(
+      of(
+        list([
+          { ...row, ...wa },
+          { ...row, id: 4, name: 'Ventas', listens_whatsapp: false, can_design: true },
+          { ...row, id: 5, name: 'Pagos', listens_whatsapp: false, can_design: true },
+        ]),
+      ) as never,
+    );
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
+  });
+
+  it('r2 H12: un flujo de WhatsApp que la persona no puede diseñar no cuenta', async () => {
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, id: 4, name: 'Ventas', listens_whatsapp: true, can_design: false }])) as never,
+    );
+    await render();
+    expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
+  });
+
   it('H14: sin store:workflows:design no se ofrece «Prioridad de WhatsApp»', async () => {
     permissions = [];
-    api.listDefinitions.and.returnValue(of(list([row, { ...row, id: 4, name: 'Ventas' }])) as never);
+    api.listDefinitions.and.returnValue(
+      of(list([{ ...row, ...wa }, { ...row, ...wa, id: 4, name: 'Ventas' }])) as never,
+    );
     await render();
     expect(fixture.componentInstance.headerActions.map((a) => a.id)).toEqual(['import', 'new']);
   });

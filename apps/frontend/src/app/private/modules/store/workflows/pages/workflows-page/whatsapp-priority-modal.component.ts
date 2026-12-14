@@ -1,13 +1,14 @@
 import { Component, DestroyRef, effect, inject, model, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { EMPTY, Observable, expand, map, reduce } from 'rxjs';
 import {
   ButtonComponent,
   IconComponent,
   ModalComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
-import { WorkflowDefinitionRow } from '../../interfaces/workflow.interfaces';
-import { WorkflowsApiService } from '../../services/workflows-api.service';
+import { PaginatedApiResponse, WorkflowDefinitionRow } from '../../interfaces/workflow.interfaces';
+import { DefinitionQuery, WorkflowsApiService } from '../../services/workflows-api.service';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 
 interface PriorityFlow {
@@ -24,6 +25,40 @@ export function priorityFlows(rows: readonly WorkflowDefinitionRow[]): PriorityF
   return rows
     .filter((d) => d.status !== 'archived' && d.listens_whatsapp !== false && d.can_design !== false)
     .map((d) => ({ id: d.id, name: d.name }));
+}
+
+/** Largest page the definitions listing accepts (`@Max(100)` on `limit`). */
+export const DEFINITIONS_PAGE_SIZE = 100;
+/** Safety stop against a listing that never reports its last page. */
+const MAX_DEFINITION_PAGES = 50;
+
+function hasMorePages(page: number, res: PaginatedApiResponse<WorkflowDefinitionRow>): boolean {
+  if (page >= MAX_DEFINITION_PAGES || !(res.data?.length)) return false;
+  const meta = res.meta;
+  if (typeof meta?.hasNextPage === 'boolean') return meta.hasNextPage;
+  if (typeof meta?.totalPages === 'number') return page < meta.totalPages;
+  return typeof meta?.total === 'number' && page * DEFINITIONS_PAGE_SIZE < meta.total;
+}
+
+/**
+ * Every definition of the listing, page by page (r2 H12: the order is saved
+ * for all WhatsApp flows, so none may be lost after the first page).
+ */
+export function listAllDefinitions(
+  api: WorkflowsApiService,
+  query: Omit<DefinitionQuery, 'page' | 'limit'>,
+): Observable<WorkflowDefinitionRow[]> {
+  const fetch = (page: number) =>
+    api
+      .listDefinitions({ ...query, limit: DEFINITIONS_PAGE_SIZE, page })
+      .pipe(map((res) => ({ page, res })));
+  return fetch(1).pipe(
+    expand(({ page, res }) => (hasMorePages(page, res) ? fetch(page + 1) : EMPTY)),
+    reduce<{ page: number; res: PaginatedApiResponse<WorkflowDefinitionRow> }, WorkflowDefinitionRow[]>(
+      (rows, { res }) => [...rows, ...(res.data ?? [])],
+      [],
+    ),
+  );
 }
 
 /** Moves one item of a list; out-of-range moves return the list untouched. */
@@ -135,12 +170,11 @@ export class WhatsappPriorityModalComponent {
   private load(): void {
     this.loading.set(true);
     this.loadError.set(null);
-    this.api
-      .listDefinitions({ sort: 'priority', limit: 100 })
+    listAllDefinitions(this.api, { sort: 'priority' })
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => {
-          this.flows.set(priorityFlows(res.data ?? []));
+        next: (rows) => {
+          this.flows.set(priorityFlows(rows));
           this.loading.set(false);
         },
         error: (error) => {

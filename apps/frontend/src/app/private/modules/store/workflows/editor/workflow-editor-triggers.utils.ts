@@ -154,7 +154,7 @@ export function isHhMm(value: string): boolean {
   return HH_MM.test(value);
 }
 
-/** Days of the week, Sunday first (the contract's 0-6). */
+/** Days of the week shown Monday first; values are the contract's 0-6 (0 = Sunday). */
 export const WHATSAPP_DAY_OPTIONS: readonly { value: number; label: string }[] = [
   { value: 1, label: 'Lun' },
   { value: 2, label: 'Mar' },

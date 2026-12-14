@@ -4,6 +4,8 @@ import {
   aiNodeName,
   buildCapabilityStagePair,
   conditionFieldOptions,
+  DEFAULT_AGENT_RULES,
+  defaultAgent,
   describeWait,
   STAGE_TYPE_ICON,
   STAGE_TYPE_LABEL,
@@ -242,5 +244,39 @@ describe('buildCapabilityStagePair (QUI-1225 · formulario → acción)', () => 
     const pair = buildCapabilityStagePair(draft, 'vendix.order.create')!;
     expect(pair.stages.length).toBe(2);
     expect(pair.fields.length).toBeGreaterThan(0);
+  });
+});
+
+describe('defaultAgent (QUI-1215 r2 H12 · reglas por defecto vs herramientas)', () => {
+  it('trae «Pasar el chat a una persona» que la IA usa sola, igual que la plantilla', () => {
+    expect(DEFAULT_AGENT_RULES).toContain('pasa el chat a una persona');
+    expect(defaultAgent().tools).toEqual([{ capability: 'vendix.whatsapp.handoff', mode: 'auto' }]);
+  });
+
+  it('cada llamada entrega una lista nueva (editar una no cambia la otra)', () => {
+    expect(defaultAgent().tools).not.toBe(defaultAgent().tools);
+  });
+
+  it('el validador acepta el nodo por defecto con su herramienta', () => {
+    const result = validateWorkflowDefinition({
+      schema: 'vendix.workflow/v1',
+      key: 'wa',
+      name: 'WA',
+      fields: [],
+      triggers: [{ kind: 'event', event: 'whatsapp.message_received' }],
+      stages: [
+        {
+          key: 'responder',
+          name: 'Responder con IA',
+          type: 'ai_agent',
+          start: true,
+          agent: defaultAgent(),
+          transitions: [{ on: 'replied', to: 'fin' }],
+        },
+        { key: 'fin', name: 'Fin', type: 'end', outcome: 'completed' },
+      ],
+    });
+    expect(result.errors).toEqual([]);
+    expect(result.valid).toBeTrue();
   });
 });
