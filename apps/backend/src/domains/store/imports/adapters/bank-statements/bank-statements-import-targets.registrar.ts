@@ -12,11 +12,8 @@ import { BankStatementImportTarget } from './bank-statement.import-target';
  * `{ tx }`, the same one «Importar extracto» of Bancos uses (D4).
  *
  * The statement extractor (`BankStatementExtractor`, OFX and MT940 through
- * the legacy `StatementParserFactory`) is NOT registered here: extractors
- * live in `TabularExtractorRegistry` (`extract/tabular/`, u1-04), which has
- * no registration API. The parent adds `new BankStatementExtractor(deps)`
- * to that list when it integrates the unit (§16.4), in the same change that
- * takes `bank_statement` out of `IMPORT_DEFERRED_KINDS`.
+ * the legacy `StatementParserFactory`) is not registered here: extractors
+ * live in `TabularExtractorRegistry` (`extract/tabular/`), which lists it.
  *
  * Provider of `ImportsModule` (§16.3: the parent adds the line when it
  * integrates the unit, imports `AccountingModule`, which exports both

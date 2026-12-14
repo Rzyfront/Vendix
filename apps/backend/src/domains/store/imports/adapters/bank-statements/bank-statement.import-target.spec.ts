@@ -18,7 +18,7 @@ import {
   type ImportStagingRow,
 } from '../../contracts/imports-contract';
 import { ImportTargetRegistry } from '../../registry/import-target-registry';
-import { bankStatementParserFactory } from './bank-statement.extractor';
+import { bankStatementParserFactory } from '../../extract/tabular/bank-statement.extractor';
 import {
   BANK_STATEMENT_ALREADY_IN_VENDIX,
   BANK_STATEMENT_TRACKED_COLUMNS,
@@ -159,6 +159,17 @@ describe('BankStatementImportTarget · reglas de la fila', () => {
     ]);
   });
 
+  it('una línea que el extractor no pudo leer no se carga con el mensaje como descripción, aunque se complete fecha y valor', () => {
+    const data = {
+      transaction_date: '2026-12-01',
+      amount: '-5.000',
+      description: 'No se pudo leer esta línea del extracto: Transaction 2: monto inválido',
+    };
+    expect(parse(data).parsed).toBeUndefined();
+    expect(parse(data).issues).toEqual([expect.objectContaining({ field: 'description', code: 'unreadable_line', severity: 'error' })]);
+    expect(parse({ ...data, description: 'Pago proveedor' }).parsed).toMatchObject({ description: 'Pago proveedor', amount: 5000, type: 'debit' });
+  });
+
   it('el ID derivado es estable y distingue la fila repetida por su ordinal', () => {
     const row: ParsedBankRow = {
       date: '2026-12-01',
@@ -170,6 +181,7 @@ describe('BankStatementImportTarget · reglas de la fila', () => {
       file_external_id: null,
       counterparty: null,
       bank_account: null,
+      statement_account: null,
     };
     const first = bankStatementGeneratedId(7, row, 1);
     expect(first).toMatch(/^imp:[0-9a-f]{64}$/);
@@ -390,6 +402,35 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
       expect(again.results.filter((r) => r.status === 'skipped')).toHaveLength(3);
       expect(await transactionsOf(h, accountId)).toHaveLength(3);
       expect(await balanceOf(h, accountId)).toBe('3338000.00');
+    });
+  });
+
+  it('tabla de un extracto en PDF (Valor con signo y Saldo, sin ID) → débito y crédito con su monto, saldo recalculado; reimportar → 0 creadas', async () => {
+    await withTwoStores(async (h) => {
+      const accountId = await account(h, h.a);
+      // What R maps from a bank PDF read by u4-01 (or a scan by u4-02):
+      // FECHA · DESCRIPCIÓN · REFERENCIA · VALOR (signed) · SALDO.
+      const PDF_ROWS = [
+        { transaction_date: '05/12/2026', description: 'PAGO PSE PROVEEDOR', reference: '7781', amount: '-150.000,00', balance: '850.000,00' },
+        { transaction_date: '06/12/2026', description: 'ABONO NOMINA', amount: '2.000.000,00', balance: '2.850.000,00' },
+      ];
+      const run = await h.createRun(h.a);
+      const first = await load(h, h.a, run, PDF_ROWS.map((data, i) => staging(i + 1, data)), {});
+      expect(first.results.map((r) => r.status)).toEqual(['created', 'created']);
+      const stored = await transactionsOf(h, accountId);
+      expect(stored.map((t) => [t.type, t.amount])).toEqual([
+        ['debit', '150000.00'],
+        ['credit', '2000000.00'],
+      ]);
+      expect(stored.every((t) => /^imp:[0-9a-f]{64}$/.test(t.external_id ?? ''))).toBe(true);
+      // Vendix recalculates the balance; the PDF's «Saldo» is only read.
+      expect(await balanceOf(h, accountId)).toBe('2850000.00');
+
+      const run2 = await h.createRun(h.a);
+      const again = await load(h, h.a, run2, PDF_ROWS.map((data, i) => staging(i + 1, data)), {});
+      expect(again.results.map((r) => r.status)).toEqual(['skipped', 'skipped']);
+      expect(await transactionsOf(h, accountId)).toHaveLength(2);
+      expect(await balanceOf(h, accountId)).toBe('2850000.00');
     });
   });
 
@@ -737,7 +778,7 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
     });
   });
 
-  it('sin tarjeta: una sola cuenta → esa; varias → la fila espera la tarjeta y no se carga', async () => {
+  it('sin tarjeta: una sola cuenta → esa; varias → la fila es error (no deja confirmar) y no se carga', async () => {
     await withTwoStores(async (h) => {
       const only = await account(h, h.a);
       const run = await h.createRun(h.a);
@@ -745,13 +786,23 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
       expect(one.results.map((r) => r.status)).toEqual(['created']);
       expect(await transactionsOf(h, only)).toHaveLength(1);
 
-      await account(h, h.a);
+      const other = await account(h, h.a, { account_number: '555-000111-2' });
       const preview = await withStore(h.a, () =>
         target(h).validateRows([staging(2, ROWS[1])], { table_id: String(run.table_id), run_id: run.id }),
       );
-      expect(preview[0]).toMatchObject({ status: 'warning', issues: [expect.objectContaining({ code: 'decision_required' })] });
+      expect(preview[0]).toMatchObject({
+        status: 'error',
+        action: 'error',
+        issues: [expect.objectContaining({ field: 'bank_account', code: 'decision_required', severity: 'error' })],
+      });
+      // With the account in the «Cuenta bancaria» column it loads.
+      const byColumn = await withStore(h.a, () =>
+        target(h).validateRows([staging(2, { ...ROWS[1], bank_account: '5550001112' })], { table_id: String(run.table_id), run_id: run.id }),
+      );
+      expect(byColumn[0]).toMatchObject({ status: 'valid', action: 'create' });
       const two = await load(h, h.a, run, [staging(2, ROWS[1])], {});
       expect(two.results.map((r) => [r.status, r.error?.code])).toEqual([['error', 'decision_required']]);
+      expect(await transactionsOf(h, other)).toHaveLength(0);
     });
   });
 
@@ -769,7 +820,15 @@ describeTwoStores('BankStatementImportTarget · carga y deshacer sobre Postgres'
       expect(preview.map((v) => [v.status, v.issues[0]?.code ?? null])).toEqual([
         ['valid', null],
         ['valid', null],
-        ['warning', 'decision_required'],
+        ['error', 'decision_required'],
+      ]);
+      // A masked or partial number (only the last digits) never chooses an account.
+      const partial = await withStore(h.a, () =>
+        target(h).validateRows([row(3, '****456789'), row(2, '76543')], { table_id: String(run.table_id), run_id: run.id }),
+      );
+      expect(partial.map((v) => [v.status, v.issues[0]?.code ?? null])).toEqual([
+        ['error', 'decision_required'],
+        ['error', 'decision_required'],
       ]);
       const { results } = await load(h, h.a, run, [row(1, '00123456789'), row(2, '9876543')], {});
       expect(results.map((r) => r.status)).toEqual(['created', 'created']);

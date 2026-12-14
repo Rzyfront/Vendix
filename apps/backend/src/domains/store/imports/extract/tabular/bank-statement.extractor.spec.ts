@@ -10,7 +10,7 @@ import {
   type ImportDeferredKindEntry,
   type RawTableChunk,
 } from '../../contracts/imports-contract';
-import { TabularExtractorRegistry } from '../../extract/tabular/tabular-extractors';
+import { TabularExtractorRegistry } from './tabular-extractors';
 import { TableNormalizer } from '../../normalize/table-normalizer';
 import {
   BANK_STATEMENT_TABLE_HEADERS,
@@ -18,7 +18,7 @@ import {
   bankCsvColumnMapping,
   detectBankStatementFormat,
 } from './bank-statement.extractor';
-import { BankStatementImportTarget } from './bank-statement.import-target';
+import { BankStatementImportTarget } from '../../adapters/bank-statements/bank-statement.import-target';
 
 /**
  * u3-14 · reconocimiento y lectura de extractos (odd/tasks/importador-
@@ -145,10 +145,14 @@ describe('BankStatementExtractor · reconocimiento por contenido', () => {
     expect(bankCsvColumnMapping(headers, ['01/12/2026,Pago,"1,500.50","3,000.00"'])?.decimal_separator).toBe('.');
   });
 
-  it('el registro de extractores de hoy no toma una fuente bank: el padre agrega este extractor al integrar (§16.4)', () => {
-    const meta = { source_id: 1, mime: 'text/plain', size_bytes: 10, file_name: 'banco.ofx', format: 'bank' as const };
-    expect(new TabularExtractorRegistry().pick(meta)).toBeNull();
-    expect(new BankStatementExtractor().canHandle(meta)).toBe(true);
+  it('el registro de extractores toma una fuente bank y un .ofx/.sta clasificado como text (antes que TextExtractor)', () => {
+    const meta = { source_id: 1, mime: 'text/plain', size_bytes: 10 };
+    const registry = new TabularExtractorRegistry();
+    expect(registry.pick({ ...meta, file_name: 'banco.ofx', format: 'bank' })).toBeInstanceOf(BankStatementExtractor);
+    expect(registry.pick({ ...meta, file_name: 'banco.ofx', format: 'text' })).toBeInstanceOf(BankStatementExtractor);
+    expect(registry.pick({ ...meta, file_name: 'mov.sta', format: 'text' })).toBeInstanceOf(BankStatementExtractor);
+    // Un texto cualquiera sigue siendo del TextExtractor.
+    expect(registry.pick({ ...meta, file_name: 'notas.txt', format: 'text' })).not.toBeInstanceOf(BankStatementExtractor);
   });
 
   it('acepta las fuentes de clase bank y las extensiones de extracto; no un Excel', () => {

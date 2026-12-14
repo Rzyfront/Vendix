@@ -17,18 +17,18 @@ import type {
   ImportSourceMeta,
 } from '../../contracts/import-target-handler.types';
 import type { ImportTargetKey, RawTableChunk } from '../../contracts/imports-contract';
-import { readWholeSource } from '../../extract/tabular/byte-source';
+import { readWholeSource } from './byte-source';
 import {
   IMPORT_EXTRACT_CHUNK_ROWS,
   ImportExtractError,
   ImportRowLimitError,
-} from '../../extract/tabular/tabular-limits';
+} from './tabular-limits';
 import type {
   TabularExtractor,
   TabularExtractorContext,
   TabularExtractorDeps,
-} from '../../extract/tabular/tabular-extract.types';
-import { BANK_STATEMENT_IMPORT_FIELDS } from './bank-statement.import-target';
+} from './tabular-extract.types';
+import { BANK_STATEMENT_IMPORT_FIELDS, BANK_STATEMENT_UNREADABLE_PREFIX } from './bank-statement.fields';
 
 /**
  * Bank statement extractor of the universal importer (odd/tasks/importador-
@@ -50,10 +50,11 @@ import { BANK_STATEMENT_IMPORT_FIELDS } from './bank-statement.import-target';
  * - Never loses a line silently: a damaged file is `unreadable`; a line the
  *   parser rejects becomes an error row of the table.
  *
- * Wiring (§16.4, parent line at integration; `extract/tabular/` is u1-04's):
- * `TabularExtractorRegistry` adds `new BankStatementExtractor(deps)` to its
- * list. Before that, no extractor takes `format: 'bank'` and an OFX or
- * MT940 produces no rows.
+ * Wiring: `TabularExtractorRegistry` lists it before `TextExtractor`. It
+ * runs in the analysis workers, so its value imports stay pure: the field
+ * labels come from `bank-statement.fields.ts` (never the handler, which
+ * reaches `revert/` and the writers) and the Bancos parsers are in the
+ * allow-list of `architecture.spec.ts` (u2-03 · S20).
  *
  * PDF with text (u4-01) and scans or photos (u4-02) do NOT come through
  * here: they reach the same handler through the general pipeline, whose
@@ -215,7 +216,7 @@ function rowOf(tx: ParsedTransaction, externalId: string, statementAccount: stri
  * instead of the movement disappearing without a word.
  */
 function unreadableRow(message: string, statementAccount: string): string[] {
-  return ['', '', `No se pudo leer esta línea del extracto: ${message}`, '', '', '', '', '', statementAccount];
+  return ['', '', `${BANK_STATEMENT_UNREADABLE_PREFIX} ${message}`, '', '', '', '', '', statementAccount];
 }
 
 /**

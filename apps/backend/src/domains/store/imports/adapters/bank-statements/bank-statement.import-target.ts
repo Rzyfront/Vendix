@@ -25,7 +25,6 @@ import type {
 } from '../../contracts/import-target-handler.types';
 import {
   IMPORT_TARGET_PERMISSIONS,
-  type FieldSpec,
   type ImportRowIssue,
   type ImportRowValidation,
   type ImportRunEffect,
@@ -37,6 +36,12 @@ import {
   type RevertBlockReason,
   type RevertOutcome,
 } from '../../contracts/imports-contract';
+import {
+  BANK_STATEMENT_IMPORT_FIELDS,
+  BANK_STATEMENT_MAX_DESCRIPTION,
+  BANK_STATEMENT_MAX_TEXT,
+  BANK_STATEMENT_UNREADABLE_PREFIX,
+} from '../../extract/tabular/bank-statement.fields';
 import { cellText, parseDateCell, parseNumberCell } from '../../normalize/value-parsers';
 import { PosteriorActivityProbe, mergeLaterActivity } from '../../revert/posterior-activity.probe';
 import { contextStoreId } from '../import-adapter.helpers';
@@ -71,8 +76,26 @@ import { contextStoreId } from '../import-adapter.helpers';
 
 // ─── Catalog ────────────────────────────────────────────────────────────────
 
-/** Decision card of the table with the chosen account id (u2-04 shows it). */
+/**
+ * Decision card of the table with the chosen account id (scope: «tarjeta si
+ * hay varias»). PENDING OUTSIDE THIS UNIT (BLOQUEO u3-14 → parent, contract
+ * u0-03 + §14.5, card producer u2-04): `bank_account` is not yet in the
+ * closed `IMPORT_DECISION_KINDS` and nothing produces the card, so today it
+ * is never set. Until then a store with several accounts loads by the
+ * «Cuenta bancaria» column or the statement's own number; a row with
+ * neither is an error that blocks «Cargar» (`decision_required`).
+ */
 export const BANK_STATEMENT_ACCOUNT_DECISION = 'bank_account';
+
+/**
+ * The account id the card chose, if any. Read by string key because the
+ * kind is not in the contract yet (see above); once it is, this becomes
+ * `decisions?.bank_account` with no cast.
+ */
+function chosenAccountOf(decisions: unknown): string | undefined {
+  const chosen = (decisions as Partial<Record<string, string>> | undefined)?.[BANK_STATEMENT_ACCOUNT_DECISION];
+  return typeof chosen === 'string' ? chosen : undefined;
+}
 
 /** Text of a duplicate row (skipped): the same as the preview shows. */
 export const BANK_STATEMENT_ALREADY_IN_VENDIX = 'Ya estaba en Vendix';
@@ -98,134 +121,10 @@ export const BANK_STATEMENT_REVERT_MESSAGE_KEYS = {
 
 /** Column limits of `bank_transactions` (schema.prisma). */
 const MAX_AMOUNT = 9_999_999_999.99; // Decimal(12, 2)
-const MAX_DESCRIPTION = 500;
-const MAX_TEXT = 255;
+const MAX_DESCRIPTION = BANK_STATEMENT_MAX_DESCRIPTION;
+const MAX_TEXT = BANK_STATEMENT_MAX_TEXT;
 
-export const BANK_STATEMENT_IMPORT_FIELDS: readonly FieldSpec[] = [
-  {
-    key: 'transaction_date',
-    label: 'Fecha',
-    type: 'date',
-    required: true,
-    synonyms: ['fecha', 'fecha movimiento', 'fecha transaccion', 'fecha transacción', 'fecha de la transaccion', 'fecha operacion', 'fecha operación', 'date', 'posted date'],
-    examples: ['2026-12-01', '01/12/2026'],
-    description: 'Día del movimiento en el banco.',
-  },
-  {
-    key: 'description',
-    label: 'Descripción',
-    type: 'text',
-    required: true,
-    max_length: MAX_DESCRIPTION,
-    synonyms: ['descripcion', 'descripción', 'concepto', 'detalle', 'detalle movimiento', 'transaccion', 'transacción', 'movimiento', 'description', 'memo'],
-    examples: ['Pago proveedor', 'Consignación sucursal'],
-    description: 'Texto del movimiento como lo muestra el banco.',
-  },
-  {
-    key: 'debit',
-    label: 'Débito',
-    type: 'money',
-    required: false,
-    synonyms: ['debito', 'débito', 'debitos', 'débitos', 'debe', 'cargo', 'cargos', 'retiro', 'retiros', 'egreso', 'egresos', 'salida', 'debit', 'valor debito', 'valor débito'],
-    examples: ['150000'],
-    description: 'Dinero que salió de la cuenta.',
-  },
-  {
-    key: 'credit',
-    label: 'Crédito',
-    type: 'money',
-    required: false,
-    synonyms: ['credito', 'crédito', 'creditos', 'créditos', 'haber', 'abono', 'abonos', 'deposito', 'depósito', 'depositos', 'depósitos', 'ingreso', 'ingresos', 'entrada', 'credit', 'valor credito', 'valor crédito'],
-    examples: ['2500000'],
-    description: 'Dinero que entró a la cuenta.',
-  },
-  {
-    key: 'amount',
-    label: 'Valor',
-    type: 'money',
-    required: false,
-    synonyms: ['valor', 'monto', 'importe', 'amount', 'valor movimiento', 'valor transaccion', 'valor transacción'],
-    examples: ['-150000', '2500000'],
-    description: 'Valor del movimiento cuando no viene en Débito y Crédito: negativo sale, positivo entra (o indica el Tipo).',
-  },
-  {
-    key: 'type',
-    label: 'Tipo',
-    type: 'string',
-    required: false,
-    max_length: 20,
-    synonyms: ['tipo', 'naturaleza', 'tipo movimiento', 'tipo de movimiento', 'd/c', 'db/cr', 'debito/credito', 'débito/crédito'],
-    examples: ['Débito', 'Crédito'],
-    description: 'Débito (sale) o Crédito (entra) cuando el Valor viene sin signo.',
-  },
-  {
-    key: 'reference',
-    label: 'Referencia',
-    type: 'string',
-    required: false,
-    max_length: MAX_TEXT,
-    synonyms: ['referencia', 'ref', 'numero documento', 'número documento', 'no documento', 'documento', 'cheque', 'numero cheque', 'número de cheque', 'reference'],
-    examples: ['CH-1020'],
-    description: 'Número de cheque o referencia del banco.',
-  },
-  {
-    key: 'external_id',
-    label: 'ID de transacción',
-    type: 'string',
-    required: false,
-    max_length: MAX_TEXT,
-    synonyms: ['id transaccion', 'id transacción', 'id de transaccion', 'id movimiento', 'id del movimiento', 'codigo transaccion', 'código transacción', 'numero de transaccion', 'número de transacción', 'fitid', 'transaction id'],
-    examples: ['20261201001'],
-    description: 'Identificador único del movimiento en el banco; evita cargarlo dos veces.',
-  },
-  {
-    key: 'value_date',
-    label: 'Fecha valor',
-    type: 'date',
-    required: false,
-    synonyms: ['fecha valor', 'fecha de valor', 'fecha aplicacion', 'fecha aplicación', 'value date'],
-    examples: ['2026-12-02'],
-  },
-  {
-    key: 'counterparty',
-    label: 'Contraparte',
-    type: 'string',
-    required: false,
-    max_length: MAX_TEXT,
-    synonyms: ['contraparte', 'beneficiario', 'ordenante', 'originador', 'pagador', 'counterparty', 'payee'],
-    examples: ['Distribuidora El Sol'],
-  },
-  {
-    key: 'balance',
-    label: 'Saldo',
-    type: 'money',
-    required: false,
-    synonyms: ['saldo', 'saldo final', 'saldo disponible', 'nuevo saldo', 'balance'],
-    examples: ['3200000'],
-    description: 'Saldo que muestra el banco; solo se lee, Vendix recalcula el saldo de la cuenta.',
-  },
-  {
-    key: 'bank_account',
-    label: 'Cuenta bancaria',
-    type: 'reference',
-    required: false,
-    max_length: 100,
-    synonyms: ['cuenta bancaria', 'numero de cuenta', 'número de cuenta', 'no cuenta', 'nro cuenta', 'numero cuenta', 'número cuenta', 'account number'],
-    examples: ['123-456789-01'],
-    description: 'Número o nombre de la cuenta de la tienda; si falta, se usa la cuenta elegida en la tabla.',
-  },
-  {
-    key: 'statement_account',
-    label: 'Cuenta del extracto',
-    type: 'reference',
-    required: false,
-    max_length: 100,
-    synonyms: ['cuenta del extracto'],
-    examples: ['123456789'],
-    description:
-      'Número de cuenta que trae el propio extracto (OFX, MT940). Si coincide con una sola cuenta de la tienda se usa cuando la tabla no tiene cuenta elegida; si no, se ignora.',
-  },
-];
+export { BANK_STATEMENT_IMPORT_FIELDS };
 
 const RELATIONS: readonly RelationSpec[] = [];
 
@@ -308,21 +207,20 @@ export const BANK_STATEMENT_SQL_WHITESPACE = '[\t\n\v\f\r \u00a0\u1680\u2000-\u2
 const LEGACY_DERIVED_ID_PATTERN = '^[0-9a-f]{16}$';
 
 /**
- * Account of the statement number: exact digits, or one ends with the
- * other (banks print the number with or without office/check digits),
- * with at least 4 digits in common. Only a single match counts.
+ * Account of the statement number: the same digits and letters, ignoring
+ * separators and leading zeros («001-234567-89» = «00123456789»,
+ * «0009876543» = «9876543»). Only an exact, single match chooses the
+ * account without the person: a masked or partial number («****6789»)
+ * chooses nothing and the row asks for the account (high impact, D13).
  */
 function accountByStatementNumber(candidates: readonly AccountRef[], statementNumber: string): AccountRef | null {
-  const key = accountKey(statementNumber);
+  const key = statementKey(statementNumber);
   if (key.length < 4) return null;
-  const exact = candidates.filter((a) => accountKey(a.account_number) === key);
-  if (exact.length > 0) return exact.length === 1 ? exact[0] : null;
-  const loose = candidates.filter((a) => {
-    const own = accountKey(a.account_number);
-    return own.length >= 4 && (own.endsWith(key) || key.endsWith(own));
-  });
-  return loose.length === 1 ? loose[0] : null;
+  const exact = candidates.filter((a) => statementKey(a.account_number) === key);
+  return exact.length === 1 ? exact[0] : null;
 }
+
+const statementKey = (value: string): string => accountKey(value).replace(/^0+/, '');
 
 function rowsOf<T>(db: unknown, query: ImportScopedSql): Promise<T[]> {
   return importScopedQueryRaw<T[]>(db as RawClient, query);
@@ -455,7 +353,9 @@ export class BankStatementImportTarget implements ImportTargetHandler {
 
     const description = text(data.description);
     if (!description) issues.push(issue('description', 'required', 'La descripción es obligatoria'));
-    else if (description.length > MAX_DESCRIPTION) {
+    else if (description.startsWith(BANK_STATEMENT_UNREADABLE_PREFIX)) {
+      issues.push(issue('description', 'unreadable_line', 'Esta línea del extracto no se pudo leer: escribe la descripción real del movimiento o excluye la fila'));
+    } else if (description.length > MAX_DESCRIPTION) {
       issues.push(issue('description', 'too_long', `La descripción supera ${MAX_DESCRIPTION} caracteres`));
     }
 
@@ -571,7 +471,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       return {
         issue:
           found.length > 1
-            ? issue('bank_account', 'ambiguous', `Hay varias cuentas «${column}»; elige la cuenta en la tarjeta de la tabla`)
+            ? issue('bank_account', 'ambiguous', `Hay varias cuentas «${column}»; escribe el número de la cuenta en lugar del nombre`)
             : issue('bank_account', 'not_found', `La cuenta «${column}» no existe en esta tienda o no se puede cargar en ella`),
       };
     }
@@ -595,7 +495,14 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       return { issue: issue('bank_account', 'not_found', 'La tienda no tiene cuentas bancarias activas en las que puedas cargar movimientos') };
     }
     return {
-      issue: issue('bank_account', 'decision_required', '¿A qué cuenta bancaria van estos movimientos? Elígela en la tarjeta de la tabla', 'warning'),
+      // An error, not a warning: the table cannot be confirmed while no row
+      // knows its account (`can_confirm` needs loadable rows), instead of
+      // confirming a table whose every row would fail at load.
+      issue: issue(
+        'bank_account',
+        'decision_required',
+        'La tienda tiene varias cuentas bancarias: escribe en la columna «Cuenta bancaria» el número de la cuenta de estos movimientos',
+      ),
     };
   }
 
@@ -766,11 +673,9 @@ export class BankStatementImportTarget implements ImportTargetHandler {
     planned: PlannedRow[];
     failed: Map<number, ImportRowIssue[]>;
     duplicates: Set<number>;
-    waiting: Map<number, ImportRowIssue>;
   }> {
     const checked = new Map<number, AccountResolution>();
     const failed = new Map<number, ImportRowIssue[]>();
-    const waiting = new Map<number, ImportRowIssue>();
     const base: Array<Omit<PlannedRow, 'external_id' | 'ordinal'>> = [];
     for (const row of stagingRows) {
       const { parsed, issues } = this.parse(row.data);
@@ -780,8 +685,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       }
       const resolution = await this.resolveAccount(catalog, parsed.bank_account, checked, parsed.statement_account);
       if ('issue' in resolution) {
-        if (resolution.issue.severity === 'warning') waiting.set(row.id, resolution.issue);
-        else failed.set(row.id, [resolution.issue]);
+        failed.set(row.id, [resolution.issue]);
         continue;
       }
       base.push({ row, parsed, account: resolution.account });
@@ -810,7 +714,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         duplicates.add(p.row.id);
       }
     }
-    return { planned, failed, duplicates, waiting };
+    return { planned, failed, duplicates };
   }
 
   /** Store of the request context (API or the worker's `runIsolated`). */
@@ -838,10 +742,9 @@ export class BankStatementImportTarget implements ImportTargetHandler {
     const subset = stagingRows.filter((row) => row.status !== 'excluded');
     if (subset.length === 0) return [];
     const toCheck = subset.filter((row) => row.action !== 'skip' || BankStatementImportTarget.isDuplicateSkip(row));
-    const decisions = scope.decisions as Partial<Record<string, string>> | undefined;
-    const catalog = await this.accountCatalog(decisions?.[BANK_STATEMENT_ACCOUNT_DECISION]);
+    const catalog = await this.accountCatalog(chosenAccountOf(scope.decisions));
     const db = this.prisma.withoutScope();
-    const { planned, failed, duplicates, waiting } = await this.plan(
+    const { planned, failed, duplicates } = await this.plan(
       db,
       { storeId, organizationId: this.requestOrganizationId(), runId: scope.run_id ?? null, tableId: scope.table_id },
       toCheck,
@@ -856,8 +759,6 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       }
       const errors = failed.get(row.id);
       if (errors) return { row_id: row.id, status: 'error', action: 'error', existing_id: null, issues: errors };
-      const wait = waiting.get(row.id);
-      if (wait) return { row_id: row.id, status: 'warning', action: 'create', existing_id: null, issues: [wait] };
       const plannedRow = byRow.get(row.id) as PlannedRow;
       if (duplicates.has(row.id)) {
         return {
@@ -932,9 +833,9 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       )
     )[0];
     if (!run) throw new Error(`Import run ${ctx.run_public_id} is not of store ${storeId}`);
-    const catalog = await this.accountCatalog(options?.decisions?.[BANK_STATEMENT_ACCOUNT_DECISION]);
+    const catalog = await this.accountCatalog(chosenAccountOf(options?.decisions));
     const tableId = String(candidates[0].table_id);
-    const { planned, failed, duplicates, waiting } = await this.plan(
+    const { planned, failed, duplicates } = await this.plan(
       tx,
       { storeId, organizationId: snapshot.organization_id, runId: toId(run.id), tableId },
       candidates,
@@ -961,11 +862,6 @@ export class BankStatementImportTarget implements ImportTargetHandler {
         fail(row, errors.find((i) => i.severity === 'error') ?? errors[0]);
         continue;
       }
-      const wait = waiting.get(row.id);
-      if (wait) {
-        fail(row, { ...wait, severity: 'error' });
-        continue;
-      }
       const p = byRow.get(row.id) as PlannedRow;
       const key = `${p.account.id}|${p.external_id}`;
       if (duplicates.has(row.id) || claimed.has(key)) {
@@ -976,7 +872,9 @@ export class BankStatementImportTarget implements ImportTargetHandler {
       toWrite.set(p.account.id, [...(toWrite.get(p.account.id) ?? []), p]);
     }
 
-    for (const [accountId, group] of toWrite) {
+    // Accounts in id order: `updateBalance(…, tx)` locks each one, and two
+    // pages touching the same accounts must take the locks in the same order.
+    for (const [accountId, group] of [...toWrite].sort(([a], [b]) => a - b)) {
       const parsed: ParsedTransaction[] = group.map((p) => ({
         date: new Date(`${p.parsed.date}T00:00:00.000Z`),
         ...(p.parsed.value_date ? { value_date: new Date(`${p.parsed.value_date}T00:00:00.000Z`) } : {}),
@@ -1122,7 +1020,7 @@ export class BankStatementImportTarget implements ImportTargetHandler {
           RETURNING t."id", t."bank_account_id"`,
       );
       const gone = new Set(deleted.map((d) => toId(d.id)));
-      const accounts = [...new Set(deleted.map((d) => toId(d.bank_account_id)))];
+      const accounts = [...new Set(deleted.map((d) => toId(d.bank_account_id)))].sort((a, b) => a - b);
       if (accounts.length > 0) await this.recalculate(accounts, run, ctx);
       // Not deleted: reconciled between the check and the DELETE (still in
       // Bancos, so blocked with its reason) or really gone (not found).

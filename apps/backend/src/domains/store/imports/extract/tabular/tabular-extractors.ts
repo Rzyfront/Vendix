@@ -1,5 +1,6 @@
 import type { ImportSourceMeta } from '../../contracts/import-target-handler.types';
 import type { ImportDeferredKind } from '../../contracts/imports-contract';
+import { BankStatementExtractor } from './bank-statement.extractor';
 import { CsvStreamExtractor } from './csv-stream.extractor';
 import { DocxExtractor } from './docx.extractor';
 import { JsonExtractor } from './json.extractor';
@@ -20,8 +21,9 @@ export interface TabularExtractorOptions {
 
 /**
  * The deterministic extractors of stage 2 (§3.1), in resolution order. PDF
- * and photos are NOT here: their readers are u4-01 (E2) and u4-02 (L); bank
- * statements (OFX, MT940) are u3-14's extractor.
+ * and photos are NOT here: their readers are u4-01 (E2) and u4-02 (L). Bank
+ * statements (OFX, MT940; u3-14) go before `TextExtractor`, which would take
+ * a `.ofx`/`.sta` the detector classed as `text`.
  */
 export class TabularExtractorRegistry {
   readonly extractors: readonly TabularExtractor[];
@@ -32,6 +34,7 @@ export class TabularExtractorRegistry {
       new XlsxWorkerExtractor(deps, parse),
       new CsvStreamExtractor(deps),
       new DocxExtractor(deps, parse),
+      new BankStatementExtractor(deps),
       new TextExtractor(deps),
       new JsonExtractor(deps),
       new XmlUblExtractor(deps, { ...parse, onDerived: options.onDerived }),
