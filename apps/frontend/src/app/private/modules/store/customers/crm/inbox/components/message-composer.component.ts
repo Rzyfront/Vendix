@@ -43,6 +43,10 @@ const MAX_LENGTH = 4096;
 /** Rows of the «/» list; typing narrows it. */
 const MAX_SUGGESTIONS = 8;
 
+/** Shared with the customer profile «Link de pago» (QUI-1219 r2 H4). */
+export const WINDOW_CLOSED_LINK_HINT =
+  'Fuera de la ventana de 24 h el link de pago y la cotización no se envían como texto libre: usa una plantilla aprobada.';
+
 /**
  * Reply box of a conversation: free text, WhatsApp template or internal note.
  *
@@ -275,8 +279,7 @@ export class MessageComposerComponent {
   protected readonly paymentOpen = signal(false);
   protected readonly quotationOpen = signal(false);
   protected readonly quoting = signal(false);
-  protected readonly windowClosedHint =
-    'Fuera de la ventana de 24 h el link de pago y la cotización no se envían como texto libre: usa una plantilla aprobada.';
+  protected readonly windowClosedHint = WINDOW_CLOSED_LINK_HINT;
 
   /** QUI-1218 · Active quick replies, loaded the first time «/» is typed. */
   protected readonly quickReplies = signal<CrmQuickReply[] | null>(null);

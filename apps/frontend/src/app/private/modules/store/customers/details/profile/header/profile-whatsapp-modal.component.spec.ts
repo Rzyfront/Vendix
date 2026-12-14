@@ -1,6 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { of, throwError } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { StoreSettingsFacade } from '../../../../../../../core/store/store-settings/store-settings.facade';
 import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
@@ -48,7 +48,7 @@ describe('CustomerProfileWhatsappModalComponent', () => {
     });
     TestBed.overrideComponent(CustomerProfileWhatsappModalComponent, { set: { imports: [], template: '' } });
     const fixture = TestBed.createComponent(CustomerProfileWhatsappModalComponent);
-    return { crm, inbox, store, state: fixture.componentInstance as unknown as WhatsappState };
+    return { fixture, crm, inbox, store, state: fixture.componentInstance as unknown as WhatsappState };
   }
 
   it('opens the conversation of the customer and loads it complete', async () => {
@@ -98,4 +98,32 @@ describe('CustomerProfileWhatsappModalComponent', () => {
     await openCustomerConversation(crm, inbox, 1);
     expect(inbox.get).toHaveBeenCalledOnceWith(4);
   });
+
+  it('r2 H9 · a late conversation of the previous customer is never mounted', async () => {
+    const { crm, store, state } = setup();
+    const pending = new Subject<{ id: number }>();
+    crm.openConversation.and.returnValue(pending);
+    const opening = state.open();
+    store.customerId.set(6);
+    pending.next({ id: 9 });
+    pending.complete();
+    await opening;
+    expect(state.conversation()).toBeNull();
+  });
+
+  it('r2 H9 · switching customer with the modal open reopens it for the new one', async () => {
+    const { fixture, crm, store, state } = setup();
+    fixture.componentRef.setInput('isOpen', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    expect(crm.openConversation).toHaveBeenCalledOnceWith(5);
+    store.customerId.set(6);
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise<void>((resolve) => setTimeout(resolve));
+    expect(crm.openConversation).toHaveBeenCalledWith(6);
+    expect(crm.openConversation).toHaveBeenCalledTimes(2);
+    expect(state.conversation()?.id).toBe(9);
+  });
 });
+

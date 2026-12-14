@@ -108,6 +108,17 @@ export class CustomerProfileWhatsappModalComponent {
       if (this.isOpen()) untracked(() => void this.open());
       else untracked(() => this.conversation.set(null));
     });
+    // Switching customer with the modal open: reopen for the new one (r2 H9).
+    let shownFor = this.store.customerId();
+    effect(() => {
+      const customerId = this.store.customerId();
+      if (customerId === shownFor) return;
+      shownFor = customerId;
+      untracked(() => {
+        this.conversation.set(null);
+        if (this.isOpen()) void this.open();
+      });
+    });
   }
 
   protected async open(): Promise<void> {
@@ -116,11 +127,13 @@ export class CustomerProfileWhatsappModalComponent {
     this.loading.set(true);
     this.error.set(null);
     try {
-      this.conversation.set(await openCustomerConversation(this.crm, this.inbox, customerId));
+      const conversation = await openCustomerConversation(this.crm, this.inbox, customerId);
+      // Another customer meanwhile: never mount the previous one's chat (r2 H9).
+      if (customerId === this.store.customerId()) this.conversation.set(conversation);
     } catch (error) {
-      this.error.set(parseApiError(error).userMessage);
+      if (customerId === this.store.customerId()) this.error.set(parseApiError(error).userMessage);
     } finally {
-      this.loading.set(false);
+      if (customerId === this.store.customerId()) this.loading.set(false);
     }
   }
 

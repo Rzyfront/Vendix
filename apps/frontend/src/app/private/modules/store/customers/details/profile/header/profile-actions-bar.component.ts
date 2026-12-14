@@ -1,6 +1,5 @@
 import { Component, computed, inject, signal, viewChild } from '@angular/core';
 import { Router } from '@angular/router';
-import { firstValueFrom } from 'rxjs';
 import {
   ButtonComponent,
   DropdownComponent,
@@ -12,6 +11,7 @@ import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
 import type { CrmConversation } from '../../../crm/inbox/crm-inbox.interface';
 import { PaymentLinkModalComponent } from '../../../crm/inbox/components/payment-link-modal.component';
+import { WINDOW_CLOSED_LINK_HINT } from '../../../crm/inbox/components/message-composer.component';
 import { TaskFormModalComponent } from '../../../crm/shared/task-form-modal.component';
 import { CustomerProfileStore } from '../customer-profile.store';
 import { CustomerProfileEmailModalComponent } from './profile-email-modal.component';
@@ -42,55 +42,61 @@ const MENU_ITEM =
     CustomerProfileWhatsappModalComponent,
   ],
   template: `
-    <div
-      class="-mx-1 flex flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1"
-      role="toolbar"
-      aria-label="Acciones rápidas"
-    >
-      @if (store.canUpdate()) {
-        <app-button variant="outline" size="sm" data-testid="action-note" (clicked)="openNote('note')">
-          <app-icon slot="icon" name="sticky-note" [size]="16"></app-icon>
-          Nota
-        </app-button>
-      }
-      @if (store.canMessage()) {
-        <app-button
-          variant="outline"
-          size="sm"
-          data-testid="action-email"
-          [disabled]="!hasEmail()"
-          [attr.title]="hasEmail() ? null : 'El cliente no tiene correo registrado'"
-          (clicked)="emailOpen.set(true)"
-        >
-          <app-icon slot="icon" name="mail" [size]="16"></app-icon>
-          Correo
-        </app-button>
-        <app-button
-          variant="outline"
-          size="sm"
-          data-testid="action-whatsapp"
-          [disabled]="!hasPhone()"
-          [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
-          (clicked)="whatsappOpen.set(true)"
-        >
-          <app-icon slot="icon" name="message-circle" [size]="16"></app-icon>
-          WhatsApp
-        </app-button>
-      }
-      @if (store.canManageTasks()) {
-        <app-button variant="outline" size="sm" data-testid="action-task" (clicked)="taskOpen.set(true)">
-          <app-icon slot="icon" name="check-square" [size]="16"></app-icon>
-          Tarea
-        </app-button>
-      }
-      @if (store.canUpdate()) {
-        <app-button variant="outline" size="sm" data-testid="action-activity" (clicked)="openNote('activity')">
-          <app-icon slot="icon" name="phone" [size]="16"></app-icon>
-          Llamada o actividad
-        </app-button>
-      }
+    <!--
+      «Más» sits outside the scrolling row: an overflow-x container also clips
+      vertically, and the dropdown panel is absolute (no overlay), so inside
+      the row its options were cut off (r2 H1).
+    -->
+    <div class="flex items-center gap-2" role="toolbar" aria-label="Acciones rápidas">
+      <div
+        class="-mx-1 flex min-w-0 flex-1 flex-nowrap items-center gap-2 overflow-x-auto px-1 pb-1"
+        data-testid="actions-scroll"
+      >
+        @if (store.canUpdate()) {
+          <app-button variant="outline" size="sm" data-testid="action-note" (clicked)="openNote('note')">
+            <app-icon slot="icon" name="sticky-note" [size]="16"></app-icon>
+            Nota
+          </app-button>
+        }
+        @if (store.canMessage()) {
+          <app-button
+            variant="outline"
+            size="sm"
+            data-testid="action-email"
+            [disabled]="!hasEmail()"
+            [attr.title]="hasEmail() ? null : 'El cliente no tiene correo registrado'"
+            (clicked)="emailOpen.set(true)"
+          >
+            <app-icon slot="icon" name="mail" [size]="16"></app-icon>
+            Correo
+          </app-button>
+          <app-button
+            variant="outline"
+            size="sm"
+            data-testid="action-whatsapp"
+            [disabled]="!hasPhone()"
+            [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
+            (clicked)="whatsappOpen.set(true)"
+          >
+            <app-icon slot="icon" name="message-circle" [size]="16"></app-icon>
+            WhatsApp
+          </app-button>
+        }
+        @if (store.canManageTasks()) {
+          <app-button variant="outline" size="sm" data-testid="action-task" (clicked)="taskOpen.set(true)">
+            <app-icon slot="icon" name="check-square" [size]="16"></app-icon>
+            Tarea
+          </app-button>
+        }
+        @if (store.canUpdate()) {
+          <app-button variant="outline" size="sm" data-testid="action-activity" (clicked)="openNote('activity')">
+            <app-icon slot="icon" name="phone" [size]="16"></app-icon>
+            Llamada o actividad
+          </app-button>
+        }
+      </div>
       @if (hasMoreActions()) {
-        <app-dropdown align="left" data-testid="action-more">
+        <app-dropdown align="right" class="shrink-0 pb-1" data-testid="action-more">
           <span dropdown-trigger class="inline-flex items-center gap-2">
             <app-icon name="more-horizontal" [size]="16"></app-icon>
             Más
@@ -195,16 +201,31 @@ export class CustomerProfileActionsComponent {
     void this.router.navigate(['/admin/pos'], { queryParams });
   }
 
+  /**
+   * Same rule as the inbox composer (r2 H4): outside the WhatsApp 24 h window
+   * the link cannot go as free text, so it explains why and opens the
+   * WhatsApp modal, whose composer offers the approved templates.
+   */
   protected async openPaymentLink(): Promise<void> {
     this.dropdown()?.close();
     const customerId = this.store.customerId();
     if (!customerId || this.openingLink()) return;
     this.openingLink.set(true);
     try {
-      this.linkConversation.set(await openCustomerConversation(this.crm, this.inbox, customerId));
+      const conversation = await openCustomerConversation(this.crm, this.inbox, customerId);
+      // The person moved to another customer meanwhile: drop it (r2 H9).
+      if (customerId !== this.store.customerId()) return;
+      if (conversation.channel === 'whatsapp' && !conversation.window_open) {
+        this.toast.info(WINDOW_CLOSED_LINK_HINT, undefined, 5000);
+        this.whatsappOpen.set(true);
+        return;
+      }
+      this.linkConversation.set(conversation);
       this.linkOpen.set(true);
     } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
+      if (customerId === this.store.customerId()) {
+        this.toast.error(parseApiError(error).userMessage);
+      }
     } finally {
       this.openingLink.set(false);
     }

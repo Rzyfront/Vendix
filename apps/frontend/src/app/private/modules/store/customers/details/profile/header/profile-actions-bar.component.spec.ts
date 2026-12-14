@@ -1,7 +1,7 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { Router } from '@angular/router';
-import { of } from 'rxjs';
+import { of, Subject } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components';
 import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
@@ -19,6 +19,7 @@ type ActionsState = {
   emailOpen: () => boolean;
   taskOpen: () => boolean;
   linkOpen: () => boolean;
+  whatsappOpen: () => boolean;
 };
 
 interface Perms {
@@ -52,7 +53,11 @@ describe('CustomerProfileActionsComponent', () => {
     const router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true) };
     const toast = { info: jasmine.createSpy('info'), error: jasmine.createSpy('error') };
     const crm = { openConversation: jasmine.createSpy('openConversation').and.returnValue(of({ id: 9 })) };
-    const inbox = { get: jasmine.createSpy('get').and.returnValue(of({ id: 9 })) };
+    const inbox = {
+      get: jasmine
+        .createSpy('get')
+        .and.returnValue(of({ id: 9, channel: 'whatsapp', window_open: true })),
+    };
     const store = {
       customerId: signal(5),
       customer: signal(customer),
@@ -92,7 +97,7 @@ describe('CustomerProfileActionsComponent', () => {
     fixture = TestBed.createComponent(CustomerProfileActionsComponent);
     fixture.detectChanges();
     await fixture.whenStable();
-    return { router, toast, crm, inbox, state: fixture.componentInstance as unknown as ActionsState };
+    return { router, toast, crm, inbox, store, state: fixture.componentInstance as unknown as ActionsState };
   }
 
   const host = () => fixture.nativeElement as HTMLElement;
@@ -197,5 +202,55 @@ describe('CustomerProfileActionsComponent', () => {
     expect(crm.openConversation).toHaveBeenCalledOnceWith(5);
     expect(inbox.get).toHaveBeenCalledOnceWith(9);
     expect(state.linkOpen()).toBeTrue();
+  });
+
+  it('r2 H1 · «Más» is outside the scrolling row, so its menu is never clipped', async () => {
+    await setup();
+    const scroller = q('actions-scroll')!;
+    expect(scroller.classList).toContain('overflow-x-auto');
+    expect(scroller.contains(q('action-note'))).toBeTrue();
+    expect(scroller.contains(q('action-more'))).toBeFalse();
+    await openMore();
+    const menu = q('action-more')!.querySelector('[role="menu"]')!;
+    expect(menu).not.toBeNull();
+    // No element of the bar between the menu and the host clips it.
+    let node: HTMLElement | null = menu.parentElement;
+    while (node && node !== host()) {
+      expect(Array.from(node.classList).filter((name) => name.startsWith('overflow-')))
+        .withContext(node.className)
+        .toEqual([]);
+      node = node.parentElement;
+    }
+  });
+
+  describe('r2 H4 · payment link outside the 24 h window', () => {
+    it('explains it and opens the WhatsApp composer (templates) instead of the link form', async () => {
+      const { inbox, toast, state } = await setup();
+      inbox.get.and.returnValue(of({ id: 9, channel: 'whatsapp', window_open: false }));
+      await openMore();
+      btn('action-payment-link')!.click();
+      await new Promise<void>((resolve) => setTimeout(resolve));
+      expect(toast.info).toHaveBeenCalledOnceWith(
+        'Fuera de la ventana de 24 h el link de pago y la cotización no se envían como texto libre: usa una plantilla aprobada.',
+        undefined,
+        5000,
+      );
+      expect(state.whatsappOpen()).toBeTrue();
+      expect(state.linkOpen()).toBeFalse();
+    });
+  });
+
+  it('r2 H9 · a late conversation of the previous customer is dropped', async () => {
+    const { crm, store, state } = await setup();
+    const pending = new Subject<{ id: number }>();
+    crm.openConversation.and.returnValue(pending);
+    await openMore();
+    btn('action-payment-link')!.click();
+    store.customerId.set(6);
+    pending.next({ id: 9 });
+    pending.complete();
+    await new Promise<void>((resolve) => setTimeout(resolve));
+    expect(state.linkOpen()).toBeFalse();
+    expect(state.whatsappOpen()).toBeFalse();
   });
 });
