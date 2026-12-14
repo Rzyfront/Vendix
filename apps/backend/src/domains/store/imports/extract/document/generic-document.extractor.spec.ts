@@ -4,18 +4,20 @@ jest.mock('../../../../../common/platform-alerts/platform-alert.service', () => 
 }));
 
 const sharp: typeof import('sharp').default = require('sharp'); // eslint-disable-line @typescript-eslint/no-require-imports -- sharp types are ESM-only, the CJS runtime exports the function
+import * as AdmZip from 'adm-zip';
 import { AiExtractionError } from '../../../../../common/ai-ingest/extraction/ai-extraction.service';
 import { AIEngineService } from '../../../../../ai-engine/ai-engine.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import {
   IMPORT_DOCUMENT_EXTRACT_APPLICATION,
+  IMPORT_DOCUMENT_EXTRACT_F0_PROMPT,
   linkImportDocumentExtractVisionConfig,
 } from '../../../../../../prisma/seeds/import-ai.application';
 import type { ImportAiConsent, ImportAiBatch } from '../../contracts/imports-contract';
 import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writer';
 import type { ImportAiLaneReadContext } from '../../analysis/import-ai-lane-reader';
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
-import { ImportRunViewService } from '../../staging/import-run-view.service';
+import { ImportRunViewService, sourceFailuresOf } from '../../staging/import-run-view.service';
 import {
   MemoryDb,
   MemoryStagingRepository,
@@ -307,14 +309,36 @@ function previewOf(h: ReturnType<typeof setup>) {
   ) as unknown as {
     actionsOf: (...a: unknown[]) => string[];
     rowView: (...a: unknown[]) => { issues: { code: string; message: string; severity: string }[] };
+    sourceView: (...a: unknown[]) => { status: string; error?: { code: string } };
   };
   const run = { ...h.run(), status: 'ready', context: {} };
   return {
     actions: (sourceIds: number[]) => view.actionsOf(run, sourceIds.map((id) => h.source(id)), true, null),
+    source: (id: number) => view.sourceView(h.source(id), sourceFailuresOf(h.run().error_detail)),
     issues: (row: Record<string, unknown>) =>
       view.rowView(row, { layout_ops: null }, [], { labels: new Map(), before: new Map() }).issues,
   };
 }
+
+/** A Word file whose body is these paragraphs. */
+function wordFile(paragraphs: string[]): Buffer {
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const body = paragraphs.map((t) => `<w:p><w:r><w:t>${esc(t)}</w:t></w:r></w:p>`).join('');
+  const zip = new AdmZip();
+  zip.addFile('[Content_Types].xml', Buffer.from('<Types/>'));
+  zip.addFile(
+    'word/document.xml',
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`,
+    ),
+  );
+  return zip.toBuffer();
+}
+
+const tableRows = (h: { db: MemoryDb }, tableKey: string) => {
+  const table = h.db.rows('import_tables').find((t) => t.table_key === tableKey);
+  return table ? h.db.rows('import_staging_rows').filter((r) => r.table_id === table.id) : [];
+};
 
 const pages = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i);
 
@@ -482,6 +506,27 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(h.rows(21).every((r) => r.extraction_confidence === null)).toBe(true);
     });
 
+    it('un Word de párrafos se lee por su texto (nunca sus bytes ZIP), enmascarado, y la fila vuelve idéntica', async () => {
+      const h = setup(
+        [{ id: 22, format: 'text', pending: [1], body: wordFile(FIXTURE.split('\n')) }],
+        ok(300, echo),
+      );
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(1);
+      const sent = JSON.stringify(h.calls[0].messages);
+      expect(sent).not.toContain('PK\\u0003');
+      expect(sent).not.toContain('word/document.xml');
+      expect(sent).toContain('Arroz Diana 500 g');
+      for (const secret of ['Juan Pérez', '900123456-1', 'juan.perez@correo.com', '3001234567']) {
+        expect(sent).not.toContain(secret);
+      }
+      expect(h.rows(22).map((r) => r.raw.cells)).toEqual([
+        ['Arroz Diana 500 g', 'Juan Pérez', 'NIT 900123456-1', 'juan.perez@correo.com', '3001234567'],
+        ['Frijol Cargamanto 1 kg', 'María Gómez', 'C.C. 1020304050', 'maria.gomez@empresa.co', '3109876543'],
+      ]);
+    }, 60_000);
+
     it('ninguna columna de import_tables / import_sources / import_decisions / import_runs guarda marcadores ni el diccionario', async () => {
       const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from(FIXTURE) }], ok(300, echo));
       await h.reader.read(h.ctx());
@@ -579,6 +624,34 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(usageRow.since_consent).toBe(4 * 150);
       expect(usageRow.llm_tokens).toBe(4 * 150);
       expect(h.rows(11).filter((r) => /:p[56]:/.test(r.row_ref))).toHaveLength(2);
+    });
+
+    it('el job cae tras escribir la página 5 de un lote 5–6: el reintento borra esas filas y no hay filas repetidas', async () => {
+      const sources: SourceSeed[] = [{ id: 11, format: 'pdf', pending: pages(1, 6) }];
+      const h = setup(sources, ok());
+      const insert = h.repo.insertChunk.bind(h.repo);
+      let writesOfBatch3 = 0;
+      jest.spyOn(h.repo, 'insertChunk').mockImplementation(async (...args: Parameters<typeof insert>) => {
+        // Page 5 is written, the job dies on page 6.
+        if (h.calls.length === 3 && ++writesOfBatch3 === 2) throw new Error('worker killed');
+        return insert(...args);
+      });
+      await expect(h.reader.read(h.ctx())).rejects.toThrow('worker killed');
+      expect(h.rows(11).filter((r) => /:p5:/.test(r.row_ref))).toHaveLength(1);
+      expect(h.batches(11).map((b) => b.status)).toEqual(['saved', 'saved', 'in_flight']);
+
+      await h.reader.read(h.ctx());
+      expect(h.calls).toHaveLength(4);
+      expect(h.rows(11).map((r) => r.row_ref).sort()).toEqual([
+        '11:p1:f1',
+        '11:p2:f1',
+        '11:p3:f1',
+        '11:p4:f1',
+        '11:p5:f1',
+        '11:p6:f1',
+      ]);
+      expect(h.batches(11).map((b) => b.status)).toEqual(['saved', 'saved', 'saved']);
+      expect(h.batches(11).some((b) => 'staged_from' in b)).toBe(false);
     });
 
     it('un lote huérfano sin respuesta registrada suma su estimado a since_consent antes de volver a pedirse', async () => {
@@ -756,6 +829,11 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
         expect.objectContaining({ source_id: 31, code: 'heic_unsupported' }),
       ]);
       expect(h.alerts.capture).not.toHaveBeenCalled();
+      // The preview shows the source failed with its reason and offers
+      // «Escribir a mano».
+      const preview = previewOf(h);
+      expect(preview.source(31)).toMatchObject({ status: 'failed', error: { code: 'heic_unsupported' } });
+      expect(preview.actions([31])).toContain('manual_entry');
 
       // A later job (new acceptance, resume) does not plan it again.
       h.s3.downloadFile.mockClear();
@@ -804,6 +882,16 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       ]);
     });
 
+    it('bytes que no son texto en una fuente de texto: format_unsupported, nunca salen al proveedor', async () => {
+      const h = setup([{ id: 42, format: 'text', pending: [1], body: Buffer.from([0x41, 0x00, 0x42, 0x00]) }], ok());
+      await h.reader.read(h.ctx());
+
+      expect(h.calls).toHaveLength(0);
+      expect(h.run().error_detail.sources).toEqual([
+        expect.objectContaining({ source_id: 42, code: 'format_unsupported' }),
+      ]);
+    });
+
     it('sin modelo de visión (assertVisionModelLinked) la fuente queda failed por configuración antes de pedir nada', async () => {
       const h = setup([{ id: 11, format: 'pdf', pending: [1, 2] }], ok());
       h.aiEngine.assertVisionModelLinked.mockRejectedValueOnce(new VendixHttpException(ErrorCodes.AI_VISION_001));
@@ -841,6 +929,35 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       expect(new Set(h.rows(21).map((r) => r.raw.cells[0])).size).toBe(3);
       expect(h.run().ai_usage.llm_tokens).toBe(300);
       expect(h.source(21).pages_pending).toEqual([]);
+    });
+
+    it('trozos de texto con columnas en otro orden se alinean por nombre; con otras columnas van a una tabla aparte', async () => {
+      const text = Array.from({ length: 600 }, (_, i) => `Producto ${i}, Bodega central, 1.000`).join('\n');
+      expect(chunkFreeText(text)).toHaveLength(3);
+      const answers: GenericExtractResult['tables'] = [
+        { page: 1, headers: ['Producto', 'Precio'], rows: [['Arroz', '1.000']] },
+        { page: 1, headers: ['precio', 'PRODUCTO'], rows: [['2.000', 'Frijol']] },
+        { page: 1, headers: ['Bodega', 'Cantidad'], rows: [['Central', '4']] },
+      ];
+      const h = setup([{ id: 21, format: 'text', pending: [1], body: Buffer.from(text) }], [
+        async () => ({ data: { document_kind: 'list', tables: [answers[0]] }, usage: usage(100) }),
+        async () => ({ data: { document_kind: 'list', tables: [answers[1]] }, usage: usage(100) }),
+        async () => ({ data: { document_kind: 'list', tables: [answers[2]] }, usage: usage(100) }),
+      ]);
+      await h.reader.read(h.ctx());
+
+      expect(tableRows(h, 'ai-p1').map((r) => r.raw.cells)).toEqual([
+        ['Arroz', '1.000'],
+        ['Frijol', '2.000'],
+      ]);
+      expect(tableRows(h, 'ai-p1-t2').map((r) => r.raw.cells)).toEqual([['Central', '4']]);
+      const t2 = h.tables().find((t) => t.table_key === 'ai-p1-t2');
+      expect(t2.column_map.map((c: { header: string }) => c.header)).toEqual(['Bodega', 'Cantidad']);
+      // Every row_ref of the page stays unique across its tables.
+      expect(new Set(h.rows(21).map((r) => r.row_ref)).size).toBe(3);
+      // The next chunks are asked to keep the columns already read.
+      expect(payloadOf(h.calls[0]).texts[0]).not.toContain('Continuación');
+      expect(payloadOf(h.calls[1]).texts[0]).toContain('Continuación de una tabla ya leída con estos encabezados: "Producto", "Precio"');
     });
 
     it('foto partida 5 + 5 pausada antes de la segunda mitad: al reanudar se pide solo esa mitad', async () => {
@@ -1143,6 +1260,42 @@ describe('GenericDocumentExtractor (u4-02 · lector genérico E1r–E3u)', () =>
       }
       expect(prompt).toMatch(/\[DOC#1\]/);
       expect(IMPORT_DOCUMENT_EXTRACT_APPLICATION.is_active).toBe(false);
+    });
+
+    it('una fila inactiva con el prompt exacto de la F0 pasa al prompt actual; una editada o activa no se toca', async () => {
+      const update = jest.fn();
+      const client = (row: { is_active: boolean; system_prompt: string }) => ({
+        ai_engine_applications: {
+          findUnique: jest.fn(async () => ({ config_id: 9, ...row })),
+          update,
+        },
+        ai_engine_configs: { findMany: jest.fn(async () => []) },
+      });
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      try {
+        await linkImportDocumentExtractVisionConfig(
+          client({ is_active: false, system_prompt: IMPORT_DOCUMENT_EXTRACT_F0_PROMPT }),
+        );
+        expect(update).toHaveBeenCalledWith({
+          where: { key: 'import_document_extract' },
+          data: {
+            system_prompt: IMPORT_DOCUMENT_EXTRACT_APPLICATION.system_prompt,
+            description: IMPORT_DOCUMENT_EXTRACT_APPLICATION.description,
+          },
+        });
+        expect(IMPORT_DOCUMENT_EXTRACT_F0_PROMPT).toContain('"locator"');
+
+        update.mockClear();
+        await linkImportDocumentExtractVisionConfig(
+          client({ is_active: false, system_prompt: `${IMPORT_DOCUMENT_EXTRACT_F0_PROMPT}\nRegla propia.` }),
+        );
+        await linkImportDocumentExtractVisionConfig(
+          client({ is_active: true, system_prompt: IMPORT_DOCUMENT_EXTRACT_F0_PROMPT }),
+        );
+        expect(update).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+      }
     });
 
     it('se liga solo a una configuración OpenRouter de visión activa y nunca pisa la elegida', async () => {

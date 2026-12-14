@@ -48,6 +48,8 @@ import { ImportAnalysisRunWriter } from '../../analysis/import-analysis-run.writ
 import { ImportStagingWriterService } from '../../staging/import-staging-writer.service';
 import type { StagingRunRecord } from '../../staging/staging.types';
 import { toImportRunContext } from '../../runs/import-run.view';
+import { DOCX_MIME, DocxExtractor } from '../tabular/docx.extractor';
+import { IMPORT_FREE_TEXT_HEADER } from '../tabular/tabular-limits';
 import {
   HeicUnsupportedError,
   PdfPageRangePreparer,
@@ -228,7 +230,7 @@ export const IMPORT_AI_FORMAT_UNSUPPORTED_MESSAGE =
 /** Source failures that a new acceptance would only repeat (not planned again). */
 const FINAL_SOURCE_FAILURES: ReadonlySet<string> = new Set(['heic_unsupported', 'format_unsupported']);
 
-/** Format classes read as free text (E2m): pasted text, .txt and free JSON. */
+/** Format classes read as free text (E2m): pasted text, .txt, Word paragraphs and free JSON. */
 const FREE_TEXT_FORMAT_CLASSES: ReadonlySet<string> = new Set(['text', 'json']);
 
 /** Platform alert types (§7.2, §13.5). */
@@ -571,6 +573,57 @@ const asFailed = (v: unknown): { page: number; code: ImportAiBatchReason }[] =>
 
 const json = (v: unknown) => v as Prisma.InputJsonValue;
 
+/**
+ * Where a batch starts writing in each of its tables (`row_number > after`),
+ * recorded on the `in_flight` entry BEFORE its first row is written: a job
+ * that dies mid-save leaves exactly those rows, and the retry deletes them
+ * before asking again (rows are numbered from the table's max, so an `ON
+ * CONFLICT` on `row_number` alone would not catch them).
+ */
+type StagedFrom = { table_key: string; after: number }[];
+/** A staged AI table of one page and its column names (`[]` while none). */
+type PageTable = { id: bigint; table_key: string; headers: string[] };
+type BatchEntry = ImportAiBatch & { staged_from?: StagedFrom; truncated?: boolean; split?: boolean };
+
+/** Header name for matching across parts: case, accents and spaces ignored. */
+export const normalizeHeader = (h: string): string =>
+  h
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+/**
+ * How the columns of a new part line up with a table already staged:
+ * `order[i]` = index in `incoming` of the table's column `i`. `null` when the
+ * columns are not the same set (the part goes to a table of its own).
+ */
+export function alignHeaders(existing: string[], incoming: string[]): number[] | null {
+  if (existing.length !== incoming.length) return null;
+  const free = incoming.map(normalizeHeader);
+  const order: number[] = [];
+  for (const header of existing.map(normalizeHeader)) {
+    const at = free.findIndex((h, j) => h === header && !order.includes(j));
+    if (at < 0) return null;
+    order.push(at);
+  }
+  return order;
+}
+
+/** A ZIP container (DOCX): never sent as text. */
+const isZip = (buffer: Buffer): boolean =>
+  buffer.length >= 4 && buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04;
+
+/** Bytes that are not text (a NUL in the first 8 KB). */
+const looksBinary = (buffer: Buffer): boolean => buffer.subarray(0, 8192).includes(0);
+
+/** Column names of a staged table, in order (`[]` while it has none). */
+const columnHeaders = (columnMap: unknown): string[] =>
+  Array.isArray(columnMap)
+    ? columnMap.map((c) => (isRecord(c) && typeof c.header === 'string' ? c.header : ''))
+    : [];
+
 export interface GenericDocumentExtractorOptions {
   /** Waits (rate-limit retry); injectable for specs. */
   sleep?: (ms: number) => Promise<void>;
@@ -828,7 +881,7 @@ class ReadJob {
   ): Promise<WorkItem[]> {
     const source = item.source;
     const masker = new ValueMasker();
-    const messages = this.messagesFor(item, pages, masker);
+    const messages = this.messagesFor(item, pages, masker, await this.headersSoFar(item));
     const attempt = await this.nextAttempt(source.row.id, item.batch);
     const dedupId = importAiBatchDedupId(this.runRow.public_id, source.row.id, item.batch, attempt);
     this.batchIndex += 1;
@@ -932,8 +985,10 @@ class ReadJob {
         }
       }
     }
-    // Outside the try: a DB error here is not a provider or config failure;
-    // it propagates and the job retry finds the batch `in_flight` (orphan).
+    // Outside the try: a DB error here is not a provider or config failure.
+    // It propagates (the processor fails the run as `analysis_infra`); only
+    // a job that dies here (deploy, OOM) is retried, and that retry finds
+    // the batch `in_flight` (orphan, `recoverOrphans`).
     if (answered) await this.recordUsage(entry, answered);
     this.consecutiveProviderErrors = 0;
 
@@ -947,9 +1002,10 @@ class ReadJob {
     }
 
     // (5) E3u + staging.
-    await this.saveTables(item, data, masker, truncatedRows);
+    await this.saveTables(item, entry, data, masker, truncatedRows);
     entry.status = 'saved';
-    if (truncatedRows) (entry as ImportAiBatch & { truncated?: boolean }).truncated = true;
+    delete (entry as BatchEntry).staged_from;
+    if (truncatedRows) (entry as BatchEntry).truncated = true;
     this.markPagesDone(item);
     await this.persist(source);
     await this.reportProgress();
@@ -1155,9 +1211,23 @@ class ReadJob {
   }
 
   /** The text (masked, E2m) and images of one batch for the model. */
-  private messagesFor(item: WorkItem, pages: PreparedReadPage[], masker: ValueMasker): AIMessage[] {
+  private messagesFor(
+    item: WorkItem,
+    pages: PreparedReadPage[],
+    masker: ValueMasker,
+    headersSoFar: string[] | null,
+  ): AIMessage[] {
     const parts: AIMessageContentPart[] = [];
     const lines: string[] = [];
+    if (headersSoFar?.length) {
+      // A later part of the same text or photo: same columns, same order
+      // (masked like the rest of the payload).
+      lines.push(
+        `Continuación de una tabla ya leída con estos encabezados: ${headersSoFar
+          .map((h) => `"${masker.maskText(h)}"`)
+          .join(', ')}. Si las filas son de esa misma tabla, usa exactamente esos encabezados en ese orden.`,
+      );
+    }
     if (item.mode === 'free_text') {
       lines.push(
         'Texto libre pegado o cargado por la persona (los datos personales vienen como marcadores [DOC#n], [EMAIL#n], [TEL#n], [NOM#n], [NUM#n]: cópialos tal cual).',
@@ -1193,6 +1263,20 @@ class ReadJob {
       }
     }
     return [{ role: 'user', content: parts }];
+  }
+
+  /**
+   * Columns of the page-1 table a free text or photo already staged (an
+   * earlier chunk or strip half): the next part is asked to keep them.
+   */
+  private async headersSoFar(item: WorkItem): Promise<string[] | null> {
+    if (item.mode !== 'free_text' && item.source.kind !== 'photo') return null;
+    const table = (await this.d.prisma.import_tables.findFirst({
+      where: { run_id: this.runRow.id, source_id: item.source.row.id, table_key: this.tableKeyOf(1, 0) },
+      select: { column_map: true },
+    })) as { column_map: unknown } | null;
+    const headers = columnHeaders(table?.column_map);
+    return headers.length ? headers : null;
   }
 
   /** Context hint (D10): field labels of the module the run was opened from. */
@@ -1245,31 +1329,48 @@ class ReadJob {
 
   private async saveTables(
     item: WorkItem,
+    entry: ImportAiBatch,
     data: GenericExtractResult,
     masker: ValueMasker,
     truncated: boolean,
   ): Promise<void> {
     const source = item.source;
     const staging = this.runRow as unknown as StagingRunRecord;
+
+    // Phase 1: the table each answered table goes to and where its rows
+    // start; nothing is written to the rows yet.
     const perPage = new Map<number, number>();
-    /** Rows already staged per page, across all its tables (row_ref is per page). */
-    const pageRows = new Map<number, number>();
-    let headerDone = false;
+    const used = new Set<string>();
+    const pageTables = new Map<number, PageTable[]>();
+    const planned: {
+      table: GenericExtractTable;
+      page: number;
+      target: PageTable;
+      headers: string[];
+      order: number[] | null;
+      base: number;
+    }[] = [];
     for (const table of data.tables ?? []) {
+      // An empty entry (no headers, no rows) stages nothing.
+      if (!(table.headers ?? []).length && !(table.rows ?? []).length) continue;
       const page = this.pageOf(item, table);
       const index = perPage.get(page) ?? 0;
       perPage.set(page, index + 1);
-      const tableKey = this.tableKeyOf(page, index);
-      const tableId = await this.d.staging.ensureTable(staging, {
-        source_id: source.row.id,
-        table_key: tableKey,
-        locator: this.locatorOf(source, page, index),
-        layout: 'grid',
-      });
-      if (tableId === null) throw new StopReading({ outcome: 'read' });
+      if (!pageTables.has(page)) pageTables.set(page, await this.tablesOfPage(source.row.id, page));
       const headers = (table.headers ?? []).map((h) => this.restoreText(h, masker).value);
+      const { target, order } = await this.targetOf(source, page, index, headers, used, pageTables.get(page)!);
+      used.add(target.table_key);
+      planned.push({ table, page, target, headers, order, base: await this.d.staging.resumeFrom(staging, target.id) });
+    }
+    (entry as BatchEntry).staged_from = planned.map((p) => ({ table_key: p.target.table_key, after: p.base }));
+    await this.persist(source);
+
+    // Phase 2: rows (a retry after a crash here deletes them first).
+    /** Rows already staged per page, across all its tables (row_ref is per page). */
+    const pageRows = new Map<number, number>();
+    let headerDone = false;
+    for (const { table, page, target, headers, order, base } of planned) {
       const uncertain = new Set((table.uncertain_cells ?? []).map(([r]) => r));
-      const base = await this.d.staging.resumeFrom(staging, tableId);
       if (!pageRows.has(page)) pageRows.set(page, await this.stagedRowsOfPage(source.row.id, page));
       const pageBase = pageRows.get(page) as number;
       const rows = (table.rows ?? []).map((cells, i) => {
@@ -1286,7 +1387,9 @@ class ReadJob {
             : null;
         return {
           row_number: base + i + 1,
-          cells: restored,
+          // Same column order as the table (a later part may list them in
+          // another order).
+          cells: order ? order.map((j) => restored[j] ?? '') : restored,
           page,
           // Position on the PAGE (every table of the page counts), so two
           // tables of one page never share a row_ref / group_key.
@@ -1301,16 +1404,74 @@ class ReadJob {
         };
       });
       pageRows.set(page, pageBase + rows.length);
-      await this.setTableMeta(tableId, headers, !headerDone ? this.headerOf(data, masker, source.row.id, page) : null);
+      await this.setTableMeta(target.id, headers, !headerDone ? this.headerOf(data, masker, source.row.id, page) : null);
       headerDone = true;
       if (rows.length) {
         await this.d.staging.writeRows(
           staging,
-          { id: tableId, source_id: source.row.id, table_key: tableKey },
+          { id: target.id, source_id: source.row.id, table_key: target.table_key },
           rows,
         );
       }
     }
+  }
+
+  /** Staged tables of one page of the source (`ai-p<n>`, `ai-p<n>-t<k>`). */
+  private async tablesOfPage(sourceId: number, page: number): Promise<PageTable[]> {
+    const tables = (await this.d.prisma.import_tables.findMany({
+      where: { run_id: this.runRow.id, source_id: sourceId },
+      select: { id: true, table_key: true, column_map: true },
+    })) as { id: bigint; table_key: string; column_map: unknown }[];
+    const key = new RegExp(`^ai-p${page}(?:-t\\d+)?$`);
+    return tables
+      .filter((t) => key.test(t.table_key))
+      .map((t) => ({ id: t.id, table_key: t.table_key, headers: columnHeaders(t.column_map) }));
+  }
+
+  /**
+   * The table a part's table goes to. The n-th table of a page goes to
+   * `ai-p<page>[-t<n>]` as always; when that table already has OTHER
+   * columns (a later text chunk or strip half named them differently), it
+   * goes to another table of the page with the same columns, else to a new
+   * one: rows never land under another table's headers.
+   */
+  private async targetOf(
+    source: SourceState,
+    page: number,
+    index: number,
+    headers: string[],
+    used: Set<string>,
+    existing: PageTable[],
+  ): Promise<{ target: PageTable; order: number[] | null }> {
+    const fits = (t: PageTable): { ok: boolean; order: number[] | null } => {
+      if (!t.headers.length) return { ok: true, order: null };
+      const order = alignHeaders(t.headers, headers);
+      return { ok: order !== null, order: order && order.some((j, i) => j !== i) ? order : null };
+    };
+    const preferred = this.tableKeyOf(page, index);
+    const candidates = [
+      ...existing.filter((t) => t.table_key === preferred),
+      ...existing.filter((t) => t.table_key !== preferred),
+    ].filter((t) => !used.has(t.table_key));
+    for (const t of candidates) {
+      const fit = fits(t);
+      if (fit.ok) return { target: t, order: fit.order };
+    }
+    // First free `ai-p<page>[-t<k>]` from the preferred position on.
+    const taken = (key: string) => used.has(key) || existing.some((t) => t.table_key === key);
+    let k = index;
+    while (taken(this.tableKeyOf(page, k))) k += 1;
+    const key = this.tableKeyOf(page, k);
+    const id = await this.d.staging.ensureTable(this.runRow as unknown as StagingRunRecord, {
+      source_id: source.row.id,
+      table_key: key,
+      locator: this.locatorOf(source, page, k),
+      layout: 'grid',
+    });
+    if (id === null) throw new StopReading({ outcome: 'read' });
+    const created: PageTable = { id, table_key: key, headers: [] };
+    existing.push(created);
+    return { target: created, order: null };
   }
 
   /**
@@ -1485,10 +1646,24 @@ class ReadJob {
       await this.failSource(item.source, 'file_unreadable', IMPORT_AI_FILE_UNREADABLE_MESSAGE, false);
       return [];
     }
-    const text = buffer
-      .toString('utf8')
-      .replace(/^\uFEFF/, '')
-      .slice(0, IMPORT_LIMITS.freeTextMaxChars);
+    let raw: string;
+    if (isZip(buffer)) {
+      // A Word file is stored as `text` (\u00A73.1): its paragraphs are read by
+      // the same parser as the sheet lane, never its ZIP bytes.
+      const words = await this.docxText(item.source, buffer);
+      if (words === null) {
+        await this.failSource(item.source, 'file_unreadable', IMPORT_AI_FILE_UNREADABLE_MESSAGE, false);
+        return [];
+      }
+      raw = words;
+    } else if (looksBinary(buffer)) {
+      // Bytes that are not text never go to the provider.
+      await this.failSource(item.source, 'format_unsupported', IMPORT_AI_FORMAT_UNSUPPORTED_MESSAGE, false);
+      return [];
+    } else {
+      raw = buffer.toString('utf8');
+    }
+    const text = raw.replace(/^\uFEFF/, '').slice(0, IMPORT_LIMITS.freeTextMaxChars);
     const chunks = chunkFreeText(text);
     if (!chunks.length) {
       // Nothing to read: the block is done without a call.
@@ -1508,6 +1683,35 @@ class ReadJob {
           ? Math.ceil((accepted * chunk.length) / total)
           : freeTextBatchTokens(chunk.length),
     }));
+  }
+
+  /**
+   * Free text of a Word file (its paragraphs; its tables are rows of the
+   * sheet lane, not of this reader), through `DocxExtractor` in the parse
+   * thread. `null` when the file cannot be parsed.
+   */
+  private async docxText(source: SourceState, buffer: Buffer): Promise<string | null> {
+    try {
+      const parts: string[] = [];
+      const chunks = new DocxExtractor().extract(
+        {
+          source_id: source.row.id,
+          file_name: 'documento.docx',
+          mime: DOCX_MIME,
+          format: 'text',
+          size_bytes: buffer.length,
+          buffer,
+        },
+        { store_id: this.runRow.store_id, locale: 'es-CO', signal: this.ctx.signal },
+      );
+      for await (const chunk of chunks) {
+        if (chunk.headers?.[0] !== IMPORT_FREE_TEXT_HEADER) continue;
+        for (const row of chunk.rows) parts.push(String(row[0] ?? ''));
+      }
+      return parts.join('\n');
+    } catch {
+      return null;
+    }
   }
 
   // ─── Persistence ──────────────────────────────────────────────────────────
@@ -1630,10 +1834,38 @@ class ReadJob {
           ],
         }));
       }
+      // Rows it staged before dying are deleted: the retry writes the new
+      // answer, never on top of a half-written one (no duplicated rows).
+      for (const orphan of orphans) await this.dropStagedRows(source, orphan as BatchEntry);
       // Its trace stays in `ai_usage`; the batch is asked again (its pages
       // are still pending), so the orphan entry leaves `ai_batches`.
       source.batches = source.batches.filter((b) => b.status !== 'in_flight');
       await this.persist(source);
+    }
+  }
+
+  /**
+   * Rows an orphan batch wrote (`row_number > after` in each of its tables,
+   * `staged_from`). One batch is in flight per run, so nothing else wrote
+   * there since. A table the orphan opened (`after = 0`) also forgets the
+   * columns it named, so the retried answer names them again.
+   */
+  private async dropStagedRows(source: SourceState, orphan: BatchEntry): Promise<void> {
+    for (const { table_key, after } of orphan.staged_from ?? []) {
+      const table = (await this.d.prisma.import_tables.findFirst({
+        where: { run_id: this.runRow.id, source_id: source.row.id, table_key },
+        select: { id: true },
+      })) as { id: bigint } | null;
+      if (!table) continue;
+      await this.d.prisma.import_staging_rows.deleteMany({
+        where: { run_id: this.runRow.id, table_id: table.id, row_number: { gt: after } },
+      });
+      if (after === 0) {
+        await this.d.prisma.import_tables.updateMany({
+          where: { id: table.id, run_id: this.runRow.id },
+          data: { column_map: json([]) },
+        });
+      }
     }
   }
 

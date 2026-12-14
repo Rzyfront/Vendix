@@ -187,6 +187,8 @@ export interface StagingRunRecord {
   split_group_id: string | null;
   split_part: number | null;
   stage_progress: unknown;
+  /** `{ sources: [{ source_id, code, message }] }` from the AI reader (u4-02). */
+  error_detail?: unknown;
   created_at: Date;
   updated_at: Date;
 }
