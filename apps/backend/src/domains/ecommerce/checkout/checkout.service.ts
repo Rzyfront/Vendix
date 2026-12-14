@@ -1345,6 +1345,41 @@ export class CheckoutService {
   }
 
   /**
+   * QUI-1227 (decisión 12): a guest order or booking needs a name and a
+   * number; the storefront asks for both inside the checkout, this 400 is the
+   * defence for any other API client. When the buyer adds invoice data
+   * («Agregar datos de facturación») it must be enough for an invoice in their
+   * name — a document type, and a razón social for a NIT or a last name
+   * otherwise — so the sale never falls silently to Consumidor Final.
+   */
+  static assertGuestCustomerData(
+    guest: {
+      first_name?: string | null;
+      last_name?: string | null;
+      phone?: string | null;
+      document_type?: string | null;
+      document_number?: string | null;
+      legal_name?: string | null;
+    } | null,
+    options: { phone_checked_by_booking?: boolean } = {},
+  ): void {
+    const fail = (message: string): never => {
+      throw new VendixHttpException(ErrorCodes.ECOM_CHECKOUT_001, message);
+    };
+    if (!guest?.first_name) fail('El nombre es obligatorio para comprar sin registro');
+    if (!guest?.phone && !options.phone_checked_by_booking) fail('El número es obligatorio para comprar sin registro');
+    if (!guest?.document_number) return;
+    const type = guest.document_type?.toUpperCase();
+    if (!type) fail('Elige el tipo de documento para la factura a tu nombre');
+    if (type === 'NIT' && !guest.legal_name) {
+      fail('La razón social es obligatoria para facturar a un NIT');
+    }
+    if (type !== 'NIT' && !guest.last_name) {
+      fail('El apellido es obligatorio para la factura a tu nombre');
+    }
+  }
+
+  /**
    * Alias de cliente para la venta guest sin identidad resuelta.
    *
    * Cuando `resolved_customer_id` es null (invitado solo-nombre: sin email ni
@@ -2098,15 +2133,12 @@ export class CheckoutService {
     const user_id = RequestContextService.getUserId();
     const is_guest = !user_id;
     const guest_customer = this.normalizeGuestCustomer(dto.guest_customer);
-
-    // La venta guest exige como mínimo el nombre (el resto es opcional). El
-    // storefront lo pide en el modal de datos; este 400 es la defensa en
-    // profundidad para clientes que llamen a la API directamente.
-    if (is_guest && !guest_customer?.first_name) {
-      throw new VendixHttpException(
-        ErrorCodes.ECOM_CHECKOUT_001,
-        'El nombre es obligatorio para comprar sin registro',
-      );
+    // A booking's missing phone keeps its own error (STATION_BOOKING_014,
+    // below), which also asks for the email.
+    if (is_guest) {
+      CheckoutService.assertGuestCustomerData(guest_customer, {
+        phone_checked_by_booking: !!dto.bookings?.length,
+      });
     }
 
     const store_id_ctx = RequestContextService.getStoreId();
@@ -3608,6 +3640,7 @@ export class CheckoutService {
     const user_id = RequestContextService.getUserId();
     const is_guest = !user_id;
     const guest_customer = this.normalizeGuestCustomer(dto.guest_customer);
+    if (is_guest) CheckoutService.assertGuestCustomerData(guest_customer);
 
     const wa_store_id_ctx = RequestContextService.getStoreId();
     let resolved_customer_id: number | null = user_id ?? null;

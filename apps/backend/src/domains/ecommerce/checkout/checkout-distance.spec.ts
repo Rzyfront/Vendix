@@ -90,7 +90,7 @@ function buildDto(over: Record<string, any> = {}) {
   return {
     payment_method_id: 7,
     items: [{ product_id: PRODUCT.id, quantity: 1 }],
-    guest_customer: { first_name: 'Invitado' },
+    guest_customer: { first_name: 'Invitado', phone: '3001234567' },
     shipping_rate_id: 55,
     shipping_address: {
       address_line1: 'Calle 1 # 2-3',
