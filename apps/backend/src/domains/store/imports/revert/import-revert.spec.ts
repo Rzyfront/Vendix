@@ -1,0 +1,1294 @@
+/* Undo engine of the universal importer (u3-13, §9.1–§9.5, §13.2).
+ *
+ * In-memory doubles: the store keeps runs, items, effects, references,
+ * `import_reverts` and the business records the fake adapters write; every
+ * transaction snapshots it and restores it on error, like a real rollback.
+ * The PUC, opening balance, journal and receivable adapters (u3-09…u3-12)
+ * are FAKE handlers declared here: u3-13 depends on their contract only. */
+import type { Redis } from 'ioredis';
+import { RequestContextService } from '@common/context/request-context.service';
+import type { VendixHttpException } from '@common/errors';
+import {
+  IMPORT_PERMISSIONS,
+  IMPORT_REVERT_DEPENDENCIES,
+  checkImportRunTransition,
+  importRevertPermissions,
+  type ImportRevertNode,
+  type ImportRunEffect,
+  type ImportRunItem,
+  type ImportRunStatus,
+  type ImportTargetKey,
+  type LaterActivity,
+  type RevertOutcome,
+} from '../contracts/imports-contract';
+import type { ImportTransactionOptions } from '../contracts/import-decisions';
+import type { RevertCtx } from '../contracts/import-target-handler.types';
+import { ImportApplyLockService } from '../apply/import-apply-lock.service';
+import { FakeClock, FakeRedis, FixedPermissions, ManualSignals } from '../apply/import-apply.fakes-spec';
+import { ImportApplyProcessor } from '../apply/import-apply.processor';
+import {
+  IMPORT_APPLY_CHAIN_DEADLINE_MS,
+  IMPORT_APPLY_JOB_DEADLINE_MS,
+  importApplyDeadline,
+} from '../apply/import-apply.types';
+import { ImportApplyJobProbe } from '../apply/import-apply.reconciler';
+import type { ImportApplyDb } from '../apply/import-apply.repository';
+import type { ImportRunMove } from '../runs/import-run-hooks';
+import type { ImportTargetRegistry } from '../registry/import-target-registry';
+import type { NotificationDispatcher } from '../../notifications/notification-dispatcher.service';
+import type { RevertItemReference } from './posterior-activity.probe';
+import {
+  IMPORT_REVERT_JOB_NAME,
+  IMPORT_REVERT_MESSAGE_KEYS,
+  ImportRevertEngine,
+  ImportRevertQueuePort,
+  ImportRevertService,
+  ImportRevertStore,
+  ImportRevertTransactions,
+  importRevertPreviewSummary,
+  importRevertRank,
+  type ImportRevertCounts,
+  type ImportRevertHandler,
+  type ImportRevertItemMark,
+  type ImportRevertJobData,
+  type ImportRevertRow,
+  type ImportRevertRunRow,
+  type ImportRevertStatus,
+  type ImportRevertTableInfo,
+  type ImportRevertTxCtx,
+} from './import-revert.service';
+import { ImportRevertRecovery, ImportRevertRunner, type ImportRevertOutcome } from './import-revert.runner';
+
+const STORE = 7;
+const ORG = 3;
+const AUTHOR = 11;
+const OTHER = 12;
+const NOW = Date.UTC(2026, 11, 14, 12, 0, 0);
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const RUN_UUID = '0f8fad5b-d9cb-469f-a165-70867728950e';
+const DB = {} as ImportApplyDb;
+const LIVE = new Set(['pending', 'blocked', 'failed']);
+
+// ─── In-memory store ────────────────────────────────────────────────────────
+
+interface MemoryState {
+  runs: Map<number, ImportRevertRunRow & { counters: Record<string, number>; undo_expiring_notified_at: Date | null }>;
+  items: Map<number, ImportRunItem>;
+  reverts: Map<number, ImportRevertRow>;
+  /** Business records the fake adapters undo: `entity:id`. */
+  alive: Set<string>;
+  seq: number;
+}
+
+class MemoryRevertStore extends ImportRevertStore {
+  state: MemoryState = { runs: new Map(), items: new Map(), reverts: new Map(), alive: new Set(), seq: 0 };
+  effectsList: ImportRunEffect[] = [];
+  refs: RevertItemReference[] = [];
+  tablesMap = new Map<string, ImportRevertTableInfo>();
+
+  snapshot(): MemoryState {
+    return structuredClone(this.state);
+  }
+
+  restore(snapshot: MemoryState): void {
+    this.state = snapshot;
+  }
+
+  run(id = 1) {
+    return this.state.runs.get(id) as MemoryState['runs'] extends Map<number, infer R> ? R : never;
+  }
+
+  item(id: number): ImportRunItem {
+    return this.state.items.get(id) as ImportRunItem;
+  }
+
+  revertsOf(runId = 1): ImportRevertRow[] {
+    return [...this.state.reverts.values()].filter((r) => r.run_id === runId);
+  }
+
+  async loadRunByPublicId(_db: ImportApplyDb, storeId: number, publicId: string) {
+    const run = [...this.state.runs.values()].find((r) => r.store_id === storeId && r.public_id === publicId);
+    return run ? structuredClone(run) : null;
+  }
+
+  async loadRun(_db: ImportApplyDb, storeId: number, runId: number) {
+    const run = this.state.runs.get(runId);
+    return run && run.store_id === storeId ? structuredClone(run) : null;
+  }
+
+  async tables() {
+    return new Map(this.tablesMap);
+  }
+
+  async liveItems(
+    _db: ImportApplyDb,
+    run: ImportRevertRunRow,
+    options: { ids?: readonly number[]; exclude_revert_id?: number; full?: boolean } = {},
+  ) {
+    const ids = options.ids ? new Set(options.ids) : null;
+    return [...this.state.items.values()]
+      .filter(
+        (i) =>
+          i.run_id === run.id &&
+          i.store_id === run.store_id &&
+          LIVE.has(i.revert_status) &&
+          (!ids || ids.has(i.id)) &&
+          (options.exclude_revert_id === undefined || i.revert_id !== options.exclude_revert_id),
+      )
+      .sort((a, b) => a.id - b.id)
+      .map((i) => structuredClone(i));
+  }
+
+  async revertItems(_db: ImportApplyDb, run: ImportRevertRunRow, revertId: number) {
+    return [...this.state.items.values()].filter((i) => i.run_id === run.id && i.revert_id === revertId);
+  }
+
+  async effects(_db: ImportApplyDb, run: ImportRevertRunRow, itemIds: readonly number[]) {
+    const ids = new Set(itemIds);
+    return this.effectsList.filter((e) => e.run_id === run.id && ids.has(e.item_id));
+  }
+
+  async references(_db: ImportApplyDb, _run: ImportRevertRunRow, items: readonly ImportRunItem[]) {
+    const ids = new Set(items.map((i) => i.id));
+    return this.refs.filter((r) => ids.has(r.item_id));
+  }
+
+  async createRevert(_db: ImportApplyDb, run: ImportRevertRunRow, input: Parameters<ImportRevertStore['createRevert']>[2]) {
+    this.state.seq += 1;
+    const row: ImportRevertRow = {
+      id: this.state.seq,
+      public_id: input.public_id,
+      run_id: run.id,
+      store_id: run.store_id,
+      organization_id: run.organization_id,
+      user_id: input.user_id,
+      scope: input.scope,
+      scope_detail: input.scope_detail,
+      status: input.status,
+      counts: input.counts,
+      cursor: null,
+      attempts: 0,
+      started_at: input.started_at,
+      finished_at: null,
+    };
+    this.state.reverts.set(row.id, row);
+    return structuredClone(row);
+  }
+
+  async loadRevert(_db: ImportApplyDb, run: ImportRevertRunRow, ref: { id?: number; public_id?: string }) {
+    const row = [...this.state.reverts.values()].find(
+      (r) =>
+        r.run_id === run.id &&
+        r.store_id === run.store_id &&
+        (ref.id === undefined || r.id === ref.id) &&
+        (ref.public_id === undefined || r.public_id === ref.public_id),
+    );
+    return row ? structuredClone(row) : null;
+  }
+
+  async latestRevert(_db: ImportApplyDb, run: ImportRevertRunRow) {
+    const rows = this.revertsOf(run.id).sort((a, b) => b.id - a.id);
+    return rows[0] ? structuredClone(rows[0]) : null;
+  }
+
+  async handOver(_db: ImportApplyDb, run: ImportRevertRunRow, fromJobId: string | null, toJobId: string, now: Date) {
+    const row = this.state.runs.get(run.id);
+    if (!row || row.status !== 'reverting' || row.apply_job_id !== fromJobId) return false;
+    row.apply_job_id = toJobId;
+    row.heartbeat_at = now;
+    return true;
+  }
+
+  async updateRevert(
+    _db: ImportApplyDb,
+    revert: Pick<ImportRevertRow, 'id' | 'store_id'>,
+    from: readonly ImportRevertStatus[],
+    patch: Partial<ImportRevertRow>,
+  ) {
+    const row = this.state.reverts.get(revert.id);
+    if (!row || row.store_id !== revert.store_id || !from.includes(row.status)) return false;
+    Object.assign(row, structuredClone(patch));
+    return true;
+  }
+
+  async moveRun(
+    _db: ImportApplyDb,
+    run: Pick<ImportRevertRunRow, 'id' | 'store_id' | 'completed_at'>,
+    from: { status: ImportRunStatus; job_id: string | null },
+    to: { status: ImportRunStatus; job_id?: string; revert_reason?: 'replaced' },
+    now: Date,
+  ): Promise<ImportRunMove | null> {
+    const check = checkImportRunTransition(
+      { status: from.status, needs_input_reason: null },
+      { status: to.status, needs_input_reason: null },
+      { pages_done: 0, completed_at: run.completed_at, revert_reason: to.revert_reason ?? null },
+    );
+    if (!check.ok) return null;
+    const row = this.state.runs.get(run.id);
+    if (!row || row.status !== from.status || (from.job_id !== null && row.apply_job_id !== from.job_id)) return null;
+    row.status = to.status;
+    if (to.job_id !== undefined) row.apply_job_id = to.job_id;
+    if (to.status === 'reverting') row.heartbeat_at = now;
+    this.moves.push(`${from.status}→${to.status}${to.revert_reason ? `(${to.revert_reason})` : ''}`);
+    return {
+      run_id: run.id,
+      store_id: run.store_id,
+      from: { status: from.status, needs_input_reason: null },
+      to: { status: to.status, needs_input_reason: null },
+      sets_completion: false,
+    };
+  }
+
+  moves: string[] = [];
+
+  async touch(_db: ImportApplyDb, run: ImportRevertRunRow, jobId: string, now: Date) {
+    const row = this.state.runs.get(run.id);
+    if (!row || row.status !== 'reverting' || row.apply_job_id !== jobId) return false;
+    row.heartbeat_at = now;
+    return true;
+  }
+
+  async isOwner(_db: ImportApplyDb, run: ImportRevertRunRow, jobId: string) {
+    const row = this.state.runs.get(run.id);
+    return !!row && row.status === 'reverting' && row.apply_job_id === jobId;
+  }
+
+  async markItems(_db: ImportApplyDb, run: ImportRevertRunRow, revertId: number, marks: readonly ImportRevertItemMark[], now: Date) {
+    let count = 0;
+    for (const mark of marks) {
+      const item = this.state.items.get(mark.item_id);
+      if (!item || item.run_id !== run.id || item.reverted_at !== null || !LIVE.has(item.revert_status)) continue;
+      item.revert_status = mark.status;
+      item.revert_reason = mark.reason;
+      item.revert_message = mark.message;
+      item.revert_ref = mark.ref;
+      item.revert_id = revertId;
+      item.reverted_at = mark.status === 'reverted' ? now.toISOString() : null;
+      count += 1;
+    }
+    return count;
+  }
+
+  async tally(_db: ImportApplyDb, run: ImportRevertRunRow) {
+    const items = [...this.state.items.values()].filter((i) => i.run_id === run.id);
+    return {
+      live: items.filter((i) => LIVE.has(i.revert_status)).length,
+      reverted: items.filter((i) => i.revert_status === 'reverted').length,
+      blocked: items.filter((i) => i.revert_status === 'blocked').length,
+    };
+  }
+
+  async revertTally(_db: ImportApplyDb, run: ImportRevertRunRow, revertId: number) {
+    const items = [...this.state.items.values()].filter((i) => i.run_id === run.id && i.revert_id === revertId);
+    return {
+      reverted: items.filter((i) => i.revert_status === 'reverted' && i.revert_reason !== 'already_reverted').length,
+      already_reverted: items.filter((i) => i.revert_status === 'reverted' && i.revert_reason === 'already_reverted').length,
+      blocked: items.filter((i) => i.revert_status === 'blocked').length,
+      failed: items.filter((i) => i.revert_status === 'failed').length,
+      not_applicable: items.filter((i) => i.revert_status === 'not_applicable').length,
+    };
+  }
+
+  async saveRunProgress(_db: ImportApplyDb, run: ImportRevertRunRow, progress: ImportRevertRunRow['stage_progress']) {
+    const row = this.state.runs.get(run.id);
+    if (row && row.status === 'reverting') row.stage_progress = structuredClone(progress);
+  }
+
+  async saveRunCounters(_db: ImportApplyDb, run: ImportRevertRunRow, counters: { reverted: number; blocked: number }) {
+    const row = this.state.runs.get(run.id);
+    if (row) row.counters = { ...row.counters, ...counters };
+  }
+
+  async saveRevertApproval(_db: ImportApplyDb, run: ImportRevertRunRow, approval: Record<string, unknown>) {
+    const row = this.state.runs.get(run.id);
+    if (row) row.error_detail = { ...(row.error_detail ?? {}), revert_approval: approval };
+  }
+
+  async expiringRuns(_db: ImportApplyDb, now: Date, until: Date, afterId: number, limit: number) {
+    return [...this.state.runs.values()]
+      .filter(
+        (r) =>
+          r.id > afterId &&
+          ['completed', 'partial', 'partially_reverted'].includes(r.status) &&
+          r.undo_expiring_notified_at === null &&
+          !!r.undo_until &&
+          r.undo_until > now &&
+          r.undo_until <= until,
+      )
+      .sort((a, b) => a.id - b.id)
+      .slice(0, limit)
+      .map((r) => structuredClone(r));
+  }
+
+  async markUndoExpiringNotified(_db: ImportApplyDb, run: ImportRevertRunRow, now: Date) {
+    const row = this.state.runs.get(run.id);
+    if (!row || row.undo_expiring_notified_at !== null) return false;
+    row.undo_expiring_notified_at = now;
+    return true;
+  }
+
+  async staleReverting(_db: ImportApplyDb, before: Date, afterId: number, limit: number) {
+    return [...this.state.runs.values()]
+      .filter((r) => r.id > afterId && r.status === 'reverting' && (!r.heartbeat_at || r.heartbeat_at < before))
+      .slice(0, limit)
+      .map((r) => structuredClone(r));
+  }
+}
+
+/** Every transaction snapshots the store and restores it on error (rollback). */
+class MemoryTransactions extends ImportRevertTransactions {
+  serializableCalls = 0;
+  constructor(private readonly store: MemoryRevertStore) {
+    super();
+  }
+  base(): ImportApplyDb {
+    return DB;
+  }
+  serializable<T>(fn: (tx: ImportApplyDb) => Promise<T>, _options: ImportTransactionOptions): Promise<T> {
+    this.serializableCalls += 1;
+    return this.atomic(fn);
+  }
+  run<T>(fn: (tx: ImportApplyDb) => Promise<T>, _options: ImportTransactionOptions): Promise<T> {
+    return this.atomic(fn);
+  }
+  private async atomic<T>(fn: (tx: ImportApplyDb) => Promise<T>): Promise<T> {
+    const snapshot = this.store.snapshot();
+    try {
+      return await fn(DB);
+    } catch (error) {
+      this.store.restore(snapshot);
+      throw error;
+    }
+  }
+}
+
+class MemoryQueue extends ImportRevertQueuePort {
+  jobs: { data: ImportRevertJobData; jobId: string }[] = [];
+  failNext = false;
+  async enqueue(data: ImportRevertJobData, jobId: string): Promise<void> {
+    if (this.failNext) {
+      this.failNext = false;
+      throw new Error('redis down');
+    }
+    this.jobs.push({ data: structuredClone(data), jobId });
+  }
+}
+
+class MissingJobs extends ImportApplyJobProbe {
+  async state(): Promise<string | null> {
+    return null;
+  }
+}
+
+/** A fake adapter: probes from `blocked`, undoes by deleting `entity:id`. */
+class FakeHandler implements ImportRevertHandler {
+  revertUnit?: 'item' | 'target';
+  readonly blocked = new Map<number, Omit<LaterActivity, 'item_id'>>();
+  readonly errors = new Map<number, unknown[]>();
+  readonly outcomes = new Map<number, Partial<RevertOutcome>>();
+  readonly calls: { ids: number[]; now: Date; attempt?: number }[] = [];
+  onRevert?: (ids: number[]) => void;
+  requestRevertApprovals?: (items: ImportRunItem[]) => Promise<{ required: number; approved: number; rejected: number; pending: number }>;
+
+  constructor(
+    readonly key: ImportTargetKey,
+    private readonly h: Harness,
+  ) {}
+
+  async laterActivity(items: ImportRunItem[], _ctx: RevertCtx): Promise<LaterActivity[]> {
+    return items
+      .filter((i) => this.blocked.has(i.id))
+      .map((i) => ({ item_id: i.id, ...(this.blocked.get(i.id) as Omit<LaterActivity, 'item_id'>) }));
+  }
+
+  async revert(items: ImportRunItem[], _effects: ImportRunEffect[], ctx: RevertCtx): Promise<RevertOutcome[]> {
+    this.calls.push({ ids: items.map((i) => i.id), now: ctx.now, attempt: (ctx as ImportRevertTxCtx).attempt?.attempt });
+    const out: RevertOutcome[] = [];
+    for (const item of items) {
+      this.h.log.push(`${this.key}:${item.id}`);
+      this.h.store.state.alive.delete(`${item.entity}:${item.entity_id}`);
+      const queue = this.errors.get(item.id);
+      if (queue && queue.length > 0) throw queue.shift();
+      out.push({ item_id: item.id, status: 'reverted', ...this.outcomes.get(item.id) });
+    }
+    this.onRevert?.(items.map((i) => i.id));
+    return out;
+  }
+}
+
+const serializationError = () => Object.assign(new Error('could not serialize access'), { code: 'P2034' });
+const numberingError = () =>
+  Object.assign(new Error('Unique constraint failed'), {
+    code: 'P2002',
+    meta: { target: 'accounting_entries_entity_number_uidx' },
+  });
+
+class Harness {
+  readonly store = new MemoryRevertStore();
+  readonly clock = new FakeClock(NOW);
+  readonly redis = new FakeRedis();
+  readonly locks = new ImportApplyLockService(this.redis as unknown as Redis);
+  readonly perms = new FixedPermissions('all');
+  readonly signals = new ManualSignals();
+  readonly queue = new MemoryQueue();
+  readonly tx = new MemoryTransactions(this.store);
+  readonly handlers = new Map<ImportTargetKey, FakeHandler>();
+  readonly registry = { get: (key: ImportTargetKey) => this.handlers.get(key) ?? null } as unknown as ImportTargetRegistry;
+  readonly notify = jest.fn(async (_input: unknown) => undefined);
+  readonly hooks = { afterMove: jest.fn(async (_move: ImportRunMove) => undefined) };
+  readonly engine = new ImportRevertEngine(this.registry, this.store, this.tx, this.clock);
+  readonly service = new ImportRevertService(
+    this.engine,
+    this.store,
+    this.tx,
+    this.queue,
+    this.clock,
+    { notify: this.notify } as unknown as NotificationDispatcher,
+  );
+  readonly runner = new ImportRevertRunner(
+    this.engine,
+    this.store,
+    this.tx,
+    this.locks,
+    this.perms,
+    this.signals,
+    this.clock,
+    this.hooks as never,
+  );
+  readonly log: string[] = [];
+  private tableSeq = 0;
+
+  handler(key: ImportTargetKey): FakeHandler {
+    let handler = this.handlers.get(key);
+    if (!handler) {
+      handler = new FakeHandler(key, this);
+      this.handlers.set(key, handler);
+    }
+    return handler;
+  }
+
+  addRun(over: Partial<ImportRevertRunRow> & { undo_expiring_notified_at?: Date | null } = {}): ImportRevertRunRow {
+    const run = {
+      id: 1,
+      public_id: RUN_UUID,
+      store_id: STORE,
+      organization_id: ORG,
+      user_id: AUTHOR,
+      number: 42,
+      status: 'completed' as ImportRunStatus,
+      completed_at: new Date(NOW - DAY),
+      undo_until: new Date(NOW + 6 * DAY),
+      apply_job_id: null,
+      heartbeat_at: null,
+      stage_progress: [],
+      error_detail: null,
+      org_scope: false,
+      counters: {},
+      undo_expiring_notified_at: null,
+      ...over,
+    };
+    this.store.state.runs.set(run.id, run);
+    return run;
+  }
+
+  table(target: ImportTargetKey, locator = 'Hoja1'): string {
+    this.tableSeq += 1;
+    const id = String(this.tableSeq);
+    this.store.tablesMap.set(id, { target_key: target, locator, file_name: 'carga.xlsx' });
+    this.handler(target);
+    return id;
+  }
+
+  addItem(
+    table: string,
+    id: number,
+    entity: string,
+    entityId: number,
+    over: Partial<ImportRunItem> = {},
+  ): ImportRunItem {
+    const item: ImportRunItem = {
+      id,
+      run_id: 1,
+      store_id: STORE,
+      table_id: table,
+      row_ref: `f${id + 1}`,
+      entity: entity as ImportRunItem['entity'],
+      entity_id: entityId,
+      action: 'created',
+      movement: 'create' as ImportRunItem['movement'],
+      group_key: `g${id}`,
+      undo_mode: 'exact' as ImportRunItem['undo_mode'],
+      normalized_row: null,
+      before: null,
+      after: { name: `${entity} ${entityId}` },
+      after_hash: null,
+      receipt: null,
+      applied_at: new Date(NOW - DAY).toISOString(),
+      revert_status: 'pending',
+      revert_reason: null,
+      revert_message: null,
+      revert_ref: null,
+      revert_id: null,
+      reverted_at: null,
+      ...over,
+    };
+    this.store.state.items.set(id, item);
+    this.store.state.alive.add(`${entity}:${entityId}`);
+    return item;
+  }
+
+  effect(itemId: number, over: Partial<ImportRunEffect>): void {
+    this.store.effectsList.push({
+      id: this.store.effectsList.length + 1,
+      run_id: 1,
+      item_id: itemId,
+      kind: 'stock_movement' as ImportRunEffect['kind'],
+      ref_table: 'inventory_movements',
+      ref_id: 1,
+      product_id: null,
+      variant_id: null,
+      location_id: null,
+      qty: null,
+      amount: null,
+      value_before: null,
+      value_after: null,
+      ref_status: 'posted',
+      compensated_by_ref_id: null,
+      ...over,
+    });
+  }
+
+  ref(itemId: number, entity: string, entityId: number): void {
+    this.store.refs.push({ item_id: itemId, entity, entity_id: entityId });
+  }
+
+  as<T>(user: { id?: number; permissions?: string[]; super_admin?: boolean }, fn: () => Promise<T>): Promise<T> {
+    return RequestContextService.runIsolated(
+      {
+        user_id: user.id ?? AUTHOR,
+        store_id: STORE,
+        organization_id: ORG,
+        roles: user.super_admin ? ['super_admin'] : [],
+        permissions: user.permissions ?? [],
+        is_super_admin: user.super_admin ?? false,
+        is_owner: false,
+        request_id: 'spec',
+      },
+      fn,
+    );
+  }
+
+  admin<T>(fn: () => Promise<T>): Promise<T> {
+    return this.as({ super_admin: true }, fn);
+  }
+
+  /** Runs the last enqueued job like the worker would (chains included). */
+  async drain(): Promise<ImportRevertOutcome> {
+    let { data, jobId } = this.queue.jobs[this.queue.jobs.length - 1];
+    for (let i = 0; i < 20; i++) {
+      const outcome = await this.runner.execute(data, jobId);
+      // Same data updates as `ImportApplyProcessor` (deadline renewed each time).
+      if (outcome === 'chained') {
+        data = { ...data, kind: 'chain', queued_attempts: 0, deadline_at: importApplyDeadline(this.clock.now(), IMPORT_APPLY_CHAIN_DEADLINE_MS) };
+        continue;
+      }
+      if (outcome === 'queued') {
+        data = { ...data, queued_attempts: data.queued_attempts + 1, deadline_at: importApplyDeadline(this.clock.now(), IMPORT_APPLY_JOB_DEADLINE_MS) };
+        this.queue.jobs[this.queue.jobs.length - 1] = { data, jobId };
+      }
+      return outcome;
+    }
+    throw new Error('the undo never settled');
+  }
+
+  async undo(request: Parameters<ImportRevertService['start']>[1]): Promise<ImportRevertOutcome> {
+    await this.admin(() => this.service.start(RUN_UUID, request));
+    return this.drain();
+  }
+
+  statuses(ids: number[]): string[] {
+    return ids.map((id) => {
+      const item = this.store.item(id);
+      return `${id}:${item.revert_status}${item.revert_reason ? `/${item.revert_reason}` : ''}`;
+    });
+  }
+}
+
+async function failure(promise: Promise<unknown>): Promise<VendixHttpException> {
+  try {
+    await promise;
+  } catch (error) {
+    return error as VendixHttpException;
+  }
+  throw new Error('expected a failure');
+}
+
+const lastRevert = (h: Harness): ImportRevertRow => {
+  const rows = h.store.revertsOf().sort((a, b) => b.id - a.id);
+  return rows[0];
+};
+
+const counts = (c: ImportRevertCounts) => ({ reverted: c.reverted, blocked: c.blocked, failed: c.failed });
+
+// ─── Planner ────────────────────────────────────────────────────────────────
+
+describe('undo order (§9.5 reverse module order)', () => {
+  it('ranks every parent of IMPORT_REVERT_DEPENDENCIES before its dependents', () => {
+    for (const [parent, children] of Object.entries(IMPORT_REVERT_DEPENDENCIES)) {
+      for (const child of children) {
+        expect(importRevertRank(parent as ImportRevertNode)).toBeLessThan(importRevertRank(child as ImportRevertNode));
+      }
+    }
+  });
+
+  it('undoes in reverse module order: stock, price lists, products, customers', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    const products = h.table('products');
+    const stock = h.table('inventory_adjustments');
+    const tiers = h.table('price_tier_overrides');
+    h.addItem(customers, 1, 'customers', 5);
+    h.addItem(products, 2, 'products', 100);
+    h.addItem(stock, 3, 'inventory_adjustments', 500);
+    h.effect(3, { product_id: 100 });
+    h.addItem(tiers, 4, 'price_tier_overrides', 900);
+    h.effect(4, { kind: 'price_tier' as ImportRunEffect['kind'], ref_table: 'product_price_tiers', product_id: 100 });
+
+    expect(await h.undo({ scope: 'all' })).toBe('reverted');
+    expect(h.log).toEqual(['inventory_adjustments:3', 'price_tier_overrides:4', 'products:2', 'customers:1']);
+    expect(h.store.state.alive.size).toBe(0);
+    expect(h.store.run().status).toBe('reverted');
+  });
+
+  it('a product with its variants and its stock of the run falls in ONE transaction, stock first', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    h.handler('inventory_adjustments');
+    h.addItem(products, 1, 'products', 100, { group_key: 'p-100' });
+    h.addItem(products, 2, 'product_variants', 101, { group_key: 'p-100' });
+    h.addItem(products, 3, 'inventory_adjustments', 600, { group_key: 'p-100' });
+    h.effect(3, { product_id: 100, variant_id: 101 });
+
+    expect(await h.undo({ scope: 'all' })).toBe('reverted');
+    expect(h.tx.serializableCalls).toBe(1);
+    expect(h.log).toEqual(['inventory_adjustments:3', 'products:2', 'products:1']);
+  });
+});
+
+// ─── Preview ────────────────────────────────────────────────────────────────
+
+describe('preview (§9.5 «Vista previa», read mode)', () => {
+  it('«Se desharán 398 · 14 bloqueados (ya vendidos)»', async () => {
+    const h = new Harness();
+    h.addRun();
+    const products = h.table('products');
+    for (let id = 1; id <= 412; id++) h.addItem(products, id, 'products', 1000 + id);
+    for (let id = 1; id <= 14; id++) {
+      h.handler('products').blocked.set(id * 20, { reason: 'used_downstream', ref: { ref_table: 'order_items', ref_id: id } });
+    }
+    const before = h.store.snapshot();
+
+    const { preview, summary } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+
+    expect(summary).toBe('Se desharán 398 · 14 bloqueados (ya vendidos)');
+    expect(preview.to_revert).toBe(398);
+    expect(preview.blocked_total).toBe(14);
+    expect(preview.blocked[0]).toEqual({
+      file_name: 'carga.xlsx',
+      locator: expect.stringContaining('21'),
+      label: 'products 1020',
+      revert_reason: 'used_downstream',
+    });
+    // Read mode: nothing written.
+    expect(h.store.snapshot()).toEqual(before);
+    expect(h.handler('products').calls).toHaveLength(0);
+  });
+
+  it('the summary line names the two most frequent reasons', () => {
+    expect(
+      importRevertPreviewSummary({ to_revert: 3, blocked_total: 1 }, [{ reason: 'period_closed' }]),
+    ).toBe('Se desharán 3 · 1 bloqueado (periodo cerrado)');
+    expect(importRevertPreviewSummary({ to_revert: 5, blocked_total: 0 }, [])).toBe('Se desharán 5');
+  });
+
+  it('the adjustment item behind the approval gate returns approval_required (SP21)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const stock = h.table('inventory_adjustments');
+    h.addItem(stock, 1, 'inventory_adjustments', 600);
+    h.addItem(stock, 2, 'inventory_adjustments', 601);
+    const handler = h.handler('inventory_adjustments');
+    handler.blocked.set(1, { reason: 'approval_required' });
+    handler.requestRevertApprovals = async () => {
+      throw Object.assign(new Error('approval pending'), {
+        name: 'ImportApprovalRequiredError',
+        status: 'pending',
+        required: 1,
+        approved: 0,
+        gate_id: 9,
+      });
+    };
+
+    const first = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(first.preview.blocked[0].revert_reason).toBe('approval_required');
+    expect(first.preview.approval).toEqual({ required: 1, requested: 0, approved: 0, rejected: 0, pending: 0 });
+    expect(first.summary).toBe('Se desharán 1 · 1 bloqueado (requieren aprobación)');
+
+    // «Solicitar aprobación de la reversión».
+    expect(await h.admin(() => h.service.requestApproval(RUN_UUID))).toEqual({ required: 1, approved: 0, rejected: 0, pending: 1 });
+    const second = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(second.preview.approval).toEqual({ required: 1, requested: 1, approved: 0, rejected: 0, pending: 1 });
+
+    // The job leaves it blocked with that reason and undoes the rest.
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+    expect(h.statuses([1, 2])).toEqual(['1:blocked/approval_required', '2:reverted']);
+  });
+});
+
+// ─── Scope and dependencies ─────────────────────────────────────────────────
+
+describe('scope expansion (IMPORT_REVERT_DEPENDENCIES)', () => {
+  function puc(h: Harness) {
+    h.addRun();
+    const accounts = h.table('chart_of_accounts');
+    const opening = h.table('opening_balances');
+    const journal = h.table('journal_entries');
+    h.addItem(accounts, 1, 'chart_of_accounts', 10);
+    h.addItem(accounts, 2, 'chart_of_accounts', 11);
+    h.addItem(accounts, 3, 'chart_of_accounts', 12);
+    h.addItem(opening, 4, 'opening_balances', 700);
+    h.ref(4, 'chart_of_accounts', 10);
+    h.ref(4, 'chart_of_accounts', 11);
+    h.addItem(journal, 5, 'journal_entries', 800);
+    h.ref(5, 'chart_of_accounts', 12);
+    // An entry of the run on an account the run did not create stays.
+    h.addItem(journal, 6, 'journal_entries', 801);
+    h.ref(6, 'chart_of_accounts', 99);
+  }
+
+  it('undoing only «Plan de cuentas» drags the live opening balance and the entries that use those accounts', async () => {
+    const h = new Harness();
+    puc(h);
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['chart_of_accounts'] }));
+    expect(preview.dragged).toEqual([
+      { target: 'journal_entries', count: 1 },
+      { target: 'opening_balances', count: 1 },
+    ]);
+    expect(preview.to_revert).toBe(5);
+
+    expect(await h.undo({ scope: 'modules', modules: ['chart_of_accounts'] })).toBe('partially_reverted');
+    expect(h.log).toEqual([
+      'journal_entries:5',
+      'opening_balances:4',
+      'chart_of_accounts:3',
+      'chart_of_accounts:2',
+      'chart_of_accounts:1',
+    ]);
+    expect(h.statuses([6])).toEqual(['6:pending']);
+  });
+
+  it('an opening balance blocked by a filed declaration leaves its accounts blocked/used_downstream', async () => {
+    const h = new Harness();
+    puc(h);
+    h.handler('opening_balances').blocked.set(4, { reason: 'declaration_presented' });
+
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['chart_of_accounts'] }));
+    expect(preview.to_revert).toBe(2);
+    expect(preview.blocked.map((b) => b.revert_reason).sort()).toEqual([
+      'declaration_presented',
+      'used_downstream',
+      'used_downstream',
+    ]);
+
+    expect(await h.undo({ scope: 'modules', modules: ['chart_of_accounts'] })).toBe('partially_reverted');
+    expect(h.statuses([1, 2, 3, 4, 5])).toEqual([
+      '1:blocked/used_downstream',
+      '2:blocked/used_downstream',
+      '3:reverted',
+      '4:blocked/declaration_presented',
+      '5:reverted',
+    ]);
+    expect(h.store.item(1).revert_ref).toEqual({ ref_table: 'import_run_items', ref_id: 4 });
+    expect(h.store.state.alive.has('chart_of_accounts:10')).toBe(true);
+    expect(lastRevert(h).status).toBe('partial');
+    expect(counts(lastRevert(h).counts)).toEqual({ reverted: 2, blocked: 3, failed: 0 });
+  });
+
+  it('undoing only «Clientes» drags their opening receivable', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    const receivables = h.table('receivables_opening');
+    h.addItem(customers, 1, 'customers', 5);
+    h.addItem(receivables, 2, 'receivables_opening', 900);
+    h.ref(2, 'customers', 5);
+    h.addItem(receivables, 3, 'receivables_opening', 901);
+    h.ref(3, 'customers', 77);
+
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['customers'] }));
+    expect(preview.dragged).toEqual([{ target: 'receivables_opening', count: 1 }]);
+
+    expect(await h.undo({ scope: 'modules', modules: ['customers'] })).toBe('partially_reverted');
+    expect(h.log).toEqual(['receivables_opening:2', 'customers:1']);
+    expect(h.statuses([3])).toEqual(['3:pending']);
+  });
+
+  function categories(h: Harness) {
+    h.addRun();
+    const products = h.table('products');
+    const stock = h.table('inventory_adjustments');
+    h.addItem(products, 1, 'categories', 3);
+    h.addItem(products, 2, 'products', 100);
+    h.ref(2, 'categories', 3);
+    h.addItem(products, 3, 'products', 101);
+    h.ref(3, 'categories', 0); // no category: never dragged
+    h.addItem(stock, 4, 'inventory_adjustments', 500);
+    h.effect(4, { product_id: 100 });
+  }
+
+  it('undoing only «Categorías» drags the products of the run that use it, and their stock', async () => {
+    const h = new Harness();
+    categories(h);
+    const { preview } = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['categories'] }));
+    expect(preview.dragged).toEqual([
+      { target: 'inventory_adjustments', count: 1 },
+      { target: 'products', count: 1 },
+    ]);
+
+    expect(await h.undo({ scope: 'modules', modules: ['categories'] })).toBe('partially_reverted');
+    expect(h.log).toEqual(['inventory_adjustments:4', 'products:2', 'products:1']);
+    expect(h.statuses([3])).toEqual(['3:pending']);
+  });
+
+  it('a category a foreign product uses stays blocked/used_downstream; its products of the run still fall', async () => {
+    const h = new Harness();
+    categories(h);
+    h.handler('products').blocked.set(1, { reason: 'used_downstream', ref: { ref_table: 'products', ref_id: 555 } });
+
+    expect(await h.undo({ scope: 'modules', modules: ['categories'] })).toBe('partially_reverted');
+    expect(h.statuses([1, 2, 4])).toEqual(['1:blocked/used_downstream', '2:reverted', '4:reverted']);
+  });
+});
+
+describe('D17 soft dependents (§9.5)', () => {
+  function balance(h: Harness) {
+    h.addRun();
+    const opening = h.table('opening_balances');
+    const stock = h.table('inventory_adjustments');
+    const receivables = h.table('receivables_opening');
+    h.addItem(opening, 1, 'opening_balances', 700);
+    h.addItem(stock, 2, 'inventory_adjustments', 500);
+    h.effect(2, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision' });
+    h.addItem(receivables, 3, 'receivables_opening', 900);
+    h.effect(3, { kind: 'accounting_entry' as ImportRunEffect['kind'], ref_table: 'accounting_entries', ref_status: 'skipped_by_decision' });
+  }
+
+  it('undoing only the balance warns about stock and receivables loaded without entry; ticked, they go too', async () => {
+    const h = new Harness();
+    balance(h);
+    const plain = await h.admin(() => h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'] }));
+    expect(plain.preview.soft_dependencies).toEqual([
+      { target: 'inventory_adjustments', count: 1, direction: 'opening_only' },
+      { target: 'receivables_opening', count: 1, direction: 'opening_only' },
+    ]);
+    expect(plain.preview.to_revert).toBe(1);
+    const ticked = await h.admin(() =>
+      h.service.preview(RUN_UUID, { scope: 'modules', modules: ['opening_balances'], include_soft: true }),
+    );
+    expect(ticked.preview.to_revert).toBe(3);
+
+    // Unticked: only the balance.
+    expect(await h.undo({ scope: 'modules', modules: ['opening_balances'] })).toBe('partially_reverted');
+    expect(h.statuses([1, 2, 3])).toEqual(['1:reverted', '2:pending', '3:pending']);
+  });
+
+  it('ticked, the stock is compensated too', async () => {
+    const h = new Harness();
+    balance(h);
+    expect(await h.undo({ scope: 'modules', modules: ['opening_balances'], include_soft: true })).toBe('reverted');
+  });
+
+  it('undoing only Stock with D17 = «Sí» warns the other way and the balance stays posted', async () => {
+    const h = new Harness();
+    balance(h);
+    const { preview } = await h.admin(() =>
+      h.service.preview(RUN_UUID, { scope: 'modules', modules: ['inventory_adjustments'] }),
+    );
+    expect(preview.soft_dependencies).toEqual([{ target: 'opening_balances', count: 1, direction: 'subledger_only' }]);
+
+    expect(await h.undo({ scope: 'modules', modules: ['inventory_adjustments'] })).toBe('partially_reverted');
+    expect(h.statuses([1, 2])).toEqual(['1:pending', '2:reverted']);
+    expect(h.store.state.alive.has('opening_balances:700')).toBe(true);
+  });
+});
+
+// ─── Job ────────────────────────────────────────────────────────────────────
+
+describe('job: transactions, retries and pages', () => {
+  it('a page of 500 with 1 item in a closed period leaves 499 undone and 1 blocked', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    for (let id = 1; id <= 500; id++) h.addItem(journal, id, 'journal_entries', 5000 + id);
+    const handler = h.handler('journal_entries');
+    // The period closes while the undo runs (after the pre-pass): the probe
+    // inside item 250's transaction sees it.
+    handler.onRevert = () => handler.blocked.set(250, { reason: 'period_closed' });
+
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+
+    const revert = lastRevert(h);
+    expect(counts(revert.counts)).toEqual({ reverted: 499, blocked: 1, failed: 0 });
+    expect(revert.status).toBe('partial');
+    expect(revert.cursor).toEqual({ last_item_id: 1, items_done: 500 });
+    expect(h.statuses([250])).toEqual(['250:blocked/period_closed']);
+    expect(handler.calls.flatMap((c) => c.ids)).not.toContain(250);
+    // Coherent with the items.
+    expect([...h.store.state.items.values()].filter((i) => i.revert_status === 'reverted')).toHaveLength(499);
+    expect(h.store.run().counters).toEqual({ reverted: 499, blocked: 1 });
+  });
+
+  it('P2034 on one item is retried with the backoff; the others go on', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    for (let id = 1; id <= 3; id++) h.addItem(customers, id, 'customers', id);
+    const handler = h.handler('customers');
+    handler.errors.set(2, [serializationError()]);
+
+    expect(await h.undo({ scope: 'all' })).toBe('reverted');
+    expect(handler.calls.filter((c) => c.ids.includes(2)).map((c) => c.attempt)).toEqual([1, 2]);
+    expect(h.clock.now() - NOW).toBe(2000);
+  });
+
+  it('P2034 three retries exhausted: that item fails, the rest are undone (never reverting → failed)', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    for (let id = 1; id <= 3; id++) h.addItem(customers, id, 'customers', id);
+    h.handler('customers').errors.set(2, [1, 2, 3, 4].map(() => serializationError()));
+
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+    expect(h.statuses([1, 2, 3])).toEqual(['1:reverted', '2:failed', '3:reverted']);
+    expect(h.store.item(2).revert_message).toBe(IMPORT_REVERT_MESSAGE_KEYS.retries_exhausted);
+    expect(h.store.state.alive.has('customers:2')).toBe(true);
+    expect(h.clock.now() - NOW).toBe(2000 + 4000 + 8000);
+    expect(h.store.moves).toEqual(['completed→reverting', 'reverting→partially_reverted']);
+  });
+
+  it('a numbering P2002 of an accounting reversal is retried and the item is reverted', async () => {
+    const h = new Harness();
+    h.addRun();
+    const journal = h.table('journal_entries');
+    h.addItem(journal, 1, 'journal_entries', 800);
+    h.handler('journal_entries').errors.set(1, [numberingError()]);
+
+    expect(await h.undo({ scope: 'all' })).toBe('reverted');
+    expect(h.statuses([1])).toEqual(['1:reverted']);
+    expect(h.handler('journal_entries').calls.map((c) => c.attempt)).toEqual([1, 2]);
+  });
+
+  it('a rollback error with a typed reason blocks the item (u3-05) without touching the rest', async () => {
+    const h = new Harness();
+    h.addRun();
+    const stock = h.table('inventory_adjustments');
+    h.addItem(stock, 1, 'inventory_adjustments', 600);
+    h.addItem(stock, 2, 'inventory_adjustments', 601);
+    h.handler('inventory_adjustments').errors.set(1, [
+      Object.assign(new Error('stock moved'), { name: 'InventoryRevertRollbackError', reason: 'stock_moved_after' }),
+    ]);
+
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+    expect(h.statuses([1, 2])).toEqual(['1:blocked/stock_moved_after', '2:reverted']);
+    // Rolled back: the record the adapter deleted before throwing is back.
+    expect(h.store.state.alive.has('inventory_adjustments:600')).toBe(true);
+  });
+
+  it('undo in parts twice: completed → partially_reverted → reverted', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    h.addItem(customers, 1, 'customers', 1);
+    h.addItem(customers, 2, 'customers', 2);
+
+    expect(await h.undo({ scope: 'items', item_ids: [1] })).toBe('partially_reverted');
+    expect(h.statuses([1, 2])).toEqual(['1:reverted', '2:pending']);
+    expect(await h.undo({ scope: 'items', item_ids: [2] })).toBe('reverted');
+    expect(h.store.moves).toEqual([
+      'completed→reverting',
+      'reverting→partially_reverted',
+      'partially_reverted→reverting',
+      'reverting→reverted',
+    ]);
+    expect(h.store.revertsOf().map((r) => r.status)).toEqual(['completed', 'completed']);
+  });
+
+  it('«Reintentar los bloqueados» only touches the blocked ones and never undoes twice', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    h.addItem(customers, 1, 'customers', 1);
+    h.addItem(customers, 2, 'customers', 2);
+    const handler = h.handler('customers');
+    handler.blocked.set(2, { reason: 'changed_after_import' });
+    expect(await h.undo({ scope: 'all' })).toBe('partially_reverted');
+
+    handler.blocked.clear();
+    expect(await h.undo({ scope: 'all', retry: 'blocked' })).toBe('reverted');
+    expect(handler.calls.flatMap((c) => c.ids)).toEqual([1, 2]);
+  });
+
+  it('waits in the queue while a load holds the store lock, then takes it and releases it at the end', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    h.addItem(customers, 1, 'customers', 1);
+    const keys = h.locks.keysFor([{ store_id: STORE, targets: ['customers'] }]);
+    expect((await h.locks.acquireAll('a-load', keys)).acquired).toBe(true);
+
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    expect(await h.drain()).toBe('queued');
+    expect(h.store.run().stage_progress.find((s) => s.stage === 'revert')?.message).toBe('En cola · intento 1 de 120');
+    expect(h.store.item(1).revert_status).toBe('pending');
+
+    await h.locks.releaseRun('a-load', keys);
+    expect(await h.drain()).toBe('reverted');
+    expect((await h.locks.acquireAll('next-load', keys)).acquired).toBe(true);
+  });
+
+  it('chains at 55 minutes keeping its cursor and locks', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    for (let id = 1; id <= 600; id++) h.addItem(customers, id, 'customers', id);
+    let chained = false;
+    h.handler('customers').onRevert = (ids) => {
+      if (ids[0] === 101 && !chained) {
+        chained = true;
+        h.clock.advance(56 * 60_000);
+      }
+    };
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    const { data, jobId } = h.queue.jobs[0];
+    expect(await h.runner.execute(data, jobId)).toBe('chained');
+    expect(lastRevert(h).cursor).toEqual({ last_item_id: 101, items_done: 500 });
+    expect(h.store.run().status).toBe('reverting');
+    expect(await h.runner.execute({ ...data, kind: 'chain' }, jobId)).toBe('reverted');
+    expect(h.handler('customers').calls).toHaveLength(600);
+  });
+});
+
+// ─── Window ─────────────────────────────────────────────────────────────────
+
+describe('window (D2: 7 days from completed_at)', () => {
+  it('a queue that cannot take the job answers 503 and the run goes back where it was', async () => {
+    const h = new Harness();
+    h.addRun({ status: 'partial' });
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    h.queue.failNext = true;
+
+    const error = await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect(error.errorCode).toBe('IMPORT_RUN_ENQUEUE_FAILED');
+    expect(h.store.run().status).toBe('partial');
+    expect(lastRevert(h)).toMatchObject({ status: 'failed', scope_detail: expect.objectContaining({ stop: 'enqueue_failed' }) });
+  });
+
+  it('POST past day 7 → 409 IMPORT_UNDO_WINDOW_CLOSED', async () => {
+    const h = new Harness();
+    h.addRun({ completed_at: new Date(NOW - 7 * DAY - 60_000), undo_until: new Date(NOW - 60_000) });
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+
+    const error = await failure(h.admin(() => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect(error.errorCode).toBe('IMPORT_UNDO_WINDOW_CLOSED');
+    expect(error.getStatus()).toBe(409);
+    expect(h.store.revertsOf()).toHaveLength(0);
+  });
+
+  it('an undo that started before undo_until finishes after it (handlers see the last open instant)', async () => {
+    const h = new Harness();
+    const undoUntil = new Date(NOW + HOUR);
+    h.addRun({ undo_until: undoUntil });
+    const customers = h.table('customers');
+    h.addItem(customers, 1, 'customers', 1);
+    h.addItem(customers, 2, 'customers', 2);
+    const handler = h.handler('customers');
+    // The first unit takes long: the window closes while the undo runs.
+    handler.onRevert = (ids) => {
+      if (ids[0] === 2) h.clock.advance(2 * HOUR);
+    };
+
+    expect(await h.undo({ scope: 'all' })).toBe('reverted');
+    expect(handler.calls.map((c) => c.now.getTime())).toEqual([NOW, undoUntil.getTime() - 1]);
+  });
+
+  it('an undo whose started_at is not before undo_until writes nothing: window_expired', async () => {
+    const h = new Harness();
+    const undoUntil = new Date(NOW + HOUR);
+    h.addRun({ undo_until: undoUntil });
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    h.store.state.reverts.get(lastRevert(h).id)!.started_at = new Date(undoUntil.getTime() + 1);
+
+    expect(await h.drain()).toBe('completed');
+    expect(h.statuses([1])).toEqual(['1:blocked/window_expired']);
+    expect(h.handler('customers').calls).toHaveLength(0);
+    expect(lastRevert(h).status).toBe('failed');
+  });
+});
+
+// ─── Permissions (§11.1) ────────────────────────────────────────────────────
+
+describe('permissions', () => {
+  it('without store:accounting:journal_entries:void the accounting table answers 403', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('journal_entries'), 1, 'journal_entries', 800);
+    const permissions = [IMPORT_PERMISSIONS.revert, IMPORT_PERMISSIONS.read, IMPORT_PERMISSIONS.use];
+
+    const { preview } = await h.as({ permissions }, () => h.service.preview(RUN_UUID, { scope: 'all' }));
+    expect(preview.missing_permissions).toEqual([{ target: 'journal_entries' }]);
+    const error = await failure(h.as({ permissions }, () => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect(error.getStatus()).toBe(403);
+    expect(error.errorCode).toBe('AUTH_PERM_001');
+    expect(h.store.revertsOf()).toHaveLength(0);
+
+    const withVoid = [...permissions, ...(importRevertPermissions('journal_entries') ?? [])];
+    await h.as({ permissions: withVoid }, () => h.service.start(RUN_UUID, { scope: 'all' }));
+    expect(h.store.run().status).toBe('reverting');
+  });
+
+  it("someone else's run: without store:imports:read 403, with it the undo goes", async () => {
+    const h = new Harness();
+    h.addRun({ user_id: AUTHOR });
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    const own = importRevertPermissions('customers', 'created') ?? [];
+
+    const error = await failure(h.as({ id: OTHER, permissions: own }, () => h.service.start(RUN_UUID, { scope: 'all' })));
+    expect(error.getStatus()).toBe(403);
+
+    const view = await h.as({ id: OTHER, permissions: [...own, IMPORT_PERMISSIONS.read] }, () =>
+      h.service.start(RUN_UUID, { scope: 'all' }),
+    );
+    expect(view.status).toBe('queued');
+    h.perms.granted = [...own, IMPORT_PERMISSIONS.read];
+    expect(await h.drain()).toBe('reverted');
+  });
+
+  it('the job re-reads the permissions: revoked meanwhile → stops before writing', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    h.perms.granted = [IMPORT_PERMISSIONS.read];
+
+    expect(await h.drain()).toBe('completed');
+    expect(h.statuses([1])).toEqual(['1:pending']);
+    expect(lastRevert(h).scope_detail.stop).toBe('forbidden');
+  });
+
+  it('a run of another store answers 404', async () => {
+    const h = new Harness();
+    h.addRun({ store_id: STORE + 1 });
+    const error = await failure(h.admin(() => h.service.preview(RUN_UUID, { scope: 'all' })));
+    expect(error.getStatus()).toBe(404);
+  });
+});
+
+// ─── Internal API, recovery, D-1, processor ─────────────────────────────────
+
+describe('revertItemsInTx («Reemplazar», u3-10)', () => {
+  it('inside a transaction that then rolls back, nothing is undone', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    const before = h.store.snapshot();
+
+    await expect(
+      h.tx.run(async (tx) => {
+        await h.service.revertItemsInTx(tx, [h.store.item(1)], 'replaced', { granted: 'all', user_id: AUTHOR });
+        throw new Error('the replacement failed');
+      }, { timeout: 1, maxWait: 1 }),
+    ).rejects.toThrow('the replacement failed');
+    expect(h.store.snapshot()).toEqual(before);
+  });
+
+  it('undoes in the caller transaction and takes the atomic «replaced» edge', async () => {
+    const h = new Harness();
+    h.addRun();
+    const customers = h.table('customers');
+    h.addItem(customers, 1, 'customers', 1);
+    h.addItem(customers, 2, 'customers', 2);
+
+    const result = await h.tx.run(
+      (tx) => h.service.revertItemsInTx(tx, [h.store.item(1)], 'replaced', { granted: 'all', user_id: AUTHOR }),
+      { timeout: 1, maxWait: 1 },
+    );
+    expect(result.run_status).toBe('partially_reverted');
+    expect(h.store.moves).toEqual(['completed→partially_reverted(replaced)']);
+    expect(h.statuses([1, 2])).toEqual(['1:reverted', '2:pending']);
+    expect(lastRevert(h)).toMatchObject({ scope: 'items', status: 'completed', scope_detail: expect.objectContaining({ reason: 'replaced' }) });
+  });
+});
+
+describe('recovery (never reverting → failed)', () => {
+  it('a reverting run whose job is gone gets a new job that resumes it', async () => {
+    const h = new Harness();
+    h.addRun();
+    h.addItem(h.table('customers'), 1, 'customers', 1);
+    await h.admin(() => h.service.start(RUN_UUID, { scope: 'all' }));
+    const dead = h.queue.jobs[0];
+    h.clock.advance(5 * 60_000);
+    const recovery = new ImportRevertRecovery(h.runner, h.store, h.tx, h.queue, new MissingJobs(), h.clock);
+
+    expect(await recovery.recover(new Date(h.clock.now()))).toBe(1);
+    expect(h.queue.jobs).toHaveLength(2);
+    expect(await h.runner.execute(dead.data, dead.jobId)).toBe('skipped');
+    expect(await h.drain()).toBe('reverted');
+  });
+});
+
+describe('D-1 notice (import_undo_expiring)', () => {
+  it('notifies the author of each run whose window ends in the next 24 h, once', async () => {
+    const h = new Harness();
+    h.addRun({ id: 1, public_id: RUN_UUID, user_id: AUTHOR, undo_until: new Date(NOW + 20 * HOUR) });
+    h.addRun({ id: 2, public_id: 'b', user_id: OTHER, undo_until: new Date(NOW + 20 * HOUR), undo_expiring_notified_at: new Date(NOW - HOUR) });
+    h.addRun({ id: 3, public_id: 'c', undo_until: new Date(NOW + 3 * DAY) });
+    h.addRun({ id: 4, public_id: 'd', status: 'reverted', undo_until: new Date(NOW + 5 * HOUR) });
+    h.addRun({ id: 5, public_id: 'e', undo_until: new Date(NOW - HOUR) });
+
+    expect(await h.service.notifyUndoExpiring(new Date(NOW))).toBe(1);
+    expect(h.notify).toHaveBeenCalledTimes(1);
+    expect(h.notify).toHaveBeenCalledWith(
+      expect.objectContaining({
+        store_id: STORE,
+        user_ids: [AUTHOR],
+        type: 'import_undo_expiring',
+        title: 'Te queda 1 día para deshacer la importación #42',
+        dedupe_key: `import_undo_expiring:${RUN_UUID}`,
+      }),
+    );
+    expect(h.store.run(1).undo_expiring_notified_at).toEqual(new Date(NOW));
+
+    expect(await h.service.notifyUndoExpiring(new Date(NOW + HOUR))).toBe(0);
+    expect(h.notify).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('processor routing', () => {
+  it('routes import-revert jobs to the undo runner and the rest to the load', async () => {
+    const load = { execute: jest.fn(async () => 'completed') };
+    const revert = { execute: jest.fn(async () => 'reverted') };
+    const processor = new ImportApplyProcessor(load as never, revert as never);
+    const data = { run_id: 1, public_id: RUN_UUID, store_id: STORE, organization_id: ORG, user_id: AUTHOR, roles: [], permissions: [], request_id: 'r' };
+    const job = (name: string | undefined) => ({ name, id: 'job-1', data, updateData: jest.fn(), moveToDelayed: jest.fn() });
+
+    expect(await processor.process(job(IMPORT_REVERT_JOB_NAME) as never, 'token')).toEqual({ outcome: 'reverted' });
+    expect(revert.execute).toHaveBeenCalledWith(data, 'job-1');
+    expect(load.execute).not.toHaveBeenCalled();
+    expect(await processor.process(job(undefined) as never, 'token')).toEqual({ outcome: 'completed' });
+    expect(load.execute).toHaveBeenCalledTimes(1);
+  });
+});

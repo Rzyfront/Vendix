@@ -1,10 +1,12 @@
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { DelayedError, type Job } from 'bullmq';
 import { RequestContextService } from '@common/context/request-context.service';
 import { IMPORT_APPLY_QUEUE } from '../contracts/imports-contract';
 import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import { ImportApplyRunner } from './import-apply.runner';
+import { IMPORT_REVERT_JOB_NAME, type ImportRevertJobData } from '../revert/import-revert.service';
+import { ImportRevertRunner, type ImportRevertOutcome } from '../revert/import-revert.runner';
 import {
   IMPORT_APPLY_CHAIN_DEADLINE_MS,
   IMPORT_APPLY_CHAIN_DELAY_MS,
@@ -18,7 +20,9 @@ import {
 
 /**
  * Worker of `import-apply` (§3.2): the load (stage 9) of confirmed runs; the
- * undo of u3-13 shares the queue and the locks.
+ * undo of u3-13 shares the queue and the locks (jobs named
+ * `IMPORT_REVERT_JOB_NAME` go to `ImportRevertRunner`, same snapshot, same
+ * `queued` / `chained` handling).
  *
  * - Tenant restored ONLY from the job snapshot with `runIsolated` — never
  *   `run` (§4.5; same pattern as `bulk-upload-jobs.processor.ts`).
@@ -44,15 +48,19 @@ import {
 export class ImportApplyProcessor extends WorkerHost {
   private readonly logger = new Logger(ImportApplyProcessor.name);
 
-  constructor(private readonly runner: ImportApplyRunner) {
+  constructor(
+    private readonly runner: ImportApplyRunner,
+    @Optional() private readonly revertRunner?: ImportRevertRunner,
+  ) {
     super();
   }
 
   async process(
-    job: Job<ImportApplyJobData>,
+    job: Job<ImportApplyJobData | ImportRevertJobData>,
     token?: string,
-  ): Promise<{ outcome: ImportApplyOutcome }> {
+  ): Promise<{ outcome: ImportApplyOutcome | ImportRevertOutcome }> {
     const data = job.data;
+    const revert = job.name === IMPORT_REVERT_JOB_NAME && this.revertRunner ? this.revertRunner : null;
     const outcome = await RequestContextService.runIsolated(
       {
         is_super_admin: data.roles?.includes('super_admin') ?? false,
@@ -64,7 +72,10 @@ export class ImportApplyProcessor extends WorkerHost {
         permissions: data.permissions ?? [],
         request_id: data.request_id,
       },
-      () => this.runner.execute(data, String(job.id)),
+      (): Promise<ImportApplyOutcome | ImportRevertOutcome> =>
+        revert
+          ? revert.execute(data as ImportRevertJobData, String(job.id))
+          : this.runner.execute(data as ImportApplyJobData, String(job.id)),
     );
     if (outcome === 'queued') {
       const at = Date.now() + IMPORT_LIMITS.queuedRetryDelayMs;

@@ -50,6 +50,13 @@ import { ImportRunOutcomesService } from './runs/import-run-outcomes.service';
 import { ImportRunControlService } from './runs/import-run-control.service';
 import { ImportReportsController } from './reports/import-reports.controller';
 import { ImportReportsService } from './reports/import-reports.service';
+import { ImportRevertsController } from './revert/import-reverts.controller';
+import {
+  IMPORT_REVERT_PROVIDERS,
+  ImportRevertEngine,
+  ImportRevertService,
+} from './revert/import-revert.service';
+import { ImportRevertRecovery, ImportRevertRunner } from './revert/import-revert.runner';
 
 /**
  * Universal importer (odd/tasks/importador-universal.md, S4 · S6 · S7).
@@ -80,6 +87,10 @@ import { ImportReportsService } from './reports/import-reports.service';
  *   child; `ImportApplyReconciler` (every minute, worker only) recovers dead
  *   loads, approvals past their life and expired drafts.
  * - u2-08: downloads «lo importado» and «filas con error» (`reports/`).
+ * - u3-13: the undo engine (`revert/`): preview, start, status and approval
+ *   request (`ImportRevertsController`), its job inside `import-apply`
+ *   (routed by name in `ImportApplyProcessor`, same locks), the recovery of
+ *   dead undos and the D-1 notice `import_undo_expiring` (worker crons).
  * - Progress (§5, S6): `ImportProgressPublisher` sends `import.progress`
  *   through `NotificationsSseService.pushToUser` (the starting user's subject
  *   only).
@@ -100,7 +111,7 @@ import { ImportReportsService } from './reports/import-reports.service';
       { name: IMPORT_APPLY_QUEUE },
     ),
   ],
-  controllers: [ImportsController, ImportReportsController, ImportAiController],
+  controllers: [ImportsController, ImportReportsController, ImportAiController, ImportRevertsController],
   providers: [
     ImportTargetRegistry,
     ImportRunsService,
@@ -129,6 +140,11 @@ import { ImportReportsService } from './reports/import-reports.service';
     { provide: ImportApplyJobProbe, useClass: BullImportApplyJobProbe },
     ImportApplyReconciler,
     ImportReportsService,
+    ...IMPORT_REVERT_PROVIDERS,
+    ImportRevertEngine,
+    ImportRevertService,
+    ImportRevertRunner,
+    ImportRevertRecovery,
   ],
   exports: [
     ImportTargetRegistry,
