@@ -9,7 +9,7 @@ import {
   seedDefinition,
   seedPeople,
 } from '../../../../testing/workflows/workflow-test-kit';
-import { AI_TOOLS_NOTE, AiStepRow } from './workflow-ai-step.service';
+import { AI_TOOLS_NOTE, AI_TOOLS_RESUME_NOTE, AiStepRow } from './workflow-ai-step.service';
 
 const EXPENSE = workflowCapability('vendix.expense.create')!;
 const TAG = workflowCapability('vendix.customer.add_tag')!;
@@ -218,6 +218,63 @@ describe('Paso de IA con herramientas del catálogo (QUI-1225)', () => {
     await kit.aiStep.execute(row);
     expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
     expect(JSON.parse(gatewayInput(3).messages.at(-1).content)).toEqual({ status: 'done', record_id: 321 });
+  });
+
+  it('H1 · a retried run replays the earlier calls, so a model that would change the arguments does not repeat the effect', async () => {
+    const id = await toAiStage(flow(aiStage({ tools: [{ capability: EXPENSE.key, mode: 'auto' }] })));
+    let attempt = 0;
+    kit.aiGateway.run.mockImplementation(async (input: any) => {
+      attempt += 1;
+      if (attempt === 2) return { status: 'failed', error: 'timeout', code: null, retryable: true };
+      const knowsItIsDone = input.messages.some((m: any) => m.role === 'tool');
+      if (knowsItIsDone) return finalAnswer;
+      // A non-deterministic model: every fresh start words the expense differently.
+      return toolRequest([`c${attempt}`, 'expense__create', { ...EXPENSE_ARGS, description: `Taxi ${attempt}` }]);
+    });
+    const row = aiRow();
+    await expect(kit.aiStep.execute(row)).rejects.toThrow('timeout');
+    await kit.aiStep.execute(row);
+
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+    const resumed = gatewayInput(2).messages;
+    expect(resumed.slice(-3)).toEqual([
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          {
+            id: 'prior_1',
+            type: 'function',
+            function: { name: 'expense__create', arguments: JSON.stringify({ ...EXPENSE_ARGS, description: 'Taxi 1' }) },
+          },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'prior_1', content: JSON.stringify({ status: 'done', record_id: 321 }) },
+      { role: 'user', content: AI_TOOLS_RESUME_NOTE },
+    ]);
+    expect(instance(id).data).toMatchObject({ respuesta: 'Listo, registré el gasto.' });
+    // The replayed call counts against the cap of this stage entry.
+    expect(events(id).find((e) => e.type === 'ai_step_completed')?.payload).toMatchObject({ tool_calls: 1 });
+  });
+
+  it('H1 · replayed calls count against the cap: at the cap the resumed run must answer', async () => {
+    await toAiStage(flow(aiStage({ tools: [{ capability: EXPENSE.key, mode: 'auto' }], max_tool_calls: 1 })));
+    kit.aiGateway.run
+      .mockResolvedValueOnce(toolRequest(['c1', 'expense__create', EXPENSE_ARGS]))
+      .mockResolvedValueOnce({ status: 'failed', error: 'timeout', code: null, retryable: true })
+      .mockResolvedValueOnce(finalAnswer);
+    const row = aiRow();
+    await expect(kit.aiStep.execute(row)).rejects.toThrow('timeout');
+    await kit.aiStep.execute(row);
+    expect(gatewayInput(2).toolChoice).toBe('none');
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+  });
+
+  it('H1 · a first run has nothing to replay', async () => {
+    await toAiStage(flow(aiStage({ tools: [{ capability: EXPENSE.key, mode: 'auto' }] })));
+    kit.aiGateway.run.mockResolvedValueOnce(finalAnswer);
+    await kit.aiStep.execute(aiRow());
+    expect(gatewayInput(0).messages.some((m: any) => m.content === AI_TOOLS_RESUME_NOTE)).toBe(false);
   });
 
   it('a step without tools keeps the single call of always', async () => {

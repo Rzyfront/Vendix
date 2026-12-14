@@ -46,7 +46,28 @@ export interface AiToolPendingCall {
   permission: string;
   args: Record<string, unknown>;
   requested_at: Date;
+  /** The person asking may approve or reject it (capability permission or owner). */
+  can_decide: boolean;
 }
+
+/** A call already made in an earlier run of the same stage entry. */
+export interface AiToolPriorCall {
+  capability: string;
+  tool_name: string;
+  args: Record<string, unknown>;
+  outcome: AiToolCallOutcome;
+}
+
+/** Thrown inside the ledger lock when the call was decided meanwhile. */
+class LedgerCallClosed extends Error {
+  constructor(readonly outcome: AiToolCallOutcome) {
+    super('ledger call closed');
+  }
+}
+
+const RUNNING_ERROR = 'Esta llamada ya se está ejecutando; no se repite.';
+const INTERRUPTED_ERROR =
+  'La llamada se interrumpió después de empezar y no se pudo confirmar si se ejecutó; no se repite.';
 
 type Actor = { type: 'system'; id: null } | { type: 'user'; id: number };
 
@@ -131,8 +152,69 @@ export class WorkflowCapabilityToolsService {
     return this.runLedgered(instance, stageKey, cap, map, callKey, ledger, SYSTEM, 'auto');
   }
 
+  /**
+   * H1 (review r1): the calls an earlier run of THIS stage entry already made
+   * (a provider failure retried by the outbox, or a quota pause resumed), in
+   * the order they were made, with what each ended in. The AI step replays
+   * them into the conversation so the model continues instead of starting
+   * over and calling the same capability again with different arguments.
+   */
+  async priorCalls(instance: WorkflowInstanceRow): Promise<AiToolPriorCall[]> {
+    const rows = (await this.prisma.workflow_instance_events.findMany({
+      where: {
+        store_id: instance.store_id,
+        instance_id: instance.id,
+        idempotency_key: {
+          startsWith: systemIdempotencyKey(`ai_tool:${instance.id}:${instance.stage_entry_seq}:`),
+        },
+      },
+      orderBy: { seq: 'asc' },
+      select: { idempotency_key: true, type: true, payload: true },
+    })) as LedgerRow[];
+    const order: string[] = [];
+    const byCall = new Map<string, LedgerRow[]>();
+    for (const r of rows) {
+      const callKey = isObj(r.payload) ? String(r.payload.call_key ?? '') : '';
+      if (!callKey) continue;
+      if (!byCall.has(callKey)) {
+        byCall.set(callKey, []);
+        order.push(callKey);
+      }
+      byCall.get(callKey)!.push(r);
+    }
+    const prior: AiToolPriorCall[] = [];
+    for (const callKey of order) {
+      const ledger = byCall.get(callKey)!;
+      const withPayload = ledger.filter((r) => isObj(r.payload)) as Array<LedgerRow & { payload: Record<string, unknown> }>;
+      const capKey = String(withPayload[0]?.payload.capability ?? '');
+      const cap = workflowCapability(capKey);
+      const argsRow = withPayload.find((r) => isObj(r.payload.args));
+      prior.push({
+        capability: capKey,
+        tool_name: cap?.ai.tool_name ?? capKey,
+        args: argsRow ? (argsRow.payload.args as Record<string, unknown>) : {},
+        outcome: this.outcomeOf(ledger, callKey),
+      });
+    }
+    return prior;
+  }
+
+  /** What one call ended in, from its ledger rows. */
+  private outcomeOf(ledger: LedgerRow[], callKey: string): AiToolCallOutcome {
+    const done = this.find(ledger, callKey, 'done');
+    if (done) return { status: 'done', record_id: recordIdOf(done), repeated: true };
+    if (this.find(ledger, callKey, 'rejected')) return { status: 'rejected', call_key: callKey };
+    if (this.count(ledger, callKey, 'started') > this.count(ledger, callKey, 'failed')) {
+      return { status: 'failed', error: INTERRUPTED_ERROR };
+    }
+    if (this.find(ledger, callKey, 'pending')) return { status: 'pending_approval', call_key: callKey };
+    const failed = ledger.filter((r) => r.type === AI_TOOL_EVENT.failed).at(-1);
+    const error = failed && isObj(failed.payload) ? String(failed.payload.error ?? '') : '';
+    return { status: 'failed', error: error || 'La herramienta falló.' };
+  }
+
   /** Calls waiting for a person on one request (mode `ask`), oldest first. */
-  async listPending(instanceId: number): Promise<AiToolPendingCall[]> {
+  async listPending(instanceId: number, viewer?: WorkflowToolApprover): Promise<AiToolPendingCall[]> {
     const instance = await this.loadInstance(instanceId);
     const rows = (await this.prisma.workflow_instance_events.findMany({
       where: {
@@ -163,6 +245,7 @@ export class WorkflowCapabilityToolsService {
         permission: cap.permission,
         args: isObj(r.payload.args) ? r.payload.args : {},
         requested_at: r.occurred_at as Date,
+        can_decide: !!viewer && (!!viewer.isOwner || viewer.permissions.includes(cap.permission)),
       });
     }
     return pending;
@@ -197,15 +280,31 @@ export class WorkflowCapabilityToolsService {
     approver: WorkflowToolApprover,
     reason?: string,
   ): Promise<AiToolCallOutcome> {
-    const { instance, cap, stageKey, ledger } = await this.openPending(instanceId, callKey, approver);
-    if (this.count(ledger, callKey, 'started') > this.count(ledger, callKey, 'failed')) {
-      throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_CLOSED, 'Esta llamada ya se está ejecutando.');
+    const { instance, cap, stageKey } = await this.openPending(instanceId, callKey, approver);
+    // H4 (review r1): the check and the rejected entry happen under the same
+    // instance lock, reading the ledger again, so an approval that claimed the
+    // call meanwhile is never overwritten by a rejection.
+    const written = await this.append(
+      instance,
+      stageKey,
+      { type: 'user', id: approver.userId },
+      AI_TOOL_EVENT.rejected,
+      `${callKey}:rejected`,
+      { call_key: callKey, capability: cap.key, ...(reason ? { reason: reason.slice(0, MAX_ERROR) } : {}) },
+      undefined,
+      async (tx) => {
+        const fresh = await this.ledger(instance, callKey, tx);
+        if (this.find(fresh, callKey, 'done')) {
+          throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_CLOSED, 'Esta llamada ya fue aprobada o rechazada.');
+        }
+        if (this.count(fresh, callKey, 'started') > this.count(fresh, callKey, 'failed')) {
+          throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_CLOSED, 'Esta llamada ya se está ejecutando.');
+        }
+      },
+    );
+    if (!written) {
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_CLOSED, 'Esta llamada ya fue aprobada o rechazada.');
     }
-    await this.append(instance, stageKey, { type: 'user', id: approver.userId }, AI_TOOL_EVENT.rejected, `${callKey}:rejected`, {
-      call_key: callKey,
-      capability: cap.key,
-      ...(reason ? { reason: reason.slice(0, MAX_ERROR) } : {}),
-    });
     return { status: 'rejected', call_key: callKey };
   }
 
@@ -263,20 +362,45 @@ export class WorkflowCapabilityToolsService {
   ): Promise<AiToolCallOutcome> {
     const once = cap.idempotency === 'at_most_once';
     const attempt = this.count(ledger, callKey, 'started');
-    if (once) {
-      if (attempt > this.count(ledger, callKey, 'failed')) {
-        return {
-          status: 'failed',
-          error: 'La llamada se interrumpió después de empezar y no se pudo confirmar si se ejecutó; no se repite.',
-        };
+    const running = attempt > this.count(ledger, callKey, 'failed');
+    if (once && running) return { status: 'failed', error: INTERRUPTED_ERROR };
+    if (mode === 'ask' && running) return { status: 'failed', error: RUNNING_ERROR };
+    // An approval (mode `ask`) always claims the call, even for replay-safe
+    // capabilities: the claim is what keeps two approvals, or an approval and
+    // a rejection, from both going through (H4, review r1).
+    if (once || mode === 'ask') {
+      let claimed: boolean;
+      try {
+        claimed = await this.append(
+          instance,
+          stageKey,
+          actor,
+          AI_TOOL_EVENT.started,
+          `${callKey}:started:${attempt}`,
+          { call_key: callKey, capability: cap.key, mode, args: map },
+          undefined,
+          mode === 'ask'
+            ? async (tx) => {
+                const fresh = await this.ledger(instance, callKey, tx);
+                if (this.find(fresh, callKey, 'rejected')) {
+                  throw new LedgerCallClosed({ status: 'rejected', call_key: callKey });
+                }
+                const done = this.find(fresh, callKey, 'done');
+                if (done) {
+                  throw new LedgerCallClosed({ status: 'done', record_id: recordIdOf(done), repeated: true });
+                }
+                if (this.count(fresh, callKey, 'started') > attempt) {
+                  throw new LedgerCallClosed({ status: 'failed', error: RUNNING_ERROR });
+                }
+              }
+            : undefined,
+        );
+      } catch (e) {
+        if (e instanceof LedgerCallClosed) return e.outcome;
+        throw e;
       }
-      const claimed = await this.append(instance, stageKey, actor, AI_TOOL_EVENT.started, `${callKey}:started:${attempt}`, {
-        call_key: callKey,
-        capability: cap.key,
-        mode,
-      });
       if (!claimed) {
-        return { status: 'failed', error: 'Esta llamada ya se está ejecutando; no se repite.' };
+        return { status: 'failed', error: RUNNING_ERROR };
       }
     }
     let result: { record_id: number | null };
@@ -315,8 +439,12 @@ export class WorkflowCapabilityToolsService {
     return instance;
   }
 
-  private async ledger(instance: WorkflowInstanceRow, callKey: string): Promise<LedgerRow[]> {
-    return (await this.prisma.workflow_instance_events.findMany({
+  private async ledger(
+    instance: WorkflowInstanceRow,
+    callKey: string,
+    client: WorkflowTx = this.prisma,
+  ): Promise<LedgerRow[]> {
+    return (await client.workflow_instance_events.findMany({
       where: {
         store_id: instance.store_id,
         instance_id: instance.id,
@@ -345,10 +473,13 @@ export class WorkflowCapabilityToolsService {
     rawKey: string,
     payload: Record<string, unknown>,
     alsoInTx?: (tx: WorkflowTx) => Promise<void>,
+    /** Runs under the instance lock before the write; throws to abort it. */
+    guard?: (tx: WorkflowTx) => Promise<void>,
   ): Promise<boolean> {
     try {
       await this.prisma.$transaction(async (tx: WorkflowTx) => {
         await this.events.lockInstance(tx, instance.store_id, instance.id);
+        if (guard) await guard(tx);
         await this.events.append(tx, {
           store_id: instance.store_id,
           instance_id: instance.id,
@@ -383,7 +514,7 @@ export class WorkflowCapabilityToolsService {
       kind: 'notify',
       payload: {
         title: `${instance.reference} · ${instance.title}`,
-        message: `La IA pide permiso para "${cap.label}" (etapa ${stageKey}). Apruébalo o recházalo en la solicitud.`,
+        message: `La IA pide permiso para "${cap.label}" (etapa ${stageKey}). Apruébalo o recházalo en el bloque «La IA pide permiso» de la solicitud.`,
         user_ids: owners,
       },
     });

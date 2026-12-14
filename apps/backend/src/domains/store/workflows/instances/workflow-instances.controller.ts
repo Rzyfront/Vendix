@@ -160,7 +160,7 @@ export class WorkflowInstancesController {
   @Permissions('store:workflows:read', 'store:workflows:start', 'store:workflows:task')
   async pendingToolCalls(@Param('id', ParseIntPipe) id: number) {
     await this.assertVisible(id);
-    return this.responseService.success(await this.toolCalls.listPending(id));
+    return this.responseService.success(await this.toolCalls.listPending(id, this.approver()));
   }
 
   @Post(':id/ai-tool-calls/:callKey/confirm')

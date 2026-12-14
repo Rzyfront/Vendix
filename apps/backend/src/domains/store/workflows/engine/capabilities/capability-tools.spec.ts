@@ -291,6 +291,73 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     expect(toolEvents().some((e) => e.type === AI_TOOL_EVENT.rejected)).toBe(false);
   });
 
+  it('H4 · a rejection that read the call before an approval ran it never overwrites the approval', async () => {
+    const pending = (await call('ask')) as { call_key: string };
+    const svc = kit.capabilityTools as any;
+    const open = svc.openPending.bind(svc);
+    jest.spyOn(svc, 'openPending').mockImplementationOnce(async (...a: unknown[]) => {
+      const stale = await open(...a);
+      // The approval wins the race after the rejection already read the ledger.
+      await kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver());
+      return stale;
+    });
+    await expect(
+      kit.capabilityTools.rejectPending(instance().id, pending.call_key, approver()),
+    ).rejects.toMatchObject({ errorCode: ErrorCodes.WORKFLOW_TASK_CLOSED.code });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+    expect(toolEvents().some((e) => e.type === AI_TOOL_EVENT.rejected)).toBe(false);
+  });
+
+  it('H4 · an approval that read the call before a rejection was written does not run it', async () => {
+    const pending = (await call('ask')) as { call_key: string };
+    const svc = kit.capabilityTools as any;
+    const open = svc.openPending.bind(svc);
+    jest.spyOn(svc, 'openPending').mockImplementationOnce(async (...a: unknown[]) => {
+      const stale = await open(...a);
+      await kit.capabilityTools.rejectPending(instance().id, pending.call_key, approver(), 'No');
+      return stale;
+    });
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, approver()),
+    ).resolves.toEqual({ status: 'rejected', call_key: pending.call_key });
+    expect(kit.capabilityExecutor.runCapability).not.toHaveBeenCalled();
+    expect(toolEvents().map((e) => e.type)).toEqual([AI_TOOL_EVENT.pending, AI_TOOL_EVENT.rejected]);
+  });
+
+  it('H4 · two approvals of a replay-safe call run it once', async () => {
+    const replaySafe = offeredCapabilityTools(
+      { tools: [{ capability: TAG.key, mode: 'ask' }] },
+      [TAG.permission],
+    )[0];
+    expect(TAG.idempotency).toBe('replay_safe');
+    const pending = (await kit.capabilityTools.call({
+      instance: instance(),
+      stageKey: 'inicio',
+      tool: replaySafe,
+      rawArgs: JSON.stringify({ customer_id: 1, tag_id: 2 }),
+    })) as { call_key: string };
+    const taskApprover = { userId: 3, permissions: [TAG.permission] };
+    kit.capabilityExecutor.runCapability.mockImplementationOnce(async () => {
+      await expect(
+        kit.capabilityTools.confirmPending(instance().id, pending.call_key, taskApprover),
+      ).resolves.toMatchObject({ status: 'failed' });
+      return { record_id: 8 };
+    });
+    await expect(
+      kit.capabilityTools.confirmPending(instance().id, pending.call_key, taskApprover),
+    ).resolves.toEqual({ status: 'done', record_id: 8 });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists who may decide each pending call (capability permission or owner)', async () => {
+    await call('ask');
+    const id = instance().id;
+    expect((await kit.capabilityTools.listPending(id, approver()))[0].can_decide).toBe(true);
+    expect((await kit.capabilityTools.listPending(id, approver([])))[0].can_decide).toBe(false);
+    expect((await kit.capabilityTools.listPending(id, { userId: 1, permissions: [], isOwner: true }))[0].can_decide).toBe(true);
+    expect((await kit.capabilityTools.listPending(id))[0].can_decide).toBe(false);
+  });
+
   it('an unknown or foreign call key is not found', async () => {
     await expect(
       kit.capabilityTools.confirmPending(instance().id, 'ai_tool:999:1:abc', approver()),

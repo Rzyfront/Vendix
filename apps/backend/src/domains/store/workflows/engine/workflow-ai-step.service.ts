@@ -96,6 +96,11 @@ export const AI_TOOLS_NOTE =
   'Una herramienta con estado "pending_approval" quedó esperando a una persona: no la des por hecha. ' +
   'Cuando termines, responde solo con el JSON de la respuesta (values, confidence, reason).';
 
+/** H1 (review r1): told to the AI when earlier calls of this entry are replayed. */
+export const AI_TOOLS_RESUME_NOTE =
+  'Las llamadas a herramientas de arriba ya se hicieron en un intento anterior de este mismo paso, ' +
+  'con el resultado que muestran: no las repitas; continúa desde ahí.';
+
 /** What the AI reads as the result of one tool call (never secrets). */
 export function toolResultForAi(outcome: AiToolCallOutcome): string {
   switch (outcome.status) {
@@ -190,6 +195,29 @@ export class WorkflowAiStepService {
     const cap = maxToolCalls(ai);
     const tokens: WorkflowAiTokens = { prompt: 0, completion: 0, total: 0 };
     let calls = 0;
+    // H1 (review r1): a retried or resumed run of the same stage entry first
+    // replays the calls an earlier run already made (and what they ended in),
+    // so the model continues instead of starting over: a non-deterministic
+    // model would otherwise call the same capability again with slightly
+    // different arguments, a new ledger key, and repeat the effect. They count
+    // against the cap of this stage entry.
+    const prior = offered.length > 0 && this.tools ? await this.tools.priorCalls(instance) : [];
+    if (prior.length > 0) {
+      messages.push({
+        role: 'assistant',
+        content: '',
+        tool_calls: prior.map((p, i) => ({
+          id: `prior_${i + 1}`,
+          type: 'function' as const,
+          function: { name: p.tool_name, arguments: JSON.stringify(p.args) },
+        })),
+      });
+      prior.forEach((p, i) =>
+        messages.push({ role: 'tool', tool_call_id: `prior_${i + 1}`, content: toolResultForAi(p.outcome) }),
+      );
+      messages.push({ role: 'user', content: AI_TOOLS_RESUME_NOTE });
+      calls = Math.min(prior.length, cap);
+    }
     let model: string | null = null;
     for (;;) {
       const allowTools = offered.length > 0 && calls < cap;
