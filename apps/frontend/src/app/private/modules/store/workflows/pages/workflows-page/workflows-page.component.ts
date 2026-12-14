@@ -1,7 +1,7 @@
 import { Component, DestroyRef, OnInit, computed, inject, signal, viewChild, TemplateRef } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Router } from '@angular/router';
-import { forkJoin } from 'rxjs';
+import { Subscription, forkJoin } from 'rxjs';
 import {
   BadgeComponent,
   CardComponent,
@@ -25,7 +25,7 @@ import { ImportDefinitionModalComponent } from '../../components/import-definiti
 import { NewDefinitionModalComponent } from '../../components/new-definition-modal.component';
 import { PublishIssuesModalComponent } from '../../components/publish-issues-modal.component';
 import { StartInstanceModalComponent } from '../../components/start-instance-modal.component';
-import { WhatsappPriorityModalComponent } from './whatsapp-priority-modal.component';
+import { WhatsappPriorityModalComponent, listAllDefinitions } from './whatsapp-priority-modal.component';
 import {
   WorkflowDefinitionRow,
   WorkflowInstanceRow,
@@ -283,7 +283,7 @@ const BADGE_LABEL: Record<string, string> = {
       [flowName]="issuesFlow()"
       [issues]="issues()"
     />
-    <app-whatsapp-priority-modal [(isOpen)]="priorityOpen" />
+    <app-whatsapp-priority-modal [(isOpen)]="priorityOpen" (saved)="loadDefinitionsSummary()" />
     <app-workflow-public-link-modal [(isOpen)]="linkOpen" [definition]="linkTarget()" />
     <app-start-instance-modal
       [(isOpen)]="startOpen"
@@ -346,6 +346,7 @@ export class WorkflowsPageComponent implements OnInit {
   readonly statsLoading = signal(true);
 
   readonly priorityOpen = signal(false);
+  private summarySub: Subscription | null = null;
   readonly importOpen = signal(false);
   readonly newOpen = signal(false);
   readonly issuesOpen = signal(false);
@@ -535,12 +536,22 @@ export class WorkflowsPageComponent implements OnInit {
   };
 
   ngOnInit(): void {
-    this.api
-      .listDefinitions({ limit: 100 })
+    this.loadDefinitionsSummary();
+    this.loadStats();
+    this.load();
+  }
+
+  /**
+   * Filter options and the «Prioridad de WhatsApp» count from every flow, page
+   * by page (r4 H8: not only the first 100). Re-run whenever a flow is
+   * created, imported, published, archived or the priority is saved.
+   */
+  loadDefinitionsSummary(): void {
+    this.summarySub?.unsubscribe();
+    this.summarySub = listAllDefinitions(this.api, {})
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (res) => {
-          const rows = res.data ?? [];
+        next: (rows) => {
           this.definitionOptions.set([
             { value: 'all', label: 'Todos los flujos' },
             ...rows.map((d) => ({ value: String(d.id), label: d.name })),
@@ -553,8 +564,6 @@ export class WorkflowsPageComponent implements OnInit {
         // Only the filter options: the list below reports its own load error.
         error: () => undefined,
       });
-    this.loadStats();
-    this.load();
   }
 
   /** P5.1: a blank flow opens straight in the editor (canvas tab). */
@@ -600,6 +609,7 @@ export class WorkflowsPageComponent implements OnInit {
     this.page.set(1);
     this.load();
     this.loadStats();
+    this.loadDefinitionsSummary();
   }
 
   openInstance(row: WorkflowInstanceRow): void {
@@ -628,6 +638,7 @@ export class WorkflowsPageComponent implements OnInit {
         );
         this.load();
         this.loadStats();
+        this.loadDefinitionsSummary();
       },
       error: (error) => {
         const parsed = toWorkflowError(error);
@@ -678,6 +689,7 @@ export class WorkflowsPageComponent implements OnInit {
         this.toast.success(archiving ? 'Flujo archivado' : 'Flujo reactivado');
         this.load();
         this.loadStats();
+        this.loadDefinitionsSummary();
       },
       error: (error) => this.toast.error(toWorkflowError(error).message),
     });
