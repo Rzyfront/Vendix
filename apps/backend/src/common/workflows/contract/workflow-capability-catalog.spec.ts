@@ -248,4 +248,10 @@ describe('QUI-1225 validator — tools of the AI step', () => {
     });
     expect(validateWorkflowDefinition(d).errors.map((e) => e.path).join()).toContain('stages[1].ai.tools');
   });
+
+  it('QUI-1215 r2 H8: «Buscar productos» says it only sees the online store catalog (owner and AI)', () => {
+    const cap = workflowCapability('vendix.catalog.search_products')!;
+    expect(cap.description).toContain('tienda online');
+    expect(cap.ai.description).toContain('tienda online');
+  });
 });

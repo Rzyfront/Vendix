@@ -1841,13 +1841,13 @@ export const WORKFLOW_ACTION_CATALOG = {
     idempotency: "replay_safe",
     category: "sales",
     description:
-      "Busca en el catálogo publicado de la tienda y devuelve nombre, precio, disponibilidad y variantes.",
+      "Busca en los productos activos publicados en la tienda online y devuelve nombre, precio, disponibilidad y variantes. Lo que no está publicado en la tienda online no aparece.",
     icon: "search",
     kind: "read",
     node: false,
     ai: {
       description:
-        "Busca productos o servicios publicados de la tienda por lo que pide el cliente. Devuelve id, nombre, precio de catálogo, si hay disponibilidad y sus variantes. Usa solo estos datos para hablar de precios y stock.",
+        "Busca productos o servicios publicados en la tienda online por lo que pide el cliente. Devuelve id, nombre, precio de catálogo, si hay disponibilidad y sus variantes. Usa solo estos datos para hablar de precios y stock.",
     },
     inputs: {
       query: inText("Qué busca el cliente", true),
