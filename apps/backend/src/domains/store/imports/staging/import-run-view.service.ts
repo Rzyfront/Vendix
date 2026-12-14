@@ -12,6 +12,7 @@ import {
 } from '../contracts/import-decisions';
 import {
   IMPORT_FORMAT_CLASSES,
+  importRunRequestId,
   isImportMovementKind,
   isImportTargetKey,
   isImportDeferredKind,
@@ -38,11 +39,12 @@ import {
   type MovementKind,
   type RelationSpec,
 } from '../contracts/imports-contract';
+import type { ApplyCtx } from '../contracts/import-target-handler.types';
 import { DOCUMENT_HEADER_LABELS } from '../extract/document/pdf-text-table.extractor';
 import { ImportTargetRegistry } from '../registry/import-target-registry';
 import { toImportRunStatus } from '../runs/import-run.view';
 import { ImportRunAccessService } from './import-run-access.service';
-import { ImportStagingDecisionsService } from './import-staging-decisions.service';
+import { ImportStagingDecisionsService, type StagingDecisionRecord } from './import-staging-decisions.service';
 import { IMPORT_LOOKUPS, ImportStagingRepository, type StagingTenant } from './import-staging.repository';
 import {
   applyStructural,
@@ -187,7 +189,9 @@ export class ImportRunViewService {
 
   // ─── Run view ───────────────────────────────────────────────────────────
 
-  async view(run: StagingRunRecord): Promise<ImportRunView & { tables: StagingTableView[] }> {
+  async view(
+    run: StagingRunRecord,
+  ): Promise<ImportRunView & { tables: StagingTableView[]; decisions: ImportDecisionView[] }> {
     const tenant = this.access.tenantOf(run);
     const [sources, tables, decisions, counts, plan] = await Promise.all([
       this.sources(run.id),
@@ -250,9 +254,12 @@ export class ImportRunViewService {
       eta_range: null,
       message_key: `imports.status.${status === 'needs_input' && reason ? `needs_input.${reason}` : status}`,
       decisions_open: openDecisions.length,
+      // §14.12: the cards themselves (id, options…), so the UI can answer them
+      // with `PATCH …/decisions/:id`. Obsolete ones are history, not cards.
+      decisions: decisions.filter((d) => d.status !== 'obsolete').map((d) => this.decisions.toView(d)),
       sources: sources.map((s) => this.sourceView(s)),
       tables: tableViews,
-      relations: await this.relations(run, tenant, tables),
+      relations: await this.relations(run, tenant, tables, decisions),
     };
   }
 
@@ -392,6 +399,7 @@ export class ImportRunViewService {
     const included = tables.filter((t) => this.isIncluded(t));
     if (included.length === 0) return false;
     let loadable = 0;
+    let rows = 0;
     for (const table of included) {
       if (STAGING_UNCONFIRMABLE_TABLE_STATUSES.includes(table.status)) return false;
       if (failedSources.has(table.source_id)) return false;
@@ -402,7 +410,10 @@ export class ImportRunViewService {
       if ((handler.fields as readonly FieldSpec[]).some((f) => f.required && !mapped.has(f.key))) return false;
       const c = counts.get(table.id.toString());
       loadable += (c?.create ?? 0) + (c?.update ?? 0);
+      rows += (c?.total ?? 0) - (c?.excluded ?? 0);
     }
+    // D6 again at confirm time: the cap holds whatever card was answered.
+    if (rows > IMPORT_MAX_ROWS) return false;
     return loadable > 0;
   }
 
@@ -678,8 +689,16 @@ export class ImportRunViewService {
    * §7.6) and the target's declared ones whose field is mapped, with how
    * many values match another table of the run or a record of the store.
    */
-  async relations(run: StagingRunRecord, tenant: StagingTenant, tables: StagingTableRecord[]): Promise<ImportRelationView[]> {
+  async relations(
+    run: StagingRunRecord,
+    tenant: StagingTenant,
+    tables: StagingTableRecord[],
+    decisions: StagingDecisionRecord[] = [],
+  ): Promise<ImportRelationView[]> {
     const out: ImportRelationView[] = [];
+    const relationCards = decisions
+      .filter((d) => d.kind === 'relation' && d.status !== 'obsolete' && d.table_id !== null)
+      .map((d) => this.decisions.toView(d));
     for (const table of tables.filter((t) => this.isIncluded(t))) {
       const map = readColumnMap(table.column_map);
       const declared = (this.registry.get(table.target_key as ImportTargetKey)?.relations ?? []) as readonly RelationSpec[];
@@ -711,7 +730,12 @@ export class ImportRunViewService {
         }
         const fresh = values.filter((v) => !matched.has(v));
         if (!isImportTargetKey(pair.to_target)) continue;
+        // The `relation` card of this table (and column, when it names one).
+        const card = relationCards.find(
+          (d) => d.table_id === table.id.toString() && (!d.column || !pair.column || d.column === pair.column),
+        );
         out.push({
+          ...(card ? { decision_id: card.id } : {}),
           from_table_id: table.id.toString(),
           to_target: pair.to_target,
           ...(pair.column ? { from_column: pair.column } : {}),
@@ -750,11 +774,12 @@ export class ImportRunViewService {
       try {
         const snapshot = await (
           handler as unknown as {
-            snapshotBefore(ids: number[], fields: string[]): Promise<Record<number, Record<string, unknown>>>;
+            snapshotBefore(ids: number[], fields: string[], ctx: ApplyCtx): Promise<Record<number, Record<string, unknown>>>;
           }
         ).snapshotBefore(
           updates.map((r) => r.existing_id as number),
           fields,
+          this.readCtx(run),
         );
         for (const [id, values] of Object.entries(snapshot ?? {})) before.set(Number(id), record(values));
       } catch (err) {
@@ -762,6 +787,29 @@ export class ImportRunViewService {
       }
     }
     return { labels, before };
+  }
+
+  /**
+   * Read-only context for `snapshotBefore` outside the load: the store-scoped
+   * client as `tx` and the run's tenant explicit (adapters such as employees
+   * read `ctx.tx` and `ctx.snapshot.organization_id`).
+   */
+  private readCtx(run: StagingRunRecord): ApplyCtx {
+    const ctx = this.access.context();
+    return {
+      tx: this.prisma as unknown as ApplyCtx['tx'],
+      snapshot: {
+        run_id: run.id,
+        public_id: run.public_id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        user_id: ctx.user_id,
+        roles: ctx.roles ?? [],
+        permissions: ctx.permissions ?? [],
+        request_id: importRunRequestId(run.public_id),
+      },
+      run_public_id: run.public_id,
+    };
   }
 
   private rowView(

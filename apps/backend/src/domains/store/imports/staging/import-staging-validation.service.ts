@@ -15,6 +15,7 @@ import {
 } from './import-staging-decisions.service';
 import {
   IMPORT_LOOKUPS,
+  IMPORT_REACTIVATE_DATA_KEY,
   ImportStagingRepository,
   type ImportLookupHit,
   type ImportLookupSpec,
@@ -179,20 +180,40 @@ export class ImportStagingValidationService {
       const groups = await this.repo.duplicateGroups(ctx.tenant, run.id, tableId, keys);
       await this.applyDuplicates(ctx, groups, keys, true);
     }
-    const siblings = keys.length
-      ? ((await this.prisma.import_staging_rows.findMany({
-          where: { run_id: run.id, table_id: tableId, match_key: { in: keys } },
+    // Every sibling (keyset pages, no cap), then `validateRows` in pages of
+    // at most 500 like the whole-table pass.
+    const siblings: StagingRowRecord[] = [];
+    for (let i = 0; i < keys.length; i += PAGE) {
+      const slice = keys.slice(i, i + PAGE);
+      let cursor: bigint | null = null;
+      for (;;) {
+        const page = (await this.prisma.import_staging_rows.findMany({
+          where: {
+            run_id: run.id,
+            table_id: tableId,
+            match_key: { in: slice },
+            ...(cursor !== null ? { id: { gt: cursor } } : {}),
+          },
           orderBy: { id: 'asc' },
           take: PAGE,
-        })) as StagingRowRecord[])
-      : [];
+        })) as StagingRowRecord[];
+        siblings.push(...page);
+        if (page.length < PAGE) break;
+        cursor = page[page.length - 1].id;
+      }
+    }
     const ids = new Set(subset.map((r) => r.id.toString()));
+    const seen = new Set<string>();
     const all = [
       ...(await this.rowsByIds(run.id, tableId, rowIds)),
       ...siblings.filter((r) => !ids.has(r.id.toString())),
-    ];
-    await this.resolvePage(ctx, all);
-    const personInactive = await this.validatePage(ctx, all);
+    ].filter((r) => !seen.has(r.id.toString()) && !!seen.add(r.id.toString()));
+    let personInactive = 0;
+    for (let i = 0; i < all.length; i += PAGE) {
+      const page = all.slice(i, i + PAGE);
+      await this.resolvePage(ctx, page);
+      personInactive += await this.validatePage(ctx, page);
+    }
     await this.syncReactivationCard(ctx, personInactive, false);
   }
 
@@ -361,7 +382,7 @@ export class ImportStagingValidationService {
     let reverted = new Set<number>();
     if (ctx.lookup?.reactivate) {
       const inactiveIds = [...new Set([...hits.values()].filter((h) => h.inactive).map((h) => h.id))];
-      if (inactiveIds.length) reverted = await this.repo.revertedCreations(ctx.tenant, ctx.lookup.entity, inactiveIds);
+      if (inactiveIds.length) reverted = await this.repo.revertedCreations(ctx.tenant, ctx.lookup.entity, inactiveIds, ctx.lookup.tenant);
     }
 
     const stagingRows: ImportStagingRow[] = live.map((r) => ({
@@ -422,7 +443,10 @@ export class ImportStagingValidationService {
             for (let i = issues.length - 1; i >= 0; i--) if (issues[i].code === 'not_found_for_update') issues.splice(i, 1);
             update.action = issues.some((i) => i.severity === 'error') ? 'error' : 'update';
             update.existing_id = hit.id;
-            update.data = { ...(v.data ?? dataOf(row.data)), ...ctx.lookup.reactivate };
+            // The reactivation patch travels under a reserved key: merged into
+            // the data it would overwrite a FieldSpec field (customers'
+            // `state` is «Departamento»).
+            update.data = { ...(v.data ?? dataOf(row.data)), [IMPORT_REACTIVATE_DATA_KEY]: { ...ctx.lookup.reactivate } };
             update.raw = { ...readRaw(row.raw), before: hit.before };
             issues.push(REACTIVATE_ISSUE);
           } else if (choice === 'skip') {

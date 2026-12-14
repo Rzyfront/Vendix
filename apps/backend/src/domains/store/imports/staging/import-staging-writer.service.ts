@@ -159,7 +159,11 @@ export class ImportStagingWriterService {
    */
   async closeAiRead(run: StagingRunRecord): Promise<boolean> {
     const rows = await this.repo.countRunRows(this.access.tenantOf(run), run.id);
-    if (rows <= IMPORT_MAX_ROWS) return false;
+    if (rows <= IMPORT_MAX_ROWS) {
+      // Back under the cap (split, reduced file): an old card no longer holds.
+      await this.decisions.obsolete(run.id, null, 'row_limit');
+      return false;
+    }
     const limit = importRowLimit(rows);
     const offers = importRowLimitOffers(rows);
     await this.decisions.ensure(run, {

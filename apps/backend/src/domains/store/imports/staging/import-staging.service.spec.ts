@@ -2,6 +2,9 @@
 import { randomUUID } from 'crypto';
 import { VendixHttpException } from '@common/errors';
 import type { FieldSpec } from '../contracts/imports-contract';
+import { readFileSync, readdirSync } from 'fs';
+import { join } from 'path';
+import { ImportPlanCapabilitiesService } from '../ai/import-plan-capabilities.service';
 import { ImportRunAccessService } from './import-run-access.service';
 import { ImportRunLifecycleService } from './import-run-lifecycle.service';
 import { ImportRunViewService } from './import-run-view.service';
@@ -69,6 +72,37 @@ const accounts = fakeHandler({
   movements: ['chart_upsert'],
 });
 
+// Customers: composite match key; `state` is the address «Departamento» (FieldSpec of the real adapter).
+const customers = fakeHandler({
+  key: 'customers',
+  fields: [
+    field('document_type', 'Tipo de documento', true, ['tipo de documento']),
+    field('document_number', 'Número de documento', true, ['numero de documento']),
+    field('first_name', 'Nombre', false, ['nombre']),
+    field('state', 'Departamento', false, ['departamento']),
+  ],
+  matchKeys: [['document_type', 'document_number'], ['email']],
+});
+
+const suppliers = fakeHandler({
+  key: 'suppliers',
+  fields: [field('code', 'Código', true, ['codigo']), field('name', 'Nombre', true, ['nombre']), field('state', 'Estado', false, ['estado'])],
+  matchKeys: [['code']],
+});
+
+const CUSTOMER_MAP = [
+  { column_index: 0, header: 'Tipo de documento', field: 'document_type', decided_by: 'rule' },
+  { column_index: 1, header: 'Número de documento', field: 'document_number', decided_by: 'rule' },
+  { column_index: 2, header: 'Nombre', field: 'first_name', decided_by: 'rule' },
+  { column_index: 3, header: 'Departamento', field: 'state', decided_by: 'rule' },
+];
+
+const SUPPLIER_MAP = [
+  { column_index: 0, header: 'Código', field: 'code', decided_by: 'rule' },
+  { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
+  { column_index: 2, header: 'Estado', field: 'state', decided_by: 'rule' },
+];
+
 const PRODUCT_MAP = [
   { column_index: 0, header: 'SKU', field: 'sku', decided_by: 'rule' },
   { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
@@ -81,11 +115,15 @@ function build(opts: { tokensCap?: number } = {}) {
   const db = new MemoryDb();
   const prisma = memoryPrisma(db);
   const repo = new MemoryStagingRepository(db);
-  const registry = fakeRegistry([products, accounts]);
+  const registry = fakeRegistry([products, accounts, customers, suppliers]);
   const access = new ImportRunAccessService(prisma);
   const decisions = new ImportStagingDecisionsService(prisma);
   const validation = new ImportStagingValidationService(prisma, repo as any, registry, decisions);
-  const capabilities = { forStore: jest.fn(async () => ({ ai_plan_enabled: (opts.tokensCap ?? 1000) > 0 })) };
+  // The real capabilities service over a pool double: the monthly window's cap decides `ai_plan_enabled`.
+  const pool = {
+    getStatus: jest.fn(async () => ({ windows: [{ key: 'month', tokens_cap: opts.tokensCap ?? 1000 }] })),
+  };
+  const capabilities = new ImportPlanCapabilitiesService(pool as any);
   const view = new ImportRunViewService(prisma, repo as any, registry, decisions, access, capabilities as any);
   const staging = new ImportStagingService(prisma, repo as any, registry, access, view, validation, decisions);
   const writer = new ImportStagingWriterService(prisma, repo as any, access, validation, decisions);
@@ -95,8 +133,7 @@ function build(opts: { tokensCap?: number } = {}) {
   const lifecycle = new ImportRunLifecycleService(prisma, queue as any, access, view, decisions, ingest as any, launcher as any);
   /** The AI engine of the platform: nothing in u2-04 may call it (D20). */
   const aiEngine = { run: jest.fn(), runStream: jest.fn() };
-  products.validateRows.mockClear();
-  accounts.validateRows.mockClear();
+  for (const h of [products, accounts, customers, suppliers]) h.validateRows.mockClear();
   return { db, prisma, repo, registry, access, decisions, validation, view, staging, writer, lifecycle, queue, launcher, aiEngine, capabilities, ingest };
 }
 
@@ -526,19 +563,23 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       { column_index: 0, header: 'Código', field: 'code', decided_by: 'rule' },
       { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
     ];
-    const inactive = (w: World) =>
+    const inactive = (w: World) => {
+      w.db.accountingEntities.set(STORE_A.store_id, 501);
       w.db.lookups.push({
         entity: 'chart_of_accounts',
         store_id: null,
         organization_id: ORG,
+        accounting_entity_id: 501,
         key: '110505',
         hit: { id: 9, label: 'Caja general', inactive: true, before: { is_active: false } },
       });
+    };
 
     it('desactivado por el deshacer del importador → update con is_active=true, «Se reactivará» y before.is_active=false', async () => {
       const w = build();
       inactive(w);
-      w.db.insert('import_run_items', { store_id: STORE_A.store_id, entity: 'chart_of_accounts', entity_id: 9, action: 'created', revert_status: 'reverted' });
+      // Undone from another store of the organization: accounts are shared, the item still counts.
+      w.db.insert('import_run_items', { store_id: STORE_B.store_id, organization_id: ORG, entity: 'chart_of_accounts', entity_id: 9, action: 'created', revert_status: 'reverted' });
       const { run, tableId } = await analyzed(w, AUTHOR, [['110505', 'Caja general']], {
         target_key: 'chart_of_accounts',
         movement: 'chart_upsert',
@@ -547,7 +588,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       const row = rowsOf(w, tableId)[0];
       expect(row.action).toBe('update');
       expect(row.existing_id).toBe(9);
-      expect(row.data.is_active).toBe(true);
+      expect(row.data.__reactivate).toEqual({ is_active: true });
       expect(row.raw.before).toEqual({ is_active: false });
       expect(row.errors.map((e: any) => e.message)).toContain('Se reactivará');
       expect(w.db.rows('import_decisions', { run_id: run.id, kind: 'reactivate_inactive' })).toHaveLength(0);
@@ -571,7 +612,7 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'reactivate' }));
       const row = rowsOf(w, tableId)[0];
       expect(row.action).toBe('update');
-      expect(row.data.is_active).toBe(true);
+      expect(row.data.__reactivate).toEqual({ is_active: true });
       expect(fresh(w, run).status).toBe('ready');
     });
   });
@@ -999,5 +1040,212 @@ describe('ImportStagingService · vista previa editable (u2-04)', () => {
       422,
       'IMPORT_ROW_INVALID',
     );
+  });
+  // ─── Review 2 (u2-04) ───────────────────────────────────────────────────
+
+  it('clave compuesta (Clientes: tipo + número): match_key sin U+0000 y los duplicados se detectan', async () => {
+    const w = build();
+    const { tableId } = await analyzed(
+      w,
+      AUTHOR,
+      [
+        ['CC', '123', 'Ana', 'Antioquia'],
+        ['CC', '123', 'Ana B', 'Antioquia'],
+        ['NIT', '123', 'Ana SAS', 'Antioquia'],
+      ],
+      { target_key: 'customers', movement: 'upsert', column_map: CUSTOMER_MAP },
+    );
+    const rows = rowsOf(w, tableId);
+    expect(rows[0].match_key).toBe('cc\u001f123');
+    for (const r of rows) {
+      expect(r.match_key).not.toContain('\u0000');
+      // What travels to Postgres in `jsonb_to_recordset(${payload}::jsonb)`.
+      expect(JSON.stringify({ k: r.match_key })).not.toContain('\\u0000');
+    }
+    expect(rows.map((r) => r.action)).toEqual(['skip', 'create', 'create']);
+  });
+
+  it('las tarjetas que se cierran con su acción (row_limit, staging_capacity, fiscal_not_ready) no se resuelven con PATCH decisions → 409', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    for (const [kind, value] of [['row_limit', 'split'], ['staging_capacity', 'retry'], ['fiscal_not_ready', 'ok']] as const) {
+      const card = await asUser(AUTHOR, async () => {
+        const c = await w.decisions.ensure(await w.access.reload(run), {
+          kind,
+          table_id: null,
+          impact: 'high',
+          options: [{ value, label: value }],
+        });
+        await w.decisions.settle(await w.access.reload(run));
+        return c;
+      });
+      expect(fresh(w, run)).toMatchObject({ status: 'needs_input', needs_input_reason: 'decisions' });
+      const revision = fresh(w, run).revision;
+      await expectHttp(
+        asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision, value })),
+        409,
+        'IMPORT_RUN_STATE_CONFLICT',
+      );
+      expect(fresh(w, run).revision).toBe(revision);
+      expect(w.db.rows('import_decisions', { id: card.id })[0].status).toBe('open');
+      w.db.rows('import_decisions', { id: card.id })[0].status = 'obsolete';
+      await asUser(AUTHOR, async () => w.decisions.settle(await w.access.reload(run)));
+    }
+  });
+
+  it('can_confirm vuelve a contar filas: por encima de IMPORT_MAX_ROWS es false aunque no queden tarjetas (D6)', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [productRow(1)]);
+    const record = await asUser(AUTHOR, () => w.access.reload(run));
+    const tables = await w.view.tables(run.id);
+    const sources = await w.view.sources(run.id);
+    const counts = (n: number, excluded = 0) =>
+      new Map([[tableId.toString(), { total: n, create: n - excluded, update: 0, skip: 0, error: 0, warning: 0, excluded }]]);
+    expect(w.view.canConfirm(record, tables, sources, [], counts(50_000))).toBe(true);
+    expect(w.view.canConfirm(record, tables, sources, [], counts(52_000))).toBe(false);
+    // Excluding rows to get under the cap is a way out.
+    expect(w.view.canConfirm(record, tables, sources, [], counts(52_000, 2_000))).toBe(true);
+  });
+
+  it('GET …/decisions y la vista sirven las tarjetas con id y opciones; relations[] lleva decision_id', async () => {
+    const w = build();
+    const { run, tableId } = await analyzed(w, AUTHOR, [[...productRow(1), 'Proveedor A']], {
+      column_map: [...PRODUCT_MAP, { column_index: 5, header: 'Proveedor', field: 'supplier', decided_by: 'rule' }],
+    });
+    const card = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'column_movement',
+        table_id: tableId,
+        impact: 'high',
+        column: '4',
+        options: [
+          { value: 'initial_stock', label: 'Stock inicial' },
+          { value: 'not_stock', label: 'No es stock' },
+        ],
+      }),
+    );
+    const relation = await asUser(AUTHOR, async () =>
+      w.decisions.ensure(await w.access.reload(run), {
+        kind: 'relation',
+        table_id: tableId,
+        impact: 'low',
+        options: [{ value: 'create', label: 'Crear las nuevas' }],
+      }),
+    );
+    const list = await asUser(AUTHOR, async () => w.view.decisionsOf(await w.access.reload(run)));
+    const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
+    for (const decisions of [list.decisions, view.decisions]) {
+      expect(decisions.find((d) => d.id === card.id.toString())).toMatchObject({
+        kind: 'column_movement',
+        table_id: tableId.toString(),
+        column: '4',
+        impact: 'high',
+        status: 'open',
+        options: [
+          { value: 'initial_stock', label: 'Stock inicial' },
+          { value: 'not_stock', label: 'No es stock' },
+        ],
+        requires_typed_confirmation: false,
+      });
+    }
+    expect(list.revision).toBe(fresh(w, run).revision);
+    const supplierRelation = view.relations.find((r) => r.to_target === 'suppliers');
+    expect(supplierRelation).toMatchObject({ from_table_id: tableId.toString(), decision_id: relation.id.toString(), new_count: 1 });
+  });
+
+  it('cuentas: un código de la entidad contable de la tienda B (misma organización) no resuelve existing_id para la tienda A', async () => {
+    const w = build();
+    w.db.accountingEntities.set(STORE_A.store_id, 501);
+    w.db.accountingEntities.set(STORE_B.store_id, 502);
+    w.db.lookups.push({
+      entity: 'chart_of_accounts',
+      store_id: null,
+      organization_id: ORG,
+      accounting_entity_id: 502,
+      key: '110505',
+      hit: { id: 88, label: 'Caja de B', inactive: false, before: { is_active: true } },
+    });
+    const accountTable = {
+      target_key: 'chart_of_accounts',
+      movement: 'chart_upsert',
+      column_map: [
+        { column_index: 0, header: 'Código', field: 'code', decided_by: 'rule' },
+        { column_index: 1, header: 'Nombre', field: 'name', decided_by: 'rule' },
+      ],
+    };
+    const a = await analyzed(w, AUTHOR, [['110505', 'Caja']], accountTable);
+    expect(rowsOf(w, a.tableId)[0]).toMatchObject({ existing_id: null, action: 'create' });
+    const b = await analyzed(w, AUTHOR_B, [['110505', 'Caja']], accountTable);
+    expect(rowsOf(w, b.tableId)[0]).toMatchObject({ existing_id: 88, action: 'update' });
+  });
+
+  it('reactivación de clientes: no pisa «Departamento»; deshacer del importador → update con __reactivate', async () => {
+    const w = build();
+    w.db.lookups.push({
+      entity: 'customers',
+      store_id: null,
+      organization_id: ORG,
+      key: '123',
+      hit: { id: 41, label: 'Ana', inactive: true, before: { state: 'inactive' } },
+    });
+    w.db.insert('import_run_items', { store_id: STORE_A.store_id, organization_id: ORG, entity: 'customers', entity_id: 41, action: 'created', revert_status: 'reverted' });
+    const { tableId } = await analyzed(w, AUTHOR, [['CC', '123', 'Ana', 'Antioquia']], {
+      target_key: 'customers',
+      movement: 'upsert',
+      column_map: CUSTOMER_MAP,
+    });
+    const row = rowsOf(w, tableId)[0];
+    expect(row).toMatchObject({ action: 'update', existing_id: 41 });
+    expect(row.data.state).toBe('Antioquia');
+    expect(row.data.__reactivate).toEqual({ state: 'active' });
+    expect(row.raw.before).toEqual({ state: 'inactive' });
+    expect(row.errors.map((e: any) => e.message)).toContain('Se reactivará');
+  });
+
+  it('reactivación de proveedores: desactivado por una persona → tarjeta; «Reactivar» → update con __reactivate sin pisar «Estado»', async () => {
+    const w = build();
+    w.db.lookups.push({
+      entity: 'suppliers',
+      store_id: null,
+      organization_id: ORG,
+      key: 'p-1',
+      hit: { id: 61, label: 'Proveedor 1', inactive: true, before: { state: 'inactive' } },
+    });
+    const { run, tableId } = await analyzed(w, AUTHOR, [['P-1', 'Proveedor 1', 'activo']], {
+      target_key: 'suppliers',
+      movement: 'upsert',
+      column_map: SUPPLIER_MAP,
+    });
+    const card = w.db.rows('import_decisions', { run_id: run.id, kind: 'reactivate_inactive' })[0];
+    expect(card).toMatchObject({ status: 'open', impact: 'low' });
+    expect(rowsOf(w, tableId)[0].errors.map((e: any) => e.code)).toContain('inactive_record');
+    await asUser(AUTHOR, () => w.staging.decide(run.public_id, card.id, { revision: fresh(w, run).revision, value: 'reactivate' }));
+    const row = rowsOf(w, tableId)[0];
+    expect(row).toMatchObject({ action: 'update', existing_id: 61 });
+    expect(row.data.state).toBe('activo');
+    expect(row.data.__reactivate).toEqual({ state: 'active' });
+  });
+
+  it('salir de needs_input(ai_quota) sin tarjetas llega a «Listo» (paso legal por decisions)', async () => {
+    const w = build();
+    const { run } = await analyzed(w, AUTHOR, [productRow(1)]);
+    w.db.rows('import_runs', { id: run.id })[0].status = 'needs_input';
+    w.db.rows('import_runs', { id: run.id })[0].needs_input_reason = 'ai_quota';
+    const settled = await asUser(AUTHOR, async () => w.decisions.settle(await w.access.reload(run), { leaveAiWait: true }));
+    expect(settled.status).toBe('ready');
+    expect(fresh(w, run)).toMatchObject({ status: 'ready', needs_input_reason: null });
+  });
+  it('D20 · ningún servicio del staging ni el controlador dependen del motor de IA', () => {
+    const files = [
+      ...readdirSync(__dirname)
+        .filter((f) => f.endsWith('.ts') && !f.endsWith('.spec.ts'))
+        .map((f) => join(__dirname, f)),
+      join(__dirname, '..', 'imports.controller.ts'),
+    ];
+    expect(files.length).toBeGreaterThan(5);
+    for (const file of files) {
+      const source = readFileSync(file, 'utf8');
+      expect({ file, ai: /AIEngineService|ai-engine|AiQuotaService|runStream\(/.test(source) }).toEqual({ file, ai: false });
+    }
   });
 });

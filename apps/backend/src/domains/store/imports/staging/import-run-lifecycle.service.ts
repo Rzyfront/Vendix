@@ -40,8 +40,6 @@ const record = (value: unknown): Record<string, unknown> =>
 const ADD_FILES_STATUSES: readonly string[] = ['uploaded', 'ready', 'needs_input'];
 
 /** Drafts that can be extended («Guardar 2 días más», §4.4). */
-const DRAFT_STATUSES: readonly string[] = ['ready', 'needs_input'];
-
 /** A file name as stored: base name, no control characters, masked (§4). */
 export function importSourceFileName(name: string | undefined): string {
   const base = (name ?? '').split(/[\\/]/).pop() ?? '';
@@ -113,7 +111,8 @@ export class ImportRunLifecycleService {
   /** «Guardar 2 días más»: one manual extension per draft; the second answers 409. */
   async extend(publicId: string): Promise<{ expires_at: string; can_extend: false }> {
     const run = await this.access.authored(publicId);
-    if (!DRAFT_STATUSES.includes(run.status) || !run.expires_at) {
+    // Same rule as `can_extend`: an editable draft only.
+    if (!this.access.isEditable(run) || !run.expires_at) {
       throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
     }
     const context = record(run.context);
@@ -181,7 +180,9 @@ export class ImportRunLifecycleService {
       },
     });
     if ((moved?.count ?? 0) === 0) throw await this.conflict(run);
+    // The new analysis recounts and reserves again: it reopens them if they still hold.
     await this.decisions.obsolete(run.id, null, 'staging_capacity');
+    await this.decisions.obsolete(run.id, null, 'row_limit');
     await this.enqueue(run, revision);
     return { revision, status: 'analyzing' };
   }

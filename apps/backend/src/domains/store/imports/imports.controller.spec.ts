@@ -18,7 +18,7 @@ describe('ImportsController', () => {
   const permissionsOf = (method: keyof ImportsController) =>
     Reflect.getMetadata(PERMISSIONS_KEY, ImportsController.prototype[method]);
 
-  const READS: (keyof ImportsController)[] = ['get', 'rows', 'columns'];
+  const READS: (keyof ImportsController)[] = ['get', 'decisions', 'rows', 'columns'];
   const MUTATIONS: (keyof ImportsController)[] = [
     'create',
     'cancel',
@@ -87,7 +87,10 @@ describe('ImportsController', () => {
       const db = new MemoryDb();
       const access = new ImportRunAccessService(memoryPrisma(db));
       const runs = { cancel: jest.fn(async () => ({})) };
-      const views = { view: jest.fn(async (run: any) => ({ public_id: run.public_id, status: run.status })) };
+      const views = {
+        view: jest.fn(async (run: any) => ({ public_id: run.public_id, status: run.status })),
+        decisionsOf: jest.fn(async (run: any) => ({ revision: run.revision ?? 0, decisions: [{ id: '7', kind: 'column_movement' }] })),
+      };
       const response = { success: jest.fn((data: unknown) => ({ success: true, data })) };
       const controller = new ImportsController(runs as any, response as any, access, views as any, {} as any, {} as any);
       const run = db.insert('import_runs', {
@@ -124,6 +127,21 @@ describe('ImportsController', () => {
       expect(ok.data.public_id).toBe(run.public_id);
       const error = await asUser({ store_id: 2, organization_id: 10, user_id: 100 }, () => controller.get(run.public_id)).catch((e) => e);
       expect(error.getStatus()).toBe(404);
+    });
+
+    it('GET …/decisions: el lector con :read recibe las tarjetas; otra tienda → 404 sin tocar la vista', async () => {
+      const { controller, views, run } = setup();
+      const ok: any = await asUser({ ...STORE_A, user_id: 200, permissions: ['store:imports:read'] }, () =>
+        controller.decisions(run.public_id),
+      );
+      expect(ok.data.decisions).toEqual([{ id: '7', kind: 'column_movement' }]);
+      expect(views.decisionsOf).toHaveBeenCalledWith(expect.objectContaining({ public_id: run.public_id }));
+      views.decisionsOf.mockClear();
+      const error = await asUser({ store_id: 2, organization_id: 10, user_id: 100 }, () => controller.decisions(run.public_id)).catch(
+        (e) => e,
+      );
+      expect(error.getStatus()).toBe(404);
+      expect(views.decisionsOf).not.toHaveBeenCalled();
     });
 
     it('un id de tabla que no es numérico es 404 sin tocar el servicio', async () => {

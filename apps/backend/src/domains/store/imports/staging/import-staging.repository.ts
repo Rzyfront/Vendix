@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
   IMPORT_RUN_LIVE_STAGING_STATUSES,
@@ -72,13 +73,23 @@ export interface ImportLookupSpec {
   table: string;
   key_column: string;
   label_column: string;
-  tenant: 'store' | 'organization' | 'organization_shared_store';
+  /**
+   * `accounting_entity`: the store's fiscal accounting entity (the PUC is
+   * scoped by `accounting_entity_id`; with fiscal scope STORE two stores of
+   * one organization each have their own `110505`).
+   */
+  tenant: 'store' | 'organization' | 'organization_shared_store' | 'accounting_entity';
   /** SQL predicate (alias `t`) that marks a record inactive. */
   inactive_sql: string;
   /** Columns read as `before` (alias `t`). */
   state_columns: readonly string[];
   /** Extra predicate (alias `t`), e.g. the customer role. */
   extra_sql?: string;
+  /**
+   * What the load writes to bring the record back. It travels in the row's
+   * data under `IMPORT_REACTIVATE_DATA_KEY`, never mixed with FieldSpec
+   * fields (customers' `state` is «Departamento»).
+   */
   reactivate?: Record<string, unknown>;
 }
 
@@ -100,7 +111,7 @@ export const IMPORT_LOOKUPS: Readonly<Record<string, ImportLookupSpec>> = {
     table: 'chart_of_accounts',
     key_column: 'code',
     label_column: 'name',
-    tenant: 'organization',
+    tenant: 'accounting_entity',
     inactive_sql: `t.is_active = false`,
     state_columns: ['is_active'],
     reactivate: { is_active: true },
@@ -130,6 +141,13 @@ export const IMPORT_LOOKUPS: Readonly<Record<string, ImportLookupSpec>> = {
   },
 };
 
+/**
+ * Reserved key of a staging row's `data` with the reactivation patch of
+ * `ImportLookupSpec.reactivate` (§9.4). Target adapters read it on `update`;
+ * no FieldSpec field starts with `__`.
+ */
+export const IMPORT_REACTIVATE_DATA_KEY = '__reactivate';
+
 const IDENT = /^[a-z_][a-z0-9_]{0,62}$/;
 function ident(name: string): Prisma.Sql {
   if (!IDENT.test(name)) throw new Error(`Invalid lookup identifier ${name}`);
@@ -140,7 +158,10 @@ const storeScope = (t: StagingTenant) => ({ store_id: t.store_id });
 
 @Injectable()
 export class ImportStagingRepository {
-  constructor(private readonly prisma: StorePrismaService) {}
+  constructor(
+    private readonly prisma: StorePrismaService,
+    private readonly fiscalScope?: FiscalScopeService,
+  ) {}
 
   private get client() {
     return this.prisma as unknown as {
@@ -418,6 +439,13 @@ export class ImportStagingRepository {
   async lookup(spec: ImportLookupSpec, tenant: StagingTenant, keys: string[]): Promise<Map<string, ImportLookupHit>> {
     const out = new Map<string, ImportLookupHit>();
     if (keys.length === 0) return out;
+    let entityPredicate: Prisma.Sql = Prisma.empty;
+    if (spec.tenant === 'accounting_entity') {
+      const entityId = await this.accountingEntityOf(tenant);
+      // No fiscal entity yet = no chart of accounts of this store to match.
+      if (entityId === null) return out;
+      entityPredicate = Prisma.sql`AND t.accounting_entity_id = ${entityId}`;
+    }
     const tenantPredicate =
       spec.tenant === 'store'
         ? tenantSql({ store_id: tenant.store_id }, 't')
@@ -441,7 +469,7 @@ export class ImportStagingRepository {
              (${Prisma.raw(spec.inactive_sql)}) AS inactive,
              jsonb_build_object(${state}) AS before
       FROM ${ident(spec.table)} t
-      WHERE ${tenantPredicate} ${shared} ${extra}
+      WHERE ${tenantPredicate} ${entityPredicate} ${shared} ${extra}
         AND lower(btrim(t.${ident(spec.key_column)}::text)) = ANY(${keys}::text[])
       ORDER BY t.id`,
     );
@@ -460,16 +488,40 @@ export class ImportStagingRepository {
   }
 
   /**
-   * Records an importer undo deactivated (§9.4): an item of this store with
-   * `action = 'created'` and `revert_status = 'reverted'`.
+   * The store's fiscal accounting entity (read-only, never creates it):
+   * the scope of the chart of accounts (`FiscalScopeService`).
    */
-  async revertedCreations(tenant: StagingTenant, entity: string, ids: number[]): Promise<Set<number>> {
+  async accountingEntityOf(tenant: StagingTenant): Promise<number | null> {
+    if (!this.fiscalScope) return null;
+    return this.fiscalScope.findFiscalAccountingEntityId({
+      organization_id: tenant.organization_id,
+      store_id: tenant.store_id,
+    });
+  }
+
+  /**
+   * Records an importer undo deactivated (§9.4): an item with `action =
+   * 'created'` and `revert_status = 'reverted'`. Records shared by the
+   * organization (accounts, customers, suppliers) may have been created and
+   * undone from another store of it, so their items are searched by
+   * organization (the entity id is already the tenant's record).
+   */
+  async revertedCreations(
+    tenant: StagingTenant,
+    entity: string,
+    ids: number[],
+    scope: ImportLookupSpec['tenant'] = 'store',
+  ): Promise<Set<number>> {
     if (ids.length === 0) return new Set();
+    const where =
+      scope === 'store'
+        ? tenantSql(storeScope(tenant))
+        : tenantSql({ organization_id: tenant.organization_id });
     const rows = await importScopedQueryRaw<{ entity_id: number }[]>(
       this.client,
       importScopedSql`
       SELECT DISTINCT entity_id FROM import_run_items
-      WHERE ${tenantSql(storeScope(tenant))} AND entity = ${entity}
+      WHERE ${where} AND entity = ${entity}
         AND entity_id = ANY(${ids}::int[]) AND action = 'created' AND revert_status = 'reverted'`,
     );
     return new Set(rows.map((r) => Number(r.entity_id)));

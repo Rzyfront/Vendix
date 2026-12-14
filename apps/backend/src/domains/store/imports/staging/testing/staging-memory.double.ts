@@ -104,7 +104,17 @@ export class MemoryDb {
     import_run_items: [],
   };
   /** Records the relation resolver finds (`lookup`), per entity. */
-  readonly lookups: { entity: string; store_id: number | null; organization_id: number; key: string; hit: ImportLookupHit }[] = [];
+  readonly lookups: {
+    entity: string;
+    store_id: number | null;
+    organization_id: number;
+    key: string;
+    hit: ImportLookupHit;
+    /** Chart of accounts: fiscal accounting entity of the record. */
+    accounting_entity_id?: number;
+  }[] = [];
+  /** Fiscal accounting entity of each store (`FiscalScopeService.findFiscalAccountingEntityId`). */
+  readonly accountingEntities = new Map<number, number>();
   private seq = 0;
   private readonly index = new Map<string, Map<string, Row>>();
 
@@ -374,11 +384,13 @@ export class MemoryStagingRepository {
     const out = new Map<string, ImportLookupHit>();
     for (const rec of this.db.lookups) {
       if (rec.entity !== spec.entity || !keys.includes(rec.key)) continue;
+      const entityId = await this.accountingEntityOf(tenant);
       const tenantOk =
         spec.tenant === 'store'
           ? rec.store_id === tenant.store_id
           : rec.organization_id === tenant.organization_id &&
-            (spec.tenant !== 'organization_shared_store' || rec.store_id === null || rec.store_id === tenant.store_id);
+            (spec.tenant !== 'organization_shared_store' || rec.store_id === null || rec.store_id === tenant.store_id) &&
+            (spec.tenant !== 'accounting_entity' || (entityId !== null && rec.accounting_entity_id === entityId));
       if (!tenantOk) continue;
       const current = out.get(rec.key);
       if (current && !current.inactive) continue;
@@ -387,10 +399,20 @@ export class MemoryStagingRepository {
     return out;
   }
 
-  async revertedCreations(tenant: StagingTenant, entity: string, ids: number[]): Promise<Set<number>> {
+  async accountingEntityOf(tenant: StagingTenant): Promise<number | null> {
+    return this.db.accountingEntities.get(tenant.store_id) ?? null;
+  }
+
+  async revertedCreations(
+    tenant: StagingTenant,
+    entity: string,
+    ids: number[],
+    scope: ImportLookupSpec['tenant'] = 'store',
+  ): Promise<Set<number>> {
+    const where = scope === 'store' ? { store_id: tenant.store_id } : { organization_id: tenant.organization_id };
     return new Set(
       this.db
-        .rows('import_run_items', { store_id: tenant.store_id, entity, action: 'created', revert_status: 'reverted' })
+        .rows('import_run_items', { ...where, entity, action: 'created', revert_status: 'reverted' })
         .filter((i) => ids.includes(i.entity_id))
         .map((i) => i.entity_id as number),
     );

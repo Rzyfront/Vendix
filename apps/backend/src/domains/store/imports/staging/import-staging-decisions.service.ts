@@ -258,15 +258,20 @@ export class ImportStagingDecisionsService {
     const from = { status: run.status as ImportRunStatus, needs_input_reason: reason };
     if (from.status === to.status && from.needs_input_reason === to.needs_input_reason) return run;
     const ctx = { pages_done: 0, completed_at: run.completed_at };
+    let viaDecisions = false;
     if (!checkImportRunTransition(from, to, ctx).ok) {
       // ai_quota never goes straight to ready: through needs_input(decisions).
       to = { status: 'needs_input', needs_input_reason: 'decisions' };
       if (!checkImportRunTransition(from, to, ctx).ok) return run;
+      viaDecisions = blocking === 0;
     }
     const moved = await this.prisma.import_runs.updateMany({
       where: { id: run.id, status: run.status, needs_input_reason: run.needs_input_reason },
       data: { status: to.status, needs_input_reason: to.needs_input_reason },
     });
-    return (moved?.count ?? 0) > 0 ? { ...run, ...to } : run;
+    if ((moved?.count ?? 0) === 0) return run;
+    const next = { ...run, ...to };
+    // Nothing to decide: the second, legal hop to `ready` (no stop with 0 cards).
+    return viaDecisions ? this.settle(next) : next;
   }
 }

@@ -50,6 +50,10 @@ import {
 
 const json = (value: unknown) => value as Prisma.InputJsonValue;
 const PAGE = IMPORT_LIMITS.validatePageSize;
+
+/** Cards closed by their own action (§12.1, §14.5), never by `PATCH …/decisions/:id`. */
+const ACTION_CLOSED_DECISION_KINDS: readonly string[] = ['row_limit', 'staging_capacity', 'fiscal_not_ready'];
+
 /** «Agregar fila»: at most this many per call. */
 export const STAGING_ADD_ROWS_MAX = 100;
 
@@ -216,13 +220,12 @@ export class ImportStagingService {
       updated = res?.count ?? 0;
     } else if (body.set) {
       const set = body.set;
-      const touched: bigint[] = [];
+      let cursor: bigint | null = null;
       for (;;) {
-        // Rows leave the filter once edited (their error is gone), so this
-        // walks the set without a cursor; the id guard stops a row whose
-        // error survives the value.
+        // Keyset cursor by id: a row whose error survives the value is not
+        // read twice, and no query carries the ids already touched.
         const rows = (await this.prisma.import_staging_rows.findMany({
-          where: { ...where, ...(touched.length ? { id: { notIn: touched } } : {}) },
+          where: { ...where, ...(cursor !== null ? { id: { gt: cursor } } : {}) },
           orderBy: { id: 'asc' },
           take: PAGE,
         })) as StagingRowRecord[];
@@ -242,7 +245,7 @@ export class ImportStagingService {
           where: { run_id: run.id, table_id: tableId, id: { in: ids } },
           data: { edited: true, row_version: { increment: 1 } },
         });
-        touched.push(...ids);
+        cursor = ids[ids.length - 1];
         updated += rows.length;
         await this.validation.revalidateRows(bumped, tableId, rows.map((r) => r.id));
         if (rows.length < PAGE) break;
@@ -674,6 +677,15 @@ export class ImportStagingService {
     const run = await this.authoredEditable(publicId, body.revision);
     const card = (await this.decisions.list(run.id)).find((d) => d.id.toString() === decisionId.toString());
     if (!card) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_NOT_FOUND);
+    if (ACTION_CLOSED_DECISION_KINDS.includes(card.kind)) {
+      // §12.1, §14.5: these cards close by their action (split, a reduced
+      // file, discard, «Reintentar análisis»), never by an answer. Resolving
+      // them here would let 52.000 rows (D6) or an unstaged run reach «Listo».
+      throw new VendixHttpException(
+        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+        'Esta tarjeta se resuelve con su acción (dividir, subir una versión reducida o reintentar el análisis).',
+      );
+    }
     const options = Array.isArray(card.options) ? (card.options as { value: string }[]) : [];
     if (!options.some((o) => o.value === body.value)) throw invalid('Esa opción no está en la tarjeta.');
     if (this.decisions.requiresTypedConfirmation(card.kind, body.value) && (body.typed_confirmation ?? '').trim().toUpperCase() !== 'CARGAR') {

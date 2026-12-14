@@ -203,6 +203,14 @@ export class ImportsController {
     return this.responseService.success(await this.views.rowsPage(run, bigId(tableId), query));
   }
 
+  @ApiOperation({ summary: 'Tarjetas de decisión del run (id, opciones, estado)' })
+  @Get(':public_id/decisions')
+  @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)
+  async decisions(@Param('public_id') publicId: string) {
+    const run = await this.access.visible(publicId);
+    return this.responseService.success(await this.views.decisionsOf(run));
+  }
+
   @ApiOperation({ summary: 'Columnas de una tabla con 3 ejemplos' })
   @Get(':public_id/tables/:table_id/columns')
   @Permissions(IMPORT_PERMISSIONS.use, IMPORT_PERMISSIONS.read)

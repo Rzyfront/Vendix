@@ -431,6 +431,9 @@ export function rowData(
   return data;
 }
 
+/** Separator of the parts of a composite match key (accepted by Postgres `text` and `jsonb`). */
+export const MATCH_KEY_SEPARATOR = '\u001f';
+
 /** Normalized in-file key of a row: first complete match key of the target. */
 export function matchKeyOf(
   data: Record<string, unknown>,
@@ -439,9 +442,12 @@ export function matchKeyOf(
   for (const key of matchKeys) {
     const parts = key.map((field) => {
       const v = data[field];
-      return v === undefined || v === null ? '' : String(v).trim().toLowerCase();
+      // Control characters never reach the key: the parts are joined with
+      // U+001F (unit separator). Never U+0000: Postgres rejects it in both
+      // `text` and `jsonb` (a composite key would turn into a 500).
+      return v === undefined || v === null ? '' : String(v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().toLowerCase();
     });
-    if (parts.every((p) => p !== '')) return parts.join('\u0000').slice(0, 200);
+    if (parts.every((p) => p !== '')) return parts.join(MATCH_KEY_SEPARATOR).slice(0, 200);
   }
   return null;
 }
