@@ -42,7 +42,11 @@ export const IMPORT_AI_CALIBRATION_MAX_SOURCES = 2_000;
 /** Modes of `import_sources.ai_batches` that calibrate the mandatory L work. */
 type CalibratedMode = 'image' | 'strip' | 'free_text';
 
-/** Average tokens per unit: per page (`image`), per strip (`strip`), per batch (`free_text`). */
+/**
+ * Average tokens per unit: per page (`image`), per PHOTO (`strip`: one batch
+ * per photo, all its strips in one call, `pages: [1]`; the batch does not
+ * record how many strips it had) and per batch (`free_text`).
+ */
 type ModeAverages = Partial<Record<CalibratedMode, number>>;
 
 export function withAiMargin(tokens: number): number {
@@ -106,14 +110,22 @@ export function estimateOfSelection(
 
 /**
  * N of `read_range` (§8.4): how many of the first pending pages, in source
- * and page order, fit in `available` with the margin.
+ * and page order, fit in `available` with the margin. It also stops at the
+ * per-run limits of 7.4 (`maxAiPagesPerRun` scanned pages, `maxAiImagesPerRun`
+ * photos), so the range it suggests is never one `ai-read` rejects.
  */
 export function pagesThatFit(estimate: ImportAiEstimate, available: number): number {
   let tokens = 0;
   let count = 0;
+  let scanned = 0;
+  let photos = 0;
   for (const source of estimate.by_source) {
     for (const page of source.pages) {
       if (withAiMargin(tokens + page.tokens) > available) return count;
+      if (page.mode === 'image' && scanned >= IMPORT_LIMITS.maxAiPagesPerRun) return count;
+      if (page.mode === 'strip' && photos >= IMPORT_LIMITS.maxAiImagesPerRun) return count;
+      if (page.mode === 'image') scanned += 1;
+      if (page.mode === 'strip') photos += 1;
       tokens += page.tokens;
       count += 1;
     }
@@ -129,7 +141,8 @@ interface EstimatorSourceRow {
   page_modes: unknown;
 }
 
-function pageModesOf(value: unknown): Map<number, string> {
+/** `import_sources.page_modes` as `page → mode` (shared with `AiConsentService`). */
+export function pageModesOf(value: unknown): Map<number, string> {
   const out = new Map<number, string>();
   if (!Array.isArray(value)) return out;
   for (const entry of value as { n?: unknown; mode?: unknown }[]) {
@@ -215,9 +228,13 @@ export class ImportAiCostEstimator extends AiEstimatePort {
         .map((n) => ({ n, mode: 'image', tokens: perPage }));
     }
     if (item.kind === 'photo') {
+      // With history the store's own mean PER PHOTO is used as is: a saved
+      // `strip` batch is a whole photo (`pages: [1]`) and does not record its
+      // strips, so multiplying it by strips would count them twice. Without
+      // history, §7.3: strips × 4,5 k.
+      if (averages.strip !== undefined) return [{ n: 1, mode: 'strip', tokens: averages.strip }];
       const strips = await this.stripsOf(source);
-      const perStrip = averages.strip ?? IMPORT_AI_FALLBACK_TOKENS.strip;
-      return [{ n: 1, mode: 'strip', tokens: strips * perStrip }];
+      return [{ n: 1, mode: 'strip', tokens: strips * IMPORT_AI_FALLBACK_TOKENS.strip }];
     }
     // Free text: `size_bytes` bounds the characters from above (UTF-8).
     const chars = Number(source.size_bytes);
@@ -269,9 +286,8 @@ export class ImportAiCostEstimator extends AiEstimatePort {
         if (!Number.isFinite(tokens) || tokens <= 0) continue;
         const acc = sums[b.mode as CalibratedMode];
         acc.tokens += tokens;
-        // `image`: per page; `strip`: per strip (pages of a strip batch);
-        // `free_text`: per batch.
-        acc.units += b.mode === 'free_text' ? 1 : Math.max(1, Array.isArray(b.pages) ? b.pages.length : 1);
+        // `image`: per page; `strip` (a whole photo) and `free_text`: per batch.
+        acc.units += b.mode === 'image' ? Math.max(1, Array.isArray(b.pages) ? b.pages.length : 1) : 1;
         acc.batches += 1;
       }
     }

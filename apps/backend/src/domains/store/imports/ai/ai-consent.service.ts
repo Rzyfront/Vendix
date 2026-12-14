@@ -27,7 +27,7 @@ import { ImportRunAccessService } from '../staging/import-run-access.service';
 import { ImportStagingDecisionsService } from '../staging/import-staging-decisions.service';
 import type { StagingRunRecord } from '../staging/staging.types';
 import { IMPORT_DOCUMENT_EXTRACT_APP_KEY } from './import-ai.constants';
-import { estimateOfSelection, pagesThatFit } from './import-ai-cost-estimator';
+import { estimateOfSelection, pageModesOf, pagesThatFit } from './import-ai-cost-estimator';
 
 // ─── Texts (§3.4 rule 10, §14.9): composed ONLY here, painted as-is by the UI ─
 
@@ -51,15 +51,6 @@ export interface ProviderNoteSource {
 export interface ProviderNoteSelection {
   source: ProviderNoteSource;
   pages: readonly number[];
-}
-
-function pageModesOf(value: unknown): Map<number, string> {
-  const out = new Map<number, string>();
-  if (!Array.isArray(value)) return out;
-  for (const entry of value as { n?: unknown; mode?: unknown }[]) {
-    if (typeof entry?.n === 'number' && typeof entry.mode === 'string') out.set(entry.n, entry.mode);
-  }
-  return out;
 }
 
 /** Does any of these pages travel to the provider as an image? */
@@ -117,7 +108,8 @@ export type ImportAiConsentCardView = Omit<ImportAiConsentView, 'available'> & {
   deferred_note: string | null;
   /**
    * N of `read_range` (§8.4): the first pending pages that fit the balance
-   * with the margin; `null` when everything fits or the balance is unknown.
+   * with the margin and the per-run limits (7.4); `null` when everything fits
+   * within the limits.
    */
   read_range_pages: number | null;
 };
@@ -232,9 +224,15 @@ export class AiConsentService {
       }
     }
     const available = remaining + Math.max(0, topup);
-    return available > 0
-      ? { state: 'ok', available, resets_at: null, blocking_cap: tightest.tokens_cap }
-      : { state: 'exhausted', available: 0, resets_at: tightest.resets_at, blocking_cap: tightest.tokens_cap };
+    if (available > 0) return { state: 'ok', available, resets_at: null, blocking_cap: tightest.tokens_cap };
+    // Exhausted: the balance comes back when the LAST empty window renews
+    // (e.g. the 5 h and the monthly windows at 0 → the monthly renewal).
+    const empty = windows.filter((w) => w.tokens_cap - w.tokens_used <= 0);
+    const blocking = empty.reduce(
+      (last, w) => (w.resets_at && (!last.resets_at || w.resets_at > last.resets_at) ? w : last),
+      empty[0] ?? tightest,
+    );
+    return { state: 'exhausted', available: 0, resets_at: blocking.resets_at, blocking_cap: blocking.tokens_cap };
   }
 
   /** `⌈tokens_with_margin / available × 100⌉`; `null` unless the state is `ok`. */
@@ -265,7 +263,13 @@ export class AiConsentService {
     let fitsPages: number | null = null;
     if (stored && estimate) {
       const fits = balance.state === 'unknown' || (balance.available ?? 0) >= estimate.tokens_with_margin;
-      fitsPages = fits || balance.available === null ? null : pagesThatFit(estimate, balance.available);
+      // Over the per-run limits (7.4) «read all» is not possible: N is
+      // suggested even when the balance covers everything.
+      const overLimits = this.overLimits(sources);
+      fitsPages =
+        fits && !overLimits
+          ? null
+          : pagesThatFit(estimate, fits || balance.available === null ? Number.POSITIVE_INFINITY : balance.available);
       const pending = sources.filter((s) => s.pages_pending.length > 0);
       const note =
         registered && 'provider_note' in stored
@@ -299,9 +303,10 @@ export class AiConsentService {
     const fits = !estimate || balance.state === 'unknown' || (balance.available ?? 0) >= estimate.tokens_with_margin;
     const out: ImportRunActionId[] = [];
     if (fits) {
-      out.push('read_all');
-      // Over the per-run limits (7.4) the card makes the person choose pages.
+      // Over the per-run limits (7.4) `ai-read all` answers 422 `over_limit`:
+      // the card only offers choosing pages.
       if (this.overLimits(sources)) out.push('read_range');
+      else out.push('read_all');
     } else {
       if ((fitsPages ?? 0) >= 1) out.push('read_range');
       if ((balance.blocking_cap ?? 0) > 0) out.push('buy_topup');
@@ -381,16 +386,22 @@ export class AiConsentService {
 
     const snapshot = sources.map((s) => ({ id: s.id, pages_pending: s.pages_pending, ai_batches: s.ai_batches }));
     const bumped = await this.access.edit(run, body.revision, async (next) => {
-      await this.excludeNotAccepted(run, sources, pendingOf, selection, next.revision, consent);
-      const moved = await this.prisma.import_runs.updateMany({
-        where: { id: run.id, revision: next.revision, status: 'needs_input', needs_input_reason: 'ai_consent' },
-        data: {
-          status: 'analyzing',
-          needs_input_reason: null,
-          ai_consent: consent as unknown as Prisma.InputJsonValue,
-        },
-      });
-      if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+      try {
+        await this.excludeNotAccepted(run, sources, pendingOf, selection, next.revision, consent);
+        const moved = await this.prisma.import_runs.updateMany({
+          where: { id: run.id, revision: next.revision, status: 'needs_input', needs_input_reason: 'ai_consent' },
+          data: {
+            status: 'analyzing',
+            needs_input_reason: null,
+            ai_consent: consent as unknown as Prisma.InputJsonValue,
+          },
+        });
+        if ((moved?.count ?? 0) === 0) throw new VendixHttpException(ErrorCodes.IMPORT_RUN_STATE_CONFLICT);
+      } catch (error) {
+        // The run did not move: its sources go back as they were.
+        await this.restoreSources(run, snapshot);
+        throw error;
+      }
       return next;
     });
 
@@ -398,6 +409,11 @@ export class AiConsentService {
       const queued = await this.dispatcher.enqueue(run.id);
       if (!queued.enqueued && queued.reason !== 'not_analyzing') {
         throw new Error(`IMPORT_AI_LANE_NOT_ENQUEUED:${queued.reason}`);
+      }
+      if (!queued.enqueued) {
+        // Another actor already moved the run out of `analyzing` (race): the
+        // acceptance stands, nothing was queued here.
+        this.logger.warn(`[AiConsent] run=${run.public_id} accepted but not queued: ${queued.reason}`);
       }
     } catch (error) {
       this.logger.error(
@@ -488,6 +504,19 @@ export class AiConsentService {
         },
       });
       if ((moved?.count ?? 0) === 0) return;
+      await this.restoreSources(run, snapshot);
+    } catch (error) {
+      // The reconciler (u2-07) recovers a run left `analyzing` without a job.
+      this.logger.error(`[AiConsent] run=${run.public_id} rollback failed: ${(error as Error)?.message ?? error}`);
+    }
+  }
+
+  /** `pages_pending` and `ai_batches` of the sources as they were before the acceptance. */
+  private async restoreSources(
+    run: Pick<StagingRunRecord, 'id' | 'public_id'>,
+    snapshot: { id: number; pages_pending: number[]; ai_batches: unknown }[],
+  ): Promise<void> {
+    try {
       for (const s of snapshot) {
         await this.prisma.import_sources.updateMany({
           where: { id: s.id, run_id: run.id },
@@ -498,8 +527,7 @@ export class AiConsentService {
         });
       }
     } catch (error) {
-      // The reconciler (u2-07) recovers a run left `analyzing` without a job.
-      this.logger.error(`[AiConsent] run=${run.public_id} rollback failed: ${(error as Error)?.message ?? error}`);
+      this.logger.error(`[AiConsent] run=${run.public_id} sources not restored: ${(error as Error)?.message ?? error}`);
     }
   }
 
@@ -568,7 +596,9 @@ export class AiConsentService {
   /**
    * The stored estimate (§8.3, computed once on entering `ai_consent`). If the
    * fast lane had none («sin estimado»), it is computed now, once, so the
-   * acceptance always carries the base of its spend cap.
+   * acceptance always carries the base of its spend cap. If it still cannot
+   * be computed the acceptance is refused (409): accepting with a cap of 0
+   * would cut the reading at its first batch; «Seguir sin IA» stays open.
    */
   private async estimateOf(
     run: StagingRunRecord,
@@ -586,8 +616,17 @@ export class AiConsentService {
       }));
     const fresh = await this.estimator
       .estimate({ run_id: run.id, public_id: run.public_id, store_id: run.store_id, work })
-      .catch(() => null);
-    return fresh ?? { tokens: 0, tokens_with_margin: 0, plan_month_percent: null, by_source: [] };
+      .catch((error: unknown) => {
+        this.logger.warn(`[AiConsent] run=${run.public_id} estimate failed: ${(error as Error)?.message ?? error}`);
+        return null;
+      });
+    if (!fresh) {
+      throw new VendixHttpException(
+        ErrorCodes.IMPORT_RUN_STATE_CONFLICT,
+        'No pudimos calcular cuánto saldo de IA usaría esta lectura; intenta de nuevo en un momento.',
+      );
+    }
+    return fresh;
   }
 
   /** `import_document_extract` points to OpenRouter (primary config). Cached 60 s. */

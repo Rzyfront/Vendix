@@ -401,6 +401,44 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
     });
   });
 
+  describe('fallos al aceptar', () => {
+    it('si el CAS final del run falla, las fuentes vuelven como estaban y no se encola nada', async () => {
+      const w = build();
+      const run = seedRun(w);
+      const pdf = seedPdf(w, run, Array(40).fill('image'));
+      await enterConsent(w, run);
+      const before = JSON.stringify(source(w, pdf).pages_pending);
+      const original = w.prisma.import_runs.updateMany.bind(w.prisma.import_runs);
+      (w.prisma.import_runs as any).updateMany = async (args: any) =>
+        args?.data?.status === 'analyzing' ? { count: 0 } : original(args);
+      await expectError(
+        asUser(AUTHOR, () =>
+          w.consent.read(run.public_id, { mode: 'range', ranges: [{ source_id: pdf.id, from: 1, to: 10 }], revision: 3 }),
+        ),
+        'IMPORT_RUN_STATE_CONFLICT',
+      );
+      expect(JSON.stringify(source(w, pdf).pages_pending)).toBe(before);
+      // Sin lote `excluded` de las páginas 11–40 (el doble guarda DbNull como objeto).
+      expect(Array.isArray(source(w, pdf).ai_batches) ? source(w, pdf).ai_batches : []).toEqual([]);
+      expect(w.queue.add).not.toHaveBeenCalled();
+    });
+
+    it('«sin estimado» y el estimador vuelve a fallar → 409, no se acepta con tope 0 y nada se encola', async () => {
+      const w = build();
+      const run = seedRun(w);
+      seedPdf(w, run, Array(10).fill('image'));
+      jest.spyOn(w.estimator, 'estimate').mockRejectedValue(new Error('timeout'));
+      const body = await expectError(
+        asUser(AUTHOR, () => w.consent.read(run.public_id, { mode: 'all', revision: 3 })),
+        'IMPORT_RUN_STATE_CONFLICT',
+      );
+      expect(body.message).toContain('No pudimos calcular');
+      expect(fresh(w, run).status).toBe('needs_input');
+      expect(fresh(w, run).ai_consent ?? null).toBeNull();
+      expect(w.queue.add).not.toHaveBeenCalled();
+    });
+  });
+
   describe('rangos inválidos → 422 IMPORT_AI_RANGE_INVALID', () => {
     it('fuente inexistente → details con su source_id y unknown_source; nada cambia', async () => {
       const w = build();
@@ -440,9 +478,9 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       await enterConsent(w, run);
       const body = await expectError(asUser(AUTHOR, () => w.consent.read(run.public_id, { mode: 'all', revision: 3 })), 'IMPORT_AI_RANGE_INVALID');
       expect(body.details).toEqual([{ source_id: pdf.id, reason: 'over_limit' }]);
-      // La tarjeta obliga a elegir páginas.
+      // La tarjeta obliga a elegir páginas: no ofrece una acción que dé 422.
       const view = await asUser(AUTHOR, async () => w.view.view(await w.access.reload(run)));
-      expect(view.available_actions).toEqual(expect.arrayContaining(['read_all', 'read_range', 'skip_ai']));
+      expect(view.available_actions).toEqual(['read_range', 'skip_ai', 'manual_entry']);
     });
   });
 
@@ -492,6 +530,32 @@ describe('AiConsentService (u4-04, §7.2 E2e, §8.3, §8.4)', () => {
       const { consent, view } = await viewWith({ windows: windows({ free: 100_000 }), topup: 0 });
       expect(consent.read_range_pages).toBe(18);
       expect(view.available_actions).toEqual(['read_range', 'buy_topup', 'skip_ai', 'manual_entry']);
+    });
+
+    it('más páginas que el tope por run y saldo de sobra → solo read_range (N = tope), nunca read_all', async () => {
+      const { consent, view } = await viewWith({ windows: windows({}), topup: 0 }, 60);
+      expect(consent.available_state).toBe('ok');
+      expect(consent.read_range_pages).toBe(50);
+      expect(view.available_actions).toEqual(['read_range', 'skip_ai', 'manual_entry']);
+    });
+
+    it('no alcanza con más páginas que el tope → N nunca pasa del tope por run', async () => {
+      // 1 M libres alcanzan para 185 páginas, pero ai-read acepta 50.
+      const { consent } = await viewWith({ windows: windows({ free: 1_000_000 }), topup: 0 }, 200);
+      expect(consent.read_range_pages).toBe(50);
+    });
+
+    it('agotada la ventana de 5 h y la mensual → resets_at es la renovación mensual (la que bloquea más)', async () => {
+      const soon = new Date(Date.now() + 3_600_000).toISOString();
+      const month = new Date(Date.now() + 20 * 86_400_000).toISOString();
+      const w = build({
+        windows: [
+          { key: 'window', tokens_cap: 100, tokens_used: 100, resets_at: soon },
+          { key: 'week', tokens_cap: 1_000, tokens_used: 10, resets_at: null },
+          { key: 'month', tokens_cap: 3_000, tokens_used: 3_000, resets_at: month },
+        ],
+      });
+      expect(await w.consent.balance(1)).toEqual({ state: 'exhausted', available: 0, resets_at: month, blocking_cap: 3_000 });
     });
 
     it('tope 0 + recarga → la recarga no cuenta (available 0, sin compra); el run es ai_unavailable', async () => {

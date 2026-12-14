@@ -1497,8 +1497,11 @@ export type ImportAiAvailableState = 'ok' | 'exhausted' | 'unknown';
 /** `ai_consent` as the run view serves it (computed on read, §8.3). */
 export type ImportAiConsentView = ImportAiConsent & {
   available_state: ImportAiAvailableState;
-  /** Only with `available_state = 'ok'`. */
-  available?: number;
+  /**
+   * Live balance (§8.3): a number with `ok` (and `0` with `exhausted`);
+   * `null` only with `unknown` (pool unreadable).
+   */
+  available?: number | null;
   percent_of_available: number | null;
   resets_at?: string;
 };

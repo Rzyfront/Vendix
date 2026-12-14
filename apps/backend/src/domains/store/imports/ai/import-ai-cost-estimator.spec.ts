@@ -12,6 +12,7 @@ import type { AiPoolService } from '../../subscriptions/services/ai-pool.service
 import type { S3Service } from '@common/services/s3.service';
 import type { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import type { ImportAiBatch } from '../contracts/imports-contract';
+import { IMPORT_LIMITS } from '../contracts/import-decisions';
 import {
   IMPORT_AI_FALLBACK_TOKENS,
   ImportAiCostEstimator,
@@ -192,6 +193,19 @@ describe('ImportAiCostEstimator (u4-04, §7.3 y §8.3)', () => {
     ]);
   });
 
+  it('calibración strip: un lote de foto (pages [1]) es la foto entera; no se multiplica otra vez por tiras', async () => {
+    const tall = await sharp({ create: { width: 1080, height: 6000, channels: 3, background: '#fff' } }).jpeg().toBuffer();
+    // 5 fotos ya leídas de 5 tiras, 22.500 tokens reales cada una (un lote por foto).
+    const history = [{ ai_batches: Array.from({ length: 5 }, () => batch('strip', [1], 22_500)) }];
+    const photo: SourceRow = { id: 4, run_id: 7, s3_key: 'p4', size_bytes: tall.length, format_class: 'image', page_modes: null };
+    const { estimator, s3 } = setup({ sources: [photo], files: { p4: tall }, history });
+    const est = await estimator.estimate(request([{ source_id: 4, kind: 'photo', pages: [1] }]));
+    expect(est!.by_source).toEqual([{ source_id: 4, pages: [{ n: 1, mode: 'strip', tokens: 22_500 }] }]);
+    expect(est!.tokens).not.toBe(5 * 22_500);
+    // Con historial no hace falta medir la foto.
+    expect(s3.downloadFile).not.toHaveBeenCalled();
+  });
+
   it('foto ilegible al medir → 1 tira, sin error', async () => {
     const photo: SourceRow = { id: 4, run_id: 7, s3_key: 'p4', size_bytes: 10, format_class: 'image', page_modes: null };
     const { estimator } = setup({ sources: [photo], files: { p4: Buffer.from('not an image') } });
@@ -243,5 +257,16 @@ describe('ImportAiCostEstimator (u4-04, §7.3 y §8.3)', () => {
     expect(pagesThatFit(estimate, 100_000)).toBe(18);
     expect(pagesThatFit(estimate, 1_000)).toBe(0);
     expect(pagesThatFit(estimate, 10_000_000)).toBe(40);
+  });
+
+  it('pagesThatFit no pasa de los topes por run (7.4): nunca sugiere un rango que ai-read rechace', () => {
+    const many = 80;
+    const estimate = {
+      tokens: many * 4_500,
+      tokens_with_margin: withAiMargin(many * 4_500),
+      plan_month_percent: null,
+      by_source: [{ source_id: 1, pages: Array.from({ length: many }, (_, i) => ({ n: i + 1, mode: 'image', tokens: 4_500 })) }],
+    };
+    expect(pagesThatFit(estimate, 10_000_000)).toBe(IMPORT_LIMITS.maxAiPagesPerRun);
   });
 });
