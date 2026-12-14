@@ -395,7 +395,7 @@ export class CrmConversationsService {
       data: { last_message_at: now },
     });
     try {
-      await this.outbound.enqueue(created.id, { source: 'flow:whatsapp-agent' });
+      await this.outbound.enqueue(created.id, { source: 'system:flow-whatsapp-agent' });
     } catch (error) {
       this.logger.error(
         `Could not queue automatic message ${created.id} of conversation ${conversation.id}: ${(error as Error)?.message}`,

@@ -980,7 +980,7 @@ describe('CrmConversationsService', () => {
         status: 'queued', store_id: STORE_A,
       });
       expect(row?.sent_by_user_id).toBeUndefined();
-      expect(outbound.enqueue).toHaveBeenCalledWith(id, { source: 'flow:whatsapp-agent' });
+      expect(outbound.enqueue).toHaveBeenCalledWith(id, { source: 'system:flow-whatsapp-agent' });
       const before = prisma.crm_messages.rows.length;
       await expect(service.sendAutomatic(4, 'hola', { origin_name: null })).resolves.toBeNull();
       await expect(service.sendAutomatic(6, 'hola', { origin_name: null })).resolves.toBeNull();
