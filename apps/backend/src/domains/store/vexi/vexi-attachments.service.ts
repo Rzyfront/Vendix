@@ -1,11 +1,20 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { S3Service } from '../../../common/services/s3.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from '../../../common/errors';
 import { S3PathHelper } from '../../../common/helpers/s3-path.helper';
+import { isSafeS3Key } from '../../../common/helpers/s3-url.helper';
 import { bytesMatchMime } from '../documents/file-signature';
+import {
+  IMPORT_LOAD_FAILURE_CODE,
+  IMPORT_SOURCE_LOAD_EXIT_STATUSES,
+  IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX,
+  importChatAttachmentKeysValue,
+} from '../imports/cleanup/import-cleanup.constants';
+import { updateImportSourcesKeepingClock } from '../imports/cleanup/import-source-clock';
 import {
   ATTACHABLE_ENTITY_TYPES,
   RECORD_READ_PERMISSION,
@@ -24,6 +33,66 @@ import {
 } from './attachment-text-extractor';
 
 const HANDLE_PREFIX = 'att_';
+
+/** Listing pages (1000 versions each) read per key when purging an attachment. */
+const ATTACHMENT_PURGE_MAX_PAGES = 5;
+
+const UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Tenant whose S3 keys `purgeImportedAttachmentObjects` may delete. */
+export interface ImportedAttachmentTenant {
+  storeId: number;
+  organizationId: number;
+}
+
+/** Who and which import the chat attachment of `deleteImportedAttachment` belongs to. */
+export interface DeleteImportedAttachmentInput {
+  storeId: number;
+  organizationId: number;
+  /** `ai_attachments.id` (the number of `att_<id>` / `vex_attachment:<id>`). */
+  attachmentId: number;
+  /** `import_runs.public_id` of the import that left `applying`. */
+  runPublicId: string;
+  /** Reference time of the keys' retry backoff (the caller's clock); now by default. */
+  now?: Date;
+}
+
+/** Outcome of `deleteImportedAttachment` (SP22). */
+export interface ImportedAttachmentDeletion {
+  /**
+   * `not_eligible`: the run has not left `applying` (yet), e.g. a `partial`
+   * resumed to `queued` meanwhile — nothing is decided, the caller retries.
+   * `not_found`: no such run, source or attachment for this tenant.
+   */
+  outcome: 'deleted' | 'kept_linked' | 'not_found' | 'not_eligible';
+  /** Record the attachment is saved into (`kept_linked`); `stored_file` = only a document. */
+  linked_entity_type: string | null;
+  linked_entity_id: number | null;
+  /** `deleted` whose S3 objects could not go yet: the import sweep retries them. */
+  objects_pending: boolean;
+}
+
+/**
+ * `organizations/<slug>-<org>/stores/<slug>-<store>/ai-attachments/`: the only
+ * layout `upload` writes (`S3PathHelper.buildStorePath`). `null` = invalid tenant.
+ */
+function attachmentTenantKeyPattern(tenant: ImportedAttachmentTenant): RegExp | null {
+  const ok = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
+  if (!ok(tenant?.storeId) || !ok(tenant?.organizationId)) return null;
+  return new RegExp(
+    `^organizations/[^/]+-${tenant.organizationId}/stores/[^/]+-${tenant.storeId}/ai-attachments/`,
+  );
+}
+
+const notFoundDeletion = (
+  outcome: 'not_found' | 'not_eligible' = 'not_found',
+): ImportedAttachmentDeletion => ({
+  outcome,
+  linked_entity_type: null,
+  linked_entity_id: null,
+  objects_pending: false,
+});
 
 /** Matches no row: the filter of a caller without a user in context. */
 const NO_ROW = { id: -1 } as const;
@@ -509,6 +578,259 @@ export class VexiAttachmentsService {
         stored_file_id: input.storedFileId,
       },
     });
+  }
+
+  /**
+   * Signed link of an attachment the caller can read, or `null` when it does
+   * not exist anymore (deleted after an import, SP22), belongs to another
+   * store or person, or vanished between the lookup and the signature. The
+   * chip of the chat (`GET vex/attachments/:handle/url`) turns `null` into a
+   * controlled 404 instead of a 500.
+   */
+  async availableSignedUrl(
+    handle: string,
+    expiresIn = 300,
+  ): Promise<{ url: string; mime_type: string; original_name: string } | null> {
+    const [meta] = await this.describeMany([handle]);
+    if (!meta) return null;
+    try {
+      const url = await this.signedUrl(handle, expiresIn);
+      return { url, mime_type: meta.mime_type, original_name: meta.original_name };
+    } catch (error) {
+      if (
+        error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.AI_AGENT_003.code
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * D5 / SP22 (importer u2-06): deletes the chat attachment an import was
+   * started from, once that import LEFT `applying`, unless it already is the
+   * support of a business record.
+   *
+   * Runs from the importer's post-move job or its hourly sweep, in the worker
+   * that also serves `ai-scan` (which leaves a stale static context), so it
+   * never reads the request context: the unscoped client with explicit
+   * `store_id` / `organization_id` predicates on every statement.
+   *
+   * - One transaction: reads the row's keys and `deleteMany` it only while
+   *   `linked_entity_type`, `linked_entity_id` and `stored_file_id` are all
+   *   NULL (the predicate of the conversation purge). One row deleted →
+   *   its keys go to `import_sources.chat_attachment_s3_keys` (with
+   *   `chat_attachment_kept = 'deleted'`) in the same commit, so S3 being
+   *   down never loses them. Zero rows and the row exists → `kept_linked`
+   *   (it was saved into a record, maybe a moment ago): nothing is touched.
+   * - After the commit: every version of the original and of
+   *   `derived_text_key` is deleted and the saved keys are cleared. If S3
+   *   fails the keys stay and the importer's sweep retries them
+   *   (`purgeImportedAttachmentObjects`).
+   *
+   * Residual risk (§11.3): `linkTo` is an `updateMany` outside any
+   * transaction that never throws; one arriving after this delete updates 0
+   * rows and the record stays without its support.
+   */
+  async deleteImportedAttachment(
+    input: DeleteImportedAttachmentInput,
+  ): Promise<ImportedAttachmentDeletion> {
+    const { storeId, organizationId, attachmentId, runPublicId } = input;
+    const now = input.now ?? new Date();
+    const valid = (n: unknown) => Number.isSafeInteger(n) && (n as number) > 0;
+    if (
+      !valid(storeId) ||
+      !valid(organizationId) ||
+      !valid(attachmentId) ||
+      !UUID_PATTERN.test(String(runPublicId ?? ''))
+    ) {
+      return notFoundDeletion();
+    }
+    const tenant = { store_id: storeId, organization_id: organizationId };
+    const originRef = `${IMPORT_VEX_ATTACHMENT_ORIGIN_PREFIX}${attachmentId}`;
+    const db = this.prisma.withoutScope();
+
+    const decided = await db.$transaction(async (tx: Prisma.TransactionClient) => {
+      const run = await tx.import_runs.findFirst({
+        where: { ...tenant, public_id: runPublicId.toLowerCase() },
+        select: { id: true, status: true, failure_code: true },
+      });
+      if (!run) return { deletion: notFoundDeletion() };
+      // Only once the import LEFT `applying` (SP22): a run still loading, a
+      // draft that ended (cancelled, expired) or a failed analysis keeps the
+      // chat attachment, whoever calls.
+      const leftApplying =
+        (IMPORT_SOURCE_LOAD_EXIT_STATUSES as readonly string[]).includes(run.status) ||
+        (run.status === 'failed' && run.failure_code === IMPORT_LOAD_FAILURE_CODE);
+      if (!leftApplying) return { deletion: notFoundDeletion('not_eligible') };
+      // Only for an import that really came from this attachment: without
+      // its source row the keys would have nowhere to wait for a retry.
+      const source = await tx.import_sources.findFirst({
+        where: { ...tenant, run_id: run.id, origin_ref: originRef },
+        select: { id: true },
+      });
+      if (!source) return { deletion: notFoundDeletion() };
+      const linkSelect = {
+        s3_key: true,
+        derived_text_key: true,
+        linked_entity_type: true,
+        linked_entity_id: true,
+        stored_file_id: true,
+      };
+      const row = await tx.ai_attachments.findFirst({
+        where: { ...tenant, id: attachmentId },
+        select: linkSelect,
+      });
+      if (!row) return { deletion: notFoundDeletion() };
+
+      const removed = await tx.ai_attachments.deleteMany({
+        where: {
+          ...tenant,
+          id: attachmentId,
+          linked_entity_type: null,
+          linked_entity_id: null,
+          stored_file_id: null,
+        },
+      });
+      if (removed.count === 0) {
+        // Linked meanwhile (or before): read the link as it is now.
+        const current = await tx.ai_attachments.findFirst({
+          where: { ...tenant, id: attachmentId },
+          select: linkSelect,
+        });
+        if (!current) return { deletion: notFoundDeletion() };
+        return {
+          deletion: {
+            outcome: 'kept_linked',
+            linked_entity_type:
+              current.linked_entity_type ??
+              (current.stored_file_id != null ? 'stored_file' : null),
+            linked_entity_id: current.linked_entity_id ?? null,
+            objects_pending: false,
+          } satisfies ImportedAttachmentDeletion,
+        };
+      }
+
+      const keys = [
+        ...new Set(
+          [row.s3_key, row.derived_text_key].filter(
+            (k): k is string => typeof k === 'string' && k.length > 0,
+          ),
+        ),
+      ];
+      // `updated_at` of the source is the original's clock (backoff,
+      // grace): never moved here. The keys carry their own reference time,
+      // so the sweep does not retry them while this call still purges them.
+      await updateImportSourcesKeepingClock(
+        tx,
+        { ...tenant, run_id: run.id, origin_ref: originRef },
+        {
+          chat_attachment_kept: 'deleted',
+          chat_attachment_s3_keys: importChatAttachmentKeysValue(keys, 0, now),
+        },
+      );
+      return { deletion: null, keys, runId: run.id };
+    });
+
+    if (decided.deletion) return decided.deletion;
+
+    let objectsPending = false;
+    try {
+      const purge = await this.purgeImportedAttachmentObjects(
+        { storeId, organizationId },
+        decided.keys ?? [],
+      );
+      if (purge.complete) {
+        await updateImportSourcesKeepingClock(
+          db,
+          { ...tenant, run_id: decided.runId, origin_ref: originRef },
+          { chat_attachment_s3_keys: Prisma.DbNull },
+        );
+      } else {
+        objectsPending = true;
+      }
+    } catch (error) {
+      objectsPending = true;
+      this.logger.warn(
+        `Imported attachment ${HANDLE_PREFIX}${attachmentId} deleted; its S3 objects are retried by the import sweep: ${(error as Error)?.message}`,
+      );
+    }
+    if (objectsPending) {
+      // The first failed purge counts as attempt 1 of the keys' own counter
+      // (the sweep's backoff and alert read it, never `delete_attempts`),
+      // with its own time; the source's `updated_at` does not move.
+      await updateImportSourcesKeepingClock(
+        db,
+        { ...tenant, run_id: decided.runId, origin_ref: originRef },
+        {
+          chat_attachment_s3_keys: importChatAttachmentKeysValue(
+            decided.keys ?? [],
+            1,
+            now,
+          ),
+        },
+      )
+        .catch((error: unknown) =>
+          this.logger.warn(
+            `Retry counter of imported attachment ${HANDLE_PREFIX}${attachmentId} not saved (the sweep retries anyway): ${(error as Error)?.message}`,
+          ),
+        );
+    }
+    return {
+      outcome: 'deleted',
+      linked_entity_type: null,
+      linked_entity_id: null,
+      objects_pending: objectsPending,
+    };
+  }
+
+  /**
+   * Deletes every version (and delete marker) of each key: the original and
+   * the derived text of a deleted chat attachment. Throws on the first S3
+   * error so the caller keeps the keys for a retry; a key already gone is a
+   * no-op. Only keys of the tenant's own `ai-attachments/` are sent (unsafe
+   * or foreign keys are skipped, never deleted, and returned in `skipped`).
+   * `complete = false` when a key had more versions than one call lists or
+   * was skipped: the caller keeps the keys (a skipped one is never counted
+   * as purged, so it ends in the sweep's alert instead of an orphan object).
+   */
+  async purgeImportedAttachmentObjects(
+    tenant: ImportedAttachmentTenant,
+    keys: readonly string[],
+  ): Promise<{ complete: boolean; skipped: string[] }> {
+    const own = attachmentTenantKeyPattern(tenant);
+    let complete = true;
+    const skipped: string[] = [];
+    for (const key of keys) {
+      if (!own || !isSafeS3Key(key) || !own.test(key)) {
+        this.logger.warn(`Imported attachment object skipped, key outside the store's attachments`);
+        skipped.push(key);
+        complete = false;
+        continue;
+      }
+      let listedAll = false;
+      let keyMarker: string | undefined;
+      let versionIdMarker: string | undefined;
+      for (let page = 0; page < ATTACHMENT_PURGE_MAX_PAGES; page++) {
+        const listed = await this.s3.listObjectVersions(key, {
+          keyMarker,
+          versionIdMarker,
+        });
+        for (const v of listed.versions) {
+          // The listing is by prefix: `a.pdf` must not take `a.pdf.json`.
+          if (v.key === key) await this.s3.deleteFile(v.key, v.version_id);
+        }
+        if (!listed.next_key_marker) {
+          listedAll = true;
+          break;
+        }
+        keyMarker = listed.next_key_marker;
+        versionIdMarker = listed.next_version_id_marker ?? undefined;
+      }
+      complete = complete && listedAll;
+    }
+    return { complete, skipped };
   }
 
   // ── Internals ───────────────────────────────────────────────────────────

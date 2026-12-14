@@ -23,32 +23,44 @@ de este documento es ítem 5 de alto riesgo (infraestructura) y es
 | Adjunto de Vex | Se resuelve solo con `VexiAttachmentsService` (tienda, usuario, registro) y se copia del lado de S3 (`CopyObject`, `AES256`) al prefijo del run. Uno ajeno responde 404 `IMPORT_ATTACHMENT_NOT_FOUND`. Nunca pasa por `ai-scans/` |
 | Descarga | **No hay presign GET del original** (D5) |
 
-### Borrado del original (D5, u2-06)
+### Borrado del original (D5, u2-06, `src/domains/store/imports/cleanup/`)
 
-El original y sus derivados se borran al salir de `applying` hacia un estado
-final, al cancelar, vencer o fallar el análisis y, en todo caso, a las **72 h**
-del alta (§11.3). Con versionado activo, `DeleteObject` sin `VersionId` solo deja
-un marcador: u2-06 lista **todas** las versiones del prefijo con
-`S3Service.listObjectVersions` y borra cada una con
-`S3Service.deleteFile(key, versionId)`.
+| Tema | Comportamiento |
+|---|---|
+| Cuándo | El run **sale de `applying`** a `completed`, `partial` o `failed` (carga), o termina en `cancelled`, `expired` o `failed` del análisis (§11.3). `applying → ready` **no** dispara. Además, a las **72 h** del alta (`IMPORT_ORIGINAL_MAX_AGE_HOURS`) se borra en cualquier estado, `queued`/`applying` incluidos (`delete_reason = 'max_age'`): la carga y la reanudación leen el staging, no el archivo |
+| Quién | `ImportSourceDisposalService`: escucha `import.run.finished` en el mismo proceso que movió el run (API o worker) y, como red durable, el barrido horario `ImportCleanupCron` (solo worker) deduce lo pendiente del estado del run: un evento perdido o una caída entre el cambio de estado y el borrado nunca dejan un archivo |
+| Qué | **Todo** el prefijo `imports/<org>/<store>/<public_id>/`: original, copia del adjunto de Vex y `pages/` (miniaturas y texto, u4-02). Se listan **todas** las versiones y marcadores con `S3Service.listObjectVersions` y se borra cada uno con `S3Service.deleteFile(key, versionId)`; un `DeleteObject` sin versión solo dejaría un marcador |
+| Estado | `import_sources.storage_status`: `stored` → `delete_pending` → `deleted` (`deleted_at`, `s3_key = NULL`, `delete_reason` ∈ `load_finished`, `cancelled`, `expired`, `analysis_failed`, `max_age`, `lifecycle_rule`); `delete_attempts` conserva los fallos del original. Quedan `sha256`, nombre enmascarado, tamaño y tipo. Cada borrado registra `import.source_deleted` en `audit_logs` con `public_id`, `origin` y `files` (nombre enmascarado y `sha256`, §9.3; `entry_point` aún no se guarda en el run, §11.5) |
+| Fallos | S3 caído → `delete_failed` y `delete_attempts + 1`; el barrido reintenta con backoff (1, 2, 4, 8 y luego 12 h). Al **5.º** fallo se abre **una** alerta de plataforma crítica (`IMPORT_SOURCE_DELETE_FAILED`, grupo `import-source-delete-failed`) |
+| «Dividir en 2» | Los hermanos comparten el objeto (vive bajo el `public_id` de la parte 1). Con los runs del grupo bloqueados (`FOR UPDATE` por `split_group_id`, en orden de id), mientras quede un hermano vivo no se toca nada; cuando sale el último, todas las fuentes del grupo pasan a `deleted`. El tope de 72 h no espera a nadie |
+| Adjunto del chat de Vex (SP22) | Solo al salir de `applying`: `VexiAttachmentsService.deleteImportedAttachment` borra la fila (`deleteMany` condicional con tienda, organización y los tres campos de vínculo en `NULL`), todas las versiones del objeto y su `derived_text_key`. Si ya es soporte de un registro (gasto, OC…) se conserva (`chat_attachment_kept = 'linked'`). Al cancelar o vencer se borra solo la copia de `imports/`. Si S3 falla tras borrar la fila (o el listado de versiones no termina), las claves quedan en `import_sources.chat_attachment_s3_keys` (`{ keys, attempts, failed_at }`) y el barrido las reintenta con **su propio contador** (`attempts`, el primer fallo tras el commit ya cuenta) y el mismo backoff y alerta que el original (solo claves de `ai-attachments/` de esa misma tienda; una clave fuera de ese patrón nunca se borra ni se da por purgada: el intento cuenta como fallo y termina en la alerta, para revisarla a mano). Esos reintentos no tocan `delete_attempts` ni `updated_at` (el reloj del backoff del original). Un adjunto **ligado** se marca `linked` y registra `import.source_deleted` (`scope: 'imports_copy'`) solo cuando la copia de `imports/` ya se borró; mientras un hermano de «Dividir» sigue vivo o el borrado de la copia falla, no se decide nada (el adjunto se conserva igual). Con «Dividir», el adjunto sin vínculo también espera a que salga el último hermano; las fuentes de todos los hermanos quedan `chat_attachment_kept = 'deleted'`. Si el run se reanuda (`partial → queued`) mientras se decide, no se decide nada y se espera a su siguiente salida. Una decisión que falla 5 veces seguidas abre la alerta `IMPORT_SOURCE_DELETE_FAILED` con `what = 'chat_decision'` (contador en memoria del worker); además, si la carga terminó hace 24 h o más, cada fallo la abre (sobrevive a un reinicio; la plataforma agrupa por `groupKey`). `chat_attachment_kept`: `NULL` = sin decidir o conservado por no haber carga (cancelado, vencido, análisis fallido), `deleted`, `linked`, `missing` (el adjunto ya no existía) |
+| Tenencia | Sin contexto de petición (el worker comparte proceso con `ai-scan`): cliente sin scope con `store_id`/`organization_id` explícitos en cada sentencia; `runIsolated` con la tienda, la organización y el usuario del run solo al llamar al servicio del adjunto. Un prefijo solo se arma desde la fila del run |
+| Lo que queda a la regla del punto 4 | La app solo borra bajo los prefijos de los runs del borrado. Quedan para la regla de 4 días: una `s3_key` que apunte fuera de ellos (anomalía; se avisa en el log con `point outside their runs' prefix`; la fila queda `deleted` con `delete_reason = 'lifecycle_rule'`, **conserva** `s3_key` y la auditoría lleva `left_to_lifecycle: true`; no se vuelve a tomar). Una `s3_key` que ni siquiera está bajo `imports/` no tiene esa regla: no se marca `deleted`, queda `delete_failed` con su clave, se reintenta con backoff y alerta al 5.º intento para revisarla a mano. También quedan a la regla los objetos que lleguen **después** de la purga (un PUT prefirmado tardío de una fuente `pending_upload` cancelada, o `pages/` que el análisis escriba tras una cancelación) y las versiones de una clave de adjunto con más de 5000 versiones hasta la pasada siguiente |
 
-Mientras u2-06 no esté integrada, el barrido horario
-(`ImportCleanupCron`, `src/domains/store/imports/cleanup/`, en el worker) borra
-los originales pasadas `IMPORT_ORIGINAL_MAX_AGE_HOURS` (72 h) con
-`DeleteObjects` **sin versión**: con versionado activo eso solo deja marcadores,
-y la regla `NoncurrentVersionExpiration` del punto 4 es la que elimina los bytes.
 El mismo barrido borra por antigüedad (`LEGACY_TEMP_RETENTION_DAYS`, 7 días) los
 temporales heredados (`LEGACY_TEMP_PREFIXES`: `ai-scans/`, `tmp/bulk-*/`).
-u2-06 y u2-11 completan la regla final que describe este runbook.
 
 Logs del barrido (en `vendix_backend_worker`):
 
 ```
-Import retention: expired=… staging_runs=… staging_rows=… undo_cleared=… files_deleted=… files_failed=…
+Import retention: expired=… staging_runs=… staging_rows=… undo_cleared=… files_deleted=… files_failed=… chat_attachments=…
 Import retention step "<paso>" failed: …
+Import original not deleted (store …, runs …): …
+Chat attachment objects of source … not deleted: …
+Import sources … (store …) point outside their runs' prefix under imports/; left to the S3 lifecycle rule
 ```
 
 ## 1. Permisos IAM del rol del backend
+
+> **Prerrequisito de despliegue de u2-06, antes de activar el borrado.** El
+> borrado por `VersionId` exige `s3:ListBucketVersions` y
+> `s3:DeleteObjectVersion` también en buckets **sin** versionado. Sin ellos
+> todo borrado falla: en `imports/` la regla de 4 días (punto 4) es la red,
+> pero `ai-attachments/` **no** tiene regla de ciclo de vida: la fila del
+> adjunto ya se borró y sus objetos esperan en
+> `import_sources.chat_attachment_s3_keys` (con alerta al 5.º intento).
+> Es recuperable (el barrido los borra en cuanto el permiso exista), pero
+> aplica este punto antes de desplegar la unidad y menciónalo en el PR.
 
 Lo que la app necesita sobre el bucket de `AWS_S3_BUCKET` para el importador.
 Los marcados **nuevo** no los necesitaba hasta ahora:
@@ -61,6 +73,8 @@ Los marcados **nuevo** no los necesitaba hasta ahora:
 | `s3:ListBucketVersions` (nuevo) | `arn:aws:s3:::<bucket>` con `s3:prefix` = `imports/*` | `listObjectVersions` (u2-06) |
 | `s3:DeleteObject` | `arn:aws:s3:::<bucket>/imports/*` | Borrado sin versión (bucket sin versionado) |
 | `s3:DeleteObjectVersion` (nuevo) | `arn:aws:s3:::<bucket>/imports/*` | `deleteFile(key, versionId)` (u2-06) |
+| `s3:ListBucketVersions` (nuevo) | `arn:aws:s3:::<bucket>` con `s3:prefix` = `organizations/*/stores/*/ai-attachments/*` | Versiones del adjunto del chat que se borra tras importar (u2-06, SP22) |
+| `s3:DeleteObjectVersion` (nuevo) | `arn:aws:s3:::<bucket>/organizations/*/stores/*/ai-attachments/*` | Borrar cada versión del adjunto del chat y de su texto derivado (`derived/`) |
 | `s3:ListBucket` | `arn:aws:s3:::<bucket>` con `s3:prefix` | Barrido por prefijo (ya existente) |
 
 Declaración propuesta (añadir a la política actual del rol; no reemplazarla):
@@ -85,7 +99,13 @@ Declaración propuesta (añadir a la política actual del rol; no reemplazarla):
     "Effect": "Allow",
     "Action": "s3:ListBucketVersions",
     "Resource": "arn:aws:s3:::<bucket>",
-    "Condition": { "StringLike": { "s3:prefix": "imports/*" } }
+    "Condition": { "StringLike": { "s3:prefix": ["imports/*", "organizations/*/stores/*/ai-attachments/*"] } }
+  },
+  {
+    "Sid": "ChatAttachmentPurgeVersions",
+    "Effect": "Allow",
+    "Action": ["s3:DeleteObject", "s3:DeleteObjectVersion"],
+    "Resource": "arn:aws:s3:::<bucket>/organizations/*/stores/*/ai-attachments/*"
   }
 ]
 ```
@@ -111,8 +131,14 @@ aws iam simulate-principal-policy --policy-source-arn <arn-del-rol> \
   --resource-arns "arn:aws:s3:::<bucket>/imports/x" "arn:aws:s3:::<bucket>"
 ```
 
-Rollback: quitar las tres declaraciones (la app vuelve a fallar solo en lo que
-las necesita: verificación por versión y purga de versiones).
+Rollback: quitar las cuatro declaraciones (la app vuelve a fallar solo en lo que
+las necesita: verificación por versión y purga de versiones; los borrados fallidos
+quedan `delete_failed` y abren la alerta al 5.º intento).
+
+> El prefijo de adjuntos del chat es el de `S3PathHelper.buildStorePath`
+> (`organizations/<slug-org>/stores/<slug-tienda>/ai-attachments/…`). Confirmar
+> el patrón real con `aws s3api list-objects-v2 --bucket <bucket> --prefix organizations/ --max-items 5`
+> (solo lectura) antes de aplicar la política.
 
 ## 2. Cifrado por defecto del bucket (solo lectura)
 
@@ -187,6 +213,35 @@ aws s3api put-bucket-lifecycle-configuration --bucket <bucket> \
 aws s3api get-bucket-lifecycle-configuration --bucket <bucket> \
   --query "Rules[?ID=='imports-retention-safety-net']"
 ```
+
+### 4b. Temporales heredados: `tmp/bulk-*/` y `ai-scans/`
+
+Los escriben las cargas viejas y los escáneres de IA sin borrado propio. La app
+los borra a los 7 días (`sweepLegacyTemp`); la red es una regla por prefijo a
+**8 días**, con versiones no actuales a 1 día. Se agregan en el **mismo**
+`lifecycle-new.json` del paso 2 (una sola escritura, mismo respaldo):
+
+```json
+{ "ID": "legacy-ai-scans-safety-net", "Filter": { "Prefix": "ai-scans/" }, "Status": "Enabled",
+  "Expiration": { "Days": 8 }, "NoncurrentVersionExpiration": { "NoncurrentDays": 1 } },
+{ "ID": "legacy-tmp-bulk-employees", "Filter": { "Prefix": "tmp/bulk-employees/" }, "Status": "Enabled",
+  "Expiration": { "Days": 8 }, "NoncurrentVersionExpiration": { "NoncurrentDays": 1 } },
+{ "ID": "legacy-tmp-bulk-products", "Filter": { "Prefix": "tmp/bulk-products/" }, "Status": "Enabled",
+  "Expiration": { "Days": 8 }, "NoncurrentVersionExpiration": { "NoncurrentDays": 1 } },
+{ "ID": "legacy-tmp-bulk-adjustments", "Filter": { "Prefix": "tmp/bulk-adjustments/" }, "Status": "Enabled",
+  "Expiration": { "Days": 8 }, "NoncurrentVersionExpiration": { "NoncurrentDays": 1 } },
+{ "ID": "legacy-tmp-bulk-images", "Filter": { "Prefix": "tmp/bulk-images/" }, "Status": "Enabled",
+  "Expiration": { "Days": 8 }, "NoncurrentVersionExpiration": { "NoncurrentDays": 1 } },
+{ "ID": "legacy-tmp-bulk-customers", "Filter": { "Prefix": "tmp/bulk-customers/" }, "Status": "Enabled",
+  "Expiration": { "Days": 8 }, "NoncurrentVersionExpiration": { "NoncurrentDays": 1 } }
+```
+
+La lista debe coincidir con `LEGACY_TEMP_PREFIXES`
+(`src/domains/store/imports/cleanup/import-cleanup.constants.ts`); si se agrega un
+prefijo allí, se agrega su regla aquí.
+
+Verificación: `aws s3api get-bucket-lifecycle-configuration --bucket <bucket> --query "Rules[].ID"`
+lista `imports-retention-safety-net` y las seis `legacy-*`.
 
 Rollback: volver a aplicar `lifecycle-backup.json` (o `delete-bucket-lifecycle`
 si el bucket no tenía reglas antes).
@@ -265,4 +320,9 @@ u4-02 prueba en staging si el modelo sembrado acepta `provider.zdr = true`
    (`aws s3api list-object-versions --bucket <bucket> --prefix imports/<org>/<store>/<public_id>/`
    → sin `Versions` ni `DeleteMarkers`).
 5. En base de datos (solo lectura):
-   `SELECT count(*) FROM import_sources WHERE storage_status = 'stored' AND created_at < now() - interval '72 hours';` → 0 o bajando (con u2-06).
+   `SELECT count(*) FROM import_sources WHERE storage_status <> 'deleted' AND created_at < now() - interval '73 hours';` → 0 (o solo `delete_failed` con su alerta).
+6. Fallos de borrado (solo lectura):
+   `SELECT storage_status, max(delete_attempts), count(*) FROM import_sources WHERE storage_status IN ('delete_pending','delete_failed') GROUP BY 1;`
+   y `SELECT count(*), max((chat_attachment_s3_keys->>'attempts')::int) FROM import_sources WHERE chat_attachment_s3_keys IS NOT NULL;` → 0 o bajando.
+   Un `delete_failed` con 5+ intentos tiene su alerta `IMPORT_SOURCE_DELETE_FAILED` en Superadmin: revisar
+   los permisos del punto 1 (`AccessDenied` en `ListBucketVersions`/`DeleteObjectVersion` es la causa típica).

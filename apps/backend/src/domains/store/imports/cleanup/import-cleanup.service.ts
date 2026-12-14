@@ -1,15 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 
-import { isSafeS3Key } from '@common/helpers/s3-url.helper';
 import { S3Service } from '@common/services/s3.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
-import {
-  IMPORT_LIMITS,
-  IMPORT_ORIGINAL_MAX_AGE_HOURS,
-  undoWindowCutoff,
-} from '../contracts/import-decisions';
-import { IMPORTS_S3_PREFIX } from '../contracts/imports-contract';
+import { IMPORT_LIMITS, undoWindowCutoff } from '../contracts/import-decisions';
 import {
   IMPORT_CLEANUP_BUSY_STATUSES,
   IMPORT_CLEANUP_CANCELLED_STATUSES,
@@ -19,13 +13,13 @@ import {
   IMPORT_CLEANUP_ITEM_CHUNK,
   IMPORT_CLEANUP_ITEM_MAX_CHUNKS,
   IMPORT_CLEANUP_RUN_BATCH,
-  IMPORT_CLEANUP_SOURCE_BATCH,
   IMPORT_CLEANUP_STAGING_CHUNK,
   IMPORT_CLEANUP_STAGING_MAX_CHUNKS,
   LEGACY_TEMP_MAX_PAGES_PER_PREFIX,
   LEGACY_TEMP_PREFIXES,
   LEGACY_TEMP_RETENTION_DAYS,
 } from './import-cleanup.constants';
+import { ImportSourceDisposalService } from './import-source-disposal.service';
 
 const HOUR_MS = 60 * 60 * 1000;
 const DAY_MS = 24 * HOUR_MS;
@@ -47,10 +41,12 @@ export interface ImportCleanupSummary {
   staging_rows: number;
   /** Run items whose `before`/`receipt` were cleared. */
   undo_items_cleared: number;
-  /** Original files deleted from S3 and marked `deleted_at`. */
+  /** Sources whose files (original, `pages/`, derivatives) were deleted (D5, u2-06). */
   sources_deleted: number;
-  /** Original files whose S3 delete failed (retried next sweep). */
+  /** Sources whose S3 delete failed (`delete_failed`, retried with backoff). */
   sources_failed: number;
+  /** Vex chat attachments decided (deleted, kept because linked, or missing). */
+  chat_attachments: number;
   /** Steps that threw (logged); the other steps still ran. */
   errors: string[];
 }
@@ -70,8 +66,10 @@ export interface LegacyTempPrefixResult {
  *
  * - Unconfirmed runs past 24 h become `expired`; staging goes 24 h after an
  *   unconfirmed or cancelled run starts and 7 days after a load finishes.
- * - The original file goes from S3 at 72 h at most (D5); the `import_sources` row
- *   keeps `sha256`, name, size and type, and gets `deleted_at`.
+ * - The original file and everything under the run's S3 prefix go when the
+ *   run ends and at 72 h at most (D5): `ImportSourceDisposalService` (u2-06),
+ *   whose sweep this job runs; the `import_sources` row keeps `sha256`,
+ *   name, size and type.
  * - At the end of the undo window (Q2, 7 days) `before` and `receipt` become
  *   null; the item row stays as the audit trail.
  * - Legacy temp prefixes (`ai-scans/`, `tmp/bulk-*`) are deleted by age.
@@ -82,20 +80,25 @@ export interface LegacyTempPrefixResult {
  * next sweep continues where this one stopped.
  */
 @Injectable()
-export class ImportCleanupService {
+export class ImportCleanupService implements OnModuleInit {
   private readonly logger = new Logger(ImportCleanupService.name);
   /** Last key seen per legacy prefix, so a long prefix is walked across sweeps. */
   private readonly legacyCursor = new Map<string, string>();
-  /**
-   * Last `import_sources.id` handled, so sources whose delete keeps failing
-   * never block the ones after them; wraps to the start at the end.
-   */
-  private sourceCursor = 0;
 
   constructor(
     private readonly prisma: StorePrismaService,
     private readonly s3: S3Service,
+    @Optional() private readonly disposal?: ImportSourceDisposalService,
   ) {}
+
+  /** Without the disposal the hourly sweep deletes no original (D5): say it once at boot. */
+  onModuleInit(): void {
+    if (!this.disposal) {
+      this.logger.warn(
+        'ImportSourceDisposalService is not available: the import originals are NOT deleted (D5)',
+      );
+    }
+  }
 
   /** Database and `imports/` retention. One failing step never stops the others. */
   async sweep(now: Date = new Date()): Promise<ImportCleanupSummary> {
@@ -106,6 +109,7 @@ export class ImportCleanupService {
       undo_items_cleared: 0,
       sources_deleted: 0,
       sources_failed: 0,
+      chat_attachments: 0,
       errors: [],
     };
 
@@ -120,10 +124,13 @@ export class ImportCleanupService {
     await this.step(summary, 'undo-data', async () => {
       summary.undo_items_cleared = await this.clearExpiredUndoData(now);
     });
+    // After `expire`: a draft expired by this very sweep loses its copy now.
     await this.step(summary, 'original-files', async () => {
-      const r = await this.purgeOriginalFiles(now);
-      summary.sources_deleted = r.deleted;
-      summary.sources_failed = r.failed;
+      if (!this.disposal) return;
+      const r = await this.disposal.sweep(now);
+      summary.sources_deleted = r.sources_deleted;
+      summary.sources_failed = r.sources_failed;
+      summary.chat_attachments = r.chat_attachments;
     });
 
     const touched =
@@ -131,13 +138,15 @@ export class ImportCleanupService {
       summary.staging_rows +
       summary.undo_items_cleared +
       summary.sources_deleted +
-      summary.sources_failed;
+      summary.sources_failed +
+      summary.chat_attachments;
     if (touched > 0) {
       this.logger.log(
         `Import retention: expired=${summary.runs_expired} ` +
           `staging_runs=${summary.staging_runs} staging_rows=${summary.staging_rows} ` +
           `undo_cleared=${summary.undo_items_cleared} ` +
-          `files_deleted=${summary.sources_deleted} files_failed=${summary.sources_failed}`,
+          `files_deleted=${summary.sources_deleted} files_failed=${summary.sources_failed} ` +
+          `chat_attachments=${summary.chat_attachments}`,
       );
     }
     return summary;
@@ -303,75 +312,6 @@ export class ImportCleanupService {
       }
     }
     return cleared;
-  }
-
-  /**
-   * Deletes original files older than the retention from S3 and marks their
-   * row `deleted_at`. Only keys under `imports/` are ever deleted; a key whose
-   * delete fails keeps `deleted_at` null and is retried when the id cursor
-   * wraps around, so permanent failures never block the sources after them.
-   * A key that is not a safe S3 key is skipped (and logged), never sent.
-   */
-  async purgeOriginalFiles(
-    now: Date,
-  ): Promise<{ deleted: number; failed: number }> {
-    const db = this.prisma.withoutScope();
-    const cutoff = new Date(
-      now.getTime() - IMPORT_ORIGINAL_MAX_AGE_HOURS * HOUR_MS,
-    );
-
-    const rows = await db.import_sources.findMany({
-      where: {
-        id: { gt: this.sourceCursor },
-        deleted_at: null,
-        created_at: { lte: cutoff },
-        s3_key: { startsWith: IMPORTS_S3_PREFIX },
-        run: { status: { notIn: [...IMPORT_CLEANUP_BUSY_STATUSES] } },
-      },
-      select: { id: true, store_id: true, s3_key: true },
-      orderBy: { id: 'asc' },
-      take: IMPORT_CLEANUP_SOURCE_BATCH,
-    });
-    this.sourceCursor =
-      rows.length < IMPORT_CLEANUP_SOURCE_BATCH ? 0 : rows[rows.length - 1].id;
-    // s3_key is nullable since the v2 schema (sources without a stored
-    // original); the startsWith filter already excludes NULL, this narrows it.
-    const sources = rows.filter(
-      (s): s is (typeof rows)[number] & { s3_key: string } => s.s3_key !== null,
-    );
-    if (sources.length === 0) return { deleted: 0, failed: 0 };
-
-    const unsafe = sources.filter((s) => !isSafeS3Key(s.s3_key));
-    for (const s of unsafe.slice(0, 5)) {
-      this.logger.warn(`Import original skipped, unsafe key (source ${s.id})`);
-    }
-    const keys = [
-      ...new Set(
-        sources.filter((s) => isSafeS3Key(s.s3_key)).map((s) => s.s3_key),
-      ),
-    ];
-    const { deleted, failed } =
-      keys.length > 0
-        ? await this.s3.deleteObjects(keys)
-        : { deleted: [], failed: [] };
-    for (const f of failed.slice(0, 5)) {
-      this.logger.warn(`Import original not deleted (${f.key}): ${f.message}`);
-    }
-
-    const deletedKeys = new Set(deleted);
-    const ids = sources.filter((s) => deletedKeys.has(s.s3_key)).map((s) => s.id);
-    let marked = 0;
-    if (ids.length > 0) {
-      const res = await db.import_sources.updateMany({
-        where: { id: { in: ids }, deleted_at: null },
-        data: { deleted_at: now },
-      });
-      marked = res.count;
-    }
-    return {
-      deleted: marked,
-      failed: sources.length - ids.length,
-    };
   }
 
   /**
