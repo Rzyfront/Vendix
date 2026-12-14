@@ -1260,6 +1260,7 @@ jobs:
           --include='**/settings/templates/email/email-template-editor.page.spec.ts'
           --include='**/templates/email/lib/utils/email-designer-blocks.spec.ts'
           --include='**/templates/email/lib/components/email-designer.component.spec.ts'
+          --include='**/templates/email/lib/utils/email-base-templates.spec.ts'
 
   mobile:
     name: Mobile
