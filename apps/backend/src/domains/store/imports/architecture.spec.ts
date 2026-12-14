@@ -1155,6 +1155,16 @@ const ANALYSIS_ALLOWED_OUTSIDE: Record<string, string> = {
     'Cuota de IA: el carril rápido solo lee getStatus (ImportPlanCapabilitiesService); el cobro .consume está prohibido en el grafo (abajo).',
   'domains/store/bulk-uploads/bulk-file-fingerprint.util.ts':
     'Función pura de la huella C4 (paridad con la vía vieja); sin E/S.',
+  // u3-14: el lector de extractos (extract/tabular/bank-statement.extractor.ts)
+  // usa los MISMOS parsers que «Importar extracto» de Bancos (D4, C1).
+  'domains/store/accounting/bank-reconciliation/parsers/statement-parser.factory.ts':
+    'Factory de parsers de extractos de Bancos (u3-14): solo elige parser por extensión; sin E/S ni Prisma.',
+  'domains/store/accounting/bank-reconciliation/parsers/csv-statement.parser.ts':
+    'Parser puro de extractos CSV de Bancos (u3-14): Buffer → movimientos; sin E/S ni Prisma.',
+  'domains/store/accounting/bank-reconciliation/parsers/ofx-statement.parser.ts':
+    'Parser puro de extractos OFX de Bancos (u3-14): Buffer → movimientos; sin E/S ni Prisma.',
+  'domains/store/accounting/bank-reconciliation/parsers/mt940-statement.parser.ts':
+    'Parser puro de extractos MT940 de Bancos (u3-14): Buffer → movimientos; sin E/S ni Prisma.',
 };
 
 /** Carpetas del importador con escrituras de dominio o de carga. */
@@ -1314,6 +1324,8 @@ describe('Workers de análisis sin servicios de escritura de dominio (u2-03)', (
         `${ANALYSIS_DIR}/import-analyze-ai.processor.ts`,
         `${ANALYSIS_DIR}/import-fast-lane.pipeline.ts`,
         'domains/store/imports/runs/import-runs.service.ts',
+        // u3-14: el lector de extractos va en el registro de extractores.
+        'domains/store/imports/extract/tabular/bank-statement.extractor.ts',
       ]),
     );
     expect(violations).toEqual([]);
