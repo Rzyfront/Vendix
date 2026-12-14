@@ -6,6 +6,7 @@ import { DEFERRED_CHOICE_PREFIX, UNSUPPORTED_CHOICE_PREFIX } from './classifier-
 import { IMPORT_IGNORE_COLUMN } from './target-labels';
 import { cascadeTableRef } from './cascade.types';
 import type { CascadeFormatOp, CascadeRunResult, CascadeTableResult } from './cascade.types';
+import type { MovementKind } from '../../contracts/imports-contract';
 
 /**
  * Writes the cascade outcome of one analysis (§4.3 «el análisis es
@@ -210,18 +211,32 @@ export class ImportCascadePersistenceService {
     const movement = kept.find((c) => c.kind === 'movement');
     if (movement && movement.value !== table.movement.kind) data.movement = movement.value;
     const columns = new Map(kept.filter((c) => c.kind === 'column' && c.column).map((c) => [c.column, c.value]));
-    if (columns.size) {
+    // Stock column inside a non-inventory table (§5.3.2 b): the chosen movement
+    // lives in `column_map[col].movement`; «No es stock» leaves it unmapped.
+    const stock = new Map(kept.filter((c) => c.kind === 'column_movement' && c.column).map((c) => [c.column, c.value]));
+    if (columns.size || stock.size) {
       data.column_map = json(
         this.columnMap(table).map((c) => {
           const ref = columnRef(c.column_index, c.split_of);
-          return columns.has(ref)
-            ? {
-                ...c,
-                field: columns.get(ref) === IMPORT_IGNORE_COLUMN ? null : columns.get(ref)!,
-                confidence: null,
-                decided_by: 'user',
-              }
-            : c;
+          let entry: ReturnType<ImportCascadePersistenceService['columnMap']>[number] = c;
+          if (columns.has(ref)) {
+            entry = {
+              ...entry,
+              field: columns.get(ref) === IMPORT_IGNORE_COLUMN ? null : columns.get(ref)!,
+              confidence: null,
+              decided_by: 'user',
+            };
+          }
+          if (stock.has(ref)) {
+            const value = stock.get(ref)!;
+            const rest = { ...entry };
+            delete rest.movement;
+            entry =
+              value === IMPORT_IGNORE_COLUMN
+                ? { ...rest, field: null, confidence: null, decided_by: 'user' }
+                : { ...rest, movement: value as MovementKind, decided_by: 'user' };
+          }
+          return entry;
         }),
       );
     }
@@ -329,7 +344,12 @@ export class ImportCascadePersistenceService {
     };
   }
 
-  /** Upsert by `(run_id, source_id, table_key)` through the scoped client. */
+  /**
+   * Upsert by `(run_id, source_id, table_key)` through the scoped client.
+   * Precondition (§13.3, owned by u2-03 / u2-04): the run is still in
+   * analysis or review; a frozen run (`applying` / `applied`) is never
+   * re-analysed, so this does not read the run state.
+   */
   private async upsertTable(
     run: CascadePersistRun,
     table: CascadeTableResult,

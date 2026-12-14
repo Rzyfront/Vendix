@@ -76,6 +76,12 @@ export interface CascadeRunInput {
    * reads them from the run's live decisions when the caller omits them.
    */
   person_targets?: Readonly<Record<string, string>>;
+  /**
+   * EVERY table of each source being analysed: persisting marks `skipped`
+   * the tables of these sources that are not in the list (re-analysis). A
+   * lane that classifies only some tables of a source (e.g. L by page
+   * batches) must pass the rest too, or call `classify` and persist itself.
+   */
   tables: readonly CascadeTableInput[];
 }
 

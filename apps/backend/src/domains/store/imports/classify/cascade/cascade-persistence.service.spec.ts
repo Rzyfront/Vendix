@@ -277,6 +277,51 @@ describe('ImportCascadePersistenceService', () => {
     expect(prisma.tables[0].column_map[2]).toMatchObject({ column_index: 2, field: 'sku', decided_by: 'user' });
   });
 
+  it('reanálisis: la tarjeta de stock de columna (column_movement) que eligió la persona sigue en column_map y sigue resuelta', async () => {
+    const products = (): CascadeTableResult =>
+      tableResult({
+        target: { key: 'products', decided_by: 'rule', confidence: 0.9 },
+        movement: { kind: 'upsert', decided_by: 'rule', confidence: null, alternatives: ['create'] },
+        column_map: [
+          { column_index: 0, column: 'Nombre', field: 'name', confidence: 1, decided_by: 'rule' },
+          { column_index: 1, column: 'Cantidad', field: 'stock_quantity', confidence: 1, decided_by: 'rule' },
+        ],
+        decisions: [
+          {
+            kind: 'column_movement',
+            column: 'Cantidad',
+            column_index: 1,
+            impact: 'high',
+            status: 'open',
+            options: [
+              { value: 'initial_stock', label: 'Stock inicial' },
+              { value: 'stock_count', label: 'Conteo de inventario' },
+              { value: 'ignore', label: 'No importar esta columna' },
+            ],
+            suggested: null,
+            suggested_by: null,
+            chosen: null,
+            chosen_by: null,
+          },
+        ],
+      });
+    for (const [choice, expected] of [
+      ['initial_stock', { field: 'stock_quantity', movement: 'initial_stock', decided_by: 'user' }],
+      ['ignore', { field: null, decided_by: 'user' }],
+    ] as const) {
+      const prisma = memoryPrisma();
+      const service = new ImportCascadePersistenceService(prisma);
+      await service.persist(RUN, run([products()]));
+      const card = prisma.decisions.find((d: any) => d.kind === 'column_movement');
+      Object.assign(card, { status: 'resolved', chosen: { value: choice }, chosen_by: 'user', chosen_at: new Date('2026-12-13T10:00:00Z') });
+      await service.persist(RUN, run([products()]));
+      const live = prisma.decisions.filter((d: any) => d.status !== 'obsolete');
+      expect(live).toEqual([expect.objectContaining({ kind: 'column_movement', status: 'resolved', chosen: { value: choice }, chosen_by: 'user' })]);
+      expect(prisma.tables[0].column_map[1]).toEqual({ column_index: 1, header: 'Cantidad', confidence: expected.field ? 1 : null, ...expected });
+      if (choice === 'ignore') expect(prisma.tables[0].column_map[1]).not.toHaveProperty('movement');
+    }
+  });
+
   it('una elección de columna o de movimiento hecha bajo OTRO destino no se arrastra; el destino no se sigue aquí', async () => {
     const prisma = memoryPrisma();
     const service = new ImportCascadePersistenceService(prisma);
