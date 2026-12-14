@@ -42,6 +42,12 @@ export interface WorkflowActionResult {
    * executor coerces each one to its field type and drops invalid ones).
    */
   fields?: Record<string, unknown>;
+  /**
+   * QUI-1225 (F3): what the AI reads as the tool result (rows of a search,
+   * stock, a payment link). Small and plain JSON; never stored in the
+   * timeline, and a node ignores it (it uses `fields`).
+   */
+  data?: unknown;
 }
 
 export type WorkflowActionHandler = (

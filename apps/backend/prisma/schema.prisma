@@ -19639,6 +19639,9 @@ model workflow_secrets {
   name               String    @db.VarChar(60)
   value_enc          String
   description        String?   @db.VarChar(200)
+  /// QUI-1225 F4: 'secret' | 'api_key' (api_key carries placement/allowed_host in meta).
+  kind               String    @default("secret") @db.VarChar(20)
+  meta               Json?
   created_by_user_id Int
   last_used_at       DateTime? @db.Timestamp(6)
   created_at         DateTime  @default(now()) @db.Timestamp(6)

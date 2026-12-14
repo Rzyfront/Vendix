@@ -2,6 +2,7 @@
 
 export type ConnectorKey =
   | 'http'
+  | 'outbound_webhook'
   | 'inbound_webhook'
   | 'email_out'
   | 'email_in'

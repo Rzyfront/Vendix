@@ -1,5 +1,5 @@
 import { NgTemplateOutlet } from '@angular/common';
-import { Component, DestroyRef, OnInit, computed, effect, inject, input, output, signal, untracked } from '@angular/core';
+import { Component, DestroyRef, OnInit, computed, inject, input, output, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
 import {
@@ -18,18 +18,12 @@ import {
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowSecretsApiService } from '../../../secrets/workflow-secrets-api.service';
 import { actionTokenOptions } from '../../workflow-editor-triggers.utils';
+import { ActionOutputMapComponent } from '../action-output/action-output-map.component';
+import { NO_CREDENTIAL, storedCredentialOptions } from '../credential-picker/stored-credential-picker.component';
 import { HttpActionTestComponent } from './http-action-test.component';
-import {
-  HttpTextKey,
-  OutputRow,
-  appendToken,
-  isValidOutputPath,
-  outputFields,
-  toOutputRecord,
-  toOutputRows,
-} from './http-action.utils';
+import { HttpTextKey, appendToken } from './http-action.utils';
 
-const NONE = '__none__';
+const NONE = NO_CREDENTIAL;
 
 /** Editor of the `vendix.http.request` action: request, secrets, response mapping and test. */
 @Component({
@@ -44,6 +38,7 @@ const NONE = '__none__';
     SelectorComponent,
     TextareaComponent,
     HttpActionTestComponent,
+    ActionOutputMapComponent,
   ],
   template: `
     <div class="flex flex-col gap-3" data-testid="http-action">
@@ -65,6 +60,25 @@ const NONE = '__none__';
         />
       </div>
       <ng-container *ngTemplateOutlet="inserts; context: { key: 'url' }" />
+
+      <div class="flex flex-col gap-1" data-testid="http-credential">
+        <app-selector
+          size="sm"
+          label="Credencial"
+          [options]="credentialOptions()"
+          [value]="credential()"
+          (valueChange)="setCredential($event)"
+        />
+        <p class="text-xs text-text-secondary">
+          @if (secretsError()) {
+            No pudimos cargar tus credenciales.
+          } @else if (secretsLoaded() && apiKeyNames().length === 0) {
+            Aún no tienes API keys: créalas en Integraciones → Secretos.
+          } @else {
+            Se agrega sola al pedido; el valor nunca aparece en el flujo.
+          }
+        </p>
+      </div>
 
       <app-textarea
         label="Encabezados"
@@ -99,54 +113,21 @@ const NONE = '__none__';
         (ngModelChange)="setTimeoutSeconds($event)"
       />
 
-      <div class="flex flex-col gap-2 rounded-lg border border-border p-3" data-testid="http-output">
-        <div>
-          <p class="text-xs font-semibold text-text-primary">Guardar la respuesta en campos</p>
-          <p class="text-xs text-text-secondary">
-            Rutas: <span class="font-mono">status</span>, <span class="font-mono">body</span>,
-            <span class="font-mono">body.id</span>, <span class="font-mono">body.items.0.name</span>,
-            <span class="font-mono">headers.x-request-id</span>.
-          </p>
-        </div>
-        @for (row of rows(); track $index; let i = $index) {
-          <div class="flex items-end gap-2" data-testid="http-output-row">
-            <div class="min-w-0 flex-1">
-              <app-selector
-                size="sm"
-                label="Campo"
-                placeholder="Elige un campo"
-                [options]="fieldOptions()"
-                [value]="row.field === '' ? null : row.field"
-                (valueChange)="setRowField(i, $event)"
-              />
-            </div>
-            <div class="min-w-0 flex-1">
-              <app-input
-                size="sm"
-                label="Ruta de la respuesta"
-                placeholder="body.id"
-                [error]="row.path !== '' && !validPath(row.path) ? 'Ruta no válida' : undefined"
-                [ngModel]="row.path"
-                (ngModelChange)="setRowPath(i, $event)"
-              />
-            </div>
-            <app-button variant="outline-danger" size="xsm" ariaLabel="Quitar salida" (clicked)="removeRow(i)">
-              <app-icon name="trash-2" [size]="12" slot="icon" />
-            </app-button>
-          </div>
-        }
-        <div>
-          <app-button variant="outline" size="xsm" [disabled]="rows().length >= maxOutputs || fieldOptions().length === 0" (clicked)="addRow()">
-            <app-icon name="plus" [size]="12" slot="icon" />
-            Agregar salida
-          </app-button>
-          @if (fieldOptions().length === 0) {
-            <span class="ml-2 text-xs text-text-secondary">Primero crea los campos del flujo donde guardar la respuesta.</span>
-          }
-        </div>
-      </div>
+      <app-action-output-map
+        kind="http"
+        title="Guardar la respuesta en campos"
+        [outputMap]="outputMap()"
+        [fields]="fields()"
+        (outputMapChange)="outputMapChange.emit($event)"
+      >
+        <p class="text-xs text-text-secondary" data-testid="http-output">
+          Rutas: <span class="font-mono">status</span>, <span class="font-mono">body</span>,
+          <span class="font-mono">body.id</span>, <span class="font-mono">body.items.0.name</span>,
+          <span class="font-mono">headers.x-request-id</span>.
+        </p>
+      </app-action-output-map>
 
-      <app-http-action-test [map]="map()" [output]="outputRecord()" [fields]="fields()" />
+      <app-http-action-test [map]="map()" [output]="outputMap() ?? {}" [fields]="fields()" />
     </div>
 
     <ng-template #inserts let-key="key">
@@ -163,7 +144,7 @@ const NONE = '__none__';
         }
         @if (secretsError()) {
           <span class="text-xs text-text-secondary">No pudimos cargar tus secretos.</span>
-        } @else if (secretNames().length === 0) {
+        } @else if (secretsLoaded() && secretNames().length === 0) {
           <span class="text-xs text-text-secondary">Aún no tienes secretos: créalos en Integraciones → Secretos.</span>
         }
       </div>
@@ -181,7 +162,6 @@ export class HttpActionEditorComponent implements OnInit {
   readonly outputMapChange = output<Record<string, string> | undefined>();
 
   readonly maxTimeout = WORKFLOW_LIMITS.maxHttpTimeoutSeconds;
-  readonly maxOutputs = WORKFLOW_LIMITS.maxHttpOutputs;
   readonly methodOptions = [
     { value: NONE, label: 'Elige un método' },
     ...(
@@ -192,12 +172,18 @@ export class HttpActionEditorComponent implements OnInit {
 
   readonly secretNames = signal<string[]>([]);
   readonly secretsError = signal(false);
-  /** Includes rows the user has not finished; only complete ones reach the definition. */
-  readonly rows = signal<OutputRow[]>([]);
+  /** The secrets list arrived: only then a missing saved credential is known to be gone. */
+  readonly secretsLoaded = signal(false);
+  readonly apiKeyNames = signal<string[]>([]);
 
   readonly tokens = computed(() => actionTokenOptions(this.fields()));
-  readonly fieldOptions = computed(() => outputFields(this.fields()).map((f) => ({ value: f.key, label: f.label })));
-  readonly outputRecord = computed(() => toOutputRecord(this.rows()));
+  readonly credential = computed(() => {
+    const value = this.map()['credential'];
+    return typeof value === 'string' && value !== '' ? value : NONE;
+  });
+  readonly credentialOptions = computed(() =>
+    storedCredentialOptions(this.apiKeyNames(), this.credential(), 'Sin credencial', this.secretsLoaded()),
+  );
   readonly method = computed(() => {
     const value = this.map()['method'];
     return typeof value === 'string' && value !== '' ? value : NONE;
@@ -207,24 +193,16 @@ export class HttpActionEditorComponent implements OnInit {
     return value === undefined ? '' : String(value);
   });
 
-  constructor() {
-    // The definition is the source of truth: unfinished rows survive only while it does not change.
-    effect(() => {
-      const incoming = this.outputMap();
-      untracked(() => {
-        if (JSON.stringify(incoming ?? {}) !== JSON.stringify(this.outputRecord())) {
-          this.rows.set(toOutputRows(incoming));
-        }
-      });
-    });
-  }
-
   ngOnInit(): void {
     this.secretsApi
       .list()
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (secrets) => this.secretNames.set(secrets.map((s) => s.name)),
+        next: (secrets) => {
+          this.secretNames.set(secrets.filter((s) => s.kind !== 'api_key').map((s) => s.name));
+          this.apiKeyNames.set(secrets.filter((s) => s.kind === 'api_key').map((s) => s.name));
+          this.secretsLoaded.set(true);
+        },
         error: () => this.secretsError.set(true),
       });
   }
@@ -234,13 +212,14 @@ export class HttpActionEditorComponent implements OnInit {
     return typeof value === 'string' ? value : '';
   }
 
-  validPath(path: string): boolean {
-    return isValidOutputPath(path);
-  }
-
   private setKey(name: string, value: WorkflowActionMapValue | undefined): void {
     const { [name]: _old, ...rest } = this.map();
     this.mapChange.emit(value === undefined ? rest : { ...rest, [name]: value });
+  }
+
+  setCredential(value: string | number | null): void {
+    const next = String(value ?? NONE);
+    this.setKey('credential', next === NONE ? undefined : next);
   }
 
   setMethod(value: string | number | null): void {
@@ -269,27 +248,5 @@ export class HttpActionEditorComponent implements OnInit {
   setTimeoutSeconds(raw: unknown): void {
     const parsed = Number(raw);
     this.setKey('timeout_seconds', raw === '' || raw === null || !Number.isFinite(parsed) ? undefined : Math.trunc(parsed));
-  }
-
-  addRow(): void {
-    this.rows.update((rows) => [...rows, { field: '', path: '' }]);
-  }
-
-  removeRow(index: number): void {
-    this.update(this.rows().filter((_, i) => i !== index));
-  }
-
-  setRowField(index: number, value: string | number | null): void {
-    this.update(this.rows().map((row, i) => (i === index ? { ...row, field: value === null ? '' : String(value) } : row)));
-  }
-
-  setRowPath(index: number, value: string): void {
-    this.update(this.rows().map((row, i) => (i === index ? { ...row, path: value ?? '' } : row)));
-  }
-
-  private update(rows: OutputRow[]): void {
-    this.rows.set(rows);
-    const record = toOutputRecord(rows);
-    this.outputMapChange.emit(Object.keys(record).length > 0 ? record : undefined);
   }
 }

@@ -5,18 +5,35 @@ import {
   HttpCallError,
   WorkflowHttpActions,
   mapResponseOutput,
+  maskSecrets,
 } from './http.actions';
 import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
 
 const PUBLIC_URL = 'https://api.example.com/v1/clients';
 const SECRET_VALUE = 'tok_live_9f8e7d6c5b4a';
 
-function build(opts: { secrets?: Record<string, string>; resolver?: Record<string, string[]> } = {}) {
+interface FakeCredential {
+  kind: 'secret' | 'api_key';
+  value: string;
+  meta: { placement: 'header' | 'bearer' | 'query'; param_name?: string; allowed_host: string } | null;
+}
+
+function build(
+  opts: {
+    secrets?: Record<string, string>;
+    resolver?: Record<string, string[]>;
+    credentials?: Record<string, FakeCredential>;
+  } = {},
+) {
   const secrets = {
     resolveMany: jest.fn(async (_store: number, names: readonly string[]) => {
       const out = new Map<string, string>();
       for (const n of names) if (opts.secrets?.[n] !== undefined) out.set(n, opts.secrets[n]);
       return out;
+    }),
+    resolveCredential: jest.fn(async (_store: number, name: string) => {
+      const c = opts.credentials?.[name];
+      return c ? { name, ...c } : null;
     }),
   };
   const actions = new WorkflowHttpActions(secrets as never);
@@ -315,5 +332,170 @@ describe('vendix.http.request', () => {
       ).rejects.toThrow();
       expect(b.sent).toHaveLength(0);
     });
+  });
+});
+
+describe('vendix.http.request con credencial (API key)', () => {
+  const KEY = 'sk_live_abcdef123456';
+  const cred = (
+    meta: FakeCredential['meta'],
+    kind: FakeCredential['kind'] = 'api_key',
+  ): Record<string, FakeCredential> => ({ CRM_KEY: { kind, value: KEY, meta } });
+  const withCred = (map: Record<string, unknown> = {}) => ({ credential: 'CRM_KEY', ...map });
+
+  it('header: la manda con el nombre configurado', async () => {
+    const b = build({ credentials: cred({ placement: 'header', param_name: 'X-Api-Key', allowed_host: 'example.com' }) });
+    await call(b, withCred({ url: 'https://api.example.com/v1' }));
+    expect(b.secrets.resolveCredential).toHaveBeenCalledWith(1, 'CRM_KEY');
+    expect(b.sent).toHaveLength(1);
+    expect(b.sent[0].headers['X-Api-Key']).toBe(KEY);
+  });
+
+  it('bearer: Authorization reemplaza el del flujo', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'api.example.com' }) });
+    await call(b, withCred({ headers: 'authorization: Bearer otro' }));
+    expect(b.sent[0].headers.Authorization).toBe(`Bearer ${KEY}`);
+    expect(Object.keys(b.sent[0].headers).filter((h) => h.toLowerCase() === 'authorization')).toHaveLength(1);
+  });
+
+  it('query: la agrega a la URL codificada', async () => {
+    const b = build({
+      credentials: { CRM_KEY: { kind: 'api_key', value: 'a b&c=d', meta: { placement: 'query', param_name: 'api_key', allowed_host: 'api.example.com' } } },
+    });
+    await call(b, withCred({ url: `${PUBLIC_URL}?page=2` }));
+    const sent = new URL(b.sent[0].url);
+    expect(sent.searchParams.get('page')).toBe('2');
+    expect(sent.searchParams.get('api_key')).toBe('a b&c=d');
+    expect(b.sent[0].url).toContain('api_key=a+b%26c%3Dd');
+  });
+
+  it('query: las dos formas codificadas de la clave quedan enmascaradas', async () => {
+    const b = build({
+      credentials: { CRM_KEY: { kind: 'api_key', value: 'a b!c', meta: { placement: 'query', param_name: 'k', allowed_host: 'api.example.com' } } },
+    });
+    const out = await b.actions.perform(1, { method: 'GET', url: PUBLIC_URL, credential: 'CRM_KEY' });
+    expect(out.secretValues).toEqual(expect.arrayContaining(['a b!c', 'a%20b!c', 'a+b%21c']));
+  });
+
+  it('header: un encabezado reservado (Host) se rechaza sin llamar', async () => {
+    const b = build({ credentials: cred({ placement: 'header', param_name: 'Host', allowed_host: 'example.com' }) });
+    await expect(call(b, withCred({ url: 'https://api.example.com/v1' }))).rejects.toThrow('encabezado reservado');
+    expect(b.sent).toHaveLength(0);
+  });
+
+  it('un subdominio del dominio permitido es válido', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'example.com' }) });
+    await call(b, withCred({ url: 'https://eu.api.example.com/x' }));
+    expect(b.sent).toHaveLength(1);
+  });
+
+  it('otro dominio se rechaza sin llamar y sin filtrar la clave', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'other.com' }) });
+    const p = call(b, withCred());
+    await expect(p).rejects.toBeInstanceOf(WorkflowActionInputError);
+    await expect(p).rejects.toThrow('solo se puede enviar a other.com');
+    await expect(p).rejects.not.toThrow(KEY);
+    expect(b.sent).toHaveLength(0);
+  });
+
+  it('review r2 H3: por http:// la clave no sale (ni en el dominio permitido)', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'example.com' }) });
+    const p = call(b, withCred({ url: 'http://api.example.com/x' }));
+    await expect(p).rejects.toBeInstanceOf(WorkflowActionInputError);
+    await expect(p).rejects.toThrow('La credencial "CRM_KEY" solo se envía por https.');
+    await expect(p).rejects.not.toThrow(KEY);
+    expect(b.sent).toHaveLength(0);
+  });
+
+  it('un dominio parecido (evilapi.com vs api.com) se rechaza', async () => {
+    const b = build({ credentials: cred({ placement: 'bearer', allowed_host: 'api.com' }) });
+    await expect(call(b, withCred({ url: 'https://evilapi.com/x' }))).rejects.toBeInstanceOf(
+      WorkflowActionInputError,
+    );
+    await expect(call(b, withCred({ url: 'https://api.com.evil.io/x' }))).rejects.toBeInstanceOf(
+      WorkflowActionInputError,
+    );
+    expect(b.sent).toHaveLength(0);
+  });
+
+  it('una credencial inexistente o de tipo secret se rechaza', async () => {
+    const none = build();
+    await expect(call(none, withCred())).rejects.toThrow('La credencial "CRM_KEY" no existe');
+    const plain = build({ credentials: cred(null, 'secret') });
+    await expect(call(plain, withCred())).rejects.toThrow('no es una API key');
+    expect(none.sent).toHaveLength(0);
+    expect(plain.sent).toHaveLength(0);
+  });
+
+  it('el valor se enmascara en un error de red, en la respuesta y en los encabezados devueltos', async () => {
+    const b = build({ credentials: cred({ placement: 'header', param_name: 'X-Api-Key', allowed_host: 'example.com' }) });
+    b.actions.transport = jest.fn(async () => ({
+      status: 200,
+      headers: { 'x-echo': KEY },
+      body: JSON.stringify({ echo: KEY }),
+      truncated: false,
+    }));
+    const out = await b.actions.perform(1, { method: 'POST', url: PUBLIC_URL, credential: 'CRM_KEY' });
+    expect(out.secretValues).toContain(KEY);
+    expect(out.headers['x-echo']).not.toContain(KEY);
+    const r = await call(b, withCred({}), { echo: 'body.echo' });
+    expect(JSON.stringify(r)).not.toContain(KEY);
+
+    b.actions.transport = jest.fn(async () => {
+      throw Object.assign(new Error(`boom ${KEY}`), { code: `E_${KEY}` });
+    });
+    const err = await call(b, withCred()).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).not.toContain(KEY);
+  });
+
+  it('un cuerpo cortado por tamaño que termina en el inicio de la clave lo enmascara; uno completo no (review r3 H3)', async () => {
+    const b = build({ credentials: cred({ placement: 'header', param_name: 'X-Api-Key', allowed_host: 'example.com' }) });
+    const head = KEY.slice(0, 6);
+    b.actions.transport = jest.fn(async () => ({ status: 200, headers: {}, body: `ref ${head}`, truncated: true }));
+    const cut = await call(b, withCred({}), { raw: 'body' });
+    expect(JSON.stringify(cut)).not.toContain(head);
+    b.actions.transport = jest.fn(async () => ({ status: 200, headers: {}, body: `ref ${head}`, truncated: false }));
+    const whole = await call(b, withCred({}), { raw: 'body' });
+    expect(JSON.stringify(whole)).toContain(`ref ${head}`);
+  });
+
+  it('sin credencial el comportamiento no cambia (no se consulta)', async () => {
+    const b = build();
+    await call(b, {});
+    expect(b.secrets.resolveCredential).not.toHaveBeenCalled();
+    expect(b.sent[0].headers.Authorization).toBeUndefined();
+  });
+});
+
+describe('maskSecrets (review r2 H9)', () => {
+  it('masks raw, URL-encoded (upper and lower hex), form-encoded and JSON-escaped forms', () => {
+    const v = 'k/y "x"+z';
+    const echoed = [
+      v,
+      encodeURIComponent(v),
+      encodeURIComponent(v).replace(/%[0-9A-F]{2}/g, (h) => h.toLowerCase()),
+      new URLSearchParams({ k: v }).toString().slice(2),
+      JSON.stringify(v).slice(1, -1),
+    ].join(' | ');
+    expect(maskSecrets(echoed, [v])).toBe(['••••', '••••', '••••', '••••', '••••'].join(' | '));
+  });
+
+  it('masks the first characters of a value left at the end of a truncated body', () => {
+    expect(maskSecrets('{"token":"sk_live_12', ['sk_live_123456'], true)).toBe('{"token":"••••');
+    // Fewer than 4 characters of it, or text that is not its start, stay.
+    expect(maskSecrets('total: sk_', ['sk_live_123456'], true)).toBe('total: sk_');
+    expect(maskSecrets('end live_12', ['sk_live_123456'], true)).toBe('end live_12');
+  });
+
+  it('leaves a trailing prefix alone in text that was not cut (headers, errors, whole bodies) (review r3 H3)', () => {
+    expect(maskSecrets('ref sk_live_12', ['sk_live_123456'])).toBe('ref sk_live_12');
+    expect(maskSecrets('ref sk_live_12', ['sk_live_123456'], false)).toBe('ref sk_live_12');
+    // The whole value is still masked anywhere.
+    expect(maskSecrets('a sk_live_123456 b', ['sk_live_123456'])).toBe('a •••• b');
+  });
+
+  it('leaves values shorter than 4 characters alone (would garble ordinary text)', () => {
+    expect(maskSecrets('abc abc', ['abc'])).toBe('abc abc');
   });
 });

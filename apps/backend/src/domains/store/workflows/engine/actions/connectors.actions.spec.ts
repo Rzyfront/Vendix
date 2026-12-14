@@ -4,8 +4,14 @@ jest.mock('../../../../../messaging/messaging.service', () => ({ MessagingServic
 jest.mock('../../../../../email/email.service', () => ({ EmailService: class {} }));
 jest.mock('../../../template-flows/template-dispatch.service', () => ({ TemplateDispatchService: class {} }));
 jest.mock('../../../invoicing/one-shot-emission.service', () => ({ OneShotEmissionService: class {} }));
+jest.mock('../../../print-formats/services/fiscal-invoice-pdf-render.service', () => ({
+  FiscalInvoicePdfRenderService: class {},
+}));
+jest.mock('../../../../../common/services/s3.service', () => ({ S3Service: class {} }));
 
 import { RequestContextService } from '@common/context/request-context.service';
+import { FiscalInvoicePdfRenderService } from '../../../print-formats/services/fiscal-invoice-pdf-render.service';
+import { S3Service } from '../../../../../common/services/s3.service';
 import { WorkflowConnectorsActions } from './connectors.actions';
 import {
   WorkflowActionContext,
@@ -17,7 +23,7 @@ const STORE_ID = 5;
 const ORG_ID = 2;
 
 function build(
-  overrides: { channel?: unknown; order?: unknown; assignment?: unknown; dispatch?: unknown; staff?: unknown } = {},
+  overrides: { invoice?: unknown; channel?: unknown; order?: unknown; assignment?: unknown; dispatch?: unknown; staff?: unknown } = {},
 ) {
   const base = {
     stores: { findFirst: jest.fn().mockResolvedValue({ name: 'Tienda <Uno>' }) },
@@ -49,6 +55,13 @@ function build(
         .fn()
         .mockResolvedValue('order' in overrides ? overrides.order : { id: 40 }),
     },
+    invoices: {
+      findFirst: jest.fn().mockResolvedValue(
+        'invoice' in overrides
+          ? overrides.invoice
+          : { id: 88, invoice_number: 'SETT1', pdf_url: 'invoices/88.pdf' },
+      ),
+    },
   };
   const email = { sendEmail: jest.fn().mockResolvedValue({ success: true }) };
   const messaging = {
@@ -63,7 +76,13 @@ function build(
       message: null,
     }),
   };
-  const moduleRef = { get: jest.fn().mockReturnValue(oneShot) };
+  const pdfRender = { renderBuffer: jest.fn().mockResolvedValue(Buffer.from('%PDF-fresh')) };
+  const s3 = { downloadFile: jest.fn().mockResolvedValue(Buffer.from('%PDF-stored')) };
+  const moduleRef = {
+    get: jest.fn((token: unknown) =>
+      token === FiscalInvoicePdfRenderService ? pdfRender : token === S3Service ? s3 : oneShot,
+    ),
+  };
   const templates = {
     resolve: jest
       .fn()
@@ -79,10 +98,10 @@ function build(
     moduleRef as never,
     templates as never,
   );
-  return { actions, prisma, base, email, messaging, oneShot, moduleRef, templates };
+  return { actions, prisma, base, email, messaging, oneShot, moduleRef, templates, pdfRender, s3 };
 }
 
-function ctx(map: Record<string, unknown>): WorkflowActionContext {
+function ctx(map: Record<string, unknown>, permissions: string[] = []): WorkflowActionContext {
   return {
     instance: {
       id: 70,
@@ -93,7 +112,7 @@ function ctx(map: Record<string, unknown>): WorkflowActionContext {
     } as WorkflowInstanceRow,
     map,
     actingUserId: 9,
-    permissions: [],
+    permissions,
     asPublisher: (fn) =>
       RequestContextService.runIsolated(
         { store_id: STORE_ID, organization_id: ORG_ID, user_id: 9, is_super_admin: false, is_owner: false, permissions: [] },
@@ -104,8 +123,11 @@ function ctx(map: Record<string, unknown>): WorkflowActionContext {
 
 describe('WorkflowConnectorsActions', () => {
   describe('vendix.email.send_template', () => {
-    const run = (k: ReturnType<typeof build>, map: Record<string, unknown>) =>
-      k.actions.handlers['vendix.email.send_template']!(ctx(map));
+    const run = (
+      k: ReturnType<typeof build>,
+      map: Record<string, unknown>,
+      permissions: string[] = ['invoicing:read'],
+    ) => k.actions.handlers['vendix.email.send_template']!(ctx(map, permissions));
 
     it('dispatches every copy with the «Flujo» inbox context, the customer resolved by address (QUI-1198, r2 H2)', async () => {
       const k = build({ staff: [{ email: 'equipo@tienda.co' }] });
@@ -162,6 +184,67 @@ describe('WorkflowConnectorsActions', () => {
           context: { customer_id: 4, order_id: 40, booking_id: 77 },
         }),
       );
+    });
+
+    it('attaches the PDF of attach_invoice_id, read scoped as the publisher', async () => {
+      const k = build();
+      await run(k, { node_key: 'n_ab12', to: 'a@b.co', attach_invoice_id: '88' });
+      expect(k.prisma.invoices.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 88 } }),
+      );
+      expect(k.pdfRender.renderBuffer).toHaveBeenCalledWith(STORE_ID, 88);
+      expect(k.templates.dispatch).toHaveBeenCalledWith(
+        expect.objectContaining({
+          attachments: [
+            {
+              filename: 'Factura-SETT1.pdf',
+              content: Buffer.from('%PDF-fresh'),
+              contentType: 'application/pdf',
+            },
+          ],
+        }),
+      );
+    });
+
+    it('falls back to the PDF stored in S3 when the fresh render fails', async () => {
+      const k = build();
+      k.pdfRender.renderBuffer.mockRejectedValue(new Error('render down'));
+      await run(k, { node_key: 'n_ab12', to: 'a@b.co', attach_invoice_id: '88' });
+      expect(k.s3.downloadFile).toHaveBeenCalledWith('invoices/88.pdf');
+      expect(k.templates.dispatch.mock.calls[0][0].attachments[0].content).toEqual(
+        Buffer.from('%PDF-stored'),
+      );
+    });
+
+    it('sends no attachment when attach_invoice_id is absent', async () => {
+      const k = build();
+      await run(k, { node_key: 'n_ab12', to: 'a@b.co' });
+      expect(k.prisma.invoices.findFirst).not.toHaveBeenCalled();
+      expect(k.templates.dispatch.mock.calls[0][0]).not.toHaveProperty('attachments');
+    });
+
+    it('review r1 H1: a publisher without invoicing:read cannot attach the invoice and nothing is sent', async () => {
+      const k = build();
+      const done = run(k, { node_key: 'n_ab12', to: 'a@b.co', attach_invoice_id: '88' }, ['store:workflows:manage']);
+      await expect(done).rejects.toBeInstanceOf(WorkflowActionInputError);
+      await expect(done).rejects.toThrow('invoicing:read');
+      expect(k.prisma.invoices.findFirst).not.toHaveBeenCalled();
+      expect(k.pdfRender.renderBuffer).not.toHaveBeenCalled();
+      expect(k.templates.dispatch).not.toHaveBeenCalled();
+    });
+
+    it('review r1 H1: without invoicing:read the email without attachment still goes out', async () => {
+      const k = build();
+      await run(k, { node_key: 'n_ab12', to: 'a@b.co' }, ['store:workflows:manage']);
+      expect(k.templates.dispatch).toHaveBeenCalledTimes(1);
+    });
+
+    it('rejects an invoice that is not of the store and sends nothing', async () => {
+      const k = build({ invoice: null });
+      await expect(
+        run(k, { node_key: 'n_ab12', to: 'a@b.co', attach_invoice_id: '999' }),
+      ).rejects.toBeInstanceOf(WorkflowActionInputError);
+      expect(k.templates.dispatch).not.toHaveBeenCalled();
     });
 
     it('switch off (no active assignment) sends nothing and succeeds', async () => {

@@ -156,6 +156,63 @@ describe('P3 validator — HTTP node, secrets and output (P3.2)', () => {
   });
 });
 
+describe('QUI-1225 review r2 — named credentials (H3, H8)', () => {
+  const step = (action: string, map: Record<string, unknown>) => flow({}, { on_enter: [{ action, map }] });
+  const errs = (d: any, ctx?: any) => validateWorkflowDefinition(d, ctx).errors.map((e) => `${e.code} ${e.message}`);
+
+  it('a credential or signing secret cannot come from a template (literal name only)', () => {
+    const http = step('vendix.http.request', { method: 'GET', url: 'https://api.alegra.com/x', credential: '{{fields.nombre}}' });
+    const hook = step('vendix.webhook.send', { url: 'https://hooks.example.com/x', signing_secret: '{{fields.nombre}}' });
+    for (const d of [http, hook]) {
+      expect(errs(d, { secretNames: ['FIRMA'], apiKeyNames: ['ALEGRA_KEY'] })).toEqual([
+        expect.stringMatching(/^SECRET_UNKNOWN .*la credencial se elige por su nombre; no admite tokens/),
+      ]);
+    }
+  });
+
+  it('an API key with a literal http:// URL fails at publish; https and a templated URL pass', () => {
+    const http = (url: string) => step('vendix.http.request', { method: 'GET', url, credential: 'ALEGRA_KEY' });
+    const ctx = { apiKeyNames: ['ALEGRA_KEY'] };
+    expect(errs(http('http://api.alegra.com/x'), ctx)).toEqual([
+      expect.stringMatching(/^MAP_INVALID .*la credencial solo se envía por https/),
+    ]);
+    expect(errs(http('https://api.alegra.com/x'), ctx)).toEqual([]);
+    expect(errs(http('{{fields.nombre}}'), ctx)).toEqual([]);
+    // Without a credential http:// stays allowed (previous behaviour).
+    expect(codes(step('vendix.http.request', { method: 'GET', url: 'http://api.example.com/x' }))).toEqual([]);
+  });
+});
+
+describe('QUI-1225 validator — output of searches, stock and payment links', () => {
+  const act = (action: string, map: Record<string, unknown>, output: Record<string, string>) =>
+    flow({}, { on_enter: [{ action, map, output }] });
+
+  it('a search saves count, ids, items and a column of the first row into declared fields', () => {
+    expect(
+      codes(act('vendix.customer.find', { search: 'ana' }, { monto: 'count', nombre: 'first.email' })),
+    ).toEqual([]);
+    expect(codes(act('vendix.product.find', { search: 'cafe' }, { nombre: 'items' }))).toEqual([]);
+  });
+
+  it('stock and payment link save their own paths only', () => {
+    expect(codes(act('vendix.inventory.get_stock', { product_id: '7' }, { monto: 'available' }))).toEqual([]);
+    expect(
+      codes(act('vendix.payment_link.create', { name: 'Anticipo', amount: '1000' }, { nombre: 'url' })),
+    ).toEqual([]);
+    expect(codes(act('vendix.inventory.get_stock', { product_id: '7' }, { monto: 'body' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+    expect(codes(act('vendix.customer.find', {}, { nombre: 'first.Email' }))).toContain('HTTP_OUTPUT_INVALID');
+    expect(codes(act('vendix.customer.find', {}, { soporte: 'count' }))).toContain('FIELD_UNKNOWN');
+  });
+
+  it('an action without an output kind still rejects an output', () => {
+    expect(codes(act('vendix.customer.add_note', { customer_id: '1', body: 'x' }, { nombre: 'count' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+  });
+});
+
 describe('P3 validator — multi-step form, file size and external requirements (P3.4, P3.5)', () => {
   it('accepts steps that cover the form in order and files up to 100 MB', () => {
     const d = flow({}, {

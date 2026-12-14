@@ -27,6 +27,7 @@ import { WorkflowAccessPolicy } from '../../domains/store/workflows/access/workf
 import { WorkflowFilesService } from '../../domains/store/workflows/files/workflow-files.service';
 import { WorkflowInstancesService } from '../../domains/store/workflows/instances/workflow-instances.service';
 import { WorkGroupsService } from '../../domains/store/workflows/work-groups.service';
+import { WorkflowActionResult } from '../../domains/store/workflows/engine/actions/workflow-action.types';
 import { FakeWorkflowDb } from './fake-workflow-prisma';
 
 export interface TestCtx {
@@ -105,7 +106,7 @@ export function buildWorkflowKit(opts: { unscopedTx?: boolean } = {}) {
   // ledger and history run on the fake db.
   const capabilityExecutor = {
     resolvePublisher: jest.fn(async () => ({ actingUserId: 1, permissions: [] as string[] })),
-    runCapability: jest.fn(async () => ({ record_id: null as number | null })),
+    runCapability: jest.fn(async (): Promise<WorkflowActionResult> => ({ record_id: null })),
   };
   const capabilityTools = new WorkflowCapabilityToolsService(
     prisma,

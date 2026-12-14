@@ -25,4 +25,18 @@ export const CAPABILITY_VEX_EQUIVALENTS: Partial<Record<WorkflowVendixActionName
   'vendix.receivable.register_payment': 'collect_receivable',
   'vendix.purchase_order.receive': 'approve_receive_purchase_order',
   'vendix.booking.create': 'manage_bookings',
+  // QUI-1225 (F3)
+  'vendix.customer.find': 'find_customer',
+  'vendix.product.find': 'find_product',
+  'vendix.order.find': 'list_orders',
+  'vendix.supplier.find': 'find_supplier',
+  'vendix.inventory.get_stock': 'get_stock_levels',
+  'vendix.customer.add_note': 'add_customer_note',
+  'vendix.customer.assign_owner': 'assign_customer_owner',
+  'vendix.crm_opportunity.create': 'create_crm_opportunity',
+  'vendix.crm_opportunity.move': 'move_crm_opportunity',
+  'vendix.quotation.create': 'create_quotation',
+  'vendix.quotation.convert_to_order': 'convert_quotation_to_order',
+  'vendix.booking.cancel': 'transition_booking',
+  'vendix.booking.reschedule': 'reschedule_booking',
 };
