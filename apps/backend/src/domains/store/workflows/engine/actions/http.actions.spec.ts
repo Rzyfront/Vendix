@@ -449,6 +449,17 @@ describe('vendix.http.request con credencial (API key)', () => {
     expect((err as Error).message).not.toContain(KEY);
   });
 
+  it('un cuerpo cortado por tamaño que termina en el inicio de la clave lo enmascara; uno completo no (review r3 H3)', async () => {
+    const b = build({ credentials: cred({ placement: 'header', param_name: 'X-Api-Key', allowed_host: 'example.com' }) });
+    const head = KEY.slice(0, 6);
+    b.actions.transport = jest.fn(async () => ({ status: 200, headers: {}, body: `ref ${head}`, truncated: true }));
+    const cut = await call(b, withCred({}), { raw: 'body' });
+    expect(JSON.stringify(cut)).not.toContain(head);
+    b.actions.transport = jest.fn(async () => ({ status: 200, headers: {}, body: `ref ${head}`, truncated: false }));
+    const whole = await call(b, withCred({}), { raw: 'body' });
+    expect(JSON.stringify(whole)).toContain(`ref ${head}`);
+  });
+
   it('sin credencial el comportamiento no cambia (no se consulta)', async () => {
     const b = build();
     await call(b, {});
@@ -471,10 +482,17 @@ describe('maskSecrets (review r2 H9)', () => {
   });
 
   it('masks the first characters of a value left at the end of a truncated body', () => {
-    expect(maskSecrets('{"token":"sk_live_12', ['sk_live_123456'])).toBe('{"token":"••••');
+    expect(maskSecrets('{"token":"sk_live_12', ['sk_live_123456'], true)).toBe('{"token":"••••');
     // Fewer than 4 characters of it, or text that is not its start, stay.
-    expect(maskSecrets('total: sk_', ['sk_live_123456'])).toBe('total: sk_');
-    expect(maskSecrets('end live_12', ['sk_live_123456'])).toBe('end live_12');
+    expect(maskSecrets('total: sk_', ['sk_live_123456'], true)).toBe('total: sk_');
+    expect(maskSecrets('end live_12', ['sk_live_123456'], true)).toBe('end live_12');
+  });
+
+  it('leaves a trailing prefix alone in text that was not cut (headers, errors, whole bodies) (review r3 H3)', () => {
+    expect(maskSecrets('ref sk_live_12', ['sk_live_123456'])).toBe('ref sk_live_12');
+    expect(maskSecrets('ref sk_live_12', ['sk_live_123456'], false)).toBe('ref sk_live_12');
+    // The whole value is still masked anywhere.
+    expect(maskSecrets('a sk_live_123456 b', ['sk_live_123456'])).toBe('a •••• b');
   });
 
   it('leaves values shorter than 4 characters alone (would garble ordinary text)', () => {

@@ -102,13 +102,15 @@ function maskVariants(v: string): string[] {
 
 /**
  * Replaces every secret value in `text` with a mask, in each of its echoed
- * forms. A body cut to the size limit may end in the first characters of a
- * value: that trailing prefix is masked too.
+ * forms. Only a body cut to the size limit (`truncated`) may end in the
+ * first characters of a value, so only then is that trailing prefix masked
+ * too; other text (headers, errors, whole bodies) keeps it (review r3 H3).
  */
-export function maskSecrets(text: string, values: readonly string[]): string {
+export function maskSecrets(text: string, values: readonly string[], truncated = false): string {
   let out = text;
   const variants = values.flatMap(maskVariants);
   for (const v of variants) out = out.split(v).join('••••');
+  if (!truncated) return out;
   for (const v of variants) {
     for (let k = v.length - 1; k >= MASK_MIN_LENGTH; k--) {
       if (out.endsWith(v.slice(0, k))) {
@@ -268,7 +270,7 @@ export class WorkflowHttpActions implements WorkflowActionGroup {
         {
           status,
           headers: outcome.headers,
-          body: maskSecrets(outcome.body, outcome.secretValues),
+          body: maskSecrets(outcome.body, outcome.secretValues, outcome.truncated),
         },
       ),
     };
