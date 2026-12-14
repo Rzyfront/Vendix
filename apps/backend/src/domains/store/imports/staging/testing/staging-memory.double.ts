@@ -1,0 +1,472 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+import { RequestContextService } from '@common/context/request-context.service';
+import type { FieldSpec, ImportRowValidation, ImportStagingRow, MovementKind, RelationSpec } from '../../contracts/imports-contract';
+import type { ImportLookupHit, ImportLookupSpec, StagingDuplicateGroup, StagingInsertRow, StagingLiveRun, StagingTenant } from '../import-staging.repository';
+import type { StagingRowUpdate } from '../staging.types';
+import { IMPORT_RUN_LIVE_STAGING_STATUSES } from '../../contracts/imports-contract';
+
+/**
+ * In-memory doubles of the staging persistence for the u2-04 specs: a Prisma
+ * delegate subset (where with equality, in, notIn, gt, not, array_contains,
+ * OR; orderBy, take, skip, select) and a repository whose raw-SQL methods
+ * apply the same rules on the same rows (tenant by `store_id`, GROUP BY
+ * duplicates, ON CONFLICT DO NOTHING).
+ */
+
+type Row = Record<string, any>;
+
+const same = (a: unknown, b: unknown): boolean => {
+  if (a === null || a === undefined) return b === null || b === undefined;
+  if (typeof a === 'bigint' || typeof b === 'bigint') return b !== null && b !== undefined && String(a) === String(b);
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  return a === b;
+};
+
+const contains = (haystack: unknown, needle: Row): boolean =>
+  Array.isArray(haystack) && haystack.some((el) => el && Object.entries(needle).every(([k, v]) => same(v, el[k])));
+
+const isOperator = (cond: unknown): cond is Row =>
+  !!cond && typeof cond === 'object' && !(cond instanceof Date) && !Array.isArray(cond);
+
+export function matches(row: Row, where: Row | undefined): boolean {
+  for (const [key, cond] of Object.entries(where ?? {})) {
+    if (cond === undefined) continue;
+    if (key === 'OR') {
+      if (!(cond as Row[]).some((c) => matches(row, c))) return false;
+      continue;
+    }
+    if (key === 'AND') {
+      if (!(cond as Row[]).every((c) => matches(row, c))) return false;
+      continue;
+    }
+    const value = row[key];
+    if (isOperator(cond)) {
+      if ('in' in cond && !(cond.in as unknown[]).some((x) => same(x, value))) return false;
+      if ('notIn' in cond && (cond.notIn as unknown[]).some((x) => same(x, value))) return false;
+      if ('gt' in cond && !(Number(value) > Number(cond.gt))) return false;
+      if ('lt' in cond && !(Number(value) < Number(cond.lt))) return false;
+      if ('not' in cond && same(cond.not, value)) return false;
+      if ('array_contains' in cond && !(cond.array_contains as Row[]).every((n) => contains(value, n))) return false;
+      continue;
+    }
+    if (!same(cond, value)) return false;
+  }
+  return true;
+}
+
+const clone = <T>(v: T): T => (v === undefined ? v : (structuredClone(v) as T));
+
+const SEQ_BIGINT = new Set(['import_tables', 'import_staging_rows', 'import_decisions']);
+
+const DEFAULTS: Record<string, () => Row> = {
+  import_runs: () => ({ revision: 0, counters: {}, context: null, needs_input_reason: null, ai_consent: null, ai_estimate: null }),
+  import_sources: () => ({ storage_status: 'pending_upload', pages_pending: [], pages_failed_ai: null, ai_batches: null, origin_ref: null }),
+  import_tables: () => ({
+    column_map: [],
+    decided_by: null,
+    status: 'pending',
+    deferred_kind: null,
+    unsupported_kind: null,
+    is_manual: false,
+    layout: null,
+    layout_ops: null,
+    document_header: null,
+    row_count: 0,
+    source_system: null,
+    locator: null,
+    target_key: null,
+    movement: null,
+  }),
+  import_staging_rows: () => ({
+    data: {},
+    raw: null,
+    match_key: null,
+    action: 'create',
+    status: 'valid',
+    existing_id: null,
+    errors: [],
+    edited: false,
+    excluded: false,
+    row_version: 0,
+    extraction_confidence: null,
+    group_key: null,
+  }),
+  import_decisions: () => ({ options: [], suggested: null, suggested_by: null, chosen: null, chosen_by: null, chosen_at: null, status: 'open' }),
+};
+
+export class MemoryDb {
+  readonly tables: Record<string, Row[]> = {
+    import_runs: [],
+    import_sources: [],
+    import_tables: [],
+    import_staging_rows: [],
+    import_decisions: [],
+    import_run_items: [],
+  };
+  /** Records the relation resolver finds (`lookup`), per entity. */
+  readonly lookups: { entity: string; store_id: number | null; organization_id: number; key: string; hit: ImportLookupHit }[] = [];
+  private seq = 0;
+  private readonly index = new Map<string, Map<string, Row>>();
+
+  nextId(model: string): number | bigint {
+    this.seq += 1;
+    return SEQ_BIGINT.has(model) ? BigInt(this.seq) : this.seq;
+  }
+
+  insert(model: string, data: Row): Row {
+    const now = new Date();
+    const row = { ...(DEFAULTS[model]?.() ?? {}), created_at: now, updated_at: now, ...clone(data) };
+    if (row.id === undefined) row.id = this.nextId(model);
+    this.tables[model].push(row);
+    this.indexOf(model).set(String(row.id), row);
+    return row;
+  }
+
+  private indexOf(model: string): Map<string, Row> {
+    let map = this.index.get(model);
+    if (!map) {
+      map = new Map();
+      this.index.set(model, map);
+    }
+    return map;
+  }
+
+  /** Rows matching `where`; a scalar `id` goes through the index. */
+  rows(model: string, where?: Row): Row[] {
+    const id = where?.id;
+    if (id !== undefined && id !== null && (typeof id !== 'object')) {
+      const row = this.indexOf(model).get(String(id));
+      return row && matches(row, where) ? [row] : [];
+    }
+    if (id && typeof id === 'object' && Array.isArray((id as Row).in)) {
+      const out: Row[] = [];
+      for (const k of (id as Row).in as unknown[]) {
+        const row = this.indexOf(model).get(String(k));
+        if (row && matches(row, where)) out.push(row);
+      }
+      return out;
+    }
+    return this.tables[model].filter((r) => matches(r, where));
+  }
+
+  remove(model: string, where?: Row): number {
+    const doomed = new Set(this.rows(model, where));
+    if (!doomed.size) return 0;
+    const keep = this.tables[model].filter((r) => !doomed.has(r));
+    this.tables[model].splice(0, this.tables[model].length, ...keep);
+    for (const r of doomed) this.indexOf(model).delete(String(r.id));
+    return doomed.size;
+  }
+}
+
+function project(row: Row, select?: Row): Row {
+  if (!select) return clone(row);
+  const out: Row = {};
+  for (const [k, on] of Object.entries(select)) if (on) out[k] = clone(row[k]);
+  return out;
+}
+
+function order(rows: Row[], orderBy?: Row | Row[]): Row[] {
+  const list = Array.isArray(orderBy) ? orderBy : orderBy ? [orderBy] : [];
+  if (!list.length) return rows;
+  return [...rows].sort((a, b) => {
+    for (const o of list) {
+      const [k, dir] = Object.entries(o)[0];
+      const x = a[k];
+      const y = b[k];
+      if (same(x, y)) continue;
+      const cmp = (typeof x === 'bigint' || typeof y === 'bigint' ? Number(x) - Number(y) : x < y ? -1 : 1) < 0 ? -1 : 1;
+      return dir === 'desc' ? -cmp : cmp;
+    }
+    return 0;
+  });
+}
+
+function delegate(db: MemoryDb, model: string) {
+  return {
+    findFirst: async (args: Row = {}) => {
+      const found = order(db.rows(model, args.where), args.orderBy)[0];
+      return found ? project(found, args.select) : null;
+    },
+    findMany: async (args: Row = {}) => {
+      let rows = order(db.rows(model, args.where), args.orderBy);
+      if (args.skip) rows = rows.slice(args.skip);
+      if (args.take !== undefined) rows = rows.slice(0, args.take);
+      return rows.map((r) => project(r, args.select));
+    },
+    count: async (args: Row = {}) => db.rows(model, args.where).length,
+    create: async (args: Row) => project(db.insert(model, args.data), args.select),
+    updateMany: async (args: Row) => {
+      const rows = db.rows(model, args.where);
+      for (const r of rows) {
+        for (const [k, v] of Object.entries(args.data ?? {})) {
+          r[k] = v && typeof v === 'object' && 'increment' in (v as Row) ? (r[k] ?? 0) + (v as Row).increment : clone(v);
+        }
+        r.updated_at = new Date();
+      }
+      return { count: rows.length };
+    },
+    deleteMany: async (args: Row = {}) => ({ count: db.remove(model, args.where) }),
+  };
+}
+
+/** The `StorePrismaService` subset the staging uses (store scope applied by the specs' data). */
+export function memoryPrisma(db: MemoryDb): any {
+  return {
+    import_runs: delegate(db, 'import_runs'),
+    import_sources: delegate(db, 'import_sources'),
+    import_tables: delegate(db, 'import_tables'),
+    import_staging_rows: delegate(db, 'import_staging_rows'),
+    import_decisions: delegate(db, 'import_decisions'),
+  };
+}
+
+const keyText = (v: unknown) => String(v ?? '').trim().toLowerCase();
+
+/** `ImportStagingRepository` over `MemoryDb`, same semantics as its SQL. */
+export class MemoryStagingRepository {
+  readonly calls: { lookup: number; maxRowNumber: number } = { lookup: 0, maxRowNumber: 0 };
+  /** Rows after which `insertChunk` throws once (a worker killed mid-analysis). */
+  failAfterRows: number | null = null;
+
+  constructor(private readonly db: MemoryDb) {}
+
+  private runOk(tenant: StagingTenant, runId: number, statuses: readonly string[]): boolean {
+    return this.db.rows('import_runs', { id: runId, store_id: tenant.store_id }).some((r) => statuses.includes(r.status));
+  }
+
+  async ensureTable(tenant: StagingTenant, runId: number, table: Row, statuses: readonly string[]): Promise<bigint | null> {
+    if (!this.runOk(tenant, runId, statuses)) return null;
+    const found = this.db.rows('import_tables', { run_id: runId, source_id: table.source_id, table_key: table.table_key })[0];
+    if (found) return found.id;
+    return this.db.insert('import_tables', {
+      run_id: runId,
+      store_id: tenant.store_id,
+      organization_id: tenant.organization_id,
+      source_id: table.source_id,
+      table_key: table.table_key,
+      locator: table.locator ?? null,
+      layout: table.layout ?? null,
+      is_manual: table.is_manual ?? false,
+      target_key: table.target_key ?? null,
+      movement: table.movement ?? null,
+      column_map: table.column_map ?? [],
+    }).id;
+  }
+
+  async insertChunk(tenant: StagingTenant, runId: number, tableId: bigint, rows: StagingInsertRow[], statuses: readonly string[]): Promise<number> {
+    if (!this.runOk(tenant, runId, statuses)) return 0;
+    let n = 0;
+    const existing = this.db.rows('import_staging_rows', { table_id: tableId });
+    const numbers = new Set(existing.map((e) => e.row_number));
+    let count = existing.length;
+    for (const r of rows) {
+      if (this.failAfterRows !== null && count >= this.failAfterRows) {
+        this.failAfterRows = null;
+        throw new Error('worker killed');
+      }
+      if (numbers.has(r.row_number)) continue;
+      numbers.add(r.row_number);
+      count++;
+      this.db.insert('import_staging_rows', {
+        run_id: runId,
+        store_id: tenant.store_id,
+        organization_id: tenant.organization_id,
+        table_id: tableId,
+        row_ref: r.row_ref,
+        row_number: r.row_number,
+        group_key: r.group_key,
+        raw: r.raw,
+        data: r.data ?? {},
+        extraction_confidence: r.extraction_confidence ?? null,
+      });
+      n++;
+    }
+    return n;
+  }
+
+  async maxRowNumber(tenant: StagingTenant, runId: number, tableId: bigint): Promise<number> {
+    this.calls.maxRowNumber++;
+    const rows = this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId });
+    return rows.reduce((m, r) => Math.max(m, r.row_number), 0);
+  }
+
+  async updateRows(tenant: StagingTenant, runId: number, updates: StagingRowUpdate[]): Promise<number> {
+    let n = 0;
+    for (const u of updates) {
+      const row = this.db.rows('import_staging_rows', { id: u.id, run_id: runId, store_id: tenant.store_id })[0];
+      if (!row) continue;
+      if (u.data !== undefined) row.data = clone(u.data);
+      if (u.raw !== undefined) row.raw = clone(u.raw);
+      if (u.match_key !== undefined) row.match_key = u.match_key;
+      if (u.action !== undefined) row.action = u.action;
+      if (u.status !== undefined) row.status = u.status;
+      if (u.existing_id !== undefined) row.existing_id = u.existing_id;
+      if (u.errors !== undefined) row.errors = clone(u.errors);
+      if (u.excluded !== undefined) row.excluded = u.excluded;
+      n++;
+    }
+    return n;
+  }
+
+  async duplicateGroups(tenant: StagingTenant, runId: number, tableId: bigint, keys?: string[]): Promise<StagingDuplicateGroup[]> {
+    if (keys && keys.length === 0) return [];
+    const groups = new Map<string, number[]>();
+    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false })) {
+      if (!r.match_key || (keys && !keys.includes(r.match_key))) continue;
+      groups.set(r.match_key, [...(groups.get(r.match_key) ?? []), r.row_number]);
+    }
+    return [...groups.entries()]
+      .filter(([, n]) => n.length > 1)
+      .map(([match_key, n]) => ({ match_key, count: n.length, first_row: Math.min(...n), last_row: Math.max(...n) }));
+  }
+
+  async liveStagingRuns(tenant: StagingTenant, excludeRunId: number): Promise<StagingLiveRun[]> {
+    return this.db
+      .rows('import_runs', { store_id: tenant.store_id })
+      .filter((r) => r.id !== excludeRunId && (IMPORT_RUN_LIVE_STAGING_STATUSES as readonly string[]).includes(r.status))
+      .map((r) => ({ public_id: r.public_id, number: r.number, created_at: r.created_at, rows: this.db.rows('import_staging_rows', { run_id: r.id }).length }))
+      .filter((r) => r.rows > 0);
+  }
+
+  async maxWidth(tenant: StagingTenant, runId: number, tableId: bigint): Promise<number> {
+    return this.db
+      .rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId })
+      .reduce((m, r) => Math.max(m, Array.isArray(r.raw?.cells) ? r.raw.cells.length : 0), 0);
+  }
+
+  async countRunRows(tenant: StagingTenant, runId: number): Promise<number> {
+    return this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId }).length;
+  }
+
+  async tableCounts(tenant: StagingTenant, runId: number) {
+    const groups = new Map<string, Row>();
+    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId })) {
+      const k = `${r.table_id}|${r.action}|${r.status}|${r.excluded}`;
+      const g = groups.get(k) ?? { table_id: r.table_id, action: r.action, status: r.status, excluded: r.excluded, n: 0 };
+      g.n++;
+      groups.set(k, g);
+    }
+    return [...groups.values()] as { table_id: bigint; action: string; status: string; excluded: boolean; n: number }[];
+  }
+
+  async distinctValues(tenant: StagingTenant, runId: number, tableId: bigint, field: string, limit: number): Promise<string[]> {
+    const set = new Set<string>();
+    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, table_id: tableId, excluded: false })) {
+      const v = keyText(r.data?.[field]);
+      if (v) set.add(v);
+    }
+    return [...set].slice(0, limit);
+  }
+
+  async valuesInTables(tenant: StagingTenant, runId: number, tableIds: bigint[], field: string, values: string[]): Promise<Set<string>> {
+    const out = new Set<string>();
+    for (const r of this.db.rows('import_staging_rows', { store_id: tenant.store_id, run_id: runId, excluded: false })) {
+      if (!tableIds.some((t) => same(t, r.table_id))) continue;
+      const v = keyText(r.data?.[field]);
+      if (values.includes(v)) out.add(v);
+    }
+    return out;
+  }
+
+  async lookup(spec: ImportLookupSpec, tenant: StagingTenant, keys: string[]): Promise<Map<string, ImportLookupHit>> {
+    this.calls.lookup++;
+    const out = new Map<string, ImportLookupHit>();
+    for (const rec of this.db.lookups) {
+      if (rec.entity !== spec.entity || !keys.includes(rec.key)) continue;
+      const tenantOk =
+        spec.tenant === 'store'
+          ? rec.store_id === tenant.store_id
+          : rec.organization_id === tenant.organization_id &&
+            (spec.tenant !== 'organization_shared_store' || rec.store_id === null || rec.store_id === tenant.store_id);
+      if (!tenantOk) continue;
+      const current = out.get(rec.key);
+      if (current && !current.inactive) continue;
+      out.set(rec.key, clone(rec.hit));
+    }
+    return out;
+  }
+
+  async revertedCreations(tenant: StagingTenant, entity: string, ids: number[]): Promise<Set<number>> {
+    return new Set(
+      this.db
+        .rows('import_run_items', { store_id: tenant.store_id, entity, action: 'created', revert_status: 'reverted' })
+        .filter((i) => ids.includes(i.entity_id))
+        .map((i) => i.entity_id as number),
+    );
+  }
+}
+
+/** A fake target handler: fields, match keys and a deterministic `validateRows`. */
+export interface FakeHandlerOptions {
+  key: string;
+  fields: FieldSpec[];
+  matchKeys?: string[][];
+  relations?: RelationSpec[];
+  movements?: MovementKind[];
+  /** Extra rule per row: issues to add. */
+  rule?: (row: ImportStagingRow) => { code: string; field?: string; message: string; severity: 'error' | 'warning' }[];
+}
+
+export function fakeHandler(opts: FakeHandlerOptions) {
+  return {
+    key: opts.key,
+    fields: opts.fields,
+    relations: opts.relations ?? [],
+    matchKeys: opts.matchKeys ?? [],
+    movements: opts.movements ?? ['create', 'update', 'upsert'],
+    atomicity: 'page' as const,
+    impact: () => 'low' as const,
+    validateRows: jest.fn(async (rows: ImportStagingRow[]): Promise<ImportRowValidation[]> =>
+      rows.map((row) => {
+        const issues = [
+          ...opts.fields
+            .filter((f) => f.required && !String(row.data[f.key] ?? '').trim())
+            .map((f) => ({ code: 'required', field: f.key, message: `Falta ${f.label}`, severity: 'error' as const })),
+          ...(opts.rule?.(row) ?? []),
+        ];
+        const error = issues.some((i) => i.severity === 'error');
+        return {
+          row_id: row.id,
+          status: error ? 'error' : issues.length ? 'warning' : 'valid',
+          action: error ? 'error' : row.action === 'skip' ? 'skip' : (row.existing_id ? 'update' : 'create'),
+          existing_id: row.existing_id ?? null,
+          issues,
+        };
+      }),
+    ),
+  };
+}
+
+/** A registry with the given handlers (get / require / has). */
+export function fakeRegistry(handlers: ReturnType<typeof fakeHandler>[]): any {
+  const byKey = new Map(handlers.map((h) => [h.key, h]));
+  return {
+    get: (k: string) => byKey.get(k),
+    has: (k: string) => byKey.has(k),
+    require: (k: string) => {
+      const h = byKey.get(k);
+      if (!h) throw new Error(`no handler ${k}`);
+      return h;
+    },
+  };
+}
+
+/** Runs `fn` as `user` of `store` (the request context the services read). */
+export function asUser<T>(
+  ctx: { store_id: number; organization_id: number; user_id: number; permissions?: string[] },
+  fn: () => Promise<T>,
+): Promise<T> {
+  return RequestContextService.runIsolated(
+    {
+      is_super_admin: false,
+      is_owner: false,
+      store_id: ctx.store_id,
+      organization_id: ctx.organization_id,
+      user_id: ctx.user_id,
+      roles: [],
+      permissions: ctx.permissions ?? ['store:imports:use'],
+    } as any,
+    fn,
+  );
+}

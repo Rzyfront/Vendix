@@ -1,0 +1,272 @@
+import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
+import {
+  IMPORT_BLOCKING_DECISION_KINDS,
+  checkImportRunTransition,
+  isNeedsInputReason,
+  type ImportDecisionKind,
+  type ImportDecisionOption,
+  type ImportDecisionSuggestedBy,
+  type ImportDecisionView,
+  type ImportRunStatus,
+  type NeedsInputReason,
+} from '../contracts/imports-contract';
+import type { StagingRunRecord } from './staging.types';
+
+/** A decision card the staging writes (§14.5). Ids, keys and counts only. */
+export interface StagingDecisionDraft {
+  kind: ImportDecisionKind;
+  table_id: bigint | null;
+  impact: 'low' | 'high';
+  options: ImportDecisionOption[];
+  /** Column ref the card is about (`column_movement`, `column`, `relation`). */
+  column?: string | null;
+  suggested?: string | null;
+  suggested_by?: ImportDecisionSuggestedBy | null;
+  details?: Record<string, unknown>;
+  /** Low-impact card with a suggestion: born `resolved` (§3.3). */
+  resolve_with_suggestion?: boolean;
+}
+
+export interface StagingDecisionRecord {
+  id: bigint;
+  run_id: number;
+  table_id: bigint | null;
+  kind: string;
+  impact: string;
+  options: unknown;
+  suggested: unknown;
+  suggested_by: string | null;
+  chosen: unknown;
+  chosen_by: string | null;
+  chosen_at: Date | null;
+  status: string;
+}
+
+const json = (value: unknown) => value as Prisma.InputJsonValue;
+
+const valueOf = (value: unknown): string | null =>
+  value && typeof value === 'object' && typeof (value as { value?: unknown }).value === 'string'
+    ? (value as { value: string }).value
+    : null;
+
+const fieldOf = <T>(value: unknown, key: string): T | undefined =>
+  value && typeof value === 'object' ? ((value as Record<string, unknown>)[key] as T) : undefined;
+
+/**
+ * Column ref a card is about: `suggested.column` (this unit) or u2-02's
+ * `column_index` / `split_of` (`"3"`, `"~3"`).
+ */
+export function decisionColumn(suggested: unknown): string | null {
+  const column = fieldOf<string | null>(suggested, 'column');
+  if (typeof column === 'string') return column;
+  const index = fieldOf<number | null>(suggested, 'column_index');
+  if (typeof index === 'number') return String(index);
+  const splitOf = fieldOf<number | null>(suggested, 'split_of');
+  if (typeof splitOf === 'number') return `~${splitOf}`;
+  return null;
+}
+
+/** Kinds whose card asks to type CARGAR (§14.5 «Confirmación escrita»). */
+const TYPED_CONFIRMATION_VALUES: Readonly<Partial<Record<ImportDecisionKind, readonly string[]>>> = {
+  opening_double_count: ['load_anyway'],
+  opening_exists: ['load_anyway'],
+  opening_overlap: ['load_anyway'],
+  auto_entries_overlap: ['import_anyway'],
+  puc_leaf_mapped: ['create'],
+};
+
+/**
+ * Decision cards of the staging and the «revisión» rule of §13.2: a run with
+ * an `open` high-impact card (or a blocking one: `row_limit`,
+ * `staging_capacity`, `fiscal_not_ready`, `approval`) is
+ * `needs_input(decisions)`; otherwise `ready`.
+ */
+@Injectable()
+export class ImportStagingDecisionsService {
+  constructor(private readonly prisma: StorePrismaService) {}
+
+  async list(runId: number, tableId?: bigint): Promise<StagingDecisionRecord[]> {
+    return (await this.prisma.import_decisions.findMany({
+      where: {
+        run_id: runId,
+        status: { not: 'obsolete' },
+        ...(tableId !== undefined ? { table_id: tableId } : {}),
+      },
+      orderBy: { id: 'asc' },
+    })) as StagingDecisionRecord[];
+  }
+
+  /** `{ kind: chosen value }` of the resolved cards of a table (validation scope). */
+  async resolvedOf(runId: number, tableId: bigint): Promise<Partial<Record<ImportDecisionKind, string>>> {
+    const out: Partial<Record<ImportDecisionKind, string>> = {};
+    for (const d of await this.list(runId, tableId)) {
+      const value = valueOf(d.chosen);
+      if (d.status === 'resolved' && value) out[d.kind as ImportDecisionKind] = value;
+    }
+    return out;
+  }
+
+  /** The live card of a kind (and column) of a table, if any. */
+  async find(
+    runId: number,
+    tableId: bigint | null,
+    kind: ImportDecisionKind,
+    column?: string | null,
+  ): Promise<StagingDecisionRecord | null> {
+    const rows = (await this.prisma.import_decisions.findMany({
+      where: { run_id: runId, table_id: tableId, kind, status: { not: 'obsolete' } },
+      orderBy: { id: 'asc' },
+    })) as StagingDecisionRecord[];
+    return rows.find((d) => (column ?? null) === decisionColumn(d.suggested)) ?? null;
+  }
+
+  /**
+   * Creates the card or refreshes its options/details, keeping what the
+   * person already chose when the value is still offered.
+   */
+  async ensure(run: StagingRunRecord, draft: StagingDecisionDraft): Promise<StagingDecisionRecord> {
+    const existing = await this.find(run.id, draft.table_id, draft.kind, draft.column);
+    const suggested = json({
+      value: draft.suggested ?? null,
+      column: draft.column ?? null,
+      details: draft.details ?? null,
+    });
+    if (existing) {
+      const chosen = valueOf(existing.chosen);
+      const stillOffered = !!chosen && draft.options.some((o) => o.value === chosen);
+      await this.prisma.import_decisions.updateMany({
+        where: { id: existing.id, run_id: run.id },
+        data: {
+          options: json(draft.options),
+          suggested,
+          impact: draft.impact,
+          ...(stillOffered ? {} : { status: 'open', chosen: Prisma.DbNull, chosen_by: null, chosen_at: null }),
+        },
+      });
+      return { ...existing, options: draft.options, suggested, ...(stillOffered ? {} : { status: 'open', chosen: null }) };
+    }
+    const resolve = draft.impact === 'low' && !!draft.resolve_with_suggestion && !!draft.suggested;
+    return (await this.prisma.import_decisions.create({
+      data: {
+        run_id: run.id,
+        store_id: run.store_id,
+        organization_id: run.organization_id,
+        table_id: draft.table_id,
+        kind: draft.kind,
+        impact: draft.impact,
+        options: json(draft.options),
+        suggested,
+        suggested_by: draft.suggested ? (draft.suggested_by ?? 'rule') : null,
+        chosen: resolve ? json({ value: draft.suggested }) : Prisma.DbNull,
+        chosen_by: resolve ? 'suggested' : null,
+        chosen_at: resolve ? new Date() : null,
+        status: resolve ? 'resolved' : 'open',
+      },
+    })) as StagingDecisionRecord;
+  }
+
+  /** The card of a kind no longer applies. */
+  async obsolete(runId: number, tableId: bigint | null, kind: ImportDecisionKind, column?: string | null): Promise<void> {
+    const existing = await this.find(runId, tableId, kind, column);
+    if (!existing) return;
+    await this.prisma.import_decisions.updateMany({
+      where: { id: existing.id, run_id: runId },
+      data: { status: 'obsolete' },
+    });
+  }
+
+  /** Every live card of a table (when it moves to another module). */
+  async obsoleteTable(runId: number, tableId: bigint, keep: readonly ImportDecisionKind[] = []): Promise<void> {
+    await this.prisma.import_decisions.updateMany({
+      where: {
+        run_id: runId,
+        table_id: tableId,
+        status: { not: 'obsolete' },
+        ...(keep.length ? { kind: { notIn: [...keep] } } : {}),
+      },
+      data: { status: 'obsolete' },
+    });
+  }
+
+  /** The person's answer (`chosen_by = 'user'`). */
+  async choose(runId: number, decisionId: bigint, value: string): Promise<void> {
+    await this.prisma.import_decisions.updateMany({
+      where: { id: decisionId, run_id: runId },
+      data: { chosen: json({ value }), chosen_by: 'user', chosen_at: new Date(), status: 'resolved' },
+    });
+  }
+
+  requiresTypedConfirmation(kind: string, value: string | null): boolean {
+    const values = TYPED_CONFIRMATION_VALUES[kind as ImportDecisionKind];
+    return !!values && (value === null || values.includes(value));
+  }
+
+  toView(d: StagingDecisionRecord): ImportDecisionView {
+    const options = Array.isArray(d.options) ? (d.options as ImportDecisionOption[]) : [];
+    const chosen = valueOf(d.chosen);
+    const details = fieldOf<Record<string, unknown> | null>(d.suggested, 'details');
+    return {
+      id: d.id.toString(),
+      kind: d.kind as ImportDecisionKind,
+      table_id: d.table_id === null ? null : d.table_id.toString(),
+      column: decisionColumn(d.suggested),
+      impact: d.impact === 'high' ? 'high' : 'low',
+      status: d.status as ImportDecisionView['status'],
+      chosen,
+      chosen_by: (d.chosen_by as ImportDecisionView['chosen_by']) ?? null,
+      suggested: valueOf(d.suggested),
+      suggested_by: (d.suggested_by as ImportDecisionView['suggested_by']) ?? null,
+      options,
+      requires_typed_confirmation: TYPED_CONFIRMATION_VALUES[d.kind as ImportDecisionKind] !== undefined,
+      ...(details ? { details } : {}),
+    };
+  }
+
+  /** Open cards that keep the run out of `ready` (§4.6, §13.2). */
+  async blockingOpen(runId: number): Promise<number> {
+    const open = (await this.prisma.import_decisions.findMany({
+      where: { run_id: runId, status: 'open' },
+      select: { id: true, kind: true, impact: true },
+    })) as Pick<StagingDecisionRecord, 'id' | 'kind' | 'impact'>[];
+    return open.filter(
+      (d) => d.impact === 'high' || (IMPORT_BLOCKING_DECISION_KINDS as readonly string[]).includes(d.kind),
+    ).length;
+  }
+
+  /**
+   * «revisión» after a change (§13.2): from `ready` / `needs_input(decisions)`
+   * the run goes where its open cards say. From `needs_input(ai_unavailable |
+   * ai_consent | ai_quota)` it only moves when `leaveAiWait` (the person
+   * removed the last page waiting for AI: «Escribir a mano», excluded pages).
+   * Compare-and-set on status + reason; returns the run as it ended.
+   */
+  async settle(run: StagingRunRecord, opts: { leaveAiWait?: boolean } = {}): Promise<StagingRunRecord> {
+    const reason = isNeedsInputReason(run.needs_input_reason) ? run.needs_input_reason : null;
+    const inReview = run.status === 'ready' || (run.status === 'needs_input' && reason === 'decisions');
+    const inAiWait =
+      run.status === 'needs_input' &&
+      (reason === 'ai_unavailable' || reason === 'ai_consent' || reason === 'ai_quota');
+    if (!inReview && !(inAiWait && opts.leaveAiWait)) return run;
+
+    const blocking = await this.blockingOpen(run.id);
+    let to: { status: ImportRunStatus; needs_input_reason: NeedsInputReason | null } =
+      blocking > 0
+        ? { status: 'needs_input', needs_input_reason: 'decisions' }
+        : { status: 'ready', needs_input_reason: null };
+    const from = { status: run.status as ImportRunStatus, needs_input_reason: reason };
+    if (from.status === to.status && from.needs_input_reason === to.needs_input_reason) return run;
+    const ctx = { pages_done: 0, completed_at: run.completed_at };
+    if (!checkImportRunTransition(from, to, ctx).ok) {
+      // ai_quota never goes straight to ready: through needs_input(decisions).
+      to = { status: 'needs_input', needs_input_reason: 'decisions' };
+      if (!checkImportRunTransition(from, to, ctx).ok) return run;
+    }
+    const moved = await this.prisma.import_runs.updateMany({
+      where: { id: run.id, status: run.status, needs_input_reason: run.needs_input_reason },
+      data: { status: to.status, needs_input_reason: to.needs_input_reason },
+    });
+    return (moved?.count ?? 0) > 0 ? { ...run, ...to } : run;
+  }
+}
