@@ -25,6 +25,12 @@ export const IMPORT_PROGRESS_TUNING = {
     /** One row validated. */
     row: 0.002,
   },
+  /**
+   * `import_runs.stage_progress` is written at most this often while a stage
+   * advances (§13.1 «Persistencia»); a new stage, table, source or status is
+   * written at once.
+   */
+  persistMinIntervalMs: 5_000,
   /** Same-stage progress events of one run go out at most this often. */
   publishMinIntervalMs: 1_000,
   /** Runs whose last publication is remembered (bounded memory). */

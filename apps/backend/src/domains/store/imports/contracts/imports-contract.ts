@@ -1821,6 +1821,8 @@ export interface StageProgress {
   done: number;
   /** `null` while the total is unknown. */
   total: number | null;
+  /** Source in progress (AI lane page by page, u2-09); never its file name. */
+  source_id?: number;
   target?: ImportTargetKey;
   counts?: ImportRowCounts;
   eta_seconds?: number | null;

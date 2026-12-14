@@ -186,7 +186,7 @@ function validTotal(total: number | null | undefined): number | null {
 
 /**
  * Keeps one `ImportEtaEstimator` per running stage (and per module in the
- * load, keyed by `target`) and fills `eta_seconds` / `slow` of the progress
+ * load when it reports one entry per `target`) and fills `eta_seconds` / `slow` of the progress
  * the executors report. Used by the analysis worker and by the load job, so
  * both estimate the same way (§5).
  *
@@ -205,8 +205,21 @@ export class ImportProgressEtaTracker {
   /** Returns a new array; the input is not mutated. */
   apply(progress: readonly StageProgress[]): StageProgress[] {
     const nowMs = this.now();
+    // One bar per module when the executor reports one entry per table; a
+    // single entry whose table or source changes (the load's global bar,
+    // the AI lane over several files) keeps ONE estimator, so its measured
+    // speed is not thrown away at every table or file.
+    const entries = new Map<string, number>();
+    for (const stage of progress) {
+      const base = `${stage.phase}:${stage.stage}`;
+      entries.set(base, (entries.get(base) ?? 0) + 1);
+    }
     return progress.map((stage) => {
-      const key = `${stage.phase}:${stage.stage}:${stage.target ?? ''}`;
+      const base = `${stage.phase}:${stage.stage}`;
+      const key =
+        (entries.get(base) ?? 0) > 1
+          ? `${base}:${stage.target ?? ''}:${stage.source_id ?? ''}`
+          : base;
       if (stage.status === 'done') {
         this.estimators.delete(key);
         return { ...stage, eta_seconds: 0, slow: false };

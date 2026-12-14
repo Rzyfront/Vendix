@@ -176,6 +176,18 @@ describe('ImportProgressEtaTracker', () => {
     expect(second[1].eta_seconds).toBeNull();
   });
 
+  it('carga con una sola barra: cambiar de tabla o de fuente no reinicia la medición', () => {
+    let now = T0;
+    const tracker = new ImportProgressEtaTracker(() => now);
+    const bar = (target: 'products' | 'customers', done: number, source_id?: number) =>
+      stage({ stage: 'apply', phase: 'apply', target, done, total: 400, source_id });
+    tracker.apply([bar('products', 0, 1)]);
+    now = T0 + RECAL;
+    expect(tracker.apply([bar('products', 100, 1)])[0].eta_seconds).toBe(roundImportEtaSeconds(300 / 50));
+    // nueva tabla y nueva fuente: el estimado medido sigue, no vuelve a null
+    expect(tracker.apply([bar('customers', 120, 2)])[0].eta_seconds).toBe(roundImportEtaSeconds(300 / 50));
+  });
+
   it('marca «tardando más» en la etapa que pasa el doble de su estimación', () => {
     let now = T0;
     const tracker = new ImportProgressEtaTracker(() => now);

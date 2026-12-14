@@ -1,147 +1,90 @@
 import { Injectable, Logger } from '@nestjs/common';
-import {
-  IMPORT_PROGRESS_EVENT,
-  type ImportRowCounts,
-  type ImportRunStatus,
-  type StageProgress,
+import type {
+  ImportRunStatus,
+  StageProgress,
 } from '../contracts/imports-contract';
-import type { ImportProgressEventF0 as ImportProgressEvent } from '../contracts/imports-f0-legacy.types';
 import { NotificationsSseService } from '../../notifications/notifications-sse.service';
 import type { SseNotificationPayload } from '../../notifications/interfaces/notification-events.interface';
+import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { IMPORT_PROGRESS_TUNING } from './import-progress.constants';
+import {
+  buildImportProgressEvent,
+  currentImportStage,
+  importStagesOf,
+  isImportRunStatusValue,
+} from './import-progress.event';
 
-/** Who receives the progress: ONLY the user that started the run. */
-export interface ImportProgressRecipient {
+export { buildImportProgressEvent } from './import-progress.event';
+
+/**
+ * The run whose progress is published. Only its store and `public_id` are
+ * used to find it: the recipient is ALWAYS the `user_id` stored on that run
+ * (whoever started it), never an id the caller passes.
+ */
+export interface ImportProgressRunRef {
   public_id: string;
   store_id: number;
-  user_id: number;
 }
 
 /** Statuses during which the executors keep reporting (throttled). */
 const IN_FLIGHT_STATUSES: ReadonlySet<ImportRunStatus> = new Set([
   'uploaded',
   'analyzing',
+  'queued',
   'applying',
   'reverting',
 ]);
 
-/** Statuses that end a phase successfully: the last stage reads 100 %. */
-const SUCCESS_STATUSES: ReadonlySet<ImportRunStatus> = new Set([
-  'needs_input',
-  'ready',
-  'completed',
-  'reverted',
-]);
-
-const COUNT_KEYS: readonly (keyof ImportRowCounts)[] = [
-  'total',
-  'processed',
-  'created',
-  'updated',
-  'failed',
-  'skipped',
-];
-
 const isId = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value > 0;
 
-const nonNegative = (value: unknown): number =>
-  typeof value === 'number' && Number.isFinite(value) && value > 0
-    ? Math.floor(value)
-    : 0;
-
-/**
- * The stage the event talks about: the one running (or failed); otherwise
- * the last one finished; otherwise the first one.
- */
-function currentStage(
-  progress: readonly StageProgress[],
-): StageProgress | null {
-  if (progress.length === 0) return null;
-  const active = progress.find(
-    (stage) => stage.status === 'running' || stage.status === 'failed',
-  );
-  if (active) return active;
-  for (let i = progress.length - 1; i >= 0; i -= 1) {
-    if (progress[i].status === 'done') return progress[i];
-  }
-  return progress[0];
+interface PublishedRunRow {
+  store_id: number;
+  user_id: number;
+  status: string;
+  needs_input_reason: string | null;
+  counters: unknown;
+  stage_progress?: unknown;
 }
 
-function percentOf(stage: StageProgress, status: ImportRunStatus): number {
-  if (SUCCESS_STATUSES.has(status)) return 100;
-  const total = stage.total;
-  if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) {
-    return stage.status === 'done' ? 100 : 0;
-  }
-  const ratio = nonNegative(stage.done) / total;
-  return Math.max(0, Math.min(100, Math.floor(ratio * 100)));
-}
-
-function countsOf(stage: StageProgress): ImportRowCounts {
-  if (stage.counts && typeof stage.counts === 'object') {
-    const source = stage.counts as unknown as Record<string, unknown>;
-    const counts = {} as ImportRowCounts;
-    for (const key of COUNT_KEYS) counts[key] = nonNegative(source[key]);
-    return counts;
-  }
-  return {
-    total: nonNegative(stage.total),
-    processed: nonNegative(stage.done),
-    created: 0,
-    updated: 0,
-    failed: 0,
-    skipped: 0,
-  };
-}
-
-/**
- * Builds the minimal `import.progress` payload (§5 Transporte): `public_id`,
- * status, stage, integer percentage, counts and the estimate. Built field by
- * field on purpose — the stage `message` (it may name a file), timestamps and
- * any extra key never travel. `null` when there is no stage to report.
- */
-export function buildImportProgressEvent(
-  publicId: string,
+/** Throttle key of a report: what changes «the moment» the user sees. */
+function signatureOf(
   status: ImportRunStatus,
   progress: readonly StageProgress[],
-): ImportProgressEvent | null {
-  const stage = currentStage(progress);
-  if (!stage) return null;
-  const event: ImportProgressEvent = {
-    type: IMPORT_PROGRESS_EVENT,
-    public_id: publicId,
+): string {
+  const stage = currentImportStage(progress);
+  return [
     status,
-    stage: stage.stage,
-    percent: percentOf(stage, status),
-    counts: countsOf(stage),
-  };
-  if (stage.target !== undefined) event.target = stage.target;
-  if (stage.eta_seconds !== undefined) {
-    event.eta_seconds =
-      typeof stage.eta_seconds === 'number' &&
-      Number.isFinite(stage.eta_seconds)
-        ? Math.max(0, Math.round(stage.eta_seconds))
-        : null;
-  }
-  if (stage.slow !== undefined) event.slow = stage.slow === true;
-  return event;
+    stage?.stage ?? '',
+    stage?.status ?? '',
+    stage?.target ?? '',
+    stage?.source_id ?? '',
+    stage?.slow === true,
+  ].join('|');
 }
 
 /**
- * Publishes `import.progress` to the SSE notifications stream, ONLY on the
- * targeted subject of the user that started the run
- * (`NotificationsSseService.pushToUser`, the `getOrCreateForUser` subject;
- * the cross-process `SseBusService` carries it from the worker to the API).
- * NEVER the store subject (`push` / `getOrCreate`): that is a broadcast to the
- * whole staff and would expose counts of, e.g., a payroll (§5 Transporte).
- * Whoever else may read the run polls `GET store/imports/:public_id`, which
- * re-checks `store:imports:read`.
+ * Publishes `import.progress` v2 (§13.1) to the SSE notifications stream,
+ * ONLY on the targeted subject of the user that started the run
+ * (`NotificationsSseService.pushToUser`, the `getOrCreateForUser` subject of
+ * the run's store; the cross-process `SseBusService` carries it from the
+ * worker to the API). NEVER the store subject (`push` / `getOrCreate`): that
+ * is a broadcast to the whole staff and would expose, e.g., the counts of a
+ * payroll. Whoever else may read the run polls `GET store/imports/:public_id`,
+ * which re-checks `store:imports:read`.
+ *
+ * Tenancy: the run is read by `store_id` + `public_id` through
+ * `StorePrismaService` (scoped to the job's tenant snapshot), and the event
+ * goes to `(run.store_id, run.user_id)` as stored. A caller cannot route the
+ * progress of a run to another user or another store. Status, reason and
+ * `counters` (with `ai_tokens`) also come from that row, so the event never
+ * carries a stale counter the executor happens to hold.
  *
  * The event has no `id`, so the frontend notifications bell ignores it.
- * Same-stage progress of a run goes out at most every `publishMinIntervalMs`;
- * a new stage, module, status or «tardando más» goes out at once. Never
- * throws: progress is best effort and must not break the job.
+ * Same-moment progress of a run goes out at most every
+ * `publishMinIntervalMs` (and the row is read only then); a new stage,
+ * table, source, status or «tardando más» goes out at once. Never throws:
+ * progress is best effort and must not break the job.
  */
 @Injectable()
 export class ImportProgressPublisher {
@@ -149,71 +92,140 @@ export class ImportProgressPublisher {
   /** public_id → last publication (Map keeps insertion order for eviction). */
   private readonly last = new Map<string, { at: number; signature: string }>();
 
-  constructor(private readonly sse: NotificationsSseService) {}
+  constructor(
+    private readonly sse: NotificationsSseService,
+    private readonly prisma: StorePrismaService,
+  ) {}
 
   /** Runs whose last publication is remembered (for tests and diagnostics). */
   get trackedRuns(): number {
     return this.last.size;
   }
 
-  /** `true` if the event was handed to the user's subject. */
-  publish(
-    recipient: ImportProgressRecipient,
+  /**
+   * Progress reported by an executor (analysis, AI lane, load, undo), with
+   * its in-memory `stage_progress` (it may not be persisted yet: the row is
+   * written at most every 5 s, `ImportProgressCadence`). `status` is the
+   * executor's view, used for throttling; the published one is the row's.
+   * `true` if the event was handed to the author's subject.
+   */
+  async publish(
+    run: ImportProgressRunRef,
     status: ImportRunStatus,
     progress: readonly StageProgress[],
-  ): boolean {
+  ): Promise<boolean> {
     try {
-      if (!isId(recipient.store_id) || !isId(recipient.user_id)) return false;
-      if (
-        typeof recipient.public_id !== 'string' ||
-        recipient.public_id === ''
-      ) {
-        return false;
-      }
-      const event = buildImportProgressEvent(
-        recipient.public_id,
-        status,
-        progress,
-      );
-      if (!event) return false;
-
-      const now = Date.now();
-      const signature = `${event.status}|${event.stage}|${event.target ?? ''}|${event.slow === true}`;
-      const inFlight = IN_FLIGHT_STATUSES.has(status);
-      const previous = this.last.get(recipient.public_id);
-      if (
-        inFlight &&
-        previous &&
-        previous.signature === signature &&
-        now - previous.at < IMPORT_PROGRESS_TUNING.publishMinIntervalMs
-      ) {
-        return false;
-      }
-
-      this.last.delete(recipient.public_id);
-      if (inFlight) {
-        this.last.set(recipient.public_id, { at: now, signature });
-        while (this.last.size > IMPORT_PROGRESS_TUNING.publishTrackedRunsMax) {
-          const oldest = this.last.keys().next().value;
-          if (oldest === undefined) break;
-          this.last.delete(oldest);
+      if (!this.validRef(run)) return false;
+      const stages = importStagesOf(progress);
+      const signature = signatureOf(status, stages);
+      if (IN_FLIGHT_STATUSES.has(status)) {
+        const previous = this.last.get(run.public_id);
+        if (
+          previous &&
+          previous.signature === signature &&
+          Date.now() - previous.at < IMPORT_PROGRESS_TUNING.publishMinIntervalMs
+        ) {
+          return false;
         }
       }
-
-      // The notifications hub types its payload as a bell notification but
-      // multiplexes other events (same as `membership-access`); this one has
-      // no `id`, which is what makes the bell skip it.
-      this.sse.pushToUser(
-        recipient.store_id,
-        recipient.user_id,
-        event as unknown as SseNotificationPayload,
-      );
-      return true;
+      const row = await this.load(run, false);
+      if (!row) return false;
+      return this.emit(run, row, stages);
     } catch (error) {
-      this.logger.warn(
-        `[ImportProgress] run=${recipient?.public_id} not published: ${(error as Error)?.message ?? error}`,
-      );
-      return false;
+      return this.failed(run, error);
     }
+  }
+
+  /**
+   * Publishes the run as persisted (status, reason, counters AND
+   * `stage_progress` from the row). For the end of a job — finished,
+   * chained, queued again, stopped — so the author's screen leaves the
+   * working state without waiting for the backup polling.
+   */
+  async publishPersisted(run: ImportProgressRunRef): Promise<boolean> {
+    try {
+      if (!this.validRef(run)) return false;
+      const row = await this.load(run, true);
+      if (!row) return false;
+      return this.emit(run, row, importStagesOf(row.stage_progress));
+    } catch (error) {
+      return this.failed(run, error);
+    }
+  }
+
+  private validRef(run: ImportProgressRunRef | null | undefined): boolean {
+    return (
+      !!run &&
+      isId(run.store_id) &&
+      typeof run.public_id === 'string' &&
+      run.public_id !== ''
+    );
+  }
+
+  private async load(
+    run: ImportProgressRunRef,
+    withStages: boolean,
+  ): Promise<PublishedRunRow | null> {
+    const row = (await this.prisma.import_runs.findFirst({
+      where: { store_id: run.store_id, public_id: run.public_id },
+      select: {
+        store_id: true,
+        user_id: true,
+        status: true,
+        needs_input_reason: true,
+        counters: true,
+        ...(withStages && { stage_progress: true }),
+      },
+    })) as PublishedRunRow | null;
+    // Defence in depth on top of the scoped client: the row must be the
+    // run of THAT store, with an author.
+    if (!row || row.store_id !== run.store_id || !isId(row.user_id)) return null;
+    if (!isImportRunStatusValue(row.status)) return null;
+    return row;
+  }
+
+  private emit(
+    run: ImportProgressRunRef,
+    row: PublishedRunRow,
+    stages: readonly StageProgress[],
+  ): boolean {
+    const status = row.status as ImportRunStatus;
+    const event = buildImportProgressEvent({
+      public_id: run.public_id,
+      status,
+      needs_input_reason: row.needs_input_reason,
+      counters: row.counters,
+      stage_progress: stages,
+    });
+
+    this.last.delete(run.public_id);
+    if (IN_FLIGHT_STATUSES.has(status)) {
+      this.last.set(run.public_id, {
+        at: Date.now(),
+        signature: signatureOf(status, stages),
+      });
+      while (this.last.size > IMPORT_PROGRESS_TUNING.publishTrackedRunsMax) {
+        const oldest = this.last.keys().next().value;
+        if (oldest === undefined) break;
+        this.last.delete(oldest);
+      }
+    }
+
+    // The notifications hub types its payload as a bell notification but
+    // multiplexes other events (same as `membership-access`); this one has
+    // no `id`, which is what makes the bell skip it.
+    this.sse.pushToUser(
+      row.store_id,
+      row.user_id,
+      event as unknown as SseNotificationPayload,
+    );
+    return true;
+  }
+
+  private failed(run: ImportProgressRunRef | null | undefined, error: unknown): false {
+    this.logger.warn(
+      `[ImportProgress] run=${run?.public_id} not published: ${(error as Error)?.message ?? error}`,
+    );
+    return false;
   }
 }
