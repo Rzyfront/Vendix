@@ -47,6 +47,7 @@ import { InventorySerialNumbersService } from '../inventory/serial-numbers/inven
 import { RequestContextService } from '@common/context/request-context.service';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { AuditService } from '@common/audit/audit.service';
+import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { mockRequestContext } from 'src/testing/prisma-mock';
 import { buildOrder } from 'src/testing/money-fixtures';
 import * as tipUtil from '../../../common/utils/tip.util';
@@ -6206,6 +6207,28 @@ describe('PaymentsService', () => {
       // caja — asiento contable incluido — no se dispara.
       expect(emittedEventNames()).toContain('order.created');
       expect(emittedEventNames()).not.toContain('payment.received');
+    });
+
+    it('QUI-1252: el disparador de flujos «Venta creada» del POS se escribe en la transacción con el canal de la venta', async () => {
+      const { tx, order } = arrangePosSale({
+        type: 'cash',
+        processing_mode: payment_processing_mode_enum.DIRECT,
+      });
+      expect(order.channel).toBe('pos');
+      (recordTriggerEvent as jest.Mock).mockClear();
+
+      await expect(
+        service.processPosPayment(buildPosDto(), posUser),
+      ).rejects.toThrow(STOP_AFTER_EVENTS);
+
+      expect(recordTriggerEvent).toHaveBeenCalledWith(tx, 'order.created', {
+        store_id: 1,
+        order_id: 4242,
+        order_number: 'POS-COD-1',
+        grand_total: 100,
+        currency: order.currency,
+        channel: 'pos',
+      });
     });
 
     it('QUI-576 P3-1: contra entrega con cliente retenedor y la bandera crea el pago pending por el BRUTO', async () => {
