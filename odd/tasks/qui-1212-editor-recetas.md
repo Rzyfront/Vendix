@@ -37,7 +37,7 @@ Archivos críticos: `restaurant-ops/recipes/pages/recipe-form-page/*`, `restaura
 | --- | --- | --- | --- | --- |
 | T1 | S2, S5 | inline | hecho | spec `recipe-form-page.component.spec.ts` |
 | T2 | S1, S3, S4 | inline | hecho | spec `recipe-form-page.component.spec.ts` + revisión de plantilla |
-| T3 | S1-S5 | revisión ciega (subagente) | ver Log | puntaje en el PR |
+| T3 | S1-S5 | revisión ciega (subagente) | hecho | r3 92/100, sin BLOCKER/MAJOR; CI verde (run 49199922023) |
 
 Ruta: una sola unidad de comportamiento (una pantalla); sin motivo de escritores paralelos, todo inline.
 
@@ -47,3 +47,4 @@ Ruta: una sola unidad de comportamiento (una pantalla); sin motivo de escritores
 - L2 Exploración: `app-selector` ya soporta `remoteSearch` (QUI-1030). El listado de productos acepta `search`, `product_type` e `is_batch_produced`. `recipe_items` no tiene orden persistido.
 - L3 Revisión ciega r1 (Opus): 58/100. BLOCKER: el spec usaba `fakeAsync` y el arnés Karma es zoneless (sin zone-testing) → pasado al reloj de Jasmine. MAJOR: «ordenar» sin implementar → se mantiene como decisión de Rafael (el backend lista `recipe_items` por `id asc`; un orden manual de los existentes se perdería al recargar sin migración). MINOR corregidos: reintento tras error, aviso de búsqueda/resultados recortados, atajo rechaza productos inactivos, elección manual gana a la respuesta tardía del atajo, aserciones del spec y casos nuevos (atajo en primera página, ver → editar). NIT: encabezados h2, contador con `sr-only`.
 - L4 Revisión ciega r2 (Opus): 68/100. BLOCKER: `debounceTime` compara con `Date.now()`; el spec instalaba `jasmine.clock()` sin `mockDate` → agregado. MINOR corregidos: nombre accesible de «Quitar ingrediente» vía `ariaLabel` del `app-button` (el `aria-label` del host no llega al `<button>`), la opción fijada del atajo solo se muestra mientras es el valor elegido. NIT sin cambio: el aviso «Buscando productos…» va en el `helpText` del selector compartido (sin `aria-live`).
+- L5 Revisión r3 (lista cerrada F1-F13): 92/100, sin BLOCKER ni MAJOR; F3 («ordenar») queda como decisión de Rafael. CI: el job Frontend moría por heap en el build AOT desde #1871 → `NODE_OPTIONS=--max-old-space-size=6144` en ese job; el spec necesitó stubs de `CurrencyFormatService` y del detalle de producto. CI verde: Karma 5978/5978 (incluye los 17 casos nuevos). Spec no corrido en local: freno de RAM (swap 5,6-7,4 GB) y candado ocupado. Pendiente S6: aprobación del diseño por Rafael.
