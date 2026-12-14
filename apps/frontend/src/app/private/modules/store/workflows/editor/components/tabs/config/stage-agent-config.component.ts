@@ -96,7 +96,9 @@ export const AGENT_OUTPUT_EXPLANATION: readonly { outcome: string; label: string
         [placeholder]="'' + defaultHistory"
         [helperText]="'De 1 a ' + maxHistory + '. Vacío usa ' + defaultHistory + '.'"
         [ngModel]="agent().history_messages ?? null"
+        #historyModel="ngModel"
         (ngModelChange)="setHistory($event)"
+        (inputBlur)="restoreHistory(historyModel)"
       />
 
       <app-input
@@ -207,6 +209,16 @@ export class StageAgentConfigComponent {
    */
   restoreCap(model: NgModel): void {
     const saved = this.agent().replies_cap;
-    if (model.value !== saved) model.control.setValue(saved);
+    // r4 H7: the box holds text; only the field changes, the saved value is already right.
+    // An empty box reads as 0, below the minimum of 1, so it is restored too.
+    if (Number(model.value) !== saved) model.control.setValue(saved, { emitViewToModelChange: false });
+  }
+
+  /** r4 H7: an out-of-range history is saved trimmed; the box shows that value again. */
+  restoreHistory(model: NgModel): void {
+    const saved = this.agent().history_messages;
+    const raw: unknown = model.value;
+    const shown = raw === null || raw === undefined || raw === '' ? undefined : Number(raw);
+    if (shown !== saved) model.control.setValue(saved ?? null, { emitViewToModelChange: false });
   }
 }

@@ -125,6 +125,60 @@ describe('StageAgentConfigComponent (QUI-1215)', () => {
     expect(box.value).toBe('7');
   });
 
+  const box = (label: string) =>
+    fixture.debugElement
+      .query((d) => d.name === 'app-input' && d.componentInstance.label?.() === label)
+      .nativeElement.querySelector('input') as HTMLInputElement;
+
+  it('r4 H7 · a blur on an unchanged reply cap does not save again', async () => {
+    await render({ ...STAGE, agent: { ...defaultAgent(), replies_cap: 7 } });
+    const cap = box('Tope de respuestas por conversación');
+    expect(cap.value).toBe('7');
+    cap.dispatchEvent(new Event('blur'));
+    await fixture.whenStable();
+    expect(store.updateStage).not.toHaveBeenCalled();
+    expect(cap.value).toBe('7');
+  });
+
+  it('r4 H7 · restoring an emptied reply cap does not save again', async () => {
+    await render({ ...STAGE, agent: { ...defaultAgent(), replies_cap: 7 } });
+    const cap = box('Tope de respuestas por conversación');
+    cap.value = '';
+    cap.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    cap.dispatchEvent(new Event('blur'));
+    await fixture.whenStable();
+    expect(cap.value).toBe('7');
+    expect(store.updateStage).not.toHaveBeenCalled();
+  });
+
+  it('r4 H7 · a history above the maximum is saved trimmed and the box shows the trimmed value on blur', async () => {
+    // Already at the maximum: the trimmed value equals the saved one, so only the blur fixes the box.
+    const max = WORKFLOW_AGENT_LIMITS.max_history;
+    await render({ ...STAGE, agent: { ...defaultAgent(), history_messages: max } });
+    const history = box('Mensajes de historial que lee');
+    history.value = String(max + 49);
+    history.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    expect(stage.agent?.history_messages).toBe(max);
+    history.dispatchEvent(new Event('blur'));
+    await fixture.whenStable();
+    expect(history.value).toBe(String(max));
+    expect(stage.agent?.history_messages).toBe(max);
+  });
+
+  it('r4 H7 · an empty history keeps the box empty on blur (the default applies)', async () => {
+    await render({ ...STAGE, agent: { ...defaultAgent(), history_messages: 12 } });
+    const history = box('Mensajes de historial que lee');
+    history.value = '';
+    history.dispatchEvent(new Event('input'));
+    await fixture.whenStable();
+    history.dispatchEvent(new Event('blur'));
+    await fixture.whenStable();
+    expect(history.value).toBe('');
+    expect(stage.agent && 'history_messages' in stage.agent).toBeFalse();
+  });
+
   it('marks read tools as «Solo consulta» and offers them only «La usa sola» / «No la usa» (H10)', async () => {
     await render();
     const tools = el().querySelector('app-stage-ai-tools');
