@@ -46,59 +46,76 @@ const isStatus = (v: unknown): v is CrmAgentStatus =>
   (CRM_AGENT_STATUSES as readonly unknown[]).includes(v);
 
 /**
- * Pending AI tool calls per chat (QUI-1225 ledger in the request timeline:
- * `ai_tool_call_pending` closed by `ai_tool_called` / `ai_tool_call_rejected`
- * with the same `call_key`), for active (or recently completed, QUI-1215 B)
- * requests whose `started` event
- * carries the chat. Every table is filtered by the store.
- *
- * Starts from the store's ACTIVE requests (index `(store_id, status, …)`) and
- * reaches their events by `instance_id` (unique `(instance_id, seq)`), so the
- * cost follows the open requests, not the store's whole event history
- * (review r2 H3). The CTEs are materialized to keep that order.
- */
-/**
  * QUI-1215 B (P1 A): a WhatsApp turn finishes in seconds while its «pide
  * permiso» call waits for a person, so the requests that already completed
  * keep their pending calls visible (and decidable) in the inbox this long.
+ * Single source for the inbox count and the inbox approvals endpoint.
  */
 export const PENDING_COMPLETED_DAYS = 7;
 
-export function pendingActionsSql(storeId: number, conversationIds: number[]): Prisma.Sql {
+/**
+ * Open AI tool calls of these chats, one row per call (QUI-1225 ledger in the
+ * request timeline: `ai_tool_call_pending` closed by `ai_tool_called` /
+ * `ai_tool_call_rejected` with the same `call_key`), for active requests or
+ * requests completed in the last `PENDING_COMPLETED_DAYS`, whose `started`
+ * event carries the chat. Every table is filtered by the store.
+ *
+ * Starts from the pending calls, never from the store's whole history
+ * (review r2 H3 of QUI-1225, review r1 H5 of QUI-1215): the ones of the
+ * store's ACTIVE requests (index `(store_id, status, …)` then
+ * `(instance_id, seq)`) plus the ones asked in the last days (index
+ * `(store_id, occurred_at)`). A busy chat keeps every open call, however many
+ * messages (requests) it had. The CTEs are materialized to keep that order.
+ */
+export function openPendingCallsSql(storeId: number, conversationIds: number[]): Prisma.Sql {
   const keys = conversationIds.map(String);
   return Prisma.sql`
-    WITH active AS MATERIALIZED (
-      SELECT i.id
+    WITH asked AS MATERIALIZED (
+      SELECT p.instance_id, p.payload->>'call_key' AS call_key
       FROM workflow_instances i
-      WHERE i.store_id = ${storeId}
-        AND (
-          i.status = 'active'
-          OR (
-            i.status = 'completed'
-            AND i.completed_at > NOW() - (${PENDING_COMPLETED_DAYS} * INTERVAL '1 day')
-          )
-        )
+      JOIN workflow_instance_events p
+        ON p.instance_id = i.id AND p.store_id = ${storeId} AND p.type = 'ai_tool_call_pending'
+      WHERE i.store_id = ${storeId} AND i.status = 'active'
+      UNION
+      SELECT r.instance_id, r.payload->>'call_key' AS call_key
+      FROM workflow_instance_events r
+      WHERE r.store_id = ${storeId}
+        AND r.type = 'ai_tool_call_pending'
+        AND r.occurred_at > NOW() - (${PENDING_COMPLETED_DAYS} * INTERVAL '1 day')
     ),
-    chats AS MATERIALIZED (
-      SELECT s.instance_id, (s.payload->>'conversation_id')::int AS conversation_id
-      FROM active a
-      JOIN workflow_instance_events s
-        ON s.instance_id = a.id AND s.store_id = ${storeId} AND s.type = 'started'
-      WHERE s.payload->>'conversation_id' = ANY(${keys}::text[])
+    open_calls AS MATERIALIZED (
+      SELECT a.instance_id, a.call_key
+      FROM asked a
+      JOIN workflow_instances i
+        ON i.id = a.instance_id
+       AND i.store_id = ${storeId}
+       AND (
+         i.status = 'active'
+         OR (
+           i.status = 'completed'
+           AND i.completed_at > NOW() - (${PENDING_COMPLETED_DAYS} * INTERVAL '1 day')
+         )
+       )
+      WHERE NOT EXISTS (
+        SELECT 1 FROM workflow_instance_events c
+        WHERE c.instance_id = a.instance_id
+          AND c.store_id = ${storeId}
+          AND c.type IN ('ai_tool_called', 'ai_tool_call_rejected')
+          AND c.payload->>'call_key' = a.call_key
+      )
     )
-    SELECT ch.conversation_id, COUNT(*)::int AS pending
-    FROM chats ch
-    JOIN workflow_instance_events p
-      ON p.instance_id = ch.instance_id
-     AND p.store_id = ${storeId}
-     AND p.type = 'ai_tool_call_pending'
-    WHERE NOT EXISTS (
-      SELECT 1 FROM workflow_instance_events c
-      WHERE c.instance_id = p.instance_id
-        AND c.store_id = ${storeId}
-        AND c.type IN ('ai_tool_called', 'ai_tool_call_rejected')
-        AND c.payload->>'call_key' = p.payload->>'call_key'
-    )
+    SELECT (s.payload->>'conversation_id')::int AS conversation_id, o.instance_id, o.call_key
+    FROM open_calls o
+    JOIN workflow_instance_events s
+      ON s.instance_id = o.instance_id AND s.store_id = ${storeId} AND s.type = 'started'
+    WHERE s.payload->>'conversation_id' = ANY(${keys}::text[])`;
+}
+
+/** Open AI tool calls per chat: `(conversation_id, pending)`. */
+export function pendingActionsSql(storeId: number, conversationIds: number[]): Prisma.Sql {
+  return Prisma.sql`
+    SELECT oc.conversation_id, COUNT(*)::int AS pending
+    FROM (${openPendingCallsSql(storeId, conversationIds)}) oc
     GROUP BY 1`;
 }
 

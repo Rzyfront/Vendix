@@ -5,13 +5,17 @@
  * from the request, never from what the customer or the AI writes.
  */
 
+import { Prisma } from '@prisma/client';
+import { openPendingCallsSql } from '../../customers/crm/agent/crm-agent-state.service';
+
 interface StartedEventsClient {
   workflow_instance_events: {
     findFirst(args: unknown): Promise<{ payload: unknown } | null>;
   };
-  workflow_instances: {
-    findMany(args: unknown): Promise<Array<{ id: number }>>;
-  };
+}
+
+interface PendingCallsClient {
+  $queryRaw<T>(query: Prisma.Sql): Promise<T>;
 }
 
 const positive = (v: unknown): number | null => {
@@ -34,36 +38,20 @@ export async function conversationOfInstance(
   return positive((payload as Record<string, unknown>).conversation_id);
 }
 
-/** Days a completed turn keeps its pending approvals in the inbox (P1 A). */
-export const PENDING_COMPLETED_DAYS = 7;
-
 /**
- * Requests of the store that a message of this chat started and may still
- * hold a call waiting for approval: the active ones and, since a WhatsApp
- * turn completes in seconds while its «pide permiso» call waits for a
- * person (QUI-1215 B), the ones completed in the last `PENDING_COMPLETED_DAYS`.
+ * Requests of the store started by a message of this chat that hold a call
+ * still waiting for approval (P1 A), oldest first. Same query as the inbox
+ * count (`openPendingCallsSql`): it starts from the open calls, so a chat
+ * with many messages (one request each) never hides its newest approvals
+ * (review r1 H5).
  */
-export async function activeInstancesOfConversation(
-  db: StartedEventsClient,
+export async function pendingInstancesOfConversation(
+  db: PendingCallsClient,
   storeId: number,
   conversationId: number,
-  now = new Date(),
 ): Promise<number[]> {
-  const since = new Date(now.getTime() - PENDING_COMPLETED_DAYS * 24 * 60 * 60 * 1000);
-  const rows = await db.workflow_instances.findMany({
-    where: {
-      store_id: storeId,
-      OR: [{ status: 'active' }, { status: 'completed', completed_at: { gt: since } }],
-      events: {
-        some: {
-          type: 'started',
-          payload: { path: ['conversation_id'], equals: conversationId },
-        },
-      },
-    },
-    select: { id: true },
-    orderBy: { id: 'asc' },
-    take: 50,
-  });
-  return rows.map((r) => r.id);
+  const rows = await db.$queryRaw<Array<{ instance_id: number }>>(
+    openPendingCallsSql(storeId, [conversationId]),
+  );
+  return [...new Set(rows.map((r) => Number(r.instance_id)))].sort((a, b) => a - b);
 }
