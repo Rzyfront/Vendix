@@ -1,5 +1,6 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
+import { provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components';
 import { TemplatesApiService } from '../../../../settings/templates/shared/templates-api.service';
@@ -23,7 +24,7 @@ type EmailState = {
 
 /** QUI-1219 S2 · «Correo»: sends a library template to the customer's email. */
 describe('CustomerProfileEmailModalComponent', () => {
-  function setup(consent: string = 'opted_in', email = 'ana@x.co') {
+  function setup(consent: string = 'opted_in', email = 'ana@x.co', options: { render?: boolean; canManage?: boolean } = {}) {
     const crm = { sendTemplateEmail: jasmine.createSpy('sendTemplateEmail').and.returnValue(of({ sent_to: email })) };
     const segments = {
       emailTemplates: jasmine
@@ -40,7 +41,8 @@ describe('CustomerProfileEmailModalComponent', () => {
       customerId: signal(5),
       customer: signal({ email }),
       profile: signal({ consents: { email: consent } }),
-      afterInteraction: jasmine.createSpy('afterInteraction'),
+      afterEmailSent: jasmine.createSpy('afterEmailSent'),
+      canManageEmailTemplates: signal(options.canManage ?? true),
     };
     TestBed.configureTestingModule({
       imports: [CustomerProfileEmailModalComponent],
@@ -51,9 +53,12 @@ describe('CustomerProfileEmailModalComponent', () => {
         { provide: CrmSegmentsService, useValue: segments },
         { provide: ToastService, useValue: toast },
         { provide: TemplatesApiService, useValue: templatesApi },
+        provideRouter([]),
       ],
     });
-    TestBed.overrideComponent(CustomerProfileEmailModalComponent, { set: { imports: [], template: '' } });
+    if (!options.render) {
+      TestBed.overrideComponent(CustomerProfileEmailModalComponent, { set: { imports: [], template: '' } });
+    }
     const fixture = TestBed.createComponent(CustomerProfileEmailModalComponent);
     return { fixture, crm, toast, store, templatesApi, state: fixture.componentInstance as unknown as EmailState };
   }
@@ -80,7 +85,8 @@ describe('CustomerProfileEmailModalComponent', () => {
     await state.send();
     expect(crm.sendTemplateEmail).toHaveBeenCalledOnceWith(5, { email_template_id: 3 });
     expect(toast.success).toHaveBeenCalledOnceWith('Correo enviado a ana@x.co');
-    expect(store.afterInteraction).toHaveBeenCalledTimes(1);
+    // r2 H8: the store reloads again once the outbound queue logged it.
+    expect(store.afterEmailSent).toHaveBeenCalledTimes(1);
     expect(fixture.componentInstance.isOpen()).toBeFalse();
   });
 
@@ -131,4 +137,41 @@ describe('CustomerProfileEmailModalComponent', () => {
       expect(state.preview()).toBeNull();
     });
   });
+
+  describe('r2 H2 · template management links need write permission', () => {
+    const flush = () => new Promise<void>((resolve) => setTimeout(resolve));
+    const find = (testId: string) => document.querySelector(`[data-testid="${testId}"]`);
+
+    async function open(canManage: boolean, templates: unknown[]) {
+      const ctx = setup('opted_in', 'ana@x.co', { render: true, canManage });
+      const segments = TestBed.inject(CrmSegmentsService) as unknown as { emailTemplates: jasmine.Spy };
+      segments.emailTemplates.and.returnValue(of(templates));
+      ctx.fixture.componentRef.setInput('isOpen', true);
+      ctx.fixture.detectChanges();
+      await flush();
+      ctx.fixture.detectChanges();
+      await ctx.fixture.whenStable();
+      return ctx;
+    }
+
+    afterEach(() => TestBed.resetTestingModule());
+
+    it('a seller without write permission picks templates but sees no management links', async () => {
+      await open(false, [{ id: 3, name: 'Bienvenida', subject: 'Hola', is_active: true }]);
+      expect(document.body.textContent).toContain('Bienvenida');
+      expect(find('manage-templates')).toBeNull();
+    });
+
+    it('with no templates, a seller without write permission is told to ask an admin', async () => {
+      await open(false, []);
+      expect(find('no-templates')?.textContent).toContain('Pide a un administrador que cree una.');
+      expect(find('create-template')).toBeNull();
+    });
+
+    it('with write permission the links are offered', async () => {
+      await open(true, [{ id: 3, name: 'Bienvenida', subject: 'Hola', is_active: true }]);
+      expect(find('manage-templates')).not.toBeNull();
+    });
+  });
 });
+

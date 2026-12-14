@@ -5,6 +5,7 @@ import {
   ModalComponent,
   SelectorComponent,
   TextareaComponent,
+  ToggleComponent,
 } from '../../../../../../../shared/components';
 import type { SelectorOption } from '../../../../../../../shared/components';
 import type { CrmNoteKind } from '../../../crm/shared/crm.interface';
@@ -24,7 +25,7 @@ const ACTIVITY_KINDS: SelectorOption[] = [
 @Component({
   selector: 'app-customer-profile-note-modal',
   standalone: true,
-  imports: [FormsModule, ButtonComponent, ModalComponent, SelectorComponent, TextareaComponent],
+  imports: [FormsModule, ButtonComponent, ModalComponent, SelectorComponent, TextareaComponent, ToggleComponent],
   template: `
     <app-modal
       [isOpen]="isOpen()"
@@ -51,10 +52,12 @@ const ACTIVITY_KINDS: SelectorOption[] = [
           (ngModelChange)="body.set($event)"
         ></app-textarea>
         @if (!isActivity()) {
-          <label class="flex items-center gap-2 text-sm text-text-secondary">
-            <input type="checkbox" [ngModel]="pinned()" (ngModelChange)="pinned.set($event)" />
-            Fijar arriba
-          </label>
+          <app-toggle
+            label="Fijar arriba"
+            data-testid="note-pinned"
+            [checked]="pinned()"
+            (changed)="pinned.set($event)"
+          ></app-toggle>
         }
       </div>
 

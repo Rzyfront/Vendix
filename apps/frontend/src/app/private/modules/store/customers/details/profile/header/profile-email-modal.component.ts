@@ -66,10 +66,16 @@ import { CustomerProfileStore } from '../customer-profile.store';
           <p class="text-sm text-error" role="alert">{{ message }}</p>
         } @else if (!templates().length) {
           <div class="flex flex-col items-start gap-2 rounded-xl border border-border p-4" data-testid="no-templates">
-            <p class="text-sm text-text-secondary">Aún no tienes plantillas de correo activas.</p>
-            <a class="text-sm font-semibold text-primary hover:underline" [routerLink]="templatesRoute">
-              Crear una plantilla
-            </a>
+            @if (store.canManageEmailTemplates()) {
+              <p class="text-sm text-text-secondary">Aún no tienes plantillas de correo activas.</p>
+              <a class="text-sm font-semibold text-primary hover:underline" [routerLink]="templatesRoute" data-testid="create-template">
+                Crear una plantilla
+              </a>
+            } @else {
+              <p class="text-sm text-text-secondary">
+                Aún no hay plantillas de correo activas. Pide a un administrador que cree una.
+              </p>
+            }
           </div>
         } @else {
           <ul class="flex max-h-64 flex-col gap-2 overflow-y-auto" role="radiogroup" aria-label="Plantillas de correo">
@@ -112,10 +118,16 @@ import { CustomerProfileStore } from '../customer-profile.store';
               }
             </section>
           }
-          <a class="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline" [routerLink]="templatesRoute">
-            <app-icon name="external-link" [size]="12"></app-icon>
-            Gestionar plantillas
-          </a>
+          @if (store.canManageEmailTemplates()) {
+            <a
+              class="inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+              [routerLink]="templatesRoute"
+              data-testid="manage-templates"
+            >
+              <app-icon name="external-link" [size]="12"></app-icon>
+              Gestionar plantillas
+            </a>
+          }
         }
       </div>
 
@@ -222,7 +234,7 @@ export class CustomerProfileEmailModalComponent {
         this.crm.sendTemplateEmail(customerId, { email_template_id: templateId }),
       );
       this.toast.success(`Correo enviado a ${result.sent_to}`);
-      this.store.afterInteraction();
+      this.store.afterEmailSent();
       this.isOpen.set(false);
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);

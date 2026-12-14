@@ -30,6 +30,7 @@ const item = (overrides: Partial<CrmTimelineItem>): CrmTimelineItem => ({
 describe('CustomerProfileTimelineComponent', () => {
   let fixture: ComponentFixture<CustomerProfileTimelineComponent>;
   let store: ReturnType<typeof buildStore>;
+  let timezone: string;
 
   function buildStore() {
     return {
@@ -43,6 +44,7 @@ describe('CustomerProfileTimelineComponent', () => {
       setTypes: jasmine.createSpy('setTypes'),
       toggleType: jasmine.createSpy('toggleType'),
       togglePin: jasmine.createSpy('togglePin'),
+      setPinned: jasmine.createSpy('setPinned'),
       loadTimeline: jasmine.createSpy('loadTimeline'),
     };
   }
@@ -59,7 +61,7 @@ describe('CustomerProfileTimelineComponent', () => {
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: CustomerProfileStore, useValue: store },
-        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => timezone } },
         {
           provide: CurrencyFormatService,
           useValue: { loadCurrency: () => undefined, format: (value: number) => String(value) },
@@ -74,6 +76,7 @@ describe('CustomerProfileTimelineComponent', () => {
 
   beforeEach(() => {
     store = buildStore();
+    timezone = 'America/Bogota';
   });
 
   it('QUI-1221: shows the completed task with its outcome and the follow-up that came from it', async () => {
@@ -185,6 +188,46 @@ describe('CustomerProfileTimelineComponent', () => {
     expect(text()).not.toContain('Nota suelta');
     button('Desfijar')!.click();
     expect(store.togglePin).toHaveBeenCalledWith(store.notes()[0]);
+  });
+
+  it('r2 H7 · pins an existing note from the timeline; pinned notes and activities do not offer it', async () => {
+    store.notes.set([
+      { id: 1, body: 'Prefiere llamadas', is_pinned: true, created_at: '2026-10-30T12:00:00Z', created_by: ANA },
+    ]);
+    store.timeline.set([
+      item({ type: 'note', title: 'Nota', ref: { kind: 'note', id: 1 } }),
+      item({ type: 'note', title: 'Nota', ref: { kind: 'note', id: 2 } }),
+      item({ type: 'activity', title: 'Llamada', ref: { kind: 'activity', id: 3 }, activity_kind: 'call' }),
+    ]);
+    await render();
+
+    expect(host().querySelector('[data-testid="pin-note-1"]')).toBeNull();
+    expect(host().querySelector('[data-testid="pin-note-3"]')).toBeNull();
+    (host().querySelector('[data-testid="pin-note-2"]') as HTMLButtonElement).click();
+    expect(store.setPinned).toHaveBeenCalledOnceWith(2, true);
+  });
+
+  it('r2 H7 · without update permission there is no «Fijar»', async () => {
+    store.canUpdate.set(false);
+    store.timeline.set([item({ type: 'note', title: 'Nota', ref: { kind: 'note', id: 2 } })]);
+    await render();
+    expect(host().querySelector('[data-testid="pin-note-2"]')).toBeNull();
+  });
+
+  it('r2 H11 · event dates use the store time zone, like «Vence»', async () => {
+    // 20:00 UTC on Oct 30 is already Oct 31 in Tokyo, still Oct 30 in Bogotá.
+    timezone = 'Asia/Tokyo';
+    store.timeline.set([item({ at: '2026-10-30T20:00:00Z', title: 'Pedido nocturno' })]);
+    await render();
+    const expected = new Intl.DateTimeFormat('es-CO', {
+      timeZone: 'Asia/Tokyo',
+      day: 'numeric',
+      month: 'short',
+      hour: 'numeric',
+      minute: '2-digit',
+    }).format(new Date('2026-10-30T20:00:00Z'));
+    expect(expected).toContain('31');
+    expect(text()).toContain(expected);
   });
 
   it('shows the empty state, the error and «Cargar más»', async () => {

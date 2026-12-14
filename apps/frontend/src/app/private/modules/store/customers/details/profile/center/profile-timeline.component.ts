@@ -15,7 +15,7 @@ import {
   CrmTimelineFilter,
   personName,
 } from '../../../crm/shared/crm.interface';
-import { CRM_TIMELINE_META, formatDateTime, timelineStatusLabel } from '../../../crm/shared/crm.utils';
+import { CRM_TIMELINE_META, timelineStatusLabel } from '../../../crm/shared/crm.utils';
 import {
   CustomerSectionComponent,
   CustomerSectionEmptyComponent,
@@ -65,6 +65,14 @@ const MESSAGE_ICON: Record<string, string> = {
   email: 'mail',
   whatsapp: 'message-circle',
   internal_note: 'sticky-note',
+};
+
+/** Same look as `formatDateTime` of the CRM (day, short month, time). */
+const SHORT_DATE_TIME: Intl.DateTimeFormatOptions = {
+  day: 'numeric',
+  month: 'short',
+  hour: 'numeric',
+  minute: '2-digit',
 };
 
 /**
@@ -177,6 +185,17 @@ const MESSAGE_ICON: Record<string, string> = {
               @if (item.summary) {
                 <p class="mt-1 whitespace-pre-line text-sm text-text-secondary">{{ item.summary }}</p>
               }
+              @if (item.type === 'note' && store.canUpdate() && !pinnedIds().has(item.ref.id)) {
+                <button
+                  type="button"
+                  class="mt-1 inline-flex items-center gap-1 text-xs font-semibold text-primary hover:underline"
+                  [attr.data-testid]="'pin-note-' + item.ref.id"
+                  (click)="store.setPinned(item.ref.id, true)"
+                >
+                  <app-icon name="pin" [size]="12"></app-icon>
+                  Fijar
+                </button>
+              }
             </div>
           </li>
         } @empty {
@@ -201,9 +220,17 @@ export class CustomerProfileTimelineComponent {
 
   protected readonly filterTypes = FILTER_TYPES;
   protected readonly pinnedNotes = computed(() => this.store.notes().filter((note) => note.is_pinned));
+  /** Notes already pinned: the timeline offers «Fijar» on the others (r2 H7). */
+  protected readonly pinnedIds = computed(() => new Set(this.pinnedNotes().map((note) => note.id)));
 
   protected readonly name = personName;
-  protected readonly dateTime = formatDateTime;
+  /**
+   * Every date of the timeline in the store time zone (r2 H11), with the
+   * short look of the CRM (`formatDateTime`), so «Vence» and the event date
+   * never disagree for someone browsing from another zone.
+   */
+  protected readonly dateTime = (value: string) =>
+    formatStoreDateTime(value, this.settings.timezone(), SHORT_DATE_TIME);
   protected readonly timelineStatus = timelineStatusLabel;
   /** Store time zone (QUI-1221: due date of a task in the activity). */
   protected readonly storeDateTime = (value: string) =>

@@ -1,5 +1,5 @@
 import { TestBed } from '@angular/core/testing';
-import { Subject, of } from 'rxjs';
+import { Subject, of, throwError } from 'rxjs';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { ToastService } from '../../../../../../shared/components';
 import { CrmSegmentsService } from '../../crm/shared/crm-segments.service';
@@ -48,6 +48,8 @@ describe('CustomerProfileStore', () => {
       'customerEmails',
       'completeTask',
       'updateProfile',
+      'createNote',
+      'updateNote',
     ]);
     owner = true;
     granted = null;
@@ -269,4 +271,92 @@ describe('CustomerProfileStore', () => {
       expect(store.canQuote()).toBeTrue();
     });
   });
+
+  describe('r2 H8 · email sent from the profile', () => {
+    afterEach(() => jasmine.clock().uninstall());
+
+    it('reloads now and again once the outbound queue logged it', async () => {
+      store.load(5);
+      await flush();
+      jasmine.clock().install();
+      crm.timeline.calls.reset();
+      crm.customerEmails.calls.reset();
+
+      store.afterEmailSent();
+      expect(crm.timeline).toHaveBeenCalledTimes(1);
+      expect(crm.customerEmails).toHaveBeenCalledTimes(1);
+
+      jasmine.clock().tick(CustomerProfileStore.EMAIL_LOG_DELAY_MS);
+      expect(crm.timeline).toHaveBeenCalledTimes(2);
+      expect(crm.customerEmails).toHaveBeenCalledTimes(2);
+    });
+
+    it('the delayed reload never runs for another customer', async () => {
+      store.load(5);
+      await flush();
+      jasmine.clock().install();
+      store.afterEmailSent();
+      store.load(6);
+      crm.timeline.calls.reset();
+      jasmine.clock().tick(CustomerProfileStore.EMAIL_LOG_DELAY_MS);
+      expect(crm.timeline).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('r2 H10', () => {
+    it('without a profile (loading or failed) the balance is unknown, not $0', async () => {
+      crm.profile.and.returnValue(new Subject<never>() as never);
+      store.load(5);
+      await flush();
+      expect(store.customer()).not.toBeNull();
+      expect(store.indicators()?.pending_balance).toBeNull();
+    });
+
+    it('a saved note whose reload fails still counts as saved (no duplicate on retry)', async () => {
+      store.load(5);
+      await flush();
+      crm.createNote.and.returnValue(of({ id: 1 }) as never);
+      crm.notes.and.returnValue(throwError(() => new Error('network')));
+      await expectAsync(store.addNote({ body: 'Llamar mañana' })).toBeResolvedTo(true);
+      expect(crm.createNote).toHaveBeenCalledTimes(1);
+      expect(toast.success).toHaveBeenCalledWith('Nota guardada');
+      expect(toast.error).not.toHaveBeenCalled();
+    });
+
+    it('a note that was not saved returns false', async () => {
+      store.load(5);
+      await flush();
+      crm.createNote.and.returnValue(throwError(() => new Error('boom')));
+      await expectAsync(store.addNote({ body: 'Llamar mañana' })).toBeResolvedTo(false);
+      expect(toast.error).toHaveBeenCalled();
+    });
+  });
+
+  it('r2 H7 · pins an existing note and reloads the notes', async () => {
+    store.load(5);
+    await flush();
+    crm.updateNote.and.returnValue(of({}) as never);
+    crm.notes.calls.reset();
+    await store.setPinned(12, true);
+    expect(crm.updateNote).toHaveBeenCalledOnceWith(5, 12, { is_pinned: true });
+    expect(crm.notes).toHaveBeenCalledTimes(1);
+  });
+
+  describe('r2 H2 · managing email templates', () => {
+    it('a seller with only crm_inbox:manage cannot manage templates', () => {
+      owner = false;
+      granted = ['store:crm_inbox:manage'];
+      expect(store.canMessage()).toBeTrue();
+      expect(store.canManageEmailTemplates()).toBeFalse();
+    });
+
+    it('templates write (old or new permission) can manage them', () => {
+      owner = false;
+      granted = ['store:email_templates:write'];
+      expect(store.canManageEmailTemplates()).toBeTrue();
+      granted = ['store:templates:manage'];
+      expect(store.canManageEmailTemplates()).toBeTrue();
+    });
+  });
 });
+

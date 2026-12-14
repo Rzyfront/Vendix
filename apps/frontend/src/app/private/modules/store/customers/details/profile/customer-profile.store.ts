@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, signal } from '@angular/core';
+import { DestroyRef, Injectable, computed, inject, signal } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
@@ -67,6 +67,17 @@ export class CustomerProfileStore {
   private readonly toast = inject(ToastService);
   private readonly auth = inject(AuthFacade);
 
+  /**
+   * The email of «Correo» is logged in `crm_messages` by the outbound queue,
+   * a few seconds after the send answers: a second reload picks it up (r2 H8).
+   */
+  static readonly EMAIL_LOG_DELAY_MS = 4000;
+  private emailReloadTimer: ReturnType<typeof setTimeout> | null = null;
+
+  constructor() {
+    inject(DestroyRef).onDestroy(() => this.clearEmailReload());
+  }
+
   readonly customerId = signal<number | null>(null);
 
   // ── Customer record ─────────────────────────────────────
@@ -129,6 +140,13 @@ export class CustomerProfileStore {
   readonly canMessage = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:crm_inbox:manage'),
   );
+  /** Creating or editing library templates (same rule as Plantillas, r2 H2). */
+  readonly canManageEmailTemplates = computed(
+    () =>
+      this.auth.isOwner() ||
+      this.auth.hasPermission('store:email_templates:write') ||
+      this.auth.hasPermission('store:templates:manage'),
+  );
   /** «Crear pedido» / «Crear reserva» open the POS (`store:pos:access`). */
   readonly canUsePos = computed(
     () => this.auth.isOwner() || this.auth.hasPermission('store:pos:access'),
@@ -180,9 +198,9 @@ export class CustomerProfileStore {
           ? Number(customer.last_order_total)
           : null,
       total_orders: Number(customer.total_orders ?? 0),
-      // The API omits the balance (null) without Cartera permission.
-      pending_balance:
-        profile && profile.pending_balance == null ? null : Number(profile?.pending_balance ?? 0),
+      // The API omits the balance (null) without Cartera permission; without
+      // a profile (loading or failed) it is unknown, never «$0» (r2 H10).
+      pending_balance: profile?.pending_balance == null ? null : Number(profile.pending_balance),
       next_booking: profile?.next_booking ?? null,
     };
   });
@@ -197,6 +215,7 @@ export class CustomerProfileStore {
    * counters bumped) and the timeline filters start over.
    */
   load(customerId: number): void {
+    this.clearEmailReload();
     ++this.timelineRequest;
     ++this.emailsSeq;
     this.customerId.set(customerId);
@@ -303,6 +322,24 @@ export class CustomerProfileStore {
     this.refreshProfile();
     void this.loadTimeline(true);
     void this.loadEmails();
+  }
+
+  /** An email went out: reload now and again once the queue logged it (r2 H8). */
+  afterEmailSent(): void {
+    this.afterInteraction();
+    this.clearEmailReload();
+    const id = this.customerId();
+    this.emailReloadTimer = setTimeout(() => {
+      this.emailReloadTimer = null;
+      if (id !== this.customerId()) return;
+      void this.loadTimeline(true);
+      void this.loadEmails();
+    }, CustomerProfileStore.EMAIL_LOG_DELAY_MS);
+  }
+
+  private clearEmailReload(): void {
+    if (this.emailReloadTimer !== null) clearTimeout(this.emailReloadTimer);
+    this.emailReloadTimer = null;
   }
 
   // ── Profile attributes ──────────────────────────────────
@@ -504,24 +541,40 @@ export class CustomerProfileStore {
         }),
       );
       this.toast.success(input.kind && input.kind !== 'note' ? 'Actividad registrada' : 'Nota guardada');
-      const notes = await firstValueFrom(this.crm.notes(id));
-      if (id !== this.customerId()) return true;
-      this.notes.set(notes);
-      void this.loadTimeline(true);
-      return true;
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
       return false;
     } finally {
       this.savingNote.set(false);
     }
+    // Saved: refreshing is best effort. A failed reload must not leave the
+    // modal open, or a retry would save the note twice (r2 H10).
+    if (id === this.customerId()) {
+      void this.reloadNotes(id);
+      void this.loadTimeline(true);
+    }
+    return true;
   }
 
-  async togglePin(note: CrmNote): Promise<void> {
+  private async reloadNotes(id: number): Promise<void> {
+    try {
+      const notes = await firstValueFrom(this.crm.notes(id));
+      if (id === this.customerId()) this.notes.set(notes);
+    } catch {
+      // The note is saved; the list refreshes on the next load.
+    }
+  }
+
+  togglePin(note: Pick<CrmNote, 'id' | 'is_pinned'>): Promise<void> {
+    return this.setPinned(note.id, !note.is_pinned);
+  }
+
+  /** Pins or unpins a note (the timeline pins an existing one, r2 H7). */
+  async setPinned(noteId: number, pinned: boolean): Promise<void> {
     const id = this.customerId();
     if (!id) return;
     try {
-      await firstValueFrom(this.crm.updateNote(id, note.id, { is_pinned: !note.is_pinned }));
+      await firstValueFrom(this.crm.updateNote(id, noteId, { is_pinned: pinned }));
       const notes = await firstValueFrom(this.crm.notes(id));
       if (id === this.customerId()) this.notes.set(notes);
     } catch (error) {

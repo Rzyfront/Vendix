@@ -82,7 +82,7 @@ describe('CustomerProfileSummaryComponent', () => {
   const host = () => fixture.nativeElement as HTMLElement;
   const section = () =>
     Array.from(host().querySelectorAll('app-customer-section')).find(
-      (node) => node.getAttribute('title') === 'Correos recibidos',
+      (node) => node.getAttribute('title') === 'Correos enviados',
     ) as HTMLElement | undefined;
   const links = () => Array.from(section()!.querySelectorAll('a')) as HTMLAnchorElement[];
 
@@ -138,7 +138,7 @@ describe('CustomerProfileSummaryComponent', () => {
     });
   });
 
-  describe('Correos recibidos (QUI-1198)', () => {
+  describe('Correos enviados (QUI-1198)', () => {
     it('lists the latest emails, each linked to that email in the Bandeja', async () => {
       store.emails.set([
         email(),

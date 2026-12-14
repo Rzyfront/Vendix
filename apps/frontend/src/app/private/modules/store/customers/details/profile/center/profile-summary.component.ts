@@ -28,7 +28,7 @@ import {
 import { VendixAccountBlockComponent } from '../../../../platform-crm/vendix-account-block.component';
 import { CustomerProfileStore, EMAILS_SHOWN } from '../customer-profile.store';
 
-/** Delivery state of an email in «Correos recibidos»; the tone adds border and text color. */
+/** Delivery state of an email in «Correos enviados»; the tone adds border and text color. */
 const EMAIL_STATUS_CHIP =
   'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-semibold';
 
@@ -120,7 +120,7 @@ const EMAIL_STATUS_CHIP =
       }
 
       @if (store.canReadInbox()) {
-        <app-customer-section title="Correos recibidos" icon="mail" [hint]="emailsHint()">
+        <app-customer-section title="Correos enviados" icon="mail" [hint]="emailsHint()">
           @if (store.emailsLoading() && !store.emails().length) {
             <div class="flex justify-center py-4" role="status" aria-label="Cargando correos">
               <app-spinner size="sm"></app-spinner>
