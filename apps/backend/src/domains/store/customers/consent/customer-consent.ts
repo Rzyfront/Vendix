@@ -119,6 +119,12 @@ export interface ConsentDb {
   crm_consent_events: {
     createMany(args: { data: Prisma.crm_consent_eventsCreateManyInput[] }): PromiseLike<unknown>;
   };
+  /**
+   * Present on a client (global, scoped), absent on a transaction: a client
+   * runs the recorder in its own transaction so a value never changes
+   * without its history row.
+   */
+  $transaction?(fn: (tx: unknown) => Promise<ConsentKind[]>): PromiseLike<ConsentKind[]>;
 }
 
 export interface RecordConsentInput {
@@ -134,11 +140,20 @@ export interface RecordConsentInput {
 /**
  * Applies the changed permissions to the customer's `store_users` row and
  * appends one history row per permission that actually changed. Unchanged
- * values write nothing. Returns the permissions that changed.
+ * values write nothing. Returns the permissions that changed. The value and
+ * its history are written atomically: given a client, the recorder opens its
+ * own transaction; given a transaction, it joins it.
  */
 export async function recordConsentChanges(db: ConsentDb, input: RecordConsentInput): Promise<ConsentKind[]> {
+  if (!CONSENT_KINDS.some((kind) => input.changes[kind] !== undefined)) return [];
+  if (typeof db.$transaction === 'function') {
+    return db.$transaction((tx) => applyConsentChanges(tx as ConsentDb, input));
+  }
+  return applyConsentChanges(db, input);
+}
+
+async function applyConsentChanges(db: ConsentDb, input: RecordConsentInput): Promise<ConsentKind[]> {
   const requested = CONSENT_KINDS.filter((kind) => input.changes[kind] !== undefined);
-  if (!requested.length) return [];
   const row = await db.store_users.findFirst({
     where: { store_id: input.store_id, user_id: input.customer_id },
     select: { id: true, whatsapp_consent: true, sms_consent: true, email_consent: true, ai_ads_consent: true },

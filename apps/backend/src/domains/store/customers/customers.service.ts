@@ -1901,8 +1901,10 @@ export class CustomersService {
     }
 
     // Create user
-    const user = await this.createWithTrigger(store.id, effectiveEmail, (tx) =>
-      tx.users.create({
+    // QUI-1217: the permissions are written in the same transaction that
+    // creates the customer: a failure never leaves a customer without them.
+    const user = await this.createWithTrigger(store.id, effectiveEmail, async (tx) => {
+      const created = await tx.users.create({
           data: {
             email: effectiveEmail,
             password: hashedPassword,
@@ -1958,15 +1960,16 @@ export class CustomersService {
             user_roles: true,
             store_users: true,
           },
-        }),
-    );
-
-    await this.recordCustomerConsent(
-      store.id,
-      user.id,
-      dto,
-      dto.consent_source ?? 'customer_form',
-    );
+        });
+      await this.recordCustomerConsent(
+        store.id,
+        created.id,
+        dto,
+        dto.consent_source ?? 'customer_form',
+        tx,
+      );
+      return created;
+    });
 
     this.eventEmitter.emit('customer.created', {
       store_id: store.id,

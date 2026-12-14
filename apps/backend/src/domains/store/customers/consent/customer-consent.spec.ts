@@ -91,4 +91,44 @@ describe('customer consent (QUI-1217)', () => {
     expect(await recordConsentChanges(empty, { store_id: 1, customer_id: 5, changes: {}, source: 'import' })).toEqual([]);
     expect(empty.store_users.findFirst).not.toHaveBeenCalled();
   });
+
+  it('given a client, writes the value and its history inside one transaction (no partial write)', async () => {
+    const tx = fakeDb(ROW);
+    const client = {
+      store_users: { findFirst: jest.fn(), update: jest.fn() },
+      crm_consent_events: { createMany: jest.fn() },
+      $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(tx)),
+    };
+    const changed = await recordConsentChanges(client as unknown as ConsentDb, {
+      store_id: 1,
+      customer_id: 5,
+      changes: { whatsapp: 'opted_out' },
+      source: 'whatsapp_keyword',
+    });
+    expect(changed).toEqual(['whatsapp']);
+    expect(client.$transaction).toHaveBeenCalledTimes(1);
+    expect(tx.store_users.update).toHaveBeenCalled();
+    expect(tx.crm_consent_events.createMany).toHaveBeenCalled();
+    expect(client.store_users.update).not.toHaveBeenCalled();
+    expect(client.crm_consent_events.createMany).not.toHaveBeenCalled();
+
+    // A failure writing the history rejects the whole transaction.
+    const failing = fakeDb(ROW);
+    failing.crm_consent_events.createMany.mockRejectedValueOnce(new Error('db down'));
+    const rollback = { ...client, $transaction: jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(failing)) };
+    await expect(
+      recordConsentChanges(rollback as unknown as ConsentDb, {
+        store_id: 1,
+        customer_id: 5,
+        changes: { whatsapp: 'opted_out' },
+        source: 'whatsapp_keyword',
+      }),
+    ).rejects.toThrow('db down');
+  });
+
+  it('no requested change opens no transaction', async () => {
+    const client = { ...fakeDb(ROW), $transaction: jest.fn() };
+    expect(await recordConsentChanges(client as unknown as ConsentDb, { store_id: 1, customer_id: 5, changes: {}, source: 'import' })).toEqual([]);
+    expect(client.$transaction).not.toHaveBeenCalled();
+  });
 });
