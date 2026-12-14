@@ -3,6 +3,11 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  resolveStoreTimezone,
+} from '../../../../../common/utils/store-timezone.util';
+import { RequestContextService } from '../../../../../common/context/request-context.service';
 import { CustomersService } from '../../customers.service';
 import { CustomerHistoryService } from '../../history/customer-history.service';
 import { RFM_DEFINITIONS } from '../../../../../ai-engine/tools/domains/customers.tools';
@@ -34,11 +39,11 @@ const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
 const OPEN_RECEIVABLE_STATUSES = ['open', 'partial', 'overdue'];
 /** QUI-1219 · Bookings that are still ahead (not attended, cancelled nor missed). */
 const UPCOMING_BOOKING_STATUSES = ['pending', 'confirmed'] as const;
-/** Business day of the store for «próxima reserva» (Vendix default zone). */
-const BOOKING_DAY_TIMEZONE = 'America/Bogota';
+/** Permission to read the accounts receivable (the header balance needs it). */
+const RECEIVABLE_READ_PERMISSION = 'store:accounts_receivable:read';
 
 /** `YYYY-MM-DD` of `now` in `timeZone`, as a UTC midnight Date for `@db.Date`. */
-export function businessDay(now: Date, timeZone = BOOKING_DAY_TIMEZONE): Date {
+export function businessDay(now: Date, timeZone = DEFAULT_STORE_TIMEZONE): Date {
   const ymd = new Intl.DateTimeFormat('en-CA', {
     timeZone,
     year: 'numeric',
@@ -66,6 +71,10 @@ export class CustomerCrmService {
     const viewer = this.viewer();
     const membership = await this.membership(customerId);
     const now = new Date();
+    // H8: the balance needs the receivables permission (same bypass as the guard).
+    const canReadBalance = this.canReadReceivables();
+    // H12: «próxima reserva» starts at the business day in the store zone.
+    const timezone = await resolveStoreTimezone(this.prisma, viewer.store_id);
     const ownTasks = viewer.can_see_all
       ? {}
       : {
@@ -116,18 +125,20 @@ export class CustomerCrmService {
         }),
         this.rfm(customerId, now),
         // QUI-1219 · header indicators: open receivables and next booking.
-        this.prisma.accounts_receivable.aggregate({
-          where: {
-            customer_id: customerId,
-            status: { in: OPEN_RECEIVABLE_STATUSES },
-          },
-          _sum: { balance: true },
-        }),
+        canReadBalance
+          ? this.prisma.accounts_receivable.aggregate({
+              where: {
+                customer_id: customerId,
+                status: { in: OPEN_RECEIVABLE_STATUSES },
+              },
+              _sum: { balance: true },
+            })
+          : Promise.resolve(null),
         this.prisma.bookings.findFirst({
           where: {
             customer_id: customerId,
             status: { in: [...UPCOMING_BOOKING_STATUSES] },
-            date: { gte: businessDay(now) },
+            date: { gte: businessDay(now, timezone) },
           },
           orderBy: [{ date: 'asc' }, { start_time: 'asc' }],
           select: {
@@ -171,7 +182,9 @@ export class CustomerCrmService {
         amount: opportunities._sum.amount?.toString() ?? '0',
       },
       rfm,
-      pending_balance: receivables._sum.balance?.toString() ?? '0',
+      pending_balance: receivables
+        ? (receivables._sum.balance?.toString() ?? '0')
+        : null,
       next_booking: nextBooking
         ? {
             id: nextBooking.id,
@@ -375,6 +388,15 @@ export class CustomerCrmService {
       where: { id: noteId },
       include: { created_by: { select: PERSON_SELECT } },
     });
+  }
+
+  private canReadReceivables(): boolean {
+    const context = RequestContextService.getContext();
+    return (
+      !!context?.is_super_admin ||
+      !!context?.is_owner ||
+      !!context?.permissions?.includes(RECEIVABLE_READ_PERMISSION)
+    );
   }
 
   private viewer(): CrmViewer {

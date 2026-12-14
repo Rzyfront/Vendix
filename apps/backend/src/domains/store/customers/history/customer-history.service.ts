@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import { Injectable, Logger } from '@nestjs/common';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { MetadataValuesService } from '../../metadata/metadata-values.service';
@@ -21,6 +22,9 @@ export const CRM_TIMELINE_TYPES = [
   'whatsapp',
   'invoice',
   'activity',
+  // QUI-1219 · `other_message` reads the inbox messages of any channel that is
+  // not email, WhatsApp nor internal note (e.g. sms).
+  'other_message',
 ] as const;
 export type CrmTimelineType = (typeof CRM_TIMELINE_TYPES)[number];
 
@@ -68,6 +72,9 @@ const ACTIVITY_TITLE: Record<string, string> = {
   visit: 'Visita',
   other: 'Actividad',
 };
+
+/** Channels that have their own timeline filter (everything else is `other_message`). */
+const MESSAGE_NAMED_CHANNELS = ['email', 'whatsapp', 'internal_note'] as const;
 
 const INVOICE_TYPE_TITLE: Record<string, string> = {
   credit_note: 'Nota crédito',
@@ -293,11 +300,23 @@ export class CustomerHistoryService {
       : {};
     const none = Promise.resolve([] as CrmTimelineItem[]);
     // QUI-1219: `message` reads every channel; otherwise `email`/`whatsapp`
-    // read only theirs.
-    const messageChannels = types.has('message')
-      ? null
-      : (['email', 'whatsapp'] as const).filter((channel) => types.has(channel));
-    const readMessages = messageChannels === null || messageChannels.length > 0;
+    // read only theirs, `note` also reads the inbox internal notes and
+    // `other_message` every channel that no other filter covers.
+    const readAllChannels = types.has('message');
+    const namedChannels: string[] = [
+      ...(['email', 'whatsapp'] as const).filter((channel) => types.has(channel)),
+      ...(types.has('note') ? ['internal_note'] : []),
+    ];
+    const readOtherChannels = types.has('other_message');
+    const readMessages =
+      readAllChannels || namedChannels.length > 0 || readOtherChannels;
+    const channelFilter = (): Prisma.crm_messagesWhereInput => {
+      if (readAllChannels) return {};
+      const named = { channel: { in: namedChannels } };
+      const other = { channel: { notIn: [...MESSAGE_NAMED_CHANNELS] } };
+      if (namedChannels.length && readOtherChannels) return { OR: [named, other] };
+      return readOtherChannels ? other : named;
+    };
 
     const sources: Promise<CrmTimelineItem[]>[] = [
       types.has('order')
@@ -428,7 +447,7 @@ export class CustomerHistoryService {
             .findMany({
               where: {
                 ...createdBefore,
-                ...(messageChannels ? { channel: { in: [...messageChannels] } } : {}),
+                ...channelFilter(),
                 conversation: {
                   customer_id: customerId,
                   ...(ownOnly ? { assigned_user_id: me } : {}),

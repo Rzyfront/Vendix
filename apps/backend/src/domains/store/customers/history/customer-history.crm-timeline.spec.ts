@@ -38,7 +38,13 @@ function setup(
   const messages = (rows: any[] = []) => ({
     findMany: jest.fn(async ({ where, take }: any) =>
       rows
-        .filter((row) => !where?.channel?.in || where.channel.in.includes(row.channel))
+        .filter((row) => {
+          const matches = (c: any) =>
+            (!c?.in || c.in.includes(row.channel)) &&
+            (!c?.notIn || !c.notIn.includes(row.channel));
+          if (where?.OR) return where.OR.some((w: any) => matches(w.channel));
+          return matches(where?.channel);
+        })
         .slice(0, take),
     ),
   });
@@ -220,12 +226,12 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
   it('reads only the requested sources', async () => {
     const { service, prisma } = setup();
     const result = await service.getCrmTimeline(CUSTOMER, {
-      types: ['note', 'order'],
+      types: ['segment', 'order'],
       limit: 20,
       viewer: owner,
     });
 
-    expect(result.data.map((item) => item.type)).toEqual(['note', 'order']);
+    expect(result.data.map((item) => item.type)).toEqual(['order']);
     expect(prisma.payments.findMany).not.toHaveBeenCalled();
     expect(prisma.crm_messages.findMany).not.toHaveBeenCalled();
   });
@@ -536,6 +542,45 @@ describe('CustomerHistoryService.getCrmTimeline', () => {
         ['message', 'whatsapp'],
       ]);
       expect(prisma.orders.findMany).not.toHaveBeenCalled();
+    });
+
+    it('«Notas» also reads the inbox internal notes and «Otros mensajes» every uncovered channel (H2)', async () => {
+      const internal = { ...email, id: 53, channel: 'internal_note', subject: null, body: 'Nota' };
+      const sms = { ...email, id: 54, channel: 'sms', subject: null, body: 'Hola' };
+      const rows = [email, internal, sms];
+
+      const notes = setup([], [], { messages: rows });
+      const noteResult = await notes.service.getCrmTimeline(CUSTOMER, {
+        types: ['note'],
+        limit: 20,
+        viewer: owner,
+      });
+      expect(notes.prisma.crm_messages.findMany.mock.calls[0][0].where.channel).toEqual({
+        in: ['internal_note'],
+      });
+      expect(noteResult.data.filter((i) => i.type === 'message').map((i) => i.channel)).toEqual([
+        'internal_note',
+      ]);
+
+      const other = setup([], [], { messages: rows });
+      const otherResult = await other.service.getCrmTimeline(CUSTOMER, {
+        types: ['other_message'],
+        limit: 20,
+        viewer: owner,
+      });
+      expect(other.prisma.crm_messages.findMany.mock.calls[0][0].where.channel).toEqual({
+        notIn: ['email', 'whatsapp', 'internal_note'],
+      });
+      expect(otherResult.data.map((i) => i.channel)).toEqual(['sms']);
+      expect(other.prisma.orders.findMany).not.toHaveBeenCalled();
+
+      const both = setup([], [], { messages: rows });
+      const bothResult = await both.service.getCrmTimeline(CUSTOMER, {
+        types: ['email', 'other_message'],
+        limit: 20,
+        viewer: owner,
+      });
+      expect(bothResult.data.map((i) => i.channel).sort()).toEqual(['email', 'sms']);
     });
 
     it('«Mensajes» (or no filter) keeps reading every channel', async () => {
