@@ -1,0 +1,216 @@
+import type {
+  ImportDuplicateVia,
+  ImportRunActionId,
+  ImportRunFailureCode,
+  ImportSourceErrorCode,
+  ImportTargetKey,
+} from '../../../../../../../shared/constants/imports-contract';
+
+/**
+ * Texts shared by every screen of «Importación inteligente» (ODD §14.9).
+ * Screens only read texts from `constants/copy/`; each screen unit owns its
+ * own `copy/<pantalla>.ts` and the parent adds one line to `copy/index.ts`.
+ * Business language, informal «tú», no technical words.
+ */
+
+export const IMPORT_COMMON_COPY = {
+  moduleTitle: 'Importación inteligente',
+  tabNew: 'Nueva importación',
+  tabNewShort: 'Nueva',
+  tabHistory: 'Historial',
+  tabsAriaLabel: 'Secciones de la importación',
+  pageTitleNew: 'Nueva importación - Vendix',
+  pageTitleRun: 'Importación - Vendix',
+  pageTitleHistory: 'Historial de importaciones - Vendix',
+  steps: ['Subir', 'Revisar', 'Cargar', 'Listo'] as const,
+  stepsAriaLabel: 'Pasos de la importación',
+  discard: 'Descartar importación',
+  discardConfirmTitle: '¿Descartar esta importación?',
+  discardConfirmMessage: 'Se borran el borrador y sus archivos. La IA usada no se devuelve.',
+  discardConfirmAction: 'Descartar',
+  discardConfirmBack: 'Volver',
+  discardError: 'No pudimos descartar la importación; intenta de nuevo',
+  foreignAuthor: (name: string): string =>
+    `Importación de ${name}: solo esa persona puede cargarla, descartarla o guardarla más tiempo`,
+  loading: 'Cargando la importación',
+  connectionLost: 'Perdimos la conexión; seguimos intentando',
+  notFoundTitle: 'No encontramos esta importación',
+  notFoundAction: 'Ir al historial',
+  networkErrorTitle: 'No pudimos cargar la importación',
+  networkErrorDescription: 'Revisa tu conexión e intenta de nuevo.',
+  closureFailedTitle: 'No pudimos completar esta importación',
+  closureCancelledTitle: 'Descartaste esta importación',
+  closureExpiredTitle: 'Este borrador venció: sube el archivo de nuevo para empezar otra vez',
+  uploadAgain: 'Subir de nuevo',
+  seeHistory: 'Ver historial',
+  backTo: (module: string): string => `Volver a ${module}`,
+} as const;
+
+/** Text and action of the `failed` closure by `failure_code` (§14.9). */
+export const IMPORT_FAILURE_COPY: Readonly<
+  Record<ImportRunFailureCode, { text: string; action: 'upload_again' | 'history' }>
+> = {
+  upload_unverified: {
+    text: 'No pudimos verificar el archivo que subiste',
+    action: 'upload_again',
+  },
+  file_unreadable: {
+    text: 'No podemos leer tus archivos: están dañados, protegidos con contraseña o en un formato que no leemos. Expórtalos a Excel, CSV o PDF',
+    action: 'upload_again',
+  },
+  analysis_infra: {
+    text: 'Tuvimos un problema de nuestro lado; ya lo estamos revisando',
+    action: 'history',
+  },
+  apply_nothing_applied: {
+    text: 'La carga se detuvo y no se escribió nada',
+    action: 'upload_again',
+  },
+};
+
+/**
+ * Exact label of each `available_actions` id (§14.9 «Acciones por motivo»).
+ * Single source: the screens, Vex and the specs use these labels.
+ */
+export const IMPORT_ACTION_LABELS: Readonly<Record<ImportRunActionId, string>> = {
+  read_all: 'Leer con IA',
+  read_range: 'Elegir páginas',
+  skip_ai: 'Seguir sin IA',
+  read_at_reset: 'Leer cuando vuelva tu saldo',
+  resume_now: 'Reanudar ahora',
+  resume_at_reset: 'Reanudar cuando vuelva tu saldo',
+  buy_topup: 'Comprar recarga',
+  continue_partial: 'Continuar con lo leído',
+  manual_entry: 'Escribir a mano',
+  go_to_subscription: 'Ir a mi suscripción',
+  retry_pages: 'Volver a intentar',
+  exclude_pages: 'Excluir estas páginas',
+  improve_pages: 'Mejorar con IA',
+};
+
+/** «Primaria» of each screen (§14.3); `{n}` is replaced by the screen. */
+export const IMPORT_SCREEN_PRIMARY = {
+  upload: 'Analizar {n} archivos',
+  review: 'Cargar {n} registros',
+  approval: 'Revisar aprobaciones',
+  done: 'Ver historial',
+  partial: 'Continuar',
+  closure: 'Subir de nuevo',
+} as const;
+
+/** Module names («Desde: Productos», «Volver a Productos»). */
+export const IMPORT_TARGET_LABELS: Readonly<Record<ImportTargetKey, string>> = {
+  chart_of_accounts: 'Plan de cuentas',
+  suppliers: 'Proveedores',
+  customers: 'Clientes',
+  memberships: 'Socios',
+  crm_segment_members: 'Segmentos',
+  employees: 'Empleados',
+  products: 'Productos',
+  service_stations: 'Estaciones',
+  services: 'Servicios',
+  menu_items: 'Menús',
+  recipes: 'Recetas',
+  price_tier_overrides: 'Listas de precio',
+  serial_numbers: 'Seriales',
+  product_images_zip: 'Imágenes de productos',
+  rooms: 'Habitaciones',
+  inventory_adjustments: 'Ajustes de inventario',
+  org_inventory_adjustments: 'Ajustes de inventario de la organización',
+  purchase_orders: 'Compras',
+  expenses: 'Gastos',
+  bank_statement: 'Bancos',
+  receivables_opening: 'Cuentas por cobrar',
+  payables_opening: 'Cuentas por pagar',
+  opening_balances: 'Saldos iniciales',
+  journal_entries: 'Asientos',
+  document_lines: 'Remisiones y POP',
+  received_documents_xml: 'Documentos recibidos',
+};
+
+/** Screen «Subir» (§14.4). */
+export const IMPORT_UPLOAD_COPY = {
+  title: 'Trae tus datos',
+  contextHint: (module: string): string => `Desde: ${module}`,
+  removeContextHint: (module: string): string => `Quitar la pista Desde: ${module}`,
+  dropDesktop: 'Arrastra tus archivos, pégalos o elige desde tu equipo',
+  dropMobile: 'Toca para elegir archivos',
+  dropOver: 'Suelta para subir',
+  maxFiles: (n: number): string => `hasta ${n} archivos`,
+  examples: [
+    'Tu lista de productos en Excel',
+    'Una factura de proveedor en PDF',
+    'La exportación de tu sistema anterior',
+  ] as const,
+  pasteText: 'Pegar texto',
+  takePhoto: 'Tomar foto',
+  downloadTemplate: 'Descargar plantilla',
+  downloadTemplateError: 'No pudimos descargar la plantilla; intenta de nuevo',
+  removeFile: (name: string): string => `Quitar ${name}`,
+  uploading: (percent: number): string => `${percent} %, subiendo`,
+  uploadFailed: 'No pudimos subir este archivo. Quítalo y vuelve a intentarlo',
+  noAiPlan: 'Tu plan no incluye saldo de IA: podrás escribir sus datos a mano.',
+  otherSystemTitle: '¿Vienes de otro sistema?',
+  otherSystemBody:
+    'Exporta tus datos a Excel o CSV desde Siigo, Alegra, World Office, Loggro u otro sistema y súbelos aquí tal cual: reconocemos el formato',
+  analyze: (n: number): string => `Analizar ${n} ${n === 1 ? 'archivo' : 'archivos'}`,
+  analyzeError: 'No pudimos empezar el análisis; intenta de nuevo',
+  createError: 'No pudimos empezar la importación; intenta de nuevo',
+  removeError: 'No pudimos quitar el archivo; intenta de nuevo',
+  hintError: 'No pudimos quitar la pista; intenta de nuevo',
+  duplicateOf: (when: string, via: ImportDuplicateVia): string =>
+    `Este archivo ya se cargó el ${when} por ${IMPORT_DUPLICATE_VIA_LABELS[via]}`,
+  analyzeAnyway: 'Analizar igual',
+  remove: 'Quitar',
+  rowLimit: (rows: string, max: string): string =>
+    `Tu archivo tiene ${rows} filas; el máximo por importación es ${max}`,
+  rowLimitTooBig: (rows: string, max: string): string =>
+    `Tu archivo tiene ${rows} filas; el máximo por importación es ${max}, es más de lo que podemos dividir. Reduce el archivo y vuelve a subirlo`,
+  split: 'Dividir en 2 importaciones',
+  splitError: 'No pudimos dividir tu archivo; intenta de nuevo',
+  removeSourceFile: 'Quitar archivo',
+  pasteModalTitle: 'Pegar texto',
+  pasteModalLabel: 'Texto a importar',
+  pasteModalPlaceholder: 'Pega aquí tu lista, tabla o texto',
+  pasteCounter: (used: string, max: string): string => `${used} de ${max} caracteres`,
+  pasteAdd: 'Agregar texto',
+  pasteCancel: 'Cancelar',
+  pastedFileName: (n: number): string => `texto-pegado-${n}.txt`,
+} as const;
+
+/** «Este archivo ya se cargó … por <vía>». */
+export const IMPORT_DUPLICATE_VIA_LABELS: Readonly<Record<ImportDuplicateVia, string>> = {
+  importer: 'Importación inteligente',
+  template: 'Carga con plantilla',
+  vex: 'Vex',
+};
+
+/** What happened to a file and what to do (§7.4, §12.1). */
+export const IMPORT_FILE_ERROR_COPY = {
+  format: 'Este formato no se puede leer: expórtalo a PDF o Excel y vuelve a subirlo',
+  tooBig: (max: string): string => `Pesa más de ${max}: divídelo o reduce su tamaño y vuelve a subirlo`,
+  tooMany: (max: number): string => `Ya tienes ${max} archivos en esta importación: quita uno para agregar otro`,
+  runTooBig: (max: string): string =>
+    `Entre todos tus archivos pasarías de ${max}: sube este en otra importación`,
+  empty: 'Este archivo está vacío: revisa que tenga datos y vuelve a subirlo',
+} as const;
+
+/** Source errors reported by the server (`sources[].error.code`). */
+export const IMPORT_SOURCE_ERROR_COPY: Readonly<Record<ImportSourceErrorCode, string>> = {
+  heic_unsupported:
+    'No podemos leer fotos HEIC: tómala de nuevo en JPG o escribe sus datos a mano',
+  file_unreadable:
+    'No podemos leer este archivo: está dañado o protegido con contraseña. Expórtalo de nuevo y vuelve a subirlo',
+  format_unsupported: IMPORT_FILE_ERROR_COPY.format,
+  ai_config_error: 'No pudimos leer este documento por un problema nuestro; ya lo estamos revisando',
+};
+
+/** «73.412»: thousands with a dot, also for 4 digits («1.240», §14.9). */
+export const importThousands = (value: number): string =>
+  Math.round(value).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
+/** «2,1 MB» · «840 KB». */
+export const importFileSize = (bytes: number): string => {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1).replace('.', ',')} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+};

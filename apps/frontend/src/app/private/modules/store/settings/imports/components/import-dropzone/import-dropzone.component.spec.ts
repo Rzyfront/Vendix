@@ -1,0 +1,70 @@
+import { TestBed } from '@angular/core/testing';
+
+import { ImportDropzoneComponent, importFormatsLine } from './import-dropzone.component';
+import { IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
+
+describe('ImportDropzone (u5-01, §14.4)', () => {
+  const setup = () => {
+    const fixture = TestBed.createComponent(ImportDropzoneComponent);
+    const emitted: File[][] = [];
+    fixture.componentInstance.filesSelected.subscribe((files) => emitted.push(files));
+    fixture.detectChanges();
+    return { fixture, emitted, el: fixture.nativeElement as HTMLElement };
+  };
+
+  const capture = () => new File([new Uint8Array([137, 80, 78, 71])], 'captura.png', { type: 'image/png' });
+
+  it('la raíz es un botón con aria-describedby a la línea de formatos', () => {
+    const { el } = setup();
+    const button = el.querySelector('button')!;
+    expect(button.getAttribute('type')).toBe('button');
+    const described = el.querySelector(`#${button.getAttribute('aria-describedby')}`)!;
+    expect(described.textContent).toContain(importFormatsLine(false));
+    const input = el.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.multiple).toBeTrue();
+    expect(button.contains(input)).toBeFalse();
+  });
+
+  it('la línea de formatos sale de IMPORT_LIMITS', () => {
+    expect(importFormatsLine(false)).toBe(
+      `Excel, CSV, PDF, fotos, JSON o texto · hasta ${IMPORT_LIMITS.maxFilesPerRun} archivos`,
+    );
+    expect(importFormatsLine(true)).toBe('Excel, CSV, PDF o fotos');
+  });
+
+  it('Ctrl+V de una captura la agrega', () => {
+    const { emitted } = setup();
+    const data = new DataTransfer();
+    data.items.add(capture());
+    document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
+    expect(emitted.length).toBe(1);
+    expect(emitted[0][0].name).toBe('captura.png');
+  });
+
+  it('pegar texto en un campo no se toma como archivo', () => {
+    const { emitted } = setup();
+    const textarea = document.createElement('textarea');
+    document.body.appendChild(textarea);
+    const data = new DataTransfer();
+    data.items.add(capture());
+    textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true }));
+    textarea.remove();
+    expect(emitted.length).toBe(0);
+  });
+
+  it('soltar archivos los emite y muestra «Suelta para subir» al arrastrar', () => {
+    const { fixture, emitted, el } = setup();
+    const button = el.querySelector('button')!;
+    const data = new DataTransfer();
+    data.items.add(new File(['a,b'], 'a.csv', { type: 'text/csv' }));
+    data.items.add(new File(['x'], 'b.pdf', { type: 'application/pdf' }));
+    button.dispatchEvent(new DragEvent('dragover', { dataTransfer: data, bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(button.textContent).toContain('Suelta para subir');
+    expect(button.className).toContain('bg-primary/10');
+    button.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    fixture.detectChanges();
+    expect(emitted[0].map((file) => file.name)).toEqual(['a.csv', 'b.pdf']);
+    expect(button.textContent).not.toContain('Suelta para subir');
+  });
+});

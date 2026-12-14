@@ -1,0 +1,178 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  ElementRef,
+  computed,
+  input,
+  output,
+  signal,
+  viewChild,
+} from '@angular/core';
+
+import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
+import { IMPORT_LIMITS } from '../../../../../../../shared/constants/import-decisions';
+import { IMPORT_UPLOAD_COPY } from '../../constants/copy/common';
+
+/** Words of the formats line, each shown only when one of its extensions is accepted. */
+const FORMAT_WORDS: readonly { word: string; extensions: readonly string[]; mobile: boolean }[] = [
+  { word: 'Excel', extensions: ['xlsx', 'xls', 'ods'], mobile: true },
+  { word: 'CSV', extensions: ['csv', 'tsv'], mobile: true },
+  { word: 'PDF', extensions: ['pdf'], mobile: true },
+  { word: 'fotos', extensions: ['png', 'jpg', 'jpeg', 'webp', 'heic'], mobile: true },
+  { word: 'JSON', extensions: ['json'], mobile: false },
+  { word: 'texto', extensions: ['txt'], mobile: false },
+];
+
+const joinWords = (words: readonly string[]): string =>
+  words.length <= 1 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} o ${words[words.length - 1]}`;
+
+/** «Excel, CSV, PDF, fotos, JSON o texto · hasta 10 archivos», built from `IMPORT_LIMITS` (§12.1). */
+export function importFormatsLine(mobile = false): string {
+  const accepted = IMPORT_LIMITS.acceptedExtensions;
+  const words = FORMAT_WORDS.filter(
+    (entry) => (!mobile || entry.mobile) && entry.extensions.some((ext) => accepted.includes(ext)),
+  ).map((entry) => entry.word);
+  const formats = joinWords(words);
+  return mobile ? formats : `${formats} · ${IMPORT_UPLOAD_COPY.maxFiles(IMPORT_LIMITS.maxFilesPerRun)}`;
+}
+
+/** `accept` of the hidden input: every extension the importer reads. */
+export const IMPORT_ACCEPT_ATTRIBUTE = IMPORT_LIMITS.acceptedExtensions.map((ext) => `.${ext}`).join(',');
+
+let nextDropzoneId = 0;
+
+const isEditable = (target: EventTarget | null): boolean => {
+  if (!(target instanceof HTMLElement)) return false;
+  return (
+    target.isContentEditable ||
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement
+  );
+};
+
+/**
+ * Drop zone of «Subir» (ODD §14.4). New on purpose: `app-file-upload-dropzone`
+ * is a `div`, click-only and single-file. The root is a real `<button>`, it
+ * takes several files by drag, picker or Ctrl/Cmd+V anywhere on the page
+ * (screenshots included), and the file list lives outside it.
+ */
+@Component({
+  selector: 'app-import-dropzone',
+  standalone: true,
+  imports: [IconComponent],
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  host: {
+    class: 'block',
+    '(document:paste)': 'onPaste($event)',
+  },
+  template: `
+    <button
+      type="button"
+      [class]="zoneClasses()"
+      [attr.aria-describedby]="formatsId"
+      [disabled]="disabled()"
+      (click)="openPicker()"
+      (dragenter)="onDragOver($event)"
+      (dragover)="onDragOver($event)"
+      (dragleave)="onDragLeave($event)"
+      (drop)="onDrop($event)"
+    >
+      <app-icon name="upload-cloud" [size]="28" class="text-primary" aria-hidden="true" />
+      @if (dragOver()) {
+        <span class="text-sm font-semibold text-text-primary">{{ copy.dropOver }}</span>
+      } @else {
+        <span class="hidden text-sm font-semibold text-text-primary md:inline">{{ copy.dropDesktop }}</span>
+        <span class="text-sm font-semibold text-text-primary md:hidden">{{ copy.dropMobile }}</span>
+      }
+      <span [id]="formatsId" class="text-xs text-text-secondary">
+        <span class="hidden md:inline">{{ formatsDesktop }}</span>
+        <span class="md:hidden">{{ formatsMobile }}</span>
+      </span>
+    </button>
+    <input
+      #picker
+      type="file"
+      multiple
+      class="hidden"
+      tabindex="-1"
+      aria-hidden="true"
+      [attr.accept]="accept"
+      (change)="onPicked($event)"
+    />
+  `,
+})
+export class ImportDropzoneComponent {
+  /** Turned off while the import is being created. */
+  readonly disabled = input<boolean>(false);
+  /** Ctrl/Cmd+V is ignored while a modal of the page has its own field. */
+  readonly pasteEnabled = input<boolean>(true);
+  readonly filesSelected = output<File[]>();
+
+  readonly copy = IMPORT_UPLOAD_COPY;
+  readonly formatsId = `import-dropzone-formats-${nextDropzoneId++}`;
+  readonly formatsDesktop = importFormatsLine(false);
+  readonly formatsMobile = importFormatsLine(true);
+  readonly accept = IMPORT_ACCEPT_ATTRIBUTE;
+  readonly dragOver = signal(false);
+  readonly zoneClasses = computed(
+    () =>
+      'flex w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-dashed px-4 py-8 text-center ' +
+      'transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 md:py-10 ' +
+      (this.dragOver() ? 'border-primary/25 bg-primary/10' : 'border-border bg-surface'),
+  );
+
+  private readonly picker = viewChild.required<ElementRef<HTMLInputElement>>('picker');
+
+  openPicker(): void {
+    if (this.disabled()) return;
+    this.picker().nativeElement.click();
+  }
+
+  onPicked(event: Event): void {
+    const inputEl = event.target as HTMLInputElement;
+    const files = Array.from(inputEl.files ?? []);
+    // Same file twice in a row must fire `change` again.
+    inputEl.value = '';
+    this.emit(files);
+  }
+
+  onDragOver(event: DragEvent): void {
+    event.preventDefault();
+    if (this.disabled()) return;
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+    this.dragOver.set(true);
+  }
+
+  onDragLeave(event: DragEvent): void {
+    const related = event.relatedTarget as Node | null;
+    const current = event.currentTarget as Node | null;
+    if (related && current?.contains(related)) return;
+    this.dragOver.set(false);
+  }
+
+  onDrop(event: DragEvent): void {
+    event.preventDefault();
+    this.dragOver.set(false);
+    if (this.disabled()) return;
+    this.emit(Array.from(event.dataTransfer?.files ?? []));
+  }
+
+  onPaste(event: ClipboardEvent): void {
+    if (this.disabled() || !this.pasteEnabled() || isEditable(event.target)) return;
+    const files = Array.from(event.clipboardData?.files ?? []);
+    if (files.length === 0) return;
+    event.preventDefault();
+    this.emit(files.map((file, index) => (file.name ? file : renamePasted(file, index))));
+  }
+
+  private emit(files: File[]): void {
+    if (files.length > 0) this.filesSelected.emit(files);
+  }
+}
+
+/** A screenshot from the clipboard may come without a name. */
+function renamePasted(file: File, index: number): File {
+  const ext = file.type.split('/')[1] || 'png';
+  return new File([file], `captura-${index + 1}.${ext}`, { type: file.type });
+}
