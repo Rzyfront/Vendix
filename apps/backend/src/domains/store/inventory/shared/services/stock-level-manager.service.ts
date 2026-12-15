@@ -1845,9 +1845,6 @@ export class StockLevelManager {
   }
 
   /**
-   * Crea un inventory movement
-   */
-  /**
    * QUI-1260 — units already deducted by their sale come back damaged: they
    * never re-enter stock, so `stock_levels`, cost layers and the transaction
    * ledger stay as the sale left them. Only the facts are recorded, as a
@@ -1886,6 +1883,9 @@ export class StockLevelManager {
     });
   }
 
+  /**
+   * Crea un inventory movement
+   */
   private async createInventoryMovement(
     prisma: any,
     params: UpdateStockParams & { transaction_id?: number },
