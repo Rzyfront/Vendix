@@ -29,8 +29,23 @@ describe('GuestCheckoutFormComponent', () => {
     const cmp = fixture.componentInstance;
     expect(cmp.validate()).toBeFalse();
     await fixture.whenStable();
-    expect(text(fixture.nativeElement)).toContain('El nombre es obligatorio');
-    expect(text(fixture.nativeElement)).toContain('El número es obligatorio');
+    expect(text(fixture.nativeElement)).toContain('Escribe tu nombre');
+    expect(text(fixture.nativeElement)).toContain('Escribe tu número de celular');
+  });
+
+  it('dice cuál dato falta o está mal, y avisa cuando el comprador lo cambia', async () => {
+    const fixture = await render();
+    const cmp = fixture.componentInstance;
+    expect(cmp.pendingMessage()).toBe('Revisa estos datos: Nombre y Número de celular.');
+    const edited = jasmine.createSpy('edited');
+    cmp.edited.subscribe(edited);
+    cmp.form.patchValue({ first_name: 'Ana' });
+    expect(edited).toHaveBeenCalled();
+    expect(cmp.pendingMessage()).toBe('Escribe tu número de celular.');
+    cmp.form.patchValue({ phone: '12' });
+    expect(cmp.pendingMessage()).toBe('Escribe un número de celular válido.');
+    cmp.form.patchValue({ phone: '3001234567' });
+    expect(cmp.pendingMessage()).toBe('');
   });
 
   it('con nombre y número sigue y entrega solo lo escrito', async () => {

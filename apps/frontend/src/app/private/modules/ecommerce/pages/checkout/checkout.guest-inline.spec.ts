@@ -14,6 +14,7 @@ describe('CheckoutComponent — invitado sin ventana (QUI-1227)', () => {
     const form = {
       validate: jasmine.createSpy('validate').and.returnValue(opts.valid ?? true),
       focusFirstError: jasmine.createSpy('focusFirstError'),
+      pendingMessage: () => 'Escribe tu número de celular.',
       value: jasmine.createSpy('value').and.returnValue({ first_name: 'Ana', phone: '3001234567' }),
     };
     const h: any = Object.create(CheckoutComponent.prototype);
@@ -49,8 +50,8 @@ describe('CheckoutComponent — invitado sin ventana (QUI-1227)', () => {
     const { h } = host({ valid: false, step: 3 });
     expect(h.collectGuestData()).toBeFalse();
     expect(h.step()).toBe(1);
-    expect(h.toast.warning).toHaveBeenCalled();
-    expect(h.error_message()).toBe('Completa tus datos para continuar.');
+    expect(h.error_message()).toBe('Escribe tu número de celular.');
+    expect(h.toast.warning).toHaveBeenCalledWith('Escribe tu número de celular.', jasmine.any(String));
     expect(h.guest_checkout_data).toBeNull();
   });
 
