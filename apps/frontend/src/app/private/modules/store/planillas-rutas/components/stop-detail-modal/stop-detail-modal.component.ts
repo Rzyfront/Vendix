@@ -17,6 +17,7 @@ import {
   DispatchDeliveryAddress,
   DispatchRouteStop,
 } from '../../interfaces/planilla.interface';
+import { CARD_TERMINAL_DUE_LABEL, stopCardTerminalDue } from '../../utils/card-terminal-due.util';
 import { DispatchNote } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { formatDateOnlyUTC } from '../../../../../../shared/utils/date.util';
@@ -121,6 +122,11 @@ type AddressLike = DispatchDeliveryAddress | string;
             <span class="text-base font-bold text-text-primary font-mono">
               {{ total() | currency }}
             </span>
+            @if (cardDue() > 0) {
+              <span class="mt-1 block text-xs font-semibold text-amber-800">
+                {{ cardDueLabel }}: {{ cardDue() | currency }}
+              </span>
+            }
           </div>
           <div class="rounded-xl border border-border bg-surface p-3">
             <span class="text-[11px] font-bold uppercase tracking-wide text-text-secondary block mb-0.5">
@@ -262,6 +268,10 @@ export class StopDetailModalComponent {
   readonly total = computed<number>(() =>
     Number(this.note()?.grand_total ?? this.stop().dispatch_note?.grand_total ?? 0),
   );
+
+  readonly cardDueLabel = CARD_TERMINAL_DUE_LABEL;
+  /** Datáfono payment still pending on the order (0 when it does not apply). */
+  readonly cardDue = computed<number>(() => stopCardTerminalDue(this.stop()));
 
   readonly deliveryDate = computed<string>(() => {
     const raw = this.note()?.agreed_delivery_date;
