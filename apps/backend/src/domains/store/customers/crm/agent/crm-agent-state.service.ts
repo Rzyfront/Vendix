@@ -367,10 +367,20 @@ export class CrmAgentStateService {
     return this.changed(storeId, conversationId);
   }
 
-  /** A person of the store wrote in the chat (drives «cuándo calla»). */
+  /**
+   * A person of the store wrote in the chat (drives «cuándo calla»). Only moves
+   * forward: an answer reported late never shortens a later silence.
+   */
   async humanReplied(storeId: number, conversationId: number, at = new Date()): Promise<void> {
     await this.ensure(storeId, conversationId);
-    await this.write(storeId, conversationId, { human_replied_at: at });
+    await this.db.crm_conversation_agent_state.updateMany({
+      where: {
+        store_id: storeId,
+        conversation_id: conversationId,
+        OR: [{ human_replied_at: null }, { human_replied_at: { lt: at } }],
+      },
+      data: { human_replied_at: at, row_version: { increment: 1 } },
+    });
   }
 
   /**

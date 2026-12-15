@@ -13,7 +13,7 @@ import {
   toolCallKey,
 } from './capability-tools';
 import { AI_TOOL_EVENT, SCOPE_MISSING_ERROR } from './workflow-capability-tools.service';
-import { WorkflowNonRetryableError } from '../workflow-engine.types';
+import { WorkflowNonRetryableError, WorkflowUnconfirmedEffectError } from '../workflow-engine.types';
 
 const EXPENSE = workflowCapability('vendix.expense.create')!;
 const TAG = workflowCapability('vendix.customer.add_tag')!;
@@ -246,6 +246,32 @@ describe('QUI-1225 · WorkflowCapabilityToolsService (ledger, modes, approval)',
     });
     expect(toolEvents().map((e) => e.type)).toEqual([AI_TOOL_EVENT.started, AI_TOOL_EVENT.failed]);
     await expect(call('auto')).resolves.toEqual({ status: 'done', record_id: 77 });
+  });
+
+  it('auto: an effect nobody could confirm is not repeated by the AI, also in a later run (release review P1-3)', async () => {
+    const error = 'Envía no respondió en 10 segundos: no se pudo confirmar; revisa antes de repetir.';
+    kit.capabilityExecutor.runCapability.mockRejectedValueOnce(new WorkflowUnconfirmedEffectError(error));
+    await expect(call('auto')).resolves.toEqual({ status: 'failed', error });
+    await expect(call('auto')).resolves.toEqual({ status: 'failed', error });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+    expect(toolEvents().map((e) => e.type)).toEqual([AI_TOOL_EVENT.started, AI_TOOL_EVENT.failed]);
+  });
+
+  it('ask: after an unconfirmed effect only a person may run it again', async () => {
+    await call('ask');
+    const [{ call_key }] = await kit.capabilityTools.listPending(instance().id);
+    kit.capabilityExecutor.runCapability.mockRejectedValueOnce(
+      new WorkflowUnconfirmedEffectError('no se pudo confirmar; revisa antes de repetir.'),
+    );
+    await expect(kit.capabilityTools.confirmPending(instance().id, call_key, approver())).resolves.toMatchObject({
+      status: 'failed',
+      error: expect.stringContaining('revisa antes de repetir'),
+    });
+    await expect(call('ask')).resolves.toMatchObject({ status: 'pending_approval' });
+    expect(kit.capabilityExecutor.runCapability).toHaveBeenCalledTimes(1);
+    await expect(kit.capabilityTools.confirmPending(instance().id, call_key, approver())).resolves.toMatchObject({
+      status: 'done',
+    });
   });
 
   it('auto: arguments that are not JSON never reach the capability', async () => {

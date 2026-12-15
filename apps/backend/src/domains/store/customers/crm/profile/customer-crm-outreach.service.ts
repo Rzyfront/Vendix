@@ -9,6 +9,7 @@ import {
   inboxVisibility,
   resolveInboxViewer,
 } from '../conversations/crm-inbox-viewer';
+import { linkConversationToCustomer } from '../contact-link/link-conversation';
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -168,11 +169,12 @@ export class CustomerCrmOutreachService {
     if (!conversation.customer_id) {
       // A contact that wrote before being a customer: link it now. Never
       // reassigns a conversation that already belongs to a customer.
-      const linked = await this.prisma.crm_conversations.updateMany({
-        where: { id: conversation.id, customer_id: null },
-        data: { customer_id: customerId },
+      const linked = await linkConversationToCustomer(this.prisma, {
+        store_id: viewer.store_id,
+        conversation_id: conversation.id,
+        customer_id: customerId,
       });
-      if (!linked.count) {
+      if (!linked) {
         // Linked meanwhile (an inbound message or another open): re-check.
         const current = await this.prisma.crm_conversations.findFirst({
           where: { id: conversation.id },
