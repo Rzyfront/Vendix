@@ -98,3 +98,36 @@ test('el registro del repo es válido: firmas que compilan y usos conocidos', ()
     assert.ok(r.texto || (r.archivo && /^\d{4}-\d{2}-\d{2}$/.test(r.vence)), 'revisión sin texto ni archivo con vence');
   }
 });
+
+test('un claim permitido no tapa a otro sin revisar en el mismo texto', () => {
+  const r = run([], ['0 % comisión y aumenta tus ventas un 80 %']);
+  assert.equal(r.failures, 1);
+  assert.match(r.findings[0].reason, /además de C22/);
+  assert.equal(run([], ['0 % comisión por venta realizada']).failures, 0);
+});
+
+// Un ejemplo por cada claim «prohibido» del registro real: si se agrega otro, la prueba exige su ejemplo.
+const EJEMPLOS_PROHIBIDOS = {
+  C06: 'Sigue facturando sin internet',
+  C10: 'Habilitación en 24 horas',
+  C13: 'Control de acceso con huella',
+  C24: 'Migración gratuita de tu catálogo',
+  C25: 'El equipo técnico migra tus datos',
+  C31: 'El onboarding nos migró 4.000 repuestos',
+};
+
+test('cada claim prohibido del registro real falla, aunque no tenga forma de claim', () => {
+  const doc = JSON.parse(fs.readFileSync(path.join(__dirname, 'claims-revisados.json'), 'utf8'));
+  const prohibidos = doc.claims.filter((c) => c.nuevo_uso === 'prohibido').map((c) => c.id);
+  assert.deepEqual(Object.keys(EJEMPLOS_PROHIBIDOS).sort(), prohibidos.sort());
+  for (const [id, texto] of Object.entries(EJEMPLOS_PROHIBIDOS)) {
+    const r = evaluate([{ file: FILE, src: '<p>base</p>' }], [{ file: FILE, src: `<p>${texto}</p>` }], doc, '2026-12-14');
+    assert.equal(r.failures, 1, `${id}: «${texto}» debió fallar`);
+    assert.match(r.findings[0].reason, new RegExp(`retirado: .*${id}`), id);
+  }
+});
+
+test('el registro público no expone el estado interno de cada claim', () => {
+  const doc = JSON.parse(fs.readFileSync(path.join(__dirname, 'claims-revisados.json'), 'utf8'));
+  for (const c of doc.claims) assert.ok(!('estado' in c), `${c.id} trae estado`);
+});

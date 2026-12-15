@@ -7,12 +7,12 @@
  * «ilimitado», promesa sobre la DIAN, «uptime», «24/7», cifra con «+», duración, «gratis», «garantizado»).
  * Lo ya publicado lo revisó OPS-03 y no se vuelve a juzgar aquí.
  *
- * Cada fragmento nuevo con forma de claim:
+ * Cada fragmento nuevo con forma de claim, o que casa con una firma del registro:
  *   - pasa si su texto exacto está en «revisiones» de scripts/seo/claims-revisados.json, o si su
  *     archivo tiene una revisión de página vigente («archivo» + «vence» ≥ hoy);
  *   - si casa con una firma de un claim «prohibido» → FALLA (no puede volver);
  *   - si casa con un claim «revisar» → FALLA hasta registrar la revisión;
- *   - si casa solo con claims «permitido» → pasa;
+ *   - si casa solo con claims «permitido» → pasa, salvo que el resto del texto tenga otra forma de claim;
  *   - si no casa con ningún claim → FALLA: claim nuevo sin revisión.
  *
  * Uso:
@@ -139,11 +139,13 @@ function evaluate(baseFiles, headFiles, registryDoc, today = new Date().toISOStr
     for (const f of textFragments(file, src)) {
       if (baseTexts.has(f.text)) continue;
       const shapes = CLAIM_SHAPES.filter((s) => s.re.test(f.text)).map((s) => s.name);
-      if (!shapes.length) continue;
+      // Las firmas del registro se miran SIEMPRE: un claim retirado puede no tener «forma»
+      // («Sigue facturando sin internet», «Control de acceso con huella»).
+      const matched = claims.filter((c) => c.res.some((re) => re.test(f.text)));
+      if (!shapes.length && !matched.length) continue;
       const key = file + '\u0000' + f.text;
       if (seen.has(key)) continue;
       seen.add(key);
-      const matched = claims.filter((c) => c.res.some((re) => re.test(f.text)));
       let verdict;
       let reason;
       const page = pageReview(registryDoc, file, today);
@@ -158,7 +160,19 @@ function evaluate(baseFiles, headFiles, registryDoc, today = new Date().toISOStr
         verdict = 'FALLA';
         reason = 'claim sin prueba, necesita revisión: ' + matched.filter((c) => c.nuevo_uso === 'revisar').map((c) => `${c.id} «${c.claim}»`).join(', ');
       } else if (matched.length) {
-        verdict = 'OK'; reason = 'claim revisado: ' + matched.map((c) => c.id).join(', ');
+        // Un claim permitido no tapa a otro: se quita lo que casa con sus firmas y, si en lo
+        // que queda sigue habiendo forma de claim, ese resto necesita su propia revisión.
+        const rest = matched.reduce(
+          (t, c) => c.res.reduce((u, re) => u.replace(new RegExp(re.source, re.flags.includes('g') ? re.flags : re.flags + 'g'), ' '), t),
+          f.text,
+        );
+        const restShapes = CLAIM_SHAPES.filter((s) => s.re.test(rest)).map((s) => s.name);
+        if (restShapes.length) {
+          verdict = 'FALLA';
+          reason = `además de ${matched.map((c) => c.id).join(', ')} trae otro claim sin revisión [${restShapes.join(', ')}]`;
+        } else {
+          verdict = 'OK'; reason = 'claim revisado: ' + matched.map((c) => c.id).join(', ');
+        }
       } else {
         verdict = 'FALLA'; reason = 'claim nuevo sin fila en el registro';
       }

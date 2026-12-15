@@ -5,7 +5,6 @@
     {
       "id": "C01",
       "claim": "Operación continua 24/7",
-      "estado": "Excepción vigente",
       "nuevo_uso": "permitido",
       "fecha": "2026-11-03",
       "firmas": [
@@ -18,7 +17,6 @@
     {
       "id": "C02",
       "claim": "+150.000 facturas DIAN emitidas",
-      "estado": "Excepción vigente",
       "nuevo_uso": "permitido",
       "fecha": "2026-11-03",
       "firmas": [
@@ -31,7 +29,6 @@
     {
       "id": "C03",
       "claim": "99,98 % uptime en punto de venta",
-      "estado": "Excepción vigente",
       "nuevo_uso": "permitido",
       "fecha": "2026-11-03",
       "firmas": [
@@ -48,7 +45,6 @@
     {
       "id": "C04",
       "claim": "3 horas ahorradas cada noche / al día",
-      "estado": "Sin prueba",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -61,7 +57,6 @@
     {
       "id": "C05",
       "claim": "Tique DIAN en 0,8 s",
-      "estado": "Sin prueba",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -74,7 +69,6 @@
     {
       "id": "C06",
       "claim": "Sigue facturando aunque se corte la luz o internet (modo offline)",
-      "estado": "Refutado",
       "nuevo_uso": "prohibido",
       "fecha": "2026-10-21",
       "firmas": [
@@ -95,7 +89,6 @@
     {
       "id": "C07",
       "claim": "Facturación DIAN nativa e ilimitada, sin recargo por folio",
-      "estado": "Parcial",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-29",
       "firmas": [
@@ -112,7 +105,6 @@
     {
       "id": "C08",
       "claim": "Habilitado para facturación electrónica DIAN",
-      "estado": "Por probar",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -125,7 +117,6 @@
     {
       "id": "C09",
       "claim": "Resolución DIAN autorizada (pie de página)",
-      "estado": "Ambiguo",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -138,7 +129,6 @@
     {
       "id": "C10",
       "claim": "Habilitación DIAN en menos de 24 horas",
-      "estado": "Contradicho por caso real",
       "nuevo_uso": "prohibido",
       "fecha": "2026-10-21",
       "firmas": [
@@ -151,7 +141,6 @@
     {
       "id": "C11",
       "claim": "100 % compatible con impresoras térmicas ESC/POS USB, Bluetooth y WiFi",
-      "estado": "Por probar",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -168,7 +157,6 @@
     {
       "id": "C12",
       "claim": "Lectores USB, Bluetooth y cámara del celular",
-      "estado": "Por probar",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -181,7 +169,6 @@
     {
       "id": "C13",
       "claim": "Control de acceso con huella o QR (gimnasios)",
-      "estado": "Sin respaldo",
       "nuevo_uso": "prohibido",
       "fecha": "2026-10-21",
       "firmas": [
@@ -194,7 +181,6 @@
     {
       "id": "C14",
       "claim": "Manufactura: fórmulas/recetas y costeo estándar vs real",
-      "estado": "Parcial",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-29",
       "firmas": [
@@ -207,7 +193,6 @@
     {
       "id": "C15",
       "claim": "Construcción: AIU con base gravable aprobada por la DIAN, remisiones en obra, actas",
-      "estado": "Por probar",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -220,7 +205,6 @@
     {
       "id": "C16",
       "claim": "Usuarios, industrias y tiendas ilimitados",
-      "estado": "Confirmado por configuración",
       "nuevo_uso": "permitido",
       "fecha": "2026-10-21",
       "firmas": [
@@ -233,7 +217,6 @@
     {
       "id": "C17",
       "claim": "Calculadora de ahorro: Vendix Pro $1.142.400/año, hasta 3 tiendas, $350.000 por tienda extra",
-      "estado": "Desactualizado",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -250,7 +233,6 @@
     {
       "id": "C18",
       "claim": "~90 horas de tiempo libre al mes",
-      "estado": "Sin prueba",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -263,7 +245,6 @@
     {
       "id": "C19",
       "claim": "Prueba de 14 días con acceso completo e ilimitado a todas las funciones del «Plan Pro»",
-      "estado": "Parcial",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -276,7 +257,6 @@
     {
       "id": "C20",
       "claim": "Listo para vender en menos de 10 minutos",
-      "estado": "Sin prueba",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-21",
       "firmas": [
@@ -289,7 +269,6 @@
     {
       "id": "C21",
       "claim": "Testimonios con nombres de comercios y resultados (35 %, 10 minutos)",
-      "estado": "Excepción vigente",
       "nuevo_uso": "permitido",
       "fecha": "2026-11-03",
       "firmas": [
@@ -302,7 +281,6 @@
     {
       "id": "C22",
       "claim": "0 % comisión por venta realizada",
-      "estado": "Confirmado por configuración",
       "nuevo_uso": "permitido",
       "fecha": "2026-10-21",
       "firmas": [
@@ -319,7 +297,6 @@
     {
       "id": "C23",
       "claim": "Ejemplos de Vexi con productos y márgenes concretos",
-      "estado": "Ilustrativo",
       "nuevo_uso": "permitido",
       "fecha": "2026-10-21",
       "firmas": [
@@ -332,7 +309,6 @@
     {
       "id": "C24",
       "claim": "Migración gratuita de tu catálogo anterior",
-      "estado": "Refutado por el usuario",
       "nuevo_uso": "prohibido",
       "fecha": "2026-10-22",
       "firmas": [
@@ -345,7 +321,6 @@
     {
       "id": "C25",
       "claim": "En los planes Pro y Enterprise el equipo técnico migra tus datos",
-      "estado": "Refutado por el usuario",
       "nuevo_uso": "prohibido",
       "fecha": "2026-10-22",
       "firmas": [
@@ -358,7 +333,6 @@
     {
       "id": "C26",
       "claim": "Cancela cuando quieras / sin permanencia; exporta tus datos",
-      "estado": "Confirmado por el usuario",
       "nuevo_uso": "permitido",
       "fecha": "2026-10-22",
       "firmas": [
@@ -375,7 +349,6 @@
     {
       "id": "C27",
       "claim": "Cobros en menos de 5 segundos",
-      "estado": "Sin prueba",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-23",
       "firmas": [
@@ -388,7 +361,6 @@
     {
       "id": "C28",
       "claim": "Reposición automática (control de existencias mínimas)",
-      "estado": "Sin respaldo",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-23",
       "firmas": [
@@ -401,7 +373,6 @@
     {
       "id": "C29",
       "claim": "Libreta de créditos/fiados a clientes recurrentes",
-      "estado": "Parcial",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-23",
       "firmas": [
@@ -414,7 +385,6 @@
     {
       "id": "C30",
       "claim": "Activa en segundos los flujos específicos de tu modelo comercial",
-      "estado": "Sin prueba",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-23",
       "firmas": [
@@ -427,7 +397,6 @@
     {
       "id": "C31",
       "claim": "Testimonio: «El onboarding asistido nos migró 4.000 repuestos en 2 horas»",
-      "estado": "Excepción vigente",
       "nuevo_uso": "prohibido",
       "fecha": "2026-11-03",
       "firmas": [
@@ -440,7 +409,6 @@
     {
       "id": "C32",
       "claim": "Costo mensual estimado en software disperso ~$350.000 COP / mes",
-      "estado": "Sin prueba",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-23",
       "firmas": [
@@ -453,7 +421,6 @@
     {
       "id": "C33",
       "claim": "Soporte garantizado",
-      "estado": "Sin prueba",
       "nuevo_uso": "revisar",
       "fecha": "2026-10-23",
       "firmas": [
