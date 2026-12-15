@@ -56,11 +56,15 @@ function world(
     workflow_mailbox_messages: { count: jest.fn(async () => 2) },
   };
   const encryption = { encrypt: (v: string) => `enc:${v}` };
-  const config = {
-    get: (key: string, fallback?: string) =>
-      ({ EMAIL_RECEPTION_ENVIRONMENT: 'production' } as Record<string, string>)[key] ?? fallback,
+  const env: Record<string, string> = {
+    EMAIL_RECEPTION_ENVIRONMENT: 'production',
+    EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+    EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+    EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
   };
+  const config = { get: (key: string, fallback?: string) => env[key] ?? fallback };
   return {
+    env,
     hooks,
     boxes,
     prisma,
@@ -160,6 +164,22 @@ describe('Mailbox admin (P3.3 correo entrante)', () => {
     const w = world([{ kind: 'webhook' }]);
     expect(await code(asStore(() => w.mailService.activate(11)))).toBe('WORKFLOW_INBOUND_UNAVAILABLE');
     expect(await code(asStore(() => w.mailService.update(11, { is_active: true })))).toBe('WORKFLOW_INBOUND_NOT_ACTIVATED');
+  });
+
+  it('without email reception it hands out no address: activating is refused, deactivating still works', async () => {
+    const w = world();
+    w.env.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
+    expect(await code(asStore(() => w.mailService.activate(11)))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
+    expect(w.boxes).toHaveLength(0);
+
+    const saved = { id: 1, store_id: 3, definition_id: 11, local_part: 'flujos-' + 'a'.repeat(32), domain: 'recepcion.vendix.online', is_active: true };
+    w.boxes.push(saved);
+    expect(await asStore(() => w.mailService.state(11))).toBeNull();
+    expect(await asStore(() => w.mailService.update(11, { is_active: false }))).toBeNull();
+    expect(w.boxes[0]).toMatchObject({ is_active: false, local_part: 'flujos-' + 'a'.repeat(32) });
+    expect(await code(asStore(() => w.mailService.update(11, { is_active: true })))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
+    expect(await code(asStore(() => w.mailService.activate(11)))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
+    expect(w.boxes[0].is_active).toBe(false);
   });
 
   it('is null before activation', async () => {

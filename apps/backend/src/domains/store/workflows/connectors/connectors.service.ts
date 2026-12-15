@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import {
   WORKFLOW_ACTION_CATALOG,
   WORKFLOW_CONNECTOR_CATALOG,
@@ -8,6 +9,7 @@ import {
 } from '@common/workflows/contract';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { emailReceptionLink } from '@common/utils/email-reception-link.util';
 import { EmailService } from '../../../../email/email.service';
 import { MessagingService } from '../../../../messaging/messaging.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
@@ -120,6 +122,7 @@ export class WorkflowConnectorsService {
     private readonly secrets: WorkflowSecretsService,
     private readonly external: ExternalConnectorsClient,
     private readonly paymentLinks: PaymentLinksService,
+    private readonly config: ConfigService,
   ) {}
 
   async list(): Promise<ConnectorView[]> {
@@ -408,6 +411,14 @@ export class WorkflowConnectorsService {
   }
 
   private async emailInStatus(): Promise<ConnectorStatus> {
+    if (!emailReceptionLink(this.config)) {
+      return {
+        state: 'not_connected',
+        summary: 'La recepción de correo no está disponible',
+        missing: 'La plataforma todavía no recibe correo en este entorno.',
+        details: { mailboxes: 0, domain: null },
+      };
+    }
     const [mailboxes, sample] = await Promise.all([
       this.prisma.workflow_mailboxes.count({ where: { is_active: true } }),
       this.prisma.workflow_mailboxes.findFirst({

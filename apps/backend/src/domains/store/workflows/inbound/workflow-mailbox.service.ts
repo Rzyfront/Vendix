@@ -2,16 +2,11 @@ import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
+import { emailReceptionLink } from '@common/utils/email-reception-link.util';
 import { WorkflowDefinitionV1 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { WorkflowAccessPolicy } from '../access/workflow-access.policy';
 import { declaresTrigger, generateMailboxLocalPart } from './workflow-inbound.rules';
-
-/** Same approved domains as the document inbox (`facturas-` addresses). */
-const APPROVED_DOMAINS = {
-  production: 'recepcion.vendix.online',
-  staging: 'recepcion-stg.vendix.online',
-} as const;
 
 const STATE_SELECT = {
   id: true,
@@ -44,18 +39,9 @@ export class WorkflowMailboxService {
 
   /** Reception domain of the SES pipeline; the mailbox cannot exist without it. */
   private receptionDomain(): string {
-    const environment = this.config.get<string>('EMAIL_RECEPTION_ENVIRONMENT', 'staging');
-    if (environment !== 'production' && environment !== 'staging') {
-      throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
-    }
-    const domain = this.config.get<string>(
-      'EMAIL_RECEPTION_DOMAIN',
-      APPROVED_DOMAINS[environment],
-    );
-    if (domain !== APPROVED_DOMAINS[environment]) {
-      throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
-    }
-    return domain;
+    const link = emailReceptionLink(this.config);
+    if (!link) throw new VendixHttpException(ErrorCodes.EMAIL_RECEPTION_UNAVAILABLE);
+    return link.domain;
   }
 
   private async loadDefinition(storeId: number, id: number, use: 'view' | 'design') {
@@ -90,6 +76,10 @@ export class WorkflowMailboxService {
     }
   }
 
+  /**
+   * `null` when the environment receives no email: the saved address is dead, so
+   * the screen shows the flow as without a mailbox. The row is kept.
+   */
   private async view(
     storeId: number,
     box: {
@@ -101,6 +91,7 @@ export class WorkflowMailboxService {
       created_at: Date;
     },
   ) {
+    if (!emailReceptionLink(this.config)) return null;
     const received_24h = await this.prisma.workflow_mailbox_messages.count({
       where: {
         store_id: storeId,
@@ -117,7 +108,7 @@ export class WorkflowMailboxService {
     };
   }
 
-  /** The mailbox of the flow, or null when never activated. */
+  /** The mailbox of the flow, or null when never activated or without email reception. */
   async state(definitionId: number) {
     const c = this.ctx();
     await this.loadDefinition(c.store_id, definitionId, 'view');

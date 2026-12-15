@@ -27,6 +27,8 @@ interface World {
   /** QUI-1225 (F6): API key names per allowed host. */
   apiKeys?: Record<string, string[]>;
   wompi?: boolean;
+  /** The environment receives email (default yes). */
+  reception?: boolean;
 }
 
 function build(world: World = {}) {
@@ -91,6 +93,15 @@ function build(world: World = {}) {
       ],
     }),
   };
+  const env: Record<string, string> =
+    world.reception === false
+      ? {}
+      : {
+          EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+          EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+          EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
+        };
+  const config = { get: (key: string, fallback?: string) => env[key] ?? fallback };
   const service = new WorkflowConnectorsService(
     prisma as never,
     email as never,
@@ -98,6 +109,7 @@ function build(world: World = {}) {
     secrets as never,
     external as never,
     paymentLinks as never,
+    config as never,
   );
   return { service, prisma, global, email, messaging, wheres, secrets, external, paymentLinks };
 }
@@ -159,6 +171,15 @@ describe('WorkflowConnectorsService.list', () => {
     expect(status.email_in).toMatchObject({ state: 'connected', details: { mailboxes: 1, domain: 'in.vendix.test' } });
     expect(status.whatsapp).toMatchObject({ state: 'connected', details: { phone: '+57 300 111 2222' } });
     expect(status.dian).toMatchObject({ state: 'connected', missing: null });
+  });
+
+  it('incoming email is not connected without reception, even with saved mailboxes', async () => {
+    const { service } = build({ mailboxes: 1, reception: false });
+    const list = await inStore(1, () => service.list());
+    expect(list.find((c) => c.key === 'email_in')!.status).toMatchObject({
+      state: 'not_connected',
+      details: { mailboxes: 0, domain: null },
+    });
   });
 
   it('reports what is missing for an empty store', async () => {
