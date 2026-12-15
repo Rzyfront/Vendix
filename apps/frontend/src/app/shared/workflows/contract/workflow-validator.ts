@@ -3418,7 +3418,7 @@ function checkAiTools(
     } else if (agent && !cap.ai.conversation) {
       bad(
         `${p}.capability`,
-        `"${cap.label}" no se puede usar en «Responder con IA»: quien escribe en el chat podría ver datos de otras personas.`,
+        `"${cap.label}" no se puede usar en «Responder con IA»: quien escribe en el chat podría ver o cambiar datos de otras personas.`,
       );
     } else if (cap.kind === "read" && cap.scope_input && !agent) {
       // QUI-1215 r1 H2: the reads of the chat customer take the customer from
