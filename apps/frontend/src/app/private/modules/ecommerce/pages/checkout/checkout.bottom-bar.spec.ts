@@ -328,6 +328,36 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     expect(cta().disabled).toBe(false);
   });
 
+  it('cambiar de departamento borra la ciudad anterior y «Continuar» vuelve a guiar', async () => {
+    await render();
+    spyOn(TestBed.inject(CountryService), 'getCitiesByDepartment').and.callFake(
+      ((dep: number) =>
+        Promise.resolve(dep === 5 ? [{ id: 1, name: 'Medellín' }] : [{ id: 2, name: 'Chía' }])) as never,
+    );
+    spyOn(cmp, 'hasQuotableLocation' as never).and.returnValue(true as never);
+    spyOn(cmp, 'refreshShippingQuote' as never).and.resolveTo(undefined as never);
+    spyOn(cmp, 'loadShippingOptions');
+    cmp.use_new_address.set(true);
+    cmp.selected_delivery.set('home');
+    const form = cmp.address_form;
+    form.get('state_province')!.enable();
+    form.patchValue({ address_line1: 'Calle 10 # 20-30', phone_number: '3001234567' });
+    form.get('state_province')!.setValue('5');
+    await settle();
+    form.get('city')!.setValue('1');
+    form.get('state_province')!.setValue('5');
+    await settle();
+    expect(form.get('city')!.value).toBe('1');
+
+    form.get('state_province')!.setValue('25');
+    await settle();
+    await settle();
+
+    expect(form.get('city')!.value).toBe('');
+    expect(cmp.shippingBlockedReason()).toContain('Completa tu dirección');
+    expect(cta().disabled).toBe(false);
+  });
+
   it('con la dirección completa, mientras calcula el envío sigue deshabilitado', async () => {
     await render();
     cmp.use_new_address.set(false);
