@@ -17,7 +17,7 @@ import {
 } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import type { TemplateChannel } from '../../../../../../shared/components/template-assignment/template-assignment.service';
-import { actionTokenOptions } from '../workflow-editor-triggers.utils';
+import { DataWarning, actionTokenOptions } from '../workflow-editor-triggers.utils';
 import {
   NODE_KEY_PATTERN,
   TEMPLATE_NODE_ACTIONS,
@@ -83,6 +83,7 @@ interface MapKey {
           [map]="map()"
           [outputMap]="outputMap()"
           [fields]="fields()"
+          [dataWarning]="dataWarning()"
           (mapChange)="mapChange.emit($event)"
           (outputMapChange)="outputMapChange.emit($event)"
         />
@@ -184,6 +185,8 @@ export class ActionMapEditorComponent {
   readonly action = input.required<WorkflowVendixActionName>();
   readonly map = input<Record<string, WorkflowActionMapValue>>({});
   readonly fields = input<WorkflowFieldDef[]>([]);
+  /** QUI-1258: marks the data some trigger leaves empty at this step. */
+  readonly dataWarning = input<DataWarning>(() => null);
   /** Result mapping (field ← path): HTTP response, or records / stock / payment link result. */
   readonly outputMap = input<Record<string, string> | undefined>(undefined);
   readonly mapChange = output<Record<string, WorkflowActionMapValue>>();
@@ -256,7 +259,7 @@ export class ActionMapEditorComponent {
     const all = Object.entries(inputs).map(([name, spec]) => ({ name, spec }));
     return [...all.filter((k) => k.spec.required === true), ...all.filter((k) => k.spec.required !== true)];
   });
-  private readonly tokens = computed(() => actionTokenOptions(this.fields()));
+  private readonly tokens = computed(() => actionTokenOptions(this.fields(), this.dataWarning()));
 
   assigneeOf(name: string): WorkflowAssigneeDef | undefined {
     const value = this.map()[name];

@@ -1,4 +1,4 @@
-import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { PlanPaywallService } from '../../../../../../../core/services/plan-paywall.service';
@@ -8,19 +8,13 @@ import { LibraryItem, LibraryStorage } from './node-library.utils';
 import { WorkflowNodeLibraryComponent } from './workflow-node-library.component';
 import { NODE_LIBRARY_STORAGE, WorkflowNodeLibraryService } from './workflow-node-library.service';
 import { PANEL_PREFS_KEY } from '../../editor-panels';
-import { WorkflowEditorStore } from '../../workflow-editor.store';
-import {
-  WORKFLOW_LIMITS,
-  WorkflowTriggerDef,
-} from '../../../../../../../shared/workflows/contract/workflow-contract';
 
 describe('WorkflowNodeLibraryComponent (QUI-1225)', () => {
   let fixture: ComponentFixture<WorkflowNodeLibraryComponent>;
   let picked: LibraryItem[];
   let data: Record<string, string>;
   let allowAi: jasmine.Spy;
-  /** `triggers`: the flow being edited (QUI-1252); without it the library renders alone. */
-  async function render(aiEnabled = true, libraryCollapsed?: boolean, triggers?: WorkflowTriggerDef[]) {
+  async function render(aiEnabled = true, libraryCollapsed?: boolean) {
     data = {};
     localStorage.removeItem(PANEL_PREFS_KEY);
     if (libraryCollapsed !== undefined) localStorage.setItem(PANEL_PREFS_KEY, JSON.stringify({ library: libraryCollapsed }));
@@ -31,7 +25,6 @@ describe('WorkflowNodeLibraryComponent (QUI-1225)', () => {
       providers: [
         provideZonelessChangeDetection(),
         WorkflowNodeLibraryService,
-        ...(triggers ? [{ provide: WorkflowEditorStore, useValue: { draft: signal({ triggers }) } }] : []),
         { provide: NODE_LIBRARY_STORAGE, useValue: storage },
         {
           provide: AuthFacade,
@@ -168,29 +161,10 @@ describe('WorkflowNodeLibraryComponent (QUI-1225)', () => {
     localStorage.removeItem(PANEL_PREFS_KEY);
   });
 
-  it('QUI-1252: «Disparadores» starts open, grouped by area, and a click emits the trigger for the canvas', async () => {
-    await render(true, false, [{ kind: 'manual' }]);
-    expect(q('library-category-triggers')!.textContent).toMatch(/Disparadores\s*\d+/);
-    expect(q('library-group-Generales')).not.toBeNull();
-    expect(q('library-group-WhatsApp')).not.toBeNull();
-    expect(q('library-group-Ventas')).not.toBeNull();
-    q('library-pick-trigger:event:order.created')!.click();
-    expect(picked.map((i) => i.id)).toEqual(['trigger:event:order.created']);
-  });
-
-  it('QUI-1252: a trigger already in the flow says «En el flujo»; schedules lock at the limit with the reason', async () => {
-    const schedules: WorkflowTriggerDef[] = Array.from({ length: WORKFLOW_LIMITS.maxSchedules }, () => ({
-      kind: 'schedule',
-      cron: '0 8 * * 1',
-    }));
-    await render(true, false, [{ kind: 'manual' }, { kind: 'event', event: 'whatsapp.message_received' }, ...schedules]);
-    const whatsapp = q('library-item-trigger:event:whatsapp.message_received')!;
-    expect(whatsapp.querySelector('[data-testid="library-in-flow"]')).not.toBeNull();
-    expect(q('library-item-trigger:event:order.created')!.querySelector('[data-testid="library-in-flow"]')).toBeNull();
-    const schedule = q('library-pick-trigger:schedule') as HTMLButtonElement;
-    expect(schedule.disabled).toBeTrue();
-    expect(q('library-item-trigger:schedule')!.querySelector('[data-testid="library-reason"]')?.textContent).toContain(
-      `hasta ${WORKFLOW_LIMITS.maxSchedules} horarios`,
-    );
+  it('QUI-1258: «Disparadores» starts open with its only node and a click emits it for the canvas', async () => {
+    await render(true, false);
+    expect(q('library-category-triggers')!.textContent).toMatch(/Disparadores\s*1/);
+    q('library-pick-trigger')!.click();
+    expect(picked.map((i) => i.id)).toEqual(['trigger']);
   });
 });

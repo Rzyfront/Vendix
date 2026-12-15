@@ -23,7 +23,6 @@ import { RouteMapComponent } from './components/route-map.component';
 import { SimulatorPanelComponent } from './components/simulator-panel.component';
 import { StageListComponent } from './components/stage-list.component';
 import { ApprovalGatePanelComponent } from './components/approval-gate-panel.component';
-import { TriggersPanelComponent } from './components/triggers-panel.component';
 import { StagePropertiesComponent } from './components/stage-properties.component';
 import { TriggerPropertiesComponent } from './components/trigger-properties.component';
 import { TransitionMatrixComponent } from './components/transition-matrix.component';
@@ -67,7 +66,6 @@ type CenterView = 'canvas' | 'map' | 'matrix';
     TriggerPropertiesComponent,
     TransitionMatrixComponent,
     WorkflowCanvasComponent,
-    TriggersPanelComponent,
     ApprovalGatePanelComponent,
     ValidationPanelComponent,
     WorkflowConnectionsComponent,
@@ -181,7 +179,7 @@ type CenterView = 'canvas' | 'map' | 'matrix';
                 <app-transition-matrix />
               }
               @if (vexOpen() && store.triggerSelection()) {
-                <!-- QUI-1252: with Vex on the properties column is hidden; the selected trigger is edited here. -->
+                <!-- With Vex on the properties column is hidden; the selected trigger is edited here. -->
                 <div class="rounded-xl border border-border p-3">
                   <app-trigger-properties />
                 </div>
@@ -200,7 +198,7 @@ type CenterView = 'canvas' | 'map' | 'matrix';
                 <app-icon name="panel-right-close" [size]="16" />
               </button>
             </div>
-            <!-- QUI-1252: a trigger node selected in the canvas shows its configuration instead of the stage. -->
+            <!-- A trigger node selected in the canvas shows its configuration instead of the stage. -->
             @if (store.triggerSelection()) {
               <app-trigger-properties />
             } @else {
@@ -209,7 +207,6 @@ type CenterView = 'canvas' | 'map' | 'matrix';
           </app-card>
         </div>
         @if (!vexOpen()) {
-        <app-card [responsive]="true"><app-triggers-panel /></app-card>
         @if (hasWebhook() || hasEmail() || store.isPublished()) {
           <!-- Renders its own card, also for a connection still active after its trigger was switched off. -->
           <app-workflow-connections
@@ -313,7 +310,7 @@ export class WorkflowEditorPageComponent implements OnInit {
     });
   });
 
-  /** QUI-1252: opening a trigger node means editing it, so a collapsed Propiedades panel opens too. */
+  /** Opening a trigger node means editing it, so a collapsed Propiedades panel opens too. */
   private readonly expandPropertiesOnTrigger = effect(() => {
     if (!this.store.triggerSelection()) return;
     untracked(() => {

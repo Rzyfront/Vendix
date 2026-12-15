@@ -1124,7 +1124,7 @@ jobs:
           --include='**/workflows/editor/components/tabs/config/stage-ai-tools.component.spec.ts'
           --include='**/workflows/editor/components/tabs/config/stage-ai-tools.utils.spec.ts'
           --include='**/workflows/editor/components/trigger-whatsapp-config.component.spec.ts'
-          --include='**/workflows/editor/components/triggers-panel.component.spec.ts'
+          --include='**/workflows/editor/components/trigger-config.component.spec.ts'
           --include='**/workflows/editor/workflow-editor-triggers.utils.spec.ts'
           --include='**/workflows/pages/workflows-page/whatsapp-priority-modal.component.spec.ts'
           --include='**/workflows/utils/workflow-labels.util.spec.ts'

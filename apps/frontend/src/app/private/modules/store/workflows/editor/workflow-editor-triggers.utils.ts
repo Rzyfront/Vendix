@@ -5,7 +5,6 @@ import {
   WORKFLOW_GATE_OPERATIONS,
   WORKFLOW_INSTANCE_TOKENS,
   WORKFLOW_RECORD_TOKENS,
-  WORKFLOW_TRIGGER_EVENTS,
   WORKFLOW_VENDIX_ACTIONS,
   WorkflowActionInputSpec,
   WorkflowCatalogToken,
@@ -27,11 +26,6 @@ export interface EditorOption {
   label: string;
   disabled?: boolean;
 }
-
-/** Event label from the registry. */
-export const TRIGGER_EVENT_LABEL = Object.fromEntries(
-  WORKFLOW_TRIGGER_EVENTS.map((e) => [e, WORKFLOW_EVENT_CATALOG[e].label]),
-) as Record<WorkflowTriggerEvent, string>;
 
 /** Action label from the registry. */
 export const VENDIX_ACTION_LABEL = Object.fromEntries(
@@ -68,15 +62,6 @@ export function groupOptionsByModule<T extends string>(
   ]);
 }
 
-/** Registry events (limited to `keys`) grouped by module. */
-export function eventOptions(keys: readonly WorkflowTriggerEvent[]): EditorOption[] {
-  return groupOptionsByModule(
-    keys,
-    (e) => WORKFLOW_EVENT_CATALOG[e].module,
-    (e) => WORKFLOW_EVENT_CATALOG[e].label,
-  );
-}
-
 /** Registry Vendix actions grouped by module. */
 export function vendixActionOptions(): EditorOption[] {
   return groupOptionsByModule(
@@ -92,14 +77,24 @@ const INSTANCE_TOKEN_LABEL: Record<string, string> = {
   'instance.subject_id': 'Registro de la solicitud',
 };
 
+/**
+ * QUI-1258: why a piece of data (field key or `instance.*` token) may be empty
+ * at the step being edited («No llega por «…»»), or null.
+ */
+export type DataWarning = (data: string) => string | null;
+
 /** Tokens offered by an action map: declared fields plus the instance ones. */
-export function actionTokenOptions(fields: WorkflowFieldDef[]): EditorOption[] {
+export function actionTokenOptions(
+  fields: readonly WorkflowFieldDef[],
+  warning: DataWarning = () => null,
+): EditorOption[] {
+  const option = (data: string, value: string, label: string): EditorOption => {
+    const text = warning(data);
+    return { value, label: text ? `${label} (${text})` : label };
+  };
   return [
-    ...fields.map((f) => ({ value: `{{fields.${f.key}}}`, label: `Campo: ${f.label}` })),
-    ...WORKFLOW_INSTANCE_TOKENS.map((t) => ({
-      value: `{{${t}}}`,
-      label: INSTANCE_TOKEN_LABEL[t] ?? t,
-    })),
+    ...fields.map((f) => option(f.key, `{{fields.${f.key}}}`, `Campo: ${f.label}`)),
+    ...WORKFLOW_INSTANCE_TOKENS.map((t) => option(t, `{{${t}}}`, INSTANCE_TOKEN_LABEL[t] ?? t)),
   ];
 }
 

@@ -5,19 +5,19 @@ import {
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import { STAGE_PALETTE } from '../canvas/canvas.utils';
 import { FlattenedNodeLibraryExtensions } from './node-library.registry';
-import { TRIGGER_ENTRIES, triggerAreaLabel } from './trigger-library.utils';
+import { TRIGGER_GROUPS } from './trigger-library.utils';
 
 /** Pure model of the node library side panel (QUI-1225, T9/T10). */
 
 export type LibraryItemSource = 'stage' | 'switch' | 'capability' | 'extension' | 'trigger';
 
 export interface LibraryItem {
-  /** Unique id and drag payload: palette id, `logic:switch`, `cap:<key>`, `ext:<id>` or `trigger:<ref>`. */
+  /** Unique id and drag payload: palette id, `logic:switch`, `cap:<key>`, `ext:<id>` or `trigger`. */
   id: string;
   source: LibraryItemSource;
   /**
-   * Palette id (`stage`), capability key (`capability`), extension node id
-   * (`extension`) or trigger entry ref (`trigger`, see `TRIGGER_ENTRIES`).
+   * Palette id (`stage`), capability key (`capability`) or extension node id
+   * (`extension`).
    */
   ref: string;
   category: string;
@@ -30,8 +30,8 @@ export interface LibraryItem {
   planFeature: string | null;
   /** AI nodes follow the plan switch «Nodos de IA en flujos». */
   aiNode: boolean;
-  /** QUI-1252: sub-group inside the category (the area of a trigger: «Ventas», «WhatsApp»…). */
-  group?: string;
+  /** More words a search finds it by (the events of «Disparador»). */
+  keywords?: string;
 }
 
 export interface LibraryCategory {
@@ -39,7 +39,7 @@ export interface LibraryCategory {
   label: string;
   icon: string;
   order: number;
-  /** Explanation shown instead of nodes (Disparadores). */
+  /** Explanation shown in the section. */
   note?: string;
 }
 
@@ -51,6 +51,8 @@ export interface NodeLibrary {
 export const LIBRARY_RECENT_KEY = '__recent';
 export const LIBRARY_FAVORITES_KEY = '__favorites';
 export const LOGIC_SWITCH_ID = 'logic:switch';
+/** QUI-1258: the only trigger node; its event is chosen when it is dropped. */
+export const TRIGGER_ITEM_ID = 'trigger';
 export const SWITCH_STAGE_NAME = 'Switch';
 export const SWITCH_STAGE_DESCRIPTION =
   'En la pestaña Transiciones, cada salida lleva su condición y su destino; la última, sin condición, es el «si no».';
@@ -114,7 +116,6 @@ const LOGIC_LABEL: Partial<Record<WorkflowStageType, string>> = {
 const LOGIC_ORDER: readonly string[] = ['wait', 'loop', 'parallel', 'subflow', LOGIC_SWITCH_ID, 'end'];
 
 const BUILTIN_CATEGORIES: LibraryCategory[] = [
-  // QUI-1252: real trigger nodes (they used to be a note pointing to the panel below the canvas).
   { key: 'triggers', label: 'Disparadores', icon: CATEGORY_ICON['triggers'], order: 0 },
   { key: 'steps', label: 'Pasos', icon: CATEGORY_ICON['steps'], order: 1 },
   ...WORKFLOW_CAPABILITY_CATEGORIES.filter((c) => c.key !== 'triggers').flatMap((c, index): LibraryCategory[] => {
@@ -175,23 +176,21 @@ function stageItems(): LibraryItem[] {
   return [...items.filter((i) => i.category !== 'logic'), ...logic];
 }
 
-/** QUI-1252: one node per trigger the flow can start with, grouped by area. */
-function triggerItems(): LibraryItem[] {
-  return TRIGGER_ENTRIES.map((entry) => ({
-    id: `trigger:${entry.ref}`,
-    source: 'trigger' as const,
-    ref: entry.ref,
-    category: 'triggers',
-    label: entry.label,
-    description: entry.description,
-    icon: entry.icon,
-    // Triggers carry no permission or plan feature of their own: whoever edits the flow sets them.
-    permission: null,
-    planFeature: null,
-    aiNode: false,
-    group: triggerAreaLabel(entry),
-  }));
-}
+/** QUI-1258: one single node; a search for any event finds it. */
+const TRIGGER_ITEM: LibraryItem = {
+  id: TRIGGER_ITEM_ID,
+  source: 'trigger',
+  ref: TRIGGER_ITEM_ID,
+  category: 'triggers',
+  label: 'Disparador',
+  description: 'Inicia el flujo: al soltarlo eliges el evento (una venta, un WhatsApp, un horario…)',
+  icon: 'zap',
+  // Whoever edits the flow sets its triggers: no permission or plan of its own.
+  permission: null,
+  planFeature: null,
+  aiNode: false,
+  keywords: TRIGGER_GROUPS.flatMap((g) => [g.label, ...g.options.map((o) => `${o.label} ${o.description}`)]).join(' '),
+};
 
 function capabilityItems(): LibraryItem[] {
   // `node === false` capabilities (read tools) are AI tools only: never a canvas node.
@@ -217,7 +216,7 @@ export function buildNodeLibrary(extensions: FlattenedNodeLibraryExtensions = { 
       categories.set(c.key, { key: c.key, label: c.label, icon: c.icon, order: c.order ?? EXTENSION_ORDER_BASE + index });
     }
   });
-  const items = [...triggerItems(), ...stageItems(), ...capabilityItems()];
+  const items = [TRIGGER_ITEM, ...stageItems(), ...capabilityItems()];
   const known = new Set(items.map((i) => i.id));
   for (const node of extensions.nodes) {
     const id = `ext:${node.id}`;
@@ -260,11 +259,11 @@ export function normalizeSearchText(text: string): string {
     .trim();
 }
 
-/** Every word of `query` appears in the label, description, group or category label of `item`. */
+/** Every word of `query` appears in the label, description, keywords or category label of `item`. */
 export function libraryItemMatches(item: LibraryItem, categoryLabel: string, query: string): boolean {
   const words = normalizeSearchText(query).split(/\s+/).filter(Boolean);
   if (words.length === 0) return true;
-  const haystack = normalizeSearchText(`${item.label} ${item.description} ${item.group ?? ''} ${categoryLabel}`);
+  const haystack = normalizeSearchText(`${item.label} ${item.description} ${item.keywords ?? ''} ${categoryLabel}`);
   return words.every((w) => haystack.includes(w));
 }
 

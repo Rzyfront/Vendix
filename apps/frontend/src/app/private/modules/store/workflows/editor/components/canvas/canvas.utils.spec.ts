@@ -2,6 +2,7 @@ import {
   WorkflowAiDef,
   WorkflowDefinitionV1,
   WorkflowStageDef,
+  WorkflowTriggerDef,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import {
   CANVAS_MAX,
@@ -10,7 +11,6 @@ import {
   SLOT_COLUMNS,
   STAGE_PALETTE,
   STAGE_TONE,
-  TRIGGER_GUTTER,
   TRIGGER_NODE_H,
   TRIGGER_NODE_W,
   clampPoint,
@@ -26,7 +26,8 @@ import {
   nodeAt,
   outcomesOf,
   positionsForNew,
-  triggerColumn,
+  triggerNodeKey,
+  withTriggerPositions,
   withSwitchBranches,
 } from './canvas.utils';
 
@@ -383,33 +384,66 @@ describe('positionsForNew', () => {
   });
 });
 
-describe('QUI-1252 · columna de disparadores', () => {
-  it('apila los disparadores centrados en la etapa inicial con una flecha a su puerto de entrada', () => {
-    const start = { x: 32, y: 200 };
-    const column = triggerColumn(['manual', 'event:order.created'], start, 300);
-    expect(column.slots.map((s) => s.key)).toEqual(['manual', 'event:order.created']);
-    const top = column.slots[0].y;
-    const bottom = column.slots[1].y + TRIGGER_NODE_H;
-    expect((top + bottom) / 2).toBeCloseTo(start.y + CANVAS_NODE_H / 2, 0);
-    expect(column.slots[0].x + TRIGGER_NODE_W).toBeLessThan(TRIGGER_GUTTER);
-    expect(column.edges.length).toBe(2);
-    // Every arrow ends on the left edge of the start stage, which starts after the gutter.
-    for (const edge of column.edges) {
-      expect(edge.path.endsWith(`${TRIGGER_GUTTER + start.x} ${start.y + CANVAS_NODE_H / 2}`)).toBeTrue();
+describe('QUI-1258 · disparadores en el lienzo', () => {
+  const flow = (triggers: WorkflowTriggerDef[], list = stages): WorkflowDefinitionV1 => ({ ...def(list), triggers });
+  const manual: WorkflowTriggerDef = { id: 'a', kind: 'manual' };
+  const sale: WorkflowTriggerDef = { id: 'b', kind: 'event', event: 'order.paid' };
+
+  it('un flujo viejo conserva el dibujo de sus pasos: todo se corre a la derecha y los disparadores quedan antes del inicio', () => {
+    const before = computeCanvas(def(stages));
+    const after = computeCanvas(flow([manual, sale]));
+    const shifts = after.nodes.map((n, i) => [n.x - before.nodes[i].x, n.y - before.nodes[i].y]);
+    expect(new Set(shifts.map(String)).size).toBe(1);
+    const start = after.nodes.find((n) => n.start)!;
+    for (const t of after.triggers) {
+      expect(t.x).toBeGreaterThanOrEqual(0);
+      expect(t.x + TRIGGER_NODE_W).toBeLessThan(start.x);
+      expect(t.path!.endsWith(`${start.x} ${start.y + CANVAS_NODE_H / 2}`)).toBeTrue();
+      expect(t.entryName).toBe('Pedir');
     }
+    expect(Math.abs(after.triggers[0].y - after.triggers[1].y)).toBeGreaterThanOrEqual(TRIGGER_NODE_H);
   });
 
-  it('nunca sube del margen superior y agranda el tablero cuando hay muchos disparadores', () => {
-    const keys = Array.from({ length: 8 }, (_, i) => `schedule:${i}`);
-    const column = triggerColumn(keys, { x: 32, y: 32 }, 120);
-    expect(column.slots[0].y).toBeGreaterThanOrEqual(32);
-    expect(column.height).toBeGreaterThan(column.slots[7].y + TRIGGER_NODE_H);
+  it('al guardar las posiciones el dibujo queda igual y ya nada se corre', () => {
+    const shown = computeCanvas(flow([manual, sale]));
+    const positions = missingPositions(shown);
+    const saved = computeCanvas({
+      ...flow(withTriggerPositions([manual, sale], positions)!),
+      stages: stages.map((s) => ({ ...s, ui: positions[s.key] })),
+    });
+    expect(saved.nodes.map((n) => [n.x, n.y])).toEqual(shown.nodes.map((n) => [n.x, n.y]));
+    expect(saved.triggers.map((t) => [t.x, t.y])).toEqual(shown.triggers.map((t) => [t.x, t.y]));
+    expect(missingPositions(saved)).toEqual({});
   });
 
-  it('sin etapa inicial muestra los nodos pero ninguna flecha', () => {
-    const column = triggerColumn(['manual'], null, 300);
-    expect(column.slots.length).toBe(1);
-    expect(column.edges).toEqual([]);
-    expect(column.height).toBe(300);
+  it('respeta la posición y la etapa de cada disparador; un formulario público no se conecta', () => {
+    const { triggers } = computeCanvas(
+      flow([{ ...sale, ui: { x: 10, y: 400 }, to: 'gerencia' }, { id: 'c', kind: 'public_form', ui: { x: 10, y: 480 } }]),
+    );
+    expect(triggers[0]).toEqual(
+      jasmine.objectContaining({ x: 10, y: 400, entryKey: 'gerencia', label: 'Venta pagada', detail: 'Ventas', connectable: true }),
+    );
+    expect(triggers[1].connectable).toBeFalse();
+  });
+
+  it('una etapa a la que solo llega un disparador no se ve inalcanzable', () => {
+    const list = [...stages, { key: 'suelta', name: 'Suelta', type: 'form', transitions: [] } as unknown as WorkflowStageDef];
+    const unreachable = (d: WorkflowDefinitionV1) => computeCanvas(d).nodes.filter((n) => n.unreachable).map((n) => n.key);
+    expect(unreachable(flow([manual], list))).toEqual(['suelta']);
+    expect(unreachable(flow([manual, { ...sale, to: 'suelta' }], list))).toEqual([]);
+  });
+
+  it('mover un disparador no mueve lo demás', () => {
+    const rest = computeCanvas(flow([manual, sale]));
+    const drag = computeCanvas(flow([manual, sale]), { key: triggerNodeKey('b'), x: 700, y: 300 });
+    expect(drag.triggers[1]).toEqual(jasmine.objectContaining({ x: 700, y: 300 }));
+    expect(drag.nodes).toEqual(rest.nodes);
+    expect(drag.triggers[0]).toEqual(rest.triggers[0]);
+  });
+
+  it('sin etapa inicial muestra el nodo sin flecha y agranda el tablero si hace falta', () => {
+    const { triggers, height } = computeCanvas(flow([{ ...manual, ui: { x: 0, y: 900 } }], []));
+    expect(triggers[0].path).toBeNull();
+    expect(height).toBeGreaterThan(900 + TRIGGER_NODE_H);
   });
 });

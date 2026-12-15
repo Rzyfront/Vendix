@@ -9,17 +9,22 @@ import { WorkflowsApiService } from '../../services/workflows-api.service';
 import { WorkflowEditorStore } from '../workflow-editor.store';
 import { TriggerPropertiesComponent } from './trigger-properties.component';
 
-describe('QUI-1252 · TriggerPropertiesComponent', () => {
+describe('QUI-1258 · TriggerPropertiesComponent', () => {
   let fixture: ComponentFixture<TriggerPropertiesComponent>;
   let store: WorkflowEditorStore;
-  const el = () => fixture.nativeElement as HTMLElement;
+  const q = (testid: string) => document.querySelector<HTMLElement>(`[data-testid="${testid}"]`);
+  const id = (index: number) => store.draft()!.triggers![index].id!;
 
   beforeEach(async () => {
     const definition = {
       key: 'wa',
       name: 'WhatsApp',
-      fields: [],
-      stages: [],
+      fields: [{ key: 'nota', type: 'text', label: 'Nota' }],
+      stages: [
+        { key: 'atender', name: 'Atender', type: 'form', start: true, assignee: { kind: 'initiator' } },
+        { key: 'cobrar', name: 'Cobrar', type: 'form', assignee: { kind: 'role', role: 'manager' } },
+        { key: 'fin', name: 'Fin', type: 'end', outcome: 'completed' },
+      ],
       triggers: [{ kind: 'manual' }, { kind: 'event', event: 'whatsapp.message_received' }],
     } as unknown as WorkflowDefinitionV1;
     const api = {
@@ -45,26 +50,61 @@ describe('QUI-1252 · TriggerPropertiesComponent', () => {
 
   it('sin disparador seleccionado no muestra nada', async () => {
     await fixture.whenStable();
-    expect(el().querySelector('[data-testid="trigger-properties"]')).toBeNull();
+    expect(q('trigger-properties')).toBeNull();
   });
 
-  it('el disparador de WhatsApp abre su configuración (chats y silencio) y se puede quitar', async () => {
-    store.selectTrigger('event:whatsapp.message_received');
+  it('WhatsApp abre su configuración, avisa que nadie inicia y se puede quitar', async () => {
+    store.selectTrigger(id(1));
     await fixture.whenStable();
-    const text = el().textContent ?? '';
+    const text = q('trigger-properties')!.textContent ?? '';
     expect(text).toContain('Mensaje de WhatsApp recibido');
     expect(text).toContain('Disparador · WhatsApp');
     expect(text).toContain('Chats en los que actúa');
-    (el().querySelector('[data-testid="trigger-remove"] button') as HTMLButtonElement).click();
+    expect(q('trigger-initiator-hint')).not.toBeNull();
+    fixture.componentInstance.setStage('cobrar');
     await fixture.whenStable();
-    expect(store.draft()!.triggers).toEqual([{ kind: 'manual' }]);
-    expect(el().querySelector('[data-testid="trigger-properties"]')).toBeNull();
+    expect(q('trigger-initiator-hint')).toBeNull();
+    (q('trigger-remove')!.querySelector('button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    expect(store.draft()!.triggers!.map((t) => t.kind)).toEqual(['manual']);
+    expect(q('trigger-properties')).toBeNull();
   });
 
-  it('el inicio manual explica que siempre está y no ofrece quitarlo', async () => {
-    store.selectTrigger('manual');
+  it('el inicio manual es un disparador más: se puede quitar y no ofrece etapas finales', async () => {
+    store.selectTrigger(id(0));
     await fixture.whenStable();
-    expect(el().querySelector('[data-testid="trigger-always"]')).not.toBeNull();
-    expect(el().querySelector('[data-testid="trigger-remove"]')).toBeNull();
+    expect(q('trigger-remove')).not.toBeNull();
+    expect(q('trigger-initiator-hint')).toBeNull();
+    expect(fixture.componentInstance.stageOptions().map((o) => o.value)).toEqual(['atender', 'cobrar']);
+  });
+
+  it('«Cambiar evento» conserva el nodo', async () => {
+    const trigger = id(1);
+    store.setTriggerStage(trigger, 'cobrar');
+    store.selectTrigger(trigger);
+    await fixture.whenStable();
+    (q('trigger-change-event')!.querySelector('button') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    q('event-option-order.paid')!.click();
+    await fixture.whenStable();
+    expect(store.draft()!.triggers![1]).toEqual({ id: trigger, kind: 'event', event: 'order.paid', to: 'cobrar' });
+    expect(q('trigger-properties')!.textContent).toContain('Venta pagada');
+  });
+
+  it('«No repetir» arranca apagada en un flujo viejo, se enciende en 24 horas y explica a quién compara', async () => {
+    store.selectTrigger(id(1));
+    await fixture.whenStable();
+    expect(q('no-repeat-hours')).toBeNull();
+    fixture.componentInstance.setNoRepeat(true);
+    await fixture.whenStable();
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: 24 });
+    expect(q('no-repeat-help')!.textContent).toContain('el mismo cliente ni el mismo chat');
+    fixture.componentInstance.setHours('');
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: 24 });
+    fixture.componentInstance.setHours('6');
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: 6 });
+    store.selectTrigger(id(0));
+    await fixture.whenStable();
+    expect(q('no-repeat-help')!.textContent).toContain('siempre entra');
   });
 });

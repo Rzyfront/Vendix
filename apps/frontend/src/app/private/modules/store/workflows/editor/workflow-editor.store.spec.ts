@@ -92,7 +92,7 @@ describe('QUI-1132 · P2-2 · cada nodo «Enviar WhatsApp con plantilla» tiene 
     const def = definition([avisar, other, fin]);
     store.replaceDraft(def);
 
-    expect(store.draft()).toEqual(def);
+    expect(store.draft()!.stages).toEqual(def.stages);
   });
 });
 
@@ -203,64 +203,130 @@ describe('QUI-1225 · insertar nodos de la biblioteca', () => {
   });
 });
 
-describe('QUI-1252 · disparadores desde la biblioteca', () => {
+describe('QUI-1258 · disparadores del flujo', () => {
   let store: WorkflowEditorStore;
+  let saved: WorkflowDefinitionV1 | undefined;
 
-  beforeEach(() => {
+  function open(draft: WorkflowDefinitionV1): void {
+    saved = undefined;
     const api = {
       getDefinition: () => of({ id: 7, name: 'Flujo' }),
-      // No `triggers`: the editor and the backend read it as «Inicio manual» only.
-      getDraft: () => of({ definition: definition([avisar, fin]), draft_updated_at: '2026-12-14T00:00:00Z' }),
-      saveDraft: () => of({ draft_updated_at: '2026-12-14T00:00:01Z' }),
+      getDraft: () => of({ definition: draft, draft_updated_at: '2026-12-14T00:00:00Z' }),
+      saveDraft: (_id: number, d: WorkflowDefinitionV1) => {
+        saved = d;
+        return of({ draft_updated_at: '2026-12-14T00:00:01Z' });
+      },
     };
     TestBed.configureTestingModule({
       providers: [provideZonelessChangeDetection(), WorkflowEditorStore, { provide: WorkflowsApiService, useValue: api }],
     });
     store = TestBed.inject(WorkflowEditorStore);
     store.load(7);
+  }
+
+  it('un flujo viejo abre con su inicio manual como nodo y la regla apagada, sin quedar con cambios', async () => {
+    open({ ...definition([avisar, fin]), triggers: [{ kind: 'event', event: 'order.created' }] } as WorkflowDefinitionV1);
+    expect(store.draft()!.triggers!.map((t) => t.kind)).toEqual(['manual', 'event']);
+    expect(store.draft()!.triggers!.every((t) => !!t.id)).toBeTrue();
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: 0 });
+    expect(store.dirty()).toBeFalse();
+    await store.saveNow();
+    expect(saved).toBeUndefined();
   });
 
-  it('agrega «Venta creada» a triggers[] con la misma forma del panel y la deja seleccionada', () => {
-    const result = store.addTrigger('event:order.created');
-    expect(result.status).toBe('added');
-    expect(store.draft()!.triggers).toEqual([{ kind: 'manual' }, { kind: 'event', event: 'order.created' }]);
-    expect(store.triggerSelection()).toBe('event:order.created');
-    expect(store.selectedTriggerNode()?.entry.label).toBe('Venta creada');
-    expect(store.dirty()).toBeTrue();
+  it('un flujo nuevo sin inicio manual abre tal cual: no se le devuelve', () => {
+    open({
+      ...definition([avisar, fin]),
+      entry: { no_repeat_hours: 24 },
+      triggers: [{ id: 'a', kind: 'event', event: 'order.created' }],
+    } as WorkflowDefinitionV1);
+    expect(store.draft()!.triggers!.length).toBe(1);
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: 24 });
   });
 
-  it('un disparador que ya está en el flujo se selecciona sin duplicarlo', () => {
-    store.addTrigger('event:whatsapp.message_received');
-    store.selectTrigger(null);
-    const again = store.addTrigger('event:whatsapp.message_received');
-    expect(again.status).toBe('exists');
-    expect(store.draft()!.triggers!.filter((t) => t.kind === 'event').length).toBe(1);
-    expect(store.triggerSelection()).toBe('event:whatsapp.message_received');
+  it('agrega varios disparadores, abre el último y los guarda con su lugar', async () => {
+    open(definition([avisar, fin]));
+    store.addTrigger('order.paid', { x: 10, y: 20 });
+    const id = store.addTrigger('whatsapp.message_received');
+    expect(store.triggerSelection()).toBe(id);
+    expect(store.selectedTrigger()).toEqual({ id, kind: 'event', event: 'whatsapp.message_received' });
+    await store.saveNow();
+    expect(saved!.triggers!.map((t) => (t.kind === 'event' ? t.event : t.kind))).toEqual([
+      'manual', 'order.paid', 'whatsapp.message_received',
+    ]);
+    expect(saved!.triggers![1].ui).toEqual({ x: 10, y: 20 });
   });
 
-  it('elegir una etapa cierra el disparador y quitarlo lo saca de triggers[]; el inicio manual se queda', () => {
-    store.addTrigger('webhook');
+  it('elegir una etapa cierra el disparador; cualquiera se quita, también el inicio manual', () => {
+    open(definition([avisar, fin]));
+    const manual = store.draft()!.triggers![0].id!;
+    store.selectTrigger(manual);
     store.selectStage('fin');
     expect(store.triggerSelection()).toBeNull();
-    store.selectTrigger('webhook');
-    store.removeTrigger('webhook');
-    expect(store.draft()!.triggers).toEqual([{ kind: 'manual' }]);
+    store.selectTrigger(manual);
+    store.removeTrigger(manual);
+    expect(store.draft()!.triggers).toEqual([]);
     expect(store.triggerSelection()).toBeNull();
-    store.removeTrigger('manual');
-    expect(store.draft()!.triggers).toEqual([{ kind: 'manual' }]);
   });
 
-  it('«Fecha de un registro» abre su configuración sin escribir un disparador incompleto', () => {
-    const result = store.addTrigger('record_date');
-    expect(result.status).toBe('configure');
-    expect(store.triggerSelection()).toBe('record_date:new');
-    expect(store.draft()!.triggers).toBeUndefined();
+  it('la etapa donde entra sigue los renombres, vuelve al inicio si se elimina y no se guarda si es la inicial', () => {
+    open(definition([avisar, { ...avisar, key: 'cobrar', name: 'Cobrar', start: undefined } as WorkflowStageDef, fin]));
+    const id = store.addTrigger('order.paid');
+    const to = () => store.draft()!.triggers!.find((t) => t.id === id)!.to;
+    store.setTriggerStage(id, 'cobrar');
+    store.renameStageKey('cobrar', 'cobro');
+    expect(to()).toBe('cobro');
+    store.setTriggerStage(id, 'avisar');
+    expect(to()).toBeUndefined();
+    store.setTriggerStage(id, 'cobro');
+    store.deleteStage('cobro');
+    expect(to()).toBeUndefined();
   });
 
-  it('al llegar al máximo de horarios no agrega otro y lo explica', () => {
-    for (let i = 0; i < WORKFLOW_LIMITS.maxSchedules; i++) expect(store.addTrigger('schedule').status).toBe('added');
-    const blocked = store.addTrigger('schedule');
-    expect(blocked).toEqual({ status: 'blocked', reason: `Un flujo admite hasta ${WORKFLOW_LIMITS.maxSchedules} horarios programados.` });
-    expect(store.draft()!.triggers!.filter((t) => t.kind === 'schedule').length).toBe(WORKFLOW_LIMITS.maxSchedules);
+  it('la regla se limita a horas enteras entre 0 y un año', () => {
+    open(definition([avisar, fin]));
+    store.setNoRepeatHours(12.7);
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: 12 });
+    store.setNoRepeatHours(-3);
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: 0 });
+    store.setNoRepeatHours(1e9);
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: WORKFLOW_LIMITS.maxNoRepeatHours });
+  });
+
+  it('un JSON en el formato anterior conserva la ventana del flujo', () => {
+    open(definition([avisar, fin]));
+    store.setNoRepeatHours(48);
+    store.replaceDraft(definition([avisar, fin]));
+    expect(store.draft()!.entry).toEqual({ no_repeat_hours: 48 });
+    expect(store.draft()!.triggers!.map((t) => t.kind)).toEqual(['manual']);
+  });
+
+  it('avisa el paso que usa un dato que no traen todos sus disparadores, y por cuál no llega', () => {
+    const notificar = {
+      ...avisar,
+      assignee: { kind: 'role', role: 'manager' },
+      on_enter: [{ action: 'notify', to: { kind: 'role', role: 'manager' }, message: 'Total {{fields.total}}' }],
+    } as unknown as WorkflowStageDef;
+    open({
+      ...definition([notificar, fin]),
+      schema: 'vendix.workflow/v1',
+      fields: [{ key: 'total', type: 'money', label: 'Total' }],
+      entry: { no_repeat_hours: 24 },
+      triggers: [{ id: 'a', kind: 'event', event: 'order.paid', map: { total: '{{event.grand_total}}' } }],
+    } as unknown as WorkflowDefinitionV1);
+    expect(store.dataWarnings()).toEqual([]);
+    store.addTrigger('whatsapp.message_received');
+    const [warning] = store.dataWarningsByStage().get('avisar') ?? [];
+    expect(warning?.message).toContain('«Total»');
+    expect(warning?.message).toContain('Mensaje de WhatsApp recibido');
+    expect(store.dataWarningAt('avisar', 'total')).toBe('No llega por «Mensaje de WhatsApp recibido»');
+  });
+
+  it('un problema de un disparador abre ese disparador', () => {
+    open(definition([avisar, fin]));
+    const id = store.addTrigger('webhook');
+    store.selectTrigger(null);
+    store.goToIssue({ code: 'TRIGGER_INVALID', path: 'triggers[1].to', message: 'x' });
+    expect(store.triggerSelection()).toBe(id);
   });
 });

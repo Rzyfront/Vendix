@@ -297,16 +297,26 @@ export function computeLayout(def: WorkflowDefinitionV1): MapLayout {
   const start = stages.find((s) => s.start === true) ?? stages[0];
   if (start) {
     level.set(start.key, 0);
-    const queue = [start.key];
-    while (queue.length > 0) {
-      const key = queue.shift() as string;
-      const depth = level.get(key) as number;
-      for (const t of byKey.get(key)?.transitions ?? []) {
-        if (byKey.has(t.to) && !level.has(t.to)) {
-          level.set(t.to, depth + 1);
-          queue.push(t.to);
+    const walk = (from: string) => {
+      const queue = [from];
+      while (queue.length > 0) {
+        const key = queue.shift() as string;
+        const depth = level.get(key) as number;
+        for (const t of byKey.get(key)?.transitions ?? []) {
+          if (byKey.has(t.to) && !level.has(t.to)) {
+            level.set(t.to, depth + 1);
+            queue.push(t.to);
+          }
         }
       }
+    };
+    walk(start.key);
+    // QUI-1258: a trigger may enter straight in a stage the start stage never reaches.
+    for (const trigger of def.triggers ?? []) {
+      const to = trigger?.to;
+      if (!to || !byKey.has(to) || level.has(to)) continue;
+      level.set(to, 0);
+      walk(to);
     }
   }
   const maxLevel = Math.max(-1, ...level.values());
@@ -415,6 +425,12 @@ export function issueStageKey(
   const match = /^stages\[(\d+)\]/.exec(issue.path);
   if (match && def) return def.stages[Number(match[1])]?.key ?? null;
   return null;
+}
+
+/** QUI-1258: index in `triggers` an issue is about (`triggers[2].map`), or null. */
+export function issueTriggerIndex(issue: WorkflowIssueView): number | null {
+  const match = /^triggers\[(\d+)\]/.exec(issue.path);
+  return match ? Number(match[1]) : null;
 }
 
 export function tabForIssue(issue: WorkflowIssueView): EditorTab {
