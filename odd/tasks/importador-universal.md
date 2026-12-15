@@ -45,7 +45,7 @@ Textual. R1–R9: viñetas de «Qué pidió Rafael» del pedido del 3/4-dic (`BR
 | D18 | (Q19 = A) La orden de compra creada desde factura de proveedor queda en borrador (no mueve stock ni contabilidad); deshacer = cancelar el borrador. |
 | D19 | (Q21 = D, con su aclaración) Entra en la PRIMERA entrega: «no es más que lo mismo a través de Excel, CSV, PDF o lo que sea: detectar datos, analizar qué tipo de datos son, con asistencia de IA para dar formatos inteligentes, y subir importaciones en cualquier formato desde otros sistemas». Es decir, **migración desde otros sistemas** (Siigo, Alegra, World Office, Loggro, Excel propios…) por el mismo pipeline, con detección del tipo de dato y de la entidad, reconocimiento del sistema de origen y normalización asistida por IA. No exige API pública ni importación programada. |
 | D20 | (Q22 = A + mapeo manual) Tienda con cuota de IA 0 ve «Tu plan no incluye saldo de IA» con «Seguir sin IA» y «Escribir a mano», y SIEMPRE puede **mapear todo manualmente** (columnas → campos, entidades, relaciones y tipo de movimiento) sin ninguna IA; el importador debe ser 100 % usable sin IA para archivos estructurados (Excel/CSV/PDF con texto nativo). |
-| D21 | (15-dic) «Si yo me refiero a eso a que si el sistema anterior me da todos los datos de mi empresa importador ya sea en excel u otro formato pasarlo todo completo aunque sea solo para lectura...» Y a las 17:02: «pero todo es todo.. hasta asientos». Todo lo que traiga la exportación del sistema anterior entra a Vendix: con módulo, operativo; sin módulo, en un **archivo histórico de solo lectura** con búsqueda y descarga, más un informe de cuadre. Suma ventas y facturas anteriores (consulta), bodegas, lotes, saldos a favor, planes separe y reservas. **Reemplaza D5** y la exclusión de `IMPORT_UNSUPPORTED_KINDS` (§5.6). **PENDIENTE:** sus specs, unidades y retención todavía no están en este plan; no programar D21 hasta escribirlas y que Rafael las apruebe. |
+| D21 | (15-dic) «Si yo me refiero a eso a que si el sistema anterior me da todos los datos de mi empresa importador ya sea en excel u otro formato pasarlo todo completo aunque sea solo para lectura...» Y a las 17:02: «pero todo es todo.. hasta asientos». Todo lo que traiga la exportación del sistema anterior entra a Vendix: con módulo, operativo; sin módulo, en un **archivo histórico de solo lectura** con búsqueda y descarga, más un informe de cuadre. Suma ventas y facturas anteriores (consulta), bodegas, lotes, saldos a favor, planes separe y reservas. **Reemplaza D5** y la exclusión de `IMPORT_UNSUPPORTED_KINDS` (§5.6). Detalle, unidades y entregas en **§18**. |
 
 ### Supuestos (decisiones de criterio, reversibles en la revisión)
 
@@ -727,6 +727,8 @@ Lo que **no cubre** frente a D2, D5, D9 y D10: no hay tabla de efectos (stock, c
 
 ### 4.4 Retención (D2, D5, D8, D15)
 
+> **D21 (15-dic):** el archivo original ya no se borra al terminar la carga; pasa al archivo histórico (§18.2). El resto de la tabla sigue vigente.
+
 | Dato | Datos personales | Vida | Quién lo borra |
 |---|---|---|---|
 | Archivo original en S3 (`imports/…`) | Sí | Hasta que la carga sale de `applying`, se cancela, falla el análisis o expira; tope de 72 h. Disparadores, hermanos de «Dividir» y procedimiento: §11.3 | Job de carga + barrido horario + ciclo de vida S3 a 4 días |
@@ -1093,6 +1095,8 @@ El deshacer recorre el orden inverso **real** (`import_run_items.id`), con el ar
   - `journal_entries:create` sin `:post` → 403 al confirmar una tabla contable (spec en u3-10). «Reemplazar» saldos iniciales (§6.3) exige además `store:imports:revert` y `:void`.
 
 ### 5.6 Destinos en desarrollo y destinos no soportados
+
+> **D21 (15-dic):** lo «no soportado» ya no queda por fuera: se guarda en solo consulta (§18.3, u6-03).
 
 **`IMPORT_DEFERRED_KINDS`** (u0-03: clave, etiqueta y ruta de su «Carga con plantilla» de hoy) solo existe mientras se construye E1: cada unidad que trae un destino saca su clave con una línea del padre (§16.3) y **al cerrar E1 la lista queda vacía** (criterio de u5-16). Mientras una clave esté, R y K la reconocen como destino `deferred` (u2-02): la tabla queda fuera de `can_confirm`, no escribe y no dispara más IA; Revisar la muestra como «<Etiqueta>: aún no se importa aquí» con «Usar Carga con plantilla» (`external-link`, ruta de esta tabla; textos en §14.9, u5-03).
 
@@ -2135,6 +2139,8 @@ La compuerta de proceso fiscal listo (`@RequireProcessReady('manual_journal_entr
 | Inyección de instrucciones | Se reutiliza el detector (`B/domains/store/bulk-import/services/bulk-column-mapper.service.ts:824,998`). El contenido va como dato (`state`), nunca como instrucción; los avisos se muestran en la vista previa |
 
 ### 11.3 Borrado del original (D5): procedimiento
+
+> **D21 (15-dic):** este borrado aplica solo a importaciones canceladas, vencidas o fallidas en el análisis, y a la copia de trabajo después de archivarla (§18.2, u6-01).
 
 1. **Disparador:** el run **sale de `applying`** hacia `completed`, `partial` o `failed`, o pasa a `cancelled`, `expired` o `failed` en análisis. `applying → ready` (fallo de infraestructura o caída antes de la primera página, §13.2/§13.4) **no** dispara: el run vuelve a revisión y el original sigue `stored` hasta su tope de 72 h. Además rige el tope de 72 h de §4.4 en cualquier estado: el barrido borra con `delete_reason = 'max_age'`, porque la carga y la reanudación usan el staging, no el archivo. **Excepción XML UBL (u3-18):** la fuente derivada a Documentos recibidos se borra solo cuando E12 confirma su copia; hasta entonces sigue `stored`, siempre dentro del tope de 72 h.
 1b. **Hermanos de «Dividir en 2»** (§4.6): comparten objeto. Cuando un hermano dispara, la transacción bloquea los runs del grupo (`SELECT … FOR UPDATE` por `split_group_id`, en orden de `id`); si queda otro hermano vivo (aún no terminal ni salido de `applying`), las fuentes no cambian; si no queda ninguno, **todas** las fuentes del grupo pasan a `delete_pending` y se borra el prefijo del `public_id` de la parte 1. El tope de 72 h no espera a nadie. Spec de u2-06: cargar la parte 1 → el objeto sigue; cancelar la parte 2 → objeto borrado y ambas fuentes `deleted`.
@@ -3661,6 +3667,102 @@ Las correcciones de cada revisión ciega (r1–r10) y su detalle por hallazgo es
 
 ---
 
+## 18. Todo lo del sistema anterior entra (D21) y entrega en dos partes
+
+Escrita el 15-dic por Aurora. Reemplaza lo que contradiga en §4.4, §5.6, §11.3 y §16.1. **Falta su revisión ciega**: es el primer paso del arranque, antes de programar.
+
+### 18.1 Qué promete y qué no
+- **Promete:** cada fila y cada columna que traiga la exportación queda en un módulo de Vendix, en el archivo histórico de solo consulta, o en ambos. Nada se descarta en silencio.
+- **No promete:** lo que el otro sistema no exporte, contraseñas (cada usuario crea la suya) ni volver a emitir facturas electrónicas ya emitidas.
+
+Specs nuevas:
+- **S25 · Nada se pierde** (D21). Filas leídas = filas archivadas, por tabla, incluidas las excluidas, las que tienen error y las columnas sin campo en Vendix.
+- **S26 · Cuadre** (D21). Recibidos = cargados + solo consulta, con motivo; totales contra el sistema anterior; sin dato de origen no se afirma que cuadra.
+- **S27 · Entrega básica útil** (D21). Excel y CSV de productos, existencias, clientes y proveedores, de principio a fin, sin IA obligatoria.
+
+### 18.2 Archivo histórico
+| Tema | Regla |
+|---|---|
+| Qué guarda | La tabla de origen completa, tal como vino y antes de normalizar, más el archivo original y los adjuntos. También lo que sí se cargó: así el cuadre y el soporte no dependen de los 7 días de §4.4 |
+| Dónde | Contenido cifrado en S3, prefijo propio `imports-archive/<org>/<store>/…`, por fuera de la regla de 4 días. En Postgres, solo un índice por fila: fecha, documento, tercero, total, motivo y entidad creada |
+| Solo lectura | No hay ruta que lo edite. No alimenta reportes, inventario, caja, contabilidad ni DIAN |
+| Cuándo se archiva | Al confirmar. Una importación cancelada, vencida o que falla en el análisis se borra como hoy |
+| Cuánto dura | Mientras exista la tienda; el propietario puede eliminarlo. **Supuesto:** no hay plazo ni cobro aparte (decisión R21-1) |
+| Datos personales | Permisos propios de ver, descargar y eliminar; cada descarga auditada; nómina exige además su permiso; se puede borrar a una persona sin borrar el resto (u6-14). La política de privacidad debe decirlo antes de encenderlo |
+| Tamaño | El tope de 50.000 filas sigue para lo que escribe en módulos. El archivo lee por trozos hasta 1.000.000 de filas y 500 MB (supuesto, lo calibra u6-12) |
+| Deshacer | Deshacer una carga no borra su archivo histórico; lo marca «Carga deshecha» |
+
+### 18.3 Adónde va cada dato
+| Dato del otro sistema | Destino | Unidad |
+|---|---|---|
+| Productos, existencias, clientes, proveedores | Operativo | B1 |
+| Empleados, recetas, platos, servicios, listas de precios, gastos, extractos, seriales, habitaciones | Operativo | O2–O5 |
+| Plan de cuentas, saldos iniciales, asientos de todos los años, cartera por cobrar y por pagar | Operativo; el asiento que no se pueda contabilizar, solo consulta con su motivo | u3-09 a u3-12, u6-12 |
+| Bodegas · lotes y vencimientos | Operativo | u6-07 · u6-08 |
+| Saldos a favor · planes separe vigentes · reservas futuras | Operativo, sin mover caja ni escribirle a los clientes | u6-09 · u6-10 · u6-11 |
+| Ventas y facturas anteriores | Solo consulta, también en el perfil del cliente | u6-06 |
+| Cotizaciones, activos fijos, cuentas bancarias, centros de costo, cupones, promociones, oportunidades, tareas, notas, vehículos, tarifas de envío, anticipos de empleados | Solo consulta en O6; operativo en E2 | u6-03 · e2-12 a e2-15 |
+| Nómina pagada, planes separe y reservas terminados | Solo consulta | u6-03 |
+| Documentos adjuntos (ZIP) | Solo consulta, unidos a su registro | u6-14 |
+| Cualquier hoja o columna que Vendix no reconozca | Solo consulta | u6-02, u6-03 |
+
+### 18.4 Entrega básica (B1)
+Entra: `.xlsx`, `.xls`, `.csv` y texto pegado; productos con variantes, categorías, marcas, precios y existencias; clientes; proveedores; mapeo a mano; revisión editable; recuento final; historial; original guardado. No entra: PDF, fotos, contabilidad, «Dividir», deshacer ni Vex. La confirmación lo avisa. **B1 ya conserva el archivo original**, así que lo que todavía no se pueda cargar no se pierde: se vuelve a subir desde ahí cuando exista su destino.
+
+| Id | Qué hace | Espera a | Tamaño · riesgo |
+|---|---|---|---|
+| u3-04 | terceros (clientes, proveedores y socios con el cliente que crean) | — | M · medio · 1, 3 justificado: el cambio en memberships-bulk-import.handler es un campo de retorno aditivo fijado por la caracterización de u0-06; el deshacer solo archiva lo creado por el run y lo gobiernan u3-01 y u3-13, con verificador |
+| u6-00 | compuerta de la entrega básica (Excel y CSV; productos, existencias, clientes y proveedores) | — | S · medio · contrato compartido |
+| u5-05 | historial unificado con columna «Vía» | — | M · medio · 3 evitado: la vía vieja no se edita (endpoint nuevo) |
+| u5-08 | «Importar» y «Carga con plantilla» en los módulos con vía vieja | u5-05 | M · medio · 3 (menús de flujos viejos; sus modales no se tocan) |
+| u5-02a | paso Analizar para Excel y CSV | — | M · bajo |
+| u6-01 | conservar el archivo original en vez de borrarlo (D21 reemplaza D5) | — | M · alto · 1 (datos), 2 (datos personales), 5 (S3) |
+| u2-11 | retención del staging y del rastro pasados 7 días | u6-01 | S · alto · 1 (borrado de datos) |
+| u5-03a | paso Revisar para Excel y CSV | u5-02a, u6-00 | L · medio |
+| u5-04a | confirmar, cargar y resultado con recuento completo | u5-03a | L · medio |
+| u6-qa1 | aceptación de la entrega básica | u3-04, u2-11, u5-05, u5-08, u6-00, u6-01, u5-02a, u5-03a, u5-04a | M · bajo · solo verificación |
+
+### 18.5 Pantalla «Datos del sistema anterior»
+**Historia.** Como dueño de un negocio que se cambió a Vendix, quiero buscar una venta, un asiento o un documento de mi sistema anterior, para responderle a un cliente o a mi contador sin volver a pagar el otro programa.
+**Pasos.** Configuración → Importación inteligente → «Datos del sistema anterior» → elijo «Ventas» → escribo el número, el cliente o la fecha → abro la fila y veo todas sus columnas → «Descargar».
+**Reglas.** Etiqueta «Solo consulta» siempre visible; ninguna acción de editar; en celular, tarjetas; cada fila que no se cargó muestra su motivo; si ya se cargó, enlace a su registro en Vendix.
+
+### 18.6 Entrega completa de D21 (O6)
+| Id | Qué hace | Espera a | Tamaño · riesgo |
+|---|---|---|---|
+| u6-02 | archivo histórico, modelo y escritura | u6-01 | L · alto · 1 (datos), 2, 4 |
+| u6-04 | consultar y descargar el archivo histórico (API) | u6-02 | M · alto · 2 (datos personales) |
+| u6-09 | saldos a favor de clientes | u3-12, u3-04, u3-13 | M · alto · 1, dinero, contabilidad |
+| u6-03 | lo que no tiene módulo va al archivo histórico | u6-02, u5-03 | M · alto · 3 (contrato) |
+| u6-05 | pantalla «Datos del sistema anterior» | u6-04, u5-05 | L · medio |
+| u6-10 | planes separe vigentes | u6-09 | L · alto · 1, dinero, contabilidad |
+| u6-11 | reservas futuras | u6-09 | M · alto · 3 (servicio compartido), mensajes a clientes |
+| u6-06 | ventas y facturas anteriores, con su cliente | u6-03, u6-04, u3-04 | L · alto · 1, fiscal |
+| u6-07 | bodegas | u6-03, u3-13 | M · alto · 1, 3 |
+| u6-12 | migraciones grandes (varios años de asientos y ventas) | u6-02, u2-10, u3-11, u5-15, u6-03 | L · alto · 1, 4, contabilidad |
+| u6-14 | documentos adjuntos y borrado de datos personales del archivo | u6-04, u6-05, u3-17 | L · alto · 1, 2 (datos personales) |
+| u6-08 | lotes y vencimientos del inventario inicial | u6-07 | L · alto · 1, dinero |
+| u6-13 | informe de cuadre contra el sistema anterior | u6-03, u6-07, u6-08, u6-09, u6-10, u6-11, u6-12, u5-04 | L · alto · 1, dinero |
+| u6-15 | migrar un negocio de ejemplo completo | u6-05, u6-06, u6-13, u6-14, u5-16 | L · bajo · solo verificación |
+
+### 18.7 Orden y conteo
+B1 → O2 → O3 → O4 → O5 → O6. Pendientes: B1 10 · O2 1 · O3 11 · O4 4 · O5 18 · O6 14 = **58**. El orquestador solo lanza unidades de B1 hasta que B1 esté en `develop`.
+
+### 18.8 Riesgos
+| Riesgo | Mitigación |
+|---|---|
+| Escribirle a clientes reales el día de la migración (reservas, planes separe, saldos) | Escritores de apertura sin avisos ni Flujos, con spec de cero mensajes (u6-09 a u6-11) |
+| Contar dos veces (saldos, anticipos, ventas) | Regla única de §6.4 ampliada; ventas anteriores nunca entran a reportes (u6-06) |
+| B1 sin deshacer | Antes y después a la vista, aviso al confirmar y cargas chicas recomendadas para empezar |
+| Guardar datos personales por más tiempo | Permisos, auditoría, borrado por persona y política de privacidad |
+| Servicios que no sirven para aperturas: el plan separe cobra y exige caja; el de lotes parece leer campos con otro nombre (leído en código, sin probar) | Escritor propio en u6-10; comprobación y prueba antes de usarlo en u6-08 |
+
+### 18.9 Decisiones para Rafael
+- **R21-1** ¿Cuánto se guarda el histórico? **A) Mientras exista la tienda, y el dueño lo puede borrar** · B) 5 años · C) 10 años
+- **R21-2** ¿Va en dos entregas? **A) Sí, primero lo básico** · B) Todo junto al final
+
+---
+
 ## Matriz de trazabilidad
 
 Cada R/D → specs → unidades → secciones. Generada desde `covers` de `UNITS-ODD2.json` (76 unidades); ninguna fila vacía. S2, S7 y S19 están completas en E1 (SP4, §16.5).
@@ -3701,6 +3803,7 @@ Cada R/D → specs → unidades → secciones. Generada desde `covers` de `UNITS
 | D18 | S19 | u0-04, u4-01, u4-07, u5-03, u5-16 | §5.3.3, §7.2, §16.1 |
 | D19 | S23 | u0-04, u1-04, u2-12, u5-03, u5-16 | §3.3, §14.3, §16.1 |
 | D20 | S24 | u0-04, u2-02, u2-04, u4-01, u4-05, u5-02, u5-03, u5-16 | §3.3, §8.5, §14.3 |
+| D21 | S25, S26, S27 | u6-00, u6-01, u5-02a, u5-03a, u5-04a, u6-qa1, u6-02, u6-03, u6-04, u6-05, u6-06, u6-07, u6-08, u6-09, u6-10, u6-11, u6-12, u6-13, u6-14, u6-15 | §18 |
 
 **Specs sin R/D propia:** S20 (seguridad y auditoría) → u0-01, u1-01, u1-03, u2-01, u2-03, u2-05, u2-06, u2-11, u3-06, u3-13, u4-02, u5-12a, u5-12b, u5-16 · S21 (sin `apps/mobile`) → regla transversal de todas las unidades de frontend (§14, §16.2).
 
