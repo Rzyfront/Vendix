@@ -874,6 +874,9 @@ export class CheckoutComponent implements OnInit {
    */
   private static readonly GUEST_DATA_MISSING = 'Completa tus datos para continuar.';
   readonly guestForm = viewChild(GuestCheckoutFormComponent);
+  /** Título de la dirección: destino al elegir «Envío a domicilio». */
+  private readonly deliveryAddressTitle =
+    viewChild<ElementRef<HTMLElement>>('deliveryAddressTitle');
 
   /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
   showTaxBreakdown(): boolean {
@@ -2958,6 +2961,37 @@ export class CheckoutComponent implements OnInit {
       }
       this.loadPaymentMethods('home');
     }
+  }
+
+  /**
+   * El comprador tocó «Envío a domicilio»: elige el modo y sube la dirección
+   * al inicio de la pantalla. La preselección automática usa
+   * `selectDelivery` y no mueve la página.
+   */
+  chooseHomeDelivery(): void {
+    this.selectDelivery('home');
+    this.scrollToDeliveryAddress();
+  }
+
+  /**
+   * Deja «Dirección de Envío» arriba, justo debajo de la cabecera fija. El
+   * foco va al título y no a un campo, para no abrir el teclado del celular.
+   */
+  private scrollToDeliveryAddress(): void {
+    setTimeout(() => {
+      const title = this.deliveryAddressTitle()?.nativeElement;
+      if (!title) return;
+      const header = document.querySelector<HTMLElement>('.ecommerce-header');
+      const reduceMotion = window.matchMedia(
+        '(prefers-reduced-motion: reduce)',
+      ).matches;
+      title.style.scrollMarginTop = `${(header?.offsetHeight ?? 0) + 12}px`;
+      title.focus({ preventScroll: true });
+      title.scrollIntoView({
+        behavior: reduceMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    }, 0);
   }
 
   /** Carga los tipos de entrega de la tienda y preselecciona si hay uno solo. */

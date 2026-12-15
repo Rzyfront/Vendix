@@ -191,10 +191,10 @@
                   <div
                     class="payment-card"
                     [class.selected]="selected_delivery() === 'home'"
-                    (click)="selectDelivery('home')"
-                    (keydown.enter)="selectDelivery('home')"
+                    (click)="chooseHomeDelivery()"
+                    (keydown.enter)="chooseHomeDelivery()"
                     (keydown.space)="
-                      $event.preventDefault(); selectDelivery('home')
+                      $event.preventDefault(); chooseHomeDelivery()
                     "
                     tabindex="0"
                     role="radio"
@@ -249,7 +249,7 @@
             }
 
             @if (selected_delivery() === 'home') {
-            <h2 class="delivery-subhead">Dirección de Envío</h2>
+            <h2 #deliveryAddressTitle class="delivery-subhead" tabindex="-1">Dirección de Envío</h2>
 
             <app-customer-address-picker
               [addresses]="addresses()"
