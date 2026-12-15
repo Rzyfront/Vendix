@@ -156,6 +156,63 @@ describe('P3 validator — HTTP node, secrets and output (P3.2)', () => {
   });
 });
 
+describe('QUI-1225 review r2 — named credentials (H3, H8)', () => {
+  const step = (action: string, map: Record<string, unknown>) => flow({}, { on_enter: [{ action, map }] });
+  const errs = (d: any, ctx?: any) => validateWorkflowDefinition(d, ctx).errors.map((e) => `${e.code} ${e.message}`);
+
+  it('a credential or signing secret cannot come from a template (literal name only)', () => {
+    const http = step('vendix.http.request', { method: 'GET', url: 'https://api.alegra.com/x', credential: '{{fields.nombre}}' });
+    const hook = step('vendix.webhook.send', { url: 'https://hooks.example.com/x', signing_secret: '{{fields.nombre}}' });
+    for (const d of [http, hook]) {
+      expect(errs(d, { secretNames: ['FIRMA'], apiKeyNames: ['ALEGRA_KEY'] })).toEqual([
+        expect.stringMatching(/^SECRET_UNKNOWN .*la credencial se elige por su nombre; no admite tokens/),
+      ]);
+    }
+  });
+
+  it('an API key with a literal http:// URL fails at publish; https and a templated URL pass', () => {
+    const http = (url: string) => step('vendix.http.request', { method: 'GET', url, credential: 'ALEGRA_KEY' });
+    const ctx = { apiKeyNames: ['ALEGRA_KEY'] };
+    expect(errs(http('http://api.alegra.com/x'), ctx)).toEqual([
+      expect.stringMatching(/^MAP_INVALID .*la credencial solo se envía por https/),
+    ]);
+    expect(errs(http('https://api.alegra.com/x'), ctx)).toEqual([]);
+    expect(errs(http('{{fields.nombre}}'), ctx)).toEqual([]);
+    // Without a credential http:// stays allowed (previous behaviour).
+    expect(codes(step('vendix.http.request', { method: 'GET', url: 'http://api.example.com/x' }))).toEqual([]);
+  });
+});
+
+describe('QUI-1225 validator — output of searches, stock and payment links', () => {
+  const act = (action: string, map: Record<string, unknown>, output: Record<string, string>) =>
+    flow({}, { on_enter: [{ action, map, output }] });
+
+  it('a search saves count, ids, items and a column of the first row into declared fields', () => {
+    expect(
+      codes(act('vendix.customer.find', { search: 'ana' }, { monto: 'count', nombre: 'first.email' })),
+    ).toEqual([]);
+    expect(codes(act('vendix.product.find', { search: 'cafe' }, { nombre: 'items' }))).toEqual([]);
+  });
+
+  it('stock and payment link save their own paths only', () => {
+    expect(codes(act('vendix.inventory.get_stock', { product_id: '7' }, { monto: 'available' }))).toEqual([]);
+    expect(
+      codes(act('vendix.payment_link.create', { name: 'Anticipo', amount: '1000' }, { nombre: 'url' })),
+    ).toEqual([]);
+    expect(codes(act('vendix.inventory.get_stock', { product_id: '7' }, { monto: 'body' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+    expect(codes(act('vendix.customer.find', {}, { nombre: 'first.Email' }))).toContain('HTTP_OUTPUT_INVALID');
+    expect(codes(act('vendix.customer.find', {}, { soporte: 'count' }))).toContain('FIELD_UNKNOWN');
+  });
+
+  it('an action without an output kind still rejects an output', () => {
+    expect(codes(act('vendix.customer.add_note', { customer_id: '1', body: 'x' }, { nombre: 'count' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+  });
+});
+
 describe('P3 validator — multi-step form, file size and external requirements (P3.4, P3.5)', () => {
   it('accepts steps that cover the form in order and files up to 100 MB', () => {
     const d = flow({}, {
@@ -195,5 +252,111 @@ describe('P3 connector registry (R6)', () => {
         expect(WORKFLOW_ACTION_CATALOG[action]).toBeDefined();
       }
     }
+  });
+});
+
+describe('QUI-1225 (F6) validator — external connectors', () => {
+  const step = (action: string, map: Record<string, unknown>, output?: Record<string, string>) =>
+    flow({}, { on_enter: [{ action, map, ...(output ? { output } : {}) }] });
+  const errs = (d: any, ctx?: any) => validateWorkflowDefinition(d, ctx).errors.map((e) => `${e.code} ${e.message}`);
+
+  it('the credential of a connector is a stored API key chosen by name; empty is allowed (automatic)', () => {
+    const tg = (credential?: string) =>
+      step('vendix.telegram.send_message', { chat_id: '-100', text: 'Hola', ...(credential !== undefined ? { credential } : {}) });
+    const ctx = { secretNames: ['FIRMA'], apiKeyNames: ['TELEGRAM_BOT'] };
+    expect(errs(tg('TELEGRAM_BOT'), ctx)).toEqual([]);
+    expect(errs(tg(), ctx)).toEqual([]);
+    expect(errs(tg('FIRMA'), ctx)).toEqual([expect.stringMatching(/^SECRET_UNKNOWN /)]);
+    expect(errs(tg('{{fields.nombre}}'), ctx)).toEqual([
+      expect.stringMatching(/^SECRET_UNKNOWN .*no admite tokens/),
+    ]);
+  });
+
+  it('SMTP needs its credential; Sheets, Resend/SendGrid validate their inputs', () => {
+    expect(
+      codes(step('vendix.smtp.send', { smtp_user: 'u', to: 'a@b.co', subject: 's', body: 'b' })),
+    ).toContain('MAP_INVALID');
+    expect(codes(step('vendix.google_sheets.append_row', { values: '{{fields.nombre}}' }))).toEqual([]);
+    expect(
+      codes(step('vendix.email_api.send', { provider: 'mailchimp', from: 'a@b.co', to: 'c@d.co', subject: 's', body: 'b' })),
+    ).toContain('MAP_INVALID');
+  });
+
+  it('«Consultar pago de Wompi» saves status, paid, amount and transaction_id only', () => {
+    expect(
+      codes(step('vendix.wompi.payment_status', { payment_link_id: '9' }, { nombre: 'status', monto: 'amount' })),
+    ).toEqual([]);
+    expect(codes(step('vendix.wompi.payment_status', { payment_link_id: '9' }, { nombre: 'url' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+  });
+});
+
+describe('QUI-1225 (F6, batch 2) validator — Alegra, Envía, Mercado Pago', () => {
+  const step = (action: string, map: Record<string, unknown>, output?: Record<string, string>) =>
+    flow({}, { on_enter: [{ action, map, ...(output ? { output } : {}) }] });
+  const errs = (d: any, ctx?: any) => validateWorkflowDefinition(d, ctx).errors.map((e) => `${e.code} ${e.message}`);
+  const shipment = {
+    carrier: 'coordinadora',
+    origin_name: 'Tienda',
+    origin_phone: '3001234567',
+    origin_street: 'Calle 1 # 2-3',
+    origin_city: 'Bogotá',
+    origin_state: 'DC',
+    origin_postal_code: '110111',
+    destination_name: '{{fields.nombre}}',
+    destination_phone: '3007654321',
+    destination_street: 'Carrera 4 # 5-6',
+    destination_city: 'Medellín',
+    destination_state: 'AN',
+    destination_postal_code: '050001',
+    weight_kg: '1.5',
+  };
+
+  it('their credential is a stored API key chosen by name; empty is allowed (automatic)', () => {
+    const ctx = { secretNames: ['FIRMA'], apiKeyNames: ['ALEGRA'] };
+    const alegra = (credential?: string) =>
+      step('vendix.alegra.create_contact', {
+        name: 'Ana',
+        identification_type: 'CC',
+        identification: '123',
+        ...(credential !== undefined ? { credential } : {}),
+      });
+    expect(errs(alegra('ALEGRA'), ctx)).toEqual([]);
+    expect(errs(alegra(), ctx)).toEqual([]);
+    expect(errs(alegra('FIRMA'), ctx)).toEqual([expect.stringMatching(/^SECRET_UNKNOWN /)]);
+    expect(
+      errs(step('vendix.mercadopago.payment_link', { title: 'Pedido', amount: '1000', credential: 'FIRMA' }), ctx),
+    ).toEqual([expect.stringMatching(/^SECRET_UNKNOWN /)]);
+  });
+
+  it('validates enums and required inputs', () => {
+    expect(
+      codes(step('vendix.alegra.create_contact', { name: 'Ana', identification_type: 'RUT', identification: '1' })),
+    ).toContain('MAP_INVALID');
+    expect(codes(step('vendix.alegra.create_invoice', { items: '5 | 1 | 1000', status: 'paid' }))).toContain(
+      'MAP_INVALID',
+    );
+    expect(codes(step('vendix.envia.quote', shipment))).toEqual([]);
+    expect(codes(step('vendix.envia.create_guide', { ...shipment, environment: 'test' }))).toContain('MAP_INVALID');
+    const { carrier: _carrier, ...noCarrier } = shipment;
+    expect(codes(step('vendix.envia.quote', noCarrier))).toContain('MAP_INVALID');
+  });
+
+  it('save only the paths of their output kind', () => {
+    expect(
+      codes(step('vendix.alegra.create_invoice', { items: '5 | 1 | 1000' }, { nombre: 'number', monto: 'total' })),
+    ).toEqual([]);
+    expect(codes(step('vendix.envia.quote', shipment, { monto: 'price', nombre: 'carrier' }))).toEqual([]);
+    expect(codes(step('vendix.envia.create_guide', shipment, { nombre: 'tracking_number' }))).toEqual([]);
+    expect(codes(step('vendix.envia.quote', shipment, { nombre: 'tracking_number' }))).toContain(
+      'HTTP_OUTPUT_INVALID',
+    );
+    expect(
+      codes(step('vendix.mercadopago.payment_status', { reference: 'r-1' }, { nombre: 'status', monto: 'amount' })),
+    ).toEqual([]);
+    expect(
+      codes(step('vendix.mercadopago.payment_link', { title: 'Pedido', amount: '1000' }, { nombre: 'url' })),
+    ).toEqual([]);
   });
 });

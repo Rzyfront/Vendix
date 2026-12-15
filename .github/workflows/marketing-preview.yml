@@ -16,6 +16,10 @@ jobs:
   marketing-preview:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # El build AOT de producción supera el heap por defecto de Node desde #1871
+    # («JS heap out of memory»). Mismo tope que los jobs de ci.yml.
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -25,10 +29,20 @@ jobs:
       - run: npm ci
       - run: node --test apps/frontend/scripts/marketing-preview.test.cjs
       - run: node infra/cloudfront/spa-rewrite.test.cjs
+      # SEO-TECH-03: toda ruta de primer nivel de Angular que sirven las tiendas está en STORE_SEGMENTS.
+      - run: node infra/cloudfront/store-routes-drift.test.cjs
       - run: node apps/frontend/scripts/make-noindex-shell.test.cjs
       - name: Produce neutral production artifact
+        # 6 GB: el build de producción ya roza el heap por defecto (~4,2 GB) y
+        # muere con OOM de forma intermitente (igual que en ci.yml); runner de 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build:prod -w apps/frontend
       - name: Produce separate marketing preview
+        # 6 GB: el build de producción ya roza el heap por defecto (~4,2 GB) y
+        # muere con OOM de forma intermitente (igual que en ci.yml); runner de 16 GB.
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
         run: npm run build:marketing-preview -w apps/frontend
       - run: node apps/frontend/scripts/check-marketing-preview.cjs
       # SEO-TECH-04: la shell noindex sale del artefacto real de producción (HTML ya procesado por el build).

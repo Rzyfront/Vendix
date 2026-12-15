@@ -34,7 +34,9 @@ function setup(
   } = {},
 ) {
   const env: Record<string, string> = {
-    EMAIL_RECEPTION_ENABLED: 'true',
+    EMAIL_RECEPTION_SNS_TOPIC_ARN: 'arn:aws:sns:us-east-1:123456789012:email-reception',
+    EMAIL_RECEPTION_RAW_BUCKET: 'vendix-email-raw',
+    EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception',
     EMAIL_RECEPTION_ENVIRONMENT: 'production',
     EMAIL_RECEPTION_DOMAIN: DOMAIN,
     ...options.env,
@@ -73,8 +75,8 @@ describe('OutboundEmailReplyToService (QUI-1198 P6)', () => {
     jest.restoreAllMocks();
   });
 
-  it('with email reception off in the environment answers null without touching the database', async () => {
-    const { service, prisma } = setup({ env: { EMAIL_RECEPTION_ENABLED: 'false' } });
+  it('without email reception in the environment answers null without touching the database', async () => {
+    const { service, prisma } = setup({ env: { EMAIL_RECEPTION_SQS_QUEUE_URL: '' } });
     expect(service.resolve(7, CUSTOMER)).toBeNull();
     await settle();
     expect(prisma.store_settings.findUnique).not.toHaveBeenCalled();

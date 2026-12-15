@@ -23,6 +23,18 @@ describe('EMAIL_BASE_TEMPLATES (QUI-1131)', () => {
     );
   });
 
+  /**
+   * Revisión r1 H8 · Como dueño de tienda, quiero que la plantilla de partida
+   * del comprobante no se llame «factura», para no confundirla con la factura
+   * electrónica DIAN ni con la «Factura de compra» de proveedores de Vendix.
+   */
+  it('the receipt starter is «Comprobante de compra», never a «factura» (r1 H8)', () => {
+    const receipt = EMAIL_BASE_TEMPLATES.find((t) => t.id === 'invoice')!;
+    expect(receipt.name).toBe('Comprobante de compra');
+    expect(receipt.subject).toBe('Tu comprobante de la orden {{order.number}}');
+    expect(`${receipt.name} ${receipt.subject} ${receipt.mjml}`).not.toMatch(/factura/i);
+  });
+
   for (const template of EMAIL_BASE_TEMPLATES) {
     describe(template.name, () => {
       it('is a complete MJML document', () => {

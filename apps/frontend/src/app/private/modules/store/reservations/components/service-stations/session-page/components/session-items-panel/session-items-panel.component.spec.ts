@@ -184,6 +184,16 @@ describe('SessionItemsPanelComponent — entrega y cocina como en mesa (QUI-1192
     expect(removed).toEqual([9]);
   });
 
+  it('QUI-1210: una cuenta cobrada no ofrece papelera y avisa una sola vez', () => {
+    const charged = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
+    const el = render([line({ id: 8, remove_blocked_reason: charged }), line({ id: 9, remove_blocked_reason: charged })]);
+    expect(q(el, 'remove-8')).toBeNull();
+    expect(q(el, 'remove-9')).toBeNull();
+    const notices = el.querySelectorAll('[data-testid="charged-notice"]');
+    expect(notices.length).toBe(1);
+    expect(notices[0].textContent).toContain(charged);
+  });
+
   it('la papelera muestra el motivo que da la API (p. ej. ya producida) y no quita la línea (revisiones r8-r10)', () => {
     const removed: number[] = [];
     fixture.componentInstance.removeRequested.subscribe((id) => removed.push(id));

@@ -257,7 +257,20 @@ const ALL_TAB: ScrollableTab = { id: 'all', label: 'Todas', icon: 'list-checks' 
                     @if (support(task.support_users); as line) {
                       <span>· {{ line }}</span>
                     }
+                    @if (task.previous_task; as previous) {
+                      <span class="inline-flex items-center gap-1">
+                        <app-icon name="git-branch" [size]="12"></app-icon>
+                        Viene de «{{ previous.title }}»
+                      </span>
+                    }
                   </div>
+                  @if (task.status === 'done' && task.outcome_note) {
+                    <p class="mt-1 flex items-start gap-1 text-xs text-[var(--color-text-secondary)]">
+                      <app-icon name="message-square" [size]="12" class="mt-0.5 shrink-0"></app-icon>
+                      <!-- Two lines in the list; the detail and the activity show it whole. -->
+                      <span class="line-clamp-2 break-words" [title]="task.outcome_note">Resultado: {{ task.outcome_note }}</span>
+                    </p>
+                  }
                 </div>
               </li>
             }
@@ -452,6 +465,8 @@ export class TasksComponent {
       this.toast.success(
         updated.status === 'done' ? taskCompletedMessage(updated) : 'Tarea reabierta',
       );
+      // The follow-up created in the same step joins the pending list.
+      if (updated.next_task) void this.load(true);
       void this.loadStats();
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);

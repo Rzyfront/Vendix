@@ -26,6 +26,7 @@ import {
   MigrateWorkflowInstancesDto,
   PublishWorkflowDto,
   SetWorkflowEnabledDto,
+  SetWorkflowPriorityDto,
   SaveWorkflowDraftDto,
   SimulateWorkflowDto,
   ValidateWorkflowDto,
@@ -192,6 +193,19 @@ export class WorkflowDefinitionsController {
   @Permissions('store:workflows:design')
   async revokePublicLink(@Param('id', ParseIntPipe) id: number) {
     return this.responseService.success(await this.publicLinks.revoke(id), 'Enlace revocado');
+  }
+
+  /**
+   * QUI-1215 (P4 A): the owner's order of the flows. When two flows match
+   * the same WhatsApp message only the first acts.
+   */
+  @Patch('priority')
+  @Permissions('store:workflows:design')
+  async setPriority(@Body() dto: SetWorkflowPriorityDto) {
+    return this.responseService.updated(
+      await this.definitions.setTriggerPriority(dto.ids),
+      'Prioridad guardada',
+    );
   }
 
   /** P2.11: on/off switch; off starts nothing new, live requests go on. */

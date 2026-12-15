@@ -157,7 +157,6 @@ export interface AccountMapping {
   id: string;
   mapping_key: string;
   account_code: string;
-  account_name?: string;
   /**
    * `id` de la fila en `chart_of_accounts`. Es lo que el backend exige en
    * `SetMappingOverrideDto.account_id`; el código (`account_code`) es la
@@ -165,15 +164,31 @@ export interface AccountMapping {
    */
   account_id?: number;
   source: AccountMappingSource;
-  override_account_code?: string | null;
-  override_account_name?: string | null;
-  /**
-   * Id del override (`chart_of_accounts.id`), no el código. El PATCH al
-   * backend viaja con este id, no con `override_account_code`.
-   */
-  override_account_id?: number | null;
+  /** Name of the configured account in the platform plan (or the default's). */
   description?: string;
   updated_at?: string;
+  /** Who chose the account: a person or the system (default/proposal). */
+  origin?: 'user' | 'system';
+  /** Decision of the backend resolver (same values as the store screen). */
+  account_status?:
+    | 'ok'
+    | 'equivalent'
+    | 'meaning_mismatch'
+    | 'missing'
+    | 'inactive'
+    | 'not_postable';
+  /** Name of the configured code in the platform plan (preferred over `description`). */
+  plan_account_name?: string | null;
+  effective_account_code?: string | null;
+  effective_account_name?: string | null;
+  /** Id of the account the engine really uses (differs from `account_id` in `equivalent` rows). */
+  effective_account_id?: number | null;
+  /** Human label of the concept (preferred over the technical `mapping_key`). */
+  concept_label?: string;
+  account_name?: string | null;
+  reason_text?: string | null;
+  /** PUC classes the account picker may offer for this key (empty = any). */
+  allowed_prefixes?: string[];
 }
 
 // ─── Fiscal Periods ────────────────────────────────────────────────────────

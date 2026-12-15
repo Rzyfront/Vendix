@@ -7,9 +7,9 @@ import {
   output,
   signal,
 } from '@angular/core';
+import { roleLabel } from '../../utils/role-label.util';
 import { CommonModule } from '@angular/common';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { Router } from '@angular/router';
 
 import { IconComponent } from '../icon/icon.component';
 import {
@@ -30,6 +30,8 @@ export interface UserMenuOption {
   action: () => void;
   type?: 'default' | 'danger';
   condition?: () => boolean;
+  /** Shows the "new modules" counter (they are activated in «Mi perfil»). */
+  showsNewModulesBadge?: boolean;
 }
 
 @Component({
@@ -122,7 +124,8 @@ export interface UserMenuOption {
                 count === 1
                   ? 'módulo nuevo disponible'
                   : 'módulos nuevos disponibles'
-              }}. Actívalos en <strong>Configuración</strong>.
+              }}. Actívalos en <strong>Mi perfil</strong>, pestaña
+              <strong>Preferencias</strong>.
             </span>
           </div>
         }
@@ -140,10 +143,7 @@ export interface UserMenuOption {
                 class="item-icon"
               ></app-icon>
               <span class="item-label">{{ option.label }}</span>
-              @if (
-                option.label === 'Configuración de usuario' && newModuleCount();
-                as count
-              ) {
+              @if (option.showsNewModulesBadge && newModuleCount(); as count) {
                 <span class="settings-sync-badge">{{ count }}</span>
               }
             </button>
@@ -165,7 +165,6 @@ export class UserDropdownComponent implements OnInit {
   private environmentSwitchService = inject(EnvironmentSwitchService);
   private environmentContextService = inject(EnvironmentContextService);
   private destroyRef = inject(DestroyRef);
-  private router = inject(Router);
 
   private fullscreenService = inject(FullscreenService);
   private userUiService = inject(UserUiService);
@@ -242,49 +241,42 @@ export class UserDropdownComponent implements OnInit {
   }
 
   menuOptions: UserMenuOption[] = [
+    // «Mi perfil» is the only user-settings entry: profile, notifications and
+    // preferences are tabs inside it (see my-profile-sections.ts). New user
+    // settings become a section there, never a new option here.
     {
-      label: 'Mi Perfil',
+      label: 'Mi perfil',
       icon: 'user',
       action: () => this.goToProfile(),
+      showsNewModulesBadge: true,
     },
     {
-      label: 'Configuración de usuario',
-      icon: 'user-cog',
-      action: () => this.goToSettings(),
-    },
-    {
-      label: 'Mis notificaciones',
-      icon: 'bell',
-      action: () => this.goToMyNotifications(),
-      condition: () => this.isStoreAdminContext(),
-    },
-    {
-      label: 'Pantalla Completa',
+      label: 'Pantalla completa',
       icon: 'fullscreen-enter',
       action: () => this.toggleFullscreen(),
       condition: () =>
         this.fullscreenService.isFullscreenSupported() && !this.isFullscreen(),
     },
     {
-      label: 'Salir de Pantalla Completa',
+      label: 'Salir de pantalla completa',
       icon: 'fullscreen-exit',
       action: () => this.exitFullscreen(),
       condition: () => this.isFullscreen(),
     },
     {
-      label: 'Administrar Organización',
+      label: 'Administrar organización',
       icon: 'building',
       action: () => this.switchToOrganization(),
       condition: () => this.canSwitchToOrganization(),
     },
     {
-      label: 'Ir a Tienda',
+      label: 'Ir a tienda',
       icon: 'store',
       action: () => this.switchToStore(),
       condition: () => this.canSwitchToStore(),
     },
     {
-      label: 'Cerrar Sesión',
+      label: 'Cerrar sesión',
       icon: 'logout',
       action: () => this.logout(),
       type: 'danger',
@@ -341,25 +333,6 @@ export class UserDropdownComponent implements OnInit {
     this.closeDropdown.emit();
   }
 
-  private goToSettings() {
-    this.userUiService.openSettings();
-    this.isOpen.set(false);
-    // TODO: The 'emit' function requires a mandatory void argument
-    this.closeDropdown.emit();
-  }
-
-  private goToMyNotifications() {
-    this.router.navigateByUrl('/admin/my-notifications');
-    this.isOpen.set(false);
-    // TODO: The 'emit' function requires a mandatory void argument
-    this.closeDropdown.emit();
-  }
-
-  /** El dropdown se comparte con org/superadmin: solo la tienda tiene esta página. */
-  private isStoreAdminContext(): boolean {
-    return this.authFacade.getUserSettings()?.app_type === 'STORE_ADMIN';
-  }
-
   private logout() {
     this.authFacade.logout();
     this.isOpen.set(false);
@@ -394,7 +367,7 @@ export class UserDropdownComponent implements OnInit {
       return 'Gerente';
     }
 
-    return user.roles?.[0] || 'Usuario';
+    return roleLabel(user.roles?.[0]) || 'Usuario';
   }
 
   private canSwitchToOrganization(): boolean {

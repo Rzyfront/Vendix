@@ -202,6 +202,7 @@ import { OrgWithholdingConceptFormModalComponent } from './components/org-withho
         [isOpen]="isModalOpen()"
         [concept]="selectedConcept()"
         [isSubmitting]="isSubmitting()"
+        [storeId]="storeId()"
         (cancel)="closeModal()"
         (save)="onSaveConcept($event)"
       ></app-org-withholding-concept-form-modal>
@@ -494,12 +495,15 @@ export class OrgWithholdingTaxComponent {
       : this.service.createConcept(payload, query);
 
     obs.pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
-      next: () => {
+      next: (res) => {
         this.toast.success(
           selected
             ? 'Concepto actualizado correctamente'
             : 'Concepto creado correctamente',
         );
+        // The concept was saved; the account notice is informative only.
+        const notice = res?.data?.account_notice;
+        if (notice) this.toast.warning(notice);
         this.isSubmitting.set(false);
         this.closeModal();
         this.reload();

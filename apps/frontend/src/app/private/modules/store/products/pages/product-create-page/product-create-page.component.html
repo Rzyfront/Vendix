@@ -304,7 +304,7 @@
                 [options]="taxCategoryOptions()"
                 formControlName="tax_category_ids"
                 placeholder="Seleccionar impuestos..."
-                tooltipText="Impuestos que se suman al precio base en facturación y checkout (IVA, INC, retenciones)."
+                tooltipText="Impuestos que se suman al precio base en facturación y checkout (IVA e INC)."
               ></app-multi-selector>
 
               <!--
@@ -326,7 +326,7 @@
               </app-button>
             </div>
 
-            @if (selectedTaxCategories().length > 0) {
+            @if (selectedTaxCategories().length > 0 || hiddenTaxAssignments().length > 0) {
               <div class="flex flex-wrap items-center gap-1.5 md:col-span-2 -mt-3 mb-2">
                 @for (tax of selectedTaxCategories(); track tax.id) {
                   <vendix-tax-inclusive-chip
@@ -337,6 +337,23 @@
                     (inclusiveChange)="setTaxInclusive(tax.id, $event)"
                     (remove)="removeTaxCategory(tax.id)"
                   />
+                }
+                <!-- C3: asignaciones que el listado ya no ofrece (ICA legada). -->
+                @for (hidden of hiddenTaxAssignments(); track hidden.id) {
+                  <span
+                    class="inline-flex items-center gap-1 rounded-full border border-border bg-surface px-2.5 py-1 text-xs text-text-secondary"
+                    data-testid="hidden-tax-chip"
+                  >
+                    {{ hidden.label }}
+                    <button
+                      type="button"
+                      class="inline-flex items-center rounded-full p-0.5 hover:text-text-primary"
+                      [attr.aria-label]="'Quitar ' + hidden.label"
+                      (click)="removeTaxCategory(hidden.id)"
+                    >
+                      <app-icon name="x" size="12"></app-icon>
+                    </button>
+                  </span>
                 }
               </div>
             }
@@ -1835,12 +1852,13 @@
             </label>
             <app-account-code-select
               formControlName="account_code"
+              [allowedPrefixes]="revenueAccountPrefixes"
             ></app-account-code-select>
             <p class="mt-1.5 text-xs text-gray-500">
-              Cuenta del PUC con la que se acredita el ingreso de este producto
-              al facturar. Si la dejas vacía, el ingreso va a la cuenta de
-              ingresos por defecto de la organización — es lo normal y no
-              necesitas tocar nada.
+              Cuenta de ingresos con la que se acredita este producto. Manda
+              la de la variante, luego la del producto, luego la de su
+              categoría y, si ninguna tiene cuenta, la de Mapeos. Vacía es lo
+              normal y no necesitas tocar nada.
             </p>
             <p class="mt-1 text-xs text-gray-400">
               Solo se ofrecen cuentas que aceptan movimientos: una cuenta de
@@ -4185,7 +4203,7 @@
                             @if (productAccountCode(); as parentCode) {
                               Hereda del producto: {{ parentCode }}
                             } @else {
-                              Hereda: cuenta de ingresos por defecto
+                              Hereda: categoría o cuenta de Mapeos
                             }
                           </div>
                         }
@@ -4193,6 +4211,7 @@
                       <app-account-code-select
                         [(ngModel)]="variant.account_code"
                         [ngModelOptions]="{ standalone: true }"
+                        [allowedPrefixes]="revenueAccountPrefixes"
                         placeholder="Heredar del producto"
                       ></app-account-code-select>
                     </div>

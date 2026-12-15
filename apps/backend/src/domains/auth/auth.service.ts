@@ -61,6 +61,10 @@ import { CustomerFlowSenderService } from '../store/template-flows/customer-flow
 import { S3Service } from '@common/services/s3.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, organizations } from '@prisma/client';
+import {
+  changesFromPermissions,
+  recordConsentChanges,
+} from '../store/customers/consent/customer-consent';
 import { recordTriggerEvent } from '../store/workflows/engine/workflow-trigger.outbox';
 import { mergeStoreSettingsWithDefaults } from '../store/settings/defaults/default-store-settings';
 import { signUserAvatar } from './helpers/sign-user-avatar.helper';
@@ -1280,6 +1284,14 @@ export class AuthService {
             store_id: store.id,
             user_id: user.id,
           },
+        });
+        // QUI-1217: the permissions the customer marked when signing up.
+        await recordConsentChanges(tx, {
+          store_id: store.id,
+          customer_id: user.id,
+          changes: changesFromPermissions(registerCustomerDto),
+          source: 'customer_register',
+          actor_user_id: user.id,
         });
         await recordTriggerEvent(tx, 'customer.created', {
           store_id: store.id,

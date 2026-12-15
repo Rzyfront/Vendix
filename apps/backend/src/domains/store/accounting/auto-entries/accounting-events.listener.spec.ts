@@ -28,7 +28,7 @@ describe('AccountingEventsListener invoice.accepted routing', () => {
       ...overrides.auto_entry_service,
     };
     const account_mapping_service = {
-      getMapping: jest.fn(),
+      resolveForPosting: jest.fn(),
       ...overrides.account_mapping_service,
     };
     const fiscal_gate = {
@@ -217,7 +217,7 @@ describe('AccountingEventsListener purchase.vat_recognized contract', () => {
     };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       fiscal_gate as any,
       { getPlatformContext: jest.fn() } as any,
       { recordSkip: jest.fn().mockResolvedValue(undefined) } as any,
@@ -395,7 +395,7 @@ describe('AccountingEventsListener — omisión de asiento instrumentada (C.9)',
     };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       fiscal_gate as any,
       { getPlatformContext: jest.fn() } as any,
       entry_failure_service as any,
@@ -496,7 +496,7 @@ describe('AccountingEventsListener refund.completed', () => {
     };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       { isSubflowEnabled: jest.fn().mockResolvedValue(true) } as any,
       { getPlatformContext: jest.fn() } as any,
       { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,
@@ -562,7 +562,7 @@ describe('AccountingEventsListener payment.voided', () => {
     };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       fiscal_gate as any,
       { getPlatformContext: jest.fn() } as any,
       entry_failure_service as any,
@@ -637,7 +637,7 @@ describe('AccountingEventsListener — hotel folio (lodging)', () => {
     };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       fiscal_gate as any,
       { getPlatformContext: jest.fn() } as any,
       { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,
@@ -717,7 +717,7 @@ describe('AccountingEventsListener payment.received — route collection on a cr
     const fiscal_gate = { isSubflowEnabled: jest.fn().mockResolvedValue(true) };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       fiscal_gate as any,
       {} as any,
       {} as any,
@@ -773,7 +773,7 @@ describe('AccountingEventsListener installment_payment.received — withholding 
     };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       { isSubflowEnabled: jest.fn().mockResolvedValue(true) } as any,
       {} as any,
       {} as any,
@@ -825,7 +825,7 @@ describe('AccountingEventsListener credit_sale.initial_payment_received (QUI-115
     const fiscal_gate = { isSubflowEnabled: jest.fn().mockResolvedValue(flowEnabled) };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       fiscal_gate as any,
       {} as any,
       { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,
@@ -881,7 +881,7 @@ describe('AccountingEventsListener station consumable deposit', () => {
     const fiscal_gate = { isSubflowEnabled: jest.fn().mockResolvedValue(flowEnabled) };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       fiscal_gate as any,
       {} as any,
       { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,
@@ -943,7 +943,7 @@ describe('AccountingEventsListener production.sale_cogs (QUI-995 F1)', () => {
     const auto_entry_service = { onProductionSaleCogs: jest.fn().mockResolvedValue({ id: 5 }) };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       { isSubflowEnabled: jest.fn().mockResolvedValue(flowEnabled) } as any,
       { getPlatformContext: jest.fn() } as any,
       { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,
@@ -975,7 +975,7 @@ describe('AccountingEventsListener payroll accrual (P-FQ3.1)', () => {
     };
     const listener = new AccountingEventsListener(
       auto_entry_service as any,
-      { getMapping: jest.fn() } as any,
+      { resolveForPosting: jest.fn() } as any,
       { isSubflowEnabled: jest.fn().mockResolvedValue(true) } as any,
       { getPlatformContext: jest.fn() } as any,
       { recordSkip: jest.fn(), recordFailure: jest.fn() } as any,

@@ -28,6 +28,7 @@ import {
   isExogenousFormatBlocked,
 } from '../../../../store/exogenous/interfaces/exogenous.interface';
 import { OrgExogenousService } from './services/org-exogenous.service';
+import { parseExogenousYear } from '../../../../store/exogenous/exogenous.component';
 import { ExogenousPreviewComponent } from '../../../../store/exogenous/preview/exogenous-preview.component';
 import { ExogenousConfigEditorComponent } from '../../../../store/exogenous/config/exogenous-config-editor.component';
 
@@ -239,7 +240,10 @@ export class OrgExogenousComponent {
   readonly feedback = signal<string | null>(null);
   readonly feedbackVariant = signal<'success' | 'warning'>('success');
 
-  readonly selectedYear = signal(new Date().getFullYear());
+  // C2 (Parte C) — `?year=AAAA` fija el año inicial; si falta o es inválido, año actual.
+  readonly selectedYear = signal(
+    parseExogenousYear(this.route.snapshot.queryParamMap.get('year')) ?? new Date().getFullYear(),
+  );
   readonly selectedFormat = signal('1007');
 
   readonly formats: ExogenousFormat[] = [

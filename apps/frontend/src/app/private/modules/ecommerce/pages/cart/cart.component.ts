@@ -11,6 +11,7 @@ import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { CommonModule } from '@angular/common';
 import { RouterModule, Router } from '@angular/router';
 import { CartService, Cart, CartItem } from '../../services/cart.service';
+import { CartLineEditService } from '../../services/cart-line-edit.service';
 import { cartLineKey } from '../../utils/cart-line-key.util';
 import { TableContextService } from '../../services/table-context.service';
 import { AuthFacade } from '../../../../../core/store';
@@ -37,7 +38,7 @@ import {
 } from '../../utils/booking-schedule.util';
 import { isDateOnlyBookingService } from '../../../store/reservations/utils/service-duration.util';
 import { fromEvent, merge } from 'rxjs';
-import { CartMobileFooterComponent } from '../../components/cart-mobile-footer/cart-mobile-footer.component';
+import { cartTaxIncluded } from '../../utils/cart-tax.util';
 import {
   CurrencyPipe,
   CurrencyFormatService,
@@ -56,7 +57,6 @@ import { ToastService } from '../../../../../shared/components/toast/toast.servi
     ProductQuickViewModalComponent,
     CartPromotionsComponent,
     OrderLineItemComponent,
-    CartMobileFooterComponent,
     CurrencyPipe,
   ],
   templateUrl: './cart.component.html',
@@ -120,6 +120,15 @@ export class CartComponent implements OnInit {
     return !!config?.customConfig?.ecommerce?.checkout?.whatsapp_checkout;
   }
 
+  /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
+  showTaxes(): boolean {
+    const config = this.tenantFacade.getCurrentDomainConfig();
+    return config?.customConfig?.ecommerce?.checkout?.show_tax_breakdown === true;
+  }
+
+  /** Impuestos ya incluidos en el total (informativo). */
+  readonly taxIncluded = computed(() => cartTaxIncluded(this.cart()));
+
   requiresRegistration(): boolean {
     const config = this.tenantFacade.getCurrentDomainConfig();
     return !!config?.customConfig?.ecommerce?.checkout?.require_registration;
@@ -144,6 +153,7 @@ export class CartComponent implements OnInit {
   private tableContext = inject(TableContextService);
   private currencyService = inject(CurrencyFormatService);
   private toast = inject(ToastService);
+  private lineEdit = inject(CartLineEditService);
   private storeSettingsService = inject(StoreSettingsService);
 
   /**
@@ -267,48 +277,11 @@ export class CartComponent implements OnInit {
   }
 
   updateQuantity(item: CartItem, new_quantity: number): void {
-    if (new_quantity <= 0) {
-      this.removeItem(item);
-      return;
-    }
-
-    if (new_quantity === item.quantity) return;
-    const maxQuantity = this.maxQuantityPerItem();
-    if (maxQuantity && new_quantity > maxQuantity) {
-      this.toast.warning(
-        `Puedes agregar máximo ${maxQuantity} unidades por producto.`,
-      );
-      return;
-    }
-
-    this.updating_line_key.set(this.lineKey(item));
-
-    const result = this.cart_service.updateCartItem(
-      {
-        item_id: item.id,
-        product_id: item.product_id,
-        product_variant_id: item.product_variant_id || undefined,
-        price_tier_id: item.price_tier?.id,
-      },
-      new_quantity,
-    );
-
-    if (result) {
-      result.subscribe({
-        next: () => {
-          this.updating_line_key.set(null);
-        },
-        error: (err: any) => {
-          this.updating_line_key.set(null);
-          this.toast.error(
-            this.extractErrorMessage(err),
-            'Error al actualizar',
-          );
-        },
-      });
-    } else {
-      this.updating_line_key.set(null);
-    }
+    const key = this.lineKey(item);
+    this.lineEdit.changeQuantity(item, new_quantity, {
+      maxQuantity: this.maxQuantityPerItem(),
+      onBusy: (busy) => this.updating_line_key.set(busy ? key : null),
+    });
   }
 
   /**
@@ -344,15 +317,7 @@ export class CartComponent implements OnInit {
   }
 
   removeItem(item: CartItem): void {
-    const result = this.cart_service.removeCartItem({
-      item_id: item.id,
-      product_id: item.product_id,
-      product_variant_id: item.product_variant_id || undefined,
-      price_tier_id: item.price_tier?.id,
-    });
-    if (result) {
-      result.subscribe();
-    }
+    this.lineEdit.remove(item);
   }
 
   clearCart(): void {

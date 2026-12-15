@@ -5,8 +5,10 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  Optional,
   PayloadTooLargeException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import * as crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import { lockOrderLifecycle } from '../../store/orders/order-flow/order-lifecycle-lock.util';
@@ -26,6 +28,11 @@ import { S3PathHelper } from '@common/helpers/s3-path.helper';
 import { resolvePrintsVatBreakdownForPrint } from '../../store/print-formats/services/print-vat-breakdown.resolver';
 import { lateUnavailableBookingIds } from '../../store/reservations/late-payment-bookings.events';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
+import { permissionsFromRow } from '../../store/customers/consent/customer-consent';
+import {
+  CUSTOMER_CONTACT_CHANGED,
+  CustomerContactChangedEvent,
+} from '../../store/customers/customer-contact.events';
 
 @Injectable()
 export class AccountService {
@@ -52,6 +59,7 @@ export class AccountService {
     // Solo lectura de las atenciones de estación ligadas a órdenes del cliente
     // (los modelos de estaciones no están en el scope de ecommerce).
     private readonly storePrisma: StorePrismaService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -125,6 +133,13 @@ export class AccountService {
         addresses: {
           orderBy: { is_primary: 'desc' },
         },
+        // QUI-1217: the buyer's saved permissions in this store, so checkout
+        // shows the real state instead of a default.
+        store_users: {
+          where: { store_id: RequestContextService.getStoreId() ?? -1 },
+          select: { whatsapp_consent: true, ai_ads_consent: true },
+          take: 1,
+        },
       },
     });
 
@@ -132,7 +147,12 @@ export class AccountService {
       throw new VendixHttpException(ErrorCodes.ECOM_ACCOUNT_001);
     }
 
-    return user;
+    const { store_users, ...profile } = user;
+    const link = store_users[0];
+    return {
+      ...profile,
+      ...(link ? permissionsFromRow(link) : {}),
+    };
   }
 
   async updateProfile(dto: UpdateProfileDto) {
@@ -152,7 +172,7 @@ export class AccountService {
       throw new VendixHttpException(ErrorCodes.ECOM_ACCOUNT_001);
     }
 
-    return this.prisma.users.update({
+    const updated = await this.prisma.users.update({
       where: { id: user_id },
       data: {
         first_name: dto.first_name,
@@ -176,6 +196,16 @@ export class AccountService {
         username: true,
       },
     });
+    // QUI-1256: the store inbox links the conversations of the new phone.
+    const store_id = context?.store_id;
+    if (dto.phone !== undefined && store_id) {
+      const event: CustomerContactChangedEvent = {
+        store_id,
+        customer_id: user_id,
+      };
+      this.eventEmitter?.emit(CUSTOMER_CONTACT_CHANGED, event);
+    }
+    return updated;
   }
 
   async changePassword(dto: ChangePasswordDto) {
@@ -682,8 +712,8 @@ export class AccountService {
       throw new VendixHttpException(ErrorCodes.PAY_VALIDATE_001, 'Este pago ya quedó resuelto y no necesita comprobante.');
     }
     const method = payment.store_payment_method?.system_payment_method?.type;
-    if (method !== 'bank_transfer' && method !== 'voucher') {
-      throw new VendixHttpException(ErrorCodes.PAY_VALIDATE_001, 'Este medio de pago no recibe comprobante. Solo transferencia y datáfono lo permiten.');
+    if (method !== 'bank_transfer') {
+      throw new VendixHttpException(ErrorCodes.PAY_VALIDATE_001, 'Este medio de pago no recibe comprobante. Solo la transferencia bancaria lo permite.');
     }
   }
 
@@ -714,7 +744,7 @@ export class AccountService {
 
   /**
    * Subida tardía del comprobante desde el detalle logueado. Mismo
-   * contrato que el guest: solo `bank_transfer`/`voucher`, MIME
+   * contrato que el guest: solo `bank_transfer`, MIME
    * imagen/PDF, 5MB, sin terminales. Re-subir REEMPLAZA la key.
    */
   async uploadPaymentReceipt(

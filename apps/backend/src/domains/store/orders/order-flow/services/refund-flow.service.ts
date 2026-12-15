@@ -6,6 +6,7 @@ import {
   forwardRef,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   InternalServerErrorException,
   Optional,
   Logger,
@@ -61,9 +62,22 @@ import {
   API_REVERSIBLE_REFUND_PROCESSORS,
   type EffectiveRefundChannel,
 } from './refund-channel.util';
-import { LIVE_DEPOSIT_ADVANCE_REFUND_REASON, REFUNDABLE_ORDER_STATES } from '../order-action-policy.util';
+import {
+  LIVE_DEPOSIT_ADVANCE_REFUND_REASON,
+  REFUNDABLE_ORDER_STATES,
+  isPreDeliveryRefundState,
+} from '../order-action-policy.util';
+import { ModuleRef } from '@nestjs/core';
+import { isOrderFullyPaid } from '../../../payments/services/payment-validator.service';
+import type { OrderFlowService, OrderItemCancellationType } from '../order-flow.service';
 import { OrderHistoryService } from '../../order-history/order-history.service';
 import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util';
+import { assertOrderNotInvoiceLocked } from '../../utils/invoice-lock.util';
+import { assertNoActiveFinancialSplit } from '../../shared/financial-split-policy';
+import {
+  REFUND_ITEMS_NET_SELECT,
+  refundedOnCancelledLines,
+} from '../../shared/refund-cancelled-lines.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -298,7 +312,102 @@ export class RefundFlowService {
     // mano. En prod siempre resuelve vía `OrderHistoryModule` (importado en
     // `order-flow.module.ts`, mismo módulo que provee este servicio).
     @Optional() private readonly orderHistoryService?: OrderHistoryService,
+    // QUI-1210 S4 — `OrderFlowService` already depends on this service, so the
+    // cancel core for a refund before delivery is resolved lazily (no cycle).
+    @Optional() private readonly moduleRef?: ModuleRef,
   ) {}
+
+  /** QUI-1210 S4 — `OrderFlowService`, resolved at call time (see `moduleRef`). */
+  private async resolveOrderFlowService(): Promise<OrderFlowService> {
+    // Runtime import keeps the file-level import cycle type-only.
+    const { OrderFlowService: OrderFlowServiceToken } = await import('../order-flow.service');
+    const service = this.moduleRef?.get(OrderFlowServiceToken, { strict: false });
+    if (!service) {
+      throw new InternalServerErrorException(
+        'OrderFlowService no disponible en RefundFlowService (revisar imports de OrderFlowModule)',
+      );
+    }
+    return service;
+  }
+
+  /** QUI-1210 S4.5 — before delivery the refund needs the order fully paid. */
+  private assertPreDeliveryRefundFullyPaid(order: {
+    grand_total: Prisma.Decimal | number | string | null;
+    payments?: ReadonlyArray<{ state: string; amount?: unknown; withheld_amount?: unknown }>;
+    refunds?: ReadonlyArray<{ state: string; amount?: unknown }>;
+  }): void {
+    const paid = isOrderFullyPaid({
+      grand_total: order.grand_total,
+      payments: (order.payments ?? []).map((p) => ({
+        state: p.state,
+        amount: (p.amount ?? 0) as Prisma.Decimal,
+        withheld_amount: (p.withheld_amount ?? 0) as Prisma.Decimal,
+      })),
+      refunds: (order.refunds ?? []).map((r) => ({
+        state: r.state,
+        amount: (r.amount ?? 0) as Prisma.Decimal,
+      })),
+    } as any);
+    if (!paid) {
+      throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001);
+    }
+  }
+
+  /**
+   * QUI-1210 — writes off an undelivered line that was never deducted. The sale
+   * may hold its reservation in any sellable warehouse, even split over
+   * several, so the units leave from the warehouses that held them; only what
+   * had no reservation leaves from the chosen one. Writing off elsewhere would
+   * leave the damaged units sellable where they are.
+   *
+   * The release runs BEFORE the write-off (afterwards it would add the units
+   * back as available), and the write-off is never floored at 0: without enough
+   * stock the whole refund is refused. Returns the warehouses that moved.
+   */
+  private async writeOffReservedLine(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    writeOff: Parameters<StockLevelManager['updateStock']>[0],
+  ): Promise<number[]> {
+    const units = -writeOff.quantity_change;
+    const unitsByLocation = new Map<number, number>();
+    await this.stockLevelManager.releaseReservationQuantity(
+      'order',
+      orderId,
+      writeOff.product_id,
+      writeOff.variant_id,
+      units,
+      'cancelled',
+      tx,
+      { releasedByLocation: unitsByLocation },
+    );
+    const released = [...unitsByLocation.values()].reduce((sum, n) => sum + n, 0);
+    if (units > released) {
+      unitsByLocation.set(
+        writeOff.location_id,
+        (unitsByLocation.get(writeOff.location_id) ?? 0) + units - released,
+      );
+    }
+    for (const [location_id, quantity] of unitsByLocation) {
+      try {
+        await this.stockLevelManager.updateStock(
+          { ...writeOff, location_id, quantity_change: -quantity, validate_availability: true },
+          tx,
+        );
+      } catch (error) {
+        // `validate_availability` refuses with a plain ConflictException.
+        if (error instanceof ConflictException) {
+          throw new VendixHttpException(ErrorCodes.REFUND_WRITE_OFF_STOCK_001, undefined, {
+            product_id: writeOff.product_id,
+            location_id,
+            quantity,
+          });
+        }
+        throw error;
+      }
+    }
+    return [...unitsByLocation.keys()];
+  }
 
   /** Cash cancellation uses the same refund document and ceiling as returns,
    * but deliberately does not invoke createRefund's stock or cash-register
@@ -832,7 +941,15 @@ export class RefundFlowService {
   ): Promise<RefundCalculationResult> {
     const order = await this.prisma.orders.findFirst({
       where: { id: orderId },
-      select: { id: true, state: true, payments: { select: { id: true, state: true, transaction_id: true } } },
+      select: {
+        id: true,
+        state: true,
+        grand_total: true,
+        payments: {
+          select: { id: true, state: true, transaction_id: true, amount: true, withheld_amount: true },
+        },
+        refunds: { select: { state: true, amount: true } },
+      },
     });
 
     if (!order) {
@@ -844,6 +961,7 @@ export class RefundFlowService {
         `Cannot refund order in state '${order.state}'. Refunds are only allowed from: [${REFUNDABLE_STATES.join(', ')}]`,
       );
     }
+    if (isPreDeliveryRefundState(order.state)) this.assertPreDeliveryRefundFullyPaid(order);
 
     // QUI-1194: a LIVE deposit advance (no `applied` row yet) is returned from the reservation/attention (the deposit
     // ledger still holds it); refunding it as an order payment would return the money twice. A recognized advance is
@@ -892,6 +1010,7 @@ export class RefundFlowService {
             },
           },
         },
+        refunds: { select: { state: true, amount: true } },
       },
     });
 
@@ -904,6 +1023,8 @@ export class RefundFlowService {
         `Cannot refund order in state '${order.state}'. Refunds are only allowed from: [${REFUNDABLE_STATES.join(', ')}]`,
       );
     }
+    const preDelivery = isPreDeliveryRefundState(order.state);
+    if (preDelivery) this.assertPreDeliveryRefundFullyPaid(order);
 
     // QUI-1194: a LIVE deposit advance (no `applied` row yet) is returned from the reservation/attention (the deposit
     // ledger still holds it); refunding it as an order payment would return the money twice. A recognized advance is
@@ -922,6 +1043,20 @@ export class RefundFlowService {
     // devuelto menos la retención sufrida reversada. Sin retención (o un
     // resultado sin el campo) es exactamente `total_refund`.
     const cashRefund = Number(calculation.cash_refund ?? calculation.total_refund);
+
+    // QUI-1210 S4 — an undelivered retail line never reached the customer:
+    // «sin devolución» would drop stock that is still in the store, so it
+    // goes back to stock (kitchen dishes keep their reuse/waste choice).
+    if (preDelivery) {
+      for (const item of calculation.items) {
+        if (item.inventory_action !== 'no_return') continue;
+        const orderItem = order.order_items.find((oi) => oi.id === item.order_item_id);
+        if (!orderItem || orderItem.delivered_at != null) continue;
+        const kitchenDish =
+          orderItem.products?.product_type === 'prepared' && orderItem.skip_kds !== true;
+        if (!kitchenDish) item.inventory_action = 'restock';
+      }
+    }
 
     // REFUND OVERHAUL — resolve missing location_id for `restock` and `write_off`
     // to the store's canonical default warehouse. Fallback chain mirrors
@@ -948,8 +1083,67 @@ export class RefundFlowService {
     }
     // QUI-432: a retail combo deducted its components; restocking them is not
     // supported yet, so reject it instead of confirming a no-op restock.
+    // QUI-1210 S4 — before delivery, an undelivered line leaves the order
+    // with its refund (whole quantity only) through the shared cancel core
+    // (KDS, reservation release, dish disposition). Stock ownership:
+    //  - a kitchen dish: the cancel core (reuse/waste of what was consumed);
+    //  - a retail line whose stock was already deducted (`inventory_committed`,
+    //    e.g. a POS sale whose deferred payment committed it) or that the
+    //    person writes off: the refund's own inventory step (restock/write_off;
+    //    writing off what was already deducted only records the damage, QUI-1260).
+    //    A written-off line that is still reserved releases its reservation and
+    //    leaves from the warehouses that held it (`writeOffReservedLine`), and
+    //    the core skips it;
+    //  - any other retail line (still only reserved) with «reabastecer»: the
+    //    core releases the reservation and nothing else moves (it never left).
+    const undeliveredCancels: Array<{
+      orderItemId: number;
+      cancellationType?: OrderItemCancellationType;
+      refundAmount?: number;
+      reservationReleased?: boolean;
+    }> = [];
+    const stockByCancelCore = new Set<number>();
+    if (preDelivery) {
+      for (const item of calculation.items) {
+        const orderItem = order.order_items.find((oi) => oi.id === item.order_item_id);
+        if (!orderItem || orderItem.delivered_at != null) continue;
+        if (Number(item.quantity) < Number(orderItem.quantity) - 1e-9) {
+          throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_PARTIAL_LINE_001);
+        }
+        const kitchenDish =
+          orderItem.products?.product_type === 'prepared' && orderItem.skip_kds !== true;
+        const firedDish =
+          orderItem.products?.product_type === 'prepared' &&
+          orderItem.inventory_consumed_at_fire === true;
+        const refundOwnsStock =
+          !kitchenDish &&
+          !firedDish &&
+          (orderItem.inventory_committed === true || item.inventory_action === 'write_off');
+        if (!refundOwnsStock) stockByCancelCore.add(orderItem.id);
+        undeliveredCancels.push({
+          orderItemId: orderItem.id,
+          refundAmount: Number(item.refund_amount),
+          ...(firedDish
+            ? {
+                cancellationType:
+                  item.inventory_action === 'restock' ? 'after_fire_reused' : 'after_fire_waste',
+              }
+            : {}),
+        });
+      }
+    }
+    if (undeliveredCancels.length > 0) {
+      // Same freeze as «Cancelar ítem»: an invoiced order corrects its lines
+      // with a credit note, never by editing them (ORD_INVOICED_LOCKED_001).
+      await assertOrderNotInvoiceLocked(this.prisma, orderId);
+    }
+    const orderFlow = undeliveredCancels.length > 0 ? await this.resolveOrderFlowService() : null;
+    const orderForCancel = orderFlow ? await orderFlow.getOrder(orderId) : null;
+    let afterCancelCommit: (() => Promise<void>) | null = null;
+
     for (const item of calculation.items) {
       if (item.inventory_action !== 'restock') continue;
+      if (stockByCancelCore.has(item.order_item_id)) continue;
       const orderItem = order.order_items.find((oi) => oi.id === item.order_item_id);
       if (orderItem) await assertComboRestockSupported(this.prisma, orderItem);
     }
@@ -982,6 +1176,12 @@ export class RefundFlowService {
     // tipos de pago desconocidos, y en esos no existe processor ni endpoint de
     // aprobación, así que aparcarlos los atasca para siempre.
     const awaitsReversal = awaitsExternalReversal(dto.refund_method, paymentType);
+    // QUI-1210 S4 — the line leaves the order in this transaction; a gateway
+    // reversal resolves later and may fail, which would leave the line
+    // cancelled without the money back. Before delivery: direct methods only.
+    if (undeliveredCancels.length > 0 && awaitsReversal) {
+      throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_GATEWAY_001);
+    }
 
     // QUI-893 — gate único de caja ANTES de la tx: un reembolso que saca
     // efectivo del cajón exige la caja abierta de quien lo ejecuta. Sin este
@@ -1029,12 +1229,33 @@ export class RefundFlowService {
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${order.store_id} FOR UPDATE`;
         const fresh = await tx.orders.findFirst({
           where: { id: orderId },
-          select: { state: true },
+          select: {
+            state: true,
+            grand_total: true,
+            active_financial_split_id: true,
+            payments: { select: { state: true, amount: true, withheld_amount: true } },
+            refunds: { select: { state: true, amount: true } },
+          },
         });
         if (!fresh || !REFUNDABLE_STATES.includes(fresh.state)) {
           throw new BadRequestException(
             `Cannot refund order in state '${fresh?.state}'. Refunds are only allowed from: [${REFUNDABLE_STATES.join(', ')}]`,
           );
+        }
+        // QUI-1210 S4.5 — re-checked under the lock (a payment cancel may race).
+        if (isPreDeliveryRefundState(fresh.state)) this.assertPreDeliveryRefundFullyPaid(fresh);
+        if (undeliveredCancels.length > 0 && !isPreDeliveryRefundState(fresh.state)) {
+          throw new BadRequestException(
+            `Order #${orderId} changed state while refunding: retry the refund.`,
+          );
+        }
+        if (undeliveredCancels.length > 0) {
+          // Same guard as «Cancelar ítem»: a split account is charged per
+          // account, its lines are not removed from the order (SPLIT_ACCOUNT_LOCKED).
+          assertNoActiveFinancialSplit(fresh);
+          // Re-checked under the lock: an invoice issued since the pre-tx
+          // check freezes the lines (ORD_INVOICED_LOCKED_001).
+          await assertOrderNotInvoiceLocked(tx, orderId);
         }
         // Re-validate the same request against the pending-aware ceiling.
         // Throws on breach; the persisted amounts stay the deterministic
@@ -1209,7 +1430,24 @@ export class RefundFlowService {
             );
           }
         }
+        // QUI-1260 — whether a written-off line was already deducted is read
+        // under the order lock: a delivery may have committed it since.
+        const writeOffIds = calculation.items
+          .filter((item) => item.inventory_action === 'write_off')
+          .map((item) => item.order_item_id);
+        const alreadyDeducted = new Set<number>(
+          writeOffIds.length === 0
+            ? []
+            : (
+                await tx.order_items.findMany({
+                  where: { id: { in: writeOffIds }, order_id: orderId, inventory_committed: true },
+                  select: { id: true },
+                })
+              ).map((row) => row.id),
+        );
         for (const item of calculation.items) {
+          // QUI-1210 S4 — the cancel core below owns this line's stock.
+          if (stockByCancelCore.has(item.order_item_id)) continue;
           if (item.inventory_action === 'no_return') continue;
 
           const orderItem = order.order_items.find(
@@ -1288,20 +1526,49 @@ export class RefundFlowService {
             item.inventory_action === 'write_off' &&
             item.location_id
           ) {
-            await this.stockLevelManager.updateStock(
-              {
-                product_id: orderItem.products.id,
-                variant_id: orderItem.product_variants?.id,
-                location_id: item.location_id,
-                quantity_change: -stockUnits,
-                movement_type: 'damage',
-                reason: `Refund write-off #${refund.id}: ${dto.reason}`,
-                user_id: userId,
-                order_item_id: orderItem.id,
-                create_movement: true,
-              },
-              tx,
+            const writeOff = {
+              product_id: orderItem.products.id,
+              variant_id: orderItem.product_variants?.id,
+              location_id: item.location_id,
+              quantity_change: -stockUnits,
+              movement_type: 'damage' as const,
+              reason: `Refund write-off #${refund.id}: ${dto.reason}`,
+              user_id: userId,
+              order_item_id: orderItem.id,
+              create_movement: true,
+            };
+            const undelivered = undeliveredCancels.find(
+              (line) => line.orderItemId === orderItem.id,
             );
+            if (alreadyDeducted.has(orderItem.id)) {
+              // QUI-1260 — the sale already took these units out.
+              await this.stockLevelManager.recordDamagedReturn(
+                {
+                  product_id: writeOff.product_id,
+                  variant_id: writeOff.variant_id,
+                  location_id: writeOff.location_id,
+                  quantity: stockUnits,
+                  reason: writeOff.reason,
+                  user_id: userId,
+                },
+                tx,
+              );
+            } else if (undelivered) {
+              const locationIds = await this.writeOffReservedLine(tx, orderId, writeOff);
+              // The cancel core skips it: a second release would take a
+              // sibling line's reservation.
+              undelivered.reservationReleased = true;
+              // The document names the warehouse the units left from; with
+              // several, the detail lives in the inventory movements.
+              if (locationIds.length !== 1 || locationIds[0] !== item.location_id) {
+                await tx.refund_items.update({
+                  where: { id: refundItemIdByOrderItem.get(item.order_item_id) },
+                  data: { location_id: locationIds.length === 1 ? locationIds[0] : null },
+                });
+              }
+            } else {
+              await this.stockLevelManager.updateStock(writeOff, tx);
+            }
 
             // QUI-431 — write-off of a serialized unit: the customer returned
             // it but it does NOT re-enter sellable stock (it was written off as
@@ -1316,6 +1583,17 @@ export class RefundFlowService {
               false,
             );
           }
+        }
+
+        // QUI-1210 S4 — undelivered refunded lines leave the order (same tx)
+        // and the totals are recalculated once.
+        if (orderFlow && orderForCancel) {
+          afterCancelCommit = await orderFlow.cancelRefundedUndeliveredLinesInTx(
+            tx,
+            orderForCancel,
+            undeliveredCancels,
+            dto.reason,
+          );
         }
 
         // 4. Update payment state across every settled leg. A full-coverage
@@ -1418,6 +1696,16 @@ export class RefundFlowService {
         return completedRefund;
       }, { timeout: 20_000, maxWait: 5_000 })
       .then(async (completedRefund) => {
+        // QUI-1210 S4 — KDS/stock events of the lines the refund cancelled.
+        if (afterCancelCommit) {
+          try {
+            await afterCancelCommit();
+          } catch (err) {
+            this.logger.error(
+              `Refund #${completedRefund.id}: post-commit effects of the cancelled lines failed: ${(err as Error).message}`,
+            );
+          }
+        }
         // 7. Dispatch the original_payment reversal to the processor BEFORE
         // emitting refund.completed.
         //
@@ -2732,7 +3020,12 @@ export class RefundFlowService {
         },
         refunds: {
           where: { state: 'completed' },
-          select: { id: true, amount: true, shipping_refund: true },
+          select: {
+            id: true,
+            amount: true,
+            shipping_refund: true,
+            refund_items: REFUND_ITEMS_NET_SELECT,
+          },
         },
       },
     });
@@ -2744,9 +3037,11 @@ export class RefundFlowService {
       include: {
         refund_items: {
           select: {
+            refund_amount: true,
             tax_amount: true,
             order_items: {
               select: {
+                cancelled_at: true,
                 order_item_taxes: { select: { tax_type: true, tax_amount: true } },
               },
             },
@@ -2797,6 +3092,8 @@ export class RefundFlowService {
     // completar otro parcial entre ambas lecturas y dejarlo viejo.
     let isFullRefund = priorCompletedTotal
       .plus(new Prisma.Decimal(refund.amount as any))
+      // Lo devuelto antes de entregar ya bajó `grand_total`: no cubre el resto.
+      .minus(refundedOnCancelledLines([...(order.refunds ?? []), refund]).amount)
       .greaterThanOrEqualTo(orderGrandTotal.minus(0.01));
     // La orden sólo se promueve desde estados reembolsables: una orden
     // `cancelled` (cancelación ADR-12/efectivo) conserva su estado — el
@@ -2841,7 +3138,7 @@ export class RefundFlowService {
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${order.store_id} FOR UPDATE`;
         const prior = await tx.refunds.findMany({
           where: { order_id: orderId, state: 'completed' },
-          select: { id: true, amount: true },
+          select: { id: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
         });
         // Release-853 (paso 7) — `is_full_refund` bajo el lock: la lectura
         // pre-tx pudo quedar vieja si otro resolve concurrente completó un
@@ -2853,6 +3150,7 @@ export class RefundFlowService {
             new Prisma.Decimal(0),
           )
           .plus(new Prisma.Decimal(refund.amount as any))
+          .minus(refundedOnCancelledLines([...prior, refund]).amount)
           .greaterThanOrEqualTo(orderGrandTotal.minus(0.01));
         willPromoteOrder =
           targetState === 'completed' &&

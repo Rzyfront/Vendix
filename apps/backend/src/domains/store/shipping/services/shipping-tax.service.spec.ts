@@ -1,6 +1,7 @@
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { ShippingTaxService } from './shipping-tax.service';
 import { EMPTY_SHIPPING_TAX } from '../utils/shipping-tax.util';
+import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 
 const inc8 = {
   id: 7,
@@ -271,6 +272,19 @@ describe('ShippingTaxService', () => {
         { id: 7, name: 'INC 8%', tax_type: 'inc', rate_percent: 8, eligible: true, is_inclusive: false },
         { id: 3, name: 'IVA 19%', tax_type: 'iva', rate_percent: 19, eligible: true, is_inclusive: true },
       ]);
+    });
+  });
+
+  describe('getRateTaxOptions — A4 sin retenciones legadas', () => {
+    it('el selector solo consulta impuestos de venta (las retenciones legadas dejan de ofrecerse)', async () => {
+      base.stores.findFirst.mockResolvedValue(storeRow({ responsibilities: ['O-48'] }));
+      base.tax_categories.findMany.mockResolvedValue([iva19]);
+      await service.getRateTaxOptions();
+      expect(base.tax_categories.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ AND: [salesTaxTypeWhere()] }),
+        }),
+      );
     });
   });
 

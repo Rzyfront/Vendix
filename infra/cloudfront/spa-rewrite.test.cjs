@@ -106,3 +106,28 @@ assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'HEA
 assert.strictEqual(result(handler(event('/auth/login', 'vendix.online', {}, 'POST'))), '/index.html');
 assert.strictEqual(result(handler(event('/cart', 'www.mesura.beauty'))), '301 https://mesura.beauty/cart');
 console.log('ok SEO-TECH-04 noindex en el HTML servido');
+
+// CloudFront Functions acepta como máximo 10 KB de código.
+assert.ok(Buffer.byteLength(src) <= 10240, `spa-rewrite.js pesa ${Buffer.byteLength(src)} bytes (máximo 10240)`);
+console.log(`ok tamaño ${Buffer.byteLength(src)} / 10240 bytes`);
+
+// SEO-TECH-03 en tiendas: apagado (como sale), una ruta desconocida sigue en /index.html (arriba).
+// Encendido: la ruta desconocida no se reescribe (S3 → 404 con index.html de cuerpo) y las de la app sí.
+assert.ok(/var STORE_UNKNOWN_404 = (true|false);/.test(src), 'STORE_UNKNOWN_404 debe ser true o false literal');
+const handlerOn = new Function(`${src.replace(/var STORE_UNKNOWN_404 = (true|false);/, 'var STORE_UNKNOWN_404 = true;')}; return handler;`)();
+const on = (uri, host) => result(handlerOn(event(uri, host)));
+for (const host of STORE_HOSTS) {
+  for (const uri of ['/ruta-que-no-existe-seo-smoke', '/blog', '/catalogo', '/productosx', '/wp-admin', '/administrador'])
+    assert.strictEqual(on(uri, host), uri, `${host}${uri} encendido: 404`);
+  for (const uri of ['/', '/catalog', '/catalog/aceite-1.5l', '/productos/labial-rojo', '/products/x', '/producto/x', '/novedades', '/new',
+    '/ofertas', '/sale', '/cartas', '/hotel', '/pricing', '/legal/privacidad'])
+    assert.strictEqual(on(uri, host), '/index.html', `${host}${uri} encendido: app`);
+  for (const uri of storeNoindex) assert.strictEqual(on(uri, host), '/noindex/index.html', `${host}${uri} encendido: noindex`);
+  // Archivos: nunca se tocan.
+  assert.strictEqual(on('/main-ABC.js', host), '/main-ABC.js');
+}
+// vendix.online no cambia con el interruptor.
+assert.strictEqual(on('/ruta-que-no-existe-seo-smoke', 'vendix.online'), '/ruta-que-no-existe-seo-smoke');
+assert.strictEqual(on('/', 'vendix.online'), '/marketing/index.html');
+assert.strictEqual(on('/pricing', 'vendix.online'), '/index.html');
+console.log('ok SEO-TECH-03 rutas desconocidas en tiendas (interruptor)');

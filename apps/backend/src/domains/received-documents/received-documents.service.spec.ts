@@ -101,6 +101,7 @@ function makeHarness() {
   const baseClient: any = {
     accounting_entities: { findFirst: jest.fn().mockResolvedValue({ id: 8, organization_id: 2, store_id: null, tax_id: '900000001', is_active: true }) },
     stores: { findFirst: jest.fn().mockResolvedValue({ id: 3, is_active: true }) },
+    organizations: { findUnique: jest.fn().mockResolvedValue({ tax_id: null }) },
     organization_settings: {
       findFirst: jest.fn().mockResolvedValue({ settings: { fiscal_data: { nit: '800123456' } } }),
     },
@@ -108,6 +109,22 @@ function makeHarness() {
       findFirst: jest.fn().mockResolvedValue({ settings: { fiscal_data: { nit: '700111222' } } }),
     },
   };
+  // C7 (r5 H12): the receiver NIT is read through `readOwnerIdentityNit`, which
+  // takes the settings JSON and the projected column from the owner row itself.
+  // These defaults serve the JSON from the `*_settings` mocks below so each test
+  // keeps controlling the identity through them.
+  baseClient.stores.findFirst = jest.fn(async (args: any) => ({
+    id: 3, is_active: true, tax_id: null, nit_type: null,
+    ...(args?.select?.store_settings
+      ? { store_settings: await baseClient.store_settings.findFirst({ where: { store_id: args.where.id }, select: { settings: true } }) }
+      : {}),
+  }));
+  baseClient.organizations.findUnique = jest.fn(async (args: any) => ({
+    tax_id: null,
+    ...(args?.select?.organization_settings
+      ? { organization_settings: await baseClient.organization_settings.findFirst({ where: { organization_id: args.where.id }, select: { settings: true } }) }
+      : {}),
+  }));
   const prisma: any = {
     withoutScope: jest.fn(() => baseClient),
     $transaction: jest.fn(async (callback: (client: any) => Promise<any>) => callback(tx)),
@@ -337,7 +354,7 @@ describe('ReceivedDocumentsService tenant-safe persistence', () => {
     const h = makeHarness();
     const first = await h.service.importXmlWithOutcome(context, xmlFile(), 'api');
     h.baseClient.accounting_entities.findFirst.mockResolvedValueOnce({
-      id: 9, organization_id: 2, store_id: 4, tax_id: '800123456', is_active: true,
+      id: 9, organization_id: 2, store_id: 4, fiscal_scope: 'STORE', tax_id: '800123456', is_active: true,
     });
     h.baseClient.store_settings.findFirst.mockResolvedValueOnce({ settings: { fiscal_data: { nit: '800123456' } } });
     const second = await h.service.importXmlWithOutcome({ ...context, store_id: 4, accounting_entity_id: 9 }, xmlFile(), 'api');
@@ -451,7 +468,7 @@ describe('ReceivedDocumentsService tenant-safe persistence', () => {
   it('reads the store fiscal settings for a STORE accounting entity', async () => {
     const h = makeHarness();
     h.baseClient.accounting_entities.findFirst.mockResolvedValue({
-      id: 8, organization_id: 2, store_id: 3, tax_id: '800123456', is_active: true,
+      id: 8, organization_id: 2, store_id: 3, fiscal_scope: 'STORE', tax_id: '800123456', is_active: true,
     });
     h.parser.parse.mockReturnValue(normalized({ receiver_tax_id: '700.111.222-0' }));
     await h.service.importXml(context, xmlFile());
@@ -459,6 +476,26 @@ describe('ReceivedDocumentsService tenant-safe persistence', () => {
       where: { store_id: 3 }, select: { settings: true },
     });
     expect(h.baseClient.organization_settings.findFirst).not.toHaveBeenCalled();
+    expect(h.tx.received_documents.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ validation_status: 'valid' }),
+    }));
+  });
+
+  it('C7 (r2 H13): an ORGANIZATION fiscal entity validates against the organization NIT even if it carries a store_id', async () => {
+    // Same owner rule as the buyer-event enablement/payload/reservation services:
+    // the store owns the NIT only when the entity's fiscal_scope is STORE.
+    const h = makeHarness();
+    h.baseClient.accounting_entities.findFirst.mockResolvedValue({
+      id: 8, organization_id: 2, store_id: 3, fiscal_scope: 'ORGANIZATION', is_active: true,
+    });
+    await h.service.importXml(context, xmlFile());
+    expect(h.baseClient.organization_settings.findFirst).toHaveBeenCalledWith({
+      where: { organization_id: 2 }, select: { settings: true },
+    });
+    expect(h.baseClient.store_settings.findFirst).not.toHaveBeenCalled();
+    expect(h.baseClient.accounting_entities.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({ fiscal_scope: true }),
+    }));
     expect(h.tx.received_documents.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ validation_status: 'valid' }),
     }));
@@ -1004,6 +1041,56 @@ describe('ReceivedDocumentsService tenant-safe persistence', () => {
     expect(data.validation_status).toBe('invalid');
     expect(data.validation_summary.errors.map((error: any) => error.code)).toContain('RECEIVER_FISCAL_IDENTITY_UNCONFIGURED');
     expect(h.storage.upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('C7c: falls back to the organization identity column, not the accounting entity copy, when fiscal_data has no NIT', async () => {
+    const h = makeHarness();
+    h.baseClient.accounting_entities.findFirst.mockResolvedValue({
+      id: 8, organization_id: 2, store_id: null, tax_id: '', is_active: true,
+    });
+    h.baseClient.organization_settings.findFirst.mockResolvedValue({ settings: {} });
+    h.baseClient.organizations.findUnique.mockResolvedValue({ tax_id: '800123456' });
+    await h.service.importXml(context, xmlFile());
+    // The owner read is `readOwnerIdentityNit` (one query with the column and the settings JSON).
+    expect(h.baseClient.organizations.findUnique).toHaveBeenCalledWith({
+      where: { id: 2 },
+      select: expect.objectContaining({ tax_id: true, organization_settings: { select: { settings: true } } }),
+    });
+    expect(h.baseClient.accounting_entities.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.not.objectContaining({ tax_id: true }),
+    }));
+    const data = h.tx.received_documents.create.mock.calls[0][0].data;
+    expect(data.validation_status).toBe('valid');
+  });
+
+  it('C7 (r5 H12): a store owner with NIT only in the column uses it through the shared owner read', async () => {
+    const h = makeHarness();
+    h.baseClient.accounting_entities.findFirst.mockResolvedValue({
+      id: 8, organization_id: 2, store_id: 3, fiscal_scope: 'STORE', is_active: true,
+    });
+    h.baseClient.stores.findFirst.mockImplementation(async (args: any) =>
+      args?.select?.store_settings
+        ? { tax_id: '800123456', nit_type: null, store_settings: { settings: {} } }
+        : { id: 3, is_active: true });
+    await h.service.importXml(context, xmlFile());
+    const data = h.tx.received_documents.create.mock.calls[0][0].data;
+    expect(data.validation_status).toBe('valid');
+    expect(h.baseClient.stores.findFirst).toHaveBeenCalledWith({
+      where: { id: 3, organization_id: 2 },
+      select: expect.objectContaining({ tax_id: true, nit_type: true }),
+    });
+  });
+
+  it('C7c: a diverging accounting entity copy never satisfies the receiver NIT check', async () => {
+    const h = makeHarness();
+    h.baseClient.accounting_entities.findFirst.mockResolvedValue({
+      id: 8, organization_id: 2, store_id: null, tax_id: '800123456', is_active: true,
+    });
+    h.baseClient.organization_settings.findFirst.mockResolvedValue({ settings: {} });
+    h.baseClient.organizations.findUnique.mockResolvedValue({ tax_id: '900999888' });
+    await h.service.importXml(context, xmlFile());
+    const data = h.tx.received_documents.create.mock.calls[0][0].data;
+    expect(data.validation_summary.errors.map((error: any) => error.code)).toContain('RECEIVER_TAX_ID_MISMATCH');
   });
 
   it('surfaces identity-settings read failure as retryable without persisting with an invented NIT', async () => {

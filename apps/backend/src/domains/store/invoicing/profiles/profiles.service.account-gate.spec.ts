@@ -243,25 +243,37 @@ describe('ProfilesService — compuerta 422 de cuentas PUC al guardar (F.13)', (
 
   // ─── PATCH ─────────────────────────────────────────────────────────────
 
-  it('PATCH con vat_payable_account inexistente responde 422 nombrando accounting.vat_payable_account', async () => {
+  it('PATCH con una cuenta de ingreso inexistente responde 422 nombrando el campo', async () => {
     const h = makeHarness();
     h.setAccounts([]);
+    const config = aiuConfig();
+    config.accounting = {
+      ...config.accounting,
+      revenue_account_by_bucket: { utilidad: '413599' },
+    };
 
-    const error = await h.service
-      .update(7, {
-        config: { ...aiuConfig(), accounting: { vat_payable_account: '999999' } },
-      } as any)
-      .catch((e) => e);
+    const error = await h.service.update(7, { config } as any).catch((e) => e);
 
     expect(error.getStatus()).toBe(422);
     expect(error.getResponse().error_code).toBe('INVOICING_PROFILE_010');
     expect(error.getResponse().details.issues).toEqual([
       expect.objectContaining({
-        field: 'accounting.vat_payable_account',
+        field: 'accounting.revenue_account_by_bucket.utilidad',
         code: 'ACCOUNT_NOT_IN_CHART',
       }),
     ]);
     expect(h.transaction_mock).not.toHaveBeenCalled();
+  });
+
+  it('L28: vat_payable_account no tiene consumidor contable (el IVA va por su llave de mapeo) y no bloquea el PATCH', async () => {
+    const h = makeHarness();
+    h.setAccounts([]);
+
+    await h.service.update(7, {
+      config: { ...aiuConfig(), accounting: { vat_payable_account: '999999' } },
+    } as any);
+
+    expect(h.transaction_mock).toHaveBeenCalledTimes(1);
   });
 
   it('un PATCH que SÓLO renombra no corre la compuerta: las filas legadas inválidas siguen editables', async () => {
@@ -291,7 +303,7 @@ describe('ProfilesService — compuerta 422 de cuentas PUC al guardar (F.13)', (
     source_with_typo.accounting.revenue_account_by_bucket = {
       administracion: '413505',
       imprevistos: '413510',
-      utilidad: '534534', // teclazo de prueba, medido en los perfiles 77/90
+      utilidad: '413599', // teclazo de prueba (clase válida, no existe en el plan)
       costo: '413505',
     };
     h.setSourceConfig(source_with_typo);

@@ -13,6 +13,7 @@ import {
 import { storeIsRestaurant } from '../../../../common/helpers/industry-capabilities.helper';
 import type { FullTaxRow } from '../../orders/utils/catalog-line-pricing.util';
 import { TaxFiscalType } from '../../taxes/dto';
+import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 import {
   EMPTY_SHIPPING_TAX,
   buildShippingTaxBreakdownRow,
@@ -503,8 +504,12 @@ export class ShippingTaxService {
     const db = this.prisma.withoutScope();
     const issuer = await this.readIssuerContext(db, store_id);
 
+    // A4: legacy withholding categories are no longer offered as options.
     const rows = (await db.tax_categories.findMany({
-      where: this.categoryScopeWhere(store_id, issuer),
+      where: {
+        ...this.categoryScopeWhere(store_id, issuer),
+        AND: [salesTaxTypeWhere()],
+      },
       select: SHIPPING_TAX_CATEGORY_SELECT,
       orderBy: { name: 'asc' },
     })) as CategoryRow[];

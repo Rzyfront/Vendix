@@ -152,7 +152,7 @@ export class TaxesListPageComponent implements OnInit {
     if (this.canCreate()) {
       actions.push(
         { label: 'Cargar impuestos base', icon: 'download', action: 'seed' },
-        { label: 'Nuevo Impuesto', icon: 'plus', action: 'create', variant: 'primary' },
+        { label: 'Nuevo impuesto de venta', icon: 'plus', action: 'create', variant: 'primary' },
       );
     }
     return actions;
@@ -161,7 +161,7 @@ export class TaxesListPageComponent implements OnInit {
   /** Header actions: none when the user cannot create. */
   readonly headerActions = computed(() =>
     this.canCreate()
-      ? [{ id: 'create', label: 'Nuevo Impuesto', icon: 'plus', variant: 'primary' as const }]
+      ? [{ id: 'create', label: 'Nuevo impuesto de venta', icon: 'plus', variant: 'primary' as const }]
       : [],
   );
 
@@ -406,7 +406,7 @@ export class TaxesListPageComponent implements OnInit {
             ?.categories_processed;
           if (created === 0) {
             this.toastService.info(
-              'No se creó ningún impuesto base: tu RUT no te declara responsable de IVA ni de INC y falta el municipio para el ICA. Revisa tu configuración fiscal.',
+              'No se creó ningún impuesto base: tu RUT no te declara responsable de IVA ni de INC. Revisa tu configuración fiscal.',
               undefined,
               6000,
             );
@@ -426,7 +426,7 @@ export class TaxesListPageComponent implements OnInit {
   confirmDelete(tax: TaxCategory): void {
     this.dialogService
       .confirm({
-        title: 'Archivar Impuesto',
+        title: 'Archivar impuesto de venta',
         message: `¿Archivar "${tax.name}"? Dejará de ofrecerse al asignar impuestos; los productos que ya lo tienen siguen cobrándolo igual. Puedes restaurarlo desde «Ver archivados».`,
         confirmText: 'Archivar',
         cancelText: 'Cancelar',

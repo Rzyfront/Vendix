@@ -62,6 +62,8 @@ export function getDefaultStoreSettings(): StoreSettings {
         terms_required: false,
         guest_newsletter_opt_in: false,
         require_payment_receipt: false,
+        // QUI-1227: impuestos del detalle del carrito, ocultos por defecto.
+        show_tax_breakdown: false,
       },
       orders: {
         hide_tracking_progress: false,
@@ -355,6 +357,7 @@ export function getDefaultStoreSettings(): StoreSettings {
         settings_users: true,
         settings_roles: true,
         settings_cash_registers: true,
+        settings_imports: true,
         settings_fiscal_management: true,
 
         // Ayuda

@@ -58,5 +58,5 @@ Campo de entrada de texto con soporte para labels, iconos, validacion y estilos 
 ## Importante
 
 - Implementa `ControlValueAccessor` para integracion con Reactive Forms
-- Para `type="tel"` filtra automaticamente caracteres no validos
+- Para `type="tel"` filtra automáticamente caracteres no validos
 - El toggle de visibilidad de password es automatico para `type="password"`

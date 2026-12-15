@@ -154,9 +154,16 @@ const DECLARATION_TYPES = [
   'reteiva',
   'reteica',
   'ica',
-  'exogenous',
   'income_tax_precierre',
 ] as const;
+
+/** C2 (Parte C) — la exógena ya no se crea como borrador desde Vex. */
+const EXOGENOUS_MOVED_ANSWER = {
+  error:
+    'La exógena no se crea como borrador de declaración: se prepara en Contabilidad › Retenciones y declaraciones.',
+  next_step:
+    'Usa generate_exogenous_report o indica al usuario que vaya a Contabilidad › Retenciones y declaraciones.',
+};
 
 const DECLARATION_TYPE_LABELS: Record<string, string> = {
   vat: 'Declaración de IVA',
@@ -878,7 +885,7 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
       version: '1',
       domain: 'fiscal',
       description:
-        'Crea (o refresca) un borrador de declaración tributaria para el NIT y periodo indicados, calculado por el dispatcher IVA/INC/retención desde los movimientos reales. El modelo NUNCA calcula impuestos: el servicio liquida. Cadena habilitante: list_fiscal_obligations (F-16) + get_declaration_draft (F-18).',
+        'Crea (o refresca) un borrador de declaración tributaria para el NIT y periodo indicados, calculado por el dispatcher IVA/INC/retención desde los movimientos reales. El modelo NUNCA calcula impuestos: el servicio liquida. La exógena NO se crea aquí: usa generate_exogenous_report (Contabilidad › Retenciones y declaraciones). Cadena habilitante: list_fiscal_obligations (F-16) + get_declaration_draft (F-18).',
       parameters: {
         type: 'object',
         properties: {
@@ -915,6 +922,12 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           DECLARATION_TYPE_LABELS[String(args?.declaration_type)] ??
           String(args?.declaration_type ?? '?');
         const label = `${typeLabel} ${args?.period_year ?? '?'}`;
+        if (args?.declaration_type === 'exogenous') {
+          return writePreviewError(
+            label,
+            `${EXOGENOUS_MOVED_ANSWER.error} ${EXOGENOUS_MOVED_ANSWER.next_step}`,
+          );
+        }
         const resolved = await resolveGuardedContext(context);
         if ('error' in resolved) {
           return writePreviewError(
@@ -978,6 +991,9 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
         };
       },
       handler: guard(async (args, context) => {
+        if (args?.declaration_type === 'exogenous') {
+          return EXOGENOUS_MOVED_ANSWER;
+        }
         const resolved = await resolveGuardedContext(context);
         if ('error' in resolved) return resolved;
         const payload: Record<string, unknown> = {};
@@ -1678,7 +1694,9 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
               from: 'open',
               to: session.fiscal_period_id
                 ? `cerrado (periodo #${session.fiscal_period_id})`
-                : 'sin periodo vinculado (solo se cierra la sesión)',
+                : session.close_type === 'annual'
+                  ? 'sin cambio (el cierre anual exige los 12 meses ya cerrados)'
+                  : 'cerrado (el mes contable se busca o se crea y se cierra con la sesión)',
             },
           ],
           message:
@@ -1706,9 +1724,11 @@ export function createFiscalTools(deps: FiscalToolDeps): RegisteredTool[] {
           };
         }
         try {
+          // C1 (r3 H10): audit the session close under the Vex door.
           const closed: any = await deps.closeService.close(
             [resolved.fiscalCtx],
             session.id,
+            { source: 'vex' },
           );
           return {
             accounting_entity: entityTag(resolved.fiscalCtx),

@@ -5,6 +5,7 @@ import {
   input,
   output,
 } from '@angular/core';
+import { RouterLink } from '@angular/router';
 import { AbstractControl, FormControl, ReactiveFormsModule } from '@angular/forms';
 
 import { ButtonComponent } from '../button/button.component';
@@ -84,6 +85,7 @@ export interface TaxBreakdownRow {
   host: { class: 'block' },
   imports: [
     ReactiveFormsModule,
+    RouterLink,
     ButtonComponent,
     IconComponent,
     InputComponent,
@@ -197,7 +199,12 @@ export interface TaxBreakdownRow {
         @if (taxCatalogState() === 'ok') {
           <p class="mt-2 text-xs text-warning">
             El catálogo de impuestos de la tienda está vacío. Configúralo
-            en Ajustes → Impuestos.
+            en
+            @if (taxCatalogRoute(); as route) {
+              <a [routerLink]="route" target="_blank" rel="noopener" class="font-medium text-primary hover:underline">Finanzas → Impuestos de venta</a>.
+            } @else {
+              <span class="font-medium">Finanzas → Impuestos de venta</span>.
+            }
           </p>
         } @else {
           <!--
@@ -244,6 +251,13 @@ export class InvoiceSectionImpuestosComponent {
    * plataforma) siguen viendo el aviso de siempre—.
    */
   readonly taxCatalogState = input<TaxCatalogLoadState>('ok');
+  /**
+   * Ruta del catálogo de impuestos de venta para el aviso de catálogo vacío.
+   * Por defecto la del panel de tienda/organización (`/admin/taxes`). Los
+   * paneles donde esa ruta no existe (super-admin cuelga de `/super-admin`)
+   * pasan `null` y el aviso nombra el módulo como texto, sin enlace roto.
+   */
+  readonly taxCatalogRoute = input<string | null>('/admin/taxes');
   /** Frase del estado de carga, para el aviso (el template no lee funciones sueltas). */
   protected readonly catalogLoadMessage = computed(() =>
     taxCatalogLoadMessage(this.taxCatalogState()),

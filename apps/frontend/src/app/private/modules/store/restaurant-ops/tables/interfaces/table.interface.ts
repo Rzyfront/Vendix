@@ -153,6 +153,8 @@ export interface TableSessionOrder {
   subtotal_amount: number | string;
   tax_amount: number | string;
   discount_amount: number | string;
+  /** QUI-1210: some payment of the order is settled (boolean, no amounts). */
+  has_settled_payment?: boolean;
   /**
    * Customer assigned to the order, or `null` when the table is
    * anonymous. Populated by the enriched `GET /store/table-sessions/:id`

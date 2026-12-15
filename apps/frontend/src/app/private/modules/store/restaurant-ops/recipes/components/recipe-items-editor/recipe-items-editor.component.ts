@@ -110,7 +110,7 @@ export class RecipeItemsEditorComponent implements OnInit {
 
   /** Placeholder shown by the inline selector, reactive to the loading state. */
   readonly selectorPlaceholder = computed(() =>
-    this.isLoadingIngredients() ? 'Cargando insumos…' : 'Selecciona un componente',
+    this.isLoadingIngredients() ? 'Cargando insumos…' : 'Busca un ingrediente',
   );
 
   constructor() {
@@ -282,7 +282,7 @@ export class RecipeItemsEditorComponent implements OnInit {
     const v = control.value;
     if (v == null || Number(v) <= 0) {
       this.toastService.error(
-        'La cantidad del componente debe ser mayor a 0.',
+        'La cantidad del ingrediente debe ser mayor a 0.',
         'Cantidad inválida',
         5000,
       );

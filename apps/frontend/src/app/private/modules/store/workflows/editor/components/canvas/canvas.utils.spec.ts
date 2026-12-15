@@ -2,6 +2,7 @@ import {
   WorkflowAiDef,
   WorkflowDefinitionV1,
   WorkflowStageDef,
+  WorkflowTriggerDef,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import {
   CANVAS_MAX,
@@ -10,16 +11,24 @@ import {
   SLOT_COLUMNS,
   STAGE_PALETTE,
   STAGE_TONE,
+  TRIGGER_NODE_H,
+  TRIGGER_NODE_W,
   clampPoint,
   computeCanvas,
   connectStages,
   setTransitionWhen,
   dropPosition,
   edgeId,
+  insertStagesAfter,
+  insertedAfter,
   missingPositions,
   nextFreePosition,
   nodeAt,
   outcomesOf,
+  positionsForNew,
+  triggerNodeKey,
+  withTriggerPositions,
+  withSwitchBranches,
 } from './canvas.utils';
 
 function def(stages: WorkflowStageDef[]): WorkflowDefinitionV1 {
@@ -209,5 +218,232 @@ describe('canvas.utils', () => {
     expect(out.transitions.map((t) => t.to)).toEqual(['b', 'a']);
     expect(out.index).toBe(1);
     expect(out.transitions[1].when).toBeUndefined();
+  });
+});
+
+describe('insertStagesAfter (QUI-1225 · insertar después del nodo seleccionado)', () => {
+  const a: WorkflowStageDef = {
+    key: 'a',
+    name: 'A',
+    type: 'form',
+    start: true,
+    assignee: { kind: 'initiator' },
+    transitions: [{ on: 'submit', to: 'z' }],
+  };
+  const z: WorkflowStageDef = { key: 'z', name: 'Z', type: 'end', outcome: 'completed' };
+  const form: WorkflowStageDef = {
+    key: 'n1',
+    name: 'N1',
+    type: 'form',
+    assignee: { kind: 'initiator' },
+    transitions: [{ on: 'submit', to: 'n2' }],
+  };
+  const auto: WorkflowStageDef = { key: 'n2', name: 'N2', type: 'automatic' };
+
+  it('splices the new chain when the selected stage has exactly one transition', () => {
+    const out = insertStagesAfter([a, z], 'a', [form, auto]);
+    expect(out.map((s) => s.key)).toEqual(['a', 'z', 'n1', 'n2']);
+    expect(out[0].transitions).toEqual([{ on: 'submit', to: 'n1' }]);
+    expect(out[3].transitions).toEqual([{ on: 'auto', to: 'z' }]);
+    expect(out[2].transitions).toEqual([{ on: 'submit', to: 'n2' }]);
+  });
+
+  it('keeps the condition and label of the spliced transition on the selected side', () => {
+    const when = { all: [{ field: 'x', op: 'is_true' as const }] };
+    const sel: WorkflowStageDef = { ...a, transitions: [{ on: 'submit', to: 'z', when, label: 'ok' }] };
+    const out = insertStagesAfter([sel, z], 'a', [auto]);
+    expect(out[0].transitions).toEqual([{ on: 'submit', to: 'n2', when, label: 'ok' }]);
+    expect(out[2].transitions).toEqual([{ on: 'auto', to: 'z' }]);
+  });
+
+  it('adds a transition selected -> first when the selected stage has none', () => {
+    const sel: WorkflowStageDef = { ...a, transitions: [] };
+    const out = insertStagesAfter([sel], 'a', [form, auto]);
+    expect(out[0].transitions).toEqual([{ on: 'submit', to: 'n1' }]);
+    expect(out[1].transitions).toEqual([{ on: 'submit', to: 'n2' }]);
+    expect(out[2].transitions).toBeUndefined();
+  });
+
+  it('splices the single default of the first outcome when the selected stage has several exits (no shadowed route)', () => {
+    const sel: WorkflowStageDef = {
+      ...a,
+      type: 'approval',
+      transitions: [
+        { on: 'approve', to: 'z' },
+        { on: 'reject', to: 'z' },
+      ],
+    };
+    const out = insertStagesAfter([sel, z], 'a', [auto]);
+    expect(out[0].transitions?.map((t) => `${t.on}>${t.to}`)).toEqual(['approve>n2', 'reject>z']);
+    expect(out[2].transitions).toEqual([{ on: 'auto', to: 'z' }]);
+    expect(insertedAfter(out, 'a', 'n2')).toBeTrue();
+  });
+
+  it('keeps the conditional exits of the outcome and splices only its default', () => {
+    const when = { all: [{ field: 'monto', op: 'gt' as const, value: 5 }] };
+    const sel: WorkflowStageDef = {
+      ...a,
+      type: 'approval',
+      transitions: [
+        { on: 'approve', to: 'g', when },
+        { on: 'approve', to: 'z' },
+        { on: 'reject', to: 'z' },
+      ],
+    };
+    const out = insertStagesAfter([sel, z], 'a', [form, auto]);
+    expect(out[0].transitions).toEqual([
+      { on: 'approve', to: 'g', when },
+      { on: 'approve', to: 'n1' },
+      { on: 'reject', to: 'z' },
+    ]);
+    expect(out[3].transitions).toEqual([{ on: 'auto', to: 'z' }]);
+  });
+
+  it('adds the default of the first outcome when that outcome has only other exits', () => {
+    const sel: WorkflowStageDef = {
+      ...a,
+      type: 'approval',
+      transitions: [
+        { on: 'reject', to: 'z' },
+        { on: 'reject', to: 'a', when: { all: [{ field: 'x', op: 'is_true' as const }] } },
+      ],
+    };
+    const out = insertStagesAfter([sel, z], 'a', [auto]);
+    expect(out[0].transitions?.map((t) => `${t.on}>${t.to}`)).toEqual(['reject>z', 'reject>a', 'approve>n2']);
+  });
+
+  it('leaves the new stages unconnected (and insertedAfter says so) when the outcome has no single default', () => {
+    const sel: WorkflowStageDef = {
+      ...a,
+      type: 'approval',
+      transitions: [
+        { on: 'approve', to: 'z' },
+        { on: 'approve', to: 'a' },
+      ],
+    };
+    const out = insertStagesAfter([sel, z], 'a', [auto]);
+    expect(out[0]).toBe(sel);
+    expect(out[2].transitions).toBeUndefined();
+    expect(insertedAfter(out, 'a', 'n2')).toBeFalse();
+  });
+
+  it('only appends without a selection, an unknown key or an end stage', () => {
+    expect(insertStagesAfter([a, z], null, [auto]).map((s) => s.key)).toEqual(['a', 'z', 'n2']);
+    expect(insertStagesAfter([a, z], 'ghost', [auto])[0]).toBe(a);
+    const out = insertStagesAfter([a, z], 'z', [auto]);
+    expect(out[1]).toBe(z);
+    expect(out[1].transitions).toBeUndefined();
+  });
+
+  it('does not mutate its input', () => {
+    const input = [a, z];
+    insertStagesAfter(input, 'a', [form, auto]);
+    expect(a.transitions).toEqual([{ on: 'submit', to: 'z' }]);
+    expect(input.length).toBe(2);
+  });
+});
+
+describe('withSwitchBranches (QUI-1225 · Switch de la biblioteca)', () => {
+  const sw: WorkflowStageDef = { key: 'sw', name: 'Switch', type: 'automatic' };
+
+  it('adds two incomplete conditional exits and an empty «si no» last', () => {
+    expect(withSwitchBranches(sw).transitions).toEqual([
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: '' },
+    ]);
+  });
+
+  it('keeps a spliced default as the «si no»', () => {
+    const spliced = { ...sw, transitions: [{ on: 'auto', to: 'z' }] };
+    expect(withSwitchBranches(spliced).transitions).toEqual([
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: '', when: { all: [] } },
+      { on: 'auto', to: 'z' },
+    ]);
+  });
+
+  it('leaves a stage without outcomes untouched', () => {
+    const end: WorkflowStageDef = { key: 'f', name: 'F', type: 'end', outcome: 'completed' };
+    expect(withSwitchBranches(end)).toBe(end);
+  });
+});
+
+describe('positionsForNew', () => {
+  it('uses the next free slots without a drop point', () => {
+    const out = positionsForNew([], 2);
+    expect(out.length).toBe(2);
+    expect(out[1]).not.toEqual(out[0]);
+  });
+
+  it('puts the first node at the drop point and the rest to its right', () => {
+    const out = positionsForNew([], 2, { x: 100, y: 80 });
+    expect(out[0]).toEqual({ x: 100, y: 80 });
+    expect(out[1].x).toBeGreaterThan(100 + CANVAS_NODE_W);
+    expect(out[1].y).toBe(80);
+  });
+});
+
+describe('QUI-1258 · disparadores en el lienzo', () => {
+  const flow = (triggers: WorkflowTriggerDef[], list = stages): WorkflowDefinitionV1 => ({ ...def(list), triggers });
+  const manual: WorkflowTriggerDef = { id: 'a', kind: 'manual' };
+  const sale: WorkflowTriggerDef = { id: 'b', kind: 'event', event: 'order.paid' };
+
+  it('un flujo viejo conserva el dibujo de sus pasos: todo se corre a la derecha y los disparadores quedan antes del inicio', () => {
+    const before = computeCanvas(def(stages));
+    const after = computeCanvas(flow([manual, sale]));
+    const shifts = after.nodes.map((n, i) => [n.x - before.nodes[i].x, n.y - before.nodes[i].y]);
+    expect(new Set(shifts.map(String)).size).toBe(1);
+    const start = after.nodes.find((n) => n.start)!;
+    for (const t of after.triggers) {
+      expect(t.x).toBeGreaterThanOrEqual(0);
+      expect(t.x + TRIGGER_NODE_W).toBeLessThan(start.x);
+      expect(t.path!.endsWith(`${start.x} ${start.y + CANVAS_NODE_H / 2}`)).toBeTrue();
+      expect(t.entryName).toBe('Pedir');
+    }
+    expect(Math.abs(after.triggers[0].y - after.triggers[1].y)).toBeGreaterThanOrEqual(TRIGGER_NODE_H);
+  });
+
+  it('al guardar las posiciones el dibujo queda igual y ya nada se corre', () => {
+    const shown = computeCanvas(flow([manual, sale]));
+    const positions = missingPositions(shown);
+    const saved = computeCanvas({
+      ...flow(withTriggerPositions([manual, sale], positions)!),
+      stages: stages.map((s) => ({ ...s, ui: positions[s.key] })),
+    });
+    expect(saved.nodes.map((n) => [n.x, n.y])).toEqual(shown.nodes.map((n) => [n.x, n.y]));
+    expect(saved.triggers.map((t) => [t.x, t.y])).toEqual(shown.triggers.map((t) => [t.x, t.y]));
+    expect(missingPositions(saved)).toEqual({});
+  });
+
+  it('respeta la posición y la etapa de cada disparador; un formulario público no se conecta', () => {
+    const { triggers } = computeCanvas(
+      flow([{ ...sale, ui: { x: 10, y: 400 }, to: 'gerencia' }, { id: 'c', kind: 'public_form', ui: { x: 10, y: 480 } }]),
+    );
+    expect(triggers[0]).toEqual(
+      jasmine.objectContaining({ x: 10, y: 400, entryKey: 'gerencia', label: 'Venta pagada', detail: 'Ventas', connectable: true }),
+    );
+    expect(triggers[1].connectable).toBeFalse();
+  });
+
+  it('una etapa a la que solo llega un disparador no se ve inalcanzable', () => {
+    const list = [...stages, { key: 'suelta', name: 'Suelta', type: 'form', transitions: [] } as unknown as WorkflowStageDef];
+    const unreachable = (d: WorkflowDefinitionV1) => computeCanvas(d).nodes.filter((n) => n.unreachable).map((n) => n.key);
+    expect(unreachable(flow([manual], list))).toEqual(['suelta']);
+    expect(unreachable(flow([manual, { ...sale, to: 'suelta' }], list))).toEqual([]);
+  });
+
+  it('mover un disparador no mueve lo demás', () => {
+    const rest = computeCanvas(flow([manual, sale]));
+    const drag = computeCanvas(flow([manual, sale]), { key: triggerNodeKey('b'), x: 700, y: 300 });
+    expect(drag.triggers[1]).toEqual(jasmine.objectContaining({ x: 700, y: 300 }));
+    expect(drag.nodes).toEqual(rest.nodes);
+    expect(drag.triggers[0]).toEqual(rest.triggers[0]);
+  });
+
+  it('sin etapa inicial muestra el nodo sin flecha y agranda el tablero si hace falta', () => {
+    const { triggers, height } = computeCanvas(flow([{ ...manual, ui: { x: 0, y: 900 } }], []));
+    expect(triggers[0].path).toBeNull();
+    expect(height).toBeGreaterThan(900 + TRIGGER_NODE_H);
   });
 });

@@ -247,6 +247,21 @@ export const BULK_ENTITY_PROFILES: Record<BulkImportEntity, EntityColumnProfile>
         state: ['departamento', 'estado', 'provincia', 'state'],
         country: ['pais', 'country'],
         municipality_code: ['codigo municipio', 'dane', 'municipality code'],
+        // QUI-1217: permissions captured with the customer.
+        contact_consent: [
+          'permiso comunicacion',
+          'permiso de comunicacion',
+          'permiso para comunicarnos',
+          'acepta comunicaciones',
+          'acepta marketing',
+          'autoriza contacto',
+          'habeas data',
+        ],
+        smart_ads_consent: [
+          'publicidad inteligente',
+          'publicidad personalizada',
+          'acepta publicidad inteligente',
+        ],
       },
       requiredGroups: [['first_name', 'full_name', 'legal_name']],
       contentHints: {

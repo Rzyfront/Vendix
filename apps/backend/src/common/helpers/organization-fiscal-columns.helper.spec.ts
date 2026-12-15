@@ -422,3 +422,43 @@ describe('buildOrganizationFiscalColumns', () => {
     });
   });
 });
+
+describe('single-rule precedence in the column projection (C7d, H3)', () => {
+  const patch = {
+    nit: '900123456',
+    tax_id: '902056589',
+    ciiu: '6201',
+    ciiu_code: '4711',
+  };
+
+  it('organization: nit wins over tax_id and ciiu over ciiu_code', () => {
+    const columns = buildOrganizationFiscalColumns(patch, {});
+    expect(columns.tax_id).toBe('900123456');
+    expect(columns.verification_digit).toBe(
+      buildOrganizationFiscalColumns({ nit: '900123456' }, {})
+        .verification_digit,
+    );
+    expect(columns.ciiu_code).toBe('6201');
+  });
+
+  it('store: nit wins over tax_id and ciiu over ciiu_code', () => {
+    const columns = buildStoreFiscalColumns(patch, {});
+    expect(columns.tax_id).toBe('900123456');
+    expect(columns.ciiu_code).toBe('6201');
+  });
+
+  it('falls back to the secondary key when the primary is empty', () => {
+    const emptyPrimary = { nit: ' ', tax_id: '902056589', ciiu: '', ciiu_code: '4711' };
+    expect(buildStoreFiscalColumns(emptyPrimary, {}).tax_id).toBe('902056589');
+    expect(buildStoreFiscalColumns(emptyPrimary, {}).ciiu_code).toBe('4711');
+    expect(buildOrganizationFiscalColumns(emptyPrimary, {}).tax_id).toBe(
+      '902056589',
+    );
+  });
+
+  it('still projects ciiu_code alone (GET echoes the JSON CIIU as ciiu_code)', () => {
+    expect(buildStoreFiscalColumns({ ciiu_code: '6201' }, {}).ciiu_code).toBe(
+      '6201',
+    );
+  });
+});

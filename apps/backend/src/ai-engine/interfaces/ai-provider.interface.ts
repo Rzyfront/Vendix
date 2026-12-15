@@ -104,6 +104,24 @@ export interface AIRequestOptions {
    * stripped before the provider sees the options. Never changes the call.
    */
   logContext?: AIRunLogContext;
+  /**
+   * Server-only (importador universal §8.2, u1-02, D3). `'state_only'`: the
+   * subscription STATE gate (`canUseModule`) replaces the plan feature gate
+   * and no plan units (`async_queue`) are counted; the AI pool gate and its
+   * charge stay. Honored only for `IMPORT_STATE_ONLY_APPS`; any other app
+   * gets the full gate (`AI_GATE_STATE_ONLY_REJECTED`). Absent or `'full'`:
+   * today's gate. Never serialized to a provider.
+   */
+  planGate?: 'full' | 'state_only';
+  /**
+   * Server-only provider routing preferences (D14, e.g.
+   * `{ data_collection: 'deny' }`). `run()` forwards them only for
+   * `IMPORT_STATE_ONLY_APPS` (otherwise dropped with
+   * `AI_PROVIDER_PREFERENCES_REJECTED`); the OpenAI-compatible provider
+   * serializes them as the body's `provider` only on an OpenRouter config.
+   * Never taken from a client request.
+   */
+  providerPreferences?: Record<string, unknown>;
 }
 
 /** What a caller (ai-ingest) adds to the log row of one `run()`. */

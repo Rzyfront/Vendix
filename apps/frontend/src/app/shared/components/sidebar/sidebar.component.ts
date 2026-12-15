@@ -33,12 +33,22 @@ export interface MenuItem {
   badge?: string;
   action?: (item: MenuItem) => void;
   /**
-   * apps-f4 S2: the item carries its real `panelUiKey` and goes through the
-   * access gate, but it skipped every panel_ui layer before F4 (it was
-   * `alwaysVisible`). In audit mode it stays visible and the gate verdict is
-   * only recorded; F5 removes the flag after the backfill.
+   * QUI-1213 (formerly apps-f4 `accessAuditOnly`, before that
+   * `alwaysVisible`): the item's real `panelUiKey` is opt-out. It shows
+   * unless the user's own `panel_ui` or the store/organization ceiling says
+   * `false` for it, which is exactly what the «Módulos del Panel» editor
+   * displays (an absent key renders as on and every save writes it). The
+   * owner skips the user layer. The URL guards apply the same rule
+   * (`closedByOptOutPanel`), so a switched-off entry stays closed by link.
    */
-  accessAuditOnly?: boolean;
+  panelUiOptOut?: boolean;
+  /**
+   * QUI-1213: the owner always sees this entry, whatever their own
+   * `panel_ui` or the store ceiling says. Only for the screens the owner
+   * needs to manage the store and its users (Configuración → General,
+   * Usuarios), so nobody can lock the owner out of undoing a block.
+   */
+  ownerAlwaysVisible?: boolean;
   requiresFeature?: string;
   /**
    * Clave de panel_ui cuando el nodo viene del catálogo (no del sidebar):
@@ -111,6 +121,13 @@ export interface MenuItem {
    * (the fiscal wizard entry, replaced then by "Operación fiscal").
    */
   hiddenWhenFiscalAreaActive?: FiscalArea | 'any';
+  /**
+   * C6 (Parte C): hides the item once the fiscal setup is complete
+   * (`isFiscalSetupComplete(AuthFacade.fiscalStatus())`: some area ACTIVE/LOCKED,
+   * none WIP, no INACTIVE area with a pending signal). Used by «Asistente
+   * fiscal»; its URL keeps opening and Operación fiscal links to it.
+   */
+  hiddenWhenFiscalSetupComplete?: boolean;
   /**
    * Marks a fiscal setup entry (activation / wizard). The inactive-area panel
    * filter removes the fiscal keys while the area is not active, which is

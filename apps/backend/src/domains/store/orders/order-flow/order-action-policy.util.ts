@@ -15,6 +15,7 @@ import { isFinancialSplitSettled } from '../shared/financial-split-policy';
 import {
   getSettledOrderAmount,
   isOrderFullyPaid,
+  getCompletedRefundAmount,
 } from '../../payments/services/payment-validator.service';
 import { settledPaymentAmount } from '../../payments/utils/payment-settled-amount.util';
 
@@ -58,6 +59,8 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
    * {@link getUnpaidBalanceForFinish}. Absent means "not loaded" (permissive). */
   remaining_balance?: Prisma.Decimal | number | string | null;
   payment_form?: string | null;
+  /** Persisted `orders.total_paid`; read by {@link isCreditSaleWithAbono}. */
+  total_paid?: Prisma.Decimal | number | string | null;
   payments?: ReadonlyArray<
     NonNullable<OrderCancellationSnapshot['payments']>[number] & {
       amount?: Prisma.Decimal | number | string;
@@ -77,6 +80,9 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
   /** Resolved by the caller (async `invoices` lookup) — mirrors
    * `OrderFlowService.findBlockingSalesInvoiceForPaymentCancel`. */
   hasIssuedSalesInvoice?: boolean;
+  /** Resolved by the caller (`isOrderInvoiceLocked`) — same rule as
+   * `assertOrderNotInvoiceLocked`; read by `canRefund` before delivery. */
+  invoiceLocked?: boolean;
   /** Resolved by the caller (async `kitchen_ticket_items` lookup) — mirrors
    * `OrderFlowService.hasPendingKitchenItems`. */
   hasPendingKitchen?: boolean;
@@ -102,8 +108,28 @@ function isOwnerOrAdmin(ctx: OrderActionRoleContext): boolean {
   return hasRole(ctx.roles, 'owner', 'admin');
 }
 
-function hasSettledPayment(order: OrderActionSnapshot): boolean {
+function hasSettledPayment(order: { payments?: ReadonlyArray<{ state: string }> | null }): boolean {
   return (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
+}
+
+/**
+ * QUI-1210 — credit sale (`payment_form === '2'`) that already received an
+ * abono. Cancelling a line recalculates the order total, but the balance, the
+ * installments and the receivable of a credit belong to the payment plan and
+ * do not follow it: the customer would keep owing the cancelled line.
+ *
+ * An abono taken in Cuentas por Cobrar leaves no `payments` row, only
+ * `orders.total_paid` (QUI-979), so both facts count.
+ */
+export function isCreditSaleWithAbono(
+  order: {
+    payment_form?: string | null;
+    payments?: ReadonlyArray<{ state: string }> | null;
+    total_paid?: Prisma.Decimal | number | string | null;
+  },
+): boolean {
+  if (order.payment_form !== '2') return false;
+  return hasSettledPayment(order) || Number(order.total_paid ?? 0) > 0;
 }
 
 function isFinancialSplitLocked(order: OrderActionSnapshot): boolean {
@@ -233,8 +259,30 @@ export function canCancelPaymentAsRole(
  * removes). `getAvailableActions` previously only advertised `refund` for
  * `delivered`, never `finished`, even though the refund endpoint and the
  * web's own `hasRefundableBalance` treat them identically — parity fix. */
-export const REFUNDABLE_ORDER_STATES: ReadonlyArray<string> = ['delivered', 'finished'];
+/** QUI-1210 (decisión de Rafael, 13-dic) — un ítem cobrado se reembolsa desde
+ * el detalle de la orden aunque la orden todavía no esté entregada ni
+ * finalizada. En estos estados el reembolso exige la orden pagada por
+ * completo y cancela, en la misma transacción, las líneas no entregadas que
+ * reembolsa (`RefundFlowService.createRefund`). `draft` queda fuera: las
+ * cuentas abiertas de mesa y estación se cobran y devuelven por su flujo. */
+export const PRE_DELIVERY_REFUNDABLE_ORDER_STATES: ReadonlyArray<string> = [
+  'created',
+  'pending_payment',
+  'processing',
+  'shipped',
+  'pending_delivery',
+];
+const PRE_DELIVERY_REFUNDABLE_STATES = new Set(PRE_DELIVERY_REFUNDABLE_ORDER_STATES);
+export const REFUNDABLE_ORDER_STATES: ReadonlyArray<string> = [
+  'delivered',
+  'finished',
+  ...PRE_DELIVERY_REFUNDABLE_ORDER_STATES,
+];
 const REFUNDABLE_STATES = new Set(REFUNDABLE_ORDER_STATES);
+
+export function isPreDeliveryRefundState(state: string | null | undefined): boolean {
+  return state != null && PRE_DELIVERY_REFUNDABLE_STATES.has(state);
+}
 
 /** Same text as the refund preview/creation guard (`LIVE_ADVANCE_REFUND_MESSAGE` in refund-flow.service.ts). */
 export const LIVE_DEPOSIT_ADVANCE_REFUND_REASON =
@@ -243,6 +291,20 @@ export const LIVE_DEPOSIT_ADVANCE_REFUND_REASON =
 export function canRefund(order: OrderActionSnapshot): OrderActionResult {
   if (!REFUNDABLE_STATES.has(order.state)) return { enabled: false };
   if (order.hasLiveDepositAdvance) return { enabled: false, reason: LIVE_DEPOSIT_ADVANCE_REFUND_REASON };
+  if (isPreDeliveryRefundState(order.state)) {
+    if (!hasSettledPayment(order)) return { enabled: false };
+    if (!isOrderFullyPaid(toSettlementSnapshot(order))) {
+      return { enabled: false, reason: ErrorCodes.REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001.code };
+    }
+    // The refund cancels the undelivered lines; an invoiced order corrects
+    // its lines with a credit note (server: ORD_INVOICED_LOCKED_001).
+    if (order.invoiceLocked) {
+      return { enabled: false, reason: ErrorCodes.ORD_INVOICED_LOCKED_001.code };
+    }
+    if (isFinancialSplitLocked(order)) {
+      return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
+    }
+  }
   return { enabled: true };
 }
 
@@ -430,6 +492,10 @@ export function canEditOrder(
   if (!isOwnerOrAdmin(ctx)) return { enabled: false, reason: 'FORBIDDEN' };
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
+  }
+  // QUI-1259 — mirrors the guard of both order editors (`PUT /items`, `PUT /editor`).
+  if (isCreditSaleWithAbono(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EDIT_CREDIT_PAID_001.code };
   }
   return { enabled: true };
 }
@@ -821,6 +887,15 @@ export interface OrderItemActionSnapshot {
   /** Whether the order has ANY settled payment — mirrors
    * `cancelOrderItem`'s `TABLE_SESSION_ITEM_NOT_REMOVABLE` guard. */
   orderHasSettledPayment?: boolean;
+  /** QUI-1210 — resolved by the caller: cancelling this line would leave the
+   * net paid amount above the order total that remains. Only an order-detail
+   * cancel tolerates a partial payment, and only while this is `false`.
+   * Unresolved means `true` (historic behavior: any payment blocks). */
+  cancelLeavesOrderOverpaid?: boolean;
+  /** QUI-1210 — resolved with `isCreditSaleWithAbono`: the line of a credit
+   * sale with an abono is neither cancelled nor has its delivery reversed
+   * (`ORD_ITEM_CANCEL_CREDIT_PAID_001`). */
+  creditSaleWithAbono?: boolean;
   /** H3 fix — same restaurant gate as `kitchenHandoffBlocker`: only required
    * when the caller resolves it AND the line has no kitchen ticket yet.
    * Defaults to `true` (historic behavior) when unresolved. */
@@ -899,7 +974,10 @@ export function canCancelItem(item: OrderItemActionSnapshot): OrderActionResult 
   if (['finished', 'cancelled', 'refunded'].includes(item.order_state)) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_STATE_001' };
   }
-  if (item.orderHasSettledPayment) {
+  if (item.creditSaleWithAbono) {
+    return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
+  }
+  if (item.orderHasSettledPayment && (item.cancelLeavesOrderOverpaid ?? true)) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };
   }
   if (item.invoiceLocked) {
@@ -911,6 +989,20 @@ export function canCancelItem(item: OrderItemActionSnapshot): OrderActionResult 
   return { enabled: true };
 }
 
+/** QUI-1210 — net paid (settled − completed refunds) left above the order
+ * total once `lineGross` (the line's total with tax) leaves the order. Used
+ * for `cancelLeavesOrderOverpaid` (read path) and, with `lineGross = 0` on
+ * the recalculated order, by `cancelOrderItem` inside its transaction. */
+export function orderOverpaidAfterRemoving(
+  order: Pick<OrderActionSnapshot, 'grand_total' | 'payments' | 'refunds'>,
+  lineGross: number,
+): boolean {
+  const settlement = toSettlementSnapshot(order as OrderActionSnapshot);
+  const netPaid = getSettledOrderAmount(settlement).minus(getCompletedRefundAmount(settlement));
+  const remaining = Number(order.grand_total ?? 0) - lineGross;
+  return netPaid.toNumber() > remaining + 0.01;
+}
+
 /** `reverse_delivered` (item) — mirrors
  * `OrderFlowService.cancelDeliveredOrderItem`. */
 export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderActionResult {
@@ -919,6 +1011,9 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
   }
   if (item.cancelled_at) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };
+  }
+  if (item.creditSaleWithAbono) {
+    return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
   }
   if (item.orderHasSettledPayment) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_PAID_001' };

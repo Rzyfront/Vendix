@@ -3350,4 +3350,244 @@ describe('ProductsBulkService', () => {
       });
     });
   });
+
+  // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
+  describe('u0-06 characterization — uploadProducts', () => {
+    const base = (over: Record<string, any> = {}) => ({
+      name: 'Camisa',
+      sku: 'CAM-1',
+      base_price: 50000,
+      ...over,
+    });
+
+    beforeEach(() => {
+      mockPrismaService.products.findFirst.mockReset();
+      mockPrismaService.products.findFirst.mockResolvedValue(null);
+      mockProductsService.create.mockReset();
+      mockProductsService.update.mockReset();
+    });
+
+    it('happy path: creates the product with the mapped DTO and exact counters', async () => {
+      mockProductsService.create.mockResolvedValue({ id: 11, sku: 'CAM-1' });
+
+      const result = await service.uploadProducts(
+        { products: [base({ description: 'Algodon', category_ids: [3] })] },
+        mockUser,
+      );
+
+      expect(result).toEqual({
+        success: true,
+        total_processed: 1,
+        successful: 1,
+        failed: 0,
+        skipped: 0,
+        results: [
+          {
+            product: { id: 11, sku: 'CAM-1' },
+            status: 'success',
+            action: 'create',
+            message: 'Producto creado exitosamente',
+          },
+        ],
+      });
+      expect(mockProductsService.create).toHaveBeenCalledTimes(1);
+      expect(mockProductsService.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          name: 'Camisa',
+          sku: 'CAM-1',
+          base_price: 50000,
+          slug: 'camisa',
+          store_id: 1,
+          description: 'Algodon',
+          category_ids: [3],
+          product_type: 'physical',
+          track_inventory: true,
+        }),
+      );
+      expect(mockProductsService.update).not.toHaveBeenCalled();
+      expect(mockPrismaService.products.findFirst).toHaveBeenCalledWith({
+        where: { store_id: 1, sku: 'CAM-1', state: { not: 'archived' } },
+      });
+    });
+
+    it('invalid row: missing SKU fails with exact message, row number 2 and no writes', async () => {
+      const result = await service.uploadProducts(
+        { products: [base({ sku: undefined })] },
+        mockUser,
+      );
+
+      expect(result).toEqual({
+        success: false,
+        total_processed: 1,
+        successful: 0,
+        failed: 1,
+        skipped: 0,
+        results: [
+          {
+            row_number: 2,
+            product_name: 'Camisa',
+            sku: undefined,
+            product: null,
+            status: 'error',
+            message: 'SKU es requerido',
+            error_code: undefined,
+          },
+        ],
+      });
+      expect(mockProductsService.create).not.toHaveBeenCalled();
+      expect(mockProductsService.update).not.toHaveBeenCalled();
+    });
+
+    it('invalid row: unparseable price fails with exact message and the next row still succeeds (row 3)', async () => {
+      mockProductsService.create.mockResolvedValue({ id: 12, sku: 'OK-1' });
+
+      const result = await service.uploadProducts(
+        {
+          products: [
+            base({ base_price: 'abc' }),
+            base({ sku: 'OK-1', name: 'Bueno' }),
+          ],
+        },
+        mockUser,
+      );
+
+      expect(result.total_processed).toBe(2);
+      expect(result.successful).toBe(1);
+      expect(result.failed).toBe(1);
+      expect(result.skipped).toBe(0);
+      expect(result.success).toBe(false);
+      expect(result.results[0]).toEqual({
+        row_number: 2,
+        product_name: 'Camisa',
+        sku: 'CAM-1',
+        product: null,
+        status: 'error',
+        message:
+          'El precio de venta es obligatorio y debe ser un número válido (ej. 5000 o 5.000)',
+        error_code: undefined,
+      });
+      expect(result.results[1]).toMatchObject({ status: 'success', action: 'create' });
+      expect(mockProductsService.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('invalid row: negative price fails with "Precio base debe ser positivo"', async () => {
+      const result = await service.uploadProducts(
+        { products: [base({ base_price: -5 })] },
+        mockUser,
+      );
+
+      expect(result.failed).toBe(1);
+      expect(result.results[0]).toMatchObject({
+        row_number: 2,
+        status: 'error',
+        message: 'Precio base debe ser positivo',
+      });
+      expect(mockProductsService.create).not.toHaveBeenCalled();
+    });
+
+    it('invalid row: missing name fails with "Nombre es requerido"', async () => {
+      const result = await service.uploadProducts(
+        { products: [base({ name: undefined })] },
+        mockUser,
+      );
+
+      expect(result.results[0]).toMatchObject({
+        row_number: 2,
+        sku: 'CAM-1',
+        status: 'error',
+        message: 'Nombre es requerido',
+      });
+      expect(result.failed).toBe(1);
+    });
+
+    it('duplicate: SKU already in the store is UPDATED (not skipped, not error); counted as successful', async () => {
+      mockPrismaService.products.findFirst.mockResolvedValue({
+        id: 7,
+        sku: 'CAM-1',
+        state: 'active',
+      });
+      mockProductsService.update.mockResolvedValue({ id: 7, sku: 'CAM-1' });
+
+      const result = await service.uploadProducts({ products: [base()] }, mockUser);
+
+      expect(result).toEqual({
+        success: true,
+        total_processed: 1,
+        successful: 1,
+        failed: 0,
+        skipped: 0,
+        results: [
+          {
+            product: { id: 7, sku: 'CAM-1' },
+            status: 'success',
+            action: 'update',
+            message: 'Producto con SKU CAM-1 actualizado exitosamente',
+          },
+        ],
+      });
+      expect(mockProductsService.update).toHaveBeenCalledTimes(1);
+      expect(mockProductsService.update).toHaveBeenCalledWith(
+        7,
+        expect.objectContaining({ name: 'Camisa', base_price: 50000 }),
+      );
+      expect(mockProductsService.create).not.toHaveBeenCalled();
+    });
+
+    it('duplicate: same SKU twice in the file (not yet in DB) attempts BOTH creates; the DB conflict is mapped per row', async () => {
+      mockProductsService.create
+        .mockResolvedValueOnce({ id: 1, sku: 'CAM-1' })
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Unique constraint failed'), {
+            code: 'P2002',
+            meta: { target: ['store_id', 'sku'] },
+          }),
+        );
+
+      const result = await service.uploadProducts(
+        { products: [base(), base({ name: 'Camisa 2' })] },
+        mockUser,
+      );
+
+      expect(mockProductsService.create).toHaveBeenCalledTimes(2);
+      expect(result.successful).toBe(1);
+      expect(result.failed).toBe(1);
+      expect(result.skipped).toBe(0);
+      expect(result.success).toBe(false);
+      expect(result.results[1]).toEqual({
+        row_number: 3,
+        product_name: 'Camisa 2',
+        sku: 'CAM-1',
+        product: null,
+        status: 'error',
+        message: 'SKU "CAM-1" ya existe en la tienda.',
+        error_code: 'BULK_PROD_VALIDATE_001',
+      });
+    });
+
+    it('orphan: a variant row without parent is skipped with VARIANT_PARENT_NOT_FOUND and counted in skipped', async () => {
+      const orphan: any = base({ sku: 'V-1' });
+      orphan[(service as any).ORPHAN_VARIANT_KEY] = true;
+
+      const result = await service.uploadProducts({ products: [orphan] }, mockUser);
+
+      expect(result).toMatchObject({
+        success: true,
+        total_processed: 1,
+        successful: 0,
+        failed: 0,
+        skipped: 1,
+      });
+      expect(result.results[0]).toEqual({
+        row_number: 2,
+        product_name: 'Camisa',
+        sku: 'V-1',
+        product: null,
+        status: 'skipped',
+        message:
+          'Fila omitida: su SKU Padre no corresponde a un producto del archivo.',
+        error_code: 'VARIANT_PARENT_NOT_FOUND',
+      });
+      expect(mockProductsService.create).not.toHaveBeenCalled();
+    });
+  });
 });

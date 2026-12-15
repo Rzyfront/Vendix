@@ -1,8 +1,10 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
-import { CrmConversation, CrmMessage } from '../crm-inbox.interface';
-import { ConversationThreadComponent } from './conversation-thread.component';
+import { CrmAgentStateView, CrmConversation, CrmMessage } from '../crm-inbox.interface';
+import { AgentPendingActionsComponent } from './agent-pending-actions.component';
+import { ConversationCustomerComponent } from './conversation-customer.component';
+import { ConversationThreadComponent, ThreadAction } from './conversation-thread.component';
 import { EmailMessageCardComponent } from './email-message-card.component';
 import { MessageComposerComponent } from './message-composer.component';
 
@@ -60,7 +62,9 @@ describe('ConversationThreadComponent email card', () => {
     });
     // The card and the composer are stubs: the thread only decides which to draw.
     TestBed.overrideComponent(ConversationThreadComponent, {
-      remove: { imports: [EmailMessageCardComponent, MessageComposerComponent] },
+      remove: {
+        imports: [EmailMessageCardComponent, MessageComposerComponent, ConversationCustomerComponent],
+      },
       add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
     });
     fixture = TestBed.createComponent(ConversationThreadComponent);
@@ -101,9 +105,523 @@ describe('ConversationThreadComponent email card', () => {
     expect(host.textContent).toContain('Llamar mañana');
   });
 
+  it('QUI-1218: an automatic note renders the «Pago recibido» system line, not a team note', async () => {
+    await render([
+      message({ channel: 'internal_note', is_automatic: true, body: 'Pago recibido: $50.000 (pago en línea).' }),
+    ]);
+    const line = host.querySelector('[data-testid="system-message"]');
+    expect(line?.textContent).toContain('Pago recibido: $50.000 (pago en línea).');
+    expect(host.textContent).not.toContain('Nota interna');
+  });
+
   it('an email without subject, origin or sender stays a plain bubble', async () => {
     await render([message({ subject: null, origin: null, from_address: null, body: 'Correo antiguo' })]);
     expect(cards().length).toBe(0);
     expect(host.textContent).toContain('Correo antiguo');
+  });
+});
+
+/** QUI-1215: AI chip, pause/resume, replies counter, «IA» badge and pending card. */
+describe('ConversationThreadComponent AI agent', () => {
+  const agent = (extra: Partial<CrmAgentStateView> = {}): CrmAgentStateView => ({
+    conversation_id: 3,
+    status: 'active',
+    pause_reason: null,
+    paused_by_user_id: null,
+    paused_at: null,
+    silenced_until: null,
+    human_replied_at: null,
+    resumed_at: null,
+    replies_count: 2,
+    replies_cap: 5,
+    definition_id: 1,
+    last_instance_id: 1,
+    handoff_summary: null,
+    handoff_to_user_id: null,
+    handed_off_at: null,
+    ...extra,
+  });
+
+  const base: CrmConversation = {
+    id: 3,
+    channel: 'whatsapp',
+    contact_address: '573001112233',
+    status: 'open',
+    customer: null,
+    assigned_user: null,
+    social_channel_id: null,
+    unread_count: 0,
+    last_message_at: null,
+    last_inbound_at: null,
+    snoozed_until: null,
+    closed_at: null,
+    created_at: '2026-12-08T15:00:00.000Z',
+    window_open: true,
+    window_expires_at: '2026-12-09T15:00:00.000Z',
+  };
+
+  const aiMessage: CrmMessage = {
+    id: 1,
+    conversation_id: 3,
+    direction: 'outbound',
+    channel: 'whatsapp',
+    status: 'sent',
+    body: 'Hola, soy la IA',
+    template_name: null,
+    template_language: null,
+    media: [],
+    sent_by: null,
+    error_code: null,
+    error_message: null,
+    created_at: '2026-12-08T15:00:00.000Z',
+    sent_at: null,
+    delivered_at: null,
+    read_at: null,
+    failed_at: null,
+    is_ai: true,
+  };
+
+  let fixture: ComponentFixture<ConversationThreadComponent>;
+  let host: HTMLElement;
+  let actions: string[];
+
+  async function render(
+    extra: Partial<CrmConversation>,
+    messages: CrmMessage[] = [],
+    canReply = true,
+  ): Promise<void> {
+    TestBed.configureTestingModule({
+      imports: [ConversationThreadComponent],
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
+    });
+    TestBed.overrideComponent(ConversationThreadComponent, {
+      remove: {
+        imports: [
+          EmailMessageCardComponent,
+          MessageComposerComponent,
+          AgentPendingActionsComponent,
+          ConversationCustomerComponent,
+        ],
+      },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    fixture = TestBed.createComponent(ConversationThreadComponent);
+    fixture.componentRef.setInput('conversation', { ...base, ...extra });
+    fixture.componentRef.setInput('messages', messages);
+    fixture.componentRef.setInput('canReply', canReply);
+    actions = [];
+    fixture.componentInstance.action.subscribe((a) => actions.push(a));
+    host = fixture.nativeElement as HTMLElement;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  const chip = () => host.querySelector('[data-testid="agent-chip"]')?.textContent?.trim();
+
+  it('shows «IA activa» with the replies counter and a «Pausar IA» button that emits agent-pause', async () => {
+    await render({ agent_state: agent() });
+    expect(chip()).toContain('IA activa');
+    expect(host.querySelector('[data-testid="agent-replies"]')?.textContent).toContain(
+      'Respuestas de IA: 2 de 5',
+    );
+    (host.querySelector('[data-testid="agent-pause"]') as HTMLButtonElement).click();
+    expect(actions).toEqual(['agent-pause']);
+    expect(host.querySelector('[data-testid="agent-resume"]')).toBeNull();
+  });
+
+  it('shows «IA en pausa» and a «Retomar IA» button that emits agent-resume', async () => {
+    await render({ agent_state: agent({ status: 'paused' }) });
+    expect(chip()).toContain('IA en pausa');
+    (host.querySelector('[data-testid="agent-resume"]') as HTMLButtonElement).click();
+    expect(actions).toEqual(['agent-resume']);
+  });
+
+  it('H8 · «Pausar IA» / «Retomar IA» keep their text and aria-label (QUI-1251: phones use the «⋯» menu)', async () => {
+    await render({ agent_state: agent() });
+    const pause = host.querySelector('[data-testid="agent-pause"]') as HTMLButtonElement;
+    expect(pause.getAttribute('aria-label')).toBe('Pausar IA');
+    expect(pause.textContent?.trim()).toBe('Pausar IA');
+    fixture.componentRef.setInput('conversation', { ...base, agent_state: agent({ status: 'paused' }) });
+    await fixture.whenStable();
+    fixture.detectChanges();
+    const resume = host.querySelector('[data-testid="agent-resume"]') as HTMLButtonElement;
+    expect(resume.getAttribute('aria-label')).toBe('Retomar IA');
+    expect(resume.textContent?.trim()).toBe('Retomar IA');
+  });
+
+  it('shows «Pasó a una persona» with «Retomar IA»', async () => {
+    await render({ agent_state: agent({ status: 'handed_off' }) });
+    expect(chip()).toContain('Pasó a una persona');
+    expect(host.querySelector('[data-testid="agent-resume"]')).not.toBeNull();
+  });
+
+  it('shows «IA en silencio» while silenced_until is in the future', async () => {
+    await render({
+      agent_state: agent({ silenced_until: new Date(Date.now() + 3_600_000).toISOString() }),
+    });
+    expect(chip()).toContain('IA en silencio');
+  });
+
+  it('hides the pause and resume buttons without permission to manage the inbox', async () => {
+    await render({ agent_state: agent() }, [], false);
+    expect(chip()).toContain('IA activa');
+    expect(host.querySelector('[data-testid="agent-pause"]')).toBeNull();
+  });
+
+  it('draws no AI chip or buttons when the chat has no agent state', async () => {
+    await render({ agent_state: null });
+    expect(chip()).toBeUndefined();
+    expect(host.querySelector('[data-testid="agent-pause"]')).toBeNull();
+  });
+
+  it('a message with is_ai shows the «IA» badge; one without does not', async () => {
+    await render({ agent_state: agent() }, [
+      aiMessage,
+      { ...aiMessage, id: 2, is_ai: false, body: 'Hola, soy una persona' },
+    ]);
+    expect(host.querySelectorAll('[data-testid="ai-badge"]').length).toBe(1);
+  });
+
+  it('renders the pending-actions card only when the chat has pending actions', async () => {
+    await render({ agent_state: agent(), pending_actions: 2 });
+    expect(host.querySelector('app-crm-agent-pending-actions')).not.toBeNull();
+  });
+
+  it('r2 H9 · passes canManage (store:crm_inbox:manage) to the pending-actions card', async () => {
+    const canManage = () =>
+      (host.querySelector('app-crm-agent-pending-actions') as unknown as { canManage: boolean })
+        .canManage;
+    await render({ agent_state: agent(), pending_actions: 1 }, [], true);
+    expect(canManage()).toBeTrue();
+    TestBed.resetTestingModule();
+    await render({ agent_state: agent(), pending_actions: 1 }, [], false);
+    expect(canManage()).toBeFalse();
+  });
+
+  it('does not render the pending-actions card without pending actions', async () => {
+    await render({ agent_state: agent(), pending_actions: 0 });
+    expect(host.querySelector('app-crm-agent-pending-actions')).toBeNull();
+  });
+});
+
+/**
+ * QUI-1251: on a phone the header was squeezed into a narrow column beside the
+ * action buttons («Mateo Ra…», «Ventana abierta hasta 8:11 a. m.» in 4 lines).
+ * It now lays out by the width of its pane: a narrow pane folds the actions into
+ * a «⋯» menu, gives the name the first row and puts the status chips and the
+ * contact data below at full width; a wide pane keeps the desktop row.
+ */
+describe('ConversationThreadComponent header layout (QUI-1251)', () => {
+  /** The thread pane on a 390 px phone (the card is 380 px wide). */
+  const PHONE = 380;
+  /**
+   * A wide thread pane (desktop): the 822 px of a 1440 px screen plus room for
+   * the back arrow, which shows here because Karma's viewport is below lg.
+   */
+  const DESKTOP = 900;
+
+  const base: CrmConversation = {
+    id: 1,
+    channel: 'whatsapp',
+    contact_address: '+573000000000',
+    status: 'open',
+    customer: { id: 285, first_name: 'Mateo', last_name: 'Ramírez Gutiérrez' },
+    assigned_user: null,
+    social_channel_id: null,
+    unread_count: 0,
+    last_message_at: null,
+    last_inbound_at: null,
+    snoozed_until: null,
+    closed_at: null,
+    created_at: '2026-12-14T15:00:00.000Z',
+    window_open: true,
+    window_expires_at: '2026-12-15T13:11:00.000Z',
+    agent_state: {
+      conversation_id: 1,
+      status: 'active',
+      pause_reason: null,
+      paused_by_user_id: null,
+      paused_at: null,
+      silenced_until: null,
+      human_replied_at: null,
+      resumed_at: null,
+      replies_count: 3,
+      replies_cap: 10,
+      definition_id: 2,
+      last_instance_id: null,
+      handoff_summary: null,
+      handoff_to_user_id: null,
+      handed_off_at: null,
+    },
+  };
+
+  let fixture: ComponentFixture<ConversationThreadComponent>;
+  let host: HTMLElement;
+  let actions: ThreadAction[];
+
+  async function render(
+    width: number,
+    extra: Partial<CrmConversation> = {},
+    options: { canReply?: boolean; canAssign?: boolean; busy?: ThreadAction | null } = {},
+  ): Promise<void> {
+    TestBed.configureTestingModule({
+      imports: [ConversationThreadComponent],
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
+    });
+    TestBed.overrideComponent(ConversationThreadComponent, {
+      remove: {
+        imports: [
+          EmailMessageCardComponent,
+          MessageComposerComponent,
+          AgentPendingActionsComponent,
+          ConversationCustomerComponent,
+        ],
+      },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    fixture = TestBed.createComponent(ConversationThreadComponent);
+    host = fixture.nativeElement as HTMLElement;
+    host.style.display = 'block';
+    host.style.width = `${width}px`;
+    host.style.maxWidth = 'none';
+    fixture.componentRef.setInput('conversation', { ...base, ...extra });
+    fixture.componentRef.setInput('messages', []);
+    fixture.componentRef.setInput('canReply', options.canReply ?? true);
+    fixture.componentRef.setInput('canAssign', options.canAssign ?? true);
+    fixture.componentRef.setInput('busy', options.busy ?? null);
+    actions = [];
+    fixture.componentInstance.action.subscribe((a) => actions.push(a));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  const el = (testId: string) =>
+    host.querySelector(`[data-testid="${testId}"]`) as HTMLElement | null;
+  const box = (testId: string) => el(testId)!.getBoundingClientRect();
+  /** The name itself (on a wide pane its wrapper has no box of its own). */
+  const nameBox = () => el('thread-name')!.firstElementChild!.getBoundingClientRect();
+  const middle = (rect: DOMRect) => rect.top + rect.height / 2;
+  const shown = (testId: string) => {
+    const element = el(testId);
+    return !!element && getComputedStyle(element).display !== 'none';
+  };
+  const trigger = () =>
+    el('thread-actions-menu')?.querySelector('button[aria-haspopup="menu"]') as HTMLButtonElement;
+  const items = () =>
+    Array.from(host.querySelectorAll<HTMLButtonElement>('[data-testid="thread-actions-menu"] [role="menuitem"]'));
+  const labels = () => items().map((item) => item.textContent?.trim());
+  const item = (label: string) => items().find((i) => i.textContent?.trim() === label)!;
+
+  async function settle(): Promise<void> {
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+  }
+
+  async function openMenu(): Promise<void> {
+    trigger().click();
+    await settle();
+  }
+
+  /** Width the header lays its rows in (without its padding). */
+  function contentWidth(): number {
+    const header = el('thread-header')!;
+    const style = getComputedStyle(header);
+    return header.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  }
+
+  /** Line boxes the text of an element takes. */
+  function lines(element: Element): number {
+    const tops = new Set<number>();
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of Array.from(range.getClientRects())) {
+        if (rect.width > 0) tops.add(Math.round(rect.top));
+      }
+    }
+    return tops.size;
+  }
+
+  it('phone: the name gets the first row beside the avatar and a «⋯» menu; the buttons fold away', async () => {
+    await render(PHONE);
+    expect(shown('thread-actions-menu')).toBeTrue();
+    expect(shown('thread-actions')).toBeFalse();
+    const name = box('thread-name');
+    const menu = trigger().getBoundingClientRect();
+    expect(Math.abs(middle(name) - middle(menu))).toBeLessThan(4);
+    // It was a ~70 px column («Mateo Ra…»): now the row is the name's.
+    expect(name.width).toBeGreaterThanOrEqual(180);
+    expect(trigger().textContent?.trim()).toBe('Acciones de la conversación');
+    expect(menu.height).toBeGreaterThanOrEqual(40);
+    expect(menu.width).toBeGreaterThanOrEqual(40);
+  });
+
+  it('phone: chips go on their own row and the contact data below at full width, each text in one line', async () => {
+    await render(PHONE);
+    const name = box('thread-name');
+    const status = box('thread-status');
+    const meta = box('thread-meta');
+    expect(status.top).toBeGreaterThanOrEqual(name.bottom);
+    expect(meta.top).toBeGreaterThanOrEqual(status.bottom);
+    expect(status.width).toBeGreaterThanOrEqual(contentWidth() - 1);
+    expect(meta.width).toBeGreaterThanOrEqual(contentWidth() - 1);
+    const chips = Array.from(el('thread-status')!.children).map((c) => c.getBoundingClientRect());
+    expect(chips.length).toBe(3);
+    for (const chip of chips) expect(Math.abs(middle(chip) - middle(chips[0]))).toBeLessThan(4);
+    const texts = [el('agent-replies')!, ...Array.from(el('thread-meta')!.children)];
+    expect(texts.map((t) => t.textContent?.trim())).toEqual([
+      'Respuestas de IA: 3 de 10',
+      'WhatsApp · +573000000000',
+      'Sin asignar',
+      jasmine.stringMatching(/^Ventana abierta hasta /),
+    ]);
+    for (const text of texts) {
+      expect(lines(text)).withContext(text.textContent!.trim()).toBe(1);
+    }
+  });
+
+  it('a 480 px pane shows the full name «Mateo Ramírez Gutiérrez» with no ellipsis', async () => {
+    await render(480);
+    const link = el('thread-name')!.querySelector('a')!;
+    expect(link.textContent?.trim()).toBe('Mateo Ramírez Gutiérrez');
+    expect(link.getAttribute('title')).toBe('Mateo Ramírez Gutiérrez');
+    expect(link.scrollWidth).toBeLessThanOrEqual(link.clientWidth);
+  });
+
+  it('desktop: keeps one row with name and chips, the data below and the labelled buttons; no «⋯» menu', async () => {
+    await render(DESKTOP);
+    expect(shown('thread-actions')).toBeTrue();
+    expect(shown('thread-actions-menu')).toBeFalse();
+    const name = nameBox();
+    expect(Math.abs(middle(box('agent-chip')) - middle(name))).toBeLessThan(6);
+    expect(Math.abs(middle(box('agent-replies')) - middle(name))).toBeLessThan(6);
+    const meta = box('thread-meta');
+    expect(meta.top).toBeGreaterThanOrEqual(name.bottom - 1);
+    expect(box('thread-actions').left).toBeGreaterThanOrEqual(meta.right);
+    const buttons = Array.from(el('thread-actions')!.querySelectorAll('button'));
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(['Pausar IA', 'Asignar', 'Cerrar']);
+  });
+
+  it('the «⋯» menu offers the same actions and each emits the same event as its button', async () => {
+    await render(PHONE, { unread_count: 2 });
+    await openMenu();
+    expect(labels()).toEqual(['Marcar leído', 'Pausar IA', 'Asignar', 'Cerrar']);
+    for (const [label, event] of [
+      ['Pausar IA', 'agent-pause'],
+      ['Asignar', 'assign'],
+      ['Cerrar', 'close'],
+      ['Marcar leído', 'read'],
+    ] as const) {
+      if (!items().length) await openMenu();
+      item(label).click();
+      await settle();
+      expect(actions[actions.length - 1]).toBe(event);
+      expect(items().length).withContext(`the menu closes after «${label}»`).toBe(0);
+    }
+    expect(actions).toEqual(['agent-pause', 'assign', 'close', 'read']);
+  });
+
+  it('a paused AI and a closed chat offer «Retomar IA» and «Reabrir» in the menu', async () => {
+    await render(PHONE, {
+      status: 'closed',
+      agent_state: { ...base.agent_state!, status: 'paused' },
+    });
+    await openMenu();
+    expect(labels()).toEqual(['Retomar IA', 'Asignar', 'Reabrir']);
+    item('Retomar IA').click();
+    await settle();
+    await openMenu();
+    item('Reabrir').click();
+    await settle();
+    expect(actions).toEqual(['agent-resume', 'reopen']);
+  });
+
+  it('while an action runs the menu items are disabled and the «⋯» spins', async () => {
+    await render(PHONE, {}, { busy: 'close' });
+    await openMenu();
+    expect(items().length).toBe(3);
+    expect(items().every((i) => i.disabled)).toBeTrue();
+    const icon = trigger().querySelector('i-lucide') as HTMLElement;
+    expect(icon.style.animation).toContain('spin');
+  });
+
+  it('with only permission to assign the menu offers «Asignar»; with no action there is no menu', async () => {
+    await render(PHONE, {}, { canReply: false, canAssign: true });
+    await openMenu();
+    expect(labels()).toEqual(['Asignar']);
+    TestBed.resetTestingModule();
+    await render(PHONE, {}, { canReply: false, canAssign: false });
+    expect(el('thread-actions-menu')).toBeNull();
+    expect(el('thread-actions')).toBeNull();
+    expect(box('thread-name').width).toBeGreaterThanOrEqual(180);
+  });
+});
+
+/** QUI-1256: who is writing, under the header. */
+describe('ConversationThreadComponent customer', () => {
+  it('hands the permissions down and tells the page when the chat was linked', async () => {
+    TestBed.configureTestingModule({
+      imports: [ConversationThreadComponent],
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
+    });
+    TestBed.overrideComponent(ConversationThreadComponent, {
+      remove: { imports: [MessageComposerComponent, ConversationCustomerComponent] },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    const conversation: CrmConversation = {
+      id: 2,
+      channel: 'whatsapp',
+      contact_address: '+573005551234',
+      status: 'open',
+      customer: null,
+      assigned_user: null,
+      social_channel_id: null,
+      unread_count: 0,
+      last_message_at: null,
+      last_inbound_at: null,
+      snoozed_until: null,
+      closed_at: null,
+      created_at: '2026-12-15T15:00:00.000Z',
+      window_open: true,
+      window_expires_at: null,
+    };
+    const fixture = TestBed.createComponent(ConversationThreadComponent);
+    const host = fixture.nativeElement as HTMLElement;
+    const changed: CrmConversation[] = [];
+    fixture.componentInstance.customerChanged.subscribe((value) => changed.push(value));
+    fixture.componentRef.setInput('conversation', conversation);
+    fixture.componentRef.setInput('messages', []);
+    fixture.componentRef.setInput('canReply', true);
+    fixture.componentRef.setInput('canCreateCustomer', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const child = host.querySelector('app-crm-conversation-customer') as HTMLElement & {
+      conversation: CrmConversation;
+      canLink: boolean;
+      canCreate: boolean;
+    };
+    expect(child.conversation).toBe(conversation);
+    expect(child.canLink).toBeTrue();
+    expect(child.canCreate).toBeTrue();
+    expect(host.querySelector('[data-testid="thread-name"]')?.textContent?.trim()).toBe('+573005551234');
+
+    // A company only has its legal name.
+    const linked: CrmConversation = {
+      ...conversation,
+      customer: { id: 8, first_name: null, last_name: null, legal_name: 'Óptica Panorama SAS' },
+    };
+    child.dispatchEvent(Object.assign(new Event('changed'), { linked }));
+    expect(changed.length).toBe(1);
+    fixture.componentRef.setInput('conversation', linked);
+    fixture.detectChanges();
+    const name = host.querySelector('[data-testid="thread-name"] a');
+    expect(name?.textContent?.trim()).toBe('Óptica Panorama SAS');
+    expect(name?.getAttribute('href')).toBe('/admin/customers/8');
   });
 });

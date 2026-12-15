@@ -93,6 +93,8 @@ describe('ProductsService', () => {
     product_tax_assignments: {
       createMany: jest.fn(),
       deleteMany: jest.fn(),
+      // C3 (Parte C): update lee las asignaciones actuales antes del validador.
+      findMany: jest.fn().mockResolvedValue([]),
     },
     stock_levels: {
       createMany: jest.fn(),
@@ -671,12 +673,13 @@ describe('ProductsService', () => {
       // it found against the requested ids and names the missing ones, so an
       // unmocked findMany makes it fail on `.length` of undefined before ever
       // reaching product_tax_assignments.createMany.
-      // P1-4: tipos distintos y compatibles (INC + ICA). Dos categorías sin
+      // P1-4: tipos distintos y compatibles (INC + IBUA; C3 Parte C: el ICA
+      // ya no se asigna a productos nuevos). Dos categorías sin
       // tipo contarían ambas como IVA y el create las rechazaría. (INC y no
       // IVA: el doble no configura fiscal_data y el gate F4 bloquearía IVA.)
       mockPrismaService.tax_categories.findMany.mockResolvedValue([
         { id: 3, tax_type: 'inc', tax_rates: [{ store_id: 1 }] },
-        { id: 4, tax_type: 'ica', tax_rates: [{ store_id: null }] },
+        { id: 4, tax_type: 'ibua', tax_rates: [{ store_id: null }] },
       ]);
       mockPrismaService.$transaction.mockImplementation((callback) => {
         return callback(mockPrismaService);
@@ -1283,6 +1286,47 @@ describe('ProductsService', () => {
       ).not.toHaveBeenCalled();
     });
 
+    // C3 (Parte C, D6) — una ICA legada que el producto YA tenía no hace
+    // fallar la edición; una ICA nueva sí se rechaza.
+    it.each([
+      ['ya asignada: se acepta', [{ tax_category_id: 7, is_inclusive: false }], false],
+      ['nueva: 400 TAX_ICA_NOT_SALES_TAX_001', [], true],
+    ])('update con ICA legada %s', async (_label, previous, rejects) => {
+      const existingProduct = {
+        id: 1,
+        store_id: 1,
+        name: 'Original Product',
+        base_price: 99.99,
+        state: ProductState.ACTIVE,
+        stock_levels: [],
+        product_variants: [],
+        product_images: [],
+        _count: { product_variants: 0, product_images: 0, reviews: 0 },
+      };
+      mockPrismaService.products.findFirst.mockResolvedValue(existingProduct);
+      mockPrismaService.products.update.mockResolvedValue(existingProduct);
+      mockPrismaService.tax_categories.findMany.mockResolvedValue([
+        { id: 7, name: 'ICA Bogotá', tax_type: 'ica', tax_rates: [] },
+      ]);
+      mockPrismaService.product_tax_assignments.findMany.mockResolvedValue(
+        previous,
+      );
+      txPassthrough();
+
+      const err: any = await service
+        .update(1, { tax_category_ids: [7] })
+        .catch((e) => e);
+
+      if (rejects) {
+        expect(err).toBeInstanceOf(VendixHttpException);
+        expect(err.errorCode).toBe('TAX_ICA_NOT_SALES_TAX_001');
+      } else {
+        // Positive outcome: the update succeeds and persists the product.
+        expect(err).not.toBeInstanceOf(Error);
+        expect(mockPrismaService.products.update).toHaveBeenCalled();
+      }
+    });
+
     // QUI-911 — el payload de la edición masiva de impuestos (solo ids y mapa)
     // no apaga ni reescribe la oferta de un producto de venta.
     it.each([
@@ -1353,6 +1397,75 @@ describe('ProductsService', () => {
         }
       },
     );
+  });
+
+  // r5 H2 — el formulario de producto reenvía siempre account_code (y el de
+  // cada variante). Al editar, los códigos ya guardados en el producto y sus
+  // variantes no se vuelven a juzgar: un producto con una cuenta anterior a la
+  // regla de ingreso se puede editar en precio o stock.
+  describe('subcuenta PUC al editar (r5 H2)', () => {
+    it('cada código se exime solo contra el que ya tenía su propia posición (producto o variante con id)', async () => {
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      mockPrismaService.product_variants.findMany.mockResolvedValueOnce([
+        { id: 5, account_code: '425050' },
+        { id: 6, account_code: null },
+      ]);
+      await (service as any).assertAccountCodesArePostable(
+        { account_code: '110505', variants: [{ id: 5, account_code: '425050' }] },
+        { id: 9, account_code: '110505' },
+      );
+      expect(mockPrismaService.product_variants.findMany).toHaveBeenCalledWith({
+        where: { product_id: 9 },
+        select: { id: true, account_code: true },
+      });
+      const calls = mockAutoEntryService.validateProductAccountCodes.mock.calls;
+      expect(calls).toEqual([
+        [1, ['110505'], { already_stored: ['110505'] }],
+        [1, ['425050'], { already_stored: ['425050'] }],
+      ]);
+    });
+
+    // r11 H14 — un código heredado inutilizable (p. ej. 110505) del producto no
+    // se copia a otra variante sin juzgarse.
+    it('el código heredado del producto copiado a una variante nueva NO queda exento', async () => {
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      mockPrismaService.product_variants.findMany.mockResolvedValueOnce([
+        { id: 5, account_code: null },
+      ]);
+      await (service as any).assertAccountCodesArePostable(
+        { variants: [{ account_code: '110505' }, { id: 5, account_code: '110505' }] },
+        { id: 9, account_code: '110505' },
+      );
+      expect(
+        mockAutoEntryService.validateProductAccountCodes.mock.calls,
+      ).toEqual([
+        [1, ['110505'], { already_stored: [] }],
+        [1, ['110505'], { already_stored: [null] }],
+      ]);
+    });
+
+    it('el código heredado copiado se rechaza con el error real del validador', async () => {
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      mockAutoEntryService.validateProductAccountCodes.mockRejectedValueOnce(
+        new Error('cuenta inutilizable'),
+      );
+      await expect(
+        (service as any).assertAccountCodesArePostable(
+          { variants: [{ account_code: '110505' }] },
+          { id: 9, account_code: '110505' },
+        ),
+      ).rejects.toThrow('cuenta inutilizable');
+    });
+
+    it('al crear no hay códigos guardados: se juzga todo, como antes', async () => {
+      mockAutoEntryService.validateProductAccountCodes.mockClear();
+      await (service as any).assertAccountCodesArePostable({ account_code: '413505' });
+      expect(mockAutoEntryService.validateProductAccountCodes).toHaveBeenCalledWith(
+        1,
+        ['413505'],
+        { already_stored: [] },
+      );
+    });
   });
 
   describe('findAll', () => {

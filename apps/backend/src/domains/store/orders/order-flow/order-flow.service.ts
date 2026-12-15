@@ -31,6 +31,10 @@ import {
   canCancelPayment,
   canCancelPaymentAsRole,
   canRefund,
+  REFUNDABLE_ORDER_STATES,
+  isPreDeliveryRefundState,
+  isCreditSaleWithAbono,
+  orderOverpaidAfterRemoving,
   canCancel,
   canAssignShipping,
   canConfirmDelivery,
@@ -72,7 +76,7 @@ import {
 } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import { StorePrismaService } from 'src/prisma/services/store-prisma.service';
-import { assertOrderNotInvoiceLocked } from '../utils/invoice-lock.util';
+import { assertOrderNotInvoiceLocked, isOrderInvoiceLocked } from '../utils/invoice-lock.util';
 import { Prisma, order_delivery_type_enum, order_state_enum, payment_methods_type_enum, payments_state_enum } from '@prisma/client';
 import { createHash } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -2318,10 +2322,11 @@ export class OrderFlowService {
     // The winning state claim serializes flow/pay attempts. Re-read settled
     // payments AFTER it, before draft reservation or any new payment row.
     // m3 invariant (CP-REFUND-FLOW-REDESIGN step 2): `getOrder` carries no
-    // `refunds`, so `isOrderFullyPaid` discounts zero here — safe because
-    // this claim only admits pre-fulfillment states
-    // (draft/created/shipped/pending_payment), which can never hold a
-    // completed refund (REFUNDABLE_STATES = delivered/finished).
+    // `refunds`, so `isOrderFullyPaid` discounts zero here. QUI-1210: a
+    // pre-delivery state can now hold a completed refund, but only of a fully
+    // paid order, and that refund cancels its undelivered lines and lowers
+    // `grand_total` by the same amount — the gross settled amount still
+    // covers the new total, so the order correctly stays "already paid".
     const settledAmount = getSettledOrderAmount(order).plus(heldDepositToApply);
     if (isOrderFullyPaid(order, settledAmount)) {
       if (preClaimState && preClaimState !== 'draft') {
@@ -4509,6 +4514,32 @@ export class OrderFlowService {
   }
 
   /**
+   * Abonos registered from Cuentas por Cobrar for this order that still hold.
+   * They live only in `ar_payments` (`payment_id` null), never in `payments`.
+   */
+  private async sumReceivableAbonosInTx(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number },
+  ): Promise<Prisma.Decimal> {
+    const abonos = await tx.ar_payments.findMany({
+      where: {
+        payment_id: null,
+        accounts_receivable: {
+          store_id: order.store_id,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+        },
+        OR: [
+          { refunds: { is: null } },
+          { refunds: { is: { state: { in: ['failed', 'cancelled'] } } } },
+        ],
+      },
+      select: { amount: true },
+    });
+    return abonos.reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
+  }
+
+  /**
    * Cancel payment of an order.
    * - `pending_payment`/`processing` -> `created`. Owner rule: «cancelar el
    *   pago» corrects a wrongly registered payment method so it can be
@@ -4697,6 +4728,18 @@ export class OrderFlowService {
         orphanScanOrderId: orderId,
       });
 
+      // A Cuentas por Cobrar abono is not one of the payments voided here: the
+      // customer still paid it, so it stays in the order totals. Wiping it
+      // would also reopen the order for item edits (QUI-1259).
+      const receivableAbonos = await this.sumReceivableAbonosInTx(tx, freshOrder);
+      const unpaidTotals = {
+        total_paid: receivableAbonos,
+        remaining_balance: Prisma.Decimal.max(
+          new Prisma.Decimal(freshOrder.grand_total).minus(receivableAbonos),
+          0,
+        ),
+      };
+
       if (freshIsFulfilledCancel) {
         // B4/B1b — NOT `created`, and NOT collapsed to `delivered` either:
         // the goods already left (stock stays exactly as committed), so the
@@ -4708,8 +4751,7 @@ export class OrderFlowService {
           data: {
             state: freshOrder.state,
             completed_at: null,
-            total_paid: 0,
-            remaining_balance: freshOrder.grand_total,
+            ...unpaidTotals,
             updated_at: new Date(),
           },
         });
@@ -4724,8 +4766,7 @@ export class OrderFlowService {
           data: {
             state: 'created',
             completed_at: null,
-            total_paid: 0,
-            remaining_balance: freshOrder.grand_total,
+            ...unpaidTotals,
             updated_at: new Date(),
           },
         });
@@ -5208,9 +5249,12 @@ export class OrderFlowService {
       hasOrderItems: (order.order_items ?? []).length > 0,
       // Only the refund predicate reads it: resolved for the refundable states alone.
       hasLiveDepositAdvance:
-        state === 'delivered' || state === 'finished'
+        REFUNDABLE_ORDER_STATES.includes(state)
           ? await hasLiveDepositAdvance(this.prisma, orderId, order.payments ?? [])
           : undefined,
+      invoiceLocked: isPreDeliveryRefundState(state)
+        ? await isOrderInvoiceLocked(this.prisma, orderId)
+        : undefined,
     };
     const roleCtx = { roles: RequestContextService.getRoles() };
 
@@ -5447,7 +5491,8 @@ export class OrderFlowService {
     // `hasRefundableBalance`, which already treat them identically). Only
     // advertising it for `delivered` was a parity gap: a `finished` order
     // could be refunded at the endpoint but the action never appeared here.
-    if (state === 'delivered' || state === 'finished') {
+    // QUI-1210 S4.2 — also before delivery (`canRefund` asks for a fully paid order there).
+    if (REFUNDABLE_ORDER_STATES.includes(state)) {
       actions.push({ code: 'refund', label_key: 'ORD_ACTION_REFUND', ...canRefund(snapshot) });
     }
 
@@ -6316,10 +6361,15 @@ export class OrderFlowService {
    * El orden de evaluación (pagada primero, luego terminal) es el histórico de
    * `cancelOrderItem`. Lee solo lo ya cargado en `order` (`payments`, `state`).
    */
-  public getOrderItemCancelBlock(order: any): OrderItemCancelBlock | null {
-    const isPaid = order.payments?.some((payment: any) =>
-      SETTLED_PAYMENT_STATES.has(payment.state),
-    );
+  public getOrderItemCancelBlock(
+    order: any,
+    opts: { ignorePaid?: boolean } = {},
+  ): OrderItemCancelBlock | null {
+    const isPaid =
+      !opts.ignorePaid &&
+      order.payments?.some((payment: any) =>
+        SETTLED_PAYMENT_STATES.has(payment.state),
+      );
     if (isPaid) {
       return {
         code: ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
@@ -6347,6 +6397,7 @@ export class OrderFlowService {
     tx: Prisma.TransactionClient,
     orderId: number,
     storeId: number,
+    opts: { ignorePaid?: boolean } = {},
   ): Promise<void> {
     const lockedOrder = await this.assertUnsplitOrderAfterLock(tx, orderId, storeId);
     if (['finished', 'cancelled', 'refunded'].includes(lockedOrder.state)) {
@@ -6356,6 +6407,7 @@ export class OrderFlowService {
         { reason: 'terminal_state', state: lockedOrder.state },
       );
     }
+    if (opts.ignorePaid) return;
     const settledPayment = await tx.payments.findFirst({
       where: {
         order_id: orderId,
@@ -6500,7 +6552,18 @@ export class OrderFlowService {
     orderItemId: number,
     reason: string,
     cancellationType?: OrderItemCancellationType,
+    /** QUI-1210 S3.3 — only the order detail passes it: a partial payment
+     * does not block while what was paid fits in the total that remains
+     * (checked on the recalculated order, inside the transaction). Table and
+     * station keep refusing any charged line. */
+    opts: {
+      allowPartialPayment?: boolean;
+      /** QUI-1210 S2.4 — table: refuse, under the order lock, a line already
+       * sent to the kitchen or delivered (the pre-read can race a fire). */
+      rejectSentOrDeliveredMessage?: string;
+    } = {},
   ) {
+    const allowPartialPayment = opts.allowPartialPayment === true;
     // 1. Orden debe existir en la tienda del contexto. `getOrder` lanza 404
     //    si no la encuentra o no pertenece al scope.
     const order = await this.getOrder(orderId);
@@ -6509,9 +6572,14 @@ export class OrderFlowService {
 
     // No `payment_status` column exists on orders. Settlement is evidenced by
     // the payment rows, just as in cancelDeliveredOrderItem (ADR-02).
-    const orderBlock = this.getOrderItemCancelBlock(order);
+    const orderBlock = this.getOrderItemCancelBlock(order, {
+      ignorePaid: allowPartialPayment,
+    });
     if (orderBlock) {
       throw new VendixHttpException(orderBlock.code, orderBlock.message);
+    }
+    if (isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
     }
     // Con factura electrónica vigente la línea queda congelada: nota crédito.
     await assertOrderNotInvoiceLocked(this.prisma, orderId);
@@ -6546,14 +6614,42 @@ export class OrderFlowService {
     // Explicit budget (repo convention): the 5 s Prisma default expired in
     // rush hour, when restaurant cancellations take 7-11 s.
     const effects = await this.prisma.$transaction(async (tx) => {
-      await this.assertOrderItemsCancellableInTx(tx, orderId, order.store_id);
-      return this.cancelOrderItemInTx(tx, {
+      await this.assertOrderItemsCancellableInTx(tx, orderId, order.store_id, {
+        ignorePaid: allowPartialPayment,
+      });
+      await this.assertNoCreditAbono(tx, orderId, order.store_id);
+      if (opts.rejectSentOrDeliveredMessage) {
+        const line = await tx.order_items.findFirst({
+          where: { id: orderItemId, order_id: orderId },
+          select: {
+            delivered_at: true,
+            inventory_consumed_at_fire: true,
+            kitchen_ticket_items: { select: { status: true } },
+          },
+        });
+        const sentOrDelivered =
+          !!line &&
+          (line.delivered_at != null ||
+            line.inventory_consumed_at_fire === true ||
+            line.kitchen_ticket_items.some((kti) => kti.status !== 'cancelled'));
+        if (sentOrDelivered) {
+          throw new VendixHttpException(
+            ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
+            opts.rejectSentOrDeliveredMessage,
+          );
+        }
+      }
+      const result = await this.cancelOrderItemInTx(tx, {
         order: { ...order, id: orderId },
         orderItemId,
         reason,
         cancellationType,
         classification,
       });
+      if (allowPartialPayment && !result.alreadyCancelled) {
+        await this.assertNotOverpaidAfterItemCancelInTx(tx, orderId);
+      }
+      return result;
     }, { timeout: 20_000, maxWait: 5_000 });
 
     if (effects.alreadyCancelled) return this.getOrder(orderId);
@@ -6574,6 +6670,55 @@ export class OrderFlowService {
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
     return this.getOrder(orderId);
+  }
+
+  /**
+   * QUI-1210 — a line of a credit sale with an abono does not leave the order
+   * (`isCreditSaleWithAbono`). Call it with the `tx` that holds the order lock
+   * (every abono takes it), so an abono registered since the pre-read blocks
+   * too. Public: the kitchen checks it before writing its ticket.
+   */
+  async assertNoCreditAbono(
+    client: Prisma.TransactionClient | StorePrismaService,
+    orderId: number,
+    storeId: number,
+    /** QUI-1259 — the order editors reject with their own message. */
+    error: (typeof ErrorCodes)[keyof typeof ErrorCodes] = ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001,
+  ): Promise<void> {
+    const fresh = await client.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { payment_form: true, total_paid: true, payments: { select: { state: true } } },
+    });
+    if (fresh && isCreditSaleWithAbono(fresh)) {
+      throw new VendixHttpException(error);
+    }
+  }
+
+  /**
+   * QUI-1210 S3.3 — after the line left the order (totals recalculated in the
+   * same tx), what was paid net of completed refunds must still fit in the new
+   * total: the deposit stays applied and no money has to go back. Otherwise
+   * the whole cancel rolls back and the refund is the way out.
+   */
+  private async assertNotOverpaidAfterItemCancelInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+  ): Promise<void> {
+    const fresh = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: {
+        grand_total: true,
+        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        refunds: { select: { state: true, amount: true } },
+      },
+    });
+    if (fresh && orderOverpaidAfterRemoving(fresh as any, 0)) {
+      throw new VendixHttpException(
+        ErrorCodes.ORD_ITEM_CANCEL_PAID_001,
+        'Lo pagado supera el total que quedaría sin este ítem: reembólsalo desde el detalle de la orden (si la orden tiene saldo pendiente, cóbralo primero).',
+        { reason: 'overpaid_after_cancel' },
+      );
+    }
   }
 
   /**
@@ -6599,6 +6744,9 @@ export class OrderFlowService {
       reason: string;
       cancellationType?: OrderItemCancellationType;
       skipTotalsRecalc?: boolean;
+      /** The caller already released this line's reservation in the same tx
+       * (a second release would take a sibling line's reservation). */
+      reservationReleased?: boolean;
       classification?: OrderItemCancelClassification;
     },
   ): Promise<OrderItemCancelEffects> {
@@ -6757,7 +6905,12 @@ export class OrderFlowService {
     // handled above via `disposeConsumedPreparedLeaves`), and lines whose
     // stock was already consumed/released by the branches above.
     const releaseQty = orderItem.stock_units_consumed ?? orderItem.quantity;
-    if (orderItem.product_id != null && releaseQty > 0 && !orderItem.inventory_consumed_at_fire) {
+    if (
+      !params.reservationReleased &&
+      orderItem.product_id != null &&
+      releaseQty > 0 &&
+      !orderItem.inventory_consumed_at_fire
+    ) {
       await this.stockLevelManager.releaseReservationQuantity(
         'order',
         orderId,
@@ -6812,6 +6965,123 @@ export class OrderFlowService {
    * insumos, registra la disposición de platos preparados y emite los SSE del
    * KDS. No hace nada si la línea ya estaba cancelada.
    */
+  /**
+   * QUI-1210 S4 — a refund of an order that is not delivered yet takes the
+   * undelivered lines it refunds out of the order, inside the refund's own
+   * transaction: the shared cancel core (KDS, reservation release, dish
+   * disposition) runs per line and the totals are recalculated once, so the
+   * line is never delivered nor committed afterwards. The money side stays in
+   * `RefundFlowService.createRefund`. `order` has the `getOrder` shape, read
+   * before the transaction. Returns the post-commit effects to run once the
+   * refund committed.
+   */
+  public async cancelRefundedUndeliveredLinesInTx(
+    tx: Prisma.TransactionClient,
+    order: any,
+    lines: ReadonlyArray<{
+      orderItemId: number;
+      cancellationType?: OrderItemCancellationType;
+      /** Money returned for the line (net + tax) by the refund. */
+      refundAmount?: number;
+      /** The refund already released the line's reservation (write-off). */
+      reservationReleased?: boolean;
+    }>,
+    reason: string,
+  ): Promise<() => Promise<void>> {
+    const orderId: number = order.id;
+    const discountOverride = await this.resolveRefundedLinesDiscountInTx(tx, orderId, lines);
+    const done: OrderItemCancelEffects[] = [];
+    for (const line of lines) {
+      done.push(
+        await this.cancelOrderItemInTx(tx, {
+          order,
+          orderItemId: line.orderItemId,
+          reason,
+          cancellationType: line.cancellationType,
+          skipTotalsRecalc: true,
+          reservationReleased: line.reservationReleased,
+        }),
+      );
+    }
+    if (done.some((effects) => !effects.alreadyCancelled)) {
+      await this.recalcOrderTotalsFromActiveLinesInTx(
+        tx,
+        order,
+        orderId,
+        discountOverride != null ? { discountOverride } : undefined,
+      );
+    }
+    return async () => {
+      const cancelled = done.filter((effects) => !effects.alreadyCancelled);
+      for (const effects of cancelled) {
+        await this.runOrderItemCancelEffectsAfterCommit(
+          orderId,
+          effects.orderItemId,
+          order.store_id,
+          effects,
+        );
+      }
+      if (cancelled.length === 0) return;
+      await this.syncOrderDeliveryAfterItemChange(orderId, 'advance');
+      for (const effects of cancelled) {
+        this.announceItemCancelled({
+          store_id: order.store_id,
+          order_id: orderId,
+          order_item_id: effects.orderItemId,
+        });
+      }
+    };
+  }
+
+  /**
+   * QUI-1210 S4 — the order discount (header, after tax) is spread over the
+   * lines, so a refunded line returns its gross minus its share. Keeping the
+   * whole header discount after removing the line would leave the new total
+   * below what the customer still paid. The share that left with the refund
+   * (line gross − money returned) comes off the header discount, so
+   * `new grand_total = old grand_total − refunded`. `null` = no change.
+   */
+  private async resolveRefundedLinesDiscountInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    lines: ReadonlyArray<{ orderItemId: number; refundAmount?: number }>,
+  ): Promise<number | null> {
+    const withAmount = lines.filter((line) => line.refundAmount != null);
+    if (withAmount.length === 0) return null;
+    const header = await tx.orders.findFirst({
+      where: { id: orderId },
+      select: { discount_amount: true },
+    });
+    const discount = Number(header?.discount_amount ?? 0);
+    if (!(discount > 0)) return null;
+    const rows = await tx.order_items.findMany({
+      where: {
+        id: { in: withAmount.map((line) => line.orderItemId) },
+        order_id: orderId,
+        cancelled_at: null,
+      },
+      select: {
+        id: true,
+        total_price: true,
+        tax_amount_item: true,
+        quantity: true,
+        weight: true,
+        price_unit_quantity: true,
+        order_item_taxes: { select: { tax_amount: true } },
+      },
+    });
+    let share = 0;
+    for (const row of rows) {
+      const refunded = Number(
+        withAmount.find((line) => line.orderItemId === row.id)?.refundAmount ?? 0,
+      );
+      const gross = Number(row.total_price) + resolveOrderLineTaxTotal(row as any);
+      share += Math.max(0, gross - refunded);
+    }
+    const next = Math.round(Math.max(0, discount - share) * 100) / 100;
+    return next === discount ? null : next;
+  }
+
   public async runOrderItemCancelEffectsAfterCommit(
     orderId: number,
     orderItemId: number,
@@ -7072,6 +7342,9 @@ export class OrderFlowService {
         `No se puede cancelar un ítem en estado '${order.state}'`,
       );
     }
+    if (isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
+    }
     if (await this.isOrderPaidForKitchenCancel(orderId, tx)) {
       throw new VendixHttpException(
         ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
@@ -7120,8 +7393,9 @@ export class OrderFlowService {
    * con `ITEM_ALREADY_DELIVERED`).
    *
    * Reglas:
-   *   1. GUARDS — espejo del seam: bloquea si la orden está cobrada o en
-   *      estado terminal (`finished`/`cancelled`/`refunded`).
+   *   1. GUARDS — espejo del seam: bloquea si la orden está cobrada, si es una
+   *      venta a crédito con abonos (QUI-1210) o si está en estado terminal
+   *      (`finished`/`cancelled`/`refunded`).
    *   2. MOTIVO obligatorio (mín 3) + DESTINO obligatorio (`restock` |
    *      `waste`): el DTO lo exige (400/422 sin ellos); la validación acá
    *      queda como defensa en profundidad para callers directos.
@@ -7160,6 +7434,11 @@ export class OrderFlowService {
         `No se puede cancelar un plato de una orden en estado '${order.state}'.`,
         { state: order.state },
       );
+    }
+    // Antes que «ya fue cobrada»: un crédito con abono todavía debe saldo. Una
+    // orden finalizada conserva su propio rechazo, más abajo.
+    if (order.state !== 'finished' && isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
     }
     if (order.payments?.some((payment) =>
       SETTLED_PAYMENT_STATES.has(payment.state),
@@ -7277,6 +7556,7 @@ export class OrderFlowService {
           { state: lockedOrder.state },
         );
       }
+      await this.assertNoCreditAbono(tx, orderId, order.store_id);
       const settledPayment = await tx.payments.findFirst({
         where: {
           order_id: orderId,

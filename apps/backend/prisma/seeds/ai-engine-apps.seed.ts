@@ -6,10 +6,15 @@ import { DATA_COLLECTION_TEMPLATE_BUILDER_APPLICATION } from './data-collection-
 import { WORKFLOW_DOCUMENT_EXTRACT_APPLICATION } from './workflow-document-extract.application';
 import { WORKFLOW_AI_STEP_APPLICATION } from './workflow-ai-step.application';
 import { WORKFLOW_INSIGHTS_SUMMARY_APPLICATION } from './workflow-insights-summary.application';
+import { WORKFLOW_WA_AGENT_APPLICATION } from './workflow-wa-agent.application';
 import {
   AGENT_SETTINGS_ONLY_APPLICATIONS,
   AGENT_SETTINGS_ONLY_APP_KEYS,
 } from './agent-guardrail.application';
+import {
+  IMPORT_AI_APPLICATIONS,
+  IMPORT_AI_APP_KEYS,
+} from './import-ai.application';
 import { PAYMENT_VALIDATION_AI_APPLICATIONS } from './payment-validation-ai.application';
 
 export interface SeedAIEngineAppsResult {
@@ -154,8 +159,12 @@ Example D — a line with "IBUA $65/u" in an "Otros imp." column (value per unit
     WORKFLOW_DOCUMENT_EXTRACT_APPLICATION,
     WORKFLOW_AI_STEP_APPLICATION,
     WORKFLOW_INSIGHTS_SUMMARY_APPLICATION,
+    // QUI-1215: nodos de WhatsApp de los flujos (resumen y respuestas).
+    WORKFLOW_WA_AGENT_APPLICATION,
     // Vex tie-breaker classifier and agent guardrail: inactive, no config.
     ...AGENT_SETTINGS_ONLY_APPLICATIONS,
+    // Universal importer classifier and table extractor: inactive, no config.
+    ...IMPORT_AI_APPLICATIONS,
     // QUI-1197 F4 — IA opcional en la validación de pagos.
     ...PAYMENT_VALIDATION_AI_APPLICATIONS,
     {
@@ -2116,7 +2125,8 @@ async function linkTextAppsWhenNoDefault(
           app.model_type === 'text' &&
           !VISION_APP_KEYS.has(app.key) &&
           // Off until super admin picks their model (agent-guardrail.application).
-          !AGENT_SETTINGS_ONLY_APP_KEYS.has(app.key),
+          !AGENT_SETTINGS_ONLY_APP_KEYS.has(app.key) &&
+          !IMPORT_AI_APP_KEYS.has(app.key),
       )
       .map((app) => app.key);
 

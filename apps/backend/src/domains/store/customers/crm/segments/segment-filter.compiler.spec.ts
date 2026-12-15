@@ -116,6 +116,21 @@ describe('segment filter compiler', () => {
       expect(compile(one('abandoned_cart', 'exists', false)).text).toContain('NOT EXISTS (SELECT 1 FROM "carts" c');
     });
 
+    it('QUI-1216: matches customers that arrived through a Meta ad or campaign label of the store', () => {
+      const byAd = compile(one('meta_ad', 'in', [3, 4]));
+      expect(byAd.text).toContain('FROM "crm_ad_chats" ch');
+      expect(byAd.text).toContain('ch."store_id" = su."store_id" AND cv."customer_id" = su."user_id"');
+      expect(byAd.text).toContain('ch."ad_id" = ANY($1::int[])');
+      expect(byAd.values).toEqual([[3, 4]]);
+      const byCampaign = compile(one('meta_ad_campaign', 'eq', 7));
+      expect(byCampaign.text).toContain('ad."campaign_id" = $1::int');
+      expect(byCampaign.values).toEqual([7]);
+      expect(compile(one('meta_ad', 'exists', false)).text).toContain('NOT EXISTS (SELECT 1 FROM "crm_ad_chats" ch');
+      expect(() => parseSegmentFilter(one('meta_ad_campaign', 'exists', true))).toThrow(
+        SegmentFilterError,
+      );
+    });
+
     it('binds RFM membership from the shared scorer as an id list', () => {
       const sql = compile(one('rfm', 'in', ['Campeones', 'En riesgo']));
       expect(sql.text).toBe('(su."user_id" = ANY($1::int[]))');

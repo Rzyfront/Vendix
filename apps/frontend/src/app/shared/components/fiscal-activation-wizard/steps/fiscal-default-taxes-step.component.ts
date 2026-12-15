@@ -46,7 +46,7 @@ import { parseApiError } from '../../../../core/utils/parse-api-error';
       <app-confirmation-modal
         [(isOpen)]="confirmForceOpen"
         title="Sobrescribir impuestos actuales"
-        message="Ya tienes impuestos configurados. Al continuar con los valores predeterminados se <strong>sobrescribirán tus tarifas actuales</strong> por los valores estándar colombianos (IVA 19%, IVA 5%, IVA Exento, Impoconsumo 8%, ICA Bogotá y Retención en la Fuente). Esta acción no se puede deshacer."
+        message="Ya tienes impuestos configurados. Al continuar con los valores predeterminados se <strong>sobrescribirán tus tarifas actuales</strong> por los valores estándar colombianos (IVA 19%, IVA 5%, IVA Exento e Impoconsumo 8%). Esta acción no se puede deshacer."
         confirmText="Sí, sobrescribir"
         cancelText="Cancelar"
         confirmVariant="danger"
@@ -82,7 +82,20 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
     mode: 'defaults',
     taxes: [],
   });
-  readonly existingCount = signal(0);
+  /** Default-taxes snapshot from the wizard prefill (refreshed on stale 409). */
+  private readonly prefillTaxes = signal<WizardPrefillDefaultTaxes | null>(
+    null,
+  );
+  /**
+   * H3: sales-tax categories left after dropping legacy withholding rows with
+   * the same filter the form prefill uses. `total_categories` still counts
+   * those legacy rows, so it must not drive the overwrite warning, `force` or
+   * the inherited-config check.
+   */
+  readonly salesCount = computed(() => {
+    const taxes = this.prefillTaxes();
+    return taxes ? (this.toTaxesFormValue(taxes).taxes?.length ?? 0) : 0;
+  });
   readonly readOnlyForStore = computed(
     () =>
       this.service.userScope() === 'store' &&
@@ -132,10 +145,10 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
       // No prefill or backend reported no taxes — defaults mode.
       return;
     }
-    this.existingCount.set(taxes.total_categories);
-    if (taxes.total_categories > 0) {
-      this.initial.set(this.toTaxesFormValue(taxes));
-    }
+    this.prefillTaxes.set(taxes);
+    // A3/A5: a scope that only has legacy withholding rows stays in defaults
+    // mode instead of an empty custom list.
+    if (this.salesCount() > 0) this.initial.set(this.toTaxesFormValue(taxes));
   }
 
   private toTaxesFormValue(
@@ -149,44 +162,60 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
       // while the form stores the human-readable percentage (19, 5, 0.966), so
       // multiply by 100. Round to strip binary-float artifacts
       // (0.19 * 100 = 19.000000000000004).
-      taxes: taxes.categories.map((category) => ({
-        name: category.name,
-        percentage:
-          category.rate != null
-            ? Math.round(category.rate * 100 * 1e6) / 1e6
-            : 0,
-        type: this.mapFiscalTaxType(category.tax_type, category.name),
-      })),
+      // A3/A5 (impuestos-venta): legacy withholding categories are not sales
+      // taxes. They are neither offered again nor re-posted (the backend
+      // rejects them); their rows stay untouched.
+      taxes: taxes.categories.flatMap((category) => {
+        const type = this.mapFiscalTaxType(category.tax_type, category.name);
+        if (!type) return [];
+        return [
+          {
+            name: category.name,
+            percentage:
+              category.rate != null
+                ? Math.round(category.rate * 100 * 1e6) / 1e6
+                : 0,
+            type,
+          },
+        ];
+      }),
     };
   }
 
   /**
-   * Maps the backend fiscal `tax_type` ('iva' | 'inc' | 'ica' | 'withholding')
+   * Maps the backend fiscal `tax_type` ('iva' | 'inc' | 'withholding' | 'ica')
    * back to the UI tax type. Falls back to a name-based guess only when the
-   * category is not yet classified (`tax_type === null`).
+   * category is not yet classified (`tax_type === null`). Only typed
+   * withholdings and ICA return `null`: an untyped row always counts as a sales tax
+   * (the backend `salesTaxTypeWhere` keeps `tax_type: null` as IVA), whatever
+   * its name, so `salesCount`, `force` and the overwrite warning stay aligned
+   * with the backend 409.
    */
   private mapFiscalTaxType(
     taxType: string | null,
     name: string,
-  ): TaxRow['type'] {
+  ): TaxRow['type'] | null {
     switch ((taxType ?? '').toLowerCase()) {
       case 'iva':
         return 'VAT';
       case 'inc':
         return 'INC';
+      // C3 (Parte C): ICA is not a sales tax; legacy rows are not forwarded.
       case 'ica':
-        return 'ICA';
       case 'withholding':
-        return 'WITHHOLDING';
+      case 'reteiva':
+      case 'reteica':
+        return null;
       default:
+        // H2: an untyped legacy ICA row must not become a fake iva category.
+        // Word boundary so «Electrónica» is not caught.
+        if (/\bica\b|industria y comercio/i.test(name)) return null;
         return this.guessType(name);
     }
   }
 
   private guessType(name: string): TaxRow['type'] {
     const normalized = name.toLowerCase();
-    if (normalized.includes('ica')) return 'ICA';
-    if (normalized.includes('ret')) return 'WITHHOLDING';
     if (
       normalized.includes('consumo') ||
       normalized.includes('impoconsumo') ||
@@ -201,7 +230,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
   }
 
   private mapType(t: TaxRow['type']): 'percentage' | 'fixed' {
-    // Backend TaxType only supports percentage/fixed. VAT/ICA/WITHHOLDING are all percentage-based.
+    // Backend TaxType only supports percentage/fixed. VAT/INC are all percentage-based.
     return 'percentage';
   }
 
@@ -214,7 +243,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
 
     if (this.readOnlyForStore()) {
       this.submitting.set(true);
-      if (this.existingCount() === 0) {
+      if (this.salesCount() === 0) {
         this.localError.set(
           'La configuración fiscal heredada todavía no tiene impuestos configurados.',
         );
@@ -222,7 +251,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
         return null;
       }
       const ref = {
-        count: this.existingCount(),
+        count: this.salesCount(),
         inherited: true,
         completed_at: new Date().toISOString(),
       };
@@ -237,7 +266,7 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
     // OVERWRITES the current rates. Ask for explicit confirmation first and
     // only then seed with force. If the user cancels, do nothing.
     let force = false;
-    if (value.mode === 'defaults' && this.existingCount() > 0) {
+    if (value.mode === 'defaults' && this.salesCount() > 0) {
       const confirmed = await this.askForceOverwrite();
       if (!confirmed) return null;
       force = true;
@@ -308,9 +337,8 @@ export class FiscalDefaultTaxesStepComponent implements FiscalWizardStepHost {
       if (!confirmed) {
         // Keep the existing taxes; refresh the count so the step still commits.
         await this.service.loadPrefill(true);
-        const existing =
-          this.service.prefill()?.default_taxes?.total_categories ?? 0;
-        this.existingCount.set(existing);
+        this.prefillTaxes.set(this.service.prefill()?.default_taxes ?? null);
+        const existing = this.salesCount();
         if (existing === 0) throw error;
         return existing;
       }

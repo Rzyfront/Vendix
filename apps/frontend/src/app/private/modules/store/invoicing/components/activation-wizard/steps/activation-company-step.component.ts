@@ -27,6 +27,7 @@ import {
 } from '../../../../../../../shared/components/forms/legal-data-form/legal-data-form.component';
 import { IconComponent } from '../../../../../../../shared/components/icon/icon.component';
 import { ToastService } from '../../../../../../../shared/components/toast/toast.service';
+import { extractSettingsWarnings } from '../../../../../../../shared/utils/settings-warnings.util';
 import type {
   FiscalApiScope,
   FiscalDataEnvelope,
@@ -294,11 +295,15 @@ export class ActivationCompanyStepComponent {
       .patchFiscalDataSettings(this.apiScope(), payload)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: () => {
+        next: (response) => {
           this.saving.set(false);
           this.editing.set(false);
           this.fiscalData.set({ ...(this.fiscalData() ?? {}), ...(payload as FiscalDataSettings) });
           this.toast.success('Datos de la empresa guardados');
+          // C7: avisos no bloqueantes del backend (NIT cambiado con DIAN activa).
+          for (const message of extractSettingsWarnings(response)) {
+            this.toast.warning(message);
+          }
           this.changed.emit();
         },
         error: (error) => {

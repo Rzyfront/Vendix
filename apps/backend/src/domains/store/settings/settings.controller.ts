@@ -119,12 +119,14 @@ export class SettingsController {
     description: 'Fiscal data section updated successfully',
   })
   async updateFiscalData(@Body() dto: UpdateStoreFiscalDataDto) {
-    const { fiscal_data, fiscal_calendar } =
+    // C7 (Parte C): `warnings` avisa (sin bloquear) si cambió el NIT con la
+    // facturación electrónica activa.
+    const { fiscal_data, fiscal_calendar, warnings } =
       await this.settingsService.updateFiscalDataWithCalendar(
         dto as unknown as Record<string, unknown>,
       );
     return this.responseService.success(
-      { fiscal_data, fiscal_calendar },
+      { fiscal_data, fiscal_calendar, warnings },
       'Fiscal data updated successfully',
     );
   }

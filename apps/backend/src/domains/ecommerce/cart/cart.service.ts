@@ -76,6 +76,13 @@ export class CartService {
               where: { is_main: true },
               take: 1,
             },
+            // QUI-1227: tasa de impuesto por línea (`tax_rate`) para el
+            // detalle del carrito con «Mostrar impuestos» activo.
+            product_tax_assignments: {
+              include: {
+                tax_categories: { include: { tax_rates: true } },
+              },
+            },
           },
         },
         product_variant: {
@@ -747,6 +754,10 @@ export class CartService {
           notes: item.notes ?? null,
           unit_price: item.unit_price,
           total_price: Number(item.unit_price) * item.quantity,
+          // QUI-1227: suma de tasas del producto (0.19 = 19 %). Solo
+          // informativo: el detalle del carrito calcula «Impuestos
+          // incluidos» con ella; el cobro sigue saliendo del checkout.
+          tax_rate: this.storefrontPrice.getTotalTaxRate(item.product),
           product: {
             name: item.product.name,
             slug: item.product.slug,

@@ -26,6 +26,13 @@ import {
 } from './utils/tax-category-persistence.util';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import {
+  assertSalesTaxType,
+  assertLegacyWithholdingUpdate,
+  salesTaxTypeWhere,
+  LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE,
+  SALES_TAX_NAME_CONFLICT_MESSAGE,
+} from './utils/sales-tax-type.util';
+import {
   FiscalScopeService,
   OrganizationFiscalScope,
 } from '@common/services/fiscal-scope.service';
@@ -275,6 +282,8 @@ export class TaxesService {
     if (context.fiscal_scope === 'ORGANIZATION') {
       throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
+    // A3/A5: withholdings are not sales taxes (also guards Vex and the wizard).
+    assertSalesTaxType(createTaxCategoryDto.tax_type);
 
     // Idempotent upsert-by-(store_id, name). The fiscal wizard's "use Colombian
     // defaults" and manual creation can both target the same category name;
@@ -283,10 +292,30 @@ export class TaxesService {
     // unique, so we emulate the upsert with a scope-safe findFirst (mirrors
     // DefaultTaxesSeederService). Only reachable for fiscal_scope=STORE — the
     // ORGANIZATION rejection above still stands.
+    // H4: only sales taxes can be «re-created»; a hidden legacy withholding with
+    // the same name must never be rewritten by this upsert.
     const existing = await this.prisma.tax_categories.findFirst({
-      where: { name: createTaxCategoryDto.name, store_id: context.store_id },
+      where: {
+        name: createTaxCategoryDto.name,
+        store_id: context.store_id,
+        AND: [salesTaxTypeWhere()],
+      },
       select: { id: true },
     });
+    if (!existing) {
+      // (store_id, name) is unique in the DB, so a new row cannot coexist with a
+      // hidden legacy withholding of the same name: fail clearly, touch nothing.
+      const legacy = await this.prisma.tax_categories.findFirst({
+        where: { name: createTaxCategoryDto.name, store_id: context.store_id },
+        select: { id: true },
+      });
+      if (legacy) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_CONFLICT_001,
+          LEGACY_WITHHOLDING_NAME_CONFLICT_MESSAGE,
+        );
+      }
+    }
 
     const is_inclusive = createTaxCategoryDto.is_inclusive ?? false;
 
@@ -324,18 +353,45 @@ export class TaxesService {
       return updated;
     }
 
+    try {
+      return await this.createCategory(
+        createTaxCategoryDto,
+        context.store_id,
+        is_inclusive,
+      );
+    } catch (error) {
+      // The findFirst + create pair is not atomic: a concurrent create with the
+      // same name hits the unique index. Same 409 as the organization service.
+      if (
+        error instanceof Prisma.PrismaClientKnownRequestError &&
+        error.code === 'P2002'
+      ) {
+        throw new VendixHttpException(
+          ErrorCodes.SYS_CONFLICT_001,
+          SALES_TAX_NAME_CONFLICT_MESSAGE,
+        );
+      }
+      throw error;
+    }
+  }
+
+  private createCategory(
+    createTaxCategoryDto: CreateTaxCategoryDto,
+    store_id: number,
+    is_inclusive: boolean,
+  ) {
     return this.prisma.tax_categories.create({
       data: {
         name: createTaxCategoryDto.name,
         description: createTaxCategoryDto.description,
         tax_type: createTaxCategoryDto.tax_type ?? TaxFiscalType.IVA,
         is_inclusive,
-        store_id: context.store_id,
+        store_id,
         tax_rates: {
           create: {
             name: createTaxCategoryDto.name,
             rate: Number(createTaxCategoryDto.rate) / 100,
-            store_id: context.store_id,
+            store_id,
             is_compound: createTaxCategoryDto.is_compound || false,
             priority: createTaxCategoryDto.sort_order || 0,
             is_inclusive,
@@ -360,10 +416,12 @@ export class TaxesService {
             where: {
               organization_id: context.organization_id,
               store_id: null,
+              AND: [salesTaxTypeWhere()],
             },
             include: { tax_rates: true },
           })
         : await this.prisma.tax_categories.findMany({
+            where: { AND: [salesTaxTypeWhere()] },
             include: { tax_rates: true },
           });
     return computeTaxStats(categories);
@@ -373,7 +431,11 @@ export class TaxesService {
     const context = await this.getFiscalContext();
     const { page = 1, limit = 10, search, status } = query;
     const skip = (page - 1) * limit;
-    const where: any = { ...archiveFilter(status) };
+    // A4: legacy withholding categories are kept but no longer listed.
+    const where: Prisma.tax_categoriesWhereInput = {
+      ...archiveFilter(status),
+      AND: [salesTaxTypeWhere()],
+    };
 
     if (search)
       where.OR = [{ name: { contains: search, mode: 'insensitive' } }];
@@ -453,7 +515,9 @@ export class TaxesService {
     if (context.fiscal_scope === 'ORGANIZATION') {
       throw new VendixHttpException(ErrorCodes.TAX_MANAGED_BY_ORGANIZATION_001);
     }
-    await this.findOne(id, user);
+    const current = await this.findOne(id, user);
+    assertSalesTaxType(updateTaxCategoryDto.tax_type, current.tax_type);
+    assertLegacyWithholdingUpdate(current.tax_type, updateTaxCategoryDto);
 
     // `rate`, `is_compound` and `sort_order` are NOT columns of
     // `tax_categories`: they live on `tax_rates`. `is_inclusive` lives on both.

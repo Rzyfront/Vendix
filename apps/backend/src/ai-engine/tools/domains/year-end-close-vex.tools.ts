@@ -10,8 +10,10 @@ import type {
   FiscalCloseService,
 } from '../../../domains/fiscal-operations/services/fiscal-close.service';
 import type { FiscalScopeService } from '@common/services/fiscal-scope.service';
+import { RequestContextService } from '@common/context/request-context.service';
 import {
   FISCAL_CLOSE_TYPES,
+  yearNotEndedMessage,
   type FiscalCloseType,
 } from '../../../domains/fiscal-operations/services/fiscal-period.util';
 
@@ -28,7 +30,8 @@ import {
  *    el mismo flujo de la pantalla (sesión anual → revisiones → cerrar). Va
  *    sola, con su tarjeta y aviso reforzado; rechaza el año ya cerrado.
  *  - `reopen_fiscal_period` (N2, `strict`, irreversible): reabre un cierre
- *    (mes, bimestre, cuatrimestre o año) con motivo obligatorio, de a uno.
+ *    (mes, bimestre o cuatrimestre) con motivo obligatorio, de a uno. Solo
+ *    dueño o administrador; un año cerrado no se reabre (C. Comercio art. 57).
  *
  * Bajo `fiscal_scope` ORGANIZATION la tienda solo consulta, sin cifras del
  * NIT (P2 = A). Lo que se muestra va con nombres y fechas, nunca ids (DT-68).
@@ -53,6 +56,11 @@ const PERM_CLOSE_WRITE = 'store:fiscal:close:write';
 
 /** `ReopenFiscalCloseDto.reason` exige 20 caracteres; la pantalla igual. */
 export const REOPEN_REASON_MIN_LENGTH = 20;
+/** C1 (Parte C): un año cerrado es irreversible. */
+export const YEAR_LOCKED_MESSAGE =
+  'Un año cerrado no se puede reabrir (C. Comercio art. 57). No se reabrió nada.';
+export const REOPEN_ADMIN_ONLY_MESSAGE =
+  'Solo el dueño o un administrador puede reabrir un cierre. No se reabrió nada.';
 /** Cuentas listadas una a una en la simulación; el resto se resume. */
 const SIMULATION_ACCOUNT_ROWS = 60;
 
@@ -270,7 +278,9 @@ export function createYearEndCloseVexTools(
     if (sim.store_view_of_entity) {
       summary = ORG_OWNS_CLOSE;
     } else if (sim.already_closed) {
-      summary = `El año ${sim.period_year} ya está cerrado${sim.session?.closed_at ? ` desde el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces; para ajustes se reabre con motivo.`;
+      summary = `El año ${sim.period_year} ya está cerrado${sim.session?.closed_at ? ` desde el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces y es irreversible: los ajustes se hacen en el año siguiente.`;
+    } else if (!sim.year_ended) {
+      summary = yearNotEndedMessage(sim.period_year);
     } else if (blocking.length) {
       summary = `Hoy no se puede cerrar el año ${sim.period_year}: ${blocking.length} revisión(es) lo bloquean.`;
     } else if (sim.session?.status === 'cancelled') {
@@ -308,7 +318,9 @@ export function createYearEndCloseVexTools(
         : {}),
       next_step: sim.can_close
         ? 'Si la persona quiere cerrar, propón execute_year_end_close con el mismo año (va sola, con su tarjeta).'
-        : 'Resuelve primero lo que bloquea; no propongas cerrar.',
+        : sim.year_ended
+          ? 'Resuelve primero lo que bloquea; no propongas cerrar.'
+          : 'No propongas cerrar.',
     };
   }
 
@@ -323,11 +335,12 @@ export function createYearEndCloseVexTools(
   function cannotClose(sim: AnnualCloseSimulation): string | null {
     if (sim.store_view_of_entity) return ORG_OWNS_CLOSE;
     if (sim.already_closed) {
-      return `El año ${sim.period_year} ya se cerró${sim.session?.closed_at ? ` el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces; si necesitas ajustes, pide reabrirlo indicando el motivo.`;
+      return `El año ${sim.period_year} ya se cerró${sim.session?.closed_at ? ` el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces y es irreversible: los ajustes se hacen en el año siguiente.`;
     }
     if (sim.session?.status === 'cancelled') {
       return `El cierre del año ${sim.period_year} está cancelado en Operación fiscal; no se puede cerrar desde Vex.`;
     }
+    if (!sim.year_ended) return yearNotEndedMessage(sim.period_year);
     const blocking = sim.checks.filter(
       (c) => c.blocking && c.status === 'failed',
     );
@@ -378,15 +391,14 @@ export function createYearEndCloseVexTools(
           'El tipo de cierre debe ser mes, bimestre, cuatrimestre o año.',
       };
     }
-    if (close_type !== 'annual' && !month) {
-      return { ok: false, message: 'Indica el mes del cierre a reabrir.' };
+    if (close_type === 'annual') {
+      return { ok: false, message: YEAR_LOCKED_MESSAGE };
     }
-    if (close_type === 'annual' && month) {
-      return {
-        ok: false,
-        message:
-          'El cierre de año no lleva mes: quita el mes o elige el cierre mensual.',
-      };
+    if (!RequestContextService.isOwnerOrAdmin()) {
+      return { ok: false, message: REOPEN_ADMIN_ONLY_MESSAGE };
+    }
+    if (!month) {
+      return { ok: false, message: 'Indica el mes del cierre a reabrir.' };
     }
 
     const resolved = await resolveGuardedContext(context);
@@ -404,9 +416,7 @@ export function createYearEndCloseVexTools(
       (s) =>
         s.close_type === close_type &&
         s.status === 'closed' &&
-        (close_type === 'annual'
-          ? s.period_month == null
-          : s.period_month === month),
+        s.period_month === month,
     );
     if (!session) {
       return {
@@ -453,7 +463,7 @@ export function createYearEndCloseVexTools(
       version: '1',
       domain: 'fiscal',
       description:
-        'Cierra el año (cierre anual de Operación fiscal) con el mismo flujo de la pantalla: crea o retoma el cierre del año, corre sus revisiones y lo cierra; si hay un período contable del año completo, también lo cierra. Es irreversible desde Vex: va siempre sola, nunca en un lote, con su propia tarjeta y aviso reforzado. Rechaza el año que ya está cerrado. Antes de proponerla corre simulate_year_end_close y muéstrale el resultado a la persona.',
+        'Cierra el año (cierre anual de Operación fiscal) con el mismo flujo de la pantalla: crea o retoma el cierre del año, corre sus revisiones y lo cierra; si hay un período contable del año completo, también lo cierra. Es irreversible (un año cerrado no se puede reabrir) y solo aplica a un año ya terminado: va siempre sola, nunca en un lote, con su propia tarjeta y aviso reforzado. Rechaza el año que ya está cerrado. Antes de proponerla corre simulate_year_end_close y muéstrale el resultado a la persona.',
       parameters: {
         type: 'object',
         properties: {
@@ -520,7 +530,7 @@ export function createYearEndCloseVexTools(
           label: `Cerrar el año ${year}`,
           changes,
           message: [
-            `Cerrar el año ${year} no se deshace desde Vex: solo se reabre con un motivo.`,
+            `Cerrar el año ${year} es irreversible: un año cerrado no se puede reabrir (C. Comercio art. 57).`,
             NO_CLOSING_ENTRY_NOTE,
             warnings.length
               ? `Advertencias que no bloquean: ${warnings.join(', ')}.`
@@ -570,6 +580,7 @@ export function createYearEndCloseVexTools(
         const closed: any = await deps.closeService.close(
           [fiscalCtx],
           session.id,
+          { source: 'vex' },
         );
         return {
           applied: true,
@@ -581,7 +592,7 @@ export function createYearEndCloseVexTools(
             : 'Ningún período contable cambió (no hay uno del año completo)',
           closing_entries_note: NO_CLOSING_ENTRY_NOTE,
           next_step:
-            'Para ajustes de diciembre a marzo, la persona puede reabrir el año con reopen_fiscal_period indicando el motivo.',
+            'El año cerrado es irreversible (C. Comercio art. 57): los ajustes posteriores se hacen en el año siguiente.',
         };
       }),
     },
@@ -592,7 +603,7 @@ export function createYearEndCloseVexTools(
       version: '1',
       domain: 'fiscal',
       description:
-        'Reabre un cierre ya cerrado de Operación fiscal (año, mes, bimestre o cuatrimestre) para hacer ajustes; su período contable vuelve a aceptar asientos. El motivo es obligatorio (mínimo 20 caracteres) y queda registrado. Va siempre sola, nunca en un lote, con aviso reforzado. Sin mes reabre el cierre del año; con mes, el cierre mensual (o indica close_type).',
+        'Reabre un cierre ya cerrado de Operación fiscal (mes, bimestre o cuatrimestre) para hacer ajustes; su período contable vuelve a aceptar asientos. Solo el dueño o un administrador puede hacerlo. El motivo es obligatorio (mínimo 20 caracteres) y queda registrado. Un año cerrado NO se puede reabrir (C. Comercio art. 57). Va siempre sola, nunca en un lote, con aviso reforzado. Indica el mes (o close_type).',
       parameters: {
         type: 'object',
         properties: {
@@ -670,6 +681,7 @@ export function createYearEndCloseVexTools(
           {
             reason: plan.reason,
           },
+          { source: 'vex' },
         );
         return {
           applied: true,

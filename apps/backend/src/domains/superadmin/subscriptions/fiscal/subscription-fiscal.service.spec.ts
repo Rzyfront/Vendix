@@ -870,3 +870,94 @@ describe('SubscriptionFiscalService · resoluciones · revisión F3/F5/F6', () =
     expect(out.meta).toMatchObject({ total: 2, rejected_for_missing_cltec: 1 });
   });
 });
+
+describe('SubscriptionFiscalService · C7 · NIT del emisor Vendix desde la identidad fiscal', () => {
+  const unused = {};
+
+  function build(opts: {
+    column: string | null;
+    fiscalData: Record<string, unknown> | null;
+  }) {
+    const db = {
+      organizations: {
+        findUnique: jest.fn().mockResolvedValue({
+          name: 'Vendix',
+          legal_name: 'Vendix S.A.S.',
+          tax_id: opts.column,
+          organization_settings: opts.fiscalData
+            ? { settings: { fiscal_data: opts.fiscalData } }
+            : null,
+        }),
+        findFirst: jest.fn(),
+      },
+      organization_settings: {
+        findFirst: jest.fn().mockResolvedValue(
+          opts.fiscalData ? { settings: { fiscal_data: opts.fiscalData } } : null,
+        ),
+      },
+    };
+    const prisma = { withoutScope: () => db };
+    const service: SubscriptionFiscalService = Reflect.construct(
+      SubscriptionFiscalService,
+      [prisma, ...Array(16).fill(unused)],
+    );
+    (service as any).platformOrg = {
+      getPlatformContext: jest
+        .fn()
+        .mockResolvedValue({ organization_id: 1, accounting_entity_id: 5 }),
+    };
+    return service;
+  }
+
+  it('sugerencia: el par de fiscal_data (nit) gana sobre la columna tax_id, como en el helper', async () => {
+    const service = build({
+      column: '800000001',
+      fiscalData: { nit: VALID_NIT },
+    });
+    const out = await (service as any).buildSuggestedConfig();
+    expect(out.nit).toBe(VALID_NIT);
+    expect(out.nit_dv).toBe(VALID_NIT_DV);
+  });
+
+  it('sugerencia: sin fiscal_data usa la columna tax_id', async () => {
+    const service = build({ column: VALID_NIT, fiscalData: null });
+    const out = await (service as any).buildSuggestedConfig();
+    expect(out.nit).toBe(VALID_NIT);
+  });
+
+  it('upsertConfig: rechaza un NIT distinto al de la identidad fiscal (DIAN_CONFIG_NIT_MISMATCH_001)', async () => {
+    const service = build({ column: VALID_NIT, fiscalData: null });
+    jest.spyOn(service as any, 'getSettings').mockResolvedValue({});
+    jest.spyOn(service as any, 'resolvePlatformOrganizationId').mockResolvedValue(1);
+    jest.spyOn(service as any, 'resolvePlatformAccountingEntityId').mockResolvedValue(5);
+    jest.spyOn(service as any, 'assertFiscalContext').mockRejectedValue(new Error('STOP'));
+    await expect(
+      service.upsertConfig({ nit: '800000001' } as any, null),
+    ).rejects.toMatchObject({
+      response: expect.objectContaining({ error_code: 'DIAN_CONFIG_NIT_MISMATCH_001' }),
+    });
+  });
+
+  it('upsertConfig: un NIT que coincide con la identidad (con DV pegado) pasa y se guarda sin DV', async () => {
+    const service = build({ column: VALID_NIT, fiscalData: null });
+    jest.spyOn(service as any, 'getSettings').mockResolvedValue({});
+    jest.spyOn(service as any, 'resolvePlatformOrganizationId').mockResolvedValue(1);
+    jest.spyOn(service as any, 'resolvePlatformAccountingEntityId').mockResolvedValue(5);
+    jest.spyOn(service as any, 'assertFiscalContext').mockRejectedValue(new Error('STOP'));
+    const dto: any = { nit: `${VALID_NIT}-${VALID_NIT_DV}` };
+    await expect(service.upsertConfig(dto, null)).rejects.toThrow('STOP');
+    expect(dto.nit).toBe(VALID_NIT);
+    expect(dto.nit_dv).toBe(VALID_NIT_DV);
+  });
+
+  it('upsertConfig: si la identidad de plataforma no tiene NIT conserva el NIT normalizado del payload', async () => {
+    const service = build({ column: null, fiscalData: null });
+    jest.spyOn(service as any, 'getSettings').mockResolvedValue({});
+    jest.spyOn(service as any, 'resolvePlatformOrganizationId').mockResolvedValue(1);
+    jest.spyOn(service as any, 'resolvePlatformAccountingEntityId').mockResolvedValue(5);
+    jest.spyOn(service as any, 'assertFiscalContext').mockRejectedValue(new Error('STOP'));
+    const dto: any = { nit: '902056589-9' };
+    await expect(service.upsertConfig(dto, null)).rejects.toThrow('STOP');
+    expect(dto.nit).toBe(VALID_NIT);
+  });
+});

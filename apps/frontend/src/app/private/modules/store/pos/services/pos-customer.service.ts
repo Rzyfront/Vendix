@@ -300,9 +300,37 @@ export class PosCustomerService {
     updates: Partial<CreatePosCustomerRequest>,
     previous?: PosCustomer | null,
   ): Observable<PosCustomer> {
+    return this.patchCustomer(`${this.apiUrl}/${id}`, id, updates, previous);
+  }
+
+  /**
+   * QUI-1255 — «Editar» del cliente desde el checkout del POS
+   * (`PATCH /store/customers/:id/quick-edit`). Misma escritura y mismo
+   * refresco local que {@link updateCustomer}; el servidor además rechaza el
+   * «Consumidor final» compartido (409 `CUST_GENERIC_READONLY_001`).
+   */
+  quickEditCustomer(
+    id: number,
+    updates: Partial<CreatePosCustomerRequest>,
+    previous?: PosCustomer | null,
+  ): Observable<PosCustomer> {
+    return this.patchCustomer(
+      `${this.apiUrl}/${id}/quick-edit`,
+      id,
+      updates,
+      previous,
+    );
+  }
+
+  private patchCustomer(
+    url: string,
+    id: number,
+    updates: Partial<CreatePosCustomerRequest>,
+    previous?: PosCustomer | null,
+  ): Observable<PosCustomer> {
     this.loading.set(true);
 
-    return this.http.patch<any>(`${this.apiUrl}/${id}`, updates).pipe(
+    return this.http.patch<any>(url, updates).pipe(
       map((response) => {
         const raw = response?.data ?? response;
         const fresh = this.mapApiCustomerToPosCustomer(raw);
@@ -495,6 +523,8 @@ export class PosCustomerService {
       // send the regime empty and the withholding flag as false.
       tax_regime: apiCustomer.tax_regime ?? null,
       is_withholding_agent: apiCustomer.is_withholding_agent,
+      contact_consent: apiCustomer.contact_consent,
+      smart_ads_consent: apiCustomer.smart_ads_consent,
       addresses: (apiCustomer.addresses || []).map((addr: any) => ({
         id: addr.id,
         address_line1: addr.address_line1,
@@ -514,6 +544,22 @@ export class PosCustomerService {
         // Branch name ("Sede Norte"): the address selector shows it in bold.
         label: addr.label ?? null,
       })),
+      // QUI-1255 — fiscal address (`type='billing'`), only sent by
+      // `GET /store/customers/:id`; the checkout quick edit prefills it.
+      billing_address: apiCustomer.billing_address
+        ? {
+            id: apiCustomer.billing_address.id,
+            address_line1: apiCustomer.billing_address.address_line1,
+            address_line2: apiCustomer.billing_address.address_line2 ?? undefined,
+            city: apiCustomer.billing_address.city,
+            state_province: apiCustomer.billing_address.state_province ?? undefined,
+            postal_code: apiCustomer.billing_address.postal_code ?? undefined,
+            country_code: apiCustomer.billing_address.country_code,
+            municipality_code: apiCustomer.billing_address.municipality_code ?? null,
+            type: 'billing',
+            is_primary: !!apiCustomer.billing_address.is_primary,
+          }
+        : undefined,
       created_at: new Date(apiCustomer.created_at),
       updated_at: new Date(apiCustomer.updated_at),
     };

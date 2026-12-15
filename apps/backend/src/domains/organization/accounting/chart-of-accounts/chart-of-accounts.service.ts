@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { codePrefixesWhere } from '../../../store/accounting/chart-of-accounts/code-prefixes.util';
 
 import { OrganizationPrismaService } from '../../../../prisma/services/organization-prisma.service';
 import { FiscalScopeService } from '@common/services/fiscal-scope.service';
@@ -7,6 +8,7 @@ import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 
 import { ChartOfAccountsService as StoreChartOfAccountsService } from '../../../store/accounting/chart-of-accounts/chart-of-accounts.service';
 import { CreateAccountDto } from '../../../store/accounting/chart-of-accounts/dto/create-account.dto';
+import { ImportAccountsDto } from '../../../store/accounting/chart-of-accounts/dto/import-accounts.dto';
 import { UpdateAccountDto } from '../../../store/accounting/chart-of-accounts/dto/update-account.dto';
 import { QueryAccountDto } from '../../../store/accounting/chart-of-accounts/dto/query-account.dto';
 import {
@@ -64,10 +66,15 @@ export class OrgChartOfAccountsService {
       level,
       accepts_entries,
       is_active,
+      code_prefixes,
     } = query;
+    // Prefixes never narrow the hydration path: a stored value must render
+    // even if it falls outside the allowed classes.
+    const prefixes = ids?.length ? null : codePrefixesWhere(code_prefixes);
 
     return {
       accounting_entity_id: accountingEntityId,
+      ...(prefixes && { AND: [prefixes] }),
       ...(ids?.length
         ? { id: { in: ids } }
         : search
@@ -266,6 +273,20 @@ export class OrgChartOfAccountsService {
         // the ORG entity regardless of the store context pinned here.
         return this.storeChartOfAccounts.create(dto);
       },
+    );
+  }
+
+  /**
+   * r3 H2 — same routing as {@link create}: the store service resolves the entity.
+   * No HTTP endpoint of its own: the Importador (u3-09) consumes it.
+   */
+  async importAccounts(dto: ImportAccountsDto, store_id_filter?: number) {
+    const scope = await this.orgScope.resolveEffectiveFiscalScope({
+      store_id_filter,
+    });
+    return this.orgScope.runWithStoreContext(
+      scope.store_id ?? (await this.pickPivotStoreId()),
+      () => this.storeChartOfAccounts.importAccounts(dto),
     );
   }
 

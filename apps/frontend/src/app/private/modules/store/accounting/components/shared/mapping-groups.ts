@@ -46,7 +46,12 @@ export const MAPPING_GROUP_DEFINITIONS: MappingGroupDefinition[] = [
     key: 'credit_sales',
     label: 'Ventas a Crédito',
     icon: 'file-plus',
-    prefixes: ['credit_sale.created.', 'credit_note.accepted.'],
+    prefixes: [
+      'credit_sale.created.',
+      'credit_note.accepted.',
+      // r7 H6: cuotas de ventas a crédito (abono a la cartera).
+      'installment_payment.',
+    ],
   },
   {
     key: 'inventory',
@@ -101,6 +106,7 @@ export const MAPPING_GROUP_DEFINITIONS: MappingGroupDefinition[] = [
       'withholding.applied.',
       'withholding.practiced.',
       'withholding.suffered.',
+      'withholding.self.',
       'withholding.late_absorbed.',
     ],
   },

@@ -224,6 +224,8 @@ export const MODULE_ROUTES: Record<string, string> = {
   settings_print_formats: '/admin/settings/print-formats',
   // QUI-1199: Configuración → Plantillas (print, email and WhatsApp tabs).
   settings_templates: '/admin/settings/templates',
+  // Importador universal: `settings_imports` entra al catálogo navegable en la
+  // entrega O5 (u5-01), junto con su ruta.
   settings_appearance: '/admin/settings/appearance',
   settings_security: '/admin/settings/security',
   settings_domains: '/admin/settings/domains',

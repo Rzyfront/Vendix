@@ -11,7 +11,7 @@ import type { AccountingSubTab } from '../../store/accounting/components/sub-tab
 const CONFIGURATION_SUB_TABS: AccountingSubTab[] = [
   {
     id: 'mappings',
-    label: 'Mapeos',
+    label: 'Cuentas por tipo de movimiento',
     icon: 'arrow-left-right',
     route: '/admin/accounting/configuration/mappings',
   },
@@ -20,19 +20,22 @@ const CONFIGURATION_SUB_TABS: AccountingSubTab[] = [
 const TAXES_SUB_TABS: AccountingSubTab[] = [
   {
     id: 'withholding',
-    label: 'Retenciones',
+    // Not "Retenciones": on mobile the parent tab already reads like that. This
+    // page holds concepts, calculations and certificates of retención en la
+    // fuente, so the store's «Conceptos de retención» would be too narrow.
+    label: 'Retención en la fuente',
     icon: 'percent',
     route: '/admin/accounting/taxes/withholding',
   },
   {
     id: 'exogenous',
-    label: 'Exógena',
+    label: 'Reporte anual a la DIAN (exógena)',
     icon: 'file-spreadsheet',
     route: '/admin/accounting/taxes/exogenous',
   },
   {
     id: 'ica',
-    label: 'ICA Municipal',
+    label: 'Tarifas de industria y comercio (ICA)',
     icon: 'landmark',
     route: '/admin/accounting/taxes/ica',
   },
@@ -104,7 +107,7 @@ export const orgAccountingRoutes: Routes = [
           ).then((c) => c.AccountingSubTabsShellComponent),
         data: {
           subTabs: CONFIGURATION_SUB_TABS,
-          subTabsAriaLabel: 'Configuración contable',
+          subTabsAriaLabel: 'Contabilización automática',
         },
         children: [
           {
@@ -124,7 +127,7 @@ export const orgAccountingRoutes: Routes = [
       // Cartera moved to its own module (QUI-1113): keep old links working.
       { path: 'cartera', redirectTo: '/admin/cartera', pathMatch: 'full' },
       { path: 'cartera/:child', redirectTo: '/admin/cartera/:child' },
-      // Impuestos — super-tab grouping retenciones / exógena / ICA.
+      // Retenciones y declaraciones — super-tab grouping retenciones / exógena / ICA.
       {
         path: 'taxes',
         loadComponent: () =>
@@ -133,7 +136,7 @@ export const orgAccountingRoutes: Routes = [
           ).then((c) => c.AccountingSubTabsShellComponent),
         data: {
           subTabs: TAXES_SUB_TABS,
-          subTabsAriaLabel: 'Gestión de impuestos',
+          subTabsAriaLabel: 'Retenciones y declaraciones',
         },
         children: [
           {

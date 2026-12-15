@@ -3025,7 +3025,7 @@ export class GuestOrderSummaryComponent implements OnInit {
     // Account payloads always provide canonical type; preserve legacy standalone
     // payloads without that additive field, but never infer type from display_name.
     if (this.embedded() || payment.method_type != null) {
-      return payment.method_type === 'bank_transfer' || payment.method_type === 'voucher';
+      return payment.method_type === 'bank_transfer';
     }
     return true;
   }

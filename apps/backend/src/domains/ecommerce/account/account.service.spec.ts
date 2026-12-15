@@ -285,7 +285,22 @@ describe('AccountService#comprobante — visor y subida (espejo guest)', () => {
     });
   });
 
-  it('subida: método distinto de transferencia/voucher responde PAY_VALIDATE_001', async () => {
+  it('datáfono: la subida tardía se rechaza con mensaje claro, pero el comprobante anterior se sigue viendo', async () => {
+    const { service, s3 } = createService(basePayment({
+      receipt_s3_key: 'org/1/store/5/receipts/2026/10/anterior.jpg',
+      store_payment_method: { system_payment_method: { type: 'voucher' } },
+    }));
+
+    const err = await service.uploadPaymentReceipt(PAYMENT_ID, receiptFile()).then(() => null, (e) => e);
+    expect(err?.errorCode).toBe(ErrorCodes.PAY_VALIDATE_001.code);
+    expect(err?.message).toBe(
+      'Este medio de pago no recibe comprobante. Solo la transferencia bancaria lo permite.',
+    );
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+    expect((await service.getPaymentReceiptUrl(PAYMENT_ID)).url).toContain('signed.example');
+  });
+
+  it('subida: método distinto de transferencia responde PAY_VALIDATE_001', async () => {
     const cash = basePayment({
       store_payment_method: { system_payment_method: { type: 'cash' } },
     });
@@ -479,13 +494,13 @@ describe('AccountService receipt authorization and post-S3 lifecycle races', () 
     await expect(f.service.uploadPaymentReceipt(63, file())).rejects.toMatchObject({ errorCode: ErrorCodes.PAY_VALIDATE_001.code });
     expect(f.s3.uploadFile).not.toHaveBeenCalled();
   });
-  it.each(['cash', 'card', 'credit_sale', 'payment_gateway'])('rejects unsupported canonical method %s', async type => {
+  it.each(['voucher', 'cash', 'card', 'credit_sale', 'payment_gateway'])('rejects unsupported canonical method %s', async type => {
     const f = fixture(); f.order.payments[0].store_payment_method.system_payment_method.type = type;
     await expect(f.service.uploadPaymentReceipt(63, file())).rejects.toMatchObject({ errorCode: ErrorCodes.PAY_VALIDATE_001.code });
     expect(f.s3.uploadFile).not.toHaveBeenCalled();
   });
-  it.each(['bank_transfer', 'voucher'])('accepts method %s and exact5MB PDF contract', async type => {
-    const f = fixture(); f.order.payments[0].store_payment_method.system_payment_method.type = type;
+  it('accepts bank_transfer and exact5MB PDF contract', async () => {
+    const f = fixture(); f.order.payments[0].store_payment_method.system_payment_method.type = 'bank_transfer';
     const result = await f.service.uploadPaymentReceipt(63, file({ mimetype: 'application/pdf', size: 5 * 1024 * 1024 }));
     expect(result.receipt_content_type).toBe('application/pdf');
   });
@@ -620,5 +635,43 @@ describe('AccountService detail physical ETA and canonical payment payload', () 
     expect(result.payments[0].method_type).toBe('bank_transfer');
     expect(result.items[0].product_type).toBe('physical');
     expect(result.items[0].unit_price_gross).toBe(100);
+  });
+});
+
+/**
+ * QUI-1217 H1: the signed-in buyer's profile carries the permissions saved in
+ * this store, so the checkout toggles show the real state (an unsubscribed
+ * buyer sees them off) instead of a default.
+ */
+describe('AccountService#getProfile — saved contact permissions (QUI-1217)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  const createService = (storeUsers: Array<{ whatsapp_consent: string; ai_ads_consent: string }>) => {
+    const findUnique = jest.fn().mockResolvedValue({
+      id: 28,
+      email: 'buyer@example.com',
+      addresses: [],
+      store_users: storeUsers,
+    });
+    const service = new AccountService({ users: { findUnique } } as any, {} as any, {} as any);
+    jest
+      .spyOn(RequestContextService, 'getContext')
+      .mockReturnValue({ user_id: 28, store_id: 5, is_super_admin: false, is_owner: false });
+    return { service, findUnique };
+  };
+
+  it('returns the buyer opted out in this store as contact_consent false', async () => {
+    const { service, findUnique } = createService([{ whatsapp_consent: 'opted_out', ai_ads_consent: 'opted_in' }]);
+    const profile = await service.getProfile();
+    expect(profile).toMatchObject({ contact_consent: false, smart_ads_consent: true });
+    expect(profile).not.toHaveProperty('store_users');
+    expect(findUnique.mock.calls[0][0].select.store_users.where).toEqual({ store_id: 5 });
+  });
+
+  it('leaves the permissions out when the buyer has no link to this store', async () => {
+    const { service } = createService([]);
+    const profile = await service.getProfile();
+    expect(profile).not.toHaveProperty('contact_consent');
+    expect(profile).not.toHaveProperty('smart_ads_consent');
   });
 });

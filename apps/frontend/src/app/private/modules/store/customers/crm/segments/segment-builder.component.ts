@@ -8,6 +8,8 @@ import {
   StoreUserSelectComponent,
 } from '../../../../../../shared/components';
 import { CrmService } from '../shared/crm.service';
+import { CrmAdsService } from '../shared/crm-ads.service';
+import { adLabel } from '../shared/crm.utils';
 import { SegmentOperator } from '../shared/crm-segments.interface';
 import {
   FieldDef,
@@ -22,6 +24,8 @@ import {
   newRule,
   nextUid,
   operatorLabel,
+  usedFieldValues,
+  withMissingOptions,
 } from './segments.utils';
 
 const CONTROL =
@@ -238,6 +242,7 @@ function mapGroup(group: GroupDraft, uid: number, fn: (g: GroupDraft) => GroupDr
 })
 export class SegmentBuilderComponent {
   private readonly crm = inject(CrmService);
+  private readonly adsApi = inject(CrmAdsService);
 
   readonly draft = model.required<GroupDraft>();
 
@@ -247,7 +252,11 @@ export class SegmentBuilderComponent {
 
   private readonly tags = signal<SelectOption[]>([]);
   private readonly stages = signal<SelectOption[]>([]);
+  private readonly ads = signal<SelectOption[]>([]);
+  private readonly adCampaigns = signal<SelectOption[]>([]);
   private readonly tagsLoaded = signal(false);
+  private readonly adsLoaded = signal(false);
+  private readonly adCampaignsLoaded = signal(false);
   private readonly stagesLoaded = signal(false);
 
   protected readonly totalRules = computed(() => countRules(this.draft()));
@@ -265,6 +274,11 @@ export class SegmentBuilderComponent {
   protected isAvailable(field: FieldDef): boolean {
     if (field.kind === 'tag') return this.tagsLoaded();
     if (field.kind === 'stage') return this.stagesLoaded();
+    // An ad field stays while the draft uses it, even if its ad was deleted.
+    if (field.kind === 'ad' || field.kind === 'ad_campaign') {
+      const loaded = field.kind === 'ad' ? this.adsLoaded() : this.adCampaignsLoaded();
+      return loaded && (this.optionsOf(field).length > 0 || this.hasRule(this.draft(), field.key));
+    }
     return true;
   }
 
@@ -275,7 +289,24 @@ export class SegmentBuilderComponent {
   protected optionsOf(def: FieldDef): readonly SelectOption[] {
     if (def.kind === 'tag') return this.tags();
     if (def.kind === 'stage') return this.stages();
+    if (def.kind === 'ad') {
+      return withMissingOptions(this.ads(), usedFieldValues(this.draft(), def.key), '(anuncio eliminado)');
+    }
+    if (def.kind === 'ad_campaign') {
+      return withMissingOptions(
+        this.adCampaigns(),
+        usedFieldValues(this.draft(), def.key),
+        '(campaña eliminada)',
+      );
+    }
     return def.options ?? [];
+  }
+
+  private hasRule(group: GroupDraft, key: string): boolean {
+    return (
+      group.rules.some((rule) => rule.field === key) ||
+      group.groups.some((child) => this.hasRule(child, key))
+    );
   }
 
   protected inputType(def: FieldDef): string {
@@ -410,6 +441,20 @@ export class SegmentBuilderComponent {
       this.stagesLoaded.set(true);
     } catch {
       // Stages need the pipeline permission; without it the field is hidden.
+    }
+    try {
+      const ads = await firstValueFrom(this.adsApi.ads());
+      this.ads.set(ads.map((ad) => ({ value: String(ad.id), label: adLabel(ad) })));
+      this.adsLoaded.set(true);
+    } catch {
+      // Without ads (or permission) the ad field stays hidden.
+    }
+    try {
+      const campaigns = await firstValueFrom(this.adsApi.campaigns());
+      this.adCampaigns.set(campaigns.map((c) => ({ value: String(c.id), label: c.name })));
+      this.adCampaignsLoaded.set(true);
+    } catch {
+      // Without campaigns (or permission) the campaign field stays hidden.
     }
   }
 }

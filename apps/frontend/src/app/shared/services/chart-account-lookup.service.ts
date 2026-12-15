@@ -11,6 +11,7 @@ import {
 } from 'rxjs';
 import { shareReplay, tap } from 'rxjs/operators';
 import { environment } from '../../../environments/environment';
+import { codePrefixesParam } from './chart-account-prefixes.util';
 
 /**
  * Normalized PUC account option for selector components.
@@ -69,6 +70,11 @@ export interface ChartAccountLookupOptions {
   acceptsEntriesOnly?: boolean;
   /** Restrict to `is_active` accounts. Defaults to `true`. */
   activeOnly?: boolean;
+  /**
+   * Only accounts whose code starts with one of these PUC prefixes. Filtered
+   * on the server, so pagination and `total` count only allowed accounts.
+   */
+  codePrefixes?: readonly string[];
 }
 
 /** Raw row shape returned by the chart-of-accounts list endpoint. */
@@ -257,6 +263,7 @@ export class ChartAccountLookupService {
       opts?.acceptsEntriesOnly === false ? 'all' : 'leaf',
       opts?.activeOnly === false ? 'any' : 'active',
       opts?.limit ?? DEFAULT_LIMIT,
+      codePrefixesParam(opts?.codePrefixes) ?? '',
     ].join('|');
   }
 
@@ -273,6 +280,10 @@ export class ChartAccountLookupService {
     }
     if (opts?.activeOnly !== false) {
       params = params.set('is_active', 'true');
+    }
+    const prefixes = codePrefixesParam(opts?.codePrefixes);
+    if (prefixes) {
+      params = params.set('code_prefixes', prefixes);
     }
     // Only the organization controller acts on `store_id`; the store one is
     // already scoped by the request context, so sending it there is noise.

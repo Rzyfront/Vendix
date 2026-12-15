@@ -24,6 +24,9 @@ function harness(options: {
   events?: any[];
   document?: any;
   receipt?: any;
+  entity?: any;
+  store?: any;
+  organization?: any;
 } = {}) {
   const tx = {
     $queryRaw: jest.fn((query: any) => Promise.resolve(
@@ -31,7 +34,13 @@ function harness(options: {
         ? [{ id: 3, status: 'verified', version: 4, dian_configuration_id: 21 }]
         : [{ id: 42 }],
     )),
-    accounting_entities: { findFirst: jest.fn().mockResolvedValue({ tax_id: '900123456-8', store_id: null }) },
+    accounting_entities: {
+      findFirst: jest.fn().mockResolvedValue(options.entity ?? { fiscal_scope: 'ORGANIZATION', store_id: null }),
+    },
+    organizations: {
+      findUnique: jest.fn().mockResolvedValue(options.organization ?? { tax_id: '900123456-8', organization_settings: null }),
+    },
+    stores: { findFirst: jest.fn().mockResolvedValue(options.store ?? null) },
     received_documents: { findFirst: jest.fn().mockResolvedValue(options.document ?? validDocument) },
     received_document_events: {
       findMany: jest.fn().mockResolvedValue(options.events ?? []),
@@ -235,5 +244,60 @@ describe('ReceivedBuyerEventReservationService', () => {
     await expect(h.service.reserve(context, 42, { event_code: '031', idempotency_key: 'valid', description: 'Reason', claim_concept_code: '05' as any })).rejects.toThrow();
     await expect(h.service.reserve(context, 42, { event_code: '030', idempotency_key: 'valid', claim_concept_code: '01' })).rejects.toThrow();
     expect(h.prisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  describe('C7c: tenant NIT comes from the fiscal identity, not accounting_entities.tax_id', () => {
+    const storeEntity = { fiscal_scope: 'STORE', store_id: 11, tax_id: '' };
+
+    it('reserves when the entity copy tax_id is empty but the store identity has the NIT', async () => {
+      const { service, tx } = harness({
+        entity: storeEntity,
+        store: { tax_id: null, nit_type: 'NIT', store_settings: { settings: { fiscal_data: { nit: '900123456-8' } } } },
+      });
+
+      await expect(service.reserve(context, 42, { event_code: '030', idempotency_key: 'identity-empty-copy' }))
+        .resolves.toMatchObject({ duplicate: false, status: 'preparing' });
+      expect(tx.accounting_entities.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        select: { fiscal_scope: true, store_id: true },
+      }));
+      expect(tx.stores.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: 11, organization_id: 5 },
+      }));
+      expect(tx.received_document_events.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('uses the identity NIT when the entity copy diverges (identity wins)', async () => {
+      const { service, tx } = harness({
+        entity: { ...storeEntity, tax_id: '800999888-1' },
+        store: { tax_id: '800999888', nit_type: 'NIT', store_settings: { settings: { fiscal_data: { nit: '900123456' } } } },
+      });
+
+      await expect(service.reserve(context, 42, { event_code: '030', idempotency_key: 'identity-wins' }))
+        .resolves.toMatchObject({ duplicate: false });
+      expect(tx.received_document_events.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('blocks with receiver_tenant_tax_id_mismatch when the identity NIT differs from the receiver', async () => {
+      const { service, tx } = harness({
+        entity: { ...storeEntity, tax_id: '900123456-8' },
+        store: { tax_id: null, nit_type: 'NIT', store_settings: { settings: { fiscal_data: { nit: '800999888' } } } },
+      });
+
+      await expect(service.reserve(context, 42, { event_code: '030', idempotency_key: 'identity-mismatch' }))
+        .rejects.toMatchObject({ response: { blockers: expect.arrayContaining(['receiver_tenant_tax_id_mismatch']) } });
+      expect(tx.received_document_events.create).not.toHaveBeenCalled();
+    });
+
+    it('blocks with tenant_tax_id_required when the identity has no NIT, even if the copy has one', async () => {
+      const { service, tx } = harness({
+        entity: { fiscal_scope: 'ORGANIZATION', store_id: null, tax_id: '900123456-8' },
+        organization: { tax_id: null, organization_settings: { settings: { fiscal_data: {} } } },
+      });
+
+      await expect(service.reserve(context, 42, { event_code: '030', idempotency_key: 'identity-missing' }))
+        .rejects.toMatchObject({ response: { blockers: expect.arrayContaining(['tenant_tax_id_required']) } });
+      expect(tx.organizations.findUnique).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 5 } }));
+      expect(tx.received_document_events.create).not.toHaveBeenCalled();
+    });
   });
 });

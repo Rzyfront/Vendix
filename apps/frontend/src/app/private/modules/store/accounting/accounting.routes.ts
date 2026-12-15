@@ -8,13 +8,13 @@ import type { AccountingSubTab } from './components/sub-tabs-shell/sub-tabs-shel
 const CONFIGURATION_SUB_TABS: AccountingSubTab[] = [
   {
     id: 'mappings',
-    label: 'Mapeos',
+    label: 'Cuentas por tipo de movimiento',
     icon: 'arrow-left-right',
     route: '/admin/accounting/configuration/mappings',
   },
   {
     id: 'flows',
-    label: 'Flujos',
+    label: 'Movimientos automáticos',
     icon: 'activity',
     route: '/admin/accounting/configuration/flows',
   },
@@ -27,13 +27,13 @@ const CONFIGURATION_SUB_TABS: AccountingSubTab[] = [
 const TAXES_SUB_TABS: AccountingSubTab[] = [
   {
     id: 'withholding-concepts',
-    label: 'Conceptos de retención',
+    label: 'Tipos de retención',
     icon: 'file-text',
     route: '/admin/accounting/taxes/withholding/concepts',
   },
   {
     id: 'withholding-calculations',
-    label: 'Retenciones calculadas',
+    label: 'Retenciones aplicadas',
     icon: 'calculator',
     route: '/admin/accounting/taxes/withholding/calculations',
   },
@@ -51,13 +51,13 @@ const TAXES_SUB_TABS: AccountingSubTab[] = [
   },
   {
     id: 'ica',
-    label: 'Tarifas ICA',
+    label: 'Tarifas de industria y comercio (ICA)',
     icon: 'landmark',
     route: '/admin/accounting/taxes/ica',
   },
   {
     id: 'exogenous',
-    label: 'Exógena',
+    label: 'Reporte anual a la DIAN (exógena)',
     icon: 'file-spreadsheet',
     route: '/admin/accounting/taxes/exogenous',
   },
@@ -70,7 +70,7 @@ const TAXES_SUB_TABS: AccountingSubTab[] = [
 const REPORTS_SUB_TABS: AccountingSubTab[] = [
   {
     id: 'trial-balance',
-    label: 'Balance de Prueba',
+    label: 'Cuadre de cuentas (balance de prueba)',
     icon: 'scale',
     route: '/admin/accounting/reports/trial-balance',
   },
@@ -88,13 +88,13 @@ const REPORTS_SUB_TABS: AccountingSubTab[] = [
   },
   {
     id: 'general-ledger',
-    label: 'Libro Mayor',
+    label: 'Saldos por cuenta (mayor)',
     icon: 'book',
     route: '/admin/accounting/reports/general-ledger',
   },
   {
     id: 'subsidiary-ledger',
-    label: 'Libro Auxiliar',
+    label: 'Detalle por cuenta (auxiliar)',
     icon: 'book-open',
     route: '/admin/accounting/reports/subsidiary-ledger',
   },
@@ -158,7 +158,7 @@ export const accountingRoutes: Routes = [
           ),
         data: {
           subTabs: CONFIGURATION_SUB_TABS,
-          subTabsAriaLabel: 'Configuración contable',
+          subTabsAriaLabel: 'Contabilización automática',
         },
         children: [
           {
@@ -185,7 +185,7 @@ export const accountingRoutes: Routes = [
       // Cartera moved to its own module (QUI-1113): keep old links working.
       { path: 'cartera', redirectTo: '/admin/cartera', pathMatch: 'full' },
       { path: 'cartera/:child', redirectTo: '/admin/cartera/:child' },
-      // Impuestos — super-tab mounting the lazy tax sub-modules
+      // Retenciones y declaraciones — super-tab mounting the lazy tax sub-modules
       // (retenciones / exógena / tarifas ICA) without rewriting them.
       {
         path: 'taxes',
@@ -195,7 +195,7 @@ export const accountingRoutes: Routes = [
           ),
         data: {
           subTabs: TAXES_SUB_TABS,
-          subTabsAriaLabel: 'Gestión de impuestos',
+          subTabsAriaLabel: 'Retenciones y declaraciones',
         },
         children: [
           {

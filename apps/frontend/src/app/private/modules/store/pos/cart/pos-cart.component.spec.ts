@@ -4,6 +4,7 @@ import { By } from '@angular/platform-browser';
 import { of, throwError } from 'rxjs';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { provideRouter } from '@angular/router';
 
 import { PosCartComponent } from './pos-cart.component';
 import { PosCartService } from '../services/pos-cart.service';
@@ -74,6 +75,7 @@ function cartProviders(
   return [
     provideHttpClient(),
     provideHttpClientTesting(),
+    provideRouter([]),
     { provide: PosCartService, useValue: cartService },
     {
       provide: PosCashRegisterService,

@@ -7,9 +7,14 @@ export interface WithholdingConcept {
   applies_to: string;
   supplier_type_filter: string;
   withholding_type?: 'retefuente' | 'reteiva' | 'reteica';
-  account_code?: string;
+  account_code?: string | null;
   is_active: boolean;
   created_at: string;
+  /**
+   * Present only on the create/update response: the system account does not
+   * fit this plan, so the concept was saved without its own account.
+   */
+  account_notice?: string;
 }
 
 export interface UvtValue {
@@ -41,7 +46,7 @@ export interface CreateConceptDto {
   applies_to: string;
   supplier_type_filter?: 'any' | 'gran_contribuyente' | 'regimen_simple' | 'persona_natural';
   withholding_type?: 'retefuente' | 'reteiva' | 'reteica';
-  account_code?: string;
+  account_code?: string | null;
 }
 
 export type UpdateConceptDto = Partial<CreateConceptDto> & {

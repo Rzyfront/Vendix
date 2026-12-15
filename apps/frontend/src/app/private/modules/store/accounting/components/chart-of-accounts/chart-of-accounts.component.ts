@@ -91,7 +91,7 @@ interface AccountStats {
             class="text-[13px] font-bold text-gray-600 tracking-wide
                      md:text-lg md:font-semibold md:text-text-primary"
           >
-            Plan de Cuentas ({{ flatCount() || 0 }})
+            Catálogo de cuentas (PUC) ({{ flatCount() || 0 }})
           </h2>
         </div>
 

@@ -113,4 +113,21 @@ describe('OrgAccountingComponent — aviso de plan y alcance (F6)', () => {
     expect(outlet()).not.toBeNull();
     expect(text()).not.toContain('registros contables automáticos');
   });
+
+  it('C4 (Parte C): las pestañas usan los mismos nombres sin jerga que la tienda', () => {
+    setup('ORGANIZATION');
+    const labels = Object.fromEntries(
+      fixture.componentInstance.tabs().map((tab) => [tab.id, tab.label]),
+    );
+    expect(labels['chart-of-accounts']).toBe('Catálogo de cuentas (PUC)');
+    expect(labels['journal-entries']).toBe('Movimientos contables');
+    expect(labels['fiscal-periods']).toBe('Meses contables');
+    expect(labels['configuration']).toBe('Contabilización automática');
+  });
+
+  it('H12: la pestaña «Contabilización automática» tiene un nombre corto de verdad', () => {
+    setup('ORGANIZATION');
+    const tab = fixture.componentInstance.tabs().find((t) => t.id === 'configuration')!;
+    expect(tab.shortLabel).toBe('Automática');
+  });
 });

@@ -65,7 +65,7 @@ describe('AutoEntryService.onRefundCompleted — reversa de retención sufrida (
       }),
     };
     const mapping = {
-      getMapping: jest.fn(async (_org: number, key: string) =>
+      resolveForPosting: jest.fn(async (_org: number, key: string) =>
         MAPPINGS[key] ? { account_code: MAPPINGS[key], source: 'default' } : null,
       ),
     };
@@ -110,6 +110,45 @@ describe('AutoEntryService.onRefundCompleted — reversa de retención sufrida (
   });
   const postedLines = (create: jest.SpyInstance) =>
     (create.mock.calls[0][0] as any).lines.filter(Boolean);
+
+  it('la devolución debita la cuenta de devoluciones de su clave aunque el producto declare cuenta de ingreso', async () => {
+    const { service, create } = build();
+    const refund_items = {
+      findMany: jest.fn().mockResolvedValue([
+        {
+          refund_amount: 100000,
+          tax_amount: 15966,
+          order_items: {
+            products: { account_code: '414010', product_categories: [] },
+            product_variants: null,
+          },
+        },
+      ]),
+    };
+    (service as any).prisma.withoutScope = jest.fn().mockReturnValue({
+      ...(service as any).prisma.withoutScope(),
+      refund_items,
+    });
+
+    await service.onRefundCompleted({
+      refund_id: 72,
+      organization_id: 6,
+      store_id: 10,
+      amount: 100000,
+      tax_amount: 15966,
+      subtotal: 84034,
+      shipping: 0,
+      effective_channel: 'cash',
+      refund_method: 'cash',
+    });
+
+    const lines = postedLines(create);
+    expect(lines).toContainEqual(
+      expect.objectContaining({ account_code: '417501', debit_amount: 84034, credit_amount: 0 }),
+    );
+    expect(lines.find((l: any) => l.account_code === '414010')).toBeUndefined();
+    expect(refund_items.findMany).not.toHaveBeenCalled();
+  });
 
   it('devolución total: CR caja 97.310,91 + CR 135515/135518 2.689,09 = DR ingreso + DR IVA 100.000', async () => {
     const { service, create } = build();

@@ -84,6 +84,10 @@ export interface CampaignEstimate {
   segments_overlap: number;
   recipients: number;
   excluded_no_consent: number;
+  /** QUI-1217: who unsubscribed (part of `excluded_no_consent`). */
+  excluded_opted_out: number;
+  /** QUI-1217: no recorded answer (part of `excluded_no_consent`). */
+  excluded_unknown: number;
   excluded_no_address: number;
   excluded_duplicate: number;
   estimated_cost: number;
@@ -522,7 +526,8 @@ export class CrmCampaignsService {
    * `opted_out` counts recipients who unsubscribed from the channel after
    * the campaign started. `bounced` (delivery events, QUI-1198) left the
    * provider but was rejected by the recipient server: it counts as failed
-   * and is also reported on its own.
+   * and is also reported on its own. `replied` (QUI-1217) counts messages
+   * the customer answered within 72 h or through a template button.
    */
   async metrics(campaign: {
     id: number;
@@ -539,6 +544,11 @@ export class CrmCampaignsService {
     const read = by('read');
     const delivered = by('delivered') + read;
     const sent = by('sent') + delivered;
+
+    // QUI-1217 (9C): any customer message within 72 h or a template button.
+    const replied = await this.prisma.crm_messages.count({
+      where: { campaign_id: campaign.id, replied_at: { not: null } },
+    });
 
     const failures = await this.prisma.crm_messages.groupBy({
       by: ['error_code'],
@@ -581,6 +591,7 @@ export class CrmCampaignsService {
       sent,
       delivered,
       read,
+      replied,
       failed: by('failed') + by('bounced'),
       bounced: by('bounced'),
       opted_out: optedOut,
@@ -702,6 +713,8 @@ export class CrmCampaignsService {
         segments_overlap: totals.overlap,
         recipients: audience.eligible.length,
         excluded_no_consent: audience.excluded_no_consent,
+        excluded_opted_out: audience.excluded_opted_out,
+        excluded_unknown: audience.excluded_unknown,
         excluded_no_address: audience.excluded_no_address,
         excluded_duplicate: audience.excluded_duplicate,
         estimated_cost: estimatedCost,

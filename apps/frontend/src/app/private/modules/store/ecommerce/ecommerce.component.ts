@@ -683,6 +683,8 @@ export class EcommerceComponent {
         require_registration: [false],
         allow_guest_booking: [false],
         require_payment_receipt: [false],
+        // QUI-1227: impuestos en el detalle del carrito. Oculto por defecto.
+        show_tax_breakdown: [false],
         // QUI-1138: «¿Se te olvidó algo?» antes de pagar. Apagado por defecto.
         cross_sell: this.fb.group({
           enabled: [false],
@@ -811,6 +813,9 @@ export class EcommerceComponent {
   }
   get requirePaymentReceiptControl() {
     return this.checkoutGroup.get('require_payment_receipt') as any;
+  }
+  get showTaxBreakdownControl(): FormControl<boolean> {
+    return this.checkoutGroup.get('show_tax_breakdown') as FormControl<boolean>;
   }
   get crossSellGroup(): FormGroup {
     return this.checkoutGroup.get('cross_sell') as FormGroup;

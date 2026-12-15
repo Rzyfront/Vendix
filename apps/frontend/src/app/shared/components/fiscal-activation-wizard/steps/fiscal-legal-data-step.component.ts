@@ -27,6 +27,7 @@ import {
 import { ButtonComponent } from '../../button/button.component';
 import { IconComponent } from '../../icon/icon.component';
 import { ToastService } from '../../toast/toast.service';
+import { extractSettingsWarnings } from '../../../utils/settings-warnings.util';
 import { RutScannerModalComponent } from '../components/rut-scanner-modal.component';
 import {
   RutScanResult,
@@ -544,13 +545,18 @@ export class FiscalLegalDataStepComponent implements FiscalWizardStepHost {
       // deep-merges over `settings.fiscal_data` without touching the rest of
       // the settings JSON. Payload is the flat form value — no `settings`
       // wrapper, no `fiscal_data` wrapper.
-      await firstValueFrom(
-        this.http.patch(this.fiscalDataUrl(), {
+      const response = await firstValueFrom(
+        this.http.patch<unknown>(this.fiscalDataUrl(), {
           ...value,
           ...this.service.storeContext(),
         }),
       );
-      this.service.setStepWarnings(this.stepId, legalDataWarnings(value));
+      // C7: junto a los avisos locales van los del backend (p. ej. NIT cambiado
+      // con la DIAN ya activa: el certificado es del NIT anterior).
+      this.service.setStepWarnings(this.stepId, [
+        ...legalDataWarnings(value),
+        ...extractSettingsWarnings(response),
+      ]);
       const ref = {
         scope: scope === 'organization' ? 'ORGANIZATION' : 'STORE',
         nit: value.nit,

@@ -13,6 +13,7 @@ import { ToastService } from '../../../../../../shared/components';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CrmOpenOpportunity, CrmPerson, CrmStage, CrmTask } from './crm.interface';
 import { TaskCompleteModalComponent } from './task-complete-modal.component';
+import { dueInDays, fromLocalInput, taskCompletedMessage } from './crm.utils';
 
 const stage = (id: number, name: string, kind: CrmStage['kind'] = 'open'): CrmStage => ({
   id,
@@ -70,6 +71,19 @@ interface DialogInternals {
   segmentId: WritableSignal<number | null>;
   segmentOptions: Signal<{ value: string | number; label: string }[]>;
   subtitle: Signal<string>;
+  opportunities: Signal<CrmOpenOpportunity[]>;
+  outcomeNote: WritableSignal<string>;
+  nextTitleError: Signal<string>;
+  createNext: Signal<boolean>;
+  nextTitle: WritableSignal<string>;
+  nextDueAt: WritableSignal<string>;
+  nextAssignee: WritableSignal<number | null>;
+  nextAssigneeLabel: Signal<string | null>;
+  extrasValid: Signal<boolean>;
+  submitting: Signal<'move' | 'close' | null>;
+  submitError: Signal<string | null>;
+  closeLabel: Signal<string>;
+  setCreateNext(on: boolean): void;
   selectOpportunity(id: number | null): void;
   dismiss(): void;
   submit(move: boolean): Promise<void>;
@@ -82,6 +96,7 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
   let catalog: CrmSegment[];
   let memberOf: number[];
   let canUpdateCustomers: boolean;
+  let canSeeAllTasks: boolean;
   let toast: jasmine.SpyObj<ToastService>;
 
   const dialog = () => fixture.componentInstance as unknown as DialogInternals;
@@ -98,6 +113,7 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
     catalog = [];
     memberOf = [];
     canUpdateCustomers = true;
+    canSeeAllTasks = true;
     toast = jasmine.createSpyObj<ToastService>('ToastService', ['success', 'error']);
     crm = jasmine.createSpyObj<CrmService>('CrmService', [
       'openOpportunities',
@@ -126,7 +142,13 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
         { provide: ToastService, useValue: toast },
         {
           provide: AuthFacade,
-          useValue: { isOwner: () => false, hasPermission: () => canUpdateCustomers },
+          useValue: {
+            isOwner: () => false,
+            hasPermission: (permission: string) =>
+              permission === 'store:customers:update' ? canUpdateCustomers : canSeeAllTasks,
+            userId: () => 8,
+            userName: () => 'Sam',
+          },
         },
       ],
     })
@@ -138,41 +160,59 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
     fixture.detectChanges();
   });
 
-  it('a task that already moves its opportunity completes without asking', async () => {
-    const done = await fixture.componentInstance.complete(
+  it('a task that already moves its opportunity is not asked about moving; «Completar» just completes', async () => {
+    const result = fixture.componentInstance.complete(
       task({
         opportunity: { id: 50, title: 'Cotización X' },
         move_to_stage: { id: 12, name: 'Negociación', kind: 'open', color: null },
       }),
     );
+    await settle();
     expect(crm.openOpportunities).not.toHaveBeenCalled();
+    // QUI-1221: the dialog always asks, for the note and the follow-up.
+    expect(dialog().isOpen()).toBeTrue();
+    expect(dialog().opportunities()).toEqual([]);
+    expect(dialog().closeLabel()).toBe('Completar');
+    expect(text()).not.toContain('Mover y cerrar');
+    await dialog().submit(false);
     expect(crm.completeTask).toHaveBeenCalledOnceWith(99);
-    expect(done?.status).toBe('done');
+    expect((await result)?.status).toBe('done');
     expect(dialog().isOpen()).toBeFalse();
   });
 
-  it('a task without customer completes without asking', async () => {
-    await fixture.componentInstance.complete(task({ customer: null }));
+  it('a task without customer asks only for the note and the follow-up', async () => {
+    const result = fixture.componentInstance.complete(task({ customer: null }));
+    await settle();
     expect(crm.openOpportunities).not.toHaveBeenCalled();
+    expect(dialog().isOpen()).toBeTrue();
+    expect(dialog().subtitle()).toBe(
+      'Anota qué pasó y, si quieres, crea la siguiente tarea. Todo es opcional.',
+    );
+    await dialog().submit(false);
     expect(crm.completeTask).toHaveBeenCalledOnceWith(99);
+    await result;
   });
 
-  it('without open opportunities (or without access to them) it completes without asking', async () => {
-    await fixture.componentInstance.complete(task());
+  it('without open opportunities (or without access to them) moving is not offered', async () => {
+    void fixture.componentInstance.complete(task());
+    await settle();
     expect(crm.openOpportunities).toHaveBeenCalledWith(1);
-    expect(crm.completeTask).toHaveBeenCalledOnceWith(99);
+    expect(dialog().opportunities()).toEqual([]);
 
     crm.openOpportunities.and.returnValue(throwError(() => new Error('403')));
-    await fixture.componentInstance.complete(task());
-    expect(crm.completeTask).toHaveBeenCalledTimes(2);
-    expect(dialog().isOpen()).toBeFalse();
+    void fixture.componentInstance.complete(task());
+    await settle();
+    expect(dialog().isOpen()).toBeTrue();
+    expect(dialog().opportunities()).toEqual([]);
+    expect(crm.completeTask).not.toHaveBeenCalled();
   });
 
   it('an opportunity with nowhere to go is not offered', async () => {
     // Only its current stage and the lost one are left.
     open = [{ ...opportunity(50, 'Cotización X'), stages: [STAGES[1], STAGES[4]] }];
-    await fixture.componentInstance.complete(task());
-    expect(crm.completeTask).toHaveBeenCalledOnceWith(99);
+    void fixture.componentInstance.complete(task());
+    await settle();
+    expect(dialog().opportunities()).toEqual([]);
   });
 
   it('asks with board and current stage, offering the other active stages', async () => {
@@ -266,19 +306,41 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
     });
   });
 
-  it('an API error is thrown to the caller and the dialog closes', async () => {
+  it('an API error keeps the dialog open with what was typed and shows the message', async () => {
     open = [opportunity(50, 'Cotización X')];
-    crm.completeTask.and.returnValue(throwError(() => new Error('CRM_TASK_002')));
-    const caught = fixture.componentInstance.complete(task()).then(
-      () => null,
-      (error: unknown) => error,
+    crm.completeTask.and.returnValue(
+      throwError(() => ({ error: { message: 'La tarea ya estaba completada' } })),
     );
+    let settled = false;
+    const result = fixture.componentInstance.complete(task()).then((value) => {
+      settled = true;
+      return value;
+    });
     await settle();
 
+    dialog().outcomeNote.set('Pidió la cotización');
+    dialog().setCreateNext(true);
+    dialog().nextTitle.set('Enviar cotización');
     dialog().stageId.set(12);
     await dialog().submit(true);
-    expect(((await caught) as Error).message).toBe('CRM_TASK_002');
+    await settle();
+
+    expect(dialog().isOpen()).toBeTrue();
+    expect(dialog().submitting()).toBeNull();
+    expect(dialog().outcomeNote()).toBe('Pidió la cotización');
+    expect(dialog().createNext()).toBeTrue();
+    expect(dialog().nextTitle()).toBe('Enviar cotización');
+    expect(dialog().stageId()).toBe(12);
+    expect(dialog().submitError()).toBeTruthy();
+    expect(text()).toContain(dialog().submitError()!);
+    expect(settled).toBeFalse();
+
+    // Retrying after fixing it completes and closes; the error goes away.
+    crm.completeTask.and.callFake((id: number) => of(task({ id, status: 'done' })));
+    await dialog().submit(true);
+    expect((await result)?.status).toBe('done');
     expect(dialog().isOpen()).toBeFalse();
+    expect(dialog().submitError()).toBeNull();
   });
 
   describe('segment the customer when completing (QUI-1135)', () => {
@@ -302,7 +364,9 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
       await settle();
       expect(dialog().isOpen()).toBeTrue();
       expect(dialog().segmentOptions().map((option) => option.label)).toEqual(['Sin segmento', 'VIP']);
-      expect(dialog().subtitle()).toBe('¿Quieres agregar el cliente a un segmento? Es opcional.');
+      expect(dialog().subtitle()).toBe(
+        'Anota qué pasó, crea la siguiente tarea o agrega el cliente a un segmento. Todo es opcional.',
+      );
       expect(text()).not.toContain('Mover y cerrar');
       expect(crm.completeTask).not.toHaveBeenCalled();
     });
@@ -354,13 +418,16 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
       await result;
     });
 
-    it('without permission to update customers no segment is offered (and nothing is asked)', async () => {
+    it('without permission to update customers no segment is offered', async () => {
       catalog = [segment(1, 'VIP')];
       canUpdateCustomers = false;
-      await fixture.componentInstance.complete(task());
+      const result = fixture.componentInstance.complete(task());
+      await settle();
       expect(crm.customerSegments).not.toHaveBeenCalled();
+      expect(dialog().segmentOptions().length).toBe(1);
+      await dialog().submit(false);
       expect(crm.completeTask).toHaveBeenCalledOnceWith(99);
-      expect(dialog().isOpen()).toBeFalse();
+      await result;
     });
 
     it('a failed segment change never undoes the completed task', async () => {
@@ -372,6 +439,177 @@ describe('TaskCompleteModalComponent — ask whether to move the opportunity', (
       await dialog().submit(false);
       expect((await result)?.status).toBe('done');
       expect(toast.error).toHaveBeenCalled();
+    });
+  });
+
+  describe('outcome note and follow-up task (QUI-1221)', () => {
+    it('«¿Qué pasó?» is sent trimmed with the completion', async () => {
+      const result = fixture.componentInstance.complete(task());
+      await settle();
+      const host = fixture.nativeElement as HTMLElement;
+      expect(host.querySelector('app-toggle[label="Crear siguiente tarea"]')).not.toBeNull();
+      expect(host.querySelector('app-textarea[label="¿Qué pasó? (opcional)"]')).not.toBeNull();
+      dialog().outcomeNote.set('  Pidió la cotización por correo  ');
+      await dialog().submit(false);
+      expect(crm.completeTask).toHaveBeenCalledOnceWith(99, {
+        outcome_note: 'Pidió la cotización por correo',
+      });
+      await result;
+    });
+
+    it('a note over the limit cannot be sent', async () => {
+      void fixture.componentInstance.complete(task());
+      await settle();
+      dialog().outcomeNote.set('x'.repeat(5001));
+      expect(dialog().extrasValid()).toBeFalse();
+      await dialog().submit(false);
+      expect(crm.completeTask).not.toHaveBeenCalled();
+    });
+
+    it('the follow-up comes preset with the same assignee, tomorrow, and keeps customer and opportunity', async () => {
+      const result = fixture.componentInstance.complete(
+        task({ opportunity: { id: 50, title: 'Plan anual' } }),
+      );
+      await settle();
+      expect(dialog().createNext()).toBeFalse();
+      dialog().setCreateNext(true);
+      await settle();
+      expect(text()).toContain('Cliente: Carla · Oportunidad: Plan anual');
+      expect(dialog().nextTitle()).toBe('Seguimiento: Llamar');
+      expect(dialog().nextDueAt()).toBe(dueInDays(1));
+      expect(dialog().nextAssignee()).toBe(7);
+      expect(dialog().nextAssigneeLabel()).toBe('Ana');
+
+      dialog().nextTitle.set(' Enviar cotización ');
+      dialog().outcomeNote.set('Le interesa');
+      await dialog().submit(false);
+      expect(crm.completeTask).toHaveBeenCalledOnceWith(99, {
+        outcome_note: 'Le interesa',
+        next_task: {
+          title: 'Enviar cotización',
+          due_at: fromLocalInput(dueInDays(1))!,
+          assigned_user_id: 7,
+        },
+      });
+      await result;
+    });
+
+    it('the due shortcuts set tomorrow, in 3 days and in 1 week', async () => {
+      void fixture.componentInstance.complete(task());
+      await settle();
+      dialog().setCreateNext(true);
+      await settle();
+      const buttons = Array.from(
+        (fixture.nativeElement as HTMLElement).querySelectorAll('[aria-label="Atajos de vencimiento"] app-button'),
+      ).map((button) => button.textContent?.trim());
+      expect(buttons).toEqual(['Mañana', 'En 3 días', 'En 1 semana']);
+      expect(dueInDays(3, new Date(2026, 11, 13, 18, 30))).toBe('2026-12-16T09:00');
+      expect(dueInDays(7, new Date(2026, 11, 28, 8, 0))).toBe('2027-01-04T09:00');
+    });
+
+    it('without a title the follow-up cannot be sent; turning it off sends none', async () => {
+      const result = fixture.componentInstance.complete(task());
+      await settle();
+      dialog().setCreateNext(true);
+      dialog().nextTitle.set('   ');
+      expect(dialog().extrasValid()).toBeFalse();
+      await dialog().submit(false);
+      expect(crm.completeTask).not.toHaveBeenCalled();
+
+      dialog().setCreateNext(false);
+      await dialog().submit(false);
+      expect(crm.completeTask).toHaveBeenCalledOnceWith(99);
+      await result;
+    });
+
+    it('a reopened task comes with its previous note, to keep or change', async () => {
+      const result = fixture.componentInstance.complete(task({ outcome_note: 'No contestó' }));
+      await settle();
+      expect(dialog().outcomeNote()).toBe('No contestó');
+      dialog().dismiss();
+      await result;
+
+      const fresh = fixture.componentInstance.complete(task());
+      await settle();
+      expect(dialog().outcomeNote()).toBe('');
+      dialog().dismiss();
+      await fresh;
+    });
+
+    it('a follow-up without title says why it cannot be sent', async () => {
+      const result = fixture.componentInstance.complete(task());
+      await settle();
+      expect(dialog().nextTitleError()).toBe('');
+      dialog().setCreateNext(true);
+      dialog().nextTitle.set('  ');
+      expect(dialog().nextTitleError()).toBe('Escribe qué hay que hacer en la siguiente tarea.');
+      dialog().nextTitle.set('Llamar');
+      expect(dialog().nextTitleError()).toBe('');
+      dialog().dismiss();
+      await result;
+    });
+
+    it('the assignee picker is labelled «Responsable» for screen readers', async () => {
+      const result = fixture.componentInstance.complete(task());
+      await settle();
+      dialog().setCreateNext(true);
+      fixture.detectChanges();
+      const group = (fixture.nativeElement as HTMLElement).querySelector(
+        '[role="group"][aria-labelledby="next-task-assignee-label"]',
+      );
+      expect(group?.querySelector('app-store-user-select')).toBeTruthy();
+      expect(
+        (fixture.nativeElement as HTMLElement).querySelector('#next-task-assignee-label')?.textContent?.trim(),
+      ).toBe('Responsable');
+      dialog().dismiss();
+      await result;
+    });
+
+    it('a seller keeps the follow-up: no assignee is sent (the API makes it theirs)', async () => {
+      canSeeAllTasks = false;
+      const result = fixture.componentInstance.complete(task());
+      await settle();
+      dialog().setCreateNext(true);
+      await settle();
+      // The task is Ana's: a seller who only helps cannot hand it to her.
+      expect(dialog().nextAssignee()).toBe(8);
+      expect(text()).toContain('Responsable: Sam');
+      dialog().nextDueAt.set('');
+      await dialog().submit(false);
+      expect(crm.completeTask).toHaveBeenCalledOnceWith(99, {
+        next_task: { title: 'Seguimiento: Llamar' },
+      });
+      await result;
+    });
+
+    it('moving, the note and the follow-up go in the same request', async () => {
+      open = [opportunity(50, 'Cotización X')];
+      const result = fixture.componentInstance.complete(task());
+      await settle();
+      dialog().stageId.set(12);
+      dialog().outcomeNote.set('Aceptó');
+      dialog().setCreateNext(true);
+      dialog().nextAssignee.set(9);
+      await dialog().submit(true);
+      expect(crm.completeTask).toHaveBeenCalledOnceWith(99, {
+        opportunity_id: 50,
+        move_to_stage_id: 12,
+        outcome_note: 'Aceptó',
+        next_task: {
+          title: 'Seguimiento: Llamar',
+          due_at: fromLocalInput(dueInDays(1))!,
+          assigned_user_id: 9,
+        },
+      });
+      await result;
+    });
+
+    it('the toast says the follow-up was created', () => {
+      const done = task({ status: 'done', next_task: task({ id: 100 }) });
+      expect(taskCompletedMessage(done)).toBe('Tarea completada · siguiente tarea creada');
+      expect(taskCompletedMessage(task({ status: 'done' }), 'Seguimiento completado')).toBe(
+        'Seguimiento completado',
+      );
     });
   });
 });

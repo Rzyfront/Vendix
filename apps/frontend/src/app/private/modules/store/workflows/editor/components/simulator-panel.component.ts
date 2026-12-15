@@ -6,10 +6,12 @@ import {
   ButtonComponent,
   IconComponent,
   ModalComponent,
+  SelectorComponent,
   TextareaComponent,
   ToggleComponent,
 } from '../../../../../../shared/components/index';
 import { isAutoAiStage, stageOutcomes } from '../../../../../../shared/workflows/contract/workflow-runtime';
+import { triggerLabel, triggerStage } from '../../../../../../shared/workflows/contract/workflow-triggers';
 import { SimulatedParallel, SimulatedStep, SimulationWithSteps } from '../../interfaces/workflow-debug.interfaces';
 import { SimulatedAction } from '../../interfaces/workflow.interfaces';
 import { WorkflowsApiService } from '../../services/workflows-api.service';
@@ -34,6 +36,7 @@ interface SimState {
     ButtonComponent,
     IconComponent,
     ModalComponent,
+    SelectorComponent,
     TextareaComponent,
     ToggleComponent,
     WorkflowStageFormComponent,
@@ -53,6 +56,18 @@ interface SimState {
             Reiniciar
           </app-button>
         </div>
+
+        @if (triggerOptions().length > 1) {
+          <app-selector
+            class="relative z-10"
+            label="Simular desde el disparador"
+            size="sm"
+            data-testid="sim-trigger"
+            [options]="triggerOptions()"
+            [value]="triggerId()"
+            (valueChange)="startFrom($event)"
+          />
+        }
 
         @if (error(); as message) {
           <p class="relative z-10 text-sm text-error" role="alert">{{ message }}</p>
@@ -232,6 +247,24 @@ export class SimulatorPanelComponent {
   readonly error = signal<string | null>(null);
   readonly invalid = signal<string[]>([]);
 
+  /** QUI-1258: each trigger may enter in its own step; same events are told apart by it. */
+  readonly triggerOptions = computed(() => {
+    const draft = this.store.draft();
+    return (draft?.triggers ?? [])
+      .filter((t) => !!t.id)
+      .map((t) => {
+        const stage = triggerStage(draft!, t);
+        return { value: t.id!, label: stage ? `${triggerLabel(t)} → ${stage.name}` : triggerLabel(t) };
+      });
+  });
+  private readonly chosenTrigger = signal<string | null>(null);
+  /** The chosen trigger while it exists; else «Inicio manual», else the first one. */
+  readonly triggerId = computed(() => {
+    const triggers = this.store.draft()?.triggers ?? [];
+    const chosen = triggers.find((t) => !!t.id && t.id === this.chosenTrigger());
+    return (chosen ?? triggers.find((t) => t.kind === 'manual') ?? triggers[0])?.id ?? null;
+  });
+
   readonly stage = computed(() => {
     const key = this.state()?.stage_key;
     return this.store.draft()?.stages.find((s) => s.key === key) ?? null;
@@ -313,9 +346,16 @@ export class SimulatorPanelComponent {
     });
   }
 
-  /** Starts (or restarts) with no `state`: the backend returns the first stage. */
+  /** Starts (or restarts) with no `state`: the backend returns the step where the trigger enters. */
   start(): void {
-    this.callSimulator({}, true);
+    const trigger_id = this.triggerId();
+    this.callSimulator(trigger_id ? { trigger_id } : {}, true);
+  }
+
+  startFrom(id: string | number | null): void {
+    if (!id || id === this.triggerId()) return;
+    this.chosenTrigger.set(String(id));
+    this.start();
   }
 
   run(outcome: string): void {
@@ -340,7 +380,7 @@ export class SimulatorPanelComponent {
   }
 
   private callSimulator(
-    body: { state?: SimState; outcome?: string; values?: Record<string, unknown>; comment?: string; satisfied_requirements?: string[] },
+    body: { trigger_id?: string; state?: SimState; outcome?: string; values?: Record<string, unknown>; comment?: string; satisfied_requirements?: string[] },
     reset: boolean,
   ): void {
     this.busy.set(true);

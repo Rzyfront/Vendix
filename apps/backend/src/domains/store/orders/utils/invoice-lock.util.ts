@@ -12,7 +12,29 @@ export async function assertOrderNotInvoiceLocked(
   prisma: Pick<StorePrismaService, 'invoices'>,
   orderId: number,
 ): Promise<void> {
-  const invoice = await prisma.invoices.findFirst({
+  const invoice = await findOrderInvoiceLock(prisma, orderId);
+  if (invoice) {
+    throw new VendixHttpException(
+      ErrorCodes.ORD_INVOICED_LOCKED_001,
+      undefined,
+      { invoice_id: invoice.id, invoice_status: invoice.status },
+    );
+  }
+}
+
+/** Read-only twin of {@link assertOrderNotInvoiceLocked} for action hints. */
+export async function isOrderInvoiceLocked(
+  prisma: Pick<StorePrismaService, 'invoices'>,
+  orderId: number,
+): Promise<boolean> {
+  return (await findOrderInvoiceLock(prisma, orderId)) != null;
+}
+
+function findOrderInvoiceLock(
+  prisma: Pick<StorePrismaService, 'invoices'>,
+  orderId: number,
+) {
+  return prisma.invoices.findFirst({
     where: {
       order_id: orderId,
       invoice_type: {
@@ -24,11 +46,4 @@ export async function assertOrderNotInvoiceLocked(
     select: { id: true, status: true },
     orderBy: { id: 'desc' },
   });
-  if (invoice) {
-    throw new VendixHttpException(
-      ErrorCodes.ORD_INVOICED_LOCKED_001,
-      undefined,
-      { invoice_id: invoice.id, invoice_status: invoice.status },
-    );
-  }
 }

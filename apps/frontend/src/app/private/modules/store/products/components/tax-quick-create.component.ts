@@ -13,10 +13,16 @@ import {
   TextareaComponent,
   SelectorComponent,
   SelectorOption,
+  IconComponent,
   ToastService,
 } from '../../../../../shared/components';
 import { TaxesService } from '../services/taxes.service';
 import { TaxCategory } from '../interfaces';
+import {
+  TAX_FISCAL_TYPE_OPTIONS,
+  WITHHOLDINGS_ROUTE,
+} from '../../taxes/interfaces/tax-category.interface';
+import { RouterLink } from '@angular/router';
 
 @Component({
   selector: 'app-tax-quick-create',
@@ -28,11 +34,13 @@ import { TaxCategory } from '../interfaces';
     InputComponent,
     TextareaComponent,
     SelectorComponent,
+    IconComponent,
+    RouterLink,
   ],
   template: `
     <app-modal
       [size]="'md'"
-      [title]="'Crear Nueva Categoría de Impuesto'"
+      [title]="'Nuevo impuesto de venta'"
       [isOpen]="isOpen()"
       (closed)="onCancel()"
     >
@@ -63,6 +71,23 @@ import { TaxCategory } from '../interfaces';
           [required]="true"
         >
         </app-selector>
+        <!-- Pestaña nueva: navegar en la misma perdería el producto en edición. -->
+        <p
+          class="flex items-start gap-1.5 text-xs text-text-secondary"
+          data-testid="withholdings-notice"
+        >
+          <app-icon name="info" [size]="14" class="mt-0.5 shrink-0"></app-icon>
+          <span
+            >Las retenciones se configuran en
+            <a
+              [routerLink]="withholdingsRoute"
+              target="_blank"
+              rel="noopener"
+              class="font-medium text-primary hover:underline"
+              >Contabilidad → Retenciones y declaraciones</a
+            ></span
+          >
+        </p>
 
         <app-input
           label="Tasa"
@@ -101,7 +126,7 @@ import { TaxCategory } from '../interfaces';
           [loading]="isSubmitting()"
           [disabled]="taxCategoryForm.invalid"
         >
-          Crear Impuesto
+          Crear impuesto de venta
         </app-button>
       </div>
     </app-modal>
@@ -118,6 +143,7 @@ export class TaxQuickCreateComponent {
   readonly cancel = output<void>();
 
   readonly isSubmitting = signal(false);
+  readonly withholdingsRoute = WITHHOLDINGS_ROUTE;
 
   typeOptions: SelectorOption[] = [
     { value: 'percentage', label: 'Porcentaje' },
@@ -126,14 +152,7 @@ export class TaxQuickCreateComponent {
 
   // Fiscal classification (tax_type): routes the tax to its PUC account,
   // declaration and DIAN scheme. Distinct from the calculation method above.
-  fiscalTypeOptions: SelectorOption[] = [
-    { value: 'iva', label: 'IVA' },
-    { value: 'inc', label: 'Impoconsumo (INC)' },
-    { value: 'ica', label: 'ICA' },
-    { value: 'withholding', label: 'Retención' },
-    { value: 'reteiva', label: 'ReteIVA' },
-    { value: 'reteica', label: 'ReteICA' },
-  ];
+  fiscalTypeOptions: SelectorOption[] = TAX_FISCAL_TYPE_OPTIONS;
 
   taxCategoryForm: FormGroup;
 

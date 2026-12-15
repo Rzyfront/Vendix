@@ -1,4 +1,4 @@
-import { Injectable, computed, inject, isDevMode, signal } from '@angular/core';
+import { Injectable, computed, effect, inject, isDevMode, signal, untracked } from '@angular/core';
 import { toObservable } from '@angular/core/rxjs-interop';
 import { Observable, combineLatest } from 'rxjs';
 import { map } from 'rxjs/operators';
@@ -30,6 +30,7 @@ import {
   STORE_MODULE_BY_KEY,
 } from '../../shared/constants/store-module-catalog.constant';
 import { STORE_ADMIN_MENU_ITEMS } from '../../private/layouts/store-admin/store-admin-menu-items';
+import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/organization-admin-menu-items';
 import { applyAppsMenu } from '../../private/layouts/store-admin/apps-menu.util';
 import {
   AccessDecision,
@@ -43,6 +44,7 @@ import {
 import { type PlanModuleFamily } from '../../shared/constants/plan-modules';
 import { canUserAccessDashboard } from '../utils/dashboard-access.util';
 import { DashboardAccessExtension } from './dashboard-access-extension.service';
+import { OrganizationStoreFiscalStatusService } from './organization-store-fiscal-status.service';
 import {
   TEMPLATES_CHANNELS,
   TEMPLATES_LEGACY_PANEL_PATHS,
@@ -63,6 +65,8 @@ import {
   isFiscalStageReady,
   isFiscalStageSetupUrl,
   canManageFiscal,
+  isFiscalSetupComplete,
+  FISCAL_MANAGEMENT_TRUSTED_ROLES,
   resolveFiscalScope,
   type FiscalArea,
   type FiscalSetupRequirement,
@@ -263,6 +267,7 @@ export class MenuFilterService {
   private subscriptionAccess = inject(SubscriptionAccessService);
   private accessGate = inject(AccessGateService);
   private dashboardAccess = inject(DashboardAccessExtension);
+  private orgStoreFiscalStatus = inject(OrganizationStoreFiscalStatusService);
 
   /**
    * True when the current store has at least one PQR. The store-admin layout
@@ -288,6 +293,21 @@ export class MenuFilterService {
 
   /** Caché del índice ruta → keys panel_ui. */
   private routeKeysIndexCache: Record<string, string[]> | null = null;
+  /**
+   * H6: when the session fiscal status is patched (the wizard saved a step),
+   * the per-store statuses of the organization panel are stale: drop the cache
+   * so the next filter pass reads them again.
+   */
+  private seenFiscalStatus: unknown = undefined;
+  private readonly refreshStoreStatusesOnPatch = effect(() => {
+    const status = this.authFacade.fiscalStatus?.();
+    const previous = this.seenFiscalStatus;
+    this.seenFiscalStatus = status;
+    // The first run only records the current status.
+    if (previous === undefined || previous === status) return;
+    untracked(() => this.orgStoreFiscalStatus.invalidate());
+  });
+
   private gateRouteIndexCache: Record<string, string[]> | null = null;
   private orgRouteIndexCache: Record<string, string[]> | null = null;
 
@@ -301,7 +321,7 @@ export class MenuFilterService {
   private readonly authorizationGates$ = toObservable(
     computed(
       () =>
-        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}`,
+        `${this.canManageUsers()}|${this.storeHasPqrs()}|${this.scheduledOrdersEnabled()}|${this.canConfigureAiAgents()}|${this.canAccessDashboard()}|${this.canOpenAppsCatalog()}|${this.orgStoresFiscalSetupMarker()}`,
     ),
   );
 
@@ -481,7 +501,7 @@ export class MenuFilterService {
     Retenciones: 'accounting_withholding_tax',
     'Info Exógena': 'accounting_exogenous',
     'ICA Municipal': 'taxes_ica',
-    Impuestos: 'taxes',
+    'Impuestos de venta': 'taxes',
     'Operación fiscal': 'fiscal_operations',
     'Dashboard fiscal': 'fiscal_dashboard',
     'Obligaciones fiscales': 'fiscal_obligations',
@@ -505,6 +525,7 @@ export class MenuFilterService {
       'settings',
     ],
     'Precios y Tarifas': 'settings_price_tiers',
+    // Importador universal: la entrada de menú llega en la entrega O5 (u5-01).
     Apariencia: 'settings_appearance',
     Seguridad: 'settings_security',
     // 'Dominios' supports both ORG_ADMIN (domains) and STORE_ADMIN (settings_domains)
@@ -758,6 +779,9 @@ export class MenuFilterService {
     activeFiscalAreas: FiscalArea[],
     fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
   ): boolean {
+    // C6 (Parte C): «configuración completa» oculta el ítem también en el panel
+    // de tienda con scope propio (isStoreFiscalOpen), síncrono con el estado cargado.
+    if (item.hiddenWhenFiscalSetupComplete && this.isFiscalSetupCompleteHere(fiscalScope)) return false;
     if (this.isStoreFiscalOpen(item, fiscalScope)) return true;
     if (this.isFiscalSetupDone(item, activeFiscalAreas)) return false;
     if (!this.matchesFiscalStage(item, activeFiscalAreas)) return false;
@@ -765,6 +789,65 @@ export class MenuFilterService {
     if (item.requiresFiscalArea === 'any') return activeFiscalAreas.length > 0;
     return activeFiscalAreas.includes(item.requiresFiscalArea);
   }
+
+  /**
+   * C6 (H8): «configuración fiscal completa» for the current panel.
+   * - Store panel, or organization panel with fiscal_scope ORGANIZATION: the
+   *   fiscal status the session already holds (`selectFiscalStatus` reads the
+   *   store's or the organization's by scope).
+   * - Organization panel with fiscal_scope STORE: complete only when EVERY
+   *   active store is complete (`store_statuses` of the existing
+   *   `GET /organization/settings/fiscal-status`). Unknown (not loaded, failed,
+   *   no stores, or a user who cannot read it) counts as incomplete, so the
+   *   entry shows. While the first answer is still in flight the entry is
+   *   hidden (counts as complete), so it never appears and then disappears; a
+   *   failed read shows it (conservative).
+   */
+  private isFiscalSetupCompleteHere(
+    fiscalScope: OrganizationFiscalScope = this.authFacade.fiscalScope(),
+  ): boolean {
+    if (this.authFacade.selectedAppType?.() !== 'ORG_ADMIN' || fiscalScope === 'ORGANIZATION') {
+      return isFiscalSetupComplete(this.authFacade.fiscalStatus());
+    }
+    if (!this.canReadOrganizationFiscalStatus()) return false;
+    const key = this.organizationKey();
+    this.orgStoreFiscalStatus.ensureLoaded(key);
+    const statuses = this.orgStoreFiscalStatus.storeStatuses(key);
+    if (statuses === null && this.orgStoreFiscalStatus.isPending(key)) return true;
+    return !!statuses?.length && statuses.every((status) => isFiscalSetupComplete(status));
+  }
+
+  /** Who may call `GET /organization/settings/fiscal-status` (its @Permissions). */
+  private canReadOrganizationFiscalStatus(): boolean {
+    return (
+      this.authFacade.isOwner() ||
+      this.authFacade.hasAnyRole([...FISCAL_MANAGEMENT_TRUSTED_ROLES]) ||
+      this.authFacade.hasPermission('organization:settings:fiscal_status:read')
+    );
+  }
+
+  private organizationKey(): string {
+    const organization = this.authFacade.userOrganization?.() as { id?: number | string } | null | undefined;
+    return String(organization?.id ?? '');
+  }
+
+  /**
+   * Makes the sidebar re-filter when the per-store statuses arrive (part of
+   * `authorizationGates$`). Only meaningful in the organization panel.
+   */
+  private readonly orgStoresFiscalSetupMarker = computed(() => {
+    if (this.authFacade.selectedAppType?.() !== 'ORG_ADMIN') return '';
+    const key = this.organizationKey();
+    const version = this.orgStoreFiscalStatus.version();
+    const statuses = this.orgStoreFiscalStatus.storeStatuses(key);
+    const state =
+      statuses === null
+        ? this.orgStoreFiscalStatus.isPending(key)
+          ? 'loading'
+          : 'unknown'
+        : String(statuses.map((status) => isFiscalSetupComplete(status)));
+    return `${version}:${state}`;
+  });
 
   /**
    * F3 (R1, R3 · DT-32): in the store panel of a store that owns its fiscal
@@ -972,7 +1055,7 @@ export class MenuFilterService {
       requiresFiscalArea: undefined,
       action: undefined,
       children: undefined,
-      accessAuditOnly: false,
+      panelUiOptOut: false,
       fiscalReadFallback: undefined,
       _fiscalReadFallbackActive: true,
     };
@@ -1022,7 +1105,8 @@ export class MenuFilterService {
   /**
    * Recursively filter menu items based on visible modules.
    * Handles nested children (submenus) and preserves structure.
-   * Audit-only items (`accessAuditOnly`, formerly `alwaysVisible`) stay shown in audit mode if their parent is visible.
+   * Opt-out items (`panelUiOptOut`, QUI-1213) show unless the user or the
+   * store/organization ceiling switched their key off (`optOutPanelAllows`).
    *
    * @param items - Menu items to filter
    * @param visibleModules - Array of visible module keys
@@ -1069,11 +1153,14 @@ export class MenuFilterService {
       }
       const locked = scopeOutcome === 'lock';
 
-      // Case 1: item that skipped every panel_ui layer before apps-f4 (it was
-      // `alwaysVisible`). It now carries its real key and goes through the
-      // access gate, but in audit mode it stays visible: the gate verdict is
-      // only recorded (S2). The enforce flag can only hide it by industry.
-      if (item.accessAuditOnly) {
+      // Case 1: opt-out entry (QUI-1213, formerly the apps-f4 audit-only
+      // `alwaysVisible` items that skipped panel_ui). Hidden when the user or
+      // the store/organization ceiling switched its key off; otherwise it
+      // still goes through the access gate (industry in enforce mode).
+      if (item.panelUiOptOut) {
+        if (!this.optOutPanelAllows(item)) {
+          return filtered;
+        }
         if (!this.applyAccessGate(this.gateKeysFor(item), true, 'sidebar', item.route)) {
           return filtered;
         }
@@ -1144,9 +1231,11 @@ export class MenuFilterService {
         // Fiscal setup entries must show precisely while their area is
         // inactive, when the selector has already dropped the fiscal keys:
         // they also accept the raw per-app key (same ceilings as the fallback).
+        // QUI-1213: `ownerAlwaysVisible` keeps the owner's way to undo a block.
         const legacyVisible = item._fiscalReadFallbackActive
           ? itemKeys.some((key) => fallbackModuleKeys.has(key))
-          : this.isModuleKeyVisible(moduleKey, visibleModules) ||
+          : (!!item.ownerAlwaysVisible && this.authFacade.isOwner()) ||
+            this.isModuleKeyVisible(moduleKey, visibleModules) ||
             (!!item.fiscalSetupPermissions && itemKeys.some((key) => fallbackModuleKeys.has(key)));
         // apps-f4 S4: same gate as the URL guard, the Apps card and Vexi.
         // Audit mode never hides beyond `legacyVisible`; it only records.
@@ -1368,6 +1457,15 @@ export class MenuFilterService {
 
     // ─── 2. Fiscal area activation ───────────────────────────────────
     if (!this.matchesFiscalArea(menuItem, this.authFacade.activeFiscalAreas())) {
+      if (menuItem.hiddenWhenFiscalSetupComplete && this.isFiscalSetupCompleteHere(this.authFacade.fiscalScope())) {
+        return {
+          visible: false,
+          blockedBy: 'fiscal_area',
+          detail:
+            'La configuración fiscal ya está completa, así que el asistente se abre desde Operación fiscal (Configuración fiscal).',
+          fixPath: '/admin/fiscal',
+        };
+      }
       if (menuItem.hiddenWhenFiscalAreaActive === 'any') {
         return {
           visible: false,
@@ -1614,7 +1712,15 @@ export class MenuFilterService {
     menuItems?: MenuItem[],
   ): ModuleVisibilityDiagnosis {
     const item = menuItems ? this.findItemByModuleKey(menuItems, moduleKey) : null;
-    if (item) return this.diagnose(item);
+    if (item) {
+      // C5 (r2 H5): an opt-out entry with its own key (e.g. «Reportes ›
+      // Contabilidad», `reports_accounting`) only borrows `moduleKey` through
+      // its label (see `moduleKeysFor`). Its `permissionAnyOf` guards the
+      // report endpoint, not the module: a missing report permission must
+      // not mask the module's panel_ui/industry verdict in the URL guard.
+      const borrowsKey = !!item.panelUiOptOut && !!item.panelUiKey && item.panelUiKey !== moduleKey;
+      return this.diagnose(borrowsKey && item.permissionAnyOf ? { ...item, permissionAnyOf: undefined } : item);
+    }
 
     const catalogEntry = STORE_MODULE_BY_KEY[moduleKey];
     return this.diagnose({
@@ -1658,6 +1764,13 @@ export class MenuFilterService {
       return false;
     }
     if (item.route === '/admin/customers/segments' && !this.canUseCrm('store:customers:read')) {
+      return false;
+    }
+    if (
+      item.route === '/admin/customers/ads' &&
+      !this.canUseCrm('store:analytics:read') &&
+      !this.canUseCrm('store:crm_campaigns:send')
+    ) {
       return false;
     }
     if (item.route === APPS_CATALOG_ROUTE && !this.canOpenAppsCatalog()) {
@@ -2130,11 +2243,12 @@ export class MenuFilterService {
         if (this.diagnose(item).visible) return item.fiscalReadFallback.route;
         continue;
       }
-      if (item.accessAuditOnly) {
-        // Ítem audit-only (antes `alwaysVisible`): se renderiza sin importar
-        // panel_ui en modo auditoría (filter Case 1);
-        // solo lo detienen los prefiltros de autorización y la suscripción.
+      if (item.panelUiOptOut) {
+        // Ítem opt-out (QUI-1213, filter Case 1): lo detienen el apagado
+        // explícito del usuario o del techo, los prefiltros de autorización
+        // y la suscripción.
         if (
+          this.optOutPanelAllows(item) &&
           this.passesAuthorizationGates(item) &&
           (!item.requiresFeature ||
             this.subscriptionAccess.canUseAI(item.requiresFeature)())
@@ -2218,12 +2332,13 @@ export class MenuFilterService {
   /** Normalizes `moduleKeyMap`'s `string | string[] | undefined` to an array. */
   private moduleKeysFor(item: MenuItem): string[] {
     if (item.panelUiAnyOf?.length) return this.anyOfKeysFor(item);
-    // apps-f4: `accessAuditOnly` items (the pre-F4 `alwaysVisible` ones) got
-    // their real `panelUiKey` only for the audit gate. Every pre-F4 path
+    // apps-f4: `panelUiOptOut` items (the pre-F4 `alwaysVisible` ones) got
+    // their real `panelUiKey` for the access gate and, since QUI-1213, for
+    // their opt-out panel verdict (`gateKeysFor`). Every pre-F4 path
     // (item lookup by key, diagnose, fiscal fallback) keeps resolving them by
     // label, as before; otherwise `findItemByModuleKey('accounting')` would
     // land on a different item and change the URL guard verdict.
-    if (item.accessAuditOnly) return this.labelKeysFor(item);
+    if (item.panelUiOptOut) return this.labelKeysFor(item);
     // QUI-XXX (c1-b): los nodos del catálogo llevan `panelUiKey` y el
     // `moduleKeyMap` está indexado por label del sidebar. Si una clave
     // viene del catálogo, no del sidebar, usar el label devuelve `[]` y el
@@ -2236,6 +2351,96 @@ export class MenuFilterService {
   private gateKeysFor(item: MenuItem): string[] {
     if (item.panelUiAnyOf?.length) return this.anyOfKeysFor(item);
     return item.panelUiKey ? [item.panelUiKey] : this.labelKeysFor(item);
+  }
+
+  /**
+   * QUI-1213: panel verdict of an opt-out entry (`panelUiOptOut`). Open when
+   * at least one of its keys is neither switched off in the user's own
+   * `panel_ui` of the current app (the owner skips this layer) nor by the
+   * store ceiling (`store_settings.panel_ui.STORE_ADMIN`, kitchen mode) or,
+   * in ORG_ADMIN, the organization ceiling. Only an explicit `false` closes:
+   * an absent key is shown as on by the «Módulos del Panel» editor, and the
+   * editor writes every key on save. `ownerAlwaysVisible` keeps it open for
+   * the owner whatever the ceiling says.
+   */
+  private optOutPanelAllows(item: MenuItem): boolean {
+    const isOwner = this.authFacade.isOwner();
+    if (item.ownerAlwaysVisible && isOwner) return true;
+    const keys = this.gateKeysFor(item);
+    if (!keys.length) return true;
+    const app = this.accessGate.currentApp();
+    const panel = this.authFacade.currentAppPanelUi() as
+      | Record<string, unknown>
+      | null
+      | undefined;
+    return keys.some(
+      (key) => (isOwner || panel?.[key] !== false) && this.storeAllowsKey(key, app),
+    );
+  }
+
+  /**
+   * QUI-1213: true when the sidebar entry that owns `url` (longest route
+   * prefix in `tree`), or one of its ancestors, is an opt-out entry
+   * (`panelUiOptOut`) switched off for this user. E.g. «Configuración»
+   * blocked closes `/admin/settings/users`. The URL guards apply it to
+   * non-owners so a link opens exactly what the sidebar shows.
+   */
+  closedByOptOutPanel(url: string, tree: MenuItem[]): boolean {
+    const clean = (url.split(/[?#]/)[0] || '/').replace(/\/+$/, '') || '/';
+    const best: { length: number; chain: MenuItem[] } = { length: -1, chain: [] };
+    const walk = (items: MenuItem[], ancestors: MenuItem[]): void => {
+      for (const item of items) {
+        const chain = [...ancestors, item];
+        if (item.route) {
+          const route = item.route.split('?')[0].replace(/\/+$/, '');
+          if (
+            (clean === route || clean.startsWith(`${route}/`)) &&
+            route.length > best.length
+          ) {
+            best.length = route.length;
+            best.chain = chain;
+          }
+        }
+        if (item.children?.length) walk(item.children, chain);
+      }
+    };
+    walk(tree, []);
+    return best.chain.some(
+      (item) => !!item.panelUiOptOut && !this.optOutPanelAllows(item),
+    );
+  }
+
+  /**
+   * H17: true when a link to `route` opens for the current user, using the
+   * same layers the URL guards apply (`panelUiGuard` / `orgPanelUiGuard`):
+   * fiscal stage, opt-out panel entries and panel_ui / permission blocks.
+   * The owner skips the user/store panel layers, as in the guards.
+   */
+  canOpenFiscalRoute(route: string, scope: 'store' | 'organization'): boolean {
+    const isOwner = this.authFacade.isOwner();
+    if (scope === 'organization') {
+      return isOwner || !this.closedByOptOutPanel(route, ORG_ADMIN_MENU_ITEMS);
+    }
+    if (this.fiscalStageBlockForUrl(route)) return false;
+    if (isOwner) return true;
+    const tree = this.currentMenuTree();
+    if (this.closedByOptOutPanel(route, tree)) return false;
+    const keys = this.resolveKeysForRoute(route);
+    if (!keys.length) return true;
+    const blocking: readonly ModuleBlockReason[] = [
+      'industry',
+      'user_panel_ui',
+      'store_panel_ui',
+      'permission',
+    ];
+    const blocked = (key: string): boolean => {
+      const { blockedBy } = this.diagnoseModule(key, tree.length ? tree : undefined);
+      return blockedBy !== null && blocking.includes(blockedBy);
+    };
+    if (keys.length > 1 && this.routeAcceptsAnyKey(route)) {
+      return keys.some((key) => !blocked(key));
+    }
+    return !keys.some(blocked);
   }
 
   private labelKeysFor(item: MenuItem): string[] {

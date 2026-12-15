@@ -1,24 +1,20 @@
 # app-profile-modal
 
-Modal de edicion de perfil de usuario. Incluye vista de solo lectura, modo edicion, cambio de contrasena y carga de avatar.
+Seccion de perfil de usuario (pestaña **Perfil** de «Mi perfil»). Incluye vista de solo lectura, modo edicion, cambio de contrasena y carga de avatar.
+
+Ya no es un modal propio: se incrusta como pestaña en `<app-my-profile-modal>` (ver `../my-profile/my-profile-sections.ts`). Carga sus datos en `ngOnInit`, cada vez que se muestra la pestaña.
 
 ## Uso
 
 ```html
-<app-profile-modal [(isOpen)]="isProfileOpen" (isOpenChange)="onProfileChange($event)"> </app-profile-modal>
+<app-profile-modal (closeRequested)="close()"></app-profile-modal>
 ```
-
-## Inputs
-
-| Input    | Tipo      | Default | Descripcion                 |
-| -------- | --------- | ------- | --------------------------- |
-| `isOpen` | `boolean` | `false` | Controla apertura del modal |
 
 ## Outputs
 
-| Output         | Tipo                    | Descripcion           |
-| -------------- | ----------------------- | --------------------- |
-| `isOpenChange` | `EventEmitter<boolean>` | Emite false al cerrar |
+| Output           | Tipo   | Descripcion                                              |
+| ---------------- | ------ | -------------------------------------------------------- |
+| `closeRequested` | `void` | Pide al host cerrar «Mi perfil» (Cerrar/Cancelar, o tras guardar en Preferencias) |
 
 ## Estructura de Secciones
 

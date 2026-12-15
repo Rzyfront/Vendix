@@ -57,6 +57,6 @@ CHART_THEMES["minimal"]; // Colores sutiles
 
 - La forma recomendada es pasar `options` directamente como `EChartsOption`
 - Los inputs `type`, `data`, `animated`, `showLegend`, `showTooltip`, `exportable` estan deprecated y se ignoran
-- El componente aplica automaticamente `theme.colors`, `tooltip` y `legend` si no estan definidos en `options`
+- El componente aplica automáticamente `theme.colors`, `tooltip` y `legend` si no estan definidos en `options`
 - Para el tema `'dark'`, establece `echartsTheme` interno
 - Requiere `provideEchartsCore({ echarts })` en el modulo o provider

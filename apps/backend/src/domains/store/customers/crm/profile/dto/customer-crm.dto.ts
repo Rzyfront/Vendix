@@ -16,7 +16,9 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import {
+  CRM_NOTE_KINDS,
   CRM_TIMELINE_TYPES,
+  CrmNoteKind,
   CrmTimelineType,
 } from '../../../history/customer-history.service';
 import { CRM_TAG_GROUPS } from '../../tags/crm-tags.constants';
@@ -30,6 +32,8 @@ export const CRM_CUSTOMER_SOURCES = [
   'import',
   'manual',
   'referral',
+  // QUI-1216: arrived through a Meta «Click to WhatsApp» ad.
+  'meta_ad',
 ] as const;
 export type CrmCustomerSource = (typeof CRM_CUSTOMER_SOURCES)[number];
 
@@ -53,6 +57,11 @@ export class CrmConsentsDto {
   @IsOptional()
   @IsIn(CRM_CONSENT_VALUES)
   email?: CrmConsentValue;
+
+  /** QUI-1217: «Publicidad inteligente a tu medida». */
+  @IsOptional()
+  @IsIn(CRM_CONSENT_VALUES)
+  ai_ads?: CrmConsentValue;
 }
 
 /** `null` clears the field; an absent key leaves it unchanged. */
@@ -127,6 +136,11 @@ export class CreateCrmCustomerNoteDto {
   @IsOptional()
   @IsBoolean()
   is_pinned?: boolean;
+
+  /** QUI-1219 · `note` (default) or a logged activity: call, meeting, visit, other. */
+  @IsOptional()
+  @IsIn(CRM_NOTE_KINDS)
+  kind?: CrmNoteKind;
 }
 
 export class UpdateCrmCustomerNoteDto {
@@ -211,4 +225,18 @@ export class UpdateCrmTagDto {
   @IsString()
   @MaxLength(200)
   description?: string | null;
+}
+
+/** QUI-1219 · Channel of the conversation opened from the customer profile. */
+export class OpenCustomerConversationDto {
+  @IsIn(['whatsapp'])
+  channel!: 'whatsapp';
+}
+
+/** QUI-1219 · Library email template sent from the customer profile. */
+export class SendCustomerTemplateEmailDto {
+  @Type(() => Number)
+  @IsInt()
+  @Min(1)
+  email_template_id!: number;
 }

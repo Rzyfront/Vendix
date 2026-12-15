@@ -11,12 +11,25 @@ import {
 // Local alias mirroring `create-customer.dto.ts`'s own PascalCase alias for
 // `persona_type_enum` — the DTO does not export it, so it is redeclared here.
 type PersonaType = (typeof persona_type_enum)[keyof typeof persona_type_enum];
+import { normalizeWhatsappUsername } from '../../../common/utils/whatsapp-username.util';
+import {
+  assertStoreWhatsappUsernameFree,
+  saveStoreWhatsappUsername,
+} from './store-whatsapp-username';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 import { CreateCustomerDto } from './dto/create-customer.dto';
 import { ResolveCustomerDto } from './dto/resolve-customer.dto';
 import { UpdateCustomerDto } from './dto/update-customer.dto';
+import { RequestContextService } from '../../../common/context/request-context.service';
+import {
+  changesFromPermissions,
+  permissionsFromRow,
+  recordConsentChanges,
+  type ConsentPermissions,
+  type ConsentSource,
+} from './consent/customer-consent';
 import { AuditResource } from '../../../common/audit/audit.service';
 import * as bcrypt from 'bcrypt';
 import { toTitleCase } from '@common/utils/format.util';
@@ -24,9 +37,18 @@ import { emailEquals, normalizeEmail } from '@common/utils/email.util';
 import { generateUniqueUsername } from '@common/utils/username.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { computeNitDv, normalizeNit } from '../../../common/utils/nit.util';
+import {
+  computeNitDv,
+  normalizeNit,
+  onlyDigits,
+} from '../../../common/utils/nit.util';
+import { DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER } from '../invoicing/validators/customer-fiscal-identity.validator';
 import { S3Service } from '@common/services/s3.service';
 import { signUserAvatar } from '../../auth/helpers/sign-user-avatar.helper';
+import {
+  CUSTOMER_CONTACT_CHANGED,
+  CustomerContactChangedEvent,
+} from './customer-contact.events';
 
 /**
  * Columnas de `users` que NUNCA pueden salir por la API de clientes.
@@ -171,21 +193,58 @@ const CUSTOMER_PRICE_TIER_SELECT = {
   amount_scope: true,
 } as const;
 
-/** Membresía de ESTA tienda: de ahí sale la tarifa preferencial del cliente. */
+/**
+ * Membresía de ESTA tienda: de ahí sale la tarifa preferencial del cliente y
+ * sus permisos de contacto (QUI-1217).
+ */
 const customerTierInclude = (storeId: number) => ({
   where: { store_id: storeId },
-  select: { price_tier_id: true },
+  select: {
+    price_tier_id: true,
+    whatsapp_consent: true,
+    ai_ads_consent: true,
+    whatsapp_username: true,
+  },
 });
 
 /**
- * Aplana `store_users` (filtrado a la tienda) en `price_tier_id` sin exponer
- * las membresías de otras tiendas.
+ * Aplana `store_users` (filtrado a la tienda) en `price_tier_id` y, cuando se
+ * leyeron, los dos permisos del formulario (QUI-1217; `unknown` según la
+ * decisión 7C), sin exponer las membresías de otras tiendas.
  */
-function withPriceTierId<T extends { store_users?: { price_tier_id: number | null }[] }>(
+function withPriceTierId<
+  T extends {
+    store_users?: {
+      price_tier_id: number | null;
+      whatsapp_consent?: string;
+      ai_ads_consent?: string;
+      whatsapp_username?: string | null;
+    }[];
+  },
+>(
   user: T,
-): Omit<T, 'store_users'> & { price_tier_id: number | null } {
+): Omit<T, 'store_users'> & {
+  price_tier_id: number | null;
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
+  whatsapp_username?: string | null;
+} {
   const { store_users, ...rest } = user;
-  return { ...rest, price_tier_id: store_users?.[0]?.price_tier_id ?? null };
+  const link = store_users?.[0];
+  return {
+    ...rest,
+    price_tier_id: link?.price_tier_id ?? null,
+    // QUI-1257: usuario de WhatsApp del cliente en esta tienda.
+    ...(link?.whatsapp_username !== undefined
+      ? { whatsapp_username: link.whatsapp_username }
+      : {}),
+    ...(link?.whatsapp_consent !== undefined && link?.ai_ads_consent !== undefined
+      ? permissionsFromRow({
+          whatsapp_consent: link.whatsapp_consent,
+          ai_ads_consent: link.ai_ads_consent,
+        })
+      : {}),
+  };
 }
 
 @Injectable()
@@ -544,8 +603,24 @@ export class CustomersService {
     organizationId: number;
     storeId: number;
     customerRoleId: number;
+    /**
+     * QUI-1227: razón social que el invitado da en «Agregar datos de
+     * facturación». Solo con NIT ⇒ persona jurídica, y la factura sale a ese
+     * nombre (`legal_name` manda en el adquirente). Con CC/CE/PP/TI se ignora:
+     * es una persona natural.
+     */
+    legalName?: string | null;
+    /** Tipo de persona elegido por el invitado; ausente ⇒ se deduce como antes. */
+    personType?: 'NATURAL' | 'JURIDICA' | null;
   }) {
+    const isNit = args.documentType?.trim().toUpperCase() === 'NIT';
+    const legalName = isNit && args.personType !== 'NATURAL' ? args.legalName?.trim().slice(0, 255) || null : null;
     return {
+      ...(legalName
+        ? { legal_name: legalName, person_type: 'JURIDICA' as const }
+        : args.personType === 'NATURAL'
+          ? { person_type: 'NATURAL' as const }
+          : {}),
       email: this.resolveCustomerEmail(args.email),
       password: args.hashedPassword,
       first_name: args.firstName,
@@ -594,6 +669,8 @@ export class CustomersService {
       phone?: string | null;
       document_type?: string | null;
       document_number?: string | null;
+      legal_name?: string | null;
+      person_type?: 'NATURAL' | 'JURIDICA' | null;
     } | null,
     /**
      * `match_by_phone: false` (bookings, D1): the phone is stored on a new
@@ -690,6 +767,8 @@ export class CustomersService {
           organizationId: store.organization_id,
           storeId: store.id,
           customerRoleId: customerRole.id,
+          legalName: guest.legal_name ?? null,
+          personType: guest.person_type ?? null,
         });
 
       let user: {
@@ -1038,6 +1117,7 @@ export class CustomersService {
             create: { user_id: existing.id, store_id: storeId },
             update: {},
           });
+          this.announceContactChange(storeId, existing.id);
         } catch (linkErr) {
           this.logger.warn(
             `findOrCreateByEmailOrDocument: store link failed for customer ${existing.id} store ${storeId}`,
@@ -1065,7 +1145,11 @@ export class CustomersService {
 
     // No match — delegate to `create()` so we inherit all its guards
     // (username uniqueness, NIT/DV split, password hashing, customer.created event).
-    const created = await this.create(storeId, dto);
+    // QUI-1217: a customer created here comes from the POS unless told otherwise.
+    const created = await this.create(storeId, {
+      ...dto,
+      consent_source: dto.consent_source ?? 'pos',
+    });
 
     return {
       customer: created,
@@ -1511,6 +1595,7 @@ export class CustomersService {
             create: { user_id: existing.id, store_id: store.id },
             update: {},
           });
+          this.announceContactChange(store.id, existing.id);
         } catch (linkErr) {
           this.logger.warn(
             `resolveInlineCustomer: store link failed for customer ${existing.id} store ${store.id}`,
@@ -1863,8 +1948,10 @@ export class CustomersService {
     }
 
     // Create user
-    const user = await this.createWithTrigger(store.id, effectiveEmail, (tx) =>
-      tx.users.create({
+    // QUI-1217: the permissions are written in the same transaction that
+    // creates the customer: a failure never leaves a customer without them.
+    const user = await this.createWithTrigger(store.id, effectiveEmail, async (tx) => {
+      const created = await tx.users.create({
           data: {
             email: effectiveEmail,
             password: hashedPassword,
@@ -1920,8 +2007,20 @@ export class CustomersService {
             user_roles: true,
             store_users: true,
           },
-        }),
-    );
+        });
+      await this.recordCustomerConsent(
+        store.id,
+        created.id,
+        dto,
+        dto.consent_source ?? 'customer_form',
+        tx,
+      );
+      // QUI-1257: misma transacción: si otro lo tiene, el cliente no se crea.
+      if (dto.whatsapp_username) {
+        await saveStoreWhatsappUsername(tx, store.id, created.id, dto.whatsapp_username);
+      }
+      return created;
+    });
 
     this.eventEmitter.emit('customer.created', {
       store_id: store.id,
@@ -1932,6 +2031,29 @@ export class CustomersService {
     });
 
     return user;
+  }
+
+  /**
+   * QUI-1217: records the two form permissions of a customer of this store
+   * («Permiso para comunicarnos contigo», «Publicidad inteligente a tu
+   * medida») with their history. Absent permissions change nothing.
+   */
+  async recordCustomerConsent(
+    storeId: number,
+    customerId: number,
+    permissions: ConsentPermissions | null | undefined,
+    source: ConsentSource,
+    db?: Prisma.TransactionClient,
+  ): Promise<void> {
+    const changes = changesFromPermissions(permissions);
+    if (!Object.keys(changes).length) return;
+    await recordConsentChanges(db ?? this.prisma.withoutScope(), {
+      store_id: storeId,
+      customer_id: customerId,
+      changes,
+      source,
+      actor_user_id: RequestContextService.getContext()?.user_id ?? null,
+    });
   }
 
   /**
@@ -2067,6 +2189,9 @@ export class CustomersService {
       // (jurídica) y teléfono. El scope tenant lo aportan los filtros base de
       // arriba (`store_users.some.store_id` + rol customer): el OR sólo puede
       // matchear clientes de esta tienda.
+      const whatsappUsername = /^\s*@?[\w.]+\s*$/.test(search)
+        ? normalizeWhatsappUsername(search)
+        : null;
       where.OR = [
         { first_name: { contains: search, mode: 'insensitive' } },
         { last_name: { contains: search, mode: 'insensitive' } },
@@ -2074,6 +2199,19 @@ export class CustomersService {
         { document_number: { contains: search, mode: 'insensitive' } },
         { legal_name: { contains: search, mode: 'insensitive' } },
         { phone: { contains: search, mode: 'insensitive' } },
+        // QUI-1257: usuario de WhatsApp en esta tienda, con o sin «@».
+        ...(whatsappUsername
+          ? [
+              {
+                store_users: {
+                  some: {
+                    store_id: storeId,
+                    whatsapp_username: { contains: whatsappUsername },
+                  },
+                },
+              },
+            ]
+          : []),
         // Nombre de la sede/establecimiento ("Sede Norte"): el buscador de
         // venta muestra una línea por establecimiento y debe encontrarlo por
         // su nombre. Subconsulta EXISTS sobre la relación del propio cliente,
@@ -2542,6 +2680,56 @@ export class CustomersService {
     person_type: true,
   } as const;
 
+  /**
+   * QUI-1255 — «Editar» del cliente desde el checkout del POS.
+   *
+   * Misma escritura que `update()` (mismas validaciones de documento, correo,
+   * NIT↔DV y persona/documento) con una regla más: el registro compartido de
+   * «Consumidor final» (documento DIAN 222222222222, único por organización y
+   * reutilizado por toda venta sin cliente identificado) no se edita desde la
+   * venta. El `PATCH :id` general no la aplica a propósito: «Completar titular»
+   * y la ficha del módulo de Clientes sí deben poder tocarlo.
+   *
+   * La tienda sale SIEMPRE del contexto (`storeId` del JWT): un cliente que no
+   * pertenece a ella responde 404 antes de cualquier escritura. Y un cliente
+   * real no puede tomar el documento 222222222222 (400
+   * `CUST_GENERIC_DOCUMENT_001`).
+   */
+  async quickEdit(storeId: number, id: number, dto: UpdateCustomerDto) {
+    // Tampoco al revés: un cliente real no toma el documento compartido. Sin
+    // esto, en una organización sin el registro aún, la venta crearía un
+    // segundo «Consumidor final»; con él, el 409 genérico de unicidad no dice
+    // la regla. Se valida antes de leer: no depende del cliente.
+    if (onlyDigits(dto.document_number) === DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER) {
+      throw new VendixHttpException(
+        ErrorCodes.CUST_GENERIC_DOCUMENT_001,
+        'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
+      );
+    }
+
+    const customer = await this.prisma.users.findFirst({
+      where: {
+        id,
+        store_users: { some: { store_id: storeId } },
+        user_roles: { some: { roles: { name: 'customer' } } },
+      },
+      select: { id: true, document_number: true },
+    });
+    if (!customer) {
+      throw new VendixHttpException(ErrorCodes.CUST_FIND_001);
+    }
+    if (
+      onlyDigits(customer.document_number) ===
+      DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.CUST_GENERIC_READONLY_001,
+        'El cliente «Consumidor final» es compartido por todas las ventas y no se edita desde el POS. Usa «Cambiar» para elegir o crear el cliente real.',
+      );
+    }
+    return this.update(storeId, id, dto);
+  }
+
   async update(
     storeId: number,
     id: number,
@@ -2740,22 +2928,23 @@ export class CustomersService {
     // Persona switches NATURAL → JURIDICA on update: caller must include
     // `legal_name` (DTO enforces this). We also null first/last so the
     // existing natural name doesn't leak into the jurídica record.
-    let firstNameUpdate: string | undefined = undefined;
-    let lastNameUpdate: string | undefined = undefined;
-    if (shouldWritePersonType && nextIsJuridica) {
-      firstNameUpdate = '';
-      lastNameUpdate = '';
+    //
+    // QUI-1262: un nombre que no viaja (`undefined`) conserva el guardado; uno
+    // vacío o `null` sí lo borra.
+    const clearsNames = shouldWritePersonType && nextIsJuridica;
+    const nameUpdate = (value: string | null | undefined) =>
+      clearsNames ? '' : value === undefined ? undefined : (value ?? '');
+
+    // QUI-1257: se valida antes de escribir para no dejar la edición a medias.
+    if (dto.whatsapp_username !== undefined) {
+      await assertStoreWhatsappUsernameFree(db, storeId, user.id, dto.whatsapp_username);
     }
 
     const updated = await db.users.update({
       where: { id: user.id },
       data: {
-        first_name:
-          firstNameUpdate !== undefined
-            ? firstNameUpdate
-            : (dto.first_name ?? ''),
-        last_name:
-          lastNameUpdate !== undefined ? lastNameUpdate : (dto.last_name ?? ''),
+        first_name: nameUpdate(dto.first_name),
+        last_name: nameUpdate(dto.last_name),
         legal_name:
           dto.legal_name !== undefined
             ? dto.legal_name?.trim() || null
@@ -2808,6 +2997,28 @@ export class CustomersService {
         data: { price_tier_id: priceTierId },
       });
     }
+    if (dto.whatsapp_username !== undefined) {
+      await saveStoreWhatsappUsername(db, storeId, user.id, dto.whatsapp_username);
+    }
+
+    await this.recordCustomerConsent(
+      storeId,
+      user.id,
+      dto,
+      dto.consent_source ?? 'customer_form',
+      tx,
+    );
+
+    // QUI-1256: dentro de la transacción del llamador (`tx`) la fila aún no es
+    // visible; ahí avisa quien la confirma (edición masiva).
+    if (
+      !tx &&
+      (dto.phone !== undefined ||
+        dto.email !== undefined ||
+        dto.whatsapp_username !== undefined)
+    ) {
+      this.announceContactChange(storeId, user.id);
+    }
 
     const previousPriceTierId =
       (user as { price_tier_id?: number | null }).price_tier_id ??
@@ -2819,6 +3030,9 @@ export class CustomersService {
       ...updated,
       price_tier_id:
         priceTierId !== undefined ? priceTierId : previousPriceTierId,
+      ...(dto.whatsapp_username !== undefined
+        ? { whatsapp_username: dto.whatsapp_username }
+        : {}),
     };
   }
 
@@ -2951,7 +3165,21 @@ export class CustomersService {
           store_id: storeId,
         },
       });
+      this.announceContactChange(storeId, userId);
     }
+  }
+
+  /**
+   * QUI-1256: avisa que el teléfono o el correo del cliente cambió, o que un
+   * cliente de la organización entró a esta tienda, para que la Bandeja vincule
+   * sus conversaciones sin cliente. Llamar siempre con la escritura confirmada.
+   */
+  announceContactChange(storeId: number, customerId: number): void {
+    const event: CustomerContactChangedEvent = {
+      store_id: storeId,
+      customer_id: customerId,
+    };
+    this.eventEmitter.emit(CUSTOMER_CONTACT_CHANGED, event);
   }
 
   /**

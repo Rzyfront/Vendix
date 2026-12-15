@@ -31,7 +31,8 @@ export interface TicketRefundLine {
 /**
  * CP-REFUND-FLOW-REDESIGN paso 9 — sección Reembolsos del tiquete cliente.
  * `refunded_total` es lo devuelto (Σ del caché por línea);
- * `net_total = total − refunded_total` es el neto derivado. El `total`
+ * `net_total = total − refunded_total` es el neto derivado (sin volver a restar
+ * lo devuelto de líneas canceladas, que ya salió de `total`). El `total`
  * (grand_total) queda INTACTO: los documentos originales no se reescriben.
  */
 export interface TicketRefundsSection {
@@ -231,9 +232,13 @@ export class OrderTicketService {
       })
       .filter((line) => line.refunded_qty > 0);
     const refundedTotal = refundLines.reduce((sum, line) => sum + line.refunded_amount, 0);
+    // Lo devuelto de líneas canceladas antes de entregar ya salió de `total`.
+    const alreadyOut = (order.order_items || [])
+      .filter((item) => !!item.cancelled_at)
+      .reduce((sum, item) => sum + Number(item.refunded_amount || 0), 0);
     const refunds: TicketRefundsSection | undefined =
       refundLines.length > 0
-        ? { lines: refundLines, refunded_total: refundedTotal, net_total: total - refundedTotal }
+        ? { lines: refundLines, refunded_total: refundedTotal, net_total: total - refundedTotal + alreadyOut }
         : undefined;
 
     // QUI-979 — sección Crédito desde el ledger de la orden

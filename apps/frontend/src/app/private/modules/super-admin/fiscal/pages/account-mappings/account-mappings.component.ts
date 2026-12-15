@@ -37,16 +37,18 @@ import { AccountSelectComponent } from '../../../../../../shared/components/acco
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { AccountMapping } from '../../interfaces/superadmin-fiscal.interface';
 import { SuperadminFiscalService } from '../../services/superadmin-fiscal.service';
+import { DialogService } from '../../../../../../shared/components/dialog/dialog.service';
+import { mappingPlanName, mappingStatusLine } from '../../../../store/accounting/components/shared/accounting-finder';
 
 const PREFIX_OPTIONS: SelectorOption[] = [
   { value: '', label: 'Todos los prefijos' },
   { value: 'saas_', label: 'SaaS' },
-  { value: 'invoice', label: 'Invoice' },
-  { value: 'payment', label: 'Payment' },
-  { value: 'expense', label: 'Expense' },
-  { value: 'payroll', label: 'Payroll' },
-  { value: 'inventory', label: 'Inventory' },
-  { value: 'tax', label: 'Tax' },
+  { value: 'invoice', label: 'Facturas' },
+  { value: 'payment', label: 'Pagos' },
+  { value: 'expense', label: 'Gastos' },
+  { value: 'payroll', label: 'Nómina' },
+  { value: 'inventory', label: 'Inventario' },
+  { value: 'tax', label: 'Impuestos' },
 ];
 
 /**
@@ -64,12 +66,31 @@ interface OverrideForm {
   account_id: FormControl<number | null>;
 }
 
+/**
+ * Balance-group members (e.g. the cash receipt of a receivable) use the same
+ * account as their canonical key and are edited there: the backend marks them
+ * with `follows_key` / `follows_label`.
+ */
+type MappingRow = AccountMapping & {
+  follows_key?: string;
+  follows_label?: string;
+  follows_notice?: string;
+};
+
 interface MappingStats {
   total: number;
   defaults: number;
   organization: number;
   partner: number;
 }
+
+/** Badge colour of each state line tone (same tones as the store screen). */
+const STATUS_TONE_COLORS: Record<string, string> = {
+  success: 'var(--color-success)',
+  info: 'var(--color-info)',
+  warning: 'var(--color-warning)',
+  error: 'var(--color-error)',
+};
 
 @Component({
   selector: 'app-account-mappings',
@@ -147,7 +168,7 @@ interface MappingStats {
               class="text-[13px] font-bold text-gray-600 tracking-wide
                      md:text-lg md:font-semibold md:text-text-primary"
             >
-              Llaves de Mapeo ({{ mappings().length }})
+              Conceptos contables ({{ mappings().length }})
             </h2>
             <div class="w-full md:w-72">
               <app-selector
@@ -181,7 +202,7 @@ interface MappingStats {
 
           @if (!loading() && mappings().length > 0) {
             <app-responsive-data-view
-              [data]="mappings()"
+              [data]="rows()"
               [columns]="columns"
               [cardConfig]="cardConfig"
               [actions]="actions"
@@ -198,7 +219,7 @@ interface MappingStats {
     <!-- Override modal -->
     <app-modal
       [isOpen]="modalOpen()"
-      title="Override de mapeo"
+      title="Cuenta del concepto"
       [subtitle]="overrideSubtitle()"
       size="md"
       (closed)="closeModal()"
@@ -231,21 +252,22 @@ interface MappingStats {
           <app-account-select
             formControlName="account_id"
             scope="super-admin/fiscal"
+            [allowedPrefixes]="selectedMapping()?.allowed_prefixes ?? noPrefixes"
             placeholder="Busca por código o nombre…"
           />
           <p class="text-xs text-text-secondary mt-1.5">
-            Por defecto: {{ selectedMapping()?.account_code }} —
-            {{ selectedMapping()?.account_name }}
+            Cuenta actual: {{ selectedAccountCode() }} —
+            {{ selectedPlanName() }}
           </p>
         </div>
       </form>
 
       <div slot="footer" class="flex items-center justify-end gap-2">
-        @if (selectedMapping()?.override_account_code) {
+        @if (canReset(selectedMapping())) {
           <app-button
             variant="outline-danger"
             size="md"
-            label="Restablecer"
+            label="Volver a la cuenta del sistema"
             (clicked)="onReset()"
           />
         }
@@ -258,9 +280,9 @@ interface MappingStats {
         <app-button
           variant="primary"
           size="md"
-          label="Guardar override"
+          label="Guardar cuenta"
           [loading]="saving()"
-          [disabled]="formInvalid()"
+          [disabled]="saveDisabled()"
           (clicked)="onSubmit()"
         />
       </div>
@@ -272,6 +294,7 @@ export class AccountMappingsComponent {
   private readonly destroyRef = inject(DestroyRef);
   private readonly fb = inject(FormBuilder);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
 
   readonly mappings = signal<AccountMapping[]>([]);
   readonly loading = signal<boolean>(false);
@@ -279,13 +302,56 @@ export class AccountMappingsComponent {
   readonly prefixFilter = signal<string>('');
   readonly modalOpen = signal<boolean>(false);
   readonly selectedMapping = signal<AccountMapping | null>(null);
+  readonly noPrefixes: readonly string[] = [];
 
   readonly prefixOptions: SelectorOption[] = PREFIX_OPTIONS;
+
+  /**
+   * Rows as shown: the state line is the backend resolver decision rendered by
+   * the shared helper (same D5 texts as the store and organization screens).
+   * It is never assumed `ok` after saving: the list is reloaded instead.
+   */
+  readonly rows = computed(() =>
+    (this.mappings() as MappingRow[]).map((row) => {
+      // r14 H7: the name column shows the account's name in the plan.
+      // L42: the column shows the account the engine really uses (effective)
+      // and its plan name; L43: the concept label, never the technical key.
+      const m = {
+        ...row,
+        shown_account_code: row.effective_account_code || row.account_code,
+        description:
+          row.effective_account_name || mappingPlanName(row) || row.description,
+        concept_label: row.concept_label ?? row.mapping_key,
+      };
+      if (m.follows_key) {
+        return {
+          ...m,
+          status_text:
+            m.follows_notice ??
+            `Usa la misma cuenta que «${m.follows_label ?? m.follows_key}»; cámbiala allí.`,
+          status_tone: 'info' as string | null,
+        };
+      }
+      const line = mappingStatusLine({ ...m, source: undefined });
+      return { ...m, status_text: line?.text ?? '', status_tone: line?.tone ?? null };
+    }),
+  );
+
+  /** r14 H7: the account's name in the plan when it exists, else the catalog's. */
+  readonly selectedPlanName = computed(() => {
+    const m = this.selectedMapping();
+    return m ? m.effective_account_name || mappingPlanName(m) : '';
+  });
+
+  readonly selectedAccountCode = computed(() => {
+    const m = this.selectedMapping();
+    return m ? m.effective_account_code || m.account_code : '';
+  });
 
   readonly overrideSubtitle = computed(() => {
     const m = this.selectedMapping();
     if (!m) return '';
-    return `Llave: ${m.mapping_key}`;
+    return `Concepto: ${m.concept_label ?? m.mapping_key}`;
   });
 
   // ─── Stats derivadas de la cascada (default/org/partner) ───────────────
@@ -312,22 +378,35 @@ export class AccountMappingsComponent {
   );
   readonly formInvalid = computed(() => this.formStatus() !== 'VALID');
 
+  /** Account preloaded in the modal; «Guardar» stays off until the value differs. */
+  private readonly initialAccountId = signal<number | null>(null);
+  private readonly formAccountId = toSignal(
+    this.form.controls.account_id.valueChanges.pipe(
+      startWith(this.form.controls.account_id.value),
+    ),
+    { initialValue: null as number | null },
+  );
+  readonly saveDisabled = computed(
+    () =>
+      this.formInvalid() || this.formAccountId() === this.initialAccountId(),
+  );
+
   // ─── Table config ───────────────────────────────────────────────────────
   readonly columns: TableColumn[] = [
     {
-      key: 'mapping_key',
-      label: 'Llave',
+      key: 'concept_label',
+      label: 'Concepto',
       sortable: true,
       priority: 1,
     },
     {
-      key: 'account_code',
+      key: 'shown_account_code',
       label: 'Cuenta',
       width: '160px',
       priority: 1,
     },
     {
-      key: 'account_name',
+      key: 'description',
       label: 'Nombre cuenta',
       priority: 1,
     },
@@ -342,32 +421,46 @@ export class AccountMappingsComponent {
         type: 'custom',
         size: 'sm',
         colorMap: {
-          default: '#6b7280',
-          organization: '#3b82f6',
-          partner: '#a855f7',
+          default: 'var(--color-text-muted)',
+          organization: 'var(--color-info)',
+          partner: 'var(--color-secondary)',
         },
       },
       transform: (v: string) => v ?? 'default',
+    },
+    {
+      key: 'status_text',
+      label: 'Estado',
+      priority: 2,
+      badge: true,
+      badgeConfig: {
+        type: 'custom',
+        size: 'sm',
+        colorFn: (_value: string, item?: { status_tone?: string | null }) =>
+          STATUS_TONE_COLORS[item?.status_tone ?? ''] ?? null,
+      },
     },
   ];
 
   readonly actions: TableAction[] = [
     {
-      label: 'Override',
+      label: 'Cambiar cuenta',
       icon: 'edit-2',
       variant: 'primary',
+      show: (item: MappingRow) => !item.follows_key,
       action: (item: AccountMapping) => this.openModal(item),
     },
   ];
 
   readonly cardConfig: ItemListCardConfig = {
-    titleKey: 'mapping_key',
-    subtitleKey: 'account_name',
+    titleKey: 'concept_label',
+    subtitleKey: 'description',
     avatarFallbackIcon: 'link',
     avatarShape: 'square',
     detailKeys: [
-      { key: 'account_code', label: 'Cuenta' },
+      { key: 'shown_account_code', label: 'Cuenta' },
       { key: 'source', label: 'Origen' },
+      { key: 'status_text', label: 'Estado' },
     ],
   };
 
@@ -414,13 +507,27 @@ export class AccountMappingsComponent {
 
   // ─── Modal ──────────────────────────────────────────────────────────────
   openModal(item: AccountMapping): void {
+    // A balance-group member is edited in its canonical key.
+    if ((item as MappingRow).follows_key) return;
     this.selectedMapping.set(item);
-    // El override vigente si lo hay, si no la cuenta por defecto del mapeo.
-    // `app-account-select` hidrata el chip por id contra el backend, así que
-    // basta el número: no hace falta arrastrar código ni nombre.
-    this.form.reset({
-      account_id: item.override_account_id ?? item.account_id ?? null,
-    });
+    // L42: `equivalent` precarga la cuenta efectiva (la que usa el motor);
+    // `meaning_mismatch` y `missing` no precargan nada (la cuenta del sistema
+    // no sirve ahí). Así «Guardar» exige una elección real.
+    // `app-account-select` hidrata el chip por id contra el backend.
+    let preload: number | null;
+    switch (item.account_status) {
+      case 'equivalent':
+        preload = item.effective_account_id ?? null;
+        break;
+      case 'meaning_mismatch':
+      case 'missing':
+        preload = null;
+        break;
+      default:
+        preload = item.account_id ?? null;
+    }
+    this.initialAccountId.set(preload);
+    this.form.reset({ account_id: preload });
     this.modalOpen.set(true);
   }
 
@@ -430,7 +537,8 @@ export class AccountMappingsComponent {
   }
 
   onSubmit(): void {
-    if (this.formInvalid()) return;
+    // Enter dentro del formulario envía aunque «Guardar» esté deshabilitado.
+    if (this.saveDisabled()) return;
     const m = this.selectedMapping();
     if (!m) return;
     // LA CUENTA QUE ELIGIÓ EL USUARIO, no la que el mapeo ya tenía. La versión
@@ -448,7 +556,7 @@ export class AccountMappingsComponent {
       .subscribe({
         next: () => {
           this.saving.set(false);
-          this.toast.success(`Override guardado para ${m.mapping_key}.`);
+          this.toast.success(`Cuenta guardada para «${m.concept_label ?? m.mapping_key}».`);
           this.closeModal();
           this.loadMappings(this.prefixFilter() || undefined);
         },
@@ -459,9 +567,26 @@ export class AccountMappingsComponent {
       });
   }
 
-  onReset(): void {
+  /**
+   * r3 H9 — the backend returns `source: 'organization'` for a stored platform
+   * row (chosen by a person or by the system) and `'default'` when there is
+   * none: only a stored row can go back to the system account.
+   */
+  canReset(m: AccountMapping | null | undefined): boolean {
+    return !!m && (m.source ?? 'default') !== 'default';
+  }
+
+  async onReset(): Promise<void> {
     const m = this.selectedMapping();
-    if (!m) return;
+    if (!this.canReset(m) || !m) return;
+    const confirmed = await this.dialog.confirm({
+      title: 'Volver a la cuenta del sistema',
+      message: `Esto borra la cuenta elegida para «${m.concept_label ?? m.mapping_key}» y deja la cuenta del sistema. Los asientos ya contabilizados no cambian. ¿Quieres continuar?`,
+      confirmText: 'Volver a la del sistema',
+      cancelText: 'Cancelar',
+      confirmVariant: 'danger',
+    });
+    if (!confirmed) return;
     this.saving.set(true);
     this.api
       .resetMappingOverride(m.mapping_key)
@@ -469,7 +594,7 @@ export class AccountMappingsComponent {
       .subscribe({
         next: () => {
           this.saving.set(false);
-          this.toast.success(`Override restablecido para ${m.mapping_key}.`);
+          this.toast.success(`Cuenta del sistema restablecida para «${m.concept_label ?? m.mapping_key}».`);
           this.closeModal();
           this.loadMappings(this.prefixFilter() || undefined);
         },

@@ -2434,10 +2434,34 @@ describe('ServiceSessionsService — anticipo consumible de la estación', () =>
       expect(tx.order_items.delete).not.toHaveBeenCalled();
     });
 
+    it('QUI-1210: una cuenta con un pago liquidado responde CHARGED y no borra', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, store_id: 1, status: 'open', order_id: 200, settled_at: null });
+      const { tx } = buildOrderTx([{ name: 'Cerveza', gross: 100000 }]);
+      tx.service_sessions.findFirst.mockResolvedValue({ settled_at: null });
+      tx.payments = { findMany: jest.fn().mockResolvedValue([{ transaction_id: null }]) };
+      await expect(service.removeItem(30, 1)).rejects.toMatchObject({
+        response: expect.objectContaining({ message: 'Ya está cobrado: reembólsalo desde el detalle de la orden' }),
+      });
+      expect(tx.order_items.delete).not.toHaveBeenCalled();
+    });
+
+    it('QUI-1210: un anticipo de la estación (SVC-…-ADVANCE) no cuenta como cobrado: el ítem se quita', async () => {
+      prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, store_id: 1, status: 'open', order_id: 200, settled_at: null });
+      const { tx, items } = buildOrderTx([{ name: 'Cerveza', gross: 100000 }]);
+      tx.service_sessions.findFirst.mockResolvedValue({ settled_at: null });
+      tx.payments = { findMany: jest.fn().mockResolvedValue([{ transaction_id: 'SVC-30-ADVANCE-1' }]) };
+      tx.order_items.findFirst.mockResolvedValue({ ...items[0], products: null, product_variants: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [] });
+      jest.spyOn(service as any, 'recalcOrderTotals').mockResolvedValue({ grand_total: 0 });
+      jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);
+      await expect(service.removeItem(30, 1)).resolves.toMatchObject({ deleted: true, itemId: 1 });
+      expect(tx.order_items.delete).toHaveBeenCalledWith({ where: { id: 1 } });
+    });
+
     it('sin liquidar quita el ítem como siempre', async () => {
       prisma.service_sessions.findFirst.mockResolvedValue({ id: 30, store_id: 1, status: 'open', order_id: 200, settled_at: null });
       const { tx, items } = buildOrderTx([{ name: 'Cerveza', gross: 100000 }]);
       tx.service_sessions.findFirst.mockResolvedValue({ settled_at: null });
+      tx.payments = { findMany: jest.fn().mockResolvedValue([]) };
       tx.order_items.findFirst.mockResolvedValue({ ...items[0], products: null, product_variants: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [] });
       jest.spyOn(service as any, 'recalcOrderTotals').mockResolvedValue({ grand_total: 0 });
       jest.spyOn(service as any, 'writeProgress').mockResolvedValue(undefined);

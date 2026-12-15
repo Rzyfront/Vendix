@@ -17,6 +17,9 @@ export interface UserProfile {
   avatar_url: string | null;
   created_at: string;
   addresses: Address[];
+  /** QUI-1217: permisos guardados en esta tienda (ausentes sin vínculo). */
+  contact_consent?: boolean;
+  smart_ads_consent?: boolean;
 }
 
 export interface Address {

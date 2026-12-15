@@ -166,11 +166,12 @@
           <div class="px-3 pb-3 pt-1 border-t border-gray-100">
             <app-account-code-select
               formControlName="account_code"
+              [allowedPrefixes]="revenueAccountPrefixes"
             ></app-account-code-select>
             <small class="text-xs text-gray-500 mt-1 block">
-              Cuenta del PUC con la que se acredita el ingreso de este producto
-              al facturar. Si la dejas vacía, el ingreso va a la cuenta de
-              ingresos por defecto de la organización.
+              Cuenta de ingresos con la que se acredita este producto. Manda
+              la de la variante, luego la del producto, luego la de su
+              categoría y, si ninguna tiene cuenta, la de Mapeos.
             </small>
           </div>
         }

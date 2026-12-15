@@ -31,6 +31,10 @@ import * as bcrypt from 'bcryptjs';
 import { toTitleCase } from '@common/utils/format.util';
 import { emailEquals, normalizeEmail } from '@common/utils/email.util';
 import { SAFE_USER_SELECT } from '@common/utils/safe-user-select.util';
+import {
+  assertStoreWhatsappUsernameFree,
+  saveStoreWhatsappUsername,
+} from '../customers/store-whatsapp-username';
 import { UsernameService } from '@common/services/username.service';
 import {
   STORE_USERNAME_PATTERN,
@@ -186,6 +190,9 @@ export class StoreUserManagementService {
         appType,
         setMainStore: true,
       });
+      if (dto.whatsapp_username) {
+        await saveStoreWhatsappUsername(tx, store_id, user.id, dto.whatsapp_username);
+      }
 
       return user;
     });
@@ -274,6 +281,7 @@ export class StoreUserManagementService {
         last_login: item.user.last_login,
         created_at: item.user.created_at,
         avatar_url: item.user.avatar_url,
+        whatsapp_username: item.whatsapp_username ?? null,
         store_user_id: item.id,
       })),
       meta: {
@@ -369,6 +377,7 @@ export class StoreUserManagementService {
     return {
       ...userData,
       store_user_id: store_user.id,
+      whatsapp_username: store_user.whatsapp_username ?? null,
       roles,
       panel_ui: mergedPanelUI,
       app_type: user_settings?.app_type ?? 'STORE_ADMIN',
@@ -379,7 +388,13 @@ export class StoreUserManagementService {
     // Verify user belongs to this store
     const user = await this.findOne(userId);
 
-    const update_data: any = { ...dto, updated_at: new Date() };
+    // QUI-1257: `whatsapp_username` belongs to the membership in this store.
+    const { whatsapp_username, ...user_dto } = dto;
+    const update_data: any = { ...user_dto, updated_at: new Date() };
+    const store_id = RequestContextService.getContext()?.store_id;
+    if (whatsapp_username !== undefined && store_id) {
+      await assertStoreWhatsappUsernameFree(this.prisma, store_id, userId, whatsapp_username);
+    }
     if (typeof dto.email === 'string') {
       const email = normalizeEmail(dto.email);
       update_data.email = email;
@@ -432,6 +447,9 @@ export class StoreUserManagementService {
     const updated_user = await update.catch((error: unknown) =>
       this.usernames.rethrowAsConflict(error),
     );
+    if (whatsapp_username !== undefined && store_id) {
+      await saveStoreWhatsappUsername(this.prisma, store_id, userId, whatsapp_username);
+    }
 
     return updated_user;
   }

@@ -2,6 +2,8 @@ import { TestBed } from '@angular/core/testing';
 import { signal } from '@angular/core';
 import { Route, Router } from '@angular/router';
 import { BehaviorSubject, firstValueFrom, of, take } from 'rxjs';
+import { provideHttpClient } from '@angular/common/http';
+import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 
 import { ORG_FISCAL_MENU_CHILDREN } from './organization-admin-layout.component';
 import { MenuFilterService } from '../../../core/services/menu-filter.service';
@@ -37,7 +39,7 @@ import {
 const F6_LABELS = [
   'Operación fiscal',
   'Facturación',
-  'Impuestos',
+  'Impuestos de venta',
   'Contabilidad',
   'Cartera',
   'Nómina',
@@ -51,7 +53,7 @@ const BEFORE_F6_CHILDREN: MenuItem[] = [
     icon: 'clipboard-list',
     route: '/admin/fiscal',
     panelUiKey: 'fiscal_operations',
-    accessAuditOnly: true,
+    panelUiOptOut: true,
     requiredFiscalScope: 'ORGANIZATION',
   },
   {
@@ -59,7 +61,7 @@ const BEFORE_F6_CHILDREN: MenuItem[] = [
     icon: 'zap',
     route: '/admin/invoicing/activation',
     panelUiKey: 'invoicing',
-    accessAuditOnly: true,
+    panelUiOptOut: true,
     requiredFiscalScope: 'ORGANIZATION',
     hiddenWhenFiscalAreaActive: 'invoicing',
   },
@@ -68,7 +70,7 @@ const BEFORE_F6_CHILDREN: MenuItem[] = [
     icon: 'receipt',
     route: '/admin/invoicing',
     panelUiKey: 'invoicing',
-    accessAuditOnly: true,
+    panelUiOptOut: true,
     requiredFiscalScope: 'ORGANIZATION',
     requiresFiscalArea: 'invoicing',
     fiscalReadFallback: {
@@ -81,7 +83,7 @@ const BEFORE_F6_CHILDREN: MenuItem[] = [
     icon: 'book-open',
     route: '/admin/accounting',
     panelUiKey: 'accounting',
-    accessAuditOnly: true,
+    panelUiOptOut: true,
     requiredFiscalScope: 'ORGANIZATION',
     requiresFiscalArea: 'accounting',
   },
@@ -90,7 +92,7 @@ const BEFORE_F6_CHILDREN: MenuItem[] = [
     icon: 'banknote',
     route: '/admin/payroll',
     panelUiKey: 'payroll',
-    accessAuditOnly: true,
+    panelUiOptOut: true,
     requiredFiscalScope: 'ORGANIZATION',
     requiresFiscalArea: 'payroll',
   },
@@ -259,10 +261,12 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
   let roles: string[];
   let userKeys: string[];
   let orgStatus: FiscalStatusBlock | null;
+  let httpMock: HttpTestingController;
   const activeAreas = signal<FiscalArea[]>([]);
   const status = signal<FiscalStatusBlock | null>(null);
   const rawPanelUi = signal<Record<string, boolean>>({});
   const fiscalScope = signal<Scope>('ORGANIZATION');
+  const selectedAppType = signal<string | null>('ORG_ADMIN');
   const operatingScope = signal<Scope>('ORGANIZATION');
   const gate = {
     mode: signal<'audit' | 'enforce'>('audit'),
@@ -331,6 +335,7 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
     roles = ['owner'];
     userKeys = OWNER_KEYS;
     orgStatus = null;
+    selectedAppType.set('ORG_ADMIN');
     publish();
     const authFacade = {
       getVisibleModules$: () => visibleModules$.asObservable(),
@@ -349,7 +354,7 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
       userIndustries: signal(['retail']),
       userStoreType: signal<string | null>('physical'),
       currentAppPanelUi: rawPanelUi,
-      selectedAppType: signal<string | null>('ORG_ADMIN'),
+      selectedAppType,
       storeHasPqrs: signal(false),
       hasPermission: (permission: string) => permissions$.value.includes(permission),
       isModuleVisible: (key: string) => visibleModules$.value.includes(key),
@@ -367,9 +372,12 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
         { provide: ToastService, useValue: jasmine.createSpyObj('ToastService', ['info', 'warning', 'error']) },
         { provide: IndustryPaywallService, useValue: jasmine.createSpyObj('IndustryPaywallService', ['show']) },
         { provide: Router, useValue: { navigateByUrl: () => Promise.resolve(true), navigated: false } },
+        provideHttpClient(),
+        provideHttpClientTesting(),
       ],
     });
     service = TestBed.inject(MenuFilterService);
+    httpMock = TestBed.inject(HttpTestingController);
   });
 
   const fiscalLabels = async (children: MenuItem[]): Promise<string[]> => {
@@ -402,15 +410,109 @@ describe('ORG_ADMIN «Fiscal» — panel de la organización (F6)', () => {
     ]);
   });
 
-  it('F6-R1/F6-R2: el owner ve los 7 en cualquier estado del asistente, en ORGANIZATION y en STORE', async () => {
-    for (const scope of ['ORGANIZATION', 'STORE'] as const) {
-      for (const state of STATES) {
-        setOrg(scope, state.block());
-        expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN))
-          .withContext(`${scope} · ${state.name}`)
-          .toEqual(F6_LABELS);
-      }
+  it('F6-R1/F6-R2 + C6: el owner ve los 7 en cualquier estado del asistente (con la configuración completa, sin «Asistente fiscal»), en ORGANIZATION y en STORE', async () => {
+    const complete = (name: string) => name === 'todo activo' || name === 'solo facturación activa';
+    for (const state of STATES) {
+      // ORGANIZATION: manda el estado fiscal de la organización.
+      setOrg('ORGANIZATION', state.block());
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN))
+        .withContext(`ORGANIZATION · ${state.name}`)
+        .toEqual(complete(state.name) ? F6_LABELS.filter((label) => label !== 'Asistente fiscal') : F6_LABELS);
     }
+    // ORGANIZATION nunca pide el estado por tienda.
+    httpMock.expectNone((req) => req.url.endsWith('/organization/settings/fiscal-status'));
+    for (const state of STATES) {
+      // STORE, mientras no llega el estado de las tiendas: no se pinta (H6: no aparece y desaparece).
+      setOrg('STORE', state.block());
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN))
+        .withContext(`STORE · ${state.name}`)
+        .toEqual(F6_LABELS.filter((label) => label !== 'Asistente fiscal'));
+    }
+  });
+
+  describe('C6 (H8): «Asistente fiscal» en la organización con alcance STORE', () => {
+    const COMPLETE = () => fiscalStatus({ invoicing: 'ACTIVE', accounting: 'LOCKED', payroll: 'ACTIVE' });
+    const storeStatuses = (...blocks: FiscalStatusBlock[]) => ({
+      success: true,
+      data: {
+        organization_id: 1,
+        store_id: null,
+        fiscal_scope: 'STORE',
+        fiscal_status: fiscalStatus({}),
+        store_statuses: blocks.map((block, index) => ({ store_id: index + 1, store_name: `Tienda ${index + 1}`, fiscal_status: block })),
+      },
+    });
+    const statusRequest = () =>
+      httpMock.expectOne((req) => req.method === 'GET' && req.url.endsWith('/organization/settings/fiscal-status'));
+
+    afterEach(() => httpMock.verify());
+
+    it('todas las tiendas con la configuración completa → sale del menú', async () => {
+      setOrg('STORE', COMPLETE());
+      // H6: while the statuses are unknown the entry is not painted (no appear-then-vanish).
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).not.toContain('Asistente fiscal');
+      statusRequest().flush(storeStatuses(COMPLETE(), fiscalStatus({ invoicing: 'ACTIVE' })));
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).toEqual(F6_LABELS.filter((label) => label !== 'Asistente fiscal'));
+    });
+
+    it('una tienda incompleta (INACTIVE o WIP) → sigue en el menú', async () => {
+      setOrg('STORE', COMPLETE());
+      await fiscalLabels(ORG_FISCAL_MENU_CHILDREN);
+      statusRequest().flush(storeStatuses(COMPLETE(), fiscalStatus({ invoicing: 'ACTIVE', accounting: 'WIP' })));
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).toEqual(F6_LABELS);
+    });
+
+    it('sin tiendas activas → sigue en el menú', async () => {
+      setOrg('STORE', null);
+      await fiscalLabels(ORG_FISCAL_MENU_CHILDREN);
+      statusRequest().flush(storeStatuses());
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).toEqual(F6_LABELS);
+    });
+
+    it('la lectura falla → sigue en el menú y no reintenta en bucle', async () => {
+      setOrg('STORE', null);
+      await fiscalLabels(ORG_FISCAL_MENU_CHILDREN);
+      statusRequest().flush({ message: 'boom' }, { status: 500, statusText: 'Server Error' });
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).toEqual(F6_LABELS);
+      httpMock.expectNone((req) => req.url.endsWith('/organization/settings/fiscal-status'));
+    });
+
+    it('el menú abierto se actualiza solo cuando llega el estado de las tiendas', async () => {
+      setOrg('STORE', null);
+      const emissions: string[][] = [];
+      const tree: MenuItem[] = [{ label: 'Fiscal', icon: 'landmark', children: [...ORG_FISCAL_MENU_CHILDREN] }];
+      const sub = service.filterMenuItems(tree).subscribe((items) =>
+        emissions.push((items.find((item) => item.label === 'Fiscal')?.children ?? []).map((item) => item.label)),
+      );
+      TestBed.tick();
+      expect(emissions.at(-1)).not.toContain('Asistente fiscal');
+      statusRequest().flush(storeStatuses(COMPLETE(), fiscalStatus({ invoicing: 'ACTIVE', accounting: 'WIP' })));
+      TestBed.tick();
+      expect(emissions.at(-1)).toContain('Asistente fiscal');
+      sub.unsubscribe();
+    });
+
+    it('un rol sin lectura del estado fiscal de la organización no dispara la lectura', async () => {
+      setOrg('STORE', null);
+      setRole({ name: 'gestor', owner: false, roles: ['employee'], permissions: ['organization:settings:fiscal_status:write'], keys: [] });
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).toEqual(['Asistente fiscal']);
+      httpMock.expectNone((req) => req.url.endsWith('/organization/settings/fiscal-status'));
+    });
+
+    it('panel de tienda (STORE_ADMIN): sigue leyendo el estado de la propia tienda, sin pedir el de la organización', async () => {
+      selectedAppType.set('STORE_ADMIN');
+      setOrg('STORE', null);
+      status.set(COMPLETE());
+      expect(await fiscalLabels(ORG_FISCAL_MENU_CHILDREN)).not.toContain('Asistente fiscal');
+      httpMock.expectNone((req) => req.url.endsWith('/organization/settings/fiscal-status'));
+    });
+  });
+
+  it('C6: «Asistente fiscal» lleva hiddenWhenFiscalSetupComplete y sigue en /admin/fiscal/wizard', () => {
+    const wizard = ORG_FISCAL_MENU_CHILDREN.find((item) => item.label === 'Asistente fiscal');
+    expect(wizard?.route).toBe('/admin/fiscal/wizard');
+    expect(wizard?.hiddenWhenFiscalSetupComplete).toBe(true);
+    expect(wizard?.hiddenWhenFiscalAreaActive).toBeUndefined();
   });
 
   it('F6-R3: «Asistente fiscal» solo para quien gestiona lo fiscal (owner, rol de confianza o permiso exacto)', async () => {

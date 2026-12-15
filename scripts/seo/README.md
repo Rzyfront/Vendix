@@ -59,6 +59,11 @@ Desde el 5-nov el workflow trae `SEO_SMOKE_ENFORCE` con los controles que ya pas
 - Retención: el JSON queda 30 días como artefacto. El repo es público, así que el reporte no lleva cookies, credenciales ni URL con token; la guardia de tokens borra los resultados si encuentra una.
 - El smoke solo hace GET y HEAD anónimos. Que una página responda no prueba nada sobre permisos.
 
+### Tras cada deploy y ensayo de vuelta atrás (SEO-TECH-15)
+
+- `seo-smoke.yml` también corre cuando «Deploy Frontend to AWS» termina bien (`workflow_run`). Espera 3 min a la invalidación de CloudFront y sube el artefacto como `seo-smoke-<landing|tienda>-deploy-<sha>`: cada release queda con su URL, status, meta y hash, comparable con la anterior. `workflow_run` solo se activa con la versión del workflow que esté en la rama por defecto del repo.
+- `spa-rewrite-drill.yml` (manual) ensaya la vuelta atrás de `vendix-spa-rewrite` sin cambiar el tráfico. Inyecta una página inexistente que `verify-pages` debe marcar como fallo y republica el **mismo** código LIVE con `restore`. Falla si el fallo no se detecta o si LIVE no queda idéntico. Guarda el registro 90 días. Modo `drill` de `infra/cloudfront/apply-spa-rewrite.sh`.
+
 ## redirects-audit.cjs
 
 ```

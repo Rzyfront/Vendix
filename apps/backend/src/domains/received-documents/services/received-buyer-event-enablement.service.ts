@@ -2,8 +2,14 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException, 
 import { Prisma } from '@prisma/client';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { normalizeNit } from '../../../common/utils/nit.util';
+import { readOwnerIdentityNit } from '../../../common/helpers/fiscal-identity.helper';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { ReceivedDocumentsContext, ReceivedDocumentsService } from '../received-documents.service';
+
+/** Dueño de la identidad fiscal de una entidad contable: la tienda o la organización. */
+function ownerOfEntity(entity: { fiscal_scope: string; store_id: number | null }, organization_id: number) {
+  return { organization_id, store_id: entity.fiscal_scope === 'STORE' ? entity.store_id : null };
+}
 
 export type ReceivedBuyerEventCode = '030' | '031' | '032' | '033';
 export interface RequestReceivedBuyerEventVerificationInput {
@@ -241,12 +247,15 @@ export class ReceivedBuyerEventEnablementService {
 
       const entity = await db.accounting_entities.findFirst({
         where: { id: ctx.accounting_entity_id, organization_id: ctx.organization_id, is_active: true },
-        select: { tax_id: true },
+        select: { fiscal_scope: true, store_id: true },
       });
       if (!entity) blockers.push('accounting_entity_missing');
       else {
         const configNit = normalizeNit(config.nit);
-        const entityNit = normalizeNit(entity.tax_id);
+        // C7c (Parte C): el NIT sale de la identidad fiscal del dueño, no de la
+        // copia `accounting_entities.tax_id` (que nunca se actualiza).
+        const identityNit = await readOwnerIdentityNit(db, ownerOfEntity(entity, ctx.organization_id));
+        const entityNit = { number: identityNit.nit, dv_mismatch: false };
         const configDvMismatch = configNit.dv_mismatch || (config.nit_dv != null && configNit.dv !== config.nit_dv);
         if (!configNit.number || configNit.number !== entityNit.number || configDvMismatch || entityNit.dv_mismatch) blockers.push('nit_mismatch');
       }
@@ -349,7 +358,7 @@ export class ReceivedBuyerEventEnablementService {
     return db.$transaction(async (tx) => {
       await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "accounting_entities" WHERE "id" = ${accountingEntityId} AND "organization_id" = ${organizationId} AND "is_active" = true FOR UPDATE`);
       const where = { organization_id: organizationId, accounting_entity_id: accountingEntityId };
-      const entity = await tx.accounting_entities.findFirst({ where: { id: accountingEntityId, organization_id: organizationId, is_active: true }, select: { id: true, tax_id: true } });
+      const entity = await tx.accounting_entities.findFirst({ where: { id: accountingEntityId, organization_id: organizationId, is_active: true }, select: { id: true, fiscal_scope: true, store_id: true } });
       if (!entity) throw new ConflictException('La entidad fiscal no está activa o no existe.');
       const existing = await tx.received_buyer_event_enablements.findFirst({ where });
       if (!existing) throw new ConflictException('No existe una solicitud de verificación pendiente.');
@@ -365,7 +374,9 @@ export class ReceivedBuyerEventEnablementService {
       if (!config || config.configuration_type !== 'invoicing' || config.operation_mode !== 'own_software' || config.environment !== 'production' || config.enablement_status !== 'enabled') throw new ConflictException('La configuración DIAN no cumple los requisitos de producción.');
       if (!config.software_id || !config.certificate_fingerprint || !config.certificate_s3_key || !config.certificate_password_encrypted || !config.certificate_expiry || config.certificate_expiry.getTime() <= Date.now()) throw new ConflictException('La configuración DIAN no tiene un certificado de producción vigente.');
       const configNit = normalizeNit(config.nit);
-      const entityNit = normalizeNit(entity.tax_id);
+      // C7c (Parte C): identidad fiscal del dueño, no `accounting_entities.tax_id`.
+      const identityNit = await readOwnerIdentityNit(tx, ownerOfEntity(entity, organizationId));
+      const entityNit = { number: identityNit.nit, dv_mismatch: false };
       const configDvMismatch = configNit.dv_mismatch || (config.nit_dv != null && configNit.dv !== config.nit_dv);
       if (!configNit.number || configNit.number !== entityNit.number || configDvMismatch || entityNit.dv_mismatch) throw new ConflictException('La identificación tributaria de la configuración no coincide con la entidad fiscal.');
       const evidence = await tx.fiscal_evidences.findFirst({ where: { id: existing.evidence_id, ...where }, select: { id: true, evidence_type: true, storage_key: true, content_hash: true } });

@@ -8,7 +8,7 @@ import { ChartOfAccountsService } from './chart-of-accounts.service';
 const CTX = { organization_id: 1, store_id: 70, app_type: 'STORE_ADMIN' } as any;
 const run = <T>(fn: () => Promise<T>) => RequestContextService.run(CTX, fn);
 
-function build(entry_lines: number) {
+function build(entry_lines: number, expense_categories: Array<{ name: string }> = []) {
   const account = {
     id: 10,
     code: '130505',
@@ -26,11 +26,19 @@ function build(entry_lines: number) {
       update: jest.fn(async ({ data }: any) => ({ ...account, ...data })),
     },
     accounting_entry_lines: { count: jest.fn().mockResolvedValue(entry_lines) },
+    accounting_account_mappings: { findMany: jest.fn().mockResolvedValue([]) },
+    // r4 H1: renaming checks the entities that chose this account.
+    withholding_concepts: { findMany: jest.fn().mockResolvedValue([]) },
+    expense_categories: { findMany: jest.fn().mockResolvedValue(expense_categories) },
+    categories: { findMany: jest.fn().mockResolvedValue([]) },
+    fixed_asset_categories: { findMany: jest.fn().mockResolvedValue([]) },
+    products: { count: jest.fn().mockResolvedValue(0) },
+    product_variants: { count: jest.fn().mockResolvedValue(0) },
   };
   const fiscalScope: any = {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 25 }),
   };
-  return { service: new ChartOfAccountsService(prisma, fiscalScope), prisma };
+  return { service: new ChartOfAccountsService(prisma, fiscalScope, { getMappings: jest.fn().mockResolvedValue([]) } as any), prisma };
 }
 
 describe('ChartOfAccountsService · código bloqueado con movimientos (QUI-1112)', () => {
@@ -54,6 +62,22 @@ describe('ChartOfAccountsService · código bloqueado con movimientos (QUI-1112)
         data: expect.objectContaining({ name: 'Clientes nacionales' }),
       }),
     );
+  });
+
+  /**
+   * r4 H1 — Como contador, si renombro una cuenta con movimientos que eligió
+   * una categoría de gasto, el nombre se guarda y el aviso me dice que esa
+   * categoría sigue contabilizando en ella.
+   */
+  it('cuenta con movimientos usada por una categoría de gasto: se renombra y avisa', async () => {
+    const { service, prisma } = build(3, [{ name: 'Cartera comercial' }]);
+    const result: any = await run(() =>
+      service.update(10, { name: 'Clientes nacionales' } as any),
+    );
+    expect(prisma.chart_of_accounts.update).toHaveBeenCalled();
+    expect(prisma.expense_categories.findMany.mock.calls[0][0].where).toEqual({ account_code: '130505' });
+    expect(result.mapping_notice).toContain('categoría de gasto «Cartera comercial»');
+    expect(result.mapping_notice).toContain('siguen contabilizando en ella');
   });
 
   it('mismo código reenviado (formulario completo) no se bloquea', async () => {

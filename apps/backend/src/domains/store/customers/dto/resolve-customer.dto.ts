@@ -4,10 +4,15 @@ import {
   IsBoolean,
   IsEmail,
   IsEnum,
+  IsIn,
   IsOptional,
   IsString,
 } from 'class-validator';
 import { Transform } from 'class-transformer';
+import {
+  CUSTOMER_FORM_CONSENT_SOURCES,
+  type CustomerFormConsentSource,
+} from '../consent/customer-consent';
 import {
   identification_type_enum,
   persona_type_enum,
@@ -126,4 +131,19 @@ export class ResolveCustomerDto {
   @IsOptional()
   @IsBoolean()
   name_only?: boolean;
+
+  /** QUI-1217 · «Permiso para comunicarnos contigo». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  contact_consent?: boolean;
+
+  /** QUI-1217 · «Publicidad inteligente a tu medida». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  smart_ads_consent?: boolean;
+
+  /** QUI-1217 · Dónde se capturó el permiso (por defecto, el POS). */
+  @IsOptional()
+  @IsIn(CUSTOMER_FORM_CONSENT_SOURCES)
+  consent_source?: CustomerFormConsentSource;
 }

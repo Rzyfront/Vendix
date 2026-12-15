@@ -204,6 +204,13 @@ export interface FiscalWizardPrefillAccountingPeriod {
 export interface FiscalWizardPrefillDefaultTaxes {
   total_categories: number;
   total_rates: number;
+  /**
+   * True when the default-taxes seeder ran and found no sales tax the fiscal
+   * entity may charge (e.g. O-49 without INC and without a municipal ICA
+   * rate), AND a live re-resolution still confirms it. Optional/additive:
+   * absent means `false`. See `isDefaultTaxesStepSatisfied`.
+   */
+  no_sales_taxes_applicable?: boolean;
   categories: Array<{
     id: number;
     name: string;
@@ -223,9 +230,37 @@ export interface FiscalWizardPrefillDefaultTaxes {
   }>;
 }
 
+/**
+ * Single rule for the «Impuestos de venta» (`default_taxes`) step, shared by
+ * the activation guard, the fiscal checklist and the emission-pending list:
+ * satisfied with at least one sales-tax category, or when no sales tax
+ * applies to the fiscal entity.
+ */
+export function isDefaultTaxesStepSatisfied(
+  default_taxes: FiscalWizardPrefillDefaultTaxes | null | undefined,
+): boolean {
+  if (!default_taxes) return false;
+  return (
+    default_taxes.total_categories > 0 ||
+    default_taxes.no_sales_taxes_applicable === true
+  );
+}
+
 export interface FiscalWizardPrefillAccountingMappings {
+  /** Rows saved in this scope (store or organization). */
   total: number;
   mapped_keys: string[];
+  /**
+   * r5 H1 — keys whose entries would go to «Partidas por Clasificar» with the
+   * engine's own decision (rows of the scope, else system defaults).
+   */
+  suspense_keys: string[];
+  /**
+   * Single rule of the step: rows saved, or (without rows) every key resolves
+   * to a real account of the plan. Used by the fiscal status, the fiscal
+   * checklist and the emission-pending notice.
+   */
+  complete: boolean;
 }
 
 export interface FiscalWizardPrefillInitialInventory {

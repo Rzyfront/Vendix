@@ -845,6 +845,13 @@ export class CustomerBulkUploadModalComponent {
     'teléfono sede': 'location_phone',
     'telefono sede': 'location_phone',
     location_phone: 'location_phone',
+    'permiso comunicación': 'contact_consent',
+    'permiso comunicacion': 'contact_consent',
+    'permiso de comunicación': 'contact_consent',
+    'permiso de comunicacion': 'contact_consent',
+    contact_consent: 'contact_consent',
+    'publicidad inteligente': 'smart_ads_consent',
+    smart_ads_consent: 'smart_ads_consent',
   };
 
   isErrorMessageArray(): boolean {

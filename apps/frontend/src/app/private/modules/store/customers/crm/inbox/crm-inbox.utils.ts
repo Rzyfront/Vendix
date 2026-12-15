@@ -6,7 +6,12 @@ import type {
   FilterConfig,
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
+import { whatsappUsernameLabel } from '../../../../../../shared/utils/whatsapp-username.util';
+import type { CreateCustomerRequest } from '../../models/customer.model';
 import {
+  CrmAgentStateView,
+  CrmAiFilter,
   CrmChannel,
   CrmConversation,
   CrmConversationsQuery,
@@ -29,6 +34,51 @@ export const CHANNEL_META: Record<CrmChannel, { label: string; icon: string }> =
   sms: { label: 'SMS', icon: 'smartphone' },
   email: { label: 'Correo', icon: 'mail' },
 };
+
+/**
+ * Epoch ms when the «IA en silencio» of an active chat ends, or null when it
+ * is not silenced at `now` (H16, review r1: the chip re-renders at that time).
+ */
+export function agentSilenceEndsAt(
+  state: CrmAgentStateView | null | undefined,
+  now: number = Date.now(),
+): number | null {
+  if (!state || state.status !== 'active' || !state.silenced_until) return null;
+  const until = Date.parse(state.silenced_until);
+  return !Number.isNaN(until) && until > now ? until : null;
+}
+
+/** HH:MM in the browser's local time, 24 h (es-CO), e.g. «14:05». */
+export function clockLabel(epochMs: number): string {
+  return new Date(epochMs).toLocaleTimeString('es-CO', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23',
+  });
+}
+
+/** QUI-1215 · Chip of the AI state of a chat; null when no AI attends it. */
+export function agentChip(
+  state: CrmAgentStateView | null | undefined,
+  now: number = Date.now(),
+): { label: string; variant: BadgeVariant; icon: string } | null {
+  if (!state) return null;
+  if (state.status === 'handed_off') {
+    return { label: 'Pasó a una persona', variant: 'info', icon: 'user' };
+  }
+  if (state.status === 'paused') {
+    return { label: 'IA en pausa', variant: 'warning', icon: 'pause' };
+  }
+  const silenceEndsAt = agentSilenceEndsAt(state, now);
+  if (silenceEndsAt !== null) {
+    return {
+      label: `IA en silencio hasta ${clockLabel(silenceEndsAt)}`,
+      variant: 'neutral',
+      icon: 'bell-off',
+    };
+  }
+  return { label: 'IA activa', variant: 'success', icon: 'bot' };
+}
 
 export const CONVERSATION_STATUS_META: Record<
   CrmConversationStatus,
@@ -218,7 +268,63 @@ export function personName(person: CrmPerson | null | undefined): string {
 
 /** Customer name, or the contact address when the sender is not linked yet. */
 export function conversationTitle(conversation: CrmConversation): string {
-  return personName(conversation.customer) || conversation.contact_address;
+  return customerDisplayName(conversation.customer, '') || contactLabel(conversation);
+}
+
+/** Number, email or, when WhatsApp hides the number, «@usuario» (QUI-1257). */
+export function contactLabel(conversation: CrmConversation): string {
+  if (!conversation.contact_hidden_phone) return conversation.contact_address;
+  return (
+    whatsappUsernameLabel(conversation.contact_username) ||
+    conversation.contact_name?.trim() ||
+    'Contacto de WhatsApp'
+  );
+}
+
+export type ContactNoun = 'número' | 'correo' | 'usuario de WhatsApp';
+
+/** How the contact of a conversation is called in the copy. */
+export function contactNoun(
+  conversation: Pick<CrmConversation, 'channel' | 'contact_hidden_phone'>,
+): ContactNoun {
+  if (conversation.channel === 'email') return 'correo';
+  return conversation.contact_hidden_phone ? 'usuario de WhatsApp' : 'número';
+}
+
+/** Emojis and their joiners, which WhatsApp profile names often carry. */
+const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{1F1E6}-\u{1F1FF}\u{200D}\u{20E3}\u{FE0F}]/gu;
+
+/**
+ * Name of the WhatsApp profile → first and last name. One word is only the
+ * first name; with four or more, two are names («Ana María Ruiz Díaz»).
+ */
+export function splitProfileName(
+  profile: string | null | undefined,
+): { first_name?: string; last_name?: string } {
+  const words = (profile ?? '').replace(EMOJI, ' ').trim().split(/\s+/).filter(Boolean);
+  if (!words.some((word) => /\p{L}/u.test(word))) return {};
+  const names = words.length > 3 ? 2 : 1;
+  const last = words.slice(names).join(' ');
+  return {
+    first_name: words.slice(0, names).join(' '),
+    ...(last ? { last_name: last } : {}),
+  };
+}
+
+/** QUI-1256 · What «Crear cliente» already knows about who is writing. */
+export function contactPrefill(
+  conversation: CrmConversation,
+): Partial<CreateCustomerRequest> {
+  const username = conversation.contact_username;
+  return {
+    ...(conversation.channel === 'email'
+      ? { email: conversation.contact_address }
+      : conversation.contact_hidden_phone
+        ? {}
+        : { phone: conversation.contact_address }),
+    ...(username ? { whatsapp_username: username } : {}),
+    ...splitProfileName(conversation.contact_name),
+  };
 }
 
 export function initials(text: string): string {
@@ -320,10 +426,14 @@ export function inboxQuery(
   const query: CrmConversationsQuery = { ...tabQuery(filter), q };
   // Same rule as `toAdvancedFilters` (r8 H7): another channel wins.
   if (advanced.channel && advanced.channel !== 'email') {
+    if (advanced.ai) query.ai = advanced.ai;
     query.channel = advanced.channel;
     return query;
   }
-  if (advanced.channel || hasEmailFilters(advanced)) query.channel = 'email';
+  const email = !!advanced.channel || hasEmailFilters(advanced);
+  // r4 H11: the AI of the flows never attends emails, so its filter goes with them.
+  if (advanced.ai && !email) query.ai = advanced.ai;
+  if (email) query.channel = 'email';
   if (advanced.origin) query.origin = advanced.origin;
   if (advanced.message_status) query.message_status = advanced.message_status;
   if (advanced.date_from) query.date_from = advanced.date_from;
@@ -374,6 +484,7 @@ export function countAdvancedFilters(advanced: InboxAdvancedFilters): number {
     advanced.origin,
     advanced.message_status,
     advanced.date_from || advanced.date_to,
+    advanced.ai,
   ].filter(Boolean).length;
 }
 
@@ -388,12 +499,24 @@ function day(value: string | string[] | null | undefined): string | undefined {
   return raw && DAY.test(raw) ? raw : undefined;
 }
 
+/** QUI-1215 · «IA» filter of the list. */
+export const AI_FILTER_OPTIONS: { label: string; value: CrmAiFilter }[] = [
+  { label: 'Atendidos por IA', value: 'attended' },
+  { label: 'IA activa', value: 'active' },
+  { label: 'IA en pausa', value: 'paused' },
+  { label: 'Pasó a una persona', value: 'handed_off' },
+];
+
 /** Filter dropdown values → typed filters; unknown values are dropped. */
 export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
   const channel = text(values['channel']);
   const origin = text(values['origin']);
   const status = text(values['message_status']);
   const filters: InboxAdvancedFilters = {};
+  const ai = text(values['ai']);
+  if (ai && AI_FILTER_OPTIONS.some((o) => o.value === ai)) {
+    filters.ai = ai as CrmAiFilter;
+  }
   if (channel && Object.prototype.hasOwnProperty.call(CHANNEL_META, channel)) {
     filters.channel = channel as CrmChannel;
   }
@@ -422,6 +545,8 @@ export function toAdvancedFilters(values: FilterValues): InboxAdvancedFilters {
   } else if (hasEmailFilters(filters)) {
     filters.channel = 'email';
   }
+  // r4 H11: the AI of the flows never attends emails (the dropdown disables it).
+  if (filters.channel === 'email') delete filters.ai;
   return filters;
 }
 

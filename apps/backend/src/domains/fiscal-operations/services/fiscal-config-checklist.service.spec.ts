@@ -22,7 +22,7 @@ describe('FiscalConfigChecklistService', () => {
     puc: { exists: true, total_accounts: 120, postable_accounts: 98 },
     accounting_period: { id: 1, name: 'FY2026' },
     default_taxes: { total_categories: 2, total_rates: 4, categories: [] },
-    accounting_mappings: { total: 12, mapped_keys: [] },
+    accounting_mappings: { total: 12, mapped_keys: [], suspense_keys: [], complete: true },
     initial_inventory: null,
     payroll_config: { enabled: false, has_minimal: true },
     satisfied_steps: ['dian_config'],
@@ -113,7 +113,12 @@ describe('FiscalConfigChecklistService', () => {
         legal_data: { nit: '900123456', nit_dv: null, fiscal_regime: null },
         dian_config: null,
         satisfied_steps: [],
-        accounting_mappings: { total: 0, mapped_keys: [] },
+        accounting_mappings: {
+          total: 0,
+          mapped_keys: [],
+          suspense_keys: ['invoice.validated.revenue'],
+          complete: false,
+        },
       },
       unscoped: {
         uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
@@ -131,6 +136,40 @@ describe('FiscalConfigChecklistService', () => {
     expect(byKey.uvt_current_year.complete).toBe(false);
     // 6 of 10 complete
     expect(result.completion_pct).toBe(60);
+  });
+
+  // r5 H1 — the defaults live in code (D4): a new organization has no rows.
+  it('marks Mapeos complete without rows when the system accounts exist in the plan', async () => {
+    const { service } = createService({
+      prefill: {
+        ...completePrefill,
+        accounting_mappings: { total: 0, mapped_keys: [], suspense_keys: [], complete: true },
+      },
+    });
+    const result = await service.build(context as any);
+    const item = result.items.find((i) => i.key === 'accounting_mappings')!;
+    expect(item.complete).toBe(true);
+    expect(item.detail).toBe('Las cuentas del sistema existen en tu plan de cuentas');
+  });
+
+  it('names how many concepts would go to Partidas por Clasificar', async () => {
+    const { service } = createService({
+      prefill: {
+        ...completePrefill,
+        accounting_mappings: {
+          total: 0,
+          mapped_keys: [],
+          suspense_keys: ['a', 'b'],
+          complete: false,
+        },
+      },
+    });
+    const result = await service.build(context as any);
+    const item = result.items.find((i) => i.key === 'accounting_mappings')!;
+    expect(item.complete).toBe(false);
+    expect(item.detail).toBe(
+      '2 concepto(s) sin cuenta válida en tu plan: sus asientos van a Partidas por Clasificar',
+    );
   });
 
   it('marks payroll and withholding as not-applicable (complete) when their areas are INACTIVE', async () => {
@@ -233,5 +272,44 @@ describe('FiscalConfigChecklistService', () => {
 
     expect(pending.all).toHaveBeenCalledWith({ organization_id: 1, store_id: 10 });
     expect(result.emission_pending).toEqual(emission_pending);
+  });
+
+  it('default_taxes is the sales-tax item with the sales-tax CTA', async () => {
+    const { service } = createService({
+      prefill: {
+        ...completePrefill,
+        default_taxes: { total_categories: 0, total_rates: 0, categories: [] },
+      },
+    });
+
+    const result = await service.build(context as any);
+    const item = result.items.find((i) => i.key === 'default_taxes')!;
+
+    expect(item.label).toBe('Impuestos de venta configurados');
+    expect(item.complete).toBe(false);
+    expect(item.link_hint).toBe('taxes');
+    expect(item.action?.label).toBe('Configurar impuestos de venta');
+  });
+
+  it('H1: default_taxes is complete when no sales tax applies to the fiscal entity', async () => {
+    const { service } = createService({
+      prefill: {
+        ...completePrefill,
+        default_taxes: {
+          total_categories: 0,
+          total_rates: 0,
+          categories: [],
+          no_sales_taxes_applicable: true,
+        },
+      },
+    });
+
+    const result = await service.build(context as any);
+    const item = result.items.find((i) => i.key === 'default_taxes')!;
+
+    expect(item.complete).toBe(true);
+    expect(item.detail).toBe(
+      'Tu RUT no tiene impuestos de venta que cobrar (sin IVA, INC ni ICA municipal)',
+    );
   });
 });

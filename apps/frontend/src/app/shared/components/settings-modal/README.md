@@ -1,24 +1,20 @@
 # app-settings-modal
 
-Modal de configuracion de usuario. Permite seleccionar tipo de aplicacion, tema visual y configurar la visibilidad de modulos del panel sidebar.
+Configuracion de usuario (pestaña **Preferencias** de «Mi perfil»). Permite seleccionar tipo de aplicacion, tema visual y configurar la visibilidad de modulos del panel sidebar.
+
+Ya no es un modal propio: se incrusta como pestaña en `<app-my-profile-modal>` (ver `../my-profile/my-profile-sections.ts`). Carga sus datos en `ngOnInit`, cada vez que se muestra la pestaña.
 
 ## Uso
 
 ```html
-<app-settings-modal [(isOpen)]="isSettingsOpen" (isOpenChange)="onSettingsChange($event)"> </app-settings-modal>
+<app-settings-modal (closeRequested)="close()"></app-settings-modal>
 ```
-
-## Inputs
-
-| Input    | Tipo      | Default | Descripcion                 |
-| -------- | --------- | ------- | --------------------------- |
-| `isOpen` | `boolean` | `false` | Controla apertura del modal |
 
 ## Outputs
 
-| Output         | Tipo                    | Descripcion           |
-| -------------- | ----------------------- | --------------------- |
-| `isOpenChange` | `EventEmitter<boolean>` | Emite false al cerrar |
+| Output           | Tipo   | Descripcion                                              |
+| ---------------- | ------ | -------------------------------------------------------- |
+| `closeRequested` | `void` | Pide al host cerrar «Mi perfil» (Cerrar/Cancelar, o tras guardar en Preferencias) |
 
 ## Secciones Principales
 

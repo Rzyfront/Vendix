@@ -224,6 +224,11 @@ function serviceFixture(options: {
       })),
     },
     withoutScope: jest.fn(() => ({
+      // F8 (#1628): la preferida se filtra por establecimiento según la
+      // entidad contable; aquí es la de la tienda (fiscal_scope STORE).
+      accounting_entities: {
+        findUnique: jest.fn(async () => ({ fiscal_scope: 'STORE', store_id: CONTEXT.store_id })),
+      },
       $transaction: async (callback: (client: any) => Promise<any>) => {
         inTransaction = true;
         try {
@@ -435,7 +440,9 @@ describe('InvoicingService.createInvoiceFromContract (integración con motor rea
   });
 
   it('rechaza una cuenta congelada que no existe en el PUC actual antes de transacción/numeración', async () => {
-    const fixture = serviceFixture({ profileCostAccount: '999999' });
+    // 4199 es de clase ingreso (41, regla del AIU de #1836) pero no está en el
+    // PUC del fixture: el rechazo tiene que ser por existencia, no por clase.
+    const fixture = serviceFixture({ profileCostAccount: '4199' });
     const error: any = await RequestContextService.runIsolated(CONTEXT, () =>
       fixture.service.createInvoiceFromContract(5),
     ).then(() => null, (caught) => caught);
@@ -452,7 +459,7 @@ describe('InvoicingService.createInvoiceFromContract (integración con motor rea
       where: {
         organization_id: 1,
         accounting_entity_id: 77,
-        code: { in: ['4140', '4145', '4150', '999999'] },
+        code: { in: ['4140', '4145', '4150', '4199'] },
       },
       select: { code: true, accepts_entries: true },
     });
@@ -566,6 +573,9 @@ describe('InvoicingService.createInvoiceFromContract (integración con motor rea
 
     const normalInvoice = serviceFixture();
     normalInvoice.prisma.fiscal_close_sessions = {
+      findFirst: jest.fn(async () => null),
+    };
+    normalInvoice.prisma.fiscal_periods = {
       findFirst: jest.fn(async () => null),
     };
     normalInvoice.prisma.invoices.findFirst.mockResolvedValue({

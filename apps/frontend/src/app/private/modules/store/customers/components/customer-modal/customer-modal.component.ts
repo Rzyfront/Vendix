@@ -31,8 +31,13 @@ import {
   AddressFormFieldsComponent,
   IconComponent,
   AlertBannerComponent,
+  SettingToggleComponent,
   type AddressPayload,
 } from '../../../../../../shared/components';
+import {
+  MARKETING_CONSENT_COPY,
+  MARKETING_CONSENT_DEFAULT,
+} from '../../../../../../shared/constants/marketing-consent.constants';
 import {
   DOCUMENT_TYPES,
   findDocumentType,
@@ -45,6 +50,11 @@ import {
   FiscalResponsibility,
 } from '../../../../../../shared/constants/fiscal-responsibilities.constants';
 import { nitDvGroupValidator } from '../../../../../../shared/utils/nit.util';
+import {
+  normalizeWhatsappUsername,
+  WHATSAPP_USERNAME_MESSAGE,
+  whatsappUsernameValidator,
+} from '../../../../../../shared/utils/whatsapp-username.util';
 import {
   VexiFillFormResult,
   vexiCollectValidationErrors,
@@ -78,6 +88,7 @@ const CUSTOMER_NIT_DV_VALIDATOR = nitDvGroupValidator(
  */
 const MORE_DATA_FIELDS = [
   'phone',
+  'whatsapp_username',
   'tax_regime',
   'fiscal_responsibilities',
   'ciiu_code',
@@ -91,6 +102,7 @@ export const CUSTOMER_MODAL_FILLABLE_FIELDS = [
   'last_name',
   'legal_name',
   'phone',
+  'whatsapp_username',
   'document_type',
   'document_number',
   'document',
@@ -162,6 +174,7 @@ interface AddressDtoPayload {
     AddressFormFieldsComponent,
     IconComponent,
     AlertBannerComponent,
+    SettingToggleComponent,
   ],
   template: `
     <app-modal
@@ -236,10 +249,23 @@ interface AddressDtoPayload {
               label="Teléfono"
               type="tel"
               placeholder="+57 300 000 0000"
-              [required]="true"
+              [required]="!hasWhatsappUsername()"
               [error]="getFieldError('phone')"
               (blur)="onFieldBlur('phone')"
               customWrapperClass="mt-0"
+            ></app-input>
+
+            <app-input
+              class="md:col-span-2"
+              formControlName="whatsapp_username"
+              label="Usuario de WhatsApp"
+              type="text"
+              placeholder="@usuario"
+              helperText="Opcional. Si lo tienes, puedes guardar al cliente sin teléfono."
+              [error]="getFieldError('whatsapp_username')"
+              (blur)="onFieldBlur('whatsapp_username')"
+              customWrapperClass="mt-0"
+              data-testid="customer-whatsapp-username"
             ></app-input>
           </div>
 
@@ -458,7 +484,7 @@ interface AddressDtoPayload {
               ></app-icon>
               Más datos
               <span class="font-normal">
-                (teléfono, régimen, responsabilidades, CIIU y retención)
+                (teléfono, usuario de WhatsApp, régimen, responsabilidades, CIIU y retención)
               </span>
             </button>
 
@@ -476,6 +502,16 @@ interface AddressDtoPayload {
                   placeholder="+57 300 000 0000"
                   [error]="getFieldError('phone')"
                   (blur)="onFieldBlur('phone')"
+                  customWrapperClass="mt-0"
+                ></app-input>
+
+                <app-input
+                  formControlName="whatsapp_username"
+                  label="Usuario de WhatsApp"
+                  type="text"
+                  placeholder="@usuario"
+                  [error]="getFieldError('whatsapp_username')"
+                  (blur)="onFieldBlur('whatsapp_username')"
                   customWrapperClass="mt-0"
                 ></app-input>
 
@@ -537,6 +573,23 @@ interface AddressDtoPayload {
             </div>
           </div>
         }
+
+        <!-- Permisos de comunicación (QUI-1217): modo rápido y completo. -->
+        <div class="space-y-2">
+          <h4 class="text-xs font-semibold text-[var(--color-text-secondary)]">
+            Permisos
+          </h4>
+          <app-setting-toggle
+            formControlName="contact_consent"
+            [label]="consentCopy.contact.label"
+            [description]="consentCopy.contact.staffDescription"
+          ></app-setting-toggle>
+          <app-setting-toggle
+            formControlName="smart_ads_consent"
+            [label]="consentCopy.smartAds.label"
+            [description]="consentCopy.smartAds.staffDescription"
+          ></app-setting-toggle>
+        </div>
       </form>
 
       <!--
@@ -560,6 +613,7 @@ interface AddressDtoPayload {
 })
 export class CustomerModalComponent {
   private fb = inject(FormBuilder);
+  readonly consentCopy = MARKETING_CONSENT_COPY;
   private customersService = inject(CustomersService);
   private toast = inject(ToastService);
   private destroyRef = inject(DestroyRef);
@@ -768,6 +822,9 @@ export class CustomerModalComponent {
     });
   });
 
+  /** QUI-1257: con usuario de WhatsApp el teléfono deja de ser obligatorio. */
+  protected readonly hasWhatsappUsername = signal(false);
+
   /** En modo quick, sólo validamos los campos básicos (no fiscales avanzados). */
   quickFormInvalid(): boolean {
     this.formStatus(); // dependencia: re-evalúa en cada cambio de validez
@@ -780,6 +837,7 @@ export class CustomerModalComponent {
       if (this.form.controls['last_name'].invalid) return true;
     }
     if (this.form.controls['phone'].invalid) return true;
+    if (this.form.controls['whatsapp_username'].invalid) return true;
     // Cubre "si hay número de documento, el tipo es obligatorio": el modo
     // rápido no muestra los campos de documento, pero un número puede llegar
     // arrastrado desde modo avanzado (botón "Volver al modo rápido").
@@ -796,6 +854,7 @@ export class CustomerModalComponent {
       last_name: ['', [Validators.required, Validators.minLength(2)]],
       legal_name: ['', [Validators.maxLength(255)]],
       phone: ['', [Validators.required, Validators.minLength(7)]],
+      whatsapp_username: ['', [whatsappUsernameValidator]],
       // Sin default 'CC': un tipo de documento pre-marcado se enviaba aunque
       // el usuario nunca lo tocara (incidente Óptica Panorama SAS — NIT
       // facturado como cédula). El tipo se vuelve obligatorio sólo cuando hay
@@ -810,7 +869,22 @@ export class CustomerModalComponent {
       is_withholding_agent: [false],
       fiscal_responsibilities: this.fb.control<string[]>([]),
       price_tier_id: this.fb.control<number | ''>(''),
+      contact_consent: [MARKETING_CONSENT_DEFAULT],
+      smart_ads_consent: [MARKETING_CONSENT_DEFAULT],
     });
+
+    // Sin tracking: el valor también cambia dentro de los efectos que cargan
+    // o limpian la ficha, y el modo no debe volver a dispararlos.
+    this.form.controls['whatsapp_username'].valueChanges
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe((value: unknown) =>
+        untracked(() => {
+          const has = normalizeWhatsappUsername(value) !== null;
+          if (has === this.hasWhatsappUsername()) return;
+          this.hasWhatsappUsername.set(has);
+          this.applyPhoneValidators(this.mode());
+        }),
+      );
 
     // Bridge document_type valueChanges -> signal (Zoneless-safe reactive read).
     const documentTypeControl = this.form.controls['document_type'];
@@ -1003,6 +1077,7 @@ export class CustomerModalComponent {
           last_name: customer.last_name,
           legal_name: customer.legal_name ?? null,
           phone: customer.phone,
+          whatsapp_username: customer.whatsapp_username ?? '',
           document_type: customer.document_type,
           document_number: customer.document_number,
           verification_digit: customer.verification_digit ?? null,
@@ -1017,7 +1092,14 @@ export class CustomerModalComponent {
           is_withholding_agent: customer.is_withholding_agent ?? false,
           fiscal_responsibilities: customer.fiscal_responsibilities ?? [],
           price_tier_id: customer.price_tier_id ?? '',
+          contact_consent: customer.contact_consent ?? MARKETING_CONSENT_DEFAULT,
+          smart_ads_consent:
+            customer.smart_ads_consent ?? MARKETING_CONSENT_DEFAULT,
         });
+        // patchValue no ensucia los controles: solo lo que la persona cambie
+        // se enviará como respuesta explícita.
+        this.form.controls['contact_consent'].markAsPristine();
+        this.form.controls['smart_ads_consent'].markAsPristine();
 
         // Cargar la dirección de envío existente (si la hay) para el hijo.
         const c = customer as Customer & { addresses?: CustomerAddress[] };
@@ -1063,6 +1145,8 @@ export class CustomerModalComponent {
           is_withholding_agent: false,
           fiscal_responsibilities: [],
           price_tier_id: '',
+          contact_consent: MARKETING_CONSENT_DEFAULT,
+          smart_ads_consent: MARKETING_CONSENT_DEFAULT,
         });
         // Prellenado opcional (sin tracking: cambiar `initialValues` con el
         // modal abierto no debe pisar lo que el operador ya digitó).
@@ -1144,19 +1228,27 @@ export class CustomerModalComponent {
    * completa» el correo es OBLIGATORIO en todos los contextos (Clientes, POS,
    * cambio de titular, membresías, mesas, Nueva factura) porque es a donde
    * viaja la factura electrónica; el teléfono pasa a opcional y vive en «Más
-   * datos». El modo rápido queda intacto: correo opcional, teléfono requerido.
+   * datos». En modo rápido el correo es opcional y el teléfono requerido, salvo
+   * que el cliente tenga usuario de WhatsApp (QUI-1257).
    */
   private applyModeValidators(mode: 'quick' | 'advanced'): void {
     const email = this.form.controls['email'];
-    const phone = this.form.controls['phone'];
     if (mode === 'advanced') {
       email.setValidators([Validators.required, Validators.email]);
-      phone.setValidators([Validators.minLength(7)]);
     } else {
       email.setValidators([Validators.email]);
-      phone.setValidators([Validators.required, Validators.minLength(7)]);
     }
     email.updateValueAndValidity();
+    this.applyPhoneValidators(mode);
+  }
+
+  private applyPhoneValidators(mode: 'quick' | 'advanced'): void {
+    const phone = this.form.controls['phone'];
+    const required = mode === 'quick' && !this.hasWhatsappUsername();
+    phone.setValidators([
+      ...(required ? [Validators.required] : []),
+      Validators.minLength(7),
+    ]);
     phone.updateValueAndValidity();
     // `formStatus` alimenta `quickFormInvalid`/`showMoreData`; se sincroniza
     // aquí por si el cambio de validadores no alteró el estado agregado.
@@ -1321,6 +1413,31 @@ export class CustomerModalComponent {
     }
     const customer = this.customer();
 
+    // QUI-1257: solo viaja si cambió. Quien abre el modal con una ficha que no
+    // trae el dato (POS, pedidos, mesas) no lo borra al guardar otra cosa.
+    const whatsappUsername = normalizeWhatsappUsername(raw.whatsapp_username);
+    if (whatsappUsername === (customer?.whatsapp_username ?? null)) {
+      delete data.whatsapp_username;
+    } else {
+      data.whatsapp_username = whatsappUsername;
+    }
+
+    // Permisos: solo viaja el que la persona tocó, al crear y al editar. Un
+    // interruptor sin tocar deja el valor guardado (o «sin dato», que decide
+    // la decisión 7C en el backend) y no registra una respuesta falsa.
+    const contactCtrl = this.form.controls['contact_consent'];
+    const adsCtrl = this.form.controls['smart_ads_consent'];
+    delete data.contact_consent;
+    delete data.smart_ads_consent;
+    if (contactCtrl.dirty) {
+      data.contact_consent = !!contactCtrl.value;
+      data.consent_source = 'customer_form';
+    }
+    if (adsCtrl.dirty) {
+      data.smart_ads_consent = !!adsCtrl.value;
+      data.consent_source = 'customer_form';
+    }
+
     if (customer) {
       // EDITAR-MODE: el modal persiste la dirección (independiente del update
       // del cliente que hace el padre). Tras éxito/fracaso de la dirección,
@@ -1382,7 +1499,7 @@ export class CustomerModalComponent {
         case 'legal_name':
           return 'La razón social es obligatoria';
         case 'phone':
-          return 'El teléfono es obligatorio';
+          return 'Escribe el teléfono o el usuario de WhatsApp';
         case 'document_type':
           return 'Elige el tipo de documento';
         case 'document_number':
@@ -1396,6 +1513,10 @@ export class CustomerModalComponent {
 
     if (errors['email']) {
       return 'Ingresa un correo válido';
+    }
+
+    if (errors['whatsappUsername']) {
+      return WHATSAPP_USERNAME_MESSAGE;
     }
 
     if (errors['minlength']) {
@@ -1478,6 +1599,7 @@ export class CustomerModalComponent {
       last_name: 'El apellido',
       legal_name: 'La razón social',
       phone: 'El teléfono',
+      whatsapp_username: 'El usuario de WhatsApp',
       document_type: 'El tipo de documento',
       document_number: 'El número de documento',
       verification_digit: 'El dígito de verificación',

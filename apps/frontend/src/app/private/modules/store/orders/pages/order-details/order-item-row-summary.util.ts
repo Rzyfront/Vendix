@@ -47,7 +47,23 @@ export function buildOrderItemPriceRows(line: OrderLineBreakdown): OrderItemPric
   return { before, rows };
 }
 
-// ── Estados de la línea (columna «Cocina / Estado») ──────────────────────
+// ── Estados de la línea (columna «Cocina / Estado» o «Estado») ──────────
+
+/** Cabecera de la columna de estado: solo un restaurante habla de cocina/KDS (QUI-1210). */
+export function buildOrderItemStatusColumnHeader(isRestaurant: boolean): {
+  label: string;
+  hint: string;
+} {
+  return isRestaurant
+    ? {
+        label: 'Cocina / Estado',
+        hint: 'Por dónde sale cada ítem: directo del stock, por la pantalla de cocina (KDS) o por producción, y en qué va',
+      }
+    : {
+        label: 'Estado',
+        hint: 'Por dónde sale cada ítem (directo del stock o por producción) y en qué va',
+      };
+}
 
 export type OrderItemStateChipKind =
   | 'kitchen'

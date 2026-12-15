@@ -260,6 +260,10 @@ export const QUEUE_CATALOG: Readonly<Record<string, QueueEntry>> = {
         : null,
     entity: entityFrom('bulk_upload', 'log_id'),
   },
+  'import-analyze': {
+    module: 'Importador',
+    action: 'analizar los archivos de la importación',
+  },
   'dian-test-set': {
     module: 'Facturación electrónica DIAN',
     action: 'ejecutar el set de pruebas de habilitación DIAN',
@@ -401,7 +405,7 @@ export const ROUTE_MODULE_LABELS: Readonly<Record<string, string>> = {
   'invoice-data-requests': 'Datos de facturación',
   'received-documents': 'Documentos recibidos',
   fiscal: 'Fiscal',
-  taxes: 'Impuestos',
+  taxes: 'Impuestos de venta',
   'withholding-tax': 'Retenciones',
   exogenous: 'Exógena',
   accounting: 'Contabilidad',

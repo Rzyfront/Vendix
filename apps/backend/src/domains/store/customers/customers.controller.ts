@@ -99,6 +99,15 @@ export class CustomersController {
       req.user.store_id,
       dto,
     );
+    // QUI-1217: the permissions the cashier captured (absent = unchanged).
+    if (result.customer?.id) {
+      await this.customersService.recordCustomerConsent(
+        req.user.store_id,
+        result.customer.id,
+        dto,
+        dto.consent_source ?? 'pos',
+      );
+    }
     return this.responseService.success(
       result,
       result.was_created
@@ -292,6 +301,27 @@ export class CustomersController {
       id,
     );
     return this.responseService.success(result);
+  }
+
+  /**
+   * QUI-1255 — «Editar» del cliente desde el checkout del POS. Mismo permiso
+   * y misma escritura que `PATCH :id`, más el bloqueo del registro compartido
+   * «Consumidor final» (ver `CustomersService.quickEdit`). La tienda sale del
+   * JWT, nunca del cuerpo.
+   */
+  @Patch(':id/quick-edit')
+  @Permissions('store:customers:update')
+  quickEdit(
+    @Req() req: AuthenticatedRequest,
+    @Param('id', ParseIntPipe) id: number,
+    @Body() updateCustomerDto: UpdateCustomerDto,
+  ) {
+    if (!req.user.store_id) throw new Error('Store context required');
+    return this.customersService.quickEdit(
+      req.user.store_id,
+      id,
+      updateCustomerDto,
+    );
   }
 
   @Patch(':id')

@@ -51,6 +51,8 @@ export class ProductVariantService {
   private async assertVariantAccountCodePostable(
     account_code: string | null | undefined,
     tx?: Prisma.TransactionClient,
+    /** r5 H2 — the variant's saved code: not judged again on edit. */
+    stored_account_code?: string | null,
   ): Promise<void> {
     if (tx) return;
     if (account_code === undefined) return;
@@ -58,9 +60,11 @@ export class ProductVariantService {
     const organization_id = RequestContextService.getOrganizationId();
     if (!organization_id) return;
 
-    await this.autoEntryService.validateProductAccountCodes(organization_id, [
-      account_code,
-    ]);
+    await this.autoEntryService.validateProductAccountCodes(
+      organization_id,
+      [account_code],
+      { already_stored: [stored_account_code] },
+    );
   }
 
   async findUniqueVariantBySlug(storeId: number, slug: string) {
@@ -434,6 +438,7 @@ export class ProductVariantService {
       await this.assertVariantAccountCodePostable(
         updateVariantDto.account_code,
         tx,
+        existingVariant.account_code,
       );
 
       if (tx) {

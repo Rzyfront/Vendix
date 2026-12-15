@@ -129,6 +129,8 @@ export const ErrorCodes = {
   WORKFLOW_OUTCOME_INVALID: { code: 'WORKFLOW_OUTCOME_INVALID', httpStatus: 422, devMessage: 'El resultado no es válido para esta etapa.' },
   WORKFLOW_NOT_ACTIVE: { code: 'WORKFLOW_NOT_ACTIVE', httpStatus: 409, devMessage: 'El flujo no está publicado y activo.' },
   WORKFLOW_DISABLED: { code: 'WORKFLOW_DISABLED', httpStatus: 409, devMessage: 'El flujo está apagado.' },
+  WORKFLOW_MANUAL_START_DISABLED: { code: 'WORKFLOW_MANUAL_START_DISABLED', httpStatus: 409, devMessage: 'Este flujo no tiene el disparador «Inicio manual»: se inicia solo con sus otros disparadores.' },
+  WORKFLOW_ENTRY_REPEATED: { code: 'WORKFLOW_ENTRY_REPEATED', httpStatus: 409, devMessage: 'El mismo cliente o registro ya entró a este flujo dentro de la ventana «no repetir».' },
   WORKFLOW_GUARD_BLOCKED: { code: 'WORKFLOW_GUARD_BLOCKED', httpStatus: 409, devMessage: 'Una guarda de la etapa impide avanzar.' },
   WORKFLOW_MIGRATION_INVALID: { code: 'WORKFLOW_MIGRATION_INVALID', httpStatus: 422, devMessage: 'El mapa de migración no es válido.' },
   WORKFLOW_ACTION_NOT_RETRYABLE: { code: 'WORKFLOW_ACTION_NOT_RETRYABLE', httpStatus: 409, devMessage: 'La acción no está fallida o ya se reintentó.' },
@@ -357,6 +359,40 @@ export const ErrorCodes = {
     // Sin `suggested_action` a propósito (P2-2 r2): se lanza desde el panel de
     // tienda y ninguna ruta de ese panel lleva al de la organización (pasar de
     // uno a otro es un cambio de entorno, no una navegación).
+  },
+  /**
+   * A3/A5 (impuestos-venta) — una retención (withholding/reteiva/reteica) no es
+   * un impuesto de venta: sus conceptos viven en Contabilidad → Retenciones y
+   * declaraciones (`withholding_concepts`). Lo lanzan el API de tienda y de
+   * organización, por lo que también lo reciben Vex y el wizard fiscal.
+   */
+  TAX_WITHHOLDING_NOT_SALES_TAX_001: {
+    code: 'TAX_WITHHOLDING_NOT_SALES_TAX_001',
+    httpStatus: 400,
+    devMessage:
+      'Las retenciones no se crean como impuesto de venta. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.',
+    suggested_action: {
+      label: 'Ir a Retenciones y declaraciones',
+      route: '/admin/accounting/taxes',
+    },
+    field: 'tax_type',
+  },
+  /**
+   * C3 (impuestos-venta, Parte C) — el ICA no se cobra en el precio: lo paga el
+   * negocio. No se crea como impuesto de venta; su tarifa vive en Contabilidad
+   * → Retenciones y declaraciones → Tarifas ICA (la ReteICA sigue siendo una
+   * retención de la factura).
+   */
+  TAX_ICA_NOT_SALES_TAX_001: {
+    code: 'TAX_ICA_NOT_SALES_TAX_001',
+    httpStatus: 400,
+    devMessage:
+      'El ICA no se cobra en el precio: lo paga el negocio. Consulta tu tarifa en Retenciones y declaraciones → Tarifas ICA.',
+    suggested_action: {
+      label: 'Ir a Tarifas ICA',
+      route: '/admin/accounting/taxes/ica',
+    },
+    field: 'tax_type',
   },
   /** FQ2 (RQ2.3) — falta indicar la tienda al trabajar impuestos por tienda. */
   TAX_STORE_REQUIRED_001: {
@@ -1290,6 +1326,13 @@ export const ErrorCodes = {
   },
   // `users.username` is globally @unique. Surfaced explicitly (pre-check and
   // P2002 safety net) so panels never leak a Prisma P2002 as a 500.
+  // QUI-1257: único por tienda, entre clientes y usuarios.
+  CUST_WHATSAPP_USER_001: {
+    code: 'CUST_WHATSAPP_USER_001',
+    httpStatus: 409,
+    devMessage:
+      'Ese usuario de WhatsApp ya lo tiene otro cliente o usuario de esta tienda.',
+  },
   USER_USERNAME_TAKEN: {
     code: 'USER_USERNAME_TAKEN',
     httpStatus: 409,
@@ -1642,6 +1685,16 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage:
       'La cuenta contable indicada es de agrupación y no admite movimientos; se requiere una subcuenta',
+  },
+  /**
+   * S9 / D6: the override must be a revenue account (41/42, without 4175
+   * Devoluciones en ventas), the same rule as the product category.
+   */
+  PROD_ACCOUNT_CODE_TYPE_001: {
+    code: 'PROD_ACCOUNT_CODE_TYPE_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta contable indicada no es una cuenta de ingreso (41 o 42, sin 4175 devoluciones)',
   },
 
   // Quotations
@@ -2569,6 +2622,20 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Access denied to customer',
   },
+  // QUI-1255 — the shared «Consumidor final» record (DIAN 222222222222) is not
+  // edited from the POS quick edit: it is the same record for every sale.
+  CUST_GENERIC_READONLY_001: {
+    code: 'CUST_GENERIC_READONLY_001',
+    httpStatus: 409,
+    devMessage:
+      'The shared final consumer customer cannot be edited from the POS quick edit',
+  },
+  CUST_GENERIC_DOCUMENT_001: {
+    code: 'CUST_GENERIC_DOCUMENT_001',
+    httpStatus: 400,
+    devMessage:
+      'A real customer cannot take the shared final consumer document (222222222222) from the POS quick edit',
+  },
   CUST_BULK_001: {
     code: 'CUST_BULK_001',
     httpStatus: 400,
@@ -2957,6 +3024,12 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'System AI application cannot be deleted',
   },
+  AI_APP_RETENTION_PROVIDER_REQUIRED: {
+    code: 'AI_APP_RETENTION_PROVIDER_REQUIRED',
+    httpStatus: 422,
+    devMessage:
+      'Esta app solo puede usar OpenRouter: es la única configuración que pide no retener las imágenes',
+  },
 
   // AI Queue
   AI_QUEUE_001: {
@@ -3261,6 +3334,14 @@ export const ErrorCodes = {
     devMessage:
       'La orden tiene saldo pendiente; registra el pago antes de emitir la factura, o márcala como venta a crédito.',
   },
+  // QUI-1261: el borrador trae unidades que la orden ya reembolsó o canceló. Se
+  // juzga antes de numerar.
+  INVOICING_ORDER_REFUNDED_LINES_001: {
+    code: 'INVOICING_ORDER_REFUNDED_LINES_001',
+    httpStatus: 409,
+    devMessage:
+      'La factura en borrador todavía incluye productos que ya se reembolsaron o cancelaron. Abre la factura, pulsa «Cancelar» y vuelve a facturar desde la orden: saldrá solo con lo que el cliente conserva. No se usó ningún número nuevo.',
+  },
   // Facturar a crédito una orden sin cobrar: el `credit` del cuerpo del emit
   // no se puede honrar. 409 (estado de la orden) salvo la fecha, que es 400.
   INVOICING_CREDIT_CUSTOMER_REQUIRED_001: {
@@ -3473,15 +3554,17 @@ export const ErrorCodes = {
       'Numbering range overlaps another resolution with the same issuer NIT, prefix and document type on the platform',
   },
   /**
-   * Regla 1 de Rafael: cada tienda tiene su propia numeración. Otra tienda de la
-   * misma organización ya tiene una resolución vigente o consumida con ese
-   * prefijo y tipo de documento (aunque sea con otro NIT).
+   * Regla de Rafael (11-dic-2026): el prefijo puede repetirse entre tiendas
+   * porque la numeración es independiente por emisor. Lo que se rechaza es que
+   * otra serie del MISMO NIT (misma entidad o entidad hermana con igual
+   * `tax_id`), vigente o consumida, tenga el mismo prefijo y tipo con un rango
+   * que se cruza. Cubre también las series internas (NCVS/NDVS…).
    */
   INVOICING_RESOLUTION_018: {
     code: 'INVOICING_RESOLUTION_018',
     httpStatus: 409,
     devMessage:
-      'Another store of the same organization already uses this prefix for this document type (in force or consumed)',
+      'Numbering range overlaps another series of the same organization with the same issuer NIT, prefix and document type (in force or consumed)',
   },
   /** F8 · En modo fiscal STORE la resolución ya es de su tienda. */
   INVOICING_RESOLUTION_ESTABLISHMENT_001: {
@@ -4663,6 +4746,138 @@ export const ErrorCodes = {
     devMessage:
       'Fiscal period covering entry_date is closed; auto-entry cannot be posted',
   },
+  /** C1 (Parte C) — el mes no está abierto (ya cerrado o cerrado en paralelo). */
+  FISCAL_PERIOD_NOT_OPEN: {
+    code: 'FISCAL_PERIOD_NOT_OPEN',
+    httpStatus: 409,
+    devMessage: 'El mes contable no está abierto: ya está cerrado.',
+  },
+  /** C1 (Parte C) — solo el dueño o un administrador reabre un mes cerrado. */
+  FISCAL_PERIOD_REOPEN_FORBIDDEN: {
+    code: 'FISCAL_PERIOD_REOPEN_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o un administrador puede reabrir un mes cerrado.',
+  },
+  /** C1 (Parte C) — reabrir exige un motivo de al menos 20 caracteres. */
+  FISCAL_PERIOD_REOPEN_REASON_REQUIRED: {
+    code: 'FISCAL_PERIOD_REOPEN_REASON_REQUIRED',
+    httpStatus: 400,
+    devMessage:
+      'Escribe el motivo de la reapertura (mínimo 20 caracteres). Queda en el historial.',
+    field: 'reason',
+  },
+  /** C1 (Parte C) — un año cerrado es irreversible (C. Comercio art. 57). */
+  FISCAL_PERIOD_YEAR_LOCKED: {
+    code: 'FISCAL_PERIOD_YEAR_LOCKED',
+    httpStatus: 409,
+    devMessage:
+      'El año está cerrado y no se puede reabrir (C. Comercio art. 57).',
+  },
+  /** C1 (Parte C, r1 H2) — el cierre anual exige los 12 meses creados y cerrados. */
+  FISCAL_PERIOD_YEAR_MONTHS_OPEN: {
+    code: 'FISCAL_PERIOD_YEAR_MONTHS_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Para cerrar el año, los 12 meses deben existir y estar cerrados.',
+  },
+  /** C1 (Parte C, r1 H3) — un mes cerrado no se borra (borrarlo lo reabriría). */
+  FISCAL_PERIOD_DELETE_NOT_OPEN: {
+    code: 'FISCAL_PERIOD_DELETE_NOT_OPEN',
+    httpStatus: 409,
+    devMessage:
+      'Un mes cerrado no se puede eliminar. Si hace falta, reábrelo primero con su motivo.',
+  },
+  /** C1 (Parte C, r1 H19) — el mes tiene borradores pendientes y no se cierra. */
+  FISCAL_PERIOD_HAS_DRAFT_ENTRIES: {
+    code: 'FISCAL_PERIOD_HAS_DRAFT_ENTRIES',
+    httpStatus: 409,
+    devMessage:
+      'El mes tiene asientos en borrador. Publícalos o elimínalos antes de cerrarlo.',
+  },
+  /** C1 (Parte C, r1 H1) — la sesión de cierre no tiene un mes contable que la cubra. */
+  FISCAL_CLOSE_PERIOD_UNRESOLVED: {
+    code: 'FISCAL_CLOSE_PERIOD_UNRESOLVED',
+    httpStatus: 409,
+    devMessage:
+      'No se encontró el mes contable de este cierre. Revisa los meses en Contabilidad.',
+  },
+  /** C1 (Parte C, r1 H19) — este control no admite aprobación manual. */
+  FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE: {
+    code: 'FISCAL_CLOSE_CHECK_NOT_OVERRIDABLE',
+    httpStatus: 409,
+    devMessage: 'Este control no se puede aprobar a mano; hay que arreglarlo.',
+  },
+  /** C1/C5 (Parte C, r5 H2) — el cierre anual es irreversible: solo dueño o admin. */
+  FISCAL_ANNUAL_CLOSE_FORBIDDEN: {
+    code: 'FISCAL_ANNUAL_CLOSE_FORBIDDEN',
+    httpStatus: 403,
+    devMessage:
+      'Solo el dueño o un administrador puede cerrar el año. El cierre anual es irreversible (C. Comercio art. 57): hazlo después de que la asamblea apruebe los estados financieros.',
+  },
+  /** P1-2 (release #1900) — el cierre anual es irreversible: solo un año ya terminado. */
+  FISCAL_ANNUAL_CLOSE_YEAR_NOT_ENDED: {
+    code: 'FISCAL_ANNUAL_CLOSE_YEAR_NOT_ENDED',
+    httpStatus: 409,
+    devMessage:
+      'El año todavía no ha terminado. El cierre anual es irreversible y solo se puede hacer cuando el año termine (hora de Colombia).',
+  },
+  /** C1 (Parte C, r1 H17) — la sesión cambió de estado en paralelo. */
+  FISCAL_CLOSE_SESSION_STATE_CHANGED: {
+    code: 'FISCAL_CLOSE_SESSION_STATE_CHANGED',
+    httpStatus: 409,
+    devMessage:
+      'El cierre cambió mientras trabajabas. Recarga la página e inténtalo de nuevo.',
+  },
+  /** C2 (Parte C, r1 H9) — una exógena anulada no se recalcula. */
+  FISCAL_DECLARATION_EXOGENOUS_VOIDED: {
+    code: 'FISCAL_DECLARATION_EXOGENOUS_VOIDED',
+    httpStatus: 409,
+    devMessage:
+      'Esta exógena está anulada y no se recalcula. Prepárala en Contabilidad → Retenciones y declaraciones → Exógena.',
+  },
+  /**
+   * C2 (Parte C) — la exógena se prepara solo en Contabilidad → Retenciones y
+   * declaraciones → Exógena. El servicio sobrescribe `suggested_action.route`
+   * con el año (`?year=`).
+   */
+  FISCAL_DECLARATION_EXOGENOUS_MOVED: {
+    code: 'FISCAL_DECLARATION_EXOGENOUS_MOVED',
+    httpStatus: 422,
+    devMessage:
+      'La exógena se prepara en Contabilidad → Retenciones y declaraciones → Exógena.',
+    suggested_action: {
+      label: 'Ir a Retenciones y declaraciones',
+      route: '/admin/accounting/taxes/exogenous',
+    },
+  },
+  /**
+   * C7 (Parte C) — la configuración DIAN usa el NIT de la identidad fiscal; no
+   * se guarda con un NIT distinto.
+   */
+  DIAN_CONFIG_NIT_MISMATCH_001: {
+    code: 'DIAN_CONFIG_NIT_MISMATCH_001',
+    httpStatus: 400,
+    devMessage:
+      'El NIT de la configuración DIAN debe ser el mismo de la identidad fiscal. Cámbialo en Identidad fiscal.',
+    suggested_action: {
+      label: 'Editar en Identidad fiscal',
+      route: '/admin/fiscal/identity',
+    },
+    field: 'nit',
+  },
+  /**
+   * C7 (Parte C, r4 H5) — una configuración DIAN habilitada en producción
+   * conserva el NIT del certificado; no se reescribe con el NIT nuevo de la
+   * identidad fiscal.
+   */
+  DIAN_CONFIG_NIT_REENABLE_001: {
+    code: 'DIAN_CONFIG_NIT_REENABLE_001',
+    httpStatus: 409,
+    devMessage:
+      'Esta configuración DIAN está habilitada en producción con el NIT anterior. Vuelve a habilitar la DIAN con el NIT nuevo.',
+    field: 'nit',
+  },
   FISCAL_DOCUMENT_UNSUPPORTED: {
     code: 'FISCAL_DOCUMENT_UNSUPPORTED',
     httpStatus: 501,
@@ -5040,6 +5255,13 @@ export const ErrorCodes = {
     code: 'ACC_MAPPING_002',
     httpStatus: 400,
     devMessage: 'El concepto del mapeo no existe en el catálogo.',
+  },
+  ACC_ENTITY_ACCOUNT_001: {
+    code: 'ACC_ENTITY_ACCOUNT_001',
+    httpStatus: 400,
+    devMessage:
+      'La cuenta contable personalizada no se puede usar: debe existir en el plan de cuentas, estar activa, ser una subcuenta auxiliar (las cuentas de agrupación no reciben asientos) y pertenecer a la clase que corresponde.',
+    field: 'account_code',
   },
   ACC_ACCOUNT_CODE_LOCKED: {
     code: 'ACC_ACCOUNT_CODE_LOCKED',
@@ -6171,6 +6393,12 @@ export const ErrorCodes = {
     devMessage:
       'The stop order has no pending balance; it must be settled with collected 0',
   },
+  DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE: {
+    code: 'DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE',
+    httpStatus: 400,
+    devMessage:
+      'The stop order has a pending card-terminal (voucher) payment; it is registered on the order, not collected on the route',
+  },
   DISPATCH_ROUTE_STOP_ALREADY_SETTLED: {
     code: 'DISPATCH_ROUTE_STOP_ALREADY_SETTLED',
     httpStatus: 409,
@@ -6434,6 +6662,135 @@ export const ErrorCodes = {
     code: 'BULK_JOB_NO_HANDLER',
     httpStatus: 500,
     devMessage: 'No hay procesador registrado para este tipo de carga.',
+  },
+  // Importador universal: run, análisis y cancelación (odd/tasks/importador-universal.md T0.5).
+  IMPORT_RUN_NOT_FOUND: {
+    code: 'IMPORT_RUN_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos esa importación.',
+  },
+  IMPORT_RUN_NOT_CANCELLABLE: {
+    code: 'IMPORT_RUN_NOT_CANCELLABLE',
+    httpStatus: 409,
+    devMessage:
+      'Esta importación ya no se puede cancelar desde aquí: ya terminó o está cargando datos.',
+  },
+  IMPORT_RUN_RATE_LIMITED: {
+    code: 'IMPORT_RUN_RATE_LIMITED',
+    httpStatus: 429,
+    devMessage:
+      'Alcanzaste el límite de importaciones nuevas por hora en esta tienda. Inténtalo más tarde.',
+  },
+  IMPORT_RUN_ENQUEUE_FAILED: {
+    code: 'IMPORT_RUN_ENQUEUE_FAILED',
+    httpStatus: 503,
+    devMessage:
+      'No pudimos iniciar el análisis por un problema técnico. Intenta de nuevo en unos minutos.',
+  },
+  IMPORT_RUN_AUTHOR_ONLY: {
+    code: 'IMPORT_RUN_AUTHOR_ONLY',
+    httpStatus: 403,
+    devMessage: 'Solo quien inició la importación puede hacer esta acción.',
+  },
+  IMPORT_RUN_STATE_CONFLICT: {
+    code: 'IMPORT_RUN_STATE_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'La importación cambió de estado mientras hacías esta acción. Recarga para ver su estado actual.',
+  },
+  IMPORT_RUN_REVISION_CONFLICT: {
+    code: 'IMPORT_RUN_REVISION_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'La vista previa cambió mientras la revisabas. Recarga para ver la versión actual.',
+  },
+  IMPORT_RUN_ROW_LIMIT: {
+    code: 'IMPORT_RUN_ROW_LIMIT',
+    httpStatus: 409,
+    devMessage: 'La importación supera el límite de filas. Divídela o quita archivos.',
+  },
+  IMPORT_RUN_AI_REVIEW_REQUIRED: {
+    code: 'IMPORT_RUN_AI_REVIEW_REQUIRED',
+    httpStatus: 422,
+    devMessage: 'Confirma que revisaste los datos leídos con IA antes de cargar.',
+  },
+  IMPORT_SPLIT_ORDER: {
+    code: 'IMPORT_SPLIT_ORDER',
+    httpStatus: 409,
+    devMessage: 'Carga primero la parte 1 de esta importación.',
+  },
+  IMPORT_UNDO_WINDOW_CLOSED: {
+    code: 'IMPORT_UNDO_WINDOW_CLOSED',
+    httpStatus: 409,
+    devMessage: 'El plazo para deshacer esta importación ya terminó.',
+  },
+  IMPORT_SOURCE_NOT_FOUND: {
+    code: 'IMPORT_SOURCE_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese archivo.',
+  },
+  IMPORT_SOURCE_HASH_INVALID: {
+    code: 'IMPORT_SOURCE_HASH_INVALID',
+    httpStatus: 422,
+    devMessage: 'El archivo subido no coincide con el anunciado. Súbelo de nuevo.',
+  },
+  IMPORT_ATTACHMENT_NOT_FOUND: {
+    code: 'IMPORT_ATTACHMENT_NOT_FOUND',
+    httpStatus: 404,
+    devMessage: 'No encontramos ese archivo.',
+  },
+  IMPORT_AI_CONSENT_REQUIRED: {
+    code: 'IMPORT_AI_CONSENT_REQUIRED',
+    httpStatus: 409,
+    devMessage: 'Esta importación necesita tu permiso para leer con IA.',
+  },
+  IMPORT_AI_RANGE_INVALID: {
+    code: 'IMPORT_AI_RANGE_INVALID',
+    httpStatus: 422,
+    devMessage: 'Las páginas elegidas para leer con IA no son válidas.',
+  },
+  IMPORT_AI_QUOTA_STILL_PAUSED: {
+    code: 'IMPORT_AI_QUOTA_STILL_PAUSED',
+    httpStatus: 409,
+    devMessage: 'Todavía no hay saldo de IA para continuar la lectura.',
+  },
+  IMPORT_VEX_HANDOFF_REQUIRED: {
+    code: 'IMPORT_VEX_HANDOFF_REQUIRED',
+    httpStatus: 409,
+    devMessage: 'Esta carga se confirma en el Importador. Abre el enlace para revisarla.',
+  },
+  IMPORT_TABLE_LAYOUT_INVALID: {
+    code: 'IMPORT_TABLE_LAYOUT_INVALID',
+    httpStatus: 422,
+    devMessage: 'El ajuste de columnas de esta tabla no es válido.',
+  },
+  IMPORT_TABLE_OPENING_EXISTS: {
+    code: 'IMPORT_TABLE_OPENING_EXISTS',
+    httpStatus: 409,
+    devMessage: 'Ya existen saldos de apertura cargados para este periodo.',
+  },
+  IMPORT_TABLE_SOURCE_ID_RANGE: {
+    code: 'IMPORT_TABLE_SOURCE_ID_RANGE',
+    httpStatus: 422,
+    devMessage: 'Los identificadores de origen de esta tabla están fuera del rango permitido.',
+  },
+  IMPORT_TABLE_CODE_CONFLICT: {
+    code: 'IMPORT_TABLE_CODE_CONFLICT',
+    httpStatus: 409,
+    devMessage: 'Otro proceso usó el mismo código mientras se cargaba esta tabla.',
+  },
+  IMPORT_ROW_RELATION_MISSING: {
+    code: 'IMPORT_ROW_RELATION_MISSING',
+    httpStatus: 422,
+    devMessage: 'La fila apunta a un registro que no existe.',
+  },
+  IMPORT_ROW_INVALID: {
+    code: 'IMPORT_ROW_INVALID',
+    httpStatus: 422,
+    devMessage: 'La fila tiene datos que no son válidos.',
+  },
+  IMPORT_INFRA_UNAVAILABLE: {
+    code: 'IMPORT_INFRA_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'Algo falló de nuestro lado; tu importación quedó guardada y puedes continuar.',
   },
   BULK_PROD_UPLOAD_FAILED: {
     code: 'BULK_PROD_UPLOAD_FAILED',
@@ -9220,6 +9577,47 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
   },
+  // QUI-1210 — el saldo, las cuotas y la CxC de un crédito no siguen al total
+  // recalculado: con un abono, el ítem no se cancela.
+  ORD_ITEM_CANCEL_CREDIT_PAID_001: {
+    code: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
+    httpStatus: 409,
+    devMessage:
+      'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
+  },
+  // QUI-1259 — misma regla al editar los productos de una orden creada o en borrador.
+  ORD_EDIT_CREDIT_PAID_001: {
+    code: 'ORD_EDIT_CREDIT_PAID_001',
+    httpStatus: 409,
+    devMessage:
+      'No se pueden editar los productos de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el cliente lleva algo más, regístralo en una venta nueva.',
+  },
+  // QUI-1210 — reembolso de una orden todavía no entregada.
+  REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001: {
+    code: 'REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si no es una venta a crédito y lo abonado cabe en lo que queda, también puedes cancelarlo).',
+  },
+  REFUND_PRE_DELIVERY_GATEWAY_001: {
+    code: 'REFUND_PRE_DELIVERY_GATEWAY_001',
+    httpStatus: 409,
+    devMessage:
+      'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
+  },
+  // QUI-1210 — la baja de un ítem sin entregar nunca se recorta a 0.
+  REFUND_WRITE_OFF_STOCK_001: {
+    code: 'REFUND_WRITE_OFF_STOCK_001',
+    httpStatus: 409,
+    devMessage:
+      'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
+  },
+  REFUND_PRE_DELIVERY_PARTIAL_LINE_001: {
+    code: 'REFUND_PRE_DELIVERY_PARTIAL_LINE_001',
+    httpStatus: 400,
+    devMessage:
+      'Un ítem que todavía no se ha entregado se reembolsa completo: reembolsa todas sus unidades.',
+  },
   ORD_ITEM_NOTES_NOT_FOUND_001: {
     code: 'ORD_ITEM_NOTES_NOT_FOUND_001',
     httpStatus: 404,
@@ -9867,6 +10265,46 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Escribe un mensaje o elige una plantilla.',
   },
+  // QUI-1256: lo automático nunca cambia el cliente de una conversación y lo
+  // manual tampoco lo reemplaza: primero hay que saber de quién es.
+  CRM_INBOX_006: {
+    code: 'CRM_INBOX_006',
+    httpStatus: 409,
+    devMessage: 'Esta conversación ya está vinculada a otro cliente.',
+  },
+  // `details.matches`: clientes de ESTA tienda con ese número, correo o
+  // documento, para ofrecer vincular en lugar de duplicar.
+  CRM_INBOX_007: {
+    code: 'CRM_INBOX_007',
+    httpStatus: 409,
+    devMessage: 'Ya existe un cliente con estos datos en tu tienda.',
+  },
+  // El correo o el documento son de un cliente de OTRA tienda de la
+  // organización: se avisa sin decir de quién es ni ofrecer vincularlo.
+  CRM_INBOX_008: {
+    code: 'CRM_INBOX_008',
+    httpStatus: 409,
+    devMessage:
+      'El correo o el documento ya está registrado en otra tienda de tu organización. Crea el cliente sin ese dato o agrégalo desde Clientes.',
+  },
+  // Doble clic en «Crear cliente» de la misma conversación.
+  CRM_INBOX_009: {
+    code: 'CRM_INBOX_009',
+    httpStatus: 409,
+    devMessage: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  },
+  // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
+  CRM_AGENT_UNAVAILABLE: {
+    code: 'CRM_AGENT_UNAVAILABLE',
+    httpStatus: 503,
+    devMessage: 'La IA de los flujos no está disponible en este momento. Intenta de nuevo.',
+  },
+  // QUI-1215: pausar o retomar la IA solo aplica a chats de WhatsApp.
+  CRM_AGENT_WHATSAPP_ONLY: {
+    code: 'CRM_AGENT_WHATSAPP_ONLY',
+    httpStatus: 422,
+    devMessage: 'La IA de los flujos solo atiende chats de WhatsApp.',
+  },
   // WhatsApp solo admite texto libre dentro de las 24 h desde el último
   // mensaje del cliente; fuera de ella solo plantillas aprobadas.
   CRM_WINDOW_CLOSED: {
@@ -9989,6 +10427,41 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'No tienes permiso para cambiar el responsable del cliente.',
   },
+  // QUI-1219 · acciones rápidas del perfil del cliente.
+  CRM_PROFILE_002: {
+    code: 'CRM_PROFILE_002',
+    httpStatus: 422,
+    devMessage: 'El cliente no tiene un teléfono válido para escribirle por WhatsApp.',
+  },
+  CRM_PROFILE_003: {
+    code: 'CRM_PROFILE_003',
+    httpStatus: 422,
+    devMessage: 'El cliente no tiene un correo válido.',
+  },
+  CRM_PROFILE_004: {
+    code: 'CRM_PROFILE_004',
+    httpStatus: 403,
+    devMessage: 'La conversación de WhatsApp de este cliente no está asignada a ti. Pide en la Bandeja que te la asignen.',
+  },
+  CRM_PROFILE_005: {
+    code: 'CRM_PROFILE_005',
+    httpStatus: 422,
+    devMessage: 'No se pudo enviar el correo: la plantilla no existe, está inactiva o el proveedor lo rechazó.',
+  },
+  // r2 H6: dos clientes con el mismo teléfono; el chat ya es del otro.
+  CRM_PROFILE_006: {
+    code: 'CRM_PROFILE_006',
+    httpStatus: 409,
+    devMessage: 'Este teléfono ya tiene una conversación de WhatsApp ligada a otro cliente. Ábrela desde la Bandeja o corrige el teléfono.',
+  },
+  // QUI-1257: Meta solo entrega a quien escribir (BSUID) cuando la persona escribe
+  // primero; el usuario («@») no sirve como destinatario.
+  CRM_PROFILE_007: {
+    code: 'CRM_PROFILE_007',
+    httpStatus: 422,
+    devMessage:
+      'WhatsApp aún no permite iniciar una conversación solo con el usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
+  },
   CRM_TAG_001: {
     code: 'CRM_TAG_001',
     httpStatus: 404,
@@ -9999,10 +10472,76 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe una etiqueta con ese nombre.',
   },
+  // QUI-1218 · Respuestas rápidas del buzón.
+  CRM_QUICK_REPLY_001: {
+    code: 'CRM_QUICK_REPLY_001',
+    httpStatus: 404,
+    devMessage: 'La respuesta rápida no existe.',
+  },
+  CRM_QUICK_REPLY_002: {
+    code: 'CRM_QUICK_REPLY_002',
+    httpStatus: 409,
+    devMessage: 'Ya existe una respuesta rápida con ese atajo.',
+  },
+  // QUI-1216 · Anuncios de Meta del CRM.
+  CRM_AD_001: {
+    code: 'CRM_AD_001',
+    httpStatus: 404,
+    devMessage: 'El anuncio no existe.',
+  },
+  CRM_AD_002: {
+    code: 'CRM_AD_002',
+    httpStatus: 404,
+    devMessage: 'La campaña no existe.',
+  },
+  CRM_AD_003: {
+    code: 'CRM_AD_003',
+    httpStatus: 409,
+    devMessage: 'Ya existe una campaña con ese nombre.',
+  },
+  CRM_AD_004: {
+    code: 'CRM_AD_004',
+    httpStatus: 400,
+    devMessage: 'La fecha «Desde» no puede ser posterior a «Hasta».',
+  },
+  // QUI-1218 · Link de pago y cotización desde el chat.
+  CRM_CHAT_PAYMENT_001: {
+    code: 'CRM_CHAT_PAYMENT_001',
+    httpStatus: 422,
+    devMessage:
+      'La tienda no tiene un dominio público activo para la página de pago. Configura un dominio de la tienda.',
+  },
+  CRM_CHAT_PAYMENT_002: {
+    code: 'CRM_CHAT_PAYMENT_002',
+    httpStatus: 422,
+    devMessage: 'El pedido no es de este cliente o no tiene saldo pendiente.',
+  },
+  CRM_CHAT_PAYMENT_003: {
+    code: 'CRM_CHAT_PAYMENT_003',
+    httpStatus: 400,
+    devMessage: 'Indica un monto mayor a cero o elige un pedido del cliente.',
+  },
+  CRM_CHAT_QUOTE_001: {
+    code: 'CRM_CHAT_QUOTE_001',
+    httpStatus: 422,
+    devMessage: 'La cotización no es de este cliente o ya no se puede enviar.',
+  },
+  CRM_CHAT_QUOTE_002: {
+    code: 'CRM_CHAT_QUOTE_002',
+    httpStatus: 422,
+    devMessage:
+      'La conversación no tiene un cliente vinculado. Vincula el cliente antes de enviar una cotización.',
+  },
   CRM_NOTE_001: {
     code: 'CRM_NOTE_001',
     httpStatus: 404,
     devMessage: 'La nota no existe.',
+  },
+  CRM_NOTE_002: {
+    code: 'CRM_NOTE_002',
+    httpStatus: 409,
+    devMessage:
+      'Esta nota se escribió en la Bandeja y su texto no se edita desde el perfil. Puedes fijarla o desfijarla.',
   },
   REMINDER_001: {
     code: 'REMINDER_001',
@@ -10049,6 +10588,14 @@ export const ErrorCodes = {
     httpStatus: 422,
     devMessage:
       'Esta tarea ya mueve su oportunidad al completarse; no se puede elegir otra al cerrarla.',
+  },
+  // QUI-1221: la nota de resultado y la siguiente tarea solo se guardan en el
+  // paso que completa la tarea; si ya estaba completada no se duplica nada.
+  CRM_TASK_005: {
+    code: 'CRM_TASK_005',
+    httpStatus: 409,
+    devMessage:
+      'La tarea ya estaba completada; no se guardó la nota ni se creó la siguiente tarea.',
   },
   CRM_PIPELINE_001: {
     code: 'CRM_PIPELINE_001',
@@ -10100,6 +10647,30 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Ya existe un pipeline con ese nombre.',
   },
+  // QUI-1220: el pipeline predeterminado no se archiva; se elige otro antes.
+  CRM_PIPELINE_010: {
+    code: 'CRM_PIPELINE_010',
+    httpStatus: 409,
+    devMessage: 'El pipeline predeterminado no se puede archivar. Marca otro como predeterminado primero.',
+  },
+  // QUI-1220: archivar no esconde negocios en curso.
+  CRM_PIPELINE_011: {
+    code: 'CRM_PIPELINE_011',
+    httpStatus: 409,
+    devMessage: 'El pipeline tiene oportunidades abiertas. Ciérralas o muévelas antes de archivarlo.',
+  },
+  // QUI-1220: un pipeline archivado no puede ser el predeterminado.
+  CRM_PIPELINE_012: {
+    code: 'CRM_PIPELINE_012',
+    httpStatus: 409,
+    devMessage: 'Un pipeline archivado no puede ser el predeterminado. Desarchívalo primero.',
+  },
+  // QUI-1220: el nuevo orden debe nombrar exactamente los elementos actuales.
+  CRM_PIPELINE_013: {
+    code: 'CRM_PIPELINE_013',
+    httpStatus: 422,
+    devMessage: 'El orden enviado no coincide con los pipelines o etapas actuales.',
+  },
   // Plantillas de etapas (QUI-1043).
   CRM_STAGE_TEMPLATE_001: {
     code: 'CRM_STAGE_TEMPLATE_001',
@@ -10150,6 +10721,23 @@ export const ErrorCodes = {
     code: 'CRM_OPPORTUNITY_002',
     httpStatus: 422,
     devMessage: 'La cotización no existe o es de otro cliente.',
+  },
+  // QUI-1220: productos de interés de otra tienda o inexistentes.
+  CRM_OPPORTUNITY_003: {
+    code: 'CRM_OPPORTUNITY_003',
+    httpStatus: 422,
+    devMessage: 'Uno de los productos de interés no existe en la tienda.',
+  },
+  // QUI-1220: tipo de archivo no permitido en los adjuntos de la oportunidad.
+  CRM_OPPORTUNITY_004: {
+    code: 'CRM_OPPORTUNITY_004',
+    httpStatus: 422,
+    devMessage: 'Tipo de archivo no permitido. Sube imágenes, PDF, Word, Excel, PowerPoint o texto.',
+  },
+  CRM_OPPORTUNITY_005: {
+    code: 'CRM_OPPORTUNITY_005',
+    httpStatus: 404,
+    devMessage: 'El adjunto no existe.',
   },
 
   // Segmentos y campañas (PLAN-CRM §4.5, §4.7). El filtro es un catálogo

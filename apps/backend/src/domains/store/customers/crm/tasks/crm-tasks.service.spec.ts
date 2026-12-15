@@ -12,6 +12,11 @@ const CUSTOMER = 4;
 const LUIS = 5;
 const MARTA = 6;
 
+/** Opportunities a seller reaches (QUI-1220): main owner or auxiliary. */
+const SELLER_REACHES = {
+  OR: [{ owner_user_id: SELLER }, { assignees: { some: { user_id: SELLER } } }],
+};
+
 /** Visibility of a seller: assignee, creator or support person. */
 const sellerSees = (user: number) => ({
   OR: [
@@ -56,6 +61,9 @@ function taskRow(overrides: Record<string, unknown> = {}) {
     opportunity_id: null,
     conversation_id: null,
     move_to_stage_id: null,
+    outcome_note: null as string | null,
+    previous_task_id: null as number | null,
+    previous_task: null as { id: number; title: string; status: string } | null,
     customer: { id: CUSTOMER, first_name: 'Laura', last_name: 'Pérez' },
     assigned_user: { id: SELLER, first_name: 'Sam', last_name: null },
     created_by: { id: SELLER, first_name: 'Sam', last_name: null },
@@ -421,20 +429,20 @@ describe('CrmTasksService', () => {
     ).toBe('CRM_CUSTOMER_001');
   });
 
-  it('complete stamps completed_at; reopen clears it', async () => {
+  it('complete stamps completed_at and who completed it; reopen clears both', async () => {
     as('seller');
     const { service, prisma } = setup();
     const done = await service.complete(50);
     expect(prisma.crm_tasks.updateMany.mock.calls[0][0]).toEqual({
       where: { id: 50, store_id: STORE, status: { not: 'done' } },
-      data: { status: 'done', completed_at: expect.any(Date) },
+      data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: SELLER, outcome_note: null },
     });
     expect(done.status).toBe('done');
 
     await service.reopen(50);
     expect(prisma.crm_tasks.updateMany.mock.calls[1][0]).toEqual({
       where: { id: 50, store_id: STORE },
-      data: { status: 'pending', completed_at: null },
+      data: { status: 'pending', completed_at: null, completed_by_user_id: null },
     });
   });
 
@@ -457,7 +465,7 @@ describe('CrmTasksService', () => {
     expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
   });
 
-  it('a seller only links opportunities they own', async () => {
+  it('a seller only links opportunities they own or help with', async () => {
     as('seller');
     const { service, prisma } = setup();
     prisma.crm_opportunities.count.mockResolvedValueOnce(0);
@@ -465,7 +473,7 @@ describe('CrmTasksService', () => {
       'CRM_OPPORTUNITY_001',
     );
     expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({
-      where: { id: 9, owner_user_id: SELLER },
+      where: { id: 9, ...SELLER_REACHES },
     });
   });
 
@@ -666,7 +674,7 @@ describe('CrmTasksService', () => {
         'CRM_OPPORTUNITY_001',
       );
       expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({
-        where: { id: 500, owner_user_id: SELLER },
+        where: { id: 500, ...SELLER_REACHES },
       });
       expect(pipeline.assertTaskTargetStage).not.toHaveBeenCalled();
       expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
@@ -909,7 +917,7 @@ describe('CrmTasksService', () => {
       });
       expect(prisma.crm_tasks.updateMany.mock.calls[1][0]).toEqual({
         where: { id: 50, store_id: STORE, status: { not: 'done' } },
-        data: { status: 'done', completed_at: expect.any(Date) },
+        data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: OWNER, outcome_note: null },
       });
       expect(task.title).toBe('Nuevo título');
       expect(pipeline.moveForTask).not.toHaveBeenCalled();
@@ -940,13 +948,13 @@ describe('CrmTasksService', () => {
           id: 500,
           customer_id: CUSTOMER,
           status: 'open',
-          owner_user_id: SELLER,
+          ...SELLER_REACHES,
         },
       });
       expect(pipeline.assertTaskTargetStage).toHaveBeenCalledWith(500, 103);
       expect(prisma.crm_tasks.updateMany.mock.calls[0][0]).toEqual({
         where: { id: 50, store_id: STORE, status: { not: 'done' } },
-        data: { status: 'done', completed_at: expect.any(Date) },
+        data: { status: 'done', completed_at: expect.any(Date), completed_by_user_id: SELLER, outcome_note: null },
       });
       expect(pipeline.moveForTask).toHaveBeenCalledWith(500, 103);
       expect(done).toMatchObject({
@@ -994,9 +1002,9 @@ describe('CrmTasksService', () => {
       });
       prisma.crm_opportunities.count.mockResolvedValueOnce(0);
       expect(await codeOf(service.complete(50, chosen))).toBe('CRM_OPPORTUNITY_001');
-      expect(prisma.crm_opportunities.count.mock.calls[0][0].where).toMatchObject({
-        owner_user_id: SELLER,
-      });
+      expect(prisma.crm_opportunities.count.mock.calls[0][0].where).toMatchObject(
+        SELLER_REACHES,
+      );
       expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
       expect(pipeline.moveForTask).not.toHaveBeenCalled();
     });
@@ -1075,7 +1083,22 @@ describe('CrmTasksService', () => {
       const { service, prisma } = setup();
       await service.create({ title: 'X', customer_id: CUSTOMER, opportunity_id: 9 });
       expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({
-        where: { id: 9, customer_id: CUSTOMER, owner_user_id: SELLER },
+        where: { id: 9, customer_id: CUSTOMER, ...SELLER_REACHES },
+      });
+    });
+
+    it('an auxiliary owner creates a task linked to the opportunity (QUI-1220 H2)', async () => {
+      as('seller');
+      const { service, prisma } = setup();
+      prisma.crm_opportunities.count.mockResolvedValueOnce(1);
+      await service.create({ title: 'Llamar', customer_id: CUSTOMER, opportunity_id: 9 });
+      // Reached through `assignees`, not only `owner_user_id`.
+      expect(prisma.crm_opportunities.count.mock.calls[0][0].where.OR).toContainEqual({
+        assignees: { some: { user_id: SELLER } },
+      });
+      expect(prisma.crm_tasks.create.mock.calls[0][0].data).toMatchObject({
+        opportunity_id: 9,
+        customer_id: CUSTOMER,
       });
     });
   });
@@ -1286,6 +1309,274 @@ describe('CrmTasksService', () => {
         expect(input.store_id).toBe(STORE);
         expect(input.user_ids).not.toContain(OWNER);
       }
+    });
+  });
+
+  describe('QUI-1221 · outcome note and follow-up task when completing', () => {
+    /**
+     * A store where the follow-up lives apart from the completed task, and the
+     * transaction really rolls back: a failure inside it restores both.
+     */
+    function chain(options: Parameters<typeof setup>[0] = {}) {
+      const ctx = setup({
+        ...options,
+        task: { opportunity_id: 500, opportunity: { id: 500, title: 'Plan anual' }, ...options.task },
+      });
+      const { prisma } = ctx;
+      const rows = new Map<number, any>();
+      const original = prisma.crm_tasks.findFirst.getMockImplementation()!;
+      prisma.crm_tasks.findFirst.mockImplementation(async (args: any) => {
+        const id = args?.where?.id;
+        if (typeof id === 'number' && rows.has(id)) return rows.get(id);
+        return original(args);
+      });
+      prisma.crm_tasks.create.mockImplementation(async ({ data }: any) => {
+        const row = taskRow({
+          ...data,
+          id: 77,
+          status: 'pending',
+          assigned_user: data.assigned_user_id ? person(data.assigned_user_id) : null,
+          created_by: person(data.created_by_user_id),
+          previous_task: { id: data.previous_task_id, title: 'Llamar a Laura', status: 'done' },
+        });
+        rows.set(row.id, row);
+        return row;
+      });
+      prisma.$transaction.mockImplementation(async (work: (tx: unknown) => unknown) => {
+        const before = await original({ where: { id: 50 } });
+        const snapshot = { ...before };
+        try {
+          return await work(prisma);
+        } catch (error) {
+          rows.clear();
+          Object.assign(await original({ where: { id: 50 } }), snapshot);
+          throw error;
+        }
+      });
+      return { ...ctx, rows };
+    }
+
+    it('saves the outcome note on the task in the step that completes it', async () => {
+      as('seller');
+      const { service, prisma } = chain();
+      const done = await service.complete(50, { outcome_note: '  Pidió la cotización por correo  ' });
+      expect(prisma.crm_tasks.updateMany.mock.calls[0][0]).toEqual({
+        where: { id: 50, store_id: STORE, status: { not: 'done' } },
+        data: {
+          status: 'done',
+          completed_at: expect.any(Date),
+          completed_by_user_id: SELLER,
+          outcome_note: 'Pidió la cotización por correo',
+        },
+      });
+      expect(done).toMatchObject({ status: 'done', outcome_note: 'Pidió la cotización por correo' });
+      expect(done).not.toHaveProperty('next_task');
+    });
+
+    it('a blank note is saved as no note', async () => {
+      as('seller');
+      const { service, prisma } = chain();
+      await service.complete(50, { outcome_note: '   ' });
+      expect(prisma.crm_tasks.updateMany.mock.calls[0][0].data.outcome_note).toBeNull();
+    });
+
+    it('reopened and completed again without a note, the old note does not stay as if just written', async () => {
+      // Reopening keeps the note (the dialog shows it to whoever completes it
+      // again); each completion writes what was sent, or clears it.
+      as('owner');
+      const { service, prisma } = chain({
+        task: { status: 'pending', completed_at: null, outcome_note: 'No contestó' },
+      });
+      await service.complete(50, {});
+      expect(prisma.crm_tasks.updateMany.mock.calls[0][0].data).toMatchObject({
+        status: 'done',
+        completed_by_user_id: expect.any(Number),
+        outcome_note: null,
+      });
+    });
+
+    it('creates the follow-up with the same customer, opportunity and assignee, pointing back', async () => {
+      as('seller');
+      const { service, prisma, reminders } = chain();
+      const done: any = await service.complete(50, {
+        outcome_note: 'Le interesa',
+        next_task: { title: ' Enviar cotización ', due_at: '2026-11-02T14:00:00.000Z' },
+      });
+      expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+      expect(prisma.crm_tasks.create).toHaveBeenCalledWith({
+        data: {
+          store_id: STORE,
+          title: 'Enviar cotización',
+          due_at: new Date('2026-11-02T14:00:00.000Z'),
+          assigned_user_id: SELLER,
+          created_by_user_id: SELLER,
+          customer_id: CUSTOMER,
+          opportunity_id: 500,
+          previous_task_id: 50,
+        },
+        select: { id: true },
+      });
+      expect(done.next_task).toMatchObject({
+        id: 77,
+        status: 'pending',
+        title: 'Enviar cotización',
+        customer: { id: CUSTOMER },
+        previous_task: { id: 50, title: 'Llamar a Laura' },
+      });
+      // The follow-up gets its own reminders.
+      expect(reminders.sync).toHaveBeenCalledWith(
+        expect.objectContaining({ source_id: 77, status: 'pending' }),
+      );
+    });
+
+    it('the follow-up can go to someone else: they are notified', async () => {
+      as('owner');
+      const { service, prisma, notifications } = chain();
+      await service.complete(50, { next_task: { title: 'Visita', assigned_user_id: LUIS } });
+      expect(prisma.crm_tasks.create.mock.calls[0][0].data.assigned_user_id).toBe(LUIS);
+      expect(notifications.sendToUser).toHaveBeenCalledWith(
+        STORE,
+        LUIS,
+        'crm_task_assigned',
+        'Nueva tarea asignada',
+        expect.stringContaining('Visita'),
+        expect.objectContaining({ task_id: 77 }),
+      );
+    });
+
+    it('a support person without see-all gets the follow-up by default', async () => {
+      as('seller');
+      const { service, prisma } = chain({
+        task: {
+          assigned_user_id: LUIS,
+          created_by_user_id: LUIS,
+          supporters: [{ user: person(SELLER) }],
+        },
+      });
+      await service.complete(50, { next_task: { title: 'Seguimiento' } });
+      expect(prisma.crm_tasks.create.mock.calls[0][0].data.assigned_user_id).toBe(SELLER);
+    });
+
+    it('if creating the follow-up fails nothing stays half done', async () => {
+      as('seller');
+      const { service, prisma, reminders, rows } = chain();
+      prisma.crm_tasks.create.mockRejectedValueOnce(new Error('db down'));
+      await expect(
+        service.complete(50, { outcome_note: 'Le interesa', next_task: { title: 'Enviar cotización' } }),
+      ).rejects.toThrow('db down');
+      const task = await service.findOne(50);
+      expect(task).toMatchObject({ status: 'pending', completed_at: null });
+      expect(task.outcome_note).toBeNull();
+      expect(rows.size).toBe(0);
+      expect(reminders.sync).not.toHaveBeenCalled();
+    });
+
+    it('a task already done does not take a note nor a follow-up again', async () => {
+      as('seller');
+      const { service, prisma } = chain({ task: { status: 'done' } });
+      expect(
+        await codeOf(service.complete(50, { next_task: { title: 'Otra' } })),
+      ).toBe(ErrorCodes.CRM_TASK_005.code);
+      expect(
+        await codeOf(service.complete(50, { outcome_note: 'Otra vez' })),
+      ).toBe(ErrorCodes.CRM_TASK_005.code);
+      expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
+      expect(prisma.crm_tasks.create).not.toHaveBeenCalled();
+    });
+
+    it('completed by someone else meanwhile: the follow-up is not duplicated', async () => {
+      as('owner');
+      const { service, prisma } = chain();
+      prisma.crm_tasks.updateMany.mockResolvedValueOnce({ count: 0 });
+      expect(
+        await codeOf(service.complete(50, { next_task: { title: 'Otra' } })),
+      ).toBe(ErrorCodes.CRM_TASK_005.code);
+      expect(prisma.crm_tasks.create).not.toHaveBeenCalled();
+    });
+
+    it('the customer must still be of this store', async () => {
+      as('seller');
+      const { service, prisma } = chain({ customer: false });
+      expect(
+        await codeOf(service.complete(50, { next_task: { title: 'Otra' } })),
+      ).toBe(ErrorCodes.CRM_CUSTOMER_001.code);
+      expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
+      expect(prisma.crm_tasks.create).not.toHaveBeenCalled();
+    });
+
+    it('the opportunity must still be of this store', async () => {
+      as('seller');
+      const { service, prisma } = chain();
+      prisma.crm_opportunities.count.mockResolvedValueOnce(0);
+      expect(
+        await codeOf(service.complete(50, { next_task: { title: 'Otra' } })),
+      ).toBe(ErrorCodes.CRM_OPPORTUNITY_001.code);
+      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({ where: { id: 500 } });
+      expect(prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
+      expect(prisma.crm_tasks.create).not.toHaveBeenCalled();
+    });
+
+    it('a support person completing a task on someone else\'s opportunity keeps the link', async () => {
+      // The completer already sees that opportunity through the task, so the
+      // follow-up inherits it: only the store is checked, not the owner.
+      as('seller');
+      const { service, prisma } = chain({
+        task: {
+          assigned_user_id: LUIS,
+          created_by_user_id: LUIS,
+          supporters: [{ user: person(SELLER) }],
+        },
+      });
+      await service.complete(50, { next_task: { title: 'Seguimiento' } });
+      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({ where: { id: 500 } });
+      expect(prisma.crm_opportunities.count).not.toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining(SELLER_REACHES) }),
+      );
+      expect(prisma.crm_tasks.create.mock.calls[0][0].data).toMatchObject({
+        opportunity_id: 500,
+        customer_id: CUSTOMER,
+        previous_task_id: 50,
+      });
+    });
+
+    it('who sees every opportunity keeps the link whoever owns it', async () => {
+      as('owner');
+      const { service, prisma } = chain();
+      await service.complete(50, { next_task: { title: 'Otra' } });
+      expect(prisma.crm_opportunities.count).toHaveBeenCalledWith({ where: { id: 500 } });
+      expect(prisma.crm_tasks.create).toHaveBeenCalled();
+    });
+
+    it('the assignee follows the task rules: a seller cannot hand it off, staff must be active', async () => {
+      as('seller');
+      const seller = chain();
+      expect(
+        await codeOf(seller.service.complete(50, { next_task: { title: 'Otra', assigned_user_id: LUIS } })),
+      ).toBe(ErrorCodes.CRM_ASSIGN_001.code);
+      expect(seller.prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
+
+      as('owner');
+      const owner = chain({ staff: false });
+      expect(
+        await codeOf(owner.service.complete(50, { next_task: { title: 'Otra', assigned_user_id: LUIS } })),
+      ).toBe(ErrorCodes.CRM_STAFF_001.code);
+      expect(owner.prisma.crm_tasks.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('the task detail shows its note and where it came from', async () => {
+      as('seller');
+      const { service } = chain({
+        task: {
+          outcome_note: 'No contestó',
+          previous_task_id: 40,
+          previous_task: { id: 40, title: 'Primera llamada', status: 'done' },
+        },
+      });
+      const task = await service.findOne(50);
+      expect(task).toMatchObject({
+        outcome_note: 'No contestó',
+        previous_task: { id: 40, title: 'Primera llamada', status: 'done' },
+      });
     });
   });
 });

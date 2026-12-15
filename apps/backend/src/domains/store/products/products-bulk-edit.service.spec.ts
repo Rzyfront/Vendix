@@ -683,6 +683,31 @@ describe('ProductsBulkEditService', () => {
         expect(second.status).not.toBe('error');
       });
 
+      it('H22: ADD de una ICA nueva ⇒ fila error TAX_ICA_NOT_SALES_TAX_001 (mismo código que apply)', async () => {
+        prisma.products.findMany.mockResolvedValue([
+          makeProduct({ id: 1, store_id: 10 }),
+        ]);
+        (prisma as any).tax_categories.findMany.mockResolvedValue([
+          {
+            id: 7,
+            name: 'ICA Bogotá',
+            is_inclusive: false,
+            tax_type: 'ica',
+            tax_rates: [{ is_inclusive: false, store_id: 10 }],
+          },
+        ]);
+        (prisma as any).product_tax_assignments.findMany.mockResolvedValue([]);
+
+        const result = await service.preview(
+          makeDto([1], {
+            tax_category_action: { mode: 'add', ids: [7] },
+          }),
+        );
+
+        expect(result.items[0].status).toBe('error');
+        expect(result.items[0].code).toBe('TAX_ICA_NOT_SALES_TAX_001');
+      });
+
       it('REPLACE de IVA por INC es válido (el IVA sale del conjunto)', async () => {
         prisma.products.findMany.mockResolvedValue([
           makeProduct({ id: 1, store_id: 10 }),

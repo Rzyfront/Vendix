@@ -713,12 +713,18 @@ export class ProductsBulkEditService {
           .filter((c): c is ProductTaxComboCategory => !!c);
         const violation = findProductTaxComboViolation(nextCombo, {
           storeId: product.store_id,
+          // C3 (Parte C): una ICA legada que el producto ya tenía no es nueva.
+          existingTaxCategoryIds: current ? [...current.keys()] : [],
         });
         if (violation) {
           return {
             ...base,
             status: 'error',
-            code: PROD_TAX_COMBO_001.code,
+            // Same code `update()` answers on apply for a new ICA row.
+            code:
+              violation.reason === 'ica_not_assignable'
+                ? ErrorCodes.TAX_ICA_NOT_SALES_TAX_001.code
+                : PROD_TAX_COMBO_001.code,
             message: violation.message,
           };
         }

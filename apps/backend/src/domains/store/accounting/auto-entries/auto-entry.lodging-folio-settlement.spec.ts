@@ -35,7 +35,7 @@ describe('AutoEntryService · cruce de anticipos de la factura del folio (H3.7)'
       },
     };
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) =>
+      resolveForPosting: jest.fn(async (_o: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default' } : null,
       ),
     };
@@ -138,7 +138,7 @@ describe('AutoEntryService · venta de folio sin facturación electrónica (deci
       },
     };
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) => {
+      resolveForPosting: jest.fn(async (_o: number, key: string) => {
         const codes: Record<string, string> = {
           'lodging.folio_settlement.customer_advance': '2805',
           'lodging.folio_settlement.receivable': '1305',

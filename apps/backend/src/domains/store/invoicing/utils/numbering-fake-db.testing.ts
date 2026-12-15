@@ -54,6 +54,23 @@ export class FakeDb {
   calls: FakeCall[] = [];
   /** Cada `$executeRawUnsafe`: [sql, ...params]. */
   locks: any[][] = [];
+  /** Cada `$executeRaw` (plantilla): los valores, p. ej. la llave del emisor. */
+  issuerLocks: any[][] = [];
+  /**
+   * Orden real de candados y consultas en una sola lista: `series:<llave>`
+   * (tienda/entidad), `issuer:<llave>` (emisor), `row:<id>` (resolución) y
+   * `<tabla>.<operación>`. Para afirmar «el candado X va antes de leer Y».
+   */
+  timeline: string[] = [];
+  /**
+   * `true` emula `pg_advisory_xact_lock` ENTRE transacciones: cada
+   * `$transaction` tiene su dueño, una llave tomada por otra transacción espera
+   * hasta que esa termine (commit o rollback). Para probar carreras con
+   * `Promise.all`. Usar con `rollback = false`.
+   */
+  advisoryLocks = false;
+  private heldLocks = new Map<string, symbol>();
+  private lockWaiters: Array<() => void> = [];
   private seq = 1000;
   /** `false` para probar concurrencia sin que un rollback pise a la otra transacción. */
   rollback = true;
@@ -62,6 +79,8 @@ export class FakeDb {
     afterFindUnique?: (table: string, row: Row | null, db: FakeDb) => void;
     /** Se llama al tomar cada candado (`$executeRawUnsafe`). */
     onLock?: (args: any[], db: FakeDb) => void;
+    /** Se espera tras tomar cada candado del emisor (`$executeRaw`). */
+    afterIssuerLock?: (values: any[], db: FakeDb) => Promise<void> | void;
   } = {};
 
   constructor(seed: Partial<Tables> = {}) {
@@ -191,8 +210,10 @@ export class FakeDb {
   // ---- delegado por tabla --------------------------------------------------
 
   private delegate(table: string) {
-    const record = (op: string, args: any) =>
+    const record = (op: string, args: any) => {
       this.calls.push({ table, op, args });
+      this.timeline.push(`${table}.${op}`);
+    };
     const t = () => this.tables[table];
     return {
       findMany: async (args: any = {}) => {
@@ -226,7 +247,8 @@ export class FakeDb {
         for (const data of rows) {
           const dup = t().find(
             (r) =>
-              r.organization_id === data.organization_id &&
+              // Único de `invoice_number_reservations`: (emisor, prefijo, número).
+              r.accounting_entity_id === data.accounting_entity_id &&
               r.prefix === data.prefix &&
               r.number === data.number,
           );
@@ -304,11 +326,42 @@ export class FakeDb {
     };
   }
 
+  private async acquire(key: string, owner: symbol | undefined): Promise<void> {
+    if (!this.advisoryLocks || !owner) return;
+    for (;;) {
+      const holder = this.heldLocks.get(key);
+      if (holder === undefined || holder === owner) {
+        this.heldLocks.set(key, owner);
+        return;
+      }
+      await new Promise<void>((resolve) => this.lockWaiters.push(resolve));
+    }
+  }
+
+  private releaseAll(owner: symbol): void {
+    for (const [key, holder] of [...this.heldLocks.entries()]) {
+      if (holder === owner) this.heldLocks.delete(key);
+    }
+    const waiters = this.lockWaiters.splice(0, this.lockWaiters.length);
+    for (const wake of waiters) wake();
+  }
+
   /** `tx` listo para pasar a las funciones bajo prueba. */
-  tx(): any {
+  tx(owner?: symbol): any {
     const tx: any = {
+      $executeRaw: async (_sql: TemplateStringsArray, ...values: any[]) => {
+        this.issuerLocks.push(values);
+        this.timeline.push(`issuer:${values[0]}`);
+        await this.acquire(`issuer:${values[0]}`, owner);
+        await this.hooks.afterIssuerLock?.(values, this);
+        return 0;
+      },
       $executeRawUnsafe: async (...args: any[]) => {
         this.locks.push(args);
+        const key =
+          args.length >= 3 ? `row:${args[2]}` : `series:${args[1]}`;
+        this.timeline.push(key);
+        await this.acquire(key, owner);
         this.hooks.onLock?.(args, this);
         return 0;
       },
@@ -327,8 +380,9 @@ export class FakeDb {
         for (const [name, rows] of Object.entries(this.tables)) {
           copy[name] = rows.map((r) => ({ ...r }));
         }
+        const owner = this.advisoryLocks ? Symbol('tx') : undefined;
         try {
-          return await cb(tx);
+          return await cb(owner ? this.tx(owner) : tx);
         } catch (error) {
           if (!this.rollback) throw error;
           for (const name of Object.keys(this.tables)) {
@@ -339,6 +393,8 @@ export class FakeDb {
             );
           }
           throw error;
+        } finally {
+          if (owner) this.releaseAll(owner);
         }
       },
     };

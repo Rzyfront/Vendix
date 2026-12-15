@@ -1,0 +1,260 @@
+import { RequestContextService } from '@common/context/request-context.service';
+import type { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
+import type { BulkImportEntityHandler } from '../../../bulk-import/bulk-import.types';
+import type {
+  ImportStagingRow,
+} from '../../contracts/imports-contract';
+import type {
+  ImportRunItemF0 as ImportRunItem,
+} from '../../contracts/imports-f0-legacy.types';
+import {
+  MEMBERSHIP_IMPORT_REVERT_REASON,
+  MembershipsImportTargetAdapter,
+} from './memberships-import-target.adapter';
+
+/**
+ * T0.4 · f0-08 (odd/tasks/importador-universal.md, S4 · S7 · §4.2, §9.2).
+ *
+ * Como administrador de un gimnasio que carga su nómina de socios en el
+ * Importador, quiero que cada fila exija nombre y plan, que un socio repetido
+ * en el archivo se marque, y que al deshacer la importación la membresía
+ * creada se retire (cancelada y eliminada de forma suave) salvo que el socio
+ * ya haya entrado con ella, para no perder registros de acceso.
+ *
+ * Pasos en pantalla: Importador → subir «socios.xlsx» → Revisar: una fila sin
+ * plan muestra «El campo «Plan» es obligatorio». Historial → Deshacer: una
+ * membresía con ingresos queda «Ya se usó en registros de acceso; no se
+ * archiva»; las demás desaparecen del listado de membresías.
+ */
+
+type Mock = jest.Mock;
+
+function setup() {
+  const inner = {
+    entity: 'memberships',
+    defaultUploadType: 'memberships',
+    defaultApplyEndpoint: 'store/bulk-import/memberships/apply',
+    requiredPermission: 'store:memberships:bulk_import',
+    dryRun: jest.fn(),
+    applyPage: jest.fn(),
+  } as unknown as BulkImportEntityHandler;
+
+  const memberships = {
+    findMany: jest.fn().mockResolvedValue([]),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    count: jest.fn().mockResolvedValue(0),
+  };
+  const queryRaw: Mock = jest.fn().mockResolvedValue([{ found: false }]);
+  // `$transaction` hands out the unscoped base client, not the scoped one.
+  const txMemberships = {
+    findMany: jest.fn().mockResolvedValue([]),
+    updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+    count: jest.fn().mockResolvedValue(0),
+  };
+  const tx = { memberships: txMemberships, $queryRaw: queryRaw };
+  const prisma: Record<string, unknown> = {
+    memberships,
+    import_staging_rows: {
+      findMany: jest.fn().mockResolvedValue([]),
+      updateMany: jest.fn(),
+      count: jest.fn(),
+    },
+    $queryRaw: queryRaw,
+    withoutScope: () => ({ $queryRaw: jest.fn().mockResolvedValue([]) }),
+    $transaction: jest.fn(),
+  };
+  (prisma.$transaction as Mock).mockImplementation(
+    (fn: (client: unknown) => Promise<unknown>) => fn(tx),
+  );
+  const adapter = new MembershipsImportTargetAdapter(
+    inner,
+    prisma as unknown as StorePrismaService,
+  );
+  return { adapter, memberships, txMemberships, queryRaw };
+}
+
+const ctx = {
+  user_id: 5,
+  organization_id: 11,
+  store_id: 22,
+  is_super_admin: false,
+  is_owner: true,
+};
+const inStore = <T>(fn: () => Promise<T>): Promise<T> =>
+  RequestContextService.runIsolated(ctx, fn);
+
+const row = (
+  id: number,
+  data: Record<string, unknown>,
+  existing_id: number | null = null,
+): ImportStagingRow => ({
+  id,
+  table_id: '1',
+  row_ref: `Hoja1!${id}`,
+  row_number: id,
+  data,
+  action: 'create',
+  status: 'valid',
+  existing_id,
+  issues: [],
+});
+
+const item = (extra: Partial<ImportRunItem> = {}): ImportRunItem => ({
+  run_id: 1,
+  store_id: 22,
+  entity: 'memberships',
+  entity_id: 90,
+  action: 'created',
+  before: null,
+  after_hash: null,
+  receipt: null,
+  reverted_at: null,
+  ...extra,
+});
+
+describe('MembershipsImportTargetAdapter — contract', () => {
+  it('exposes the members target, loaded after customers, with its plan relation', () => {
+    const { adapter } = setup();
+    expect(adapter.key).toBe('memberships');
+    expect(adapter.requiredPermission).toBe('store:memberships:bulk_import');
+    expect(adapter.movements).toEqual(['create', 'upsert']);
+    expect(adapter.dependsOn).toEqual(['customers']);
+    expect(adapter.matchKeys).toEqual([['document_number'], ['email']]);
+    expect(adapter.relations).toEqual([
+      expect.objectContaining({
+        field: 'plan_name',
+        target: 'membership_plans',
+        on_missing: 'ask_create',
+      }),
+    ]);
+  });
+});
+
+describe('MembershipsImportTargetAdapter — validateRows', () => {
+  it('requires the member name and the plan', async () => {
+    const { adapter } = setup();
+    const [v] = await inStore(() =>
+      adapter.validateRows([row(1, { document_number: '1020' })], {
+        table_id: '1',
+        movement: 'create',
+      }),
+    );
+    expect(v.issues.map((i) => i.code)).toEqual(
+      expect.arrayContaining(['required', 'member_name_required']),
+    );
+  });
+
+  it('keeps the existing member found by the roster analysis and marks repeated documents', async () => {
+    const { adapter } = setup();
+    const out = await inStore(() =>
+      adapter.validateRows(
+        [
+          row(1, { full_name: 'Ana Pérez', plan_name: 'Mensual', document_number: '1.020' }, 300),
+          row(2, { full_name: 'Ana P', plan_name: 'Mensual', document_number: '1020' }),
+        ],
+        { table_id: '1', movement: 'upsert' },
+      ),
+    );
+    expect(out[0]).toMatchObject({ existing_id: 300 });
+    expect(out.every((v) => v.issues.some((i) => i.code === 'duplicate_in_file'))).toBe(true);
+  });
+
+  it('does not warn that a reused member «already exists» on a create', async () => {
+    const { adapter } = setup();
+    const [v] = await inStore(() =>
+      adapter.validateRows(
+        [row(1, { full_name: 'Ana Pérez', plan_name: 'Mensual', document_number: '1020' }, 300)],
+        { table_id: '1', movement: 'create' },
+      ),
+    );
+    expect(v).toMatchObject({ status: 'valid', action: 'create', existing_id: 300, issues: [] });
+  });
+});
+
+describe('MembershipsImportTargetAdapter — revert', () => {
+  it('withdraws a created membership with the soft delete', async () => {
+    const { adapter, memberships: scoped, txMemberships: memberships, queryRaw } = setup();
+    // Ownership first proven through the scoped client (base adapter, F0).
+    scoped.findMany.mockResolvedValue([{ id: 90 }]);
+    memberships.findMany.mockResolvedValue([{ id: 90 }]);
+
+    const outcome = await inStore(() => adapter.revert(item()));
+
+    expect(outcome).toEqual({ status: 'reverted' });
+    expect((queryRaw.mock.calls[0][0] as { strings: string[] }).strings.join('?')).toContain(
+      'FROM "membership_access_logs" WHERE "membership_id"',
+    );
+    expect(memberships.findMany.mock.calls[0][0].where).toEqual({
+      AND: [{ id: { in: [90] } }, { store_id: 22 }],
+    });
+    expect(memberships.updateMany).toHaveBeenCalledWith({
+      where: { AND: [{ id: 90 }, { store_id: 22 }] },
+      data: {
+        status: 'cancelled',
+        deleted_at: expect.any(Date),
+        deleted_by_user_id: 5,
+        deletion_reason: MEMBERSHIP_IMPORT_REVERT_REASON,
+      },
+    });
+  });
+
+  it('blocks a membership the member already used to enter', async () => {
+    const { adapter, memberships: scoped, txMemberships: memberships, queryRaw } = setup();
+    // Ownership first proven through the scoped client (base adapter, F0).
+    scoped.findMany.mockResolvedValue([{ id: 90 }]);
+    memberships.findMany.mockResolvedValue([{ id: 90 }]);
+    queryRaw.mockResolvedValueOnce([{ found: true }]);
+
+    const outcome = await inStore(() => adapter.revert(item()));
+
+    expect(outcome).toMatchObject({
+      status: 'blocked',
+      reason: 'used_downstream',
+      message: 'Ya se usó en registros de acceso; no se archiva.',
+    });
+    expect(memberships.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('undoes an "updated" item (new membership of an existing member) as a creation', async () => {
+    const { adapter, memberships: scoped, txMemberships: memberships } = setup();
+    scoped.findMany.mockResolvedValue([{ id: 90 }]);
+    memberships.findMany.mockResolvedValue([{ id: 90 }]);
+
+    const outcome = await inStore(() =>
+      adapter.revert(item({ action: 'updated', before: null })),
+    );
+
+    expect(outcome).toEqual({ status: 'reverted' });
+    expect(memberships.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not touch a membership of another store', async () => {
+    const { adapter, memberships, txMemberships, queryRaw } = setup();
+    // The scoped read lets it through, so the store filter of the adapter
+    // inside the transaction is what hides it.
+    memberships.findMany.mockResolvedValue([{ id: 90 }]);
+    txMemberships.findMany.mockImplementation(
+      (args: { where: { AND?: unknown[] } }) =>
+        Promise.resolve(
+          JSON.stringify(args.where.AND?.[1]) === '{"store_id":22}'
+            ? []
+            : [{ id: 90 }],
+        ),
+    );
+
+    const outcome = await inStore(() => adapter.revert(item()));
+
+    expect(outcome).toMatchObject({ status: 'skipped', reason: 'not_found' });
+    expect(txMemberships.findMany.mock.calls[0][0].where).toEqual({
+      AND: [{ id: { in: [90] } }, { store_id: 22 }],
+    });
+    expect(queryRaw).not.toHaveBeenCalled();
+    expect(txMemberships.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing before the load: the writer never edits existing records', async () => {
+    const { adapter, memberships } = setup();
+    await expect(adapter.snapshotBefore([300], ['status'])).resolves.toEqual({});
+    expect(memberships.findMany).not.toHaveBeenCalled();
+  });
+});

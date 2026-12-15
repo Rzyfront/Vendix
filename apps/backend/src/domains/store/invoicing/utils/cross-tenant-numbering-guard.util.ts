@@ -1,4 +1,5 @@
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { computeNitDv } from '@common/utils/nit.util';
 import {
   internalSeriesPrefixFor,
   type FiscalDocumentType,
@@ -12,11 +13,11 @@ import {
  * con el software de la plataforma); si registran el mismo prefijo + tipo con
  * rangos solapados emitirían consecutivos duplicados, y ese rechazo es definitivo.
  *
- * El «conjunto de NIT emisores» de una entidad contable es la unión de
- * `accounting_entities.tax_id` (puede ser un valor de semilla) y de
- * `dian_configurations.nit` (el que viaja en el XML). La consulta es de SOLO
- * LECTURA y cruza tenants a propósito: por eso recibe un cliente sin scope y
- * selecciona lo mínimo (rangos), nunca ids ni nombres ajenos.
+ * El NIT emisor de una entidad contable es el de su configuración DIAN
+ * (`dian_configurations.nit`, el que viaja en el XML);
+ * `accounting_entities.tax_id` es solo respaldo (ver `issuerNitsOf`). La
+ * consulta es de SOLO LECTURA y cruza tenants a propósito: por eso recibe un
+ * cliente sin scope y selecciona lo mínimo (rangos), nunca ids ni nombres ajenos.
  */
 
 export interface CrossTenantNumberingParams {
@@ -39,7 +40,20 @@ function withThousandsDots(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 }
 
-/** Solo dígitos; si hay guion se descarta el DV (lo que sigue al último guion). */
+/**
+ * NIT de empresa con el DV pegado sin guion (`9001234568` = `900123456-8`), una
+ * de las formas que guarda `dian_configurations.nit`. Estricto a propósito: 10
+ * dígitos, empieza por 8 o 9 (las cédulas de 10 dígitos empiezan por 1) y el
+ * último es el DV (módulo 11) de los 9 primeros.
+ */
+const hasGluedDv = (digits: string): boolean =>
+  /^[89]\d{9}$/.test(digits) &&
+  computeNitDv(digits.slice(0, 9)) === digits.slice(9);
+
+/**
+ * Solo dígitos y sin DV: se descarta lo que sigue al último guion y, en un NIT
+ * de empresa, también el DV pegado sin guion.
+ */
 export function normalizeIssuerNit(
   raw: string | null | undefined,
 ): string | null {
@@ -48,7 +62,8 @@ export function normalizeIssuerNit(
   const dash = value.lastIndexOf('-');
   if (dash >= 0) value = value.slice(0, dash);
   const digits = value.replace(/\D/g, '');
-  return digits.length > 0 ? digits : null;
+  if (digits.length === 0) return null;
+  return hasGluedDv(digits) ? digits.slice(0, 9) : digits;
 }
 
 /** Solape inclusivo de [aFrom, aTo] con [bFrom, bTo]. */
@@ -63,6 +78,86 @@ export function rangesOverlap(
 
 const normalizePrefix = (value: string | null | undefined): string =>
   (value ?? '').trim().toLowerCase();
+
+/** Lo que identifica a un emisor: el NIT de sus configs DIAN y su `tax_id` de respaldo. */
+export interface IssuerNitSource {
+  tax_id?: string | null;
+  dian_configurations?: Array<{ nit: string | null }> | null;
+}
+
+/**
+ * Definición ÚNICA de «mismo emisor»: guardas 017 y 018, números tomados y
+ * candado (NIT, prefijo, tipo) al emitir, editar y archivar.
+ *
+ * - Con configuración DIAN de NIT legible manda ese NIT y `tax_id` NO cuenta:
+ *   el `tax_id` de una entidad de tienda puede ser el heredado de la
+ *   organización, y contarlo volvía «mismo emisor» a tiendas con NIT propio.
+ * - Sin configuración DIAN, o con el NIT vacío, se usa `tax_id`.
+ * - Varias configuraciones (una por tipo: facturación, documento soporte,
+ *   nómina…) que discrepan: cuentan TODOS sus NIT. La entidad puede emitir con
+ *   cualquiera, así que basta compartir uno para ser el mismo emisor: de más se
+ *   salta un número, de menos se repite un consecutivo ante la DIAN.
+ *
+ * NITs normalizados; vacío si no hay ninguno legible.
+ */
+export function issuerNitsOf(
+  entity: IssuerNitSource | null | undefined,
+): Set<string> {
+  const nits = new Set<string>();
+  if (!entity) return nits;
+  for (const dc of entity.dian_configurations ?? []) {
+    const n = normalizeIssuerNit(dc.nit);
+    if (n) nits.add(n);
+  }
+  if (nits.size > 0) return nits;
+  const own_tax = normalizeIssuerNit(entity.tax_id);
+  if (own_tax) nits.add(own_tax);
+  return nits;
+}
+
+/** ¿Comparten al menos un NIT emisor? */
+export function sharesIssuerNit(
+  entity: IssuerNitSource | null | undefined,
+  nits: Set<string>,
+): boolean {
+  for (const n of issuerNitsOf(entity)) if (nits.has(n)) return true;
+  return false;
+}
+
+/** NITs emisores de una entidad contable, resueltos con {@link issuerNitsOf}. */
+export async function loadIssuerNits(
+  client: any,
+  accounting_entity_id: number,
+): Promise<{ nits: Set<string>; organization_id: number | null }> {
+  const entity = await client.accounting_entities?.findFirst?.({
+    where: { id: accounting_entity_id },
+    select: {
+      organization_id: true,
+      tax_id: true,
+      dian_configurations: { select: { nit: true } },
+    },
+  });
+  return {
+    nits: issuerNitsOf(entity),
+    organization_id: entity?.organization_id ?? null,
+  };
+}
+
+/**
+ * Candado transaccional por (NIT, prefijo, tipo): la MISMA llave que toma la
+ * guarda 017. Un NIT por llave, en orden, para que dos caminos nunca se
+ * crucen. Solo dentro de un `tx` interactivo.
+ */
+export async function lockIssuerNumbering(
+  tx: any,
+  params: { nits: Iterable<string>; prefix: string; document_type: string },
+): Promise<void> {
+  const prefix_key = normalizePrefix(params.prefix);
+  for (const nit of [...params.nits].sort()) {
+    const key = `numbering:${nit}:${prefix_key}:${params.document_type}`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
+  }
+}
 
 export async function assertNoCrossTenantNumberingOverlap(
   prisma: any,
@@ -85,23 +180,17 @@ export async function assertNoCrossTenantNumberingOverlap(
   });
   if (!target) return;
 
-  const nits = new Set<string>();
-  const own_tax = normalizeIssuerNit(target.tax_id);
-  if (own_tax) nits.add(own_tax);
-  for (const dc of target.dian_configurations ?? []) {
-    const n = normalizeIssuerNit(dc.nit);
-    if (n) nits.add(n);
-  }
+  const nits = issuerNitsOf(target);
   if (nits.size === 0) return;
 
   const digit_list = [...nits].sort();
 
   if (params.lock_in_transaction) {
-    const prefix_key = normalizePrefix(params.prefix);
-    for (const nit of digit_list) {
-      const key = `numbering:${nit}:${prefix_key}:${params.document_type}`;
-      await prisma.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${key}))`;
-    }
+    await lockIssuerNumbering(prisma, {
+      nits: digit_list,
+      prefix: params.prefix,
+      document_type: params.document_type,
+    });
   }
   // Candidatos crudos: el valor guardado puede traer DV (`900123456-7`), por eso
   // `startsWith`. La confirmación exacta se hace en memoria tras normalizar.
@@ -127,14 +216,7 @@ export async function assertNoCrossTenantNumberingOverlap(
 
   const entity_ids = new Set<number>([params.accounting_entity_id]);
   for (const c of candidates) {
-    const tax = normalizeIssuerNit(c.tax_id);
-    const matches =
-      (tax !== null && nits.has(tax)) ||
-      (c.dian_configurations ?? []).some((dc) => {
-        const n = normalizeIssuerNit(dc.nit);
-        return n !== null && nits.has(n);
-      });
-    if (matches) entity_ids.add(c.id);
+    if (sharesIssuerNit(c, nits)) entity_ids.add(c.id);
   }
 
   const wanted_prefix = normalizePrefix(params.prefix);

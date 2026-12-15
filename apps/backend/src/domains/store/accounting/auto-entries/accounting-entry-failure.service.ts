@@ -63,6 +63,37 @@ export interface AccountingEntryRetryJob {
  *                              porque tampoco corresponde encolar un
  *                              reintento: no hay nada que reintentar, el
  *                              asiento ya quedó posteado y balanceado.
+ * - `DETECTED_ENTITY_ACCOUNT_FALLBACK` r3 H6 — misma excepción que la
+ *                              anterior: el asiento SÍ se creó, pero la
+ *                              cuenta propia de la entidad (p. ej. categoría
+ *                              de gasto, compartida por toda la organización)
+ *                              no es auxiliar activa en el PUC de la entidad
+ *                              contable de esta tienda, así que la línea fue
+ *                              al mapeo por defecto. Queda visible en la
+ *                              bandeja para que el contador cree la cuenta o
+ *                              corrija la de la entidad; no hay reintento
+ *                              que hacer.
+ * - `DETECTED_DEFAULT_EQUIVALENT` D3 — informativo: la cuenta del sistema de
+ *                              una clave significa otra cosa en el plan y el
+ *                              asiento usó la única cuenta equivalente del
+ *                              plan. Una fila por clave y entidad contable (`source_id` =
+ *                              `accounting_entity.id` del asiento).
+ * - `DETECTED_ACCOUNT_SUSPENSE` P1 = B — el asiento SÍ se creó, pero una
+ *                              línea fue a la transitoria «Partidas por
+ *                              Clasificar» (289590) porque su cuenta no
+ *                              corresponde al concepto en el plan (o no
+ *                              recibe movimientos). El detalle dice el flujo,
+ *                              la clave, el motivo y cómo reclasificar. Sin
+ *                              reintento: hay que reclasificar con un asiento
+ *                              manual y elegir la cuenta en Mapeos.
+ * - `SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED` R6 — la reversa de la
+ *                              autorretención de una factura (nota crédito,
+ *                              reembolso o devolución) no se pudo preparar o
+ *                              postear. El asiento de la nota/reembolso sigue
+ *                              su curso; hay que reclasificar la autorretención
+ *                              con un asiento manual. Sin reintento.
+ * - `DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH` H1 r10 — histórico (filas viejas);
+ *                              ya no se emite.
  */
 export type AutoEntrySkipCause =
   | 'SKIPPED_ZERO_AMOUNT'
@@ -70,7 +101,12 @@ export type AutoEntrySkipCause =
   | 'SKIPPED_AREA_INACTIVE'
   | 'SKIPPED_MISSING_MAPPING'
   | 'SKIPPED_PARTIAL_COVERAGE_UNSCALABLE'
-  | 'DETECTED_TAX_MISMATCH';
+  | 'SKIPPED_SELF_WITHHOLDING_REVERSAL_FAILED'
+  | 'DETECTED_TAX_MISMATCH'
+  | 'DETECTED_ENTITY_ACCOUNT_FALLBACK'
+  | 'DETECTED_DEFAULT_ACCOUNT_NAME_MISMATCH'
+  | 'DETECTED_DEFAULT_EQUIVALENT'
+  | 'DETECTED_ACCOUNT_SUSPENSE';
 
 /** Contexto mínimo para dejar rastro de una omisión sin asiento. */
 export interface AutoEntrySkipRecord {
@@ -193,7 +229,10 @@ export class AccountingEntryFailureService {
           handler_key: event_data.source_type,
           source_type: event_data.source_type,
           source_id: event_data.source_id ?? null,
-          event_payload: event_data as unknown as Prisma.InputJsonValue,
+          event_payload: {
+            ...event_data,
+            accounts_validated: true,
+          } as unknown as Prisma.InputJsonValue,
           error_message: error.message ?? String(error),
         },
       });
@@ -256,6 +295,9 @@ export class AccountingEntryFailureService {
         ...(typeof skip.event_payload === 'object' && skip.event_payload
           ? (skip.event_payload as Record<string, unknown>)
           : { event_payload: skip.event_payload ?? null }),
+        ...(Array.isArray((skip.event_payload as { lines?: unknown } | null)?.lines)
+          ? { accounts_validated: true }
+          : {}),
         skip_cause: skip.cause,
         // El log del contenedor se borra en cada despliegue (`docker rm`), así
         // que el identificador de correlación tiene que vivir en la fila.

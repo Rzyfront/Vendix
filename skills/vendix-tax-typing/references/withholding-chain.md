@@ -13,8 +13,8 @@ an axis the 8-layer `tax_type` model does **not** have: the **role**. The same
 - **Mapping key shape differs.** Not `{prefix}.{tax_type}_{suffix}` but
   `withholding.{role}.{type}_{payable|receivable}` (e.g.
   `withholding.practiced.retefuente_payable` → 236525,
-  `withholding.suffered.retefuente_receivable` → 135510). Dual-source as always
-  (const in `account-mapping.service.ts` + `default-account-mappings.seed.ts`).
+  `withholding.suffered.retefuente_receivable` → 135510). Single source:
+  `DEFAULT_ACCOUNT_MAPPINGS` (`default-account-mappings.data.ts`); no seed writes rows.
 - **Determinism is the contract — never arbitrary.** Applicability is decided by a
   PURE resolver (`WithholdingResolverService.evaluate()`), unit-tested, on the
   fiscal classification of BOTH parties + concept + UVT threshold. Gates:

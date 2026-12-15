@@ -26,6 +26,9 @@ import { ButtonComponent } from '../../../../../shared/components/button/button.
 import { InputComponent } from '../../../../../shared/components/input/input.component';
 import { PasswordRequirementsComponent } from '../../../../../shared/components/password-requirements/password-requirements.component';
 import { passwordPolicyValidator } from '../../../../../core/utils/password-policy';
+import { ToggleComponent } from '../../../../../shared/components/toggle/toggle.component';
+import { MARKETING_CONSENT_COPY } from '../../../../../shared/constants/marketing-consent.constants';
+import { ConsentToggle } from '../../../../../shared/utils/consent-toggle.util';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { RateLimitLockModalComponent } from '../../../../../shared/components/rate-limit-lock-modal/rate-limit-lock-modal.component';
 import { ToastService } from '../../../../../shared/components/toast/toast.service';
@@ -46,6 +49,7 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
     ButtonComponent,
     InputComponent,
     IconComponent,
+    ToggleComponent,
     LegalPreviewModalComponent,
     PasswordRequirementsComponent,
     RateLimitLockModalComponent,
@@ -283,6 +287,34 @@ import { LegalPreviewModalComponent } from '../../../../../public/ecommerce/comp
               ></app-password-requirements>
             }
 
+          <!-- Permisos de marketing (QUI-1217): solo se envían si la persona los cambia -->
+          @if (isRegister()) {
+            <div class="space-y-3 pt-2">
+              <div class="flex items-start gap-3">
+                <app-toggle
+                  [checked]="contactConsent.value()"
+                  [ariaLabel]="consentCopy.contact.label"
+                  (changed)="contactConsent.set($event)"
+                />
+                <div class="flex flex-col">
+                  <span class="text-xs font-medium text-[var(--color-text-primary)]">{{ consentCopy.contact.label }}</span>
+                  <span class="text-xs leading-tight text-[var(--color-text-secondary)]">{{ consentCopy.contact.description }}</span>
+                </div>
+              </div>
+              <div class="flex items-start gap-3">
+                <app-toggle
+                  [checked]="smartAdsConsent.value()"
+                  [ariaLabel]="consentCopy.smartAds.label"
+                  (changed)="smartAdsConsent.set($event)"
+                />
+                <div class="flex flex-col">
+                  <span class="text-xs font-medium text-[var(--color-text-primary)]">{{ consentCopy.smartAds.label }}</span>
+                  <span class="text-xs leading-tight text-[var(--color-text-secondary)]">{{ consentCopy.smartAds.description }}</span>
+                </div>
+              </div>
+            </div>
+          }
+
           <!-- Documentos Legales -->
           @if (isRegister() && pendingDocuments().length > 0) {
             <div class="space-y-3 pt-2">
@@ -410,6 +442,11 @@ export class AuthModalComponent {
         ? 'Ingresa tus credenciales para continuar'
         : 'Regístrate para realizar tu compra',
   );
+
+  readonly consentCopy = MARKETING_CONSENT_COPY;
+  /** QUI-1217: solo se envían los permisos que la persona cambia. */
+  readonly contactConsent = new ConsentToggle();
+  readonly smartAdsConsent = new ConsentToggle();
 
   // Legal Documents state
   readonly pendingDocuments = signal<PendingDocument[]>([]);
@@ -945,6 +982,8 @@ export class AuthModalComponent {
         first_name,
         last_name,
         store_id: storeId,
+        contact_consent: this.contactConsent.payload(),
+        smart_ads_consent: this.smartAdsConsent.payload(),
       };
 
       this.authFacade.registerCustomer(payload);

@@ -18,7 +18,7 @@ describe('AutoEntryService.onInstallmentPaymentReceived — abono inicial con cu
     bankChart?: { code: string; accepts_entries: boolean; is_active: boolean } | null;
   }) => {
     const mapping = {
-      getMapping: jest.fn(async (_o: number, key: string) =>
+      resolveForPosting: jest.fn(async (_o: number, key: string) =>
         CODES[key] ? { account_code: CODES[key], source: 'default' } : null,
       ),
     };

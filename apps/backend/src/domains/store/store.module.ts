@@ -16,6 +16,7 @@ import { SettingsModule } from './settings/settings.module';
 import { StoreAIAgentsModule } from './ai-agents/ai-agents.module';
 import { CustomersModule } from './customers/customers.module';
 import { CrmInboxModule } from './customers/crm/conversations/crm-inbox.module';
+import { CrmContactLinkModule } from './customers/crm/contact-link/crm-contact-link.module';
 import { CustomerCrmModule } from './customers/crm/customer-crm.module';
 import { TemplateFlowsModule } from './template-flows/template-flows.module';
 import { EmailVexDesignModule } from './email-vex-design/email-vex-design.module';
@@ -95,7 +96,9 @@ import { MembershipsModule } from './memberships/memberships.module';
 import { MembershipAccessModule } from './membership-access/membership-access.module';
 import { UomModule } from './uom/uom.module';
 import { BulkUploadsModule } from './bulk-uploads/bulk-uploads.module';
+import { ImportCleanupModule } from './imports/cleanup/import-cleanup.module';
 import { BulkImportModule } from './bulk-import/bulk-import.module';
+import { ImportsModule } from './imports/imports.module';
 import { WeeklyReportModule } from './weekly-report/weekly-report.module';
 import { PrintFormatsModule } from './print-formats/print-formats.module';
 import { PrintTemplateDesignModule } from './print-formats/vex-design/print-template-design.module';
@@ -128,6 +131,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     SettingsModule,
     CustomersModule,
     CrmInboxModule,
+    CrmContactLinkModule,
     CustomerCrmModule,
     TemplateFlowsModule,
     EmailVexDesignModule,
@@ -210,6 +214,8 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     UomModule,
     BulkUploadsModule,
     BulkImportModule,
+    ImportCleanupModule,
+    ImportsModule,
     WeeklyReportModule,
     PrintFormatsModule,
     PrintTemplateDesignModule,

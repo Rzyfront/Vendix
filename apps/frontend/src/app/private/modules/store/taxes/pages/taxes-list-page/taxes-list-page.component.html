@@ -1,7 +1,7 @@
 <div class="w-full overflow-x-hidden">
   <!-- Sticky Header -->
   <app-sticky-header
-    title="Impuestos"
+    title="Impuestos de venta"
     [subtitle]="
       isOrganization
         ? 'Categorías de impuesto (IVA, INC, exentos) del establecimiento o de la organización'
@@ -35,7 +35,7 @@
     class="stats-container sticky top-[52px] z-20 bg-background md:static md:bg-transparent"
   >
     <app-stats
-      title="Total Impuestos"
+      title="Total impuestos de venta"
       [value]="stats().total"
       [smallText]="isOrganization ? 'Categorías en la organización' : 'Categorías en la tienda'"
       iconName="receipt"
@@ -59,7 +59,7 @@
       iconColor="text-amber-600"
     />
     <app-stats
-      title="Con Incluido"
+      title="Con impuesto incluido"
       [value]="stats().inclusive"
       smallText="Precio ya trae el impuesto"
       iconName="tag"
@@ -80,7 +80,7 @@
         <h2
           class="text-[13px] font-bold text-gray-600 tracking-wide md:text-lg md:font-semibold md:text-text-primary"
         >
-          Impuestos ({{ totalItems() }})
+          Impuestos de venta ({{ totalItems() }})
         </h2>
 
         <div class="flex items-center gap-2 w-full md:w-auto">
@@ -122,7 +122,7 @@
         [description]="emptyMode() === 'error' ? (loadError()?.message ?? null) : getEmptyStateDescription()"
         [requestId]="loadError()?.requestId ?? null"
         [errorStatus]="loadError()?.status ?? null"
-        actionButtonText="Cargar Impuestos Base"
+        actionButtonText="Cargar impuestos base"
         [showActionButton]="canCreate()"
         [showRefreshButton]="true"
         (actionClick)="seedDefaults()"

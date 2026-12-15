@@ -18,6 +18,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { PartialType } from '@nestjs/mapped-types';
+import { ApiPropertyOptional } from '@nestjs/swagger';
 
 // Enums
 export enum TaxStatus {
@@ -35,6 +36,11 @@ export enum TaxType {
  * calculation method (percentage vs fixed amount). This is the value that routes
  * a tax to its DIAN scheme code, its PUC account in accounting entries, and its
  * fiscal declaration. String values mirror the Prisma `tax_type_enum`.
+ *
+ * Withholding values (withholding/reteiva/reteica) stay in the enum because
+ * legacy rows and other documents use them, but the sales-tax create/update
+ * endpoints reject them (400 TAX_WITHHOLDING_NOT_SALES_TAX_001); withholdings
+ * are configured in Contabilidad → Retenciones y declaraciones.
  */
 export enum TaxFiscalType {
   IVA = 'iva',
@@ -64,6 +70,13 @@ export class CreateTaxCategoryDto {
    * with callers that predate fiscal typing; the service defaults absent values
    * to IVA. The frontend always sends it after the tax-typing rollout.
    */
+  // Swagger publishes only the sales types (C3: ICA is not one); @IsEnum keeps
+  // accepting the withholding/ICA values so the service can answer its clear 400.
+  @ApiPropertyOptional({
+    enum: [TaxFiscalType.IVA, TaxFiscalType.INC],
+    description:
+      'Tipo fiscal del impuesto de venta: iva o inc. Los valores withholding, reteiva y reteica se rechazan con 400 TAX_WITHHOLDING_NOT_SALES_TAX_001: las retenciones no son impuestos de venta y se configuran en Contabilidad → Retenciones y declaraciones. El valor ica se rechaza con 400 TAX_ICA_NOT_SALES_TAX_001: el ICA lo paga el negocio y su tarifa se consulta en Retenciones y declaraciones → Tarifas ICA.',
+  })
   @IsEnum(TaxFiscalType)
   @IsOptional()
   tax_type?: TaxFiscalType;

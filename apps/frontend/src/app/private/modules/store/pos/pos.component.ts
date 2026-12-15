@@ -10,6 +10,11 @@ import {
   viewChildren,
   afterNextRender,
 } from '@angular/core';
+import {
+  applyCustomerParam,
+  CLEAR_CUSTOMER_PARAM_EXTRAS,
+  readCustomerParam,
+} from './utils/pos-customer-param.util';
 import { FormsModule } from '@angular/forms';
 import type {
   FirePreview,
@@ -613,6 +618,8 @@ export function resolvePosPaymentCustomerName(
         (shippingCompleted)="onShippingCompleted($event)"
         (requestCustomer)="onOpenCustomerModal()"
         (customerSelected)="onPaymentCustomerSelected($event)"
+        (customerUpdated)="onPaymentCustomerUpdated($event)"
+        (customerPartiallyUpdated)="onPaymentCustomerPartiallyUpdated($event)"
         (customerCleared)="onClearCustomer()"
         (tableSessionOpened)="onPaymentTableSessionOpened($event)"
         (draftSaved)="onCreateOrderConfirmed($event)"
@@ -1487,6 +1494,7 @@ export class PosComponent {
     });
     this.checkQuotationMode();
     this.checkLayawayMode();
+    this.checkCustomerParam();
     this.validateScheduleOnInit();
     this.loadTaxCategories();
 
@@ -2023,6 +2031,30 @@ export class PosComponent {
       .subscribe(() => {
         this.toastService.success('Cliente asignado correctamente');
       });
+  }
+
+  /** QUI-1255 — edición rápida del cliente desde el checkout: refresca la venta sin perder carrito ni pasos. */
+  onPaymentCustomerUpdated(customer: PosCustomer): void {
+    this.refreshSaleCustomer(customer, () =>
+      this.toastService.success('Datos del cliente actualizados'),
+    );
+  }
+
+  /**
+   * QUI-1255 — los datos principales se guardaron y la dirección de facturación
+   * no: la venta se refresca igual, sin aviso verde. El formulario sigue abierto
+   * con su propio mensaje y dos señales opuestas a la vez confundirían.
+   */
+  onPaymentCustomerPartiallyUpdated(customer: PosCustomer): void {
+    this.refreshSaleCustomer(customer);
+  }
+
+  private refreshSaleCustomer(customer: PosCustomer, onRefreshed?: () => void): void {
+    this.customerService.selectCustomer(customer);
+    this.cartService
+      .setCustomer(customer)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => onRefreshed?.());
   }
 
   /**
@@ -4402,6 +4434,30 @@ export class PosComponent {
           this.editingQuotationId.set(null);
         }
       });
+  }
+
+  /**
+   * QUI-1219 · `?customer=<id>` (from the customer profile: «Crear pedido»,
+   * «Crear cotización», «Crear reserva») starts the sale with that customer
+   * selected. Ignored while editing an order or a quotation, which bring their
+   * own customer. The cart is checked again when the customer arrives (the
+   * saved cart may be recovered meanwhile) and the param is always dropped.
+   */
+  private checkCustomerParam(): void {
+    const customerId = readCustomerParam(this.route.snapshot.queryParamMap);
+    if (customerId == null) return;
+    applyCustomerParam<PosCustomer>(customerId, {
+      getCartState: () => this.cartService.getCurrentState(),
+      fetchCustomer: (id) =>
+        this.customerService.lookupCustomerById(id).pipe(takeUntilDestroyed(this.destroyRef)),
+      selectCustomer: (customer) => this.onCustomerSelected(customer),
+      warn: (message) => this.toastService.warning(message),
+      clearParam: () => this.clearCustomerParam(),
+    });
+  }
+
+  private clearCustomerParam(): void {
+    this.router.navigate([], { relativeTo: this.route, ...CLEAR_CUSTOMER_PARAM_EXTRAS });
   }
 
   private checkLayawayMode(): void {

@@ -36,6 +36,10 @@ import {
   CLOSE_LABEL,
   COLLECT_AND_CLOSE_LABEL,
 } from '../../utils/dispatch-collection.util';
+import {
+  CARD_TERMINAL_DUE_LABEL,
+  cardTerminalDue,
+} from '../../../planillas-rutas/utils/card-terminal-due.util';
 import { isActiveRouteStop } from '../../utils/active-route-stop.util';
 
 const STATUS_LABELS: Record<DispatchNoteStatus, string> = {
@@ -84,6 +88,10 @@ const EMPTY_ADDRESS: AddressPayload = {
   templateUrl: './dispatch-note-detail.component.html',
 })
 export class DispatchNoteDetailComponent {
+  readonly cardDueLabel = CARD_TERMINAL_DUE_LABEL;
+  /** Datáfono payment still pending on the order (0 when it does not apply). */
+  readonly cardDue = computed(() => cardTerminalDue(this.dispatch_note()));
+
   private currencyService = inject(CurrencyFormatService);
   private router = inject(Router);
 

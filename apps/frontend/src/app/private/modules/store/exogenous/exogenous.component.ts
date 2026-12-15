@@ -1,7 +1,7 @@
 import { Component, DestroyRef, inject, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
+import { ActivatedRoute, Router } from '@angular/router';
 import { ExogenousService } from './services/exogenous.service';
 import {
   EXOGENOUS_BLOCKED_NOTICE,
@@ -29,6 +29,11 @@ import { downloadBlob } from '../../../../shared/utils/download-blob.util';
 import { ExogenousValidationPanelComponent } from './components/exogenous-validation-panel.component';
 import { ExogenousPreviewComponent } from './preview/exogenous-preview.component';
 import { ExogenousConfigEditorComponent } from './config/exogenous-config-editor.component';
+
+/** C2 (Parte C): año válido de 4 dígitos o null. */
+export function parseExogenousYear(raw: string | null): number | null {
+  return raw && /^\d{4}$/.test(raw.trim()) ? Number(raw.trim()) : null;
+}
 
 @Component({
   selector: 'app-exogenous',
@@ -147,6 +152,7 @@ export class ExogenousComponent {
   private toastService = inject(ToastService);
   private destroyRef = inject(DestroyRef);
   private router = inject(Router);
+  private route = inject(ActivatedRoute);
 
   // Pagination exception: bounded reference data — one report per formato DIAN
   // (1001-1009, 2276) por año fiscal; the backend list stays in the tens of rows.
@@ -160,7 +166,8 @@ export class ExogenousComponent {
   draftNotice = signal<ExogenousDraftNotice>(EXOGENOUS_DRAFT_NOTICE_FALLBACK);
   readonly blockedNotice = EXOGENOUS_BLOCKED_NOTICE;
   validation = signal<ExogenousValidationResult | null>(null);
-  selectedYear = new Date().getFullYear();
+  // C2 (Parte C) — `?year=AAAA` (enlace desde Operación fiscal) fija el año; si falta o es inválido, año actual.
+  selectedYear = parseExogenousYear(this.route.snapshot.queryParamMap.get('year')) ?? new Date().getFullYear();
   selectedFormat = '1007';
 
   private readonly statusLabels: Record<string, string> = {

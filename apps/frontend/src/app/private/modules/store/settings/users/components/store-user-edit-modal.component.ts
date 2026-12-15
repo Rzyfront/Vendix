@@ -11,6 +11,7 @@ import {
   effect,
   DestroyRef,
 } from '@angular/core';
+import { roleLabel } from '../../../../../../shared/utils/role-label.util';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import { FormsModule } from '@angular/forms';
@@ -36,6 +37,10 @@ import {
   SelectorComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
+import {
+  whatsappUsernameValidator,
+  WHATSAPP_USERNAME_MESSAGE,
+} from '../../../../../../shared/utils/whatsapp-username.util';
 import type { BadgeVariant, SelectorOption } from '../../../../../../shared/components/index';
 import { passwordPolicyValidator } from '../../../../../../core/utils/password-policy';
 import {
@@ -175,7 +180,7 @@ interface RoleScopeGroup {
                         variant="primary"
                         size="xsm"
                         badgeStyle="outline"
-                        >{{ role.name }}</app-badge
+                        >{{ roleName(role.name) }}</app-badge
                       >
                     }
                     @if ((userDetail()?.roles || []).length === 0) {
@@ -254,6 +259,14 @@ interface RoleScopeGroup {
                         label="Teléfono"
                         placeholder="+57 300 123 4567"
                         [control]="infoForm.get('phone')"
+                      />
+                      <app-input
+                        formControlName="whatsapp_username"
+                        label="Usuario de WhatsApp"
+                        placeholder="@usuario"
+                        [control]="infoForm.get('whatsapp_username')"
+                        [error]="whatsappUsernameError()"
+                        data-testid="user-whatsapp-username"
                       />
                     </div>
                   </form>
@@ -345,7 +358,7 @@ interface RoleScopeGroup {
                               <div class="flex items-center gap-1.5 flex-wrap">
                                 <span
                                   class="text-sm font-medium text-text-primary truncate"
-                                  >{{ role.name }}</span
+                                  >{{ roleName(role.name) }}</span
                                 >
                                 @if (isRoleInherited(role)) {
                                   <app-badge
@@ -911,6 +924,7 @@ export class StoreUserEditModalComponent implements OnChanges {
         ],
       ],
       phone: [''],
+      whatsapp_username: ['', [whatsappUsernameValidator]],
     });
 
     this.usernameState = createUsernameFieldState(
@@ -957,6 +971,7 @@ export class StoreUserEditModalComponent implements OnChanges {
           email: detail.email,
           username: detail.username || '',
           phone: detail.phone || '',
+          whatsapp_username: detail.whatsapp_username || '',
         });
         // Sólo las asignaciones PROPIAS de esta tienda son editables. Las
         // heredadas (`assignment_store_id === null`) viven en
@@ -1030,6 +1045,11 @@ export class StoreUserEditModalComponent implements OnChanges {
 
   // ── Info ────────────────────────────────────────────────────────
 
+  protected whatsappUsernameError(): string | undefined {
+    const control = this.infoForm.controls['whatsapp_username'];
+    return control.touched && control.invalid ? WHATSAPP_USERNAME_MESSAGE : undefined;
+  }
+
   saveInfo(): void {
     const currentUser = this.user();
     if (this.infoForm.invalid || this.infoForm.pending || !currentUser) return;
@@ -1042,6 +1062,9 @@ export class StoreUserEditModalComponent implements OnChanges {
   }
 
   // ── Roles ──────────────────────────────────────────────────────
+
+  /** Spanish label for a role key (never show the raw key). */
+  readonly roleName = roleLabel;
 
   isRoleAssigned(roleId: number): boolean {
     return this.effectiveRoleIds().has(roleId);

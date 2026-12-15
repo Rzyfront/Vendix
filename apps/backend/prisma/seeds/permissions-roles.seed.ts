@@ -7,6 +7,7 @@ import {
   LODGING_ROLE_PERMISSIONS,
   RECEPTIONIST_ROLE,
 } from '../../src/common/constants/lodging-roles.constant';
+import { IMPORT_PERMISSIONS } from '../../src/domains/store/imports/contracts/imports-contract';
 
 /**
  * permisos-roles F2 (12-dic-2026): permisos de LECTURA u operación que cada
@@ -139,6 +140,94 @@ export const FISCAL_SUPERVISOR_READ_GAPS_F2: readonly string[] = [
   'organization:taxes:ica:read',
   'organization:payroll:settlements:read',
   'organization:payroll:novelties:read',
+];
+
+/**
+ * C5 (Parte C) — rol global `accountant` (Contador). Lectura completa de
+ * contabilidad e impuestos y escritura del trabajo contable/tributario
+ * (asientos, períodos, conciliación, presupuestos, activos, retenciones,
+ * exógena, declaraciones y cierre). Lista literal: sin prefijos ni `includes`.
+ * Excluidos a propósito (ver PENDING_DECISION.accountant): usuarios y roles,
+ * suscripciones/planes/pagos, `store:settings:*` salvo la lectura de
+ * identidad y estado fiscal (`store:settings:fiscal_data:read` y
+ * `store:settings:fiscal_status:read`), escrituras de facturación, todo
+ * `:delete`, la escritura de consolidación, escrituras de identidad/estado fiscal, escrituras de cuentas
+ * y mapeos (#1836), cartera de pagos, nómina y `organization:*` salvo el par
+ * de organización de la exógena (`organization:exogenous:read/preview`, reglas
+ * de Luna del 13-dic: exógena, reportes financieros y `taxes:ica:report`
+ * generan archivo en S3, pero son su trabajo).
+ * Vex no cambia: sigue siendo de owner y admin.
+ */
+export const ACCOUNTANT_PERMISSIONS: readonly string[] = [
+  // Contabilidad · lectura
+  'store:accounting:chart_of_accounts:read',
+  'store:accounting:fiscal_periods:read',
+  'store:accounting:account_mappings:read',
+  'store:accounting:journal_entries:read',
+  'store:accounting:bank_reconciliation:read',
+  'store:accounting:budgets:read',
+  // Estados consolidados (solo lectura; la exportación sube un XLSX a S3,
+  // que es su trabajo según las reglas de Luna del 13-dic).
+  'store:accounting:consolidation:read',
+  'store:accounting:fixed_assets:read',
+  'store:accounting:reports:read',
+  // Reportes
+  'store:reports:read',
+  'reports:financial:read',
+  // Retenciones, exógena e ICA · lectura
+  'withholding:read',
+  'exogenous:read',
+  'store:exogenous:config:read',
+  'taxes:ica:read',
+  'store:taxes:read',
+  // Operación fiscal · lectura
+  'store:fiscal:dashboard:read',
+  'store:fiscal:obligations:read',
+  'store:fiscal:declarations:read',
+  'store:fiscal:close:read',
+  'store:fiscal:evidence:read',
+  'store:fiscal:history:read',
+  'store:fiscal:rules:read',
+  'store:settings:fiscal_status:read',
+  'store:settings:fiscal_data:read',
+  // Facturación · solo lectura
+  'invoicing:read',
+  'invoicing:received:read',
+  'invoicing:profiles:read',
+  // Cartera · solo lectura
+  'store:accounts_receivable:read',
+  'store:accounts_payable:read',
+  // Contabilidad · escritura del trabajo contable (sin :delete)
+  'store:accounting:journal_entries:create',
+  'store:accounting:journal_entries:update',
+  'store:accounting:journal_entries:post',
+  'store:accounting:journal_entries:void',
+  'store:accounting:fiscal_periods:create',
+  'store:accounting:fiscal_periods:update',
+  'store:accounting:bank_reconciliation:create',
+  'store:accounting:bank_reconciliation:update',
+  'store:accounting:budgets:create',
+  'store:accounting:budgets:update',
+  // Activos fijos: el seed solo tiene `:write` (crea y edita; borrar es `:delete`).
+  'store:accounting:fixed_assets:write',
+  // Retenciones, exógena e ICA · escritura
+  'withholding:write',
+  'exogenous:write',
+  'store:exogenous:config:write',
+  'store:exogenous:preview',
+  // Reglas de Luna (13-dic): el par de organización de la exógena (leer y
+  // previsualizar). Genera archivo en S3, pero es su trabajo (C5).
+  'organization:exogenous:read',
+  'organization:exogenous:preview',
+  'taxes:ica:report',
+  // Operación fiscal · escritura (obligaciones, declaraciones, cierre, evidencia)
+  'store:fiscal:obligations:write',
+  'store:fiscal:declarations:write',
+  'store:fiscal:close:write',
+  'store:fiscal:evidence:write',
+  // Impuestos de venta (sin :delete)
+  'store:taxes:create',
+  'store:taxes:update',
 ];
 
 export interface SeedPermissionsResult {
@@ -1887,6 +1976,28 @@ export async function seedPermissionsAndRoles(
       description: 'Ver historial de cargas masivas de la tienda',
       path: '/api/store/bulk-uploads',
       method: 'GET',
+    },
+    // Importador universal (odd/tasks/importador-universal.md §7, T0.2). Los
+    // nombres viven en `IMPORT_PERMISSIONS`. Owner, admin y manager los reciben
+    // por su filtro `store:*`; los roles operativos no. Cada carga exige además
+    // el permiso de escritura del módulo destino (handler).
+    {
+      name: IMPORT_PERMISSIONS.use,
+      description: 'Abrir el importador, subir y analizar archivos',
+      path: '/api/store/imports',
+      method: 'POST',
+    },
+    {
+      name: IMPORT_PERMISSIONS.read,
+      description: 'Ver el historial y el detalle de las importaciones',
+      path: '/api/store/imports',
+      method: 'GET',
+    },
+    {
+      name: IMPORT_PERMISSIONS.revert,
+      description: 'Deshacer una importación',
+      path: '/api/store/imports/:id/revert',
+      method: 'POST',
     },
     {
       name: 'store:settings:update',
@@ -5442,6 +5553,12 @@ export async function seedPermissionsAndRoles(
     'Supervisor fiscal de la organización',
   );
 
+  // C5 (Parte C) — Contador: rol global aparte de fiscal_supervisor.
+  const accountantRole = await findOrCreateSystemRole(
+    'accountant',
+    'Contador: contabilidad, impuestos, retenciones, exógena, declaraciones y cierre del mes',
+  );
+
   const managerRole = await findOrCreateSystemRole(
     'manager',
     'Gerente de tienda',
@@ -5518,7 +5635,7 @@ export async function seedPermissionsAndRoles(
   // Create-only seed: system roles are inserted with organization_id=null on
   // their initial upsert; existing roles are never mutated by this seed.
 
-  const rolesCreated = 17;
+  const rolesCreated = 18;
 
   // Assign permissions to roles
   const allPermissions = await client.permissions.findMany();
@@ -5681,6 +5798,17 @@ export async function seedPermissionsAndRoles(
     'fiscal_supervisor',
   );
   assignmentsCreated += fiscalSupervisorSync.added;
+
+  // C5 (Parte C) — Contador: lista literal ACCOUNTANT_PERMISSIONS.
+  const accountantSync = await syncRolePermissions(
+    client,
+    accountantRole.id,
+    allPermissions
+      .filter((p) => ACCOUNTANT_PERMISSIONS.includes(p.name))
+      .map((p) => p.id),
+    'accountant',
+  );
+  assignmentsCreated += accountantSync.added;
 
   // Assign permissions to manager (full store management)
   //

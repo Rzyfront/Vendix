@@ -84,6 +84,8 @@ export interface RouteSheetMatchedStop {
      * confirm rejects any amount on it.
      */
     is_prepaid?: boolean;
+    /** «Por cobrar con datáfono»: still to be charged in the order, not on the route. */
+    card_due_amount?: number;
     /** Live amount still owed on the stop (0 when prepaid). */
     pending_amount?: number;
   } | null;

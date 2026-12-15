@@ -19,3 +19,61 @@
 .recipe-item--just-added {
   animation: recipe-item-halo 0.3s ease-out;
 }
+
+/**
+ * QUI-1212 — fila de ingrediente para el panel derecho del editor (5/8 del
+ * ancho en escritorio, todo el ancho apilado). Mobile-first:
+ *  - celular: ingrediente; cantidad | merma; opcional | quitar; anotación.
+ *  - sm+: ingrediente; cantidad | merma | opcional | quitar; anotación.
+ * `minmax(0, 1fr)` deja encoger las columnas: nada desborda la tarjeta.
+ */
+.recipe-item {
+  display: grid;
+  gap: 0.75rem;
+  align-items: end;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-areas:
+    'component component'
+    'quantity waste'
+    'optional remove'
+    'notes notes';
+}
+
+.recipe-item__component {
+  grid-area: component;
+  min-width: 0;
+}
+
+.recipe-item__quantity {
+  grid-area: quantity;
+  min-width: 0;
+}
+
+.recipe-item__waste {
+  grid-area: waste;
+  min-width: 0;
+}
+
+.recipe-item__optional {
+  grid-area: optional;
+  min-width: 0;
+}
+
+.recipe-item__remove {
+  grid-area: remove;
+}
+
+.recipe-item__notes {
+  grid-area: notes;
+  min-width: 0;
+}
+
+@media (min-width: 640px) {
+  .recipe-item {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto auto;
+    grid-template-areas:
+      'component component component component'
+      'quantity waste optional remove'
+      'notes notes notes notes';
+  }
+}

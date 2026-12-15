@@ -507,6 +507,11 @@ interface DianConfigControls {
 export class DianConfigFormComponent {
   readonly initialValue = input<Partial<DianConfigValue> | null>(null);
   readonly disabled = input<boolean>(false);
+  /**
+   * C7: when true, document type, NIT and DV are read-only (taken from the
+   * fiscal identity by the host). Default off keeps every other host editable.
+   */
+  readonly identityLocked = input<boolean>(false);
 
   /**
    * B3: when the tenant already has a digital certificate uploaded, the form
@@ -859,6 +864,10 @@ export class DianConfigFormComponent {
     effect(() => {
       if (this.disabled()) this.form.disable({ emitEvent: false });
       else this.form.enable({ emitEvent: false });
+      if (this.identityLocked()) {
+        const { nit_type, nit, nit_dv } = this.form.controls;
+        for (const control of [nit_type, nit, nit_dv]) control.disable({ emitEvent: false });
+      }
     });
 
     this.form.valueChanges

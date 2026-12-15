@@ -163,7 +163,7 @@ export const orgAdminRoutes: Routes = [
             (m) => m.fiscalOperationsRoutes,
           ),
       },
-      // F6-R4/F6-R8 (I-04, read): Impuestos of the organization. Same screen as
+      // F6-R4/F6-R8 (I-04, read): Impuestos de venta of the organization. Same screen as
       // the store, on `organization/taxes`, read-only until F7c. Stable target
       // of the store's «Ir a la configuración de la organización» link.
       {

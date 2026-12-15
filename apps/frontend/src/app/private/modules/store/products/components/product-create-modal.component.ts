@@ -75,6 +75,7 @@ import { CategoryQuickCreateComponent } from './category-quick-create.component'
 import { TaxQuickCreateComponent } from './tax-quick-create.component';
 import { taxCategoryBlockReason } from '../utils/product-tax-combination.util';
 import { AccountCodeSelectComponent } from './account-code-select.component';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../shared/utils/account-prefixes';
 
 @Component({
   selector: 'app-product-create-modal',
@@ -97,6 +98,9 @@ import { AccountCodeSelectComponent } from './account-code-select.component';
   styleUrls: ['./product-create-modal/product-create-modal.component.scss'],
 })
 export class ProductCreateModalComponent {
+  /** Prefijos PUC de ingreso (41/42 sin 4175): fuente única en `shared/utils/account-prefixes`. */
+  readonly revenueAccountPrefixes = REVENUE_ACCOUNT_PREFIXES;
+
   private destroyRef = inject(DestroyRef);
   private fb = inject(FormBuilder);
   private productsService = inject(ProductsService);

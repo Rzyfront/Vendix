@@ -1997,7 +1997,7 @@
 // ── Móvil (< lg): banner de mesa como barra fija inferior ─────────────────────
 // Override colocado al FINAL del archivo para ganar la cascada por orden de
 // fuente (los @media móviles deben ir DESPUÉS de las reglas base — gotcha
-// conocido del repo). Modelado a partir de cart-mobile-footer: fija abajo,
+// conocido del repo). Modelado a partir de la barra del carrito (app-cart-bar): fija abajo,
 // blur, sombra hacia arriba, safe-area, y gate a < 1024px (paridad carrito/POS).
 @media (max-width: 1023px) {
   .table-banner {
@@ -2134,14 +2134,9 @@
     }
   }
 
-  // Clearance: la barra fija no debe tapar el footer ni el contenido inferior.
-  // Sólo cuando hay mesa activa (la barra existe únicamente en ese estado).
-  .ecommerce-layout--table-bar .ecommerce-footer {
-    padding-bottom: calc(6.5rem + env(safe-area-inset-bottom, 0px));
-  }
-
-  // Clearance de la barra mini del carrito (52px de alto + holgura).
-  .ecommerce-layout--mini-bar .ecommerce-footer {
-    padding-bottom: calc(52px + 1rem + env(safe-area-inset-bottom, 0px));
+  // Espacio bajo el pie según el alto real de la barra fija que haya (mesa,
+  // carrito o checkout): lo mide `appBottomBarClearance` e incluye el área segura.
+  .ecommerce-layout--bottom-bar .ecommerce-footer {
+    padding-bottom: calc(var(--store-bottom-bar-height, 0px) + 1rem);
   }
 }

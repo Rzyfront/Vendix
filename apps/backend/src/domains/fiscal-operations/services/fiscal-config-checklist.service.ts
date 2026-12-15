@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { FiscalStatusService } from '@common/services/fiscal-status.service';
 import { FiscalOperationsContext } from './fiscal-context-resolver.service';
+import { isDefaultTaxesStepSatisfied } from '@common/interfaces/fiscal-status.interface';
 import {
   EmissionPendingByFamily,
   FiscalEmissionPendingService,
@@ -128,8 +129,13 @@ export class FiscalConfigChecklistService {
     );
     const pucComplete = Boolean(prefill.puc?.exists);
     const periodComplete = Boolean(prefill.accounting_period);
-    const taxesComplete = (prefill.default_taxes?.total_categories ?? 0) > 0;
-    const mappingsComplete = (prefill.accounting_mappings?.total ?? 0) > 0;
+    // Same rule as the activation guard (H1): categories, or no sales tax
+    // applies to the fiscal entity.
+    const taxesComplete = isDefaultTaxesStepSatisfied(prefill.default_taxes);
+    const noSalesTaxes =
+      (prefill.default_taxes?.total_categories ?? 0) === 0 &&
+      prefill.default_taxes?.no_sales_taxes_applicable === true;
+    const mappingsComplete = Boolean(prefill.accounting_mappings?.complete);
     const payrollComplete = Boolean(
       prefill.payroll_config?.has_minimal || prefill.payroll_config?.enabled,
     );
@@ -174,7 +180,7 @@ export class FiscalConfigChecklistService {
       },
       {
         key: 'puc',
-        label: 'Plan único de cuentas (PUC)',
+        label: 'Catálogo de cuentas (PUC)',
         complete: pucComplete,
         detail: pucComplete
           ? `${prefill.puc!.total_accounts} cuentas (${prefill.puc!.postable_accounts} imputables)`
@@ -204,26 +210,26 @@ export class FiscalConfigChecklistService {
       },
       {
         key: 'default_taxes',
-        label: 'Impuestos configurados',
+        label: 'Impuestos de venta configurados',
         complete: taxesComplete,
-        detail: taxesComplete
-          ? `${prefill.default_taxes!.total_categories} categorías y ${prefill.default_taxes!.total_rates} tarifas`
-          : 'No hay categorías de impuestos configuradas',
+        detail: noSalesTaxes
+          ? 'Tu RUT no tiene impuestos de venta que cobrar (sin IVA, INC ni ICA municipal)'
+          : taxesComplete
+            ? `${prefill.default_taxes!.total_categories} categorías y ${prefill.default_taxes!.total_rates} tarifas`
+            : 'No hay categorías de impuestos de venta configuradas',
         link_hint: 'taxes',
         severity: 'required',
         action: this.actionFor(
           taxesComplete,
-          'Configurar impuestos',
+          'Configurar impuestos de venta',
           'taxes',
         ),
       },
       {
         key: 'accounting_mappings',
-        label: 'Mapeos contables',
+        label: 'Cuentas para contabilizar automáticamente',
         complete: mappingsComplete,
-        detail: mappingsComplete
-          ? `${prefill.accounting_mappings!.total} mapeos activos`
-          : 'No hay mapeos contables activos',
+        detail: this.mappingsDetail(prefill),
         link_hint: 'accounting/mappings',
         severity: accountingActive ? 'blocker' : 'required',
         action: this.actionFor(
@@ -265,7 +271,7 @@ export class FiscalConfigChecklistService {
       },
       {
         key: 'uvt_current_year',
-        label: `Valor UVT ${currentYear}`,
+        label: `Valor de la UVT ${currentYear} (unidad tributaria)`,
         complete: Boolean(uvtRow),
         detail: uvtRow
           ? `UVT ${currentYear} registrada: ${uvtRow.value_cop}`
@@ -350,6 +356,21 @@ export class FiscalConfigChecklistService {
    * Builds the `action` for an item: only present when the item is incomplete
    * (there is something to do). `navigate` mirrors the item's `link_hint`.
    */
+  /** r5 H1 — what the engine does, not a row count. */
+  private mappingsDetail(
+    prefill: Awaited<ReturnType<FiscalStatusService['buildWizardPrefill']>>,
+  ): string {
+    const mappings = prefill.accounting_mappings;
+    if (mappings?.complete) {
+      return mappings.total > 0
+        ? `${mappings.total} mapeos guardados`
+        : 'Las cuentas del sistema existen en tu plan de cuentas';
+    }
+    if (!prefill.puc?.exists) return 'Primero crea el plan de cuentas';
+    const pending = mappings?.suspense_keys.length ?? 0;
+    return `${pending} concepto(s) sin cuenta válida en tu plan: sus asientos van a Partidas por Clasificar`;
+  }
+
   private actionFor(
     complete: boolean,
     label: string,

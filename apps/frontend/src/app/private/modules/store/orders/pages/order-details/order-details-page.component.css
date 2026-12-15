@@ -557,8 +557,9 @@ span {
    nombre + SKU | total | «…»), así el total y el «…» caen en la misma x en
    todas las filas. Debajo, a partir de la columna del nombre, la fila crece
    en orden con lo que develop mostraba como texto: detalle (variantes, nota
-   completa, promoción, tarifa, paquete), estados, avisos y el desglose
-   completo del total (alineado con el total). Sin detalle ni avisos, la fila
+   completa, promoción, tarifa, paquete), estados y el desglose
+   completo del total (alineado con el total). Los
+   avisos van en la línea de la entrega (o en la de los estados, o en la del SKU). Sin detalle, la fila
    es la de arriba + estados + desglose. La segunda fila (1fr) absorbe el
    alto de la miniatura: el SKU va pegado bajo el nombre. */
 .oi-row {
@@ -570,7 +571,6 @@ span {
     'thumb sku   price actions'
     '.     desk  desk  desk'
     '.     state state state'
-    '.     notes notes notes'
     '.     bd    bd    .';
   column-gap: 0.5rem;
   row-gap: 0;
@@ -695,16 +695,65 @@ span {
   vertical-align: -2px;
 }
 
-/* Avisos de la línea en texto (receta faltante, orden cobrada → Reembolso,
-   motivo de la cancelación), como develop. */
+/* Avisos de la línea en píldoras (receta faltante, orden cobrada → Reembolso,
+   cancelar, motivo de la cancelación). No abren una línea propia: cada píldora
+   es un elemento más de la línea del ícono de entrega y solo baja si no cabe. */
 .oi-notes {
-  grid-area: notes;
+  display: contents;
+}
+
+/* Sin la altura de línea heredada, la píldora mide 20px: menos que el ícono. */
+.oi-notes app-tooltip,
+.oi-notes app-badge {
   display: flex;
-  flex-direction: column;
+  flex-shrink: 0;
+  max-width: none;
+}
+
+/* Aire entre el ícono de entrega y la píldora vecina: no se toca uno por otro. */
+.oi-desk-lead > app-tooltip:first-child:has(+ .oi-notes) {
+  margin-right: 0.25rem;
+}
+
+/* «Motivo» de un ítem cancelado: en la tarjeta compacta no cabe junto a los dos
+   estados y va en la línea del SKU (16px; el margen negativo evita que crezca).
+   En la tabla es al revés: cabe con los estados y no junto al SKU. */
+.oi-state--reason .oi-notes {
+  display: none;
+}
+
+.oi-sku-line .oi-notes {
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.25rem;
-  min-width: 0;
-  margin-top: 0.375rem;
-  line-height: 1.35;
+  margin-block: -0.125rem;
+}
+
+.oi-sku-line--notices {
+  flex-wrap: wrap;
+}
+
+.oi-sku-line--notices .oi-sku {
+  flex: 1 1 4rem;
+  max-width: max-content;
+}
+
+/* Celular: la línea del SKU toma también el ancho bajo el total, para que la
+   píldora quepa al lado del SKU. */
+@container (max-width: 389.98px) {
+  .oi-sku-line--notices {
+    grid-column: name / price;
+  }
+
+  .oi-row:has(.oi-sku-line--notices) .oi-price-m {
+    grid-row: 1;
+  }
+}
+
+/* Avisos y reserva juntos: las píldoras se reparten en la misma línea en vez
+   de bajar la reserva en bloque. */
+.oi-notes + .oi-booking {
+  display: contents;
 }
 
 .oi-badge-text {
@@ -835,7 +884,14 @@ span {
   gap: 0.25rem;
 }
 
+/* Sin la altura de línea heredada: ícono y píldoras quedan centrados. */
+.oi-desk-lead > app-tooltip {
+  display: flex;
+}
+
 .oi-deliver {
+  position: relative;
+  z-index: 1; /* su zona de toque gana a la de «Cancelar» si esta baja de línea */
   display: inline-flex;
   height: 1.5rem;
   width: 1.5rem;
@@ -871,6 +927,35 @@ span {
   cursor: not-allowed;
 }
 
+/* Píldora «Cancelar» del ítem: acceso directo a la misma acción del menú «…». */
+.oi-cancel {
+  position: relative;
+  display: inline-flex;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 1px var(--color-error);
+  cursor: pointer;
+  transition: box-shadow 150ms ease;
+}
+
+.oi-cancel:hover:not([aria-disabled='true']) {
+  box-shadow: 0 0 0 2px var(--color-error);
+}
+
+.oi-cancel[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+/* Táctil: agranda la zona de toque (40px de alto) sin agrandar la píldora ni
+   alcanzar «+ Nota», que queda justo encima. */
+@media (pointer: coarse) {
+  .oi-cancel::after {
+    content: '';
+    position: absolute;
+    inset: -0.5rem 0 -0.75rem;
+  }
+}
+
 .oi-more--open {
   border-color: var(--color-primary);
   color: var(--color-primary);
@@ -890,6 +975,13 @@ app-tooltip.od-action-tip {
 
 .oi-disabled-wrap app-button {
   pointer-events: none;
+}
+
+/* Celular angosto (320px): las dos píldoras caben junto al ícono de entrega. */
+@container (max-width: 319.98px) {
+  :host ::ng-deep .oi-notes app-badge > span {
+    padding-inline: 0.375rem;
+  }
 }
 
 /* Escritorio (tarjeta >= 640px): tabla de 4 columnas. */
@@ -961,6 +1053,18 @@ app-tooltip.od-action-tip {
     word-break: break-all;
   }
 
+  .oi-sku-line--notices .oi-sku {
+    flex: 0 1 auto;
+  }
+
+  .oi-sku-line .oi-notes {
+    display: none;
+  }
+
+  .oi-state--reason .oi-notes {
+    display: contents;
+  }
+
   .oi-name {
     display: block;
     -webkit-line-clamp: unset;
@@ -972,13 +1076,6 @@ app-tooltip.od-action-tip {
 
   .oi-desk {
     margin-top: 0.25rem;
-  }
-
-  /* Escritorio: debajo del nombre, alineado con el texto del producto. */
-  .oi-notes {
-    flex: 1 0 100%;
-    margin-top: 0;
-    padding-left: 4.125rem;
   }
 
   .oi-state {
@@ -1002,6 +1099,26 @@ app-tooltip.od-action-tip {
 
   .oi-price-d-head {
     display: block;
+  }
+}
+
+/* Tabla angosta (pantalla de 1280px con el menú lateral abierto): junto a la
+   miniatura no caben el ícono de entrega y una píldora; el detalle usa todo el
+   ancho de la columna del producto. */
+@container (min-width: 640px) and (max-width: 719.98px) {
+  .oi-product {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas:
+      'thumb name'
+      'thumb sku'
+      'desk  desk';
+    gap: 0 0.75rem;
+  }
+
+  .oi-info {
+    display: contents;
   }
 }
 

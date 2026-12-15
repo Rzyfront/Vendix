@@ -3,6 +3,10 @@ import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { VendixHttpException, ErrorCodes } from '../../../../common/errors';
 import {
+  entityAccountProblem,
+  WIP_ACCOUNT_RULE,
+} from '../../accounting/shared/entity-account-code';
+import {
   ManufacturingCostMethod,
   UpdateManufacturingSettingsDto,
 } from '../dto';
@@ -72,6 +76,18 @@ export class ManufacturingSettingsService {
       }
     }
 
+    const existing = await this.prisma.manufacturing_settings.findFirst({
+      select: { id: true, wip_account_id: true },
+    });
+    // r8 H10: validated only when it changes (a link saved before the rule
+    // must not block saving the other settings).
+    if (
+      dto.wip_account_id != null &&
+      Number(dto.wip_account_id) !== Number(existing?.wip_account_id)
+    ) {
+      await this.assertWipAccount(dto.wip_account_id);
+    }
+
     const data = {
       ...(dto.default_input_location_id !== undefined && {
         default_input_location_id: dto.default_input_location_id,
@@ -87,9 +103,6 @@ export class ManufacturingSettingsService {
       updated_at: new Date(),
     };
 
-    const existing = await this.prisma.manufacturing_settings.findFirst({
-      select: { id: true },
-    });
     if (existing) {
       await this.prisma.manufacturing_settings.update({
         where: { id: existing.id },
@@ -101,5 +114,29 @@ export class ManufacturingSettingsService {
       });
     }
     return this.get();
+  }
+
+  /**
+   * r4 H4 — the work-in-process account is an entity account like the
+   * category ones: it must be in the PUC the store posts to (the scoped
+   * client reads only the store's accounting entity), active, auxiliary and
+   * of 1410/71. Nothing posts to it yet; validating on save keeps a foreign
+   * account from entering silently the day it does.
+   */
+  private async assertWipAccount(account_id: number): Promise<void> {
+    const account = await this.prisma.chart_of_accounts.findFirst({
+      where: { id: account_id },
+      select: { code: true, name: true, is_active: true, accepts_entries: true },
+    });
+    const problem = account
+      ? entityAccountProblem(account.code, account, WIP_ACCOUNT_RULE)
+      : 'la cuenta elegida no existe en el plan de cuentas de esta tienda. Elige una cuenta de Contabilidad → Plan de Cuentas';
+    if (problem) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_ENTITY_ACCOUNT_001,
+        `${WIP_ACCOUNT_RULE.entity_label} no se guardó: ${problem}.`,
+        { wip_account_id: account_id },
+      );
+    }
   }
 }

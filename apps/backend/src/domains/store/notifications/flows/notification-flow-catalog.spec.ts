@@ -275,7 +275,8 @@ describe('notification flow catalog', () => {
     it('reads the enum from the schema', () => {
       expect(enumTypes).toContain('new_order');
       expect(enumTypes).toContain('notification_flow_attention');
-      expect(enumTypes.length).toBe(113);
+      // QUI-1220: + crm_opportunity_assigned.
+      expect(enumTypes.length).toBe(117);
     });
 
     it('covers every value of notification_type_enum with a flow or a documented no-emitter entry', () => {
@@ -482,7 +483,8 @@ describe('notification flow catalog', () => {
       // 31 customer flows plus the 20 messages of the ticket minimum (S8.2)
       // and the rejected payment receipt QUI-1197 already sends; plus the 5
       // booking states of the customer (feat notif-reservas-cliente).
-      expect(adminFlows).toHaveLength(120);
+      // plus the CRM opportunity assignment notice (QUI-1220).
+      expect(adminFlows).toHaveLength(121);
       expect(customerFlows).toHaveLength(59);
     });
   });

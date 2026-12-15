@@ -6,6 +6,7 @@ import { AuthGuard } from '../../core/guards/auth.guard';
 import { stayInBuilderPreviewFrame } from '../../core/utils/builder-preview-frame.util';
 import { fiscalManagementGuard } from '../../core/guards/fiscal-management.guard';
 import { onboardingGuard } from '../../core/guards/onboarding.guard';
+import { MY_PROFILE_QUERY_PARAM } from '../../shared/components/my-profile/my-profile-sections';
 import { subscriptionManagementGuard } from '../../core/guards/subscription-management.guard';
 import { manageUsersGuard } from '../../core/guards/manage-users.guard';
 import { aiAgentsSettingsGuard } from '../../core/guards/vexi-settings.guard';
@@ -703,6 +704,14 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.PipelineComponent,
               ),
           },
+          // QUI-1220: pipeline manager (create, order, archive, stages).
+          {
+            path: 'pipeline/manage',
+            loadComponent: () =>
+              import(
+                '../../private/modules/store/customers/crm/pipeline/pipeline-manager.component'
+              ).then((c) => c.PipelineManagerComponent),
+          },
           {
             path: 'tasks',
             loadComponent: () =>
@@ -718,6 +727,15 @@ export const storeAdminRoutes: Routes = [
             loadComponent: () =>
               import('../../private/modules/store/customers/crm/segments/segments.component').then(
                 (c) => c.SegmentsComponent,
+              ),
+          },
+          // CRM Meta-ads report (QUI-1216); API gated by store:analytics:read
+          // or store:crm_campaigns:send.
+          {
+            path: 'ads',
+            loadComponent: () =>
+              import('../../private/modules/store/customers/crm/ads/crm-ads.component').then(
+                (c) => c.CrmAdsComponent,
               ),
           },
           // WhatsApp message templates (QUI-1132) moved to Configuración →
@@ -932,6 +950,7 @@ export const storeAdminRoutes: Routes = [
                 (c) => c.BulkUploadHistoryPageComponent,
               ),
           },
+          // Importador universal: la ruta `imports` llega en la entrega O5 (u5-01).
           {
             path: 'payments',
             loadComponent: () =>
@@ -1048,14 +1067,17 @@ export const storeAdminRoutes: Routes = [
           },
         ],
       },
-      // Mis notificaciones: preferencias de avisos del propio usuario. Abierta a
-      // todo el personal de la tienda: sin guard de permisos ni key de panel_ui.
+      // Mis notificaciones vive ahora en «Mi perfil» → Notificaciones. El enlace
+      // viejo (también el que mandan los correos de avisos) aterriza en el panel
+      // con la pestaña abierta; `firstActiveModuleRedirectGuard` conserva el
+      // query param.
       {
         path: 'my-notifications',
-        loadComponent: () =>
-          import('../../private/modules/store/my-notifications/my-notifications.component').then(
-            (c) => c.MyNotificationsComponent,
-          ),
+        pathMatch: 'full',
+        redirectTo: () =>
+          inject(Router).createUrlTree(['/admin'], {
+            queryParams: { [MY_PROFILE_QUERY_PARAM]: 'notificaciones' },
+          }),
       },
       // Help Routes
       {
@@ -1187,7 +1209,7 @@ export const storeAdminRoutes: Routes = [
         redirectTo: 'accounting/taxes/ica',
         pathMatch: 'full',
       },
-      // Impuestos (tax_categories) — módulo standalone de categorías
+      // Impuestos de venta (tax_categories) — módulo standalone de categorías
       // fiscales. Va DESPUÉS del redirect 'taxes/ica' para que ese deep-link
       // antiguo siga resolviendo al canónico de contabilidad.
       {

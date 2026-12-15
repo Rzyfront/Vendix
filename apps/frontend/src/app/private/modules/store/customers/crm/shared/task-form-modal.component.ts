@@ -117,6 +117,17 @@ import {
         }
 
         @if (task(); as editing) {
+          @if (editing.previous_task; as previous) {
+            <p class="text-sm text-[var(--color-text-secondary)]">
+              Viene de: <strong>{{ previous.title }}</strong>
+            </p>
+          }
+          @if (editing.status === 'done' && editing.outcome_note) {
+            <div class="rounded-lg border border-[var(--color-border)] p-3 text-sm">
+              <p class="font-medium text-[var(--color-text-primary)]">Resultado (¿qué pasó?)</p>
+              <p class="mt-1 whitespace-pre-line text-[var(--color-text-secondary)]">{{ editing.outcome_note }}</p>
+            </div>
+          }
           @if (editing.opportunity) {
             <p class="text-sm text-[var(--color-text-secondary)]">
               Oportunidad: <strong>{{ editing.opportunity.title }}</strong>

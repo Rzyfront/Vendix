@@ -1,0 +1,173 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { HttpErrorResponse } from '@angular/common/http';
+import { throwError } from 'rxjs';
+import { TestBed } from '@angular/core/testing';
+import { of } from 'rxjs';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { ToastService } from '../../../../../shared/components/toast/toast.service';
+import { Cart, CartItem, CartService } from '../../services/cart.service';
+import { CartBarComponent } from './cart-bar.component';
+
+const item = (over: Partial<CartItem> = {}): CartItem =>
+  ({
+    id: 1,
+    line_key: '10:0:0',
+    product_id: 10,
+    product_variant_id: null,
+    quantity: 2,
+    unit_price: 11900,
+    total_price: 23800,
+    tax_rate: 0.19,
+    product: { name: 'Café de origen', slug: 'cafe', sku: 'C1', image_url: null, final_price: 11900 },
+    ...over,
+  }) as CartItem;
+
+const cart = (items: CartItem[]): Cart => ({
+  id: 1,
+  currency: 'COP',
+  subtotal: items.reduce((s, i) => s + i.total_price, 0),
+  item_count: items.reduce((s, i) => s + i.quantity, 0),
+  items,
+});
+
+/** QUI-1227 · S1/S3: la barra única del carrito y su detalle. */
+describe('CartBarComponent', () => {
+  let cartService: jasmine.SpyObj<CartService>;
+  let toast: jasmine.SpyObj<ToastService>;
+
+  const render = async (inputs: Record<string, unknown>) => {
+    cartService = jasmine.createSpyObj<CartService>('CartService', ['updateCartItem', 'removeCartItem']);
+    cartService.updateCartItem.and.returnValue(of({}));
+    cartService.removeCartItem.and.returnValue(of({}));
+    toast = jasmine.createSpyObj<ToastService>('ToastService', ['warning', 'error']);
+    TestBed.configureTestingModule({
+      imports: [CartBarComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        { provide: CartService, useValue: cartService },
+        { provide: ToastService, useValue: toast },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencyCode: signal('COP'),
+            currencySymbol: signal('$'),
+            format: (v: number) => `$${v}`,
+            loadCurrency: () => undefined,
+          },
+        },
+      ],
+    });
+    const fixture = TestBed.createComponent(CartBarComponent);
+    for (const [k, v] of Object.entries(inputs)) fixture.componentRef.setInput(k, v);
+    await fixture.whenStable();
+    return fixture;
+  };
+
+  const text = (el: Element | null) => el?.textContent?.replace(/\s+/g, ' ') ?? '';
+
+  it('plegada: muestra cantidad, total, «Ver detalle» y «Pedir», sin el detalle abierto', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    const el = fixture.nativeElement as HTMLElement;
+    expect(text(el.querySelector('.cart-bar__count'))).toContain('2');
+    expect(text(el.querySelector('.cart-bar__total'))).toContain('23');
+    expect(text(el)).toContain('Ver detalle');
+    expect(text(el.querySelector('.cart-bar__cta'))).toContain('Pedir');
+    expect(el.querySelector('.sheet-drawer')).toBeNull();
+  });
+
+  it('«Ver detalle» abre el detalle con productos, subtotal, envío y total', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    const el = fixture.nativeElement as HTMLElement;
+    (el.querySelector('.cart-bar__summary') as HTMLButtonElement).click();
+    await fixture.whenStable();
+    const drawer = el.querySelector('.sheet-drawer');
+    expect(drawer).not.toBeNull();
+    expect(text(drawer)).toContain('Café de origen');
+    expect(text(drawer)).toContain('Subtotal de productos');
+    expect(text(drawer)).toContain('Envío');
+    expect(text(drawer)).toContain('Total');
+  });
+
+  it('impuestos ocultos por defecto (13A)', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    fixture.componentInstance.openDetail();
+    await fixture.whenStable();
+    expect(fixture.nativeElement.querySelector('[data-testid="cart-bar-taxes"]')).toBeNull();
+  });
+
+  it('con el ajuste activo muestra «Impuestos incluidos» con el impuesto de las líneas', async () => {
+    const fixture = await render({ cart: cart([item()]), showTaxes: true });
+    fixture.componentInstance.openDetail();
+    await fixture.whenStable();
+    const row = fixture.nativeElement.querySelector('[data-testid="cart-bar-taxes"]');
+    expect(row).not.toBeNull();
+    expect(text(row)).toContain('Impuestos incluidos');
+    expect(fixture.componentInstance.taxIncluded()).toBe(3800);
+  });
+
+  it('editar la cantidad desde el detalle usa el carrito; 0 quita la línea', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    const cmp = fixture.componentInstance;
+    cmp.updateQuantity(item(), 3);
+    expect(cartService.updateCartItem).toHaveBeenCalledWith(
+      jasmine.objectContaining({ product_id: 10, item_id: 1 }),
+      3,
+    );
+    cmp.updateQuantity(item(), 0);
+    expect(cartService.removeCartItem).toHaveBeenCalledWith(jasmine.objectContaining({ product_id: 10 }));
+  });
+
+  it('respeta el tope por producto de la tienda', async () => {
+    const fixture = await render({ cart: cart([item()]), maxQuantity: 2 });
+    fixture.componentInstance.updateQuantity(item(), 3);
+    expect(cartService.updateCartItem).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalled();
+  });
+
+  it('un rechazo del servidor al cambiar la cantidad muestra su mensaje (nombra el producto)', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    cartService.updateCartItem.and.returnValue(
+      throwError(() => new HttpErrorResponse({ status: 409, error: { message: 'Solo quedan 2 unidades de Café 500 g' } })),
+    );
+    fixture.componentInstance.updateQuantity(item(), 3);
+    expect(toast.error).toHaveBeenCalledWith('Solo quedan 2 unidades de Café 500 g', 'Error al actualizar');
+    expect(fixture.componentInstance.updatingLineKey()).toBeNull();
+  });
+
+  it('si quitar una línea falla, avisa', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    cartService.removeCartItem.and.returnValue(
+      throwError(() => new HttpErrorResponse({ status: 500, error: { message: 'No pudimos quitar el producto' } })),
+    );
+    fixture.componentInstance.removeItem(item());
+    expect(toast.error).toHaveBeenCalledWith('No pudimos quitar el producto', 'Error al quitar el producto');
+  });
+
+  it('el detalle se cierra con Escape y bloquea el scroll del fondo mientras está abierto', async () => {
+    const fixture = await render({ cart: cart([item()]) });
+    const cmp = fixture.componentInstance;
+    cmp.openDetail();
+    await fixture.whenStable();
+    expect(document.body.style.overflow).toBe('hidden');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await fixture.whenStable();
+    expect(cmp.detailOpen()).toBeFalse();
+    expect(document.body.style.overflow).toBe('');
+  });
+
+  it('tienda con registro obligatorio y sin sesión: el botón dice «Iniciar sesión»', async () => {
+    const fixture = await render({ cart: cart([item()]), requiresRegistration: true });
+    expect(text(fixture.nativeElement.querySelector('.cart-bar__cta'))).toContain('Iniciar sesión');
+  });
+
+  it('«Pedir» emite checkout y WhatsApp solo aparece si la tienda lo usa', async () => {
+    const fixture = await render({ cart: cart([item()]), whatsappEnabled: true });
+    const emitted: string[] = [];
+    fixture.componentInstance.checkout.subscribe(() => emitted.push('checkout'));
+    (fixture.nativeElement.querySelector('.cart-bar__cta') as HTMLButtonElement).click();
+    expect(emitted).toEqual(['checkout']);
+    fixture.componentInstance.openDetail();
+    await fixture.whenStable();
+    expect(text(fixture.nativeElement)).toContain('Pedir por WhatsApp');
+  });
+});

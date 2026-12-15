@@ -1,3 +1,8 @@
+import {
+  dateOnlyString,
+  localDateString,
+} from '@common/utils/store-timezone.util';
+
 /**
  * Periodicidades de cierre contable soportadas (conjunto cerrado).
  *
@@ -208,4 +213,135 @@ export function buildDateRangeFilter(start: Date, end: Date) {
       Date.UTC(end.getUTCFullYear(), end.getUTCMonth(), end.getUTCDate() + 1),
     ),
   };
+}
+
+/*
+ * C1 (Parte C, r1 H1/H2) — los meses contables (`fiscal_periods`) y las
+ * sesiones de cierre se comparan por DÍA CALENDARIO UTC, nunca por igualdad
+ * exacta de instantes: el motor crea el mes con fin `23:59:59.999` y la sesión
+ * guarda el último día a las `00:00`.
+ */
+
+/** Inicio (00:00:00.000 UTC) del día calendario UTC de `date`. */
+export function utcDayStart(date: Date): Date {
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
+  );
+}
+
+/** Inicio del día calendario UTC siguiente a `date` (límite exclusivo). */
+export function utcNextDay(date: Date): Date {
+  return new Date(
+    Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate() + 1),
+  );
+}
+
+export interface FiscalPeriodBounds {
+  start_date: Date;
+  end_date: Date;
+}
+
+/**
+ * ¿La fila cubre por completo los días UTC de `[start, end]`?
+ * `start_date <= start` y `end_date >= end`, comparando por día.
+ */
+export function coversByUtcDay(
+  row: FiscalPeriodBounds,
+  start: Date,
+  end: Date,
+): boolean {
+  return row.start_date < utcNextDay(start) && row.end_date >= utcDayStart(end);
+}
+
+/** ¿La fila queda dentro de los días UTC de `[start, end]`? */
+export function withinByUtcDay(
+  row: FiscalPeriodBounds,
+  start: Date,
+  end: Date,
+): boolean {
+  return row.start_date >= utcDayStart(start) && row.end_date < utcNextDay(end);
+}
+
+/** Filtro Prisma de cobertura por día UTC (misma regla que `coversByUtcDay`). */
+export function coverageWhere(start: Date, end: Date) {
+  return {
+    start_date: { lt: utcNextDay(start) },
+    end_date: { gte: utcDayStart(end) },
+  };
+}
+
+export interface CalendarMonth {
+  year: number;
+  /** 1-12 */
+  month: number;
+  /** Primer día, 00:00 UTC. */
+  start: Date;
+  /** Último día, 00:00 UTC (misma convención que las sesiones). */
+  end: Date;
+}
+
+/** Meses calendario (UTC) que toca el rango `[start, end]`, en orden. */
+export function calendarMonthsInRange(start: Date, end: Date): CalendarMonth[] {
+  const months: CalendarMonth[] = [];
+  let year = start.getUTCFullYear();
+  let monthIndex = start.getUTCMonth();
+  const lastYear = end.getUTCFullYear();
+  const lastMonthIndex = end.getUTCMonth();
+  while (year < lastYear || (year === lastYear && monthIndex <= lastMonthIndex)) {
+    months.push({
+      year,
+      month: monthIndex + 1,
+      start: utcDate(year, monthIndex, 1),
+      end: utcDate(year, monthIndex + 1, 0),
+    });
+    monthIndex += 1;
+    if (monthIndex > 11) {
+      monthIndex = 0;
+      year += 1;
+    }
+  }
+  return months;
+}
+
+/**
+ * Meses (`YYYY-MM`) del rango que NO están cubiertos por una fila cerrada:
+ * un mes cuenta como cerrado solo si alguna fila lo cubre y ninguna fila que
+ * lo toque sigue abierta (así un mes inexistente o abierto no deja cerrar el
+ * año: C. Comercio art. 57).
+ */
+export function monthsNotClosed(
+  start: Date,
+  end: Date,
+  rows: Array<FiscalPeriodBounds & { status: string }>,
+): string[] {
+  return calendarMonthsInRange(start, end)
+    .filter((month) => {
+      const covered = rows.some((row) =>
+        coversByUtcDay(row, month.start, month.end),
+      );
+      const anyOpen = rows.some(
+        (row) =>
+          row.status !== 'closed' &&
+          row.start_date < utcNextDay(month.end) &&
+          row.end_date >= month.start,
+      );
+      return !covered || anyOpen;
+    })
+    .map((month) => `${month.year}-${String(month.month).padStart(2, '0')}`);
+}
+
+/**
+ * ¿Ya pasó `periodEnd` (último día del periodo, 00:00 UTC) en la fecha civil
+ * de Colombia? El último día todavía cuenta como no terminado.
+ */
+export function periodHasEnded(
+  periodEnd: Date,
+  now: Date = new Date(),
+): boolean {
+  return localDateString(now, 'America/Bogota') > dateOnlyString(periodEnd);
+}
+
+/** Mensaje para la persona cuando intenta cerrar un año sin terminar. */
+export function yearNotEndedMessage(year: number): string {
+  return `El año ${year} todavía no ha terminado. El cierre anual es irreversible: podrás hacerlo desde el 1 de enero de ${year + 1} (hora de Colombia).`;
 }

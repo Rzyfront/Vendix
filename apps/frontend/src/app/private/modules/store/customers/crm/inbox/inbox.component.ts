@@ -24,6 +24,7 @@ import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmInboxService } from './crm-inbox.service';
 import { CrmInboxStreamService, CrmStreamSignal } from './crm-inbox-stream.service';
 import {
+  CrmAgentStateView,
   CrmConversation,
   CrmConversationStats,
   CrmConversationsQuery,
@@ -48,6 +49,7 @@ import {
 import { AssignConversationModalComponent } from './components/assign-conversation-modal.component';
 import { EmailDetailModalComponent } from './components/email-detail-modal.component';
 import { EmailChannelSettingsModalComponent } from './components/email-channel-settings-modal.component';
+import { QuickRepliesManagerModalComponent } from './components/quick-replies-manager-modal.component';
 
 const PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
@@ -74,6 +76,7 @@ const REFRESH_DEBOUNCE_MS = 400;
     AssignConversationModalComponent,
     EmailDetailModalComponent,
     EmailChannelSettingsModalComponent,
+    QuickRepliesManagerModalComponent,
   ],
   styles: [
     `
@@ -183,12 +186,15 @@ const REFRESH_DEBOUNCE_MS = 400;
               [error]="messagesError()"
               [canReply]="canReply()"
               [canAssign]="canAssign()"
+              [canCreateCustomer]="canCreateCustomer()"
               [busy]="busy()"
               (back)="deselect()"
               (retry)="openConversation(conversation.id)"
               (loadOlder)="loadOlder()"
               (action)="onAction($event)"
               (sent)="onSent($event)"
+              (agentChanged)="onAgentChanged()"
+              (customerChanged)="onCustomerChanged($event)"
               (openEmail)="openEmail($event)"
             ></app-crm-conversation-thread>
           } @else if (selectedId() !== null && detailError()) {
@@ -240,6 +246,9 @@ const REFRESH_DEBOUNCE_MS = 400;
       <app-crm-email-channel-settings-modal
         [(isOpen)]="emailSettingsOpen"
       ></app-crm-email-channel-settings-modal>
+      <app-crm-quick-replies-manager-modal
+        [(isOpen)]="quickRepliesOpen"
+      ></app-crm-quick-replies-manager-modal>
     }
   `,
 })
@@ -289,6 +298,8 @@ export class InboxComponent {
   protected readonly emailOpen = signal(false);
   protected readonly emailId = signal<number | null>(null);
   protected readonly emailSettingsOpen = signal(false);
+  /** QUI-1218: quick replies manager (the inbox's settings). */
+  protected readonly quickRepliesOpen = signal(false);
   private olderCursor: number | null = null;
 
   /** Ignore responses of superseded requests. */
@@ -304,6 +315,12 @@ export class InboxComponent {
   protected readonly canAssign = computed(
     () =>
       this.auth.hasPermission('store:crm_inbox:assign') || this.auth.isOwner(),
+  );
+  /** QUI-1256 · «Crear cliente» needs both permissions, like the API. */
+  protected readonly canCreateCustomer = computed(
+    () =>
+      this.canReply() &&
+      (this.auth.hasPermission('store:customers:create') || this.auth.isOwner()),
   );
   protected readonly showThread = computed(() => this.selectedId() !== null);
   /** The reply-to-inbox switch is a store setting (D45). */
@@ -326,6 +343,16 @@ export class InboxComponent {
   });
 
   protected readonly headerActions = computed<StickyHeaderActionButton[]>(() => [
+    ...(this.canReply()
+      ? [
+          {
+            id: 'quick-replies',
+            label: 'Respuestas rápidas',
+            variant: 'outline' as const,
+            icon: 'message-square',
+          },
+        ]
+      : []),
     ...(this.canConfigureEmail()
       ? [
           {
@@ -391,6 +418,10 @@ export class InboxComponent {
   protected onHeaderAction(id: string): void {
     if (id === 'email-settings') {
       this.emailSettingsOpen.set(true);
+      return;
+    }
+    if (id === 'quick-replies') {
+      this.quickRepliesOpen.set(true);
       return;
     }
     if (id !== 'refresh') return;
@@ -614,6 +645,20 @@ export class InboxComponent {
       case 'close':
         void this.runAction('close', () => firstValueFrom(this.inbox.close(id)), 'Conversación cerrada');
         return;
+      case 'agent-pause':
+        void this.runAgentAction(
+          'agent-pause',
+          () => firstValueFrom(this.inbox.pauseAgent(id)),
+          'IA en pausa en este chat',
+        );
+        return;
+      case 'agent-resume':
+        void this.runAgentAction(
+          'agent-resume',
+          () => firstValueFrom(this.inbox.resumeAgent(id)),
+          'IA retomada en este chat',
+        );
+        return;
       case 'reopen':
         void this.runAction('reopen', () => firstValueFrom(this.inbox.reopen(id)), 'Conversación reabierta');
         return;
@@ -652,6 +697,55 @@ export class InboxComponent {
     }
   }
 
+  /** QUI-1215 · Pause or resume the AI of the chat, then refresh its state. */
+  private async runAgentAction(
+    action: ThreadAction,
+    request: () => Promise<CrmAgentStateView>,
+    success: string,
+  ): Promise<void> {
+    this.busy.set(action);
+    try {
+      const state = await request();
+      this.patchAgentState(state);
+      this.toast.success(success);
+      this.scheduleRefresh();
+    } catch (error) {
+      this.toast.error(parseApiError(error).userMessage);
+    } finally {
+      this.busy.set(null);
+    }
+  }
+
+  private patchAgentState(state: CrmAgentStateView): void {
+    const id = state.conversation_id;
+    const current = this.selected();
+    if (current?.id === id) this.selected.set({ ...current, agent_state: state });
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === id ? { ...c, agent_state: state } : c)),
+    );
+  }
+
+  /** An AI action was approved or rejected: re-read the chat and the list. */
+  protected onAgentChanged(): void {
+    this.pendingThreadRefresh = true;
+    this.scheduleRefresh();
+  }
+
+  /** QUI-1256 · The chat has a customer now: name and profile link, no reload. */
+  protected onCustomerChanged(conversation: CrmConversation): void {
+    if (this.selectedId() === conversation.id) this.selected.set(conversation);
+    this.patchRow(conversation);
+    this.scheduleRefresh();
+  }
+
+  private patchPending(id: number, count: number): void {
+    const current = this.selected();
+    if (current?.id === id) this.selected.set({ ...current, pending_actions: count });
+    this.conversations.update((list) =>
+      list.map((c) => (c.id === id ? { ...c, pending_actions: count } : c)),
+    );
+  }
+
   private async markRead(id: number, quiet: boolean): Promise<void> {
     if (!quiet) this.busy.set('read');
     try {
@@ -684,8 +778,14 @@ export class InboxComponent {
   private onStream(signal: CrmStreamSignal): void {
     if (signal.kind === 'resync') {
       this.pendingThreadRefresh = true;
-    } else if (signal.event.conversation_id === this.selectedId()) {
-      this.pendingThreadRefresh = true;
+    } else {
+      const event = signal.event;
+      if (typeof event.pending_actions === 'number') {
+        this.patchPending(event.conversation_id, event.pending_actions);
+      }
+      if (event.conversation_id === this.selectedId()) {
+        this.pendingThreadRefresh = true;
+      }
     }
     this.scheduleRefresh();
   }

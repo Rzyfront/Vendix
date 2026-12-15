@@ -16,6 +16,10 @@ import { CreateBankAccountDto } from './dto/create-bank-account.dto';
 import { UpdateBankAccountDto } from './dto/update-bank-account.dto';
 import { QueryBankAccountDto } from './dto/query-bank-account.dto';
 import { Prisma } from '@prisma/client';
+import {
+  BANK_ACCOUNT_LEDGER_RULE,
+  entityAccountProblem,
+} from '../shared/entity-account-code';
 
 export interface BankAccountScopeContext {
   fiscal_scope: 'STORE' | 'ORGANIZATION';
@@ -331,16 +335,7 @@ export class BankAccountsService {
 
     // Validate chart_account_id exists if provided
     if (create_dto.chart_account_id) {
-      const chart_account = await this.prisma.chart_of_accounts.findFirst({
-        where: { id: create_dto.chart_account_id },
-      });
-
-      if (!chart_account) {
-        throw new VendixHttpException(
-          ErrorCodes.ACC_FIND_001,
-          'Linked chart of accounts entry not found',
-        );
-      }
+      await this.assertLedgerAccount(create_dto.chart_account_id);
     }
 
     const account = await this.prisma.bank_accounts.create({
@@ -398,18 +393,14 @@ export class BankAccountsService {
       }
     }
 
-    // Validate chart_account_id if provided
-    if (update_dto.chart_account_id) {
-      const chart_account = await this.prisma.chart_of_accounts.findFirst({
-        where: { id: update_dto.chart_account_id },
-      });
-
-      if (!chart_account) {
-        throw new VendixHttpException(
-          ErrorCodes.ACC_FIND_001,
-          'Linked chart of accounts entry not found',
-        );
-      }
+    // Validate chart_account_id only when it changes (r8 H10, same rule as
+    // `assertChangedAccountCode`): the modal always resends the current link,
+    // and a link saved before the rule must not block renaming the account.
+    if (
+      update_dto.chart_account_id &&
+      Number(update_dto.chart_account_id) !== Number(existingAccount.chart_account_id)
+    ) {
+      await this.assertLedgerAccount(update_dto.chart_account_id);
     }
 
     const shouldUpdateAssignment =
@@ -513,6 +504,39 @@ export class BankAccountsService {
     });
 
     return this.formatAccount(updated, policy);
+  }
+
+  /**
+   * S9 / D6: the linked ledger account must exist in the store's fiscal PUC
+   * (StorePrismaService scope), be an active auxiliary and hold cash
+   * (1105/1110/1120). A bank account linked to an expense or a grouping
+   * account would post every bank movement to the wrong place.
+   */
+  private async assertLedgerAccount(chart_account_id: number): Promise<void> {
+    const chart_account = await this.prisma.chart_of_accounts.findFirst({
+      where: { id: chart_account_id },
+      select: { code: true, name: true, is_active: true, accepts_entries: true },
+    });
+
+    if (!chart_account) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_FIND_001,
+        'Linked chart of accounts entry not found',
+      );
+    }
+
+    const problem = entityAccountProblem(
+      chart_account.code,
+      chart_account,
+      BANK_ACCOUNT_LEDGER_RULE,
+    );
+    if (problem) {
+      throw new VendixHttpException(
+        ErrorCodes.ACC_ENTITY_ACCOUNT_001,
+        `${BANK_ACCOUNT_LEDGER_RULE.entity_label} no se guardó: ${problem}.`,
+        { account_code: chart_account.code },
+      );
+    }
   }
 
   async remove(id: number) {

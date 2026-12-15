@@ -560,11 +560,11 @@ export const TOOL_DISCOVERY_QUERIES_ES: Readonly<
   create_tax_category: [
     'Crea una categoría de IVA del 19%',
     'Oe, agrega un impuesto de INC del 8%',
-    'Parce, necesito crear retefuente del 4%',
-    'Crea una categoría de reteica del 0.414%',
+    'Parce, necesito crear el IVA del 5% para los productos de la canasta',
+    'Crea un impuesto de venta exento del 0%',
     'Agrega un impuesto ICA con su tarifa',
     'Quiero crear una categoría de impuesto con tasa 5%',
-    'Registra un reteiva del 15%',
+    'Registra el impoconsumo del restaurante en impuestos de venta',
     'Crea la categoría de impuesto y ponle su tipo fiscal',
   ],
   create_variant: [

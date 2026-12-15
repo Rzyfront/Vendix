@@ -43,8 +43,14 @@ export const WORKFLOW_LIMITS = {
   maxAiInputs: 20,
   maxAiOutputs: 20,
   maxAiInstructions: 2000,
+  /** QUI-1225: catalog tools of one AI step and tool calls per run (default). */
+  maxAiTools: 20,
+  maxAiToolCalls: 20,
+  defaultAiToolCalls: 5,
   /** P3.6: how many days before a record date a flow may start. */
   maxRecordDateDaysBefore: 365,
+  /** QUI-1258: longest anti-duplicates window (one year). */
+  maxNoRepeatHours: 8760,
 } as const;
 
 /** Keys of fields, stages, requirements and the definition itself. */
@@ -186,6 +192,7 @@ export type WorkflowStageType =
   | "review"
   | "automatic"
   | "ai"
+  | "ai_agent"
   | "parallel"
   | "subflow"
   | "wait"
@@ -198,6 +205,7 @@ export const WORKFLOW_STAGE_TYPES: readonly WorkflowStageType[] = [
   "review",
   "automatic",
   "ai",
+  "ai_agent",
   "parallel",
   "subflow",
   "wait",
@@ -220,6 +228,16 @@ export const STAGE_OUTCOMES: Record<WorkflowStageType, readonly string[]> = {
   // P6.1: without `review` only `auto`; with `review` only approve / reject
   // (see `stageOutcomes` in workflow-runtime.ts for the per-stage list).
   ai: ["auto", "approve", "reject"],
+  // QUI-1215: «Responder con IA» in a WhatsApp chat (see WORKFLOW_AGENT_OUTCOMES).
+  ai_agent: [
+    "replied",
+    "no_reply",
+    "handoff",
+    "ended",
+    "limit",
+    "window_closed",
+    "error",
+  ],
   parallel: ["joined"],
   subflow: ["completed", "rejected"],
   wait: ["elapsed"],
@@ -442,6 +460,98 @@ export interface WorkflowAiDef {
   review?: boolean;
   /** Retries and what happens when the AI cannot answer (default continue). */
   on_error?: WorkflowActionErrorPolicy;
+  /**
+   * QUI-1225: catalog capabilities the AI may call while it works (text tasks
+   * only), each with the mode the flow designer chose. Calls run as the
+   * publisher, who must hold the capability permission (checked again on
+   * every call); every call is recorded in the request history.
+   */
+  tools?: WorkflowAiToolDef[];
+  /** Most tool calls of one run: 1..maxAiToolCalls (default defaultAiToolCalls). */
+  max_tool_calls?: number;
+}
+
+/**
+ * QUI-1225 (Rafael P5 B): what the AI may do with one tool. `ask` (default
+ * when added) leaves the call pending until a person approves it; `auto`
+ * runs it directly (never blocked, no cap by role beyond the capability
+ * permission); `off` keeps it configured but never offered.
+ */
+export const WORKFLOW_AI_TOOL_MODES = ["ask", "auto", "off"] as const;
+export type WorkflowAiToolMode = (typeof WORKFLOW_AI_TOOL_MODES)[number];
+export const WORKFLOW_AI_TOOL_DEFAULT_MODE: WorkflowAiToolMode = "ask";
+
+export interface WorkflowAiToolDef {
+  /** Key of a `WORKFLOW_ACTION_CATALOG` entry whose `ai` is enabled. */
+  capability: string;
+  mode: WorkflowAiToolMode;
+  /**
+   * QUI-1215: inputs the designer fixes for every call (the AI neither sees
+   * nor changes them), e.g. to whom «Pasar el chat a una persona» assigns.
+   * Scalars for scalar inputs; an assignee for an `assignee` input.
+   */
+  fixed?: Record<string, string | number | boolean | WorkflowAssigneeDef>;
+}
+
+/**
+ * QUI-1215 · How an `ai_agent` stage («Responder con IA») resolves; each is
+ * a branch the designer may connect. `replied` is the main path and is
+ * required; any other outcome without its own transition follows it.
+ * - replied: a reply went to the customer (or the AI asked permission and
+ *   told the customer a person confirms it).
+ * - no_reply: the AI had nothing to say, or a person paused or took the chat
+ *   while it was thinking (the answer is discarded).
+ * - handoff: the AI passed the chat to a person (tool «Pasar el chat a una
+ *   persona»).
+ * - ended: the AI ended its turn (tool «Terminar el turno de la IA»).
+ * - limit: the reply cap of the conversation was reached or the store has
+ *   no AI tokens left (plan or purchased).
+ * - window_closed: the 24-hour window is closed: free text is never sent;
+ *   connect a template node here.
+ * - error: the AI could not answer.
+ */
+export const WORKFLOW_AGENT_OUTCOMES = [
+  "replied",
+  "no_reply",
+  "handoff",
+  "ended",
+  "limit",
+  "window_closed",
+  "error",
+] as const;
+export type WorkflowAgentOutcome = (typeof WORKFLOW_AGENT_OUTCOMES)[number];
+
+/** QUI-1215: limits of the «Responder con IA» node. */
+export const WORKFLOW_AGENT_LIMITS = {
+  max_rules: 4000,
+  max_resources: 8000,
+  max_history: 50,
+  default_history: 20,
+  /** Same bound as the inbox counter (`CRM_AGENT_MAX_REPLIES_CAP`). */
+  max_replies_cap: 500,
+  default_replies_cap: 10,
+} as const;
+
+/**
+ * QUI-1215 · `ai_agent` stages only (required there): «Responder con IA»
+ * answers the customer inside the WhatsApp chat that started the request,
+ * with the owner's rules, resources and tools. Nothing is fixed: no goal or
+ * tone of its own (Rafael R2); the tokens are the store's (plan or
+ * purchased, P2 A) and `replies_cap` bounds each conversation (R6, P3 A).
+ */
+export interface WorkflowAgentDef {
+  /** What the AI must do and must not do, written by the owner (1..max_rules). */
+  rules: string;
+  /** Text the AI may consult: FAQ, policies, hours… (0..max_resources). */
+  resources?: string;
+  /** Catalog tools with their mode (P5 B): `ask` (default), `auto` or `off`. */
+  tools?: WorkflowAiToolDef[];
+  /** Most tool calls of one turn: 1..maxAiToolCalls (default defaultAiToolCalls). */
+  max_tool_calls?: number;
+  /** Last chat messages the AI reads: 1..max_history (default default_history). */
+  history_messages?: number;
+  /** Replies the AI may send in one conversation: 1..max_replies_cap. */
+  replies_cap: number;
 }
 
 /** P2.7: what happens when a `vendix.*` action fails. */
@@ -532,14 +642,74 @@ export interface WorkflowCatalogToken {
   type: WorkflowValueType;
 }
 
-/** Declarative entry of the business event registry (P1.1). */
+/**
+ * QUI-1258: modules that group the triggers in the event list of the editor
+ * (this order), with the registered Lucide icon of the frontend.
+ */
+export const WORKFLOW_EVENT_MODULES = [
+  { label: "Generales", icon: "zap" },
+  { label: "WhatsApp", icon: "message-circle" },
+  { label: "Ventas", icon: "shopping-cart" },
+  { label: "Clientes", icon: "users" },
+  { label: "Inventario", icon: "package" },
+  { label: "Reservas", icon: "calendar-days" },
+  { label: "Facturación", icon: "receipt" },
+  { label: "Compras y proveedores", icon: "truck" },
+  { label: "Caja", icon: "wallet" },
+  { label: "Gastos", icon: "banknote" },
+  { label: "Contabilidad", icon: "calculator" },
+  { label: "Personas y nómina", icon: "briefcase" },
+  { label: "Documentos", icon: "file-stack" },
+] as const;
+
+export type WorkflowEventModule = (typeof WORKFLOW_EVENT_MODULES)[number]["label"];
+
+/**
+ * QUI-1258: who or what may not enter the same flow twice inside its window
+ * (`entry.no_repeat_hours`). The same `entity` in two events is the same
+ * record: a customer just created who then writes by WhatsApp enters once.
+ */
+export interface WorkflowOncePerSpec {
+  entity: string;
+  /** Tokens of the event that identify it (the first one is required). */
+  keys: readonly string[];
+  /** For the editor: «la misma venta», «el mismo cliente». */
+  label: string;
+}
+
+/**
+ * Declarative entry of the trigger registry (P1.1, QUI-1258). It is the only
+ * place that describes a trigger: name, module, description and icon (editor),
+ * data it brings, record it is about, idempotency and anti-duplicates.
+ */
 export interface WorkflowEventSpec {
   label: string;
   /** Vendix module that emits it (groups the editor list). */
-  module: string;
+  module: WorkflowEventModule;
+  /** One line for the event list. */
+  description: string;
+  /** Registered Lucide icon; absent = the icon of its module. */
+  icon?: string;
+  /**
+   * Trigger kind that is not a business event (manual start, schedule…).
+   * Absent = business event, saved as `{ kind: "event", event: <key> }`.
+   */
+  kind?: "manual" | "public_form" | "schedule" | "webhook" | "email" | "record_date";
   /** Record the instance is about when the definition's subject matches. */
   subject?: { type: WorkflowSubjectType; key: string };
+  /** Data it brings: `{{event.<key>}}`, `{{email.<key>}}` or `{{record.<key>}}`. */
   tokens: readonly WorkflowCatalogToken[];
+  /**
+   * Business events only (a spec enforces it): payload keys that identify the
+   * fact, part of the idempotency key (the same fact never starts twice).
+   */
+  business_id?: readonly string[];
+  /**
+   * Anti-duplicates: any of them already inside the window keeps the new one
+   * out. Absent = the rule does not apply (a person starts it on purpose, or
+   * it does not say whom it is about).
+   */
+  once_per?: readonly WorkflowOncePerSpec[];
 }
 
 const tok = (
@@ -549,15 +719,78 @@ const tok = (
 ): WorkflowCatalogToken => ({ key, label, type });
 
 /**
- * Business event registry (P1.1). Adding an event is declaring it here and
- * emitting it with `recordTriggerEvent(tx, '<name>', payload)` inside the
- * domain transaction; the editor lists it with its variables on its own.
- * Every event carries a store id; the payload is read through `tokens` only.
+ * Trigger registry (P1.1, QUI-1258): every way a flow may start. Adding an
+ * event is declaring it here and emitting it with
+ * `recordTriggerEvent(tx, '<name>', payload)` inside the domain transaction;
+ * the editor lists it with its icon and variables, and the engine applies its
+ * idempotency and anti-duplicates on its own. Every event carries a store id;
+ * the payload is read through `tokens` only.
  */
 export const WORKFLOW_EVENT_CATALOG = {
+  manual: {
+    kind: "manual",
+    label: "Inicio manual",
+    module: "Generales",
+    description: "Una persona inicia la solicitud desde Flujos.",
+    icon: "mouse-pointer-click",
+    tokens: [],
+  },
+  public_form: {
+    kind: "public_form",
+    label: "Formulario público",
+    module: "Generales",
+    description: "Quien tenga el enlace llena el formulario de inicio, sin entrar a Vendix.",
+    icon: "globe",
+    tokens: [],
+  },
+  schedule: {
+    kind: "schedule",
+    label: "Horario programado",
+    module: "Generales",
+    description: "La solicitud se crea sola en los días y horas que elijas.",
+    icon: "clock",
+    tokens: [],
+  },
+  webhook: {
+    kind: "webhook",
+    label: "Webhook de entrada",
+    module: "Generales",
+    description: "Otro sistema (tu web, un CRM) inicia la solicitud con una llamada firmada.",
+    icon: "webhook",
+    tokens: [],
+  },
+  email: {
+    kind: "email",
+    label: "Correo entrante",
+    module: "Generales",
+    description: "Un correo al buzón del flujo inicia la solicitud; los adjuntos van al expediente.",
+    icon: "mail",
+    tokens: [
+      tok("subject", "Asunto"),
+      tok("from", "Correo del remitente"),
+      tok("from_name", "Nombre del remitente"),
+      tok("text", "Texto del mensaje"),
+    ],
+    once_per: [
+      { entity: "email", keys: ["from", "subject"], label: "el mismo remitente con el mismo asunto" },
+    ],
+  },
+  record_date: {
+    kind: "record_date",
+    label: "Fecha de un registro",
+    module: "Generales",
+    description: "Unos días antes de una fecha de un registro personalizado.",
+    icon: "calendar-clock",
+    tokens: [
+      tok("title", "Nombre del registro"),
+      tok("reference", "Referencia del registro"),
+    ],
+    once_per: [{ entity: "custom_record", keys: ["record_id"], label: "el mismo registro" }],
+  },
   "order.created": {
     label: "Venta creada",
     module: "Ventas",
+    description: "Se registra una venta: POS, tienda en línea o pedido del panel.",
     subject: { type: "order", key: "order_id" },
     tokens: [
       tok("order_id", "Id de la venta", "id"),
@@ -566,10 +799,15 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("currency", "Moneda"),
       tok("channel", "Canal"),
     ],
+    business_id: ["order_id"],
+    once_per: [{ entity: "order", keys: ["order_id"], label: "la misma venta" }],
   },
   "order.paid": {
     label: "Venta pagada",
     module: "Ventas",
+    // Only `processPosPayment` emits it: the description says so.
+    description: "Una venta se cobra completa en el POS.",
+    icon: "hand-coins",
     subject: { type: "order", key: "order_id" },
     tokens: [
       tok("order_id", "Id de la venta", "id"),
@@ -577,10 +815,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("grand_total", "Total", "money"),
       tok("currency", "Moneda"),
     ],
+    business_id: ["order_id"],
+    once_per: [{ entity: "order", keys: ["order_id"], label: "la misma venta" }],
   },
   "order.status_changed": {
     label: "Venta cambió de estado",
     module: "Ventas",
+    description: "Una venta pasa a otro estado (en proceso, enviada, entregada…).",
     subject: { type: "order", key: "order_id" },
     tokens: [
       tok("order_id", "Id de la venta", "id"),
@@ -589,10 +830,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("to_state", "Estado nuevo"),
       tok("grand_total", "Total", "money"),
     ],
+    business_id: ["order_id", "to_state", "transition_id"],
+    once_per: [{ entity: "order_state", keys: ["order_id", "to_state"], label: "la misma venta en el mismo estado" }],
   },
   "invoice.created": {
     label: "Factura creada",
     module: "Facturación",
+    description: "Se crea una factura.",
     subject: { type: "invoice", key: "invoice_id" },
     tokens: [
       tok("invoice_id", "Id de la factura", "id"),
@@ -601,10 +845,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("customer_name", "Cliente"),
       tok("total_amount", "Total", "money"),
     ],
+    business_id: ["invoice_id"],
+    once_per: [{ entity: "invoice", keys: ["invoice_id"], label: "la misma factura" }],
   },
   "invoice.voided": {
     label: "Factura anulada",
     module: "Facturación",
+    description: "Se anula una factura.",
     subject: { type: "invoice", key: "invoice_id" },
     tokens: [
       tok("invoice_id", "Id de la factura", "id"),
@@ -612,10 +859,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("total_amount", "Total", "money"),
       tok("reason", "Motivo"),
     ],
+    business_id: ["invoice_id"],
+    once_per: [{ entity: "invoice", keys: ["invoice_id"], label: "la misma factura" }],
   },
   "credit_note.created": {
     label: "Nota crédito creada",
     module: "Facturación",
+    description: "Se crea una nota crédito.",
     subject: { type: "invoice", key: "credit_note_id" },
     tokens: [
       tok("credit_note_id", "Id de la nota crédito", "id"),
@@ -624,10 +874,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("total_amount", "Total", "money"),
       tok("reason", "Motivo"),
     ],
+    business_id: ["credit_note_id"],
+    once_per: [{ entity: "credit_note", keys: ["credit_note_id"], label: "la misma nota crédito" }],
   },
   "supplier_payment.registered": {
     label: "Pago a proveedor registrado",
-    module: "Pagos",
+    module: "Compras y proveedores",
+    description: "Se registra un pago a un proveedor.",
     subject: { type: "purchase_order", key: "purchase_order_id" },
     tokens: [
       tok("payment_id", "Id del pago", "id"),
@@ -636,10 +889,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("amount", "Monto", "money"),
       tok("payment_method", "Medio de pago"),
     ],
+    business_id: ["payment_id"],
+    once_per: [{ entity: "supplier_payment", keys: ["payment_id"], label: "el mismo pago" }],
   },
   "payable.payment_registered": {
     label: "Abono a cuenta por pagar",
-    module: "Pagos",
+    module: "Compras y proveedores",
+    description: "Se abona a una cuenta por pagar.",
     tokens: [
       tok("payable_id", "Id de la cuenta por pagar", "id"),
       tok("payment_id", "Id del abono", "id"),
@@ -647,10 +903,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("amount", "Monto", "money"),
       tok("status", "Estado de la cuenta"),
     ],
+    business_id: ["payment_id"],
+    once_per: [{ entity: "payable_payment", keys: ["payment_id"], label: "el mismo abono" }],
   },
   "purchase_order.created": {
     label: "Orden de compra creada",
-    module: "Compras",
+    module: "Compras y proveedores",
+    description: "Se crea una orden de compra.",
     subject: { type: "purchase_order", key: "purchase_order_id" },
     tokens: [
       tok("purchase_order_id", "Id de la orden de compra", "id"),
@@ -658,10 +917,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("supplier_id", "Id del proveedor", "id"),
       tok("total_amount", "Total", "money"),
     ],
+    business_id: ["purchase_order_id"],
+    once_per: [{ entity: "purchase_order", keys: ["purchase_order_id"], label: "la misma orden de compra" }],
   },
   "purchase_order.approved": {
     label: "Orden de compra aprobada",
-    module: "Compras",
+    module: "Compras y proveedores",
+    description: "Se aprueba una orden de compra.",
     subject: { type: "purchase_order", key: "purchase_order_id" },
     tokens: [
       tok("purchase_order_id", "Id de la orden de compra", "id"),
@@ -669,20 +931,27 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("supplier_id", "Id del proveedor", "id"),
       tok("total_amount", "Total", "money"),
     ],
+    business_id: ["purchase_order_id"],
+    once_per: [{ entity: "purchase_order", keys: ["purchase_order_id"], label: "la misma orden de compra" }],
   },
   "purchase_order.received": {
     label: "Orden de compra recibida",
-    module: "Recepciones",
+    module: "Compras y proveedores",
+    description: "Se recibe mercancía de una orden de compra.",
     subject: { type: "purchase_order", key: "purchase_order_id" },
     tokens: [
       tok("purchase_order_id", "Id de la orden de compra", "id"),
+      tok("reception_id", "Id de la recepción", "id"),
       tok("supplier_id", "Id del proveedor", "id"),
       tok("total_amount", "Valor recibido", "money"),
     ],
+    business_id: ["purchase_order_id", "reception_id"],
+    once_per: [{ entity: "purchase_reception", keys: ["reception_id"], label: "la misma recepción" }],
   },
   "expense.created": {
     label: "Gasto registrado",
     module: "Gastos",
+    description: "Se registra un gasto.",
     subject: { type: "expense", key: "expense_id" },
     tokens: [
       tok("expense_id", "Id del gasto", "id"),
@@ -690,30 +959,39 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("category_id", "Id de la categoría", "id"),
       tok("description", "Descripción"),
     ],
+    business_id: ["expense_id"],
+    once_per: [{ entity: "expense", keys: ["expense_id"], label: "el mismo gasto" }],
   },
   "expense.approved": {
     label: "Gasto aprobado",
     module: "Gastos",
+    description: "Se aprueba un gasto.",
     subject: { type: "expense", key: "expense_id" },
     tokens: [
       tok("expense_id", "Id del gasto", "id"),
       tok("amount", "Monto", "money"),
       tok("category_id", "Id de la categoría", "id"),
     ],
+    business_id: ["expense_id"],
+    once_per: [{ entity: "expense", keys: ["expense_id"], label: "el mismo gasto" }],
   },
   "expense.paid": {
     label: "Gasto pagado",
     module: "Gastos",
+    description: "Se paga un gasto.",
     subject: { type: "expense", key: "expense_id" },
     tokens: [
       tok("expense_id", "Id del gasto", "id"),
       tok("amount", "Monto", "money"),
       tok("category_id", "Id de la categoría", "id"),
     ],
+    business_id: ["expense_id"],
+    once_per: [{ entity: "expense", keys: ["expense_id"], label: "el mismo gasto" }],
   },
   "payroll_run.approved": {
     label: "Nómina aprobada",
-    module: "Nómina",
+    module: "Personas y nómina",
+    description: "Se aprueba una nómina.",
     subject: { type: "payroll_run", key: "payroll_run_id" },
     tokens: [
       tok("payroll_run_id", "Id de la nómina", "id"),
@@ -722,20 +1000,26 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("period_start", "Inicio del periodo", "date"),
       tok("period_end", "Fin del periodo", "date"),
     ],
+    business_id: ["payroll_run_id"],
+    once_per: [{ entity: "payroll_run", keys: ["payroll_run_id"], label: "la misma nómina" }],
   },
   "payroll_run.paid": {
     label: "Nómina pagada",
-    module: "Nómina",
+    module: "Personas y nómina",
+    description: "Se paga una nómina.",
     subject: { type: "payroll_run", key: "payroll_run_id" },
     tokens: [
       tok("payroll_run_id", "Id de la nómina", "id"),
       tok("payroll_number", "Número de la nómina"),
       tok("total_net", "Neto pagado", "money"),
     ],
+    business_id: ["payroll_run_id"],
+    once_per: [{ entity: "payroll_run", keys: ["payroll_run_id"], label: "la misma nómina" }],
   },
   "inventory.adjusted": {
     label: "Ajuste de inventario",
     module: "Inventario",
+    description: "Se registra un ajuste de inventario.",
     tokens: [
       tok("adjustment_id", "Id del ajuste", "id"),
       tok("product_id", "Id del producto", "id"),
@@ -743,20 +1027,26 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("quantity_change", "Cambio de cantidad", "number"),
       tok("adjustment_type", "Tipo de ajuste"),
     ],
+    business_id: ["adjustment_id"],
+    once_per: [{ entity: "inventory_adjustment", keys: ["adjustment_id"], label: "el mismo ajuste" }],
   },
   "inventory.transferred": {
     label: "Traslado de inventario completado",
     module: "Inventario",
+    description: "Se completa un traslado de inventario entre bodegas.",
     tokens: [
       tok("transfer_id", "Id del traslado", "id"),
       tok("transfer_number", "Número del traslado"),
       tok("from_location_id", "Id de la bodega origen", "id"),
       tok("to_location_id", "Id de la bodega destino", "id"),
     ],
+    business_id: ["transfer_id"],
+    once_per: [{ entity: "inventory_transfer", keys: ["transfer_id"], label: "el mismo traslado" }],
   },
   "stock.low": {
     label: "Stock bajo",
     module: "Inventario",
+    description: "Un producto llega a su punto de reorden o queda por debajo.",
     tokens: [
       tok("product_id", "Id del producto", "id"),
       tok("product_name", "Producto"),
@@ -764,39 +1054,51 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("quantity_available", "Disponible", "number"),
       tok("reorder_point", "Punto de reorden", "number"),
     ],
+    business_id: ["product_id", "location_id", "occurred_on"],
+    once_per: [{ entity: "stock", keys: ["product_id", "location_id"], label: "el mismo producto en la misma bodega" }],
   },
   "journal_entry.posted": {
     label: "Asiento contable contabilizado",
     module: "Contabilidad",
+    description: "Se contabiliza un asiento contable.",
     tokens: [
       tok("journal_entry_id", "Id del asiento", "id"),
       tok("entry_number", "Número del asiento"),
       tok("entry_type", "Tipo de asiento"),
       tok("total_debit", "Total débito", "money"),
     ],
+    business_id: ["journal_entry_id"],
+    once_per: [{ entity: "journal_entry", keys: ["journal_entry_id"], label: "el mismo asiento" }],
   },
   "fiscal_period.closed": {
     label: "Periodo contable cerrado",
     module: "Contabilidad",
+    description: "Se cierra un periodo contable.",
     tokens: [
       tok("fiscal_period_id", "Id del periodo", "id"),
       tok("name", "Periodo"),
       tok("end_date", "Fecha de cierre", "date"),
     ],
+    business_id: ["fiscal_period_id"],
+    once_per: [{ entity: "fiscal_period", keys: ["fiscal_period_id"], label: "el mismo periodo" }],
   },
   "cash_session.opened": {
     label: "Caja abierta",
     module: "Caja",
+    description: "Se abre una caja.",
     tokens: [
       tok("session_id", "Id de la sesión", "id"),
       tok("register_id", "Id de la caja", "id"),
       tok("user_id", "Id del cajero", "id"),
       tok("opening_amount", "Base de apertura", "money"),
     ],
+    business_id: ["session_id"],
+    once_per: [{ entity: "cash_session", keys: ["session_id"], label: "la misma sesión de caja" }],
   },
   "cash_session.closed": {
     label: "Caja cerrada",
     module: "Caja",
+    description: "Se cierra una caja.",
     tokens: [
       tok("session_id", "Id de la sesión", "id"),
       tok("register_id", "Id de la caja", "id"),
@@ -804,10 +1106,14 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("closing_amount", "Monto contado", "money"),
       tok("difference", "Diferencia", "money"),
     ],
+    business_id: ["session_id"],
+    once_per: [{ entity: "cash_session", keys: ["session_id"], label: "la misma sesión de caja" }],
   },
   "customer.created": {
     label: "Cliente creado",
     module: "Clientes",
+    description: "Se registra un cliente nuevo.",
+    icon: "user-plus",
     subject: { type: "customer", key: "customer_id" },
     tokens: [
       tok("customer_id", "Id del cliente", "id"),
@@ -815,10 +1121,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("last_name", "Apellido"),
       tok("email", "Correo"),
     ],
+    business_id: ["customer_id"],
+    once_per: [{ entity: "customer", keys: ["customer_id"], label: "el mismo cliente" }],
   },
   "supplier.created": {
     label: "Proveedor creado",
-    module: "Proveedores",
+    module: "Compras y proveedores",
+    description: "Se registra un proveedor nuevo.",
     subject: { type: "supplier", key: "supplier_id" },
     tokens: [
       tok("supplier_id", "Id del proveedor", "id"),
@@ -826,10 +1135,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("tax_id", "NIT"),
       tok("email", "Correo"),
     ],
+    business_id: ["supplier_id"],
+    once_per: [{ entity: "supplier", keys: ["supplier_id"], label: "el mismo proveedor" }],
   },
   "employee.created": {
     label: "Empleado creado",
-    module: "Empleados",
+    module: "Personas y nómina",
+    description: "Se registra un empleado.",
     subject: { type: "employee", key: "employee_id" },
     tokens: [
       tok("employee_id", "Id del empleado", "id"),
@@ -838,10 +1150,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("document_number", "Documento"),
       tok("position", "Cargo"),
     ],
+    business_id: ["employee_id"],
+    once_per: [{ entity: "employee", keys: ["employee_id"], label: "el mismo empleado" }],
   },
   "booking.created": {
     label: "Reserva creada",
     module: "Reservas",
+    description: "Se crea una reserva.",
     tokens: [
       tok("booking_id", "Id de la reserva", "id"),
       tok("booking_number", "Número de la reserva"),
@@ -849,10 +1164,14 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("date", "Fecha", "date"),
       tok("start_time", "Hora de inicio"),
     ],
+    business_id: ["booking_id"],
+    once_per: [{ entity: "booking", keys: ["booking_id"], label: "la misma reserva" }],
   },
   "pqr.created": {
     label: "PQR recibida",
-    module: "PQR",
+    module: "Clientes",
+    description: "Llega una petición, queja o reclamo de un cliente.",
+    icon: "inbox",
     tokens: [
       tok("ticket_id", "Id del ticket", "id"),
       tok("ticket_number", "Número del ticket"),
@@ -862,6 +1181,8 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("contact_name", "Nombre del contacto"),
       tok("contact_email", "Correo del contacto"),
     ],
+    business_id: ["ticket_id"],
+    once_per: [{ entity: "ticket", keys: ["ticket_id"], label: "el mismo caso" }],
   },
   /**
    * P4.6: a dossier file reaches its expiry window (30 days before
@@ -870,6 +1191,7 @@ export const WORKFLOW_EVENT_CATALOG = {
   "document.expiring": {
     label: "Documento por vencer",
     module: "Documentos",
+    description: "Un documento del expediente está por vencer.",
     tokens: [
       tok("file_id", "Id del archivo", "id"),
       tok("file_name", "Nombre del archivo"),
@@ -880,14 +1202,56 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("subject_type", "Tipo de sujeto"),
       tok("subject_id", "Id del sujeto", "id"),
     ],
+    // Once per file and expiry date (a renewed date alerts again).
+    business_id: ["file_id", "valid_until"],
+    once_per: [{ entity: "document_file", keys: ["file_id"], label: "el mismo archivo" }],
+  },
+  /**
+   * QUI-1225 (for QUI-1215): a customer message reaches the store's WhatsApp
+   * inbox, once per stored message (its id is the business id). Filters and
+   * the conversation agent belong to QUI-1215.
+   */
+  "whatsapp.message_received": {
+    label: "Mensaje de WhatsApp recibido",
+    module: "WhatsApp",
+    description: "Un cliente escribe al WhatsApp de la tienda.",
+    subject: { type: "customer", key: "customer_id" },
+    tokens: [
+      tok("message_id", "Id del mensaje", "id"),
+      tok("conversation_id", "Id de la conversación", "id"),
+      tok("customer_id", "Id del cliente", "id"),
+      tok("text", "Texto del mensaje"),
+      tok("contact_phone", "Teléfono del contacto"),
+      tok("is_first_message", "Primer mensaje de la conversación", "boolean"),
+      tok("is_opt_out", "Pide darse de baja (STOP)", "boolean"),
+      tok("received_at", "Recibido el"),
+    ],
+    business_id: ["message_id"],
+    once_per: [
+      { entity: "customer", keys: ["customer_id"], label: "el mismo cliente" },
+      { entity: "conversation", keys: ["conversation_id"], label: "el mismo chat" },
+    ],
   },
 } as const satisfies Record<string, WorkflowEventSpec>;
 
-export type WorkflowTriggerEvent = keyof typeof WORKFLOW_EVENT_CATALOG;
+type WorkflowEventCatalog = typeof WORKFLOW_EVENT_CATALOG;
+
+/** Key of any registered trigger (business events and the other kinds). */
+export type WorkflowTriggerKey = keyof WorkflowEventCatalog;
+
+/** A registered business event (the entries without `kind`). */
+export type WorkflowTriggerEvent = {
+  [K in WorkflowTriggerKey]: WorkflowEventCatalog[K] extends { kind: string } ? never : K;
+}[WorkflowTriggerKey];
+
+/** Every registered trigger (order of the registry). */
+export const WORKFLOW_TRIGGER_KEYS = Object.keys(
+  WORKFLOW_EVENT_CATALOG,
+) as readonly WorkflowTriggerKey[];
 
 /** Every registered business event (order of the registry). */
-export const WORKFLOW_TRIGGER_EVENTS = Object.keys(
-  WORKFLOW_EVENT_CATALOG,
+export const WORKFLOW_TRIGGER_EVENTS = WORKFLOW_TRIGGER_KEYS.filter(
+  (k) => !("kind" in WORKFLOW_EVENT_CATALOG[k]),
 ) as readonly WorkflowTriggerEvent[];
 
 /**
@@ -932,9 +1296,107 @@ export interface WorkflowActionSpec {
    */
   idempotency: WorkflowActionIdempotency;
   inputs: Record<string, WorkflowActionInputSpec>;
+  // ---- QUI-1225: unique capability catalog (node + AI tool), all optional ----
+  /** Library category; absent = derived from `module` (`workflowCapability`). */
+  category?: WorkflowCapabilityCategory;
+  /** Short description shown in the library and given to the AI. */
+  description?: string;
+  /** Registered Lucide icon name of the frontend. */
+  icon?: string;
+  /** `read` only looks data up; `write` changes something (default). */
+  kind?: WorkflowCapabilityKind;
+  /**
+   * Whom the capability narrows to when an AI uses it from a conversation:
+   * the whole store (default) or only the conversation's customer. Only a
+   * mark for now: QUI-1215 (the WhatsApp inbox) will put the conversation's
+   * customer id in `scope_input` (never the customer's text); until then
+   * nothing narrows the capability by this mark.
+   */
+  scope?: WorkflowCapabilityScope;
+  /** Input that receives the conversation's customer id (default `customer_id`). */
+  scope_input?: string;
+  /** Plan feature the store needs to use it (library shows it disabled). */
+  plan_feature?: string;
+  /** As a tool of the AI step; absent = enabled with `description`. */
+  ai?: WorkflowCapabilityAiSpec;
+  /**
+   * QUI-1215: false keeps it an AI tool only (out of the canvas library and
+   * never a node action), e.g. the read tools of «Responder con IA».
+   */
+  node?: boolean;
+  /**
+   * QUI-1225 (F3): the action's `output` may save what it produced into
+   * declared fields, with the paths of this kind (WORKFLOW_ACTION_OUTPUT_PATHS).
+   */
+  output?: WorkflowActionOutputKind;
 }
 
+/**
+ * QUI-1225 (F3): what an action can hand to declared fields. `http`: the
+ * response (P3.2). `records`: a search (`count`, `ids`, `items` as JSON text,
+ * `first.<column>` of the first row). `stock`: units of a product.
+ * `payment_link`: the link created (`url`, `id`).
+ */
+export type WorkflowActionOutputKind =
+  | "http"
+  | "records"
+  | "stock"
+  | "payment_link"
+  /** QUI-1225 (F6): a Wompi payment (`status`, `paid`, `amount`, `transaction_id`). */
+  | "payment_status"
+  /** QUI-1225 (F6, batch 2): a record created in an external system (`id`, `number`, `total`). */
+  | "external_record"
+  /** QUI-1225 (F6, batch 2): the cheapest shipping rate (`price`, `carrier`, `service`, `days`). */
+  | "shipping_quote"
+  /** QUI-1225 (F6, batch 2): a shipping label created (`tracking_number`, `tracking_url`, `label_url`, `price`, `carrier`). */
+  | "shipping_guide";
+
 export type WorkflowActionIdempotency = "replay_safe" | "at_most_once";
+
+/**
+ * QUI-1225: categories of the node library (R4 of the ticket, without the
+ * cash register: Rafael's decision 25). Every capability belongs to one.
+ */
+export const WORKFLOW_CAPABILITY_CATEGORIES = [
+  { key: "triggers", label: "Disparadores" },
+  { key: "sales", label: "Ventas y POS" },
+  { key: "inventory", label: "Inventario" },
+  { key: "purchasing", label: "Compras y proveedores" },
+  { key: "invoicing", label: "Facturación y DIAN" },
+  { key: "accounting", label: "Contabilidad" },
+  { key: "receivables", label: "Cartera" },
+  { key: "crm", label: "Clientes y CRM" },
+  { key: "communication", label: "Comunicación" },
+  { key: "bookings", label: "Reservas y servicios" },
+  { key: "restaurant", label: "Restaurante" },
+  { key: "people", label: "Personas y nómina" },
+  { key: "documents", label: "Documentos" },
+  { key: "ai", label: "IA" },
+  { key: "logic", label: "Lógica" },
+  { key: "integrations", label: "Integraciones externas" },
+] as const;
+
+export type WorkflowCapabilityCategory =
+  (typeof WORKFLOW_CAPABILITY_CATEGORIES)[number]["key"];
+
+export type WorkflowCapabilityKind = "read" | "write";
+
+export const WORKFLOW_CAPABILITY_SCOPES = ["store", "conversation_customer"] as const;
+export type WorkflowCapabilityScope = (typeof WORKFLOW_CAPABILITY_SCOPES)[number];
+
+export interface WorkflowCapabilityAiSpec {
+  /** Default true. False keeps it a canvas node only (never an AI tool). */
+  enabled?: boolean;
+  /**
+   * Default true. False keeps it out of «Responder con IA»: whoever writes in
+   * the chat could read or change data that is not theirs through it. An
+   * action whose inputs are not all in WORKFLOW_CHAT_INPUT_GUARDS is kept out
+   * too, whatever this says.
+   */
+  conversation?: boolean;
+  /** What the AI reads about the tool; default the capability description. */
+  description?: string;
+}
 
 const inId = (label: string, required = true): WorkflowActionInputSpec => ({
   label,
@@ -954,6 +1416,36 @@ const inMoney = (label: string, required = true): WorkflowActionInputSpec => ({
 });
 
 /**
+ * QUI-1225 (F6, batch 2): the shipment of an Envía quote or guide. Addresses
+ * follow Envía (state = its state code, e.g. DC, AN, VA in Colombia).
+ */
+const ENVIA_INPUTS = {
+  carrier: inText("Transportadora (p. ej. coordinadora, servientrega, interrapidisimo)", true),
+  service: inText("Servicio (vacío: el más barato)"),
+  origin_name: inText("Remitente: nombre", true),
+  origin_phone: inText("Remitente: teléfono", true),
+  origin_street: inText("Remitente: dirección", true),
+  origin_city: inText("Remitente: ciudad", true),
+  origin_state: inText("Remitente: departamento (código de Envía)", true),
+  origin_postal_code: inText("Remitente: código postal", true),
+  destination_name: inText("Destinatario: nombre", true),
+  destination_phone: inText("Destinatario: teléfono", true),
+  destination_email: inText("Destinatario: correo"),
+  destination_street: inText("Destinatario: dirección", true),
+  destination_city: inText("Destinatario: ciudad", true),
+  destination_state: inText("Destinatario: departamento (código de Envía)", true),
+  destination_postal_code: inText("Destinatario: código postal", true),
+  weight_kg: { label: "Peso (kg)", type: "number", required: true, min: 0.1, max: 1000 },
+  length_cm: { label: "Largo (cm)", type: "int", min: 1, max: 300 },
+  width_cm: { label: "Ancho (cm)", type: "int", min: 1, max: 300 },
+  height_cm: { label: "Alto (cm)", type: "int", min: 1, max: 300 },
+  declared_value: inMoney("Valor declarado", false),
+  content: inText("Contenido"),
+  environment: { label: "Ambiente", type: "enum", values: ["production", "sandbox"] },
+  credential: inText("Credencial (API key de envia.com)"),
+} as const satisfies Record<string, WorkflowActionInputSpec>;
+
+/**
  * Vendix action registry (P1.2). Each action runs through the SAME domain
  * service the UI uses, acting as the publisher of the flow version, who must
  * hold `permission`. The engine writes it to the outbox; the executor stores
@@ -966,6 +1458,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Clientes",
     permission: "store:customers:create",
     idempotency: "at_most_once",
+    category: "crm",
+    description: "Registra un cliente nuevo con nombre, correo y datos de contacto.",
+    icon: "user-plus",
+    kind: "write",
     inputs: {
       first_name: inText("Nombre", true),
       last_name: inText("Apellido", true),
@@ -980,6 +1476,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Clientes",
     permission: "store:customers:update",
     idempotency: "replay_safe",
+    category: "crm",
+    description: "Actualiza el nombre o el teléfono de un cliente.",
+    icon: "user-check",
+    kind: "write",
+    scope: "conversation_customer",
     inputs: {
       customer_id: inId("Cliente"),
       first_name: inText("Nombre"),
@@ -992,6 +1493,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Clientes",
     permission: "store:customers:update",
     idempotency: "replay_safe",
+    category: "crm",
+    description: "Agrega una etiqueta a un cliente para segmentarlo.",
+    icon: "tag",
+    kind: "write",
+    scope: "conversation_customer",
     inputs: {
       customer_id: inId("Cliente"),
       tag_id: inId("Etiqueta"),
@@ -1002,6 +1508,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Proveedores",
     permission: "store:inventory:suppliers:create",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Registra un proveedor nuevo.",
+    icon: "building-2",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       name: inText("Nombre", true),
       tax_id: inText("NIT"),
@@ -1015,6 +1526,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Proveedores",
     permission: "store:inventory:suppliers:update",
     idempotency: "replay_safe",
+    category: "purchasing",
+    description: "Actualiza los datos de contacto de un proveedor.",
+    icon: "building-2",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       supplier_id: inId("Proveedor"),
       name: inText("Nombre"),
@@ -1028,6 +1544,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Empleados",
     permission: "store:payroll:employees:create",
     idempotency: "at_most_once",
+    category: "people",
+    description: "Registra un empleado nuevo en nómina.",
+    icon: "user-plus",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       first_name: inText("Nombre", true),
       last_name: inText("Apellido", true),
@@ -1044,6 +1565,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Empleados",
     permission: "store:payroll:employees:update",
     idempotency: "replay_safe",
+    category: "people",
+    description: "Actualiza los datos de un empleado.",
+    icon: "user-cog",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       employee_id: inId("Empleado"),
       position: inText("Cargo"),
@@ -1057,6 +1583,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Gastos",
     permission: "store:expenses:create",
     idempotency: "at_most_once",
+    category: "accounting",
+    description: "Registra un gasto pendiente de aprobación.",
+    icon: "receipt",
+    kind: "write",
     inputs: {
       amount: inMoney("Monto"),
       category_id: inId("Categoría", false),
@@ -1069,6 +1599,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Gastos",
     permission: "store:expenses:approve",
     idempotency: "at_most_once",
+    category: "accounting",
+    description: "Aprueba un gasto pendiente.",
+    icon: "check-circle",
+    kind: "write",
+    ai: { conversation: false },
     inputs: { expense_id: inId("Gasto") },
   },
   "vendix.expense.pay": {
@@ -1076,6 +1611,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Gastos",
     permission: "store:expenses:pay",
     idempotency: "at_most_once",
+    category: "accounting",
+    description: "Marca un gasto aprobado como pagado.",
+    icon: "wallet",
+    kind: "write",
+    ai: { conversation: false },
     inputs: { expense_id: inId("Gasto") },
   },
   "vendix.purchase_order.create_draft": {
@@ -1083,6 +1623,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Compras",
     permission: "store:orders:purchase_orders:create",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Crea una orden de compra en borrador para un proveedor.",
+    icon: "shopping-cart",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       supplier_id: inId("Proveedor"),
       location_id: inId("Bodega"),
@@ -1098,6 +1643,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Compras",
     permission: "store:orders:purchase_orders:approve",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Aprueba una orden de compra en borrador.",
+    icon: "check-circle",
+    kind: "write",
+    ai: { conversation: false },
     inputs: { purchase_order_id: inId("Orden de compra") },
   },
   "vendix.purchase_order.cancel": {
@@ -1105,9 +1655,39 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Compras",
     permission: "store:orders:purchase_orders:cancel",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Anula una orden de compra.",
+    icon: "x-circle",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       purchase_order_id: inId("Orden de compra"),
       reason: inText("Motivo"),
+    },
+  },
+  /**
+   * QUI-1225 (F1): receives every pending unit of an approved (or partial)
+   * purchase order through the same service as the reception screen: moves
+   * stock and costs. A pending line of a serialized product is rejected by
+   * the handler (the flow has no serials and the service would create
+   * placeholder serials): those receptions stay on the reception screen.
+   */
+  "vendix.purchase_order.receive": {
+    label: "Recibir orden de compra",
+    module: "Compras",
+    permission: "store:orders:purchase_orders:receive",
+    idempotency: "at_most_once",
+    category: "purchasing",
+    description:
+      "Recibe en bodega todo lo pendiente de una orden de compra aprobada: suma el stock y actualiza costos. Los productos con número de serie se reciben en la pantalla de recepción.",
+    icon: "package-check",
+    kind: "write",
+    ai: { conversation: false },
+    inputs: {
+      purchase_order_id: inId("Orden de compra"),
+      supplier_invoice_number: inText("Número de factura del proveedor"),
+      supplier_invoice_date: { label: "Fecha de la factura del proveedor", type: "date" },
+      notes: inText("Notas"),
     },
   },
   "vendix.purchase_order.register_payment": {
@@ -1115,6 +1695,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Pagos",
     permission: "store:orders:purchase_orders:pay",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Registra un pago a una orden de compra.",
+    icon: "credit-card",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       purchase_order_id: inId("Orden de compra"),
       amount: inMoney("Monto"),
@@ -1127,6 +1712,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Pagos",
     permission: "store:accounts_payable:payment",
     idempotency: "at_most_once",
+    category: "purchasing",
+    description: "Abona a una cuenta por pagar a un proveedor.",
+    icon: "hand-coins",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       payable_id: inId("Cuenta por pagar"),
       amount: inMoney("Monto"),
@@ -1139,6 +1729,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Inventario",
     permission: "store:inventory:adjustments:create",
     idempotency: "at_most_once",
+    category: "inventory",
+    description: "Ajusta la cantidad en stock de un producto en una bodega.",
+    icon: "package",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       product_id: inId("Producto"),
       location_id: inId("Bodega"),
@@ -1169,6 +1764,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Inventario",
     permission: "store:stock-transfers:create",
     idempotency: "at_most_once",
+    category: "inventory",
+    description: "Traslada stock de un producto entre bodegas.",
+    icon: "arrow-left-right",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       from_location_id: inId("Bodega origen"),
       to_location_id: inId("Bodega destino"),
@@ -1182,6 +1782,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Facturación",
     permission: "invoicing:write",
     idempotency: "at_most_once",
+    category: "invoicing",
+    description: "Crea la factura de una venta.",
+    icon: "file-text",
+    kind: "write",
     inputs: { order_id: inId("Venta") },
   },
   "vendix.credit_note.create": {
@@ -1189,6 +1793,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Facturación",
     permission: "invoicing:write",
     idempotency: "at_most_once",
+    category: "invoicing",
+    description: "Crea una nota crédito total sobre una factura.",
+    icon: "file-minus",
+    kind: "write",
     inputs: {
       invoice_id: inId("Factura"),
       reason: inText("Motivo", true),
@@ -1199,6 +1807,11 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Facturación",
     permission: "invoicing:write",
     idempotency: "at_most_once",
+    category: "invoicing",
+    description: "Envía una factura por correo al cliente u otro destinatario.",
+    icon: "mail",
+    kind: "write",
+    ai: { conversation: false },
     inputs: {
       invoice_id: inId("Factura"),
       email: inText("Correo (opcional: el del cliente)"),
@@ -1209,6 +1822,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Pagos",
     permission: "store:orders:order_flow:create",
     idempotency: "at_most_once",
+    category: "sales",
+    description: "Registra un pago a una venta con un medio de pago de la tienda.",
+    icon: "credit-card",
+    kind: "write",
     inputs: {
       order_id: inId("Venta"),
       store_payment_method_id: inId("Medio de pago de la tienda"),
@@ -1221,6 +1838,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Ventas",
     permission: "store:orders:order_flow:create",
     idempotency: "at_most_once",
+    category: "sales",
+    description: "Cambia el estado de una venta (enviada, entregada o anulada).",
+    icon: "refresh-cw",
+    kind: "write",
     inputs: {
       order_id: inId("Venta"),
       to_state: {
@@ -1237,18 +1858,420 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Reservas",
     permission: "store:reservations:update",
     idempotency: "at_most_once",
+    category: "bookings",
+    description: "Confirma una reserva pendiente.",
+    icon: "calendar-check",
+    kind: "write",
     inputs: { booking_id: inId("Reserva") },
+  },
+  /**
+   * QUI-1225 (F1): books a service through the same service as the agenda
+   * (availability, provider and the booking's order follow its rules).
+   */
+  "vendix.booking.create": {
+    label: "Crear reserva",
+    module: "Reservas",
+    permission: "store:reservations:create",
+    idempotency: "at_most_once",
+    category: "bookings",
+    description:
+      "Agenda un servicio para un cliente en una fecha y hora, si el horario está disponible.",
+    icon: "calendar-plus",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      product_id: inId("Servicio"),
+      date: { label: "Fecha", type: "date", required: true },
+      start_time: inText("Hora de inicio (HH:mm)", true),
+      end_time: inText("Hora de fin (HH:mm)", true),
+      customer_id: inId("Cliente", false),
+      provider_id: inId("Profesional", false),
+      product_variant_id: inId("Variante", false),
+      notes: inText("Notas"),
+    },
+  },
+  /**
+   * QUI-1225 (F1): one-line sale through the same service as the POS and
+   * Vex's create_order (stock reserved, oversell rule of the store). Without
+   * a unit price it uses the product's shelf price (sale, variant override
+   * or base price).
+   */
+  "vendix.order.create": {
+    label: "Vender",
+    module: "Ventas",
+    permission: "store:orders:create",
+    idempotency: "at_most_once",
+    category: "sales",
+    description:
+      "Crea una venta de un producto con su cantidad, para un cliente o de mostrador, y reserva el stock.",
+    icon: "shopping-bag",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      product_id: inId("Producto"),
+      quantity: { label: "Cantidad", type: "int", required: true, min: 1 },
+      product_variant_id: inId("Variante", false),
+      unit_price: inMoney("Precio unitario (vacío: el de la tienda)", false),
+      customer_id: inId("Cliente", false),
+      notes: inText("Notas"),
+    },
+  },
+  /** QUI-1225 (F1): payment of a customer's receivable (cash-session rule of the store applies). */
+  "vendix.receivable.register_payment": {
+    label: "Cobrar cartera",
+    module: "Cartera",
+    permission: "store:accounts_receivable:payment",
+    idempotency: "at_most_once",
+    category: "receivables",
+    description:
+      "Registra un abono o el pago total de una cuenta por cobrar de un cliente, sin exceder el saldo.",
+    icon: "hand-coins",
+    kind: "write",
+    inputs: {
+      receivable_id: inId("Cuenta por cobrar"),
+      amount: inMoney("Monto"),
+      payment_method: inText("Medio de pago"),
+      reference: inText("Referencia"),
+    },
   },
   "vendix.crm_task.create": {
     label: "Crear tarea CRM",
     module: "CRM",
     permission: "store:crm_tasks:manage",
     idempotency: "at_most_once",
+    category: "crm",
+    description: "Crea una tarea de seguimiento en el CRM.",
+    icon: "clipboard-list",
+    kind: "write",
     inputs: {
       title: inText("Título", true),
       description: inText("Descripción"),
       due_in_days: { label: "Vence en (días)", type: "int", min: 0 },
       assignee: { label: "Responsable", type: "assignee" },
+    },
+  },
+  // ---- QUI-1225 (F3): search records. One capability per entity, so each one
+  // carries the read permission of its own module (node and AI tool alike).
+  // Read only: the rows go to the AI as the tool result and, through
+  // `output`, to declared fields; nothing is written. Own collections
+  // (ODD S5) are out of this stage: decision noted for Rafael (review r1 H5).
+  // `customer.find` and `supplier.find` return contact data of anyone in the
+  // store, so «Responder con IA» never offers them (`ai.conversation: false`):
+  // the person writing in the chat could ask for another one's data. ----
+  "vendix.customer.find": {
+    label: "Buscar clientes",
+    module: "Clientes",
+    permission: "store:customers:read",
+    idempotency: "replay_safe",
+    category: "crm",
+    description:
+      "Busca clientes por nombre, documento, correo o teléfono y devuelve sus datos para los pasos siguientes.",
+    icon: "search",
+    kind: "read",
+    ai: { conversation: false },
+    output: "records",
+    inputs: {
+      search: inText("Buscar (nombre, documento, correo o teléfono)"),
+      tag_id: inId("Con la etiqueta", false),
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
+    },
+  },
+  "vendix.product.find": {
+    label: "Buscar productos",
+    module: "Ventas",
+    permission: "store:products:read",
+    idempotency: "replay_safe",
+    category: "sales",
+    description:
+      "Busca productos o servicios activos por nombre, SKU o código de barras y devuelve precio y stock.",
+    icon: "search",
+    kind: "read",
+    output: "records",
+    inputs: {
+      search: inText("Buscar (nombre, SKU o código)"),
+      category_id: inId("Categoría", false),
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
+    },
+  },
+  "vendix.order.find": {
+    label: "Buscar ventas",
+    module: "Ventas",
+    permission: "store:orders:read",
+    idempotency: "replay_safe",
+    category: "sales",
+    description:
+      "Busca ventas por número, cliente, estado o fechas y devuelve su total y estado de pago.",
+    icon: "search",
+    kind: "read",
+    scope: "conversation_customer",
+    output: "records",
+    inputs: {
+      search: inText("Buscar (número de venta)"),
+      customer_id: inId("Cliente", false),
+      status: {
+        label: "Estado",
+        type: "enum",
+        values: [
+          "draft",
+          "created",
+          "pending_payment",
+          "processing",
+          "shipped",
+          "delivered",
+          "pending_delivery",
+          "finished",
+          "cancelled",
+          "refunded",
+        ],
+      },
+      date_from: { label: "Desde", type: "date" },
+      date_to: { label: "Hasta", type: "date" },
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
+    },
+  },
+  "vendix.supplier.find": {
+    label: "Buscar proveedores",
+    module: "Proveedores",
+    permission: "store:inventory:suppliers:read",
+    idempotency: "replay_safe",
+    category: "purchasing",
+    description: "Busca proveedores por nombre, NIT, correo o teléfono.",
+    icon: "search",
+    kind: "read",
+    ai: { conversation: false },
+    output: "records",
+    inputs: {
+      search: inText("Buscar (nombre, NIT, correo o teléfono)"),
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 20 },
+    },
+  },
+  /**
+   * QUI-1225 (F3): units of a product, as the stock screen reads them.
+   * There is no "reserve stock" capability on purpose (review r1 H2): a
+   * reservation always belongs to a document (`reservation_type_enum`: order,
+   * transfer, adjustment, layaway, dispatch_note) and no screen reserves units
+   * by themselves; "Vender" and the quotation already hold the units. Decision
+   * noted for Rafael.
+   */
+  "vendix.inventory.get_stock": {
+    label: "Consultar stock",
+    module: "Inventario",
+    permission: "store:inventory:stock_levels:read",
+    idempotency: "replay_safe",
+    category: "inventory",
+    description:
+      "Consulta las unidades disponibles, en bodega y reservadas de un producto, en total o en una bodega.",
+    icon: "package-search",
+    kind: "read",
+    output: "stock",
+    inputs: {
+      product_id: inId("Producto"),
+      product_variant_id: inId("Variante", false),
+      location_id: inId("Bodega", false),
+    },
+  },
+  // ---- QUI-1225 (F3): CRM ----
+  "vendix.customer.add_note": {
+    label: "Registrar nota o actividad",
+    module: "Clientes",
+    permission: "store:customers:update",
+    idempotency: "at_most_once",
+    category: "crm",
+    description:
+      "Registra una nota, llamada, reunión o visita en la línea de tiempo de un cliente.",
+    icon: "notebook-pen",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      customer_id: inId("Cliente"),
+      body: inText("Nota", true),
+      kind: {
+        label: "Tipo",
+        type: "enum",
+        values: ["note", "call", "meeting", "visit", "other"],
+      },
+    },
+  },
+  "vendix.customer.assign_owner": {
+    label: "Asignar responsable del cliente",
+    module: "Clientes",
+    permission: "store:customers:update",
+    idempotency: "replay_safe",
+    category: "crm",
+    description: "Asigna la persona del equipo que atiende a un cliente.",
+    icon: "user-check",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      customer_id: inId("Cliente"),
+      owner_user_id: inId("Responsable (usuario)"),
+    },
+  },
+  "vendix.crm_opportunity.create": {
+    label: "Crear oportunidad",
+    module: "CRM",
+    permission: "store:crm_pipeline:manage",
+    idempotency: "at_most_once",
+    category: "crm",
+    description:
+      "Crea una oportunidad de venta para un cliente en el embudo del CRM, con valor y fecha esperada.",
+    icon: "target",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      customer_id: inId("Cliente"),
+      title: inText("Título", true),
+      amount: inMoney("Valor", false),
+      pipeline_id: inId("Embudo", false),
+      stage_id: inId("Etapa", false),
+      owner_user_id: inId("Responsable (usuario)", false),
+      expected_close_date: { label: "Cierre esperado", type: "date" },
+    },
+  },
+  "vendix.crm_opportunity.move": {
+    label: "Mover oportunidad de etapa",
+    module: "CRM",
+    permission: "store:crm_pipeline:manage",
+    idempotency: "at_most_once",
+    category: "crm",
+    description:
+      "Mueve una oportunidad a otra etapa de su embudo (ganada, perdida con motivo, etc.).",
+    icon: "move-right",
+    kind: "write",
+    inputs: {
+      opportunity_id: inId("Oportunidad"),
+      stage_id: inId("Etapa destino"),
+      lost_reason: inText("Motivo (si la etapa es de perdida)"),
+    },
+  },
+  "vendix.segment.add_member": {
+    label: "Agregar cliente a segmento",
+    module: "CRM",
+    permission: "store:crm_segments:manage",
+    idempotency: "replay_safe",
+    category: "crm",
+    description: "Agrega un cliente a un segmento del CRM (si ya está, no cambia nada).",
+    icon: "users",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      segment_id: inId("Segmento"),
+      customer_id: inId("Cliente"),
+    },
+  },
+  // ---- QUI-1225 (F3): sales ----
+  /** One-line quotation, built like «Vender» (shelf price when none is given). */
+  "vendix.quotation.create": {
+    label: "Crear cotización",
+    module: "Ventas",
+    permission: "store:quotations:create",
+    idempotency: "at_most_once",
+    category: "sales",
+    description:
+      "Crea una cotización de un producto con su cantidad para un cliente, con el precio de la tienda o uno indicado.",
+    icon: "file-text",
+    kind: "write",
+    scope: "conversation_customer",
+    inputs: {
+      product_id: inId("Producto"),
+      quantity: { label: "Cantidad", type: "int", required: true, min: 1 },
+      product_variant_id: inId("Variante", false),
+      unit_price: inMoney("Precio unitario (vacío: el de la tienda)", false),
+      customer_id: inId("Cliente", false),
+      valid_until: { label: "Válida hasta", type: "date" },
+      notes: inText("Notas"),
+    },
+  },
+  /** `record_id` is the sale created from the accepted quotation. */
+  "vendix.quotation.convert_to_order": {
+    label: "Convertir cotización en venta",
+    module: "Ventas",
+    permission: "store:quotations:convert",
+    idempotency: "at_most_once",
+    category: "sales",
+    description: "Convierte una cotización aceptada en una venta.",
+    icon: "file-output",
+    kind: "write",
+    inputs: { quotation_id: inId("Cotización") },
+  },
+  "vendix.order.apply_coupon": {
+    label: "Aplicar cupón a una venta",
+    module: "Ventas",
+    permission: "store:orders:update",
+    idempotency: "at_most_once",
+    category: "sales",
+    description: "Aplica un código de cupón a una venta que aún no está pagada.",
+    icon: "ticket-percent",
+    kind: "write",
+    inputs: {
+      order_id: inId("Venta"),
+      coupon_code: inText("Código del cupón", true),
+    },
+  },
+  /**
+   * Wompi link of the store (needs its Wompi payment method configured). The
+   * `output` hands `url` and `id` to fields, e.g. to send it by WhatsApp.
+   */
+  "vendix.payment_link.create": {
+    label: "Generar link de pago",
+    module: "Ventas",
+    permission: "store:payments:process",
+    idempotency: "at_most_once",
+    category: "sales",
+    description:
+      "Genera un link de pago de Wompi por un valor, opcionalmente atado a una venta (con venta: por defecto su saldo pendiente y nunca más que él), para enviarlo al cliente.",
+    icon: "link",
+    kind: "write",
+    output: "payment_link",
+    inputs: {
+      name: inText("Concepto", true),
+      amount: inMoney("Valor (vacío: lo escribe el cliente)", false),
+      description: inText("Descripción"),
+      order_id: inId("Venta", false),
+      expires_at: { label: "Vence el", type: "date" },
+    },
+  },
+  // ---- QUI-1225 (F3): bookings ----
+  "vendix.booking.cancel": {
+    label: "Cancelar reserva",
+    module: "Reservas",
+    permission: "store:reservations:update",
+    idempotency: "at_most_once",
+    category: "bookings",
+    description:
+      "Cancela una reserva; si tenía anticipo, decide si se devuelve, queda como saldo a favor o se retiene.",
+    icon: "calendar-x",
+    kind: "write",
+    inputs: {
+      booking_id: inId("Reserva"),
+      leftover_action: {
+        label: "Anticipo pagado",
+        type: "enum",
+        values: ["credit", "retain", "refund"],
+      },
+      refund_method: {
+        label: "Devolver por",
+        type: "enum",
+        values: ["cash", "bank_transfer", "card", "wompi"],
+      },
+    },
+  },
+  "vendix.booking.reschedule": {
+    label: "Reprogramar reserva",
+    module: "Reservas",
+    permission: "store:reservations:update",
+    idempotency: "at_most_once",
+    category: "bookings",
+    description:
+      "Mueve una reserva pendiente o confirmada a otra fecha y hora disponibles. Si la tienda exige aprobar los cambios de horario, deja una solicitud pendiente y la reserva no se mueve.",
+    icon: "calendar-clock",
+    kind: "write",
+    inputs: {
+      booking_id: inId("Reserva"),
+      date: { label: "Nueva fecha", type: "date", required: true },
+      start_time: inText("Hora de inicio (HH:mm)", true),
+      end_time: inText("Hora de fin (HH:mm)", true),
+      provider_id: inId("Profesional", false),
     },
   },
   // ---- P3: external systems (connectors, see WORKFLOW_CONNECTOR_CATALOG) ----
@@ -1264,6 +2287,12 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Integraciones",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "integrations",
+    description: "Llama a un servicio externo por HTTP, con credenciales guardadas de la tienda.",
+    icon: "globe",
+    kind: "write",
+    ai: { enabled: false },
+    output: "http",
     inputs: {
       method: {
         label: "Método",
@@ -1280,6 +2309,298 @@ export const WORKFLOW_ACTION_CATALOG = {
         min: 1,
         max: 30,
       },
+      // QUI-1225 (F4): API key credential of the store (name). The engine adds
+      // it where the credential says (header, Bearer or query) and only
+      // toward its allowed host; its value never appears in the flow.
+      credential: inText("Credencial (API key guardada)"),
+    },
+  },
+  /**
+   * QUI-1225 (F4, Rafael P1 A): signed outbound webhook. POSTs a JSON body to
+   * `url` with the same HMAC signature as the store's webhooks
+   * (`X-Vendix-Signature`, key = the secret named in `signing_secret`), so the
+   * receiver can verify it comes from the store. Empty `body`: the request's
+   * fields. Same URL policy as the HTTP node (no private addresses).
+   */
+  "vendix.webhook.send": {
+    label: "Enviar webhook",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "integrations",
+    description:
+      "Envía los datos de la solicitud a otro sistema por POST, firmado para que pueda verificar que viene de tu tienda.",
+    icon: "send",
+    kind: "write",
+    ai: { enabled: false },
+    inputs: {
+      url: inText("URL de destino", true),
+      signing_secret: inText("Secreto de firma (nombre guardado)", true),
+      event: inText("Nombre del evento (por defecto workflow.webhook)"),
+      body: inText("Cuerpo JSON (vacío: los campos de la solicitud)"),
+    },
+  },
+  // ---- QUI-1225 (F6): external connectors of the first batch ----
+  /**
+   * Status of a Wompi payment of the store: a payment link of Vendix (by its
+   * id, e.g. the `id` saved by «Generar link de pago») or a Wompi transaction
+   * (by its id), read with the store's Wompi keys (Ajustes > Pagos). The
+   * `output` hands `status`, `paid`, `amount` and `transaction_id` to fields.
+   */
+  "vendix.wompi.payment_status": {
+    label: "Consultar pago de Wompi",
+    module: "Integraciones",
+    permission: "store:payments:view",
+    idempotency: "replay_safe",
+    category: "integrations",
+    description:
+      "Consulta si un link de pago o una transacción de Wompi de la tienda ya se pagó, con su estado y valor.",
+    icon: "credit-card",
+    kind: "read",
+    output: "payment_status",
+    ai: { conversation: false },
+    inputs: {
+      payment_link_id: inId("Link de pago (Vendix)", false),
+      transaction_id: inText("Transacción de Wompi (id)"),
+    },
+  },
+  /**
+   * Telegram bot message. `credential` is an API key whose allowed host is
+   * api.telegram.org (its value = the bot token of BotFather); empty = the
+   * store's only API key for that host.
+   */
+  "vendix.telegram.send_message": {
+    label: "Enviar mensaje por Telegram",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "Envía un mensaje de texto con el bot de Telegram de la tienda a un chat, grupo o canal.",
+    icon: "send",
+    kind: "write",
+    ai: { conversation: false },
+    inputs: {
+      chat_id: inText("Chat de Telegram (id o @canal)", true),
+      text: inText("Mensaje", true),
+      credential: inText("Credencial (API key de api.telegram.org)"),
+    },
+  },
+  /**
+   * Google Sheets through an Apps Script web app published by the owner: the
+   * API key's value is the web app URL (allowed host script.google.com). One
+   * value per line of `values` becomes one cell of the new row.
+   */
+  "vendix.google_sheets.append_row": {
+    label: "Agregar fila a Google Sheets",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "integrations",
+    description:
+      "Agrega una fila al final de una hoja de Google Sheets de la tienda (un valor por línea, una celda por valor).",
+    icon: "file-spreadsheet",
+    kind: "write",
+    inputs: {
+      values: inText("Valores de la fila (uno por línea)", true),
+      sheet: inText("Pestaña (vacío: la primera)"),
+      credential: inText("Credencial (API key de script.google.com)"),
+    },
+  },
+  /**
+   * Email sent with the store's own Resend or SendGrid account (its domain),
+   * not the platform's. `credential`: API key of api.resend.com or
+   * api.sendgrid.com; empty = the store's only one for the provider.
+   */
+  "vendix.email_api.send": {
+    label: "Enviar correo con Resend o SendGrid",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "Envía un correo desde el dominio de la tienda con su propia cuenta de Resend o SendGrid.",
+    icon: "mail",
+    kind: "write",
+    inputs: {
+      provider: {
+        label: "Proveedor",
+        type: "enum",
+        required: true,
+        values: ["resend", "sendgrid"],
+      },
+      from: inText("De (correo verificado en el proveedor)", true),
+      to: inText("Para (correo)", true),
+      subject: inText("Asunto", true),
+      body: inText("Mensaje", true),
+      credential: inText("Credencial (API key del proveedor)"),
+    },
+  },
+  /**
+   * Email through the store's own SMTP server. The server is the allowed host
+   * of the `credential` API key and its value is the password, so the
+   * password only ever goes to that server.
+   */
+  "vendix.smtp.send": {
+    label: "Enviar correo por SMTP",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "Envía un correo desde el buzón de la tienda con su propio servidor SMTP.",
+    icon: "server",
+    kind: "write",
+    inputs: {
+      credential: inText("Credencial (API key: dominio = servidor SMTP, valor = contraseña)", true),
+      smtp_user: inText("Usuario SMTP", true),
+      from: inText("De (correo; vacío: el usuario SMTP)"),
+      to: inText("Para (correo)", true),
+      subject: inText("Asunto", true),
+      body: inText("Mensaje", true),
+      smtp_port: { label: "Puerto (465, 587, 25 o 2525; por defecto 587)", type: "int", min: 25, max: 2525 },
+    },
+  },
+  // ---- QUI-1225 (F6): external connectors, second batch (Alegra, Envía, Mercado Pago) ----
+  /**
+   * Alegra contact (tercero) in the owner's accounting. `credential`: API key
+   * whose allowed host is api.alegra.com and whose value is `correo:token`
+   * (Alegra → Configuración → Integraciones → API).
+   */
+  "vendix.alegra.create_contact": {
+    label: "Crear tercero en Alegra",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "accounting",
+    description:
+      "Crea un cliente o proveedor (tercero) en la contabilidad de Alegra de la tienda.",
+    icon: "user-plus",
+    kind: "write",
+    output: "external_record",
+    inputs: {
+      name: inText("Nombre o razón social", true),
+      identification_type: {
+        label: "Tipo de documento",
+        type: "enum",
+        required: true,
+        values: ["CC", "NIT", "CE", "PP", "TI", "DIE"],
+      },
+      identification: inText("Número de documento (sin dígito de verificación)", true),
+      contact_type: { label: "Tipo de tercero", type: "enum", values: ["client", "provider"] },
+      email: inText("Correo"),
+      phone: inText("Teléfono"),
+      address: inText("Dirección"),
+      city: inText("Ciudad"),
+      credential: inText("Credencial (API key de api.alegra.com)"),
+    },
+  },
+  /**
+   * Alegra sales invoice (not stamped before the DIAN: Vendix keeps issuing
+   * its own electronic invoices). Client by Alegra id or by its document
+   * number; one item per line `id del ítem en Alegra | cantidad | precio`
+   * and optionally `| id del impuesto` (Alegra adds that tax to the price).
+   */
+  "vendix.alegra.create_invoice": {
+    label: "Crear factura en Alegra",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "accounting",
+    description:
+      "Registra una factura de venta en la contabilidad de Alegra de la tienda (borrador por defecto, sin emitirla ante la DIAN).",
+    icon: "file-text",
+    kind: "write",
+    output: "external_record",
+    ai: { conversation: false },
+    inputs: {
+      client_id: inText("Cliente en Alegra (id)"),
+      client_identification: inText("Cliente en Alegra (número de documento)"),
+      items: inText(
+        "Ítems (uno por línea: id del ítem en Alegra | cantidad | precio sin impuestos | id del impuesto, opcional)",
+        true,
+      ),
+      status: { label: "Estado", type: "enum", values: ["draft", "open"] },
+      due_days: { label: "Días de plazo (0: contado)", type: "int", min: 0, max: 365 },
+      observations: inText("Observaciones"),
+      credential: inText("Credencial (API key de api.alegra.com)"),
+    },
+  },
+  /**
+   * Envía (envia.com) rates of one carrier for a package; hands the cheapest
+   * service to fields. `credential`: API key of envia.com (its token).
+   */
+  "vendix.envia.quote": {
+    label: "Cotizar envío con Envía",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "replay_safe",
+    category: "integrations",
+    description:
+      "Cotiza un envío con una transportadora en Envía (envia.com) y devuelve el servicio más barato con su precio y días.",
+    icon: "truck",
+    kind: "read",
+    output: "shipping_quote",
+    inputs: ENVIA_INPUTS,
+  },
+  /**
+   * Envía shipping label: the carrier's guide, its tracking link and the
+   * label PDF. It is charged to the owner's Envía balance.
+   */
+  "vendix.envia.create_guide": {
+    label: "Crear guía con Envía",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "integrations",
+    description:
+      "Crea la guía de un envío en Envía (envia.com) con la transportadora elegida; se cobra del saldo de la cuenta de Envía. Sin servicio, primero cotiza y usa el más barato (dos llamadas a Envía).",
+    icon: "package",
+    kind: "write",
+    output: "shipping_guide",
+    inputs: ENVIA_INPUTS,
+  },
+  /**
+   * Mercado Pago payment link (Checkout Pro preference) with the store's own
+   * access token. `reference` goes as external reference, to look the payment
+   * up later; empty = the request's reference (`{{instance.reference}}`).
+   */
+  "vendix.mercadopago.payment_link": {
+    label: "Generar link de pago de Mercado Pago",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "at_most_once",
+    category: "sales",
+    description:
+      "Crea un link de pago de Mercado Pago con la cuenta de la tienda, por un valor y concepto. Su id es el de la preferencia en Mercado Pago; para consultar el pago usa la referencia.",
+    icon: "link",
+    kind: "write",
+    output: "payment_link",
+    inputs: {
+      title: inText("Concepto", true),
+      amount: inMoney("Valor"),
+      reference: inText("Referencia (vacío: la de la solicitud, {{instance.reference}})"),
+      payer_email: inText("Correo del pagador"),
+      credential: inText("Credencial (API key de api.mercadopago.com)"),
+    },
+  },
+  /** Status of a Mercado Pago payment of the store's account, by reference or payment id. */
+  "vendix.mercadopago.payment_status": {
+    label: "Consultar pago de Mercado Pago",
+    module: "Integraciones",
+    permission: "store:workflows:manage",
+    idempotency: "replay_safe",
+    category: "integrations",
+    description:
+      "Consulta si un pago de Mercado Pago de la tienda ya entró, por su referencia o su número de pago.",
+    icon: "credit-card",
+    kind: "read",
+    output: "payment_status",
+    ai: { conversation: false },
+    inputs: {
+      reference: inText("Referencia del link"),
+      payment_id: inText("Pago de Mercado Pago (número)"),
+      credential: inText("Credencial (API key de api.mercadopago.com)"),
     },
   },
   /** P3.3: outbound email with the store's layout; `body` is the template. */
@@ -1288,6 +2609,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Conectores",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "communication",
+    description: "Envía un correo con el diseño de la tienda.",
+    icon: "mail",
+    kind: "write",
     inputs: {
       to: inText("Para (correo)", true),
       subject: inText("Asunto", true),
@@ -1308,12 +2633,21 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Conectores",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "communication",
+    description: "Envía una plantilla de correo de la tienda con los datos del destinatario.",
+    icon: "mail",
+    kind: "write",
+    // Bound to a canvas node (`node_key`), which the AI cannot know: not an
+    // AI tool until it has its own template choice (review r1, H3).
+    ai: { enabled: false },
     inputs: {
       node_key: inText("Nodo (identificador interno)", false),
       to: inText("Para (correo)", true),
       customer_id: inId("Cliente (para los datos)", false),
       order_id: inId("Venta (para los datos)", false),
       booking_id: inId("Reserva (para los datos)", false),
+      // QUI-1225 (F3): the PDF of this invoice of the store goes attached.
+      attach_invoice_id: inId("Factura a adjuntar (PDF)", false),
     },
   },
   /**
@@ -1325,6 +2659,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Conectores",
     permission: "store:crm_campaigns:send",
     idempotency: "at_most_once",
+    category: "communication",
+    description: "Envía un mensaje de WhatsApp dentro de la ventana de conversación.",
+    icon: "message-circle",
+    kind: "write",
     inputs: {
       to: inText("Teléfono (con indicativo)", true),
       template: inText("Plantilla aprobada", true),
@@ -1346,6 +2684,13 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Conectores",
     permission: "store:crm_campaigns:send",
     idempotency: "at_most_once",
+    category: "communication",
+    description: "Envía una plantilla aprobada de WhatsApp.",
+    icon: "message-square",
+    kind: "write",
+    // Bound to a canvas node (`node_key`), which the AI cannot know: not an
+    // AI tool until it has its own template choice (review r1, H3).
+    ai: { enabled: false },
     inputs: {
       node_key: inText("Nodo (identificador interno)", false),
       to: inText("Teléfono (con indicativo, opcional)"),
@@ -1356,12 +2701,155 @@ export const WORKFLOW_ACTION_CATALOG = {
       product_id: inId("Producto (para los datos)", false),
     },
   },
+  /**
+   * QUI-1215: hands the WhatsApp chat that started the request to a person
+   * (user, role or group; empty = stays unassigned for the team), leaves the
+   * summary as an internal note and stops the AI in that chat until a person
+   * resumes it. The conversation always comes from the request, never from
+   * an input. As an AI tool, the AI writes the summary.
+   */
+  "vendix.whatsapp.handoff": {
+    label: "Pasar el chat a una persona",
+    module: "Comunicación",
+    permission: "store:crm_inbox:assign",
+    idempotency: "at_most_once",
+    category: "communication",
+    description:
+      "Pasa el chat de WhatsApp a una persona del equipo con un resumen de lo hablado y la IA deja de responder en ese chat.",
+    icon: "user-check",
+    kind: "write",
+    ai: {
+      description:
+        "Pasa el chat a una persona del equipo cuando no sabes la respuesta, el cliente lo pide o está molesto. Escribe en summary un resumen breve de lo hablado y lo que necesita el cliente.",
+    },
+    inputs: {
+      to: { label: "Asignar a", type: "assignee" },
+      summary: inText("Resumen para el asesor"),
+      summary_mode: {
+        label: "Resumen",
+        type: "enum",
+        values: ["auto", "none"],
+      },
+      customer_message: inText("Aviso al cliente (solo con la ventana de 24 h abierta)"),
+    },
+  },
+  /**
+   * QUI-1215: ends the AI turn in the chat that started the request: waits
+   * for the next customer message, keeps quiet some minutes, or keeps quiet
+   * until a person resumes it.
+   */
+  "vendix.whatsapp.end_turn": {
+    label: "Terminar el turno de la IA",
+    module: "Comunicación",
+    permission: "store:crm_inbox:manage",
+    idempotency: "replay_safe",
+    category: "communication",
+    description: "Termina el turno de la IA en el chat de WhatsApp sin responder más.",
+    icon: "x-octagon",
+    kind: "write",
+    ai: {
+      description:
+        "Termina tu turno en el chat cuando la conversación ya quedó resuelta o no debes responder más.",
+    },
+    inputs: {
+      mode: {
+        label: "Después",
+        type: "enum",
+        values: ["wait_next", "silence_minutes", "until_resumed"],
+      },
+      minutes: { label: "Minutos de silencio", type: "int", min: 1, max: 10080 },
+    },
+  },
+  /**
+   * QUI-1215 (P6 A, R13) · read tools of «Responder con IA»: the store's
+   * real data. AI tools only (`node: false`); they never change anything.
+   * The customer ones narrow to the chat's customer, whose id the server
+   * puts in `customer_id` (never the customer's text).
+   */
+  "vendix.catalog.search_products": {
+    label: "Buscar productos, precios y disponibilidad",
+    module: "Ventas",
+    permission: "store:products:read",
+    idempotency: "replay_safe",
+    category: "sales",
+    description:
+      "Busca en los productos activos publicados en la tienda online y devuelve nombre, precio, disponibilidad y variantes. Lo que no está publicado en la tienda online no aparece.",
+    icon: "search",
+    kind: "read",
+    node: false,
+    ai: {
+      description:
+        "Busca productos o servicios publicados en la tienda online por lo que pide el cliente. Devuelve id, nombre, precio de catálogo, si hay disponibilidad y sus variantes. Usa solo estos datos para hablar de precios y stock.",
+    },
+    inputs: {
+      query: inText("Qué busca el cliente", true),
+      limit: { label: "Máximo de resultados", type: "int", min: 1, max: 10 },
+    },
+  },
+  "vendix.customer.orders_status": {
+    label: "Consultar pedidos del cliente del chat",
+    module: "Ventas",
+    permission: "store:orders:read",
+    idempotency: "replay_safe",
+    category: "sales",
+    description: "Lista los pedidos recientes del cliente del chat con su estado, total y lo que falta por pagar.",
+    icon: "package-search",
+    kind: "read",
+    scope: "conversation_customer",
+    node: false,
+    ai: {
+      description:
+        "Consulta los pedidos recientes del cliente de esta conversación (número, fecha, estado, total y saldo pendiente). Opcionalmente filtra por número de pedido.",
+    },
+    inputs: {
+      customer_id: inId("Cliente"),
+      order_number: inText("Número de pedido"),
+    },
+  },
+  "vendix.customer.bookings_status": {
+    label: "Consultar reservas del cliente del chat",
+    module: "Reservas",
+    permission: "store:reservations:read",
+    idempotency: "replay_safe",
+    category: "bookings",
+    description: "Lista las reservas próximas y recientes del cliente del chat con su fecha, servicio y estado.",
+    icon: "calendar-search",
+    kind: "read",
+    scope: "conversation_customer",
+    node: false,
+    ai: {
+      description:
+        "Consulta las reservas próximas y recientes del cliente de esta conversación (fecha, hora, servicio y estado).",
+    },
+    inputs: { customer_id: inId("Cliente") },
+  },
+  "vendix.customer.balance": {
+    label: "Consultar saldo pendiente del cliente del chat",
+    module: "Cartera",
+    permission: "store:accounts_receivable:read",
+    idempotency: "replay_safe",
+    category: "receivables",
+    description: "Devuelve cuánto debe el cliente del chat y sus cuentas por cobrar abiertas.",
+    icon: "wallet",
+    kind: "read",
+    scope: "conversation_customer",
+    node: false,
+    ai: {
+      description:
+        "Consulta cuánto debe el cliente de esta conversación: total pendiente y cuentas por cobrar abiertas con su vencimiento.",
+    },
+    inputs: { customer_id: inId("Cliente") },
+  },
   /** P3.3: issues the electronic invoice of a sale to the DIAN (Vendix module). */
   "vendix.invoice.emit_order": {
     label: "Emitir factura electrónica DIAN de una venta",
     module: "Facturación",
     permission: "invoicing:write",
     idempotency: "at_most_once",
+    category: "invoicing",
+    description: "Factura una venta y la emite a la DIAN.",
+    icon: "file-check",
+    kind: "write",
     inputs: { order_id: inId("Venta") },
   },
   /**
@@ -1374,6 +2862,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Documentos",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "documents",
+    description: "Genera un documento desde una plantilla de la tienda.",
+    icon: "file-plus",
+    kind: "write",
     inputs: {
       template_key: inText("Plantilla (clave)", true),
       title: inText("Título del documento"),
@@ -1390,6 +2882,10 @@ export const WORKFLOW_ACTION_CATALOG = {
     module: "Documentos",
     permission: "store:workflows:manage",
     idempotency: "at_most_once",
+    category: "documents",
+    description: "Pide la firma de un documento.",
+    icon: "file-signature",
+    kind: "write",
     inputs: {
       document_key: inText("Documento (clave del requisito)", true),
       signer_name: inText("Nombre del firmante", true),
@@ -1442,6 +2938,391 @@ export const WORKFLOW_VENDIX_ACTION_MAP_KEYS = Object.fromEntries(
 >;
 
 /**
+ * Release #1900 · how each input the AI may fill in «Responder con IA» is kept
+ * to the customer of THAT chat. The server enforces it on every call, on a
+ * retry and when a person approves (`chat-customer.guard.ts`).
+ *
+ * - `booking` … `opportunity`: a record that must belong to the chat customer.
+ * - `customer_email` / `customer_phone`: a recipient; only the chat customer's.
+ * - `own_data`: filters a search already limited to the chat customer.
+ * - `request`: names something of this same request.
+ * - `store`: the store's catalog or settings, nobody's personal data.
+ * - `new_value`: identifying data being saved, never used to look anyone up;
+ *   the AI is not told why it failed (it would reveal who already exists).
+ * - `server`: never offered to the AI nor taken from it.
+ * - `free`: plain text or amounts; never identifies a stored record.
+ */
+export const WORKFLOW_CHAT_GUARDS = [
+  "booking",
+  "order",
+  "invoice",
+  "quotation",
+  "receivable",
+  "opportunity",
+  "customer_email",
+  "customer_phone",
+  "own_data",
+  "request",
+  "store",
+  "new_value",
+  "server",
+  "free",
+] as const;
+export type WorkflowChatGuard = (typeof WORKFLOW_CHAT_GUARDS)[number];
+
+/** Input types that can carry an identifier: each one needs its guard. */
+const CHAT_GUARDED_TYPES: readonly WorkflowValueType[] = ["id", "text", "int", "number"];
+
+const ENVIA_CHAT_GUARDS: Readonly<Record<keyof typeof ENVIA_INPUTS, WorkflowChatGuard>> = {
+  carrier: "store",
+  service: "store",
+  origin_name: "free",
+  origin_phone: "free",
+  origin_street: "free",
+  origin_city: "free",
+  origin_state: "free",
+  origin_postal_code: "free",
+  destination_name: "free",
+  destination_phone: "free",
+  destination_email: "free",
+  destination_street: "free",
+  destination_city: "free",
+  destination_state: "free",
+  destination_postal_code: "free",
+  weight_kg: "free",
+  length_cm: "free",
+  width_cm: "free",
+  height_cm: "free",
+  declared_value: "free",
+  content: "free",
+  environment: "store",
+  credential: "store",
+};
+
+/**
+ * Guard of every input of the actions offered in «Responder con IA», except
+ * `scope_input` (the server fills it with the chat customer). A new action
+ * without its guards here is not offered in the chat and fails
+ * `workflow-chat-guards.spec.ts`.
+ */
+export const WORKFLOW_CHAT_INPUT_GUARDS: Partial<
+  Record<WorkflowVendixActionName, Readonly<Record<string, WorkflowChatGuard>>>
+> = {
+  "vendix.customer.create": {
+    first_name: "free",
+    last_name: "free",
+    email: "new_value",
+    phone: "new_value",
+    document_type: "free",
+    document_number: "new_value",
+  },
+  "vendix.customer.update": { first_name: "free", last_name: "free", phone: "new_value" },
+  "vendix.customer.add_tag": { tag_id: "store" },
+  "vendix.expense.create": { category_id: "store", description: "free" },
+  "vendix.invoice.create_from_order": { order_id: "order" },
+  "vendix.invoice.emit_order": { order_id: "order" },
+  "vendix.credit_note.create": { invoice_id: "invoice", reason: "free" },
+  "vendix.order.register_payment": {
+    order_id: "order",
+    store_payment_method_id: "store",
+    reference: "free",
+  },
+  "vendix.order.change_status": { order_id: "order", reason: "free" },
+  "vendix.booking.confirm": { booking_id: "booking" },
+  "vendix.booking.create": {
+    product_id: "store",
+    start_time: "free",
+    end_time: "free",
+    provider_id: "store",
+    product_variant_id: "store",
+    notes: "free",
+  },
+  "vendix.order.create": {
+    product_id: "store",
+    quantity: "free",
+    product_variant_id: "store",
+    notes: "free",
+  },
+  "vendix.receivable.register_payment": {
+    receivable_id: "receivable",
+    payment_method: "free",
+    reference: "free",
+  },
+  "vendix.crm_task.create": { title: "free", description: "free", due_in_days: "free" },
+  "vendix.product.find": { search: "store", category_id: "store", limit: "free" },
+  "vendix.order.find": { search: "own_data", limit: "free" },
+  "vendix.inventory.get_stock": {
+    product_id: "store",
+    product_variant_id: "store",
+    location_id: "store",
+  },
+  "vendix.customer.add_note": { body: "free" },
+  "vendix.customer.assign_owner": { owner_user_id: "store" },
+  "vendix.crm_opportunity.create": {
+    title: "free",
+    pipeline_id: "store",
+    stage_id: "store",
+    owner_user_id: "store",
+  },
+  "vendix.crm_opportunity.move": {
+    opportunity_id: "opportunity",
+    stage_id: "store",
+    lost_reason: "free",
+  },
+  "vendix.segment.add_member": { segment_id: "store" },
+  "vendix.quotation.create": {
+    product_id: "store",
+    quantity: "free",
+    product_variant_id: "store",
+    notes: "free",
+  },
+  "vendix.quotation.convert_to_order": { quotation_id: "quotation" },
+  "vendix.order.apply_coupon": { order_id: "order", coupon_code: "store" },
+  "vendix.payment_link.create": { name: "free", description: "free", order_id: "order" },
+  "vendix.booking.cancel": { booking_id: "booking" },
+  "vendix.booking.reschedule": {
+    booking_id: "booking",
+    start_time: "free",
+    end_time: "free",
+    provider_id: "store",
+  },
+  "vendix.google_sheets.append_row": { values: "free", sheet: "store", credential: "store" },
+  "vendix.email_api.send": {
+    from: "store",
+    to: "customer_email",
+    subject: "free",
+    body: "free",
+    credential: "store",
+  },
+  "vendix.smtp.send": {
+    credential: "store",
+    smtp_user: "store",
+    from: "store",
+    to: "customer_email",
+    subject: "free",
+    body: "free",
+    smtp_port: "store",
+  },
+  "vendix.alegra.create_contact": {
+    name: "free",
+    identification: "new_value",
+    email: "new_value",
+    phone: "new_value",
+    address: "free",
+    city: "free",
+    credential: "store",
+  },
+  "vendix.envia.quote": ENVIA_CHAT_GUARDS,
+  "vendix.envia.create_guide": ENVIA_CHAT_GUARDS,
+  "vendix.mercadopago.payment_link": {
+    title: "free",
+    reference: "server",
+    payer_email: "server",
+    credential: "store",
+  },
+  "vendix.email.send": { to: "customer_email", subject: "free", body: "free" },
+  "vendix.whatsapp.send": {
+    to: "customer_phone",
+    template: "store",
+    language: "store",
+    params: "free",
+  },
+  "vendix.whatsapp.handoff": { summary: "free", customer_message: "free" },
+  "vendix.whatsapp.end_turn": { minutes: "free" },
+  "vendix.catalog.search_products": { query: "store", limit: "free" },
+  "vendix.customer.orders_status": { order_number: "own_data" },
+  "vendix.document.issue": { template_key: "store", title: "free", requirement_key: "request" },
+  "vendix.document.request_signature": {
+    document_key: "request",
+    signer_name: "free",
+    signer_document: "free",
+    signer_email: "customer_email",
+    signer_phone: "customer_phone",
+    role_label: "free",
+  },
+};
+
+/**
+ * Inputs of an action that could carry an identifier and declare no guard
+ * for the chat (`id` inputs cannot be declared `free` nor `new_value`).
+ */
+export function inputsWithoutChatGuard(
+  inputs: Record<string, WorkflowActionInputSpec>,
+  guards: Readonly<Record<string, WorkflowChatGuard>>,
+  scopeInput: string | null,
+): string[] {
+  return Object.entries(inputs)
+    .filter(([key, input]) => {
+      if (key === scopeInput || !CHAT_GUARDED_TYPES.includes(input.type)) return false;
+      const guard = guards[key];
+      return !guard || (input.type === "id" && (guard === "free" || guard === "new_value"));
+    })
+    .map(([key]) => key);
+}
+
+/** Category of an entry that declares none, from its module (new entries). */
+const CAPABILITY_CATEGORY_BY_MODULE: Record<string, WorkflowCapabilityCategory> = {
+  Clientes: "crm",
+  CRM: "crm",
+  Proveedores: "purchasing",
+  Compras: "purchasing",
+  Empleados: "people",
+  Nómina: "people",
+  Gastos: "accounting",
+  Contabilidad: "accounting",
+  Cartera: "receivables",
+  Pagos: "sales",
+  Ventas: "sales",
+  Inventario: "inventory",
+  Facturación: "invoicing",
+  Reservas: "bookings",
+  Restaurante: "restaurant",
+  Conectores: "communication",
+  Comunicación: "communication",
+  Documentos: "documents",
+  Integraciones: "integrations",
+};
+
+/**
+ * QUI-1225: one capability of the unique catalog, resolved with its defaults.
+ * The SAME entry is a canvas node (a step action) and, when `ai.enabled`, a
+ * tool of the AI step, with the same permission, inputs and idempotency.
+ */
+export interface WorkflowCapability {
+  key: WorkflowVendixActionName;
+  label: string;
+  description: string;
+  module: string;
+  category: WorkflowCapabilityCategory;
+  icon: string;
+  kind: WorkflowCapabilityKind;
+  scope: WorkflowCapabilityScope;
+  /** Input that receives the conversation's customer id (scope `conversation_customer`). */
+  scope_input: string | null;
+  permission: string;
+  idempotency: WorkflowActionIdempotency;
+  plan_feature: string | null;
+  inputs: Record<string, WorkflowActionInputSpec>;
+  /** `conversation`: also offered in «Responder con IA» (a chat with a customer). */
+  ai: {
+    enabled: boolean;
+    conversation: boolean;
+    /** How each input is kept to the chat customer (WORKFLOW_CHAT_INPUT_GUARDS). */
+    chat_guards: Readonly<Record<string, WorkflowChatGuard>>;
+    tool_name: string;
+    description: string;
+  };
+  /** QUI-1215: usable as a canvas node (false = AI tool only). */
+  node: boolean;
+}
+
+/**
+ * Stable tool name of a capability (`vendix.expense.create` →
+ * `expense__create`): letters, digits and "_" only, as providers require.
+ */
+export function capabilityToolName(key: string): string {
+  return key.replace(/^vendix\./, "").replace(/\./g, "__").replace(/[^a-zA-Z0-9_]/g, "_");
+}
+
+/**
+ * Resolved capability of a registry entry, or null for an unknown key. An
+ * entry without the QUI-1225 fields still appears in the library and as an
+ * AI tool (category from its module, kind `write`), so a new action needs no
+ * extra work to be both a node and a tool. An input of type `assignee` that
+ * is required keeps it a node only (the AI cannot build an assignee).
+ */
+export function workflowCapability(key: string): WorkflowCapability | null {
+  if (!Object.prototype.hasOwnProperty.call(WORKFLOW_ACTION_CATALOG, key)) return null;
+  const name = key as WorkflowVendixActionName;
+  const spec = WORKFLOW_ACTION_CATALOG[name] as WorkflowActionSpec;
+  const inputs = spec.inputs as Record<string, WorkflowActionInputSpec>;
+  const description = spec.description ?? spec.label;
+  const scope = spec.scope ?? "store";
+  const scopeInput = scope === "conversation_customer" ? spec.scope_input ?? "customer_id" : null;
+  const chatGuards = WORKFLOW_CHAT_INPUT_GUARDS[name] ?? {};
+  const needsAssignee = Object.values(inputs).some(
+    (i) => i.type === "assignee" && i.required === true,
+  );
+  return {
+    key: name,
+    label: spec.label,
+    description,
+    module: spec.module,
+    category: spec.category ?? CAPABILITY_CATEGORY_BY_MODULE[spec.module] ?? "integrations",
+    icon: spec.icon ?? "zap",
+    kind: spec.kind ?? "write",
+    scope,
+    scope_input: scopeInput,
+    permission: spec.permission,
+    idempotency: spec.idempotency,
+    plan_feature: spec.plan_feature ?? null,
+    inputs,
+    ai: {
+      enabled: spec.ai?.enabled !== false && !needsAssignee,
+      conversation:
+        spec.ai?.conversation !== false &&
+        inputsWithoutChatGuard(inputs, chatGuards, scopeInput).length === 0,
+      chat_guards: chatGuards,
+      tool_name: capabilityToolName(name),
+      description: spec.ai?.description ?? description,
+    },
+    node: spec.node !== false,
+  };
+}
+
+/** Every capability of the registry, resolved (library and AI tools). */
+export const WORKFLOW_CAPABILITIES: readonly WorkflowCapability[] =
+  WORKFLOW_VENDIX_ACTIONS.map((k) => workflowCapability(k) as WorkflowCapability);
+
+/** Capabilities the AI step may offer as tools. */
+export const WORKFLOW_AI_TOOL_CAPABILITIES: readonly WorkflowCapability[] =
+  WORKFLOW_CAPABILITIES.filter((c) => c.ai.enabled);
+
+/** Capability behind a tool name, when it is an AI tool. */
+export function capabilityOfToolName(toolName: string): WorkflowCapability | null {
+  return WORKFLOW_AI_TOOL_CAPABILITIES.find((c) => c.ai.tool_name === toolName) ?? null;
+}
+
+/** QUI-1225 (P4 A): form field type that captures each input type. */
+const CAPABILITY_FIELD_TYPE: Partial<Record<WorkflowValueType, WorkflowFieldType>> = {
+  id: "number",
+  int: "number",
+  number: "number",
+  money: "money",
+  text: "text",
+  date: "date",
+  boolean: "boolean",
+  enum: "select",
+};
+
+/**
+ * QUI-1225 (Rafael P4 A): the step form fields generated from a capability's
+ * inputs (one per input, same key, label and required mark), so a library
+ * node is a form that feeds its action. `assignee` inputs are configured on
+ * the action itself and get no field. Empty for an unknown key.
+ */
+export function capabilityFormFields(key: string): WorkflowFieldDef[] {
+  const capability = workflowCapability(key);
+  if (!capability) return [];
+  const fields: WorkflowFieldDef[] = [];
+  for (const [inputKey, input] of Object.entries(capability.inputs)) {
+    const type = CAPABILITY_FIELD_TYPE[input.type];
+    if (!type) continue;
+    fields.push({
+      key: inputKey,
+      type,
+      label: input.label,
+      ...(input.required === true && { required: true }),
+      ...(input.type === "id" && { help: "Número (id) del registro en Vendix." }),
+      ...(type === "select" && {
+        options: (input.values ?? []).map((value) => ({ value, label: value })),
+      }),
+    });
+  }
+  return fields;
+}
+
+/**
  * `map` of a Vendix action: a literal (string, number, boolean) or a string
  * with `{{tokens}}` of the closed catalog (`{{fields.<field>}}` and
  * WORKFLOW_INSTANCE_TOKENS); an `assignee` input is an assignee definition.
@@ -1464,8 +3345,8 @@ export type WorkflowActionDef =
       map: Record<string, WorkflowActionMapValue>;
       on_error?: WorkflowActionErrorPolicy;
       /**
-       * P3.2: `vendix.http.request` only. Declared field ← response path:
-       * `status`, `body`, `body.<a.b.0.c>` or `headers.<name>`.
+       * P3.2 / QUI-1225 (F3): actions with an output kind only. Declared
+       * field ← path of what the action produced (WORKFLOW_ACTION_OUTPUT_PATHS).
        */
       output?: Record<string, string>;
     };
@@ -1482,7 +3363,78 @@ export const WORKFLOW_SECRET_INPUTS: Partial<
   Record<WorkflowVendixActionName, readonly string[]>
 > = {
   "vendix.http.request": ["url", "headers", "body"],
+  "vendix.webhook.send": ["url", "body"],
 };
+
+/**
+ * QUI-1225 (F3): response paths per output kind (`http` keeps P3.2). A
+ * `records` row column is lower snake case.
+ */
+export const WORKFLOW_ACTION_OUTPUT_PATHS: Record<WorkflowActionOutputKind, RegExp> = {
+  http: WORKFLOW_HTTP_OUTPUT_PATH,
+  records: /^(count|ids|items|first\.[a-z][a-z0-9_]{0,59})$/,
+  stock: /^(available|on_hand|reserved)$/,
+  payment_link: /^(url|id)$/,
+  payment_status: /^(status|paid|amount|transaction_id)$/,
+  external_record: /^(id|number|total)$/,
+  shipping_quote: /^(price|carrier|service|days)$/,
+  shipping_guide: /^(tracking_number|tracking_url|label_url|price|carrier)$/,
+};
+
+/** Output kind of an action, or null when it saves nothing into fields. */
+export function workflowActionOutputKind(name: string): WorkflowActionOutputKind | null {
+  if (!Object.prototype.hasOwnProperty.call(WORKFLOW_ACTION_CATALOG, name)) return null;
+  return (WORKFLOW_ACTION_CATALOG[name as WorkflowVendixActionName] as WorkflowActionSpec).output ?? null;
+}
+
+/**
+ * QUI-1225 (F4, Rafael 24A): kinds of a stored store credential. `secret` is
+ * the P3.2 value used as `{{secrets.NAME}}`; `api_key` is also placed by the
+ * engine itself (header, Bearer or query) and only toward `allowed_host`.
+ */
+export const WORKFLOW_SECRET_KINDS = ["secret", "api_key"] as const;
+export type WorkflowSecretKind = (typeof WORKFLOW_SECRET_KINDS)[number];
+
+export const WORKFLOW_API_KEY_PLACEMENTS = ["header", "bearer", "query"] as const;
+export type WorkflowApiKeyPlacement = (typeof WORKFLOW_API_KEY_PLACEMENTS)[number];
+
+/** `meta` of an `api_key` credential (never the value). */
+export interface WorkflowApiKeyMeta {
+  placement: WorkflowApiKeyPlacement;
+  /** Header name (`header`) or query parameter (`query`); `bearer` uses Authorization. */
+  param_name?: string;
+  /** Host the key may be sent to (exact, or a subdomain of it). */
+  allowed_host: string;
+}
+
+/** Header or query parameter name of an API key. */
+export const WORKFLOW_API_KEY_PARAM_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+
+/** Allowed host of an API key: a public DNS name (no scheme, port or path). */
+export const WORKFLOW_ALLOWED_HOST_PATTERN =
+  /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+/** Shortest API key accepted: shorter values could not be masked reliably. */
+export const WORKFLOW_API_KEY_MIN_LENGTH = 8;
+
+/**
+ * Shared domains where anyone gets a subdomain (public suffixes and hosting
+ * platforms): as allowed host, the "or a subdomain" rule would send the key
+ * to any tenant of them. Not exhaustive; the editor also explains the rule.
+ */
+export const WORKFLOW_SHARED_HOST_SUFFIXES: readonly string[] = [
+  "com.co", "net.co", "org.co", "edu.co", "gov.co", "co.uk", "com.mx", "com.ar",
+  "com.br", "com.pe", "com.ec", "com.ve", "github.io", "gitlab.io", "pages.dev",
+  "workers.dev", "vercel.app", "netlify.app", "herokuapp.com", "web.app",
+  "firebaseapp.com", "appspot.com", "azurewebsites.net", "cloudfront.net",
+  "amazonaws.com", "onrender.com", "fly.dev", "ngrok.io", "ngrok-free.app",
+  "blogspot.com", "wordpress.com", "glitch.me", "repl.co",
+];
+
+/** True when `host` is one of the shared domains (only an exact match). */
+export function isSharedHostSuffix(host: string): boolean {
+  return WORKFLOW_SHARED_HOST_SUFFIXES.includes(host.trim().toLowerCase());
+}
 
 /** How a connector reaches the outside (what its connection page shows). */
 export type WorkflowConnectionKind =
@@ -1491,7 +3443,11 @@ export type WorkflowConnectionKind =
   | "inbound_webhook"
   | "mailbox"
   | "whatsapp_channel"
-  | "dian";
+  | "dian"
+  /** QUI-1225 (F6): an API key of Integraciones → Secretos for the service's domain. */
+  | "api_key"
+  /** QUI-1225 (F6): a payment method configured in Ajustes > Pagos (Wompi). */
+  | "payment_method";
 
 /** Pluggable connector (P3.3, R6): schema = its actions and triggers. */
 export interface WorkflowConnectorSpec {
@@ -1515,6 +3471,14 @@ export const WORKFLOW_CONNECTOR_CATALOG = {
       "Consulta o envía datos a cualquier servicio con una URL pública, con secretos guardados por tienda.",
     connection: "secrets",
     actions: ["vendix.http.request"],
+    triggers: [],
+  },
+  outbound_webhook: {
+    label: "Webhook de salida",
+    description:
+      "Avisa a otro sistema con un POST firmado (HMAC) cuando el flujo llega a este paso.",
+    connection: "secrets",
+    actions: ["vendix.webhook.send"],
     triggers: [],
   },
   inbound_webhook: {
@@ -1552,6 +3516,71 @@ export const WORKFLOW_CONNECTOR_CATALOG = {
     description: "Emite la factura electrónica de una venta con el módulo de facturación de Vendix.",
     connection: "dian",
     actions: ["vendix.invoice.emit_order"],
+    triggers: [],
+  },
+  // ---- QUI-1225 (F6): first batch of external connectors (Rafael 13-dic) ----
+  wompi: {
+    label: "Wompi",
+    description:
+      "Genera links de pago y consulta si un pago ya entró, con la cuenta de Wompi configurada en Ajustes > Pagos.",
+    connection: "payment_method",
+    actions: ["vendix.payment_link.create", "vendix.wompi.payment_status"],
+    triggers: [],
+  },
+  telegram: {
+    label: "Telegram",
+    description:
+      "Avisa al dueño o al equipo con el bot de Telegram de la tienda (token de BotFather guardado como API key).",
+    connection: "api_key",
+    actions: ["vendix.telegram.send_message"],
+    triggers: [],
+  },
+  google_sheets: {
+    label: "Google Sheets",
+    description:
+      "Agrega filas a una hoja de cálculo de la tienda mediante un Apps Script publicado por el dueño.",
+    connection: "api_key",
+    actions: ["vendix.google_sheets.append_row"],
+    triggers: [],
+  },
+  email_api: {
+    label: "Resend / SendGrid",
+    description:
+      "Envía correos desde el dominio de la tienda con su propia cuenta de Resend o SendGrid.",
+    connection: "api_key",
+    actions: ["vendix.email_api.send"],
+    triggers: [],
+  },
+  smtp: {
+    label: "SMTP",
+    description: "Envía correos desde el buzón de la tienda con su propio servidor SMTP.",
+    connection: "api_key",
+    actions: ["vendix.smtp.send"],
+    triggers: [],
+  },
+  // ---- QUI-1225 (F6): second batch (Rafael 13-dic: Alegra, Envía, Mercado Pago) ----
+  alegra: {
+    label: "Alegra",
+    description:
+      "Crea terceros y facturas en la contabilidad de Alegra de la tienda (correo y token de su API).",
+    connection: "api_key",
+    actions: ["vendix.alegra.create_contact", "vendix.alegra.create_invoice"],
+    triggers: [],
+  },
+  envia: {
+    label: "Envía",
+    description:
+      "Cotiza envíos y crea guías con varias transportadoras desde la cuenta de Envía (envia.com) de la tienda.",
+    connection: "api_key",
+    actions: ["vendix.envia.quote", "vendix.envia.create_guide"],
+    triggers: [],
+  },
+  mercadopago: {
+    label: "Mercado Pago",
+    description:
+      "Genera links de pago y consulta si un pago ya entró, con el access token de la cuenta de Mercado Pago de la tienda.",
+    connection: "api_key",
+    actions: ["vendix.mercadopago.payment_link", "vendix.mercadopago.payment_status"],
     triggers: [],
   },
 } as const satisfies Record<string, WorkflowConnectorSpec>;
@@ -1796,9 +3825,46 @@ export interface WorkflowStageDef {
   loop?: WorkflowLoopDef;
   /** P6.1: `ai` stages only (required there). */
   ai?: WorkflowAiDef;
+  /** QUI-1215: `ai_agent` stages only (required there). */
+  agent?: WorkflowAgentDef;
 }
 
-export type WorkflowTriggerDef =
+/**
+ * QUI-1258: what every trigger has as a node of the canvas. All optional: a
+ * flow saved before them reads the same (`to` absent = the start stage).
+ */
+export interface WorkflowTriggerNodeDef {
+  /** Identity of the node in the editor, unique in the flow. */
+  id?: string;
+  /** Position on the canvas (pixels, 0..20000). The engine ignores it. */
+  ui?: { x: number; y: number };
+  /**
+   * Stage where the requests of this trigger enter; absent = the start stage.
+   * Never on `public_form` (its form is the one of the start stage).
+   */
+  to?: string;
+}
+
+/** QUI-1258: default window of the anti-duplicates rule in a new flow. */
+export const WORKFLOW_DEFAULT_NO_REPEAT_HOURS = 24;
+
+/**
+ * QUI-1258: how requests enter the flow. Its presence also says that
+ * `triggers` is the complete list of ways in: a person can only start the
+ * flow when it has the `manual` trigger. A flow saved before it has no
+ * `entry`: it keeps its manual start and no anti-duplicates rule.
+ */
+export interface WorkflowEntryDef {
+  /**
+   * The same customer or record (`once_per` of each trigger) does not enter
+   * again within these hours, whatever the trigger. 0 = off.
+   */
+  no_repeat_hours: number;
+}
+
+export type WorkflowTriggerDef = WorkflowTriggerNodeDef & WorkflowTriggerKindDef;
+
+export type WorkflowTriggerKindDef =
   | { kind: "manual" }
   /** Public form by link: `stage`, when present, must be the start stage. */
   | { kind: "public_form"; stage?: string }
@@ -1811,6 +3877,8 @@ export type WorkflowTriggerDef =
       kind: "event";
       event: WorkflowTriggerEvent;
       map?: Record<string, string>;
+      /** QUI-1215: `whatsapp.message_received` only (chat filters and silence). */
+      whatsapp?: WorkflowWhatsappTriggerDef;
     }
   /**
    * P2.10: starts the flow as actor `system` on a 5-field cron expression
@@ -1842,19 +3910,79 @@ export type WorkflowTriggerDef =
       map?: Record<string, string>;
     };
 
+/**
+ * QUI-1215: when the AI of a flow keeps quiet after a person of the store
+ * writes in the chat: never, for some minutes, or until a person resumes it.
+ */
+export const WORKFLOW_WHATSAPP_HUMAN_SILENCE = ["off", "minutes", "until_resumed"] as const;
+export type WorkflowWhatsappHumanSilence = (typeof WORKFLOW_WHATSAPP_HUMAN_SILENCE)[number];
+
+/** QUI-1215: limits of the WhatsApp trigger settings. */
+export const WORKFLOW_WHATSAPP_LIMITS = {
+  max_ids: 50,
+  max_keywords: 30,
+  max_keyword_length: 60,
+  max_debounce_seconds: 120,
+  max_silence_minutes: 10080,
+  /** Default silence after a person writes (Rafael's example: «callar 2 h»). */
+  default_human_silence_minutes: 120,
+} as const;
+
+/** Hours of a WhatsApp trigger, in the store's time zone. */
+export interface WorkflowWhatsappHoursDef {
+  /** `inside`: acts only inside the hours; `outside`: only outside them. */
+  mode: "inside" | "outside";
+  /** Days of the week the hours apply to (0 = Sunday … 6 = Saturday). */
+  days: number[];
+  /** `HH:MM` (24 h). `to` earlier than `from` crosses midnight. */
+  from: string;
+  to: string;
+}
+
+/**
+ * QUI-1215: in which chats the flow acts and when its AI keeps quiet. Every
+ * filter is optional and all the given ones must hold. A chat without a
+ * linked customer never matches a tag or segment filter.
+ */
+export interface WorkflowWhatsappTriggerDef {
+  /** Only chats nobody of the store is assigned to. */
+  only_unassigned?: boolean;
+  /** Only chats assigned to one of these users. */
+  assigned_to_user_ids?: number[];
+  /** The customer has at least one of these CRM tags (ids). */
+  tags_any?: number[];
+  /** The customer has every one of these CRM tags (ids). */
+  tags_all?: number[];
+  /** The customer is a member of at least one of these CRM segments (ids). */
+  segments_any?: number[];
+  /** The message contains one of these words (case and accents ignored). */
+  keywords?: string[];
+  /** Only the customer's first message in the chat. */
+  first_message_only?: boolean;
+  /** Business hours filter (inside / outside). */
+  hours?: WorkflowWhatsappHoursDef;
+  /** Also act when the customer asks to stop (STOP / baja). Default false. */
+  include_opt_out?: boolean;
+  /** Waits this many seconds and answers the last of several quick messages. */
+  debounce_seconds?: number;
+  silence?: {
+    /** After a person writes in the chat. Default `minutes` (120). */
+    after_human_reply?: WorkflowWhatsappHumanSilence;
+    after_human_minutes?: number;
+    /** Keep quiet while the chat is assigned to someone. */
+    when_assigned?: boolean;
+    /** A message with one of these words pauses the AI in the chat until a person resumes it. */
+    keywords?: string[];
+  };
+}
+
 /** P3.3: variables of an inbound email (`{{email.<key>}}`). */
-export const WORKFLOW_EMAIL_TOKENS: readonly WorkflowCatalogToken[] = [
-  { key: "subject", label: "Asunto", type: "text" },
-  { key: "from", label: "Correo del remitente", type: "text" },
-  { key: "from_name", label: "Nombre del remitente", type: "text" },
-  { key: "text", label: "Texto del mensaje", type: "text" },
-];
+export const WORKFLOW_EMAIL_TOKENS: readonly WorkflowCatalogToken[] =
+  WORKFLOW_EVENT_CATALOG.email.tokens;
 
 /** P3.6: fixed variables of a record besides `{{record.<field>}}`. */
-export const WORKFLOW_RECORD_TOKENS: readonly string[] = [
-  "record.title",
-  "record.reference",
-];
+export const WORKFLOW_RECORD_TOKENS: readonly string[] =
+  WORKFLOW_EVENT_CATALOG.record_date.tokens.map((t) => `record.${t.key}`);
 
 /** P3.6: field types a custom collection may declare. */
 export const WORKFLOW_RECORD_FIELD_TYPES = [
@@ -1916,10 +4044,29 @@ export interface WorkflowDefinitionV1 {
   fields: WorkflowFieldDef[];
   stages: WorkflowStageDef[];
   triggers?: WorkflowTriggerDef[];
+  /** QUI-1258: entry rules; absent in flows saved before them. */
+  entry?: WorkflowEntryDef;
   /** Approval gate (P1.3): the operation this flow governs. */
   governs?: WorkflowGovernsDef;
   start_roles?: string[];
 }
+
+const CANVAS_POSITION_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["x", "y"],
+  properties: {
+    x: { type: "number", minimum: 0, maximum: 20000 },
+    y: { type: "number", minimum: 0, maximum: 20000 },
+  },
+} as const;
+
+/** QUI-1258: node properties every trigger kind accepts. */
+const TRIGGER_NODE_SCHEMA = {
+  id: { $ref: "#/$defs/key" },
+  ui: CANVAS_POSITION_SCHEMA,
+} as const;
+const TRIGGER_TO_SCHEMA = { to: { $ref: "#/$defs/key" } } as const;
 
 /** JSON Schema (draft 2020-12). Documents the structure; the validator is the authority. */
 export const WORKFLOW_V1_JSON_SCHEMA = {
@@ -1964,13 +4111,18 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
           {
             additionalProperties: false,
             required: ["kind"],
-            properties: { kind: { const: "manual" } },
+            properties: {
+              kind: { const: "manual" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
+            },
           },
           {
             additionalProperties: false,
             required: ["kind"],
             properties: {
               kind: { const: "public_form" },
+              ...TRIGGER_NODE_SCHEMA,
               stage: { $ref: "#/$defs/key" },
             },
           },
@@ -1979,10 +4131,49 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             required: ["kind", "event"],
             properties: {
               kind: { const: "event" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
               event: { enum: [...WORKFLOW_TRIGGER_EVENTS] },
               map: {
                 type: "object",
                 additionalProperties: { type: "string", maxLength: 500 },
+              },
+              whatsapp: {
+                description: "QUI-1215: only with event whatsapp.message_received.",
+                type: "object",
+                additionalProperties: false,
+                properties: {
+                  only_unassigned: { type: "boolean" },
+                  assigned_to_user_ids: { type: "array", items: { type: "integer", minimum: 1 } },
+                  tags_any: { type: "array", items: { type: "integer", minimum: 1 } },
+                  tags_all: { type: "array", items: { type: "integer", minimum: 1 } },
+                  segments_any: { type: "array", items: { type: "integer", minimum: 1 } },
+                  keywords: { type: "array", items: { type: "string", minLength: 1, maxLength: 60 } },
+                  first_message_only: { type: "boolean" },
+                  hours: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["mode", "days", "from", "to"],
+                    properties: {
+                      mode: { enum: ["inside", "outside"] },
+                      days: { type: "array", items: { type: "integer", minimum: 0, maximum: 6 } },
+                      from: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" },
+                      to: { type: "string", pattern: "^([01]\\d|2[0-3]):[0-5]\\d$" },
+                    },
+                  },
+                  include_opt_out: { type: "boolean" },
+                  debounce_seconds: { type: "integer", minimum: 0, maximum: 120 },
+                  silence: {
+                    type: "object",
+                    additionalProperties: false,
+                    properties: {
+                      after_human_reply: { enum: [...WORKFLOW_WHATSAPP_HUMAN_SILENCE] },
+                      after_human_minutes: { type: "integer", minimum: 1, maximum: 10080 },
+                      when_assigned: { type: "boolean" },
+                      keywords: { type: "array", items: { type: "string", minLength: 1, maxLength: 60 } },
+                    },
+                  },
+                },
               },
             },
           },
@@ -1991,19 +4182,27 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             required: ["kind", "cron"],
             properties: {
               kind: { const: "schedule" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
               cron: { type: "string", minLength: 9, maxLength: 120 },
             },
           },
           {
             additionalProperties: false,
             required: ["kind"],
-            properties: { kind: { const: "webhook" } },
+            properties: {
+              kind: { const: "webhook" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
+            },
           },
           {
             additionalProperties: false,
             required: ["kind"],
             properties: {
               kind: { const: "email" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
               map: {
                 type: "object",
                 additionalProperties: { type: "string", maxLength: 500 },
@@ -2015,6 +4214,8 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             required: ["kind", "field", "days_before"],
             properties: {
               kind: { const: "record_date" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
               field: { $ref: "#/$defs/key" },
               days_before: {
                 type: "integer",
@@ -2028,6 +4229,18 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             },
           },
         ],
+      },
+    },
+    entry: {
+      type: "object",
+      additionalProperties: false,
+      required: ["no_repeat_hours"],
+      properties: {
+        no_repeat_hours: {
+          type: "integer",
+          minimum: 0,
+          maximum: WORKFLOW_LIMITS.maxNoRepeatHours,
+        },
       },
     },
     governs: {
@@ -2338,15 +4551,7 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
         type: { enum: [...WORKFLOW_STAGE_TYPES] },
         description: { type: "string", maxLength: 2000 },
         start: { type: "boolean" },
-        ui: {
-          type: "object",
-          additionalProperties: false,
-          required: ["x", "y"],
-          properties: {
-            x: { type: "number", minimum: 0, maximum: 20000 },
-            y: { type: "number", minimum: 0, maximum: 20000 },
-          },
-        },
+        ui: CANVAS_POSITION_SCHEMA,
         outcome: { enum: [...WORKFLOW_END_OUTCOMES] },
         assignee: { $ref: "#/$defs/assignee" },
         quorum: {
@@ -2557,8 +4762,85 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
                 route_to: { $ref: "#/$defs/key" },
               },
             },
+            tools: {
+              type: "array",
+              maxItems: WORKFLOW_LIMITS.maxAiTools,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["capability", "mode"],
+                properties: {
+                  capability: { type: "string", minLength: 1 },
+                  mode: { enum: [...WORKFLOW_AI_TOOL_MODES] },
+                  fixed: { $ref: "#/$defs/toolFixed" },
+                },
+              },
+            },
+            max_tool_calls: {
+              type: "integer",
+              minimum: 1,
+              maximum: WORKFLOW_LIMITS.maxAiToolCalls,
+            },
           },
         },
+        agent: {
+          description: "QUI-1215: ai_agent stages only («Responder con IA»).",
+          type: "object",
+          additionalProperties: false,
+          required: ["rules", "replies_cap"],
+          properties: {
+            rules: {
+              type: "string",
+              minLength: 1,
+              maxLength: WORKFLOW_AGENT_LIMITS.max_rules,
+            },
+            resources: {
+              type: "string",
+              maxLength: WORKFLOW_AGENT_LIMITS.max_resources,
+            },
+            tools: {
+              type: "array",
+              maxItems: WORKFLOW_LIMITS.maxAiTools,
+              items: {
+                type: "object",
+                additionalProperties: false,
+                required: ["capability", "mode"],
+                properties: {
+                  capability: { type: "string", minLength: 1 },
+                  mode: { enum: [...WORKFLOW_AI_TOOL_MODES] },
+                  fixed: { $ref: "#/$defs/toolFixed" },
+                },
+              },
+            },
+            max_tool_calls: {
+              type: "integer",
+              minimum: 1,
+              maximum: WORKFLOW_LIMITS.maxAiToolCalls,
+            },
+            history_messages: {
+              type: "integer",
+              minimum: 1,
+              maximum: WORKFLOW_AGENT_LIMITS.max_history,
+            },
+            replies_cap: {
+              type: "integer",
+              minimum: 1,
+              maximum: WORKFLOW_AGENT_LIMITS.max_replies_cap,
+            },
+          },
+        },
+      },
+    },
+    toolFixed: {
+      description: "QUI-1215: inputs fixed by the designer for every call of a tool.",
+      type: "object",
+      additionalProperties: {
+        anyOf: [
+          { type: "string", maxLength: 2000 },
+          { type: "number" },
+          { type: "boolean" },
+          { $ref: "#/$defs/assignee" },
+        ],
       },
     },
   },

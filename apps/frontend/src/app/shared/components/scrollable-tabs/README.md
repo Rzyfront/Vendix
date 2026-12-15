@@ -56,7 +56,7 @@ type ScrollableTabSize = "xs" | "sm" | "md" | "lg";
 
 ## Importante
 
-- Las flechas de scroll se muestran/ocultan automaticamente segun el overflow (via `ResizeObserver`).
+- Las flechas de scroll se muestran/ocultan automáticamente segun el overflow (via `ResizeObserver`).
 - Al cambiar `activeTab`, se hace auto-scroll para traer la tab activa a la vista (`scrollIntoView`).
 - El scroll lateral usa `scrollBy` con 75% del ancho visible del contenedor.
 - El tamano afecta tanto a las tabs como a las flechas de navegacion.

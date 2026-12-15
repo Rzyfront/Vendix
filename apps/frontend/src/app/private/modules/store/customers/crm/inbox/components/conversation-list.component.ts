@@ -13,13 +13,17 @@ import type {
   FilterConfig,
   FilterValues,
 } from '../../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import { AgentStatusChipComponent } from './agent-status-chip.component';
+import { adLabel } from '../../shared/crm.utils';
 import {
+  CrmAdRef,
   CrmChannel,
   CrmConversation,
   InboxAdvancedFilters,
   InboxFilter,
 } from '../crm-inbox.interface';
 import {
+  AI_FILTER_OPTIONS,
   CHANNEL_META,
   CONVERSATION_STATUS_META,
   EMAIL_ORIGIN_OPTIONS,
@@ -56,6 +60,13 @@ const ADVANCED_FILTERS: FilterConfig[] = [
       label: CHANNEL_META[channel].label,
       value: channel,
     })),
+  },
+  {
+    key: 'ai',
+    label: 'Atención de la IA',
+    type: 'select',
+    placeholder: 'Todos',
+    options: AI_FILTER_OPTIONS,
   },
   {
     key: 'origin',
@@ -95,6 +106,7 @@ const ADVANCED_FILTERS: FilterConfig[] = [
     InputsearchComponent,
     OptionsDropdownComponent,
     ScrollableTabsComponent,
+    AgentStatusChipComponent,
   ],
   template: `
     <div class="flex h-full min-h-0 flex-col">
@@ -241,6 +253,31 @@ const ADVANCED_FILTERS: FilterConfig[] = [
                   <span class="truncate text-xs text-[var(--color-text-secondary)]">
                     {{ assigneeLabel(conversation) }}
                   </span>
+                  @if (conversation.agent_state) {
+                    <app-crm-agent-status-chip [state]="conversation.agent_state"></app-crm-agent-status-chip>
+                  }
+                  @if ((conversation.pending_actions ?? 0) > 0) {
+                    <app-badge variant="warning" size="xsm" data-testid="pending-badge">
+                      <span class="inline-flex items-center gap-1">
+                        <span
+                          class="inline-flex animate-pulse motion-reduce:animate-none"
+                          data-testid="pending-badge-pulse"
+                          aria-hidden="true"
+                        >
+                          <app-icon name="bell" [size]="12"></app-icon>
+                        </span>
+                        Pide permiso ({{ conversation.pending_actions }})
+                      </span>
+                    </app-badge>
+                  }
+                  @if (conversation.ad; as ad) {
+                    <span
+                      class="inline-flex min-w-0 max-w-full items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-semibold text-primary-on-tint"
+                    >
+                      <app-icon name="megaphone" [size]="11"></app-icon>
+                      <span class="truncate">Llegó por el anuncio {{ adName(ad) }}</span>
+                    </span>
+                  }
                 </div>
               </div>
             </button>
@@ -293,11 +330,21 @@ export class ConversationListComponent {
   protected readonly advancedFilters = computed<FilterConfig[]>(() => {
     const channel = this.advanced().channel;
     const configs = withStoreDateFilter(ADVANCED_FILTERS, this.timezone());
-    if (!channel || channel === 'email') return configs;
+    if (!channel) return configs;
+    // r4 H11: the AI of the flows answers WhatsApp, never emails.
+    if (channel === 'email') {
+      return configs.map((config) =>
+        config.key === 'ai'
+          ? { ...config, disabled: true, helpText: 'La IA de los flujos no atiende correos.' }
+          : config,
+      );
+    }
     return configs.map((config) =>
       config.key === 'channel'
         ? config
-        : { ...config, disabled: true, helpText: 'Solo correos: elige el canal Correo para usarlo.' },
+        : config.key === 'ai'
+          ? config
+          : { ...config, disabled: true, helpText: 'Solo correos: elige el canal Correo para usarlo.' },
     );
   });
   protected readonly toFilters = toAdvancedFilters;
@@ -306,6 +353,7 @@ export class ConversationListComponent {
     const a = this.advanced();
     return {
       channel: a.channel ?? null,
+      ai: a.ai ?? null,
       origin: a.origin ?? null,
       message_status: a.message_status ?? null,
       ...dateFilterValues(a),
@@ -340,6 +388,10 @@ export class ConversationListComponent {
         ? 'Cuando un cliente te escriba por WhatsApp, SMS o correo, la conversación aparecerá aquí.'
         : 'Aquí verás las conversaciones que te asignen.',
   );
+
+  protected adName(ad: CrmAdRef): string {
+    return adLabel(ad);
+  }
 
   protected title(conversation: CrmConversation): string {
     return conversationTitle(conversation);

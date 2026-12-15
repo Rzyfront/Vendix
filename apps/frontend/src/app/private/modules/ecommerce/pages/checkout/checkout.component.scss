@@ -249,6 +249,11 @@
     padding: 2rem;
 }
 
+// QUI-1227: datos del invitado encima del paso 1 (sin ventana).
+.checkout-guest {
+    margin-bottom: 1.5rem;
+}
+
 .checkout-section {
     h2 {
         font-size: var(--fs-lg);
@@ -672,8 +677,8 @@
 // address-map-picker — fuente chica, padding ajustado, 1 sola linea,
 // max 40px de alto — pero con tokens de warning/tema (no colores fijos),
 // ahora VIVE DENTRO de `.checkout-actions--summary` (ver mas abajo), arriba
-// de `.checkout-actions__row`. Mismo nodo en desktop y en la barra fija de
-// mobile: no hay logica ni markup duplicados.
+// de `.checkout-actions__row`. En celular/tablet va en la barra fija
+// (`.checkout-block-reason--bar`).
 .coupon-preview-reason {
     margin: 0.375rem 0 0;
     font-size: 0.75rem;
@@ -1616,6 +1621,11 @@
 
 .delivery-subhead {
     margin-top: 1.5rem;
+
+    // Recibe el foco por código al elegir domicilio: no es un control.
+    &:focus {
+        outline: none;
+    }
 }
 
 // C.3: mapa cuadrado (1:1, ver `.map-phone-frame` mas abajo) + formulario.
@@ -1748,41 +1758,65 @@ app-address-map-picker {
     color: var(--color-text-secondary);
 }
 
-// Botonera fija abajo en móvil/tablet, como el footer del carrito
-// (app-cart-mobile-footer): Volver/Continuar siempre visibles sin bajar
-// hasta el resumen. Mismo breakpoint (1023px) y z-index (40).
+// En celular/tablet las acciones viven en la barra fija (app-store-bottom-bar);
+// el espacio bajo el pie lo reserva el layout según el alto de esa barra.
 @media (max-width: 1023px) {
-    .checkout-page {
-        // Clearance para la botonera fija: que nunca tape el final del
-        // resumen ni las ofertas.
-        padding-bottom: calc(120px + env(safe-area-inset-bottom, 0px));
-    }
-
     .checkout-actions--summary {
-        position: fixed;
-        bottom: 0;
-        left: 0;
-        right: 0;
-        z-index: 40;
-        margin-top: 0;
-        border-radius: 0;
-        border-left: 0;
-        border-right: 0;
-        border-bottom: 0;
-        background: rgba(var(--color-surface-rgb, 255, 255, 255), 0.92);
-        backdrop-filter: blur(20px);
-        -webkit-backdrop-filter: blur(20px);
-        padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+        display: none;
+    }
+}
 
-        // En la barra fija los dos botones siempre caben en una linea: sin
-        // wrap la fila mide lo que el boton (antes reservaba una segunda
-        // linea vacia de ~52px bajo Anterior/Continuar).
-        .checkout-actions__row {
-            flex-wrap: nowrap;
+// Aviso dentro de la barra: fila propia arriba y sin tope de alto, para que en
+// pantallas angostas se lea completo.
+.checkout-block-reason--bar {
+    flex: 0 0 100%;
+    margin: 0;
+    max-height: none;
+}
 
-            > * {
-                flex: 1 1 0;
-            }
+// Desglose del cajón: mismas filas que la tarjeta «Resumen».
+.bar-breakdown {
+    .summary-row {
+        gap: 12px;
+
+        > :last-child {
+            white-space: nowrap;
         }
     }
+
+    hr {
+        border: none;
+        border-top: 1px solid var(--color-border);
+        margin: 0.75rem 0;
+    }
+}
+
+.consent-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.consent-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.consent-text {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.consent-label {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-semibold);
+  color: var(--color-text-primary);
+}
+
+.consent-hint {
+  font-size: var(--fs-xs);
+  color: var(--color-text-secondary);
 }

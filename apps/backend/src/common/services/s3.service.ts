@@ -11,6 +11,10 @@ import {
   UploadPartCommand,
   CompleteMultipartUploadCommand,
   AbortMultipartUploadCommand,
+  ListObjectsV2Command,
+  DeleteObjectsCommand,
+  CopyObjectCommand,
+  ListObjectVersionsCommand,
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { Upload } from '@aws-sdk/lib-storage';
@@ -73,6 +77,14 @@ export class PwaIconDerivationError extends Error {
 @Injectable()
 export class S3Service {
   private readonly s3Client: S3Client;
+  /**
+   * Client used ONLY to sign `PutObject` URLs. Same region and credentials as
+   * `s3Client`, but with `requestChecksumCalculation: 'WHEN_REQUIRED'`: the
+   * default (`WHEN_SUPPORTED`) makes the presigner add the CRC32 of an EMPTY
+   * body (`x-amz-checksum-crc32=AAAAAA==`) to the URL, so S3 would refuse
+   * every real upload. Kept apart so no existing call changes behaviour.
+   */
+  private readonly presignPutClient: S3Client;
   private readonly bucketName: string;
   private readonly logger = new Logger(S3Service.name);
 
@@ -103,6 +115,10 @@ export class S3Service {
     }
 
     this.s3Client = new S3Client(s3Config);
+    this.presignPutClient = new S3Client({
+      ...s3Config,
+      requestChecksumCalculation: 'WHEN_REQUIRED',
+    });
   }
 
   /** Bucket the keys of this service belong to. */
@@ -313,6 +329,57 @@ export class S3Service {
   }
 
   /**
+   * Single `PutObject` with `ServerSideEncryption: 'AES256'` and an explicit
+   * `ContentLength`, for objects that must be stored encrypted (importer
+   * sources, §11.2). Returns the `VersionId` (null on an unversioned bucket).
+   * `uploadFile` stays as it is for its current callers.
+   */
+  async putObjectEncrypted(
+    key: string,
+    body: Buffer,
+    contentType: string,
+  ): Promise<{ versionId: string | null }> {
+    this.validateS3Key(key);
+    const res = await this.s3Client.send(
+      new PutObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+        Body: body,
+        ContentType: contentType,
+        ContentLength: body.length,
+        ServerSideEncryption: 'AES256',
+      }),
+    );
+    return { versionId: res.VersionId ?? null };
+  }
+
+  /**
+   * Server-side copy inside the bucket (the bytes never pass through this
+   * process), stored with `ServerSideEncryption: 'AES256'`. Content type and
+   * metadata are copied from the source. Returns the new `VersionId`.
+   */
+  async copyObjectEncrypted(
+    sourceKey: string,
+    destinationKey: string,
+  ): Promise<{ versionId: string | null }> {
+    this.validateS3Key(sourceKey);
+    this.validateS3Key(destinationKey);
+    const res = await this.s3Client.send(
+      new CopyObjectCommand({
+        Bucket: this.bucketName,
+        Key: destinationKey,
+        CopySource: `${this.bucketName}/${sourceKey
+          .split('/')
+          .map(encodeURIComponent)
+          .join('/')}`,
+        MetadataDirective: 'COPY',
+        ServerSideEncryption: 'AES256',
+      }),
+    );
+    return { versionId: res.VersionId ?? null };
+  }
+
+  /**
    * Reads an object back as a Buffer.
    *
    * Needed by anything that has to hand the bytes to something else in-process
@@ -427,11 +494,21 @@ export class S3Service {
   /**
    * Streams an object and returns its sha256 and byte length without holding
    * it in memory (files assembled from parts are never hashed by the API).
+   * With `versionId` it hashes exactly that version (the one a previous
+   * `headObjectMeta` saw), so a later overwrite of the key cannot slip in
+   * between the metadata check and the hash.
    */
-  async hashObject(key: string): Promise<{ sha256: string; size: number }> {
+  async hashObject(
+    key: string,
+    versionId?: string,
+  ): Promise<{ sha256: string; size: number }> {
     this.validateS3Key(key);
     const res = await this.s3Client.send(
-      new GetObjectCommand({ Bucket: this.bucketName, Key: key }),
+      new GetObjectCommand({
+        Bucket: this.bucketName,
+        Key: key,
+        ...(versionId ? { VersionId: versionId } : {}),
+      }),
     );
     const body = res.Body as Readable | undefined;
     if (!body || typeof (body as any)[Symbol.asyncIterator] !== 'function') {
@@ -479,23 +556,188 @@ export class S3Service {
   }
 
   /**
+   * Presigned `PutObject` URL whose signature covers `Content-Type`,
+   * `Content-Length` and `x-amz-server-side-encryption: AES256`: S3 refuses a
+   * PUT with another type, another size or without encryption. The caller
+   * must send exactly the returned `headers`. No checksum query parameters
+   * are added (see `presignPutClient`). `expiresIn` in seconds.
+   */
+  async getPresignedPutUrl(
+    key: string,
+    opts: { contentType: string; contentLength: number; expiresIn: number },
+  ): Promise<{ url: string; headers: Record<string, string> }> {
+    this.validateS3Key(key);
+    if (!Number.isSafeInteger(opts.contentLength) || opts.contentLength <= 0) {
+      throw new BadRequestException('contentLength must be a positive integer');
+    }
+    if (!Number.isSafeInteger(opts.expiresIn) || opts.expiresIn <= 0) {
+      throw new BadRequestException('expiresIn must be a positive integer');
+    }
+    const command = new PutObjectCommand({
+      Bucket: this.bucketName,
+      Key: key,
+      ContentType: opts.contentType,
+      ContentLength: opts.contentLength,
+      ServerSideEncryption: 'AES256',
+    });
+    const url = await getSignedUrl(this.presignPutClient, command, {
+      expiresIn: opts.expiresIn,
+      // Keep these as signed HEADERS (not query parameters), so the browser
+      // has to send them and S3 checks them against the signature.
+      signableHeaders: new Set(['content-type', 'content-length']),
+      unhoistableHeaders: new Set(['x-amz-server-side-encryption']),
+    });
+    return {
+      url,
+      headers: {
+        'Content-Type': opts.contentType,
+        'Content-Length': String(opts.contentLength),
+        'x-amz-server-side-encryption': 'AES256',
+      },
+    };
+  }
+
+  /**
    * Deletes a file from S3
    * @param key Path of the file in S3
+   * @param versionId Optional. Without it, on a versioned bucket S3 only adds a
+   *   delete marker and the bytes stay; with it, that exact version (or delete
+   *   marker) is removed for good. Pair it with `listObjectVersions` to purge.
    */
-  async deleteFile(key: string): Promise<void> {
+  async deleteFile(key: string, versionId?: string): Promise<void> {
     try {
       this.validateS3Key(key);
       const command = new DeleteObjectCommand({
         Bucket: this.bucketName,
         Key: key,
+        ...(versionId ? { VersionId: versionId } : {}),
       });
 
       await this.s3Client.send(command);
-      this.logger.log(`File deleted successfully: ${key}`);
+      this.logger.log(
+        versionId
+          ? `File version deleted successfully: ${key} (${versionId})`
+          : `File deleted successfully: ${key}`,
+      );
     } catch (error) {
       this.logger.error(`Error deleting file from S3: ${error.message}`);
       throw error;
     }
+  }
+
+  /**
+   * One page (up to 1000) of the objects under `prefix`, with their
+   * `LastModified`. Used by retention sweeps that delete by age; pass the
+   * returned `next_token` to read the next page (`null` when done), or
+   * `startAfter` to resume after a key from an earlier listing.
+   */
+  async listObjectsPage(
+    prefix: string,
+    opts: { continuationToken?: string; startAfter?: string } = {},
+  ): Promise<{
+    objects: { key: string; last_modified: Date | null }[];
+    next_token: string | null;
+  }> {
+    this.validateS3Key(prefix);
+    const res = await this.s3Client.send(
+      new ListObjectsV2Command({
+        Bucket: this.bucketName,
+        Prefix: prefix,
+        ContinuationToken: opts.continuationToken,
+        StartAfter: opts.continuationToken ? undefined : opts.startAfter,
+        MaxKeys: 1000,
+      }),
+    );
+    return {
+      objects: (res.Contents ?? [])
+        .filter((o): o is typeof o & { Key: string } => !!o.Key)
+        .map((o) => ({ key: o.Key, last_modified: o.LastModified ?? null })),
+      next_token: res.IsTruncated ? (res.NextContinuationToken ?? null) : null,
+    };
+  }
+
+  /**
+   * One page (up to 1000 entries) of every version AND delete marker under
+   * `prefix`. On a versioned bucket a plain delete leaves the bytes behind;
+   * purging means deleting each entry with `deleteFile(key, versionId)`.
+   * Pass the returned markers to read the next page (both `null` when done).
+   * On an unversioned bucket each object comes once with `version_id: 'null'`.
+   */
+  async listObjectVersions(
+    prefix: string,
+    opts: { keyMarker?: string; versionIdMarker?: string } = {},
+  ): Promise<{
+    versions: {
+      key: string;
+      version_id: string;
+      is_latest: boolean;
+      is_delete_marker: boolean;
+      last_modified: Date | null;
+    }[];
+    next_key_marker: string | null;
+    next_version_id_marker: string | null;
+  }> {
+    this.validateS3Key(prefix);
+    const res = await this.s3Client.send(
+      new ListObjectVersionsCommand({
+        Bucket: this.bucketName,
+        Prefix: prefix,
+        KeyMarker: opts.keyMarker,
+        VersionIdMarker: opts.keyMarker ? opts.versionIdMarker : undefined,
+        MaxKeys: 1000,
+      }),
+    );
+    type VersionEntry = {
+      Key?: string;
+      VersionId?: string;
+      IsLatest?: boolean;
+      LastModified?: Date;
+    };
+    const map = (entries: VersionEntry[] | undefined, isDeleteMarker: boolean) =>
+      (entries ?? [])
+        .filter((e) => !!e.Key)
+        .map((e) => ({
+          key: e.Key as string,
+          version_id: e.VersionId ?? 'null',
+          is_latest: e.IsLatest ?? false,
+          is_delete_marker: isDeleteMarker,
+          last_modified: e.LastModified ?? null,
+        }));
+    return {
+      versions: [...map(res.Versions, false), ...map(res.DeleteMarkers, true)],
+      next_key_marker: res.IsTruncated ? (res.NextKeyMarker ?? null) : null,
+      next_version_id_marker: res.IsTruncated
+        ? (res.NextVersionIdMarker ?? null)
+        : null,
+    };
+  }
+
+  /**
+   * Deletes up to 1000 keys in one `DeleteObjects` call. Never throws for a
+   * per-key failure: S3 reports them in `Errors` and they come back in
+   * `failed`, so the caller keeps (and retries later) only what did not go.
+   * A key that did not exist counts as deleted (S3 does not distinguish).
+   */
+  async deleteObjects(
+    keys: string[],
+  ): Promise<{ deleted: string[]; failed: { key: string; message: string }[] }> {
+    if (keys.length === 0) return { deleted: [], failed: [] };
+    if (keys.length > 1000) {
+      throw new BadRequestException('deleteObjects accepts at most 1000 keys');
+    }
+    keys.forEach((key) => this.validateS3Key(key));
+    const res = await this.s3Client.send(
+      new DeleteObjectsCommand({
+        Bucket: this.bucketName,
+        Delete: { Objects: keys.map((Key) => ({ Key })), Quiet: false },
+      }),
+    );
+    const failed = (res.Errors ?? []).map((e) => ({
+      key: e.Key ?? '',
+      message: `${e.Code ?? 'Error'}: ${e.Message ?? ''}`.trim(),
+    }));
+    const failedKeys = new Set(failed.map((f) => f.key));
+    return { deleted: keys.filter((k) => !failedKeys.has(k)), failed };
   }
 
   /**
@@ -562,6 +804,42 @@ export class S3Service {
       };
     } catch {
       return null;
+    }
+  }
+
+  /**
+   * HEAD with the fields an integrity check needs: type, length, `VersionId`
+   * (null on an unversioned bucket), `ServerSideEncryption` and `ETag`.
+   * Returns `null` only when S3 says the object does not exist; any other
+   * failure (network, throttling, credentials) is rethrown, so the caller can
+   * tell "not uploaded yet" from "S3 is unreachable". An unsafe key throws.
+   * `headObject` keeps its current contract.
+   */
+  async headObjectMeta(key: string): Promise<{
+    contentType: string | null;
+    contentLength: number | null;
+    versionId: string | null;
+    serverSideEncryption: string | null;
+    eTag: string | null;
+  } | null> {
+    this.validateS3Key(key);
+    try {
+      const response = await this.s3Client.send(
+        new HeadObjectCommand({ Bucket: this.bucketName, Key: key }),
+      );
+      return {
+        contentType: response.ContentType ?? null,
+        contentLength:
+          response.ContentLength !== undefined
+            ? Number(response.ContentLength)
+            : null,
+        versionId: response.VersionId ?? null,
+        serverSideEncryption: response.ServerSideEncryption ?? null,
+        eTag: response.ETag ?? null,
+      };
+    } catch (error) {
+      if (isS3NotFoundError(error)) return null;
+      throw error;
     }
   }
 

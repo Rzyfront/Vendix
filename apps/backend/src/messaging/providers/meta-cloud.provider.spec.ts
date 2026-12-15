@@ -401,4 +401,36 @@ describe('MetaCloudMessagingProvider', () => {
     });
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  describe('person without a visible phone (QUI-1257)', () => {
+    const USER_ID = 'CO.13491208655302741918';
+    const sentBody = () => JSON.parse(fetchSpy.mock.calls[0][1].body as string);
+
+    beforeEach(() =>
+      fetchSpy.mockResolvedValue(jsonResponse(200, { messages: [{ id: 'wamid.U' }] })),
+    );
+
+    it.each([
+      ['text', {}, 'text'],
+      ['a template', { body: undefined, template: { name: 'hola', language: 'es', variables: [] } }, 'template'],
+    ])('sends %s to the user id in `recipient`, whole and without `to`', async (_name, extra, type) => {
+      const result = await createProvider().send(message({ to: USER_ID, ...extra }), channel);
+      expect(result.status).toBe('sent');
+      expect(sentBody()).toMatchObject({ recipient: USER_ID, type });
+      expect(sentBody()).not.toHaveProperty('to');
+    });
+
+    it('with a phone the request is the same as always', async () => {
+      await createProvider().send(message(), channel);
+      expect(sentBody()).toMatchObject({ to: '573001234567' });
+      expect(sentBody()).not.toHaveProperty('recipient');
+    });
+
+    it('maps 131062 (type not allowed for a user id) to INVALID_RECIPIENT', async () => {
+      fetchSpy.mockResolvedValue(metaError(400, 131062));
+      await expect(
+        createProvider().send(message({ to: USER_ID }), channel),
+      ).resolves.toMatchObject({ status: 'failed', error_code: 'INVALID_RECIPIENT', retryable: false });
+    });
+  });
 });

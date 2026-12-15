@@ -1,6 +1,8 @@
 import { InvoiceScannerService } from './invoice-scanner.service';
 import { StoreCurrencyInfo } from '../../../../ai-engine/utils/ocr-money.util';
 import { VatResponsibilityService } from '@common/helpers/vat-responsibility.helper';
+import { RequestContextService } from '@common/context/request-context.service';
+import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 
 const COP: StoreCurrencyInfo = { code: 'COP', decimal_places: 0 };
 
@@ -608,6 +610,34 @@ describe('InvoiceScannerService.matchProducts — I.a aviso de estado fiscal', (
     expect(hasWarning(result.warnings, '/admin/fiscal/wizard')).toBe(false);
     expect(hasWarning(result.warnings, 'No es que falte configuración')).toBe(
       false,
+    );
+  });
+});
+
+/**
+ * A4 — legacy withholding categories (e.g. «Retención en la Fuente 2.5%») stay
+ * in the DB but are no longer offered: the rate suggestion only reads sales
+ * taxes, so a 2,5 % line can never be matched to a withholding.
+ */
+describe('InvoiceScannerService.matchProducts — A4 sugerencia sin retenciones legadas', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it('la sugerencia por tasa solo consulta impuestos de venta', async () => {
+    jest.spyOn(RequestContextService, 'getStoreId').mockReturnValue(1);
+    jest.spyOn(RequestContextService, 'getOrganizationId').mockReturnValue(10);
+    const { service, prisma } = buildScanner({
+      fiscalData: { tax_responsibilities: ['O-48'] },
+    });
+    const findMany = jest.fn(async (_args: any) => []);
+    prisma.withoutScope.mockReturnValue({ tax_categories: { findMany } });
+
+    await service.matchProducts(
+      scanned([{ description: 'X', quantity: 1, unit_price: 100, total: 100 }]),
+    );
+
+    expect(findMany).toHaveBeenCalledTimes(1);
+    expect(findMany.mock.calls[0][0].where).toEqual(
+      expect.objectContaining({ AND: [salesTaxTypeWhere()] }),
     );
   });
 });

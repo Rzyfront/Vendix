@@ -171,11 +171,10 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
     create(); expect(checkout.getGuestOrderSummary).not.toHaveBeenCalled(); expect(sse.connect).not.toHaveBeenCalled();
   });
 
-  it('accepts only canonical bank_transfer/voucher for embedded uploads, not display labels', () => {
+  it('accepts only canonical bank_transfer for embedded uploads, not display labels', () => {
     create();
     expect(component.receiptUploadAllowed('pending_payment', payment('bank_transfer'))).toBeTrue();
-    expect(component.receiptUploadAllowed('pending_payment', payment('voucher'))).toBeTrue();
-    for (const type of ['cash', 'card', 'payment_gateway', null]) {
+    for (const type of ['voucher', 'cash', 'card', 'payment_gateway', null]) {
       expect(component.receiptUploadAllowed('pending_payment', { ...payment(type), method: 'Transferencia' })).toBeFalse();
     }
   });
@@ -225,6 +224,12 @@ describe('GuestOrderSummaryComponent embedded physical/purchase/receipt gates', 
   it('preserves legacy standalone method absence while blocking a known unsupported method', () => {
     create(false); expect(component.receiptUploadAllowed('pending_payment', payment(null))).toBeTrue();
     expect(component.receiptUploadAllowed('pending_payment', payment('cash'))).toBeFalse();
+  });
+
+  it('datáfono: el invitado ya no puede subir comprobante, pero sigue viendo el que subió antes', async () => {
+    create(false); expect(component.receiptUploadAllowed('pending_payment', payment('voucher'))).toBeFalse();
+    create(); await component.viewReceipt(payment('voucher'));
+    expect(account.getPaymentReceiptUrl).toHaveBeenCalledWith(63); expect(component.showReceiptModal()).toBeTrue();
   });
 
   it('disconnects standalone SSE on fixture destruction', () => {

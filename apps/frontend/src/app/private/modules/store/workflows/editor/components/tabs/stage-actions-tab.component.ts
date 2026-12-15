@@ -20,7 +20,7 @@ import {
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowEditorStore } from '../../workflow-editor.store';
 import { removeAt, replaceAt, toWholeNumber } from '../../workflow-editor.utils';
-import { vendixActionOptions } from '../../workflow-editor-triggers.utils';
+import { DataWarning, vendixActionOptions } from '../../workflow-editor-triggers.utils';
 import { ActionMapEditorComponent } from '../action-map-editor.component';
 import { AssigneeEditorComponent } from '../assignee-editor.component';
 import { VariablePickerComponent } from '../variable-picker/variable-picker.component';
@@ -205,7 +205,9 @@ export class StageActionsTabComponent {
   ];
   readonly fields = computed<WorkflowFieldDef[]>(() => this.store.draft()?.fields ?? []);
   /** Hooks resolve `{{fields.*}}` and `{{instance.*}}`; the trigger event is not available there. */
-  readonly variableGroups = computed(() => buildVariableGroups(this.fields()));
+  readonly variableGroups = computed(() => buildVariableGroups(this.fields(), [], this.dataWarning));
+  /** QUI-1258: data some trigger leaves empty at this step. */
+  readonly dataWarning: DataWarning = (data) => this.store.dataWarningAt(this.stage().key, data);
   readonly fieldOptions = computed(() => this.fields().map((f) => ({ value: f.key, label: f.label })));
 
   list(hook: Hook): WorkflowActionDef[] {

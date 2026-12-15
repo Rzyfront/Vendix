@@ -1,4 +1,4 @@
-import {Component, inject, input, output, model, signal, effect, ChangeDetectionStrategy, DestroyRef, computed} from '@angular/core';
+import {Component, inject, output, signal, DestroyRef, computed, OnInit} from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 
 import {
@@ -7,7 +7,6 @@ import {
   ReactiveFormsModule,
   Validators,
 } from '@angular/forms';
-import { ModalComponent } from '../modal/modal.component';
 import { AuthService } from '../../../core/services/auth.service';
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { finalize } from 'rxjs';
@@ -30,20 +29,12 @@ import { getModulesHiddenByIndustries } from '../../constants/industry-modules.c
   standalone: true,
   imports: [
     ReactiveFormsModule,
-    ModalComponent,
     ButtonComponent,
     IconComponent,
     PanelUiModulesEditorComponent,
   ],
   template: `
-    <app-modal
-      [(isOpen)]="isOpen"
-      [title]="'Configuración de Usuario'"
-      [subtitle]="'Personaliza tu experiencia en la plataforma'"
-      [size]="'xl'"
-      (closed)="onClose()"
-      (opened)="onOpen()"
-    >
+    <div class="settings-section">
       @if (!loading()) {
         <form
           [formGroup]="settingsForm"
@@ -305,8 +296,8 @@ import { getModulesHiddenByIndustries } from '../../constants/industry-modules.c
         </div>
       }
 
-      <div slot="footer" class="flex justify-end gap-3">
-        <app-button variant="outline-danger" (clicked)="isOpen.set(false)"
+      <div class="flex justify-end gap-3 mt-6 pt-4 border-t border-border">
+        <app-button variant="outline-danger" (clicked)="onClose()"
           >Cancelar</app-button
         >
         <app-button
@@ -317,14 +308,14 @@ import { getModulesHiddenByIndustries } from '../../constants/industry-modules.c
           >Guardar Cambios</app-button
         >
       </div>
-    </app-modal>
+    </div>
   `,
   styleUrls: ['./settings-modal.component.scss'],
 })
-export class SettingsModalComponent {
+export class SettingsModalComponent implements OnInit {
   private destroyRef = inject(DestroyRef);
-  readonly isOpen = model(false);
-  readonly isOpenChange = output<boolean>();
+  /** «Cancelar» and a successful save ask the host («Mi perfil») to close. */
+  readonly closeRequested = output<void>();
 
   private fb = inject(FormBuilder);
   private authService = inject(AuthService);
@@ -417,6 +408,18 @@ export class SettingsModalComponent {
       .map((k) => k.slice(prefix.length));
   });
 
+  /**
+   * Embedded as the Preferencias tab: load settings when the tab shows, and
+   * revert an unsaved theme preview when it goes away (other tab or «Mi
+   * perfil» closed). `restoreTheme` is a no-op after a save.
+   */
+  ngOnInit(): void {
+    this.onOpen();
+    this.destroyRef.onDestroy(() => {
+      void this.themeService.restoreTheme();
+    });
+  }
+
   onOpen() {
     // Capturar el (modo, estilo) persistido ANTES de cualquier preview, para
     // poder revertir al cancelar. El effect de auth ya aplicó el tema al
@@ -452,8 +455,7 @@ export class SettingsModalComponent {
     // Revertir el preview de tema si el usuario cancela (no Guardar).
     // restoreTheme no-op si no hay snapshot.
     await this.themeService.restoreTheme();
-    this.isOpen.set(false);
-    this.isOpenChange.emit(false);
+    this.closeRequested.emit();
     this.settingsForm.reset();
   }
 
@@ -760,8 +762,7 @@ export class SettingsModalComponent {
 
         // Close modal after a short delay to allow store to update
         setTimeout(() => {
-          this.isOpen.set(false);
-          this.isOpenChange.emit(false);
+          this.closeRequested.emit();
         }, 100);
       },
       error: (err) => {

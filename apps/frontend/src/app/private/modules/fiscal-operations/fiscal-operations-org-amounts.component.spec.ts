@@ -3,6 +3,8 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
 import { of } from 'rxjs';
 
+import { AuthFacade } from '../../../core/store/auth/auth.facade';
+import { MenuFilterService } from '../../../core/services/menu-filter.service';
 import { FiscalOperationsComponent } from './fiscal-operations.component';
 import { FiscalOperationsService } from './services/fiscal-operations.service';
 import { CurrencyFormatService } from '../../../shared/pipes/currency/currency.pipe';
@@ -75,6 +77,10 @@ describe('FiscalOperationsComponent — montos en el panel de la organización (
         provideZonelessChangeDetection(),
         provideRouter([]),
         { provide: FiscalOperationsService, useValue: service },
+        { provide: AuthFacade, useValue: { isOwner: () => true, hasAnyRole: () => false } },
+        // C (H12): the component delegates fix-route gating to the menu filter;
+        // these amount checks are about the org panel, so every route opens.
+        { provide: MenuFilterService, useValue: { canOpenFiscalRoute: () => true } },
         {
           provide: OrganizationStoresService,
           useValue: { getAllStores: () => of([{ id: 7, name: 'Sede Norte' }]) },

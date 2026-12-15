@@ -3,8 +3,14 @@ import { Prisma } from '@prisma/client';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
+import {
+  DEFAULT_STORE_TIMEZONE,
+  resolveStoreTimezone,
+} from '../../../../../common/utils/store-timezone.util';
+import { RequestContextService } from '../../../../../common/context/request-context.service';
 import { CustomersService } from '../../customers.service';
 import { CustomerHistoryService } from '../../history/customer-history.service';
+import { ConsentChanges, recordConsentChanges } from '../../consent/customer-consent';
 import { RFM_DEFINITIONS } from '../../../../../ai-engine/tools/domains/customers.tools';
 import {
   CRM_RFM_PERIOD_DAYS,
@@ -14,8 +20,10 @@ import {
 } from '../shared/crm-rfm';
 import {
   CrmViewer,
+  crmNoteVisibility,
   isActiveStoreStaff,
   isStoreCustomer,
+  opportunityVisibility,
   resolveCrmViewer,
 } from '../shared/crm-access';
 import {
@@ -30,6 +38,24 @@ export { CRM_RFM_PERIOD_DAYS } from '../shared/crm-rfm';
 /** A customer owner must be able to read customers. */
 const CUSTOMER_OWNER_PERMISSION = 'store:customers:read';
 const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
+/** QUI-1219 · Receivable statuses that still owe money (cartera abierta). */
+const OPEN_RECEIVABLE_STATUSES = ['open', 'partial', 'overdue'];
+/** QUI-1219 · Bookings that are still ahead (not attended, cancelled nor missed). */
+const UPCOMING_BOOKING_STATUSES = ['pending', 'confirmed'] as const;
+/** Permission to read the accounts receivable (the header balance needs it). */
+const RECEIVABLE_READ_PERMISSION = 'store:accounts_receivable:read';
+const INVOICING_READ_PERMISSION = 'invoicing:read';
+
+/** `YYYY-MM-DD` of `now` in `timeZone`, as a UTC midnight Date for `@db.Date`. */
+export function businessDay(now: Date, timeZone = DEFAULT_STORE_TIMEZONE): Date {
+  const ymd = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(now);
+  return new Date(`${ymd}T00:00:00.000Z`);
+}
 
 /**
  * Customer 360 (PLAN-CRM §4.4): CRM attributes stored on `store_users` (the
@@ -49,6 +75,10 @@ export class CustomerCrmService {
     const viewer = this.viewer();
     const membership = await this.membership(customerId);
     const now = new Date();
+    // H8: the balance needs the receivables permission (see `canRead`).
+    const canReadBalance = this.canReadReceivables();
+    // H12: «próxima reserva» starts at the business day in the store zone.
+    const timezone = await resolveStoreTimezone(this.prisma, viewer.store_id);
     const ownTasks = viewer.can_see_all
       ? {}
       : {
@@ -58,12 +88,19 @@ export class CustomerCrmService {
             { supporters: { some: { user_id: viewer.user_id } } },
           ],
         };
-    const ownOpportunities = viewer.can_see_all
-      ? {}
-      : { owner_user_id: viewer.user_id };
+    const ownOpportunities = opportunityVisibility(viewer);
 
-    const [customer, tags, openTasks, overdueTasks, opportunities, rfm] =
-      await Promise.all([
+    const [
+      customer,
+      tags,
+      openTasks,
+      overdueTasks,
+      opportunities,
+      rfm,
+      receivables,
+      nextBooking,
+      whatsappChats,
+    ] = await Promise.all([
         this.prisma.users.findUnique({
           where: { id: customerId },
           select: PERSON_SELECT,
@@ -90,19 +127,60 @@ export class CustomerCrmService {
           _sum: { amount: true },
         }),
         this.rfm(customerId, now),
+        // QUI-1219 · header indicators: open receivables and next booking.
+        canReadBalance
+          ? this.prisma.accounts_receivable.aggregate({
+              where: {
+                customer_id: customerId,
+                status: { in: OPEN_RECEIVABLE_STATUSES },
+              },
+              _sum: { balance: true },
+            })
+          : Promise.resolve(null),
+        this.prisma.bookings.findFirst({
+          where: {
+            customer_id: customerId,
+            status: { in: [...UPCOMING_BOOKING_STATUSES] },
+            date: { gte: businessDay(now, timezone) },
+          },
+          orderBy: [{ date: 'asc' }, { start_time: 'asc' }],
+          select: {
+            id: true,
+            booking_number: true,
+            date: true,
+            start_time: true,
+            status: true,
+            product: { select: { name: true } },
+          },
+        }),
+        this.prisma.crm_conversations.count({
+          where: { customer_id: customerId, channel: 'whatsapp' },
+        }),
       ]);
 
     return {
       customer,
       owner: membership.crm_owner,
       source: membership.crm_source,
+      ad_origin: membership.crm_ad
+        ? {
+            ad_id: membership.crm_ad.id,
+            source_id: membership.crm_ad.source_id,
+            headline: membership.crm_ad.headline,
+            source_url: membership.crm_ad.source_url,
+            campaign_name: membership.crm_ad.campaign?.name ?? null,
+            at: membership.crm_ad_at,
+          }
+        : null,
       stage: membership.crm_stage,
       last_contact_at: membership.crm_last_contact_at,
       consents: {
         whatsapp: membership.whatsapp_consent,
         sms: membership.sms_consent,
         email: membership.email_consent,
+        ai_ads: membership.ai_ads_consent,
         updated_at: membership.consent_updated_at,
+        source: membership.consent_source,
       },
       tags,
       open_tasks: openTasks,
@@ -112,6 +190,22 @@ export class CustomerCrmService {
         amount: opportunities._sum.amount?.toString() ?? '0',
       },
       rfm,
+      pending_balance: receivables
+        ? (receivables._sum.balance?.toString() ?? '0')
+        : null,
+      next_booking: nextBooking
+        ? {
+            id: nextBooking.id,
+            booking_number: nextBooking.booking_number,
+            date: nextBooking.date.toISOString().slice(0, 10),
+            start_time: nextBooking.start_time,
+            status: nextBooking.status,
+            product_name: nextBooking.product?.name ?? null,
+          }
+        : null,
+      // QUI-1257: without a phone, the customer can only be written through a
+      // WhatsApp chat they already have (Meta does not accept the user name).
+      has_whatsapp_chat: whatsappChats > 0,
     };
   }
 
@@ -148,19 +242,35 @@ export class CustomerCrmService {
       }
       data.crm_stage_id = dto.stage_id;
     }
+    // QUI-1217: consents go through the shared recorder, which keeps the
+    // full history (who, when, from where) and writes only real changes.
+    const consentChanges: ConsentChanges = {};
     if (dto.consents) {
-      const { whatsapp, sms, email } = dto.consents;
-      if (whatsapp) data.whatsapp_consent = whatsapp;
-      if (sms) data.sms_consent = sms;
-      if (email) data.email_consent = email;
-      if (whatsapp || sms || email) data.consent_updated_at = new Date();
+      const { whatsapp, sms, email, ai_ads } = dto.consents;
+      if (whatsapp) consentChanges.whatsapp = whatsapp;
+      if (sms) consentChanges.sms = sms;
+      if (email) consentChanges.email = email;
+      if (ai_ads) consentChanges.ai_ads = ai_ads;
+    }
+    const changedConsents = await recordConsentChanges(this.prisma, {
+      store_id: viewer.store_id,
+      customer_id: customerId,
+      changes: consentChanges,
+      source: 'crm_profile',
+      actor_user_id: viewer.user_id,
+    });
+    const newValues: Record<string, unknown> = { ...data };
+    for (const kind of changedConsents) {
+      newValues[`${kind}_consent`] = consentChanges[kind];
     }
 
-    if (Object.keys(data).length) {
-      await this.prisma.store_users.updateMany({
-        where: { id: before.id },
-        data,
-      });
+    if (Object.keys(newValues).length) {
+      if (Object.keys(data).length) {
+        await this.prisma.store_users.updateMany({
+          where: { id: before.id },
+          data,
+        });
+      }
       await this.audit.log({
         userId: viewer.user_id,
         storeId: viewer.store_id,
@@ -174,12 +284,39 @@ export class CustomerCrmService {
           whatsapp_consent: before.whatsapp_consent,
           sms_consent: before.sms_consent,
           email_consent: before.email_consent,
+          ai_ads_consent: before.ai_ads_consent,
         },
-        newValues: data as Record<string, unknown>,
+        newValues,
         metadata: { reason: 'crm_profile_update' },
       });
     }
     return this.getProfile(customerId);
+  }
+
+  /**
+   * QUI-1217 (8B): every permission change of the customer in this store,
+   * newest first: which permission, from/to, where it came from and who
+   * made it (null when the customer did it, e.g. replying «BAJA»).
+   */
+  async consentHistory(customerId: number) {
+    this.viewer();
+    await this.membership(customerId);
+    const rows = await this.prisma.crm_consent_events.findMany({
+      where: { customer_id: customerId },
+      orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
+      take: 200,
+      select: {
+        id: true,
+        consent: true,
+        previous_value: true,
+        new_value: true,
+        source: true,
+        note: true,
+        created_at: true,
+        actor: { select: PERSON_SELECT },
+      },
+    });
+    return rows;
   }
 
   /**
@@ -211,6 +348,7 @@ export class CustomerCrmService {
       before: query.before ? new Date(query.before) : undefined,
       limit: query.limit ?? 20,
       viewer,
+      can_read_invoices: this.canRead(INVOICING_READ_PERMISSION),
     });
   }
 
@@ -245,10 +383,12 @@ export class CustomerCrmService {
   }
 
   async listNotes(customerId: number, query: CrmNotesQueryDto) {
+    const viewer = this.viewer();
     await this.membership(customerId);
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const where = { customer_id: customerId };
+    // QUI-1254: a note written in the inbox keeps its conversation's visibility.
+    const where = { customer_id: customerId, ...crmNoteVisibility(viewer) };
     const [total, data] = await Promise.all([
       this.prisma.crm_notes.count({ where }),
       this.prisma.crm_notes.findMany({
@@ -271,13 +411,20 @@ export class CustomerCrmService {
         customer_id: customerId,
         body: dto.body.trim(),
         is_pinned: dto.is_pinned ?? false,
+        kind: dto.kind ?? 'note',
         created_by_user_id: viewer.user_id,
       },
       include: { created_by: { select: PERSON_SELECT } },
     });
   }
 
-  /** Only the author, or whoever sees the whole store, edits a note. */
+  /**
+   * Only the author, or whoever sees the whole store, edits a note. QUI-1254:
+   * a note written in the inbox keeps the text of the chat (its record), so
+   * only its pin changes here; and it stays behind its conversation's
+   * visibility, the same rule as `listNotes` (a seller whose conversation was
+   * reassigned no longer reaches it, not even by id).
+   */
   async updateNote(
     customerId: number,
     noteId: number,
@@ -289,21 +436,45 @@ export class CustomerCrmService {
         id: noteId,
         customer_id: customerId,
         ...(viewer.can_see_all ? {} : { created_by_user_id: viewer.user_id }),
+        ...crmNoteVisibility(viewer),
       },
-      select: { id: true },
+      select: { id: true, source_message_id: true },
     });
     if (!note) throw new VendixHttpException(ErrorCodes.CRM_NOTE_001);
+    if (dto.body !== undefined && note.source_message_id !== null) {
+      throw new VendixHttpException(ErrorCodes.CRM_NOTE_002);
+    }
     await this.prisma.crm_notes.updateMany({
-      where: { id: noteId },
+      where: { id: noteId, customer_id: customerId },
       data: {
         ...(dto.body !== undefined ? { body: dto.body.trim() } : {}),
         ...(dto.is_pinned !== undefined ? { is_pinned: dto.is_pinned } : {}),
       },
     });
     return this.prisma.crm_notes.findFirst({
-      where: { id: noteId },
+      where: { id: noteId, customer_id: customerId },
       include: { created_by: { select: PERSON_SELECT } },
     });
+  }
+
+  private canReadReceivables(): boolean {
+    return this.canRead(RECEIVABLE_READ_PERMISSION);
+  }
+
+  /**
+   * Data of another module shown inside the profile (balance, invoices).
+   * Super admin: the same bypass as `PermissionsGuard`. Owner: the shortcut
+   * the whole customer CRM uses (the frontend's `isOwner()`), which the guard
+   * does not have; in practice the owner role holds these permissions anyway
+   * (r5 H14). Anyone else needs the module's read permission.
+   */
+  private canRead(permission: string): boolean {
+    const context = RequestContextService.getContext();
+    return (
+      !!context?.is_super_admin ||
+      !!context?.is_owner ||
+      !!context?.permissions?.includes(permission)
+    );
   }
 
   private viewer(): CrmViewer {
@@ -318,9 +489,22 @@ export class CustomerCrmService {
         id: true,
         crm_source: true,
         crm_last_contact_at: true,
+        // QUI-1216: first Meta ad the customer arrived through.
+        crm_ad_at: true,
+        crm_ad: {
+          select: {
+            id: true,
+            source_id: true,
+            headline: true,
+            source_url: true,
+            campaign: { select: { name: true } },
+          },
+        },
         whatsapp_consent: true,
         sms_consent: true,
         email_consent: true,
+        ai_ads_consent: true,
+        consent_source: true,
         consent_updated_at: true,
         crm_owner: { select: PERSON_SELECT },
         crm_stage: {

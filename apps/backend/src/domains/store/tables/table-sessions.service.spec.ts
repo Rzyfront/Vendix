@@ -67,6 +67,8 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       },
       order_items: {
         create: jest.fn(),
+        // QUI-1210: lectura fresca de los hechos de la línea antes de cancelar.
+        findFirst: jest.fn(),
         findMany: jest.fn().mockResolvedValue([]),
       },
       products: {
@@ -3115,6 +3117,79 @@ describe('TableSessionsService — open + addItems (Fase E smoke)', () => {
       expect(item.total_before_discount - item.discounted_total_price).toBe(
         18000,
       );
+    });
+
+    describe('QUI-1210: la mesa solo quita lo no enviado, no entregado ni cobrado', () => {
+      const FIRED = 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden';
+      const CHARGED = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
+      const mockFresh = (line: Record<string, unknown> | null, payments: Array<{ state: string }> = []) => {
+        (prismaMock.order_items.findFirst as jest.Mock).mockResolvedValue(
+          line && { cancelled_at: null, delivered_at: null, inventory_consumed_at_fire: false, kitchen_ticket_items: [], ...line },
+        );
+        (prismaMock.payments.findMany as jest.Mock).mockResolvedValue(payments);
+      };
+      beforeEach(() => {
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue(findOneRow());
+        (orderFlowService as any).cancelOrderItem = jest.fn().mockResolvedValue({});
+      });
+      const expectRejected = async (message: string) => {
+        const err: any = await service.cancelOrderItem(83, 501, 'motivo').catch((e) => e);
+        expect(err.errorCode).toBe(ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE.code);
+        expect(err.getResponse().message).toBe(message);
+        expect((orderFlowService as any).cancelOrderItem).not.toHaveBeenCalled();
+      };
+
+      it('un plato sin enviar ni cobrar se cancela como antes', async () => {
+        mockFresh({});
+        await service.cancelOrderItem(83, 501, 'motivo');
+        expect((orderFlowService as any).cancelOrderItem).toHaveBeenCalledWith(9001, 501, 'motivo', undefined, {
+          rejectSentOrDeliveredMessage: 'Ya se envió a cocina / ya se entregó: cancélalo desde el detalle de la orden',
+        });
+      });
+
+      it('un plato con ticket de cocina vivo no se cancela y el seam no se llama', async () => {
+        mockFresh({ kitchen_ticket_items: [{ status: 'pending' }] });
+        await expectRejected(FIRED);
+      });
+
+      it('un plato consumido al enviar o entregado no se cancela', async () => {
+        mockFresh({ inventory_consumed_at_fire: true });
+        await expectRejected(FIRED);
+        mockFresh({ delivered_at: new Date() });
+        await expectRejected(FIRED);
+      });
+
+      it('un ticket de cocina cancelado no bloquea', async () => {
+        mockFresh({ kitchen_ticket_items: [{ status: 'cancelled' }] });
+        await service.cancelOrderItem(83, 501, 'motivo');
+        expect((orderFlowService as any).cancelOrderItem).toHaveBeenCalled();
+      });
+
+      it('con un pago liquidado responde CHARGED aunque el plato esté enviado', async () => {
+        mockFresh({ kitchen_ticket_items: [{ status: 'pending' }] }, [{ state: 'succeeded' }]);
+        await expectRejected(CHARGED);
+      });
+
+      it('con la sesión pagada responde CHARGED', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({ ...findOneRow(), paid_at: new Date() });
+        mockFresh({});
+        await expectRejected(CHARGED);
+      });
+
+      it('un pago no liquidado no cuenta como cobrado', async () => {
+        mockFresh({}, [{ state: 'pending' }]);
+        await service.cancelOrderItem(83, 501, 'motivo');
+        expect((orderFlowService as any).cancelOrderItem).toHaveBeenCalled();
+      });
+
+      it('la vista expone has_settled_payment sin montos', async () => {
+        (prismaMock.table_sessions.findFirst as jest.Mock).mockResolvedValue({
+          ...findOneRow(),
+          order: { ...findOneRow().order, payments: [{ state: 'captured' }] },
+        });
+        const view = await service.findOne(83);
+        expect((view.order as any).has_settled_payment).toBe(true);
+      });
     });
 
     it('cancelOrderItem es idempotente: el segundo llamado ve cancelled_at y no reescribe', async () => {

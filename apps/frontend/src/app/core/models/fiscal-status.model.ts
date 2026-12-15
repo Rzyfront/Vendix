@@ -77,14 +77,14 @@ export const FISCAL_AREA_LABELS: Record<FiscalArea, string> = {
 export const FISCAL_STEP_LABELS: Record<FiscalWizardStepId, string> = {
   area_selection: 'Áreas',
   legal_data: 'Datos legales',
-  dian_config: 'DIAN',
-  puc: 'PUC',
+  dian_config: 'Facturación electrónica',
+  puc: 'Catálogo de cuentas',
   accounting_period: 'Periodo fiscal',
-  default_taxes: 'Impuestos',
-  accounting_mappings: 'Mapeos',
+  default_taxes: 'Impuestos de venta',
+  accounting_mappings: 'Cuentas automáticas',
   initial_inventory: 'Inventario',
   payroll_config: 'Nómina',
-  validation: 'Validación',
+  validation: 'Revisión final',
 };
 
 /**
@@ -151,6 +151,31 @@ export function fiscalAreaHasPendingSignal(
     signals.b2b_invoices,
     signals.legal_person,
   ].some(Boolean);
+}
+
+/**
+ * C6 (Parte C): the fiscal setup is complete when at least one area is
+ * ACTIVE/LOCKED, none is mid-wizard (WIP) and no INACTIVE area still carries a
+ * pending detector signal. `null` (status not loaded) is never complete, so
+ * the «Asistente fiscal» entry stays visible.
+ */
+export function isFiscalSetupComplete(
+  status: FiscalStatusBlock | null | undefined,
+): boolean {
+  if (!status) return false;
+  let hasDone = false;
+  for (const area of FISCAL_AREAS) {
+    const area_status = status[area];
+    if (!area_status) continue;
+    if (area_status.state === 'ACTIVE' || area_status.state === 'LOCKED') {
+      hasDone = true;
+    } else if (area_status.state === 'WIP') {
+      return false;
+    } else if (fiscalAreaHasPendingSignal(area, area_status)) {
+      return false;
+    }
+  }
+  return hasDone;
 }
 
 /**

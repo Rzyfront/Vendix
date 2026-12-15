@@ -4,7 +4,9 @@ import {
   ForbiddenException,
   BadRequestException,
   InternalServerErrorException,
+  Optional,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { RequestContextService } from '@common/context/request-context.service';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { AccessValidationService } from '@common/services/access-validation.service';
@@ -24,6 +26,10 @@ import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 // Función pura del catálogo Divipola (sin DI): valida que el código exista de
 // verdad en la lista que la DIAN acepta, no solo que tenga 5 dígitos.
 import { findDianMunicipality } from '../invoicing/providers/dian-direct/constants/dian-geography';
+import {
+  CUSTOMER_CONTACT_CHANGED,
+  CustomerContactChangedEvent,
+} from '../customers/customer-contact.events';
 
 const ADDRESS_SORT_FIELDS = new Set([
   'id',
@@ -41,6 +47,7 @@ export class AddressesService {
   constructor(
     private prisma: StorePrismaService,
     private accessValidation: AccessValidationService,
+    @Optional() private eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -432,7 +439,7 @@ export class AddressesService {
     const line1Key = this.addressKey(dto.address_line_1);
     const cityKey = this.addressKey(dto.city);
 
-    return this.prisma.$transaction(async (tx) => {
+    const location = await this.prisma.$transaction(async (tx) => {
       // Mismo candado que `unsetOtherDefaults`: serializa altas concurrentes
       // del mismo cliente (carga masiva + UI) para que solo una sea principal.
       await tx.$executeRawUnsafe(
@@ -502,6 +509,11 @@ export class AddressesService {
       });
       return { address, created: true };
     });
+    // QUI-1256: un cliente de la organización pudo entrar hoy a esta tienda; la
+    // Bandeja vincula sus conversaciones sin cliente.
+    const joined: CustomerContactChangedEvent = { store_id, customer_id: customer.id };
+    this.eventEmitter?.emit(CUSTOMER_CONTACT_CHANGED, joined);
+    return location;
   }
 
   private normalizeText(value: string | null | undefined): string | null {

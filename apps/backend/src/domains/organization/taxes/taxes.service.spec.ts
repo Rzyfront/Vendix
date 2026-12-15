@@ -27,6 +27,7 @@ describe('OrgTaxesService (FQ5) — tipo fiscal e Incluido', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('create guarda is_inclusive en la categoría y en la tasa', async () => {
+    base.tax_categories.findFirst.mockResolvedValue(null); // no name collision
     await service.create(
       { name: 'IVA 19% Incluido', type: TaxType.PERCENTAGE, rate: 19, is_inclusive: true } as any,
       {},
@@ -77,6 +78,7 @@ describe('OrgTaxesService (FQ5) — tipo fiscal e Incluido', () => {
   });
 
   it('crear desde la organización (alcance ORGANIZATION) guarda la categoría de la entidad: store_id null', async () => {
+    base.tax_categories.findFirst.mockResolvedValue(null); // no name collision
     await service.create({ name: 'IVA 5%', rate: 5 } as any, {});
     const { data } = base.tax_categories.create.mock.calls[0][0];
     expect(data.store_id).toBeNull();

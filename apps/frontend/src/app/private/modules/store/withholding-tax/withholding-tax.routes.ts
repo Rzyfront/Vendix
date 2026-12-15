@@ -1,8 +1,8 @@
 import { Routes } from '@angular/router';
 
 /**
- * Retenciones: the three views are sibling pills of Impuestos (layer 4), so
- * each one is a route. `/admin/accounting/taxes/withholding` keeps working and
+ * Retenciones: the three views are sibling pills of Retenciones y
+ * declaraciones (layer 4), so each one is a route. `/admin/accounting/taxes/withholding` keeps working and
  * lands on Conceptos.
  */
 export const withholdingTaxRoutes: Routes = [

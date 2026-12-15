@@ -42,7 +42,7 @@ export interface AccountingSubTab extends ScrollableTab {
 
 /**
  * Lightweight route-driven shell for accounting super-tabs (Configuración,
- * Cartera, Impuestos). Renders an internal sub-tab row + `<router-outlet>`
+ * Cartera, Retenciones y declaraciones). Renders an internal sub-tab row + `<router-outlet>`
  * below the module's persistent sticky-header, mirroring the children-routes
  * pattern already used by `reports/` and `consolidation/`.
  *

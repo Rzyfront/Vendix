@@ -6,6 +6,7 @@ import { AuthFacade } from '../store/auth/auth.facade';
 import { ToastService } from '../../shared/components/toast/toast.service';
 import { AccessGateService } from '../services/access-gate.service';
 import { IndustryPaywallService } from '../services/industry-paywall.service';
+import { ORG_ADMIN_MENU_ITEMS } from '../../private/layouts/organization-admin/organization-admin-menu-items';
 
 /**
  * F3-R5: Finanzas modules a role does not have in its panel_ui. Typing their
@@ -14,7 +15,7 @@ import { IndustryPaywallService } from '../services/industry-paywall.service';
  */
 const FINANZAS_SECTIONS: ReadonlyArray<{ route: string; label: string }> = [
   { route: '/admin/fiscal', label: 'Operación fiscal' },
-  { route: '/admin/taxes', label: 'Impuestos' },
+  { route: '/admin/taxes', label: 'Impuestos de venta' },
   { route: '/admin/invoicing', label: 'Facturación' },
   { route: '/admin/accounting', label: 'Contabilidad' },
   { route: '/admin/cartera', label: 'Cartera' },
@@ -68,15 +69,10 @@ export const panelUiGuard: CanActivateFn = async (
   const toast = inject(ToastService);
   const industryPaywall = inject(IndustryPaywallService);
 
-  // Compuertas de escape: la ruta terminal y la ruta "sin acceso" nunca se
-  // bloquean. Sin esto, el `firstActiveModuleRedirectGuard` o el propio
-  // `panelUiGuard` caerían en bucle al redirigir al terminal.
-  if (state.url === PANEL_UI_TERMINAL_ROUTE) return true;
+  // Compuerta de escape "sin acceso": nunca se bloquea. Sin esto, el
+  // `firstActiveModuleRedirectGuard` o el propio `panelUiGuard` caerían en
+  // bucle al redirigir.
   if (state.url === PANEL_UI_NO_ACCESS_ROUTE) return true;
-
-  // apps-f4: el modo (auditoría / flag encendido) y las industrias vienen del
-  // backend. Nunca espera más de 1,5 s; si falla, queda en auditoría.
-  await accessGate.ensureLoaded('STORE_ADMIN');
 
   const tree = menuFilter.currentMenuTree();
   const redirect = (): boolean => {
@@ -85,6 +81,27 @@ export const panelUiGuard: CanActivateFn = async (
     router.navigateByUrl(target);
     return false;
   };
+
+  // QUI-1213: una entrada opt-out (`panelUiOptOut`, p. ej. «Configuración»)
+  // que el administrador apagó para el usuario, o la tienda para todos, no
+  // se abre por enlace directo, ni siquiera el terminal
+  // (`/admin/settings/general`). El dueño pasa, como en el resto del guard.
+  // Sin bucle: para un no-dueño `firstActiveModuleRoute` nunca devuelve una
+  // entrada cerrada (la salta igual que el sidebar) y termina en "sin acceso".
+  if (!authFacade.isOwner() && menuFilter.closedByOptOutPanel(state.url, tree)) {
+    toast.info(
+      'Ese módulo no está disponible para tu usuario. Si crees que deberías tenerlo, pídele a tu administrador que lo active.',
+    );
+    return redirect();
+  }
+
+  // Compuerta de escape del terminal: fuera del caso anterior nunca se
+  // bloquea, para que el redirect al terminal no entre en bucle.
+  if (state.url === PANEL_UI_TERMINAL_ROUTE) return true;
+
+  // apps-f4: el modo (auditoría / flag encendido) y las industrias vienen del
+  // backend. Nunca espera más de 1,5 s; si falla, queda en auditoría.
+  await accessGate.ensureLoaded('STORE_ADMIN');
 
   // Finanzas: F3-R2, a store that owns its fiscal scope opens every fiscal
   // URL in any state (`fiscalStageBlockForUrl` returns null). TEMPORARY until
@@ -188,8 +205,9 @@ export const panelUiGuard: CanActivateFn = async (
 };
 
 /**
- * apps-f4 S5: `panelUiGuard` del panel de organización. Antes de F4 ORG_ADMIN
- * no tenía guard de URL, así que el veredicto previo es "deja pasar": en
+ * apps-f4 S5: `panelUiGuard` del panel de organización. Desde QUI-1213 cierra
+ * las entradas opt-out apagadas para el usuario (`closedByOptOutPanel`). Para
+ * el resto, el veredicto previo es "deja pasar": en
  * auditoría solo registra lo que bloquearía la compuerta (usuario, techo
  * `organization_settings.panel_ui.ORG_ADMIN` e industria derivada de las
  * tiendas). Con el flag global encendido bloquea solo por industria.
@@ -198,12 +216,30 @@ export const orgPanelUiGuard: CanActivateFn = async (
   _route,
   state,
 ): Promise<boolean> => {
+  const authFacade = inject(AuthFacade);
   const menuFilter = inject(MenuFilterService);
   const accessGate = inject(AccessGateService);
   const router = inject(Router);
   const toast = inject(ToastService);
 
+  // The organization ceiling (`orgPanelUi`) comes with the gate state.
   await accessGate.ensureLoaded('ORG_ADMIN');
+
+  // QUI-1213: the organization entries are opt-out (`panelUiOptOut`). One
+  // the admin switched off for the user, or the organization ceiling for
+  // everybody, stays closed by direct link too. The owner passes, as in the
+  // store guard. `/admin/dashboard` carries no opt-out entry, so no loop.
+  if (
+    !authFacade.isOwner() &&
+    menuFilter.closedByOptOutPanel(state.url, ORG_ADMIN_MENU_ITEMS)
+  ) {
+    toast.info(
+      'Ese módulo no está disponible para tu usuario. Si crees que deberías tenerlo, pídele a tu administrador que lo active.',
+    );
+    if (state.url !== '/admin/dashboard') router.navigateByUrl('/admin/dashboard');
+    return false;
+  }
+
   const keys = menuFilter.resolveGateKeysForRoute(state.url, 'ORG_ADMIN');
   if (menuFilter.applyAccessGate(keys, true, 'url', state.url)) return true;
 
@@ -217,13 +253,16 @@ export const orgPanelUiGuard: CanActivateFn = async (
  * módulo activo (`firstActiveModuleRoute`). No crea la función — A.4 la posee;
  * esta guard la CONSUME devolviendo un `UrlTree` (redirect, sin navegación
  * imperativa). Siempre devuelve un `UrlTree`, nunca `true`/`false`, así que la
- * ruta a la que se aplica nunca llega a activar su componente.
+ * ruta a la que se aplica nunca llega a activar su componente. Conserva los
+ * query params del aterrizaje.
  */
-export const firstActiveModuleRedirectGuard: CanActivateFn = () => {
+export const firstActiveModuleRedirectGuard: CanActivateFn = (route) => {
   const router = inject(Router);
   const menuFilter = inject(MenuFilterService);
   const target = menuFilter.firstActiveModuleRoute(menuFilter.currentMenuTree());
-  return router.createUrlTree([target]);
+  // Keep the landing's query params: `/admin?mi-perfil=notificaciones` (the old
+  // «Mis notificaciones» link) must open «Mi perfil» on the first module.
+  return router.createUrlTree([target], { queryParams: route.queryParams });
 };
 
 /**

@@ -1162,6 +1162,12 @@ export class BreadcrumbService {
       icon: 'trending-up',
     },
     {
+      path: '/admin/customers/pipeline/manage',
+      title: 'Gestionar pipelines',
+      parent: 'Pipeline',
+      icon: 'git-branch',
+    },
+    {
       path: '/admin/customers/tasks',
       title: 'Tareas',
       parent: 'Clientes',
@@ -1172,6 +1178,12 @@ export class BreadcrumbService {
       title: 'Segmentos',
       parent: 'Clientes',
       icon: 'users',
+    },
+    {
+      path: '/admin/customers/ads',
+      title: 'Anuncios',
+      parent: 'Clientes',
+      icon: 'megaphone',
     },
     // Antes de '/admin/customers/:id' por consistencia con el árbol de rutas de
     // Angular: `findRouteMatch` prueba coincidencia EXACTA primero, pero
@@ -1573,19 +1585,19 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/journal-entries',
-      title: 'Asientos Contables',
+      title: 'Movimientos contables',
       parent: 'Contabilidad',
       icon: 'list',
     },
     {
       path: '/admin/accounting/fiscal-periods',
-      title: 'Periodos Fiscales',
+      title: 'Meses contables',
       parent: 'Contabilidad',
       icon: 'calendar',
     },
     {
       path: '/admin/accounting/chart-of-accounts',
-      title: 'Plan de Cuentas',
+      title: 'Catálogo de cuentas (PUC)',
       parent: 'Contabilidad',
       icon: 'sitemap',
     },
@@ -1597,20 +1609,20 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/configuration',
-      title: 'Configuración Contable',
+      title: 'Contabilización automática',
       parent: 'Contabilidad',
       icon: 'settings',
     },
     {
       path: '/admin/accounting/configuration/mappings',
-      title: 'Mapeo de Cuentas',
-      parent: 'Configuración Contable',
+      title: 'Cuentas por tipo de movimiento',
+      parent: 'Contabilización automática',
       icon: 'link',
     },
     {
       path: '/admin/accounting/configuration/flows',
-      title: 'Flujos Contables',
-      parent: 'Configuración Contable',
+      title: 'Movimientos automáticos',
+      parent: 'Contabilización automática',
       icon: 'activity',
     },
     {
@@ -1638,50 +1650,51 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/taxes',
-      title: 'Impuestos',
+      title: 'Retenciones y declaraciones',
       parent: 'Contabilidad',
       icon: 'percent',
     },
     {
       path: '/admin/accounting/taxes/withholding',
-      title: 'Retenciones',
-      parent: 'Impuestos',
+      // Not "Retenciones": it would read «Retenciones y declaraciones › Retenciones».
+      title: 'Retención en la fuente',
+      parent: 'Retenciones y declaraciones',
       icon: 'percent',
     },
     {
       path: '/admin/accounting/taxes/withholding/concepts',
-      title: 'Conceptos de retención',
-      parent: 'Impuestos',
+      title: 'Tipos de retención',
+      parent: 'Retenciones y declaraciones',
       icon: 'file-text',
     },
     {
       path: '/admin/accounting/taxes/withholding/calculations',
-      title: 'Retenciones calculadas',
-      parent: 'Impuestos',
+      title: 'Retenciones aplicadas',
+      parent: 'Retenciones y declaraciones',
       icon: 'calculator',
     },
     {
       path: '/admin/accounting/taxes/withholding/certificates',
       title: 'Certificados de retención',
-      parent: 'Impuestos',
+      parent: 'Retenciones y declaraciones',
       icon: 'printer',
     },
     {
       path: '/admin/accounting/taxes/withholding/received-certificates',
       title: 'Certificados recibidos de clientes',
-      parent: 'Impuestos',
+      parent: 'Retenciones y declaraciones',
       icon: 'file-check',
     },
     {
       path: '/admin/accounting/taxes/exogenous',
-      title: 'Info Exógena',
-      parent: 'Impuestos',
+      title: 'Reporte anual a la DIAN (exógena)',
+      parent: 'Retenciones y declaraciones',
       icon: 'file-text',
     },
     {
       path: '/admin/accounting/taxes/ica',
-      title: 'ICA Municipal',
-      parent: 'Impuestos',
+      title: 'Tarifas de industria y comercio (ICA)',
+      parent: 'Retenciones y declaraciones',
       icon: 'landmark',
     },
     {
@@ -1710,7 +1723,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/reports/trial-balance',
-      title: 'Balance de Comprobación',
+      title: 'Cuadre de cuentas (balance de prueba)',
       parent: 'Reportes',
       icon: 'file-text',
     },
@@ -1728,7 +1741,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/accounting/reports/general-ledger',
-      title: 'Libro Mayor',
+      title: 'Saldos por cuenta (mayor)',
       parent: 'Reportes',
       icon: 'file-text',
     },
@@ -1742,7 +1755,7 @@ export class BreadcrumbService {
     },
     {
       path: '/admin/fiscal/audit',
-      title: 'Auditoría fiscal',
+      title: 'Historial y soportes',
       parent: 'Operación fiscal',
       icon: 'shield-check',
     },
@@ -1771,14 +1784,6 @@ export class BreadcrumbService {
       title: 'Configuración Nómina',
       parent: 'Nómina',
       icon: 'settings',
-    },
-
-    // Mis notificaciones (preferencias de avisos del usuario)
-    {
-      path: '/admin/my-notifications',
-      title: 'Mis notificaciones',
-      parent: 'Tienda',
-      icon: 'bell',
     },
 
     // Help
@@ -2222,6 +2227,20 @@ export class BreadcrumbService {
     {
       path: '/admin/settings/bulk-uploads',
       title: 'Historial de cargas',
+      parent: 'Configuración',
+      icon: 'history',
+    },
+    // Universal importer tabs. Inert until the `imports` route is registered:
+    // Importador universal: la ruta y el menú llegan en la entrega O5 (u5-01).
+    {
+      path: '/admin/settings/imports/new',
+      title: 'Importador',
+      parent: 'Configuración',
+      icon: 'upload',
+    },
+    {
+      path: '/admin/settings/imports/history',
+      title: 'Historial de importaciones',
       parent: 'Configuración',
       icon: 'history',
     },

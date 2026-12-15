@@ -2,6 +2,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { seedPermissionsAndRoles } from '../../../prisma/seeds/permissions-roles.seed';
 import { fakeSeedClient } from '../../testing/fake-seed-client';
+import { PENDING_DECISION } from './permission-role-decisions';
 
 /**
  * permisos-roles F2 (12-dic-2026).
@@ -83,75 +84,6 @@ const ADDED_F2: Record<string, string[]> = {
   plant_manager: ['store:products:read', 'store:inventory:locations:read'],
   production_planner: ['store:products:read', 'store:inventory:locations:read'],
   production_operator: ['store:products:read'],
-};
-
-/** «Para decidir»: dinero, precio, configuración o fiscal. Ningún rol los recibe aquí. */
-const PENDING_DECISION: Record<string, string[]> = {
-  cashier: [
-    'store:quotations:create',
-    'store:quotations:update',
-    'store:quotations:convert',
-    'invoicing:write',
-    'store:price-tiers:read',
-    'store:layaway:create',
-  ],
-  supervisor: [
-    'store:pos:access',
-    'store:price-tiers:read',
-    'store:cash_registers:movements',
-    // También protege exportaciones XLSX masivas de analítica.
-    'store:analytics:read',
-  ],
-  employee: [
-    'store:pos:access',
-    'store:dispatch_notes:confirm',
-    'store:dispatch_notes:deliver',
-  ],
-  waiter: [
-    'store:kds_sessions:create',
-    'store:kds_sessions:update',
-    'store:coupons:validate',
-    'store:price-tiers:read',
-    'store:reservations:create',
-    'store:reservations:update',
-    // Exporta un XLSX de hasta 10.000 reservas con teléfono y abre los
-    // formularios de recolección con datos personales.
-    'store:reservations:read',
-  ],
-  receptionist: ['store:coupons:validate', 'store:price-tiers:read', 'store:settings:read'],
-  fiscal_supervisor: [
-    'invoicing:write',
-    'store:exogenous:preview',
-    'organization:exogenous:preview',
-    'taxes:ica:report',
-    'store:payroll:runs:manage',
-    'organization:accounts_payable:export',
-    // También protege el recálculo de la retención del empleado (escribe).
-    'store:payroll:employees:read',
-    // GET runs/:id/dian-status cambia el estado de la corrida y contabiliza
-    // retenciones; GET pila/generate y pila/flat-file anulan la planilla vigente.
-    'store:payroll:runs:read',
-    'organization:payroll:runs:read',
-    // Salarios por persona y 6 descargas XLSX/PDF (store/reports/payroll/*/export*).
-    'store:payroll:read',
-    // Desprendible PDF de cada persona (payslip/pdf).
-    'payroll:read',
-    // GET advances y advances/:id marcan como `overdue` las cuotas vencidas.
-    'store:payroll:advances:read',
-    // reports/:id/download sube a S3 y guarda file_key la primera vez;
-    // auxiliary/:year/download trae la hoja de nómina por empleado.
-    'exogenous:read',
-    'organization:exogenous:read',
-    // consolidation/sessions/:id/export sube un archivo a S3 en cada llamada.
-    'reports:financial:read',
-    // listEmployees devuelve la fila completa de cada empleado de toda la
-    // organización: salario, cuenta bancaria, documento (como store:payroll:employees:read).
-    'organization:payroll:employees:read',
-    // El menú Cartera de organización exige `cartera_dashboard`, que el panel
-    // por defecto del rol no trae.
-    'organization:accounts_receivable:read',
-    'organization:accounts_payable:read',
-  ],
 };
 
 const MIGRATION = resolve(

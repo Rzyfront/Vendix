@@ -124,6 +124,10 @@ import { STAGE_TONE } from './canvas/canvas.utils';
         <span class="badge badge-warn" title="Ningún paso llega aquí" aria-label="Inalcanzable">
           <app-icon name="alert-triangle" [size]="11" />
         </span>
+      } @else if (warning(); as text) {
+        <span class="badge badge-warn" [title]="text" [attr.aria-label]="text" data-testid="node-data-warning">
+          <app-icon name="alert-triangle" [size]="11" />
+        </span>
       } @else if (start()) {
         <span class="badge badge-start" title="Paso inicial" aria-label="Paso inicial">
           <app-icon name="play" [size]="10" />
@@ -138,6 +142,8 @@ export class StageNodeCardComponent {
   readonly start = input(false);
   readonly unreachable = input(false);
   readonly selected = input(false);
+  /** QUI-1258: data the step uses and some trigger does not bring. */
+  readonly warning = input<string | null>(null);
 
   readonly icon = computed(() => STAGE_TYPE_ICON[this.type()]);
   readonly typeLabel = computed(() => STAGE_TYPE_LABEL[this.type()]);

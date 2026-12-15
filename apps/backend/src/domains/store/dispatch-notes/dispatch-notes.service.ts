@@ -100,6 +100,11 @@ import {
   emitCarrierRouteUpdated,
   type CarrierRouteNoticeRow,
 } from '../dispatch-routes/utils/carrier-route-guard';
+import {
+  CARD_TERMINAL_DUE_ORDER_SELECT,
+  CardTerminalDueOrder,
+  resolveNoteCardTerminalDue,
+} from '../dispatch-routes/utils/card-terminal-due';
 
 const DISPATCH_NOTE_INCLUDE = {
   dispatch_note_items: {
@@ -2876,9 +2881,11 @@ export class DispatchNotesService {
       this.prisma.dispatch_notes.count({ where }),
     ]);
 
+    const card_due = await this.loadCardTerminalDue(data);
     return {
       data: data.map((note) => ({
         ...note,
+        card_due_amount: card_due.get(note.id) ?? 0,
         customer_name: resolveCustomerSnapshotName(
           note.customer_name,
           note.customer,
@@ -2887,6 +2894,48 @@ export class DispatchNotesService {
       })),
       pagination: { total, page, limit, totalPages: Math.ceil(total / limit) },
     };
+  }
+
+  /**
+   * «Por cobrar con datáfono» por remisión de venta. Lee los pagos de las
+   * órdenes aparte para no tocar el select que alimenta «Cobrar y cerrar»
+   * (contra entrega), que solo mira la presencia de sus propios pagos.
+   */
+  private async loadCardTerminalDue(
+    notes: ReadonlyArray<{
+      id: number;
+      order_id: number | null;
+      direction: string;
+      status: string;
+      grand_total: unknown;
+      order?: { remaining_balance: unknown } | null;
+    }>,
+  ): Promise<Map<number, number>> {
+    const candidates = notes.filter(
+      (note) =>
+        note.order_id != null &&
+        note.order != null &&
+        note.direction === 'outbound' &&
+        note.status !== 'voided' &&
+        Number(note.order.remaining_balance) <= 0.01,
+    );
+    if (candidates.length === 0) return new Map();
+    const orders = await this.prisma.orders.findMany({
+      where: { id: { in: [...new Set(candidates.map((n) => n.order_id as number))] } },
+      select: { id: true, ...CARD_TERMINAL_DUE_ORDER_SELECT },
+    });
+    const order_by_id = new Map<number, CardTerminalDueOrder>(
+      orders.map((order) => [order.id, order]),
+    );
+    return new Map(
+      candidates.map((note) => [
+        note.id,
+        resolveNoteCardTerminalDue({
+          grand_total: note.grand_total,
+          order: order_by_id.get(note.order_id as number),
+        }),
+      ]),
+    );
   }
 
   async findOne(id: number) {
@@ -2899,8 +2948,10 @@ export class DispatchNotesService {
       throw new NotFoundException('Remisión no encontrada');
     }
 
+    const card_due = await this.loadCardTerminalDue([dispatch_note]);
     return {
       ...dispatch_note,
+      card_due_amount: card_due.get(dispatch_note.id) ?? 0,
       customer_name: resolveCustomerSnapshotName(
         dispatch_note.customer_name,
         dispatch_note.customer,

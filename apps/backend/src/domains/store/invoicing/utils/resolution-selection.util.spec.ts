@@ -890,6 +890,54 @@ describe('numeración por tienda · selección', () => {
       expect(picked.prefix).toBe(derivedInternalSeriesPrefixes('credit_note', 138)[1]);
       expect(picked.prefix).not.toBe('NC3U');
     });
+
+    /**
+     * Rafael (11-dic-2026): prefijo compartido con numeración independiente.
+     * Modo STORE: la entidad 5 (tienda 10) abre su NCVS aunque la entidad 6
+     * (tienda 138) de la organización ya lo tenga, si facturan con NIT
+     * distinto. Con el mismo NIT sus rangos 1–10 000 000 se cruzarían: deriva.
+     */
+    const withEntities = (table: any, tax: Record<number, string>) => ({
+      invoice_resolutions: table,
+      accounting_entities: {
+        findFirst: jest.fn(async ({ where }: any) =>
+          tax[where.id] !== undefined ? { tax_id: tax[where.id] } : null,
+        ),
+        findMany: jest.fn(async ({ where }: any) =>
+          where.organization_id === 94
+            ? Object.entries(tax).map(([id, tax_id]) => ({ id: Number(id), tax_id }))
+            : [],
+        ),
+      },
+    });
+
+    it('STORE · otra entidad con OTRO NIT ya tiene NCVS: esta tienda abre NCVS igual', async () => {
+      const { table } = createTable([
+        series({ id: 7, accounting_entity_id: 6, store_id: 138, organization_id: 94 }),
+      ]);
+      await expect(
+        pickInternalSeriesPrefix(
+          withEntities(table, { 5: '901111111-1', 6: '902222222-2' }),
+          params(scopeOf({ organization_id: 94 })),
+        ),
+      ).resolves.toEqual({ prefix: 'NCVS', derived: false, occupying_id: null });
+    });
+
+    it('STORE · otra entidad con el MISMO NIT ya tiene NCVS: deriva el prefijo de la tienda', async () => {
+      const { table } = createTable([
+        series({ id: 7, accounting_entity_id: 6, store_id: 138, organization_id: 94 }),
+      ]);
+      await expect(
+        pickInternalSeriesPrefix(
+          withEntities(table, { 5: '901.111.111-1', 6: '901111111' }),
+          params(scopeOf({ organization_id: 94 })),
+        ),
+      ).resolves.toEqual({
+        prefix: derivedInternalSeriesPrefixes('credit_note', 10)[0],
+        derived: true,
+        occupying_id: 7,
+      });
+    });
   });
 
   describe('resolveStoreNumberingScope', () => {
@@ -1193,6 +1241,25 @@ describe('numeración por tienda · selección', () => {
         ['invoice_resolution:5:credit_note:store:10'],
         ['invoice_resolution:5:credit_note'],
         [RESOLUTION_ROW_LOCK_NAMESPACE, 7],
+      ]);
+    });
+  });
+
+  describe('lockResolutionForMaintenance · emisor', () => {
+    it('con `issuer`: tienda → entidad → emisor (NIT, prefijo, tipo) → resolución, como el generador', async () => {
+      const db = new FakeDb({
+        accounting_entities: [{ id: 5, organization_id: 1, tax_id: '900.123.456-7', dian_configurations: [] }],
+      });
+      await lockResolutionForMaintenance(
+        db.tx(),
+        { id: 7, accounting_entity_id: 5, document_type: 'credit_note', store_id: 10 },
+        { issuer: { accounting_entity_id: 5, prefixes: ['ncx '], document_type: 'credit_note' } },
+      );
+      expect(db.timeline.filter((e) => /^(series|issuer|row):/.test(e))).toEqual([
+        'series:invoice_resolution:5:credit_note:store:10',
+        'series:invoice_resolution:5:credit_note',
+        'issuer:numbering:900123456:ncx:credit_note',
+        'row:7',
       ]);
     });
   });

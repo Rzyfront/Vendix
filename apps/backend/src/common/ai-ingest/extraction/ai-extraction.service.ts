@@ -4,10 +4,12 @@ import Ajv, { ErrorObject, ValidateFunction } from 'ajv';
 import { AIEngineService } from '../../../ai-engine/ai-engine.service';
 import {
   AIMessage,
+  AIRequestOptions,
   AIResponse,
 } from '../../../ai-engine/interfaces/ai-provider.interface';
 import { parseAiJson } from '../../../ai-engine/utils/ai-json.util';
 import { VendixHttpException, ErrorCodes } from '@common/errors';
+import { IMPORT_STATE_ONLY_APPS } from '../../../domains/store/imports/contracts/import-decisions';
 import { chunk, mapWithConcurrency } from './batching';
 
 /** JSON Schema node (the subset ai-ingest writes). */
@@ -32,7 +34,25 @@ export type AiExtractionFailure =
   /** The provider did not answer (credits, rate limit, outage). */
   | 'ai_failed';
 
+/**
+ * Tokens of one `extractWithUsage` (u1-02, plan §8.2): the first call plus
+ * its repair, summed from `AIResponse.usage`. `calls` counts every provider
+ * call made, answered or not.
+ */
+export interface ExtractionUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  calls: number;
+}
+
 export class AiExtractionError extends Error {
+  /**
+   * `extractWithUsage` only: what the failed extraction already spent (e.g.
+   * the two calls of an `invalid`). Absent for `extract`.
+   */
+  usage?: ExtractionUsage;
+
   constructor(
     readonly failure: AiExtractionFailure,
     message: string,
@@ -108,6 +128,17 @@ export interface ExtractOptions {
    * the call; if it throws, the error is ignored.
    */
   onResponse?: (response: AIResponse) => void;
+  /**
+   * Importador universal §8.2 (u1-02): `AIRequestOptions.planGate` for every
+   * call of this extraction. The engine honors `'state_only'` only for the
+   * importer apps (`IMPORT_STATE_ONLY_APPS`). Absent: not sent (scanners).
+   */
+  planGate?: AIRequestOptions['planGate'];
+  /**
+   * D14 (u1-02): server-only `AIRequestOptions.providerPreferences`, passed
+   * as is (e.g. `{ data_collection: 'deny' }`). Absent: not sent.
+   */
+  providerPreferences?: AIRequestOptions['providerPreferences'];
 }
 
 export interface ExtractBatchesOptions<TItem> {
@@ -148,12 +179,64 @@ export interface ExtractBatchesResult<TItem, TOut> {
 
 const MAX_ECHO_CHARS = 20_000;
 
+/** Per-extraction options of {@link AiExtractionService.call}. */
+interface CallExtras {
+  onResponse?: (response: AIResponse) => void;
+  allowMissingPrimary?: boolean;
+  planGate?: AIRequestOptions['planGate'];
+  providerPreferences?: AIRequestOptions['providerPreferences'];
+  /** `extractWithUsage` accumulator; `null` for `extract`. */
+  usage: ExtractionUsage | null;
+}
+
+function tokenCount(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+    ? Math.floor(value)
+    : 0;
+}
+
+/** Adds one provider call (answered or not) to the accumulator. */
+function addUsage(acc: ExtractionUsage, response: AIResponse): void {
+  const prompt = tokenCount(response.usage?.promptTokens);
+  const completion = tokenCount(response.usage?.completionTokens);
+  const total = tokenCount(response.usage?.totalTokens) || prompt + completion;
+  acc.promptTokens += prompt;
+  acc.completionTokens += completion;
+  acc.totalTokens += total;
+  acc.calls += 1;
+}
+
 /** Fixed text for a non-JSON answer: the parser message may echo model text. */
 export const NOT_JSON_LOG_ERROR = 'not_json: the answer is not valid JSON';
 
 type CheckResult<T> =
   | { ok: true; data: T }
-  | { ok: false; errors: string[]; logError: string };
+  | {
+      ok: false;
+      errors: string[];
+      logError: string;
+      /** §3.4 regla 13: `keyword at $.json.path` items, never a value. */
+      importLogError: string;
+    };
+
+/** Fixed code of a non-JSON answer in the importer apps' log. */
+export const NOT_JSON_IMPORT_LOG_ERROR = 'not_json';
+
+/** ajv `instancePath` (`/tables/0/rows/3/2`) → `$.tables[0].rows[3][2]`. */
+function jsonPathOf(instancePath: string): string {
+  let out = '$';
+  for (const raw of instancePath.split('/').slice(1)) {
+    const segment = raw.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (/^\d{1,6}$/.test(segment)) out += `[${segment}]`;
+    else if (/^[a-z_][a-z0-9_]{0,63}$/i.test(segment)) out += `.${segment}`;
+    else out += '[?]';
+  }
+  return out;
+}
+
+function isImportLogApp(appKey: string): boolean {
+  return (IMPORT_STATE_ONLY_APPS as readonly string[]).includes(appKey);
+}
 
 /**
  * Removes object keys whose value is `null`, at any depth (array items stay).
@@ -243,10 +326,48 @@ export class AiExtractionService {
 
   /** One call (+ at most one repair). Throws {@link AiExtractionError}. */
   async extract<T>(options: ExtractOptions): Promise<T> {
+    return (await this.extractCore<T>(options, null)).data;
+  }
+
+  /**
+   * Importador universal §8.2 (u1-02): {@link extract} plus the tokens of the
+   * call and of its repair. On failure the {@link AiExtractionError} carries
+   * `usage` with what was already spent. The engine calls are exactly the
+   * ones `extract` makes with the same options.
+   */
+  async extractWithUsage<T>(
+    options: ExtractOptions,
+  ): Promise<{ data: T; usage: ExtractionUsage }> {
+    const usage: ExtractionUsage = {
+      promptTokens: 0,
+      completionTokens: 0,
+      totalTokens: 0,
+      calls: 0,
+    };
+    try {
+      const { data } = await this.extractCore<T>(options, usage);
+      return { data, usage: { ...usage } };
+    } catch (error) {
+      if (error instanceof AiExtractionError) error.usage = { ...usage };
+      throw error;
+    }
+  }
+
+  private async extractCore<T>(
+    options: ExtractOptions,
+    usage: ExtractionUsage | null,
+  ): Promise<{ data: T }> {
     const validate = this.validator(options.schema);
     const responseSchema = {
       name: options.schema.name,
       schema: toStrictJsonSchema(options.schema.schema),
+    };
+    const extras: CallExtras = {
+      onResponse: options.onResponse,
+      allowMissingPrimary: options.allowMissingPrimary,
+      planGate: options.planGate,
+      providerPreferences: options.providerPreferences,
+      usage,
     };
 
     const quotaKey = options.quotaKey ?? newIngestQuotaKey();
@@ -260,12 +381,11 @@ export class AiExtractionService {
       validate,
       attempt,
       options.poolDedupId,
-      options.onResponse,
-      options.allowMissingPrimary,
+      extras,
     );
     const firstCheck =
       first.check ?? this.check<T>(first.content ?? '', validate);
-    if (firstCheck.ok) return firstCheck.data;
+    if (firstCheck.ok) return { data: firstCheck.data };
 
     this.logger.warn(
       `[AiExtraction] ${options.appKey}/${options.schema.name} invalid output, repairing: ${firstCheck.errors.slice(0, 3).join('; ')}`,
@@ -295,12 +415,11 @@ export class AiExtractionService {
       validate,
       attempt + 1,
       options.poolDedupId ? `${options.poolDedupId}:repair` : undefined,
-      options.onResponse,
-      options.allowMissingPrimary,
+      extras,
     );
     const secondCheck =
       second.check ?? this.check<T>(second.content ?? '', validate);
-    if (secondCheck.ok) return secondCheck.data;
+    if (secondCheck.ok) return { data: secondCheck.data };
 
     throw new AiExtractionError(
       'invalid',
@@ -398,9 +517,8 @@ export class AiExtractionService {
     variables: Record<string, string> | undefined,
     validate: ValidateFunction,
     attempt: number,
-    poolDedupId?: string,
-    onResponse?: (response: AIResponse) => void,
-    allowMissingPrimary?: boolean,
+    poolDedupId: string | undefined,
+    extras: CallExtras,
   ): Promise<{
     content: string | undefined;
     response: AIResponse;
@@ -409,6 +527,9 @@ export class AiExtractionService {
     // Holder object: a `let` set inside the callback would stay narrowed to
     // `undefined` for the compiler after the await.
     const seen: { verdict?: { content: string; check: CheckResult<T> } } = {};
+    const { onResponse, allowMissingPrimary, planGate, providerPreferences } =
+      extras;
+    const importLog = isImportLogApp(appKey);
     const response = await this.aiEngine.run(
       appKey,
       variables ?? {},
@@ -418,16 +539,21 @@ export class AiExtractionService {
         quotaKey,
         ...(poolDedupId ? { poolDedupId } : {}),
         ...(allowMissingPrimary ? { allowMissingPrimary } : {}),
+        // u1-02: only when the caller passes them (scanners never do).
+        ...(planGate !== undefined ? { planGate } : {}),
+        ...(providerPreferences !== undefined ? { providerPreferences } : {}),
         logContext: {
           attempt,
           validate: (content) => {
             const check = this.check<T>(content, validate);
             seen.verdict = { content, check };
-            return check.ok ? null : check.logError;
+            if (check.ok) return null;
+            return importLog ? check.importLogError : check.logError;
           },
         },
       },
     );
+    if (extras.usage) addUsage(extras.usage, response);
     if (onResponse) {
       try {
         onResponse(response);
@@ -469,6 +595,7 @@ export class AiExtractionService {
         ok: false,
         errors: [`The answer is not valid JSON (${(error as Error).message}).`],
         logError: NOT_JSON_LOG_ERROR,
+        importLogError: NOT_JSON_IMPORT_LOG_ERROR,
       };
     }
     // The provider gets the strict schema (optional = nullable) but ajv checks
@@ -481,6 +608,10 @@ export class AiExtractionService {
       errors,
       // Paths and ajv messages only (schema words, never the model's values).
       logError: `schema: ${errors.slice(0, MAX_ERRORS_SHOWN).join('; ')}`,
+      importLogError: (validate.errors ?? [])
+        .slice(0, MAX_ERRORS_SHOWN)
+        .map((e) => `${e.keyword} at ${jsonPathOf(e.instancePath)}`)
+        .join('; '),
     };
   }
 

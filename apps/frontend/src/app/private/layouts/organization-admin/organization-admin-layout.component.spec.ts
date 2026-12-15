@@ -119,7 +119,7 @@ describe('OrganizationAdminLayoutComponent', () => {
     expect(fiscal[0].children?.map((child) => child.label)).toEqual([
       'Operación fiscal',
       'Facturación',
-      'Impuestos',
+      'Impuestos de venta',
       'Contabilidad',
       'Cartera',
       'Nómina',

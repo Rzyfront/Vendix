@@ -309,7 +309,7 @@ export const loadAccountMappingsFailure = createAction(
 
 export const saveAccountMappings = createAction(
   '[Accounting] Save Account Mappings',
-  props<{ mappings: Array<{ mapping_key: string; account_id: number }>; store_id?: number }>(),
+  props<{ mappings: Array<{ mapping_key: string; account_id: number; origin?: 'user' | 'system' }>; store_id?: number }>(),
 );
 export const saveAccountMappingsSuccess = createAction(
   '[Accounting] Save Account Mappings Success',

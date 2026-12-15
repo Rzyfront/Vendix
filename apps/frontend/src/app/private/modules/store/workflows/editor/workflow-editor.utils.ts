@@ -1,5 +1,11 @@
 import {
   OPS_BY_FIELD_TYPE,
+  WorkflowActionDef,
+  WorkflowActionMapValue,
+  WORKFLOW_AGENT_LIMITS,
+  WorkflowAgentDef,
+  capabilityFormFields,
+  workflowCapability,
   WorkflowAiTask,
   WORKFLOW_KEY_PATTERN,
   WorkflowEndOutcome,
@@ -16,6 +22,7 @@ import {
 } from '../../../../../shared/workflows/contract/workflow-contract';
 import { stageFormKeys, stageOutcomes } from '../../../../../shared/workflows/contract/workflow-runtime';
 import { WorkflowIssueView } from '../interfaces/workflow.interfaces';
+import { OUTCOME_LABEL } from '../utils/workflow-labels.util';
 
 export type EditorTab =
   | 'general'
@@ -41,7 +48,7 @@ export const EDITOR_TABS: { id: EditorTab; label: string; icon: string }[] = [
 ];
 
 /** Stage types that carry their own engine config (the "Configuración" tab). */
-export const CONFIG_STAGE_TYPES: readonly WorkflowStageType[] = ['parallel', 'subflow', 'wait', 'loop', 'ai'];
+export const CONFIG_STAGE_TYPES: readonly WorkflowStageType[] = ['parallel', 'subflow', 'wait', 'loop', 'ai', 'ai_agent'];
 
 /** Tabs shown for a stage type: "Configuración" only where the type has config. */
 export function tabsForStage(
@@ -58,6 +65,8 @@ export function tabsForStage(
       if (t.id === 'assignee' || t.id === 'due') return aiReview;
       return true;
     }
+    // QUI-1215: the agent answers in the chat; nobody fills a form or requirement.
+    if (type === 'ai_agent' && t.id === 'requirements') return false;
     // The engine resolves these stages itself (a parallel stage assigns per
     // branch): no stage assignee, form or deadline to edit.
     if (engineStage && (t.id === 'assignee' || t.id === 'form' || t.id === 'due')) return false;
@@ -71,6 +80,7 @@ export const STAGE_TYPE_LABEL: Record<WorkflowStageType, string> = {
   review: 'Revisión',
   automatic: 'Automática',
   ai: 'Paso de IA',
+  ai_agent: 'Responder con IA',
   parallel: 'Paralelo',
   subflow: 'Subflujo',
   wait: 'Espera',
@@ -84,6 +94,7 @@ export const STAGE_TYPE_ICON: Record<WorkflowStageType, string> = {
   review: 'eye',
   automatic: 'zap',
   ai: 'sparkles',
+  ai_agent: 'bot',
   parallel: 'git-merge',
   subflow: 'git-branch',
   wait: 'timer',
@@ -91,18 +102,14 @@ export const STAGE_TYPE_ICON: Record<WorkflowStageType, string> = {
   end: 'flag',
 };
 
+/**
+ * Outcome texts of the editor: the shared `OUTCOME_LABEL` (single source, r4
+ * H11) plus the editor-only wording of the automatic and join outcomes.
+ */
 const OUTCOME_TEXT: Record<string, string> = {
-  submit: 'Enviar',
-  approve: 'Aprobar',
-  reject: 'Rechazar',
-  return: 'Devolver',
+  ...OUTCOME_LABEL,
   auto: 'Automática',
   joined: 'Ramas unidas',
-  completed: 'Completada',
-  rejected: 'Rechazada',
-  elapsed: 'Espera cumplida',
-  continue: 'Otra vuelta',
-  done: 'Terminado',
 };
 
 export function outcomeText(outcome: string): string {
@@ -290,16 +297,26 @@ export function computeLayout(def: WorkflowDefinitionV1): MapLayout {
   const start = stages.find((s) => s.start === true) ?? stages[0];
   if (start) {
     level.set(start.key, 0);
-    const queue = [start.key];
-    while (queue.length > 0) {
-      const key = queue.shift() as string;
-      const depth = level.get(key) as number;
-      for (const t of byKey.get(key)?.transitions ?? []) {
-        if (byKey.has(t.to) && !level.has(t.to)) {
-          level.set(t.to, depth + 1);
-          queue.push(t.to);
+    const walk = (from: string) => {
+      const queue = [from];
+      while (queue.length > 0) {
+        const key = queue.shift() as string;
+        const depth = level.get(key) as number;
+        for (const t of byKey.get(key)?.transitions ?? []) {
+          if (byKey.has(t.to) && !level.has(t.to)) {
+            level.set(t.to, depth + 1);
+            queue.push(t.to);
+          }
         }
       }
+    };
+    walk(start.key);
+    // QUI-1258: a trigger may enter straight in a stage the start stage never reaches.
+    for (const trigger of def.triggers ?? []) {
+      const to = trigger?.to;
+      if (!to || !byKey.has(to) || level.has(to)) continue;
+      level.set(to, 0);
+      walk(to);
     }
   }
   const maxLevel = Math.max(-1, ...level.values());
@@ -410,6 +427,12 @@ export function issueStageKey(
   return null;
 }
 
+/** QUI-1258: index in `triggers` an issue is about (`triggers[2].map`), or null. */
+export function issueTriggerIndex(issue: WorkflowIssueView): number | null {
+  const match = /^triggers\[(\d+)\]/.exec(issue.path);
+  return match ? Number(match[1]) : null;
+}
+
 export function tabForIssue(issue: WorkflowIssueView): EditorTab {
   const path = issue.path;
   // Engine config and guards first: their paths also contain .assignee / .form.
@@ -463,9 +486,25 @@ export function aiNodeName(task: WorkflowAiTask): string {
   return STAGE_TYPE_LABEL.ai;
 }
 
+/** QUI-1215: starting config of «Responder con IA»; the rules are an editable example. */
+export const DEFAULT_AGENT_RULES =
+  'Responde con amabilidad y en pocas palabras. Usa solo los datos de las herramientas para precios, stock y pedidos. Si no sabes algo o el cliente pide una persona, pasa el chat a una persona.';
+
+/**
+ * The default rules promise a hand-off, so the node starts with «Pasar el chat
+ * a una persona» in «La usa sola», as the WhatsApp template does (r2 H12).
+ */
+export function defaultAgent(): WorkflowAgentDef {
+  return {
+    rules: DEFAULT_AGENT_RULES,
+    replies_cap: WORKFLOW_AGENT_LIMITS.default_replies_cap,
+    tools: [{ capability: 'vendix.whatsapp.handoff', mode: 'auto' }],
+  };
+}
+
 // ─── Stage type changes (P2) ──────────────────────────────────────────
 
-const TYPE_CONFIG_PROPS = ['parallel', 'subflow', 'wait', 'loop', 'ai'] as const;
+const TYPE_CONFIG_PROPS = ['parallel', 'subflow', 'wait', 'loop', 'ai', 'ai_agent'] as const;
 
 /** Default config of a stage type that carries its own (parallel, subflow, wait, loop, ai). */
 export function defaultTypeConfig(
@@ -489,6 +528,8 @@ export function defaultTypeConfig(
       return { wait: { kind: 'duration', days: 1 } };
     case 'ai':
       return { ai: { task: 'classify', instructions: '', inputs: [], outputs: [] } };
+    case 'ai_agent':
+      return { agent: defaultAgent() };
     case 'loop': {
       const first = fields[0];
       return {
@@ -525,6 +566,7 @@ export function retypeStage(
     wait: _w,
     loop: _l,
     ai: _a,
+    agent: _g,
     ...rest
   } = stage;
   const human = type === 'form' || type === 'approval' || type === 'review';
@@ -694,4 +736,65 @@ export function withUniqueTemplateNodeKeys<T>(value: T, newKey: () => string = n
     },
     newKey,
   );
+}
+
+// ─── QUI-1225 · Library node «formulario → acción» ─────────────────────
+
+export interface CapabilityStagePair {
+  /** New flow fields (keys already unique against the draft). */
+  fields: WorkflowFieldDef[];
+  /** The form stage (when the capability has inputs) followed by the automatic stage, chained. */
+  stages: WorkflowStageDef[];
+}
+
+/**
+ * The stages a library capability inserts: a `form` stage asking for its
+ * inputs (initiator) and an `automatic` stage running the capability with
+ * `map` = each input → `{{fields.<key>}}`. A capability without form inputs
+ * (none, or only assignee inputs) inserts just the automatic stage. Null for
+ * an unknown capability. Pure: the caller commits it in one edit.
+ */
+export function buildCapabilityStagePair(
+  draft: Pick<WorkflowDefinitionV1, 'fields' | 'stages'>,
+  capabilityKey: string,
+): CapabilityStagePair | null {
+  const capability = workflowCapability(capabilityKey);
+  if (!capability) return null;
+
+  const takenFields = new Set(draft.fields.map((f) => f.key));
+  const fields: WorkflowFieldDef[] = [];
+  const map: Record<string, WorkflowActionMapValue> = {};
+  for (const field of capabilityFormFields(capabilityKey)) {
+    const key = uniqueKey(field.key, takenFields, 'campo');
+    takenFields.add(key);
+    fields.push({ ...field, key });
+    map[field.key] = `{{fields.${key}}}`;
+  }
+
+  const takenStages = new Set(draft.stages.map((s) => s.key));
+  const formKey = fields.length > 0 ? uniqueKey(capability.label, takenStages, 'etapa') : '';
+  if (formKey) takenStages.add(formKey);
+  const autoName = fields.length > 0 ? `${capability.label} (acción)` : capability.label;
+  const autoKey = uniqueKey(autoName, takenStages, 'etapa');
+
+  const action = { action: capability.key, map } as WorkflowActionDef;
+  const automatic: WorkflowStageDef = {
+    key: autoKey,
+    name: autoName,
+    type: 'automatic',
+    description: capability.description,
+    on_enter: [action],
+  };
+  if (fields.length === 0) return { fields, stages: [automatic] };
+
+  const form: WorkflowStageDef = {
+    key: formKey,
+    name: capability.label,
+    type: 'form',
+    description: capability.description,
+    assignee: { kind: 'initiator' },
+    form: { fields: fields.map((f) => f.key) },
+    transitions: [{ on: 'submit', to: autoKey }],
+  };
+  return { fields, stages: [form, automatic] };
 }

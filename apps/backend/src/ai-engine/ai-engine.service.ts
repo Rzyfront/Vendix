@@ -61,7 +61,11 @@ import { OpenAICompatibleProvider } from './providers/openai-compatible.provider
 import { AnthropicCompatibleProvider } from './providers/anthropic-compatible.provider';
 import { MinimaxSpeechProvider } from './providers/minimax-speech.provider';
 import { GeminiSpeechProvider } from './providers/gemini-speech.provider';
-import { VendixHttpException, ErrorCodes } from '../common/errors';
+import {
+  VendixHttpException,
+  ErrorCodes,
+  type ErrorCodeEntry,
+} from '../common/errors';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../common/redis/redis.module';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -77,6 +81,7 @@ import {
   supportsDecisions,
 } from './vex-classifier.service';
 import { SubscriptionGateConfig } from '../domains/store/subscriptions/config/subscription-gate.config';
+import { IMPORT_STATE_ONLY_APPS } from '../domains/store/imports/contracts/import-decisions';
 import {
   AIFeatureKey,
   isAIFeatureKey,
@@ -98,6 +103,51 @@ export function extractCacheTokens(usage: object | undefined): {
     cache_read_tokens: u?.cacheReadTokens ?? 0,
     cache_creation_tokens: u?.cacheCreationTokens ?? 0,
   };
+}
+
+/**
+ * Importador universal §8.2 (u1-02): the closed list of apps that may use
+ * `planGate: 'state_only'` and `providerPreferences`. Any other app keeps the
+ * full gate and today's provider body.
+ */
+export function isImportStateOnlyApp(appKey: string): boolean {
+  return (IMPORT_STATE_ONLY_APPS as readonly string[]).includes(appKey);
+}
+
+const IMPORT_LOG_CODE = /^[a-z][a-z0-9_]{0,63}$/i;
+const IMPORT_LOG_VERDICT = /\b([a-z][a-z0-9_]{0,63}) at (\$(?:\.[a-z_][a-z0-9_]{0,63}|\[(?:\d{1,6}|\?)\])*)/gi;
+const IMPORT_LOG_MAX_ITEMS = 12;
+
+/**
+ * §3.4 regla 13: what an `import_*` app may leave in
+ * `ai_engine_logs.validation_error` — only `<code> at <JSON path>` items
+ * (`invalid_type at $.tables[0].rows[3][2]`), or the leading code of the
+ * verdict (`not_json`), never a piece of the model output. Path segments are
+ * schema identifiers or array indexes; anything else is dropped.
+ */
+export function importSafeValidationError(verdict: string): string {
+  const items: string[] = [];
+  for (const match of verdict.matchAll(IMPORT_LOG_VERDICT)) {
+    items.push(`${match[1]} at ${match[2]}`);
+    if (items.length >= IMPORT_LOG_MAX_ITEMS) break;
+  }
+  if (items.length) return items.join('; ');
+  const lead = /^\s*([a-z][a-z0-9_]{0,63})(?=$|[:\s;])/i.exec(verdict)?.[1];
+  // A single word that is the whole verdict or ends in `:` is a code.
+  if (lead && (verdict.trim() === lead || verdict.trimStart().startsWith(`${lead}:`)))
+    return lead;
+  return 'invalid_output';
+}
+
+/** §3.4 regla 13: `error_message` of an `import_*` app is a code, never text. */
+export function importSafeErrorCode(
+  response: Pick<AIResponse, 'error_code' | 'failure_reason'>,
+  thrownCode?: string,
+): string {
+  for (const candidate of [thrownCode, response.error_code, response.failure_reason]) {
+    if (typeof candidate === 'string' && IMPORT_LOG_CODE.test(candidate)) return candidate;
+  }
+  return 'provider_error';
 }
 
 /** Timeout corto para la prueba de conexión de modelos de decisiones (OpenRouter). */
@@ -803,9 +853,29 @@ export class AIEngineService implements OnModuleInit {
     let logStatus: 'success' | 'error' = 'error';
     let logResponse: AIResponse = { success: false, error: 'No attempt made' };
     let resolvedConfigId: number | null = null;
+    let thrownCode: string | undefined;
     // Log-only annotations never travel to the provider.
-    const { logContext, poolDedupId, allowMissingPrimary, ...providerOverride } =
-      optionsOverride ?? {};
+    const {
+      logContext,
+      poolDedupId,
+      allowMissingPrimary,
+      planGate,
+      providerPreferences,
+      ...providerOverride
+    } = optionsOverride ?? {};
+    // §8.2: `state_only` and `providerPreferences` only for the closed list.
+    const importApp = isImportStateOnlyApp(appKey);
+    const stateOnly = planGate === 'state_only' && importApp;
+    if (planGate === 'state_only' && !importApp) {
+      this.logger.warn(
+        JSON.stringify({ event: 'AI_GATE_STATE_ONLY_REJECTED', appKey }),
+      );
+    }
+    if (providerPreferences !== undefined && !importApp) {
+      this.logger.warn(
+        JSON.stringify({ event: 'AI_PROVIDER_PREFERENCES_REJECTED', appKey }),
+      );
+    }
 
     try {
       const app = await this.prisma.ai_engine_applications.findUnique({
@@ -821,7 +891,9 @@ export class AIEngineService implements OnModuleInit {
       }
 
       // Subscription gate (log-only by default; enforces when AI_GATE_ENFORCE=true).
-      await this.runSubscriptionGate(appKey, app.ai_feature_category);
+      await this.runSubscriptionGate(appKey, app.ai_feature_category, {
+        stateOnly,
+      });
 
       // Rate limit check
       await this.checkRateLimit(app);
@@ -845,7 +917,12 @@ export class AIEngineService implements OnModuleInit {
       }
 
       const messages = this.applicationMessages(app, variables, extraMessages);
-      const options = this.applicationOptions(app, providerOverride);
+      const options = this.applicationOptions(
+        app,
+        importApp && providerPreferences !== undefined
+          ? { ...providerOverride, providerPreferences }
+          : providerOverride,
+      );
 
       // Execute with retry
       const retryConfig = app.retry_config as {
@@ -880,7 +957,11 @@ export class AIEngineService implements OnModuleInit {
           this.logFailedPrimaryAttempt(
             appKey,
             resolvedConfigId,
-            primaryMissing ? 'primary config not loaded' : lastResponse.error,
+            primaryMissing
+              ? 'primary config not loaded'
+              : importApp
+                ? importSafeErrorCode(lastResponse)
+                : lastResponse.error,
             startTime,
           );
           resolvedConfigId = target.configId;
@@ -948,6 +1029,8 @@ export class AIEngineService implements OnModuleInit {
                     (lastResponse.usage?.completionTokens ?? 0),
                 poolCallId: callId,
                 poolDedupId,
+                // §8.2: tokens to the pool only, no plan units.
+                skipPlanUnits: stateOnly,
               },
             );
 
@@ -983,6 +1066,7 @@ export class AIEngineService implements OnModuleInit {
       return lastResponse;
     } catch (error: any) {
       logResponse = { success: false, error: error.message };
+      if (error instanceof VendixHttpException) thrownCode = error.errorCode;
       throw error;
     } finally {
       const latencyMs = Date.now() - startTime;
@@ -990,6 +1074,23 @@ export class AIEngineService implements OnModuleInit {
       const configSettings = resolvedConfigId
         ? this.configSettings.get(resolvedConfigId)
         : undefined;
+      const annotations = this.runLogAnnotations(
+        logStatus,
+        logResponse,
+        logContext,
+      );
+      // §3.4 regla 13: the importer apps leave only codes and positions.
+      if (importApp && annotations.validation_error) {
+        annotations.validation_error = importSafeValidationError(
+          annotations.validation_error,
+        );
+      }
+      const errorMessage =
+        logStatus !== 'error'
+          ? undefined
+          : importApp
+            ? importSafeErrorCode(logResponse, thrownCode)
+            : logResponse.error;
 
       const cacheTokens = extractCacheTokens(logResponse.usage);
       const costUsd = this.aiLoggingService.calculateCost(
@@ -1017,9 +1118,9 @@ export class AIEngineService implements OnModuleInit {
         cost_usd: costUsd,
         latency_ms: latencyMs,
         status: logStatus,
-        error_message: logStatus === 'error' ? logResponse.error : undefined,
+        error_message: errorMessage,
         input_preview: variables ? JSON.stringify(variables) : undefined,
-        ...this.runLogAnnotations(logStatus, logResponse, logContext),
+        ...annotations,
       });
 
       this.eventEmitter.emit('ai.request.completed', {
@@ -3045,9 +3146,65 @@ export class AIEngineService implements OnModuleInit {
   private async runSubscriptionGate(
     appKey: string,
     featureCategory: string | null,
+    opts: { stateOnly?: boolean } = {},
   ): Promise<void> {
-    await this.runPlanGate(appKey, featureCategory);
+    // §8.2 (u1-02): `state_only` (already restricted to the closed list)
+    // replaces the plan feature gate by the subscription state gate. The
+    // pool gate is the same for everyone.
+    if (opts.stateOnly) await this.runStateGate(appKey);
+    else await this.runPlanGate(appKey, featureCategory);
     await this.runAiPoolGate(featureCategory);
+  }
+
+  /**
+   * Importador universal §8.2 (u1-02, D3): the subscription STATE only, with
+   * the same policy as `StoreOperationsGuard` (`canUseModule`; grace stays a
+   * warning). No plan feature, no `async_queue` entitlement. A block throws
+   * the code of its reason (`SUBSCRIPTION_00x`) with `details.gate = 'state'`.
+   */
+  private async runStateGate(appKey: string): Promise<void> {
+    const storeId = RequestContextService.getStoreId();
+    if (!storeId) return; // internal caller
+    let result: Awaited<ReturnType<SubscriptionAccessService['canUseModule']>>;
+    try {
+      result = await this.subscriptionAccess.canUseModule(storeId, 'imports');
+    } catch (err) {
+      this.logger.error(
+        `AI_GATE_ERROR appKey=${appKey} gate=state err=${(err as Error).message}`,
+      );
+      if (this.gateConfig.isEnforce()) {
+        throw new VendixHttpException(ErrorCodes.SUBSCRIPTION_INTERNAL_ERROR);
+      }
+      return;
+    }
+
+    this.logger.log(
+      JSON.stringify({
+        event: 'AI_GATE_CHECK',
+        gate: 'state',
+        appKey,
+        storeId,
+        allowed: result.allowed,
+        mode: result.mode,
+        reason: result.reason,
+        state: result.subscription_state,
+        enforce: this.gateConfig.isEnforce(),
+      }),
+    );
+
+    if (result.mode === 'block' && this.gateConfig.isEnforce()) {
+      // Widened index: the literal union of every ErrorCodes entry hits TS2590.
+      const entry: ErrorCodeEntry =
+        (result.reason
+          ? (ErrorCodes as Record<string, ErrorCodeEntry>)[result.reason]
+          : undefined) ?? ErrorCodes.SUBSCRIPTION_004;
+      throw new VendixHttpException(entry, undefined, {
+        gate: 'state',
+        subscription_state: result.subscription_state,
+        plan_id: result.plan_id ?? null,
+        has_record: result.has_record,
+      });
+    }
   }
 
   /**
@@ -3153,6 +3310,8 @@ export class AIEngineService implements OnModuleInit {
       poolCallId?: string;
       /** Stable, exact pool dedup id (`AIRequestOptions.poolDedupId`). */
       poolDedupId?: string;
+      /** `planGate: 'state_only'` (§8.2): charge the pool, count no plan units. */
+      skipPlanUnits?: boolean;
     } = {},
   ): Promise<void> {
     const storeId = RequestContextService.getStoreId();
@@ -3171,6 +3330,7 @@ export class AIEngineService implements OnModuleInit {
       opts.poolCallId ?? opts.callId,
       opts.poolDedupId,
     );
+    if (opts.skipPlanUnits) return;
 
     // Quota unit policy:
     //   category          | feature consumed  | units              | requestId

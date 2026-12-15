@@ -11,6 +11,7 @@ import {
   buildTaxCategoryScopeWhere,
   preferOwnStoreCategories,
 } from '@common/helpers/tax-category-scope.helper';
+import { salesTaxTypeWhere } from '../../taxes/utils/sales-tax-type.util';
 import {
   VatResponsibilityService,
   VatResponsibilityResult,
@@ -2161,7 +2162,11 @@ export class InvoiceScannerService {
       const categories = await this.prisma
         .withoutScope()
         .tax_categories.findMany({
-          where: buildTaxCategoryScopeWhere(storeId, organizationId),
+          // A4: legacy withholding categories are never suggested.
+          where: {
+            ...buildTaxCategoryScopeWhere(storeId, organizationId),
+            AND: [salesTaxTypeWhere()],
+          },
           select: {
             id: true,
             store_id: true,

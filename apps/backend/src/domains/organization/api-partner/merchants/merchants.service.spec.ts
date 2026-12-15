@@ -277,6 +277,61 @@ describe('ApiPartnerMerchantsService', () => {
       expect(ficha.requires_payment).toBe(false);
     });
 
+    it('C7 r1 H6: con dos CIIU devuelve el de la identidad fiscal (JSON gana a la columna)', async () => {
+      db.stores.findFirst.mockResolvedValueOnce({
+        id: 5,
+        name: 'T',
+        slug: 't',
+        tax_id: '900123456',
+        ciiu_code: '4711',
+        store_settings: {
+          settings: { fiscal_data: { ciiu: '5611' }, ica: { ciiu_code: '4719' } },
+        },
+        subscription: null,
+      });
+      expect((await service.findOne(5)).fiscal.ciiu_code).toBe('5611');
+
+      db.stores.findFirst.mockResolvedValueOnce({
+        id: 5,
+        name: 'T',
+        slug: 't',
+        tax_id: '900123456',
+        ciiu_code: null,
+        store_settings: { settings: { ica: { ciiu_code: '4719' } } },
+        subscription: null,
+      });
+      expect((await service.findOne(5)).fiscal.ciiu_code).toBe('4719');
+    });
+
+    it('H3: the NIT follows the single rule (JSON nit > tax_id > column) with its derived DV', async () => {
+      db.stores.findFirst.mockResolvedValueOnce({
+        id: 5,
+        name: 'T',
+        slug: 't',
+        tax_id: '911111111',
+        tax_id_dv: '3',
+        nit_type: 'NIT',
+        store_settings: {
+          settings: { fiscal_data: { nit: '900123456', tax_id: '902056589' } },
+        },
+        subscription: null,
+      });
+      const ficha = await service.findOne(5);
+      expect(ficha.fiscal.nit).toBe('900123456');
+      expect(ficha.fiscal.dv).toBe('8');
+
+      db.stores.findFirst.mockResolvedValueOnce({
+        id: 5,
+        name: 'T',
+        slug: 't',
+        tax_id: '900123456',
+        tax_id_dv: '8',
+        store_settings: null,
+        subscription: null,
+      });
+      expect((await service.findOne(5)).fiscal.nit).toBe('900123456');
+    });
+
     it('sin suscripción: sin plan y requiere pago', async () => {
       db.stores.findFirst.mockResolvedValueOnce({
         id: 5,

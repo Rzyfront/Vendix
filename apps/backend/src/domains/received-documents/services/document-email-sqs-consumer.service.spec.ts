@@ -69,7 +69,7 @@ function harness(configOverrides = {}) {
   };
   const prisma: any = { document_reception_email_messages: message, document_reception_email_inboxes: inbox, $executeRaw: jest.fn().mockResolvedValue(1), $transaction: jest.fn() };
   prisma.$transaction.mockImplementation(async (fn) => fn(prisma));
-  const configValues: any = { NODE_ENV: 'development', EMAIL_RECEPTION_ENABLED: 'true', EMAIL_RECEPTION_ENVIRONMENT: 'production', EMAIL_RECEPTION_DOMAIN: domain, EMAIL_RECEPTION_SNS_TOPIC_ARN: topic, EMAIL_RECEPTION_RAW_BUCKET: bucket, EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception-production', ...configOverrides };
+  const configValues: any = { NODE_ENV: 'development', EMAIL_RECEPTION_ENVIRONMENT: 'production', EMAIL_RECEPTION_DOMAIN: domain, EMAIL_RECEPTION_SNS_TOPIC_ARN: topic, EMAIL_RECEPTION_RAW_BUCKET: bucket, EMAIL_RECEPTION_SQS_QUEUE_URL: 'https://sqs.us-east-1.amazonaws.com/123456789012/email-reception-production', ...configOverrides };
   const config = { get: jest.fn((key, fallback) => configValues[key] ?? fallback) };
   const inboxes = { lookupByAlias: jest.fn(async (recipient) => recipient === `${alias}@${domain}` ? snapshot : null), revalidateSnapshot: jest.fn().mockResolvedValue({ ...snapshot, recipient_alias: `${alias}@${domain}`, fiscal_scope: 'ORGANIZATION', fiscal_identity: { nit: '900123456', nit_type: 'NIT' } }) };
   const processor = { processEmail: jest.fn().mockResolvedValue(success) };
@@ -282,11 +282,25 @@ describe('DocumentEmailSqsConsumerService durable SQS protocol', () => {
     const h = harness(); h.processor.processEmail.mockResolvedValueOnce({ status: 'ignored', reason_code: 'GMAIL_VERIFICATION_CODE', retryable: false, valid_document: false, parts: [] });
     await receive(h); expect(h.inboxRow.last_email_at).toBeInstanceOf(Date); expect(h.inboxRow.first_valid_received_at).toBeNull(); expect(h.inboxRow.last_valid_received_at).toBeNull();
   });
-  it('does not start polling for default-disabled or api role; local overrides never publish live metrics', async () => {
-    const disabled = harness({ NODE_ENV: 'production', EMAIL_RECEPTION_ENABLED: 'false' }); const api = harness({ NODE_ENV: 'production', VENDIX_PROCESS_ROLE: 'api' });
-    const disabledPoll = jest.spyOn(disabled.service as any, 'poll'); const apiPoll = jest.spyOn(api.service as any, 'poll');
-    disabled.service.onModuleInit(); api.service.onModuleInit(); expect(disabledPoll).not.toHaveBeenCalled(); expect(apiPoll).not.toHaveBeenCalled();
+  it('does not start polling for the api role or in development; local overrides never publish live metrics', async () => {
+    const api = harness({ NODE_ENV: 'production', VENDIX_PROCESS_ROLE: 'api' });
+    const apiPoll = jest.spyOn(api.service as any, 'poll');
+    api.service.onModuleInit(); expect(apiPoll).not.toHaveBeenCalled();
     const h = harness(); const clients = jest.spyOn(h.service as any, 'clients'); const localPoll = jest.spyOn(h.service as any, 'poll'); h.service.onModuleInit(); expect(localPoll).not.toHaveBeenCalled(); await receive(h); expect(clients).not.toHaveBeenCalled();
+  });
+  it.each([
+    ['nothing configured', { EMAIL_RECEPTION_SQS_QUEUE_URL: '', EMAIL_RECEPTION_SNS_TOPIC_ARN: '', EMAIL_RECEPTION_RAW_BUCKET: '' }, 0],
+    ['half configured', { EMAIL_RECEPTION_SQS_QUEUE_URL: '' }, 1],
+  ])('with %s starts without polling, throwing or logging a problem', (_name, env, notices) => {
+    const h = harness({ NODE_ENV: 'production', ...env }); const poll = jest.spyOn(h.service as any, 'poll');
+    const logger = (h.service as any).logger; const spies = { log: jest.spyOn(logger, 'log').mockImplementation(), warn: jest.spyOn(logger, 'warn'), error: jest.spyOn(logger, 'error') };
+    expect(() => h.service.onModuleInit()).not.toThrow();
+    expect(poll).not.toHaveBeenCalled(); expect(spies.log).toHaveBeenCalledTimes(notices); expect(spies.warn).not.toHaveBeenCalled(); expect(spies.error).not.toHaveBeenCalled();
+  });
+  it('starts polling in production as soon as the link is complete, without any on/off variable', async () => {
+    const h = harness({ NODE_ENV: 'production' }); const poll = jest.spyOn(h.service as any, 'poll').mockResolvedValue(undefined);
+    h.service.onModuleInit(); expect(poll).toHaveBeenCalledTimes(1);
+    await h.service.onModuleDestroy();
   });
 });
 

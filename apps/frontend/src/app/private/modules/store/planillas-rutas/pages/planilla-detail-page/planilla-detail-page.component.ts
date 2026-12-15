@@ -63,9 +63,14 @@ import {
   ReleaseStopDto,
   SettleStopDto,
 } from '../../interfaces/planilla.interface';
+import {
+  CARD_TERMINAL_DUE_LABEL,
+  cardTerminalDue,
+  stopCardTerminalDue,
+} from '../../utils/card-terminal-due.util';
 
 /** Recaudo (collection) status surfaced per stop on the detail page. */
-type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'none';
+type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'pending_card' | 'none';
 
 @Component({
   selector: 'app-planilla-detail-page',
@@ -214,6 +219,14 @@ type StopCollectionState = 'prepaid' | 'collected' | 'pending_cod' | 'none';
               >
                 <span class="text-text-secondary">A cobrar</span>
                 <span class="font-semibold text-amber-700">{{ pendingCollectionLive(r) | currency }}</span>
+              </div>
+            }
+            @if (cardDueTotal() > 0) {
+              <div
+                class="mt-3 pt-3 border-t border-border flex justify-between items-center text-sm"
+              >
+                <span class="text-text-secondary">{{ cardDueLabel }}</span>
+                <span class="font-semibold text-amber-700">{{ cardDueTotal() | currency }}</span>
               </div>
             }
 
@@ -853,6 +866,7 @@ export class PlanillaDetailPageComponent {
     prepaid: '#16a34a', // green-600
     collected: '#059669', // emerald-600
     pending_cod: '#d97706', // amber-600
+    pending_card: '#d97706', // amber-600
     none: '#6b7280', // gray-500
   };
 
@@ -926,9 +940,9 @@ export class PlanillaDetailPageComponent {
       transform: (_: any, row?: DispatchRouteStop) => {
         const toCollect = row ? this.amountToCollect(row) : 0;
         const total = Number(row?.dispatch_note?.grand_total || 0);
-        // Pending COD stops show the amount still to collect; settled/prepaid
-        // stops show the document total.
-        return this.formatMoney(toCollect > 0 ? toCollect : total);
+        // Pending COD stops show the amount still to collect, datáfono stops
+        // the amount still to charge; the rest show the document total.
+        return this.formatMoney(toCollect || stopCardTerminalDue(row) || total);
       },
     },
   ];
@@ -975,7 +989,7 @@ export class PlanillaDetailPageComponent {
     footerTransform: (_: any, item?: DispatchRouteStop) => {
       const toCollect = item ? this.amountToCollect(item) : 0;
       const total = Number(item?.dispatch_note?.grand_total || 0);
-      return this.formatMoney(toCollect > 0 ? toCollect : total);
+      return this.formatMoney(toCollect || stopCardTerminalDue(item) || total);
     },
     detailKeys: [
       {
@@ -1063,6 +1077,12 @@ export class PlanillaDetailPageComponent {
       _pendingOrder: this.showPendingOrderChip(stop),
     }));
   });
+
+  readonly cardDueLabel = CARD_TERMINAL_DUE_LABEL;
+  /** Sum still to be charged with datáfono, outside the route collection. */
+  readonly cardDueTotal = computed<number>(() =>
+    (this.route()?.stops ?? []).reduce((sum, stop) => sum + stopCardTerminalDue(stop), 0),
+  );
 
   readonly varianceClass = computed(() => {
     const v = Number(this.route()?.cash_variance || 0);
@@ -1568,6 +1588,9 @@ export class PlanillaDetailPageComponent {
 
   /** Recaudo status for the per-stop badge. */
   collectionState(stop: DispatchRouteStop): StopCollectionState {
+    // Datáfono not charged yet: never «PREPAGADO», even if the stop was
+    // rejected or released (nothing to charge there either).
+    if (cardTerminalDue(stop) > 0) return stopCardTerminalDue(stop) > 0 ? 'pending_card' : 'none';
     if (stop.is_prepaid) return 'prepaid';
     if (this.isSettled(stop) && Number(stop.collected_amount) > 0) return 'collected';
     if (this.needsCollection(stop)) return 'pending_cod';
@@ -1580,6 +1603,7 @@ export class PlanillaDetailPageComponent {
       prepaid: 'PREPAGADO',
       collected: 'RECAUDADO',
       pending_cod: 'PENDIENTE COD',
+      pending_card: CARD_TERMINAL_DUE_LABEL.toUpperCase(),
       none: '—',
     };
     return map[state] ?? '—';

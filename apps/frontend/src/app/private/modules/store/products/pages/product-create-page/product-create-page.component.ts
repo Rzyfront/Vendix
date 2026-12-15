@@ -221,6 +221,7 @@ import {
   formatUnitCost,
   resolveUnitCost,
 } from '../../utils/unit-cost.util';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../shared/utils/account-prefixes';
 
 interface VariantAttribute {
   name: string;
@@ -304,6 +305,51 @@ interface PriceTierOverrideRow {
    * corregirlo.
    */
   barcode_error: string | null;
+}
+
+/**
+ * C3 (H11): label of the chip for a tax category the product still has but the
+ * sales-tax list no longer offers (e.g. legacy ICA). The backend still charges
+ * it, so the chip says so and asks the user to remove it.
+ */
+export function legacyTaxChipLabel(
+  info: { name?: string; tax_type?: string | null } | undefined,
+): string {
+  const type = (info?.tax_type ?? '').toLowerCase();
+  const base = type === 'ica' ? 'ICA' : info?.name?.trim() || 'Impuesto';
+  return `${base} (ya no se ofrece; se sigue cobrando hasta que lo quites)`;
+}
+
+/** Shape of `product_tax_assignments` rows the page reads (C3). */
+export interface ProductTaxAssignmentLike {
+  tax_category_id?: number;
+  tax_categories?: {
+    name?: string;
+    tax_type?: string | null;
+    tax_rates?: { rate?: unknown }[];
+  } | null;
+}
+
+/**
+ * C3 (H12): chips for assigned tax categories the sales-tax list does not
+ * offer. When the categories list failed to load, nothing is known as «listed»,
+ * so only the legacy ICA assignments (identified by their own `tax_type`) get a
+ * chip; normal taxes are not mislabeled as legacy.
+ */
+export function computeHiddenTaxAssignments(
+  selectedIds: number[],
+  listedIds: Set<number>,
+  meta: Record<number, { name?: string; tax_type?: string | null }>,
+  state: 'loaded' | 'failed' | 'pending',
+): { id: number; label: string }[] {
+  if (state === 'pending') return [];
+  return selectedIds
+    .filter((id) =>
+      state === 'loaded'
+        ? !listedIds.has(id)
+        : (meta[id]?.tax_type ?? '').toLowerCase() === 'ica',
+    )
+    .map((id) => ({ id, label: legacyTaxChipLabel(meta[id]) }));
 }
 
 /**
@@ -635,6 +681,9 @@ export const PRODUCT_STATE_BUTTON_OPTIONS: { value: string; label: string }[] = 
   ],
 })
 export class ProductCreatePageComponent {
+  /** Prefijos PUC de ingreso (41/42 sin 4175): fuente única en `shared/utils/account-prefixes`. */
+  readonly revenueAccountPrefixes = REVENUE_ACCOUNT_PREFIXES;
+
   private fb = inject(FormBuilder);
   private productsService = inject(ProductsService);
   private categoriesService = inject(CategoriesService);
@@ -1910,6 +1959,40 @@ export class ProductCreatePageComponent {
       .map((id) => all.find((c) => c.id === id))
       .filter((c): c is TaxCategory => !!c);
   });
+
+  /**
+   * C3 (Parte C): `legacyTaxCategories` guarda nombre y tipo de las categorías
+   * asignadas al producto (para rotular las que el listado ya no ofrece, p. ej. ICA).
+   * `taxCategoriesLoaded` evita pintarlas como «ya no se ofrece» antes de que
+   * llegue el listado.
+   */
+  private readonly legacyTaxCategories = signal<
+    Record<
+      number,
+      { name?: string; tax_type?: string | null; rateFraction?: number }
+    >
+  >({});
+  private readonly taxCategoriesLoaded = signal(false);
+  private readonly taxCategoriesFailed = signal(false);
+
+  /**
+   * C3: categorías asignadas que el backend ya no lista (ICA y retenciones
+   * legadas). Se conservan en el payload hasta que la persona las quite; el
+   * precio no cambia por mostrarlas y el estimado las sigue sumando, igual que
+   * el cobro del backend (H18).
+   */
+  readonly hiddenTaxAssignments = computed<{ id: number; label: string }[]>(() =>
+    computeHiddenTaxAssignments(
+      this.selectedTaxCategoryIds() || [],
+      new Set(this.taxCategoriesSig().map((c) => c.id)),
+      this.legacyTaxCategories(),
+      this.taxCategoriesLoaded()
+        ? 'loaded'
+        : this.taxCategoriesFailed()
+          ? 'failed'
+          : 'pending',
+    ),
+  );
 
   isTaxInclusive(taxId: number): boolean {
     return resolveTaxInclusive(taxId, this.taxInclusiveMap(), this.allTaxCategories);
@@ -3399,6 +3482,48 @@ export class ProductCreatePageComponent {
     return 'Incluye algunos impuestos; otros se agregan a la oferta';
   }
 
+  /**
+   * C3 (D6): nombre, tipo y tarifa de cada categoría asignada. La tarifa es la
+   * suma de TODAS sus tarifas, igual que `TaxesService.calculateProductTaxes`
+   * en el backend: así una ICA legada que el listado ya no trae sigue sumando
+   * en el estimado lo mismo que se cobra.
+   */
+  private patchLegacyTaxCategories(assignments: ProductTaxAssignmentLike[]): void {
+    this.legacyTaxCategories.set(
+      Object.fromEntries(
+        assignments
+          .filter(
+            (ta): ta is ProductTaxAssignmentLike & { tax_category_id: number } =>
+              ta?.tax_category_id !== undefined,
+          )
+          .map((ta) => [
+            ta.tax_category_id,
+            {
+              name: ta.tax_categories?.name,
+              tax_type: ta.tax_categories?.tax_type,
+              rateFraction: (ta.tax_categories?.tax_rates ?? []).reduce(
+                (sum: number, r: { rate?: unknown }) =>
+                  sum + parseTaxRateFraction(r?.rate),
+                0,
+              ),
+            },
+          ]),
+      ),
+    );
+  }
+
+  /**
+   * Tarifa (fracción) de una categoría seleccionada: la del listado si la trae;
+   * si no (ICA legada oculta, D6), la que el producto ya tenía asignada.
+   */
+  private selectedTaxRateFraction(id: number): number {
+    const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
+    if (taxCat) {
+      return parseTaxRateFraction(taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0);
+    }
+    return this.legacyTaxCategories()[id]?.rateFraction ?? 0;
+  }
+
   private estimateConfiguredPrice(price: number): number {
     return estimatePriceWithTax(price, this.selectedTaxEstimateInputs());
   }
@@ -3413,17 +3538,10 @@ export class ProductCreatePageComponent {
 
     return selectedTaxIds
       .filter((id: number) => !(blocked && ivaIds.has(id)))
-      .map((id: number) => {
-        const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-        return {
-          rateFraction: taxCat
-            ? parseTaxRateFraction(
-                taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-              )
-            : 0,
-          inclusive: this.isTaxInclusive(id),
-        };
-      });
+      .map((id: number) => ({
+        rateFraction: this.selectedTaxRateFraction(id),
+        inclusive: this.isTaxInclusive(id),
+      }));
   }
 
   get taxBreakdown(): {
@@ -3442,11 +3560,8 @@ export class ProductCreatePageComponent {
     let inclusiveRate = 0;
     selectedTaxIds.forEach((id: number) => {
       if (blocked && ivaIds.has(id)) return;
-      const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-      if (taxCat && this.isTaxInclusive(id)) {
-        inclusiveRate += parseTaxRateFraction(
-          taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-        );
+      if (this.isTaxInclusive(id)) {
+        inclusiveRate += this.selectedTaxRateFraction(id);
       }
     });
 
@@ -3457,15 +3572,15 @@ export class ProductCreatePageComponent {
       .map((id: number) => {
         if (blocked && ivaIds.has(id)) return null;
         const taxCat = this.allTaxCategories.find((tc) => tc.id === id);
-        if (!taxCat) return null;
-        const finalRate = parseTaxRateFraction(
-          taxCat.rate ?? taxCat.tax_rates?.[0]?.rate ?? 0,
-        );
+        // C3 (D6): una ICA legada oculta también figura, como en el cobro.
+        const name =
+          taxCat?.name ?? this.legacyTaxCategories()[id]?.name ?? 'Impuesto';
+        const finalRate = this.selectedTaxRateFraction(id);
         if (finalRate === 0) return null;
         const isInc = this.isTaxInclusive(id);
         const amount = netBase * finalRate;
         return {
-          name: taxCat.name,
+          name,
           rate: finalRate,
           amount,
           is_inclusive: isInc,
@@ -3552,6 +3667,9 @@ export class ProductCreatePageComponent {
     const taxCategoryIds = (product.product_tax_assignments || [])
       .map((ta: any) => ta.tax_category_id)
       .filter((id) => id !== undefined);
+
+    // C3: nombre/tipo de lo asignado, para rotular lo que el listado ya no ofrece.
+    this.patchLegacyTaxCategories(product.product_tax_assignments || []);
 
     this.loadedSlugNormalized = product.slug
       ? ProductUtils.generateSlug(product.slug)
@@ -3854,6 +3972,7 @@ export class ProductCreatePageComponent {
         // deriva las opciones (con candado en IVA si el comercio no es
         // responsable). Ver declaración de `taxCategoryOptions`.
         this.taxCategoriesSig.set(taxCategories);
+        this.taxCategoriesLoaded.set(true);
         // F-024: solo rellena entradas ausentes; la asignación ya hidratada
         // nunca se sobrescribe con el default del catálogo.
         const map = { ...this.taxInclusiveMap() };
@@ -3866,6 +3985,7 @@ export class ProductCreatePageComponent {
       },
       error: (error: any) => {
         console.error('Error loading tax categories:', error);
+        this.taxCategoriesFailed.set(true);
         const message = extractApiErrorMessage(error);
         this.toastService.error(
           message,

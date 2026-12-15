@@ -21,7 +21,7 @@ import { ApiErrorService } from '../../../../../../core/services/api-error.servi
 import { OrganizationStoresService } from '../../../../organization/stores/services/organization-stores.service';
 
 /**
- * FQ2 (RQ2.3) — el frontend de Impuestos lee el 4xx real por el canal `error`
+ * FQ2 (RQ2.3) — el frontend de Impuestos de venta lee el 4xx real por el canal `error`
  * y muestra el mensaje del código; la categoría sigue en la tabla.
  */
 describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () => {
@@ -315,13 +315,13 @@ describe('TaxesListPageComponent — errores de impuestos (FQ2 · RQ2.3)', () =>
       expect(service.restore).not.toHaveBeenCalled();
     });
 
-    it('ORGANIZATION sin categorías: estado vacío guiado sin «Cargar Impuestos Base»', async () => {
+    it('ORGANIZATION sin categorías: estado vacío guiado sin «Cargar impuestos base»', async () => {
       fiscalScope.set('ORGANIZATION');
       setup(of({ success: true, data: [], meta: { total: 0, page: 1, limit: 10 } }), ORG);
       await fixture.whenStable();
       fixture.detectChanges();
       expect(text()).toContain('La organización no tiene impuestos registrados');
-      expect(text()).not.toContain('Cargar Impuestos Base');
+      expect(text()).not.toContain('Cargar impuestos base');
     });
 
     it('STORE (sin configuración): conserva crear, cargar base, editar y archivar', async () => {

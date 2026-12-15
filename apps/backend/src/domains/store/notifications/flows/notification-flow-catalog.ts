@@ -850,6 +850,19 @@ const ADMIN_FLOWS: readonly NotificationFlowDefinition[] = [
     user_preference: { group: 'crm', kind: 'personal' },
   }),
   admin(
+    'crm_opportunity_assigned',
+    'workflows',
+    'Oportunidad asignada',
+    'Cuando alguien te pone como responsable o auxiliar de una oportunidad del pipeline.',
+    {
+      keywords: ['oportunidad', 'crm', 'pipeline', 'responsable', 'auxiliar'],
+      delivery: 'targeted',
+      user_preference: { group: 'crm', kind: 'personal' },
+      // QUI-1220: new notice, it starts off and the store turns it on (D129).
+      new_notice: true,
+    },
+  ),
+  admin(
     'crm_task_reassigned',
     'workflows',
     'Tarea reasignada o reprogramada',
@@ -1894,6 +1907,18 @@ export const NO_EMITTER_NOTIFICATION_TYPES: readonly NoEmitterNotificationType[]
     type: 'appointment_checked_in',
     reason: 'Hay listener, pero nadie emite el evento.',
     listener_event: 'appointment.checked_in',
+  },
+  {
+    type: 'import_needs_review',
+    reason: 'El importador universal aún no emite este aviso: sus emisores llegan con u2-07 (fin del análisis) y u4-05 (permiso o saldo de IA).',
+  },
+  {
+    type: 'import_completed',
+    reason: 'El importador universal aún no emite este aviso: su emisor llega con u2-07 (fin de la carga).',
+  },
+  {
+    type: 'import_undo_expiring',
+    reason: 'El importador universal aún no emite este aviso: su emisor llega con u3-13 (aviso D-1 del deshacer).',
   },
 ];
 

@@ -1,4 +1,5 @@
 import {
+  IsBoolean,
   IsOptional,
   IsString,
   IsArray,
@@ -75,6 +76,16 @@ export class WhatsappCheckoutDto {
   @ValidateNested()
   @Type(() => GuestCheckoutCustomerDto)
   guest_customer?: GuestCheckoutCustomerDto;
+
+  /** QUI-1217 · «Permiso para comunicarnos contigo». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  contact_consent?: boolean;
+
+  /** QUI-1217 · «Publicidad inteligente a tu medida». Ausente = sin cambio. */
+  @IsOptional()
+  @IsBoolean()
+  smart_ads_consent?: boolean;
 
   /**
    * Optional coupon code applied to the WhatsApp checkout. Backend validates

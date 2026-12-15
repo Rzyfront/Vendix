@@ -174,6 +174,31 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     return { created, closed: () => closed };
   };
 
+  it('alta sin tocar los permisos: no los envía (queda «sin dato», decisión 7C)', () => {
+    service.createCustomer.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+
+    save();
+
+    const payload = service.createCustomer.calls.mostRecent().args[0];
+    expect('contact_consent' in payload).toBeFalse();
+    expect('smart_ads_consent' in payload).toBeFalse();
+    expect('consent_source' in payload).toBeFalse();
+  });
+
+  it('alta con el permiso de comunicación apagado: envía solo ese y consent_source pos', () => {
+    service.createCustomer.and.returnValue(throwError(() => new HttpErrorResponse({ status: 500 })));
+    const contact = component.customerForm.controls['contact_consent'];
+    contact.setValue(false);
+    contact.markAsDirty();
+
+    save();
+
+    const payload = service.createCustomer.calls.mostRecent().args[0];
+    expect(payload.contact_consent).toBeFalse();
+    expect('smart_ads_consent' in payload).toBeFalse();
+    expect(payload.consent_source).toBe('pos');
+  });
+
   it('409 por correo: toast con el mensaje del backend y error duplicate en el correo', () => {
     service.createCustomer.and.returnValue(
       throwError(() => conflict('email', 'Ya existe un cliente con ese correo; selecciónalo.')),
@@ -535,6 +560,17 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(emitted).toEqual([updated]);
   });
 
+  it('QUI-1262: en edición, vaciar el apellido lo envía vacío para que se borre', () => {
+    service.updateCustomer.and.returnValue(of(existingAna));
+    fixture.componentRef.setInput('customer', existingAna);
+    openCreateStep();
+    component.customerForm.patchValue({ lastName: '' });
+
+    component.onSave();
+
+    expect(service.updateCustomer.calls.mostRecent().args[1].last_name).toBe('');
+  });
+
   it('en edición un cliente sin correo, teléfono ni apellido se puede guardar', () => {
     service.updateCustomer.and.returnValue(of(existingAna));
     fixture.componentRef.setInput('customer', {
@@ -559,6 +595,38 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
 
     expect(component.customerForm.controls['email'].hasError('required')).toBeTrue();
     expect(component.customerForm.controls['phone'].hasError('required')).toBeTrue();
+  });
+
+  // QUI-1255 (adenda Rafael 18:30) — el pie distingue crear de editar: editar
+  // diciendo «Crear Cliente» hacía dudar al cajero de si duplicaba la ficha.
+  const modalText = () =>
+    ((fixture.nativeElement as HTMLElement).textContent ?? '').replace(/\s+/g, ' ');
+  const submitLabel = () =>
+    (
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="pos-customer-modal-submit"]',
+      )?.textContent ?? ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  it('al crear, el botón dice «Crear cliente» y el título y el subtítulo son de alta', () => {
+    openCreateStep();
+
+    expect(submitLabel()).toBe('Crear cliente');
+    expect(modalText()).toContain('Crear Cliente Rápido');
+    expect(modalText()).toContain('Agrega un nuevo cliente para la venta actual');
+    expect(modalText()).not.toContain('Guardar cambios');
+  });
+
+  it('al editar, el botón dice «Guardar cambios» y el título y el subtítulo hablan de editar', () => {
+    fixture.componentRef.setInput('customer', existingAna);
+    openCreateStep();
+
+    expect(submitLabel()).toBe('Guardar cambios');
+    expect(modalText()).toContain('Editar Cliente');
+    expect(modalText()).toContain('Edita la información del cliente seleccionado');
+    expect(modalText()).not.toContain('Crear Cliente Rápido');
   });
 });
 

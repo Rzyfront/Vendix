@@ -10,6 +10,7 @@
 import { Prisma } from '@prisma/client';
 import type { Stage, StageContext } from './context';
 import { monthlyPeriods, payrollDueDate, randomDateInWindow, addDays, TODAY } from '../lib/dates';
+import { accountCodeByKey } from '../lib/accounts';
 import { employeeCode, payrollNumber, settlementNumber, advanceNumber } from '../lib/ids';
 import {
   PAYROLL_HEALTH_PCT,
@@ -224,11 +225,11 @@ export const stage09Payroll: Stage = {
       }).catch((e: any) => { console.log('    !! ' + String((e && e.message) || e).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300)); return null; });
 
       // Auto-entry for the run
-      const ch5105 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '5105' } });
-      const ch2505 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '2505' } });
-      const ch2370 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '2370' } });
-      const ch2380 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '2380' } });
-      const ch1110 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '1110' } });
+      const ch5105 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('payroll.approved.payroll_expense') } });
+      const ch2505 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('payroll.approved.salaries_payable') } });
+      const ch2370 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('payroll.approved.health_payable') } });
+      const ch2380 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('payroll.approved.pension_payable') } });
+      const ch1110 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('payroll.paid.bank') } });
       const entry = await prisma.accounting_entries.create({
         data: {
           organization_id: orgId,

@@ -80,6 +80,9 @@ export interface StationServiceLine {
   kitchen_ticket_items?: KitchenTicketItemRef[] | null;
 }
 
+/** QUI-1210: the API reason of every line of a charged account (the only way out is the refund). */
+export const CHARGED_LINE_TEXT = 'Ya está cobrado: reembólsalo desde el detalle de la orden';
+
 const PHASE_LABEL: Record<LineServicePhase, string> = {
   to_fire: 'Sin enviar a cocina',
   in_kitchen: 'En cocina',
@@ -136,6 +139,9 @@ export class SessionItemsPanelComponent {
   readonly serviceActive = input(false);
   /** The account is still a draft: lines can be removed. */
   readonly editable = input(false);
+  readonly chargedText = CHARGED_LINE_TEXT;
+  /** One notice for a charged account: any live line whose API reason is «charged». */
+  readonly accountCharged = computed(() => this.items().some((item) => !item.cancelled_at && item.remove_blocked_reason === CHARGED_LINE_TEXT));
   readonly timezone = input<string | null>(null);
 
   /** The backend returns the whole attention after a delivery. */

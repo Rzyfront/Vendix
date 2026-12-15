@@ -1,14 +1,24 @@
-import { Injectable, inject } from '@angular/core';
+import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
-import { Observable, map } from 'rxjs';
+import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
+import type { CreateCustomerRequest } from '../../models/customer.model';
 import {
+  CrmAgentPendingAction,
+  CrmAgentStateView,
   CrmConversation,
   CrmConversationStats,
   CrmConversationsPage,
   CrmConversationsQuery,
+  CrmCustomerDetection,
   CrmMessage,
   CrmMessagesPage,
+  CrmPayableOrder,
+  CrmPaymentLinkRequest,
+  CrmPaymentLinkResult,
+  CrmQuickReply,
+  CrmQuickReplyInput,
+  CrmQuotationShareResult,
   SendCrmMessageRequest,
 } from './crm-inbox.interface';
 
@@ -93,9 +103,16 @@ export class CrmInboxService {
       .pipe(map((response) => response.data));
   }
 
-  addNote(id: number, body: string): Observable<CrmMessage> {
+  /**
+   * Internal note. The same `clientRequestId` on a retry returns the first
+   * note instead of saving it twice (QUI-1254).
+   */
+  addNote(id: number, body: string, clientRequestId: string): Observable<CrmMessage> {
     return this.http
-      .post<ApiResponse<CrmMessage>>(`${this.baseUrl}/${id}/notes`, { body })
+      .post<ApiResponse<CrmMessage>>(`${this.baseUrl}/${id}/notes`, {
+        body,
+        client_request_id: clientRequestId,
+      })
       .pipe(map((response) => response.data));
   }
 
@@ -119,10 +136,163 @@ export class CrmInboxService {
       .pipe(map((response) => response.data));
   }
 
+  // ---- QUI-1256 · Customer of the conversation ----
+
+  /** Links the only customer with this contact, or returns the candidates. */
+  detectCustomer(id: number): Observable<CrmCustomerDetection> {
+    return this.http
+      .post<ApiResponse<CrmCustomerDetection>>(`${this.baseUrl}/${id}/customer/detect`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  linkCustomer(id: number, customerId: number): Observable<CrmConversation> {
+    return this.http
+      .post<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/customer/link`, {
+        customer_id: customerId,
+      })
+      .pipe(map((response) => response.data));
+  }
+
+  /** Creates the customer and links it; 409 `CRM_INBOX_007` when it exists. */
+  createCustomer(id: number, data: CreateCustomerRequest): Observable<CrmConversation> {
+    return this.http
+      .post<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/customer`, data)
+      .pipe(map((response) => response.data));
+  }
+
+  // ---- QUI-1218 · Composer actions ----
+
+  /** Orders of the conversation's customer with a pending balance. */
+  payableOrders(id: number): Observable<CrmPayableOrder[]> {
+    return this.http
+      .get<ApiResponse<CrmPayableOrder[]>>(`${this.baseUrl}/${id}/payable-orders`)
+      .pipe(map((response) => response.data));
+  }
+
+  sendPaymentLink(
+    id: number,
+    data: CrmPaymentLinkRequest,
+  ): Observable<CrmPaymentLinkResult> {
+    return this.http
+      .post<ApiResponse<CrmPaymentLinkResult>>(`${this.baseUrl}/${id}/payment-link`, data)
+      .pipe(map((response) => response.data));
+  }
+
+  shareQuotation(
+    id: number,
+    quotationId: number,
+    clientRequestId: string,
+  ): Observable<CrmQuotationShareResult> {
+    return this.http
+      .post<ApiResponse<CrmQuotationShareResult>>(`${this.baseUrl}/${id}/quotation-share`, {
+        quotation_id: quotationId,
+        client_request_id: clientRequestId,
+      })
+      .pipe(map((response) => response.data));
+  }
+
+  // ---- QUI-1215 · AI agent of a flow on the chat ----
+
+  pauseAgent(id: number): Observable<CrmAgentStateView> {
+    return this.http
+      .post<ApiResponse<CrmAgentStateView>>(`${this.baseUrl}/${id}/agent/pause`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  resumeAgent(id: number): Observable<CrmAgentStateView> {
+    return this.http
+      .post<ApiResponse<CrmAgentStateView>>(`${this.baseUrl}/${id}/agent/resume`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  pendingActions(id: number): Observable<CrmAgentPendingAction[]> {
+    return this.http
+      .get<ApiResponse<CrmAgentPendingAction[]>>(`${this.baseUrl}/${id}/agent/pending-actions`)
+      .pipe(map((response) => response.data));
+  }
+
+  /** `callKey` carries `:` characters: it travels encoded. */
+  confirmPendingAction(id: number, instanceId: number, callKey: string): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(
+        `${this.baseUrl}/${id}/agent/pending-actions/${instanceId}/${encodeURIComponent(callKey)}/confirm`,
+        {},
+      )
+      .pipe(map((response) => response.data));
+  }
+
+  rejectPendingAction(
+    id: number,
+    instanceId: number,
+    callKey: string,
+    reason?: string,
+  ): Observable<unknown> {
+    return this.http
+      .post<ApiResponse<unknown>>(
+        `${this.baseUrl}/${id}/agent/pending-actions/${instanceId}/${encodeURIComponent(callKey)}/reject`,
+        reason ? { reason } : {},
+      )
+      .pipe(map((response) => response.data));
+  }
+
   assign(id: number, assignedUserId: number | null): Observable<CrmConversation> {
     return this.http
       .patch<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/assign`, {
         assigned_user_id: assignedUserId,
+      })
+      .pipe(map((response) => response.data));
+  }
+}
+
+/** QUI-1218 · Quick replies of the inbox (`/store/customers/crm/quick-replies`). */
+@Injectable({ providedIn: 'root' })
+export class CrmQuickRepliesService {
+  private readonly http = inject(HttpClient);
+  readonly baseUrl = `${environment.apiUrl}/store/customers/crm/quick-replies`;
+  private readonly versionState = signal(0);
+  /** Bumped on every create, update or delete: lists cached elsewhere reload. */
+  readonly version = this.versionState.asReadonly();
+
+  /** `onlyActive`: the ones the composer offers. */
+  list(onlyActive = false): Observable<CrmQuickReply[]> {
+    const params = onlyActive ? new HttpParams().set('active', 'true') : undefined;
+    return this.http
+      .get<ApiResponse<CrmQuickReply[]>>(this.baseUrl, { params })
+      .pipe(map((response) => response.data));
+  }
+
+  create(data: CrmQuickReplyInput): Observable<CrmQuickReply> {
+    return this.http
+      .post<ApiResponse<CrmQuickReply>>(this.baseUrl, data)
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
+  }
+
+  update(id: number, data: Partial<CrmQuickReplyInput>): Observable<CrmQuickReply> {
+    return this.http
+      .patch<ApiResponse<CrmQuickReply>>(`${this.baseUrl}/${id}`, data)
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
+  }
+
+  remove(id: number): Observable<{ id: number }> {
+    return this.http
+      .delete<ApiResponse<{ id: number }>>(`${this.baseUrl}/${id}`)
+      .pipe(
+        map((response) => response.data),
+        tap(() => this.versionState.update((v) => v + 1)),
+      );
+  }
+
+  /** Body with the variables of the conversation already replaced. */
+  render(id: number, conversationId: number): Observable<{ id: number; body: string }> {
+    return this.http
+      .post<ApiResponse<{ id: number; body: string }>>(`${this.baseUrl}/${id}/render`, {
+        conversation_id: conversationId,
       })
       .pipe(map((response) => response.data));
   }

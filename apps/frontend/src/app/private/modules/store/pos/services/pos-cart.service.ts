@@ -300,16 +300,23 @@ export class PosCartService {
       .pipe(
         map((state) => {
           const customerId = Number(state.customer?.id ?? 0) || 0;
+          // QUI-1255 — el mismo cliente editado en la venta (agente de
+          // retención, régimen) trae otro `updated_at`: la retención se
+          // vuelve a pedir aunque el id no cambie.
+          const customerStamp = state.customer?.updated_at
+            ? new Date(state.customer.updated_at).getTime() || 0
+            : 0;
           const base = Number(state.summary.subtotal ?? 0) || 0;
           const ivaAmount = Number(state.summary.taxAmount ?? 0) || 0;
           // QUI-576 — ver la limitación con promociones por producto/categoría
           // documentada en `buildWithholdingPreviewItems`.
           const items = buildWithholdingPreviewItems(state.items, ivaAmount);
-          return { customerId, base, ivaAmount, items };
+          return { customerId, customerStamp, base, ivaAmount, items };
         }),
         distinctUntilChanged(
           (a, b) =>
             a.customerId === b.customerId &&
+            a.customerStamp === b.customerStamp &&
             a.base === b.base &&
             a.ivaAmount === b.ivaAmount &&
             JSON.stringify(a.items) === JSON.stringify(b.items),

@@ -799,9 +799,9 @@ export const APP_MODULES: {
         },
         {
           key: 'taxes',
-          label: 'Impuestos',
+          label: 'Impuestos de venta',
           description:
-            'Categorías de impuestos de la tienda (IVA, INC, impuestos incluidos)',
+            'Impuestos que se cobran en la venta (IVA e INC, incluidos o adicionales)',
         },
       ],
     },
@@ -920,6 +920,8 @@ export const APP_MODULES: {
           label: 'Formatos de Impresi\u00f3n',
           description: 'Pesta\u00f1a de impresi\u00f3n del m\u00f3dulo Plantillas',
         },
+        // Importador universal: el interruptor `settings_imports` del editor
+        // de módulos llega en la entrega O5 (u5-01).
         {
           key: 'settings_appearance',
           label: 'Apariencia',

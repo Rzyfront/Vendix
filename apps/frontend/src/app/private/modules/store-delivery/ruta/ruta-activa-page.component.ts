@@ -37,6 +37,10 @@ import { StopReleaseModalComponent } from '../../store/planillas-rutas/component
 import { PlanillaCloseModalComponent } from '../../store/planillas-rutas/components/planilla-close-modal/planilla-close-modal.component';
 import { StopDetailModalComponent } from '../../store/planillas-rutas/components/stop-detail-modal/stop-detail-modal.component';
 
+import {
+  CARD_TERMINAL_DUE_LABEL,
+  stopCardTerminalDue,
+} from '../../store/planillas-rutas/utils/card-terminal-due.util';
 import { RoutePositionPublisherService } from '../../store/planillas-rutas/services/route-position-publisher.service';
 import { ActiveRouteStore } from '../state/active-route.store';
 import { RepartosService } from '../services/repartos.service';
@@ -272,6 +276,16 @@ import type { Observable } from 'rxjs';
                     <span class="route-hero-chip-value">{{ +r.total_collected | currency }}</span>
                   </div>
                 </div>
+
+                @if (cardDueTotal() > 0) {
+                  <div class="route-hero-payout">
+                    <span class="inline-flex items-center gap-1.5">
+                      <app-icon name="credit-card" [size]="15"></app-icon>
+                      {{ cardDueLabel }}
+                    </span>
+                    <span class="font-extrabold">{{ cardDueTotal() | currency }}</span>
+                  </div>
+                }
 
                 @if (payoutEstimated() != null) {
                   <div class="route-hero-payout">
@@ -832,6 +846,12 @@ export class RutaActivaPageComponent {
       ).length,
   );
 
+  readonly cardDueLabel = CARD_TERMINAL_DUE_LABEL;
+  /** Lo que falta cobrar con datáfono, fuera del recaudo de la ruta. */
+  readonly cardDueTotal = computed<number>(() =>
+    this.stops().reduce((sum, s) => sum + stopCardTerminalDue(s), 0),
+  );
+
   /** Pago estimado del carrier (durante la ruta) — numérico o null. */
   readonly payoutEstimated = computed<number | null>(() => {
     const raw = this.payout()?.estimated;
@@ -929,6 +949,14 @@ export class RutaActivaPageComponent {
       transform: (_: any, row?: DispatchRouteStop) =>
         this.formatMoney(row?.dispatch_note?.grand_total),
     },
+    {
+      key: 'card_due_amount',
+      label: CARD_TERMINAL_DUE_LABEL,
+      align: 'right',
+      priority: 1,
+      transform: (_: any, row?: DispatchRouteStop) =>
+        stopCardTerminalDue(row) > 0 ? this.formatMoney(stopCardTerminalDue(row)) : '—',
+    },
   ];
 
   readonly stopActions: TableAction[] = [
@@ -960,6 +988,10 @@ export class RutaActivaPageComponent {
       `#${item.stop_sequence} · ${item.dispatch_note?.dispatch_number || '—'}`,
     subtitleTransform: (item: DispatchRouteStop) =>
       item.dispatch_note?.customer_name || '(Cliente)',
+    noteTransform: (item: DispatchRouteStop) =>
+      stopCardTerminalDue(item) > 0
+        ? `${CARD_TERMINAL_DUE_LABEL}: ${this.formatMoney(stopCardTerminalDue(item))}`
+        : null,
     avatarFallbackIcon: 'map-pin',
     avatarShape: 'square',
     badgeKey: 'status',

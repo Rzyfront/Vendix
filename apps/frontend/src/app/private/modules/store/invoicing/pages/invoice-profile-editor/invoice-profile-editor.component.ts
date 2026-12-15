@@ -191,6 +191,9 @@ import {
     selectProfileSaving,
     selectProfileTemplates,
 } from '../../state/selectors/invoice-profile.selectors';
+import {
+    REVENUE_ACCOUNT_PREFIXES,
+} from '../../../../../../shared/utils/account-prefixes';
 
 /**
  * Secciones del editor. NO se enumeran aquí: se derivan del orden canónico que
@@ -635,8 +638,8 @@ type SectionId = ProfileScreenSectionId;
                     </vendix-invoice-form-section>
 
                     <!-- ══ CONTABILIDAD ══ espejo de la sección homónima.
-                         En un perfil AIU las CINCO cuentas —las tres porciones,
-                         el costo reembolsable y el IVA por pagar— viven en el
+                         En un perfil AIU las CUATRO cuentas —las tres porciones
+                         y el costo reembolsable— viven en el
                          bloque 2 de la sección AIU, que es el componente que la
                          factura comparte. Pintarlas también aquí ataría DOS
                          controles a la misma casilla del formulario: se
@@ -648,7 +651,8 @@ type SectionId = ProfileScreenSectionId;
                          B.6 evaluó extraer TAMBIÉN esta rama (no-AIU) a un
                          componente compartido con la factura y concluyó que
                          no hay campo en común: aquí son dos cuentas FIJAS
-                         por bucket («revenue_costo», «vat_payable_account»);
+                         por bucket («revenue_costo»; el IVA por pagar ya no se
+                         pinta: el motor lo toma de su llave de mapeo, L28);
                          la factura fuerza una cuenta por defecto MÁS un mapa
                          de overrides por línea, porque una factura tiene
                          líneas que un perfil no tiene. Cero controles
@@ -673,12 +677,13 @@ type SectionId = ProfileScreenSectionId;
                                     icon="info"
                                     tone="token"
                                 >
-                                    Las cinco cuentas de este perfil —
-                                    Administración, Imprevistos, Utilidad, Costo
-                                    reembolsable e IVA por pagar— se configuran en
+                                    Las cuatro cuentas de ingreso de este perfil —
+                                    Administración, Imprevistos, Utilidad y Costo
+                                    reembolsable— se configuran en
                                     <strong>Configuración AIU</strong>, bloque
                                     «Cuentas para contabilización AIU». Es la misma
-                                    sección que ve quien emite la factura.
+                                    sección que ve quien emite la factura. El IVA
+                                    generado sale de Mapeos.
                                 </app-alert-banner>
                             } @else {
                                 <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
@@ -686,19 +691,13 @@ type SectionId = ProfileScreenSectionId;
                                         label="Ingreso · Costo reembolsable"
                                         formControlName="revenue_costo"
                                         placeholder="Mapeo contable de la tienda"
+                                        [allowedPrefixes]="revenuePrefixes"
                                         [inheritedAccount]="inheritedRevenueCosto()"
                                         [error]="
                                             issueFor(
                                                 'accounting.revenue_account_by_bucket.costo'
                                             )
                                         "
-                                    ></app-account-code-select>
-                                    <app-account-code-select
-                                        label="Cuenta de IVA por pagar"
-                                        formControlName="vat_payable_account"
-                                        placeholder="Mapeo contable de la tienda"
-                                        [inheritedAccount]="inheritedVatPayable()"
-                                        [error]="issueFor('accounting.vat_payable_account')"
                                     ></app-account-code-select>
                                 </div>
                             }
@@ -874,6 +873,9 @@ type SectionId = ProfileScreenSectionId;
     `,
 })
 export class InvoiceProfileEditorComponent {
+    /** L51 — el ingreso solo admite 41/42 sin 4175 (el IVA va por su llave de mapeo, L28). */
+    protected readonly revenuePrefixes = REVENUE_ACCOUNT_PREFIXES;
+
     private readonly store = inject(Store);
     private readonly fb = inject(FormBuilder);
     private readonly destroyRef = inject(DestroyRef);
@@ -1735,15 +1737,15 @@ export class InvoiceProfileEditorComponent {
      * Resumen de la cabecera de «Contabilidad».
      *
      * Cambia con el régimen porque el CONTENIDO de la sección cambia: en un
-     * perfil AIU las cinco cuentas se editan en la sección AIU —la misma que
+     * perfil AIU las cuatro cuentas de ingreso se editan en la sección AIU —la misma que
      * ve quien emite la factura— y acá sólo queda el señalamiento. Anunciar
-     * «Costo reembolsable e IVA por pagar» sobre una sección que no los pinta
-     * mandaría al operador a abrirla para no encontrarlos.
+     * «Costo reembolsable» sobre una sección que no lo pinta mandaría al
+     * operador a abrirla para no encontrarlo.
      */
     readonly accountingSummary = computed<string>(() => {
         return this.isAiu()
             ? 'Las cuentas AIU se editan en Configuración AIU'
-            : 'Costo reembolsable e IVA por pagar';
+            : 'Costo reembolsable';
     });
 
     /**
@@ -1753,11 +1755,6 @@ export class InvoiceProfileEditorComponent {
      */
     inheritedRevenueCosto(): InheritedAccountHint | null {
         return this.inheritedAccountDefaults().revenue.costo;
-    }
-
-    /** El heredado para el selector «Cuenta de IVA por pagar» del bloque NO-AIU. */
-    inheritedVatPayable(): InheritedAccountHint | null {
-        return this.inheritedAccountDefaults().vat;
     }
 
     readonly aiuSummary = computed<string>(() => {

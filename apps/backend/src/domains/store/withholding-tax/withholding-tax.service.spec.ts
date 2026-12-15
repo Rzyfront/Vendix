@@ -1,4 +1,6 @@
 import { WithholdingTaxService } from './withholding-tax.service';
+import { AccountMappingService } from '../accounting/account-mappings/account-mapping.service';
+import { RETEFUENTE_ACCOUNT_BY_APPLIES_TO } from 'src/common/services/data/default-account-mappings.data';
 
 /**
  * Unit tests for the calculations audit list (`findAllCalculations`).
@@ -17,10 +19,11 @@ describe('WithholdingTaxService.findAllCalculations', () => {
 
   // Only `prisma` is exercised by findAllCalculations; other deps are unused.
   // Positional construction means every constructor widening lands here — the
-  // count must match calculator, event_emitter, fiscalScope, fiscalGate and
-  // withholdingFlow, in that order.
+  // count must match calculator, event_emitter, fiscalScope, fiscalGate,
+  // withholdingFlow and accountMappings, in that order.
   const service = new WithholdingTaxService(
     mock_prisma as any,
+    undefined as any,
     undefined as any,
     undefined as any,
     undefined as any,
@@ -130,6 +133,7 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
     undefined as any,
     { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
     { resolveSufferedByOperation } as any,
+    {} as any,
   );
 
   beforeEach(() => {
@@ -208,6 +212,7 @@ describe('WithholdingTaxService.previewWithholding — suffered por grupos', () 
       undefined as any,
       { isAreaEnabled: jest.fn().mockResolvedValue(true) } as any,
       { resolveSufferedByOperation, resolvePracticed } as any,
+      {} as any,
     );
 
     const result = await practicedService.previewWithholding({
@@ -254,24 +259,70 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
   const calcFindMany = jest.fn();
   const update = jest.fn();
   const conceptFindFirst = jest.fn();
+  const mappingFindFirst = jest.fn();
+  const candidatesQueue: any[][] = [];
 
-  const mock_prisma = {
+  const mock_prisma: any = {
     withholding_concepts: {
       count: jest.fn().mockResolvedValue(3),
       findFirst: conceptFindFirst,
       update,
     },
     uvt_values: { findFirst: jest.fn().mockResolvedValue(null) },
+    accounting_account_mappings: { findFirst: mappingFindFirst },
+    stores: {
+      findFirst: jest.fn().mockResolvedValue({ id: 2 }),
+      findMany: jest.fn().mockResolvedValue([{ id: 2 }]),
+    },
     withholding_calculations: { aggregate, findMany: calcFindMany },
     suppliers: {
       findFirst: jest.fn().mockResolvedValue({ name: 'Proveedor', tax_id: '9' }),
     },
+    chart_of_accounts: {
+      // r6 H3: the plan is read with `loadPlanAccounts` (findMany): codes go
+      // through the same table as findFirst, a prefix returns the next queued
+      // candidate list (empty by default).
+      findMany: jest.fn(async ({ where }: any): Promise<any[]> => {
+        if (Array.isArray(where?.code?.in)) {
+          const rows = await Promise.all(
+            where.code.in.map((code: string) =>
+              mock_prisma.chart_of_accounts.findFirst({ where: { code } }),
+            ),
+          );
+          return rows.filter(Boolean);
+        }
+        return candidatesQueue.shift() ?? [];
+      }),
+      findFirst: jest.fn(async ({ where }: any) =>
+        ({
+          '2365': { code: '2365', name: 'Retención en la fuente', is_active: true, accepts_entries: false },
+          '236540': { code: '236540', name: 'Compras', is_active: true, accepts_entries: true },
+          '135515': { code: '135515', name: 'Retención en la fuente', is_active: true, accepts_entries: true },
+          '236805': { code: '236805', name: 'ICA retenido', is_active: true, accepts_entries: true },
+          '236515': { code: '236515', name: 'Honorarios', is_active: true, accepts_entries: true },
+          '236520': { code: '236520', name: 'Servicios', is_active: true, accepts_entries: true },
+          '236525': { code: '236525', name: 'Compras', is_active: true, accepts_entries: true },
+          '236530': { code: '236530', name: 'Arrendamientos', is_active: true, accepts_entries: true },
+        })[where.code as string] ?? null,
+      ),
+    },
   };
+  (mock_prisma as any).withoutScope = () => mock_prisma;
   const fiscalScope = {
     resolveAccountingEntityForFiscal: jest.fn().mockResolvedValue({ id: 5 }),
     // develop: getStats filtra por visibilidad de tienda según el fiscal_scope.
     getFiscalScope: jest.fn().mockResolvedValue('STORE'),
+    // The single mapping service reads the scope through `requireFiscalScope`.
+    requireFiscalScope: jest.fn().mockResolvedValue('STORE'),
   };
+  // The REAL mapping service (the engine's resolver) over the mocked Prisma:
+  // the concept decision must come from it, not from a copy.
+  const accountMappings = new AccountMappingService(
+    mock_prisma as any,
+    { get: jest.fn().mockResolvedValue(undefined), set: jest.fn() } as any,
+    { keys: jest.fn().mockResolvedValue([]), del: jest.fn() } as any,
+    fiscalScope as any,
+  );
   const service = new WithholdingTaxService(
     mock_prisma as any,
     undefined as any,
@@ -279,7 +330,12 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     fiscalScope as any,
     undefined as any,
     undefined as any,
+    accountMappings,
   );
+  const userRetefuenteRow = (code = '236540') => ({
+    origin: 'user',
+    account: { id: 1, code },
+  });
 
   let RequestContextService: any;
   beforeAll(async () => {
@@ -301,6 +357,11 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     calcFindMany.mockReset().mockResolvedValue([]);
     update.mockReset().mockResolvedValue({ id: 9 });
     conceptFindFirst.mockReset().mockResolvedValue({ id: 9 });
+    mappingFindFirst.mockReset().mockResolvedValue(null);
+    fiscalScope.getFiscalScope.mockReset().mockResolvedValue('STORE');
+    fiscalScope.requireFiscalScope.mockReset().mockResolvedValue('STORE');
+    mock_prisma.stores.findFirst.mockReset().mockResolvedValue({ id: 2 });
+    mock_prisma.stores.findMany.mockReset().mockResolvedValue([{ id: 2 }]);
   });
 
   it('getStats totals only practiced withholdings (monthly and yearly)', async () => {
@@ -325,6 +386,441 @@ describe('WithholdingTaxService — practiced vs suffered (RQ5.4)', () => {
     expect(update).toHaveBeenCalledWith({
       where: { id: 9 },
       data: { is_active: false },
+    });
+  });
+
+  it.each([
+    ['2365', 'es de agrupación'],
+    ['135515', 'retenciones por pagar'],
+    ['999999', 'no existe en el plan de cuentas'],
+  ])('H5: updateConcept rechaza la cuenta %s (%s) y no guarda', async (code, text) => {
+    const error: any = await inContext(() =>
+      service.updateConcept(9, { account_code: code } as any),
+    ).catch((e: any) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
+    expect(error.message).toContain(text);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('H5: updateConcept guarda una auxiliar 2365xx y vaciarla vuelve al mapeo', async () => {
+    await inContext(() => service.updateConcept(9, { account_code: ' 236540 ' } as any));
+    // r7 H4: a new account sent by the merchant is their choice.
+    expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: '236540', account_origin: 'user' } });
+    await inContext(() => service.updateConcept(9, { account_code: '' } as any));
+    expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: null } });
+  });
+
+  it('H5: createConcept rechaza una cuenta de agrupación antes de crear', async () => {
+    const create = jest.fn();
+    (mock_prisma.withholding_concepts as any).create = create;
+    conceptFindFirst.mockResolvedValueOnce(null);
+    const error: any = await inContext(() =>
+      service.createConcept({ code: 'RF-X', name: 'X', rate: 2.5, applies_to: 'purchase', account_code: '2365' } as any),
+    ).catch((e: any) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
+    expect(create).not.toHaveBeenCalled();
+  });
+  it('r5 H3: un concepto retefuente rechaza una cuenta de ReteICA (2368)', async () => {
+    conceptFindFirst.mockResolvedValue({ id: 9, withholding_type: 'retefuente', account_code: null });
+    const error: any = await inContext(() =>
+      service.updateConcept(9, { account_code: '236805' } as any),
+    ).catch((e: any) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
+    expect(error.message).toContain('2365');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('r5 H3: un concepto reteica guarda 2368xx y rechaza 2365xx', async () => {
+    conceptFindFirst.mockResolvedValue({ id: 9, withholding_type: 'reteica', account_code: null });
+    await inContext(() => service.updateConcept(9, { account_code: '236805' } as any));
+    expect(update).toHaveBeenLastCalledWith({ where: { id: 9 }, data: { account_code: '236805', account_origin: 'user' } });
+    update.mockClear();
+    const error: any = await inContext(() =>
+      service.updateConcept(9, { account_code: '236540' } as any),
+    ).catch((e: any) => e);
+    expect(error.message).toContain('2368');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('r5 H3: cambiar solo el tipo valida la cuenta que el concepto ya tiene', async () => {
+    conceptFindFirst.mockResolvedValue({ id: 9, withholding_type: 'retefuente', account_code: '236540' });
+    const error: any = await inContext(() =>
+      service.updateConcept(9, { withholding_type: 'reteica' } as any),
+    ).catch((e: any) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('r5 H3: createConcept reteica rechaza una cuenta 2365xx antes de crear', async () => {
+    const create = jest.fn();
+    (mock_prisma.withholding_concepts as any).create = create;
+    conceptFindFirst.mockResolvedValueOnce(null);
+    const error: any = await inContext(() =>
+      service.createConcept({ code: 'ICA-X', name: 'X', rate: 0.966, applies_to: 'purchase', withholding_type: 'reteica', account_code: '236540' } as any),
+    ).catch((e: any) => e);
+    expect(JSON.stringify(error.getResponse())).toContain('ACC_ENTITY_ACCOUNT_001');
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  /**
+   * r1 H6 — Como contador, si cambio el tipo de un concepto de retención
+   * (honorarios → servicios) cuya cuenta puso el sistema, quiero que la cuenta
+   * pase a la del nuevo tipo y que el modal me lo diga; si la cuenta la elegí
+   * yo, se respeta.
+   */
+  describe('r1 H6: cambiar applies_to recalcula la cuenta que puso el sistema', () => {
+    const concept = (account_code: string | null) => ({
+      id: 9,
+      applies_to: 'fees',
+      withholding_type: 'retefuente',
+      accounting_entity_id: 5,
+      account_code,
+    });
+
+    it.each([
+      ['sin reenviar la cuenta', {}],
+      ['reenviando la misma cuenta (modal de edición)', { account_code: '236515' }],
+    ])('cuenta del sistema 236515, %s → 236520 y aviso', async (_t, extra) => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515'));
+      update.mockImplementationOnce(async ({ data }: any) => ({ id: 9, ...data }));
+      const result: any = await inContext(() =>
+        service.updateConcept(9, { applies_to: 'service', ...extra } as any),
+      );
+      expect(update.mock.calls[0][0].data).toMatchObject({ applies_to: 'service', account_code: '236520' });
+      expect(result.account_notice).toBe(
+        'La cuenta 236515 correspondía al tipo anterior; el concepto ahora usa 236520.',
+      );
+    });
+
+    it('una cuenta elegida por el comercio se respeta al cambiar el tipo', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236540'));
+      const result: any = await inContext(() =>
+        service.updateConcept(9, { applies_to: 'service', account_code: '236540' } as any),
+      );
+      expect(update.mock.calls[0][0].data.account_code).toBe('236540');
+      expect(result.account_notice).toBeUndefined();
+    });
+
+    it('si el comercio cambia tipo y cuenta a la vez, gana su cuenta', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515'));
+      await inContext(() =>
+        service.updateConcept(9, { applies_to: 'service', account_code: '236540' } as any),
+      );
+      expect(update.mock.calls[0][0].data.account_code).toBe('236540');
+    });
+
+    it('sin cambio de applies_to no toca la cuenta', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515'));
+      await inContext(() => service.updateConcept(9, { name: 'Otro nombre' } as any));
+      expect(update.mock.calls[0][0].data.account_code).toBeUndefined();
+    });
+  });
+
+  /**
+   * r7 H4 — Como contador, quiero que el sistema recuerde si la cuenta de un
+   * concepto la puso él o la elegí yo: la del sistema se vuelve a validar por
+   * significado cada vez que se contabiliza; la mía se respeta.
+   */
+  describe('r7 H4: origen de la cuenta del concepto', () => {
+    const concept = (account_code: string | null, account_origin: 'system' | 'user') => ({
+      id: 9,
+      applies_to: 'fees',
+      withholding_type: 'retefuente',
+      accounting_entity_id: 5,
+      account_code,
+      account_origin,
+    });
+
+    it('crear sin cuenta guarda la auxiliar del sistema con origen system', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      await inContext(() =>
+        service.createConcept({ code: 'RF-O1', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: '236515', account_origin: 'system' });
+    });
+
+    /**
+     * Como comercio que eligió su 236540 para la retefuente en Mapeos, quiero
+     * que un concepto nuevo sin cuenta no reciba la auxiliar del sistema, para
+     * que sus retenciones sigan en mi cuenta.
+     */
+    it('crear sin cuenta con un mapeo de retefuente elegido por el comercio no asigna la auxiliar del sistema', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      mappingFindFirst.mockResolvedValueOnce(userRetefuenteRow());
+      await inContext(() =>
+        service.createConcept({ code: 'RF-O3', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: null, account_origin: 'user' });
+      // STORE scope: the row of the concept's own store (context store 2).
+      expect(mappingFindFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            organization_id: 1,
+            store_id: 2,
+            mapping_key: 'withholding.practiced.retefuente_payable',
+            is_active: true,
+          }),
+        }),
+      );
+    });
+
+    it('con fiscal_scope ORGANIZATION el mapeo que cuenta es el de la organización (store_id null)', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      mappingFindFirst.mockResolvedValueOnce(null);
+      fiscalScope.requireFiscalScope.mockResolvedValueOnce('ORGANIZATION');
+      await inContext(() =>
+        service.createConcept({ code: 'RF-O4', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(mappingFindFirst.mock.calls[0][0].where.store_id).toBeNull();
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: '236515', account_origin: 'system' });
+    });
+
+    /**
+     * H3 (r13) — Como contador de una organización con contabilidad por tienda,
+     * al crear un concepto de retefuente desde Organización → Retenciones (sin
+     * tienda en la petición) no quiero que el sistema decida una cuenta a
+     * ciegas: queda sin cuenta propia y el modal me avisa.
+     */
+    it('fiscal STORE + petición de organización con varias tiendas: no asigna cuenta del sistema y avisa', async () => {
+      const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      mock_prisma.stores.findMany.mockResolvedValueOnce([{ id: 2 }, { id: 3 }]);
+      const result: any = await RequestContextService.run(
+        { organization_id: 1, is_super_admin: false },
+        () => service.createConcept({ code: 'RF-ORG', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: null, account_origin: 'user' });
+      expect(result.account_notice).toContain('no se eligió una tienda');
+      // Never reads the organization row (store_id null) on its own.
+      expect(mappingFindFirst).not.toHaveBeenCalled();
+    });
+
+    it('fiscal STORE + petición de organización con una sola tienda: lee el mapeo de esa tienda como el motor', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      mappingFindFirst.mockResolvedValueOnce(userRetefuenteRow());
+      mock_prisma.stores.findMany.mockResolvedValueOnce([{ id: 7 }]);
+      await RequestContextService.run(
+        { organization_id: 1, is_super_admin: false },
+        () => service.createConcept({ code: 'RF-ORG2', name: 'O', rate: 10, applies_to: 'fees' } as any),
+      );
+      expect(mappingFindFirst.mock.calls[0][0].where).toMatchObject({ store_id: 7 });
+      // The store chose its own retefuente account: the concept does not override it.
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: null, account_origin: 'user' });
+    });
+
+    it('crear con una cuenta elegida guarda origen user', async () => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      await inContext(() =>
+        service.createConcept({ code: 'RF-O2', name: 'O', rate: 10, applies_to: 'fees', account_code: '236540' } as any),
+      );
+      expect(create.mock.calls[0][0].data).toMatchObject({ account_code: '236540', account_origin: 'user' });
+    });
+
+    it('reenviar la misma cuenta (modal de edición) no la convierte en elección del comercio', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515', 'system'));
+      await inContext(() => service.updateConcept(9, { name: 'Otro', account_code: '236515' } as any));
+      expect(update.mock.calls[0][0].data.account_origin).toBeUndefined();
+    });
+
+    it('cambiar applies_to recalcula la cuenta del sistema y la deja con origen system', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515', 'system'));
+      await inContext(() => service.updateConcept(9, { applies_to: 'service' } as any));
+      expect(update.mock.calls[0][0].data).toMatchObject({ account_code: '236520', account_origin: 'system' });
+    });
+
+    it('r7 H7: reenviar la misma cuenta no la valida contra el plan de quien edita', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515', 'user'));
+      const accountsFindFirst = mock_prisma.chart_of_accounts.findFirst;
+      accountsFindFirst.mockClear();
+      await inContext(() =>
+        service.updateConcept(9, { name: 'Honorarios PJ', account_code: '236515', withholding_type: 'retefuente' } as any),
+      );
+      expect(accountsFindFirst).not.toHaveBeenCalled();
+      expect(update.mock.calls[0][0].data).toMatchObject({ name: 'Honorarios PJ', account_code: '236515' });
+      expect(update.mock.calls[0][0].data.account_origin).toBeUndefined();
+    });
+
+    it('cambiar applies_to no toca una cuenta con origen user aunque sea el número del sistema', async () => {
+      conceptFindFirst.mockResolvedValueOnce(concept('236515', 'user'));
+      const result: any = await inContext(() => service.updateConcept(9, { applies_to: 'service' } as any));
+      expect(update.mock.calls[0][0].data.account_code).toBeUndefined();
+      expect(result.account_notice).toBeUndefined();
+    });
+  });
+
+  describe('r9 H1: un concepto retefuente nuevo sin cuenta toma la auxiliar de su applies_to', () => {
+    const createWith = async (dto: Record<string, unknown>) => {
+      const create = jest.fn(async ({ data }: any) => data);
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      await inContext(() =>
+        service.createConcept({ code: 'RF-N', name: 'N', rate: 4, ...dto } as any),
+      );
+      return create.mock.calls[0][0].data;
+    };
+
+    it.each([
+      ['fees', '236515'],
+      ['service', '236520'],
+      ['rent', '236530'],
+      ['purchase', '236525'],
+    ])('%s sin cuenta guarda %s', async (applies_to, expected) => {
+      expect(RETEFUENTE_ACCOUNT_BY_APPLIES_TO[applies_to as 'fees']).toBe(expected);
+      const data = await createWith({ applies_to });
+      expect(data.account_code).toBe(expected);
+    });
+
+    it('una cuenta personalizada se respeta', async () => {
+      const data = await createWith({ applies_to: 'fees', account_code: '236540' });
+      expect(data.account_code).toBe('236540');
+    });
+
+    it('si la auxiliar no existe en el plan de la entidad queda vacía (mapeo)', async () => {
+      const data = await createWith({ applies_to: 'other' });
+      expect(data.account_code).toBeNull();
+    });
+
+    /**
+     * S7 / r11 H1 — Como contador con plan importado (2650: 236520 =
+     * «Comisiones»), al crear un concepto de servicios sin cuenta no quiero
+     * que se guarde la cuenta del sistema por número: queda sin cuenta propia
+     * (usa el mapeo de retención) y el modal me lo dice.
+     */
+    const withCode236520 = async (name: string, run: () => Promise<void>) => {
+      const findFirst = mock_prisma.chart_of_accounts.findFirst;
+      const original = findFirst.getMockImplementation()!;
+      findFirst.mockImplementation(async (args: any) =>
+        args.where.code === '236520'
+          ? { code: '236520', name, is_active: true, accepts_entries: true }
+          : original(args),
+      );
+      try {
+        await run();
+      } finally {
+        findFirst.mockImplementation(original);
+      }
+    };
+
+    it('plan importado: 236520 «Comisiones» no se guarda y la respuesta trae el aviso', async () => {
+      await withCode236520('Comisiones', async () => {
+        const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+        (mock_prisma.withholding_concepts as any).create = create;
+        conceptFindFirst.mockResolvedValueOnce(null);
+        const result: any = await inContext(() =>
+          service.createConcept({ code: 'RF-S', name: 'S', rate: 4, applies_to: 'service' } as any),
+        );
+        expect(create.mock.calls[0][0].data.account_code).toBeNull();
+        expect(result.account_notice).toContain('La cuenta del sistema 236520 no corresponde en tu plan');
+        expect(result.account_notice).toContain('«Comisiones»');
+        expect(result.account_notice).toContain('Partidas por Clasificar');
+      });
+    });
+
+    it('plan importado con una única equivalente de «Servicios» en 2365: guarda la equivalente y avisa', async () => {
+      await withCode236520('Comisiones', async () => {
+        candidatesQueue.push([
+          { code: '236520', name: 'Comisiones', is_active: true, accepts_entries: true },
+          { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true },
+        ]);
+        const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+        (mock_prisma.withholding_concepts as any).create = create;
+        conceptFindFirst.mockResolvedValueOnce(null);
+        const result: any = await inContext(() =>
+          service.createConcept({ code: 'RF-S2', name: 'S', rate: 4, applies_to: 'service' } as any),
+        );
+        expect(create.mock.calls[0][0].data.account_code).toBe('236525');
+        expect(result.account_notice).toContain('se usó 236525 «Servicios»');
+      });
+    });
+
+    /**
+     * r2 H3 — Como contador cuyo plan no tiene la auxiliar del sistema
+     * (236520), al crear un concepto de servicios sin cuenta quiero que se
+     * busque su equivalente y que el modal me diga qué pasó, igual que cuando
+     * el número existe con otro significado.
+     */
+    const without236520 = async (run: () => Promise<void>) => {
+      const findFirst = mock_prisma.chart_of_accounts.findFirst;
+      const original = findFirst.getMockImplementation()!;
+      findFirst.mockImplementation(async (args: any) =>
+        args.where.code === '236520' ? null : original(args),
+      );
+      try {
+        await run();
+      } finally {
+        findFirst.mockImplementation(original);
+      }
+    };
+    const createService = async (code: string) => {
+      const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      const result: any = await inContext(() =>
+        service.createConcept({ code, name: 'S', rate: 4, applies_to: 'service' } as any),
+      );
+      return { data: create.mock.calls[0][0].data, result };
+    };
+
+    it('r2 H3: la auxiliar del sistema no existe y hay una equivalente: la guarda y avisa', async () => {
+      await without236520(async () => {
+        candidatesQueue.push([
+          { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true },
+        ]);
+        const { data, result } = await createService('RF-S3');
+        expect(data.account_code).toBe('236525');
+        expect(result.account_notice).toBe(
+          'La cuenta del sistema 236520 no se puede usar en tu plan (la cuenta 236520 no existe en tu plan de cuentas); se usó 236525 «Servicios», su equivalente.',
+        );
+      });
+    });
+
+    it('r6 H3: la misma equivalente en el plan de la entidad y en el heredado no es ambigua', async () => {
+      await without236520(async () => {
+        candidatesQueue.push([
+          { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true, accounting_entity_id: null },
+          { code: '236525', name: 'Servicios', is_active: true, accepts_entries: true, accounting_entity_id: 5 },
+        ]);
+        const { data, result } = await createService('RF-S5');
+        expect(data.account_code).toBe('236525');
+        expect(result.account_notice).toContain('se usó 236525 «Servicios», su equivalente');
+      });
+    });
+
+    it('r2 H3: la auxiliar del sistema no existe y no hay equivalente: queda sin cuenta y avisa', async () => {
+      await without236520(async () => {
+        const { data, result } = await createService('RF-S4');
+        expect(data.account_code).toBeNull();
+        expect(result.account_notice).toBe(
+          'La cuenta del sistema 236520 no se puede usar en tu plan (la cuenta 236520 no existe en tu plan de cuentas); el concepto queda sin cuenta propia: hasta que le elijas una, sus retenciones irán a Partidas por Clasificar (con aviso), o a la cuenta de retención en la fuente que elijas en Mapeos.',
+        );
+      });
+    });
+
+    it('plan de Vendix: guarda la auxiliar del sistema sin aviso', async () => {
+      const create = jest.fn(async ({ data }: any) => ({ id: 1, ...data }));
+      (mock_prisma.withholding_concepts as any).create = create;
+      conceptFindFirst.mockResolvedValueOnce(null);
+      const result: any = await inContext(() =>
+        service.createConcept({ code: 'RF-H', name: 'H', rate: 4, applies_to: 'fees' } as any),
+      );
+      expect(create.mock.calls[0][0].data.account_code).toBe('236515');
+      expect(result.account_notice).toBeUndefined();
+    });
+
+    it('un concepto ReteICA sin cuenta no recibe una auxiliar de 2365', async () => {
+      const data = await createWith({ applies_to: 'fees', withholding_type: 'reteica' });
+      expect(data.account_code).toBeNull();
     });
   });
 });

@@ -24,7 +24,7 @@ this.stream$ = this.aiService.streamResponse(prompt);
 
 - Usa Angular signals y `effect()` para reaccionar a cambios en `stream$`
 - El cursor (blinking) solo aparece mientras `isStreaming()` es `true`
-- Cambiar `stream$` a un nuevo observable resetea el texto y re-suscribe automaticamente
+- Cambiar `stream$` a un nuevo observable resetea el texto y re-suscribe automáticamente
 - Poner `stream$` en `null` limpia la suscripcion
 - Es un componente inline (`display: inline`) — no ocupa espacio de bloque
 - El cursor usa `rgba(var(--color-primary-rgb), 0.8)` para adaptarse al tema

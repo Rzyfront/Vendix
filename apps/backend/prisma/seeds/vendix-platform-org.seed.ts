@@ -76,9 +76,8 @@ export interface SeedVendixPlatformOrgResult {
  *      can be flipped from UI without breaking foreign-key validations.
  *
  * Idempotency: every step uses findFirst/create-or-update. Re-running the
- * seed converges to the same state. The 5 SaaS mapping keys are added
- * automatically by the global `seedDefaultAccountMappings` pass (which loops
- * over all orgs); we do not duplicate that work here.
+ * seed converges to the same state. The 5 SaaS mapping keys resolve to the
+ * system defaults in code (no mapping rows are seeded, D4).
  */
 export async function seedVendixPlatformOrg(
   prisma?: PrismaClient,
@@ -154,78 +153,6 @@ export async function seedVendixPlatformOrg(
     accounting_entity_ids: [accountingEntity.id],
   });
 
-  // 4.5 Ensure the platform org has the SaaS-fee subaccounts used by the
-  //     inbound vendor-support-document flow (5295.01 Servicios SaaS —
-  //     Comisiones Wompi, 1305.99 CxC SaaS). Idempotent: only writes if
-  //     the code is missing under the platform accounting entity.
-  const ensureSubaccount = async (
-    code: string,
-    parent_code: string,
-    name: string,
-    account_type: string,
-    nature: string,
-    level: number,
-    accepts_entries: boolean,
-  ) => {
-    const existing = await client.chart_of_accounts.findFirst({
-      where: {
-        organization_id: vendixOrg.id,
-        accounting_entity_id: accountingEntity.id,
-        code,
-      },
-      select: { id: true },
-    });
-    if (existing) return;
-
-    const parent = await client.chart_of_accounts.findFirst({
-      where: {
-        organization_id: vendixOrg.id,
-        accounting_entity_id: accountingEntity.id,
-        code: parent_code,
-      },
-      select: { id: true },
-    });
-    if (!parent) {
-      console.warn(
-        `[Platform Org] Skipping subaccount ${code}: parent ${parent_code} not found.`,
-      );
-      return;
-    }
-    await client.chart_of_accounts.create({
-      data: {
-        organization_id: vendixOrg.id,
-        accounting_entity_id: accountingEntity.id,
-        code,
-        name,
-        account_type: account_type as any,
-        nature: nature as any,
-        parent_id: parent.id,
-        level,
-        is_active: true,
-        accepts_entries,
-      },
-    });
-  };
-
-  await ensureSubaccount(
-    '5295.01',
-    '5295',
-    'Servicios SaaS — Comisiones Wompi',
-    'expense',
-    'debit',
-    3,
-    true,
-  );
-  await ensureSubaccount(
-    '1305.99',
-    '1305',
-    'Cuentas por Cobrar SaaS',
-    'asset',
-    'debit',
-    3,
-    true,
-  );
-
   // 5. Create the current-year fiscal period (open).
   const currentYear = new Date().getUTCFullYear();
   const periodStart = new Date(Date.UTC(currentYear, 0, 1));
@@ -253,7 +180,9 @@ export async function seedVendixPlatformOrg(
     });
     fiscal_period_created = true;
   } else if (existingPeriod.status === 'closed') {
-    // Reopen so platform-side auto-entries can land.
+    // Reopen so platform-side auto-entries can land. Dev seed only: it writes
+    // the status directly on purpose (the lifecycle service is not importable
+    // from the plain ts-node seed runner); never copy this into runtime code.
     await client.fiscal_periods.update({
       where: { id: existingPeriod.id },
       data: { status: 'open' },
@@ -385,7 +314,7 @@ export async function seedVendixPlatformOrg(
     );
 
   // 12. Bootstrap the Colombian default tax catalogue for org 1 (IVA 19/5/0,
-  //     Impoconsumo 8%, ICA Bogotá, Retefuente 2.5%) at ORGANIZATION scope
+  //     Impoconsumo 8%; no ICA or withholdings) at ORGANIZATION scope
   //     (store_id NULL). The fiscal config checklist requires at least one
   //     tax category to mark `default_taxes` satisfied. Idempotent mirror of
   //     DefaultTaxesSeederService: find-or-create category + rate by name.
@@ -816,7 +745,7 @@ async function ensurePlatformDefaultTaxes(
     name: string;
     description: string;
     rate: number;
-    tax_type: 'iva' | 'inc' | 'ica' | 'withholding';
+    tax_type: 'iva' | 'inc';
     priority: number;
   }[] = [
     {
@@ -848,29 +777,48 @@ async function ensurePlatformDefaultTaxes(
       tax_type: 'inc',
       priority: 15,
     },
-    {
-      name: 'ICA Bogotá',
-      description:
-        'Impuesto de Industria y Comercio - Bogotá (tarifa común 9.66 x 1000)',
-      rate: 0.00966,
-      tax_type: 'ica',
-      priority: 20,
-    },
-    {
-      name: 'Retención en la Fuente 2.5%',
-      description: 'Retención en la fuente - Servicios generales',
-      rate: 0.025,
-      tax_type: 'withholding',
-      priority: 30,
-    },
+    // C3 (Parte C): ICA is not a sales tax, so «ICA Bogotá» is no longer
+    // seeded (same rule as DefaultTaxesSeederService). Existing rows stay.
+    // A4 (impuestos-venta): no withholding template. Withholdings are not
+    // sales taxes; they live in Contabilidad → Retenciones y declaraciones.
   ];
+
+  // Same filter as `salesTaxTypeWhere()` (src/domains/store/taxes/utils/
+  // sales-tax-type.util.ts), inlined because that module pulls path-aliased
+  // imports the plain `ts-node` seed runner cannot resolve.
+  const salesTaxOnly: Prisma.tax_categoriesWhereInput = {
+    OR: [
+      { tax_type: null },
+      { tax_type: { notIn: ['withholding', 'reteiva', 'reteica', 'ica'] } },
+    ],
+  };
 
   let processed = 0;
   for (const template of templates) {
     const existingCategory = await client.tax_categories.findFirst({
-      where: { name: template.name, store_id: null, organization_id: organizationId },
+      where: {
+        name: template.name,
+        store_id: null,
+        organization_id: organizationId,
+        AND: [salesTaxOnly],
+      },
       select: { id: true },
     });
+
+    if (!existingCategory) {
+      // H2 (impuestos-venta): a legacy withholding holding this name stays
+      // intact (never retyped into a sales tax); the template is skipped.
+      const legacyWithSameName = await client.tax_categories.findFirst({
+        where: { name: template.name, store_id: null, organization_id: organizationId },
+        select: { id: true },
+      });
+      if (legacyWithSameName) {
+        console.warn(
+          `[Platform Org] Skipping default tax "${template.name}": name held by legacy withholding category ${legacyWithSameName.id}.`,
+        );
+        continue;
+      }
+    }
 
     let categoryId: number;
     if (existingCategory) {

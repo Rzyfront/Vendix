@@ -21,6 +21,7 @@ import { ResponseService } from '../../../../common/responses/response.service';
 import { OrgFiscalPeriodsService } from './fiscal-periods.service';
 import { CreateFiscalPeriodDto } from '../../../store/accounting/fiscal-periods/dto/create-fiscal-period.dto';
 import { UpdateFiscalPeriodDto } from '../../../store/accounting/fiscal-periods/dto/update-fiscal-period.dto';
+import { ReopenFiscalPeriodDto } from '../../../store/accounting/fiscal-periods/dto/reopen-fiscal-period.dto';
 
 /**
  * Org-native fiscal periods controller. Optional `?store_id` query selects
@@ -96,6 +97,22 @@ export class OrgFiscalPeriodsController {
     return this.responseService.success(
       result,
       'Fiscal period closed successfully',
+    );
+  }
+
+  @Patch(':id/reopen')
+  @Permissions('organization:accounting:fiscal_periods:update')
+  @HttpCode(HttpStatus.OK)
+  async reopen(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ReopenFiscalPeriodDto,
+    @Query('store_id') storeIdRaw?: string,
+  ) {
+    const store_id = storeIdRaw ? +storeIdRaw : undefined;
+    const result = await this.fiscalPeriods.reopen(id, dto.reason, store_id);
+    return this.responseService.success(
+      result,
+      'Fiscal period reopened successfully',
     );
   }
 

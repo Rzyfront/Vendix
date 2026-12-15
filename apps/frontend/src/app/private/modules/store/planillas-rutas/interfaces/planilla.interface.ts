@@ -152,6 +152,8 @@ export interface DispatchRouteStop {
    * order's remaining balance, capped by the remisión total; 0 when paid).
    */
   pending_amount?: number | string | null;
+  /** «Por cobrar con datáfono»: pending card-terminal payment (0 when none). */
+  card_due_amount?: number | string | null;
   /**
    * Optional flag indicating the stop still requires cash collection (COD).
    * Not a persisted backend column today — the detail page derives it from
@@ -502,6 +504,8 @@ export interface RouteSheetCurrentStop {
   is_prepaid?: boolean;
   /** Live amount still owed on the stop (0 when prepaid). */
   pending_amount?: number;
+  /** «Por cobrar con datáfono»: pending card-terminal payment (0 when none). */
+  card_due_amount?: number;
 }
 
 /** Delivery outcome the operator confirms per stop (separate from collection). */

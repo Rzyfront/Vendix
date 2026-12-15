@@ -56,6 +56,8 @@ class FakeDesignerComponent {
   readonly mjml = input('');
   readonly readOnly = input(false);
   readonly brandColor = input<string | null>(null);
+  readonly brandFont = input<string | null>(null);
+  readonly brandLogo = input<string | null>(null);
   readonly focused = output<void>();
   readonly changed = output<EmailDesignerChange>();
   readonly compiled = output<EmailDesignerChange>();
@@ -77,6 +79,13 @@ class FakeDesignerComponent {
     this.loadedOptions.push(options);
   }
   refresh(): void {}
+  readonly viewCalls: string[] = [];
+  captureView(): void {
+    this.viewCalls.push('capture');
+  }
+  restoreView(): void {
+    this.viewCalls.push('restore');
+  }
 }
 
 /** The shared Vex panel (P13) is covered by its own spec; here it only has to mount. */
@@ -131,6 +140,8 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   let isAdmin: boolean;
   let requireFeature: jasmine.Spy;
   let branding: Record<string, unknown> | null;
+  let fonts: { primary?: string } | null;
+  let userStore: { id: number; logo_url?: string | null };
 
   // Protected members are read through this view, as the old editor spec did.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -202,12 +213,14 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
           provide: TemplateVariablesService,
           useValue: { validate, catalog: () => of({ channel: 'email', groups: [] }) },
         },
-        { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled, branding: () => branding } },
+        { provide: StoreSettingsFacade, useValue: { vexEnabled: () => vexEnabled, branding: () => branding, fonts: () => fonts } },
         { provide: PlanPaywallService, useValue: { requireFeature } },
         {
           provide: AuthFacade,
           useValue: {
             isOwner: () => false,
+            userStore: () => userStore,
+            userId: () => 3,
             isAdmin: () => isAdmin,
             hasPermission: (p: string) => permissions.includes(p),
           },
@@ -236,9 +249,21 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     vexEnabled = true;
     isAdmin = true;
     branding = null;
+    fonts = null;
+    userStore = { id: 7 };
   });
 
   afterEach(() => fixture?.destroy());
+
+  /** QUI-1222 · Drafts live in localStorage: every test starts and ends without them. */
+  const DRAFT_KEY_5 = 'vx:email-template-draft:7:3:5';
+  function clearDrafts(): void {
+    Object.keys(localStorage)
+      .filter((key) => key.startsWith('vx:email-template-draft'))
+      .forEach((key) => localStorage.removeItem(key));
+  }
+  beforeEach(clearDrafts);
+  afterEach(clearDrafts);
 
   it('abre la plantilla con su nombre, asunto, prevista y estado, sin cambios por guardar', async () => {
     await setup();
@@ -685,7 +710,9 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   });
 
   it('H9 (D94): la galería usa el color y la tipografía de la tienda, y el verde fijo solo sin configuración', async () => {
-    branding = { primary_color: '#7C3AED', font_primary: 'Poppins' };
+    // Real shape: the typography is `settings.fonts`, a sibling of `branding` (r2 H1).
+    branding = { primary_color: '#7C3AED' };
+    fonts = { primary: 'Poppins, sans-serif' };
     await setup({});
     byTestId('base-promotion')!.click();
     await settle();
@@ -696,6 +723,7 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     TestBed.resetTestingModule();
 
     branding = null;
+    fonts = null;
     await setup({});
     byTestId('base-promotion')!.click();
     await settle();
@@ -835,14 +863,15 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
   });
 
   describe('r5 H15 · diseñador en celular', () => {
-    it('hay un aviso bajo lg que remite a asunto, prevista, Diseñar con Vex y Vista previa', async () => {
+    // QUI-1222: on touch the designer is edited with «Agregar bloque» and Subir / Bajar.
+    it('hay un aviso bajo lg que remite a «Agregar bloque», Subir y Bajar, y a Diseñar con Vex', async () => {
       await setup();
       const notice = byTestId('email-designer-touch-notice')!;
       expect(notice.classList).toContain('lg:hidden');
       expect(notice.textContent).toContain('con el dedo');
-      expect(notice.textContent).toContain('asunto y la prevista');
+      expect(notice.textContent).toContain('Agregar bloque');
+      expect(notice.textContent).toContain('Subir y Bajar');
       expect(notice.textContent).toContain('Diseñar con Vex');
-      expect(notice.textContent).toContain('Vista previa');
     });
 
     it('sin Vex en la tienda no lo menciona, y sin permiso o en Código HTML no aparece', async () => {
@@ -1179,5 +1208,182 @@ describe('EmailTemplateEditorPage (QUI-1199 P10)', () => {
     pending.get('Dos')!.complete();
     await settle();
     expect(byTestId('email-preview-subject')?.textContent?.trim()).toBe('R:Dos');
+  });
+
+  /**
+   * QUI-1222 · Como dueño o encargado de marketing, quiero el editor a todo el
+   * ancho y cambiar entre «Editar» y «Vista previa», sin perder dónde estaba,
+   * y que mis cambios sin guardar no se pierdan si cierro la pestaña.
+   *
+   * Pasos: abrir una plantilla → ver solo el editor → «Vista previa» → ver el
+   * correo con datos de ejemplo → «Editar» → el mismo bloque sigue elegido.
+   * Cambiar el asunto → cerrar sin guardar → abrir de nuevo → «Recuperar borrador».
+   */
+  describe('editor a todo el ancho, borrador automático (QUI-1222)', () => {
+    it('el interruptor muestra solo un panel y al volver a Editar se recupera la posición del diseño', async () => {
+      await setup();
+      const main = byTestId('template-editor-main')!;
+      const preview = byTestId('template-editor-preview')!;
+      expect(main.className).not.toContain('hidden');
+      expect(preview.className).toContain('hidden');
+      expect(preview.className).not.toContain('lg:block');
+
+      byTestId('template-editor-view-preview')!.querySelector('button')!.click();
+      await settle();
+      expect(page().mobileView()).toBe('preview');
+      expect(byTestId('template-editor-main')!.className).toContain('hidden');
+      expect(byTestId('template-editor-preview')!.className).not.toContain('hidden');
+      expect(byTestId('email-preview-hint')?.textContent).toContain('datos de ejemplo');
+      expect(FakeDesignerComponent.last!.viewCalls).toEqual(['capture']);
+
+      byTestId('template-editor-view-edit')!.querySelector('button')!.click();
+      await settle();
+      expect(page().mobileView()).toBe('edit');
+      expect(FakeDesignerComponent.last!.viewCalls).toEqual(['capture', 'restore']);
+    });
+
+    it('«Enviarme una prueba» sigue disponible en la vista previa', async () => {
+      await setup();
+      byTestId('template-editor-view-preview')!.querySelector('button')!.click();
+      await settle();
+      const test = Array.from(root().querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('Enviarme una prueba'),
+      ) as HTMLButtonElement;
+      expect(test).toBeTruthy();
+      test.click();
+      await settle();
+      expect(service.testSend).toHaveBeenCalled();
+    });
+
+    it('el diseñador recibe la tipografía de la tienda', async () => {
+      branding = { primary_color: '#0044aa' };
+      fonts = { primary: 'Montserrat, sans-serif' };
+      await setup();
+      expect(FakeDesignerComponent.last!.brandFont()).toBe('Montserrat, sans-serif');
+    });
+
+    it('r2 H3: el diseñador recibe el logo firmado de la tienda y no una clave S3 suelta', async () => {
+      userStore = { id: 7, logo_url: 'https://s3.example.com/logo.png?sig=1' };
+      branding = { logo_url: 'stores/7/logo.png' };
+      await setup();
+      expect(FakeDesignerComponent.last!.brandLogo()).toBe('https://s3.example.com/logo.png?sig=1');
+      fixture.destroy();
+      TestBed.resetTestingModule();
+
+      userStore = { id: 7 };
+      await setup();
+      expect(FakeDesignerComponent.last!.brandLogo()).toBeNull();
+    });
+
+    it('r2 H1: una tipografía dentro de branding no es la de la tienda (solo cuenta settings.fonts)', async () => {
+      branding = { primary_color: '#0044aa', font_primary: 'Montserrat' };
+      fonts = null;
+      await setup();
+      expect(FakeDesignerComponent.last!.brandFont()).toBeNull();
+    });
+
+    it('guarda un borrador mientras hay cambios y lo ofrece al volver a abrir la plantilla', async () => {
+      await setup();
+      page().onSubject('Asunto sin guardar');
+      await settle(1600);
+      const stored = JSON.parse(localStorage.getItem(DRAFT_KEY_5)!);
+      expect(stored.subject).toBe('Asunto sin guardar');
+      expect(byTestId('email-editor-draft-saved')?.textContent).toContain('Borrador guardado');
+
+      fixture.destroy();
+      TestBed.resetTestingModule();
+      await setup();
+      expect(byTestId('email-editor-draft-offer')).toBeTruthy();
+      expect(field('email-editor-subject').value).toBe('Hola');
+
+      byTestId('email-editor-draft-recover')!.querySelector('button')!.click();
+      await settle();
+      expect(field('email-editor-subject').value).toBe('Asunto sin guardar');
+      expect(page().hasUnsavedChanges()).toBeTrue();
+      expect(byTestId('email-editor-draft-offer')).toBeNull();
+    });
+
+    it('«Descartar» borra el borrador y guardar la plantilla también', async () => {
+      localStorage.setItem(
+        DRAFT_KEY_5,
+        JSON.stringify({ v: 1, name: 'Navidad', subject: 'Otro', preheader: 'Solo hoy', mjml: MJML, html: '', saved_at: new Date().toISOString() }),
+      );
+      await setup();
+      byTestId('email-editor-draft-discard')!.querySelector('button')!.click();
+      await settle();
+      expect(localStorage.getItem(DRAFT_KEY_5)).toBeNull();
+      expect(byTestId('email-editor-draft-offer')).toBeNull();
+
+      page().onSubject('Asunto nuevo');
+      await settle(1600);
+      expect(localStorage.getItem(DRAFT_KEY_5)).not.toBeNull();
+      await page().save();
+      await settle();
+      expect(localStorage.getItem(DRAFT_KEY_5)).toBeNull();
+    });
+
+    /**
+     * Revisión r1 H3 · Como dueño de tienda que sigue editando con el aviso de
+     * borrador a la vista, quiero que «Descartar» quite solo el borrador viejo,
+     * para no perder como borrador lo que estoy escribiendo ahora.
+     */
+    it('«Descartar» después de seguir editando conserva el borrador del trabajo actual (r1 H3)', async () => {
+      localStorage.setItem(
+        DRAFT_KEY_5,
+        JSON.stringify({ v: 1, name: 'Navidad', subject: 'Viejo', preheader: 'Solo hoy', mjml: MJML, html: '', saved_at: '2026-12-12T10:00:00.000Z' }),
+      );
+      await setup();
+      expect(byTestId('email-editor-draft-offer')).toBeTruthy();
+      page().onSubject('Lo que escribo ahora');
+      await settle(1600);
+      expect(JSON.parse(localStorage.getItem(DRAFT_KEY_5)!).subject).toBe('Lo que escribo ahora');
+
+      byTestId('email-editor-draft-discard')!.querySelector('button')!.click();
+      await settle();
+      expect(byTestId('email-editor-draft-offer')).toBeNull();
+      expect(JSON.parse(localStorage.getItem(DRAFT_KEY_5)!).subject).toBe('Lo que escribo ahora');
+      expect(byTestId('email-editor-draft-saved')?.textContent).toContain('Borrador guardado');
+    });
+
+    /**
+     * Revisión r2 H2 · Como encargado de marketing que crea una plantilla y
+     * sigue escribiendo mientras corre el primer guardado, quiero que «Nueva
+     * plantilla» no me ofrezca después ese trabajo como borrador, para no
+     * duplicar una plantilla que ya existe.
+     */
+    it('el primer guardado borra el borrador «nueva» aunque se siga escribiendo mientras guarda (r2 H2)', async () => {
+      const NEW_KEY = 'vx:email-template-draft:7:3:new';
+      await setup({});
+      byTestId('base-promotion')!.click();
+      await settle();
+      await settle();
+      page().onName('Promo');
+      await settle(1600);
+      expect(localStorage.getItem(NEW_KEY)).not.toBeNull();
+
+      const response = new Subject<ReturnType<typeof detail>>();
+      service.create.and.returnValue(response.asObservable() as never);
+      const saving = page().save();
+      await afterDebounce();
+      page().onSubject('Escrito durante el guardado');
+      response.next(detail({ id: 9 }));
+      response.complete();
+      expect(await saving).toBeTrue();
+      await settle(1600);
+
+      expect(page().hasUnsavedChanges()).toBeTrue();
+      expect(localStorage.getItem(NEW_KEY)).toBeNull();
+      expect(JSON.parse(localStorage.getItem('vx:email-template-draft:7:3:9')!).subject).toBe('Escrito durante el guardado');
+    });
+
+    it('un borrador igual a lo guardado no se ofrece', async () => {
+      localStorage.setItem(
+        DRAFT_KEY_5,
+        JSON.stringify({ v: 1, name: 'Navidad', subject: 'Hola', preheader: 'Solo hoy', mjml: MJML, html: '', saved_at: new Date().toISOString() }),
+      );
+      await setup();
+      expect(byTestId('email-editor-draft-offer')).toBeNull();
+      expect(localStorage.getItem(DRAFT_KEY_5)).toBeNull();
+    });
   });
 });

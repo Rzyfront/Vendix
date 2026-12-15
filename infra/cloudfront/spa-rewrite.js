@@ -189,6 +189,28 @@ function isNoindexRoute(host, uri) {
   return matchesPrefix(uri, host === MARKETING_HOST ? MARKETING_NOINDEX_PREFIXES : STORE_NOINDEX_PREFIXES);
 }
 
+// SEO-TECH-03 (decisión de Rafa): en tiendas, ruta sin extensión cuyo 1.er
+// segmento no es de la app → sin reescribir: S3 da 404 con index.html de
+// cuerpo. Apagado: STORE_UNKNOWN_404 = false deja todo como hoy. La lista la
+// vigila store-routes-drift.test.cjs contra las rutas de Angular.
+var STORE_UNKNOWN_404 = false;
+var STORE_SEGMENTS = {
+  'account': 1, 'book': 1, 'calificar-estadia': 1, 'cart': 1, 'cartas': 1,
+  'catalog': 1, 'checkout': 1, 'estacion': 1, 'factura': 1, 'fila': 1,
+  'firmar': 1, 'flujos': 1, 'hotel': 1, 'new': 1, 'novedades': 1,
+  'ofertas': 1, 'order': 1, 'pagar': 1, 'pedido': 1, 'pqr': 1,
+  'pre-registro': 1, 'preconsulta': 1, 'producto': 1, 'productos': 1,
+  'products': 1, 'reset-password': 1, 'sale': 1, 'seguimiento-servicio': 1,
+  'wishlist': 1, 'pricing': 1, 'legal': 1, 'auth': 1, 'admin': 1,
+  'super-admin': 1, 'superadmin': 1, 'repartos': 1, 'onboarding': 1,
+  'authenticate': 1, 'integraciones': 1
+};
+
+function isStoreAppRoute(uri) {
+  var seg = uri.split('/')[1] || '';
+  return seg === '' || STORE_SEGMENTS[seg] === 1;
+}
+
 var SPA_PREFIXES = [
   '/productos/',
   '/products/',
@@ -242,6 +264,9 @@ function handler(event) {
   var lastSegment = uri.substring(uri.lastIndexOf('/') + 1);
   if (lastSegment.indexOf('.') === -1) {
     if (host === MARKETING_HOST && !isMarketingAppRoute(uri)) {
+      return request;
+    }
+    if (STORE_UNKNOWN_404 && host !== MARKETING_HOST && !isStoreAppRoute(uri)) {
       return request;
     }
     request.uri = '/index.html';

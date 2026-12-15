@@ -222,6 +222,7 @@ export const MODULE_INDUSTRIES: Readonly<Record<string, ModuleIndustryRule>> = {
   settings_payment_methods: 'all',
   settings_print_formats: 'all',
   settings_templates: 'all',
+  settings_imports: 'all',
   settings_appearance: 'all',
   settings_security: 'all',
   settings_domains: 'all',

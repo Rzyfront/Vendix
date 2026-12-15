@@ -1,9 +1,11 @@
 import { Injectable } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 
 import { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { ErrorCodes, VendixHttpException } from '../errors';
 import {
+  resolveCiiu,
   tryResolveTenantFiscalIdentity,
   type MissingFiscalField,
 } from '@common/helpers/fiscal-identity.helper';
@@ -19,10 +21,15 @@ import {
   FiscalWizardStepId,
   isFiscalArea,
   isFiscalWizardStep,
+  isDefaultTaxesStepSatisfied,
   isHabilitacionResolution,
   normalizeFiscalStatusBlock,
 } from '../interfaces/fiscal-status.interface';
 import { FiscalScopeService } from './fiscal-scope.service';
+import { deriveBalanceGroupRows } from './data/default-account-mappings.data';
+import { mappingCoverage } from '../../domains/store/accounting/account-mappings/account-mapping-plan';
+import { salesTaxTypeWhere } from '../../domains/store/taxes/utils/sales-tax-type.util';
+import { isNoSalesTaxesApplicable } from './sales-tax-templates.util';
 import { FiscalStatusResolverService } from './fiscal-status-resolver.service';
 import {
   buildFiscalWizardSequence,
@@ -218,7 +225,7 @@ export class FiscalStatusService {
    * tolerance documented on {@link buildWizardPrefill}.
    */
   private async readWizardSources(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -293,7 +300,8 @@ export class FiscalStatusService {
     const accounting_mappings = await this.readAccountingMappings(
       client,
       organization_id,
-      store_id,
+      fiscal_scope === 'ORGANIZATION' ? null : store_id,
+      accounting_entity_id,
     );
     const initial_inventory = await this.readInitialInventory(
       client,
@@ -396,11 +404,16 @@ export class FiscalStatusService {
       satisfied.add('accounting_period');
     }
 
-    if (sources.default_taxes && sources.default_taxes.total_categories > 0) {
+    // At least one sales-tax category, or no sales tax applies to the fiscal
+    // entity (H1, impuestos-venta). Shared with the checklist and the
+    // emission-pending list.
+    if (isDefaultTaxesStepSatisfied(sources.default_taxes)) {
       satisfied.add('default_taxes');
     }
 
-    if (sources.accounting_mappings && sources.accounting_mappings.total > 0) {
+    // r5 H1 — `complete` (see readAccountingMappings), never a row count:
+    // the defaults live in code (D4) and are not seeded.
+    if (sources.accounting_mappings?.complete) {
       satisfied.add('accounting_mappings');
     }
 
@@ -440,7 +453,7 @@ export class FiscalStatusService {
    * {@link finalizeActivation} to reject activating areas with incomplete data.
    */
   private async computeSatisfiedSteps(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -455,7 +468,7 @@ export class FiscalStatusService {
   }
 
   private async readLegalData(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -467,7 +480,7 @@ export class FiscalStatusService {
   }> {
     const organization = await client.organizations.findUnique({
       where: { id: organization_id },
-      select: { id: true, legal_name: true, tax_id: true },
+      select: { id: true, legal_name: true, tax_id: true, ciiu_code: true },
     });
     if (!organization) {
       // No organization row ⇒ the strict resolver would throw on `legal_name`,
@@ -501,8 +514,24 @@ export class FiscalStatusService {
 
     const fiscal_regime =
       typeof fiscalData?.tax_regime === 'string' ? fiscalData.tax_regime : null;
-    const ciiu =
-      typeof fiscalData?.ciiu === 'string' ? fiscalData.ciiu : null;
+    // C7d (r1 H6): el CIIU del dueño fiscal con la regla única (`resolveCiiu`):
+    // JSON `ciiu` > `ciiu_code` > columna > legado `ica.ciiu_code`.
+    const ciiuColumn =
+      fiscal_scope === 'ORGANIZATION'
+        ? organization.ciiu_code
+        : store_id
+          ? (
+              await client.stores.findUnique({
+                where: { id: store_id },
+                select: { ciiu_code: true },
+              })
+            )?.ciiu_code
+          : null;
+    const ciiu = resolveCiiu({
+      fiscal_data: fiscalData,
+      ciiu_code: ciiuColumn,
+      ica_ciiu_code: settings.ica?.ciiu_code,
+    });
     const tax_responsibilities =
       Array.isArray(fiscalData?.tax_responsibilities) &&
       fiscalData.tax_responsibilities.every(
@@ -556,7 +585,6 @@ export class FiscalStatusService {
       fiscal_data: fiscalData ?? null,
       organization: {
         legal_name: organization.legal_name,
-        name: organization.name,
       },
     });
     const legal_name = identity.legal_name;
@@ -611,7 +639,7 @@ export class FiscalStatusService {
   }
 
   private async readDianConfig(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
   ): Promise<FiscalWizardPrefill['dian_config']> {
@@ -620,7 +648,7 @@ export class FiscalStatusService {
     const tenant_where = this.tenantWhere(organization_id, store_id);
     const query_args = {
       where: tenant_where,
-      orderBy: [{ is_default: 'desc' }, { id: 'asc' }],
+      orderBy: [{ is_default: 'desc' as const }, { id: 'asc' as const }],
       select: {
         id: true,
         name: true,
@@ -732,7 +760,7 @@ export class FiscalStatusService {
    * surfaces it as prefill instead of silently dropping what the user typed.
    */
   private async readResolution(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     accounting_entity_id: number | null,
@@ -786,7 +814,7 @@ export class FiscalStatusService {
   }
 
   private async readPuc(
-    client: any,
+    client: Prisma.TransactionClient,
     accounting_entity_id: number | null,
   ): Promise<FiscalWizardPrefill['puc']> {
     // Scope the PUC count by the tenant's own accounting entity. Without an
@@ -808,7 +836,7 @@ export class FiscalStatusService {
   }
 
   private async readAccountingPeriod(
-    client: any,
+    client: Prisma.TransactionClient,
     accounting_entity_id: number | null,
   ): Promise<FiscalWizardPrefill['accounting_period']> {
     // Fiscal periods are owned per accounting entity (the column exists on
@@ -837,14 +865,16 @@ export class FiscalStatusService {
   }
 
   private async readDefaultTaxes(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
   ): Promise<FiscalWizardPrefill['default_taxes']> {
     const categories = await client.tax_categories.findMany({
+      // A4 (impuestos-venta): legacy withholding categories are not sales
+      // taxes; they must not mark the «Impuestos de venta» step as done.
       where: store_id
-        ? { store_id }
-        : { organization_id, store_id: null },
+        ? { store_id, AND: [salesTaxTypeWhere()] }
+        : { organization_id, store_id: null, AND: [salesTaxTypeWhere()] },
       select: {
         id: true,
         name: true,
@@ -879,8 +909,20 @@ export class FiscalStatusService {
         tax_type: category.tax_type ? String(category.tax_type) : null,
       }),
     );
+    // H1 (impuestos-venta): with no sales-tax category, the step can still be
+    // satisfied when the seeder recorded that nothing applies and a live
+    // re-resolution confirms it. Same target choice as the query above.
+    const no_sales_taxes_applicable =
+      mapped.length === 0
+        ? await isNoSalesTaxesApplicable(client, {
+            store_id: store_id ?? null,
+            organization_id: store_id ? null : organization_id,
+          })
+        : false;
+
     return {
       total_categories: mapped.length,
+      no_sales_taxes_applicable,
       total_rates: mapped.reduce(
         (sum: number, category: { rates: number }) => sum + category.rates,
         0,
@@ -889,29 +931,80 @@ export class FiscalStatusService {
     };
   }
 
+  /**
+   * r5 H1 / r8 H8 — the mappings step is complete when every mapping key
+   * resolves to a real account of the entity's plan with the same decision
+   * the posting engine applies (`mappingCoverage`): the system defaults live
+   * in code (D4) and are not seeded, so a new organization with the Vendix
+   * PUC is complete without rows. Saved rows no longer complete it by
+   * themselves: one row cannot hide 40 concepts going to «Partidas por
+   * Clasificar» (`suspense_keys`). Rows are read like the engine does
+   * (`AccountMappingService.getMappingRow`): ONE scope, the store's rows for
+   * fiscal STORE (`store_id`) or the organization's rows for fiscal
+   * ORGANIZATION (`store_id` null), then the system default. A row of the
+   * other scope is never read.
+   */
   private async readAccountingMappings(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
+    accounting_entity_id: number | null,
   ): Promise<FiscalWizardPrefill['accounting_mappings']> {
-    const mappings = await client.accounting_account_mappings.findMany({
+    const rows: Array<{
+      mapping_key: string;
+      origin: string | null;
+      account?: { code: string } | null;
+    }> = await client.accounting_account_mappings.findMany({
       where: {
         organization_id,
         store_id: store_id ?? null,
         is_active: true,
       },
-      select: { mapping_key: true },
+      select: {
+        mapping_key: true,
+        origin: true,
+        account: { select: { code: true } },
+      },
     });
+    const mappings = rows;
+    // L11: the platform's own `saas_*` keys only count for the platform org.
+    const organization = await client.organizations.findUnique({
+      where: { id: organization_id },
+      select: { is_platform: true },
+    });
+    // Balance groups (receivables, payables): members take the canonical
+    // key's row exactly as `AccountMappingService.getMappingRow` does.
+    const { suspense_keys } = await mappingCoverage(
+      client,
+      organization_id,
+      accounting_entity_id,
+      deriveBalanceGroupRows(
+        mappings.flatMap((m) =>
+          m.account?.code
+            ? [
+                {
+                  mapping_key: m.mapping_key,
+                  code: m.account.code,
+                  origin: m.origin === 'system' ? ('system' as const) : ('user' as const),
+                },
+              ]
+            : [],
+        ),
+      ),
+      organization?.is_platform === true,
+    );
     return {
       total: mappings.length,
       mapped_keys: mappings.map(
         (mapping: { mapping_key: string }) => mapping.mapping_key,
       ),
+      suspense_keys,
+      complete: accounting_entity_id != null && suspense_keys.length === 0,
     };
   }
 
   private async readInitialInventory(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -964,7 +1057,7 @@ export class FiscalStatusService {
   }
 
   private async readPayrollConfig(
-    client: any,
+    client: Prisma.TransactionClient,
     organization_id: number,
     store_id: number | null,
     fiscal_scope: 'STORE' | 'ORGANIZATION',
@@ -1311,7 +1404,7 @@ export class FiscalStatusService {
   }): Promise<{ locked: boolean; reasons: string[] }> {
     const areas = params.area ? [params.area] : FISCAL_AREAS;
     const client = this.globalPrisma.withoutScope();
-    const whereTenant: Record<string, unknown> = {
+    const whereTenant: { organization_id: number; store_id?: number } = {
       organization_id: params.organization_id,
     };
     if (params.store_id) {
@@ -1328,7 +1421,7 @@ export class FiscalStatusService {
             { accepted_at: { not: null } },
             { cufe: { not: null } },
           ],
-        } as any,
+        },
       });
       if (acceptedInvoices > 0) {
         reasons.push('accepted_invoice_with_cufe');
@@ -1337,7 +1430,7 @@ export class FiscalStatusService {
 
     if (areas.includes('accounting')) {
       const postedEntries = await client.accounting_entries.count({
-        where: { ...whereTenant, status: 'posted' } as any,
+        where: { ...whereTenant, status: 'posted' },
       });
       if (postedEntries > 0) {
         reasons.push('posted_accounting_entry');
@@ -1349,7 +1442,7 @@ export class FiscalStatusService {
         where: {
           ...whereTenant,
           status: { in: ['accepted', 'paid'] },
-        } as any,
+        },
       });
       if (settledPayroll > 0) {
         reasons.push('settled_payroll_run');
@@ -1467,7 +1560,7 @@ export class FiscalStatusService {
     before: FiscalStatusBlock;
     after: FiscalStatusBlock;
   }): Promise<void> {
-    const client = this.globalPrisma.withoutScope() as any;
+    const client = this.globalPrisma.withoutScope();
     for (const area of FISCAL_AREAS) {
       if (
         JSON.stringify(params.before[area]) ===
@@ -1483,8 +1576,8 @@ export class FiscalStatusService {
           from_state: params.before[area].state,
           to_state: params.after[area].state,
           source: params.source,
-          before_json: params.before[area] as any,
-          after_json: params.after[area] as any,
+          before_json: params.before[area] as unknown as Prisma.InputJsonValue,
+          after_json: params.after[area] as unknown as Prisma.InputJsonValue,
           changed_by_user_id: params.changed_by_user_id,
         },
       });

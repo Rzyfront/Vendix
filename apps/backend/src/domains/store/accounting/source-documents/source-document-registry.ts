@@ -169,6 +169,8 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   'credit_note.accepted': doc('Nota crédito', 'invoice'),
   'support_document.accepted': doc('Documento soporte', 'invoice'),
   'withholding.applied': doc('Retención en factura', 'invoice'),
+  'invoice.self_withholding': doc('Autorretención de factura', 'invoice'),
+  'credit_note.self_withholding_reversal': doc('Reversa de autorretención (nota crédito)', 'invoice'),
   purchase_vat: doc('IVA de compra', 'invoice'),
   'lodging.folio_settlement': doc('Factura de hospedaje', 'invoice'),
   // Ventas y órdenes
@@ -186,8 +188,10 @@ export const SOURCE_TYPE_CATALOG: Record<string, SourceTypeEntry> = {
   // Devoluciones
   'refund.completed': doc('Devolución', 'refund'),
   'refund.reclassification': doc('Devolución', 'refund'),
+  'refund.self_withholding_reversal': doc('Reversa de autorretención (reembolso)', 'refund'),
   'return_order.refund': doc('Devolución', 'return_order'),
   'return_order.reclassification': doc('Devolución', 'return_order'),
+  'return_order.self_withholding_reversal': doc('Reversa de autorretención (devolución)', 'return_order'),
   // Gastos
   'expense.approved': doc('Gasto', 'expense'),
   'expense.paid': doc('Pago de gasto', 'expense'),

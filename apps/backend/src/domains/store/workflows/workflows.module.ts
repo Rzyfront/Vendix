@@ -1,4 +1,4 @@
-import { Module, OnModuleInit, Optional } from '@nestjs/common';
+import { Module, OnModuleInit, Optional, forwardRef } from '@nestjs/common';
 import { AIToolRegistry } from '../../../ai-engine/tools/ai-tool-registry';
 import { createWorkflowsTools } from '../../../ai-engine/tools/domains/workflows.tools';
 import { createVexFlowDesignTools } from '../../../ai-engine/tools/domains/vex-flow-design.tools';
@@ -35,12 +35,14 @@ import { WorkflowLoaderService } from './engine/workflow-loader.service';
 import { WorkflowOutboxDispatcher } from './engine/workflow-outbox.dispatcher';
 import { WorkflowAiStepService } from './engine/workflow-ai-step.service';
 import { WorkflowAiMediaService } from './engine/workflow-ai-media.service';
+import { WorkflowCapabilityToolsService } from './engine/capabilities/workflow-capability-tools.service';
 import { WorkflowReferenceService } from './engine/workflow-reference.service';
 import { DossierWorkflowRequirementsService } from './engine/workflow-requirements.service';
 import { WorkflowStageService } from './engine/workflow-stage.service';
 import { WorkflowStartService } from './engine/workflow-start.service';
 import { WorkflowTickService } from './engine/workflow-tick.service';
 import { WorkflowTimersCron } from './engine/workflow-timers.cron';
+import { WorkflowEntryClaimsCron } from './engine/workflow-entry-claims.cron';
 import { WorkflowScheduleCron } from './engine/workflow-schedule.cron';
 import { WorkflowRecordDateCron } from './engine/workflow-record-date.cron';
 import { WorkflowCollectionsController } from './records/workflow-collections.controller';
@@ -88,6 +90,8 @@ import { WorkflowOperationsActions } from './engine/actions/operations.actions';
 import { WorkflowConnectorsActions } from './engine/actions/connectors.actions';
 import { WorkflowDocumentSignActions } from './engine/actions/documents-sign.actions';
 import { WorkflowDocumentsActions } from './engine/actions/documents-issue.actions';
+import { WorkflowSalesActions } from './engine/actions/sales.actions';
+import { AccountsReceivableModule } from '../accounts-receivable/accounts-receivable.module';
 import { WorkflowConnectorsController } from './connectors/connectors.controller';
 import { WorkflowConnectorsService } from './connectors/connectors.service';
 import { WorkflowHttpActions } from './engine/actions/http.actions';
@@ -111,6 +115,15 @@ import { InvoicingModule } from '../invoicing/invoicing.module';
 import { InvoiceDeliveryModule } from '../invoicing/delivery/invoice-delivery.module';
 import { OrderFlowModule } from '../orders/order-flow/order-flow.module';
 import { OrdersModule } from '../orders/orders.module';
+import { QuotationsModule } from '../quotations/quotations.module';
+import { ProductsModule } from '../products/products.module';
+import { StockLevelsModule } from '../inventory/stock-levels/stock-levels.module';
+import { WorkflowRecordsActions } from './engine/actions/records.actions';
+import { WorkflowCrmActions } from './engine/actions/crm.actions';
+import { WorkflowWebhookSendActions } from './engine/actions/webhook-send.actions';
+import { WorkflowExternalConnectorActions } from './engine/actions/external-connectors.actions';
+import { ExternalConnectorsClient } from './connectors/external-connectors.client';
+import { PaymentLinksModule } from '../payment-links/payment-links.module';
 import { TemplateFlowsModule } from '../template-flows/template-flows.module';
 import { DocumentEmailMimeService } from '../../received-documents/services/document-email-mime.service';
 import { WorkflowInboundController } from './inbound/workflow-inbound.controller';
@@ -118,6 +131,14 @@ import { WorkflowInboundHooksService } from './inbound/workflow-inbound-hooks.se
 import { WorkflowInboundPublicController } from './inbound/workflow-inbound-public.controller';
 import { WorkflowInboundReceiverService } from './inbound/workflow-inbound-receiver.service';
 import { WorkflowMailboxReceiverService } from './inbound/workflow-mailbox-receiver.service';
+import { WorkflowWhatsappTriggerService } from './inbound/workflow-whatsapp-trigger.service';
+import { WorkflowWhatsappInboxController } from './inbound/workflow-whatsapp-inbox.controller';
+import { WorkflowWhatsappPendingSignal } from './inbound/workflow-whatsapp-pending.signal';
+import { WorkflowWhatsappAgentActions } from './engine/actions/whatsapp-agent.actions';
+import { WorkflowWhatsappAgentReadActions } from './engine/actions/whatsapp-agent-read.actions';
+import { WorkflowAgentStepService } from './engine/workflow-agent-step.service';
+import { CatalogModule } from '../../ecommerce/catalog/catalog.module';
+import { CrmAgentModule } from '../customers/crm/agent/crm-agent.module';
 import { WorkflowMailboxService } from './inbound/workflow-mailbox.service';
 import { WORKFLOW_MAILBOX_RECEIVER } from './inbound/workflow-mailbox.types';
 import { WorkflowInstanceDebugController } from './instances/workflow-instance-debug.controller';
@@ -176,6 +197,14 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     InvoiceDeliveryModule,
     OrderFlowModule,
     OrdersModule,
+    // QUI-1225 (F3): quotation and payment link nodes.
+    QuotationsModule,
+    // QUI-1225 (F3): search records and stock nodes.
+    ProductsModule,
+    StockLevelsModule,
+    forwardRef(() => PaymentLinksModule),
+    // QUI-1225: «Cobrar cartera» node and AI tool.
+    AccountsReceivableModule,
     // QUI-1131/QUI-1132: nodos «Enviar correo/WhatsApp con plantilla» (TemplateDispatchService).
     TemplateFlowsModule,
     // P7.1 / P7.2: shared with DocumentsModule (storage limit, download audit).
@@ -183,6 +212,10 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowAuditModule,
     // QUI-1094: «Diseñar con Vex» reutiliza el stream SSE de Vex (`AIChatService`).
     AIChatModule,
+    // QUI-1215: chats de WhatsApp (estado de la IA, asignar, notas, envío automático).
+    CrmAgentModule,
+    // QUI-1215 B: published catalog for the «Buscar productos» tool.
+    CatalogModule,
   ],
   controllers: [
     WorkflowDefinitionsController,
@@ -196,6 +229,8 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     // QUI-1094: «Diseñar con Vex» en el editor de flujos.
     WorkflowVexDesignController,
     WorkflowInsightsController,
+    // QUI-1215 (P1 A): aprobar desde el buzón lo que la IA pidió permiso.
+    WorkflowWhatsappInboxController,
     WorkGroupsController,
     DocumentFilesController,
     WorkflowWebhooksController,
@@ -263,7 +298,9 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowAiStepService,
     // QUI-1094: audio AI nodes (transcription / voice).
     WorkflowAiMediaService,
+    WorkflowCapabilityToolsService,
     WorkflowTimersCron,
+    WorkflowEntryClaimsCron,
     WorkflowScheduleCron,
     // P3.6: registros personalizados y su disparador por fecha.
     WorkflowCollectionsService,
@@ -275,6 +312,9 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowWebhookDeliveryService,
     WorkflowWebhooksService,
     WorkflowTriggerFanout,
+    // QUI-1215: disparador de WhatsApp con filtros, prioridad y silencio.
+    WorkflowWhatsappTriggerService,
+    WorkflowWhatsappPendingSignal,
     WorkflowActionsExecutor,
     // P1.2: registro de acciones; P1.3: candado de aprobación; P1.4: vínculos.
     WorkflowPeopleActions,
@@ -290,6 +330,17 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowDocumentSignActions,
     // P4.1: emitir un documento desde una plantilla.
     WorkflowDocumentsActions,
+    // QUI-1215: pasar el chat a una persona y terminar el turno de la IA.
+    WorkflowWhatsappAgentActions,
+    // QUI-1215 B: «Responder con IA» and its read tools.
+    WorkflowWhatsappAgentReadActions,
+    WorkflowAgentStepService,
+    WorkflowSalesActions,
+    WorkflowRecordsActions,
+    WorkflowCrmActions,
+    WorkflowWebhookSendActions,
+    WorkflowExternalConnectorActions,
+    ExternalConnectorsClient,
     WorkflowConnectorsService,
     ApprovalGateProcessor,
     WorkflowLinksService,

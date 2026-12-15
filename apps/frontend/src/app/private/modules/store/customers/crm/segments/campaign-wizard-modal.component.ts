@@ -385,7 +385,10 @@ const CAMPAIGN_TOKEN_SET = new Set(CAMPAIGN_TOKENS.map((t) => t.token));
               </div>
 
               <ul class="flex flex-col gap-1 text-sm text-[var(--color-text-secondary)]" role="list">
-                <li>Excluidos por consentimiento: <strong>{{ est.excluded_no_consent }}</strong></li>
+                <li>Se dieron de baja: <strong>{{ est.excluded_opted_out ?? 0 }}</strong></li>
+                @if (est.excluded_unknown) {
+                  <li>Sin permiso registrado: <strong>{{ est.excluded_unknown }}</strong></li>
+                }
                 <li>Excluidos sin {{ est.channel === 'email' ? 'correo' : 'teléfono' }}: <strong>{{ est.excluded_no_address }}</strong></li>
                 <li>Excluidos por duplicado: <strong>{{ est.excluded_duplicate }}</strong></li>
               </ul>

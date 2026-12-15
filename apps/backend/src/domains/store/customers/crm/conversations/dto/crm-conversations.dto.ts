@@ -36,6 +36,9 @@ const toInt = ({ value }: { value: unknown }) =>
     ? undefined
     : Number(value);
 
+/** QUI-1215 · Filter «Atendidos por IA» of the inbox list. */
+export const CRM_CONVERSATION_AI_FILTERS = ['attended', 'active', 'paused', 'handed_off'] as const;
+
 export class CrmConversationsQueryDto {
   @IsOptional()
   @IsIn(CRM_CONVERSATION_STATUSES)
@@ -60,6 +63,14 @@ export class CrmConversationsQueryDto {
   @IsString()
   @MaxLength(100)
   q?: string;
+
+  /**
+   * QUI-1215 · Chats of the AI of the flows: `attended` (a flow answered),
+   * or the AI state `active`, `paused` or `handed_off`.
+   */
+  @IsOptional()
+  @IsIn(CRM_CONVERSATION_AI_FILTERS)
+  ai?: (typeof CRM_CONVERSATION_AI_FILTERS)[number];
 
   /*
    * QUI-1198 · Email filters (plan S1.6). Each one keeps the conversations
@@ -154,10 +165,24 @@ export class SendCrmMessageDto {
 }
 
 export class CreateCrmNoteDto {
+  /** Trimmed before validating: a note of only spaces is rejected (QUI-1254). */
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
   @MaxLength(4096)
   body!: string;
+
+  /**
+   * QUI-1254 · Client-generated id of this note. Repeating it (network retry)
+   * returns the first note instead of saving it twice, in the chat and in the
+   * customer profile. Optional so older clients keep working.
+   */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{8,64}$/, {
+    message: 'client_request_id must be 8-64 letters, digits, - or _',
+  })
+  client_request_id?: string;
 }
 
 export class AssignCrmConversationDto {

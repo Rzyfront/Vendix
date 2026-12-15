@@ -7,6 +7,7 @@ import {
   ResolvedChannel,
   SendResult,
 } from '../interfaces/messaging.interface';
+import { isWhatsappUserId } from '../../common/utils/whatsapp-username.util';
 import { maskAddress } from '../utils/mask-address.util';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -37,6 +38,8 @@ const META_ERROR_MAP: Record<
   131016: { code: 'PROVIDER_ERROR', retryable: true },
   131026: { code: 'INVALID_RECIPIENT', retryable: false },
   131047: { code: 'WINDOW_CLOSED', retryable: false },
+  // The message type cannot go to a user id (authentication templates).
+  131062: { code: 'INVALID_RECIPIENT', retryable: false },
   131050: { code: 'OPTED_OUT', retryable: false },
   132000: { code: 'TEMPLATE_INVALID', retryable: false },
   132001: { code: 'TEMPLATE_INVALID', retryable: false },
@@ -224,13 +227,16 @@ export class MetaCloudMessagingProvider implements MessagingProvider {
   private buildPayload(
     message: OutboundMessage,
   ): { body: Record<string, unknown> } | { error: string } {
+    // QUI-1257: a person who hides their phone is reached by their user id, in
+    // `recipient`. With a phone the request stays the same as always (`to`).
     const to = message.to.replace(/\D/g, '');
+    const address = isWhatsappUserId(message.to) ? { recipient: message.to } : { to };
     if (!to) return { error: 'Recipient phone is empty' };
 
     const base = {
       messaging_product: 'whatsapp',
       recipient_type: 'individual',
-      to,
+      ...address,
     };
 
     if (message.template) {

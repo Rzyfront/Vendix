@@ -8,24 +8,43 @@ import {
 import {
   WORKFLOW_ACTION_CATALOG,
   WorkflowActionInputSpec,
+  WorkflowActionOutputKind,
   WorkflowActionMapValue,
   WorkflowAssigneeDef,
   WorkflowFieldDef,
   WorkflowVendixActionName,
+  workflowActionOutputKind,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
 import { TemplateAssignmentComponent } from '../../../../../../shared/components/template-assignment/template-assignment.component';
 import type { TemplateChannel } from '../../../../../../shared/components/template-assignment/template-assignment.service';
-import { actionTokenOptions } from '../workflow-editor-triggers.utils';
+import { DataWarning, actionTokenOptions } from '../workflow-editor-triggers.utils';
 import {
   NODE_KEY_PATTERN,
   TEMPLATE_NODE_ACTIONS,
   WHATSAPP_TEMPLATE_ACTION,
   newNodeKey,
 } from '../workflow-editor.utils';
+import { ActionOutputMapComponent } from './action-output/action-output-map.component';
 import { AssigneeEditorComponent } from './assignee-editor.component';
+import { StoredCredentialPickerComponent } from './credential-picker/stored-credential-picker.component';
 import { HttpActionEditorComponent } from './http-action/http-action-editor.component';
 
 const LITERAL = '__literal__';
+
+/** QUI-1225 (F6): actions whose `credential` input is a stored API key of the connector. */
+const CONNECTOR_CREDENTIAL_ACTIONS: ReadonlySet<WorkflowVendixActionName> = new Set<WorkflowVendixActionName>([
+  'vendix.telegram.send_message',
+  'vendix.google_sheets.append_row',
+  'vendix.email_api.send',
+  'vendix.smtp.send',
+  // QUI-1225 (F6, batch 2).
+  'vendix.alegra.create_contact',
+  'vendix.alegra.create_invoice',
+  'vendix.envia.quote',
+  'vendix.envia.create_guide',
+  'vendix.mercadopago.payment_link',
+  'vendix.mercadopago.payment_status',
+]);
 const NONE = '__none__';
 
 const TYPE_HINT: Partial<Record<WorkflowActionInputSpec['type'], string>> = {
@@ -53,7 +72,9 @@ interface MapKey {
     SelectorComponent,
     AssigneeEditorComponent,
     HttpActionEditorComponent,
+    ActionOutputMapComponent,
     TemplateAssignmentComponent,
+    StoredCredentialPickerComponent,
   ],
   template: `
     <div class="flex flex-col gap-3" data-testid="action-map">
@@ -62,6 +83,7 @@ interface MapKey {
           [map]="map()"
           [outputMap]="outputMap()"
           [fields]="fields()"
+          [dataWarning]="dataWarning()"
           (mapChange)="mapChange.emit($event)"
           (outputMapChange)="outputMapChange.emit($event)"
         />
@@ -95,6 +117,25 @@ interface MapKey {
               <p class="text-xs text-text-secondary">Guarda el flujo para elegir la plantilla de este nodo.</p>
             }
           </div>
+        } @else if (isSigningSecret(key)) {
+          <app-stored-credential-picker
+            kind="secret"
+            [label]="label(key)"
+            [required]="key.spec.required === true"
+            helper="Firma cada envío; el receptor la verifica con el mismo secreto."
+            [value]="literalText(key.name) || undefined"
+            (valueChange)="setValue(key.name, $event)"
+          />
+        } @else if (isConnectorCredential(key)) {
+          <app-stored-credential-picker
+            kind="api_key"
+            [label]="label(key)"
+            [required]="key.spec.required === true"
+            emptyLabel="Automática (la única API key de este servicio)"
+            helper="La llave solo se envía al dominio del servicio; su valor nunca aparece en el flujo."
+            [value]="literalText(key.name) || undefined"
+            (valueChange)="setValue(key.name, $event)"
+          />
         } @else if (key.spec.type === 'enum') {
           <app-selector
             size="sm"
@@ -126,6 +167,16 @@ interface MapKey {
           </div>
         }
       }
+      @if (outputKind(); as kind) {
+        <app-action-output-map
+          [kind]="kind"
+          [outputMap]="outputMap()"
+          [fields]="fields()"
+          (outputMapChange)="outputMapChange.emit($event)"
+        >
+          <p class="text-xs text-text-secondary">Elige qué dato del resultado se guarda en cada campo del flujo.</p>
+        </app-action-output-map>
+      }
       }
     </div>
   `,
@@ -134,7 +185,9 @@ export class ActionMapEditorComponent {
   readonly action = input.required<WorkflowVendixActionName>();
   readonly map = input<Record<string, WorkflowActionMapValue>>({});
   readonly fields = input<WorkflowFieldDef[]>([]);
-  /** P3.2: response mapping of `vendix.http.request` (field ← path). */
+  /** QUI-1258: marks the data some trigger leaves empty at this step. */
+  readonly dataWarning = input<DataWarning>(() => null);
+  /** Result mapping (field ← path): HTTP response, or records / stock / payment link result. */
   readonly outputMap = input<Record<string, string> | undefined>(undefined);
   readonly mapChange = output<Record<string, WorkflowActionMapValue>>();
   readonly outputMapChange = output<Record<string, string> | undefined>();
@@ -153,6 +206,12 @@ export class ActionMapEditorComponent {
     const definitionId = this.definitionId();
     const nodeKey = this.map()['node_key'];
     return definitionId && typeof nodeKey === 'string' && nodeKey ? `${definitionId}:${nodeKey}` : null;
+  });
+
+  /** Output kind (records, stock, payment_link) of the action; `http` has its own editor. */
+  readonly outputKind = computed<WorkflowActionOutputKind | null>(() => {
+    const kind = workflowActionOutputKind(this.action());
+    return kind === null || kind === 'http' ? null : kind;
   });
 
   readonly isWhatsappTemplate = computed(() => this.action() === WHATSAPP_TEMPLATE_ACTION);
@@ -174,6 +233,19 @@ export class ActionMapEditorComponent {
     });
   }
 
+  /** «Enviar webhook»: its signing secret is chosen among the stored secrets (review r1 H6). */
+  isSigningSecret(key: MapKey): boolean {
+    return this.action() === 'vendix.webhook.send' && key.name === 'signing_secret';
+  }
+
+  /**
+   * QUI-1225 (F6): the API key of an external connector (Telegram, Google
+   * Sheets, Resend/SendGrid, SMTP) is chosen among the stored ones, never typed.
+   */
+  isConnectorCredential(key: MapKey): boolean {
+    return key.name === 'credential' && CONNECTOR_CREDENTIAL_ACTIONS.has(this.action());
+  }
+
   isTemplateNode(key: MapKey): boolean {
     return TEMPLATE_NODE_ACTIONS.has(this.action()) && key.name === 'node_key';
   }
@@ -187,7 +259,7 @@ export class ActionMapEditorComponent {
     const all = Object.entries(inputs).map(([name, spec]) => ({ name, spec }));
     return [...all.filter((k) => k.spec.required === true), ...all.filter((k) => k.spec.required !== true)];
   });
-  private readonly tokens = computed(() => actionTokenOptions(this.fields()));
+  private readonly tokens = computed(() => actionTokenOptions(this.fields(), this.dataWarning()));
 
   assigneeOf(name: string): WorkflowAssigneeDef | undefined {
     const value = this.map()[name];

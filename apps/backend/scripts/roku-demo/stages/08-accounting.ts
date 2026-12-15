@@ -16,6 +16,7 @@ import { Prisma } from '@prisma/client';
 import type { Stage, StageContext } from './context';
 import { randomDateInWindow, monthlyPeriods, addDays, TODAY } from '../lib/dates';
 import { transactionRef, assetNumber } from '../lib/ids';
+import { accountCodeByKey } from '../lib/accounts';
 
 interface AccountEntry {
   code: string; // PUC code
@@ -107,7 +108,7 @@ export const stage08Accounting: Stage = {
     // === Bank account ===
     out('  · Creating bank account + transactions + reconciliation');
     const chartBank = await prisma.chart_of_accounts.findFirst({
-      where: { organization_id: orgId, code: '1110' }, // Bancos
+      where: { organization_id: orgId, code: accountCodeByKey('payment.received.bank') }, // Bancos (default auxiliary)
     });
     const bank = await prisma.bank_accounts.upsert({
       where: {
@@ -214,8 +215,8 @@ export const stage08Accounting: Stage = {
           default_useful_life_months: 36,
           default_depreciation_method: 'straight_line' as any,
           default_salvage_percentage: new Prisma.Decimal(10),
-          depreciation_account_code: '5160',
-          expense_account_code: '5195',
+          depreciation_account_code: accountCodeByKey('depreciation.monthly.accumulated_depreciation'),
+          expense_account_code: accountCodeByKey('depreciation.monthly.depreciation_expense'),
           is_active: true,
         } as any,
       }).catch((e: any) => { console.log('    !! ' + String((e && e.message) || e).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300)); return null; });
@@ -302,9 +303,9 @@ export const stage08Accounting: Stage = {
           }).catch((e: any) => { console.log('    !! ' + String((e && e.message) || e).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300)); return null; });
           if (entry) {
             if (!existingEntry) counts.accountingEntries++;
-            // 5160 (depreciation expense) → 1592 (accumulated depreciation)
-            const chart5160 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '5160' } });
-            const chart1592 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '1592' } });
+            // depreciation expense → accumulated depreciation (defaults by mapping key)
+            const chart5160 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('depreciation.monthly.depreciation_expense') } });
+            const chart1592 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('depreciation.monthly.accumulated_depreciation') } });
             if (chart5160) {
               const line = await prisma.accounting_entry_lines.create({
                 data: {
@@ -372,11 +373,11 @@ export const stage08Accounting: Stage = {
     }).catch((e: any) => { console.log('    !! ' + String((e && e.message) || e).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300)); return null; }) : null;
     if (budget) {
       const budgetAccounts = [
-        { code: '4135', name: 'Ingresos operacionales', amount: 800000000 },
-        { code: '5105', name: 'Gastos de personal', amount: 180000000 },
-        { code: '5195', name: 'Gastos administrativos', amount: 60000000 },
-        { code: '6135', name: 'Costo de ventas', amount: 480000000 },
-        { code: '5295', name: 'Otros gastos', amount: 12000000 },
+        { code: accountCodeByKey('invoice.validated.revenue'), name: 'Ingresos operacionales', amount: 800000000 },
+        { code: accountCodeByKey('payroll.approved.payroll_expense'), name: 'Gastos de personal', amount: 180000000 },
+        { code: accountCodeByKey('expense.approved.expense'), name: 'Gastos administrativos', amount: 60000000 },
+        { code: accountCodeByKey('order.completed.cogs'), name: 'Costo de ventas', amount: 480000000 },
+        { code: accountCodeByKey('cash_register.closed.shortage'), name: 'Otros gastos', amount: 12000000 },
       ];
       for (const ba of budgetAccounts) {
         const account = await prisma.chart_of_accounts.findFirst({
@@ -415,13 +416,13 @@ export const stage08Accounting: Stage = {
     for (const o of completeOrders) {
       const period = fiscalPeriodByLabel?.get(`${o.placed_at.getUTCFullYear()}-${String(o.placed_at.getUTCMonth() + 1).padStart(2, '0')}`);
       if (!period) continue;
-      // Build a balanced entry: 1305 (CxC) Dr, 4135 (Ingreso) Cr, 2408 (IVA) Cr
+      // Build a balanced entry: receivable Dr, revenue Cr, IVA payable Cr (defaults by mapping key)
       const sub = Number(o.subtotal_amount);
       const tax = Number(o.tax_amount);
       const total = Number(o.grand_total);
-      const ch1305 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '1305' } });
-      const ch4135 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '4135' } });
-      const ch2408 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: '2408' } });
+      const ch1305 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('invoice.validated.accounts_receivable') } });
+      const ch4135 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('invoice.validated.revenue') } });
+      const ch2408 = await prisma.chart_of_accounts.findFirst({ where: { organization_id: orgId, code: accountCodeByKey('invoice.validated.vat_payable') } });
       // re-run guard: the DB enforces a unique on (organization_id, entry_number)
       const existingSaleEntry = await prisma.accounting_entries.findFirst({
         where: { organization_id: orgId, entry_number: `JE-INV-${o.order_number}` },
@@ -448,21 +449,21 @@ export const stage08Accounting: Stage = {
       }).catch((e: any) => { console.log('    !! ' + String((e && e.message) || e).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300)); return null; });
       if (!entry) continue;
       counts.accountingEntries++;
-      // Debit 1305
+      // Debit receivable
       if (ch1305) {
         const line = await prisma.accounting_entry_lines.create({
           data: { entry_id: entry.id, account_id: ch1305.id, description: 'CxC cliente', debit_amount: new Prisma.Decimal(total), credit_amount: 0 } as any,
         }).catch((e: any) => { console.log('    !! ' + String((e && e.message) || e).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300)); return null; });
         if (line) counts.accountingEntryLines++;
       }
-      // Credit 4135
+      // Credit revenue
       if (ch4135) {
         const line = await prisma.accounting_entry_lines.create({
           data: { entry_id: entry.id, account_id: ch4135.id, description: 'Ingreso por ventas', debit_amount: 0, credit_amount: new Prisma.Decimal(sub) } as any,
         }).catch((e: any) => { console.log('    !! ' + String((e && e.message) || e).split('\n').filter(Boolean).slice(-3).join(' | ').slice(0, 300)); return null; });
         if (line) counts.accountingEntryLines++;
       }
-      // Credit 2408
+      // Credit IVA payable
       if (ch2408) {
         const line = await prisma.accounting_entry_lines.create({
           data: { entry_id: entry.id, account_id: ch2408.id, description: 'IVA generado 19%', debit_amount: 0, credit_amount: new Prisma.Decimal(tax) } as any,

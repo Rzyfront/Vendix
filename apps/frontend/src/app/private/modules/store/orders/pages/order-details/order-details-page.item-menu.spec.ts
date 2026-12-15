@@ -33,6 +33,7 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
     selected?: number[];
     state?: string;
     bookings?: any[];
+    orderActions?: any[];
   }
 
   function page(o: PageOptions): any {
@@ -43,6 +44,7 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       payments: o.paid ? [{ state: 'succeeded' }] : [],
       active_financial_split_id: o.split ? 7 : null,
       bookings: o.bookings ?? [],
+      available_actions: o.orderActions ?? [],
     };
     const self = Object.create(proto);
     const pending = () =>
@@ -184,12 +186,34 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       expect(rev.reason).toBe('Solo un encargado puede reversar entregas');
     });
 
-    it('orden cobrada (develop): Reembolso y Cancelar HABILITADO (cancelItem desvía a Reembolso)', () => {
+    it('QUI-1210: orden en curso con abono que cabe (Cancelar habilitado): solo Cancelar, sin Reembolso', () => {
       const item = directItem();
       const self = page({ items: [item], paid: true });
-      expect(codes(self, item)).toEqual(['deliver', 'note', 'refund', 'cancel']);
+      expect(codes(self, item)).toEqual(['deliver', 'note', 'cancel']);
       expect(entry(self, item, 'cancel')!.disabled).toBeFalse();
-      expect(self.itemRefundHint(item)).toBeTrue();
+      expect(self.itemRefundHint(item)).toBeFalse();
+    });
+
+    it('QUI-1210: orden pagada por completo y no entregada: Reembolso (el servidor habilita refund)', () => {
+      const item = directItem({ available_actions: enabled('deliver') });
+      const self = page({
+        items: [item],
+        paid: true,
+        orderActions: [{ code: 'refund', label_key: 'ORD_ACTION_REFUND', enabled: true }],
+      });
+      expect(codes(self, item)).toEqual(['deliver', 'note', 'refund']);
+    });
+
+    it('QUI-1210: nunca sin salida: cobrada sin Cancelar ni refund habilitado sigue ofreciendo Reembolso (explica cómo seguir)', () => {
+      const item = directItem({ available_actions: enabled('deliver') });
+      const self = page({ items: [item], paid: true });
+      expect(codes(self, item)).toContain('refund');
+    });
+
+    it('orden finalizada y cobrada: Reembolso como hoy', () => {
+      const item = directItem({ delivered_at: '2026-12-01T10:00:00Z', available_actions: [] });
+      const self = page({ items: [item], paid: true, state: 'finished' });
+      expect(codes(self, item)).toContain('refund');
     });
 
     it('cobrada y entregada sin canCancel: Reembolso sí, Cancelar no (develop no lo mostraba)', () => {
@@ -740,5 +764,34 @@ describe('OrderDetailsPageComponent — menú «…» por ítem (itemMenu / runI
       expect([...t.sel()]).toEqual([3]);
       expect(t.self.kitchenTicketPrint.printAfterFire).toHaveBeenCalledOnceWith([41]);
     });
+  });
+});
+
+describe('QUI-1210 S3.3 — cancelar con abono no desvía a Reembolso', () => {
+  const proto = OrderDetailsPageComponent.prototype as any;
+  const build = (canCancel: boolean) => ({
+    order: () => ({ id: 1, payments: [{ state: 'succeeded' }] }),
+    canCancelItem: () => canCancel,
+    closeItemCancellationModal: jasmine.createSpy('closeItemCancellationModal'),
+    toastService: jasmine.createSpyObj('ToastService', ['warning']),
+    openRefundModal: jasmine.createSpy('openRefundModal'),
+  });
+  const item = { id: 5 };
+
+  it('con Cancelar habilitado por el servidor, cancela (no abre el reembolso)', () => {
+    const self = build(true);
+    expect(proto.cancellationBlockedByPayment.call(self, { item, mode: 'cancel' })).toBeFalse();
+    expect(self.openRefundModal).not.toHaveBeenCalled();
+  });
+
+  it('sin Cancelar habilitado, desvía a Reembolso como antes', () => {
+    const self = build(false);
+    expect(proto.cancellationBlockedByPayment.call(self, { item, mode: 'cancel' })).toBeTrue();
+    expect(self.openRefundModal).toHaveBeenCalled();
+  });
+
+  it('la reversa de una entrega con pago sigue desviando a Reembolso', () => {
+    const self = build(true);
+    expect(proto.cancellationBlockedByPayment.call(self, { item, mode: 'reverse' })).toBeTrue();
   });
 });

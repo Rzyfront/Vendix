@@ -241,14 +241,21 @@ describe('CrmCampaignsService', () => {
       expect(estimate).toMatchObject({ estimated_cost: 0.015, spend_remaining: 0.01, exceeds_spend_limit: true });
     });
 
-    it('only counts explicit WhatsApp opt-ins', async () => {
+    it('counts WhatsApp opt-ins and customers without data (decision 7C), and says why the rest is out', async () => {
       const { service } = setup({
         rows: [recipient(1), recipient(2, { whatsapp_consent: 'unknown' }), recipient(3, { whatsapp_consent: 'opted_out' })],
       });
       const estimate = await asStore(() =>
         service.estimate({ segment_id: 4, channel: 'whatsapp', template: { name: 'promo', language: 'es' } }),
       );
-      expect(estimate).toMatchObject({ recipients: 1, excluded_no_consent: 2, estimated_cost: 0.05, template_verified: false });
+      expect(estimate).toMatchObject({
+        recipients: 2,
+        excluded_no_consent: 1,
+        excluded_opted_out: 1,
+        excluded_unknown: 0,
+        estimated_cost: 0.1,
+        template_verified: false,
+      });
     });
 
     it('detects a segment larger than the campaign maximum', async () => {
@@ -812,6 +819,7 @@ describe('CrmCampaignsService', () => {
       { conversation: { customer_id: 2 } },
     ]);
     prisma.store_users.count.mockResolvedValue(1);
+    prisma.crm_messages.count.mockResolvedValue(3);
 
     const result = await asStore(() => service.get(30));
 
@@ -820,6 +828,7 @@ describe('CrmCampaignsService', () => {
       sent: 9,
       delivered: 7,
       read: 4,
+      replied: 3,
       failed: 1,
       bounced: 0,
       opted_out: 1,
@@ -827,6 +836,10 @@ describe('CrmCampaignsService', () => {
     });
     expect(prisma.store_users.count).toHaveBeenCalledWith({
       where: { user_id: { in: [1, 2] }, sms_consent: 'opted_out', consent_updated_at: { gte: started } },
+    });
+    // QUI-1217 (9C): replied = messages with a recorded reply.
+    expect(prisma.crm_messages.count).toHaveBeenCalledWith({
+      where: { campaign_id: 30, replied_at: { not: null } },
     });
   });
   it('QUI-1198 r5 H1 · bounced messages count as failed, show on their own and in the failure reasons', async () => {

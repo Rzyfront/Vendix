@@ -43,7 +43,7 @@ import {
   internalSeriesResolutionNumber,
 } from '../utils/invoice-number-generator';
 import { assertNoCrossTenantNumberingOverlap } from '../utils/cross-tenant-numbering-guard.util';
-import { assertPrefixNotUsedByOtherStore } from '../utils/store-prefix-ownership.util';
+import { assertNoSameIssuerRangeOverlap } from '../utils/same-issuer-numbering.util';
 
 /**
  * Tope de años hacia adelante de `valid_to`: las series internas (notas) se
@@ -329,8 +329,9 @@ export class ResolutionsService {
 
     // La base restringe la tabla con `invoice_resolutions_entity_prefix_uidx`
     // sobre `(accounting_entity_id, prefix)` — sin `document_type` y sin
-    // `is_active`. Un prefijo pertenece a UNA fila por entidad contable, que es
-    // como la DIAN lo autoriza: por NIT. Sin este pre-chequeo el duplicado
+    // `is_active`. Dentro de una entidad contable el prefijo pertenece a UNA
+    // fila (entre entidades solo se rechaza el cruce de rangos bajo el mismo
+    // NIT, 018). Sin este pre-chequeo el duplicado
     // llegaba a Postgres y volvía como P2002 crudo, o sea un 500 sin pista.
     const duplicate = await this.prisma
       .withoutScope()
@@ -353,7 +354,7 @@ export class ResolutionsService {
           duplicate.resolution_number
         }${
           duplicate.is_active ? '' : ', desactivada'
-        }). La DIAN autoriza el prefijo por NIT, así que no puede repetirse: edita esa resolución o usa otro prefijo.`,
+        }). Ese prefijo ya está en otra resolución de esta misma entidad contable; edita esa resolución o usa otro prefijo.`,
         {
           resolution_id: duplicate.id,
           prefix: dto.prefix,
@@ -362,15 +363,6 @@ export class ResolutionsService {
         },
       );
     }
-
-    // Regla 1: el prefijo de este tipo es de UNA tienda en la organización,
-    // aunque otra tienda (modo STORE, otra entidad, otro NIT) lo tenga vigente.
-    await assertPrefixNotUsedByOtherStore(this.prisma.withoutScope(), {
-      organization_id: context.organization_id!,
-      prefix: dto.prefix,
-      document_type,
-      owner_store_ids: [context.store_id],
-    });
 
     // El cliente scopeado no expone `$transaction`: el alta y la cascada van por
     // `withoutScope()` con la entidad contable ya resuelta del contexto.
@@ -399,6 +391,19 @@ export class ResolutionsService {
             store_id: context.store_id,
           });
         }
+        // El prefijo NO se bloquea entre tiendas: solo se rechaza el cruce de
+        // rangos con otra serie del mismo NIT (mismo prefijo y tipo). Dentro de
+        // la transacción y bajo el candado (NIT, prefijo, tipo) de la 017: dos
+        // altas del mismo NIT a la vez no pasan la guarda las dos.
+        await assertNoSameIssuerRangeOverlap(tx, {
+          lock_in_transaction: true,
+          organization_id: context.organization_id!,
+          accounting_entity_id: accounting_entity.id,
+          prefix: dto.prefix,
+          document_type,
+          range_from: dto.range_from,
+          range_to: dto.range_to,
+        });
         // Guarda entre cuentas: mismo NIT emisor + prefijo + tipo con rango solapado.
         await assertNoCrossTenantNumberingOverlap(tx, {
           lock_in_transaction: true,
@@ -673,36 +678,20 @@ export class ResolutionsService {
       update_data.current_number = dto.range_from - 1;
     }
 
-    // Regla 1: cambiar prefijo o tipo no puede llevar la fila al prefijo de
-    // otra tienda de la organización. Editar sin tocarlos no lo juzga.
-    // Reactivar una fila sin consumir también se juzga: mientras estuvo
-    // inactiva otra tienda pudo tomar el prefijo, y volverían a intercalar.
+    // Cambiar prefijo, tipo o rango no puede cruzar la fila con otra serie del
+    // mismo NIT. Reactivar una fila sin consumir también se juzga: mientras
+    // estuvo inactiva otra serie del mismo NIT pudo tomar ese rango. El prefijo
+    // compartido con otra tienda de otro NIT nunca bloquea.
     const next_prefix = dto.prefix || current.prefix;
     const reactivates_unconsumed =
       !consumed && dto.is_active === true && current.is_active !== true;
-    if (
+    // Se evalúa dentro de la transacción, bajo el candado del emisor.
+    const judge_same_issuer =
       reactivates_unconsumed ||
       next_prefix !== current.prefix ||
-      next_document_type !== current.document_type
-    ) {
-      const context = this.getContext();
-      const owner_store_ids =
-        current.store_id != null
-          ? [current.store_id]
-          : (current.establishments ?? []).map(
-              (e: { store_id: number }) => e.store_id,
-            );
-      if (owner_store_ids.length === 0 && context.store_id != null) {
-        owner_store_ids.push(context.store_id);
-      }
-      await assertPrefixNotUsedByOtherStore(this.prisma.withoutScope(), {
-        organization_id: current.organization_id,
-        prefix: next_prefix,
-        document_type: next_document_type,
-        owner_store_ids,
-        exclude_resolution_id: id,
-      });
-    }
+      next_document_type !== current.document_type ||
+      next_range_from !== current.range_from ||
+      next_range_to !== current.range_to;
 
     // F8 · solo si el PATCH trae la lista; `undefined` deja la asignación igual.
     await this.assertNoAssignmentFromStore(dto.establishment_store_ids);
@@ -721,9 +710,10 @@ export class ResolutionsService {
     const { updated, deactivated_resolution_ids } = await this.prisma
       .withoutScope()
       .$transaction(async (tx: any) => {
-        // Orden único tienda → entidad → resolución, como el generador: para
-        // una fila sin tienda se toman las llaves de las tiendas que pueden
-        // estar consumiéndola, y siempre la de la resolución (R2).
+        // Orden único tienda → entidad → emisor → resolución, como el
+        // generador: para una fila sin tienda se toman las llaves de las
+        // tiendas que pueden estar consumiéndola; el emisor (NIT, prefijo
+        // destino, tipo) de las guardas 018/017 va ANTES de la resolución (R2).
         await lockResolutionForMaintenance(
           tx,
           {
@@ -738,8 +728,25 @@ export class ResolutionsService {
               document_type: next_document_type,
               store_id: current.store_id ?? null,
             },
+            issuer: {
+              accounting_entity_id: current.accounting_entity_id,
+              prefixes: [next_prefix],
+              document_type: next_document_type,
+            },
           },
         );
+        if (judge_same_issuer) {
+          await assertNoSameIssuerRangeOverlap(tx, {
+            lock_in_transaction: true,
+            organization_id: current.organization_id,
+            accounting_entity_id: current.accounting_entity_id,
+            prefix: next_prefix,
+            document_type: next_document_type,
+            range_from: next_range_from,
+            range_to: next_range_to,
+            exclude_resolution_id: id,
+          });
+        }
         if (
           dto.prefix !== undefined ||
           dto.range_from !== undefined ||

@@ -150,7 +150,7 @@ describe('controladores de Flujos', () => {
       completeTask: jest.fn().mockResolvedValue({ instance: { id: 1 } }),
     };
     const responses = new ResponseService();
-    const instances = new WorkflowInstancesController(engine as any, {} as any, responses, {} as any, {} as any);
+    const instances = new WorkflowInstancesController(engine as any, {} as any, responses, {} as any, {} as any, {} as any);
     const tasks = new WorkflowTasksController(engine as any, responses);
     beforeEach(() => jest.clearAllMocks());
 

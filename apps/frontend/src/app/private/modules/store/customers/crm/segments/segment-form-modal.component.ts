@@ -14,9 +14,10 @@ import {
 import { CurrencyFormatService, CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { parseApiError } from '../../../../../../core/utils/parse-api-error';
 import { CrmService } from '../shared/crm.service';
+import { CrmAdsService } from '../shared/crm-ads.service';
 import { CrmSegmentsService } from '../shared/crm-segments.service';
 import { CrmSegment, SegmentGroup, SegmentPreview } from '../shared/crm-segments.interface';
-import { formatDateOnly } from '../shared/crm.utils';
+import { adLabel, formatDateOnly } from '../shared/crm.utils';
 import { SegmentBuilderComponent } from './segment-builder.component';
 import { SegmentConditionsComponent } from './segment-conditions.component';
 import {
@@ -204,6 +205,8 @@ function emptyConditions(): ConditionsDraft {
                     [tags]="tags()"
                     [stages]="stages()"
                     [cities]="cities()"
+                    [ads]="ads()"
+                    [adCampaigns]="adCampaigns()"
                   ></app-crm-segment-conditions>
                 } @else {
                   <app-crm-segment-builder [(draft)]="advanced"></app-crm-segment-builder>
@@ -319,6 +322,7 @@ function emptyConditions(): ConditionsDraft {
 export class SegmentFormModalComponent {
   private readonly api = inject(CrmSegmentsService);
   private readonly crm = inject(CrmService);
+  private readonly adsApi = inject(CrmAdsService);
   private readonly toast = inject(ToastService);
   private readonly currency = inject(CurrencyFormatService);
 
@@ -348,6 +352,8 @@ export class SegmentFormModalComponent {
   protected readonly tags = signal<SelectOption[]>([]);
   protected readonly stages = signal<SelectOption[]>([]);
   protected readonly cities = signal<string[]>([]);
+  protected readonly ads = signal<SelectOption[]>([]);
+  protected readonly adCampaigns = signal<SelectOption[]>([]);
   private lookupsLoaded = false;
   private previewToken = 0;
   private previewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -372,6 +378,8 @@ export class SegmentFormModalComponent {
   private readonly labels = computed<ConditionLabels>(() => ({
     tags: new Map(this.tags().map((option) => [option.value, option.label])),
     stages: new Map(this.stages().map((option) => [option.value, option.label])),
+    ads: new Map(this.ads().map((option) => [option.value, option.label])),
+    adCampaigns: new Map(this.adCampaigns().map((option) => [option.value, option.label])),
     money: (amount) => this.currency.format(amount, 0),
   }));
 
@@ -588,6 +596,12 @@ export class SegmentFormModalComponent {
             ),
           );
         })
+        .catch(() => undefined),
+      firstValueFrom(this.adsApi.ads())
+        .then((ads) => this.ads.set(ads.map((ad) => ({ value: String(ad.id), label: adLabel(ad) }))))
+        .catch(() => undefined),
+      firstValueFrom(this.adsApi.campaigns())
+        .then((list) => this.adCampaigns.set(list.map((c) => ({ value: String(c.id), label: c.name }))))
         .catch(() => undefined),
       firstValueFrom(this.api.segmentCities())
         .then((cities) => this.cities.set(cities))

@@ -28,7 +28,8 @@ import {
   OrderLineItemComponent,
   cartItemToLineView,
 } from '../../modules/ecommerce/components/order-line-item/order-line-item.component';
-import { CartMiniBarComponent } from '../../modules/ecommerce/components/cart-mini-bar/cart-mini-bar.component';
+import { CartBarComponent } from '../../modules/ecommerce/components/cart-bar/cart-bar.component';
+import { BottomBarClearanceDirective } from '../../modules/ecommerce/components/store-bottom-bar/bottom-bar-clearance.directive';
 import { CartPromotionsComponent } from '../../modules/ecommerce/components/cart-promotions/cart-promotions.component';
 import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
 import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
@@ -115,7 +116,8 @@ interface FooterSettings {
     ModalComponent,
     CurrencyPipe,
     CartPromotionsComponent,
-    CartMiniBarComponent,
+    CartBarComponent,
+    BottomBarClearanceDirective,
     OrderLineItemComponent,
     // Appointment redesign phase 2 — in-app notifications bell for the
     // customer (reagenda aprobada/rechazada, etc.). Auth-gated in template.
@@ -222,10 +224,11 @@ export class StoreEcommerceLayoutComponent {
     return this.cart_service.getMaxQuantityPerItem() ?? null;
   }
 
-  // Barra mini de carrito (móvil): URL actual alimentada por NavigationEnd.
+  // Barra única del carrito (móvil, QUI-1227 decisión 11A): URL actual
+  // alimentada por NavigationEnd. `/cart` ya NO se excluye: la página del
+  // carrito usa esta misma barra en vez de un pie propio.
   readonly current_url = signal(this.router.url);
   private static readonly MINI_BAR_EXCLUDED_PATHS = [
-    '/cart',
     '/checkout',
     '/book',
     '/pedido',
@@ -235,7 +238,8 @@ export class StoreEcommerceLayoutComponent {
     '/preconsulta',
   ];
   readonly show_cart_mini_bar = computed<boolean>(() => {
-    if ((this.cart()?.item_count ?? 0) < 2) return false;
+    // Desde el primer producto (QUI-1227).
+    if ((this.cart()?.item_count ?? 0) < 1) return false;
     if (this.table_context.isActive()) return false;
     const path = this.current_url().split(/[?#]/)[0].replace(/\/+$/, '') || '/';
     // El detalle de producto ya trae su propia barra sticky de compra.
@@ -244,6 +248,9 @@ export class StoreEcommerceLayoutComponent {
       (excluded) => path === excluded || path.startsWith(excluded + '/'),
     );
   });
+
+  /** Alto de la barra fija inferior; reserva ese espacio bajo el pie. */
+  readonly bottom_bar_height = this.store_ui_service.bottom_bar_height;
 
   // Wishlist badge observable
   wishlist_badge$ = this.wishlist_service.wishlist$.pipe(
@@ -653,7 +660,7 @@ export class StoreEcommerceLayoutComponent {
   onCartLeave(): void {
     if (!this.canHover()) return;
     // Zoneless: setTimeout valido para debounce real (300ms evita parpadeo del dropdown).
-    // La mutacion del signal show_cart_dropdown dispara CD automaticamente.
+    // La mutacion del signal show_cart_dropdown dispara CD automáticamente.
     this.close_timer = setTimeout(() => {
       this.show_cart_dropdown.set(false);
     }, 300);
@@ -676,16 +683,44 @@ export class StoreEcommerceLayoutComponent {
     this.router.navigate(['/cart']);
   }
 
+  private checkoutSettings() {
+    return this.domain_service.getCurrentDomainConfig()?.customConfig?.ecommerce
+      ?.checkout;
+  }
+
+  /** La tienda exige cuenta para comprar. */
+  cart_bar_requires_registration(): boolean {
+    return !!this.checkoutSettings()?.require_registration;
+  }
+
+  /** «Pedir por WhatsApp» disponible en la barra del carrito. */
+  cart_bar_whatsapp_enabled(): boolean {
+    return !!this.checkoutSettings()?.whatsapp_checkout;
+  }
+
+  /** QUI-1227 · 13A: impuestos en el detalle del carrito (oculto por defecto). */
+  cart_bar_show_taxes(): boolean {
+    return this.checkoutSettings()?.show_tax_breakdown === true;
+  }
+
   /** Replica `proceedToCheckout` del carrito: login si hace falta, si no checkout. */
   onMiniBarCheckout(): void {
-    const requires_registration =
-      !!this.domain_service.getCurrentDomainConfig()?.customConfig?.ecommerce
-        ?.checkout?.require_registration;
-    if (!this.is_authenticated() && requires_registration) {
+    if (!this.is_authenticated() && this.cart_bar_requires_registration()) {
       this.store_ui_service.openLoginModal();
     } else {
       this.router.navigate(['/checkout']);
     }
+  }
+
+  /** Replica `finalizeViaWhatsApp` del carrito: mismo checkout, canal WhatsApp. */
+  onCartBarWhatsapp(): void {
+    if (!this.is_authenticated() && this.cart_bar_requires_registration()) {
+      this.store_ui_service.openLoginModal();
+      return;
+    }
+    this.router.navigate(['/checkout'], {
+      queryParams: { channel: 'whatsapp' },
+    });
   }
 
   private previous_path: string | null = null;

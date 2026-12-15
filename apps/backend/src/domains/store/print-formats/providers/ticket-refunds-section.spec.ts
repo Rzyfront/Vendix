@@ -210,6 +210,26 @@ describe('ticket — gate de sección Reembolsos/NC (pasos 9+9b, CP-REFUND-FLOW-
       });
     });
 
+    it.each([
+      ['pos_sale_ticket', PosSaleTicketDataProvider, [10, 7]],
+      ['sales_order_invoice', SalesOrderInvoiceDataProvider, [7]],
+    ])('%s: el neto impreso no resta otra vez lo reembolsado antes de entregar', async (_name, Provider, ids) => {
+      const cancelled = refundLine({
+        order_items: { product_name: 'Café', cancelled_at: new Date() },
+      });
+      const provider = new (Provider as any)(makePrisma([refundRow({ refund_items: [cancelled] })]));
+      // El total ya bajó de 5.000 a 2.500 al cancelar la línea.
+      const model: any = { totals: { grand_total: 2500 }, custom_variables: {} };
+
+      await provider.attachRefundsSection(...ids, model);
+      const html = (new PrintLayoutComposerService({
+        escapeHtml: (v: unknown) => String(v ?? ''),
+      } as any) as any).renderRefundsSection(model);
+
+      const net = html.slice(html.indexOf('data-element-id="rf_net"'));
+      expect(net).toContain(`$${(2500).toLocaleString('es-CO')}`);
+    });
+
     it('sin refunds deja el modelo intacto (sin llave refunds)', async () => {
       const provider = new SalesOrderInvoiceDataProvider(makePrisma([]));
       const model: any = { custom_variables: {} };

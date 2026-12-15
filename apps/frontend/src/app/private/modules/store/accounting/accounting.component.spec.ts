@@ -2,6 +2,7 @@ import { TestBed } from '@angular/core/testing';
 import { Component, NO_ERRORS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { Router, provideRouter } from '@angular/router';
 import { Store } from '@ngrx/store';
+import { of } from 'rxjs';
 
 import { AccountingComponent } from './accounting.component';
 import { AuthFacade } from '../../../../core/store/auth/auth.facade';
@@ -36,7 +37,7 @@ describe('AccountingComponent — aviso de contabilidad automática y banda (F4)
       providers: [
         provideZonelessChangeDetection(),
         provideRouter([{ path: '**', component: BlankPage }]),
-        { provide: Store, useValue: { dispatch: () => {} } },
+        { provide: Store, useValue: { dispatch: () => {}, select: () => of([]) } },
         { provide: VexiUiHostRegistry, useValue: { register: () => {}, unregister: () => {} } },
         {
           provide: AccessGateService,
@@ -136,5 +137,14 @@ describe('AccountingComponent — aviso de contabilidad automática y banda (F4)
     expect(pending.textContent).toContain('Te falta completar la configuración fiscal');
     const notice = host.querySelector('[data-testid="fiscal-module-notice"]')!;
     expect(notice.compareDocumentPosition(pending) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it('H12: la pestaña «Contabilización automática» tiene un nombre corto de verdad', async () => {
+    await render('/admin/accounting/journal-entries');
+    const tab = TestBed.createComponent(AccountingComponent)
+      .componentInstance.tabs()
+      .find((t) => t.id === 'configuration')!;
+    expect(tab.label).toBe('Contabilización automática');
+    expect(tab.shortLabel).toBe('Automática');
   });
 });

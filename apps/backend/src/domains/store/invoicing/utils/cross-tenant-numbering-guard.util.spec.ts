@@ -1,6 +1,8 @@
 import { VendixHttpException } from 'src/common/errors';
+import { computeNitDv } from '@common/utils/nit.util';
 import {
   assertNoCrossTenantNumberingOverlap,
+  issuerNitsOf,
   normalizeIssuerNit,
   rangesOverlap,
 } from './cross-tenant-numbering-guard.util';
@@ -130,11 +132,63 @@ describe('normalizeIssuerNit', () => {
   it('keeps digits only without DV', () => {
     expect(normalizeIssuerNit(' 900.123.456 ')).toBe('900123456');
   });
+  it('quita el DV pegado sin guion cuando es el DV válido de un NIT de empresa', () => {
+    expect(normalizeIssuerNit('9001234568')).toBe('900123456');
+    expect(normalizeIssuerNit('900.123.4568')).toBe('900123456');
+  });
+  it('no recorta 10 dígitos cuyo último no es el DV, ni una cédula', () => {
+    expect(normalizeIssuerNit('9001234567')).toBe('9001234567');
+    // Cédula de 10 dígitos que termina, por azar, en el DV de los 9 primeros.
+    const cedula = `102030405${computeNitDv('102030405')}`;
+    expect(normalizeIssuerNit(cedula)).toBe(cedula);
+    expect(normalizeIssuerNit(`${cedula}-3`)).toBe(cedula);
+  });
   it('returns null for empty values', () => {
     expect(normalizeIssuerNit(null)).toBeNull();
     expect(normalizeIssuerNit(undefined)).toBeNull();
     expect(normalizeIssuerNit('  ')).toBeNull();
     expect(normalizeIssuerNit('-')).toBeNull();
+  });
+});
+
+describe('issuerNitsOf: el NIT del emisor es el de su configuración DIAN', () => {
+  const nitsOf = (tax_id: string | null, ...dian: Array<string | null>) =>
+    [
+      ...issuerNitsOf({
+        tax_id,
+        dian_configurations: dian.map((nit) => ({ nit })),
+      }),
+    ].sort();
+
+  it('con configuración DIAN manda su NIT; el tax_id (heredado de la organización) no cuenta', () => {
+    expect(nitsOf('900999999-1', '901111111-1')).toEqual(['901111111']);
+  });
+
+  it('sin configuración DIAN usa el tax_id', () => {
+    expect(nitsOf('900.123.456-7')).toEqual(['900123456']);
+    expect([...issuerNitsOf({ tax_id: '900123456' })]).toEqual(['900123456']);
+  });
+
+  it('una configuración DIAN con el NIT vacío no cuenta: respaldo en tax_id', () => {
+    expect(nitsOf('900123456', '', '  ', null, '-')).toEqual(['900123456']);
+  });
+
+  it('normaliza DV, guiones, puntos y espacios del NIT DIAN', () => {
+    expect(nitsOf(null, ' 901.111.111-1 ')).toEqual(['901111111']);
+    expect(nitsOf(null, '901111111-1', '901 111 111', '901.111.111')).toEqual([
+      '901111111',
+    ]);
+  });
+
+  it('varias configuraciones que discrepan: cuentan todos sus NIT, en cualquier orden, sin el tax_id', () => {
+    const expected = ['901111111', '902222222'];
+    expect(nitsOf('900999999', '902222222-2', '901111111', '')).toEqual(expected);
+    expect(nitsOf('900999999', '', '901111111', '902222222-2')).toEqual(expected);
+  });
+
+  it('sin ningún NIT legible: vacío', () => {
+    expect(nitsOf(null)).toEqual([]);
+    expect([...issuerNitsOf(null)]).toEqual([]);
   });
 });
 
@@ -172,6 +226,30 @@ describe('assertNoCrossTenantNumberingOverlap', () => {
     await expect(
       assertNoCrossTenantNumberingOverlap(prisma, params),
     ).rejects.toBeInstanceOf(VendixHttpException);
+  });
+
+  it('mismo tax_id heredado pero NIT DIAN distinto: no son el mismo emisor, se acepta', async () => {
+    const mine: Entity = { ...target, tax_id: '900999999-1', nits: ['901111111-1'] };
+    const theirs: Entity = { ...other, tax_id: '900999999', nits: ['902222222-2'] };
+    const prisma = buildPrisma([mine, theirs], [foreign_row()]);
+    await expect(
+      assertNoCrossTenantNumberingOverlap(prisma, {
+        ...params,
+        lock_in_transaction: true,
+      }),
+    ).resolves.toBeUndefined();
+    // Una sola llave y con el NIT DIAN, nunca con el tax_id heredado.
+    const keys = (prisma.$executeRaw as jest.Mock).mock.calls.map((c) => c[1]);
+    expect(keys).toEqual(['numbering:901111111:setp:sales_invoice']);
+  });
+
+  it('NIT DIAN igual al tax_id de una entidad sin configuración DIAN: mismo emisor, se rechaza', async () => {
+    const mine: Entity = { ...target, tax_id: '900999999', nits: ['901111111-1'] };
+    const theirs: Entity = { ...other, tax_id: '901.111.111', nits: [] };
+    const prisma = buildPrisma([mine, theirs], [foreign_row()]);
+    await expect(
+      assertNoCrossTenantNumberingOverlap(prisma, params),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_017' });
   });
 
   it('rejects when the other tenant stores the NIT with thousands dots', async () => {

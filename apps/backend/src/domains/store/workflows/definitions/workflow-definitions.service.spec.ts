@@ -1,6 +1,6 @@
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WORKFLOW_SCHEMA_V1 } from '@common/workflows/contract';
-import { WorkflowDefinitionsService, definitionHasAiNodes } from './workflow-definitions.service';
+import { WorkflowDefinitionsService, definitionHasAiNodes, listensWhatsapp } from './workflow-definitions.service';
 import {
   buildWorkflowKit,
   seedDefinition,
@@ -8,6 +8,7 @@ import {
   seedPeople,
   seedWorkGroup,
 } from '../../../../testing/workflows/workflow-test-kit';
+import { WORKFLOW_TEMPLATES } from '../templates/workflow-templates.catalog';
 
 async function fail(p: Promise<unknown>) {
   try {
@@ -177,8 +178,8 @@ describe('WorkflowDefinitionsService', () => {
         ];
         return d;
       };
-      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'CRM_TOKEN', value_enc: 'x' });
-      kit.db.insert('workflow_secrets', { store_id: 2, organization_id: 1, name: 'AJENO', value_enc: 'x' });
+      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'CRM_TOKEN', value_enc: 'x', kind: 'secret' });
+      kit.db.insert('workflow_secrets', { store_id: 2, organization_id: 1, name: 'AJENO', value_enc: 'x', kind: 'secret' });
       const ok = await svc.create({ name: 'Con secreto', key: 'con_secreto', definition: withSecret('CRM_TOKEN') });
       expect((await svc.validate(ok.id)).errors.map((e: any) => e.code)).not.toContain('SECRET_UNKNOWN');
       for (const missing of ['NOPE', 'AJENO']) {
@@ -187,6 +188,33 @@ describe('WorkflowDefinitionsService', () => {
         expect(r.valid).toBe(false);
         expect(r.errors.map((e: any) => e.code)).toContain('SECRET_UNKNOWN');
       }
+    });
+
+    it('review r1 H6: la credencial HTTP debe ser una API key y el secreto de firma un secreto de esta tienda', async () => {
+      const withAction = (action: Record<string, unknown>) => {
+        const d: any = purchaseDefinition();
+        d.stages[0].on_enter = [action];
+        return d;
+      };
+      const http = (credential: string) =>
+        withAction({ action: 'vendix.http.request', map: { method: 'GET', url: 'https://api.alegra.com/x', credential } });
+      const hook = (signing_secret: string) =>
+        withAction({ action: 'vendix.webhook.send', map: { url: 'https://hooks.example.com/x', signing_secret } });
+      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'ALEGRA_KEY', value_enc: 'x', kind: 'api_key', meta: { placement: 'bearer', allowed_host: 'api.alegra.com' } });
+      kit.db.insert('workflow_secrets', { store_id: 1, organization_id: 1, name: 'FIRMA', value_enc: 'x', kind: 'secret' });
+      kit.db.insert('workflow_secrets', { store_id: 2, organization_id: 1, name: 'AJENA_KEY', value_enc: 'x', kind: 'api_key', meta: { placement: 'bearer', allowed_host: 'x.com' } });
+      const codes = async (def: unknown, key: string) => {
+        const d = await svc.create({ name: key, key, definition: def as any });
+        return (await svc.validate(d.id)).errors.filter((e: any) => e.code === 'SECRET_UNKNOWN').map((e: any) => e.message);
+      };
+      expect(await codes(http('ALEGRA_KEY'), 'h_ok')).toEqual([]);
+      expect(await codes(hook('FIRMA'), 'w_ok')).toEqual([]);
+      // Typo, another store's key, a secret used as API key and an API key used to sign.
+      expect((await codes(http('ALEGRA_KEI'), 'h_typo'))[0]).toContain('no existe en la tienda o no es una API key');
+      expect(await codes(http('AJENA_KEY'), 'h_ajena')).toHaveLength(1);
+      expect(await codes(http('FIRMA'), 'h_secreto')).toHaveLength(1);
+      expect((await codes(hook('ALEGRA_KEY'), 'w_apikey'))[0]).toContain('es una API key');
+      expect((await codes(hook('firma'), 'w_minus'))[0]).toContain('no es un nombre de credencial válido');
     });
 
     it('usa roles, grupos con miembros disponibles y usuarios de la tienda', async () => {
@@ -521,6 +549,18 @@ describe('WorkflowDefinitionsService', () => {
       expect(definitionHasAiNodes((await gated.getDraft(d.id)).definition)).toBe(true);
     });
 
+    it('«Responder con IA» también es un nodo de IA del plan: sin el plan no se publica (review r2 H2)', async () => {
+      const wa = WORKFLOW_TEMPLATES.find((t) => t.definition.stages.some((st) => st.type === 'ai_agent'))!;
+      const definition = { ...wa.definition, stages: wa.definition.stages.map((st) => ({ ...st })) };
+      expect(definitionHasAiNodes(definition)).toBe(true);
+      expect(definitionHasAiNodes({ stages: [{ type: 'ai_agent' }] })).toBe(true);
+      planFeatures.assertIncludes.mockRejectedValue(denied());
+      const d = await gated.create({ name: 'WA', key: 'wa-agente', definition: definition as any });
+      expect(await codeOf(gated.publish(d.id))).toBe('PLAN_MODULE_NOT_INCLUDED');
+      expect(planFeatures.assertIncludes).toHaveBeenCalledWith('ai_workflow_nodes', 1);
+      expect(kit.db.table('workflow_versions')).toHaveLength(0);
+    });
+
     it('plan con nodos de IA: publica normal', async () => {
       const d = await gated.create({ name: 'PQR', key: 'pqr', definition: aiFlow() as any });
       const r = await gated.publish(d.id);
@@ -548,6 +588,93 @@ describe('WorkflowDefinitionsService', () => {
       await gated.archive(d.id);
       expect(await codeOf(gated.unarchive(d.id))).toBe('PLAN_MODULE_NOT_INCLUDED');
       expect((await gated.get(d.id)).status).toBe('archived');
+    });
+  });
+
+  describe('QUI-1215 · prioridad entre flujos (P4 A)', () => {
+    it('guarda el orden del dueño, lo lista en ese orden y lo deja en la auditoría', async () => {
+      const a = await svc.create({ name: 'A' });
+      const b = await svc.create({ name: 'B' });
+      const c = await svc.create({ name: 'C' });
+      expect(await svc.setTriggerPriority([c.id, a.id])).toEqual([
+        { id: c.id, trigger_priority: 1 },
+        { id: a.id, trigger_priority: 2 },
+      ]);
+      const listed = await svc.list({ sort: 'priority', limit: 10 });
+      expect(listed.data.map((d: any) => [d.id, d.trigger_priority ?? null])).toEqual([
+        [c.id, 1],
+        [a.id, 2],
+        [b.id, null],
+      ]);
+      const audit = kit.db.table('workflow_audit_log').filter((r: any) => r.action === 'definition.priority_changed');
+      expect(audit).toHaveLength(1);
+    });
+
+    it('ordenar solo algunos renumera todo sin repetir; los nuevos toman puestos detrás (review r1 H5)', async () => {
+      const a = await svc.create({ name: 'A' });
+      const b = await svc.create({ name: 'B' });
+      const c = await svc.create({ name: 'C' });
+      const d = await svc.create({ name: 'D' });
+      await svc.setTriggerPriority([b.id, d.id]);
+      expect(await svc.setTriggerPriority([d.id, c.id, b.id, a.id])).toEqual([
+        { id: d.id, trigger_priority: 1 },
+        { id: c.id, trigger_priority: 2 },
+        { id: b.id, trigger_priority: 3 },
+        { id: a.id, trigger_priority: 4 },
+      ]);
+      const listed = await svc.list({ sort: 'priority', limit: 10 });
+      expect(listed.data.map((x: any) => [x.id, x.trigger_priority])).toEqual([
+        [d.id, 1],
+        [c.id, 2],
+        [b.id, 3],
+        [a.id, 4],
+      ]);
+      const priorities = kit.db
+        .table('workflow_definitions')
+        .map((r: any) => r.trigger_priority)
+        .filter((v: unknown) => v != null);
+      expect(new Set(priorities).size).toBe(priorities.length);
+    });
+
+    it('un flujo que no se envía (no editable) conserva su puesto; los enviados se ordenan entre los suyos (review r4 H3)', async () => {
+      const a = await svc.create({ name: 'A' });
+      const b = await svc.create({ name: 'B' });
+      const c = await svc.create({ name: 'C' });
+      const d = await svc.create({ name: 'D' });
+      await svc.setTriggerPriority([a.id, b.id, c.id]);
+      // A (1.º) no se envía: sigue primero aunque se ordenen B, C y el nuevo D.
+      expect(await svc.setTriggerPriority([c.id, d.id, b.id])).toEqual([
+        { id: a.id, trigger_priority: 1 },
+        { id: c.id, trigger_priority: 2 },
+        { id: d.id, trigger_priority: 3 },
+        { id: b.id, trigger_priority: 4 },
+      ]);
+      const audit = kit.db.table('workflow_audit_log').filter((r: any) => r.action === 'definition.priority_changed');
+      expect(audit[audit.length - 1].details).toMatchObject({ ids: [c.id, d.id, b.id], kept: [a.id] });
+    });
+
+    it('el listado marca los flujos cuya versión publicada escucha WhatsApp (review r1 H14)', async () => {
+      const wa = seedDefinition(
+        kit.db,
+        purchaseDefinition({
+          key: 'wa',
+          name: 'WA',
+          triggers: [{ kind: 'event', event: 'whatsapp.message_received' }] as any,
+        }),
+      ).definitionId;
+      const plain = seedDefinition(kit.db, purchaseDefinition({ key: 'otro', name: 'Otro' })).definitionId;
+      const draft = await svc.create({ name: 'Borrador' });
+      const rows = (await svc.list({ limit: 10 })).data as any[];
+      const flag = (id: number) => rows.find((r) => r.id === id)?.listens_whatsapp;
+      expect([flag(wa), flag(plain), flag(draft.id)]).toEqual([true, false, false]);
+      expect(listensWhatsapp(null)).toBe(false);
+    });
+
+    it('rechaza ids de otra tienda o inexistentes sin cambiar nada', async () => {
+      const a = await svc.create({ name: 'A' });
+      expect(await codeOf(svc.setTriggerPriority([a.id, 999]))).toBe('WORKFLOW_DEFINITION_NOT_FOUND');
+      const row = kit.db.table('workflow_definitions').find((d: any) => d.id === a.id);
+      expect(row?.trigger_priority ?? null).toBeNull();
     });
   });
 });

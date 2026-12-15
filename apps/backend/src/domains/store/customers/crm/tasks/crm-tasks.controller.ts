@@ -32,7 +32,7 @@ import {
  *   GET   /store/customers/crm/tasks/:id
  *   POST  /store/customers/crm/tasks
  *   PATCH /store/customers/crm/tasks/:id
- *   POST  /store/customers/crm/tasks/:id/complete   body? { opportunity_id, move_to_stage_id }
+ *   POST  /store/customers/crm/tasks/:id/complete   body? { opportunity_id, move_to_stage_id, outcome_note, next_task: { title, due_at, assigned_user_id } }
  *   POST  /store/customers/crm/tasks/:id/reopen
  */
 @Controller('store/customers/crm/tasks')

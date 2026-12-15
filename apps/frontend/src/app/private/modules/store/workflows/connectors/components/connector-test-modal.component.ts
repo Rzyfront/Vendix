@@ -6,20 +6,43 @@ import {
   ButtonComponent,
   InputComponent,
   ModalComponent,
+  SelectorComponent,
 } from '../../../../../../shared/components/index';
+import { StoredCredentialPickerComponent } from '../../editor/components/credential-picker/stored-credential-picker.component';
+import { CONNECTOR_SETUP_HINT, GOOGLE_SHEETS_APPS_SCRIPT } from '../utils/connectors-ui.util';
 import { toWorkflowError } from '../../utils/workflow-errors.util';
 import {
+  ConnectorKey,
+  ConnectorTestBody,
   ConnectorTestResult,
   ConnectorView,
-  WhatsappTestBody,
 } from '../interfaces/connectors.interfaces';
+
+/** QUI-1225 (F6): connectors whose «Probar» checks a stored API key. */
+const API_KEY_CONNECTORS: ReadonlySet<ConnectorKey> = new Set([
+  'telegram',
+  'google_sheets',
+  'email_api',
+  'smtp',
+  'alegra',
+  'envia',
+  'mercadopago',
+]);
 import { ConnectorsApiService } from '../services/connectors-api.service';
 
 /** "Probar" modal: runs the real test of a connector and shows what came back. */
 @Component({
   selector: 'app-connector-test-modal',
   standalone: true,
-  imports: [FormsModule, ModalComponent, ButtonComponent, InputComponent, AlertBannerComponent],
+  imports: [
+    FormsModule,
+    ModalComponent,
+    ButtonComponent,
+    InputComponent,
+    AlertBannerComponent,
+    SelectorComponent,
+    StoredCredentialPickerComponent,
+  ],
   template: `
     <app-modal [(isOpen)]="isOpen" [title]="'Probar ' + (connector()?.label ?? 'conector')" size="md">
       <div class="flex flex-col gap-4">
@@ -71,6 +94,71 @@ import { ConnectorsApiService } from '../services/connectors-api.service';
               Revisa la habilitación, el certificado y la resolución de facturación. No emite ninguna
               factura.
             </p>
+          }
+          @case ('wompi') {
+            <p class="text-sm text-text-secondary">
+              Revisa con Wompi las llaves configuradas en Ajustes &gt; Pagos. No crea links ni cobra nada.
+            </p>
+          }
+        }
+
+        @if (usesApiKey()) {
+          @if (setupHint(); as hint) {
+            <p class="text-sm text-text-secondary">{{ hint }}</p>
+          }
+          @if (connector()?.key === 'google_sheets') {
+            <div class="flex flex-col gap-2" data-testid="apps-script">
+              <pre
+                class="max-h-48 overflow-auto rounded-lg border border-border bg-background p-3 text-xs text-text-primary"
+              >{{ appsScript }}</pre>
+              <div>
+                <app-button variant="outline" size="xsm" (clicked)="copyScript()">
+                  {{ copied() ? 'Copiado' : 'Copiar código' }}
+                </app-button>
+              </div>
+            </div>
+          }
+          @if (connector()?.key === 'email_api') {
+            <app-selector
+              label="Proveedor"
+              [options]="providerOptions"
+              [value]="provider()"
+              (valueChange)="provider.set($event === 'sendgrid' ? 'sendgrid' : 'resend')"
+            />
+          }
+          @if (connector()?.key === 'envia') {
+            <app-selector
+              label="Ambiente"
+              [options]="environmentOptions"
+              [value]="enviaEnvironment()"
+              (valueChange)="enviaEnvironment.set($event === 'sandbox' ? 'sandbox' : 'production')"
+            />
+          }
+          <app-stored-credential-picker
+            kind="api_key"
+            label="Credencial"
+            [required]="connector()?.key === 'smtp'"
+            emptyLabel="Automática (la API key de este servicio)"
+            helper="Solo se revisa la credencial: no se envía nada."
+            [value]="credential()"
+            (valueChange)="credential.set($event)"
+          />
+          @if (connector()?.key === 'smtp') {
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <app-input
+                label="Usuario SMTP"
+                [required]="true"
+                placeholder="ventas@tudominio.com"
+                [ngModel]="smtpUser()"
+                (ngModelChange)="smtpUser.set($event)"
+              />
+              <app-selector
+                label="Puerto"
+                [options]="portOptions"
+                [value]="smtpPort()"
+                (valueChange)="smtpPort.set(toPort($event))"
+              />
+            </div>
           }
         }
 
@@ -125,6 +213,26 @@ export class ConnectorTestModalComponent {
   readonly template = signal('');
   readonly language = signal('es');
   readonly params = signal('');
+  // QUI-1225 (F6): external connectors.
+  readonly credential = signal<string | undefined>(undefined);
+  readonly provider = signal<'resend' | 'sendgrid'>('resend');
+  readonly smtpUser = signal('');
+  readonly smtpPort = signal(587);
+  readonly copied = signal(false);
+  readonly appsScript = GOOGLE_SHEETS_APPS_SCRIPT;
+  readonly enviaEnvironment = signal<'production' | 'sandbox'>('production');
+  readonly environmentOptions = [
+    { value: 'production', label: 'Producción' },
+    { value: 'sandbox', label: 'Pruebas (sandbox)' },
+  ];
+  readonly providerOptions = [
+    { value: 'resend', label: 'Resend' },
+    { value: 'sendgrid', label: 'SendGrid' },
+  ];
+  readonly portOptions = [587, 465, 2525, 25].map((p) => ({
+    value: p,
+    label: p === 465 ? '465 (TLS)' : p === 587 ? '587 (STARTTLS)' : String(p),
+  }));
   readonly busy = signal(false);
   readonly result = signal<ConnectorTestResult | null>(null);
   readonly errorMessage = signal('');
@@ -136,14 +244,42 @@ export class ConnectorTestModalComponent {
         this.result.set(null);
         this.errorMessage.set('');
         this.busy.set(false);
+        this.copied.set(false);
+        this.credential.set(undefined);
+        this.enviaEnvironment.set('production');
       });
     });
+  }
+
+  usesApiKey(): boolean {
+    const key = this.connector()?.key;
+    return key !== undefined && API_KEY_CONNECTORS.has(key);
+  }
+
+  setupHint(): string | null {
+    const key = this.connector()?.key;
+    return key ? (CONNECTOR_SETUP_HINT[key] ?? null) : null;
+  }
+
+  toPort(value: string | number | null): number {
+    const n = Number(value);
+    return Number.isInteger(n) ? n : 587;
+  }
+
+  copyScript(): void {
+    void navigator.clipboard
+      ?.writeText(this.appsScript)
+      .then(() => this.copied.set(true))
+      .catch(() => this.copied.set(false));
   }
 
   canRun(): boolean {
     if (this.busy() || !this.connector()) return false;
     if (this.connector()?.key === 'whatsapp') {
       return this.phone().trim().length > 0 && this.template().trim().length > 0;
+    }
+    if (this.connector()?.key === 'smtp') {
+      return !!this.credential() && this.smtpUser().trim().length > 0;
     }
     return true;
   }
@@ -154,6 +290,15 @@ export class ConnectorTestModalComponent {
         return 'Enviar correo de prueba';
       case 'whatsapp':
         return 'Enviar plantilla';
+      case 'telegram':
+      case 'google_sheets':
+      case 'email_api':
+      case 'smtp':
+      case 'wompi':
+      case 'alegra':
+      case 'envia':
+      case 'mercadopago':
+        return 'Probar conexión';
       default:
         return 'Revisar';
     }
@@ -167,6 +312,10 @@ export class ConnectorTestModalComponent {
         return 'El certificado digital está vigente.';
       case 'resolution':
         return 'Hay una resolución vigente con consecutivos.';
+      case 'public_key':
+        return 'Wompi reconoce la llave pública.';
+      case 'private_key':
+        return 'Wompi acepta la llave privada.';
       default:
         return 'Correcto.';
     }
@@ -175,8 +324,18 @@ export class ConnectorTestModalComponent {
   run(): void {
     const connector = this.connector();
     if (!connector || !this.canRun()) return;
-    let body: WhatsappTestBody | undefined;
-    if (connector.key === 'whatsapp') {
+    let body: ConnectorTestBody | undefined;
+    if (this.usesApiKey()) {
+      const credential = this.credential();
+      body = {
+        ...(credential ? { credential } : {}),
+        ...(connector.key === 'email_api' ? { provider: this.provider() } : {}),
+        ...(connector.key === 'smtp'
+          ? { smtp_user: this.smtpUser().trim(), smtp_port: this.smtpPort() }
+          : {}),
+        ...(connector.key === 'envia' ? { environment: this.enviaEnvironment() } : {}),
+      };
+    } else if (connector.key === 'whatsapp') {
       const language = this.language().trim();
       const params = this.params().trim();
       body = {

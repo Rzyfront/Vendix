@@ -16,6 +16,7 @@ import {
   WORKFLOW_SCHEMA_V1,
   WORKFLOW_STAGE_TYPES,
   WORKFLOW_SUBJECT_TYPES,
+  allowsManualStart,
   WorkflowAssigneeDef,
   WorkflowDefinitionV1,
   WorkflowIssue,
@@ -255,10 +256,12 @@ export function schemaReference(ctx: WorkflowValidationContext) {
     schema: WORKFLOW_SCHEMA_V1,
     top_level: {
       required: ['schema', 'key', 'name', 'fields', 'stages'],
-      optional: ['description', 'subject', 'triggers', 'start_roles'],
+      optional: ['description', 'subject', 'triggers', 'entry', 'start_roles'],
       schema_value: WORKFLOW_SCHEMA_V1,
       subject_types: WORKFLOW_SUBJECT_TYPES,
       triggers: ['{ "kind": "manual" }', '{ "kind": "public_form" }'],
+      entry:
+        '{ "no_repeat_hours": 0..8760 }: el mismo cliente o registro no entra dos veces al flujo en esas horas (0 = apagado). Con `entry`, el flujo solo se inicia a mano si `triggers` incluye `manual`. Consérvalo al editar un borrador.',
       start_roles:
         'Lista opcional de role_key que pueden iniciar el flujo (vacía = cualquiera con permiso).',
     },
@@ -461,6 +464,22 @@ const fieldList = (d: unknown): Array<{ key: string; label?: string }> =>
     ? (d.fields as Array<{ key: string; label?: string }>)
     : [];
 
+/** QUI-1258: who may start the flow and how often, in words, when the proposal changes it. */
+function entryChanges(before: unknown, after: unknown): string[] {
+  const hours = (d: unknown) => {
+    const n = isObj(d) && isObj(d.entry) ? Number(d.entry.no_repeat_hours) : 0;
+    return n > 0 ? `${n} h` : 'apagado';
+  };
+  const manual = (d: unknown) =>
+    !isObj(d) || !Array.isArray(d.triggers) || allowsManualStart(d as unknown as WorkflowDefinitionV1);
+  const out: string[] = [];
+  if (hours(before) !== hours(after)) out.push(`No repetir: ${hours(before)} → ${hours(after)}`);
+  if (manual(before) !== manual(after)) {
+    out.push(manual(after) ? 'Se podrá iniciar a mano' : 'Ya no se podrá iniciar a mano');
+  }
+  return out;
+}
+
 /** Spanish diff of two definitions: stages and fields added / removed / changed. */
 function diffDefinitions(before: unknown, after: unknown) {
   const oldStages = new Map(stageList(before).map((s) => [s.key, s]));
@@ -499,6 +518,7 @@ function diffDefinitions(before: unknown, after: unknown) {
     fieldsRemoved: [...oldFields.values()]
       .filter((f) => !newFields.has(f.key))
       .map(fieldLabel),
+    entry: entryChanges(before, after),
   };
 }
 
@@ -851,6 +871,8 @@ export function createWorkflowsTools(
     Planned<{
       def: DefinitionRef;
       diff: ReturnType<typeof diffDefinitions>;
+      /** What gets saved: the proposal, with the entry rules of the draft when it left them out. */
+      definition: Record<string, unknown>;
       draft_updated_at: string | null;
       result: WorkflowValidationResult;
     }>
@@ -868,7 +890,14 @@ export function createWorkflowsTools(
     if (def.status === 'archived') {
       return { ok: false, error: `El flujo «${def.name}» está archivado; desarchívalo antes de editarlo.` };
     }
-    const result = await deps.definitions.validateDefinition(args.definition);
+    const draft = await deps.definitions.getDraft(def.id);
+    // QUI-1258: a proposal without `entry` must not switch «No repetir» off in silence.
+    const entry = isObj(draft.definition) ? draft.definition.entry : undefined;
+    const definition =
+      args.definition.entry === undefined && entry !== undefined
+        ? { ...args.definition, entry }
+        : args.definition;
+    const result = await deps.definitions.validateDefinition(definition);
     if (!result.valid) {
       return {
         ok: false,
@@ -877,7 +906,6 @@ export function createWorkflowsTools(
         issues: result.errors,
       };
     }
-    const draft = await deps.definitions.getDraft(def.id);
     const stamp = draft.draft_updated_at
       ? new Date(draft.draft_updated_at).toISOString()
       : null;
@@ -885,7 +913,8 @@ export function createWorkflowsTools(
       ok: true,
       value: {
         def,
-        diff: diffDefinitions(draft.definition, args.definition),
+        diff: diffDefinitions(draft.definition, definition),
+        definition,
         draft_updated_at: stamp,
         result,
       },
@@ -1590,6 +1619,7 @@ export function createWorkflowsTools(
             ['stages_edited', 'Etapas con otros ajustes', diff.stagesEdited],
             ['fields_added', 'Campos que se agregan', diff.fieldsAdded],
             ['fields_removed', 'Campos que se quitan', diff.fieldsRemoved],
+            ['entry', 'Cómo se inicia', diff.entry],
           ];
           const changes = rows
             .filter(([, , items]) => items.length > 0)
@@ -1601,7 +1631,7 @@ export function createWorkflowsTools(
             }));
           const notes = [
             changes.length === 0
-              ? 'No hay diferencias de etapas ni campos con el borrador guardado.'
+              ? 'No hay diferencias de etapas, campos ni forma de inicio con el borrador guardado.'
               : 'Solo reemplaza el BORRADOR; publicarlo es otro paso con su propia confirmación.',
             ...(result.warnings.length
               ? [`Avisos del validador: ${result.warnings.map(issueLine).join(' | ')}.`]
@@ -1619,7 +1649,7 @@ export function createWorkflowsTools(
       handler: gated(async (args, context) => {
         const plan = await planUpdateDraft(args);
         if (!plan.ok) return guidedError(plan.error, plan.next_step, { issues: slimIssues(plan.issues ?? []) });
-        const { def, draft_updated_at } = plan.value;
+        const { def, definition, draft_updated_at } = plan.value;
         const explicit =
           typeof args.expected_draft_updated_at === 'string' &&
           args.expected_draft_updated_at.trim()
@@ -1628,7 +1658,7 @@ export function createWorkflowsTools(
         const seen = recall(proposalKey('workflows_update_draft', context, args));
         const expected = explicit ?? (seen ? seen.value : draft_updated_at);
         const saved = await deps.definitions.saveDraft(def.id, {
-          definition: args.definition,
+          definition,
           ...(expected ? { expected_draft_updated_at: String(expected) } : {}),
         });
         return JSON.stringify({

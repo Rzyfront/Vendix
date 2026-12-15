@@ -44,6 +44,12 @@ export interface CartItem {
   /** Nota del cliente para esta línea (máx. 200). NO forma parte de `line_key`. */
   notes?: string | null;
   /**
+   * QUI-1227: suma de tasas de impuesto del producto (0.19 = 19 %). Solo
+   * informativa: alimenta «Impuestos incluidos» del detalle del carrito
+   * cuando la tienda lo activa. Ausente ⇒ sin dato (se trata como 0).
+   */
+  tax_rate?: number;
+  /**
    * Adiciones elegidas (solo visual + `option_ids` del checkout). El precio
    * unitario ya incluye el delta; el servidor lo recalcula al cobrar.
    */
@@ -313,6 +319,21 @@ export interface AddProductOptions {
   };
   /** Adiciones elegidas en el selector (vacío/ausente = sin adiciones). */
   optionSelection?: CartOptionSelection;
+}
+
+/**
+ * QUI-1227: tasa de impuesto de una línea del carrito invitado. El catálogo
+ * publica el precio regular sin impuesto (`base_price`) y con impuesto
+ * (`regular_final_price`, mismo resolver del servidor); su cociente es la
+ * tasa. Servidores viejos sin `regular_final_price` ⇒ 0 (sin dato).
+ */
+export function guestLineTaxRate(
+  product: Pick<EcommerceProduct, 'base_price' | 'regular_final_price'>,
+): number {
+  const base = Number(product.base_price);
+  const gross = Number(product.regular_final_price);
+  if (!(base > 0) || !(gross > base)) return 0;
+  return Math.round((gross / base - 1) * 10000) / 10000;
 }
 
 @Injectable({
@@ -597,6 +618,7 @@ export class CartService {
                     notes: localItem.notes ?? null,
                     unit_price: price,
                     total_price: price * localItem.quantity,
+                    tax_rate: guestLineTaxRate(product),
                     price_tier: localItem.price_tier_id
                       ? {
                           id: localItem.price_tier_id,

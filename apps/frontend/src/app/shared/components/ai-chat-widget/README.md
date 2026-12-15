@@ -10,7 +10,7 @@ Widget flotante de chat AI con conversaciones, streaming y panel lateral. Integr
 ```
 
 ```typescript
-// El widget se integra automaticamente con AIChatFacade
+// El widget se integra automáticamente con AIChatFacade
 // No requiere configuracion adicional
 ```
 

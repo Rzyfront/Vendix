@@ -1,5 +1,7 @@
 import { createWithholdingTools, WithholdingToolDeps } from './withholding.tools';
 import { RegisteredTool } from '../interfaces/tool.interface';
+import { AIToolRegistry } from '../ai-tool-registry';
+import { RequestContextService } from '../../../common/context/request-context.service';
 
 /**
  * F-39/F-41 — Spec de contrato de la familia withholding (patrón canónico T4).
@@ -1148,6 +1150,42 @@ describe('withholding.tools · contrato canónico T4', () => {
       expect(answer.error).toContain('tax_type es obligatorio');
       expect(deps.taxesService.create).not.toHaveBeenCalled();
     });
+
+    // A5 (impuestos-venta): Vex no crea retenciones como impuesto de venta.
+    it('el schema solo ofrece iva e inc (C3: ICA fuera)', () => {
+      const { tools } = buildTools();
+      const tool = tools.find((t: any) => t.name === 'create_tax_category');
+      expect(tool!.parameters.properties.tax_type.enum).toEqual(['iva', 'inc']);
+      expect(tool!.description).toContain('Contabilidad → Retenciones y declaraciones');
+    });
+
+    it('C3: tax_type=ica: sin propuesta, error claro con la pista de Tarifas ICA y el service no se llama', async () => {
+      const { deps, tools } = buildTools();
+      const card = await preview(tools, 'create_tax_category', { ...ARGS, tax_type: 'ica' });
+      expect(card.status).toBe('error');
+      expect(card.message).toContain('El ICA no se cobra en el precio');
+      const answer = await run(tools, 'create_tax_category', { ...ARGS, tax_type: 'ica' });
+      expect(answer.error).toContain('El ICA no se cobra en el precio');
+      expect(JSON.stringify(answer)).toContain('Tarifas ICA en Retenciones y declaraciones');
+      expect(deps.taxesService.create).not.toHaveBeenCalled();
+    });
+
+    it.each(['withholding', 'reteiva', 'reteica'])(
+      '(c) tax_type=%s: sin propuesta, error claro y el service no se llama',
+      async (tax_type) => {
+        const { deps, tools } = buildTools();
+        const card = await preview(tools, 'create_tax_category', { ...ARGS, tax_type });
+        expect(card.status).toBe('error');
+        expect(card.message).toBe(
+          'Las retenciones no se crean como impuesto de venta. Las retenciones se configuran en Contabilidad → Retenciones y declaraciones.',
+        );
+        const answer = await run(tools, 'create_tax_category', { ...ARGS, tax_type });
+        expect(answer.error).toContain(
+          'Las retenciones se configuran en Contabilidad → Retenciones y declaraciones',
+        );
+        expect(deps.taxesService.create).not.toHaveBeenCalled();
+      },
+    );
   });
 
   // ─── F-49: update_tax_category ─────────────────────────────────────────
@@ -1217,5 +1255,94 @@ describe('withholding.tools · contrato canónico T4', () => {
       expect(badType.error).toContain('tax_type inválido');
       expect(deps.taxesService.update).not.toHaveBeenCalled();
     });
+
+    it('C3: cambiar a ica: sin propuesta, error claro y el service no se llama', async () => {
+      const { deps, tools } = buildTools();
+      deps.taxesService.findOne.mockResolvedValue(CURRENT);
+      const card = await preview(tools, 'update_tax_category', { category_id: 9, tax_type: 'ica' });
+      expect(card.status).toBe('error');
+      expect(card.message).toContain('El ICA no se cobra en el precio');
+      const answer = await run(tools, 'update_tax_category', { category_id: 9, tax_type: 'ica' });
+      expect(JSON.stringify(answer)).toContain('Tarifas ICA en Retenciones y declaraciones');
+      expect(deps.taxesService.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['withholding', 'reteiva', 'reteica'])(
+      '(c) cambiar a %s: sin propuesta, error claro y el service no se llama',
+      async (tax_type) => {
+        const { deps, tools } = buildTools();
+        deps.taxesService.findOne.mockResolvedValue(CURRENT);
+        const tool = tools.find((t: any) => t.name === 'update_tax_category');
+        expect(tool!.parameters.properties.tax_type.enum).toEqual(['iva', 'inc']);
+        const card = await preview(tools, 'update_tax_category', { category_id: 9, tax_type });
+        expect(card.status).toBe('error');
+        expect(card.message).toContain('Contabilidad → Retenciones y declaraciones');
+        const answer = await run(tools, 'update_tax_category', { category_id: 9, tax_type });
+        expect(answer.error).toContain('Contabilidad → Retenciones y declaraciones');
+        expect(deps.taxesService.update).not.toHaveBeenCalled();
+      },
+    );
+  });
+
+  // H4 (impuestos-venta): through the real registry the schema enum rejects a
+  // withholding before preview/handler run, so the guidance the model needs
+  // must live in the parameter description it sees.
+  describe('tax_type de retención por el registro real (H4)', () => {
+    const storeCtx = {
+      user_id: 3,
+      store_id: STORE_ID,
+      organization_id: ORG_ID,
+      app_type: 'STORE_ADMIN',
+      permissions: ['store:taxes:create', 'store:taxes:update'],
+      roles: ['owner'],
+    };
+
+    function registryWith(deps = baseDeps()) {
+      const confirmations = {
+        issue: jest.fn().mockResolvedValue('tok'),
+        redeem: jest.fn().mockResolvedValue('ok'),
+      };
+      const registry = new AIToolRegistry(confirmations as any);
+      registry.registerMany(
+        createWithholdingTools(deps).filter((tool) =>
+          ['create_tax_category', 'update_tax_category'].includes(tool.name),
+        ),
+      );
+      return { registry, deps, confirmations };
+    }
+
+    it.each([
+      [
+        'create_tax_category',
+        { name: 'Retefuente', type: 'percentage', rate: 2.5, tax_type: 'withholding' },
+      ],
+      ['update_tax_category', { category_id: 9, tax_type: 'withholding' }],
+    ])(
+      '%s: falla en validación, no llega al servicio y la descripción guía al modelo',
+      (name, args) =>
+        RequestContextService.runIsolated(storeCtx as any, async () => {
+          const { registry, deps, confirmations } = registryWith();
+
+          const definition = registry
+            .getAllDefinitions()
+            .find((def) => def.function.name === name);
+          const taxType = (definition!.function.parameters as any).properties.tax_type;
+          expect(taxType.enum).toEqual(['iva', 'inc']);
+          expect(taxType.description).toContain('Solo acepta iva o inc');
+          expect(taxType.description).toContain(
+            'las retenciones (retefuente, reteIVA, reteICA) y el ICA se configuran en Contabilidad → Retenciones y declaraciones',
+          );
+
+          const answer = JSON.parse(await registry.executeTool(name, args));
+          expect(answer.error).toBe(
+            'El campo "tax_type" tiene un valor no válido ("withholding"). Valores esperados: "iva", "inc".',
+          );
+          expect(answer.next_step).toContain(`los campos de "${name}"`);
+          expect(deps.taxesService.create).not.toHaveBeenCalled();
+          expect(deps.taxesService.update).not.toHaveBeenCalled();
+          expect(deps.taxesService.findOne).not.toHaveBeenCalled();
+          expect(confirmations.issue).not.toHaveBeenCalled();
+        }) as Promise<void>,
+    );
   });
 });

@@ -11,14 +11,35 @@ import {
   toE164,
 } from '../../../../messaging/utils/mask-address.util';
 import { isOptOutKeyword } from '../../../../messaging/utils/opt-out-keywords.util';
+import {
+  isWhatsappUserId,
+  isWhatsappUsername,
+  normalizeWhatsappUsername,
+} from '../../../../common/utils/whatsapp-username.util';
+import {
+  ContactIdentifier,
+  findOnlyStoreCustomer,
+} from '../../../../messaging/contacts/contact-customer-resolver';
+import { recordConsentChanges } from '../../../store/customers/consent/customer-consent';
+import {
+  OptOutOrigin,
+  linkConversationToCustomer,
+} from '../../../store/customers/crm/contact-link/link-conversation';
+import { CrmAgentStateService } from '../../../store/customers/crm/agent/crm-agent-state.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 import { CrmInboxEventsService } from '../../../../messaging/events/crm-inbox-events.service';
+import { recordTriggerEvent } from '../../../store/workflows/engine/workflow-trigger.outbox';
 import {
   buildWhatsappDisconnectData,
   resolveWhatsappDisconnectionMessage,
 } from '../../../store/integrations/channels/whatsapp-channel-disconnect';
 import { normalizeWaTemplateStatus } from '../../../store/customers/crm/templates/whatsapp-templates';
+import {
+  assignCustomerAdOrigin,
+  captureMetaAdReferral,
+  parseMetaAdReferral,
+} from './meta-ad-referral';
 import {
   NOTIFICATION_FLOW_WHATSAPP_DEGRADED,
   NOTIFICATION_FLOW_WHATSAPP_RESTORED,
@@ -27,9 +48,13 @@ import {
 } from '../../../store/notifications/flows/notification-flow-attention.events';
 
 const PROVIDER = 'meta_cloud';
+/** QUI-1217 (9C): any customer message within 72 h counts as a reply. */
+const CAMPAIGN_REPLY_WINDOW_MS = 72 * 60 * 60 * 1000;
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'] as const;
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MEDIA_TIMEOUT_MS = 20_000;
+/** Size of `crm_conversations.contact_name`. */
+const CONTACT_NAME_MAX_LENGTH = 160;
 
 /** Forward-only lifecycle: `queued < sent < delivered < read`; `failed` is terminal. */
 const STATUS_PREDECESSORS: Record<string, string[]> = {
@@ -73,7 +98,7 @@ export interface InboundOutcome {
   statuses_missing: number;
   /** Messages sent from the WhatsApp Business app, mirrored from echoes. */
   echoes_created: number;
-  /** Echoes without a recipient phone (BSUID only), not stored. */
+  /** Echoes without any recipient identifier, not stored. */
   echoes_skipped: number;
   /** Channels disconnected by an `account_update` event. */
   channels_disconnected: number;
@@ -96,6 +121,21 @@ const HANDLED_FIELDS: WebhookField[] = [
   'smb_app_state_sync',
 ];
 const DISCONNECT_EVENTS = ['PARTNER_REMOVED', 'ACCOUNT_OFFBOARDED'];
+
+/**
+ * Who is on the other side of a message (QUI-1257). Meta may leave the phone
+ * out when the person has a user name; `user_id` (BSUID) always comes.
+ */
+interface WhatsappContact {
+  /** Key of the conversation: the phone in E.164, or the user id without it. */
+  address: string;
+  phone: string | null;
+  user_id: string | null;
+  /** Normalized user name; null when the person has none. */
+  username: string | null;
+  /** Profile name; only prefills «Crear cliente». */
+  name: string | null;
+}
 
 interface StoredMedia {
   type: string;
@@ -126,8 +166,11 @@ type WhatsappChannelRow = {
  * - Statuses only move forward; the update is guarded in SQL so a late
  *   event cannot regress a `read` or revive a `failed` message.
  * - The sender is linked to a store customer only when exactly one
- *   `store_users` customer of that store has the same phone; otherwise the
+ *   `store_users` customer of that store has the same phone or, without a
+ *   match by phone, the same WhatsApp user name (QUI-1257); otherwise the
  *   conversation stays unlinked for a human to resolve.
+ * - A person who hides their phone is recognized by their user id (BSUID): the
+ *   chat they already had goes on, and it takes the phone if it appears later.
  * - Media is copied to S3 and the message stores the key; consumers sign it
  *   on read (presigned URLs expire, see vendix-s3-storage).
  */
@@ -143,6 +186,7 @@ export class MetaWhatsappInboundService {
     private readonly events: CrmInboxEventsService,
     // QUI-1196: flows whose WhatsApp stops working go to «Requiere atención».
     private readonly eventEmitter: EventEmitter2,
+    private readonly agentState: CrmAgentStateService,
   ) {}
 
   async processEvent(
@@ -232,6 +276,7 @@ export class MetaWhatsappInboundService {
                 channel,
                 echo,
                 options,
+                this.contactOf(value.contacts, echo?.to, echo?.to_user_id),
               );
               if (result === 'created') outcome.echoes_created++;
               if (result === 'skipped') outcome.echoes_skipped++;
@@ -244,6 +289,11 @@ export class MetaWhatsappInboundService {
               channel,
               message,
               options,
+              this.contactOf(
+                value.contacts,
+                message?.from,
+                message?.from_user_id,
+              ),
             );
             if (created) outcome.messages_created++;
           }
@@ -293,9 +343,16 @@ export class MetaWhatsappInboundService {
     channel: WhatsappChannelRow,
     message: any,
     options: InboundProcessOptions,
+    contact: WhatsappContact | null,
   ): Promise<boolean> {
+    if (message?.type === 'system') {
+      await this.applyUserIdChange(channel.store_id, message.system);
+      // Without a phone it only tells the new id: there is nothing to show.
+      if (!contact?.phone) return false;
+      // Its `from_user_id` may still be the old one.
+      contact = { ...contact, user_id: null, username: null };
+    }
     const wamid = typeof message?.id === 'string' ? message.id : null;
-    const contact = toE164(message?.from);
     if (!wamid || !contact || message.type === 'reaction') return false;
 
     const existing = await this.prisma.crm_messages.findUnique({
@@ -310,29 +367,74 @@ export class MetaWhatsappInboundService {
 
     const sentAt = this.toDate(message.timestamp);
     const media = await this.collectMedia(channel, message, options);
-    const conversation = await this.findOrCreateConversation(channel, contact);
+    const opened = { created: false };
+    const conversation = await this.findOrCreateConversation(
+      channel,
+      contact,
+      opened,
+    );
 
+    // QUI-1216: the ad that opened the chat is saved before the message, so a
+    // failed capture retries the whole event (the message row is what marks
+    // the wamid as processed). The capture itself is idempotent.
+    const referral = parseMetaAdReferral(message);
+    if (referral) {
+      await captureMetaAdReferral(this.prisma, {
+        store_id: channel.store_id,
+        conversation_id: conversation.id,
+        customer_id: conversation.customer_id ?? null,
+        provider_message_id: wamid,
+        new_contact: opened.created && !conversation.customer_id,
+        at: sentAt,
+        referral,
+      });
+    }
+
+    // QUI-1225: whether the customer writes for the first time in this chat.
+    const isFirstMessage = !conversation.last_inbound_at;
+    const body = this.extractBody(message);
+    const optOut = this.optOutSource(message);
     let createdId: number;
     try {
-      const created = await this.prisma.crm_messages.create({
-        data: {
-          store_id: channel.store_id,
-          conversation_id: conversation.id,
-          direction: 'inbound',
-          channel: 'whatsapp',
-          status: 'received',
-          body: this.extractBody(message),
-          media: media
-            ? (media as unknown as Prisma.InputJsonValue)
-            : undefined,
-          provider: PROVIDER,
-          provider_message_id: wamid,
-          webhook_event_id: eventId,
-          sent_at: sentAt,
-          created_at: sentAt,
+      createdId = await this.prisma.$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          const created = await tx.crm_messages.create({
+            data: {
+              store_id: channel.store_id,
+              conversation_id: conversation.id,
+              direction: 'inbound',
+              channel: 'whatsapp',
+              status: 'received',
+              body,
+              media: media
+                ? (media as unknown as Prisma.InputJsonValue)
+                : undefined,
+              provider: PROVIDER,
+              provider_message_id: wamid,
+              webhook_event_id: eventId,
+              sent_at: sentAt,
+              created_at: sentAt,
+              // Kept for the customer this chat is linked to later.
+              ...(optOut ? { origin_key: optOut } : {}),
+            },
+          });
+          // QUI-1225: the flows trigger commits with the message (a re-delivery
+          // never creates the message again, so a flow starts once per message).
+          await recordTriggerEvent(tx as never, 'whatsapp.message_received', {
+            store_id: channel.store_id,
+            message_id: created.id,
+            conversation_id: conversation.id,
+            customer_id: conversation.customer_id ?? null,
+            text: body,
+            contact_phone: contact.phone,
+            is_first_message: isFirstMessage,
+            // A flow can skip a customer who just asked to stop (review r1, H7).
+            is_opt_out: isOptOutKeyword(body),
+            received_at: sentAt,
+          });
+          return created.id;
         },
-      });
-      createdId = created.id;
+      );
     } catch (error) {
       if ((error as { code?: string })?.code === 'P2002') return false;
       throw error;
@@ -340,7 +442,7 @@ export class MetaWhatsappInboundService {
 
     const latest = (current: Date | null | undefined) =>
       current && current > sentAt ? current : sentAt;
-    await this.prisma.crm_conversations.update({
+    const saved = await this.prisma.crm_conversations.update({
       where: { id: conversation.id },
       data: {
         last_message_at: latest(conversation.last_message_at),
@@ -349,6 +451,11 @@ export class MetaWhatsappInboundService {
         status: 'open',
         closed_at: null,
         social_channel_id: channel.id,
+        // QUI-1256: the customer may rename their WhatsApp profile.
+        ...(contact.name && contact.name !== conversation.contact_name
+          ? { contact_name: contact.name }
+          : {}),
+        ...(await this.identityChanges(channel.store_id, conversation, contact)),
       },
     });
 
@@ -362,12 +469,16 @@ export class MetaWhatsappInboundService {
       });
     }
 
-    if (isOptOutKeyword(this.extractBody(message))) {
+    await this.markCampaignReply(conversation.id, message, sentAt);
+
+    if (optOut) {
       await this.optOutOfWhatsappMarketing(
         channel.store_id,
-        contact,
-        conversation.customer_id ?? null,
+        contact.phone,
+        // Read again: somebody may have linked the chat while this arrived.
+        saved.customer_id ?? conversation.customer_id ?? null,
         sentAt,
+        optOut,
       );
     }
 
@@ -388,17 +499,19 @@ export class MetaWhatsappInboundService {
    * customer is `to`. It is stored as a sent outbound message but never
    * bumps unread or `last_inbound_at`: only a customer message opens the
    * 24h window (Meta), and the business already knows what it wrote.
-   * Echoes without a phone (BSUID only) are skipped (D5).
+   * Without a phone, the customer is known by their user id (QUI-1257).
+   * A person of the store wrote it, so the AI keeps quiet as after an answer
+   * from the inbox.
    */
   private async handleEcho(
     eventId: number,
     channel: WhatsappChannelRow,
     echo: any,
     options: InboundProcessOptions,
+    contact: WhatsappContact | null,
   ): Promise<'created' | 'duplicate' | 'skipped' | 'ignored'> {
     const wamid = typeof echo?.id === 'string' ? echo.id : null;
     if (!wamid) return 'ignored';
-    const contact = toE164(echo?.to);
     if (!contact) return 'skipped';
     if (echo.type === 'reaction') return 'ignored';
 
@@ -415,6 +528,14 @@ export class MetaWhatsappInboundService {
     const sentAt = this.toDate(echo.timestamp);
     const media = await this.collectMedia(channel, echo, options);
     const conversation = await this.findOrCreateConversation(channel, contact);
+
+    // Before the message: its row marks the echo as processed, so a failure
+    // here retries the event instead of losing the silence. Idempotent.
+    await this.agentState.humanReplied(
+      channel.store_id,
+      conversation.id,
+      sentAt,
+    );
 
     let createdId: number;
     try {
@@ -449,6 +570,7 @@ export class MetaWhatsappInboundService {
       data: {
         last_message_at:
           lastMessageAt && lastMessageAt > sentAt ? lastMessageAt : sentAt,
+        ...(await this.identityChanges(channel.store_id, conversation, contact)),
       },
     });
 
@@ -710,45 +832,60 @@ export class MetaWhatsappInboundService {
 
   private async findOrCreateConversation(
     channel: WhatsappChannelRow,
-    contact: string,
+    contact: WhatsappContact,
+    opened?: { created: boolean },
   ) {
-    const where = {
-      store_id_channel_contact_address: {
-        store_id: channel.store_id,
-        channel: 'whatsapp' as const,
-        contact_address: contact,
-      },
-    };
-    const existing = await this.prisma.crm_conversations.findUnique({ where });
+    const where = this.conversationKey(channel.store_id, contact.address);
+    const existing = await this.findConversation(channel.store_id, contact);
     if (existing) {
       if (existing.customer_id) return existing;
-      const customerId = await this.findCustomerByPhone(
-        channel.store_id,
-        contact,
-      );
+      const customerId = await this.findCustomer(channel.store_id, contact);
       if (!customerId) return existing;
-      await this.prisma.crm_conversations.update({
-        where: { id: existing.id },
-        data: { customer_id: customerId },
+      // QUI-1256: only an unlinked conversation is linked, so a customer a
+      // person chose meanwhile is never replaced.
+      const linked = await linkConversationToCustomer(this.prisma, {
+        store_id: channel.store_id,
+        conversation_id: existing.id,
+        customer_id: customerId,
       });
+      if (!linked) {
+        return (
+          (await this.prisma.crm_conversations.findUnique({
+            where: { id: existing.id },
+          })) ?? existing
+        );
+      }
+      // QUI-1216: a chat that came from an ad gives its origin to the
+      // customer linked later (only when the customer had none).
+      if (existing.ad_id) {
+        await assignCustomerAdOrigin(
+          this.prisma,
+          channel.store_id,
+          customerId,
+          existing.ad_id,
+          existing.ad_referred_at ?? existing.created_at,
+        );
+      }
       return { ...existing, customer_id: customerId };
     }
 
-    const customerId = await this.findCustomerByPhone(
-      channel.store_id,
-      contact,
-    );
+    const customerId = await this.findCustomer(channel.store_id, contact);
     try {
-      return await this.prisma.crm_conversations.create({
+      const created = await this.prisma.crm_conversations.create({
         data: {
           store_id: channel.store_id,
           social_channel_id: channel.id,
           channel: 'whatsapp',
-          contact_address: contact,
+          contact_address: contact.address,
+          contact_name: contact.name,
+          wa_user_id: contact.user_id,
+          contact_username: contact.username,
           customer_id: customerId,
           status: 'open',
         },
       });
+      if (opened) opened.created = true;
+      return created;
     } catch (error) {
       if ((error as { code?: string })?.code !== 'P2002') throw error;
       const raced = await this.prisma.crm_conversations.findUnique({ where });
@@ -757,63 +894,274 @@ export class MetaWhatsappInboundService {
     }
   }
 
+  private conversationKey(storeId: number, address: string) {
+    return {
+      store_id_channel_contact_address: {
+        store_id: storeId,
+        channel: 'whatsapp' as const,
+        contact_address: address,
+      },
+    };
+  }
+
+  /**
+   * QUI-1257: the chat of this person. The phone decides. Without a chat by
+   * phone, the one they opened hiding it (same user id) takes the number, so it
+   * goes on in one chat. Without a phone, any chat with that user id: the one
+   * they had when the number was visible keeps being answered by number.
+   */
+  private async findConversation(storeId: number, contact: WhatsappContact) {
+    if (contact.phone) {
+      const byPhone = await this.prisma.crm_conversations.findUnique({
+        where: this.conversationKey(storeId, contact.phone),
+      });
+      if (byPhone || !contact.user_id) return byPhone;
+      const hidden = await this.prisma.crm_conversations.findUnique({
+        where: this.conversationKey(storeId, contact.user_id),
+      });
+      if (!hidden) return null;
+      try {
+        return await this.prisma.crm_conversations.update({
+          where: { id: hidden.id },
+          data: { contact_address: contact.phone },
+        });
+      } catch (error) {
+        // A chat with that phone appeared meanwhile: that one is used.
+        if ((error as { code?: string })?.code !== 'P2002') throw error;
+        return this.prisma.crm_conversations.findUnique({
+          where: this.conversationKey(storeId, contact.phone),
+        });
+      }
+    }
+    return this.prisma.crm_conversations.findFirst({
+      where: {
+        store_id: storeId,
+        channel: 'whatsapp',
+        wa_user_id: contact.user_id,
+      },
+      orderBy: [
+        { last_message_at: { sort: 'desc', nulls: 'last' } },
+        { id: 'desc' },
+      ],
+    });
+  }
+
+  /**
+   * User id and user name the person writes with now. A user name that moved to
+   * somebody else leaves the chat that had it: it would point to two people.
+   */
+  private async identityChanges(
+    storeId: number,
+    conversation: {
+      id: number;
+      wa_user_id?: string | null;
+      contact_username?: string | null;
+    },
+    contact: WhatsappContact,
+  ): Promise<{ wa_user_id?: string; contact_username?: string | null }> {
+    if (!contact.user_id) return {};
+    const changed = contact.username !== (conversation.contact_username ?? null);
+    if (changed && contact.username) {
+      await this.prisma.crm_conversations.updateMany({
+        where: {
+          store_id: storeId,
+          contact_username: contact.username,
+          id: { not: conversation.id },
+          NOT: { wa_user_id: contact.user_id },
+        },
+        data: { contact_username: null },
+      });
+    }
+    return {
+      ...(contact.user_id !== conversation.wa_user_id
+        ? { wa_user_id: contact.user_id }
+        : {}),
+      ...(changed ? { contact_username: contact.username } : {}),
+    };
+  }
+
+  /** Meta gives a new user id to who changes their number: same person, same chat. */
+  private async applyUserIdChange(storeId: number, system: any): Promise<void> {
+    const previous = system?.previous_user_id;
+    const current = system?.user_id;
+    if (!isWhatsappUserId(previous) || !isWhatsappUserId(current)) return;
+    await this.prisma.crm_conversations.updateMany({
+      where: { store_id: storeId, channel: 'whatsapp', wa_user_id: previous },
+      data: { wa_user_id: current },
+    });
+    try {
+      await this.prisma.crm_conversations.updateMany({
+        where: { store_id: storeId, channel: 'whatsapp', contact_address: previous },
+        data: { contact_address: current },
+      });
+    } catch (error) {
+      // They already wrote with the new id: both chats stay.
+      if ((error as { code?: string })?.code !== 'P2002') throw error;
+    }
+  }
+
   /**
    * "BAJA"/"STOP" stops WhatsApp marketing from this store (PLAN-CRM §6). An
    * unlinked conversation opts out every customer of the store with that
-   * phone: opting out too many is safe, messaging the wrong one is not.
+   * phone: opting out too many is safe, messaging the wrong one is not. Who is
+   * not a customer yet is opted out when linked (`linkConversationToCustomer`).
    * Conversational replies from the inbox are not affected.
    */
   private async optOutOfWhatsappMarketing(
     storeId: number,
-    contact: string,
+    phone: string | null,
     customerId: number | null,
     at: Date,
+    source: OptOutOrigin,
   ): Promise<void> {
     const ids = customerId
       ? [customerId]
-      : await this.customersByPhone(storeId, contact, 20);
+      : phone
+        ? await this.customersByPhone(storeId, phone, 20)
+        : [];
     if (!ids.length) return;
-    const updated = await this.prisma.store_users.updateMany({
-      where: {
+    // QUI-1217 (8B): each opt-out is written to the consent history.
+    let count = 0;
+    for (const id of ids) {
+      const changed = await recordConsentChanges(this.prisma, {
         store_id: storeId,
-        user_id: { in: ids },
-        whatsapp_consent: { not: 'opted_out' },
-      },
-      data: { whatsapp_consent: 'opted_out', consent_updated_at: at },
-    });
-    if (updated.count > 0) {
+        customer_id: id,
+        changes: { whatsapp: 'opted_out' },
+        source,
+        actor_user_id: null,
+        at,
+      });
+      if (changed.length) count += 1;
+    }
+    if (count > 0) {
       this.logger.log(
-        `WhatsApp marketing opt-out from ${maskAddress(contact)} in store ${storeId} (${updated.count} customer(s))`,
+        `WhatsApp marketing opt-out (${source}) from ${maskAddress(phone)} in store ${storeId} (${count} customer(s))`,
       );
     }
   }
 
   /**
-   * Customer of this store whose phone matches the sender. Compares digits
-   * only, and accepts a stored national number (`3001234567`) when the
-   * sender adds a 1-3 digit country code (`57`). Returns null unless exactly
-   * one customer matches: a shared phone is never guessed.
-   *
-   * The expression matches the expression index agreed for `users.phone`
-   * (DECISIONES §2); the scan is bounded by `store_users.store_id`.
+   * QUI-1217: the message unsubscribes from marketing when its whole text is
+   * an opt-out keyword («BAJA», «STOP», «No más»…) or it is the template's
+   * opt-out button (its text or payload).
    */
-  private async findCustomerByPhone(
-    storeId: number,
-    contact: string,
-  ): Promise<number | null> {
-    const rows = await this.customersByPhone(storeId, contact, 2);
-    if (rows.length !== 1) {
-      if (rows.length > 1) {
-        this.logger.warn(
-          `Several customers of store ${storeId} share ${maskAddress(contact)}; conversation left unlinked`,
-        );
-      }
-      return null;
+  private optOutSource(message: any): OptOutOrigin | null {
+    const isButton =
+      message?.type === 'button' ||
+      (message?.type === 'interactive' && !!message.interactive?.button_reply);
+    const payload: unknown =
+      message?.button?.payload ?? message?.interactive?.button_reply?.id ?? null;
+    const body = this.extractBody(message);
+    if (isButton) {
+      return isOptOutKeyword(body) ||
+        (typeof payload === 'string' && isOptOutKeyword(payload))
+        ? 'whatsapp_button'
+        : null;
     }
-    return rows[0];
+    return isOptOutKeyword(body) ? 'whatsapp_keyword' : null;
   }
 
-  /** Up to `limit` customers of the store whose phone matches the sender. */
+  /**
+   * QUI-1217 (decision 9C): a customer «responded» to a campaign message when
+   * any message of theirs arrives within 72 h of it, or they tap a button of
+   * that template (the reply quotes it in `context.id`, at any time). Only
+   * the first reply is kept.
+   */
+  private async markCampaignReply(
+    conversationId: number,
+    message: any,
+    at: Date,
+  ): Promise<void> {
+    const quoted =
+      typeof message?.context?.id === 'string' ? message.context.id : null;
+    const since = new Date(at.getTime() - CAMPAIGN_REPLY_WINDOW_MS);
+    await this.prisma.crm_messages.updateMany({
+      where: {
+        conversation_id: conversationId,
+        direction: 'outbound',
+        campaign_id: { not: null },
+        replied_at: null,
+        OR: [
+          { sent_at: { gte: since, lte: at } },
+          ...(quoted
+            ? [{ provider: PROVIDER, provider_message_id: quoted }]
+            : []),
+        ],
+      },
+      data: { replied_at: at },
+    });
+  }
+
+  /**
+   * Who the message is from (or, in an echo, to): phone, user id, user name and
+   * profile name, the last two from the `contacts` of the payload. Control
+   * characters of the name are dropped. Null without phone nor user id.
+   */
+  private contactOf(
+    contacts: unknown,
+    rawPhone: unknown,
+    rawUserId: unknown,
+  ): WhatsappContact | null {
+    const phone = typeof rawPhone === 'string' ? toE164(rawPhone) : null;
+    const userId = isWhatsappUserId(rawUserId) ? rawUserId : null;
+    const address = phone ?? userId;
+    if (!address) return null;
+    const entry = this.asArray(contacts).find(
+      (item) =>
+        (phone && toE164(item?.wa_id) === phone) ||
+        (userId && item?.user_id === userId),
+    );
+    const name: unknown = entry?.profile?.name;
+    const clean =
+      typeof name === 'string'
+        ? name
+            .replace(/\p{Cc}/gu, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+        : '';
+    const username = normalizeWhatsappUsername(
+      typeof entry?.profile?.username === 'string'
+        ? entry.profile.username
+        : null,
+    );
+    return {
+      address,
+      phone,
+      user_id: userId,
+      username: isWhatsappUsername(username) ? username : null,
+      name:
+        [...clean].slice(0, CONTACT_NAME_MAX_LENGTH).join('').trim() || null,
+    };
+  }
+
+  /**
+   * The only customer of the store with that phone or, when nobody has it, with
+   * that WhatsApp user name.
+   */
+  private async findCustomer(
+    storeId: number,
+    contact: WhatsappContact,
+  ): Promise<number | null> {
+    const identifiers: ContactIdentifier[] = [
+      ...(contact.phone ? [{ kind: 'phone' as const, value: contact.phone }] : []),
+      ...(contact.username
+        ? [{ kind: 'whatsapp_username' as const, value: contact.username }]
+        : []),
+    ];
+    const match = await findOnlyStoreCustomer(this.prisma, storeId, identifiers);
+    if (match.ambiguous) {
+      this.logger.warn(
+        `Several customers of store ${storeId} share ${maskAddress(contact.address)}; conversation left unlinked`,
+      );
+    }
+    return match.customer_id;
+  }
+
+  /**
+   * Up to `limit` people of the store whose phone matches the sender. Wider
+   * than the customer link on purpose: it only serves the marketing opt-out,
+   * where including somebody else is safe and missing the sender is not.
+   */
   private async customersByPhone(
     storeId: number,
     contact: string,

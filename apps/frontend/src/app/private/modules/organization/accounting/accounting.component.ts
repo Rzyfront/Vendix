@@ -31,7 +31,7 @@ import {
  * Owns a persistent sticky-header whose tabs centralize the read-only
  * consolidated accounting sub-pages (/api/organization/accounting/*) under a
  * single `<router-outlet>` — mirrors the store accounting shell, including its
- * super-tab architecture: Configuración (mapeos) and Impuestos (retenciones / exógena / ICA) group their
+ * super-tab architecture: Configuración (mapeos) and Retenciones y declaraciones (retenciones / exógena / ICA) group their
  * sub-pages with internal sub-navigation via the shared
  * `AccountingSubTabsShellComponent`; legacy flat routes redirect to the new
  * nested paths. The org sidebar can collapse "Contabilidad" to a single leaf,
@@ -202,15 +202,15 @@ const ESTABLISHMENT_TABS = new Set(['journal-entries', 'reports']);
 const TAB_DEFINITIONS: StickyHeaderTab[] = [
   {
     id: 'chart-of-accounts',
-    label: 'Plan de Cuentas',
+    label: 'Catálogo de cuentas (PUC)',
     shortLabel: 'Cuentas',
     icon: 'list-tree',
     route: '/admin/accounting/chart-of-accounts',
   },
   {
     id: 'journal-entries',
-    label: 'Asientos',
-    shortLabel: 'Asientos',
+    label: 'Movimientos contables',
+    shortLabel: 'Movim.',
     icon: 'book-open',
     route: '/admin/accounting/journal-entries',
   },
@@ -223,8 +223,8 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   },
   {
     id: 'fiscal-periods',
-    label: 'Períodos',
-    shortLabel: 'Períodos',
+    label: 'Meses contables',
+    shortLabel: 'Meses',
     icon: 'calendar-days',
     route: '/admin/accounting/fiscal-periods',
   },
@@ -237,15 +237,15 @@ const TAB_DEFINITIONS: StickyHeaderTab[] = [
   },
   {
     id: 'configuration',
-    label: 'Configuración',
-    shortLabel: 'Config.',
+    label: 'Contabilización automática',
+    shortLabel: 'Automática',
     icon: 'settings',
     route: '/admin/accounting/configuration',
   },
   {
     id: 'taxes',
-    label: 'Impuestos',
-    shortLabel: 'Impuestos',
+    label: 'Retenciones y declaraciones',
+    shortLabel: 'Ret. y decl.',
     icon: 'percent',
     route: '/admin/accounting/taxes',
   },

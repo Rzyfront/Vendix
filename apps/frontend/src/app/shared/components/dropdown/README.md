@@ -16,9 +16,11 @@ Menu desplegable generico con cierre automatico al hacer clic fuera.
 
 ## Inputs
 
-| Input | Tipo    | Default | Descripcion            |
-| ----- | ------- | ------- | ---------------------- |
-| open  | boolean | false   | Control de visibilidad |
+| Input | Tipo                 | Default   | Descripcion                                                                 |
+| ----- | -------------------- | --------- | --------------------------------------------------------------------------- |
+| open  | boolean              | false     | Control de visibilidad                                                      |
+| align | `'right' \| 'left'`  | `'right'` | Lado al que se alinea el menu                                               |
+| size  | `'md' \| 'sm'`       | `'md'`    | `md`: disparador clasico (44 px movil / 36 px escritorio). `sm`: pildora de 32 px, para filas de chips compactos (p. ej. «Más» en el perfil del cliente) |
 
 ## Outputs
 

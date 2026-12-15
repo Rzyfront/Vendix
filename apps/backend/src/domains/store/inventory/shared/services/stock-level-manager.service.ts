@@ -1281,7 +1281,13 @@ export class StockLevelManager {
     quantity: number,
     status: 'consumed' | 'cancelled',
     tx?: Prisma.TransactionClient,
-    options: { decrementOnHand?: boolean; newestFirst?: boolean } = {},
+    options: {
+      decrementOnHand?: boolean;
+      newestFirst?: boolean;
+      /** Collector: units released per location (a reference may hold its
+       * reservation in several). Only filled, never read. */
+      releasedByLocation?: Map<number, number>;
+    } = {},
   ): Promise<number> {
     const execute = async (prisma: any): Promise<number> => {
       if (!(quantity > 0)) return 0;
@@ -1356,6 +1362,10 @@ export class StockLevelManager {
       if (released === 0) return 0;
 
       for (const [location_id, released_at_location] of perLocation) {
+        options.releasedByLocation?.set(
+          location_id,
+          (options.releasedByLocation.get(location_id) ?? 0) + released_at_location,
+        );
         const stock_level = await prisma.stock_levels.findFirst({
           where: {
             product_id,
@@ -1835,11 +1845,50 @@ export class StockLevelManager {
   }
 
   /**
+   * QUI-1260 — units already deducted by their sale come back damaged: they
+   * never re-enter stock, so `stock_levels`, cost layers and the transaction
+   * ledger stay as the sale left them. Only the facts are recorded, as a
+   * `return` + `damage` pair: the movement reports add both up to zero.
+   */
+  async recordDamagedReturn(
+    params: Pick<
+      UpdateStockParams,
+      'product_id' | 'variant_id' | 'location_id' | 'reason' | 'user_id'
+    > & { quantity: number },
+    tx: Prisma.TransactionClient,
+  ): Promise<void> {
+    const { quantity, ...movement } = params;
+    const product = await tx.products.findUnique({
+      where: { id: params.product_id },
+      select: { track_inventory: true },
+    });
+    const variant =
+      params.variant_id != null
+        ? await tx.product_variants.findUnique({
+            where: { id: params.variant_id },
+            select: { track_inventory_override: true },
+          })
+        : null;
+    // Same rule as `updateStock`: untracked products leave no movement.
+    if (!(variant?.track_inventory_override ?? product?.track_inventory)) return;
+    await this.createInventoryMovement(tx, {
+      ...movement,
+      movement_type: 'return',
+      quantity_change: quantity,
+    });
+    await this.createInventoryMovement(tx, {
+      ...movement,
+      movement_type: 'damage',
+      quantity_change: -quantity,
+    });
+  }
+
+  /**
    * Crea un inventory movement
    */
   private async createInventoryMovement(
     prisma: any,
-    params: UpdateStockParams & { transaction_id: number },
+    params: UpdateStockParams & { transaction_id?: number },
   ): Promise<void> {
     const context = RequestContextService.getContext();
     const organization_id =

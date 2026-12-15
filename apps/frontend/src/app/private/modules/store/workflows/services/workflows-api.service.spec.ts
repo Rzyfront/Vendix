@@ -85,6 +85,38 @@ describe('WorkflowsApiService — contrato con el backend', () => {
     expect(retried).toBeTrue();
   });
 
+  it('lista las llamadas de la IA pendientes de permiso y desenvuelve la respuesta', () => {
+    let rows: unknown;
+    api.listPendingAiToolCalls(8).subscribe((r) => (rows = r));
+    const req = http.expectOne((r) => r.url.endsWith('/instances/8/ai-tool-calls/pending'));
+    expect(req.request.method).toBe('GET');
+    req.flush({ data: [{ call_key: 'ai_tool:8:3:abc' }] });
+    expect(rows).toEqual([{ call_key: 'ai_tool:8:3:abc' }]);
+  });
+
+  it('aprobar una llamada de la IA codifica la clave en la URL y manda cuerpo vacío', () => {
+    let status: unknown;
+    api.confirmAiToolCall(8, 'ai_tool:8:3:abc').subscribe((r) => (status = r.status));
+    const req = http.expectOne((r) => r.url.endsWith('/instances/8/ai-tool-calls/ai_tool%3A8%3A3%3Aabc/confirm'));
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual({});
+    req.flush({ data: { status: 'done', record_id: 77 } });
+    expect(status).toBe('done');
+  });
+
+  it('rechazar una llamada de la IA codifica la clave y manda el motivo solo si hay', () => {
+    api.rejectAiToolCall(8, 'ai_tool:8:3:abc', '  No corresponde  ').subscribe();
+    const withReason = http.expectOne((r) => r.url.endsWith('/instances/8/ai-tool-calls/ai_tool%3A8%3A3%3Aabc/reject'));
+    expect(withReason.request.method).toBe('POST');
+    expect(withReason.request.body).toEqual({ reason: 'No corresponde' });
+    withReason.flush({ data: { status: 'rejected' } });
+
+    api.rejectAiToolCall(8, 'ai_tool:8:3:abc', '   ').subscribe();
+    const empty = http.expectOne((r) => r.url.endsWith('/ai-tool-calls/ai_tool%3A8%3A3%3Aabc/reject'));
+    expect(empty.request.body).toEqual({});
+    empty.flush({ data: { status: 'rejected' } });
+  });
+
   it('probar un paso de IA hace POST a ai-step-test y desenvuelve la respuesta', () => {
     let result: unknown;
     const body = { stage_key: 'clasificar', data: { asunto: 'Hola' } };
@@ -94,6 +126,18 @@ describe('WorkflowsApiService — contrato con el backend', () => {
     expect(req.request.body).toEqual(body);
     req.flush({ data: { status: 'skipped_quota', message: 'Sin cupo' } });
     expect(result).toEqual({ status: 'skipped_quota', message: 'Sin cupo' });
+  });
+
+  it('QUI-1215: probar «Responder con IA» usa el mismo ai-step-test con el mensaje de ejemplo', () => {
+    let result: unknown;
+    const body = { stage_key: 'responder', message: 'Hola', run_model: false };
+    api.testAgentStep(3, body).subscribe((r) => (result = r));
+    const req = http.expectOne((r) => r.url.endsWith('/definitions/3/ai-step-test'));
+    expect(req.request.method).toBe('POST');
+    expect(req.request.body).toEqual(body);
+    const data = { status: 'preview', kind: 'agent', instructions: 'x', tools: [], tools_without_permission: [] };
+    req.flush({ data });
+    expect(result).toEqual(data);
   });
 
   it('permisos: GET /access devuelve el documento con sus opciones', () => {

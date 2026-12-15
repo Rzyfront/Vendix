@@ -6,6 +6,7 @@ import { DianEventCode } from '../../store/invoicing/providers/dian-direct/const
 import { DianEventParty } from '../../store/invoicing/providers/dian-direct/xml/ubl-application-response.builder';
 import { DEFAULT_STORE_TIMEZONE, fiscalIssueDate, localDateString, localTimeString, resolveOrganizationTimezone, resolveStoreTimezone } from '../../../common/utils/store-timezone.util';
 import { normalizeNit } from '../../../common/utils/nit.util';
+import { readOwnerIdentityNit } from '../../../common/helpers/fiscal-identity.helper';
 import { ReceivedDocumentsContext, ReceivedDocumentsService } from '../received-documents.service';
 
 type BuyerCode = '030' | '031' | '032' | '033';
@@ -33,7 +34,7 @@ export class ReceivedBuyerEventPayloadService {
     const db = this.prisma.withoutScope();
     const entity = await db.accounting_entities.findFirst({
       where: { id: ctx.accounting_entity_id, organization_id: ctx.organization_id, is_active: true },
-      select: { id: true, organization_id: true, store_id: true, tax_id: true, legal_name: true },
+      select: { id: true, organization_id: true, store_id: true, fiscal_scope: true, legal_name: true },
     });
     if (!entity) this.fail();
     const scopedStoreId = ctx.store_id ?? entity.store_id;
@@ -74,7 +75,13 @@ export class ReceivedBuyerEventPayloadService {
     });
     if (!activation || activation.status !== 'verified' || activation.version !== snapshot.activation_version || activation.dian_configuration_id !== snapshot.dian_configuration_id) this.fail();
 
-    const buyerIdentity = this.nit(entity.tax_id);
+    // C7c (Parte C): NIT del comprador desde la identidad fiscal del dueño, no desde
+    // la copia `accounting_entities.tax_id`.
+    const ownerIdentity = await readOwnerIdentityNit(db, {
+      organization_id: ctx.organization_id,
+      store_id: entity.fiscal_scope === 'STORE' ? entity.store_id : null,
+    });
+    const buyerIdentity = this.nit(ownerIdentity.nit);
     const receiverIdentity = this.nit(doc.receiver_tax_id);
     const issuerIdentity = this.nit(doc.issuer_tax_id);
     if (!entity.legal_name?.trim() || !buyerIdentity || !receiverIdentity || !issuerIdentity || buyerIdentity.number !== receiverIdentity.number || buyerIdentity.dv !== receiverIdentity.dv) this.fail();

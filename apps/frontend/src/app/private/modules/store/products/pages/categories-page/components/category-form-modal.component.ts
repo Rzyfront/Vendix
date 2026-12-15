@@ -1,13 +1,14 @@
 import {
   Component,
   DestroyRef,
+  computed,
   effect,
   inject,
   input,
   output,
   signal,
 } from '@angular/core';
-import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 import { firstValueFrom } from 'rxjs';
 
 import {
@@ -36,8 +37,16 @@ import {
 } from '../../../interfaces';
 import { CategoriesService } from '../../../services/categories.service';
 import { ProductImageSourceModalComponent } from '../../../components/product-image-source-modal.component';
+import { AccountCodeSelectComponent } from '../../../components/account-code-select.component';
 import { dataUrlToFile } from '../../../../../../../shared/utils';
 import { extractApiErrorMessage } from '../../../../../../../core/utils';
+import { AccountMappingDefaultsService } from '../../../../../../../shared/services/account-mapping-defaults.service';
+import {
+  DEFAULT_MAPPING_KEYS,
+  defaultAccountProblemFor,
+  inheritedHintFor,
+} from '../../../../../../../shared/utils/account-mapping-defaults.util';
+import { REVENUE_ACCOUNT_PREFIXES } from '../../../../../../../shared/utils/account-prefixes';
 
 @Component({
   selector: 'app-category-form-modal',
@@ -51,6 +60,7 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
     TextareaComponent,
     SettingToggleComponent,
     ProductImageSourceModalComponent,
+    AccountCodeSelectComponent,
   ],
   template: `
     <app-modal
@@ -151,6 +161,19 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
             label="Categoría destacada"
             description="Dale prioridad en el inicio de la tienda online"
           ></app-setting-toggle>
+
+          <app-account-code-select
+            formControlName="account_code"
+            label="Cuenta contable de ingreso (opcional)"
+            placeholder="Por defecto (mapeo)"
+            ariaLabel="Cuenta contable de ingreso de la categoría"
+            [allowedPrefixes]="revenueAccountPrefixes"
+            [inheritedAccount]="defaultAccount()"
+            helperText="Subcuenta de ingresos (41 o 42, sin 4175) para las ventas de esta categoría; la del producto o la variante manda sobre esta, y vacía usa la cuenta por defecto de Mapeos."
+          ></app-account-code-select>
+          @if (defaultAccountProblem(); as problem) {
+            <p class="mt-1 text-xs text-error" role="alert">{{ problem }}</p>
+          }
         </div>
       </form>
 
@@ -185,6 +208,19 @@ import { extractApiErrorMessage } from '../../../../../../../core/utils';
   `,
 })
 export class CategoryFormModalComponent {
+  /** 41/42 without 4175 devoluciones: same rule as the backend (PRODUCT_CATEGORY_ACCOUNT_RULE). */
+  readonly revenueAccountPrefixes: readonly string[] = REVENUE_ACCOUNT_PREFIXES;
+  private readonly mappingDefaults = inject(AccountMappingDefaultsService);
+  private readonly mappingRows = toSignal(this.mappingDefaults.storeRows(), {
+    initialValue: [],
+  });
+  /** L46 — cuenta de ingreso que usa el motor cuando la categoría no tiene la suya. */
+  readonly defaultAccount = computed(() =>
+    inheritedHintFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
+  readonly defaultAccountProblem = computed(() =>
+    defaultAccountProblemFor(this.mappingRows(), DEFAULT_MAPPING_KEYS.revenue),
+  );
   readonly isOpen = input(false);
   readonly category = input<ProductCategory | null>(null);
   readonly isSubmitting = input(false);
@@ -236,6 +272,7 @@ export class CategoryFormModalComponent {
       image_url: ['', [Validators.maxLength(500)]],
       state: [true],
       is_featured: [false],
+      account_code: [null as string | null],
     });
   }
 
@@ -251,6 +288,7 @@ export class CategoryFormModalComponent {
       image_url: '',
       state: category.state ? category.state === 'active' : true,
       is_featured: !!category.is_featured,
+      account_code: category.account_code ?? null,
     });
     this.imagePreviewUrl.set(category.image_url ?? null);
     this.imageDirty.set(false);
@@ -307,6 +345,13 @@ export class CategoryFormModalComponent {
     const currentFeatured = !!this.category()?.is_featured;
     if (nextFeatured || (this.category() && nextFeatured !== currentFeatured)) {
       payload.is_featured = nextFeatured;
+    }
+
+    // Vacía ⇒ null explícito: así editar puede quitar la cuenta y la
+    // categoría vuelve al mapeo por defecto.
+    const accountCode = (raw.account_code ?? '').trim();
+    if (accountCode || this.category()?.account_code) {
+      payload.account_code = accountCode || null;
     }
 
     this.save.emit(payload);

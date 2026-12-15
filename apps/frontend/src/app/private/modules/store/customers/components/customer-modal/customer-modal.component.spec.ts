@@ -82,6 +82,17 @@ describe('CustomerModalComponent', () => {
       last_name: 'Rodríguez',
     });
   };
+  const fillValidAdvanced = async () => {
+    component.switchToAdvanced();
+    fillNaturalBasics();
+    component.form.patchValue({ email: 'maria@ejemplo.com', phone: '' });
+    component.form.patchValue({ document_type: 'CC' });
+    await settle();
+    component.form.patchValue({ document_number: '1020304050' });
+    await settle();
+    expect(component.form.valid).toBeTrue();
+  };
+
 
   beforeEach(async () => {
     toast = jasmine.createSpyObj('ToastService', ['success', 'error', 'warning', 'info']);
@@ -239,16 +250,6 @@ describe('CustomerModalComponent', () => {
   });
 
   describe('onSubmit en modo completo', () => {
-    const fillValidAdvanced = async () => {
-      component.switchToAdvanced();
-      fillNaturalBasics();
-      component.form.patchValue({ email: 'maria@ejemplo.com', phone: '' });
-      component.form.patchValue({ document_type: 'CC' });
-      await settle();
-      component.form.patchValue({ document_number: '1020304050' });
-      await settle();
-      expect(component.form.valid).toBeTrue();
-    };
 
     it('sin dirección válida no emite save', async () => {
       await open();
@@ -294,7 +295,15 @@ describe('CustomerModalComponent', () => {
       // La tarifa preferencial solo viaja si la ficha de clientes la muestra.
       expect(Object.keys(saved).sort()).toEqual(
         Object.keys(component.form.getRawValue())
-          .filter((key) => key !== 'price_tier_id')
+          .filter(
+            (key) =>
+              ![
+                'price_tier_id',
+                'contact_consent',
+                'smart_ads_consent',
+                'whatsapp_username',
+              ].includes(key),
+          )
           .sort(),
       );
       expect(Object.keys(saved).sort()).toEqual(
@@ -315,6 +324,212 @@ describe('CustomerModalComponent', () => {
         ].sort(),
       );
       expect(saved.email).toBe('maria@ejemplo.com');
+    });
+  });
+
+  describe('QUI-1257 · usuario de WhatsApp', () => {
+    const submit = (): CreateCustomerRequest[] => {
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((data) => saves.push(data));
+      component.onSubmit();
+      return saves;
+    };
+    const LAURA = {
+      id: 9,
+      email: 'laura@correo.co',
+      first_name: 'Laura',
+      last_name: 'Gómez',
+      phone: '3001234567',
+      person_type: 'NATURAL',
+      document_type: 'CC',
+      document_number: '1020304050',
+      whatsapp_username: 'laura.g',
+    } as unknown as Customer;
+
+    it('crea el cliente solo con el usuario, sin teléfono', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: '@Laura.G' });
+      await settle();
+      expect(component.quickFormInvalid()).toBeFalse();
+      expect(submit()[0].whatsapp_username).toBe('laura.g');
+    });
+
+    it('sin usuario el teléfono sigue siendo obligatorio y se dice qué falta', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: 'laura.g' });
+      component.form.patchValue({ whatsapp_username: ' @ ' });
+      await settle();
+      expect(component.quickFormInvalid()).toBeTrue();
+      expect(submit()).toEqual([]);
+      expect(component.getFieldError('phone')).toBe('Escribe el teléfono o el usuario de WhatsApp');
+    });
+
+    it('un teléfono a medias no pasa aunque haya usuario', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: 'laura.g', phone: '300' });
+      expect(component.quickFormInvalid()).toBeTrue();
+    });
+
+    it('un usuario inválido se explica y no se guarda', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567', whatsapp_username: 'ab' });
+      expect(submit()).toEqual([]);
+      expect(component.getFieldError('whatsapp_username')).toContain('entre 3 y 35 caracteres');
+    });
+
+    it('al reabrir el alta el teléfono vuelve a ser obligatorio', async () => {
+      await open({ initialValues: { whatsapp_username: 'laura.g' } });
+      await settle();
+      expect(component.form.controls['phone'].hasError('required')).toBeFalse();
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.componentRef.setInput('initialValues', null);
+      await settle();
+      fixture.componentRef.setInput('isOpen', true);
+      await settle();
+      expect(component.form.controls['phone'].hasError('required')).toBeTrue();
+    });
+
+    it('al editar sin tocarlo no viaja; vaciarlo lo quita', async () => {
+      await open({ customer: LAURA });
+      component.addressValid.set(true);
+      expect(component.form.controls['whatsapp_username'].value).toBe('laura.g');
+      expect('whatsapp_username' in submit()[0]).toBeFalse();
+      component.form.patchValue({ whatsapp_username: '' });
+      expect(submit()[0].whatsapp_username).toBeNull();
+    });
+
+    it('QUI-1263: al editar, «Más datos» dice que ahí está el usuario de WhatsApp', async () => {
+      await open({ customer: LAURA });
+      const toggle = (fixture.nativeElement as HTMLElement).querySelector(
+        '[aria-controls="customer-modal-more-data"]',
+      );
+      expect(toggle?.textContent).toContain('usuario de WhatsApp');
+    });
+
+    it('QUI-1263: cambiar el usuario viaja y se ve al reabrir la ficha', async () => {
+      await open({ customer: LAURA });
+      component.addressValid.set(true);
+      component.form.patchValue({ whatsapp_username: '@Laura.Nueva' });
+      const saved = submit()[0];
+      expect(saved.whatsapp_username).toBe('laura.nueva');
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.componentRef.setInput('customer', null);
+      await settle();
+      fixture.componentRef.setInput('customer', { ...LAURA, whatsapp_username: saved.whatsapp_username });
+      fixture.componentRef.setInput('isOpen', true);
+      await settle();
+      expect(component.form.controls['whatsapp_username'].value).toBe('laura.nueva');
+    });
+
+    it('una ficha que no trae el dato no lo borra al guardar', async () => {
+      const { whatsapp_username: _omit, ...partial } = LAURA;
+      await open({ customer: partial as Customer });
+      component.addressValid.set(true);
+      expect('whatsapp_username' in submit()[0]).toBeFalse();
+    });
+  });
+
+  describe('permisos de comunicación', () => {
+    it('el personal ve el texto para el personal, no el dirigido al cliente', async () => {
+      await open();
+      const text = (fixture.nativeElement as HTMLElement).ownerDocument.body.textContent ?? '';
+      expect(text).toContain('Permiso para comunicarnos contigo');
+      expect(text).toContain('El cliente acepta recibir ofertas y novedades');
+      expect(text).not.toContain('respondiendo BAJA');
+    });
+
+    it('crear sin tocar los permisos los muestra encendidos pero no los envía (queda «sin dato», decisión 7C)', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567' });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      expect(component.form.controls['contact_consent'].value).toBeTrue();
+      component.onSubmit();
+
+      expect('contact_consent' in saves[0]).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect('consent_source' in saves[0]).toBeFalse();
+    });
+
+    it('crear con un permiso apagado envía solo ese permiso y el origen', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567' });
+      const contact = component.form.controls['contact_consent'];
+      contact.setValue(false);
+      contact.markAsDirty();
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      component.onSubmit();
+
+      expect(saves[0].contact_consent).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect(saves[0].consent_source).toBe('customer_form');
+    });
+
+    const existing = {
+      id: 7,
+      email: 'maria@ejemplo.com',
+      first_name: 'María',
+      last_name: 'Rodríguez',
+      phone: '3001234567',
+      person_type: 'NATURAL',
+      document_type: 'CC',
+      document_number: '1020304050',
+      contact_consent: false,
+      smart_ads_consent: true,
+    } as Customer;
+
+    const stubAddressSave = () => {
+      const service = TestBed.inject(CustomersService) as jasmine.SpyObj<CustomersService>;
+      service.createCustomerAddress.and.returnValue(of({ id: 1 }));
+      service.updateCustomerAddress.and.returnValue(of({ id: 1 }));
+    };
+
+    it('editar sin tocar los toggles no envía campos de permiso', async () => {
+      stubAddressSave();
+      await open({ customer: existing });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+
+      expect(component.form.controls['contact_consent'].value).toBeFalse();
+      expect(component.form.controls['smart_ads_consent'].value).toBeTrue();
+      await fillValidAdvanced();
+      component.addressValid.set(true);
+      component.addressPayload.set(ADDRESS);
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect('contact_consent' in saves[0]).toBeFalse();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect('consent_source' in saves[0]).toBeFalse();
+    });
+
+    it('editar y cambiar un permiso envía solo ese permiso con su origen', async () => {
+      stubAddressSave();
+      await open({ customer: existing });
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((d) => saves.push(d));
+      const contact = component.form.controls['contact_consent'];
+      contact.setValue(true);
+      contact.markAsDirty();
+      await fillValidAdvanced();
+      component.addressValid.set(true);
+      component.addressPayload.set(ADDRESS);
+
+      component.onSubmit();
+
+      expect(saves.length).toBe(1);
+      expect(saves[0].contact_consent).toBeTrue();
+      expect('smart_ads_consent' in saves[0]).toBeFalse();
+      expect(saves[0].consent_source).toBe('customer_form');
     });
   });
 

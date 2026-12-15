@@ -12,6 +12,8 @@ model users {
   platform_crm_links_linked      platform_crm_links[] @relation("platform_crm_links_linked_by")
   platform_crm_links_unlinked    platform_crm_links[] @relation("platform_crm_links_unlinked_by")
   bulk_upload_logs             bulk_upload_logs[]
+  import_runs                  import_runs[]
+  import_reverts               import_reverts[]
   workflow_definitions_created workflow_definitions[] @relation("workflow_definitions_created_by")
   workflow_instance_comments   workflow_instance_comments[]
   workflow_public_links        workflow_public_links[]
@@ -320,6 +322,8 @@ model users {
   // CRM (PLAN-CRM §2)
   crm_owned_store_users      store_users[]                @relation("store_users_crm_owner")
   crm_conversations          crm_conversations[]          @relation("crm_conversations_customer")
+  crm_consent_events         crm_consent_events[]         @relation("crm_consent_events_customer")
+  crm_consent_events_actor   crm_consent_events[]         @relation("crm_consent_events_actor")
   crm_assigned_conversations crm_conversations[]          @relation("crm_conversations_assigned")
   crm_sent_messages          crm_messages[]               @relation("crm_messages_sent_by")
   crm_customer_tags          crm_customer_tags[]          @relation("crm_customer_tags_customer")
@@ -334,7 +338,11 @@ model users {
   crm_tasks                  crm_tasks[]                  @relation("crm_tasks_customer")
   crm_assigned_tasks         crm_tasks[]                  @relation("crm_tasks_assigned")
   crm_created_tasks          crm_tasks[]                  @relation("crm_tasks_created_by")
+  crm_completed_tasks        crm_tasks[]                  @relation("crm_tasks_completed_by")
   crm_supported_tasks        crm_task_assignees[]
+  crm_supported_opportunities crm_opportunity_assignees[]
+  crm_opportunity_attachments crm_opportunity_attachments[]
+  crm_pipeline_user_prefs    crm_pipeline_user_prefs[]
   user_reminders             user_reminders[]
   crm_notes                  crm_notes[]                  @relation("crm_notes_customer")
   crm_created_notes          crm_notes[]                  @relation("crm_notes_created_by")
@@ -393,12 +401,26 @@ model store_users {
   sms_consent         crm_contact_consent_enum @default(unknown)
   email_consent       crm_contact_consent_enum @default(unknown)
   consent_updated_at  DateTime?                @db.Timestamp(6)
+  /// QUI-1217: «Publicidad inteligente a tu medida» (sistemas inteligentes que
+  /// personalizan la publicidad). `unknown` cuenta según UNKNOWN_CONSENT_COUNTS_AS.
+  ai_ads_consent      crm_contact_consent_enum @default(unknown)
+  /// Origen del último cambio de permiso (checkout, pos, customer_form, import…).
+  consent_source      String?                  @db.VarChar(30)
   crm_owner           users?                   @relation("store_users_crm_owner", fields: [crm_owner_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   crm_stage           crm_pipeline_stages?     @relation(fields: [crm_stage_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   /// Data sheet (data collection template) chosen for this customer (QUI-1043).
   /// Null = the store's CRM default template.
   crm_data_template_id Int?
   crm_data_template    data_collection_templates? @relation("store_users_crm_data_template", fields: [crm_data_template_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  /// QUI-1216: primer anuncio de Meta por el que llegó el cliente (solo se
+  /// escribe si el cliente no tenía origen; `crm_source` pasa a `meta_ad`).
+  crm_ad_id            Int?
+  crm_ad_at            DateTime?                  @db.Timestamp(6)
+  /// QUI-1257: usuario de WhatsApp (sin «@», en minúsculas) de la persona en esta
+  /// tienda. Único por tienda en un índice parcial que vive solo en la migración
+  /// 20270406120100 (`store_users_store_id_whatsapp_username_key`).
+  whatsapp_username    String?                    @db.VarChar(35)
+  crm_ad               crm_ads?                   @relation("store_users_crm_ad", fields: [crm_ad_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([store_id, user_id])
   @@index([price_tier_id])
@@ -694,6 +716,7 @@ model order_events {
 }
 
 model organizations {
+  import_runs          import_runs[]
   cost_centers         cost_centers[]
   platform_crm_links   platform_crm_links[]
   workflow_definitions workflow_definitions[]
@@ -1054,6 +1077,8 @@ model organization_payment_policies {
 }
 
 model stores {
+  import_runs                import_runs[]
+  import_mapping_cache       import_mapping_cache[]
   cost_centers               cost_centers[]
   accounting_entry_lines     accounting_entry_lines[]              @relation("accounting_entry_lines_store")
   platform_crm_links         platform_crm_links[]                  @relation("platform_crm_links_store")
@@ -1104,6 +1129,7 @@ model stores {
   workflow_ai_usage          workflow_ai_usage[]
   workflow_ai_summaries      workflow_ai_summaries[]
   workflow_usage_counters    workflow_usage_counters[]
+  workflow_entry_claims      workflow_entry_claims[]
   workflow_audit_log         workflow_audit_log[]
   workflow_ops_alerts        workflow_ops_alerts[]
   workflow_exports           workflow_exports[]
@@ -1395,6 +1421,16 @@ model stores {
   user_reminders        user_reminders[]
   crm_campaigns         crm_campaigns[]
   crm_message_templates crm_message_templates[]
+  crm_quick_replies     crm_quick_replies[]
+  crm_opportunity_assignees   crm_opportunity_assignees[]
+  crm_opportunity_products    crm_opportunity_products[]
+  crm_opportunity_attachments crm_opportunity_attachments[]
+  crm_pipeline_user_prefs     crm_pipeline_user_prefs[]
+  crm_ad_campaigns                       crm_ad_campaigns[]
+  crm_ads                                crm_ads[]
+  crm_ad_chats                           crm_ad_chats[]
+  crm_consent_events                     crm_consent_events[]
+  crm_conversation_agent_states          crm_conversation_agent_state[]
 
   @@unique([organization_id, slug])
   @@index([onboarding])
@@ -1681,6 +1717,8 @@ model categories {
   image_url            String?
   is_featured          Boolean                @default(false)
   state                category_state_enum    @default(active)
+  /// Cuenta de ingreso propia (auxiliar 41/42, sin 4175) para la venta de sus productos (factura, POS, crédito, separé y devolución); cascada variante > producto > categoría activa > mapeo.
+  account_code         String?                @db.VarChar(20)
   stores               stores?                @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   product_categories   product_categories[]
   promotion_categories promotion_categories[]
@@ -2764,6 +2802,7 @@ model products {
   // Adiciones
   product_option_components  product_options[]                  @relation("product_option_component")
   product_option_assignments product_option_group_assignments[] @relation("product_option_group_assignment_product")
+  crm_opportunity_interests  crm_opportunity_products[]
   production_plant               manufacturing_plants?            @relation("products_production_plant", fields: [production_plant_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([production_plant_id])
@@ -2821,6 +2860,408 @@ model bulk_upload_logs {
   @@index([store_id, created_at])
   @@index([store_id, session_id])
   @@map("bulk_upload_logs")
+}
+
+// ===== IMPORTADOR UNIVERSAL v2 (ODD importador-universal §4, u1-01) =====
+// Nueve tablas; todas llevan `store_id` y `organization_id` propios NOT NULL y
+// están en `store_scoped_models` de StorePrismaService. Los dominios de
+// `status`, `origin`, `action`, `kind`… son VARCHAR: la lista cerrada vive en
+// un solo lugar, `domains/store/imports/contracts/imports-contract.ts`.
+// Solo FKs ON DELETE RESTRICT (nunca CASCADE): el rastro (`import_run_items`,
+// `import_run_effects`) no se borra con el run; la limpieza la hacen los jobs.
+// Tenencia: cada hija apunta al run con (run_id, store_id) → import_runs(id,
+// store_id); entre hijas, (x_id, run_id) → padre(id, run_id), así ningún hijo
+// del run A cuelga de una tabla, ítem o deshacer del run B (§4.2 regla 2).
+// Migraciones: la F0 20270303090000_import_gateway_tables (publicada en develop,
+// no se edita) y la aditiva 20270315090000_import_gateway_tables_v2 que la lleva a
+// esta forma. Índices parciales que Prisma no expresa (viven solo en la v2):
+//   import_runs (undo_until) WHERE undo_until IS NOT NULL
+//   import_runs (ai_resets_at) WHERE status = 'needs_input'
+//   import_runs (split_group_id) WHERE split_group_id IS NOT NULL
+//   import_runs (status, heartbeat_at) WHERE status IN ('applying','reverting')
+//   UNIQUE import_run_items (run_id, entity, entity_id)
+//     WHERE action IN ('created','updated')  -- fusión de u2-05 (§4.2 regla 4)
+
+model import_runs {
+  id                        Int                  @id @default(autoincrement())
+  // Único id que sale del backend (URLs, SSE, S3, Vex): no enumerable.
+  public_id                 String               @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  store_id                  Int
+  organization_id           Int
+  // «Importación #N»: correlativo por tienda. Se asigna al crear el run con
+  // pg_advisory_xact_lock(hashtext('import-run-number:' || store_id)) en una
+  // sentencia previa y luego max + 1, en la misma transacción
+  // (imports/runs/import-run-number.ts). UNIQUE (store_id, number) es la red.
+  number                    Int
+  user_id                   Int
+  // importer | vex (la «Vía» de §2.6).
+  origin                    String               @default("importer") @db.VarChar(8)
+  // { module, return?, scope: store | organization }.
+  context                   Json?
+  status                    String               @default("uploaded") @db.VarChar(20)
+  revision                  Int                  @default(0)
+  stage_progress            Json                 @default("[]")
+  lane                      String?              @db.VarChar(8)
+  row_count                 Int?
+  table_count               Int?
+  counters                  Json                 @default("{}")
+  needs_input_reason        String?              @db.VarChar(20)
+  // ImportAiConsent (§3.5). NULL = sin aceptación: el carril IA no se encola.
+  ai_consent                Json?
+  ai_estimate               Json?
+  ai_usage                  Json                 @default("{\"classifier_calls\": 0, \"llm_tokens\": 0, \"units_charged\": 0}")
+  ai_resets_at              DateTime?            @db.Timestamptz(6)
+  ai_pause_seq              Int                  @default(0) @db.SmallInt
+  ai_resume_job_id          String?              @db.VarChar(64)
+  apply_job_id              String?              @db.VarChar(64)
+  heartbeat_at              DateTime?            @db.Timestamptz(6)
+  expires_at                DateTime?            @db.Timestamptz(6)
+  confirmed_revision        Int?
+  confirmed_at              DateTime?            @db.Timestamptz(6)
+  confirmed_by              Int?
+  applied_at                DateTime?            @db.Timestamptz(6)
+  // Primera salida de `applying` a completed/partial; undo_until = completed_at + 7 días.
+  completed_at              DateTime?            @db.Timestamptz(6)
+  undo_until                DateTime?            @db.Timestamptz(6)
+  // user_closed | auto_closed | handed_off
+  close_reason              String?              @db.VarChar(12)
+  cancel_requested_at       DateTime?            @db.Timestamptz(6)
+  // ImportRunFailureCode (§3.5); solo con status = 'failed'.
+  failure_code              String?              @db.VarChar(32)
+  error_detail              Json?
+  // Run hijo de «Reintentar filas con error» (§13.5); misma tienda por FK compuesta.
+  parent_run_id             Int?
+  // «Dividir en 2» (§12.1).
+  split_group_id            String?              @db.Uuid
+  split_part                Int?                 @db.SmallInt
+  // { key, reserved } (§10.3).
+  vex_row_reservation       Json?
+  // Aviso D-1 `import_undo_expiring` ya enviado (u3-13): una sola vez.
+  undo_expiring_notified_at DateTime?            @db.Timestamptz(6)
+  created_at                DateTime             @default(now()) @db.Timestamptz(6)
+  updated_at                DateTime             @default(now()) @updatedAt @db.Timestamptz(6)
+  store                     stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  organization              organizations        @relation(fields: [organization_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user                      users                @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  parent_run                import_runs?         @relation("import_runs_retry", fields: [parent_run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  retry_runs                import_runs[]        @relation("import_runs_retry")
+  sources                   import_sources[]
+  tables                    import_tables[]
+  decisions                 import_decisions[]
+  staging_rows              import_staging_rows[]
+  items                     import_run_items[]
+  effects                   import_run_effects[]
+  reverts                   import_reverts[]
+
+  // Destino de la FK compuesta de las hijas.
+  @@unique([id, store_id])
+  @@unique([store_id, number])
+  @@index([store_id, created_at])
+  @@index([store_id, status])
+  @@index([expires_at])
+  @@map("import_runs")
+}
+
+model import_sources {
+  id                      Int             @id @default(autoincrement())
+  run_id                  Int
+  store_id                Int
+  organization_id         Int
+  // Sin índice único: los hermanos de «Dividir» comparten clave (§4.6).
+  s3_key                  String?         @db.VarChar(512)
+  s3_version_id           String?         @db.VarChar(255)
+  sha256                  String          @db.VarChar(64)
+  // Huella normalizada comparable con bulk_upload_logs.file_hash (C4).
+  content_fingerprint     String?         @db.VarChar(64)
+  // Saneado y enmascarado por valor.
+  file_name               String          @db.VarChar(255)
+  size_bytes              BigInt
+  format_class            String?         @db.VarChar(16)
+  mime                    String?         @db.VarChar(127)
+  page_count              Int?
+  lane                    String?         @db.VarChar(8)
+  // pending_upload | stored | delete_pending | deleted | delete_failed (D5, §11.3).
+  storage_status          String          @default("pending_upload") @db.VarChar(16)
+  // load_finished | cancelled | expired | analysis_failed | max_age
+  delete_reason           String?         @db.VarChar(16)
+  delete_attempts         Int             @default(0)
+  deleted_at              DateTime?       @db.Timestamptz(6)
+  // vex_attachment:<id>
+  origin_ref              String?         @db.VarChar(64)
+  chat_attachment_kept    String?         @db.VarChar(8)
+  // Claves S3 del adjunto de Vex pendientes de borrar (§10.2).
+  chat_attachment_s3_keys Json?
+  row_count_estimate      Int?
+  pages_total             Int?
+  pages_done              Int?
+  page_modes              Json?
+  pages_pending           Int[]           @default([])
+  pages_failed_ai         Json?
+  // Por lote, sin valores; fuente del estimador (§7.2).
+  ai_batches              Json?
+  split_group_id          String?         @db.Uuid
+  created_at              DateTime        @default(now()) @db.Timestamptz(6)
+  updated_at              DateTime        @default(now()) @updatedAt @db.Timestamptz(6)
+  run                     import_runs     @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  tables                  import_tables[]
+
+  @@unique([id, run_id])
+  @@index([run_id])
+  @@index([store_id, sha256])
+  @@index([store_id, content_fingerprint])
+  @@index([storage_status, created_at])
+  // De la F0: barrido de ImportCleanupService (deleted_at null + created_at).
+  @@index([deleted_at, created_at])
+  @@index([split_group_id])
+  @@map("import_sources")
+}
+
+model import_tables {
+  id                 BigInt                @id @default(autoincrement())
+  run_id             Int
+  store_id           Int
+  organization_id    Int
+  source_id          Int
+  // Opaco: s<n> / p<n>.
+  table_key          String                @db.VarChar(64)
+  // «Hoja1», «pág. 3»; anonimizado en la purga (§4.4).
+  locator            String?               @db.VarChar(120)
+  target_key         String?               @db.VarChar(40)
+  movement           String?               @db.VarChar(32)
+  source_system      String?               @db.VarChar(32)
+  column_map         Json                  @default("[]")
+  decided_by         Json?
+  confidence         Decimal?              @db.Decimal(4, 3)
+  signature_hash     String?               @db.VarChar(64)
+  // pending | pending_ai | rereading | ready | applying | applied | failed |
+  // skipped | deferred | unsupported
+  status             String                @default("pending") @db.VarChar(16)
+  deferred_kind      String?               @db.VarChar(32)
+  unsupported_kind   String?               @db.VarChar(32)
+  is_manual          Boolean               @default(false)
+  // grid | raw
+  layout             String?               @db.VarChar(8)
+  layout_ops         Json?
+  // Con datos personales: se purga (§4.4).
+  document_header    Json?
+  classifier_payload Json?
+  // page | table (D9)
+  atomicity          String?               @db.VarChar(8)
+  row_count          Int                   @default(0)
+  apply_order        Int?
+  apply_cursor       Json?
+  created_at         DateTime              @default(now()) @db.Timestamptz(6)
+  updated_at         DateTime              @default(now()) @updatedAt @db.Timestamptz(6)
+  run                import_runs           @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  source             import_sources        @relation(fields: [source_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+  decisions          import_decisions[]
+  staging_rows       import_staging_rows[]
+  items              import_run_items[]
+
+  @@unique([id, run_id])
+  // Análisis idempotente (§4.3): upsert por tabla detectada.
+  @@unique([run_id, source_id, table_key])
+  @@index([run_id, apply_order])
+  @@map("import_tables")
+}
+
+model import_decisions {
+  id              BigInt         @id @default(autoincrement())
+  run_id          Int
+  store_id        Int
+  organization_id Int
+  // NULL = decisión del run; MATCH SIMPLE deja pasar la FK compuesta.
+  table_id        BigInt?
+  kind            String         @db.VarChar(32)
+  // low | high
+  impact          String         @db.VarChar(8)
+  options         Json           @default("[]")
+  suggested       Json?
+  // rule | cache | classifier
+  suggested_by    String?        @db.VarChar(16)
+  chosen          Json?
+  // user | suggested
+  chosen_by       String?        @db.VarChar(16)
+  chosen_at       DateTime?      @db.Timestamptz(6)
+  // open | resolved | obsolete
+  status          String         @default("open") @db.VarChar(12)
+  created_at      DateTime       @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime       @default(now()) @updatedAt @db.Timestamptz(6)
+  run             import_runs    @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  table           import_tables? @relation(fields: [table_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([run_id, status])
+  @@index([table_id])
+  @@map("import_decisions")
+}
+
+model import_staging_rows {
+  id                    BigInt        @id @default(autoincrement())
+  run_id                Int
+  store_id              Int
+  organization_id       Int
+  table_id              BigInt
+  // Opaco (ImportRowRef, §3.5): <source_id>:<table_key>:<row_number> o p<n>:f<n>.
+  row_ref               String        @db.VarChar(120)
+  row_number            Int
+  // Opaco: el row_ref de la fila cabeza del grupo («Dividir» y deshacer por grupo).
+  group_key             String?       @db.VarChar(120)
+  data                  Json          @default("{}")
+  raw                   Json?
+  match_key             String?       @db.VarChar(200)
+  action                String        @db.VarChar(8)
+  status                String        @db.VarChar(10)
+  existing_id           Int?
+  errors                Json          @default("[]")
+  edited                Boolean       @default(false)
+  excluded              Boolean       @default(false)
+  row_version           Int           @default(0)
+  extraction_confidence Decimal?      @db.Decimal(4, 3)
+  created_at            DateTime      @default(now()) @db.Timestamptz(6)
+  updated_at            DateTime      @default(now()) @updatedAt @db.Timestamptz(6)
+  run                   import_runs   @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  table                 import_tables @relation(fields: [table_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+
+  // Análisis idempotente (§4.3): ON CONFLICT (table_id, row_number) DO NOTHING.
+  @@unique([table_id, row_number])
+  @@index([run_id, table_id, status])
+  @@index([run_id, table_id, match_key])
+  @@index([run_id, group_key])
+  @@map("import_staging_rows")
+}
+
+model import_run_items {
+  // BigInt: una fila por registro afectado; se conserva como rastro.
+  id              BigInt               @id @default(autoincrement())
+  run_id          Int
+  store_id        Int
+  organization_id Int
+  table_id        BigInt
+  row_ref         String?              @db.VarChar(120)
+  entity          String               @db.VarChar(40)
+  // NULL solo mientras se escribe un asiento histórico en la misma transacción (§6.1).
+  entity_id       Int?
+  // created | updated | stock_set | posted | provisioned | price_set | linked
+  action          String               @db.VarChar(16)
+  movement        String?              @db.VarChar(32)
+  group_key       String?              @db.VarChar(120)
+  // exact | best_effort
+  undo_mode       String               @default("exact") @db.VarChar(12)
+  // normalized_row, before, after, after_hash y receipt → NULL en undo_until.
+  normalized_row  Json?
+  before          Json?
+  after           Json?
+  after_hash      String?              @db.VarChar(64)
+  receipt         Json?
+  applied_at      DateTime             @default(now()) @db.Timestamptz(6)
+  // pending | reverted | blocked | failed | not_applicable
+  revert_status   String               @default("pending") @db.VarChar(16)
+  revert_reason   String?              @db.VarChar(40)
+  revert_message  String?              @db.VarChar(120)
+  revert_ref      Json?
+  revert_id       Int?
+  reverted_at     DateTime?            @db.Timestamptz(6)
+  created_at      DateTime             @default(now()) @db.Timestamptz(6)
+  run             import_runs          @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  table           import_tables        @relation(fields: [table_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+  revert          import_reverts?      @relation(fields: [revert_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+  effects         import_run_effects[]
+
+  @@unique([id, run_id])
+  // Un ítem por (entidad, acción) en el run. Para created/updated rige además
+  // el único parcial (run_id, entity, entity_id) de la migración: la fusión.
+  @@unique([run_id, entity, entity_id, action])
+  @@index([run_id])
+  @@index([store_id, entity, entity_id])
+  @@index([run_id, table_id])
+  @@index([run_id, revert_status])
+  @@map("import_run_items")
+}
+
+// Sin FK a tablas de negocio, a propósito (§4.2 regla 5): la integridad se
+// comprueba al deshacer.
+model import_run_effects {
+  id                    BigInt           @id @default(autoincrement())
+  run_id                Int
+  store_id              Int
+  organization_id       Int
+  item_id               BigInt
+  // EffectKind (§3.5)
+  kind                  String           @db.VarChar(32)
+  ref_table             String           @db.VarChar(40)
+  ref_id                Int?
+  product_id            Int?
+  variant_id            Int?
+  location_id           Int?
+  qty                   Decimal?         @db.Decimal
+  amount                Decimal?         @db.Decimal
+  // Solo cost_price_change.
+  value_before          Decimal?         @db.Decimal
+  value_after           Decimal?         @db.Decimal
+  // EffectRefStatus: posted | pending | none | skipped_by_decision | emit_pending
+  ref_status            String?          @db.VarChar(20)
+  compensated_by_ref_id Int?
+  created_at            DateTime         @default(now()) @db.Timestamptz(6)
+  run                   import_runs      @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  item                  import_run_items @relation(fields: [item_id, run_id], references: [id, run_id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([run_id, kind])
+  @@index([store_id, ref_table, ref_id])
+  @@index([item_id])
+  @@map("import_run_effects")
+}
+
+model import_reverts {
+  id              Int                @id @default(autoincrement())
+  public_id       String             @unique @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  run_id          Int
+  store_id        Int
+  organization_id Int
+  user_id         Int
+  // all | modules | items
+  scope           String             @db.VarChar(12)
+  scope_detail    Json?
+  // previewing | queued | running | completed | partial | failed
+  status          String             @default("previewing") @db.VarChar(12)
+  counts          Json               @default("{}")
+  // { last_item_id, items_done }
+  cursor          Json?
+  attempts        Int                @default(0)
+  started_at      DateTime?          @db.Timestamptz(6)
+  finished_at     DateTime?          @db.Timestamptz(6)
+  created_at      DateTime           @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime           @default(now()) @updatedAt @db.Timestamptz(6)
+  run             import_runs        @relation(fields: [run_id, store_id], references: [id, store_id], onDelete: Restrict, onUpdate: NoAction)
+  user            users              @relation(fields: [user_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  items           import_run_items[]
+
+  @@unique([id, run_id])
+  @@index([run_id, status])
+  @@map("import_reverts")
+}
+
+// Caché de TIENDA de la cascada (nivel C, §4.6): solo HMAC por tienda de los
+// encabezados enmascarados y el mapa header_key → field; nunca índices de
+// columna, encabezados ni valores. Nunca se lee desde otra tienda.
+model import_mapping_cache {
+  id              Int      @id @default(autoincrement())
+  store_id        Int
+  organization_id Int
+  // HMAC del conjunto ordenado de header_key + clase de formato: solo para
+  // encontrar candidatos por (store_id, signature_hash).
+  signature_hash  String   @db.VarChar(64)
+  header_keys     Json     @default("[]")
+  // { target_key, movement, fields: { [header_key]: field } }
+  decision        Json
+  hits            Int      @default(0)
+  last_used_at    DateTime @default(now()) @db.Timestamptz(6)
+  created_at      DateTime @default(now()) @db.Timestamptz(6)
+  updated_at      DateTime @default(now()) @updatedAt @db.Timestamptz(6)
+  store           stores   @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, signature_hash])
+  @@index([last_used_at])
+  @@map("import_mapping_cache")
 }
 
 // ===== PRICE TIERS (MULTI-TARIFA) =====
@@ -4337,6 +4778,8 @@ model expense_categories {
   name            String    @db.VarChar(100)
   description     String?   @db.VarChar(255)
   color           String?   @db.VarChar(7) // Hex color code
+  /// Cuenta contable propia (auxiliar clase 5/6/7) para los asientos de gastos de esta categoría; null = mapeo por defecto.
+  account_code    String?   @db.VarChar(20)
   is_active       Boolean   @default(true)
   created_at      DateTime? @default(now()) @db.Timestamp(6)
   updated_at      DateTime? @default(now()) @db.Timestamp(6)
@@ -5581,6 +6024,7 @@ enum notification_type_enum {
   crm_task_reassigned
   crm_task_closed
   crm_task_digest
+  crm_opportunity_assigned
   /// QUI-1124 — ruta de despacho abierta después de su fecha planeada
   /// (recordatorio diario, `DispatchRouteRemindersJob`).
   dispatch_route_overdue
@@ -5615,6 +6059,12 @@ enum notification_type_enum {
   /// QUI-1196 — nueva comanda enviada a cocina o producción (`kitchen.fired`).
   /// Su flujo nace apagado en todas las tiendas.
   kitchen_ticket_fired
+  /// Importador universal (u1-01, §4.2 regla 7). Solo a quien inició el run:
+  /// run listo para revisar o que pide permiso de IA (u2-07, u4-05), carga
+  /// terminada (u2-07) y aviso D-1 del deshacer (u3-13).
+  import_needs_review
+  import_completed
+  import_undo_expiring
 }
 
 model notifications {
@@ -9020,6 +9470,7 @@ model invoice_number_recycles {
   @@index([organization_id, accounting_entity_id], map: "idx_invoice_number_recycles_org_entity")
   @@index([store_id], map: "idx_invoice_number_recycles_store")
   @@index([organization_id, prefix, number], map: "idx_invoice_number_recycles_org_prefix_number")
+  @@index([accounting_entity_id, prefix, number], map: "idx_invoice_number_recycles_entity_prefix_number")
 }
 
 /// Regla 3 (revisión r2) · Reserva de un prefijo+número en la ORGANIZACIÓN.
@@ -9046,7 +9497,7 @@ model invoice_number_reservations {
   store             stores?             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_reservations_store_fkey")
   resolution        invoice_resolutions @relation(fields: [resolution_id], references: [id], onDelete: Restrict, onUpdate: NoAction, map: "invoice_number_reservations_resolution_fkey")
 
-  @@unique([organization_id, prefix, number], map: "invoice_number_reservations_org_prefix_number_key")
+  @@unique([accounting_entity_id, prefix, number], map: "invoice_number_reservations_entity_prefix_number_key")
   @@index([resolution_id], map: "idx_invoice_number_reservations_resolution")
 }
 
@@ -9314,6 +9765,9 @@ model accounting_account_mappings {
   mapping_key          String    @db.VarChar(100)
   account_id           Int
   is_active            Boolean   @default(true)
+  /// 'user' = chosen by the merchant in Mapeos (respected in meaning);
+  /// 'system' = system code (seed, wizard proposal) validated by meaning.
+  origin               String    @default("user") @db.VarChar(10)
   created_at           DateTime? @default(now()) @db.Timestamp(6)
   updated_at           DateTime? @default(now()) @db.Timestamp(6)
 
@@ -11560,6 +12014,8 @@ model fixed_asset_categories {
   default_salvage_percentage  Decimal                  @default(0) @db.Decimal(5, 2)
   depreciation_account_code   String?                  @db.VarChar(20)
   expense_account_code        String?                  @db.VarChar(20)
+  /// S12: asset cost account (auxiliary 15xx, not 1592/1597) credited on disposal; null = mapping.
+  asset_account_code          String?                  @db.VarChar(20)
   is_active                   Boolean                  @default(true)
   created_at                  DateTime?                @default(now()) @db.Timestamp(6)
   updated_at                  DateTime?                @default(now()) @db.Timestamp(6)
@@ -11935,6 +12391,9 @@ model withholding_concepts {
   supplier_type_filter withholding_supplier_type_enum @default(any)
   withholding_type     withholding_type_enum          @default(retefuente)
   account_code         String?                        @db.VarChar(20)
+  /// r7 H4: 'system' when the system gave the account (validated by meaning
+  /// when posting), 'user' when the merchant chose it (respected).
+  account_origin       String                         @default("user") @db.VarChar(10)
   is_active            Boolean                        @default(true)
   created_at           DateTime?                      @default(now()) @db.Timestamp(6)
   updated_at           DateTime?                      @default(now()) @db.Timestamp(6)
@@ -13074,6 +13533,9 @@ model invoice_data_requests {
   token           String                           @unique @db.VarChar(64)
   first_name      String?                          @db.VarChar(100)
   last_name       String?                          @db.VarChar(100)
+  /// Razón social de una empresa (solo con NIT) que dio sus datos de
+  /// facturación en el checkout sin cuenta (QUI-1227).
+  legal_name      String?                          @db.VarChar(255)
   document_type   String?                          @db.VarChar(50)
   document_number String?                          @db.VarChar(50)
   email           String?                          @db.VarChar(255)
@@ -17183,8 +17645,17 @@ model crm_conversations {
   customer_id       Int?
   social_channel_id Int?
   channel           crm_message_channel_enum
-  /// Teléfono E.164 o correo, normalizado.
+  /// Teléfono E.164 o correo, normalizado. En WhatsApp, el `wa_user_id` cuando
+  /// Meta no entrega el número del contacto (QUI-1257).
   contact_address   String                       @db.VarChar(160)
+  /// QUI-1256: nombre de perfil con el que escribe el contacto (WhatsApp). Solo
+  /// precarga «Crear cliente»; nunca identifica ni reemplaza el nombre del cliente.
+  contact_name      String?                      @db.VarChar(160)
+  /// QUI-1257: «business-scoped user ID» de Meta (p. ej. `CO.1349…`). Reconoce al
+  /// contacto que oculta su número y recibe las respuestas.
+  wa_user_id        String?                      @db.VarChar(160)
+  /// QUI-1257: usuario de WhatsApp con el que escribe, sin «@» y en minúsculas.
+  contact_username  String?                      @db.VarChar(35)
   status            crm_conversation_status_enum @default(open)
   assigned_user_id  Int?
   last_message_at   DateTime?                    @db.Timestamp(6)
@@ -17195,15 +17666,25 @@ model crm_conversations {
   closed_at         DateTime?                    @db.Timestamp(6)
   created_at        DateTime                     @default(now()) @db.Timestamp(6)
   updated_at        DateTime                     @default(now()) @updatedAt @db.Timestamp(6)
+  /// QUI-1216: último anuncio de Meta («Click to WhatsApp») que abrió esta
+  /// conversación y cuándo. Nulo si nunca llegó por un anuncio.
+  ad_id             Int?
+  ad_referred_at    DateTime?                    @db.Timestamp(6)
 
   store          stores           @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   customer       users?           @relation("crm_conversations_customer", fields: [customer_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   social_channel social_channels? @relation(fields: [social_channel_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  ad             crm_ads?         @relation("crm_conversations_ad", fields: [ad_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  ad_chats       crm_ad_chats[]
   assigned_user  users?           @relation("crm_conversations_assigned", fields: [assigned_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   messages       crm_messages[]
   tasks          crm_tasks[]
+  agent_state    crm_conversation_agent_state?
+  /// QUI-1254: notas del perfil escritas como nota interna en esta conversación.
+  profile_notes  crm_notes[]      @relation("crm_notes_source_conversation")
 
   @@unique([store_id, channel, contact_address])
+  @@index([store_id, wa_user_id])
   @@index([store_id, status, last_message_at(sort: Desc)])
   @@index([store_id, assigned_user_id, status])
   @@index([customer_id])
@@ -17278,6 +17759,9 @@ model crm_messages {
   /// spam PASS) y coincide con `contact_address`. Nulo en salientes; false se
   /// muestra como «Remitente no verificado».
   sender_verified         Boolean?
+  /// QUI-1217 (9C): el cliente respondió a este mensaje de campaña (cualquier
+  /// mensaje en 72 h o el botón de la plantilla).
+  replied_at              DateTime?                @db.Timestamp(6)
 
   store         stores                    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   conversation  crm_conversations         @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -17288,6 +17772,8 @@ model crm_messages {
   resends       crm_messages[]            @relation("crm_messages_resent")
   events        crm_message_events[]
   attachments   crm_message_attachments[]
+  /// QUI-1254: nota del perfil creada desde esta nota interna.
+  profile_note  crm_notes?                @relation("crm_notes_source_message")
 
   @@unique([provider, provider_message_id])
   @@index([conversation_id, created_at])
@@ -17484,12 +17970,19 @@ model crm_pipelines {
   store_id   Int
   name       String   @db.VarChar(80)
   is_default Boolean  @default(false)
+  /// QUI-1220: orden en el gestor y en el selector del tablero.
+  sort_order   Int     @default(0)
+  /// QUI-1220: archivado = fuera del tablero; nunca el predeterminado.
+  is_archived  Boolean @default(false)
+  /// QUI-1220: motivos de pérdida sugeridos (array de strings); vacío = los de siempre.
+  lost_reasons Json    @default("[]")
   created_at DateTime @default(now()) @db.Timestamp(6)
   updated_at DateTime @default(now()) @updatedAt @db.Timestamp(6)
 
   store         stores                @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   stages        crm_pipeline_stages[]
   opportunities crm_opportunities[]
+  pinned_by     crm_pipeline_user_prefs[]
 
   @@unique([store_id, name])
 }
@@ -17526,6 +18019,8 @@ model crm_pipeline_stages {
   on_enter_add_segment_id    Int?
   /// QUI-1135: al entrar a la etapa, quitar el cliente de este segmento (NULL = apagado).
   on_enter_remove_segment_id Int?
+  /// QUI-1220: días en la etapa tras los que la oportunidad se marca estancada (NULL = sin alerta).
+  stale_after_days Int?
 
   store         stores              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
   pipeline      crm_pipelines       @relation(fields: [pipeline_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
@@ -17559,6 +18054,14 @@ model crm_opportunities {
   lost_reason         String?                     @db.VarChar(160)
   /// Orden dentro de la columna del tablero.
   sort_order          Int                         @default(0)
+  /// QUI-1220: natural | juridica (NULL = sin indicar).
+  person_type         String?                     @db.VarChar(10)
+  /// QUI-1220: probabilidad propia 0-100; NULL = la de la etapa.
+  probability         Int?
+  /// QUI-1220: origen (whatsapp, meta_ad, ecommerce, landing, referral, manual, pos, import).
+  source              String?                     @db.VarChar(20)
+  /// QUI-1220: cuándo entró a la etapa actual (NULL en filas previas: se usa updated_at).
+  stage_entered_at    DateTime?                   @db.Timestamp(6)
   created_at          DateTime                    @default(now()) @db.Timestamp(6)
   updated_at          DateTime                    @default(now()) @updatedAt @db.Timestamp(6)
 
@@ -17570,6 +18073,9 @@ model crm_opportunities {
   quotation quotations?         @relation(fields: [quotation_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   order     orders?             @relation(fields: [order_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   tasks     crm_tasks[]
+  assignees   crm_opportunity_assignees[]
+  products    crm_opportunity_products[]
+  attachments crm_opportunity_attachments[]
 
   @@index([store_id, stage_id, sort_order])
   @@index([store_id, owner_user_id, status])
@@ -17592,6 +18098,12 @@ model crm_tasks {
   /// Etapa a la que se mueve la oportunidad ligada al completar la tarea.
   move_to_stage_id   Int?
   completed_at       DateTime?            @db.Timestamp(6)
+  /// Quién completó la tarea (null si está pendiente o se completó antes de guardarlo).
+  completed_by_user_id Int?
+  /// Nota de resultado escrita al completar la tarea («¿Qué pasó?»).
+  outcome_note       String?              @db.Text
+  /// Tarea de la que viene esta («Crear siguiente tarea» al completar otra).
+  previous_task_id   Int?
   created_at         DateTime             @default(now()) @db.Timestamp(6)
   updated_at         DateTime             @default(now()) @updatedAt @db.Timestamp(6)
 
@@ -17601,13 +18113,86 @@ model crm_tasks {
   conversation  crm_conversations?   @relation(fields: [conversation_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   assigned_user users?               @relation("crm_tasks_assigned", fields: [assigned_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   created_by    users?               @relation("crm_tasks_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  completed_by  users?               @relation("crm_tasks_completed_by", fields: [completed_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
   move_to_stage crm_pipeline_stages? @relation(fields: [move_to_stage_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  previous_task crm_tasks?           @relation("crm_tasks_previous", fields: [previous_task_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  next_tasks    crm_tasks[]          @relation("crm_tasks_previous")
   supporters    crm_task_assignees[]
   plan_booking_tasks service_plan_booking_tasks[]
 
   @@index([store_id, assigned_user_id, status, due_at])
   @@index([customer_id])
   @@index([move_to_stage_id])
+  @@index([previous_task_id])
+}
+
+/// QUI-1220: responsables auxiliares de una oportunidad. El principal sigue
+/// siendo `crm_opportunities.owner_user_id`; el auxiliar la ve y recibe avisos.
+model crm_opportunity_assignees {
+  id             Int      @id @default(autoincrement())
+  store_id       Int
+  opportunity_id Int
+  user_id        Int
+  created_at     DateTime @default(now()) @db.Timestamp(6)
+
+  store       stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  opportunity crm_opportunities @relation(fields: [opportunity_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  user        users             @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([opportunity_id, user_id])
+  @@index([store_id, user_id])
+}
+
+/// QUI-1220: productos de interés de una oportunidad.
+model crm_opportunity_products {
+  id             Int      @id @default(autoincrement())
+  store_id       Int
+  opportunity_id Int
+  product_id     Int
+  created_at     DateTime @default(now()) @db.Timestamp(6)
+
+  store       stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  opportunity crm_opportunities @relation(fields: [opportunity_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  product     products          @relation(fields: [product_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([opportunity_id, product_id])
+  @@index([store_id, product_id])
+}
+
+/// QUI-1220: adjuntos de una oportunidad (clave S3, nunca URL firmada).
+model crm_opportunity_attachments {
+  id                  Int      @id @default(autoincrement())
+  store_id            Int
+  opportunity_id      Int
+  file_key            String   @db.VarChar(500)
+  file_name           String   @db.VarChar(255)
+  mime_type           String   @db.VarChar(120)
+  size_bytes          Int      @default(0)
+  uploaded_by_user_id Int?
+  created_at          DateTime @default(now()) @db.Timestamp(6)
+
+  store       stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  opportunity crm_opportunities @relation(fields: [opportunity_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  uploaded_by users?            @relation(fields: [uploaded_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([opportunity_id])
+  @@index([store_id])
+}
+
+/// QUI-1220: pipeline fijado por cada usuario en cada tienda.
+model crm_pipeline_user_prefs {
+  id          Int      @id @default(autoincrement())
+  store_id    Int
+  user_id     Int
+  pipeline_id Int
+  updated_at  DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store    stores        @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  user     users         @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  pipeline crm_pipelines @relation(fields: [pipeline_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@unique([store_id, user_id])
+  @@index([pipeline_id])
 }
 
 /// Personas de apoyo de una tarea CRM. El responsable sigue siendo uno
@@ -17630,20 +18215,31 @@ model crm_task_assignees {
 /// Notas CRM del cliente. No reutiliza `customer_consultation_notes`, que está
 /// atada a reservas; la línea de tiempo lee ambas.
 model crm_notes {
-  id                 Int      @id @default(autoincrement())
-  store_id           Int
-  customer_id        Int
-  body               String   @db.Text
-  is_pinned          Boolean  @default(false)
-  created_by_user_id Int?
-  created_at         DateTime @default(now()) @db.Timestamp(6)
-  updated_at         DateTime @default(now()) @updatedAt @db.Timestamp(6)
+  id                     Int      @id @default(autoincrement())
+  store_id               Int
+  customer_id            Int
+  body                   String   @db.Text
+  is_pinned              Boolean  @default(false)
+  /// QUI-1219: 'note' | 'call' | 'meeting' | 'visit' | 'other' (a logged activity is a typed note).
+  kind                   String   @default("note") @db.VarChar(20)
+  created_by_user_id     Int?
+  created_at             DateTime @default(now()) @db.Timestamp(6)
+  updated_at             DateTime @default(now()) @updatedAt @db.Timestamp(6)
+  /// QUI-1254: nota interna escrita en la Bandeja. Conversación de origen
+  /// (el perfil enlaza a `/admin/customers/inbox?c=<id>`) y mensaje de origen
+  /// (único: una nota del chat = una nota del perfil). Nulos en las notas
+  /// creadas desde el perfil.
+  source_conversation_id Int?
+  source_message_id      Int?     @unique
 
-  store      stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  customer   users  @relation("crm_notes_customer", fields: [customer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
-  created_by users? @relation("crm_notes_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  store               stores             @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  customer            users              @relation("crm_notes_customer", fields: [customer_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  created_by          users?             @relation("crm_notes_created_by", fields: [created_by_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  source_conversation crm_conversations? @relation("crm_notes_source_conversation", fields: [source_conversation_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  source_message      crm_messages?      @relation("crm_notes_source_message", fields: [source_message_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@index([store_id, customer_id, created_at])
+  @@index([source_conversation_id])
 }
 
 model crm_campaigns {
@@ -17732,6 +18328,158 @@ model crm_message_templates {
 
   @@unique([social_channel_id, name, language])
   @@index([store_id, status])
+}
+
+/// QUI-1218: saved answers of the CRM inbox. Typing «/» in the composer lists
+/// them; `body` may carry `{{cliente}}`, `{{tienda}}` and `{{ultimo_pedido}}`.
+model crm_quick_replies {
+  id         Int      @id @default(autoincrement())
+  store_id   Int
+  title      String   @db.VarChar(80)
+  /// Lowercase, no spaces; unique per store («/envio»).
+  shortcut   String   @db.VarChar(40)
+  body       String   @db.Text
+  category   String?  @db.VarChar(60)
+  is_active  Boolean  @default(true)
+  created_at DateTime @default(now()) @db.Timestamp(6)
+  updated_at DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, shortcut])
+  @@index([store_id, is_active])
+}
+
+/// QUI-1216: campaña-etiqueta que el dueño asigna a mano a uno o varios
+/// anuncios para agruparlos en el reporte (Meta no envía la campaña en el
+/// `referral` del webhook). `investment_amount` es la inversión manual total.
+model crm_ad_campaigns {
+  id                Int      @id @default(autoincrement())
+  store_id          Int
+  name              String   @db.VarChar(120)
+  investment_amount Decimal? @db.Decimal(14, 2)
+  created_at        DateTime @default(now()) @db.Timestamp(6)
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store stores    @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  ads   crm_ads[]
+
+  @@unique([store_id, name])
+}
+
+/// QUI-1216: anuncio de Meta visto en el `referral` de un mensaje entrante de
+/// WhatsApp. `source_id` es el id del anuncio en Meta, único por tienda.
+model crm_ads {
+  id                Int      @id @default(autoincrement())
+  store_id          Int
+  source_id         String   @db.VarChar(120)
+  source_type       String   @db.VarChar(20)
+  headline          String?  @db.VarChar(300)
+  body              String?  @db.Text
+  source_url        String?  @db.VarChar(1000)
+  campaign_id       Int?
+  investment_amount Decimal? @db.Decimal(14, 2)
+  first_seen_at     DateTime @db.Timestamp(6)
+  last_seen_at      DateTime @db.Timestamp(6)
+  created_at        DateTime @default(now()) @db.Timestamp(6)
+  updated_at        DateTime @default(now()) @updatedAt @db.Timestamp(6)
+
+  store         stores              @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  campaign      crm_ad_campaigns?   @relation(fields: [campaign_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  chats         crm_ad_chats[]
+  conversations crm_conversations[] @relation("crm_conversations_ad")
+  customers     store_users[]       @relation("store_users_crm_ad")
+
+  @@unique([store_id, source_id])
+  @@index([campaign_id])
+}
+
+/// QUI-1216: primer chat de una conversación por un anuncio (unidad de
+/// atribución del reporte). Uno por (anuncio, conversación): los reintentos del
+/// webhook y los clics repetidos al mismo anuncio no suman chats.
+/// `new_contact`: el mensaje abrió la conversación y ningún cliente de la
+/// tienda tenía ese teléfono.
+model crm_ad_chats {
+  id                  Int      @id @default(autoincrement())
+  store_id            Int
+  ad_id               Int
+  conversation_id     Int
+  provider_message_id String   @db.VarChar(255)
+  ctwa_clid           String?  @db.VarChar(255)
+  new_contact         Boolean  @default(false)
+  first_chat_at       DateTime @db.Timestamp(6)
+  created_at          DateTime @default(now()) @db.Timestamp(6)
+
+  store        stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  ad           crm_ads           @relation(fields: [ad_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  conversation crm_conversations @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([ad_id, conversation_id])
+  @@index([store_id, first_chat_at])
+  @@index([conversation_id])
+}
+
+/// QUI-1215: estado de la IA de los flujos en un chat (una fila por
+/// conversación, se crea con el primer cambio). `status`: active | paused |
+/// handed_off. El tope de respuestas (P3 A) vuelve a cero cuando una persona
+/// retoma la IA o el chat se cierra.
+model crm_conversation_agent_state {
+  id                 Int       @id @default(autoincrement())
+  store_id           Int
+  conversation_id    Int       @unique
+  status             String    @default("active") @db.VarChar(20)
+  /// manual | keyword | end_turn | handoff
+  pause_reason       String?   @db.VarChar(30)
+  /// Sin FK: quien pausó puede salir de la tienda y el estado se conserva.
+  paused_by_user_id  Int?
+  paused_at          DateTime? @db.Timestamp(6)
+  /// La IA calla hasta esta fecha (terminar turno con minutos).
+  silenced_until     DateTime? @db.Timestamp(6)
+  /// Último mensaje que escribió una persona de la tienda en el chat.
+  human_replied_at   DateTime? @db.Timestamp(6)
+  /// Última vez que una persona retomó la IA.
+  resumed_at         DateTime? @db.Timestamp(6)
+  replies_count      Int       @default(0)
+  /// Tope vigente de respuestas de la IA en la conversación (lo fija el nodo).
+  replies_cap        Int?
+  /// Último flujo y solicitud que atendieron el chat (sin FK: históricos).
+  definition_id      Int?
+  last_instance_id   Int?
+  handoff_summary    String?   @db.Text
+  handoff_to_user_id Int?
+  handed_off_at      DateTime? @db.Timestamp(6)
+  row_version        Int       @default(0)
+  created_at         DateTime  @default(now()) @db.Timestamp(6)
+  updated_at         DateTime  @default(now()) @updatedAt @db.Timestamp(6)
+
+  store        stores            @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  conversation crm_conversations @relation(fields: [conversation_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@index([store_id, status])
+}
+
+/// QUI-1217 (8B): historial completo de cambios de permiso de un cliente.
+/// `consent`: whatsapp | sms | email | ai_ads. `source`: checkout,
+/// customer_register, customer_form, pos, import, crm_profile,
+/// whatsapp_keyword, whatsapp_button, unsubscribe_link.
+model crm_consent_events {
+  id             Int                      @id @default(autoincrement())
+  store_id       Int
+  customer_id    Int?
+  consent        String                   @db.VarChar(20)
+  previous_value crm_contact_consent_enum?
+  new_value      crm_contact_consent_enum
+  source         String                   @db.VarChar(30)
+  actor_user_id  Int?
+  note           String?                  @db.VarChar(200)
+  created_at     DateTime                 @default(now()) @db.Timestamp(6)
+
+  store    stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  customer users? @relation("crm_consent_events_customer", fields: [customer_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+  actor    users? @relation("crm_consent_events_actor", fields: [actor_user_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
+
+  @@index([store_id, customer_id, created_at])
+  @@index([store_id, created_at])
 }
 
 /// QUI-1199 D9: version history of the templates of a store, one table for
@@ -17840,6 +18588,10 @@ model workflow_definitions {
   source_template_key  String?                         @db.VarChar(80)
   /// P2.11: apagado = no inicia solicitudes nuevas; las vivas siguen.
   is_enabled           Boolean                         @default(true)
+  /// QUI-1215 (P4 A): orden que fija el dueño en la lista de flujos. Si dos
+  /// flujos coinciden con el mismo mensaje de WhatsApp actúa solo el primero
+  /// (menor número; nulo va al final, luego el más antiguo).
+  trigger_priority     Int?
   /// P7.3: per-flow and per-stage permissions. NULL = open (everyone with the
   /// module permission). Shape: { design, view, stages: { [key]: { act } } }.
   access               Json?
@@ -17860,6 +18612,7 @@ model workflow_definitions {
   inbound_hook      workflow_inbound_hooks?
   mailbox           workflow_mailboxes?
   ai_usage          workflow_ai_usage[]
+  entry_claims      workflow_entry_claims[]
 
   @@unique([store_id, key])
   @@index([store_id, status])
@@ -18915,6 +19668,9 @@ model workflow_secrets {
   name               String    @db.VarChar(60)
   value_enc          String
   description        String?   @db.VarChar(200)
+  /// QUI-1225 F4: 'secret' | 'api_key' (api_key carries placement/allowed_host in meta).
+  kind               String    @default("secret") @db.VarChar(20)
+  meta               Json?
   created_by_user_id Int
   last_used_at       DateTime? @db.Timestamp(6)
   created_at         DateTime  @default(now()) @db.Timestamp(6)
@@ -19511,6 +20267,23 @@ model workflow_usage_counters {
   store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([store_id, period, metric])
+}
+
+/// QUI-1258: last time a customer or record entered a flow («no repetir en X
+/// horas»). Written inside the start transaction; the unique index decides.
+model workflow_entry_claims {
+  id            Int      @id @default(autoincrement())
+  store_id      Int
+  definition_id Int
+  /// `once_per.entity` of the trigger registry (order, customer…).
+  entity        String   @db.VarChar(40)
+  entity_key    String   @db.VarChar(80)
+  entered_at    DateTime @default(now()) @db.Timestamp(6)
+
+  store      stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  definition workflow_definitions @relation(fields: [definition_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, definition_id, entity, entity_key], map: "workflow_entry_claims_store_id_definition_id_entity_entity_key")
 }
 
 /// P7.2: immutable audit trail (append-only by trigger, hash-chained per store).

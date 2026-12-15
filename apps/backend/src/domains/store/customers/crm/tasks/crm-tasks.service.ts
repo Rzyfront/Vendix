@@ -15,12 +15,15 @@ import {
 } from '../pipeline/crm-pipeline.service';
 import {
   CrmViewer,
+  crmTaskVisibility,
   activeStoreStaffUserWhere,
   isActiveStoreStaff,
   isStoreCustomer,
+  opportunityVisibility,
   resolveCrmViewer,
 } from '../shared/crm-access';
 import {
+  CompleteCrmNextTaskDto,
   CompleteCrmTaskDto,
   CreateCrmTaskDto,
   CrmTaskStaffQueryDto,
@@ -59,6 +62,7 @@ const TASK_INCLUDE = {
   created_by: { select: PERSON_SELECT },
   opportunity: { select: { id: true, title: true } },
   move_to_stage: { select: { id: true, name: true, kind: true, color: true } },
+  previous_task: { select: { id: true, title: true, status: true } },
   supporters: {
     select: { user: { select: PERSON_SELECT } },
     orderBy: { id: 'asc' },
@@ -71,6 +75,13 @@ type TaskRow = Prisma.crm_tasksGetPayload<{ include: typeof TASK_INCLUDE }>;
 interface ChosenMove {
   opportunity_id: number;
   move_to_stage_id: number;
+}
+
+/** What `complete` adds to the step that marks the task done (QUI-1221). */
+interface CompletionExtras {
+  move?: ChosenMove;
+  outcome_note?: string;
+  next_task?: CompleteCrmNextTaskDto;
 }
 
 interface DayWindow {
@@ -99,6 +110,11 @@ interface DayWindow {
  * the opportunity goes to `move_to_stage_id` through the pipeline service.
  * A task that moves nothing can still move an open opportunity of its
  * customer chosen when completing it (`complete` with a body).
+ *
+ * QUI-1221: completing can also save an outcome note on the task and create
+ * the follow-up task (same customer and opportunity, `previous_task_id`
+ * pointing back). The status step, the note and the new task are written in
+ * one transaction: either all of them or none.
  *
  * "Today" and "overdue" are measured in the store's timezone, not the
  * server's (skill vendix-date-timezone).
@@ -309,15 +325,24 @@ export class CrmTasksService {
   async update(
     id: number,
     dto: UpdateCrmTaskDto,
-    options: { move?: ChosenMove } = {},
+    options: CompletionExtras = {},
   ) {
     const viewer = this.viewer();
     const current = await this.findVisible(viewer, id);
     this.assertSupportOnlyEdit(viewer, current, dto);
     const completing = dto.status === 'done' && current.status !== 'done';
+    const outcome = options.outcome_note?.trim() || null;
+    // The note and the follow-up only belong to the step that completes the
+    // task: on a task already done they would duplicate the follow-up.
+    if (!completing && (outcome || options.next_task)) {
+      throw new VendixHttpException(ErrorCodes.CRM_TASK_005);
+    }
     // A task already done moves nothing, so its choice is not even checked.
     const chosen = completing ? options.move : undefined;
     if (chosen) await this.assertChosenMove(viewer, current, chosen);
+    const nextTask = options.next_task
+      ? await this.prepareNextTask(viewer, current, options.next_task)
+      : null;
     // Plain fields are written as asked; the status step is guarded apart.
     const data: Prisma.crm_tasksUncheckedUpdateManyInput = {};
     const state: Prisma.crm_tasksUncheckedUpdateManyInput = {};
@@ -339,6 +364,12 @@ export class CrmTasksService {
     if (dto.status !== undefined && dto.status !== current.status) {
       state.status = dto.status;
       state.completed_at = dto.status === 'done' ? new Date() : null;
+      // QUI-1221: who completed it, for the customer activity.
+      state.completed_by_user_id =
+        dto.status === 'done' ? viewer.user_id : null;
+      // Each completion writes its own note (or clears it): an old note of a
+      // reopened task is never shown as written by who completes it again.
+      if (completing) state.outcome_note = outcome;
     }
     if (
       dto.move_to_stage_id !== undefined &&
@@ -368,6 +399,7 @@ export class CrmTasksService {
     // opportunity; the other fields of the same request are saved anyway.
     let completed = false;
     let cancelled = false;
+    let nextTaskId: number | null = null;
     if (
       Object.keys(data).length ||
       Object.keys(state).length ||
@@ -392,6 +424,18 @@ export class CrmTasksService {
           });
           completed = completing && count === 1;
           cancelled = state.status === 'cancelled' && count === 1;
+          // Someone else completed it meanwhile: roll back everything rather
+          // than keep half of the step (the note lost, a duplicate follow-up).
+          if (completing && !completed && (outcome || nextTask)) {
+            throw new VendixHttpException(ErrorCodes.CRM_TASK_005);
+          }
+          if (completed && nextTask) {
+            const created = await tx.crm_tasks.create({
+              data: nextTask,
+              select: { id: true },
+            });
+            nextTaskId = created.id;
+          }
         }
         if (support.removed.length) {
           await tx.crm_task_assignees.deleteMany({
@@ -435,8 +479,10 @@ export class CrmTasksService {
     // Reopening never moves it back; only the step to `done` moves it, and
     // only for the request that took that step.
     if (!completed) return task;
+    const next = nextTaskId ? await this.afterNextTaskCreated(viewer, nextTaskId) : null;
     return {
       ...task,
+      ...(next ? { next_task: next } : {}),
       opportunity_move: chosen
         ? await this.moveOpportunity(
             updated.id,
@@ -461,7 +507,11 @@ export class CrmTasksService {
             move_to_stage_id: dto.move_to_stage_id,
           }
         : undefined;
-    return this.update(id, { status: 'done' }, { move });
+    return this.update(
+      id,
+      { status: 'done' },
+      { move, outcome_note: dto.outcome_note, next_task: dto.next_task },
+    );
   }
 
   reopen(id: number) {
@@ -516,15 +566,7 @@ export class CrmTasksService {
   }
 
   private visibility(viewer: CrmViewer): Prisma.crm_tasksWhereInput {
-    return viewer.can_see_all_tasks
-      ? {}
-      : {
-          OR: [
-            { assigned_user_id: viewer.user_id },
-            { created_by_user_id: viewer.user_id },
-            { supporters: { some: { user_id: viewer.user_id } } },
-          ],
-        };
+    return crmTaskVisibility(viewer);
   }
 
   /** The user is the assignee or one of the support people. */
@@ -700,7 +742,8 @@ export class CrmTasksService {
   }
 
   /**
-   * Same visibility as the pipeline: a seller only reaches their own. With a
+   * Same visibility as the pipeline: a seller only reaches the ones they own
+   * or help with ({@link opportunityVisibility}). With a
    * customer, the opportunity must be that customer's, so a task of one
    * customer never moves another customer's opportunity.
    */
@@ -715,7 +758,7 @@ export class CrmTasksService {
         id: opportunityId,
         ...(customerId ? { customer_id: customerId } : {}),
         ...(openOnly ? { status: 'open' as const } : {}),
-        ...(viewer.can_see_all ? {} : { owner_user_id: viewer.user_id }),
+        ...opportunityVisibility(viewer),
       },
     });
     if (!found) throw new VendixHttpException(ErrorCodes.CRM_OPPORTUNITY_001);
@@ -735,6 +778,68 @@ export class CrmTasksService {
     if (!opportunityId) throw new VendixHttpException(ErrorCodes.CRM_TASK_002);
     await this.assertOpportunityVisible(viewer, opportunityId);
     await this.pipeline.assertTaskTargetStage(opportunityId, stageId);
+  }
+
+  /**
+   * Row of the follow-up task, checked before anything is written. It keeps
+   * the customer and the opportunity of the completed task, which must still
+   * be of this store (the opportunity is inherited as the viewer sees it on
+   * the task, without the owner filter); the assignee follows the same rules
+   * as creating a task.
+   * Without `assigned_user_id` it is the completed task's assignee, or the
+   * viewer when they may not assign it to someone else.
+   */
+  private async prepareNextTask(
+    viewer: CrmViewer,
+    current: TaskRow,
+    dto: CompleteCrmNextTaskDto,
+  ): Promise<Prisma.crm_tasksUncheckedCreateInput> {
+    const assignee =
+      dto.assigned_user_id !== undefined
+        ? dto.assigned_user_id
+        : viewer.can_see_all_tasks || current.assigned_user_id === viewer.user_id
+          ? current.assigned_user_id
+          : viewer.user_id;
+    await this.assertAssignee(viewer, assignee);
+    if (
+      current.customer_id &&
+      !(await isStoreCustomer(this.prisma, current.customer_id))
+    ) {
+      throw new VendixHttpException(ErrorCodes.CRM_CUSTOMER_001);
+    }
+    // The completer already sees this opportunity through the task (support
+    // people included), so the follow-up inherits it without the owner
+    // filter: it only has to still be of this store (scoped client).
+    if (
+      current.opportunity_id &&
+      !(await this.prisma.crm_opportunities.count({
+        where: { id: current.opportunity_id },
+      }))
+    ) {
+      throw new VendixHttpException(ErrorCodes.CRM_OPPORTUNITY_001);
+    }
+    return {
+      store_id: viewer.store_id,
+      title: dto.title.trim(),
+      due_at: dto.due_at ? new Date(dto.due_at) : null,
+      assigned_user_id: assignee,
+      created_by_user_id: viewer.user_id,
+      customer_id: current.customer_id,
+      opportunity_id: current.opportunity_id,
+      previous_task_id: current.id,
+    };
+  }
+
+  /** Notices and reminders of the follow-up task, once the step is saved. */
+  private async afterNextTaskCreated(viewer: CrmViewer, id: number) {
+    const row = await this.prisma.crm_tasks.findFirst({
+      where: { id },
+      include: TASK_INCLUDE,
+    });
+    if (!row) return null;
+    await this.notifyAssigned(viewer, row);
+    await this.syncReminders(row);
+    return this.toTask(row, new Date());
   }
 
   /**
@@ -974,6 +1079,8 @@ export class CrmTasksService {
       is_overdue:
         row.status === 'pending' && !!row.due_at && row.due_at < now,
       completed_at: row.completed_at,
+      outcome_note: row.outcome_note,
+      previous_task: row.previous_task,
       customer: row.customer,
       assigned_user: row.assigned_user,
       support_users: row.supporters.map((supporter) => supporter.user),

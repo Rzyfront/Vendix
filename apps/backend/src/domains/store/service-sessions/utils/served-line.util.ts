@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client';
+import { LINE_CHARGED_TEXT, LINE_FIRED_OR_DELIVERED_TEXT } from '../../tables/utils/table-line-remove-block.util';
 
 /**
  * QUI-1192 / D9: the ONE rule of «something was served» on a station account (a fact the station cannot void).
@@ -38,15 +39,15 @@ export const PRODUCED_VOID_REASON =
 
 /**
  * Why a station line cannot be removed from the account (the trash shows it, `removeItem` throws it), or null.
- * Same facts as above, one message each; `produced` = its production order already produced (by product + variant).
+ * Same facts as above; `produced` = its production order already produced (by product + variant); `charged` = the
+ * account is already charged (QUI-1210: the only way out is the refund from the order detail).
  */
-export function removeBlockedReason(line: ServedLineCandidate, produced: boolean): string | null {
+export function removeBlockedReason(line: ServedLineCandidate, produced: boolean, charged: boolean): string | null {
   if (line.cancelled_at) return `${line.product_name} se canceló: no se cobra y queda como registro.`;
-  if (line.delivered_at) return `${line.product_name} ya se entregó al cliente; no se puede quitar de la cuenta.`;
+  if (charged) return LINE_CHARGED_TEXT;
+  if (line.delivered_at) return LINE_FIRED_OR_DELIVERED_TEXT;
   // Any KDS row (even a cancelled one) keeps the line: deleting it would orphan the ticket history.
-  if (line.inventory_consumed_at_fire || (line.kitchen_ticket_items?.length ?? 0) > 0) {
-    return `${line.product_name} ya se envió a cocina; no se puede quitar de la cuenta.`;
-  }
+  if (line.inventory_consumed_at_fire || (line.kitchen_ticket_items?.length ?? 0) > 0) return LINE_FIRED_OR_DELIVERED_TEXT;
   if (produced) return `${line.product_name} ya se produjo; no se puede quitar de la cuenta.`;
   return null;
 }

@@ -70,6 +70,7 @@ describe('InvoicingService · desglose de tributos por línea', () => {
         }),
       },
       fiscal_close_sessions: { findFirst: jest.fn().mockResolvedValue(null) },
+      fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
       products: { findMany: jest.fn().mockResolvedValue([]) },
       withoutScope: () => ({
         dian_configurations: { findFirst: jest.fn().mockResolvedValue(null) },

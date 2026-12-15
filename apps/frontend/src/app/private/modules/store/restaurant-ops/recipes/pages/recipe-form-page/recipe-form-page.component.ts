@@ -10,7 +10,15 @@ import {
 } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { startWith, switchMap } from 'rxjs/operators';
+import { forkJoin, Observable, of, Subject } from 'rxjs';
+import {
+  catchError,
+  debounceTime,
+  filter,
+  map,
+  startWith,
+  switchMap,
+} from 'rxjs/operators';
 import {
   AbstractControl,
   FormArray,
@@ -47,7 +55,11 @@ import {
   ProductProfileVariant,
 } from '../../../../../../../shared/components/product-profile/index';
 import { ProductsService } from '../../../../products/services/products.service';
-import { Product } from '../../../../products/interfaces/product.interface';
+import {
+  Product,
+  ProductQueryDto,
+  ProductState,
+} from '../../../../products/interfaces/product.interface';
 import { RecipesService, RecipeMutationError } from '../../services';
 import {
   CreateRecipeDto,
@@ -79,6 +91,19 @@ interface RecipeFormShape {
  * FormControl<string>). Use this to require at least one element in a
  * FormArray — e.g. a recipe's BOM must have ≥1 component.
  */
+/**
+ * Results per server query of the yield selector (QUI-1212). Two queries run
+ * per term (prepared + batch-produced), so a page shows at most twice this.
+ */
+export const YIELD_SEARCH_LIMIT = 50;
+/** Debounce of the yield selector remote search, in ms. */
+export const YIELD_SEARCH_DEBOUNCE_MS = 250;
+
+/** Yield candidate rule: prepared dishes or batch-produced products. */
+function isYieldCandidate(p: Product): boolean {
+  return p.product_type === 'prepared' || p.is_batch_produced === true;
+}
+
 function atLeastOneItemValidator(control: AbstractControl): ValidationErrors | null {
   if (control instanceof FormArray) {
     return control.length > 0 ? null : { minItems: true };
@@ -220,7 +245,55 @@ export class RecipeFormPageComponent implements OnInit {
    * fila base se descarta — nunca es seleccionable. Un producto SIN variantes
    * se ofrece tal cual (`"<id>"`). Ver `buildYieldOptions`.
    */
-  readonly yieldOptions = signal<SelectorOption[]>([]);
+  private readonly yieldSearchResults = signal<SelectorOption[]>([]);
+  /**
+   * Opciones fijadas que deben seguir visibles aunque la búsqueda remota
+   * cambie la página: la del producto de la receta en edición y la del plato
+   * preseleccionado por el atajo del KDS. Así el selector conserva su etiqueta.
+   */
+  private readonly pinnedYieldOptions = signal<SelectorOption[]>([]);
+  /**
+   * QUI-1212: el selector busca en el servidor (nombre o SKU), así que las
+   * opciones son la página actual de resultados más la fijada (sin repetir).
+   * La fijada solo se muestra mientras sea el valor elegido: si el usuario
+   * cambia de plato no queda encabezando búsquedas que no coinciden.
+   */
+  readonly yieldOptions = computed<SelectorOption[]>(() => {
+    const selected = this.yieldSelection();
+    const pinned = this.pinnedYieldOptions().filter(
+      (o) => String(o.value) === selected,
+    );
+    const pinnedKeys = new Set(pinned.map((o) => String(o.value)));
+    return [
+      ...pinned,
+      ...this.yieldSearchResults().filter(
+        (o) => !pinnedKeys.has(String(o.value)),
+      ),
+    ];
+  });
+  /** true tras la primera respuesta (o error) de la búsqueda de productos. */
+  private readonly yieldCatalogLoaded = signal(false);
+  /** Búsqueda remota en vuelo (después de la carga inicial). */
+  readonly isSearchingProducts = signal(false);
+  /** La última página llegó llena: puede haber más resultados que afinar. */
+  readonly yieldResultsTruncated = signal(false);
+  /** Ayuda bajo el selector de producto: buscando o resultados recortados. */
+  readonly yieldHelpText = computed(() => {
+    if (this.isEditMode()) return '';
+    if (this.isSearchingProducts()) return 'Buscando productos…';
+    if (this.yieldResultsTruncated()) {
+      return 'Se muestran los primeros resultados: escribe el nombre o el código para afinar.';
+    }
+    return '';
+  });
+  private readonly yieldSearch$ = new Subject<string>();
+  private yieldSearchStarted = false;
+  /**
+   * Último término enviado al servidor. Evita repetir la misma consulta (el
+   * selector emite '' cada vez que se abre) y se limpia si la consulta falla,
+   * para que reabrir el panel la reintente.
+   */
+  private lastYieldTerm: string | null = null;
   /** Optional safe internal route to return to after save/reactivate/cancel. */
   private readonly returnUrl = signal<string | null>(null);
 
@@ -274,6 +347,14 @@ export class RecipeFormPageComponent implements OnInit {
     preparation_notes: this.fb.nonNullable.control(''),
     is_active: this.fb.nonNullable.control(true),
   });
+
+  /** Valor del selector de producto como signal (zoneless). */
+  private readonly yieldSelection = toSignal(
+    this.form.controls.yield_selection.valueChanges.pipe(
+      startWith(this.form.controls.yield_selection.value),
+    ),
+    { initialValue: this.form.controls.yield_selection.value },
+  );
 
   /** Bridge form.status to a signal so the StickyHeader can react to validity. */
   private readonly formStatus = toSignal(
@@ -350,29 +431,24 @@ export class RecipeFormPageComponent implements OnInit {
      * `untracked`, de modo que limpiarla no reentra al effect.
      */
     effect(() => {
+      if (!this.yieldCatalogLoaded()) return;
       const options = this.yieldOptions();
-      if (this.isLoadingProducts() || options.length === 0) return;
       const pending = untracked(this.pendingYieldSelection);
       if (pending == null) return;
 
       untracked(() => {
         this.pendingYieldSelection.set(null);
-        const control = this.form.controls.yield_selection;
-        const match = options.some(
+        const match = options.find(
           (o) => String(o.value) === pending && o.disabled !== true,
         );
         if (match) {
-          control.setValue(pending);
+          this.applyPendingYield(match);
           return;
         }
-        // Valor por defecto sensato: SIN selección. Nunca se auto-asigna una
-        // variante (la intención del usuario es incognoscible, misma regla
-        // que `parseYieldSelection`), pero tampoco se deja basura escrita.
-        control.setValue(null);
-        control.markAsTouched();
-        this.submitError.set(
-          'No se pudo preseleccionar el plato del atajo: elige abajo el plato o la variante que produce esta receta. Si el plato tiene variantes, la receta se crea sobre una variante, nunca sobre el producto base.',
-        );
+        // QUI-1212: la búsqueda es paginada, así que el plato del atajo puede
+        // no estar en la primera página. Se consulta su detalle antes de
+        // rechazar la clave.
+        this.lookupPendingYield(pending);
       });
     });
   }
@@ -384,11 +460,12 @@ export class RecipeFormPageComponent implements OnInit {
     }
 
     const id = this.route.snapshot.paramMap.get('id');
-    // La ficha de lectura no usa el catálogo: pedirlo solo cuando se va a
-    // crear o editar evita una llamada inútil y un toast de error para roles
-    // sin permiso de productos.
-    if (!id || this.isEditRequested()) {
-      this.loadYieldOptions();
+    // La ficha de lectura no usa el catálogo: pedirlo solo al crear evita una
+    // llamada inútil y un toast de error para roles sin permiso de productos.
+    // QUI-1212: en edición el producto está bloqueado y se muestra el de la
+    // receta (opción fijada), así que solo la creación consulta el catálogo.
+    if (!id) {
+      this.startYieldSearch();
     }
 
     if (id) {
@@ -535,65 +612,181 @@ export class RecipeFormPageComponent implements OnInit {
     return options;
   }
 
-  private loadYieldOptions(): void {
+  /**
+   * Busca candidatos de rendimiento en el servidor por nombre o SKU. El
+   * listado no admite un OR entre `product_type` e `is_batch_produced`, así
+   * que corren dos consultas y se unen por id (un plato preparado y producido
+   * en lote aparece una sola vez). Sin `include_variants`, `product_variants`
+   * llega vacío y el expansor degradaría a ofrecer la base: lo prohibido.
+   */
+  private searchYieldProducts(
+    term: string,
+  ): Observable<{ options: SelectorOption[]; truncated: boolean }> {
+    const search = term.trim();
+    const base: ProductQueryDto = {
+      limit: YIELD_SEARCH_LIMIT,
+      state: ProductState.ACTIVE,
+      include_variants: true,
+      ...(search !== '' && { search }),
+    };
+    return forkJoin([
+      this.productsService.getProducts({ ...base, product_type: 'prepared' }),
+      this.productsService.getProducts({ ...base, is_batch_produced: true }),
+    ]).pipe(
+      map(([prepared, batch]) => {
+        const preparedRows = prepared.data ?? [];
+        const batchRows = batch.data ?? [];
+        const byId = new Map<number, Product>();
+        for (const p of [...preparedRows, ...batchRows]) {
+          if (!byId.has(p.id)) byId.set(p.id, p);
+        }
+        return {
+          options: this.buildYieldOptions(
+            Array.from(byId.values()).filter(isYieldCandidate),
+          ),
+          truncated:
+            preparedRows.length >= YIELD_SEARCH_LIMIT ||
+            batchRows.length >= YIELD_SEARCH_LIMIT,
+        };
+      }),
+    );
+  }
+
+  /** Arranca la búsqueda remota del selector y carga la primera página. */
+  private startYieldSearch(): void {
+    if (this.yieldSearchStarted) return;
+    this.yieldSearchStarted = true;
     this.isLoadingProducts.set(true);
+    this.yieldSearch$
+      .pipe(
+        debounceTime(YIELD_SEARCH_DEBOUNCE_MS),
+        map((term) => term.trim()),
+        filter((term) => term !== this.lastYieldTerm),
+        switchMap((term) => {
+          this.lastYieldTerm = term;
+          if (this.yieldCatalogLoaded()) this.isSearchingProducts.set(true);
+          return this.searchYieldProducts(term).pipe(catchError(() => of(null)));
+        }),
+        takeUntilDestroyed(this.destroyRef),
+      )
+      .subscribe((result) => {
+        if (result == null) {
+          // Sin `lastYieldTerm`, reabrir el panel o repetir el término reintenta.
+          this.lastYieldTerm = null;
+          this.toastService.error(
+            'No se pudieron cargar los productos preparados',
+          );
+        } else {
+          this.yieldSearchResults.set(result.options);
+          this.yieldResultsTruncated.set(result.truncated);
+        }
+        this.isSearchingProducts.set(false);
+        this.isLoadingProducts.set(false);
+        this.yieldCatalogLoaded.set(true);
+      });
+    this.yieldSearch$.next('');
+  }
+
+  /** Término tecleado en el selector de producto ('' al abrir el panel). */
+  onYieldSearch(term: string): void {
+    this.yieldSearch$.next(term ?? '');
+  }
+
+  /** Fija la opción del atajo y la escribe en el control. */
+  private applyPendingYield(option: SelectorOption): void {
+    this.pinnedYieldOptions.set([option]);
+    this.form.controls.yield_selection.setValue(String(option.value));
+  }
+
+  /**
+   * El plato del atajo no está en la página cargada: se pide su detalle y se
+   * acepta solo si está activo (igual que el listado, que pide
+   * `state: active`), es candidato y la clave pedida existe entre sus
+   * opciones (un plato con variantes nunca ofrece su base). Si mientras tanto
+   * el usuario ya eligió un producto a mano, su elección manda.
+   */
+  private lookupPendingYield(pending: string): void {
+    const parsed = this.parseYieldSelection(pending);
+    if (parsed == null) {
+      this.rejectPendingYield();
+      return;
+    }
     this.productsService
-      // Sin `include_variants`, `product_variants` llega vacío y el expansor
-      // degradaría a ofrecer la base — exactamente lo prohibido.
-      .getProducts({
-        limit: 500,
-        state: 'active' as any,
-        include_variants: true,
-      })
+      .getProductById(parsed.product_id)
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
-        next: (response) => {
-          const rows = response.data || [];
-          const filtered = rows.filter(
-            (p: Product) =>
-              p.product_type === 'prepared' || p.is_batch_produced === true,
+        next: (product) => {
+          if (this.userPickedYield()) return;
+          const options =
+            product != null &&
+            product.state === ProductState.ACTIVE &&
+            isYieldCandidate(product)
+              ? this.buildYieldOptions([product])
+              : [];
+          const match = options.find(
+            (o) => String(o.value) === pending && o.disabled !== true,
           );
-          this.yieldOptions.set(this.buildYieldOptions(filtered));
-          this.ensureEditSelectionVisible();
-          this.isLoadingProducts.set(false);
+          if (match) {
+            this.applyPendingYield(match);
+          } else {
+            this.rejectPendingYield();
+          }
         },
         error: () => {
-          this.toastService.error('No se pudieron cargar los productos preparados');
-          this.isLoadingProducts.set(false);
+          if (!this.userPickedYield()) this.rejectPendingYield();
         },
       });
   }
 
+  /** El usuario ya eligió un producto a mano (el atajo no debe pisarlo). */
+  private userPickedYield(): boolean {
+    const control = this.form.controls.yield_selection;
+    return control.dirty && control.value != null;
+  }
+
+  private rejectPendingYield(): void {
+    // Valor por defecto sensato: SIN selección. Nunca se auto-asigna una
+    // variante (la intención del usuario es incognoscible, misma regla que
+    // `parseYieldSelection`), pero tampoco se deja basura escrita.
+    const control = this.form.controls.yield_selection;
+    control.setValue(null);
+    control.markAsTouched();
+    this.submitError.set(
+      'No se pudo preseleccionar el plato del atajo: elige abajo el plato o la variante que produce esta receta. Si el plato tiene variantes, la receta se crea sobre una variante, nunca sobre el producto base.',
+    );
+  }
+
   /**
-   * Red de seguridad del modo edición: si la receta cargada apunta a un yield
-   * cuya opción no existe (receta base heredada de un producto variantizado,
-   * creada antes del paso 6), se agrega UNA opción deshabilitada de solo
-   * lectura para que el campo no quede en blanco. El selector ya está
-   * deshabilitado en edición, así que no reintroduce la base como elegible.
-   * Idempotente: solo agrega cuando la clave falta.
+   * Modo edición: el selector está bloqueado y no consulta el catálogo
+   * (QUI-1212), así que se fija UNA opción de solo lectura con el producto de
+   * la receta para que el campo muestre su nombre. Cubre también la receta
+   * base heredada de un producto variantizado (creada antes del paso 6): la
+   * opción va deshabilitada y no reintroduce la base como elegible.
+   * Idempotente: solo fija cuando la clave falta.
    */
   private ensureEditSelectionVisible(): void {
     if (!this.isEditMode()) return;
     const recipe = this.loadedRecipe();
-    if (recipe == null || this.yieldOptions().length === 0) return;
+    if (recipe == null) return;
     const key = this.yieldKey(
       recipe.product_id,
       recipe.product_variant_id ?? null,
     );
-    if (this.yieldOptions().some((o) => String(o.value) === key)) return;
+    if (this.pinnedYieldOptions().some((o) => String(o.value) === key)) return;
+    const productName = recipe.product?.name ?? `Producto #${recipe.product_id}`;
     const variantName =
       recipe.product_variant != null
         ? this.variantDisplayName(recipe.product_variant)
         : null;
-    this.yieldOptions.set([
-      ...this.yieldOptions(),
+    const images = recipe.product?.product_images ?? [];
+    const photo =
+      images.find((img) => img?.is_main)?.image_url ?? images[0]?.image_url;
+    this.pinnedYieldOptions.set([
       {
         value: key,
-        label:
-          variantName != null
-            ? `${recipe.product?.name ?? `Producto #${recipe.product_id}`} — ${variantName}`
-            : (recipe.product?.name ?? `Producto #${recipe.product_id}`),
+        label: variantName != null ? `${productName} — ${variantName}` : productName,
         disabled: true,
+        ...(photo && { imageUrl: photo }),
       },
     ]);
   }
@@ -618,8 +811,7 @@ export class RecipeFormPageComponent implements OnInit {
             preparation_notes: recipe.preparation_notes ?? '',
             is_active: recipe.is_active ?? true,
           });
-          // La receta puede llegar antes que las opciones: si la clave aún no
-          // existe como opción, la red de seguridad la agrega deshabilitada.
+          // El selector bloqueado muestra el producto de la receta.
           this.ensureEditSelectionVisible();
           this.itemsArray.clear({ emitEvent: false });
           for (const item of recipe.items ?? []) {
@@ -687,9 +879,6 @@ export class RecipeFormPageComponent implements OnInit {
    */
   private enterEditMode(): void {
     this.isViewing.set(false);
-    if (this.yieldOptions().length === 0) {
-      this.loadYieldOptions();
-    }
     void this.router.navigate([], {
       relativeTo: this.route,
       queryParams: { mode: 'edit' },

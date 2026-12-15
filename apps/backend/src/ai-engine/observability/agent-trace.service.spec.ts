@@ -377,6 +377,25 @@ describe('AgentTraceService (bounded explicit-scope observability)', () => {
     ).toEqual({});
   });
 
+  it('keeps the uncertain verdict and multi-question counts of the classifier', () => {
+    expect(
+      redactTraceAttributes({
+        classifier_verdict: 'uncertain',
+        classifier_question_count: 3,
+        classifier_answered_count: 2,
+        classifier_unavailable_count: 1,
+      }),
+    ).toEqual({
+      classifier_verdict: 'uncertain',
+      classifier_question_count: 3,
+      classifier_answered_count: 2,
+      classifier_unavailable_count: 1,
+    });
+    expect(
+      redactTraceAttributes({ classifier_answered_count: 'dos', classifier_verdict: 'quizá' }),
+    ).toEqual({});
+  });
+
   it('keeps a stable cause_error_code and drops a free-text message in its place', () => {
     expect(
       redactTraceAttributes({ cause_error_code: 'AI_OBJECTIVE_REQUIRES_RESUME' }),

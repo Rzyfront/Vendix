@@ -840,4 +840,409 @@ describe('InventoryAdjustmentsBulkService', () => {
       ).toBe(mockPrisma);
     });
   });
+
+  // u0-06 characterization (rule C2): pins the legacy behavior; do not edit from the unit that changes this writer.
+  describe('u0-06 characterization', () => {
+    const simple = (id: number, sku: string, over: Record<string, any> = {}) => ({
+      id,
+      name: `Prod ${sku}`,
+      sku,
+      track_inventory: true,
+      cost_price: null,
+      product_variants: [],
+      ...over,
+    });
+
+    it('happy (legacy file path): batchCreateAndCompleteSettled gets location, items and initialLoadFallback; counters and rows', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([
+        simple(1, 'A'),
+        simple(2, 'B'),
+      ]);
+      mockPrisma.stock_levels.findMany.mockResolvedValue([
+        { product_id: 1, product_variant_id: null, quantity_on_hand: 4 },
+        { product_id: 2, product_variant_id: null, quantity_on_hand: 10 },
+      ]);
+
+      const res = await service.uploadFromFile(
+        xlsx([
+          ['A', 10.9],
+          ['B', 3],
+        ]),
+        { location_id: 7, description: 'Conteo marzo' } as any,
+      );
+
+      expect(
+        mockAdjustments.batchCreateAndCompleteSettled,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        mockAdjustments.batchCreateAndCompleteSettled,
+      ).toHaveBeenCalledWith(
+        7,
+        [
+          {
+            product_id: 1,
+            type: 'count_variance',
+            quantity_after: 10,
+            description: 'Conteo marzo',
+          },
+          {
+            product_id: 2,
+            type: 'count_variance',
+            quantity_after: 3,
+            description: 'Conteo marzo',
+          },
+        ],
+        { initialLoadFallback: true },
+      );
+      expect(mockAdjustments.createAdjustmentInTransaction).not.toHaveBeenCalled();
+      expect(mockPrisma.audit_logs.create).not.toHaveBeenCalled();
+      expect(res).toEqual({
+        success: true,
+        total_processed: 2,
+        successful: 2,
+        failed: 0,
+        results: [
+          {
+            row_number: 2,
+            sku: 'A',
+            product_name: 'Prod A',
+            status: 'success',
+            quantity_before: 4,
+            quantity_after: 10,
+            quantity_change: 6,
+            warnings: [],
+          },
+          {
+            row_number: 3,
+            sku: 'B',
+            product_name: 'Prod B',
+            status: 'success',
+            quantity_before: 10,
+            quantity_after: 3,
+            quantity_change: -7,
+            warnings: [],
+          },
+        ],
+      });
+    });
+
+    it('happy: default description and per-row type/description/cost override the global ones', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([
+        simple(1, 'A'),
+        simple(2, 'B', { cost_price: 50 }),
+      ]);
+      mockPrisma.stock_levels.findMany.mockResolvedValue([
+        { product_id: 1, product_variant_id: null, quantity_on_hand: 5 },
+        { product_id: 2, product_variant_id: null, quantity_on_hand: 0 },
+      ]);
+      const ws = XLSX.utils.aoa_to_sheet([
+        ['SKU', 'Cantidad Nueva', 'Tipo Ajuste', 'Descripción', 'Precio Compra'],
+        ['A', 2, 'robo', 'Faltante', ''],
+        ['B', 8, 'carga inicial', '', '12,5'],
+      ]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'S');
+      const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+
+      const res = await service.uploadFromFile(buffer, { location_id: 7 } as any);
+
+      const items =
+        mockAdjustments.batchCreateAndCompleteSettled.mock.calls[0][1];
+      expect(items[0]).toEqual({
+        product_id: 1,
+        type: 'theft',
+        quantity_after: 2,
+        description: 'Faltante',
+      });
+      // The per-row «Precio Compra» (comma decimal) travels as unit_cost only
+      // on initial_load rows.
+      expect(items[1]).toEqual({
+        product_id: 2,
+        type: 'initial_load',
+        unit_cost: 12.5,
+        quantity_after: 8,
+        description: 'Ajuste masivo de inventario',
+      });
+      expect(res.successful).toBe(2);
+      expect(res.failed).toBe(0);
+    });
+
+    it('settled outcome with ok=false turns the row into an error with exact message and flips success', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([
+        simple(1, 'A'),
+        simple(2, 'B'),
+      ]);
+      mockAdjustments.batchCreateAndCompleteSettled.mockResolvedValue([
+        { index: 0, ok: true },
+        { index: 1, ok: false, error: { message: 'Stock insuficiente' } },
+      ]);
+
+      const res = await service.uploadFromFile(
+        xlsx([
+          ['A', 1],
+          ['B', 2],
+        ]),
+        dto,
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.total_processed).toBe(2);
+      // The counters are computed after the settled outcomes, so a settled
+      // failure is counted as failed (not as successful).
+      expect(res.failed).toBe(1);
+      expect(res.successful).toBe(1);
+      expect(res.results[1]).toMatchObject({
+        row_number: 3,
+        sku: 'B',
+        status: 'error',
+        message: 'Error al aplicar ajuste: Stock insuficiente',
+      });
+      expect(res.results[0].status).toBe('success');
+    });
+
+    it('invalid rows: exact messages and row numbers, valid rows still applied', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([
+        simple(1, 'OK'),
+        simple(2, 'NOTRACK', { track_inventory: false }),
+      ]);
+
+      const res = await service.uploadFromFile(
+        xlsx([
+          ['OK', 5],
+          ['NOPE', 3],
+          ['OK2', -1],
+          ['NOTRACK', 4],
+          ['', 1],
+        ]),
+        dto,
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.total_processed).toBe(5);
+      expect(res.successful).toBe(1);
+      expect(res.failed).toBe(4);
+      expect(res.results.map((r) => [r.row_number, r.sku, r.status])).toEqual([
+        [2, 'OK', 'success'],
+        [3, 'NOPE', 'error'],
+        [4, 'OK2', 'error'],
+        [5, 'NOTRACK', 'error'],
+        [6, '', 'error'],
+      ]);
+      expect(res.results[1].message).toBe(
+        'Producto con SKU "NOPE" no encontrado; verifica el SKU. Para crear un producto nuevo deja el SKU vacío y agrega el Nombre Producto',
+      );
+      expect(res.results[2].message).toBe(
+        'Cantidad inválida: -1. Debe ser un número >= 0',
+      );
+      expect(res.results[3].message).toBe(
+        'El producto no tiene seguimiento de inventario habilitado',
+      );
+      expect(res.results[4].message).toBe(
+        'SKU vacío o no proporcionado; para crear un producto nuevo agrega el Nombre Producto',
+      );
+      const items =
+        mockAdjustments.batchCreateAndCompleteSettled.mock.calls[0][1];
+      expect(items).toHaveLength(1);
+      expect(items[0].product_id).toBe(1);
+    });
+
+    it('non-numeric quantity: error message echoes the raw value', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([simple(1, 'A')]);
+
+      const res = await service.uploadFromFile(xlsx([['A', 'abc']]), dto);
+
+      expect(res.failed).toBe(1);
+      expect(res.results[0]).toMatchObject({
+        row_number: 2,
+        status: 'error',
+        message: 'Cantidad inválida: abc. Debe ser un número >= 0',
+      });
+      expect(
+        mockAdjustments.batchCreateAndCompleteSettled,
+      ).not.toHaveBeenCalled();
+    });
+
+    it('file without data rows raises 400 with the exact message; missing SKU column too', async () => {
+      const header = XLSX.utils.aoa_to_sheet([['SKU', 'Cantidad Nueva']]);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, header, 'S');
+      const only_header = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+      await expect(service.uploadFromFile(only_header, dto)).rejects.toThrow(
+        'El archivo debe contener al menos una fila de encabezados y una fila de datos',
+      );
+
+      const ws = XLSX.utils.aoa_to_sheet([['Foo', 'Cantidad Nueva'], ['A', 1]]);
+      const wb2 = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb2, ws, 'S');
+      const no_sku = XLSX.write(wb2, { type: 'buffer', bookType: 'xlsx' });
+      await expect(service.uploadFromFile(no_sku, dto)).rejects.toThrow(
+        'No se encontró la columna SKU en el archivo. Columnas esperadas: SKU, Cantidad Nueva',
+      );
+    });
+
+    it('duplicate SKU in file: second occurrence is an error, first is applied, one item sent', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([simple(1, 'A')]);
+
+      const res = await service.uploadFromFile(
+        xlsx([
+          ['A', 5],
+          ['A', 9],
+        ]),
+        dto,
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.total_processed).toBe(2);
+      expect(res.successful).toBe(1);
+      expect(res.failed).toBe(1);
+      expect(res.results[0]).toMatchObject({ row_number: 2, status: 'success' });
+      expect(res.results[1]).toEqual({
+        row_number: 3,
+        sku: 'A',
+        status: 'error',
+        message:
+          'SKU duplicado en el archivo: "A" ya aparece en una fila anterior',
+      });
+      const items =
+        mockAdjustments.batchCreateAndCompleteSettled.mock.calls[0][1];
+      expect(items).toHaveLength(1);
+      expect(items[0].quantity_after).toBe(5);
+    });
+
+    it('session commit: createAdjustmentInTransaction args, receipt in audit_logs and emit', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([simple(1, 'A')]);
+      mockPrisma.stock_levels.findMany.mockResolvedValue([
+        { product_id: 1, product_variant_id: null, quantity_on_hand: 4 },
+      ]);
+      mockS3.downloadImage.mockResolvedValue(xlsx([['A', 10]]));
+
+      const res: any = await service.uploadFromSession(
+        'sid-1',
+        { location_id: 7, description: 'Conteo' } as any,
+        { offset: 0, limit: 100 },
+      );
+
+      expect(
+        mockAdjustments.createAdjustmentInTransaction,
+      ).toHaveBeenCalledTimes(1);
+      const call = mockAdjustments.createAdjustmentInTransaction.mock.calls[0];
+      expect(call[0].audit_logs).toBe(mockPrisma.audit_logs);
+      expect(call[1]).toEqual({
+        product_id: 1,
+        type: 'count_variance',
+        quantity_after: 10,
+        description: 'Conteo',
+        location_id: 7,
+      });
+      expect(call[2]).toEqual({
+        approvedByUserId: 9,
+        initialLoadFallback: true,
+      });
+      expect(
+        mockAdjustments.batchCreateAndCompleteSettled,
+      ).not.toHaveBeenCalled();
+      expect(mockPrisma.audit_logs.create).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.audit_logs.create.mock.calls[0][0].data).toMatchObject({
+        store_id: 3,
+        organization_id: 1,
+        user_id: 9,
+        request_id: 'bulk-adjustments:sid-1:2',
+        resource: 'bulk_inventory_session:sid-1',
+        action: 'bulk_inventory.row_committed',
+        resource_id: 2,
+        metadata: { adjustment_id: 700 },
+      });
+      expect(mockAdjustments.emitInventoryAdjusted).toHaveBeenCalledTimes(1);
+      expect(mockAdjustments.emitInventoryAdjusted.mock.calls[0][1]).toBe(1);
+      expect(mockAdjustments.emitInventoryAdjusted.mock.calls[0][2]).toBe(9);
+      expect(res.successful).toBe(1);
+      expect(res.failed).toBe(0);
+      expect(res.results[0]).toMatchObject({
+        row_number: 2,
+        sku: 'A',
+        status: 'success',
+        action: 'adjusted',
+        quantity_before: 4,
+        quantity_after: 10,
+        quantity_change: 6,
+      });
+    });
+
+    it('session commit: createAdjustmentInTransaction failure marks the row as error and writes no receipt', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([simple(1, 'A')]);
+      mockAdjustments.createAdjustmentInTransaction.mockRejectedValue(
+        new Error('boom'),
+      );
+      mockS3.downloadImage.mockResolvedValue(xlsx([['A', 10]]));
+
+      const res: any = await service.uploadFromSession(
+        'sid-2',
+        dto,
+        { offset: 0, limit: 100 },
+      );
+
+      expect(res.success).toBe(false);
+      expect(res.failed).toBe(1);
+      expect(res.successful).toBe(0);
+      expect(res.results[0]).toMatchObject({
+        row_number: 2,
+        status: 'error',
+        message: 'Error al aplicar fila: boom',
+      });
+      expect(mockPrisma.audit_logs.create).not.toHaveBeenCalled();
+      expect(mockAdjustments.emitInventoryAdjusted).not.toHaveBeenCalled();
+    });
+
+    it('session commit: duplicate SKU is an error and the page adjusts only the first row', async () => {
+      mockPrisma.products.findMany.mockResolvedValue([simple(1, 'A')]);
+      mockS3.downloadImage.mockResolvedValue(
+        xlsx([
+          ['A', 5],
+          ['A', 9],
+        ]),
+      );
+
+      const res: any = await service.uploadFromSession('sid-3', dto, {
+        offset: 0,
+        limit: 100,
+      });
+
+      expect(
+        mockAdjustments.createAdjustmentInTransaction,
+      ).toHaveBeenCalledTimes(1);
+      expect(
+        mockAdjustments.createAdjustmentInTransaction.mock.calls[0][1],
+      ).toMatchObject({ product_id: 1, quantity_after: 5 });
+      expect(res.successful).toBe(1);
+      expect(res.failed).toBe(1);
+      expect(res.results[1].message).toBe(
+        'SKU duplicado en el archivo: "A" ya aparece en una fila anterior',
+      );
+    });
+
+    it('variant with track_inventory_override=false: error even if the parent tracks inventory', async () => {
+      mockPrisma.product_variants.findMany.mockResolvedValue([
+        {
+          id: 22,
+          sku: 'CAM-R',
+          product_id: 5,
+          name: 'Rojo',
+          track_inventory_override: false,
+          cost_price: null,
+          products: { name: 'Camisa', track_inventory: true, cost_price: null },
+        },
+      ]);
+
+      const res = await service.uploadFromFile(xlsx([['CAM-R', 3]]), dto);
+
+      // track_inventory_override=false wins over the parent flag
+      expect(res.failed).toBe(1);
+      expect(res.results[0].message).toBe(
+        'El producto no tiene seguimiento de inventario habilitado',
+      );
+      expect(
+        mockAdjustments.batchCreateAndCompleteSettled,
+      ).not.toHaveBeenCalled();
+    });
+  });
 });

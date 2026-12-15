@@ -76,6 +76,13 @@ export class AccountingEffects {
       ofType(AccountingActions.updateAccount),
       switchMap(({ id, account }) =>
         this.accounting_service.updateAccount(id, account).pipe(
+          // S13: the backend warns which concepts post to an account whose
+          // name, type or nature changed (non-blocking).
+          tap((response) => {
+            const notice = (response.data as { mapping_notice?: string } | undefined)
+              ?.mapping_notice;
+            if (notice) this.toast.warning(notice);
+          }),
           map((response) =>
             AccountingActions.updateAccountSuccess({ account: response.data }),
           ),
@@ -105,7 +112,10 @@ export class AccountingEffects {
     ),
   );
 
-  // Reload accounts after mutation
+  // Reload accounts after mutation. r9 H8: also the mappings, because
+  // creating, renaming or deleting an account changes what each concept
+  // posts to (equivalent or «Partidas por Clasificar») and the suspense
+  // notice of Contabilidad counts from them.
   accountMutationSuccess$ = createEffect(() =>
     this.actions$.pipe(
       ofType(
@@ -113,7 +123,10 @@ export class AccountingEffects {
         AccountingActions.updateAccountSuccess,
         AccountingActions.deleteAccountSuccess,
       ),
-      map(() => AccountingActions.loadAccounts()),
+      switchMap(() => [
+        AccountingActions.loadAccounts(),
+        AccountingActions.loadAccountMappings({}),
+      ]),
     ),
   );
 

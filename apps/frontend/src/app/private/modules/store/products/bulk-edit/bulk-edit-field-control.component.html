@@ -252,10 +252,13 @@
         }
 
         @case ('account-code') {
-          <app-account-code-select [formControlName]="field().key" />
+          <app-account-code-select
+            [formControlName]="field().key"
+            [allowedPrefixes]="revenueAccountPrefixes"
+          />
           <p class="mt-1.5 text-[10px] leading-tight text-text-secondary">
-            Activado y vacío: se limpia la cuenta y el ingreso vuelve a la
-            cuenta por defecto de la organización.
+            Activado y vacío: se limpia la cuenta del producto y el ingreso
+            sigue la categoría o la cuenta de Mapeos.
           </p>
         }
 
