@@ -1,4 +1,5 @@
 import {
+  WORKFLOW_SECRET_INPUTS,
   WORKFLOW_VENDIX_ACTIONS,
   WorkflowActionDef,
   WorkflowActionErrorPolicy,
@@ -8,6 +9,7 @@ import {
   WorkflowVendixActionName,
   resolveTokens,
 } from '@common/workflows/contract';
+import { resolveHttpRequestMap } from './actions/http-request-map';
 
 /** A `notify` action resolved to its content (who is still the definition's `to`). */
 export interface AppliedNotify {
@@ -25,6 +27,8 @@ export interface AppliedVendixAction {
   map_resolved: Record<string, string | WorkflowAssigneeDef>;
   /** P2.7: what happens when it keeps failing. */
   on_error?: WorkflowActionErrorPolicy;
+  /** Declared field ← path of what the action produced, applied when it ends. */
+  output?: Record<string, string>;
 }
 
 /** What `{{instance.*}}` resolves to while applying a hook. */
@@ -82,8 +86,13 @@ export function applyActionList(
       const v = a as Extract<WorkflowActionDef, { map: unknown }>;
       vendix.push({
         action: v.action,
-        map_resolved: resolveMap(v.map, next, instance),
+        // An action that may carry `{{secrets.NAME}}` keeps it for the call and
+        // encodes each value for the URL or JSON it lands in.
+        map_resolved: WORKFLOW_SECRET_INPUTS[v.action]
+          ? resolveHttpRequestMap(v.map, { fields: next, instance }, v.action)
+          : resolveMap(v.map, next, instance),
         ...(v.on_error ? { on_error: v.on_error } : {}),
+        ...(v.output ? { output: v.output } : {}),
       });
     }
   }

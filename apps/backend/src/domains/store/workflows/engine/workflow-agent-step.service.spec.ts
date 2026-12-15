@@ -629,6 +629,38 @@ describe('QUI-1215 B · agent logic', () => {
     expect(props(plain).customer_id).toBeDefined();
   });
 
+  it('release #1900 P1-4: a saved flow with «Buscar clientes» or «Buscar proveedores» runs without them', async () => {
+    const tools = [
+      { capability: 'vendix.customer.find', mode: 'auto' as const },
+      { capability: 'vendix.supplier.find', mode: 'auto' as const },
+      { capability: 'vendix.product.find', mode: 'auto' as const },
+    ];
+    const permissions = tools.map((t) => workflowCapability(t.capability)!.permission);
+    const call = (name: string) => ({
+      status: 'success',
+      content: '',
+      json: null,
+      model: 'm',
+      tokens: { prompt: 1, completion: 1, total: 2 },
+      toolCalls: [{ id: 'c1', type: 'function', function: { name, arguments: '{"search":"Ana"}' } }],
+    });
+    const s = setup({
+      stage: makeStage({ tools }),
+      publisherPermissions: permissions,
+      aiResults: [
+        call('customer__find'),
+        { status: 'success', content: 'Hola', json: null, model: 'm', tokens: { prompt: 1, completion: 1, total: 2 } },
+      ],
+    });
+    await s.service.execute(row);
+    expect(s.ai.run.mock.calls[0][0].tools.map((t: any) => t.function.name)).toEqual(['product__find']);
+    // Even if the model asks for it by name, it never runs.
+    expect(s.tools.call).not.toHaveBeenCalled();
+    expect(s.settled[0].outcome).toBe('replied');
+    // The internal «Paso de IA» (no customer in front) keeps them.
+    expect(offeredCapabilityTools({ tools }, permissions)).toHaveLength(3);
+  });
+
   describe('review r4 fixes', () => {
     const ok = (content: string, toolCalls?: unknown[]) => ({
       status: 'success',
