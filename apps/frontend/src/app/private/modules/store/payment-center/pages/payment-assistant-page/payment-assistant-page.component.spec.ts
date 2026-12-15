@@ -19,6 +19,7 @@ import {
 } from './payment-assistant-page.component';
 
 const TZ = 'America/Bogota';
+const MAILBOX = { address: 'pagos-abc@in.vendix.com', rotated_at: null };
 
 const settings = (overrides: Partial<AssistantSettings> = {}): AssistantSettings => ({
   exists: true,
@@ -343,7 +344,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
   it('«Probar» gives up after 10 minutes with a clear message', async () => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
-    const fixture = setup(settings({ enabled: true, notices_email_enabled: true }));
+    const fixture = setup(settings({ enabled: true, notices_email_enabled: true, mailbox: MAILBOX }));
     await flush();
     const page = fixture.componentInstance;
     api.testResult.and.returnValue(of({ state: 'waiting' }));
@@ -360,7 +361,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
   it('«Probar» survives a network blip and shows the error only after several failures in a row', async () => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
-    const fixture = setup(settings({ enabled: true, notices_email_enabled: true }));
+    const fixture = setup(settings({ enabled: true, notices_email_enabled: true, mailbox: MAILBOX }));
     await flush();
     const page = fixture.componentInstance;
     api.testResult.and.returnValue(throwError(() => ({ status: 502 })));
@@ -384,7 +385,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
   it('«Probar» stops polling when the page is destroyed or the mailbox is turned off', async () => {
     jasmine.clock().install();
     jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
-    const fixture = setup(settings({ enabled: true, notices_email_enabled: true }));
+    const fixture = setup(settings({ enabled: true, notices_email_enabled: true, mailbox: MAILBOX }));
     await flush();
     const page = fixture.componentInstance;
     api.testResult.and.returnValue(of({ state: 'waiting', since: '2026-12-08T14:59:30.000Z' }));
@@ -400,7 +401,7 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     await flush();
     expect(api.testResult.calls.count()).toBe(calls);
 
-    page.settings.set(settings({ enabled: true, notices_email_enabled: true }));
+    page.settings.set(settings({ enabled: true, notices_email_enabled: true, mailbox: MAILBOX }));
     page.startTest();
     jasmine.clock().tick(1);
     await flush();
@@ -409,6 +410,86 @@ describe('PaymentAssistantPageComponent (QUI-1197 F3)', () => {
     jasmine.clock().tick(20_000);
     await flush();
     expect(api.testResult.calls.count()).toBe(calls);
+  });
+
+  describe('notices on without an address (the environment receives no email)', () => {
+    const on = (mailbox: AssistantSettings['mailbox']) => settings({ enabled: true, notices_email_enabled: true, mailbox });
+    const textOf = (fixture: { nativeElement: HTMLElement }) => fixture.nativeElement.textContent ?? '';
+    const emailToggle = (fixture: { nativeElement: HTMLElement }) =>
+      fixture.nativeElement.querySelector('app-setting-toggle[label="Correo de avisos bancarios"]') as
+        | (HTMLElement & { description?: string })
+        | null;
+
+    it('shows a single «no disponible» state: no badge, «Probar» or guide', async () => {
+      const fixture = setup(on({ address: null, rotated_at: null }));
+      await flush();
+      fixture.detectChanges();
+      const text = textOf(fixture);
+
+      expect(text).toContain('La recepción de correos no está disponible por ahora');
+      expect(text).not.toContain('Esperando el primer correo');
+      expect(text).not.toContain('Probar');
+      expect(text).not.toContain('Guía de configuración');
+      expect(fixture.nativeElement.querySelector('app-assistant-guide')).toBeNull();
+      expect(emailToggle(fixture)?.description).toContain('Puedes apagarlo');
+      expect(api.gmailCode).not.toHaveBeenCalled();
+
+      fixture.componentInstance.startTest();
+      expect(fixture.componentInstance.test().phase).toBe('idle');
+      expect(api.testResult).not.toHaveBeenCalled();
+    });
+
+    it('the notices can still be turned off', async () => {
+      const fixture = setup(on({ address: null, rotated_at: null }));
+      await flush();
+      const page = fixture.componentInstance;
+      expect(page.emailCtrl.enabled).toBeTrue();
+      api.update.and.returnValue(of(settings({ enabled: true })));
+
+      await page.onToggle('notices_email_enabled', false);
+      fixture.detectChanges();
+
+      expect(api.update).toHaveBeenCalledOnceWith({ notices_email_enabled: false });
+      expect(textOf(fixture)).not.toContain('La recepción de correos no está disponible');
+    });
+
+    it('with an address the badge, «Probar» and the guide are there', async () => {
+      const fixture = setup(on(MAILBOX));
+      await flush();
+      fixture.detectChanges();
+      const text = textOf(fixture);
+
+      expect(text).toContain('pagos-abc@in.vendix.com');
+      expect(text).toContain('Esperando el primer correo.');
+      expect(text).toContain('Probar la conexión');
+      expect(text).toContain('Guía de configuración');
+      expect(text).not.toContain('no está disponible por ahora');
+      expect(emailToggle(fixture)?.description).toContain('Te damos una dirección única');
+      expect(api.gmailCode).toHaveBeenCalledTimes(1);
+    });
+
+    it('a running test stops when the address disappears', async () => {
+      jasmine.clock().install();
+      jasmine.clock().mockDate(new Date('2026-12-08T15:00:00.000Z'));
+      const fixture = setup(on(MAILBOX));
+      await flush();
+      const page = fixture.componentInstance;
+      api.testResult.and.returnValue(of({ state: 'waiting', since: '2026-12-08T14:59:30.000Z' }));
+      page.startTest();
+      jasmine.clock().tick(1);
+      await flush();
+      expect(page.test().phase).toBe('waiting');
+
+      api.update.and.returnValue(of(on({ address: null, rotated_at: null })));
+      await page.save();
+      fixture.detectChanges();
+
+      expect(page.test().phase).toBe('idle');
+      const calls = api.testResult.calls.count();
+      jasmine.clock().tick(20_000);
+      await flush();
+      expect(api.testResult.calls.count()).toBe(calls);
+    });
   });
 
   it('editing the form enables «Guardar cambios» through the pristine signal', async () => {
