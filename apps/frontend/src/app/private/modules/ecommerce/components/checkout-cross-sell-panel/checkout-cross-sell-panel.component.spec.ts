@@ -89,6 +89,34 @@ describe('CheckoutCrossSellPanelComponent', () => {
     expect(all('.cs-price__before').length).toBe(1);
   });
 
+  it('con promoción activa muestra el precio que cobra el carrito', async () => {
+    await render({
+      products: [
+        product({
+          final_price: 1000,
+          active_promotion: { promotional_price: 750 } as EcommerceProduct['active_promotion'],
+        }),
+      ],
+    });
+    expect(text(el().querySelector('.cs-price__now'))).toBe('$750');
+    expect(text(el().querySelector('.cs-price__before'))).toBe('$1000');
+    expect(text(el().querySelector('.cs-off'))).toBe('-25%');
+  });
+
+  it('usa los colores de la tienda, sin colores fijos', async () => {
+    const root = document.documentElement.style;
+    const vars = { '--color-primary': '#7c3aed', '--color-secondary': '#0f766e' };
+    Object.entries(vars).forEach(([key, value]) => root.setProperty(key, value));
+    try {
+      await render({ products: [product({ final_price: 800, regular_final_price: 1000 })] });
+      const bg = (selector: string) => getComputedStyle(el().querySelector(selector)!).backgroundColor;
+      expect(bg('.cs-btn:last-child')).toBe('rgb(124, 58, 237)');
+      expect(bg('.cs-off')).toBe('rgb(15, 118, 110)');
+    } finally {
+      Object.keys(vars).forEach((key) => root.removeProperty(key));
+    }
+  });
+
   it('mientras recotiza el envío no deja tocar «Ir a pagar» dos veces', async () => {
     await render({ continuing: true });
     expect(all('.cs-btn')[1].disabled).toBeTrue();

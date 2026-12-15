@@ -106,14 +106,14 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
               <p class="cs-name" [title]="product.name">{{ product.name }}</p>
               <p class="cs-price">
                 <span class="cs-price__now">{{
-                  product.final_price | currency
+                  price(product) | currency
                 }}</span>
                 @if (product.price_unit?.label; as unit) {
                   <span class="cs-price__unit">{{ unit }}</span>
                 }
                 @if (off > 0) {
                   <s class="cs-price__before">{{
-                    product.regular_final_price ?? 0 | currency
+                    priceBefore(product) | currency
                   }}</s>
                 }
               </p>
@@ -188,6 +188,10 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
   styles: [
     `
       :host {
+        /* Todo sale de la paleta de la tienda (primario, secundario y acento). */
+        --cs-on-primary: var(--color-text-on-primary, #fff);
+        --cs-on-secondary: var(--color-text-on-secondary, #fff);
+        --cs-heart: color-mix(in srgb, var(--color-primary) 80%, var(--color-text-primary));
         --cs-ink: var(--color-text-primary);
         --cs-soft: color-mix(in srgb, var(--color-text-primary) 68%, transparent);
         --cs-ease: cubic-bezier(0.34, 1.56, 0.64, 1);
@@ -208,7 +212,7 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
           var(--color-primary),
           color-mix(in srgb, var(--color-primary) 62%, var(--color-accent))
         );
-        color: var(--color-text-on-primary, #fff);
+        color: var(--cs-on-primary);
         box-shadow: 0 6px 14px
           color-mix(in srgb, var(--color-primary) 32%, transparent);
       }
@@ -243,7 +247,15 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
 
       .cs-cheer__heart,
       .cs-heart {
-        color: #f43f5e;
+        color: var(--cs-heart);
+      }
+
+      /* Letra clara u oscura según la luminosidad del color que eligió la tienda. */
+      @supports (color: oklch(from red l c h)) {
+        :host {
+          --cs-on-primary: oklch(from var(--color-primary) clamp(0.2, (0.72 - l) * 1000, 1) 0 0);
+          --cs-on-secondary: oklch(from var(--color-secondary) clamp(0.2, (0.72 - l) * 1000, 1) 0 0);
+        }
       }
 
       /* ---------- Productos ---------- */
@@ -308,15 +320,15 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
       }
 
       .cs-media[data-tint='1'] {
-        --cs-tint: var(--color-warning);
+        --cs-tint: color-mix(in srgb, var(--color-secondary) 60%, var(--color-primary));
       }
 
       .cs-media[data-tint='2'] {
-        --cs-tint: #f472b6;
+        --cs-tint: color-mix(in srgb, var(--color-accent) 70%, var(--color-primary));
       }
 
       .cs-media[data-tint='3'] {
-        --cs-tint: var(--color-accent);
+        --cs-tint: color-mix(in srgb, var(--color-primary) 55%, var(--color-secondary));
       }
 
       .cs-media__img {
@@ -346,8 +358,8 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
         left: 10px;
         padding: 3px 9px;
         border-radius: 999px;
-        background: #be123c;
-        color: #fff;
+        background: var(--color-secondary);
+        color: var(--cs-on-secondary);
         font-size: 12px;
         font-weight: 700;
         line-height: 1.3;
@@ -364,7 +376,7 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
         height: 28px;
         border-radius: 50%;
         background: var(--color-primary);
-        color: var(--color-text-on-primary, #fff);
+        color: var(--cs-on-primary);
         box-shadow: 0 0 0 3px var(--color-surface);
         animation: cs-pop 0.4s var(--cs-ease);
       }
@@ -432,7 +444,7 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
         border: 1.5px solid transparent;
         border-radius: 999px;
         background: var(--color-primary);
-        color: var(--color-text-on-primary, #fff);
+        color: var(--cs-on-primary);
         font: inherit;
         font-size: 14px;
         font-weight: 700;
@@ -523,7 +535,7 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
 
       .cs-btn--pay {
         background: var(--color-primary);
-        color: var(--color-text-on-primary, #fff);
+        color: var(--cs-on-primary);
         box-shadow: 0 8px 18px
           color-mix(in srgb, var(--color-primary) 32%, transparent);
       }
@@ -538,8 +550,7 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
 
       .cs-add:focus-visible,
       .cs-btn:focus-visible {
-        outline: 3px solid
-          color-mix(in srgb, var(--color-primary) 45%, transparent);
+        outline: 3px solid var(--cs-ink);
         outline-offset: 2px;
       }
 
@@ -706,10 +717,20 @@ export class CheckoutCrossSellPanelComponent {
     return crossSellNeedsSelector(product);
   }
 
+  /** Precio que cobra el carrito: con la promoción activa, si la hay. */
+  protected price(product: EcommerceProduct): number {
+    const promo = Number(product.active_promotion?.promotional_price);
+    return promo > 0 ? promo : Number(product.final_price) || 0;
+  }
+
+  protected priceBefore(product: EcommerceProduct): number {
+    return Number(product.active_promotion ? product.final_price : product.regular_final_price) || 0;
+  }
+
   /** Porcentaje de rebaja real (0 = sin rebaja), con los precios del servidor. */
   protected discount(product: EcommerceProduct): number {
-    const now = Number(product.final_price);
-    const before = Number(product.regular_final_price ?? 0);
+    const now = this.price(product);
+    const before = this.priceBefore(product);
     return before > now && now > 0 ? Math.round((1 - now / before) * 100) : 0;
   }
 }
