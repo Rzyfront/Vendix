@@ -33,7 +33,7 @@ import {
 import { campaignCustomerTokens, campaignStoreTokens } from './campaign-recipient-tokens';
 import { CrmUnsubscribeService } from './crm-unsubscribe.service';
 import { pickCampaignTemplate } from './campaign-template-pick';
-import { linkConversationToCustomer } from '../contact-link/link-conversation';
+import { applyPendingOptOuts, linkConversationToCustomer } from '../contact-link/link-conversation';
 
 /** Messages per second one store's campaign hands to the outbound queue. */
 export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
@@ -243,6 +243,18 @@ export class CrmCampaignDispatcher {
         estimated_cost: estimate.estimated_cost,
       });
       return 0;
+    }
+    if (content.channel === 'whatsapp') {
+      // A «BAJA» that only lives in the messages of an already linked chat:
+      // `unknown` counts as a «sí» (decision 7C), so it is applied here.
+      const optedOut = await applyPendingOptOuts(
+        this.prisma,
+        campaign.store_id,
+        audience.eligible,
+      );
+      const reachable = audience.eligible.filter((row) => !optedOut.has(row.customer_id));
+      audience.excluded_no_consent += audience.eligible.length - reachable.length;
+      audience.eligible = reachable;
     }
     if (
       audience.eligible.length === 0 &&

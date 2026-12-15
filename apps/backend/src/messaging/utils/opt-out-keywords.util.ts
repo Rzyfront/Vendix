@@ -17,8 +17,11 @@ const OPT_OUT_KEYWORDS = new Set([
   'NO MAS MENSAJES',
 ]);
 
+/** A longer message is never an opt-out keyword. */
+export const OPT_OUT_MAX_LENGTH = 40;
+
 export function isOptOutKeyword(text: string | null | undefined): boolean {
-  if (!text || text.length > 40) return false;
+  if (!text || text.length > OPT_OUT_MAX_LENGTH) return false;
   const normalized = text
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
