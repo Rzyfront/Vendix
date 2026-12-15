@@ -55,7 +55,11 @@ export interface InputButtonOption {
       }
 
       <!-- Buttons container -->
-      <div [class]="containerClasses + ' ' + customContainerClass()">
+      <div
+        role="group"
+        [attr.aria-label]="label() || null"
+        [class]="containerClasses + ' ' + customContainerClass()"
+      >
         @for (option of options(); track option) {
           <button
             type="button"
@@ -63,6 +67,7 @@ export interface InputButtonOption {
             (click)="selectOption(option.value)"
             [class]="getButtonClasses(option.value)"
             [attr.aria-label]="option.label"
+            [attr.aria-pressed]="value() === option.value"
           >
             @if (option.icon) {
               <app-icon

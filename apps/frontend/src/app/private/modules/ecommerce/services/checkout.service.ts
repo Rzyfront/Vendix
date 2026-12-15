@@ -88,6 +88,8 @@ export interface GuestCheckoutCustomer {
   document_number?: string;
   /** QUI-1227: razón social para la factura electrónica de una empresa. */
   legal_name?: string;
+  /** Tipo de persona elegido; ausente = el servidor lo deduce del documento. */
+  person_type?: 'NATURAL' | 'JURIDICA';
 }
 
 export interface CheckoutShippingAddress {
