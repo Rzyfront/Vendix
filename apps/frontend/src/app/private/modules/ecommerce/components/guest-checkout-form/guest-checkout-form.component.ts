@@ -2,11 +2,14 @@ import {
   ChangeDetectionStrategy,
   Component,
   computed,
+  ElementRef,
+  inject,
   input,
   output,
   signal,
 } from '@angular/core';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
+import { distinctUntilChanged, startWith, skip } from 'rxjs';
 import {
   AbstractControl,
   FormControl,
@@ -17,6 +20,10 @@ import {
 
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import { InputComponent } from '../../../../../shared/components/input/input.component';
+import {
+  InputButtonOption,
+  InputButtonsComponent,
+} from '../../../../../shared/components/input-buttons/input-buttons.component';
 import {
   SelectorComponent,
   SelectorOption,
@@ -58,8 +65,9 @@ type GuestField = (typeof GUEST_FIELDS)[number];
  *
  * Obligatorios: nombre y número. Correo obligatorio solo al reservar (el
  * servidor lo exige, STATION_BOOKING_014). Debajo, el enlace «Agregar datos
- * de facturación» despliega tipo y número de documento, razón social y
- * correo (14A). Sin documento la venta sale a Consumidor Final, como hoy;
+ * de facturación» despliega el tipo de persona (natural por defecto): natural
+ * pide tipo y número de documento y se factura con nombre y apellido; jurídica
+ * pide razón social y NIT. Con cualquiera, el correo (14A). Sin documento la venta sale a Consumidor Final, como hoy;
  * con documento se pide el correo, porque la factura a nombre del comprador
  * necesita un cliente con correo (allí llega la factura electrónica).
  *
@@ -69,7 +77,13 @@ type GuestField = (typeof GUEST_FIELDS)[number];
 @Component({
   selector: 'app-guest-checkout-form',
   standalone: true,
-  imports: [ReactiveFormsModule, IconComponent, InputComponent, SelectorComponent],
+  imports: [
+    ReactiveFormsModule,
+    IconComponent,
+    InputComponent,
+    InputButtonsComponent,
+    SelectorComponent,
+  ],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <section class="guest-form" aria-labelledby="guest-form-title">
@@ -138,30 +152,43 @@ type GuestField = (typeof GUEST_FIELDS)[number];
 
         @if (billingOpen()) {
           <div id="guest-billing-fields" class="guest-form__billing" [formGroup]="form">
+            <app-input-buttons
+              label="Tipo de persona"
+              formControlName="person_type"
+              [options]="personTypeOptions"
+              customContainerClass="!h-[54px]"
+            />
             <p class="guest-form__hint">
-              Para empresas o si quieres la factura electrónica a tu nombre. Si no
-              los llenas, la venta sale a Consumidor Final.
+              {{
+                isCompany()
+                  ? 'La factura sale a nombre de la empresa. Tu nombre queda solo como contacto del pedido.'
+                  : 'La factura electrónica sale con tu nombre y apellido. Si no escribes tu documento, la venta sale a Consumidor Final.'
+              }}
             </p>
             <div class="guest-form__grid">
-              <app-selector
-                label="Tipo de documento"
-                formControlName="document_type"
-                placeholder="Seleccionar"
-                [options]="documentTypeOptions"
-                [errorText]="errorFor('document_type') ?? ''"
-              />
+              @if (isCompany()) {
+                <app-input
+                  label="Razón social"
+                  formControlName="legal_name"
+                  placeholder="Nombre de la empresa"
+                  [required]="true"
+                  [error]="errorFor('legal_name')"
+                />
+              } @else {
+                <app-selector
+                  label="Tipo de documento"
+                  formControlName="document_type"
+                  placeholder="Seleccionar"
+                  [options]="documentTypeOptions"
+                  [errorText]="errorFor('document_type') ?? ''"
+                />
+              }
               <app-input
-                label="Número de documento"
+                [label]="isCompany() ? 'NIT de la empresa' : 'Número de documento'"
                 formControlName="document_number"
                 [placeholder]="documentPlaceholder()"
+                [required]="isCompany()"
                 [error]="errorFor('document_number')"
-              />
-              <app-input
-                label="Razón social"
-                formControlName="legal_name"
-                placeholder="Solo si es empresa (NIT)"
-                [required]="isNit()"
-                [error]="errorFor('legal_name')"
               />
               @if (!requireEmail()) {
                 <app-input
@@ -169,7 +196,7 @@ type GuestField = (typeof GUEST_FIELDS)[number];
                   type="email"
                   formControlName="email"
                   placeholder="correo@ejemplo.com"
-                  [required]="hasDocument()"
+                  [required]="isCompany() || hasDocument()"
                   [error]="errorFor('email')"
                 />
               }
@@ -275,13 +302,20 @@ type GuestField = (typeof GUEST_FIELDS)[number];
   ],
 })
 export class GuestCheckoutFormComponent {
+  private readonly host = inject<ElementRef<HTMLElement>>(ElementRef);
+
   /** Reserva sin cuenta: el correo pasa a ser obligatorio. */
   readonly requireEmail = input<boolean>(false);
   /** La tienda emite factura electrónica: habilita «Agregar datos de facturación». */
   readonly invoicingEnabled = input<boolean>(false);
 
-  /** Número escrito (sin validar), para prellenar el teléfono de la entrega. */
+  /** Número escrito (sin validar): es también el teléfono de la entrega. */
   readonly phoneChange = output<string>();
+
+  readonly personTypeOptions: InputButtonOption[] = [
+    { value: 'NATURAL', label: 'Persona natural' },
+    { value: 'JURIDICA', label: 'Persona jurídica' },
+  ];
 
   readonly documentTypeOptions: SelectorOption[] = DOCUMENT_TYPES.filter((t) =>
     GUEST_DOCUMENT_TYPES.includes(t.code),
@@ -298,6 +332,7 @@ export class GuestCheckoutFormComponent {
       validators: [Validators.pattern(/^[\d+#*\s()-]*$/), phoneDigitsValidator()],
     }),
     email: new FormControl('', { nonNullable: true }),
+    person_type: new FormControl<'NATURAL' | 'JURIDICA'>('NATURAL', { nonNullable: true }),
     document_type: new FormControl('', { nonNullable: true }),
     document_number: new FormControl('', { nonNullable: true }),
     legal_name: new FormControl('', { nonNullable: true }),
@@ -316,8 +351,8 @@ export class GuestCheckoutFormComponent {
   );
 
   /** Factura a una empresa: la razón social es el nombre del titular. */
-  readonly isNit = computed(
-    () => this.hasDocument() && this.formValue().document_type === 'NIT',
+  readonly isCompany = computed(
+    () => this.billingOpen() && this.formValue().person_type === 'JURIDICA',
   );
 
   /** Ejemplo del número según el tipo elegido. */
@@ -326,22 +361,36 @@ export class GuestCheckoutFormComponent {
   );
 
   /**
-   * Factura a una persona (CC, CE, PA, TI): la DIAN pide nombre y apellido;
+   * Factura a una persona (también con NIT): la DIAN pide nombre y apellido;
    * sin apellido la venta saldría a Consumidor Final.
    */
   readonly needsLastName = computed(
-    () => this.hasDocument() && !!this.formValue().document_type && !this.isNit(),
+    () => this.hasDocument() && !!this.formValue().document_type && !this.isCompany(),
   );
 
   constructor() {
     this.form.controls.phone.valueChanges
       .pipe(takeUntilDestroyed())
       .subscribe((phone) => this.phoneChange.emit(phone));
+
+    // Cambiar de persona limpia los datos de la otra: nunca se envía un NIT o
+    // una razón social que ya no están a la vista. La empresa siempre va con NIT.
+    const personType = this.form.controls.person_type;
+    personType.valueChanges
+      .pipe(startWith(personType.value), distinctUntilChanged(), skip(1), takeUntilDestroyed())
+      .subscribe((type) =>
+        this.form.patchValue({
+          document_type: type === 'JURIDICA' ? 'NIT' : '',
+          document_number: '',
+          legal_name: '',
+        }),
+      );
   }
 
   toggleBilling(): void {
     if (this.billingOpen()) {
       this.form.patchValue({
+        person_type: 'NATURAL',
         document_type: '',
         document_number: '',
         legal_name: '',
@@ -365,6 +414,17 @@ export class GuestCheckoutFormComponent {
     return GUEST_FIELDS.every((f) => !this.fieldError(f));
   }
 
+  /** Lleva al primer campo con error, en el orden en que se ven. */
+  focusFirstError(): void {
+    const fields = this.host.nativeElement.querySelectorAll<HTMLElement>('[formcontrolname]');
+    const target = Array.from(fields).find((el) =>
+      GUEST_FIELDS.some((f) => f === el.getAttribute('formcontrolname') && this.fieldError(f)),
+    );
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    target.querySelector<HTMLElement>('input, select, button')?.focus({ preventScroll: true });
+  }
+
   /** Datos para `guest_customer`: solo lo escrito, recortado. */
   value(): GuestCheckoutData {
     const raw = this.form.getRawValue();
@@ -377,8 +437,8 @@ export class GuestCheckoutFormComponent {
       email: this.requireEmail() || billing ? pick(raw.email) : undefined,
       document_type: billing && pick(raw.document_number) ? pick(raw.document_type) : undefined,
       document_number: billing ? pick(cleanDocumentNumber(raw.document_number)) : undefined,
-      // Razón social solo con NIT: con cédula el titular es la persona.
-      legal_name: this.isNit() ? pick(raw.legal_name) : undefined,
+      legal_name: this.isCompany() ? pick(raw.legal_name) : undefined,
+      person_type: this.hasDocument() ? raw.person_type : undefined,
     };
     return Object.fromEntries(
       Object.entries(data).filter(([, v]) => v !== undefined),
@@ -400,7 +460,7 @@ export class GuestCheckoutFormComponent {
         if (!shown) return undefined;
         if (!email) {
           if (this.requireEmail()) return 'El correo es obligatorio para reservar';
-          return this.hasDocument()
+          return this.isCompany() || this.hasDocument()
             ? 'Escribe el correo donde te llega la factura'
             : undefined;
         }
@@ -411,6 +471,7 @@ export class GuestCheckoutFormComponent {
           ? 'Elige el tipo de documento'
           : undefined;
       case 'document_number': {
+        if (this.isCompany() && !this.hasDocument()) return 'Escribe el NIT de la empresa';
         const type = findDocumentType(value(c.document_type));
         if (!this.hasDocument() || !type) return undefined;
         return type.regex.test(cleanDocumentNumber(c.document_number.value))
@@ -418,7 +479,7 @@ export class GuestCheckoutFormComponent {
           : `Escribe un número válido de ${type.label}`;
       }
       case 'legal_name':
-        return this.isNit() && !value(c.legal_name)
+        return this.isCompany() && !value(c.legal_name)
           ? 'Escribe la razón social de la empresa'
           : undefined;
       case 'last_name':

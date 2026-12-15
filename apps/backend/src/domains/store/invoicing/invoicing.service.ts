@@ -120,6 +120,7 @@ import {
 import { InvoiceWithholdingInputDto } from './dto/invoice-withholding-input.dto';
 import {
   buildDeclaredAcquirer,
+  checkoutNitPersonType,
   evaluateOrderHolder,
   isGuestCheckoutOrder,
   isCfOverridable,
@@ -3404,6 +3405,8 @@ export class InvoicingService {
         : undefined,
       customer_person_type:
         fromCustomer?.person_type ??
+        // Persona natural con NIT: sin el tipo, la emisión la deduce jurídica.
+        (declared ? checkoutNitPersonType(invoiceDataRequest) : null) ??
         (fromRequest?.legal_name?.trim() ? 'JURIDICA' : undefined),
     };
   }

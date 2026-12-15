@@ -1334,6 +1334,7 @@ export class CheckoutService {
     document_type?: string | null;
     document_number?: string | null;
     legal_name?: string | null;
+    person_type?: 'NATURAL' | 'JURIDICA' | null;
   }) {
     if (!customer) return null;
 
@@ -1349,6 +1350,7 @@ export class CheckoutService {
         customer.document_number,
       ),
       legal_name: customer.legal_name?.trim() || null,
+      ...(customer.person_type ? { person_type: customer.person_type } : {}),
     };
 
     return Object.values(normalized).some(Boolean) ? normalized : null;
@@ -1379,7 +1381,8 @@ export class CheckoutService {
    * («Agregar datos de facturación») it must be enough for an invoice in their
    * name — a document type of `identification_type_enum`, a number with the
    * shape of that type (a NIT without its DV), a razón social for a NIT or a
-   * last name otherwise, and the email the invoice is sent to — so the sale
+   * last name otherwise (with an explicit `person_type` it decides which one:
+   * a natural person may have a NIT, a company always has one), and the email the invoice is sent to — so the sale
    * never falls silently to Consumidor Final, never fails creating the
    * customer, and never leaves an invoice the fiscal validator blocks.
    */
@@ -1392,6 +1395,7 @@ export class CheckoutService {
       document_type?: string | null;
       document_number?: string | null;
       legal_name?: string | null;
+      person_type?: 'NATURAL' | 'JURIDICA' | null;
     } | null,
     options: { phone_checked_by_booking?: boolean } = {},
   ): void {
@@ -1400,10 +1404,20 @@ export class CheckoutService {
     };
     if (!guest?.first_name) fail('El nombre es obligatorio para comprar sin registro');
     if (!guest?.phone && !options.phone_checked_by_booking) fail('El número es obligatorio para comprar sin registro');
+    const person_type = guest?.person_type ?? null;
+    if (person_type === 'NATURAL' && guest?.legal_name) {
+      fail('Una persona natural no lleva razón social: elige persona jurídica para facturar a una empresa');
+    }
+    if (person_type === 'JURIDICA' && !guest?.document_number) {
+      fail('Escribe el NIT de la empresa para la factura');
+    }
     if (!guest?.document_number) return;
     const type = guest.document_type?.toUpperCase();
     if (!type) fail('Elige el tipo de documento para la factura a tu nombre');
     if (!isValidDocumentType(type)) return fail(DOCUMENT_TYPE_INVALID_MESSAGE);
+    if (person_type === 'JURIDICA' && type !== 'NIT') {
+      fail('Una persona jurídica se factura con NIT');
+    }
     const number = guest.document_number.toUpperCase().replace(/[\s.]/g, '');
     if (type === 'NIT' && number.includes('-')) {
       fail('El dígito de verificación no corresponde a ese NIT: escríbelo sin el guion ni el último número');
@@ -1412,10 +1426,12 @@ export class CheckoutService {
     if (!rule.regex.test(number)) {
       fail(`El número de documento no es válido para ${rule.label}`);
     }
-    if (type === 'NIT' && !guest.legal_name) {
+    // Without an explicit type (older client) a NIT is a company, as before.
+    const is_company = person_type ? person_type === 'JURIDICA' : type === 'NIT';
+    if (is_company && !guest.legal_name) {
       fail('La razón social es obligatoria para facturar a un NIT');
     }
-    if (type !== 'NIT' && !guest.last_name) {
+    if (!is_company && !guest.last_name) {
       fail('El apellido es obligatorio para la factura a tu nombre');
     }
     if (!guest.email) fail('Escribe el correo donde te llega la factura');

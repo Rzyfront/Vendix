@@ -610,13 +610,17 @@ export class CustomersService {
      * es una persona natural.
      */
     legalName?: string | null;
+    /** Tipo de persona elegido por el invitado; ausente ⇒ se deduce como antes. */
+    personType?: 'NATURAL' | 'JURIDICA' | null;
   }) {
     const isNit = args.documentType?.trim().toUpperCase() === 'NIT';
-    const legalName = isNit ? args.legalName?.trim().slice(0, 255) || null : null;
+    const legalName = isNit && args.personType !== 'NATURAL' ? args.legalName?.trim().slice(0, 255) || null : null;
     return {
       ...(legalName
         ? { legal_name: legalName, person_type: 'JURIDICA' as const }
-        : {}),
+        : args.personType === 'NATURAL'
+          ? { person_type: 'NATURAL' as const }
+          : {}),
       email: this.resolveCustomerEmail(args.email),
       password: args.hashedPassword,
       first_name: args.firstName,
@@ -666,6 +670,7 @@ export class CustomersService {
       document_type?: string | null;
       document_number?: string | null;
       legal_name?: string | null;
+      person_type?: 'NATURAL' | 'JURIDICA' | null;
     } | null,
     /**
      * `match_by_phone: false` (bookings, D1): the phone is stored on a new
@@ -763,6 +768,7 @@ export class CustomersService {
           storeId: store.id,
           customerRoleId: customerRole.id,
           legalName: guest.legal_name ?? null,
+          personType: guest.person_type ?? null,
         });
 
       let user: {
