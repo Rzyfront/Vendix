@@ -949,7 +949,7 @@ describe('OrderItemChangesService (QUI-650)', () => {
       const dto: any = { remove: [{ order_item_id: 1 }], reason: 'motivo ok' };
       const { version } = await ctx.service.preview(ORDER_ID, dto);
       ctx.orderFlow.assertOrderItemsCancellableInTx.mockImplementation(async () => {
-        ctx.order.total_paid = 20;
+        Object.assign(ctx.order, { total_paid: 20 });
       });
       await expect(
         ctx.service.apply(ORDER_ID, { ...dto, expected_version: version }),
