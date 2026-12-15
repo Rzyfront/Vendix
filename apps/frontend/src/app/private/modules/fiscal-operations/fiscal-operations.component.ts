@@ -19,6 +19,7 @@ import {
   BadgeComponent,
   ButtonComponent,
   CardComponent,
+  DialogService,
   IconComponent,
   InputComponent,
   ItemListCardConfig,
@@ -46,7 +47,7 @@ import type {
 import { AuthFacade } from '../../../core/store/auth/auth.facade';
 import { fiscalChecklistRoute } from './utils/fiscal-checklist-route.util';
 import { FiscalRequirementsService } from '../../../shared/services/fiscal-requirements.service';
-import { formatDateOnlyUTC } from '../../../shared/utils/date.util';
+import { formatDateOnlyUTC, storeToday } from '../../../shared/utils/date.util';
 import {
   FiscalApiScope,
   FiscalCloseCheck,
@@ -554,6 +555,18 @@ const CALENDAR_UNVERIFIED_PREFIX = '[CALENDAR_UNVERIFIED]';
                   (valueChange)="onCloseTypeChange($event)"
                   [disabled]="working()"
                 />
+                @if (closeType() === 'annual') {
+                  <app-selector
+                    label="Año"
+                    size="sm"
+                    class="min-w-[8rem]"
+                    data-testid="close-year"
+                    [options]="closeYearOptions"
+                    [ngModel]="closeYear()"
+                    (valueChange)="onCloseYearChange($event)"
+                    [disabled]="working()"
+                  />
+                }
                 <app-button
                   variant="primary"
                   size="sm"
@@ -1016,6 +1029,7 @@ export class FiscalOperationsComponent {
   private readonly service = inject(FiscalOperationsService);
   private readonly destroyRef = inject(DestroyRef);
   private readonly toast = inject(ToastService);
+  private readonly dialog = inject(DialogService);
   private readonly currency = inject(CurrencyFormatService);
   private readonly headerActions = inject(FiscalOperationsHeaderActionsService);
   private readonly authFacade = inject(AuthFacade);
@@ -1147,6 +1161,25 @@ export class FiscalOperationsComponent {
     { value: 'four_monthly', label: 'Cuatrimestral' },
     { value: 'annual', label: 'Anual' },
   ];
+
+  /**
+   * Año del cierre anual. Por defecto el último terminado en Colombia, que es
+   * el único que el servidor deja cerrar; el año en curso sirve para ir
+   * revisando los controles.
+   */
+  private readonly currentYear = Number(storeToday('America/Bogota').slice(0, 4));
+  readonly closeYear = signal(this.currentYear - 1);
+  readonly closeYearOptions: SelectorOption[] = [0, 1, 2, 3, 4].map((back) => ({
+    value: this.currentYear - back,
+    label: String(this.currentYear - back),
+  }));
+
+  onCloseYearChange(value: string | number | null): void {
+    const year = Number(value);
+    if (this.closeYearOptions.some((option) => option.value === year)) {
+      this.closeYear.set(year);
+    }
+  }
 
   readonly createCloseLabel = computed(() => {
     switch (this.closeType()) {
@@ -1914,12 +1947,12 @@ export class FiscalOperationsComponent {
     this.working.set(true);
     const closeType = this.closeType();
     const { period_year, period_month } = this.currentPeriod();
-    // Anual: solo el año (el backend resuelve 1-ene a 31-dic). El resto envía el
+    // Anual: solo el año elegido (el backend resuelve 1-ene a 31-dic). El resto envía el
     // mes actual; para bimonthly/four_monthly el backend normaliza el mes de
     // cierre del periodo (p.ej. ene → bimestre que cierra en feb).
     const payload =
       closeType === 'annual'
-        ? { period_year, close_type: closeType, ...this.storeParam() }
+        ? { period_year: this.closeYear(), close_type: closeType, ...this.storeParam() }
         : { period_year, period_month, close_type: closeType, ...this.storeParam() };
     this.service
       .createCloseSession(this.apiScope(), payload)
@@ -1973,7 +2006,17 @@ export class FiscalOperationsComponent {
       });
   }
 
-  closeFiscalSession(session: FiscalCloseSession): void {
+  async closeFiscalSession(session: FiscalCloseSession): Promise<void> {
+    if (session.close_type === 'annual') {
+      const confirmed = await this.dialog.confirm({
+        title: `Cerrar el año ${session.period_year}`,
+        message: `Cerrar el año ${session.period_year} es irreversible: no se puede reabrir (C. Comercio art. 57). Hazlo después de que la asamblea apruebe los estados financieros.`,
+        confirmText: 'Cerrar el año',
+        cancelText: 'Cancelar',
+        confirmVariant: 'danger',
+      });
+      if (!confirmed) return;
+    }
     this.working.set(true);
     this.service
       .closeSession(this.apiScope(), session.id)
