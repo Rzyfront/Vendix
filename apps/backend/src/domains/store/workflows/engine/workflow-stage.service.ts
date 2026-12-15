@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import {
-  WORKFLOW_VENDIX_ACTIONS,
   WorkflowActionDef,
   WorkflowBranchDef,
   WorkflowDefinitionV1,
@@ -12,7 +11,6 @@ import {
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { OUTBOX_MAX_ATTEMPTS } from './workflow-outbox.dispatcher.constants';
 import { AppliedVendixAction, applyActionList } from './workflow-rules';
-import { resolveHttpRequestMap } from './actions/http-request-map';
 import { WorkflowAssignmentService } from './workflow-assignment.service';
 import { WorkflowEventsService } from './workflow-events.service';
 import {
@@ -30,11 +28,6 @@ export const AI_STEP_OUTBOX_KIND = 'ai_step';
 /** QUI-1215: attempts of a «Responder con IA» turn (busy chat or provider). */
 export const AGENT_STEP_MAX_ATTEMPTS = 4;
 export const DEFAULT_STORE_TIMEZONE = 'America/Bogota';
-
-/** P3.2: a staged `vendix.*` action; the HTTP node also carries its `output` map. */
-export type StagedVendixAction = AppliedVendixAction & {
-  output?: Record<string, string>;
-};
 
 export interface InstanceStagePatch {
   current_stage_key: string;
@@ -119,46 +112,13 @@ export class WorkflowStageService {
     const applied = applyActionList(actions, data, instance);
     return {
       data: applied.data,
-      vendix: this.stageHttpActions(actions, data, instance, applied.vendix),
+      vendix: applied.vendix,
       notifies: applied.notifies.map((n) => ({
         title: `${instance.reference} · ${instance.title}`,
         message: n.message,
         def: n.to,
       })),
     };
-  }
-
-  /**
-   * P3.2: `vendix.http.request` keeps `{{secrets.NAME}}` in its map (the
-   * generic resolver would blank it) and carries its `output` mapping. Every
-   * other action is untouched.
-   */
-  private stageHttpActions(
-    actions: WorkflowActionDef[] | undefined,
-    data: Record<string, unknown>,
-    instance: Pick<WorkflowInstanceRow, 'reference' | 'title'> & {
-      subject_id?: number | null;
-    },
-    vendix: AppliedVendixAction[],
-  ): StagedVendixAction[] {
-    const out: StagedVendixAction[] = [...vendix];
-    const current = { ...data };
-    let index = 0;
-    for (const a of actions ?? []) {
-      if (a.action === 'set_field') {
-        current[a.field] = a.value;
-      } else if ((WORKFLOW_VENDIX_ACTIONS as readonly string[]).includes(a.action)) {
-        const at = index++;
-        if (a.action !== 'vendix.http.request') continue;
-        const v = a as Extract<WorkflowActionDef, { map: unknown }>;
-        out[at] = {
-          ...out[at],
-          map_resolved: resolveHttpRequestMap(v.map, { fields: current, instance }),
-          ...(v.output ? { output: v.output } : {}),
-        };
-      }
-    }
-    return out;
   }
 
   stagePatch(
@@ -197,7 +157,6 @@ export class WorkflowStageService {
   ): Promise<void> {
     for (const a of actions ?? []) {
       const retries = a.on_error?.retries;
-      const output = (a as StagedVendixAction).output;
       await this.events.enqueue(tx, {
         store_id: instance.store_id,
         instance_id: instance.id,
@@ -210,7 +169,7 @@ export class WorkflowStageService {
           max_attempts:
             retries === undefined ? OUTBOX_MAX_ATTEMPTS : Math.min(retries + 1, OUTBOX_MAX_ATTEMPTS),
           ...(a.on_error ? { on_error: a.on_error } : {}),
-          ...(output ? { output } : {}),
+          ...(a.output ? { output: a.output } : {}),
         },
       });
     }

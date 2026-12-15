@@ -28,6 +28,7 @@ import {
   blockedError,
   maskSecrets,
 } from './http.actions';
+import { jsonStringContent } from './http-request-map';
 import {
   WorkflowActionContext,
   WorkflowActionGroup,
@@ -93,12 +94,12 @@ export class WorkflowWebhookSendActions implements WorkflowActionGroup {
     }
     const signingKey = values.get(signingName) as string;
     const secretValues = [...values.values()];
-    const fill = (text: string) =>
-      text.replace(SECRET_TOKEN, (_m, name: string) => values.get(name) ?? '');
+    const fill = (text: string, encode: (value: string) => string = (v) => v) =>
+      text.replace(SECRET_TOKEN, (_m, name: string) => encode(values.get(name) ?? ''));
 
     let body: string;
     if (bodyTemplate !== undefined) {
-      const text = fill(bodyTemplate);
+      const text = fill(bodyTemplate, jsonStringContent);
       let parsed: unknown;
       try {
         parsed = JSON.parse(text);
