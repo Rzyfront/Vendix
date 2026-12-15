@@ -6011,7 +6011,7 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
         isCreditSaleWithAbono({
           ...order,
           ...data,
-          payments: [{ ...order.payments[0], state: 'cancelled' }],
+          payments: [directCashPayment({ state: 'cancelled' })],
         } as any),
       ).toBe(true);
       const { where } = prismaMock.ar_payments.findMany.mock.calls[0][0];
