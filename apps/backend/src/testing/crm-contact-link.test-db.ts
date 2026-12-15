@@ -85,8 +85,38 @@ export function testDb(people: PersonInput[], conversations: Row[], messages: Ro
     [...items].sort((a, b) => b.created_at.getTime() - a.created_at.getTime());
   const prisma: Row = {
     $transaction: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(prisma)),
-    // The phone query: `values` = [store, ...digits, limit].
-    $queryRaw: jest.fn(async (sql: { values: Array<string | number> }) => {
+    // The phone query: `values` = [store, ...digits, limit]. The opt-out lookup
+    // (it reads `crm_messages`): [store, customers, addresses, store, length, origins].
+    $queryRaw: jest.fn(async (sql: { sql: string; values: any[] }) => {
+      if (sql.sql.includes('crm_messages')) {
+        const [store, customers, addresses, , length, origins] = sql.values;
+        return rows
+          .filter(
+            (chat) =>
+              chat.store_id === store &&
+              chat.channel === 'whatsapp' &&
+              (customers.includes(chat.customer_id) || addresses.includes(chat.contact_address)),
+          )
+          .flatMap((chat) =>
+            messages
+              .filter(
+                (row) =>
+                  row.conversation_id === chat.id &&
+                  row.store_id === store &&
+                  row.channel === 'whatsapp' &&
+                  row.direction === 'inbound' &&
+                  ((row.body !== null && row.body.length <= length) ||
+                    origins.includes(row.origin_key)),
+              )
+              .map((row) => ({
+                conversation_id: chat.id,
+                customer_id: chat.customer_id,
+                contact_address: chat.contact_address,
+                body: row.body,
+                origin_key: row.origin_key,
+              })),
+          );
+      }
       const [storeId, ...rest] = sql.values;
       const limit = Number(rest.pop());
       return users

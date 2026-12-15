@@ -13,6 +13,15 @@ import {
   createYearEndCloseVexTools,
 } from './year-end-close-vex.tools';
 
+// Reloj fijo: el cierre anual solo se permite con el año terminado (P1-2).
+beforeAll(() => {
+  jest.useFakeTimers({
+    now: new Date('2027-01-15T15:00:00.000Z'),
+    doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'setTimeout'],
+  });
+});
+afterAll(() => jest.useRealTimers());
+
 /**
  * FV7 · TV7 (R1, R3, R13 · RV1.1) — Vex en el cierre de año. Specs con efectos
  * reales: el `FiscalCloseService` de verdad sobre una base en memoria, el
@@ -551,6 +560,40 @@ describe('execute_year_end_close · irreversible, de a uno y una sola vez por a�
         expect.objectContaining({ field: 'net_income' }),
       ]);
       expect(preview.message).toContain(NO_CLOSING_ENTRY_NOTE);
+      // P2-4: la tarjeta no promete una reapertura que no existe.
+      expect(preview.message).toContain(
+        'Cerrar el año 2026 es irreversible: un año cerrado no se puede reabrir (C. Comercio art. 57).',
+      );
+      expect(preview.message).not.toMatch(/se reabre con/);
+    }));
+
+  it('P1-2: con el año sin terminar, la simulación, la tarjeta y el intento lo rechazan sin escribir', () =>
+    scope(async () => {
+      jest.setSystemTime(new Date('2026-12-15T15:00:00.000Z'));
+      try {
+        const { registry, db, hash } = build();
+        const before = hash();
+        const text = /^El año 2026 todavía no ha terminado/;
+        const simulation = await read(registry, 'simulate_year_end_close', {
+          period_year: 2026,
+        });
+        expect(simulation.can_close).toBe(false);
+        expect(simulation.summary).toMatch(text);
+        expect(simulation.next_step).toBe('No propongas cerrar.');
+        const { preview } = await proposal(registry, 'execute_year_end_close', {
+          period_year: 2026,
+        });
+        expect(preview.status).toBe('error');
+        expect(preview.message).toMatch(text);
+        const result = await apply(registry, 'execute_year_end_close', {
+          period_year: 2026,
+        });
+        expect(result.error).toMatch(text);
+        expect(hash()).toBe(before);
+        expect(db.fiscal_close_sessions).toHaveLength(0);
+      } finally {
+        jest.setSystemTime(new Date('2027-01-15T15:00:00.000Z'));
+      }
     }));
 
   it('al confirmar cierra el año (sus 12 meses ya cerrados no cambian) y deja auditoría con antes y después', () =>
@@ -601,6 +644,8 @@ describe('execute_year_end_close · irreversible, de a uno y una sola vez por a�
       expect(preview.message).toMatch(
         /^El año 2026 ya se cerró el .* No se cierra dos veces/,
       );
+      expect(preview.message).toContain('es irreversible');
+      expect(preview.message).not.toMatch(/reabr/);
 
       const second = await apply(registry, 'execute_year_end_close', {
         period_year: 2026,
