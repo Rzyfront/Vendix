@@ -46,7 +46,8 @@ describe('CheckoutCrossSellPanelComponent', () => {
 
   it('el pie muestra subtotal, «Volver» e «Ir a pagar» en la misma línea y del mismo tamaño', async () => {
     await render();
-    expect(text(el().querySelector('.cs-total'))).toBe('Subtotal $5000');
+    expect(text(el().querySelector('.cs-total__label'))).toBe('Subtotal');
+    expect(text(el().querySelector('.cs-total__value'))).toBe('$5000');
     const [back, pay] = all('.cs-btn').map((b) => b.getBoundingClientRect());
     expect(all('.cs-btn').map(text)).toEqual(['Volver', 'Ir a pagar']);
     expect(Math.abs(back.width - pay.width)).toBeLessThan(1);
