@@ -437,6 +437,40 @@ describe('NotificationsEventsListener.handleInvoicePdfGenerated (E.10)', () => {
     expect(invoiceDeliveryService.deliver).not.toHaveBeenCalled();
   });
 
+  // The mock honours the query: the source order is only there if it was asked for.
+  const buildNoteListener = (invoice_type: string, source_order_id: number | null) => {
+    const row = buildInvoiceRow({
+      invoice_type, customer: null, customer_id: null, order_id: null, related_invoice_id: 400,
+      customer_email: 'compras@acme.co',
+    });
+    const mocks = buildListenerWithMocks(row);
+    (mocks.listener as any).global_prisma.invoices.findUnique.mockImplementation(async ({ include }: any) => ({
+      ...row,
+      ...(include.related_invoice ? { related_invoice: { order_id: source_order_id } } : {}),
+    }));
+    mocks.invoiceDeliveryService.deliver.mockResolvedValue({ zip_name: 'n.zip' });
+    return mocks;
+  };
+
+  it.each(['credit_note', 'debit_note'])(
+    '%s de una factura de invitado: se entrega al correo guardado y queda estampada',
+    async (invoice_type) => {
+      const { listener, invoicesUpdate, invoiceDeliveryService } = buildNoteListener(invoice_type, 90);
+      await listener.handleInvoicePdfGenerated({ invoice_id: 501, pdf_key: 'k' });
+      expect(invoiceDeliveryService.deliver).toHaveBeenCalledWith(501, { email: 'compras@acme.co' });
+      expect(invoicesUpdate).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(['credit_note', 'debit_note'])(
+    '%s de una factura manual sin ficha ni orden: sigue sin envío automático',
+    async (invoice_type) => {
+      const { listener, invoiceDeliveryService } = buildNoteListener(invoice_type, null);
+      await listener.handleInvoicePdfGenerated({ invoice_id: 501, pdf_key: 'k' });
+      expect(invoiceDeliveryService.deliver).not.toHaveBeenCalled();
+    },
+  );
+
   it('deliver() lanza (proveedor de correo falló): NO estampa y el error no escapa del handler', async () => {
     const invoiceRow = buildInvoiceRow();
     const { listener, invoicesUpdate, invoiceDeliveryService } =

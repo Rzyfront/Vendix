@@ -1084,6 +1084,7 @@ export class NotificationsEventsListener {
             },
           },
           invoice_items: true,
+          related_invoice: { select: { order_id: true } },
         },
       });
 
@@ -1105,10 +1106,12 @@ export class NotificationsEventsListener {
       // 3. Determine customer email
       const customer = invoice.customer as any;
       // A guest's invoice carries the buyer's own data and no linked customer
-      // (`customer_id: null`): it goes to the address they typed.
+      // (`customer_id: null`): it goes to the address they typed. Its credit and
+      // debit notes store no order; the order is the source invoice's.
+      const order_id = invoice.order_id ?? invoice.related_invoice?.order_id;
       const customer_email =
         customer?.email ??
-        (invoice.customer_id == null && invoice.order_id != null
+        (invoice.customer_id == null && order_id != null
           ? invoice.customer_email?.trim()
           : undefined);
 
