@@ -307,15 +307,17 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
         expect(height(row)).toBeCloseTo(none.height, 1);
       });
 
-      it(`${width}px, ítem cancelado: «Motivo» usa la línea del SKU y la fila no crece`, async () => {
+      it(`${width}px, ítem cancelado: «Motivo» se ve una sola vez y la fila no crece`, async () => {
         const gone = { cancelled_at: '2026-12-01T10:00:00Z', available_actions: [] };
         const none = await rowHeight(gone, {}, width);
         const t = await render([line({ ...gone, cancellation_reason: 'Se fue' })]);
         const row = rowAt(t.el, width);
-        const reason = t.el.querySelector('[data-testid="order-item-cancel-reason"]')!;
+        const visible = Array.from(t.el.querySelectorAll('[data-testid="order-item-cancel-reason"]')).filter(
+          (el) => el.getClientRects().length > 0,
+        );
         expect(t.el.querySelector(DELIVER)).toBeNull();
-        expect(reason.closest('.oi-sku-line')).not.toBeNull();
-        expect(middle(reason)).toBeCloseTo(middle(t.el.querySelector('.oi-sku')!), 0);
+        expect(visible.length).toBe(1);
+        expect(visible[0].closest(width < 640 ? '.oi-sku-line' : '.oi-state')).not.toBeNull();
         expect(height(row)).toBeCloseTo(none.height, 1);
       });
     }
