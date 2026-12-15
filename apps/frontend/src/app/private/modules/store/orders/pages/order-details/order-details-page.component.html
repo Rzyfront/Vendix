@@ -1234,7 +1234,13 @@
                           {{ item.product_name }}
                         </p>
                       </app-tooltip>
-                      <div class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary">
+                      <!-- Cancelado con motivo: «Motivo» se pinta aquí y con los
+                           estados; el CSS deja ver uno solo según el ancho. -->
+                      @let noticesInSkuLine = !!row.cancelReason && row.delivery === 'none' && !row.bookingPills.length;
+                      <div
+                        class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary"
+                        [class.oi-sku-line--notices]="noticesInSkuLine"
+                      >
                         <span class="oi-sku font-mono break-all">SKU: {{ item.variant_sku || "N/A" }}</span>
                         @if (row.canEditNote) {
                           <span aria-hidden="true">·</span>
@@ -1259,6 +1265,9 @@
                             </button>
                           </app-tooltip>
                         }
+                        @if (noticesInSkuLine) {
+                          <ng-container [ngTemplateOutlet]="itemNotices" />
+                        }
                       </div>
                       <!-- Detalle visible en todos los tamaños (como develop):
                            variantes, nota completa, promoción, tarifa y
@@ -1276,7 +1285,8 @@
                           }
                           <!-- Primera línea del detalle: botón de entrega del ítem
                                (icono de paquete → caja con check al entregarse)
-                               seguido de la reserva en píldoras (QUI-1152). -->
+                               seguido de los avisos y de la reserva en
+                               píldoras (QUI-1152). -->
                           @if (row.delivery !== 'none' || row.bookingPills.length) {
                             <div class="oi-desk-group oi-desk-lead">
                               @if (row.delivery !== 'none') {
@@ -1302,8 +1312,11 @@
                                   </button>
                                 </app-tooltip>
                               }
+                              @if (row.hasNotices) {
+                                <ng-container [ngTemplateOutlet]="itemNotices" />
+                              }
                               @if (row.bookingPills.length) {
-                                <div class="flex flex-wrap gap-1" data-testid="order-item-booking">
+                                <div class="oi-booking flex flex-wrap gap-1" data-testid="order-item-booking">
                                   @for (pill of row.bookingPills; track pill.key) {
                                     <app-tooltip [content]="pill.hint" color="default" size="sm">
                                       <span
@@ -1365,9 +1378,11 @@
                     </div>
 
                     <!-- Avisos de la línea: solo píldoras cortas; el motivo va
-                         en el tooltip y la acción en el menú «…» (sin párrafos). -->
-                    @if (row.hasNotices) {
-                      <div class="oi-notes flex flex-wrap gap-1" data-testid="order-item-notices">
+                         en el tooltip y la acción en el menú «…» (sin párrafos).
+                         Se pintan en una línea que ya existe, para no dar más
+                         alto a la fila: la del ícono de entrega, la de los estados o la del SKU. -->
+                    <ng-template #itemNotices>
+                      <div class="oi-notes" data-testid="order-item-notices">
                         @if (row.missingRecipe) {
                           <app-tooltip
                             content="Va a producción y no tiene receta vigente. Créala desde «Crear receta» en el menú de acciones"
@@ -1426,14 +1441,14 @@
                           </app-tooltip>
                         }
                       </div>
-                    }
+                    </ng-template>
                   </div>
 
                   <!-- COCINA / ESTADO: todos los estados de la línea juntos
                        (como develop), en escritorio y en celular. Si no hay
                        ninguno, el chip de respaldo (cita, «Pendiente de
                        cocina» o «Sin estado»). -->
-                  <div class="oi-state" role="cell" data-testid="order-item-states">
+                  <div class="oi-state" [class.oi-state--reason]="!!row.cancelReason" role="cell" data-testid="order-item-states">
                     @for (chip of row.chips; track chip.kind) {
                       <app-tooltip
                         [content]="chip.hint + (chip.at ? (chip.at | date: 'short') : '') + (chip.hintEnd ?? '')"
@@ -1451,6 +1466,11 @@
                           </app-badge>
                         </span>
                       </app-tooltip>
+                    }
+                    <!-- Sin ícono de entrega ni reserva (p. ej. venta de
+                         mostrador), los avisos van junto a los estados. -->
+                    @if (row.hasNotices && row.delivery === 'none' && !row.bookingPills.length) {
+                      <ng-container [ngTemplateOutlet]="itemNotices" />
                     }
                   </div>
 

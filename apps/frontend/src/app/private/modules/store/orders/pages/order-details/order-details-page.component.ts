@@ -21,7 +21,7 @@ import {
 } from '@angular/core';
 import { ReceiptViewerComponent } from '../../../payment-center/components/receipt-viewer/receipt-viewer.component';
 import { PaymentReceiptUploadComponent } from '../../../payment-center/components/payment-receipt-upload/payment-receipt-upload.component';
-import { NgClass, DatePipe } from '@angular/common';
+import { NgClass, NgTemplateOutlet, DatePipe } from '@angular/common';
 import {
   CdkConnectedOverlay,
   CdkOverlayOrigin,
@@ -1403,6 +1403,7 @@ import { PRINT_FORMATS_MENU_PATH } from '../../../../../../shared/constants/temp
     // arrastra todo el módulo y este componente no lo necesita para nada
     // más. NG8004 sale si falta.
     DatePipe,
+    NgTemplateOutlet,
     ModalComponent,
     CurrencyPipe,
     ItemCancellationModalComponent,
