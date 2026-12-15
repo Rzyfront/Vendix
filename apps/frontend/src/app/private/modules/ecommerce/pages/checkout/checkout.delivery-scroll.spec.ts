@@ -108,4 +108,37 @@ describe('CheckoutComponent — al elegir domicilio se muestra la dirección', (
     await settle();
     expect(scroll).not.toHaveBeenCalled();
   });
+
+  it('sin forma de entrega, «Continuar» lo dice y lleva a las opciones', async () => {
+    const { cmp, settle } = await render();
+    expect(cmp.primaryAction().disabled).toBeFalse();
+    await cmp.nextStep();
+    await settle();
+    expect(cmp.error_message()).toBe('Elige cómo quieres recibir tu pedido.');
+    expect((scroll.calls.first().object as HTMLElement).classList).toContain('delivery-cards');
+    expect(cmp.step()).toBe(1);
+  });
+
+  it('domicilio sin dirección: «Continuar» sigue activo, dice qué falta y no avanza', async () => {
+    const { cmp, settle } = await render();
+    cmp.use_new_address.set(true);
+    cmp.selectDelivery('home');
+    await settle();
+    expect(cmp.primaryAction().disabled).toBeFalse();
+    await cmp.nextStep();
+    expect(cmp.error_message()).toMatch(/dirección/i);
+    expect(cmp.step()).toBe(1);
+  });
+
+  it('con varias tarifas sin elegir pide el envío antes que el pago', async () => {
+    const { cmp, settle } = await render();
+    cmp.selected_delivery.set('home');
+    cmp.shipping_options.set([{ id: 1 }, { id: 2 }] as never);
+    cmp.step.set(cmp.paymentStep);
+    await settle();
+    expect(cmp.primaryAction().disabled).toBeFalse();
+    await cmp.nextStep();
+    expect(cmp.error_message()).toBe('Elige el envío para continuar.');
+    expect(cmp.step()).toBe(cmp.paymentStep);
+  });
 });

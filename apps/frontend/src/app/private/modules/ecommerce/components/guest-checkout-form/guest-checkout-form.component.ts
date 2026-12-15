@@ -59,6 +59,17 @@ const GUEST_FIELDS = [
 ] as const;
 type GuestField = (typeof GUEST_FIELDS)[number];
 
+/** Nombre de cada campo tal como lo lee el comprador. */
+const GUEST_FIELD_LABELS: Record<GuestField, string> = {
+  first_name: 'Nombre',
+  last_name: 'Apellido',
+  phone: 'Número de celular',
+  email: 'Correo',
+  document_type: 'Tipo de documento',
+  document_number: 'Número de documento',
+  legal_name: 'Razón social',
+};
+
 /**
  * QUI-1227 (decisión 12): datos del comprador sin cuenta DENTRO del checkout,
  * sin ventana obligatoria, para pedidos y reservas.
@@ -324,6 +335,8 @@ export class GuestCheckoutFormComponent {
 
   /** Número escrito (sin validar): es también el teléfono de la entrega. */
   readonly phoneChange = output<string>();
+  /** El comprador cambió algún dato: el aviso anterior ya no aplica. */
+  readonly edited = output<void>();
 
   readonly personTypeOptions: InputButtonOption[] = [
     { value: 'NATURAL', label: 'Persona natural' },
@@ -385,6 +398,9 @@ export class GuestCheckoutFormComponent {
     this.form.controls.phone.valueChanges
       .pipe(takeUntilDestroyed())
       .subscribe((phone) => this.phoneChange.emit(phone));
+    this.form.valueChanges
+      .pipe(takeUntilDestroyed())
+      .subscribe(() => this.edited.emit());
 
     // Cambiar de persona limpia los datos de la otra: nunca se envía un NIT o
     // una razón social que ya no están a la vista. La empresa siempre va con NIT.
@@ -427,6 +443,21 @@ export class GuestCheckoutFormComponent {
     return GUEST_FIELDS.every((f) => !this.fieldError(f));
   }
 
+  /**
+   * Qué falta o está mal, con nombre propio: si es un solo dato, su mensaje;
+   * si son varios, la lista. Vacío si todo está bien.
+   */
+  pendingMessage(): string {
+    const pending = GUEST_FIELDS.filter((f) => this.fieldError(f));
+    if (pending.length === 1) return `${this.fieldError(pending[0])}.`;
+    const names = pending.map((f) =>
+      f === 'document_number' && this.isCompany() ? 'NIT' : GUEST_FIELD_LABELS[f],
+    );
+    return names.length
+      ? `Revisa estos datos: ${names.slice(0, -1).join(', ')} y ${names.at(-1)}.`
+      : '';
+  }
+
   /** Lleva al primer campo con error, en el orden en que se ven. */
   focusFirstError(): void {
     const fields = this.host.nativeElement.querySelectorAll<HTMLElement>('[formcontrolname]');
@@ -463,10 +494,10 @@ export class GuestCheckoutFormComponent {
     const value = (ctrl: AbstractControl) => String(ctrl.value ?? '').trim();
     switch (field) {
       case 'first_name':
-        return value(c.first_name) ? undefined : 'El nombre es obligatorio';
+        return value(c.first_name) ? undefined : 'Escribe tu nombre';
       case 'phone':
-        if (!value(c.phone)) return 'El número es obligatorio';
-        return c.phone.invalid ? 'Escribe un número válido' : undefined;
+        if (!value(c.phone)) return 'Escribe tu número de celular';
+        return c.phone.invalid ? 'Escribe un número de celular válido' : undefined;
       case 'email': {
         const email = value(c.email);
         const shown = this.requireEmail() || this.billingOpen();

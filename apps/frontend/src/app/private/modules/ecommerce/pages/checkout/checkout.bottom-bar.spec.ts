@@ -293,7 +293,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     expect(query('.cart-bar__back')?.getAttribute('aria-label')).toBe('Anterior');
   });
 
-  it('muestra el aviso de bloqueo encima de la barra y deja «Continuar» deshabilitado', async () => {
+  it('sin dirección: muestra el aviso encima de la barra y «Continuar» guía en vez de apagarse', async () => {
     await render();
     cmp.selected_delivery.set('home');
     cmp.map_failed.set(true);
@@ -301,7 +301,18 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     const reason = cmp.shippingBlockedReason();
     expect(reason).toBeTruthy();
     expect(text(query('.cart-bar .checkout-block-reason'))).toBe(reason!);
-    expect(cta().disabled).toBe(true);
+    expect(cta().disabled).toBe(false);
+  });
+
+  it('con la dirección completa, mientras calcula el envío sigue deshabilitado', async () => {
+    await render();
+    cmp.use_new_address.set(false);
+    cmp.selected_address_id.set(7);
+    cmp.selected_delivery.set('home');
+    spyOn(cmp, 'hasQuotableLocation' as never).and.returnValue(true as never);
+    spyOn(cmp, 'refreshShippingQuote' as never).and.resolveTo(undefined as never);
+    await settle();
+    expect(cmp.primaryAction().disabled).toBe(true);
   });
 
   it('mientras confirma: botón en carga y deshabilitado', async () => {

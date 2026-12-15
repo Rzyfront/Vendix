@@ -103,6 +103,7 @@
               [requireEmail]="guestRequiresEmail()"
               [invoicingEnabled]="invoicingEnabled()"
               (phoneChange)="onGuestPhoneChange($event)"
+              (edited)="error_message.set('')"
             />
           </div>
         }
@@ -653,7 +654,7 @@
         <!-- Booking Step: shown only when cart has bookable services -->
         @if (bookingStep !== null && step() === bookingStep) {
           <div class="checkout-section">
-            <h2>Reserva de Horario</h2>
+            <h2 data-guide="booking">Reserva de Horario</h2>
 
             <!-- Inline address picker — replica el step "Dirección" del
                  checkout de productos. La MODALIDAD (A domicilio / En el
@@ -1024,7 +1025,7 @@
               @if (
                 selected_delivery() === 'home' && shippableOptions().length > 1
               ) {
-                <h2 class="delivery-subhead">Elige el envío</h2>
+                <h2 class="delivery-subhead" data-guide="shipping">Elige el envío</h2>
                 <div class="payment-list">
                   @for (option of shippableOptions(); track option.id) {
                     <div
@@ -1132,7 +1133,7 @@
               }
             }
 
-            <h2>Método de Pago</h2>
+            <h2 data-guide="payment">Método de Pago</h2>
 
             <div class="payment-list">
               @for (method of payment_methods(); track method.id) {
