@@ -3445,11 +3445,19 @@ export class InvoicingService {
         (invoice.payment_form !== MUTUAL_AGREEMENT_CASH_MEANS.payment_form ||
           invoice.payment_means_code !== MUTUAL_AGREEMENT_CASH_MEANS.payment_means_code));
     if (!changed) return false;
+    // `undefined` leaves the column untouched: what the new holder does not
+    // declare must be cleared, or the draft keeps the previous customer's.
+    const holder = {
+      ...snapshot,
+      customer_fiscal_responsibilities:
+        snapshot.customer_fiscal_responsibilities ?? Prisma.DbNull,
+      customer_person_type: snapshot.customer_person_type ?? null,
+    };
     await this.prisma.invoices.updateMany({
       where: { id: invoice_id, status: 'draft' },
       data: mutual
-        ? { ...snapshot, ...MUTUAL_AGREEMENT_CASH_MEANS, due_date: null }
-        : snapshot,
+        ? { ...holder, ...MUTUAL_AGREEMENT_CASH_MEANS, due_date: null }
+        : holder,
     });
     this.logger.log(`Invoice #${invoice_id} draft holder refreshed from order #${order_id}`);
     return true;

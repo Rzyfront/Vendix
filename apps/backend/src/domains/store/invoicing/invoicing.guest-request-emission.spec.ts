@@ -116,7 +116,10 @@ function build(customer: typeof ANA, order_extra: Record<string, unknown> = {}) 
         return loaded();
       }),
       updateMany: jest.fn(async ({ data }: any) => {
-        row = { ...row, ...data };
+        // As Prisma: `undefined` does not touch the column, `DbNull` clears it.
+        for (const [key, value] of Object.entries(data)) {
+          if (value !== undefined) row = { ...row, [key]: value === Prisma.DbNull ? null : value };
+        }
         return { count: 1 };
       }),
     },
@@ -262,6 +265,30 @@ describe('Factura del invitado que pide NIT: se emite con lo que escribió (rele
     expect(payload).toMatchObject(ACME_ON_THE_WIRE);
     expectNothingOfAna(payload);
     await expect(t.run(() => t.invoicing.refreshDraftAcquirer(7001, ORDER_ID))).resolves.toBe(false);
+  });
+
+  it('borrador de la ficha que pasa a los datos del invitado: no conserva sus responsabilidades ni su tipo de persona', async () => {
+    // Natural person typed by the guest: nothing in the request declares either field.
+    const t = build(ANA, {
+      invoice_data_requests: [
+        { ...ACME_REQUEST, document_type: 'CC', document_number: '79555444', legal_name: null, first_name: 'Luis', last_name: 'Rojas', email: 'luis@correo.co' },
+      ],
+    });
+    await t.run(() => t.invoicing.createFromOrder(ORDER_ID));
+    // The draft was born from Ana's record.
+    t.setRow({
+      customer_id: ANA.id, customer_name: 'Ana Pérez', customer_tax_id: '1020304050',
+      customer_fiscal_responsibilities: ['O-13'], customer_person_type: 'JURIDICA',
+    });
+    await expect(t.run(() => t.invoicing.refreshDraftAcquirer(7001, ORDER_ID))).resolves.toBe(true);
+    expect(t.invoice()).toMatchObject({
+      customer_id: null, customer_name: 'Luis Rojas', customer_tax_id: '79555444',
+      customer_fiscal_responsibilities: null, customer_person_type: null,
+    });
+    const payload = await t.emit();
+    expect(payload.customer_tax_id).toBe('79555444');
+    expect(JSON.stringify(payload)).not.toContain('O-13');
+    expect(payload.customer_person_type).not.toBe('JURIDICA');
   });
 
   it('PDF e impresión: titular, documento, correo y dirección del comprador', async () => {
