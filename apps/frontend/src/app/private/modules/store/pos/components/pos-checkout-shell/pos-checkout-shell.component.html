@@ -114,7 +114,9 @@
                 @if (sec.key === 'cliente' && customerQuickEditOpen() && cartState()?.customer; as editingCustomer) {
                   <app-pos-customer-quick-edit
                     [customer]="editingCustomer"
+                    [canEditBillingAddress]="canEditCustomerBillingAddress()"
                     (saved)="onCustomerQuickEdited($event)"
+                    (partiallySaved)="onCustomerQuickEditPartiallySaved($event)"
                     (cancelled)="closeCustomerQuickEdit()"
                   ></app-pos-customer-quick-edit>
                 } @else {
@@ -810,7 +812,7 @@
           <button
             type="button"
             class="btn-draft"
-            [disabled]="footerProcessing() || draftDeliveryBlocked()"
+            [disabled]="footerSaveLocked() || draftDeliveryBlocked()"
             (click)="onSaveDraft()"
           >
             <app-icon name="save" [size]="16"></app-icon>
@@ -821,7 +823,7 @@
           <button
             type="button"
             class="btn-draft"
-            [disabled]="footerProcessing()"
+            [disabled]="footerSaveLocked()"
             (click)="openRoomCharge()"
             data-testid="pos-room-charge"
           >
@@ -901,7 +903,7 @@
           <button
             type="button"
             class="footer-link"
-            [disabled]="footerProcessing() || draftDeliveryBlocked()"
+            [disabled]="footerSaveLocked() || draftDeliveryBlocked()"
             (click)="onSaveDraft()"
           >Borrador</button>
         }
@@ -909,7 +911,7 @@
           <button
             type="button"
             class="footer-link"
-            [disabled]="footerProcessing()"
+            [disabled]="footerSaveLocked()"
             (click)="openRoomCharge()"
             data-testid="pos-room-charge-mobile"
           >Habitación</button>

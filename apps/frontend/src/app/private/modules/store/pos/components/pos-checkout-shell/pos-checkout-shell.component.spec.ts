@@ -7,7 +7,10 @@ import { Subject, of } from 'rxjs';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 
-import { PosCheckoutShellComponent } from './pos-checkout-shell.component';
+import {
+  CUSTOMER_QUICK_EDIT_PENDING_HINT,
+  PosCheckoutShellComponent,
+} from './pos-checkout-shell.component';
 import { PosCartService } from '../../services/pos-cart.service';
 import { PosPaymentService } from '../../services/pos-payment.service';
 import { PosRestaurantIntegrationService } from '../../services/pos-restaurant-integration.service';
@@ -313,7 +316,9 @@ class CustomerSelectorStub {
 @Component({ selector: 'app-pos-customer-quick-edit', standalone: true, template: `<div data-testid="customer-quick-edit-stub"></div>` })
 class CustomerQuickEditStub {
   readonly customer = input<PosCustomer | null>(null);
+  readonly canEditBillingAddress = input<boolean>(true);
   readonly saved = output<PosCustomer>();
+  readonly partiallySaved = output<PosCustomer>();
   readonly cancelled = output<void>();
 }
 
@@ -1771,6 +1776,70 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
         expect(component.customerQuickEditOpen()).toBeFalse();
         expect(closedSpy).not.toHaveBeenCalled();
+        expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      // Revisión r1 (H3): con la edición abierta, «Cobrar» cobraba (y
+      // facturaba) con el documento anterior y descartaba la edición en silencio.
+      it('con «Editar» abierto el pie no cobra ni guarda borrador: queda bloqueado con la pista hasta guardar o cancelar', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+        payStub().canSubmit.set(true);
+        fixture.detectChanges();
+        const before = component.primaryCta();
+        expect(before.disabled).toBeFalse();
+        const submit = spyOn(payStub(), 'requestSubmit');
+
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+
+        const cta = fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement;
+        const ctaMobile = fixture.nativeElement.querySelector('[data-testid="pos-primary-cta-mobile"]') as HTMLButtonElement;
+        const draft = fixture.nativeElement.querySelector('.footer-desktop .btn-draft') as HTMLButtonElement | null;
+        expect(cta.disabled).toBeTrue();
+        expect(ctaMobile.disabled).toBeTrue();
+        expect(draft?.disabled).toBeTrue();
+        expect(component.primaryCta().hint).toBe(CUSTOMER_QUICK_EDIT_PENDING_HINT);
+        expect(
+          (fixture.nativeElement.querySelector('.footer-desktop .footer-hint') as HTMLElement | null)?.textContent,
+        ).toContain('Guarda o cancela la edición del cliente');
+
+        component.onPrimaryAction();
+        cta.click();
+        expect(submit).not.toHaveBeenCalled();
+
+        component.closeCustomerQuickEdit();
+        fixture.detectChanges();
+
+        expect(component.primaryCta()).toEqual(before);
+        expect(cta.disabled).toBeFalse();
+      });
+
+      // Revisión r1 (H2): la dirección exige store:addresses:create/update y un
+      // fallo solo de la dirección no puede dejar la venta con datos viejos.
+      it('el desplegable de dirección depende de store:addresses:create/update y un guardado parcial refresca la venta sin cerrar la edición', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        const updatedSpy = jasmine.createSpy('customerUpdated');
+        component.customerUpdated.subscribe(updatedSpy);
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+        const quickEditStub = fixture.debugElement.query(
+          By.directive(CustomerQuickEditStub),
+        ).componentInstance as CustomerQuickEditStub;
+
+        expect(quickEditStub.canEditBillingAddress()).toBeFalse();
+        authPermissions.set(['store:customers:update', 'store:addresses:create', 'store:addresses:update']);
+        fixture.detectChanges();
+        expect(quickEditStub.canEditBillingAddress()).toBeTrue();
+
+        const edited: PosCustomer = { ...camila, phone: '3009998877', updated_at: new Date('2026-12-14T18:00:00Z') };
+        quickEditStub.partiallySaved.emit(edited);
+        fixture.detectChanges();
+
+        expect(updatedSpy).toHaveBeenCalledOnceWith(edited);
+        expect(component.customerQuickEditOpen()).toBeTrue();
         expect(component.currentStepKey()).toBe('cobro');
       });
     });
