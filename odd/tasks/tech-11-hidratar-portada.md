@@ -13,8 +13,8 @@
 
 **Cómo probarlo (lo que se observa):**
 1. Abre https://vendix.online/ en Chrome móvil (o DevTools con throttling «Slow 4G» y CPU 4×) con la consola abierta.
-2. La portada aparece y no parpadea ni se vuelve a dibujar. La consola no muestra errores de hidratación (NG0500–NG0507).
-3. Pulsa «Prueba gratis», «Precios» y un sector del menú: cada uno abre su página normal, con carga completa. El registro conserva el plan y la fuente del alta, que viven en localStorage.
+2. La portada aparece y no parpadea ni se vuelve a dibujar. La consola no muestra errores de hidratación (NG0500–NG0507). Como `main.ts` hoy silencia NG0505, esta prueba se hace sin ese filtro (punto 7 del diseño).
+3. Pulsa «Prueba gratis», «Precios» y un sector del menú: cada uno abre su página normal, con carga completa. El registro conserva el plan y la fuente del alta, que viven en localStorage. Para la fuente: entra a `https://vendix.online/?utm_source=prueba&utm_medium=cpc`, pulsa «Prueba gratis» y completa el alta; en Super Admin → fuentes del alta la organización aparece con `utm_source=prueba`, no como directa.
 4. Con sesión iniciada en vendix.online, la portada se ve igual que hoy y «Ir al panel» funciona.
 5. Lighthouse móvil sobre `/` (3 corridas, mediana) frente a la línea base del 27-nov.
 
@@ -24,12 +24,15 @@
 - [ ] Cualquier otra ruta, tenant o host arranca exactamente como hoy con `AppComponent`.
 - [ ] Los enlaces internos de la portada llevan a su página. Fuera de `/` es una navegación completa y nunca una pantalla en blanco.
 - [ ] El banner de consentimiento, GA4 tras aceptar, los planes de la API, el formulario de contacto y la calculadora ROI funcionan igual.
+- [ ] La fuente del alta (UTM y referrer) se captura en el arranque comercial: una visita de campaña que entra por `/` y se registra queda con su fuente, no como directa.
+- [ ] Los planes llegan al navegador por `TransferState`: el primer render del cliente muestra los mismos planes que el HTML, sin estado de carga.
 - [ ] `check-marketing-preview.cjs` y `marketing-preview.test.cjs` exigen lo contrario de hoy: sin `ngSkipHydration` en el HTML comercial y con el marcador del arranque comercial. El shell neutro (`dist/vendix/browser/index.html`) sigue sin landing.
 
 **Diseño propuesto:**
 
 1. **Un solo componente raíz comercial, compartido.** Se saca `MarketingPreviewComponent` de `main.marketing-preview.server.ts` a `src/app/public/landing/marketing-root.component.ts`: selector `app-root` con `<app-vendix-landing />`. Lo usan el prerender y el arranque del navegador, así los dos árboles son idénticos por construcción.
 2. **Proveedores separados del inicializador.** `app.config.ts` exporta `baseAppProviders` (store, http, interceptores, zoneless, temas, toasts…) y `appConfig = { providers: [...baseAppProviders, APP_INITIALIZER de RouteManager] }`. El arranque comercial usa `baseAppProviders` + `provideClientHydration()` + un router propio, sin el inicializador que espera la resolución de dominio.
+   - **La fuente del alta no se pierde.** Hoy `captureSignupAttribution(window)` solo se llama dentro de ese `APP_INITIALIZER` (`app.config.ts:69`). El arranque comercial la llama también, porque al pasar a `/auth/register` la URL ya no trae los UTM y el referrer es vendix.online. Las dos entradas usan la misma función.
 3. **Elección de entrada en `main.ts`**, antes de `bootstrapApplication`:
    - Si `location.hostname` es `vendix.online` o `www.vendix.online`, `location.pathname === '/'` y el HTML trae `<app-root data-marketing-prerender>`, se arranca `MarketingRootComponent` con la configuración comercial.
    - Si no, todo sigue como hoy.
@@ -39,7 +42,9 @@
    - `**` carga una ruta-puente que hace `window.location.assign(url)`. Así un `routerLink` a `/pricing` o `/auth/register` termina en el arranque normal, con su resolución de dominio, tal como si se hubiera entrado por esa URL.
    - El landing tiene 20 `routerLink` y un `router.navigate(['/auth/register'], …)`; no hay que tocarlos.
 5. **Lo que el landing toma del tenant.** El landing lee `tenantFacade.tenantConfig$` solo para nombre y logo, y ya fija un valor por defecto («Vendix», `vlogo.png`). Sin resolución de dominio se queda con ese valor, que es lo que prerenderiza el servidor (mismo HTML, sin mismatch).
-6. **Plantillas comprobadas.** `provideClientHydration(withEventReplay())` guarda los clics hechos antes de terminar la hidratación. Lo que difiere a propósito entre servidor y navegador, como el banner de consentimiento, que solo existe en el navegador, va con `@defer (on idle)` o `ngSkipHydration` **solo en ese componente**, no en la raíz.
+6. **Planes resueltos antes de hidratar.** Hoy el prerender inyecta los planes con `useValue` (`main.marketing-preview.server.ts:35`), sin `HttpClient`, así que no viajan al navegador. En el cliente `plans` arranca vacío y `loadingPlans` en `true` (`vendix-landing.component.ts:372-373`), y el primer render no coincide con el HTML. El servidor guarda los planes en `TransferState` con una clave propia y el arranque comercial provee `PublicPlansService` leyendo esa clave. Si la clave no está (HTML viejo), se cargan de la API como hoy.
+7. **La prueba de consola no puede dar un falso verde.** `main.ts:17` silencia NG0505, uno de los errores que el criterio prohíbe. El filtro no se aplica en el arranque comercial, y la prueba de hidratación se corre con la consola sin filtrar.
+8. **Plantillas comprobadas.** `provideClientHydration(withEventReplay())` guarda los clics hechos antes de terminar la hidratación. Lo que difiere a propósito entre servidor y navegador, como el banner de consentimiento, que solo existe en el navegador, va con `@defer (on idle)` o `ngSkipHydration` **solo en ese componente**, no en la raíz.
 
 **Archivos críticos:**
 
@@ -50,6 +55,8 @@
 | `apps/frontend/src/app/public/landing/marketing-root.component.ts` (nuevo) | Raíz `app-root` con el landing |
 | `apps/frontend/src/app/public/landing/marketing-client.config.ts` (nuevo) | `baseAppProviders` + hidratación + router mínimo con puente |
 | `apps/frontend/src/app/app.config.ts` | Exportar `baseAppProviders` sin cambiar `appConfig` |
+| `apps/frontend/src/app/core/utils/signup-attribution.ts` | Sin cambio de lógica; se llama también desde el arranque comercial |
+| `apps/frontend/src/app/public/landing/vendix-landing/vendix-landing.component.ts` | Planes iniciales desde `TransferState` cuando existen |
 | `apps/frontend/src/index.marketing-preview.html` | Quitar `ngSkipHydration`, añadir `data-marketing-prerender` |
 | `apps/frontend/scripts/check-marketing-preview.cjs`, `marketing-preview.test.cjs` | Invertir la aserción y comprobar el marcador |
 | `infra/cloudfront/spa-rewrite.js` | Sin cambios: `/` ya sirve `/marketing/index.html` |
@@ -80,3 +87,4 @@
 - 2026-11-27: Lighthouse línea base (LCP móvil 6,6 s).
 - 2026-11-30: causa raíz identificada (`ngSkipHydration` en `<app-root>`, #1227).
 - 2026-12-08: diseño para decisión (este documento).
+- 2026-12-14: revisión de código del #1823 (88/100). Se corrigen en el diseño sus tres puntos: fuente del alta en el arranque comercial (P2), planes por `TransferState` (P2) y prueba de consola sin el filtro de NG0505 (P3). Sigue pendiente la aprobación del diseño por Rafael.
