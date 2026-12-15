@@ -42,6 +42,7 @@ describe('CustomerProfileTimelineComponent', () => {
       notes: signal<CrmNote[]>([]),
       canUpdate: signal(true),
       canReadInvoices: signal(true),
+      canReadInbox: signal(true),
       offersBookings: signal(true),
       setTypes: jasmine.createSpy('setTypes'),
       toggleType: jasmine.createSpy('toggleType'),
@@ -256,6 +257,31 @@ describe('CustomerProfileTimelineComponent', () => {
     expect(link.getAttribute('href')).toBe('/admin/customers/inbox?c=1');
     expect(link.textContent?.trim()).toBe('Desde la Bandeja');
     expect(host().querySelector('[data-testid="pinned-note-inbox-9"]')).toBeNull();
+  });
+
+  it('r1 H4 · without inbox access «Desde la Bandeja» names the origin but links nowhere', async () => {
+    store.canReadInbox.set(false);
+    store.notes.set([
+      { id: 8, body: 'Pidió envío a Medellín', is_pinned: true, created_at: '2026-10-30T12:00:00Z', created_by: ANA, source_conversation_id: 1 },
+    ]);
+    store.timeline.set([
+      item({
+        type: 'note',
+        title: 'Nota',
+        summary: 'Pidió envío a Medellín',
+        ref: { kind: 'note', id: 8 },
+        source_conversation_id: 1,
+      }),
+    ]);
+    await render();
+
+    for (const testId of ['pinned-note-inbox-8', 'note-inbox-8']) {
+      const origin = host().querySelector(`[data-testid="${testId}"]`) as HTMLElement;
+      expect(origin.tagName).toBe('SPAN');
+      expect(origin.textContent?.trim()).toBe('Desde la Bandeja');
+      expect(origin.hasAttribute('href')).toBeFalse();
+    }
+    expect(host().querySelector('a[href^="/admin/customers/inbox"]')).toBeNull();
   });
 
   it('QUI-1254 · an old inbox note (a message) keeps its title link and shows no «sent»', async () => {
