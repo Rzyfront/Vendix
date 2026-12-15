@@ -94,6 +94,18 @@ describe('StopSettleModalComponent — parada prepagada', () => {
     );
   });
 
+  it('datáfono pendiente con entrega parcial: el editor tampoco dice que está pagada', async () => {
+    create(true, 0);
+    fixture.componentRef.setInput('stop', { ...stop, card_due_amount: 200 });
+    component.result = 'partial';
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const text = (document.body.textContent || '') + (fixture.nativeElement.textContent || '');
+    expect(text).toContain('La orden se cobra con datáfono');
+    expect(text).not.toContain('ya está pagada');
+  });
+
   it('contra entrega: sí pide el cobro (control)', () => {
     create(false, 200);
 

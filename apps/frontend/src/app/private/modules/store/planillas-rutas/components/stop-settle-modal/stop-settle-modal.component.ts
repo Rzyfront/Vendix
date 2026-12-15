@@ -165,6 +165,7 @@ import { CARD_TERMINAL_DUE_LABEL, cardTerminalDue } from '../../utils/card-termi
             [items]="noteItems()"
             [pendingAmount]="pending()"
             [isPrepaid]="alreadyPaid()"
+            [cardDue]="cardDue()"
             [isCredit]="isCredit()"
             (valueChange)="partialValue.set($event)"
           ></app-partial-delivery-editor>

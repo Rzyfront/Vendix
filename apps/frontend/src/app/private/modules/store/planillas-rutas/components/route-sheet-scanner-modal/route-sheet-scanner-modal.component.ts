@@ -449,6 +449,7 @@ interface EditableStopDecision {
                           [items]="itemsFor(stop)"
                           [pendingAmount]="stop.pending_amount"
                           [isPrepaid]="stop.is_prepaid"
+                          [cardDue]="stop.card_due_amount"
                           [isCredit]="isCreditStop(stop)"
                           (valueChange)="updatePartial(i, $event)"
                         ></app-partial-delivery-editor>
