@@ -391,8 +391,12 @@ export class CustomerHolderCompletionModalComponent {
         v.verification_digit.trim() || computeNitDv(documentNumber) || undefined;
     }
     if (v.legal_name.trim()) payload.legal_name = v.legal_name.trim();
-    if (v.first_name.trim()) payload.first_name = v.first_name.trim();
-    if (v.last_name.trim()) payload.last_name = v.last_name.trim();
+    // QUI-1262: the backend keeps a name that is not sent, so clearing a loaded
+    // one travels as ''. With nothing loaded (`loadFailed`) an empty name is omitted.
+    const firstName = v.first_name.trim();
+    const lastName = v.last_name.trim();
+    if (firstName || this.current()?.first_name) payload.first_name = firstName;
+    if (lastName || this.current()?.last_name) payload.last_name = lastName;
 
     this.saving.set(true);
     this.saveError.set('');
