@@ -103,6 +103,33 @@ describe('CheckoutCrossSellPanelComponent', () => {
     expect(text(el().querySelector('.cs-off'))).toBe('-25%');
   });
 
+  it('con compra mínima sin cumplir no promete la rebaja', async () => {
+    const active_promotion = {
+      promotional_price: 750,
+      min_purchase_amount: 50000,
+    } as EcommerceProduct['active_promotion'];
+    await render({ subtotal: 20000, products: [product({ final_price: 1000, active_promotion })] });
+    expect(text(el().querySelector('.cs-price__now'))).toBe('$1000');
+    expect(el().querySelector('.cs-off')).toBeNull();
+    fixture.componentRef.setInput('subtotal', 50000);
+    await fixture.whenStable();
+    expect(text(el().querySelector('.cs-price__now'))).toBe('$750');
+  });
+
+  it('con un color medio de la tienda (naranja) la letra del botón es oscura', async () => {
+    const root = document.documentElement.style;
+    const ink = () => getComputedStyle(el().querySelector('.cs-btn--pay')!).color;
+    try {
+      root.setProperty('--color-primary', '#1e3a8a');
+      await render();
+      const onDark = ink();
+      root.setProperty('--color-primary', '#f97316');
+      expect(ink()).not.toBe(onDark);
+    } finally {
+      root.removeProperty('--color-primary');
+    }
+  });
+
   it('usa los colores de la tienda, sin colores fijos', async () => {
     const root = document.documentElement.style;
     const vars = { '--color-primary': '#7c3aed', '--color-secondary': '#0f766e' };

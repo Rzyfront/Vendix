@@ -250,11 +250,11 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
         color: var(--cs-heart);
       }
 
-      /* Letra clara u oscura según la luminosidad del color que eligió la tienda. */
-      @supports (color: oklch(from red l c h)) {
+      /* Letra clara u oscura según la luminosidad del color de la tienda: por encima de 0.66 el blanco baja de 3.5:1. */
+      @supports (color: oklch(from red clamp(0.2, (0.66 - l) * 1000, 1) 0 0)) {
         :host {
-          --cs-on-primary: oklch(from var(--color-primary) clamp(0.2, (0.72 - l) * 1000, 1) 0 0);
-          --cs-on-secondary: oklch(from var(--color-secondary) clamp(0.2, (0.72 - l) * 1000, 1) 0 0);
+          --cs-on-primary: oklch(from var(--color-primary) clamp(0.2, (0.66 - l) * 1000, 1) 0 0);
+          --cs-on-secondary: oklch(from var(--color-secondary) clamp(0.2, (0.66 - l) * 1000, 1) 0 0);
         }
       }
 
@@ -717,14 +717,20 @@ export class CheckoutCrossSellPanelComponent {
     return crossSellNeedsSelector(product);
   }
 
+  /** Promoción que el pedido ya puede aplicar: si pide compra mínima, debe estar cumplida. */
+  private promotion(product: EcommerceProduct) {
+    const promo = product.active_promotion;
+    return promo && this.subtotal() >= Number(promo.min_purchase_amount ?? 0) ? promo : null;
+  }
+
   /** Precio que cobra el carrito: con la promoción activa, si la hay. */
   protected price(product: EcommerceProduct): number {
-    const promo = Number(product.active_promotion?.promotional_price);
+    const promo = Number(this.promotion(product)?.promotional_price);
     return promo > 0 ? promo : Number(product.final_price) || 0;
   }
 
   protected priceBefore(product: EcommerceProduct): number {
-    return Number(product.active_promotion ? product.final_price : product.regular_final_price) || 0;
+    return Number(this.promotion(product) ? product.final_price : product.regular_final_price) || 0;
   }
 
   /** Porcentaje de rebaja real (0 = sin rebaja), con los precios del servidor. */
