@@ -39,6 +39,8 @@ import {
 } from '../../utils/pos-checkout-keys.util';
 import { CurrencyPipe, CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { PosCustomerSelectorComponent } from '../pos-customer-selector/pos-customer-selector.component';
+import { PosCustomerQuickEditComponent } from '../pos-customer-quick-edit/pos-customer-quick-edit.component';
+import { isSharedFinalConsumerCustomer } from '../../utils/customer-quick-edit.util';
 import {
   PosEntregaStepComponent,
   EntregaChoice,
@@ -135,6 +137,9 @@ const MAIN_SPINNER_DELAY_MS = 150;
 const MAIN_REVEAL_MS = 220;
 const MAIN_LOADER_MAX_MS = 10_000;
 
+/** QUI-1255 — pista del pie mientras «Editar datos del cliente» sigue abierto. */
+export const CUSTOMER_QUICK_EDIT_PENDING_HINT = 'Guarda o cancela la edición del cliente';
+
 /** Fase del cuadro de carga de la columna principal del cobro. */
 export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'ready';
 
@@ -147,6 +152,7 @@ export type CheckoutMainGate = 'idle' | 'waiting' | 'spinner' | 'reveal' | 'read
     IconComponent,
     CurrencyPipe,
     PosCustomerSelectorComponent,
+    PosCustomerQuickEditComponent,
     PosEntregaStepComponent,
     PosPaymentStepComponent,
     PosShippingStepComponent,
@@ -209,6 +215,17 @@ export class PosCheckoutShellComponent {
   readonly shippingCompleted = output<any>();
   readonly requestCustomer = output<void>();
   readonly customerSelected = output<PosCustomer>();
+  /**
+   * QUI-1255 — el cajero guardó «Editar» sobre el cliente en curso: actualiza el
+   * cliente del carrito sin reiniciar el checkout ni cambiar el paso actual.
+   */
+  readonly customerUpdated = output<PosCustomer>();
+  /**
+   * QUI-1255 — guardado parcial: los datos principales quedaron en la base y la
+   * dirección de facturación no. El padre refresca la venta igual, pero sin el
+   * aviso de éxito: el formulario sigue abierto explicando qué faltó.
+   */
+  readonly customerPartiallyUpdated = output<PosCustomer>();
   /** CP-pos-customer-stale (F-006) — el cajero quitó el cliente: el padre debe desvincular el carro. */
   readonly customerCleared = output<void>();
   readonly tableSessionOpened = output<OpenTableSessionResult>();
@@ -259,6 +276,8 @@ export class PosCheckoutShellComponent {
    * attemptNextStep delegates to resolveIfNeeded() which works from either tab via unified find-or-create.
    */
   private readonly customerSelector = viewChild(PosCustomerSelectorComponent);
+  private readonly customerQuickEditForm =
+    viewChild<PosCustomerQuickEditComponent>('customerQuickEditForm');
 
   // ── Entrega / Intent state (owned by shell) ──────────────────────────────
   /**
@@ -472,11 +491,92 @@ export class PosCheckoutShellComponent {
    * `store:pos:shipping_price_override` ve los controles de precio de envío a
    * mano (el backend también lo exige).
    */
-  readonly canOverrideShippingPrice = computed<boolean>(() => {
+  readonly canOverrideShippingPrice = computed<boolean>(() =>
+    this.hasPermissions('store:pos:shipping_price_override'),
+  );
+
+  /**
+   * QUI-1255 — permiso real del endpoint `PATCH /store/customers/:id/quick-edit`.
+   * Sin `store:customers:update` (p. ej. cajero), «Editar» se oculta y solo
+   * queda «Cambiar».
+   */
+  readonly canEditCustomers = computed<boolean>(() =>
+    this.hasPermissions('store:customers:update'),
+  );
+
+  /**
+   * QUI-1255 — la dirección de facturación se guarda por `/store/addresses`
+   * (crear o actualizar). Sin ambos permisos el editor no ofrece ese
+   * desplegable: guardar daría 403 con los datos principales ya escritos.
+   */
+  readonly canEditCustomerBillingAddress = computed<boolean>(() =>
+    this.hasPermissions('store:addresses:create', 'store:addresses:update'),
+  );
+
+  /** `super_admin` pasa siempre; el resto necesita todos los permisos pedidos. */
+  private hasPermissions(...required: string[]): boolean {
     const permissions = this.authFacade.userPermissions?.() ?? [];
     const roles = this.authFacade.userRoles?.() ?? [];
-    return permissions.includes('store:pos:shipping_price_override') ||
-      roles.includes('super_admin') || roles.includes('SUPER_ADMIN');
+    if (roles.includes('super_admin') || roles.includes('SUPER_ADMIN')) return true;
+    return required.every((name) => permissions.includes(name));
+  }
+
+  /**
+   * QUI-1255 — «Editar» en la fila Cliente hecha solo aplica a un cliente
+   * registrado editable: se oculta en venta anónima, en Alias, en el registro
+   * compartido «Consumidor final» (222222222222) y si falta `store:customers:update`.
+   */
+  readonly canQuickEditCurrentCustomer = computed<boolean>(() => {
+    if (this.isAnonymousSale() || this.saleMode() === 'alias') return false;
+    const customer = this.cartState()?.customer;
+    if (!customer?.id) return false;
+    if (isSharedFinalConsumerCustomer(customer)) return false;
+    return this.canEditCustomers();
+  });
+
+  /** QUI-1255 — cliente cuya edición pidió el cajero con «Editar»; `null` = ninguna. */
+  private readonly quickEditCustomerId = signal<number | null>(null);
+
+  /**
+   * QUI-1255 — «Editar datos del cliente» está EN PANTALLA. La plantilla y todos
+   * los candados (cobro, borrador, «Editar» de otras secciones, teclado) leen
+   * esto y no la petición: cerrar el checkout conserva el estado (QUI-482), y al
+   * volver la venta puede no tener cliente, tener otro o abrir en otra sección.
+   * Un candado sin formulario a la vista dejaría la venta sin poder cobrarse.
+   */
+  readonly customerQuickEditOpen = computed<boolean>(() => {
+    const id = this.quickEditCustomerId();
+    return (
+      id != null &&
+      this.cartState()?.customer?.id === id &&
+      this.canQuickEditCurrentCustomer() &&
+      this.panelSections().some((sec) => sec.key === 'cliente' && sec.state === 'done')
+    );
+  });
+
+  /**
+   * QUI-1255 — detalle compacto en la fila Cliente hecha (documento, teléfono,
+   * correo) para que cualquier cambio guardado se vea al instante en la venta.
+   */
+  readonly clienteRowMeta = computed<string>(() => {
+    if (this.isAnonymousSale() || this.saleMode() === 'alias') return '';
+    const c = this.cartState()?.customer;
+    if (!c) return '';
+    const doc = c.document_number
+      ? `${c.document_type || 'Doc'} ${c.document_number}`
+      : '';
+    const phone = c.phone?.trim() ?? '';
+    const email = c.email?.trim() ?? '';
+    return [doc, phone, email].filter(Boolean).join(' · ');
+  });
+
+  /**
+   * QUI-1255 — sello de revisión del cliente actual (ms de `updated_at`) para
+   * re-validar `app-pos-holder-warning` cuando se edita el mismo cliente.
+   */
+  readonly cartCustomerRevision = computed<number>(() => {
+    const updatedAt = this.cartState()?.customer?.updated_at;
+    return updatedAt ? new Date(updatedAt).getTime() || 0 : 0;
   });
 
   /** Texto del envío bajo la línea del cliente y en el Resumen. */
@@ -1511,12 +1611,43 @@ export class PosCheckoutShellComponent {
     return Math.max(0, keys.length - 1);
   }
 
-  /** «Editar» on a collapsed row: reopen it; completing it collapses it again. */
+  /**
+   * «Editar» on a collapsed row: reopen it; completing it collapses it again.
+   *
+   * QUI-1255 — con «Editar datos del cliente» abierto no se cambia de sección:
+   * descartaría lo escrito sin avisar (mismo criterio que el pie bloqueado).
+   */
   editSection(index: number): void {
+    if (this.customerQuickEditOpen()) return;
     this.goToStep(index);
     if (this.stepKeys()[index] === 'cobro') this.cobroExpanded.set(true);
     if (this.stepKeys()[index] === 'cliente') this.openClienteForEdit();
     this.focusActiveStepSoon();
+  }
+
+  /** QUI-1255 — abre la edición inline sin cambiar el paso activo ni perder el carrito. */
+  openCustomerQuickEdit(): void {
+    if (!this.canQuickEditCurrentCustomer() || this.footerProcessing()) return;
+    this.quickEditCustomerId.set(this.cartState()?.customer?.id ?? null);
+  }
+
+  closeCustomerQuickEdit(): void {
+    this.quickEditCustomerId.set(null);
+  }
+
+  /** QUI-1255 — el cliente se guardó en DB: refresca la venta en curso y contrae la edición. */
+  onCustomerQuickEdited(customer: PosCustomer): void {
+    this.closeCustomerQuickEdit();
+    this.customerUpdated.emit(customer);
+  }
+
+  /**
+   * QUI-1255 — los datos principales ya están en la base pero la dirección
+   * falló: la venta se refresca igual (retención, titular, envío) y la edición
+   * sigue abierta para reintentar la dirección.
+   */
+  onCustomerQuickEditPartiallySaved(customer: PosCustomer): void {
+    this.customerPartiallyUpdated.emit(customer);
   }
 
   /**
@@ -1544,8 +1675,21 @@ export class PosCheckoutShellComponent {
     this.editReservation.emit(item);
   }
 
-  /** Footer primary action (one button for every section and mode). */
+  /**
+   * Footer primary action (one button for every section and mode).
+   *
+   * QUI-1255 — con «Editar datos del cliente» abierto, cobrar o continuar
+   * usaría el cliente anterior y descartaría la edición en silencio: el pie se
+   * bloquea con la pista hasta que se guarde o se cancele.
+   */
   readonly primaryCta = computed<PanelCta>(() => {
+    const cta = this.basePrimaryCta();
+    return this.customerQuickEditOpen()
+      ? { ...cta, disabled: true, hint: CUSTOMER_QUICK_EDIT_PENDING_HINT }
+      : cta;
+  });
+
+  private readonly basePrimaryCta = computed<PanelCta>(() => {
     const processing = this.footerProcessing();
     const mode = this.effectiveMode();
     if (!this.isLastStep() || this.cobroNeedsAdvance()) {
@@ -1581,8 +1725,13 @@ export class PosCheckoutShellComponent {
     return { kind: 'submit', label, disabled: this.confirmDisabled(), hint };
   });
 
-  /** Optional secondary button of the footer. */
+  /** Optional secondary button of the footer (blocked like the primary during a customer edit). */
   readonly secondaryCta = computed<PanelCta | null>(() => {
+    const cta = this.baseSecondaryCta();
+    return cta && this.customerQuickEditOpen() ? { ...cta, disabled: true } : cta;
+  });
+
+  private readonly baseSecondaryCta = computed<PanelCta | null>(() => {
     const processing = this.footerProcessing();
     if (this.cobroOptional() && this.isLastStep()) {
       return {
@@ -1689,6 +1838,15 @@ export class PosCheckoutShellComponent {
       this.submittingDraft() ||
       (this.paymentStep()?.isProcessing() ?? false) ||
       (this.shippingStep()?.isProcessing() ?? false),
+  );
+  /**
+   * QUI-1255 — «Guardar borrador» y «Cargo a habitación» guardan la venta con
+   * el cliente del carrito; el «Editar» de las otras secciones descartaría lo
+   * escrito y «Editar reserva» cierra el checkout: todos esperan a que se guarde
+   * o se cancele la edición.
+   */
+  readonly checkoutActionsLocked = computed<boolean>(
+    () => this.footerProcessing() || this.customerQuickEditOpen(),
   );
   readonly draftDeliveryBlocked = computed<boolean>(() =>
     this.effectiveIntent() === 'delivery' &&
@@ -2146,6 +2304,13 @@ export class PosCheckoutShellComponent {
       });
     });
 
+    // QUI-1255 — si el formulario dejó de mostrarse, la petición se olvida: no
+    // reaparece abierto más tarde sin que el cajero pulse «Editar» otra vez.
+    effect(() => {
+      if (this.quickEditCustomerId() == null || this.customerQuickEditOpen()) return;
+      untracked(() => this.closeCustomerQuickEdit());
+    });
+
     // Credit sales cannot be anonymous (or alias): when the collector enters
     // credito mode, clear both flags so the customer selector is shown. Fiarse
     // a "Mesa 5" en crédito no tiene sentido — el plan a crédito se ata a una
@@ -2258,6 +2423,7 @@ export class PosCheckoutShellComponent {
     this.entregaTouched.set(false);
     this.entregaPicked.set(false);
     this.clientePicked.set(false);
+    this.closeCustomerQuickEdit();
     this.deliveryIdentityPending.set(false);
     this.pendingDeliveryCustomerId.set(null);
     this.userOverrideAnonymous.set(null);
@@ -3125,6 +3291,21 @@ export class PosCheckoutShellComponent {
       this.trapTabToVisible(event);
       return;
     }
+    // QUI-1255 — con la edición rápida abierta, Escape la cierra y el resto de
+    // teclas (Enter/flechas) se quedan dentro del formulario sin avanzar ni cobrar.
+    // `stopImmediatePropagation`: el Escape de `app-modal` también escucha en
+    // `document` (se registra después que este) y `stopPropagation` no lo frena;
+    // sin esto la misma tecla cerraba «Finalizar venta» con la edición a medias.
+    if (this.customerQuickEditOpen()) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        // Con el guardado en vuelo, igual que su «Cancelar»: cerrar destruiría
+        // el formulario y la venta no recibiría lo que ya quedó en la base.
+        if (!this.customerQuickEditForm()?.saving()) this.closeCustomerQuickEdit();
+      }
+      return;
+    }
     const target = event.target as HTMLElement | null;
     const tag = target?.tagName;
     if (event.repeat && event.key === 'Enter' && tag !== 'TEXTAREA') {
@@ -3572,6 +3753,7 @@ export class PosCheckoutShellComponent {
 
   /** Cliente elegido/creado en el selector inline. */
   selectCustomer(customer: PosCustomer): void {
+    this.closeCustomerQuickEdit();
     this.clientePicked.set(true);
     this.userOverrideAnonymous.set(false);
     this.saleMode.set('customer');
@@ -3598,6 +3780,7 @@ export class PosCheckoutShellComponent {
 
   /** "Quitar cliente / venta anónima" desde el selector inline. */
   onCustomerCleared(): void {
+    this.closeCustomerQuickEdit();
     this.customerPickerOpen.set(false);
     this.toggleAnonymousSale(true);
     this.customerCleared.emit();
@@ -3655,7 +3838,8 @@ export class PosCheckoutShellComponent {
    * the Cobro step here).
    */
   onSaveDraft(): void {
-    if (this.submittingDraft()) return;
+    // QUI-1255 — nunca guarda con «Editar datos del cliente» a medias.
+    if (this.submittingDraft() || this.customerQuickEditOpen()) return;
 
     const state = this.cartState();
     if (!state || !(state.items?.length ?? 0)) return;
@@ -4176,7 +4360,7 @@ export class PosCheckoutShellComponent {
   );
 
   openRoomCharge(): void {
-    if (!this.canChargeToRoom() || this.footerProcessing()) return;
+    if (!this.canChargeToRoom() || this.checkoutActionsLocked()) return;
     this.roomChargeOpen.set(true);
   }
 

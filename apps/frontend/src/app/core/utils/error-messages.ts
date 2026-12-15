@@ -470,6 +470,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CUST_CREATE_001: 'Error al crear el cliente.',
   CUST_VALIDATE_001: 'La validación del cliente falló.',
   CUST_PERM_001: 'No tiene permisos para acceder a este cliente.',
+  CUST_GENERIC_READONLY_001:
+    'El cliente «Consumidor final» es compartido por todas las ventas y no se edita desde el POS. Usa «Cambiar» para elegir o crear el cliente real.',
+  CUST_GENERIC_DOCUMENT_001:
+    'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
   CUST_BULK_001: 'El archivo excede el límite de 10.000 clientes.',
   CUST_BULK_002: 'Error de validación en los datos del cliente.',
   CUST_BULK_003: 'Email duplicado en el archivo.',

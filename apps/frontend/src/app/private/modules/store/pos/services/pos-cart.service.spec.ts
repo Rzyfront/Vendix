@@ -3387,3 +3387,107 @@ describe('PosCartService — QUI-1158 precio editado en paquete/plan y orden ado
       });
   });
 });
+
+/**
+ * QUI-1255 — «Editar» del cliente en el checkout del POS: el cliente vuelve al
+ * carrito con el MISMO id y otro `updated_at`. Si cambió su condición de
+ * agente de retención o su régimen, la retención sufrida debe pedirse otra
+ * vez; antes solo se pedía al cambiar de id.
+ */
+describe('PosCartService — retención al editar el mismo cliente (QUI-1255)', () => {
+  let service: PosCartService;
+  let preview: jasmine.Spy;
+
+  const waitDebounce = (): Promise<void> =>
+    new Promise((resolve) => setTimeout(resolve, 350));
+
+  beforeEach(() => {
+    preview = jasmine
+      .createSpy('previewWithholding')
+      .and.returnValue(of({ lines: [], total_withholding: 0 }));
+    TestBed.configureTestingModule({
+      providers: [
+        PosCartService,
+        { provide: PosProductService, useValue: {} },
+        { provide: PosApiService, useValue: {} },
+        { provide: PosSaleUnitService, useValue: {} },
+        { provide: PriceResolverService, useValue: {} },
+        { provide: PriceTierCacheService, useValue: {} },
+        { provide: WithholdingTaxService, useValue: { previewWithholding: preview } },
+        { provide: CurrencyFormatService, useValue: {} },
+        { provide: AuthFacade, useValue: { userStore: () => ({ id: 1 }) } },
+        { provide: StoreSettingsFacade, useValue: { settings: () => ({ inventory: { allow_negative_stock: false } }) } },
+        { provide: PosStationBookingService, useValue: stationBookingsStub() },
+      ],
+    });
+    service = TestBed.inject(PosCartService);
+  });
+
+  const loadSale = async (): Promise<void> => {
+    service
+      .loadFromOrder({
+        id: 777,
+        order_number: 'ORD-1255',
+        notes: '',
+        users: { id: 99, first_name: 'Camila', last_name: 'Torres' },
+        order_promotions: [],
+        coupon_uses: [],
+        order_items: [
+          {
+            product_id: 1,
+            product_name: 'Producto 1',
+            quantity: 1,
+            unit_price: 75000,
+            final_unit_price: 75000,
+            total_price: 75000,
+            tax_amount_item: 0,
+            products: { id: '1', name: 'Producto 1', sku: 'SKU-1', price: 75000, final_price: 75000 },
+          },
+        ],
+      })
+      .subscribe();
+    TestBed.tick();
+    await waitDebounce();
+  };
+
+  const camila = (updatedAt: string) =>
+    ({
+      id: 99,
+      email: 'camila@test.co',
+      first_name: 'Camila',
+      last_name: 'Torres',
+      created_at: new Date('2026-01-01'),
+      updated_at: new Date(updatedAt),
+    }) as Parameters<PosCartService['setCustomer']>[0];
+
+  it('vuelve a pedir la retención cuando el mismo cliente llega editado (otro updated_at)', async () => {
+    await loadSale();
+    service.setCustomer(camila('2026-12-01T10:00:00Z')).subscribe();
+    TestBed.tick();
+    await waitDebounce();
+    preview.calls.reset();
+
+    service.setCustomer(camila('2026-12-14T17:45:00Z')).subscribe();
+    TestBed.tick();
+    await waitDebounce();
+
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview.calls.mostRecent().args[0]).toEqual(
+      jasmine.objectContaining({ role: 'suffered', customer_id: 99 }),
+    );
+  });
+
+  it('el mismo cliente sin cambios (mismo updated_at) no vuelve a pedirla', async () => {
+    await loadSale();
+    service.setCustomer(camila('2026-12-01T10:00:00Z')).subscribe();
+    TestBed.tick();
+    await waitDebounce();
+    preview.calls.reset();
+
+    service.setCustomer(camila('2026-12-01T10:00:00Z')).subscribe();
+    TestBed.tick();
+    await waitDebounce();
+
+    expect(preview).not.toHaveBeenCalled();
+  });
+});

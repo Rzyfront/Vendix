@@ -2613,6 +2613,20 @@ export const ErrorCodes = {
     httpStatus: 403,
     devMessage: 'Access denied to customer',
   },
+  // QUI-1255 — the shared «Consumidor final» record (DIAN 222222222222) is not
+  // edited from the POS quick edit: it is the same record for every sale.
+  CUST_GENERIC_READONLY_001: {
+    code: 'CUST_GENERIC_READONLY_001',
+    httpStatus: 409,
+    devMessage:
+      'The shared final consumer customer cannot be edited from the POS quick edit',
+  },
+  CUST_GENERIC_DOCUMENT_001: {
+    code: 'CUST_GENERIC_DOCUMENT_001',
+    httpStatus: 400,
+    devMessage:
+      'A real customer cannot take the shared final consumer document (222222222222) from the POS quick edit',
+  },
   CUST_BULK_001: {
     code: 'CUST_BULK_001',
     httpStatus: 400,

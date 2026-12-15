@@ -677,6 +677,7 @@ export class PosShippingStepComponent {
     let lastOrderId: number | null | undefined;
     let lastCustomerId: number | null | undefined;
     let lastPreferredAddressId: number | null | undefined;
+    let lastCustomerStamp = 0;
     effect(() => {
       const cart = this.cartState();
       const snapshot = cart?.shippingContext;
@@ -684,16 +685,21 @@ export class PosShippingStepComponent {
       const customerId = cart?.customer?.id ?? null;
       // Establecimiento elegido en el buscador (una línea por sede).
       const preferredAddressId = cart?.customer?.preferred_address_id ?? null;
+      const customerStamp = cart?.customer?.updated_at
+        ? new Date(cart.customer.updated_at).getTime() || 0
+        : 0;
       untracked(() => {
         if (snapshot !== lastSnapshot || orderId !== lastOrderId) {
           lastSnapshot = snapshot;
           lastOrderId = orderId;
           lastCustomerId = customerId;
           lastPreferredAddressId = preferredAddressId;
+          lastCustomerStamp = customerStamp;
           this.hydrateShipping();
         } else if (customerId !== lastCustomerId) {
           lastCustomerId = customerId;
           lastPreferredAddressId = preferredAddressId;
+          lastCustomerStamp = customerStamp;
           this.invalidateQuote();
           this.freeAddressEdited.set(false);
           // Hotfix pos-direccion-cliente (H1): ni el costo, ni la tarifa, ni un
@@ -718,7 +724,31 @@ export class PosShippingStepComponent {
         } else if (preferredAddressId !== lastPreferredAddressId) {
           // Mismo cliente, otra sede elegida en el buscador.
           lastPreferredAddressId = preferredAddressId;
+          lastCustomerStamp = customerStamp;
           this.applyPreferredAddress();
+        } else if (customerStamp !== lastCustomerStamp) {
+          // QUI-1255 — el mismo cliente fue editado inline desde el checkout.
+          // Esa edición nunca cambia direcciones de envío, así que la dirección
+          // activa no se toca: volver a poner la fila guardada borraría la calle
+          // o el punto que el cajero ya corrigió en «Envío» (solo se guardan al
+          // cobrar) y dejaría el costo cotizado para otra dirección. Lo único
+          // derivado es el teléfono precargado de un formulario aún sin llenar.
+          lastCustomerStamp = customerStamp;
+          const customer = cart?.customer;
+          if (
+            !this.addressId() &&
+            !this.freeAddressEdited() &&
+            !this.address()?.address_line1 &&
+            customer?.phone
+          ) {
+            const currentInit = this.initialAddress();
+            if (currentInit && !currentInit.address_line1) {
+              this.initialAddress.set({
+                ...currentInit,
+                phone_number: customer.phone,
+              });
+            }
+          }
         }
       });
     });

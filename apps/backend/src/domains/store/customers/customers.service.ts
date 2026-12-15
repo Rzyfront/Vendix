@@ -32,7 +32,12 @@ import { emailEquals, normalizeEmail } from '@common/utils/email.util';
 import { generateUniqueUsername } from '@common/utils/username.util';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
-import { computeNitDv, normalizeNit } from '../../../common/utils/nit.util';
+import {
+  computeNitDv,
+  normalizeNit,
+  onlyDigits,
+} from '../../../common/utils/nit.util';
+import { DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER } from '../invoicing/validators/customer-fiscal-identity.validator';
 import { S3Service } from '@common/services/s3.service';
 import { signUserAvatar } from '../../auth/helpers/sign-user-avatar.helper';
 
@@ -2626,6 +2631,56 @@ export class CustomersService {
     last_name: true,
     person_type: true,
   } as const;
+
+  /**
+   * QUI-1255 — «Editar» del cliente desde el checkout del POS.
+   *
+   * Misma escritura que `update()` (mismas validaciones de documento, correo,
+   * NIT↔DV y persona/documento) con una regla más: el registro compartido de
+   * «Consumidor final» (documento DIAN 222222222222, único por organización y
+   * reutilizado por toda venta sin cliente identificado) no se edita desde la
+   * venta. El `PATCH :id` general no la aplica a propósito: «Completar titular»
+   * y la ficha del módulo de Clientes sí deben poder tocarlo.
+   *
+   * La tienda sale SIEMPRE del contexto (`storeId` del JWT): un cliente que no
+   * pertenece a ella responde 404 antes de cualquier escritura. Y un cliente
+   * real no puede tomar el documento 222222222222 (400
+   * `CUST_GENERIC_DOCUMENT_001`).
+   */
+  async quickEdit(storeId: number, id: number, dto: UpdateCustomerDto) {
+    // Tampoco al revés: un cliente real no toma el documento compartido. Sin
+    // esto, en una organización sin el registro aún, la venta crearía un
+    // segundo «Consumidor final»; con él, el 409 genérico de unicidad no dice
+    // la regla. Se valida antes de leer: no depende del cliente.
+    if (onlyDigits(dto.document_number) === DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER) {
+      throw new VendixHttpException(
+        ErrorCodes.CUST_GENERIC_DOCUMENT_001,
+        'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
+      );
+    }
+
+    const customer = await this.prisma.users.findFirst({
+      where: {
+        id,
+        store_users: { some: { store_id: storeId } },
+        user_roles: { some: { roles: { name: 'customer' } } },
+      },
+      select: { id: true, document_number: true },
+    });
+    if (!customer) {
+      throw new VendixHttpException(ErrorCodes.CUST_FIND_001);
+    }
+    if (
+      onlyDigits(customer.document_number) ===
+      DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER
+    ) {
+      throw new VendixHttpException(
+        ErrorCodes.CUST_GENERIC_READONLY_001,
+        'El cliente «Consumidor final» es compartido por todas las ventas y no se edita desde el POS. Usa «Cambiar» para elegir o crear el cliente real.',
+      );
+    }
+    return this.update(storeId, id, dto);
+  }
 
   async update(
     storeId: number,

@@ -618,6 +618,8 @@ export function resolvePosPaymentCustomerName(
         (shippingCompleted)="onShippingCompleted($event)"
         (requestCustomer)="onOpenCustomerModal()"
         (customerSelected)="onPaymentCustomerSelected($event)"
+        (customerUpdated)="onPaymentCustomerUpdated($event)"
+        (customerPartiallyUpdated)="onPaymentCustomerPartiallyUpdated($event)"
         (customerCleared)="onClearCustomer()"
         (tableSessionOpened)="onPaymentTableSessionOpened($event)"
         (draftSaved)="onCreateOrderConfirmed($event)"
@@ -2029,6 +2031,30 @@ export class PosComponent {
       .subscribe(() => {
         this.toastService.success('Cliente asignado correctamente');
       });
+  }
+
+  /** QUI-1255 — edición rápida del cliente desde el checkout: refresca la venta sin perder carrito ni pasos. */
+  onPaymentCustomerUpdated(customer: PosCustomer): void {
+    this.refreshSaleCustomer(customer, () =>
+      this.toastService.success('Datos del cliente actualizados'),
+    );
+  }
+
+  /**
+   * QUI-1255 — los datos principales se guardaron y la dirección de facturación
+   * no: la venta se refresca igual, sin aviso verde. El formulario sigue abierto
+   * con su propio mensaje y dos señales opuestas a la vez confundirían.
+   */
+  onPaymentCustomerPartiallyUpdated(customer: PosCustomer): void {
+    this.refreshSaleCustomer(customer);
+  }
+
+  private refreshSaleCustomer(customer: PosCustomer, onRefreshed?: () => void): void {
+    this.customerService.selectCustomer(customer);
+    this.cartService
+      .setCustomer(customer)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => onRefreshed?.());
   }
 
   /**

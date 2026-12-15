@@ -41,6 +41,11 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   CUST_VALIDATE_001:
     'Datos del cliente inválidos. Revisa los campos marcados.',
   CUST_PERM_001: 'No tienes permisos para acceder a este cliente',
+  // QUI-1255 — edición rápida del POS sobre el registro compartido.
+  CUST_GENERIC_READONLY_001:
+    'El cliente «Consumidor final» es compartido por todas las ventas y no se edita desde el POS. Usa «Cambiar» para elegir o crear el cliente real.',
+  CUST_GENERIC_DOCUMENT_001:
+    'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
   CUST_BULK_001: 'El archivo excede el límite de filas permitido',
   CUST_BULK_002: 'Algunas filas del archivo no son válidas',
   CUST_BULK_003: 'Hay correos duplicados en el archivo',

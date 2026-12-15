@@ -1,0 +1,254 @@
+<form
+  class="quick-edit"
+  [formGroup]="form"
+  (ngSubmit)="onSubmit()"
+  novalidate
+  data-testid="pos-customer-quick-edit"
+  [attr.aria-labelledby]="titleId"
+  [attr.aria-describedby]="subtitleId"
+>
+  <div class="quick-edit__header">
+    <div class="quick-edit__title-group">
+      <span class="quick-edit__icon">
+        <app-icon name="pencil" [size]="15"></app-icon>
+      </span>
+      <div class="quick-edit__heading">
+        <h3 [id]="titleId" class="quick-edit__title">Editar datos del cliente</h3>
+        <p [id]="subtitleId" class="quick-edit__subtitle" data-testid="quick-edit-subtitle">
+          Actualiza los datos de este cliente sin salir de la venta
+        </p>
+      </div>
+    </div>
+    <button
+      type="button"
+      class="quick-edit__close"
+      aria-label="Cerrar edición del cliente"
+      [disabled]="saving()"
+      (click)="onCancel()"
+    >
+      <app-icon name="x" [size]="16"></app-icon>
+    </button>
+  </div>
+
+  <!-- Datos principales (siempre visibles) -->
+  <div class="quick-edit__grid">
+    @if (isJuridica()) {
+      <div class="quick-edit__full">
+        <app-input
+          formControlName="legal_name"
+          label="Razón social"
+          placeholder="Ej. Acme S.A.S."
+          size="sm"
+          [required]="true"
+          [error]="visibleError('legal_name')"
+          customWrapperClass="mt-0"
+        ></app-input>
+      </div>
+    } @else {
+      <app-input
+        formControlName="first_name"
+        label="Nombre"
+        placeholder="Ej. Camila"
+        size="sm"
+        [required]="true"
+        [error]="visibleError('first_name')"
+        customWrapperClass="mt-0"
+      ></app-input>
+
+      <app-input
+        formControlName="last_name"
+        label="Apellido"
+        placeholder="Ej. Torres"
+        size="sm"
+        [error]="visibleError('last_name')"
+        customWrapperClass="mt-0"
+      ></app-input>
+    }
+
+    <app-document-identity-fields
+      formControlName="identity"
+      typeLabel="Tipo de documento"
+      numberLabel="Número de documento"
+      size="sm"
+    >
+      @if (computedDv(); as dv) {
+        <span class="quick-edit__hint" data-testid="quick-edit-nit-dv">
+          DV calculado: {{ dv }}
+        </span>
+      }
+      @if (visibleError('document'); as docError) {
+        <p class="quick-edit__field-error" role="alert">{{ docError }}</p>
+      }
+    </app-document-identity-fields>
+
+    <app-input
+      formControlName="email"
+      label="Correo electrónico"
+      placeholder="cliente@ejemplo.com"
+      type="email"
+      size="sm"
+      [error]="visibleError('email')"
+      customWrapperClass="mt-0"
+    ></app-input>
+
+    <app-input
+      formControlName="phone"
+      label="Teléfono"
+      placeholder="+57 300 000 0000"
+      type="tel"
+      size="sm"
+      [error]="visibleError('phone')"
+      customWrapperClass="mt-0"
+    ></app-input>
+  </div>
+
+  <!-- Desplegable opcional 1: Datos fiscales -->
+  <div class="quick-edit__accordion">
+    <button
+      type="button"
+      class="quick-edit__accordion-trigger"
+      [attr.aria-expanded]="fiscalOpen()"
+      [attr.aria-controls]="fiscalPanelId"
+      data-testid="quick-edit-fiscal-toggle"
+      (click)="toggleFiscal()"
+    >
+      <span class="quick-edit__accordion-lead">
+        <app-icon name="receipt" [size]="14"></app-icon>
+        <span class="quick-edit__accordion-label">Datos fiscales</span>
+      </span>
+      <span class="quick-edit__accordion-summary">{{ fiscalSummary() }}</span>
+      <app-icon
+        [name]="fiscalOpen() ? 'chevron-up' : 'chevron-down'"
+        [size]="15"
+        class="quick-edit__accordion-chevron"
+      ></app-icon>
+    </button>
+
+    <div
+      [id]="fiscalPanelId"
+      class="quick-edit__accordion-body"
+      [hidden]="!fiscalOpen()"
+      data-testid="quick-edit-fiscal-panel"
+    >
+      <div class="quick-edit__grid">
+        <app-selector
+          formControlName="person_type"
+          label="Tipo de persona"
+          placeholder="Sin especificar"
+          size="sm"
+          [options]="personTypeOptions"
+        ></app-selector>
+
+        <app-selector
+          formControlName="tax_regime"
+          label="Régimen tributario"
+          placeholder="Sin declarar"
+          size="sm"
+          [options]="taxRegimeOptions"
+        ></app-selector>
+
+        <div class="quick-edit__full quick-edit__toggle-row">
+          <app-toggle
+            formControlName="is_withholding_agent"
+            label="¿Es agente retenedor?"
+          ></app-toggle>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Desplegable opcional 2: Dirección de facturación (solo con permiso de direcciones) -->
+  @if (canEditBillingAddress()) {
+    <div class="quick-edit__accordion">
+      <button
+        type="button"
+        class="quick-edit__accordion-trigger"
+        [attr.aria-expanded]="billingAddressOpen()"
+        [attr.aria-controls]="billingAddressPanelId"
+        data-testid="quick-edit-billing-address-toggle"
+        (click)="toggleBillingAddress()"
+      >
+        <span class="quick-edit__accordion-lead">
+          <app-icon name="map-pin" [size]="14"></app-icon>
+          <span class="quick-edit__accordion-label">Dirección de facturación</span>
+        </span>
+        <span class="quick-edit__accordion-summary">{{ billingAddressSummary() }}</span>
+        <app-icon
+          [name]="billingAddressOpen() ? 'chevron-up' : 'chevron-down'"
+          [size]="15"
+          class="quick-edit__accordion-chevron"
+        ></app-icon>
+      </button>
+
+      <div
+        [id]="billingAddressPanelId"
+        class="quick-edit__accordion-body"
+        [hidden]="!billingAddressOpen()"
+        data-testid="quick-edit-billing-address-panel"
+      >
+        @if (loadingFullProfile()) {
+          <div class="quick-edit__loading-note" role="status">
+            <app-spinner size="sm"></app-spinner>
+            <span>Cargando dirección de facturación…</span>
+          </div>
+        } @else if (!billingAddressReady()) {
+          <div class="quick-edit__error" role="alert" data-testid="quick-edit-billing-address-error">
+            <app-icon name="info" [size]="15"></app-icon>
+            <span class="quick-edit__error-text">
+              No se pudo cargar la dirección de facturación. Los demás datos sí se pueden guardar.
+            </span>
+            <button
+              type="button"
+              class="quick-edit__retry"
+              data-testid="quick-edit-billing-address-retry"
+              [disabled]="saving()"
+              (click)="retryProfileLoad()"
+            >
+              Reintentar
+            </button>
+          </div>
+        } @else if (billingAddressMounted()) {
+          <app-address-form-fields
+            #billingAddressFields
+            [initialAddress]="initialBillingAddress()"
+            [compact]="true"
+            [showPhone]="false"
+            [geocodeAddress]="false"
+            [showErrors]="addressShowErrors()"
+            (addressChange)="onBillingAddressChange($event)"
+            (validChange)="onBillingAddressValid($event)"
+          ></app-address-form-fields>
+        }
+      </div>
+    </div>
+  }
+
+  @if (submitError(); as err) {
+    <div class="quick-edit__error" role="alert" data-testid="quick-edit-error">
+      <app-icon name="info" [size]="15"></app-icon>
+      <span>{{ err }}</span>
+    </div>
+  }
+
+  <div class="quick-edit__actions">
+    <app-button
+      type="button"
+      variant="outline"
+      size="sm"
+      [disabled]="saving()"
+      (clicked)="onCancel()"
+    >
+      Cancelar
+    </app-button>
+    <app-button
+      type="submit"
+      variant="primary"
+      size="sm"
+      [loading]="saving()"
+      [disabled]="saving()"
+      data-testid="quick-edit-submit"
+    >
+      Guardar cambios
+    </app-button>
+  </div>
+</form>

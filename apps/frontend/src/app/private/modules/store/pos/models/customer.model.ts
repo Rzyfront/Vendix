@@ -13,6 +13,8 @@ export interface PosCustomerAddress {
   is_primary: boolean;
   /** Nombre de la sede/establecimiento del cliente. */
   label?: string | null;
+  /** Código DANE del municipio (facturación electrónica); null si no se capturó. */
+  municipality_code?: string | null;
 }
 
 /** Régimen tributario del cliente (clasificación fiscal "el QUIEN"). Anexo 19. */
@@ -46,6 +48,12 @@ export interface PosCustomer {
   smart_ads_consent?: boolean;
   address?: string;
   addresses?: PosCustomerAddress[];
+  /**
+   * QUI-1255 — dirección de facturación (fila `type='billing'`): la que leen
+   * la factura electrónica y el perfil del cliente. `GET /store/customers/:id`
+   * la devuelve aparte de `addresses` (que son solo de envío).
+   */
+  billing_address?: PosCustomerAddress | null;
   /**
    * Establecimiento (id de `addresses`) elegido en el buscador de venta, que
    * lista una línea por sede. Solo frontend: el paso de envío y la cotización

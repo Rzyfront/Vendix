@@ -87,7 +87,7 @@
                   type="button"
                   class="cs-edit"
                   [attr.aria-label]="'Editar reserva de ' + row.name"
-                  [disabled]="footerProcessing()"
+                  [disabled]="checkoutActionsLocked()"
                   (click)="onEditReservation(row.item)"
                 >
                   <app-icon name="pencil" [size]="14"></app-icon>
@@ -104,24 +104,69 @@
               [hidden]="isReservation() && sec.key === 'entrega'"
               [class.cs--open]="sec.state === 'open'"
               [class.cs--done]="sec.state === 'done'"
+              [class.cs--quick-edit]="sec.key === 'cliente' && customerQuickEditOpen()"
               [class.cs--todo]="sec.state === 'todo'"
               [class.cs--optional]="sec.state === 'optional'"
               [attr.data-section]="sec.key"
               [attr.aria-label]="sec.label"
             >
               @if (sec.state === 'done') {
-                <div class="cs-row">
-                  <span class="cs-check"><app-icon name="check" [size]="14"></app-icon></span>
-                  <span class="cs-label">{{ sec.label }}</span>
-                  <b class="cs-summary">{{ sec.summary }}</b>
-                  <button
-                    type="button"
-                    class="cs-edit"
-                    [attr.aria-label]="'Editar ' + sec.label"
-                    [disabled]="footerProcessing()"
-                    (click)="editSection(sec.index)"
-                  >Editar</button>
-                </div>
+                @if (sec.key === 'cliente' && customerQuickEditOpen() && cartState()?.customer; as editingCustomer) {
+                  <app-pos-customer-quick-edit
+                    #customerQuickEditForm
+                    [customer]="editingCustomer"
+                    [canEditBillingAddress]="canEditCustomerBillingAddress()"
+                    (saved)="onCustomerQuickEdited($event)"
+                    (partiallySaved)="onCustomerQuickEditPartiallySaved($event)"
+                    (cancelled)="closeCustomerQuickEdit()"
+                  ></app-pos-customer-quick-edit>
+                } @else {
+                  <div class="cs-row" [class.cs-row--cliente]="sec.key === 'cliente'">
+                    <span class="cs-check"><app-icon name="check" [size]="14"></app-icon></span>
+                    <span class="cs-label">{{ sec.label }}</span>
+                    @if (sec.key === 'cliente' && clienteRowMeta()) {
+                      <div class="cs-summary-stack">
+                        <b class="cs-summary">{{ sec.summary }}</b>
+                        <span class="cs-meta" data-testid="cliente-done-meta">{{ clienteRowMeta() }}</span>
+                      </div>
+                    } @else {
+                      <b class="cs-summary">{{ sec.summary }}</b>
+                    }
+                    @if (sec.key === 'cliente') {
+                      <div class="cs-actions">
+                        <button
+                          type="button"
+                          class="cs-edit"
+                          data-testid="cliente-change-btn"
+                          aria-label="Cambiar cliente"
+                          [disabled]="footerProcessing()"
+                          (click)="editSection(sec.index)"
+                        >Cambiar</button>
+                        @if (canQuickEditCurrentCustomer()) {
+                          <button
+                            type="button"
+                            class="cs-edit cs-edit--primary"
+                            data-testid="cliente-quick-edit-btn"
+                            aria-label="Editar datos del cliente"
+                            [disabled]="footerProcessing()"
+                            (click)="openCustomerQuickEdit()"
+                          >
+                            <app-icon name="pencil" [size]="13"></app-icon>
+                            Editar
+                          </button>
+                        }
+                      </div>
+                    } @else {
+                      <button
+                        type="button"
+                        class="cs-edit"
+                        [attr.aria-label]="'Editar ' + sec.label"
+                        [disabled]="checkoutActionsLocked()"
+                        (click)="editSection(sec.index)"
+                      >Editar</button>
+                    }
+                  </div>
+                }
               } @else if (sec.state === 'todo') {
                 <div class="cs-row cs-row--muted">
                   <span class="cs-num">{{ sec.index + 1 }}</span>
@@ -309,6 +354,7 @@
               <app-pos-holder-warning
                 [inline]="true"
                 [customerId]="cartCustomerId()"
+                [revision]="cartCustomerRevision()"
               ></app-pos-holder-warning>
             }
             <!-- QUI-576 — aviso + certificado opcional del cliente agente retenedor. -->
@@ -767,7 +813,7 @@
           <button
             type="button"
             class="btn-draft"
-            [disabled]="footerProcessing() || draftDeliveryBlocked()"
+            [disabled]="checkoutActionsLocked() || draftDeliveryBlocked()"
             (click)="onSaveDraft()"
           >
             <app-icon name="save" [size]="16"></app-icon>
@@ -778,7 +824,7 @@
           <button
             type="button"
             class="btn-draft"
-            [disabled]="footerProcessing()"
+            [disabled]="checkoutActionsLocked()"
             (click)="openRoomCharge()"
             data-testid="pos-room-charge"
           >
@@ -858,7 +904,7 @@
           <button
             type="button"
             class="footer-link"
-            [disabled]="footerProcessing() || draftDeliveryBlocked()"
+            [disabled]="checkoutActionsLocked() || draftDeliveryBlocked()"
             (click)="onSaveDraft()"
           >Borrador</button>
         }
@@ -866,7 +912,7 @@
           <button
             type="button"
             class="footer-link"
-            [disabled]="footerProcessing()"
+            [disabled]="checkoutActionsLocked()"
             (click)="openRoomCharge()"
             data-testid="pos-room-charge-mobile"
           >Habitación</button>
