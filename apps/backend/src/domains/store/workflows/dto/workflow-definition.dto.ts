@@ -83,6 +83,7 @@ export class SimulateStateDto {
 
 export class SimulateWorkflowDto {
   @IsOptional() @IsObject() definition?: Record<string, unknown>;
+  @IsOptional() @IsString() @MaxLength(100) trigger_id?: string;
   @IsOptional() @ValidateNested() @Type(() => SimulateStateDto) state?: SimulateStateDto;
   @IsOptional() @IsString() @MaxLength(100) outcome?: string;
   @IsOptional() @IsObject() values?: Record<string, unknown>;

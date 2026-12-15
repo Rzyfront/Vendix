@@ -35,6 +35,24 @@ describe('simulateWorkflow', () => {
     });
   });
 
+  it('QUI-1258: entra por la etapa del disparador elegido; sin elegir, por «Inicio manual»', () => {
+    const def = {
+      ...EX,
+      entry: { no_repeat_hours: 24 },
+      triggers: [
+        { id: 'venta', kind: 'event', event: 'order.paid', to: 'gerente', map: { monto: '{{event.grand_total}}' } },
+        { id: 'mano', kind: 'manual', to: 'jefe' },
+        { id: 'chat', kind: 'event', event: 'whatsapp.message_received' },
+      ],
+    } as WorkflowDefinitionV1;
+    const sale = simulateWorkflow(def, { trigger_id: 'venta' });
+    expect(sale).toMatchObject({ path: ['gerente'], to_stage: { key: 'gerente' }, tasks: [{ stage_key: 'gerente' }] });
+    expect(sale.notes).toEqual([expect.stringContaining('los campos que llena «Venta pagada» empiezan vacíos')]);
+    expect(simulateWorkflow(def, { trigger_id: 'chat' })).toMatchObject({ path: ['solicitud'], notes: [] });
+    expect(simulateWorkflow(def).path).toEqual(['jefe']);
+    expect(simulateWorkflow(def, { trigger_id: 'borrado' }).path).toEqual(['jefe']);
+  });
+
   it('aprobar con ramas por monto: ambos lados', () => {
     const state = (monto: number) => ({ stage_key: 'jefe', data: { monto } });
     const big = simulateWorkflow(EX, { state: state(3_000_000), outcome: 'approve' });

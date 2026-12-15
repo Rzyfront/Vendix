@@ -372,6 +372,8 @@ export interface WorkGroupRow {
 
 export interface SimulateBody {
   definition?: unknown;
+  /** Trigger to start from (only without `state`). */
+  trigger_id?: string;
   state?: { stage_key: string; data: Record<string, unknown> };
   outcome?: string;
   values?: Record<string, unknown>;

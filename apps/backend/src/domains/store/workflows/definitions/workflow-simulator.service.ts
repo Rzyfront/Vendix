@@ -14,7 +14,8 @@ import {
   resolveTransition,
   stageFormKeys,
   stageOutcomes,
-  startStage,
+  triggerLabel,
+  triggerStage,
   validateFormValues,
   WorkflowExprOptions,
 } from '@common/workflows/contract';
@@ -35,6 +36,8 @@ const WATERMARK = 'SIMULACIÓN';
 const SIM_REFERENCE = 'SIM-0001';
 
 export interface SimulateInput {
+  /** QUI-1258: id of the trigger to start from; absent = «Inicio manual» (or the start stage). Only without `state`. */
+  trigger_id?: string;
   state?: { stage_key: string; data: Record<string, unknown> };
   outcome?: string;
   values?: Record<string, unknown>;
@@ -225,8 +228,11 @@ function runSimulation(
   let current: WorkflowStageDef | undefined;
 
   if (!input.state) {
-    // Start: the would-be first stage, its on_enter hooks and task.
-    current = startStage(def);
+    // Start: the stage where the trigger enters, its on_enter hooks and task.
+    const trigger =
+      def.triggers?.find((t) => input.trigger_id !== undefined && t.id === input.trigger_id) ??
+      def.triggers?.find((t) => t.kind === 'manual');
+    current = triggerStage(def, trigger);
     if (!current) {
       res.no_transition = true;
       return res;
@@ -239,6 +245,11 @@ function runSimulation(
     collectEntry(res, current, enter.notifies);
     res.actions.push(...enter.vendix);
     recordStep(res, current, data);
+    if (trigger && 'map' in trigger && Object.keys(trigger.map ?? {}).length > 0) {
+      res.notes.push(
+        `El simulador no recibe datos reales: los campos que llena «${triggerLabel(trigger)}» empiezan vacíos.`,
+      );
+    }
   } else {
     current = findStage(def, input.state.stage_key);
     if (!current) {
