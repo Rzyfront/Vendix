@@ -49,6 +49,14 @@ const PROFILE_TABS: readonly CustomerProfileTab[] = [
 /** Below `lg` the profile is a single column (header, then the tab, then the data). */
 const DESKTOP_QUERY = '(min-width: 1024px)';
 
+/** Nearest ancestor that scrolls (the layout's `main`); null means the viewport. */
+function scrollParent(element: HTMLElement): HTMLElement | null {
+  for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+    if (/auto|scroll/.test(getComputedStyle(parent).overflowY)) return parent;
+  }
+  return null;
+}
+
 /**
  * Customer profile (QUI-1219, compacted in QUI-1250), a HubSpot-like record:
  * ONE header card with identity, contact, stage, «Editar», quick actions and
@@ -134,9 +142,11 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
             <!--
               One panel, not a stack of cards: its sections draw a top hairline
               each; the -mt-px wrapper tucks the first one under the panel border.
+              No overflow-hidden: the «Responsable» results list is absolute and
+              would be cut by the edge of the panel.
             -->
             <aside
-              class="min-w-0 overflow-hidden rounded-2xl border border-border bg-surface lg:col-span-4"
+              class="min-w-0 overflow-visible rounded-2xl border border-border bg-surface lg:col-span-4"
               aria-label="Datos del cliente"
               data-testid="profile-side"
             >
@@ -144,9 +154,7 @@ const DESKTOP_QUERY = '(min-width: 1024px)';
                 <app-customer-profile-sidebar
                   [collapsedByDefault]="!isDesktop()"
                 ></app-customer-profile-sidebar>
-                <app-customer-profile-summary
-                  [collapsedByDefault]="!isDesktop()"
-                ></app-customer-profile-summary>
+                <app-customer-profile-summary></app-customer-profile-summary>
               </div>
             </aside>
           </div>
@@ -168,6 +176,8 @@ export class CustomerDetailsComponent {
   readonly isDesktop = signal(true);
   /** Whether the profile header (with the name) is on screen. */
   readonly identityInView = signal(true);
+  /** Current height of the sticky bar, which covers the top of the scrolling area. */
+  private readonly barHeight = signal(0);
   private readonly stickyHeader = viewChild(StickyHeaderComponent, { read: ElementRef });
   private readonly profileHeader = viewChild(CustomerProfileHeaderComponent, { read: ElementRef });
 
@@ -233,6 +243,7 @@ export class CustomerDetailsComponent {
 
   constructor() {
     this.watchViewport();
+    this.watchBarHeight();
     this.watchIdentity();
     this.route.queryParamMap.pipe(takeUntilDestroyed(this.destroyRef)).subscribe((params) => {
       this.activeTab.set(this.resolveTab(params.get('tab')));
@@ -257,9 +268,10 @@ export class CustomerDetailsComponent {
   }
 
   /**
-   * Watches the profile header against the viewport minus the sticky bar: it
-   * counts as out of view once it has fully scrolled under the bar. Without
-   * IntersectionObserver (tests, old browsers) the title stays «Cliente».
+   * Watches the profile header against the scrolling area of the layout minus
+   * the sticky bar: it counts as out of view once it has fully scrolled under
+   * the bar, whose height is followed (its tabs wrap on a phone). Without
+   * IntersectionObserver (old browsers) the title stays «Cliente».
    */
   private watchIdentity(): void {
     effect((onCleanup) => {
@@ -268,12 +280,23 @@ export class CustomerDetailsComponent {
         this.identityInView.set(true);
         return;
       }
-      const barHeight = (this.stickyHeader()?.nativeElement as HTMLElement | undefined)?.offsetHeight ?? 0;
       const observer = new IntersectionObserver(
         ([entry]) => this.identityInView.set(entry?.isIntersecting ?? true),
-        { rootMargin: `-${barHeight}px 0px 0px 0px`, threshold: 0 },
+        { root: scrollParent(element), rootMargin: `-${this.barHeight()}px 0px 0px 0px`, threshold: 0 },
       );
       observer.observe(element);
+      onCleanup(() => observer.disconnect());
+    });
+  }
+
+  private watchBarHeight(): void {
+    effect((onCleanup) => {
+      const bar = this.stickyHeader()?.nativeElement as HTMLElement | undefined;
+      if (!bar) return;
+      this.barHeight.set(bar.offsetHeight);
+      if (typeof ResizeObserver === 'undefined') return;
+      const observer = new ResizeObserver(() => this.barHeight.set(bar.offsetHeight));
+      observer.observe(bar);
       onCleanup(() => observer.disconnect());
     });
   }

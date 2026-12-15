@@ -6,7 +6,9 @@ let nextGroupId = 0;
 /**
  * One collapsible section of the profile data panel: tinted icon, title,
  * optional actions (`[slot=actions]`) and chevron. Borderless (QUI-1250): the
- * panel is the card and a top hairline separates the sections. The body is
+ * panel is the card and an inset top hairline separates the sections (inset,
+ * so the first one never sticks out of the rounded corners of the panel, which
+ * must not clip: «Responsable» opens its results over the edge). The body is
  * projected and stays in the DOM (hidden) while collapsed, so inner state is
  * not lost.
  */
@@ -17,11 +19,11 @@ let nextGroupId = 0;
   changeDetection: ChangeDetectionStrategy.OnPush,
   host: { class: 'block' },
   template: `
-    <section class="border-t border-border">
-      <div class="flex items-center gap-1 pr-2">
+    <section class="mx-3 border-t border-border">
+      <div class="flex items-center gap-1">
         <button
           type="button"
-          class="flex min-w-0 flex-1 items-center gap-2 px-3 py-2 text-left"
+          class="flex min-w-0 flex-1 items-center gap-2 py-2 text-left"
           [attr.aria-expanded]="expanded()"
           [attr.aria-controls]="bodyId"
           (click)="expanded.set(!expanded())"
@@ -44,7 +46,7 @@ let nextGroupId = 0;
           <ng-content select="[slot=actions]"></ng-content>
         </div>
       </div>
-      <div [id]="bodyId" class="px-3 pb-3 pt-0" [class.hidden]="!expanded()">
+      <div [id]="bodyId" class="pb-3" [class.hidden]="!expanded()">
         <ng-content></ng-content>
       </div>
     </section>

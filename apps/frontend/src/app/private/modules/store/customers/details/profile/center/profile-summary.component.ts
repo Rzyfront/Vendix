@@ -1,4 +1,4 @@
-import { Component, computed, inject, input } from '@angular/core';
+import { Component, computed, inject } from '@angular/core';
 import { RouterLink } from '@angular/router';
 import {
   ButtonComponent,
@@ -145,11 +145,6 @@ const EMAIL_STATUS_CHIP =
 })
 export class CustomerProfileSummaryComponent {
   protected readonly store = inject(CustomerProfileStore);
-  /**
-   * Kept for the page binding. «Correos enviados» is secondary and starts
-   * folded on every viewport, so no group currently depends on it.
-   */
-  readonly collapsedByDefault = input(false);
   private readonly settings = inject(StoreSettingsFacade);
 
   /** «Ver todos» only when the profile does not already list them all (r6 H12). */

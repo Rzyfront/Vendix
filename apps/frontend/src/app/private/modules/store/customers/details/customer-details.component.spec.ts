@@ -1,11 +1,20 @@
-import { WritableSignal, computed, signal } from '@angular/core';
+import {
+  CUSTOM_ELEMENTS_SCHEMA,
+  WritableSignal,
+  computed,
+  provideZonelessChangeDetection,
+  signal,
+} from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { of } from 'rxjs';
 
 import { CustomerDetailsComponent } from './customer-details.component';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { StickyHeaderComponent } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import { CustomerProfileStore } from './profile/customer-profile.store';
+import { CustomerProfileHeaderComponent } from './profile/header/profile-header.component';
 
 /**
  * QUI-1219 — the profile shell: one store load per customer, the sticky-header
@@ -144,6 +153,110 @@ describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
       createWithStoreProvided({ id: '7' });
       TestBed.resetTestingModule();
       expect(removed).toHaveBeenCalled();
+    });
+  });
+
+  describe('page in the layout (QUI-1250 r1)', () => {
+    const BANNERS = 48;
+    const HEADER = 300;
+    let layout: HTMLElement | undefined;
+
+    afterEach(() => {
+      layout?.remove();
+      layout = undefined;
+    });
+
+    /** The page inside a scrolling `main` placed under the layout header, as in the store admin. */
+    async function renderInLayout() {
+      TestBed.resetTestingModule();
+      const profileStore = {
+        load: jasmine.createSpy('load'),
+        customerId: signal(7),
+        customer: signal<Record<string, unknown> | null>({ id: 7, state: 'active' }),
+        displayName: () => 'Ana Gómez',
+      };
+      router = { navigate: jasmine.createSpy('navigate') };
+      await TestBed.configureTestingModule({
+        imports: [CustomerDetailsComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          {
+            provide: ActivatedRoute,
+            useValue: {
+              paramMap: of(convertToParamMap({ id: '7' })),
+              queryParamMap: of(convertToParamMap({})),
+            },
+          },
+          { provide: Router, useValue: router },
+          { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+          {
+            provide: AuthFacade,
+            useValue: {
+              storeIndustries: industries,
+              isGym: computed(() => industries().includes('gym')),
+              isHospitality: computed(() => industries().includes('hospitality')),
+              isOwner: () => false,
+              hasPermission: (permission: string) => permissions().includes(permission),
+            },
+          },
+        ],
+      })
+        .overrideComponent(CustomerProfileHeaderComponent, {
+          set: { template: `<div style="height:${HEADER}px"></div>`, imports: [] },
+        })
+        .overrideComponent(CustomerDetailsComponent, {
+          set: {
+            imports: [StickyHeaderComponent, CustomerProfileHeaderComponent],
+            providers: [{ provide: CustomerProfileStore, useValue: profileStore }],
+            schemas: [CUSTOM_ELEMENTS_SCHEMA],
+          },
+        })
+        .compileComponents();
+      const fixture = TestBed.createComponent(CustomerDetailsComponent);
+      layout = document.createElement('div');
+      layout.style.cssText = `position:fixed;left:0;top:0;width:1000px;height:500px;padding-top:${BANNERS}px;box-sizing:border-box`;
+      const main = document.createElement('main');
+      main.style.cssText = 'height:100%;overflow-y:auto';
+      layout.appendChild(main);
+      document.body.appendChild(layout);
+      main.appendChild(fixture.nativeElement);
+      (fixture.nativeElement as HTMLElement).style.cssText = 'display:block;min-height:3000px';
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const host = fixture.nativeElement as HTMLElement;
+      const bar = host.querySelector<HTMLElement>('app-sticky-header')!;
+      const header = host.querySelector<HTMLElement>('app-customer-profile-header')!;
+      /** Scrolls until the header ends `offset` px below the lower edge of the bar. */
+      const scrollHeaderTo = async (offset: number) => {
+        const barBottom = main.getBoundingClientRect().top + bar.offsetHeight;
+        main.scrollTop += header.getBoundingClientRect().bottom - barBottom - offset;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      };
+      return { fixture, host, bar, scrollHeaderTo };
+    }
+
+    it('H8 · swaps the title exactly when the header goes under the bar, also after the bar grows', async () => {
+      const { fixture, bar, scrollHeaderTo } = await renderInLayout();
+      const component = fixture.componentInstance;
+      await scrollHeaderTo(10);
+      expect(component.barTitle()).toBe('Cliente');
+      await scrollHeaderTo(-10);
+      expect(component.barTitle()).toBe('Ana Gómez');
+
+      bar.style.minHeight = `${bar.offsetHeight + 40}px`;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await fixture.whenStable();
+      await scrollHeaderTo(10);
+      expect(component.barTitle()).toBe('Cliente');
+      await scrollHeaderTo(-10);
+      expect(component.barTitle()).toBe('Ana Gómez');
+    });
+
+    it('H3 · the data panel does not clip the «Responsable» results list', async () => {
+      const { host } = await renderInLayout();
+      const panel = host.querySelector<HTMLElement>('[data-testid="profile-side"]')!;
+      expect(getComputedStyle(panel).overflowX).toBe('visible');
+      expect(getComputedStyle(panel).overflowY).toBe('visible');
     });
   });
 

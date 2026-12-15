@@ -86,7 +86,7 @@ describe('CustomerProfileSummaryComponent', () => {
     ) as HTMLElement | undefined;
   const links = () => Array.from(section()!.querySelectorAll('a')) as HTMLAnchorElement[];
 
-  async function render(collapsedByDefault = false): Promise<void> {
+  async function render(): Promise<void> {
     await TestBed.configureTestingModule({
       imports: [CustomerProfileSummaryComponent],
       providers: [
@@ -106,7 +106,6 @@ describe('CustomerProfileSummaryComponent', () => {
       })
       .compileComponents();
     fixture = TestBed.createComponent(CustomerProfileSummaryComponent);
-    fixture.componentRef.setInput('collapsedByDefault', collapsedByDefault);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -132,7 +131,7 @@ describe('CustomerProfileSummaryComponent', () => {
     it('«Correos enviados» starts collapsed on desktop and phone, and still lists the emails when expanded', async () => {
       store.emails.set([email()]);
       store.emailsTotal.set(1);
-      await render(false);
+      await render();
 
       const toggle = section()!.querySelector('button')!;
       expect(toggle.getAttribute('aria-expanded')).toBe('false');
