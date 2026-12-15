@@ -322,6 +322,8 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     await settle();
     deliver([{ id: 1, name: 'Medellín' }] as never[]);
     await settle();
+    // La lista entra en la primera espera; la segunda repinta el botón.
+    await settle();
 
     expect(form.get('city')!.enabled).toBe(true);
     expect(cmp.shippingBlockedReason()).toContain('Completa tu dirección');
