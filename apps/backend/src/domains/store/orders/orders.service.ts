@@ -4374,6 +4374,13 @@ export class OrdersService {
 
     await this.assertTableOrderEditable(id, order.store_id);
     await this.assertOrderNotInvoiceLocked(id);
+    // QUI-1259: el saldo, las cuotas y la CxC de un crédito no siguen al total.
+    await this.orderFlowService.assertNoCreditAbono(
+      this.prisma,
+      id,
+      order.store_id,
+      ErrorCodes.ORD_EDIT_CREDIT_PAID_001,
+    );
 
     // QUI-1060 modo Plan: a group package scheduled on a new line is priced by the
     // server (group size, departure, price mode); the client price never counts.
@@ -4531,6 +4538,13 @@ export class OrdersService {
       // Historial de auditoría: foto previa; el diff se escribe al final de
       // esta misma transacción.
       const auditBefore = await this.orderHistoryService?.snapshot(tx, id, { lock: true });
+      // QUI-1259: con la orden ya bloqueada (`lock`), un abono recién entrado también rechaza.
+      await this.orderFlowService.assertNoCreditAbono(
+        tx,
+        id,
+        order.store_id,
+        ErrorCodes.ORD_EDIT_CREDIT_PAID_001,
+      );
 
       // Release old reservations before deleting items
       const existingOrder = await tx.orders.findUnique({
@@ -5166,6 +5180,15 @@ export class OrdersService {
         return await this.findOne(orderId);
       }
     }
+
+    // QUI-1259: el saldo, las cuotas y la CxC de un crédito no siguen al total.
+    // Después de la idempotencia: repetir una edición ya guardada no se rechaza.
+    await this.orderFlowService.assertNoCreditAbono(
+      this.prisma,
+      orderId,
+      storeId,
+      ErrorCodes.ORD_EDIT_CREDIT_PAID_001,
+    );
 
     // 3) Customer del store. Backend es autoritativo: si el frontend manda un
     //    customer_id que no pertenece a este store, falla ANTES del claim
@@ -6128,6 +6151,13 @@ export class OrdersService {
       const auditBefore = await this.orderHistoryService?.snapshot(tx, orderId, {
         lock: true,
       });
+      // QUI-1259: con la orden ya bloqueada (`lock`), un abono recién entrado también rechaza.
+      await this.orderFlowService.assertNoCreditAbono(
+        tx,
+        orderId,
+        storeId,
+        ErrorCodes.ORD_EDIT_CREDIT_PAID_001,
+      );
       await consumeApproval(tx, discountGate);
       // 13-pre) ERR-07 / DB-14 — invariante "prepared + variantes exige
       //        variante". Mismo helper que `create` y `updateOrderItems`:

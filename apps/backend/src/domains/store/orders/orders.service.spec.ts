@@ -256,7 +256,17 @@ describe('OrdersService', () => {
   const mockOrderFlowService = {
     cancelOrder: jest.fn(),
     forceOrderState: jest.fn(),
+    assertNoCreditAbono: jest.fn().mockResolvedValue(undefined),
   };
+  /** QUI-1259 — la regla real del crédito con abono, leyendo el Prisma del test. */
+  const useRealCreditAbonoRule = () =>
+    mockOrderFlowService.assertNoCreditAbono.mockImplementation((...args: any[]) =>
+      (OrderFlowService.prototype.assertNoCreditAbono as any).apply(null, args),
+    );
+  const CREDIT_ABONO_CASES: Array<[string, Record<string, unknown>]> = [
+    ['abono en caja', { total_paid: 20, payments: [{ state: 'succeeded' }] }],
+    ['abono de Cuentas por Cobrar (sin fila de pago)', { total_paid: 20, payments: [] }],
+  ];
   const mockPromotionEngine = {
     // Casilla única de código: por defecto ningún código es de promoción.
     resolveDiscountCode: jest.fn().mockResolvedValue({ kind: 'none' }),
@@ -4124,6 +4134,68 @@ describe('OrdersService', () => {
       }
     });
 
+    describe('QUI-1259: crédito con abono', () => {
+      const credit = { payment_form: '2', total_paid: 0, payments: [] };
+      let row: Record<string, unknown>;
+      let contextSpy: jest.SpyInstance;
+      const setup = (extra: Record<string, unknown>) => {
+        setupContext();
+        contextSpy = spyContext();
+        arrangeEditableDraft();
+        mockPrismaService.products.findUnique.mockResolvedValue({
+          id: 1, name: 'Test product', product_type: 'simple', product_variants: [],
+        } as any);
+        row = { ...persistedOrder, ...credit, ...extra };
+        mockPrismaService.orders.findFirst.mockReset().mockImplementation(async () => ({ ...row }));
+        for (const table of ['orders', 'order_items'] as const) {
+          for (const write of ['update', 'updateMany', 'deleteMany', 'create', 'createMany']) {
+            (mockPrismaService as any)[table][write]?.mockClear();
+          }
+        }
+        useRealCreditAbonoRule();
+      };
+      const edit = () => service.updateOrderFromEditor(500, fullDto);
+      const expectNothingWritten = () => {
+        expect(mockPrismaService.orders.update).not.toHaveBeenCalled();
+        expect(mockPrismaService.orders.updateMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.order_items.create).not.toHaveBeenCalled();
+      };
+      afterEach(() => {
+        mockPrismaService.orders.findFirst.mockReset();
+        mockOrderFlowService.assertNoCreditAbono.mockReset().mockResolvedValue(undefined);
+        contextSpy.mockRestore();
+      });
+
+      it.each(CREDIT_ABONO_CASES)('%s: rechaza antes de abrir la transacción', async (_label, extra) => {
+        setup(extra);
+        mockPrismaService.$transaction.mockClear();
+        await expect(edit()).rejects.toMatchObject({ errorCode: 'ORD_EDIT_CREDIT_PAID_001' });
+        expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+        expectNothingWritten();
+      });
+
+      it('el abono entra con la edición abierta: rechaza dentro de la transacción sin escribir', async () => {
+        setup({});
+        mockPrismaService.$transaction.mockImplementationOnce((callback: any) => {
+          row = { ...row, total_paid: 20 };
+          return callback(mockPrismaService);
+        });
+        await expect(edit()).rejects.toMatchObject({ errorCode: 'ORD_EDIT_CREDIT_PAID_001' });
+        expectNothingWritten();
+      });
+
+      it.each([
+        ['crédito sin abono', {}],
+        ['contado', { payment_form: '1' }],
+      ])('%s: se edita como antes', async (_label, extra) => {
+        setup(extra);
+        await edit();
+        expect(mockPrismaService.order_items.create).toHaveBeenCalledTimes(1);
+        expect(mockPrismaService.orders.update).toHaveBeenCalled();
+      });
+    });
+
     // Hotfix G — el editor borra y recrea las líneas; la nota de cocina de
     // cada ítem (KDS, comanda, producción) no puede perderse al guardar.
     describe('hotfix G: nota por ítem al guardar desde el editor', () => {
@@ -6384,6 +6456,64 @@ describe('OrdersService', () => {
         ],
       } as any);
     };
+
+    describe('QUI-1259: crédito con abono', () => {
+      const credit = { payment_form: '2', total_paid: 0, payments: [] };
+      let row: Record<string, unknown>;
+      const setup = (extra: Record<string, unknown>) => {
+        arrange();
+        row = { id: 700, store_id: 1, state: 'draft', shipping_cost: '0.00', ...credit, ...extra };
+        mockPrismaService.orders.findFirst.mockReset().mockImplementation(async () => ({ ...row }));
+        for (const table of ['orders', 'order_items'] as const) {
+          for (const write of ['update', 'updateMany', 'deleteMany', 'create', 'createMany']) {
+            (mockPrismaService as any)[table][write]?.mockClear();
+          }
+        }
+        useRealCreditAbonoRule();
+      };
+      const edit = () => 
+        service.updateOrderItems(700, {
+          items: [{ product_id: 1, product_name: 'Test product', quantity: 2, unit_price: 10000, total_price: 20000 }],
+        } as any);
+      const expectNothingWritten = () => {
+        expect(mockPrismaService.orders.update).not.toHaveBeenCalled();
+        expect(mockPrismaService.orders.updateMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.order_items.deleteMany).not.toHaveBeenCalled();
+        expect(mockPrismaService.order_items.create).not.toHaveBeenCalled();
+      };
+      afterEach(() => {
+        mockPrismaService.orders.findFirst.mockReset();
+        mockOrderFlowService.assertNoCreditAbono.mockReset().mockResolvedValue(undefined);
+      });
+
+      it.each(CREDIT_ABONO_CASES)('%s: rechaza antes de abrir la transacción', async (_label, extra) => {
+        setup(extra);
+        mockPrismaService.$transaction.mockClear();
+        await expect(edit()).rejects.toMatchObject({ errorCode: 'ORD_EDIT_CREDIT_PAID_001' });
+        expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
+        expectNothingWritten();
+      });
+
+      it('el abono entra con la edición abierta: rechaza dentro de la transacción sin escribir', async () => {
+        setup({});
+        mockPrismaService.$transaction.mockImplementationOnce((callback: any) => {
+          row = { ...row, total_paid: 20 };
+          return callback(mockPrismaService);
+        });
+        await expect(edit()).rejects.toMatchObject({ errorCode: 'ORD_EDIT_CREDIT_PAID_001' });
+        expectNothingWritten();
+      });
+
+      it.each([
+        ['crédito sin abono', {}],
+        ['contado', { payment_form: '1' }],
+      ])('%s: se edita como antes', async (_label, extra) => {
+        setup(extra);
+        await edit();
+        expect(mockPrismaService.order_items.create).toHaveBeenCalledTimes(1);
+        expect(mockPrismaService.orders.update).toHaveBeenCalled();
+      });
+    });
 
     describe('H13: non-sales category on PUT /items', () => {
       const icaCategory = {

@@ -134,6 +134,13 @@ describe('InvoiceFlowService support documents', () => {
       withoutScope: () => configClient,
       ...overrides.prisma,
     };
+    // QUI-1261: una factura de orden se valida con la fila de la orden bloqueada.
+    (configClient as any).$transaction = (fn: (tx: unknown) => unknown) =>
+      fn({
+        $queryRaw: jest.fn().mockResolvedValue([]),
+        order_items: { findMany: jest.fn().mockResolvedValue([]) },
+        invoices: prisma.invoices,
+      });
     const provider = {
       sendSupportDocument: jest.fn().mockResolvedValue({
         success: true,

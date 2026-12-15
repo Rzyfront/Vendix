@@ -766,6 +766,17 @@ describe('order-action-policy — canEditOrder', () => {
       canEditOrder(order({ state: 'draft', active_financial_split_id: 9 }), { roles: ['owner'] }),
     ).toEqual({ enabled: false, reason: SPLIT_LOCKED });
   });
+
+  // QUI-1259 — misma regla que rechazan los dos editores.
+  it.each([
+    ['crédito con abono de Cuentas por Cobrar', '2', 20, false],
+    ['crédito sin abono', '2', 0, true],
+    ['contado con pago', '1', 20, true],
+  ])('%s', (_label, payment_form, total_paid, enabled) =>
+    expect(
+      canEditOrder(order({ state: 'created', payment_form, total_paid }), { roles: ['owner'] }),
+    ).toEqual(enabled ? { enabled } : { enabled, reason: 'ORD_EDIT_CREDIT_PAID_001' }),
+  );
 });
 
 describe('order-action-policy — canReactivate', () => {

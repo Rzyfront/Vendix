@@ -66,6 +66,7 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
         ),
         ...overrides.invoice_data_requests,
       },
+      order_items: { findMany: jest.fn().mockResolvedValue([]), ...overrides.order_items },
       users: {
         // Existing customer found, skips creation path
         findFirst: jest.fn().mockResolvedValue({ id: CUSTOMER_ID }),
@@ -313,6 +314,33 @@ describe('InvoiceDataRequestsService (nominative conversion)', () => {
 
     const completed = completedUpdateCall(prisma);
     expect(completed[0].data.new_invoice_id).toBe(100);
+  });
+
+  it('QUI-1261 — con unidades reembolsadas no sale la nota crédito espejo ni la factura nueva', async () => {
+    const { service, credit_notes, invoicing } = createService({
+      invoices: {
+        findFirst: jest.fn().mockResolvedValue(acceptedInvoice),
+        update: jest.fn(),
+      },
+      order_items: {
+        findMany: jest.fn().mockResolvedValue([
+          {
+            product_id: 1,
+            product_variant_id: null,
+            product_name: 'Camisa',
+            quantity: 2,
+            total_price: 1000,
+            cancelled_at: null,
+            refund_items: [{ quantity: 1 }],
+          },
+        ]),
+      },
+    });
+
+    await service.processRequest(REQUEST_ID, STORE_ID).catch(() => undefined);
+
+    expect(credit_notes.createCreditNote).not.toHaveBeenCalled();
+    expect(invoicing.createFromOrder).not.toHaveBeenCalled();
   });
 
   it('issues a full mirror credit note + new nominative invoice for an accepted invoice', async () => {

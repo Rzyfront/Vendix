@@ -9,6 +9,7 @@ import {
 import { OrderLeaseService } from 'src/common/locks/order-lease.service';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { InvoicingService } from '../invoicing.service';
+import { UNITLESS_REFUNDS } from '../invoice-flow/invoice-flow.service';
 import { CREDIT_FINAL_CONSUMER_MESSAGE, OneShotEmissionService } from '../one-shot-emission.service';
 import { evaluateOrderHolder, isUnidentifiedHolder } from '../utils/order-acquirer-holder.util';
 import {
@@ -59,6 +60,7 @@ interface BulkOrderRow {
   payments: Array<{
     state: string | null;
     amount: Prisma.Decimal | number | string;
+    refunds?: Array<{ amount: Prisma.Decimal | number | string }>;
     store_payment_method?: {
       system_payment_method?: { processing_mode?: string | null } | null;
     } | null;
@@ -259,6 +261,7 @@ export class OrdersBulkInvoicingService {
           select: {
             state: true,
             amount: true,
+            refunds: UNITLESS_REFUNDS,
             store_payment_method: {
               select: { system_payment_method: { select: { processing_mode: true } } },
             },

@@ -873,6 +873,13 @@ jobs:
         run: >-
           npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
           src/domains/store/products/services/optimistic-price-guard.postgres.integration.spec.ts
+      # QUI-1261: validar la factura de una orden numera y guarda desde varias
+      # conexiones; solo con el trigger real se ve si se espera a sí misma.
+      - name: Jest — numeración de facturas de orden contra Postgres
+        working-directory: apps/backend
+        run: >-
+          npx jest --ci --runInBand --forceExit --config jest.isolated.config.js --runTestsByPath
+          src/domains/store/invoicing/invoice-flow/invoice-order-lock.postgres.integration.spec.ts
       # Vendix Platform · enlace CRM ↔ organización cliente: guard de tienda
       # plataforma (404 a cualquier otra tienda), permisos de sistema y, contra
       # Postgres, el trigger del candado, los únicos parciales y la carrera.
