@@ -556,6 +556,8 @@ interface OrderItemRowView {
   missingRecipe: boolean;
   /** Motivo de la cancelación (va en el tooltip de su píldora) o null. */
   cancelReason: string | null;
+  /** Píldora roja «Cancelar»: el menú «…» ofrece cancelar y la cuenta no está dividida. */
+  cancelShortcut: boolean;
   /** Hay alguna píldora de aviso en la línea. */
   hasNotices: boolean;
   /** Botón de icono de entrega del ítem (paquete / caja con check). */
@@ -7693,6 +7695,15 @@ export class OrderDetailsPageComponent {
     );
   }
 
+  /** Píldora «Cancelar» en pausa: este ítem ocupado u otra cancelación/reversa en vuelo. */
+  cancelShortcutPaused(item: OrderItem): boolean {
+    return (
+      this.itemBusy(item) ||
+      this.cancellingItemId() !== null ||
+      this.reversingItemId() !== null
+    );
+  }
+
   itemQuantityBadge(item: OrderItem): string {
     return orderItemQuantityBadge(this.lineQuantityLabel(item));
   }
@@ -7790,6 +7801,9 @@ export class OrderDetailsPageComponent {
     const refundHint = this.itemRefundHint(item);
     const cancelReason =
       item.cancelled_at && item.cancellation_reason ? item.cancellation_reason : null;
+    const menu = this.itemMenu(item);
+    const cancelShortcut =
+      !this.splitLocked() && menu.some((action) => action.code === 'cancel');
     const delivery = itemDeliveryControl({
       cancelled: !!item.cancelled_at,
       delivered: !!item.delivered_at,
@@ -7824,7 +7838,7 @@ export class OrderDetailsPageComponent {
     });
     const bookingPills = this.itemBookingPills(item, chips);
     return {
-      menu: this.itemMenu(item),
+      menu,
       busy: this.itemBusy(item),
       quantityLabel: this.lineQuantityLabel(item),
       quantityBadge: this.itemQuantityBadge(item),
@@ -7847,7 +7861,8 @@ export class OrderDetailsPageComponent {
       refundHint,
       missingRecipe,
       cancelReason,
-      hasNotices: refundHint || missingRecipe || !!cancelReason,
+      cancelShortcut,
+      hasNotices: refundHint || missingRecipe || !!cancelReason || cancelShortcut,
       delivery,
       deliveryHint:
         delivery === 'delivered'
