@@ -79,7 +79,7 @@ describe('PaymentTimeoutCleanupJob', () => {
       await job.handlePendingPaymentTimeout();
 
       const where = prisma.orders.findMany.mock.calls[0][0].where;
-      expect(where.AND).toEqual([
+      expect(where.AND).toContainEqual(
         {
           NOT: {
             grand_total: { lte: 0 },
@@ -91,12 +91,30 @@ describe('PaymentTimeoutCleanupJob', () => {
             },
           },
         },
-      ]);
+      );
       // Lo que ya filtraba sigue igual.
       expect(where.state).toBe('pending_payment');
       expect(where.channel).toEqual({ not: 'pos' });
       expect(where.payments).toEqual({ none: { state: 'succeeded' } });
       expect(where.NOT).toEqual({ delivery_type: 'other', shipping_method_id: null });
+    });
+
+    it('datáfono: un pedido pendiente por pagar al recibir o recoger no se cancela a las 2 horas', async () => {
+      const { job, prisma } = buildJob();
+
+      await job.handlePendingPaymentTimeout();
+
+      const where = prisma.orders.findMany.mock.calls[0][0].where;
+      expect(where.AND).toContainEqual({
+        NOT: {
+          payments: {
+            some: {
+              state: 'pending',
+              store_payment_method: { system_payment_method: { type: 'voucher' } },
+            },
+          },
+        },
+      });
     });
 
     it('PR #1683 P2-4: un pedido de $0 con productos (cupón del 100 %) se sigue tomando como antes', async () => {

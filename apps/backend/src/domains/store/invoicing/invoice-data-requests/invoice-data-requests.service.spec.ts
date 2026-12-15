@@ -676,3 +676,97 @@ describe('InvoiceDataRequestsService#deriveLineGross (ADR-10, impuesto por unida
     expect(r.line_total_gross).toBe(357);
   });
 });
+
+describe('InvoiceDataRequestsService — comprobante del invitado', () => {
+  const build = (type: string, receipt_s3_key: string | null = null) => {
+    const payment = {
+      id: 63,
+      order_id: 30,
+      state: 'pending',
+      amount: 100,
+      paid_at: null,
+      receipt_s3_key,
+      store_payment_method: {
+        display_name: 'Pago',
+        system_payment_method: { display_name: 'Pago', type },
+      },
+    };
+    const prisma = {
+      invoice_data_requests: {
+        findUnique: jest.fn().mockResolvedValue({
+          id: 1,
+          token: 'tok-3',
+          status: 'pending',
+          expires_at: null,
+          store_id: 2,
+          order_id: 30,
+          store: { id: 2, name: 'Tienda', logo_url: null },
+          order: {
+            id: 30,
+            state: 'pending_payment',
+            order_items: [],
+            payments: [payment],
+            invoices: [],
+            order_promotions: [],
+            coupon_uses: [],
+            bookings: [],
+          },
+        }),
+      },
+      payments: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const service = new InvoiceDataRequestsService(
+      prisma as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+      {} as any,
+    );
+    (service as any).s3Service = {
+      getPresignedUrl: jest.fn().mockResolvedValue('https://signed.example/pago.pdf'),
+      headObject: jest.fn().mockResolvedValue({ contentType: 'application/pdf' }),
+    };
+    const upload = jest
+      .spyOn(service as any, 'uploadGuestReceipt')
+      .mockResolvedValue('receipts/pago.pdf');
+    return { service, prisma, upload };
+  };
+  const file = {
+    buffer: Buffer.from('%PDF'),
+    mimetype: 'application/pdf',
+    size: 4,
+    originalname: 'pago.pdf',
+  } as any;
+
+  it('datáfono: rechaza la subida tardía con mensaje claro y sin tocar el pago', async () => {
+    const { service, prisma, upload } = build('voucher');
+    await expect(service.uploadGuestPaymentReceipt('tok-3', 63, file)).rejects.toMatchObject({
+      errorCode: 'PAY_VALIDATE_001',
+      message: 'Este medio de pago no recibe comprobante. Solo la transferencia bancaria lo permite.',
+    });
+    expect(upload).not.toHaveBeenCalled();
+    expect(prisma.payments.updateMany).not.toHaveBeenCalled();
+  });
+
+  it('datáfono: un comprobante subido antes se sigue viendo', async () => {
+    const { service } = build('voucher', 'receipts/anterior.pdf');
+    expect((await service.getGuestPaymentReceiptUrl('tok-3', 63)).url).toContain('signed.example');
+  });
+
+  it('transferencia: la subida tardía sigue funcionando', async () => {
+    const { service, upload } = build('bank_transfer');
+    await expect(service.uploadGuestPaymentReceipt('tok-3', 63, file)).resolves.toMatchObject({
+      payment_id: 63,
+      has_receipt: true,
+    });
+    expect(upload).toHaveBeenCalledTimes(1);
+  });
+
+  it('el resumen entrega el tipo del método, para ofrecer la subida solo en transferencia', async () => {
+    const { service } = build('voucher');
+    const summary: any = await service.getOrderSummaryByToken('tok-3');
+    expect(summary.order.payments[0].method_type).toBe('voucher');
+  });
+});

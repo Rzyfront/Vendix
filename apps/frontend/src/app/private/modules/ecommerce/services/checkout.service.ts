@@ -372,8 +372,8 @@ export class CheckoutService {
 
   /**
    * El soporte obligatorio aplica solo a transferencia (`bank_transfer`).
-   * Datáfono (`voucher`) conserva el adjunto como opcional aunque el flag
-   * de la tienda esté activo.
+   * Datáfono (`voucher`) se paga al recibir o recoger: no pide soporte aunque
+   * el flag de la tienda esté activo.
    */
   requiresPaymentReceiptFor(methodType: string | null | undefined): boolean {
     return methodType === 'bank_transfer' && this.getRequirePaymentReceipt();

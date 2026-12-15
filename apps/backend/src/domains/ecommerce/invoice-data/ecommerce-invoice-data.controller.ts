@@ -91,7 +91,7 @@ export class EcommerceInvoiceDataController {
   /**
    * Paso 4 — subida tardía del comprobante desde la vista guest. Mismo
    * contrato que el checkout: `multipart/form-data` con `file`, 5 MB
-   * (multer corta con 413), MIME imagen/PDF, solo bank_transfer/voucher.
+   * (multer corta con 413), MIME imagen/PDF, solo bank_transfer.
    */
   @OptionalAuth()
   @Post(':token/payments/:paymentId/receipt')
