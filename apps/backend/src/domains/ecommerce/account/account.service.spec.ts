@@ -285,7 +285,22 @@ describe('AccountService#comprobante — visor y subida (espejo guest)', () => {
     });
   });
 
-  it('subida: método distinto de transferencia/voucher responde PAY_VALIDATE_001', async () => {
+  it('datáfono: la subida tardía se rechaza con mensaje claro, pero el comprobante anterior se sigue viendo', async () => {
+    const { service, s3 } = createService(basePayment({
+      receipt_s3_key: 'org/1/store/5/receipts/2026/10/anterior.jpg',
+      store_payment_method: { system_payment_method: { type: 'voucher' } },
+    }));
+
+    const err = await service.uploadPaymentReceipt(PAYMENT_ID, receiptFile()).then(() => null, (e) => e);
+    expect(err?.errorCode).toBe(ErrorCodes.PAY_VALIDATE_001.code);
+    expect(err?.message).toBe(
+      'Este medio de pago no recibe comprobante. Solo la transferencia bancaria lo permite.',
+    );
+    expect(s3.uploadFile).not.toHaveBeenCalled();
+    expect((await service.getPaymentReceiptUrl(PAYMENT_ID)).url).toContain('signed.example');
+  });
+
+  it('subida: método distinto de transferencia responde PAY_VALIDATE_001', async () => {
     const cash = basePayment({
       store_payment_method: { system_payment_method: { type: 'cash' } },
     });
@@ -479,13 +494,13 @@ describe('AccountService receipt authorization and post-S3 lifecycle races', () 
     await expect(f.service.uploadPaymentReceipt(63, file())).rejects.toMatchObject({ errorCode: ErrorCodes.PAY_VALIDATE_001.code });
     expect(f.s3.uploadFile).not.toHaveBeenCalled();
   });
-  it.each(['cash', 'card', 'credit_sale', 'payment_gateway'])('rejects unsupported canonical method %s', async type => {
+  it.each(['voucher', 'cash', 'card', 'credit_sale', 'payment_gateway'])('rejects unsupported canonical method %s', async type => {
     const f = fixture(); f.order.payments[0].store_payment_method.system_payment_method.type = type;
     await expect(f.service.uploadPaymentReceipt(63, file())).rejects.toMatchObject({ errorCode: ErrorCodes.PAY_VALIDATE_001.code });
     expect(f.s3.uploadFile).not.toHaveBeenCalled();
   });
-  it.each(['bank_transfer', 'voucher'])('accepts method %s and exact5MB PDF contract', async type => {
-    const f = fixture(); f.order.payments[0].store_payment_method.system_payment_method.type = type;
+  it('accepts bank_transfer and exact5MB PDF contract', async () => {
+    const f = fixture(); f.order.payments[0].store_payment_method.system_payment_method.type = 'bank_transfer';
     const result = await f.service.uploadPaymentReceipt(63, file({ mimetype: 'application/pdf', size: 5 * 1024 * 1024 }));
     expect(result.receipt_content_type).toBe('application/pdf');
   });
