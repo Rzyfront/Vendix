@@ -926,7 +926,41 @@ describe('OrdersService', () => {
         ]);
       expect(result.data[0]).not.toHaveProperty('refunds');
       expect(mockPrismaService.orders.findMany.mock.calls[0][0].include.refunds)
-        .toEqual({ where: { state: 'completed' }, select: { amount: true } });
+        .toEqual({
+          where: { state: 'completed' },
+          select: {
+            amount: true,
+            refund_items: {
+              select: {
+                refund_amount: true,
+                tax_amount: true,
+                order_items: { select: { cancelled_at: true } },
+              },
+            },
+          },
+        });
+    });
+
+    it('lo reembolsado antes de entregar no se resta otra vez (ya bajó grand_total)', async () => {
+      const refund = (amount: number, refund_amount: number, cancelled: boolean) => ({
+        amount: new Prisma.Decimal(amount),
+        refund_items: [{ refund_amount: new Prisma.Decimal(refund_amount), tax_amount: null,
+          order_items: { cancelled_at: cancelled ? new Date() : null } }],
+      });
+      const order = (id: number, grand_total: number, refunds: unknown[]) =>
+        ({ id, state: 'finished', grand_total: new Prisma.Decimal(grand_total), order_items: [], payments: [], refunds });
+      mockPrismaService.orders.findMany.mockResolvedValueOnce([
+        order(1, 70, [refund(30, 30, true)]), // parcial antes de entregar
+        order(2, 0, [refund(100, 100, true)]), // total antes de entregar
+        order(3, 70, [refund(30, 30, true), refund(20, 20, false)]), // ambos tipos
+        order(4, 80, [refund(33, 30, true)]), // 3 de envío devuelto
+      ]);
+      mockPrismaService.orders.count.mockResolvedValueOnce(4);
+
+      const result = await service.findAll({} as any);
+
+      expect(result.data.map((o) => o.net_total)).toEqual([70, 0, 50, 77]);
+      expect(result.data.map((o) => o.completed_refund_amount)).toEqual([30, 100, 50, 33]);
     });
 
     it('R10 cataloga también métodos históricos sin exponer configuración sensible', async () => {

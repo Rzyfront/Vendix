@@ -233,6 +233,7 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
+import { orderNetTotal } from '../../utils/order-net-total.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
@@ -1712,8 +1713,8 @@ export class OrderDetailsPageComponent {
 
   /**
    * Dinero efectivamente devuelto: solo refunds `completed` (los pendientes
-   * aún no movieron dinero, así que no restan del Neto). `grand_total` jamás
-   * se muta: el neto es derivado, no persistido.
+   * aún no movieron dinero, así que no restan del Neto). El neto es derivado,
+   * no persistido.
    */
   readonly totalRefunded = computed(() => {
     const sum = this.orderRefunds()
@@ -1725,7 +1726,7 @@ export class OrderDetailsPageComponent {
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {
     const gross = Number(this.order()?.grand_total) || 0;
-    return Math.max(Math.round((gross - this.totalRefunded()) * 100) / 100, 0);
+    return orderNetTotal(gross, this.orderRefunds());
   });
 
   /** ¿Queda al menos una línea con saldo reembolsable? Guarda del wizard. */

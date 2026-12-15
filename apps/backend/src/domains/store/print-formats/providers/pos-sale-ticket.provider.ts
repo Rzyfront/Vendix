@@ -32,6 +32,7 @@ import {
   resolveFiscalIssuerForPrint,
   resolveFiscalQualitiesLine,
 } from '../services/fiscal-issuer-identity';
+import { refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
 
 /** Descargo no fiscal del tiquete POS: texto único real + muestra (ADR-2). */
 const NON_FISCAL_DISCLAIMER = 'Este documento no es factura electrónica de venta.';
@@ -488,7 +489,7 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
               order_item_id: true,
               quantity: true,
               refund_amount: true,
-              order_items: { select: { product_name: true } },
+              order_items: { select: { product_name: true, cancelled_at: true } },
             },
           },
         },
@@ -610,12 +611,17 @@ export class PosSaleTicketDataProvider implements IDocumentDataProvider {
         (sum, line) => sum + line.nc_covered_amount,
         0,
       );
+      // Ya salió de `grand_total`: el neto impreso no lo resta otra vez.
+      const onCancelledLines = refundedOnCancelledLines(refunds).amount.toNumber();
       model.custom_variables = {
         ...(model.custom_variables ?? {}),
         refunds: {
           lines: sectionLines,
           totals: {
             refunded_amount: refundedAmount,
+            ...(onCancelledLines > 0
+              ? { refunded_on_cancelled_amount: onCancelledLines }
+              : {}),
             refunded_amount_formatted: this.formatOrderMoney(refundedAmount),
             nc_covered_amount: ncCoveredAmount,
             nc_covered_amount_formatted:

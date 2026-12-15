@@ -56,6 +56,8 @@ interface ComposerRefundsSection {
   totals: {
     refunded_amount: number;
     refunded_amount_formatted?: string;
+    /** Parte de líneas canceladas antes de entregar: ya no está en el total. */
+    refunded_on_cancelled_amount?: number;
     nc_covered_amount: number;
     nc_covered_amount_formatted?: string;
   };
@@ -1655,8 +1657,8 @@ export class PrintLayoutComposerService {
    * `totals-table`, `total-label`, `total-val`, `item-sub`) y cero colores
    * inline: en rollo térmico el bloque `[tirilla-80mm-negro]` no alcanza
    * atributos `style`, así que un color inline viajaría al papel como trama.
-   * El neto es derivado (`grand_total − reembolsado`), igual que en el
-   * detalle del paso 8.
+   * El neto es derivado (`grand_total − reembolsado`, sin volver a restar lo
+   * devuelto de líneas canceladas), igual que en el detalle del paso 8.
    */
   // m6 fix-forward: sin param `mode` — la sección es idéntica en ambos
   // modos (los data-token ya viajan siempre en el HTML).
@@ -1695,7 +1697,8 @@ export class PrintLayoutComposerService {
     const refundedAmount = Number(totals.refunded_amount || 0);
     const ncCoveredAmount = Number(totals.nc_covered_amount || 0);
     const grandTotal = Number((data.totals as any)?.grand_total || 0);
-    const netTotal = grandTotal - refundedAmount;
+    const netTotal =
+      grandTotal - (refundedAmount - Number(totals.refunded_on_cancelled_amount || 0));
     const netFormatted = `$${netTotal.toLocaleString('es-CO')}`;
 
     const headers = Array.isArray(refunds.refunds) ? refunds.refunds : [];
