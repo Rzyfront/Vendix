@@ -466,7 +466,8 @@ export class CrmConversationsService {
    * is one profile note. Without a customer nothing goes to a profile. A
    * note of only spaces is rejected, so neither side stores an empty note.
    * With a `client_request_id`, a retry of the same note (network error after
-   * the commit) returns the first one instead of saving it twice.
+   * the commit) returns the first one instead of saving it twice. If Redis is
+   * down the note is still saved, only without that guard.
    */
   async addNote(id: number, body: string, clientRequestId?: string) {
     const viewer = this.viewer();
@@ -474,12 +475,13 @@ export class CrmConversationsService {
     const text = body.trim();
     if (!text) throw new VendixHttpException(ErrorCodes.CRM_INBOX_005);
 
-    const key = clientRequestId
+    let key = clientRequestId
       ? `crm:inbox:note:${viewer.store_id}:${id}:${clientRequestId}`
       : null;
     if (key) {
-      const duplicate = await this.claimSend(key);
-      if (duplicate) return { ...duplicate, duplicate: true };
+      const claim = await this.claimNote(key);
+      if (claim.duplicate) return { ...claim.duplicate, duplicate: true };
+      if (!claim.reserved) key = null;
     }
 
     const note: MessageRow = await this.writeNote(viewer, conversation, text).catch(
@@ -904,6 +906,26 @@ export class CrmConversationsService {
     });
     if (!existing) throw new VendixHttpException(ErrorCodes.CRM_INBOX_003);
     return this.toMessage(existing);
+  }
+
+  /**
+   * `claimSend` for an internal note. A note needs no queue, so Redis down
+   * never blocks it: the note is saved without the retry guard
+   * (`reserved: false`) instead of failing with CRM_INBOX_004.
+   */
+  private async claimNote(key: string) {
+    try {
+      return { duplicate: await this.claimSend(key), reserved: true };
+    } catch (error) {
+      if (
+        error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.CRM_INBOX_004.code
+      ) {
+        this.logger.warn(`Saving the note without its retry guard: could not reserve ${key}`);
+        return { duplicate: null, reserved: false };
+      }
+      throw error;
+    }
   }
 
   private async releaseSend(key: string): Promise<void> {

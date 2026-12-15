@@ -994,6 +994,42 @@ describe('CrmConversationsService', () => {
           expect(prisma.crm_notes.rows[0].source_message_id).toBe(note.id);
         });
 
+        it('si Redis no responde, la nota se guarda igual: solo pierde la protección del reintento', async () => {
+          const { service, prisma, redis, events } = setup();
+          jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+          prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+          redis.set.mockRejectedValue(new Error('redis down'));
+          as('sellerA');
+
+          const note = await service.addNote(1, 'Llamar mañana', 'req-note-0004');
+
+          expect(note).toMatchObject({ channel: 'internal_note', body: 'Llamar mañana' });
+          expect(note).not.toHaveProperty('duplicate');
+          expect(prisma.crm_messages.rows).toHaveLength(5);
+          expect(prisma.crm_notes.rows).toHaveLength(1);
+          expect(redis.set).toHaveBeenCalledTimes(1);
+          expect(events.publish).toHaveBeenCalledTimes(1);
+        });
+
+        it('si Redis falla después de guardar, la nota queda y el reintento no la duplica', async () => {
+          const { service, prisma, redis } = setup();
+          jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => undefined);
+          prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+          const realSet = redis.set.getMockImplementation()!;
+          redis.set
+            .mockImplementationOnce(realSet)
+            .mockRejectedValueOnce(new Error('redis down'));
+          as('sellerA');
+
+          await service.addNote(1, 'Llamar mañana', 'req-note-0005');
+          await expect(service.addNote(1, 'Llamar mañana', 'req-note-0005')).rejects.toMatchObject({
+            errorCode: 'CRM_INBOX_003',
+          });
+
+          expect(prisma.crm_messages.rows).toHaveLength(5);
+          expect(prisma.crm_notes.rows).toHaveLength(1);
+        });
+
         it('la llave es de la conversación y de las notas: no choca con un mensaje ni con otra conversación', async () => {
           const { service, prisma } = setup();
           as('ownerA');
