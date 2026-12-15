@@ -67,8 +67,8 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       return;
     }
 
-    const payload = this.revive(
-      failure.event_payload as unknown as AutoEntryEventData,
+    const payload = this.keepLegacyAccounts(
+      this.revive(failure.event_payload as unknown as AutoEntryEventData),
     );
 
     try {
@@ -177,6 +177,24 @@ export class AccountingEntryRetryProcessor extends WorkerHost {
       return { ...payload, entry_date: new Date(raw.entry_date) };
     }
     return payload;
+  }
+
+  /**
+   * A payload stored before #1836 only has account codes, often grouping ones
+   * (1105, 4135, 2408), and no mapping key. Without this mark the engine would
+   * send those lines to «Partidas por Clasificar» and the failure would be
+   * closed with no sale, cash or VAT recorded.
+   */
+  private keepLegacyAccounts(payload: AutoEntryEventData): AutoEntryEventData {
+    const lines = payload.lines;
+    if (payload.accounts_validated || !Array.isArray(lines)) return payload;
+    if (lines.some((l) => l && (l.mapping || l.unresolved || l.posted_account))) {
+      return payload;
+    }
+    return {
+      ...payload,
+      lines: lines.map((l) => (l ? { ...l, legacy_account: true as const } : l)),
+    };
   }
 
   private validatePurchaseVatContributionScope(payload: AutoEntryEventData): {
