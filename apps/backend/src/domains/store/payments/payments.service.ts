@@ -2437,6 +2437,8 @@ export class PaymentsService {
             order_number: order.order_number,
             grand_total: Number(order.grand_total),
             currency: order.currency || createPosPaymentDto.currency,
+            // QUI-1252: `{{event.channel}}` of a POS sale (the catalog token was always null here).
+            channel: order.channel,
           });
           this.eventEmitter.emit('order.created', {
             store_id: createPosPaymentDto.store_id,

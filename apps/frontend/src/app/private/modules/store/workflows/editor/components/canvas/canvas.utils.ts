@@ -241,6 +241,59 @@ export function computeCanvas(
   };
 }
 
+// ─── QUI-1252: trigger column ─────────────────────────────────────────
+
+export const TRIGGER_NODE_W = 184;
+export const TRIGGER_NODE_H = 56;
+const TRIGGER_GAP_Y = 16;
+const TRIGGER_PAD_X = 24;
+/**
+ * Width of the column of trigger nodes drawn left of the stages: the node,
+ * its margin and room for the arrow. Stage positions (`ui`) are not shifted:
+ * the stages surface simply starts after this column.
+ */
+export const TRIGGER_GUTTER = TRIGGER_NODE_W + TRIGGER_PAD_X + 64;
+
+export interface TriggerSlot extends CanvasPoint {
+  key: string;
+}
+
+export interface TriggerColumn {
+  /** Top-left of each trigger node, in column coordinates. */
+  slots: TriggerSlot[];
+  /** One arrow per trigger to the start stage, in board coordinates (column + stages). */
+  edges: { key: string; path: string }[];
+  /** Height the board needs to show the column and the stages. */
+  height: number;
+}
+
+/** Arrow from a trigger node to the input port of the start stage (stages start at TRIGGER_GUTTER). */
+export function triggerEdgePath(slot: CanvasPoint, start: CanvasPoint): string {
+  const x1 = slot.x + TRIGGER_NODE_W;
+  const y1 = slot.y + TRIGGER_NODE_H / 2;
+  const x2 = TRIGGER_GUTTER + start.x;
+  const y2 = start.y + CANVAS_NODE_H / 2;
+  const reach = Math.max(24, (x2 - x1) / 2);
+  return `M ${x1} ${y1} C ${x1 + reach} ${y1}, ${x2 - reach} ${y2}, ${x2} ${y2}`;
+}
+
+/**
+ * Trigger nodes stacked and centered on the start stage, each with an arrow to
+ * it (no arrows while the flow has no start stage). Triggers have no saved
+ * position (`triggers[]` has no `ui`): the column is always derived.
+ */
+export function triggerColumn(keys: readonly string[], start: CanvasPoint | null, minHeight: number): TriggerColumn {
+  const total = keys.length * TRIGGER_NODE_H + Math.max(0, keys.length - 1) * TRIGGER_GAP_Y;
+  const center = (start?.y ?? SLOT_START) + CANVAS_NODE_H / 2;
+  const top = Math.max(SLOT_START, Math.round(center - total / 2));
+  const slots = keys.map((key, i) => ({ key, x: TRIGGER_PAD_X, y: top + i * (TRIGGER_NODE_H + TRIGGER_GAP_Y) }));
+  return {
+    slots,
+    edges: start ? slots.map((slot) => ({ key: slot.key, path: triggerEdgePath(slot, start) })) : [],
+    height: Math.max(minHeight, top + total + CANVAS_MARGIN / 2),
+  };
+}
+
 export function edgeId(from: string, index: number): string {
   return `${from}:${index}`;
 }

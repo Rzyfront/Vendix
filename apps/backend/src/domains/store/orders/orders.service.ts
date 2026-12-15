@@ -1333,6 +1333,8 @@ export class OrdersService {
             order_number: createdOrder.order_number,
             grand_total: createdOrder.grand_total,
             currency: createdOrder.currency,
+            // QUI-1252: `{{event.channel}}` like the checkout (it was always null here).
+            channel: createdOrder.channel,
           });
           return createdOrder;
         }, { timeout: 20_000, maxWait: 5_000 });

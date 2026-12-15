@@ -18,6 +18,13 @@ import { WorkflowsApiService } from '../services/workflows-api.service';
 import { toWorkflowError } from '../utils/workflow-errors.util';
 import { insertStagesAfter, withSwitchBranches } from './components/canvas/canvas.utils';
 import {
+  RECORD_DATE_NEW_KEY,
+  TriggerAddResult,
+  addTrigger,
+  findTriggerNode,
+  removeTrigger,
+} from './components/library/trigger-library.utils';
+import {
   EditorTab,
   STAGE_TYPE_LABEL,
   aiNodeName,
@@ -88,6 +95,12 @@ export class WorkflowEditorStore {
   readonly draft = signal<WorkflowDefinitionV1 | null>(null);
   readonly draftUpdatedAt = signal<string | null>(null);
   readonly selectedKey = signal<string | null>(null);
+  /**
+   * QUI-1252: trigger node selected in the canvas (see `flowTriggerNodes`
+   * keys); its configuration replaces the stage properties. Selecting a stage
+   * clears it.
+   */
+  readonly selectedTrigger = signal<string | null>(null);
   readonly activeTab = signal<EditorTab>('general');
   readonly dirty = signal(false);
   readonly savingNow = signal(false);
@@ -102,6 +115,14 @@ export class WorkflowEditorStore {
   readonly selectedStage = computed(() => {
     const key = this.selectedKey();
     return this.draft()?.stages.find((s) => s.key === key) ?? null;
+  });
+
+  /** The selected trigger node, or null (none selected, or it left the flow). */
+  readonly selectedTriggerNode = computed(() => findTriggerNode(this.draft()?.triggers, this.selectedTrigger()));
+  /** Key whose configuration is open: a trigger node or the record-date section (`record_date:new`). */
+  readonly triggerSelection = computed<string | null>(() => {
+    const key = this.selectedTrigger();
+    return key === RECORD_DATE_NEW_KEY ? key : (this.selectedTriggerNode()?.key ?? null);
   });
 
   readonly selectedIndex = computed(() => {
@@ -277,7 +298,40 @@ export class WorkflowEditorStore {
 
   selectStage(key: string | null, tab?: EditorTab): void {
     this.selectedKey.set(key);
+    this.selectedTrigger.set(null);
     if (tab) this.activeTab.set(tab);
+  }
+
+  /** QUI-1252: opens the configuration of a trigger node (null closes it). */
+  selectTrigger(key: string | null): void {
+    this.selectedTrigger.set(key);
+  }
+
+  // ─── Triggers (QUI-1252) ───────────────────────────────────────────
+
+  /**
+   * Adds the library trigger `ref` to `triggers[]` and selects it. One that is
+   * already in the flow is selected instead (no duplicates); a record date
+   * opens its section to pick the collection and date first.
+   */
+  addTrigger(ref: string): TriggerAddResult {
+    const draft = this.draft();
+    if (!draft) return { status: 'blocked', reason: 'El flujo todavía no termina de cargar.' };
+    const result = addTrigger(draft.triggers, ref);
+    if (result.status === 'added') this.patchDefinition({ triggers: result.triggers });
+    if (result.status !== 'blocked') this.selectTrigger(result.key);
+    return result;
+  }
+
+  /** Removes a trigger node from the flow («Inicio manual» stays: it is always available). */
+  removeTrigger(key: string): void {
+    const draft = this.draft();
+    if (!draft) return;
+    const node = findTriggerNode(draft.triggers, key);
+    if (node?.removable) this.patchDefinition({ triggers: removeTrigger(draft.triggers, key) });
+    // Schedules and record dates are keyed by position: a later one would take the removed key.
+    const selected = this.selectedTrigger();
+    if (selected === key || (node && selected?.startsWith(`${node.kind}:`))) this.selectTrigger(null);
   }
 
   goToIssue(issue: WorkflowIssueView): void {
