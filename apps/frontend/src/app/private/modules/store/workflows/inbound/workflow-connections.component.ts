@@ -24,7 +24,8 @@ import { inboundCurlExample, inboundHookUrl, parseRateLimit } from './workflow-i
  * "Conexiones del flujo": the signed inbound webhook and the mailbox of a flow.
  * A connection shows while the draft declares its trigger or while it is still
  * active in the backend (the trigger was switched off in the draft), so it can
- * always be switched off here. Activation needs the flow published.
+ * always be switched off here. Activation needs the flow published. Without
+ * email reception the mailbox shows no address and can only be switched off.
  */
 @Component({
   selector: 'app-workflow-connections',
@@ -48,11 +49,11 @@ import { inboundCurlExample, inboundHookUrl, parseRateLimit } from './workflow-i
             <p class="text-xs text-text-secondary">Lo que otros sistemas necesitan para iniciar solicitudes de este flujo.</p>
           </div>
 
-          @if (!published()) {
+          @if (!published() && canActivateAny()) {
             <app-alert-banner variant="info" icon="info" data-testid="connections-unpublished">
               Publica el flujo para poder activar sus conexiones.
             </app-alert-banner>
-          } @else if (hasUnpublishedChanges()) {
+          } @else if (published() && hasUnpublishedChanges()) {
             <app-alert-banner variant="info" icon="info" data-testid="connections-unpublished-changes">
               Los disparadores nuevos o quitados rigen desde que publiques la versión.
             </app-alert-banner>
@@ -143,7 +144,9 @@ import { inboundCurlExample, inboundHookUrl, parseRateLimit } from './workflow-i
               <div class="flex flex-wrap items-center gap-2">
                 <p class="text-sm font-semibold text-text-primary">Correo entrante</p>
                 @if (mailbox(); as m) {
-                  <app-badge [variant]="m.is_active ? 'success' : 'neutral'" size="sm">{{ m.is_active ? 'Activo' : 'Desactivado' }}</app-badge>
+                  @if (!mailboxUnavailable() || m.is_active) {
+                    <app-badge [variant]="m.is_active ? 'success' : 'neutral'" size="sm">{{ m.is_active ? 'Activo' : 'Desactivado' }}</app-badge>
+                  }
                 }
               </div>
               @if (!hasEmail()) {
@@ -154,7 +157,17 @@ import { inboundCurlExample, inboundHookUrl, parseRateLimit } from './workflow-i
               @if (mailboxError(); as message) {
                 <app-alert-banner variant="danger" icon="alert-circle">{{ message }}</app-alert-banner>
               }
-              @if (mailbox(); as m) {
+              @if (mailboxUnavailable()) {
+                <p class="text-xs text-text-secondary" data-testid="mailbox-unavailable">
+                  La recepción de correos no está disponible por ahora.
+                  @if (mailbox()?.is_active) { Mientras tanto, este buzón no recibe correos. }
+                </p>
+                @if (mailbox()?.is_active) {
+                  <div>
+                    <app-button variant="outline-danger" size="sm" [disabled]="busy()" (clicked)="setMailboxActive(false)">Desactivar buzón</app-button>
+                  </div>
+                }
+              } @else if (availableMailbox(); as m) {
                 <div class="flex flex-col gap-1">
                   <p class="text-xs font-semibold text-text-secondary">Dirección del buzón</p>
                   <div class="flex items-center gap-2">
@@ -221,6 +234,14 @@ export class WorkflowConnectionsComponent {
   readonly mailbox = signal<MailboxState | null>(null);
   readonly showWebhook = computed(() => this.hasWebhook() || this.hook()?.is_active === true);
   readonly showEmail = computed(() => this.hasEmail() || this.mailbox()?.is_active === true);
+  /** The environment receives no email: nothing to activate and no address to show. */
+  readonly mailboxUnavailable = computed(() => this.mailbox()?.reception_available === false);
+  readonly availableMailbox = computed(() => {
+    const m = this.mailbox();
+    return m && m.reception_available !== false ? m : null;
+  });
+  /** Publishing helps only if some connection shown here can be activated. */
+  readonly canActivateAny = computed(() => this.showWebhook() || !this.mailboxUnavailable());
   readonly mailboxLoaded = signal(false);
   readonly mailboxError = signal<string | null>(null);
   readonly busy = signal(false);

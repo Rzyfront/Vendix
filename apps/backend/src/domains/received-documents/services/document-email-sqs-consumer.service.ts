@@ -10,6 +10,7 @@ import { Readable } from 'node:stream';
 import { getHeapStatistics } from 'node:v8';
 import { ErrorCodes } from '../../../common/errors/error-codes';
 import { VendixHttpException } from '../../../common/errors/vendix-http.exception';
+import { emailReceptionLink, isEmailReceptionIncomplete, type EmailReceptionLink } from '../../../common/utils/email-reception-link.util';
 import { GlobalPrismaService } from '../../../prisma/services/global-prisma.service';
 import { DocumentEmailInboxService } from './document-email-inbox.service';
 import { WORKFLOW_MAILBOX_RECEIVER, type WorkflowMailboxReceiver } from '../../store/workflows/inbound/workflow-mailbox.types';
@@ -23,7 +24,6 @@ import {
 
 type Message = document_reception_email_messages;
 type JsonRecord = Record<string, unknown>;
-type Binding = { environment: string; domain: string; region: string; topic: string; bucket: string; prefix: string; queue: string };
 /** SES sender-authentication verdicts, only handed to the inbox reply receiver (never persisted with the document facts). */
 type SenderAuth = { spf_status: DocumentEmailTransportFacts['virus_status']; dkim_status: DocumentEmailTransportFacts['virus_status']; dmarc_status: DocumentEmailTransportFacts['virus_status'] };
 type Delivery = { ses_id: string; sns_id: string; recipients: string[]; bucket: string; key: string; received_at: Date; rfc_hash: string | null; sender: string | null; envelope_sender: string | null; spf_status: string; subject: string | null; from_header: string | null; facts: DocumentEmailTransportFacts; sender_auth: SenderAuth };
@@ -54,8 +54,11 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
 
   onModuleInit(): void {
     const role = this.config.get<string>('VENDIX_PROCESS_ROLE', 'all').trim().toLowerCase();
-    if (this.config.get<string>('NODE_ENV', 'development') === 'development' || !this.enabled() || !['worker', 'all'].includes(role)) return;
-    try { this.binding(); } catch { this.logger.warn('Email consumer binding is incomplete; polling disabled.'); return; }
+    if (this.config.get<string>('NODE_ENV', 'development') === 'development' || !['worker', 'all'].includes(role)) return;
+    if (!this.enabled()) {
+      if (isEmailReceptionIncomplete(this.config)) this.logger.log('Email reception is off: its queue, topic and bucket settings are incomplete or invalid.');
+      return;
+    }
     this.metricHeartbeat = setInterval(() => { void this.publishHeartbeat(); }, 60_000);
     this.metricHeartbeat.unref();
     this.loopTask = this.poll();
@@ -397,17 +400,10 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
       rfc_hash: typeof rfcId === 'string' && rfcId.length <= 1024 ? createHash('sha256').update(rfcId).digest('hex') : null };
   }
 
-  private binding(): Binding {
-    const environment = this.config.get<string>('EMAIL_RECEPTION_ENVIRONMENT', 'staging');
-    const domain = this.config.get<string>('EMAIL_RECEPTION_DOMAIN', environment === 'production' ? 'recepcion.vendix.online' : 'recepcion-stg.vendix.online');
-    const region = this.config.get<string>('EMAIL_RECEPTION_AWS_REGION', 'us-east-1');
-    const topic = this.config.get<string>('EMAIL_RECEPTION_SNS_TOPIC_ARN', '');
-    const bucket = this.config.get<string>('EMAIL_RECEPTION_RAW_BUCKET', '');
-    const prefix = this.config.get<string>('EMAIL_RECEPTION_RAW_PREFIX', 'raw/');
-    const queue = this.config.get<string>('EMAIL_RECEPTION_SQS_QUEUE_URL', '');
-    const arn = /^arn:aws:sns:us-east-1:(\d{12}):[a-zA-Z0-9_-]+$/.exec(topic);
-    if (!['production', 'staging'].includes(environment) || domain !== (environment === 'production' ? 'recepcion.vendix.online' : 'recepcion-stg.vendix.online') || region !== 'us-east-1' || !arn || !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || prefix !== 'raw/' || !queue.startsWith(`https://sqs.us-east-1.amazonaws.com/${arn[1]}/`) || !/^https:\/\/sqs\.us-east-1\.amazonaws\.com\/\d{12}\/[a-zA-Z0-9_-]+$/.test(queue)) throw new Error('Invalid email configuration');
-    return { environment, domain, region, topic, bucket, prefix, queue };
+  private binding(): EmailReceptionLink {
+    const link = emailReceptionLink(this.config);
+    if (!link) throw new Error('Invalid email configuration');
+    return link;
   }
 
   private assertRowBinding(row: Message): void {
@@ -420,7 +416,7 @@ export class DocumentEmailSqsConsumerService implements OnModuleInit, OnModuleDe
   private dailyWhere(storeId: number, date: Date) { const start = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate())); return { store_id: storeId, received_at: { gte: start, lt: new Date(start.getTime() + 86_400_000) } }; }
   private async quotaLock(tx: Prisma.TransactionClient, storeId: number, date: Date) { await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`email-quota:${storeId}:${date.toISOString().slice(0, 10)}`}))`; }
   private final(row: Message): boolean { return row.processed_at != null && !row.retryable && FINAL_STATUSES.has(row.status); }
-  private enabled(): boolean { return this.config.get<string>('EMAIL_RECEPTION_ENABLED', 'false') === 'true'; }
+  private enabled(): boolean { return emailReceptionLink(this.config) !== null; }
   private positive(value: unknown): value is number { return Number.isSafeInteger(value) && (value as number) > 0; }
   private object(value: unknown): JsonRecord | null { return value != null && typeof value === 'object' && !Array.isArray(value) ? value as JsonRecord : null; }
   private verdict(value: unknown): DocumentEmailTransportFacts['virus_status'] { const status = this.object(value)?.status; return ['PASS', 'FAIL', 'GRAY', 'PROCESSING_FAILED'].includes(status as string) ? status as DocumentEmailTransportFacts['virus_status'] : 'UNKNOWN'; }
