@@ -209,6 +209,34 @@
   line-height: 1.4;
 }
 
+.quick-edit__error-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.quick-edit__retry {
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--color-primary);
+    outline-offset: 2px;
+    border-radius: 4px;
+  }
+
+  &:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+}
+
 .quick-edit__actions {
   display: flex;
   align-items: center;

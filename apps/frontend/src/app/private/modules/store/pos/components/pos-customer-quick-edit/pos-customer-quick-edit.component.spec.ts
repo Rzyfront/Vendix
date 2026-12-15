@@ -1,7 +1,7 @@
 import { Component, input, output } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { of, throwError } from 'rxjs';
+import { Observable, Subject, of, throwError } from 'rxjs';
 
 import {
   AddressFormFieldsComponent,
@@ -10,7 +10,7 @@ import {
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
 import { CustomersService } from '../../../customers/services/customers.service';
 import type { PosCustomer } from '../../models/customer.model';
-import { PosCustomerService } from '../../services/pos-customer.service';
+import { PosCustomerService, type PosCustomerLookup } from '../../services/pos-customer.service';
 import { PosCustomerQuickEditComponent } from './pos-customer-quick-edit.component';
 
 @Component({
@@ -94,12 +94,15 @@ describe('PosCustomerQuickEditComponent (QUI-1255)', () => {
     municipality_code: '11001',
   };
 
-  function setup(serverProfile: PosCustomer | null = fullFromServer): void {
+  function setup(
+    serverProfile: PosCustomer = fullFromServer,
+    lookup: Observable<PosCustomerLookup> = of({ status: 'found', customer: serverProfile }),
+  ): void {
     posCustomerService = jasmine.createSpyObj<PosCustomerService>('PosCustomerService', [
-      'fetchCustomerById',
+      'lookupCustomerById',
       'quickEditCustomer',
     ]);
-    posCustomerService.fetchCustomerById.and.returnValue(of(serverProfile));
+    posCustomerService.lookupCustomerById.and.returnValue(lookup);
     posCustomerService.quickEditCustomer.and.callFake((_id, updates, prev) =>
       of({
         ...(prev ?? baseCustomer),
@@ -509,6 +512,103 @@ describe('PosCustomerQuickEditComponent (QUI-1255)', () => {
     expect(component.billingAddressChanged()).toBeFalse();
     expect(customersService.updateCustomerAddress).not.toHaveBeenCalled();
     expect(saved).toHaveBeenCalledWith(jasmine.objectContaining({ phone: '3009998877' }));
+  });
+
+  const query = (testId: string): HTMLElement | null =>
+    (fixture.nativeElement as HTMLElement).querySelector(`[data-testid="${testId}"]`);
+
+  // Revisión r2 (H3): la fila `billing` solo llega con la ficha completa; sin
+  // ella, guardar una dirección creaba una segunda dirección fiscal.
+  it('si la ficha completa no carga, no ofrece escribir una dirección: avisa, deja guardar lo demás y «Reintentar» la recupera', () => {
+    setup(fullFromServer, of({ status: 'error' }));
+    component.toggleBillingAddress();
+    fixture.detectChanges();
+
+    expect(query('address-form-stub')).toBeNull();
+    expect(query('quick-edit-billing-address-error')?.textContent).toContain(
+      'No se pudo cargar la dirección de facturación',
+    );
+    expect(query('quick-edit-billing-address-toggle')?.textContent).toContain('No se pudo cargar');
+
+    component.form.controls.phone.setValue('3009998877');
+    component.onSubmit();
+    expect(posCustomerService.quickEditCustomer).toHaveBeenCalledTimes(1);
+    expect(customersService.createCustomerAddress).not.toHaveBeenCalled();
+    expect(customersService.updateCustomerAddress).not.toHaveBeenCalled();
+
+    posCustomerService.lookupCustomerById.and.returnValue(
+      of({ status: 'found', customer: fullFromServer }),
+    );
+    query('quick-edit-billing-address-retry')!.click();
+    fixture.detectChanges();
+
+    expect(posCustomerService.lookupCustomerById).toHaveBeenCalledTimes(2);
+    expect(query('quick-edit-billing-address-error')).toBeNull();
+    expect(query('address-form-stub')).not.toBeNull();
+
+    const stub = fixture.debugElement.query(
+      By.directive(AddressFormFieldsStubComponent),
+    ).componentInstance as AddressFormFieldsStubComponent;
+    stub.addressChange.emit({ ...editedBillingAddress });
+    stub.validChange.emit(true);
+    component.onSubmit();
+
+    expect(customersService.updateCustomerAddress).toHaveBeenCalledOnceWith(91, jasmine.anything());
+    expect(customersService.createCustomerAddress).not.toHaveBeenCalled();
+  });
+
+  it('mientras carga la ficha completa muestra «Cargando…» y no monta el formulario de dirección', () => {
+    const lookup = new Subject<PosCustomerLookup>();
+    setup(fullFromServer, lookup);
+    component.toggleBillingAddress();
+    fixture.detectChanges();
+
+    expect(query('address-form-stub')).toBeNull();
+    expect(query('quick-edit-billing-address-panel')?.textContent).toContain(
+      'Cargando dirección de facturación',
+    );
+
+    lookup.next({ status: 'found', customer: fullFromServer });
+    lookup.complete();
+    fixture.detectChanges();
+
+    const stub = fixture.debugElement.query(By.directive(AddressFormFieldsStubComponent));
+    expect((stub.componentInstance as AddressFormFieldsStubComponent).initialAddress()?.address_line1).toBe(
+      'Calle 12 # 4-10',
+    );
+  });
+
+  // Revisión r2 (H5): vaciar teléfono o apellido dejaba una ficha que el módulo
+  // de Clientes rechaza al abrirla.
+  it('no guarda con el teléfono o el apellido vaciados y muestra el error en cada campo', () => {
+    setup();
+    component.form.controls.phone.setValue('');
+    component.form.controls.last_name.setValue('');
+    component.onSubmit();
+    fixture.detectChanges();
+
+    expect(posCustomerService.quickEditCustomer).not.toHaveBeenCalled();
+    const text = (fixture.nativeElement as HTMLElement).textContent ?? '';
+    expect(text).toContain('El teléfono no se puede dejar vacío');
+    expect(text).toContain('Escribe el apellido.');
+  });
+
+  // Revisión r2 (H8): ids fijos en `aria-controls`.
+  it('cada desplegable apunta con aria-controls a su propio panel, con ids únicos por instancia', () => {
+    setup();
+    const ids = (root: HTMLElement) =>
+      [...root.querySelectorAll('.quick-edit__accordion-trigger')].map((button) => {
+        const id = button.getAttribute('aria-controls') ?? '';
+        expect(root.querySelector(`[id="${id}"]`)).withContext(id).not.toBeNull();
+        return id;
+      });
+    const first = ids(fixture.nativeElement as HTMLElement);
+
+    const second = TestBed.createComponent(PosCustomerQuickEditComponent);
+    second.componentRef.setInput('customer', baseCustomer);
+    second.detectChanges();
+
+    expect(new Set([...first, ...ids(second.nativeElement as HTMLElement)]).size).toBe(4);
   });
 
   // QUI-1255 (adenda Rafael 18:30): editar no dice «Guardar» a secas ni «Crear».

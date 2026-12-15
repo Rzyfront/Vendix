@@ -13,7 +13,7 @@ import {
 } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { of } from 'rxjs';
+import { Subscription, of } from 'rxjs';
 import { finalize, map, startWith, switchMap } from 'rxjs/operators';
 
 import {
@@ -51,6 +51,7 @@ import {
   quickEditErrors,
   quickEditValueFrom,
   quickEditVerificationDigit,
+  type CustomerQuickEditErrors,
   type CustomerQuickEditValue,
 } from '../../utils/customer-quick-edit.util';
 
@@ -98,9 +99,11 @@ interface QuickEditFormControls {
 export class PosCustomerQuickEditComponent {
   private static nextId = 0;
   private readonly instanceId = ++PosCustomerQuickEditComponent.nextId;
-  /** Ids para `aria-labelledby`/`aria-describedby` del formulario (únicos por instancia). */
+  /** Ids para `aria-labelledby`/`aria-describedby`/`aria-controls` (únicos por instancia). */
   readonly titleId = `pos-quick-edit-title-${this.instanceId}`;
   readonly subtitleId = `pos-quick-edit-subtitle-${this.instanceId}`;
+  readonly fiscalPanelId = `pos-quick-edit-fiscal-${this.instanceId}`;
+  readonly billingAddressPanelId = `pos-quick-edit-billing-address-${this.instanceId}`;
 
   private readonly posCustomerService = inject(PosCustomerService);
   private readonly customersService = inject(CustomersService);
@@ -164,6 +167,9 @@ export class PosCustomerQuickEditComponent {
   readonly billingAddressMounted = signal(false);
 
   readonly loadingFullProfile = signal(false);
+  /** Falló `GET /store/customers/:id`: no se sabe si ya hay dirección de facturación. */
+  readonly profileLoadFailed = signal(false);
+  private profileRequest?: Subscription;
   readonly saving = signal(false);
   readonly submitted = signal(false);
   readonly submitError = signal<string | null>(null);
@@ -174,6 +180,17 @@ export class PosCustomerQuickEditComponent {
     addressPayloadFrom(this.existingBillingAddress()),
   );
   readonly currentBillingAddress = signal<AddressPayload | null>(null);
+  /**
+   * El formulario de dirección solo se ofrece cuando se sabe qué hay guardado.
+   * La fila `type='billing'` llega únicamente con la ficha completa: escribir
+   * una dirección mientras carga, o con la carga fallida, haría un
+   * `POST /store/addresses` y dejaría dos direcciones fiscales al cliente.
+   */
+  readonly billingAddressReady = computed<boolean>(
+    () =>
+      !this.loadingFullProfile() &&
+      (!this.profileLoadFailed() || !!this.existingBillingAddress()?.id),
+  );
   /**
    * La dirección cuenta como editada solo si el cajero tocó sus campos. Al
    * montarse, `app-address-form-fields` emite la dirección hidratada y, en una
@@ -221,7 +238,9 @@ export class PosCustomerQuickEditComponent {
     const addr = draft?.address_line1?.trim()
       ? draft
       : this.initialBillingAddress();
-    if (!addr?.address_line1?.trim()) return 'Opcional';
+    if (!addr?.address_line1?.trim()) {
+      return this.profileLoadFailed() ? 'No se pudo cargar' : 'Opcional';
+    }
     return [addr.address_line1.trim(), addr.city?.trim()]
       .filter(Boolean)
       .join(', ');
@@ -230,6 +249,7 @@ export class PosCustomerQuickEditComponent {
   readonly billingAddressChanged = computed<boolean>(() => {
     if (
       !this.canEditBillingAddress() ||
+      !this.billingAddressReady() ||
       !this.billingAddressMounted() ||
       !this.billingAddressEdited()
     ) {
@@ -264,6 +284,12 @@ export class PosCustomerQuickEditComponent {
     if (next) this.billingAddressMounted.set(true);
   }
 
+  /** «Reintentar» del aviso de dirección: vuelve a pedir la ficha completa. */
+  retryProfileLoad(): void {
+    if (this.loadingFullProfile() || this.saving()) return;
+    this.hydrateFromServer(this.customer());
+  }
+
   onBillingAddressChange(payload: AddressPayload): void {
     this.currentBillingAddress.set(payload);
     // Sin la vista resuelta todavía solo puede ser la emisión de la hidratación.
@@ -278,7 +304,7 @@ export class PosCustomerQuickEditComponent {
   }
 
   visibleError(
-    field: 'first_name' | 'legal_name' | 'document' | 'email' | 'phone',
+    field: keyof CustomerQuickEditErrors,
   ): string {
     const msg = this.fieldErrors()[field];
     if (!msg) return '';
@@ -403,15 +429,22 @@ export class PosCustomerQuickEditComponent {
   }
 
   private hydrateFromServer(c: PosCustomer): void {
+    // Una carga anterior en vuelo no debe apagar el «Cargando…» de esta.
+    this.profileRequest?.unsubscribe();
+    this.profileLoadFailed.set(false);
     this.loadingFullProfile.set(true);
-    this.posCustomerService
-      .fetchCustomerById(c.id)
+    this.profileRequest = this.posCustomerService
+      .lookupCustomerById(c.id)
       .pipe(
         finalize(() => this.loadingFullProfile.set(false)),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe((full) => {
-        if (!full || this.customer().id !== c.id) return;
+      .subscribe((lookup) => {
+        if (lookup.status !== 'found') {
+          this.profileLoadFailed.set(true);
+          return;
+        }
+        const full = lookup.customer;
         const merged: PosCustomer = {
           ...full,
           addresses: full.addresses?.length ? full.addresses : c.addresses,

@@ -60,6 +60,7 @@
         label="Apellido"
         placeholder="Ej. Torres"
         size="sm"
+        [error]="visibleError('last_name')"
         customWrapperClass="mt-0"
       ></app-input>
     }
@@ -107,7 +108,7 @@
       type="button"
       class="quick-edit__accordion-trigger"
       [attr.aria-expanded]="fiscalOpen()"
-      aria-controls="quick-edit-fiscal-panel"
+      [attr.aria-controls]="fiscalPanelId"
       data-testid="quick-edit-fiscal-toggle"
       (click)="toggleFiscal()"
     >
@@ -124,7 +125,7 @@
     </button>
 
     <div
-      id="quick-edit-fiscal-panel"
+      [id]="fiscalPanelId"
       class="quick-edit__accordion-body"
       [hidden]="!fiscalOpen()"
       data-testid="quick-edit-fiscal-panel"
@@ -163,7 +164,7 @@
         type="button"
         class="quick-edit__accordion-trigger"
         [attr.aria-expanded]="billingAddressOpen()"
-        aria-controls="quick-edit-billing-address-panel"
+        [attr.aria-controls]="billingAddressPanelId"
         data-testid="quick-edit-billing-address-toggle"
         (click)="toggleBillingAddress()"
       >
@@ -180,18 +181,33 @@
       </button>
 
       <div
-        id="quick-edit-billing-address-panel"
+        [id]="billingAddressPanelId"
         class="quick-edit__accordion-body"
         [hidden]="!billingAddressOpen()"
         data-testid="quick-edit-billing-address-panel"
       >
-        @if (loadingFullProfile() && !existingBillingAddress()) {
+        @if (loadingFullProfile()) {
           <div class="quick-edit__loading-note" role="status">
             <app-spinner size="sm"></app-spinner>
             <span>Cargando dirección de facturación…</span>
           </div>
-        }
-        @if (billingAddressMounted()) {
+        } @else if (!billingAddressReady()) {
+          <div class="quick-edit__error" role="alert" data-testid="quick-edit-billing-address-error">
+            <app-icon name="info" [size]="15"></app-icon>
+            <span class="quick-edit__error-text">
+              No se pudo cargar la dirección de facturación. Los demás datos sí se pueden guardar.
+            </span>
+            <button
+              type="button"
+              class="quick-edit__retry"
+              data-testid="quick-edit-billing-address-retry"
+              [disabled]="saving()"
+              (click)="retryProfileLoad()"
+            >
+              Reintentar
+            </button>
+          </div>
+        } @else if (billingAddressMounted()) {
           <app-address-form-fields
             #billingAddressFields
             [initialAddress]="initialBillingAddress()"
