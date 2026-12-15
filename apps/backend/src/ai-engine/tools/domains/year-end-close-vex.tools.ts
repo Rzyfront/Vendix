@@ -13,6 +13,7 @@ import type { FiscalScopeService } from '@common/services/fiscal-scope.service';
 import { RequestContextService } from '@common/context/request-context.service';
 import {
   FISCAL_CLOSE_TYPES,
+  yearNotEndedMessage,
   type FiscalCloseType,
 } from '../../../domains/fiscal-operations/services/fiscal-period.util';
 
@@ -277,7 +278,9 @@ export function createYearEndCloseVexTools(
     if (sim.store_view_of_entity) {
       summary = ORG_OWNS_CLOSE;
     } else if (sim.already_closed) {
-      summary = `El año ${sim.period_year} ya está cerrado${sim.session?.closed_at ? ` desde el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces; para ajustes se reabre con motivo.`;
+      summary = `El año ${sim.period_year} ya está cerrado${sim.session?.closed_at ? ` desde el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces y es irreversible: los ajustes se hacen en el año siguiente.`;
+    } else if (!sim.year_ended) {
+      summary = yearNotEndedMessage(sim.period_year);
     } else if (blocking.length) {
       summary = `Hoy no se puede cerrar el año ${sim.period_year}: ${blocking.length} revisión(es) lo bloquean.`;
     } else if (sim.session?.status === 'cancelled') {
@@ -315,7 +318,9 @@ export function createYearEndCloseVexTools(
         : {}),
       next_step: sim.can_close
         ? 'Si la persona quiere cerrar, propón execute_year_end_close con el mismo año (va sola, con su tarjeta).'
-        : 'Resuelve primero lo que bloquea; no propongas cerrar.',
+        : sim.year_ended
+          ? 'Resuelve primero lo que bloquea; no propongas cerrar.'
+          : 'No propongas cerrar.',
     };
   }
 
@@ -330,11 +335,12 @@ export function createYearEndCloseVexTools(
   function cannotClose(sim: AnnualCloseSimulation): string | null {
     if (sim.store_view_of_entity) return ORG_OWNS_CLOSE;
     if (sim.already_closed) {
-      return `El año ${sim.period_year} ya se cerró${sim.session?.closed_at ? ` el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces; si necesitas ajustes, pide reabrirlo indicando el motivo.`;
+      return `El año ${sim.period_year} ya se cerró${sim.session?.closed_at ? ` el ${day(sim.session.closed_at)}` : ''}. No se cierra dos veces y es irreversible: los ajustes se hacen en el año siguiente.`;
     }
     if (sim.session?.status === 'cancelled') {
       return `El cierre del año ${sim.period_year} está cancelado en Operación fiscal; no se puede cerrar desde Vex.`;
     }
+    if (!sim.year_ended) return yearNotEndedMessage(sim.period_year);
     const blocking = sim.checks.filter(
       (c) => c.blocking && c.status === 'failed',
     );
@@ -457,7 +463,7 @@ export function createYearEndCloseVexTools(
       version: '1',
       domain: 'fiscal',
       description:
-        'Cierra el año (cierre anual de Operación fiscal) con el mismo flujo de la pantalla: crea o retoma el cierre del año, corre sus revisiones y lo cierra; si hay un período contable del año completo, también lo cierra. Es irreversible desde Vex: va siempre sola, nunca en un lote, con su propia tarjeta y aviso reforzado. Rechaza el año que ya está cerrado. Antes de proponerla corre simulate_year_end_close y muéstrale el resultado a la persona.',
+        'Cierra el año (cierre anual de Operación fiscal) con el mismo flujo de la pantalla: crea o retoma el cierre del año, corre sus revisiones y lo cierra; si hay un período contable del año completo, también lo cierra. Es irreversible (un año cerrado no se puede reabrir) y solo aplica a un año ya terminado: va siempre sola, nunca en un lote, con su propia tarjeta y aviso reforzado. Rechaza el año que ya está cerrado. Antes de proponerla corre simulate_year_end_close y muéstrale el resultado a la persona.',
       parameters: {
         type: 'object',
         properties: {
@@ -524,7 +530,7 @@ export function createYearEndCloseVexTools(
           label: `Cerrar el año ${year}`,
           changes,
           message: [
-            `Cerrar el año ${year} no se deshace desde Vex: solo se reabre con un motivo.`,
+            `Cerrar el año ${year} es irreversible: un año cerrado no se puede reabrir (C. Comercio art. 57).`,
             NO_CLOSING_ENTRY_NOTE,
             warnings.length
               ? `Advertencias que no bloquean: ${warnings.join(', ')}.`
