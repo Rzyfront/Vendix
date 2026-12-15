@@ -121,12 +121,11 @@ interface ClassifiedRow {
  * una única transacción: la fila que falla no revierte a las demás y el
  * operador recibe el resultado por cliente.
  *
- * ## El payload SIEMPRE lleva nombre y apellido
+ * ## Nombre y apellido en el payload
  *
- * El payload se completa con el valor EFECTIVO de la fila
- * (`changes.first_name ?? row.first_name`). Desde QUI-1262 `update()` conserva
- * un nombre que no viaja, así que reenviarlo ya no es necesario para no
- * borrarlo: es redundante, no dañino.
+ * El payload reenvía el valor EFECTIVO de la fila
+ * (`changes.first_name ?? row.first_name`) aunque el lote no lo cambie. No es
+ * obligatorio: desde QUI-1262 `update()` conserva un nombre que no viaja.
  *
  * ## Sin N+1
  *
