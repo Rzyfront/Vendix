@@ -1383,7 +1383,9 @@
                         }
                         @if (row.refundHint) {
                           <app-tooltip
-                            content="Orden cobrada: este plato no se cancela, se reembolsa. Usa «Procesar reembolso» en el menú de acciones"
+                            [content]="row.cancelShortcut
+                              ? 'La orden tiene pagos: también puedes devolver el dinero con «Procesar reembolso» en el menú de acciones'
+                              : 'Orden cobrada: este plato no se cancela, se reembolsa. Usa «Procesar reembolso» en el menú de acciones'"
                             color="default"
                             size="sm"
                           >
@@ -1392,6 +1394,26 @@
                                 <span class="oi-badge-text font-semibold"><app-icon name="lock" [size]="12" />Reembolso</span>
                               </app-badge>
                             </span>
+                          </app-tooltip>
+                        }
+                        @if (row.cancelShortcut) {
+                          <app-tooltip
+                            [content]="cancelShortcutPaused(item) ? 'Espera a que termine la acción en curso' : 'Cancelar este ítem'"
+                            color="default"
+                            size="sm"
+                          >
+                            <button
+                              type="button"
+                              class="oi-focus oi-cancel"
+                              [attr.aria-disabled]="cancelShortcutPaused(item) ? 'true' : null"
+                              [attr.aria-label]="'Cancelar ' + item.product_name"
+                              (click)="!cancelShortcutPaused(item) && cancelItem(item)"
+                              data-testid="order-item-cancel-shortcut"
+                            >
+                              <app-badge variant="error" size="sm">
+                                <span class="oi-badge-text font-semibold"><app-icon name="x-circle" [size]="12" />Cancelar</span>
+                              </app-badge>
+                            </button>
                           </app-tooltip>
                         }
                         @if (row.cancelReason; as reason) {
