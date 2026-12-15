@@ -77,8 +77,10 @@ export class WorkflowMailboxService {
   }
 
   /**
-   * `null` when the environment receives no email: the saved address is dead, so
-   * the screen shows the flow as without a mailbox. The row is kept.
+   * With email reception: the mailbox, or `null` when the flow never had one.
+   * Without it: always an object with `reception_available: false` and no
+   * address (the saved one is dead). `is_active` stays real, so an active
+   * mailbox can still be switched off.
    */
   private async view(
     storeId: number,
@@ -89,9 +91,21 @@ export class WorkflowMailboxService {
       is_active: boolean;
       last_received_at: Date | null;
       created_at: Date;
-    },
+    } | null,
   ) {
-    if (!emailReceptionLink(this.config)) return null;
+    const reception_available = emailReceptionLink(this.config) !== null;
+    if (!box) {
+      return reception_available
+        ? null
+        : {
+            reception_available,
+            address: null,
+            is_active: false,
+            last_received_at: null,
+            created_at: null,
+            received_24h: 0,
+          };
+    }
     const received_24h = await this.prisma.workflow_mailbox_messages.count({
       where: {
         store_id: storeId,
@@ -100,7 +114,8 @@ export class WorkflowMailboxService {
       },
     });
     return {
-      address: `${box.local_part}@${box.domain}`,
+      reception_available,
+      address: reception_available ? `${box.local_part}@${box.domain}` : null,
       is_active: box.is_active,
       last_received_at: box.last_received_at,
       created_at: box.created_at,
@@ -108,7 +123,7 @@ export class WorkflowMailboxService {
     };
   }
 
-  /** The mailbox of the flow, or null when never activated or without email reception. */
+  /** The mailbox of the flow (see `view` for the answer without email reception). */
   async state(definitionId: number) {
     const c = this.ctx();
     await this.loadDefinition(c.store_id, definitionId, 'view');
@@ -116,7 +131,7 @@ export class WorkflowMailboxService {
       where: { store_id: c.store_id, definition_id: definitionId },
       select: STATE_SELECT,
     });
-    return box ? this.view(c.store_id, box) : null;
+    return this.view(c.store_id, box);
   }
 
   /** Creates the mailbox, or switches a deactivated one back on (same address). */

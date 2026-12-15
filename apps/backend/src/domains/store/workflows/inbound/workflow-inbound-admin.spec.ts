@@ -153,6 +153,15 @@ describe('Mailbox admin (P3.3 correo entrante)', () => {
     const w = world();
     const created: any = await asStore(() => w.mailService.activate(11));
     expect(created.address).toMatch(/^flujos-[0-9a-f]{32}@recepcion\.vendix\.online$/);
+    expect(created.reception_available).toBe(true);
+    expect(await asStore(() => w.mailService.state(11))).toEqual({
+      reception_available: true,
+      address: created.address,
+      is_active: true,
+      last_received_at: null,
+      created_at: w.boxes[0].created_at,
+      received_24h: 2,
+    });
     await asStore(() => w.mailService.update(11, { is_active: false }));
     expect((await asStore(() => w.mailService.state(11)) as any).is_active).toBe(false);
     const back: any = await asStore(() => w.mailService.update(11, { is_active: true }));
@@ -172,18 +181,38 @@ describe('Mailbox admin (P3.3 correo entrante)', () => {
     expect(await code(asStore(() => w.mailService.activate(11)))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
     expect(w.boxes).toHaveLength(0);
 
-    const saved = { id: 1, store_id: 3, definition_id: 11, local_part: 'flujos-' + 'a'.repeat(32), domain: 'recepcion.vendix.online', is_active: true };
-    w.boxes.push(saved);
-    expect(await asStore(() => w.mailService.state(11))).toBeNull();
-    expect(await asStore(() => w.mailService.update(11, { is_active: false }))).toBeNull();
-    expect(w.boxes[0]).toMatchObject({ is_active: false, local_part: 'flujos-' + 'a'.repeat(32) });
+    const created_at = new Date('2026-12-01T12:00:00.000Z');
+    const last_received_at = new Date('2026-12-02T12:00:00.000Z');
+    const local_part = 'flujos-' + 'a'.repeat(32);
+    w.boxes.push({ id: 1, store_id: 3, definition_id: 11, local_part, domain: 'recepcion.vendix.online', is_active: true, created_at, last_received_at });
+    const unavailable = { reception_available: false, address: null, created_at, last_received_at, received_24h: 2 };
+    const state = await asStore(() => w.mailService.state(11));
+    expect(state).toEqual({ ...unavailable, is_active: true });
+    const off = await asStore(() => w.mailService.update(11, { is_active: false }));
+    expect(off).toEqual({ ...unavailable, is_active: false });
+    expect(await asStore(() => w.mailService.state(11))).toEqual(off);
+    expect(JSON.stringify([state, off])).not.toMatch(/flujos-|recepcion\.vendix/);
+    // The row keeps its address for when the reception comes back.
+    expect(w.boxes).toHaveLength(1);
+    expect(w.boxes[0]).toMatchObject({ is_active: false, local_part, domain: 'recepcion.vendix.online' });
     expect(await code(asStore(() => w.mailService.update(11, { is_active: true })))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
     expect(await code(asStore(() => w.mailService.activate(11)))).toBe('EMAIL_RECEPTION_UNAVAILABLE');
     expect(w.boxes[0].is_active).toBe(false);
   });
 
-  it('is null before activation', async () => {
-    expect(await asStore(() => world().mailService.state(11))).toBeNull();
+  it('before activation it is null with email reception, and says so without it', async () => {
+    const w = world();
+    expect(await asStore(() => w.mailService.state(11))).toBeNull();
+    w.env.EMAIL_RECEPTION_SQS_QUEUE_URL = '';
+    expect(await asStore(() => w.mailService.state(11))).toEqual({
+      reception_available: false,
+      address: null,
+      is_active: false,
+      last_received_at: null,
+      created_at: null,
+      received_24h: 0,
+    });
+    expect(await code(asStore(() => w.mailService.update(11, { is_active: false })))).toBe('WORKFLOW_INBOUND_NOT_ACTIVATED');
   });
 });
 
