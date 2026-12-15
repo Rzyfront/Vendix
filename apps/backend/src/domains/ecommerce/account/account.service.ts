@@ -5,8 +5,10 @@ import {
   Logger,
   NotFoundException,
   BadRequestException,
+  Optional,
   PayloadTooLargeException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import * as crypto from 'crypto';
 import { Prisma } from '@prisma/client';
 import { lockOrderLifecycle } from '../../store/orders/order-flow/order-lifecycle-lock.util';
@@ -27,6 +29,10 @@ import { resolvePrintsVatBreakdownForPrint } from '../../store/print-formats/ser
 import { lateUnavailableBookingIds } from '../../store/reservations/late-payment-bookings.events';
 import { stripBookingMarker } from '@common/utils/booking-note-marker.util';
 import { permissionsFromRow } from '../../store/customers/consent/customer-consent';
+import {
+  CUSTOMER_CONTACT_CHANGED,
+  CustomerContactChangedEvent,
+} from '../../store/customers/customer-contact.events';
 
 @Injectable()
 export class AccountService {
@@ -53,6 +59,7 @@ export class AccountService {
     // Solo lectura de las atenciones de estación ligadas a órdenes del cliente
     // (los modelos de estaciones no están en el scope de ecommerce).
     private readonly storePrisma: StorePrismaService,
+    @Optional() private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /**
@@ -165,7 +172,7 @@ export class AccountService {
       throw new VendixHttpException(ErrorCodes.ECOM_ACCOUNT_001);
     }
 
-    return this.prisma.users.update({
+    const updated = await this.prisma.users.update({
       where: { id: user_id },
       data: {
         first_name: dto.first_name,
@@ -189,6 +196,16 @@ export class AccountService {
         username: true,
       },
     });
+    // QUI-1256: the store inbox links the conversations of the new phone.
+    const store_id = context?.store_id;
+    if (dto.phone !== undefined && store_id) {
+      const event: CustomerContactChangedEvent = {
+        store_id,
+        customer_id: user_id,
+      };
+      this.eventEmitter?.emit(CUSTOMER_CONTACT_CHANGED, event);
+    }
+    return updated;
   }
 
   async changePassword(dto: ChangePasswordDto) {

@@ -21,7 +21,7 @@ const guestDto = (extra: Record<string, unknown> = {}) =>
 
 describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
   let globalPrisma: any;
-  let customers: { resolveGuestCustomerForCheckout: jest.Mock };
+  let customers: { resolveGuestCustomerForCheckout: jest.Mock; announceContactChange: jest.Mock };
   let reservations: { create: jest.Mock; hold: jest.Mock };
   let controller: EcommerceReservationsController;
   let settings: Record<string, unknown>;
@@ -86,6 +86,7 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
       resolveGuestCustomerForCheckout: jest
         .fn()
         .mockResolvedValue({ customer_id: 88, was_created: true, was_updated: false }),
+      announceContactChange: jest.fn(),
     };
     // Like the real service: a new guest's customer is created (createCustomer)
     // only once the slot passed, and the booking is written for that customer.
@@ -221,6 +222,11 @@ describe('Reserva en línea sin sesión (allow_guest_booking)', () => {
       where: { id: 88 },
       data: { phone: '3001112233' },
     });
+    // QUI-1256: the inbox links that phone once it is saved.
+    expect(customers.announceContactChange).toHaveBeenCalledWith(5, 88);
+    expect(customers.announceContactChange.mock.invocationCallOrder[0]).toBeGreaterThan(
+      globalPrisma.users.update.mock.invocationCallOrder[0],
+    );
     expect(reservations.create).toHaveBeenCalledWith(
       expect.objectContaining({ customer_id: 88 }),
       { storefrontDirect: true, createCustomer: expect.any(Function) },

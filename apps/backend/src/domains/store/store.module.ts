@@ -16,6 +16,7 @@ import { SettingsModule } from './settings/settings.module';
 import { StoreAIAgentsModule } from './ai-agents/ai-agents.module';
 import { CustomersModule } from './customers/customers.module';
 import { CrmInboxModule } from './customers/crm/conversations/crm-inbox.module';
+import { CrmContactLinkModule } from './customers/crm/contact-link/crm-contact-link.module';
 import { CustomerCrmModule } from './customers/crm/customer-crm.module';
 import { TemplateFlowsModule } from './template-flows/template-flows.module';
 import { EmailVexDesignModule } from './email-vex-design/email-vex-design.module';
@@ -130,6 +131,7 @@ import { AiAgentMemoryModule } from './ai-agent-memory/ai-agent-memory.module';
     SettingsModule,
     CustomersModule,
     CrmInboxModule,
+    CrmContactLinkModule,
     CustomerCrmModule,
     TemplateFlowsModule,
     EmailVexDesignModule,

@@ -40,6 +40,10 @@ import {
 import { DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER } from '../invoicing/validators/customer-fiscal-identity.validator';
 import { S3Service } from '@common/services/s3.service';
 import { signUserAvatar } from '../../auth/helpers/sign-user-avatar.helper';
+import {
+  CUSTOMER_CONTACT_CHANGED,
+  CustomerContactChangedEvent,
+} from './customer-contact.events';
 
 /**
  * Columnas de `users` que NUNCA pueden salir por la API de clientes.
@@ -1091,6 +1095,7 @@ export class CustomersService {
             create: { user_id: existing.id, store_id: storeId },
             update: {},
           });
+          this.announceContactChange(storeId, existing.id);
         } catch (linkErr) {
           this.logger.warn(
             `findOrCreateByEmailOrDocument: store link failed for customer ${existing.id} store ${storeId}`,
@@ -1568,6 +1573,7 @@ export class CustomersService {
             create: { user_id: existing.id, store_id: store.id },
             update: {},
           });
+          this.announceContactChange(store.id, existing.id);
         } catch (linkErr) {
           this.logger.warn(
             `resolveInlineCustomer: store link failed for customer ${existing.id} store ${store.id}`,
@@ -2957,6 +2963,12 @@ export class CustomersService {
       tx,
     );
 
+    // QUI-1256: dentro de la transacción del llamador (`tx`) la fila aún no es
+    // visible; ahí avisa quien la confirma (edición masiva).
+    if (!tx && (dto.phone !== undefined || dto.email !== undefined)) {
+      this.announceContactChange(storeId, user.id);
+    }
+
     const previousPriceTierId =
       (user as { price_tier_id?: number | null }).price_tier_id ??
       (user as { store_users?: Array<{ price_tier_id: number | null }> })
@@ -3099,7 +3111,21 @@ export class CustomersService {
           store_id: storeId,
         },
       });
+      this.announceContactChange(storeId, userId);
     }
+  }
+
+  /**
+   * QUI-1256: avisa que el teléfono o el correo del cliente cambió, o que un
+   * cliente de la organización entró a esta tienda, para que la Bandeja vincule
+   * sus conversaciones sin cliente. Llamar siempre con la escritura confirmada.
+   */
+  announceContactChange(storeId: number, customerId: number): void {
+    const event: CustomerContactChangedEvent = {
+      store_id: storeId,
+      customer_id: customerId,
+    };
+    this.eventEmitter.emit(CUSTOMER_CONTACT_CHANGED, event);
   }
 
   /**
