@@ -46,6 +46,7 @@ import {
 import { resolveTierSnapshotsForItems } from '../../products/services/tier-snapshot.util';
 import { TaxFiscalType } from '../../taxes/dto';
 import { OrderItemChangesDto } from './dto/order-item-changes.dto';
+import { isCreditSaleWithAbono } from '../order-flow/order-action-policy.util';
 import { resolveLineDestinations } from '../utils/line-destination.loader';
 import { ResolvedLineDestination } from '../utils/resolve-line-destination.util';
 import { promotionDiscountByLine } from '../../promotions/promotion-line-discount.util';
@@ -732,14 +733,23 @@ export class OrderItemChangesService {
     assertNoActiveFinancialSplit(order);
     await this.ordersService.assertTableOrderEditable(orderId, storeId);
 
-    // Guarda de orden (pagada / terminal): la misma que aplica `apply`.
+    // Guarda de orden (crédito con abono / pagada / terminal). `apply` arma el
+    // plan con la orden ya bloqueada, así que esta lectura ve todo abono previo.
+    // QUI-1210: el saldo, las cuotas y la CxC de un crédito no siguen al total,
+    // así que con un abono no se cambia ninguna línea (tampoco agregar o subir).
     const cancelBlock = this.orderFlowService.getOrderItemCancelBlock(order);
-    const orderBlock = cancelBlock
+    const orderBlock = isCreditSaleWithAbono(order)
       ? {
-          code: cancelBlock.code,
-          message: this.editBlockMessage(cancelBlock.reason, order.state),
+          code: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001,
+          message:
+            'No se pueden modificar los productos de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían',
         }
-      : null;
+      : cancelBlock
+        ? {
+            code: cancelBlock.code,
+            message: this.editBlockMessage(cancelBlock.reason, order.state),
+          }
+        : null;
 
     const lineRows: any[] = await db.order_items.findMany({
       where: { order_id: orderId },

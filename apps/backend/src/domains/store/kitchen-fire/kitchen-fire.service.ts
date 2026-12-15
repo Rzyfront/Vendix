@@ -71,6 +71,8 @@ export interface KitchenPreviewAddon {
  */
 export interface KitchenOrderSyncPort {
   isOrderPaidForKitchenCancel(orderId: number, client?: any): Promise<boolean>;
+  /** QUI-1210 — throws when the order is a credit sale with an abono. */
+  assertNoCreditAbono(client: any, orderId: number, storeId: number): Promise<void>;
   cancelItemsFromKitchenInTx(
     tx: any,
     params: {
@@ -4401,6 +4403,7 @@ export class KitchenFireService {
           'No se pudo sincronizar la cancelación con la orden; intenta de nuevo.',
         );
       }
+      await orderSync.assertNoCreditAbono(this.prisma, ticket.order_id, store_id);
       if (await orderSync.isOrderPaidForKitchenCancel(ticket.order_id)) {
         throw new VendixHttpException(
           ErrorCodes.KITCHEN_TICKET_INVALID_STATE,
@@ -4426,8 +4429,9 @@ export class KitchenFireService {
     await this.prisma.$transaction(async (tx) => {
       if (ticket.order_id != null) {
         await lockOrderLifecycle(tx, ticket.order_id, store_id);
-        // Re-chequeo bajo el lock: un pago pudo commitear entre la lectura
-        // previa y la adquisición del lock del ciclo de vida de la orden.
+        // Re-chequeo bajo el lock: un pago o un abono pudo commitear entre la
+        // lectura previa y la adquisición del lock del ciclo de vida de la orden.
+        await orderSync!.assertNoCreditAbono(tx, ticket.order_id, store_id);
         if (await orderSync!.isOrderPaidForKitchenCancel(ticket.order_id, tx)) {
           throw new VendixHttpException(
             ErrorCodes.KITCHEN_TICKET_INVALID_STATE,

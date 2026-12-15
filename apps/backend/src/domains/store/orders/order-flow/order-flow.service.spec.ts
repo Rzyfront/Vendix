@@ -3759,6 +3759,62 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
     },
   );
 
+  describe('QUI-1210 — venta a crédito (payment_form 2)', () => {
+    const credit = (overrides: Record<string, unknown> = {}) => ({
+      state: 'processing', payment_form: '2', total_paid: new Prisma.Decimal(0), payments: [], ...overrides,
+    });
+    const reverse = (service: OrderFlowService) =>
+      service.cancelDeliveredOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', 'restock');
+
+    it.each([
+      ['recibido en Cuentas por Cobrar (sin fila de pago)', { total_paid: new Prisma.Decimal(20) }],
+      ['cobrado en la orden', { total_paid: new Prisma.Decimal(20), payments: [{ state: 'succeeded' }] }],
+    ])('con abono %s: rechaza antes de escribir', async (_label, abono) => {
+      const { service, prismaMock, stockLevelManager } = buildService({ order: credit(abono) });
+
+      await expect(reverse(service)).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
+        message: expect.stringContaining('Cuentas por Cobrar, la salida es cancelar la orden'),
+      });
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+    });
+
+    it('un abono que entra tras la prelectura se detecta bajo el candado y no cambia nada', async () => {
+      const { service, txMock, stockLevelManager } = buildService({ order: credit() });
+      txMock.orders.findFirst.mockImplementation(async (args: any) =>
+        args?.select?.payment_form
+          ? { payment_form: '2', total_paid: new Prisma.Decimal(20), payments: [] }
+          : { active_financial_split_id: null },
+      );
+
+      await expect(reverse(service)).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
+      });
+      expect(txMock.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        txMock.orders.findFirst.mock.invocationCallOrder[0],
+      );
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(txMock.order_items.update).not.toHaveBeenCalled();
+      expect(txMock.orders.update).not.toHaveBeenCalled();
+    });
+
+    it('sin abono: reversa y recalcula el total como antes', async () => {
+      const { service, txMock, stockLevelManager } = buildService({
+        order: credit(),
+        activeItems: [{ total_price: 70, order_item_taxes: [] }],
+      });
+      txMock.orders.findFirst.mockResolvedValue({
+        active_financial_split_id: null, payment_form: '2', total_paid: new Prisma.Decimal(0), payments: [],
+      });
+
+      await reverse(service);
+
+      expect(stockLevelManager.updateStock).toHaveBeenCalledTimes(1);
+      expect(txMock.orders.update.mock.calls[0][0].data.grand_total).toEqual(new Prisma.Decimal(70));
+    });
+  });
+
   it('no reversa una línea entregada de una orden con factura electrónica vigente', async () => {
     const { service, prismaMock, stockLevelManager } = buildService({
       order: { state: 'created', payments: [] },

@@ -588,6 +588,16 @@ describe('order-action-policy — isCreditSaleWithAbono (QUI-1210)', () => {
 });
 
 describe('order-action-policy — canReverseDeliveredItem', () => {
+  it('QUI-1210: a credit sale with an abono never offers the reversal, even without a payment row', () => {
+    expect(
+      canReverseDeliveredItem(item({ delivered_at: new Date(), creditSaleWithAbono: true })),
+    ).toEqual({ enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+    // Credit without abono keeps offering it.
+    expect(
+      canReverseDeliveredItem(item({ delivered_at: new Date(), creditSaleWithAbono: false })),
+    ).toEqual({ enabled: true });
+  });
+
   it('does not offer a second reversal after a delivered item was cancelled', () => {
     expect(canReverseDeliveredItem(item({
       delivered_at: new Date(), cancelled_at: new Date(),

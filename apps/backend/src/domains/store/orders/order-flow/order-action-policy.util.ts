@@ -887,7 +887,8 @@ export interface OrderItemActionSnapshot {
    * Unresolved means `true` (historic behavior: any payment blocks). */
   cancelLeavesOrderOverpaid?: boolean;
   /** QUI-1210 — resolved with `isCreditSaleWithAbono`: the line of a credit
-   * sale with an abono is not cancelled (`ORD_ITEM_CANCEL_CREDIT_PAID_001`). */
+   * sale with an abono is neither cancelled nor has its delivery reversed
+   * (`ORD_ITEM_CANCEL_CREDIT_PAID_001`). */
   creditSaleWithAbono?: boolean;
   /** H3 fix — same restaurant gate as `kitchenHandoffBlocker`: only required
    * when the caller resolves it AND the line has no kitchen ticket yet.
@@ -1004,6 +1005,9 @@ export function canReverseDeliveredItem(item: OrderItemActionSnapshot): OrderAct
   }
   if (item.cancelled_at) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };
+  }
+  if (item.creditSaleWithAbono) {
+    return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
   }
   if (item.orderHasSettledPayment) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_PAID_001' };
