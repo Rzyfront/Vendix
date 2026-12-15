@@ -123,4 +123,14 @@ describe('CustomersService.resolveGuestCustomerForCheckout — phone matching', 
     expect(data).not.toHaveProperty('legal_name');
     expect(data).not.toHaveProperty('person_type');
   });
+
+  it('persona natural con NIT: el cliente nuevo queda NATURAL y sin razón social', async () => {
+    const { service, prisma } = createService();
+    await service.resolveGuestCustomerForCheckout(1, {
+      ...guest, last_name: 'Gil', document_type: 'NIT', document_number: '1020304050', person_type: 'NATURAL',
+    });
+    const data = prisma.users.create.mock.calls[0][0].data;
+    expect(data).toMatchObject({ document_type: 'NIT', person_type: 'NATURAL' });
+    expect(data).not.toHaveProperty('legal_name');
+  });
 });

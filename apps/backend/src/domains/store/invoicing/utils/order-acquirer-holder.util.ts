@@ -33,6 +33,8 @@ export interface OrderHolderSourceRows {
   invoice_data_requests?: Array<{
     /** `invoice_data_request_status_enum`; absent when not selected. */
     status?: string | null;
+    /** Set when the «Datos de factura» link converted the invoice. */
+    new_invoice_id?: number | null;
     /** Razón social (solo NIT) dada en el checkout sin cuenta (QUI-1227). */
     legal_name?: string | null;
     document_type?: string | null;
@@ -65,7 +67,8 @@ export function buildDeclaredAcquirer(order: OrderHolderSourceRows): {
   // same rule (`isCreditDebtorUnidentified`) so their ledger never carries it.
   if (
     order.is_guest_checkout === true &&
-    !isSameDocument(users?.document_number, order.invoice_data_requests?.[0]?.document_number)
+    (!isSameDocument(users?.document_number, order.invoice_data_requests?.[0]?.document_number) ||
+      contradictsCheckoutNit(order))
   ) {
     return requestHolder(order);
   }
@@ -102,6 +105,38 @@ function requestHolder(order: OrderHolderSourceRows): {
     };
   }
   return { source: 'none', input: {} };
+}
+
+type HolderRequest = NonNullable<OrderHolderSourceRows['invoice_data_requests']>[number];
+
+/**
+ * Person type of invoice data given AT CHECKOUT with a NIT, or null when it is
+ * not that case. No column is needed: checkout requires a razón social for a
+ * company and rejects one for a natural person, so its presence IS the type the
+ * buyer chose. Only checkout requests are `completed` without `new_invoice_id`
+ * (the link flow always sets it), so the link keeps deriving it from the NIT.
+ */
+export function checkoutNitPersonType(
+  request: HolderRequest | null | undefined,
+): 'NATURAL' | 'JURIDICA' | null {
+  if (request?.status !== 'completed' || request.new_invoice_id !== null) return null;
+  if (trim(request.document_type).toUpperCase() !== 'NIT') return null;
+  return trim(request.legal_name) ? 'JURIDICA' : 'NATURAL';
+}
+
+/**
+ * The linked customer has the number typed at checkout but is not who the
+ * buyer asked to invoice: it is registered with a cédula (a natural person's
+ * NIT repeats that number), or one is a company and the other a person.
+ */
+function contradictsCheckoutNit(order: OrderHolderSourceRows): boolean {
+  const person_type = checkoutNitPersonType(order.invoice_data_requests?.[0]);
+  if (!person_type || !order.users) return false;
+  const type = trim(order.users.document_type).toUpperCase();
+  return (
+    (type !== 'NIT' && type !== '31') ||
+    Boolean(trim(order.users.legal_name)) !== (person_type === 'JURIDICA')
+  );
 }
 
 /** Same document on both sides (case and spaces aside); empty never matches. */

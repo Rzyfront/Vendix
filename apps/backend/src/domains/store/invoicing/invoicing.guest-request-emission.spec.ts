@@ -6,6 +6,10 @@ import { CustomerFiscalIdentityValidator } from './validators/customer-fiscal-id
 import { buildFiscalInvoicePdfData } from '../print-formats/services/fiscal-invoice-pdf-render.service';
 import { mapFiscalDocumentToPrintData } from '../print-formats/providers/fiscal-document-print.mapper';
 import { RequestContextService } from '../../../common/context/request-context.service';
+import { DianDirectProvider } from './providers/dian-direct/dian-direct.provider';
+import { UblCommonBuilder } from './providers/dian-direct/xml/ubl-common.builder';
+import { UBL_NAMESPACES } from './providers/dian-direct/xml/xml-namespaces';
+import { create } from 'xmlbuilder2';
 import { buildOrder, buildOrderItem } from '../../../testing/money-fixtures';
 
 /**
@@ -131,7 +135,16 @@ function build(customer: typeof ANA, order_extra: Record<string, unknown> = {}) 
     fiscal_periods: { findFirst: jest.fn().mockResolvedValue(null) },
     store_settings: { findFirst: jest.fn().mockResolvedValue(null) },
     products: { findMany: jest.fn().mockResolvedValue([]) },
-    withoutScope: () => ({ dian_configurations: { findFirst: jest.fn().mockResolvedValue({ id: 900 }) } }),
+    withoutScope: () => ({
+      dian_configurations: { findFirst: jest.fn().mockResolvedValue({ id: 900 }) },
+      // QUI-1261: an order's invoice is validated with the order row locked.
+      $transaction: (fn: (tx: unknown) => unknown) =>
+        fn({
+          $queryRaw: jest.fn().mockResolvedValue([]),
+          order_items: { findMany: jest.fn().mockResolvedValue([]) },
+          invoices: prisma.invoices,
+        }),
+    }),
   };
   const invoicing = new InvoicingService(
     prisma,
@@ -327,5 +340,105 @@ describe('Factura del invitado que pide NIT: se emite con lo que escribió (rele
     await t.run(() => t.invoicing.createFromOrder(ORDER_ID));
     expect(t.invoice().customer_id).toBe(ANA.id);
     expect(await t.emit()).toMatchObject({ customer_tax_id: '1020304050', customer_name: 'Ana Pérez' });
+  });
+});
+
+/**
+ * Selector «Persona natural / Persona jurídica» del checkout. Como comprador
+ * sin cuenta, quiero que la factura salga a mi nombre aunque use NIT, o a la
+ * empresa si elijo persona jurídica. Se sigue el dato hasta el XML de la DIAN.
+ */
+describe('Factura del invitado según el tipo de persona, hasta el XML de la DIAN', () => {
+  beforeEach(() => jest.spyOn(console, 'warn').mockImplementation(() => undefined));
+  afterEach(() => jest.restoreAllMocks());
+
+  /** Invoice data given at checkout: completed and never converted by the link. */
+  const atCheckout = (over: Record<string, unknown> = {}) => ({
+    ...ACME_REQUEST,
+    new_invoice_id: null,
+    first_name: 'Luis',
+    last_name: 'Rojas',
+    email: 'luis@correo.co',
+    ...over,
+  });
+  const NATURAL_CC = atCheckout({ document_type: 'CC', document_number: '79555444', legal_name: null });
+  const NATURAL_NIT = atCheckout({ document_number: '79555444', legal_name: null });
+  const COMPANY = atCheckout({ last_name: null });
+  const NO_DATA = atCheckout({ status: 'pending', document_type: null, document_number: null, legal_name: null });
+
+  const customerXml = async (payload: any) => {
+    const stub = {} as any;
+    const provider = new DianDirectProvider(
+      { withoutScope: () => ({ users: { findMany: async () => [] } }) } as any,
+      stub, stub, stub, stub, stub, stub, stub,
+    );
+    const party = await (provider as any).buildCustomerData(payload, 'adquiriente');
+    const root = create({ version: '1.0' })
+      .ele(UBL_NAMESPACES.INVOICE, 'Invoice', {
+        'xmlns:cac': UBL_NAMESPACES.CAC,
+        'xmlns:cbc': UBL_NAMESPACES.CBC,
+      });
+    UblCommonBuilder.buildCustomerParty(root, party);
+    return root.end();
+  };
+
+  const emitFor = async (request: any, customer: any = ANA) => {
+    const t = build(customer, { invoice_data_requests: [request] });
+    await t.run(() => t.invoicing.createFromOrder(ORDER_ID));
+    const payload = await t.emit();
+    return { payload, xml: await customerXml(payload), invoice: t.invoice() };
+  };
+
+  it.each([
+    ['natural con CC', NATURAL_CC, { name: 'Luis Rojas', number: '79555444', type: 'CC', code: '13', person: 'NATURAL', account: '2' }],
+    ['natural con NIT', NATURAL_NIT, { name: 'Luis Rojas', number: '79555444', type: 'NIT', code: '31', person: 'NATURAL', account: '2' }],
+    ['jurídica con NIT', COMPANY, { name: 'ACME SAS', number: '900123456', type: 'NIT', code: '31', person: 'JURIDICA', account: '1' }],
+    ['sin datos', NO_DATA, { name: 'Consumidor Final', number: '222222222222', type: 'CC', code: '13', person: 'NATURAL', account: '2' }],
+  ])('%s: sale con lo que escribió, nunca con la ficha vinculada por correo', async (_label, request, want) => {
+    const { payload, xml } = await emitFor(request);
+    expect(payload).toMatchObject({
+      customer_name: want.name,
+      customer_tax_id: want.number,
+      customer_document_type: want.type,
+      customer_person_type: want.person,
+    });
+    expect(xml).toContain(`AdditionalAccountID>${want.account}<`);
+    expect(xml).toContain(`schemeName="${want.code}"`);
+    expect(xml).toContain(want.name);
+    expect(xml.includes('PartyLegalEntity')).toBe(want.person === 'JURIDICA');
+    // A Consumidor Final keeps its customer link, so the internal payload still
+    // loads that address; the provider never writes it to the XML.
+    const sent = want.name === 'Consumidor Final' ? { ...payload, customer_address: null } : payload;
+    for (const leak of ['1020304050', 'ana@correo.co', '3000000000', 'Casa de Ana']) {
+      expect(JSON.stringify(sent) + xml).not.toContain(leak);
+    }
+    // The personal name is only the order contact of a company.
+    if (want.person === 'JURIDICA') expect(xml).not.toContain('Luis');
+  });
+
+  it('natural con NIT y cliente recién creado con ese NIT: conserva el vínculo y sale como persona natural', async () => {
+    const { payload, xml, invoice } = await emitFor(NATURAL_NIT, {
+      ...ANA, first_name: 'Luis', last_name: 'Rojas', document_type: 'NIT', document_number: '79555444', person_type: null,
+    });
+    expect(invoice.customer_id).toBe(ANA.id);
+    expect(payload).toMatchObject({ customer_name: 'Luis Rojas', customer_person_type: 'NATURAL' });
+    expect(xml).toContain('AdditionalAccountID>2<');
+  });
+
+  it.each([
+    ['natural con NIT y ficha de empresa con ese número', NATURAL_NIT, { document_type: 'NIT', document_number: '79555444', legal_name: 'Otra SAS', person_type: 'JURIDICA' }, 'Luis Rojas', 'NATURAL'],
+    ['natural con NIT y ficha con cédula del mismo número', NATURAL_NIT, { document_type: 'CC', document_number: '79555444' }, 'Luis Rojas', 'NATURAL'],
+    ['jurídica y ficha sin razón social con ese NIT', COMPANY, { document_type: 'NIT', document_number: '900123456' }, 'ACME SAS', 'JURIDICA'],
+  ])('%s: manda lo que eligió en el checkout', async (_label, request, ficha, name, person) => {
+    const { payload, invoice } = await emitFor(request, { ...ANA, ...ficha });
+    expect(invoice.customer_id).toBeNull();
+    expect(payload).toMatchObject({
+      customer_name: name, customer_document_type: 'NIT', customer_person_type: person,
+    });
+  });
+
+  it('enlace «Datos de factura» (convertido, sin tipo explícito): un NIT se sigue deduciendo como hoy', async () => {
+    const { payload } = await emitFor({ ...NATURAL_NIT, new_invoice_id: 88 });
+    expect(payload.customer_person_type).toBe('JURIDICA');
   });
 });

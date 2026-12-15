@@ -552,6 +552,31 @@ describe('CheckoutService - promotions and coupons', () => {
           { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', document_type: 'CC', document_number: '1020304050' },
           'Escribe el correo donde te llega la factura',
         ],
+        [
+          'persona natural con NIT sin apellido',
+          { first_name: 'Ana', phone: '3001234567', email: 'ana@example.com', document_type: 'NIT', document_number: '1020304050', person_type: 'NATURAL' },
+          'El apellido es obligatorio para la factura a tu nombre',
+        ],
+        [
+          'persona natural con razón social',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'NIT', document_number: '1020304050', legal_name: 'ACME SAS', person_type: 'NATURAL' },
+          'Una persona natural no lleva razón social: elige persona jurídica para facturar a una empresa',
+        ],
+        [
+          'persona jurídica con cédula',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'CC', document_number: '1020304050', legal_name: 'ACME SAS', person_type: 'JURIDICA' },
+          'Una persona jurídica se factura con NIT',
+        ],
+        [
+          'persona jurídica sin NIT',
+          { first_name: 'Ana', phone: '3001234567', legal_name: 'ACME SAS', person_type: 'JURIDICA' },
+          'Escribe el NIT de la empresa para la factura',
+        ],
+        [
+          'persona jurídica sin razón social',
+          { first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com', document_type: 'NIT', document_number: '900123456', person_type: 'JURIDICA' },
+          'La razón social es obligatoria para facturar a un NIT',
+        ],
       ])('checkout %s → 400 sin crear la orden', async (_label, guest, message) => {
         jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
         mockOrderCreate(10000);
@@ -580,6 +605,28 @@ describe('CheckoutService - promotions and coupons', () => {
           message: 'El número es obligatorio para comprar sin registro',
         });
         expect(prisma.orders.create).not.toHaveBeenCalled();
+      });
+
+      it('persona natural con NIT, nombre y apellido: no pide razón social y el tipo llega al cliente', async () => {
+        jest.spyOn(RequestContextService, 'getUserId').mockReturnValue(undefined);
+        mockOrderCreate(10000);
+        const resolve = (service as any).customersService.resolveGuestCustomerForCheckout as jest.Mock;
+
+        await service.checkout({
+          payment_method_id: 7,
+          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+          guest_customer: {
+            first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com',
+            document_type: 'NIT', document_number: '1020304050', person_type: 'NATURAL',
+          },
+        } as any);
+
+        expect(resolve.mock.calls[0][1]).toMatchObject({ person_type: 'NATURAL', legal_name: null });
+        expect(createRequest()).toHaveBeenCalledWith(
+          STORE_ID, expect.any(Number), undefined,
+          expect.objectContaining({ document_type: 'NIT', document_number: '1020304050', legal_name: null, last_name: 'Gil' }),
+          { buyer_sent_data: true },
+        );
       });
 
       it('con datos de facturación, la solicitud de factura nace enviada con la razón social', async () => {
