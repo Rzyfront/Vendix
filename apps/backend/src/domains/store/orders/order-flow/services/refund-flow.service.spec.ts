@@ -819,6 +819,35 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
     });
 
+    it('factura emitida entre la validación previa y la transacción: se rechaza bajo el candado sin escribir', async () => {
+      arrange({});
+      const findInvoice = jest
+        .fn()
+        .mockResolvedValueOnce(null) // validación previa: aún no hay factura
+        .mockResolvedValue({ id: 5, status: 'accepted' });
+      (mockPrisma as any).invoices = { findFirst: findInvoice };
+
+      await expect(refund()).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
+
+      expect(findInvoice).toHaveBeenCalledTimes(2);
+      // La segunda lectura corre después del candado `FOR UPDATE` de la orden.
+      expect(findInvoice.mock.invocationCallOrder[1]).toBeGreaterThan(
+        mockPrisma.$queryRaw.mock.invocationCallOrder[0],
+      );
+      expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+      expect(mockStockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).not.toHaveBeenCalled();
+    });
+
+    it('una línea ya entregada de una orden facturada se reembolsa como antes (no sale de la orden)', async () => {
+      arrange({ line: { delivered_at: new Date() } });
+      const findInvoice = jest.fn().mockResolvedValue({ id: 5, status: 'accepted' });
+      (mockPrisma as any).invoices = { findFirst: findInvoice };
+      await refund();
+      expect(findInvoice).not.toHaveBeenCalled();
+      expect(mockPrisma.refunds.create).toHaveBeenCalled();
+    });
+
     it('con un abono (orden no pagada por completo) se rechaza y no escribe nada', async () => {
       arrange({ paid: 300 });
       await expect(refund()).rejects.toMatchObject({

@@ -1184,9 +1184,14 @@ export class RefundFlowService {
             `Order #${orderId} changed state while refunding: retry the refund.`,
           );
         }
-        // Same guard as «Cancelar ítem»: a split account is charged per
-        // account, its lines are not removed from the order (SPLIT_ACCOUNT_LOCKED).
-        if (undeliveredCancels.length > 0) assertNoActiveFinancialSplit(fresh);
+        if (undeliveredCancels.length > 0) {
+          // Same guard as «Cancelar ítem»: a split account is charged per
+          // account, its lines are not removed from the order (SPLIT_ACCOUNT_LOCKED).
+          assertNoActiveFinancialSplit(fresh);
+          // Re-checked under the lock: an invoice issued since the pre-tx
+          // check freezes the lines (ORD_INVOICED_LOCKED_001).
+          await assertOrderNotInvoiceLocked(tx, orderId);
+        }
         // Re-validate the same request against the pending-aware ceiling.
         // Throws on breach; the persisted amounts stay the deterministic
         // outer breakdown (order lines are immutable once sold).
