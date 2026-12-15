@@ -594,6 +594,47 @@ describe('PosCustomerQuickEditComponent (QUI-1255)', () => {
   });
 
   // Revisión r2 (H8): ids fijos en `aria-controls`.
+  // Revisión r3: al cerrar el checkout el formulario sigue vivo, y el lápiz del
+  // carrito edita al mismo cliente. Nombre y apellido viajan siempre, así que
+  // un formulario con el nombre viejo lo repondría al guardar otro dato.
+  it('si el mismo cliente cambió fuera del formulario, toma lo nuevo sin pisar lo que el cajero escribió', () => {
+    setup();
+    const { phone } = component.form.controls;
+    phone.setValue('3009998877');
+    phone.markAsDirty();
+
+    fixture.componentRef.setInput('customer', {
+      ...baseCustomer,
+      first_name: 'María Camila',
+      phone: '3110000000',
+      tax_regime: 'COMUN',
+      updated_at: new Date('2026-12-14T17:00:00Z'),
+    } satisfies PosCustomer);
+    fixture.detectChanges();
+
+    expect(component.form.controls.first_name.value).toBe('María Camila');
+    expect(component.form.controls.tax_regime.value).toBe('COMUN');
+    expect(phone.value).toBe('3009998877');
+    expect(component.existingBillingAddress()?.id).toBe(91);
+
+    component.onSubmit();
+    expect(posCustomerService.quickEditCustomer.calls.mostRecent().args[1]).toEqual({
+      first_name: 'María Camila',
+      last_name: 'Torres',
+      phone: '3009998877',
+    });
+  });
+
+  it('una copia del mismo cliente sin cambios en la base no borra los datos de la ficha completa', () => {
+    setup();
+
+    fixture.componentRef.setInput('customer', { ...baseCustomer, tax_regime: null });
+    fixture.detectChanges();
+
+    expect(component.form.controls.tax_regime.value).toBe('SIMPLIFICADO');
+    expect(posCustomerService.lookupCustomerById).toHaveBeenCalledTimes(1);
+  });
+
   it('cada desplegable apunta con aria-controls a su propio panel, con ids únicos por instancia', () => {
     setup();
     const ids = (root: HTMLElement) =>

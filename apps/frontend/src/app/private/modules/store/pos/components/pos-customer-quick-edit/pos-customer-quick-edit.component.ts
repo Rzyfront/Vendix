@@ -266,7 +266,10 @@ export class PosCustomerQuickEditComponent {
     effect(() => {
       const c = this.customer();
       untracked(() => {
-        if (hydratedId === c.id) return;
+        if (hydratedId === c.id) {
+          this.adoptExternalUpdate(c);
+          return;
+        }
         hydratedId = c.id;
         this.resetForCustomer(c);
         this.hydrateFromServer(c);
@@ -453,37 +456,57 @@ export class PosCustomerQuickEditComponent {
         this.baselineCustomer.set(merged);
         this.existingBillingAddress.set(merged.billing_address ?? null);
 
-        // Solo completamos controles que el cajero aún no tocó.
-        const fresh = quickEditValueFrom(merged);
-        const controls = this.form.controls;
-        if (!controls.person_type.dirty) {
-          controls.person_type.setValue(fresh.person_type);
-        }
-        if (!controls.first_name.dirty) {
-          controls.first_name.setValue(fresh.first_name);
-        }
-        if (!controls.last_name.dirty) {
-          controls.last_name.setValue(fresh.last_name);
-        }
-        if (!controls.legal_name.dirty) {
-          controls.legal_name.setValue(fresh.legal_name);
-        }
-        if (!controls.identity.dirty) {
-          controls.identity.setValue(fresh.identity);
-        }
-        if (!controls.email.dirty) {
-          controls.email.setValue(fresh.email);
-        }
-        if (!controls.phone.dirty) {
-          controls.phone.setValue(fresh.phone);
-        }
-        if (!controls.tax_regime.dirty) {
-          controls.tax_regime.setValue(fresh.tax_regime);
-        }
-        if (!controls.is_withholding_agent.dirty) {
-          controls.is_withholding_agent.setValue(fresh.is_withholding_agent);
-        }
+        this.fillUntouchedControls(merged);
       });
+  }
+
+  /**
+   * El mismo cliente cambió fuera de este formulario: al cerrar el checkout la
+   * edición se conserva y el lápiz del carrito edita la misma ficha. Nombre y
+   * apellido viajan siempre en el PATCH, así que con la base vieja se repondrían
+   * al guardar cualquier otro dato. Solo cuenta una versión más nueva: ni el
+   * refresco del guardado parcial propio ni una copia del carrito con menos
+   * datos que la ficha completa.
+   */
+  private adoptExternalUpdate(c: PosCustomer): void {
+    const base = this.baselineCustomer();
+    const stamp = (x: PosCustomer): number => new Date(x.updated_at ?? 0).getTime() || 0;
+    if (!base || stamp(c) <= stamp(base)) return;
+    this.baselineCustomer.set({ ...c, billing_address: this.existingBillingAddress() });
+    this.fillUntouchedControls(c);
+  }
+
+  /** Completa solo los controles que el cajero aún no tocó. */
+  private fillUntouchedControls(source: PosCustomer): void {
+    const fresh = quickEditValueFrom(source);
+    const controls = this.form.controls;
+    if (!controls.person_type.dirty) {
+      controls.person_type.setValue(fresh.person_type);
+    }
+    if (!controls.first_name.dirty) {
+      controls.first_name.setValue(fresh.first_name);
+    }
+    if (!controls.last_name.dirty) {
+      controls.last_name.setValue(fresh.last_name);
+    }
+    if (!controls.legal_name.dirty) {
+      controls.legal_name.setValue(fresh.legal_name);
+    }
+    if (!controls.identity.dirty) {
+      controls.identity.setValue(fresh.identity);
+    }
+    if (!controls.email.dirty) {
+      controls.email.setValue(fresh.email);
+    }
+    if (!controls.phone.dirty) {
+      controls.phone.setValue(fresh.phone);
+    }
+    if (!controls.tax_regime.dirty) {
+      controls.tax_regime.setValue(fresh.tax_regime);
+    }
+    if (!controls.is_withholding_agent.dirty) {
+      controls.is_withholding_agent.setValue(fresh.is_withholding_agent);
+    }
   }
 
   private billingAddressesEqual(
