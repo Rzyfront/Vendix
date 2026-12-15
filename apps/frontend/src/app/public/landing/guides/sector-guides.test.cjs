@@ -107,3 +107,13 @@ test('la guía del cuaderno no promete tiempos, facilidad absoluta ni modo sin i
   for (const re of [/\d+\s?minutos/i, /sin capacitaci[oó]n/i, /el m[aá]s f[aá]cil/i, /gratis/i, /sin internet/i, /ahorr/i, /\d+\s?%/])
     assert.doesNotMatch(text, re, String(re));
 });
+
+test('guide videos use a valid YouTube id, a title and a caption', () => {
+  const guides = load();
+  const withVideo = Object.entries(guides).filter(([, g]) => g.video);
+  assert.deepEqual(withVideo.map(([k]) => k).sort(), ['cierre-de-caja', 'comandas-restaurantes']);
+  for (const [, g] of withVideo) {
+    assert.match(g.video.youtubeId, /^[A-Za-z0-9_-]{11}$/);
+    assert.ok(g.video.title && g.video.caption);
+  }
+});
