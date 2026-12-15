@@ -559,7 +559,7 @@ span {
    en orden con lo que develop mostraba como texto: detalle (variantes, nota
    completa, promoción, tarifa, paquete), estados y el desglose
    completo del total (alineado con el total). Los
-   avisos van en la línea de la entrega (o en la del SKU). Sin detalle, la fila
+   avisos van en la línea de la entrega (o en la de los estados). Sin detalle, la fila
    es la de arriba + estados + desglose. La segunda fila (1fr) absorbe el
    alto de la miniatura: el SKU va pegado bajo el nombre. */
 .oi-row {
@@ -715,39 +715,9 @@ span {
   margin-right: 0.25rem;
 }
 
-/* Sin entrega ni reserva van en la línea del SKU (16px): el margen negativo
-   evita que la píldora la haga crecer. */
-.oi-sku-line .oi-notes {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.25rem;
-  margin-block: -0.125rem;
-}
-
-.oi-sku-line--notices {
-  flex-wrap: wrap;
-}
-
-.oi-sku-line--notices .oi-sku {
-  flex: 1 1 4rem;
-  max-width: max-content;
-}
-
-/* Celular: la línea del SKU toma también el ancho bajo el total, para que la
-   píldora quepa al lado del SKU. */
-@container (max-width: 389.98px) {
-  .oi-sku-line--notices {
-    grid-column: name / price;
-  }
-
-  .oi-row:has(.oi-sku-line--notices) .oi-price-m {
-    grid-row: 1;
-  }
-}
-
-/* Avisos y reserva sin ícono de entrega: las píldoras se reparten en la misma
-   línea en vez de bajar la reserva en bloque. */
-.oi-notes:first-child + .oi-booking {
+/* Avisos y reserva juntos: las píldoras se reparten en la misma línea en vez
+   de bajar la reserva en bloque. */
+.oi-notes + .oi-booking {
   display: contents;
 }
 
@@ -1048,10 +1018,6 @@ app-tooltip.od-action-tip {
     word-break: break-all;
   }
 
-  .oi-sku-line--notices .oi-sku {
-    flex: 0 1 auto;
-  }
-
   .oi-name {
     display: block;
     -webkit-line-clamp: unset;
@@ -1089,7 +1055,6 @@ app-tooltip.od-action-tip {
   }
 }
 
-/* Menú «…» del ítem: vive en el overlay de CDK (body), fuera de la tarjeta. */
 /* Tabla angosta (pantalla de 1280px con el menú lateral abierto): junto a la
    miniatura no caben el ícono de entrega y una píldora; el detalle usa todo el
    ancho de la columna del producto. */
@@ -1110,6 +1075,7 @@ app-tooltip.od-action-tip {
   }
 }
 
+/* Menú «…» del ítem: vive en el overlay de CDK (body), fuera de la tarjeta. */
 .oi-menu {
   width: 16rem;
   background: var(--color-surface);

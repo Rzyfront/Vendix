@@ -291,16 +291,32 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
       expect(refund.height).toBeCloseTo(none.height, 1);
     });
 
-    it('sin ícono de entrega ni reserva: «Motivo» usa la línea del SKU y la fila no crece', async () => {
-      const gone = { cancelled_at: '2026-12-01T10:00:00Z', available_actions: [] };
-      const none = await rowHeight(gone, {}, CARD_WIDTHS.escritorio);
-      const t = await render([line({ ...gone, cancellation_reason: 'Se fue' })]);
-      const row = rowAt(t.el, CARD_WIDTHS.escritorio);
-      const reason = t.el.querySelector('[data-testid="order-item-cancel-reason"]')!;
-      expect(t.el.querySelector(DELIVER)).toBeNull();
-      expect(reason.closest('.oi-sku-line')).not.toBeNull();
-      expect(middle(reason)).toBeCloseTo(middle(t.el.querySelector('.oi-sku')!), 0);
-      expect(height(row)).toBeCloseTo(none.height, 1);
-    });
+    for (const width of [320, 350, 390, 686, 846]) {
+      it(`${width}px, venta de mostrador cobrada (sin ícono de entrega): «Reembolso» va con los estados y la fila no crece`, async () => {
+        const sold = { available_actions: [] };
+        const none = await rowHeight(sold, { state: 'finished' }, width);
+        const t = await render([line(sold)], {
+          state: 'finished',
+          payments: [{ state: 'succeeded', amount: 5000 }],
+        });
+        const row = rowAt(t.el, width);
+        const refund = t.el.querySelector('[data-testid="order-item-paid-notice"]')!;
+        expect(none.notices).toBe(0);
+        expect(t.el.querySelector(DELIVER)).toBeNull();
+        expect(refund.closest('.oi-state')).not.toBeNull();
+        expect(height(row)).toBeCloseTo(none.height, 1);
+      });
+
+      it(`${width}px, ítem cancelado: «Motivo» va con los estados y la fila no crece`, async () => {
+        const gone = { cancelled_at: '2026-12-01T10:00:00Z', available_actions: [] };
+        const none = await rowHeight(gone, {}, width);
+        const t = await render([line({ ...gone, cancellation_reason: 'Se fue' })]);
+        const row = rowAt(t.el, width);
+        const reason = t.el.querySelector('[data-testid="order-item-cancel-reason"]')!;
+        expect(t.el.querySelector(DELIVER)).toBeNull();
+        expect(reason.closest('.oi-state')).not.toBeNull();
+        expect(height(row)).toBeCloseTo(none.height, 1);
+      });
+    }
   });
 });
