@@ -7,9 +7,10 @@ import {
   ContactIdentifier,
   MAX_CONTACT_MATCHES,
   PHONE_CONTACT_CHANNELS,
-  contactIdentifier,
+  conversationContacts,
   findOnlyStoreCustomer,
   findStoreCustomersByContact,
+  findStoreCustomersByContacts,
   isSamePhone,
   phoneDigits,
 } from '../../../../../messaging/contacts/contact-customer-resolver';
@@ -23,6 +24,7 @@ const LINKABLE_SELECT = {
   store_id: true,
   channel: true,
   contact_address: true,
+  contact_username: true,
   assigned_user_id: true,
   status: true,
   ad_id: true,
@@ -35,6 +37,7 @@ interface LinkableConversation {
   store_id: number;
   channel: string;
   contact_address: string;
+  contact_username?: string | null;
   assigned_user_id: number | null;
   status: string;
   ad_id: number | null;
@@ -51,11 +54,12 @@ export interface ContactMatch {
   email: string | null;
   phone: string | null;
   document_number: string | null;
+  whatsapp_username: string | null;
 }
 
 /**
  * QUI-1256: links the conversations of the store inbox to the customer who
- * owns their phone or email.
+ * owns their phone, email or WhatsApp user name (QUI-1257).
  *
  * Two rules hold everywhere here:
  *  - The store is always explicit, so a conversation never reaches a customer
@@ -74,7 +78,7 @@ export class CrmContactLinkService {
 
   /**
    * Links every unlinked conversation of the store whose contact is this
-   * customer, with the phone and email the customer has NOW. A contact shared
+   * customer, with the phone, email and WhatsApp user the customer has NOW. A contact shared
    * with another customer stays unlinked. Returns how many were linked.
    */
   async linkCustomerConversations(storeId: number, customerId: number): Promise<number> {
@@ -82,6 +86,7 @@ export class CrmContactLinkService {
     if (!customer) return 0;
     const tail = phoneDigits(customer.phone).slice(-PHONE_TAIL_DIGITS);
     const email = customer.email ? normalizeEmail(customer.email) : '';
+    const username = customer.whatsapp_username ?? null;
     const contacts = [
       ...(tail.length === PHONE_TAIL_DIGITS
         ? [
@@ -92,6 +97,9 @@ export class CrmContactLinkService {
           ]
         : []),
       ...(email ? [{ channel: 'email' as const, contact_address: email }] : []),
+      ...(username
+        ? [{ channel: 'whatsapp' as const, contact_username: username }]
+        : []),
     ];
     if (!contacts.length) return 0;
 
@@ -102,11 +110,15 @@ export class CrmContactLinkService {
       });
     let linked = 0;
     for (const conversation of candidates) {
-      const contact = contactIdentifier(conversation.channel, conversation.contact_address);
-      if (!contact) continue;
+      const identifiers = conversationContacts(conversation);
       // The tail only narrows the search; this is the real comparison.
-      if (contact.kind === 'phone' && !isSamePhone(contact.value, customer.phone)) continue;
-      const match = await findOnlyStoreCustomer(this.prisma, storeId, contact);
+      const owned = identifiers.some((contact) =>
+        contact.kind === 'phone'
+          ? isSamePhone(contact.value, customer.phone)
+          : contact.kind === 'email' || contact.value === username,
+      );
+      if (!owned) continue;
+      const match = await findOnlyStoreCustomer(this.prisma, storeId, identifiers);
       if (match.customer_id !== customerId) continue;
       if (await this.write(conversation, customerId)) linked += 1;
     }
@@ -122,11 +134,12 @@ export class CrmContactLinkService {
     conversationId: number,
   ): Promise<{ linked: boolean; matches: ContactMatch[] }> {
     const conversation = await this.findUnlinked(storeId, conversationId);
-    const contact =
-      conversation &&
-      contactIdentifier(conversation.channel, conversation.contact_address);
-    if (!conversation || !contact) return { linked: false, matches: [] };
-    const ids = await findStoreCustomersByContact(this.prisma, storeId, contact);
+    if (!conversation) return { linked: false, matches: [] };
+    const ids = await findStoreCustomersByContacts(
+      this.prisma,
+      storeId,
+      conversationContacts(conversation),
+    );
     if (ids.length === 1 && (await this.isTrustedContact(conversation))) {
       return { linked: await this.write(conversation, ids[0]), matches: [] };
     }
@@ -165,9 +178,9 @@ export class CrmContactLinkService {
     return (await this.describe(storeId, [customerId]))[0] ?? null;
   }
 
-  private describe(storeId: number, ids: number[]): Promise<ContactMatch[]> {
-    if (!ids.length) return Promise.resolve([]);
-    return this.prisma.users.findMany({
+  private async describe(storeId: number, ids: number[]): Promise<ContactMatch[]> {
+    if (!ids.length) return [];
+    const rows = await this.prisma.users.findMany({
       where: {
         id: { in: ids },
         state: { not: user_state_enum.archived },
@@ -182,9 +195,18 @@ export class CrmContactLinkService {
         email: true,
         phone: true,
         document_number: true,
+        // Only of THIS store.
+        store_users: {
+          where: { store_id: storeId },
+          select: { whatsapp_username: true },
+        },
       },
       orderBy: { id: 'asc' },
     });
+    return rows.map(({ store_users, ...customer }) => ({
+      ...customer,
+      whatsapp_username: store_users?.[0]?.whatsapp_username ?? null,
+    }));
   }
 
   private findUnlinked(

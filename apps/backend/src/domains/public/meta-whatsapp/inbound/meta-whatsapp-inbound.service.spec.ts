@@ -176,6 +176,8 @@ describe('MetaWhatsappInboundService', () => {
           channel: 'whatsapp',
           contact_address: FROM,
           contact_name: 'Sheena Nelson',
+          wa_user_id: null,
+          contact_username: null,
           customer_id: 42,
           status: 'open',
         },
@@ -1104,6 +1106,8 @@ describe('MetaWhatsappInboundService', () => {
             channel: 'whatsapp',
             contact_address: '+15550000002',
             contact_name: null,
+            wa_user_id: null,
+            contact_username: null,
             customer_id: 42,
             status: 'open',
           },
@@ -1715,6 +1719,201 @@ describe('MetaWhatsappInboundService', () => {
 
       expect(outcome).toMatchObject({ messages_created: 1, echoes_created: 1 });
       expect(prisma.crm_messages.create).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('contacts with a WhatsApp user (QUI-1257)', () => {
+    const USER_ID = 'CO.13491208655302741918';
+    const conversation = {
+      id: 3,
+      store_id: 10,
+      customer_id: null,
+      status: 'open',
+      contact_address: USER_ID,
+      contact_name: 'Laura',
+      wa_user_id: USER_ID,
+      contact_username: 'laura.g',
+      last_inbound_at: null,
+      last_message_at: null,
+      ad_id: null,
+    };
+
+    /** `message-text` from a person with a user name; `phone` false = hidden. */
+    function fromUser({ phone = false, username = 'Laura.G' as string | null } = {}) {
+      const payload = fixture('message-text');
+      const value = payload.entry[0].changes[0].value;
+      const contact = value.contacts[0];
+      contact.profile = { name: 'Laura', ...(username ? { username } : {}) };
+      contact.user_id = USER_ID;
+      value.messages[0].from_user_id = USER_ID;
+      if (!phone) {
+        delete contact.wa_id;
+        delete value.messages[0].from;
+      }
+      const context = setup('message-text');
+      context.prisma.social_webhook_events.findUnique.mockResolvedValue({
+        id: 99,
+        provider: 'meta_cloud',
+        processing_status: 'received',
+        payload,
+      });
+      const users = { findMany: jest.fn().mockResolvedValue([]) };
+      const findFirst = jest.fn().mockResolvedValue(null);
+      Object.assign(context.prisma, { users });
+      Object.assign(context.prisma.crm_conversations, { findFirst });
+      return { ...context, users, findFirst, payload, value };
+    }
+
+    it('without a phone, opens the chat by the user id and links the customer of THAT store with the user name', async () => {
+      const { service, prisma, users } = fromUser();
+      users.findMany.mockResolvedValue([{ id: 8 }]);
+
+      const outcome = await service.processEvent(99, defaults);
+
+      expect(outcome).toMatchObject({ status: 'processed', messages_created: 1 });
+      expect(users.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({
+            store_users: { some: { store_id: 10, whatsapp_username: 'laura.g' } },
+            user_roles: { some: { roles: { name: 'customer' } } },
+          }),
+        }),
+      );
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(prisma.crm_conversations.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          store_id: 10,
+          contact_address: USER_ID,
+          contact_name: 'Laura',
+          wa_user_id: USER_ID,
+          contact_username: 'laura.g',
+          customer_id: 8,
+        }),
+      });
+    });
+
+    it('a user name nobody has leaves the chat without a customer', async () => {
+      const { service, prisma } = fromUser();
+      await service.processEvent(99, defaults);
+      expect(prisma.crm_conversations.create.mock.calls[0][0].data.customer_id).toBeNull();
+    });
+
+    it('never replaces the customer the chat already has', async () => {
+      const { service, prisma, users, findFirst } = fromUser();
+      users.findMany.mockResolvedValue([{ id: 8 }]);
+      findFirst.mockResolvedValue({ ...conversation, customer_id: 99 });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_conversations.create).not.toHaveBeenCalled();
+      expect(users.findMany).not.toHaveBeenCalled();
+      for (const [{ data }] of [
+        ...prisma.crm_conversations.update.mock.calls,
+        ...prisma.crm_conversations.updateMany.mock.calls,
+      ]) {
+        expect(data).not.toHaveProperty('customer_id');
+      }
+    });
+
+    it('goes on in the chat they had when the number was visible, searched only in this store', async () => {
+      const { service, prisma, findFirst } = fromUser();
+      findFirst.mockResolvedValue({ ...conversation, contact_address: FROM, customer_id: 42 });
+
+      await service.processEvent(99, defaults);
+
+      expect(findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { store_id: 10, channel: 'whatsapp', wa_user_id: USER_ID },
+        }),
+      );
+      expect(prisma.crm_conversations.create).not.toHaveBeenCalled();
+      expect(prisma.crm_messages.create.mock.calls[0][0].data.conversation_id).toBe(3);
+      // The number stays: answers keep going to it.
+      expect(prisma.crm_conversations.update.mock.calls[0][0].data).not.toHaveProperty(
+        'contact_address',
+      );
+    });
+
+    it('a phone that appears later goes to the same chat', async () => {
+      const { service, prisma } = fromUser({ phone: true });
+      prisma.crm_conversations.findUnique
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ ...conversation });
+      prisma.crm_conversations.update.mockResolvedValueOnce({
+        ...conversation,
+        contact_address: FROM,
+        customer_id: 42,
+      });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_conversations.update).toHaveBeenNthCalledWith(1, {
+        where: { id: 3 },
+        data: { contact_address: FROM },
+      });
+      expect(prisma.crm_conversations.create).not.toHaveBeenCalled();
+    });
+
+    it('with a phone and a user name, the customer with the phone wins', async () => {
+      const { service, prisma, users } = fromUser({ phone: true });
+      users.findMany.mockResolvedValue([{ id: 8 }]);
+
+      await service.processEvent(99, defaults);
+
+      expect(users.findMany).not.toHaveBeenCalled();
+      expect(prisma.crm_conversations.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ contact_address: FROM, wa_user_id: USER_ID, customer_id: 42 }),
+      });
+    });
+
+    it('two customers with the phone are never resolved by the user name', async () => {
+      const { service, prisma, users } = fromUser({ phone: true });
+      prisma.$queryRaw.mockResolvedValue([{ user_id: 42 }, { user_id: 43 }]);
+      users.findMany.mockResolvedValue([{ id: 8 }]);
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_conversations.create.mock.calls[0][0].data.customer_id).toBeNull();
+    });
+
+    it('a user name that moved to another person leaves the chat that had it, in this store', async () => {
+      const { service, prisma, findFirst } = fromUser();
+      findFirst.mockResolvedValue({ ...conversation, contact_username: 'antes' });
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+        where: {
+          store_id: 10,
+          contact_username: 'laura.g',
+          id: { not: 3 },
+          NOT: { wa_user_id: USER_ID },
+        },
+        data: { contact_username: null },
+      });
+      expect(prisma.crm_conversations.update.mock.calls[0][0].data.contact_username).toBe('laura.g');
+    });
+
+    it('a new user id (the person changed their number) keeps the chat and shows no message', async () => {
+      const { service, prisma, value } = fromUser();
+      value.messages[0].type = 'system';
+      value.messages[0].system = {
+        type: 'user_changed_user_id',
+        previous_user_id: USER_ID,
+        user_id: 'CO.999',
+      };
+
+      await service.processEvent(99, defaults);
+
+      expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+        where: { store_id: 10, channel: 'whatsapp', wa_user_id: USER_ID },
+        data: { wa_user_id: 'CO.999' },
+      });
+      expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+        where: { store_id: 10, channel: 'whatsapp', contact_address: USER_ID },
+        data: { contact_address: 'CO.999' },
+      });
+      expect(prisma.crm_messages.create).not.toHaveBeenCalled();
     });
   });
 });

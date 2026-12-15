@@ -6,7 +6,7 @@ import { AuditService } from '../../../../../common/audit/audit.service';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import {
   ContactIdentifier,
-  contactIdentifier,
+  conversationContacts,
   typedPhoneIdentifier,
 } from '../../../../../messaging/contacts/contact-customer-resolver';
 import { CustomersService } from '../../customers.service';
@@ -84,16 +84,19 @@ export class CrmConversationCustomerService {
     const conversation = await this.conversations.findOne(id);
     if (conversation.customer) throw new VendixHttpException(ErrorCodes.CRM_INBOX_006);
 
-    const contact = contactIdentifier(conversation.channel, conversation.contact_address);
-    const data = this.withContact(dto, contact);
+    const contacts = conversationContacts(conversation);
+    const data = this.withContacts(dto, contacts);
     const release = await this.lockCreation(viewer.store_id, id);
     try {
       const matches = await this.links.findMatches(
         viewer.store_id,
         [
-          contact,
+          ...contacts,
           typedPhoneIdentifier(data.phone),
           data.email?.trim() ? { kind: 'email' as const, value: data.email } : null,
+          data.whatsapp_username
+            ? { kind: 'whatsapp_username' as const, value: data.whatsapp_username }
+            : null,
         ].filter((item): item is ContactIdentifier => item !== null),
       );
       if (matches.length) {
@@ -106,14 +109,19 @@ export class CrmConversationCustomerService {
     }
   }
 
-  /** The number (or email) the customer writes from is kept even if not typed. */
-  private withContact(
+  /** The number, email or user the customer writes from is kept even if not typed. */
+  private withContacts(
     dto: CreateCustomerDto,
-    contact: ContactIdentifier | null,
+    contacts: ContactIdentifier[],
   ): CreateCustomerDto {
     const data = { ...dto };
-    if (contact?.kind === 'phone' && !data.phone?.trim()) data.phone = contact.value;
-    if (contact?.kind === 'email' && !data.email?.trim()) data.email = contact.value;
+    for (const { kind, value } of contacts) {
+      if (kind === 'phone' && !data.phone?.trim()) data.phone = value;
+      if (kind === 'email' && !data.email?.trim()) data.email = value;
+      if (kind === 'whatsapp_username' && !data.whatsapp_username) {
+        data.whatsapp_username = value;
+      }
+    }
     return data;
   }
 

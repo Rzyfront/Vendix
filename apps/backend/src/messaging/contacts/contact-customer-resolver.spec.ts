@@ -1,5 +1,6 @@
 import {
   contactIdentifier,
+  conversationContacts,
   findOnlyStoreCustomer,
   findStoreCustomersByContact,
   isSamePhone,
@@ -118,5 +119,39 @@ describe('contact-customer-resolver (QUI-1256)', () => {
     await expect(
       findOnlyStoreCustomer(db(rows) as never, 10, { kind: 'phone', value: CONTACT }),
     ).resolves.toEqual(expected);
+  });
+
+  describe('WhatsApp user (QUI-1257)', () => {
+    it('a user id of Meta is never taken as a phone', () => {
+      expect(contactIdentifier('whatsapp', 'CO.13491208655302741918')).toBeNull();
+    });
+
+    it('the phone goes first and the user name after; only on WhatsApp', () => {
+      const username = { kind: 'whatsapp_username', value: 'laura.g' };
+      expect(
+        conversationContacts({ channel: 'whatsapp', contact_address: CONTACT, contact_username: 'laura.g' }),
+      ).toEqual([{ kind: 'phone', value: CONTACT }, username]);
+      expect(
+        conversationContacts({ channel: 'whatsapp', contact_address: 'CO.1', contact_username: 'laura.g' }),
+      ).toEqual([username]);
+      expect(
+        conversationContacts({ channel: 'email', contact_address: 'a@b.co', contact_username: 'laura.g' }),
+      ).toEqual([{ kind: 'email', value: 'a@b.co' }]);
+    });
+
+    it('searches the user name, with «@» or capitals, only among the active customers of that store', async () => {
+      const prisma = db([], [8]);
+      await expect(
+        findStoreCustomersByContact(prisma as never, 10, {
+          kind: 'whatsapp_username',
+          value: '@Laura.G',
+        }),
+      ).resolves.toEqual([8]);
+      expect(prisma.users.findMany.mock.calls[0][0].where).toEqual({
+        state: { not: 'archived' },
+        store_users: { some: { store_id: 10, whatsapp_username: 'laura.g' } },
+        user_roles: { some: { roles: { name: 'customer' } } },
+      });
+    });
   });
 });

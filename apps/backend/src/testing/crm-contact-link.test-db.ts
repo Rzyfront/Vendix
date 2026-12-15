@@ -13,6 +13,8 @@ export interface PersonInput {
   stores: number[];
   phone?: string | null;
   email?: string | null;
+  /** WhatsApp user name in each of their `stores` (QUI-1257). */
+  whatsapp_username?: string | null;
   role?: string;
   state?: string;
   first_name?: string;
@@ -48,13 +50,17 @@ export function testDb(people: PersonInput[], conversations: Row[], messages: Ro
     email: null,
     state: 'active',
     ...person,
-    store_users: person.stores.map((store_id) => ({ store_id })),
+    store_users: person.stores.map((store_id) => ({
+      store_id,
+      whatsapp_username: person.whatsapp_username ?? null,
+    })),
     user_roles: [{ roles: { name: person.role ?? 'customer' } }],
   }));
   const rows: Row[] = conversations.map((row) => ({
     customer_id: null,
     assigned_user_id: null,
     status: 'open',
+    contact_username: null,
     ad_id: null,
     ad_referred_at: null,
     created_at: new Date('2027-01-01T00:00:00Z'),
