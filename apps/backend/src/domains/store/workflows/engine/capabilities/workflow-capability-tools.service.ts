@@ -1,7 +1,12 @@
 import { createHash } from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
-import { WorkflowCapability, workflowCapability } from '@common/workflows/contract';
+import {
+  WorkflowCapability,
+  WorkflowDefinitionV1,
+  findStage,
+  workflowCapability,
+} from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../../prisma/services/store-prisma.service';
 import { WorkflowActionsExecutor } from '../workflow-actions.executor';
 import { WorkflowEngineService } from '../workflow-engine.service';
@@ -14,6 +19,8 @@ import {
 import { WorkflowEventsService } from '../workflow-events.service';
 import { systemIdempotencyKey } from '../workflow-idempotency';
 import { OfferedCapabilityTool, capabilityArgsToMap, toolCallKey } from './capability-tools';
+import { CHAT_CUSTOMER_ERROR, ChatCallCheck, checkChatCall } from './chat-customer.guard';
+import { conversationOfInstance } from '../../inbound/workflow-whatsapp-conversation';
 import { WorkflowWhatsappPendingSignal } from '../../inbound/workflow-whatsapp-pending.signal';
 
 /** History entries of the AI tool calls (append-only timeline). */
@@ -43,7 +50,13 @@ export type AiToolCallOutcome =
  * attempts are recorded too ("historial de cada llamada"), outside the call
  * ledger, so the designer can adjust the instructions or the cap.
  */
-export type AiToolRefusal = 'invalid_args' | 'not_offered' | 'cap_reached' | 'scope_missing';
+export type AiToolRefusal =
+  | 'invalid_args'
+  | 'not_offered'
+  | 'cap_reached'
+  | 'scope_missing'
+  /** Release #1900: the call is not limited to the customer of the chat. */
+  | 'not_chat_customer';
 
 /**
  * Review r1 H2 (QUI-1215): a read of the chat customer (orders, bookings,
@@ -52,6 +65,10 @@ export type AiToolRefusal = 'invalid_args' | 'not_offered' | 'cap_reached' | 'sc
  */
 export const SCOPE_MISSING_ERROR =
   'Esta herramienta solo consulta los datos del cliente del chat y aquí no hay un chat con cliente.';
+
+/** Release #1900: told to the person who approves a call that is not of the chat customer. */
+export const CHAT_APPROVAL_ERROR =
+  'No se hizo: no se pudo comprobar que ese dato sea del cliente de este chat. Puedes rechazar la acción.';
 
 /** Who decides a pending call (the store owner holds every permission). */
 export interface WorkflowToolApprover {
@@ -160,6 +177,8 @@ export class WorkflowCapabilityToolsService {
     tool: OfferedCapabilityTool;
     rawArgs: string;
     inject?: Record<string, unknown>;
+    /** Release #1900: the call comes from a chat and only acts on its customer. */
+    chat?: { conversationId: number };
   }): Promise<AiToolCallOutcome> {
     const { instance, stageKey, tool } = input;
     const cap = tool.capability;
@@ -168,7 +187,17 @@ export class WorkflowCapabilityToolsService {
     }
     const parsed = capabilityArgsToMap(cap, input.rawArgs);
     if (!parsed.ok) return { status: 'failed', error: parsed.error, refused: 'invalid_args' };
-    const map = { ...parsed.map, ...(tool.fixed ?? {}), ...(input.inject ?? {}) };
+    let map: Record<string, unknown> = { ...parsed.map, ...(tool.fixed ?? {}), ...(input.inject ?? {}) };
+    if (input.chat) {
+      const check = await checkChatCall(
+        this.prisma,
+        { storeId: instance.store_id, conversationId: input.chat.conversationId },
+        cap,
+        map,
+      );
+      if (!check.ok) return { status: 'failed', error: CHAT_CUSTOMER_ERROR, refused: 'not_chat_customer' };
+      map = check.map;
+    }
     const callKey = toolCallKey(instance, cap.key, map);
     if (cap.kind === 'read' && tool.mode === 'auto') {
       return this.runRead(instance, stageKey, cap, map, callKey);
@@ -196,7 +225,14 @@ export class WorkflowCapabilityToolsService {
           SYSTEM,
           AI_TOOL_EVENT.pending,
           `${callKey}:pending`,
-          { call_key: callKey, capability: cap.key, tool_name: cap.ai.tool_name, mode: 'ask', args: map },
+          {
+            call_key: callKey,
+            capability: cap.key,
+            tool_name: cap.ai.tool_name,
+            mode: 'ask',
+            args: map,
+            ...(input.chat && { chat: true }),
+          },
           // The owners' notice commits with the pending entry (never lost).
           (tx) => this.notifyPending(tx, instance, stageKey, cap),
         );
@@ -360,7 +396,28 @@ export class WorkflowCapabilityToolsService {
     callKey: string,
     approver: WorkflowToolApprover,
   ): Promise<AiToolCallOutcome> {
-    const { instance, cap, map, stageKey, ledger } = await this.openPending(instanceId, callKey, approver);
+    const { instance, cap, map: asked, stageKey, ledger, fromChat } = await this.openPending(
+      instanceId,
+      callKey,
+      approver,
+    );
+    const check = await this.checkApproval(instance, stageKey, cap, asked, fromChat);
+    if (!check.ok) {
+      // Outside the call ledger, like any refused call: it stays pending to be rejected.
+      await this.recordRefused({
+        instance,
+        stageKey,
+        round: 0,
+        index: Date.now(),
+        reason: 'not_chat_customer',
+        toolName: cap.ai.tool_name,
+        rawArgs: callKey,
+        error: CHAT_APPROVAL_ERROR,
+        capability: cap.key,
+      });
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_FORBIDDEN, CHAT_APPROVAL_ERROR);
+    }
+    const map = check.map;
     try {
       return await this.runLedgered(
         instance,
@@ -375,6 +432,37 @@ export class WorkflowCapabilityToolsService {
     } finally {
       await this.pendingSignal?.changed(instance.store_id, instance.id);
     }
+  }
+
+  /**
+   * Release #1900: an approval does not widen what the chat may touch. The
+   * chat and its customer are read again, so a call asked before this rule,
+   * or whose chat changed customer meanwhile, is refused too. A call without
+   * the `chat` mark is one if its stage is «Responder con IA» (or the stage
+   * is gone and the request came from a chat).
+   */
+  private async checkApproval(
+    instance: WorkflowInstanceRow,
+    stageKey: string,
+    cap: WorkflowCapability,
+    map: Record<string, unknown>,
+    fromChat: boolean,
+  ): Promise<ChatCallCheck> {
+    let isChat = fromChat;
+    let stageGone = false;
+    if (!isChat) {
+      const version = await this.prisma.workflow_versions.findFirst({
+        where: { id: instance.version_id, store_id: instance.store_id },
+        select: { definition: true },
+      });
+      const stage = version ? findStage(version.definition as WorkflowDefinitionV1, stageKey) : undefined;
+      isChat = stage?.type === 'ai_agent';
+      stageGone = !stage;
+    }
+    if (!isChat && !stageGone) return { ok: true, map };
+    const conversationId = await conversationOfInstance(this.prisma as never, instance.store_id, instance.id);
+    if (!isChat && !conversationId) return { ok: true, map };
+    return checkChatCall(this.prisma, { storeId: instance.store_id, conversationId }, cap, map);
   }
 
   /** A person rejects a pending call: it never runs. */
@@ -452,7 +540,7 @@ export class WorkflowCapabilityToolsService {
       ),
     ) as Record<string, unknown>;
     const stageKey = String((pending as LedgerRow & { from_stage_key?: string }).from_stage_key ?? instance.current_stage_key);
-    return { instance, cap, map, stageKey, ledger };
+    return { instance, cap, map, stageKey, ledger, fromChat: pending.payload.chat === true };
   }
 
   /**
