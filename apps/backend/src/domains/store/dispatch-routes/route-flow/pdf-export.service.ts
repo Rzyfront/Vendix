@@ -46,6 +46,8 @@ interface RouteForPdf {
     status: string;
     result?: string | null;
     is_prepaid: boolean;
+    /** «Por cobrar con datáfono» (0 when it does not apply). */
+    card_due_amount?: number;
     is_extra_route: boolean;
     collected_amount: any;
     anticipo_amount: any;
@@ -788,6 +790,10 @@ export class PdfExportService {
     // nothing to collect there.
     const noteValue = dn ? COP.format(Number(dn.grand_total)) : '—';
 
+    // Datáfono not charged yet: never «Pagada». Nothing to charge on a stop that
+    // did not receive the goods.
+    const cardDue = Number(stop.card_due_amount || 0);
+
     // Real state for closed routes.
     const delivered = stop.result === 'delivered' || stop.result === 'partial';
     const collectedReal = !stop.is_prepaid && (delivered || Number(stop.collected_amount || 0) > 0);
@@ -850,7 +856,7 @@ export class PdfExportService {
     // (the checkbox alone would read as a complete delivery).
     const is_partial = stop.result === 'partial' || stop.status === 'partial';
     const valueNote = [
-      stop.is_prepaid && dn ? 'Pagada' : null,
+      stop.is_prepaid && dn && !cardDue ? 'Pagada' : null,
       is_partial
         ? Number(stop.undelivered_amount || 0) > 0
           ? `Parcial · no entr. ${COP.format(Number(stop.undelivered_amount))}`
@@ -912,6 +918,16 @@ export class PdfExportService {
       col_widths[6],
       stop.is_prepaid ? '—' : isClosed ? COP.format(Number(stop.collected_amount || 0)) : null,
     );
+    if (cardDue > 0 && !is_released && !is_rejected) {
+      doc.font('Helvetica-Bold').fontSize(this.fz(L, 7));
+      doc.text(
+        `Por cobrar con datáfono ${COP.format(cardDue)}`,
+        x,
+        y + this.sz(L, 14),
+        { width: col_widths[6], align: 'left', ...clip },
+      );
+      doc.font('Helvetica').fontSize(this.fz(L, 9));
+    }
   }
 
   /**
@@ -1012,9 +1028,32 @@ export class PdfExportService {
     const line_h = this.sz(L, 14);
     let y = doc.y;
 
+    // The persisted `total_prepaid` counts datáfono orders still unpaid (their
+    // balance is 0): on paper they go in their own line, not as prepaid.
+    const cardDueStops = route.stops.filter(
+      (s) => s.is_prepaid && Number(s.card_due_amount || 0) > 0,
+    );
+    const unpaidByCard = cardDueStops.reduce(
+      (sum, s) => sum + Number(s.dispatch_note?.grand_total || 0),
+      0,
+    );
+    const cardDueTotal = cardDueStops
+      .filter(
+        (s) =>
+          !['released', 'rejected'].includes(s.status) &&
+          !['released', 'rejected'].includes(s.result ?? ''),
+      )
+      .reduce((sum, s) => sum + Number(s.card_due_amount || 0), 0);
+
     const lines: Array<[string, string]> = [
       ['Total a recaudar:', COP.format(Number(route.total_to_collect || 0))],
-      ['Total prepagado:', COP.format(Number(route.total_prepaid || 0))],
+      ...(cardDueTotal > 0
+        ? [['Por cobrar con datáfono:', COP.format(cardDueTotal)] as [string, string]]
+        : []),
+      [
+        'Total prepagado:',
+        COP.format(Math.max(Number(route.total_prepaid || 0) - unpaidByCard, 0)),
+      ],
       ['Total recaudado:', COP.format(Number(route.total_collected || 0))],
       ['Total cambios/devoluciones:', COP.format(Number(route.total_changes || 0))],
       ['Total retenciones:', COP.format(Number(route.total_withholdings || 0))],

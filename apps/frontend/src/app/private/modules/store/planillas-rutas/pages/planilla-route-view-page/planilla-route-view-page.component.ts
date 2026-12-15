@@ -36,6 +36,7 @@ import { CurrencyPipe } from '../../../../../../shared/pipes/currency';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { DispatchNotesService } from '../../../dispatch-notes/services/dispatch-notes.service';
 import { DispatchNote } from '../../../dispatch-notes/interfaces/dispatch-note.interface';
+import { CARD_TERMINAL_DUE_LABEL, stopCardTerminalDue } from '../../utils/card-terminal-due.util';
 import { StopSettleModalComponent } from '../../components/stop-settle-modal/stop-settle-modal.component';
 import { StopReleaseModalComponent } from '../../components/stop-release-modal/stop-release-modal.component';
 import { StopDetailModalComponent } from '../../components/stop-detail-modal/stop-detail-modal.component';
@@ -195,6 +196,10 @@ const ROUTE_STATUS_LABEL: Record<string, string> = {
                 @if (row.toCollect > 0) {
                   <p class="shrink-0 text-right text-xs text-text-secondary">
                     Por cobrar <span class="block text-sm font-bold tabular-nums text-text-primary">{{ row.toCollect | currency }}</span>
+                  </p>
+                } @else if (row.cardDue > 0) {
+                  <p class="shrink-0 text-right text-xs font-medium text-amber-800">
+                    {{ cardDueLabel }} <span class="block text-sm font-bold tabular-nums">{{ row.cardDue | currency }}</span>
                   </p>
                 } @else if (row.total > 0) {
                   <p class="shrink-0 text-right text-xs text-text-secondary">
@@ -671,11 +676,14 @@ export class PlanillaRouteViewPageComponent {
         badge: STOP_BADGE[stop.status] ?? STOP_BADGE['pending'],
         total: Number(stop.dispatch_note?.grand_total || 0),
         toCollect,
+        cardDue: stopCardTerminalDue(stop),
         isNext: stop.id === nextId,
         canAct: canActRoute && !terminal,
       };
     });
   });
+
+  readonly cardDueLabel = CARD_TERMINAL_DUE_LABEL;
 
   readonly nextRow = computed(() => this.rows().find((r) => r.isNext) ?? null);
 

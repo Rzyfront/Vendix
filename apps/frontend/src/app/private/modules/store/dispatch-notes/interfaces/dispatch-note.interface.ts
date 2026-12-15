@@ -122,6 +122,8 @@ export interface DispatchNote {
    * con saldo pendiente.
    */
   pending_collection_amount?: number;
+  /** «Por cobrar con datáfono»: pago de datáfono pendiente de la orden (0 si no aplica). */
+  card_due_amount?: number;
   invoice_id?: number;
   emission_date: string;
   agreed_delivery_date?: string;

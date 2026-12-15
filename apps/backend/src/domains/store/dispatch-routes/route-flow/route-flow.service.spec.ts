@@ -1166,6 +1166,67 @@ describe('RouteFlowService — settleStop (cash settlement event fan-out)', () =
       },
     );
   });
+  describe('datáfono pendiente: no está pagada y no se recauda en ruta', () => {
+    const cardStop = (payment_state: string) =>
+      buildStop({
+        dispatch_note: {
+          ...buildStop().dispatch_note,
+          grand_total: new Prisma.Decimal(100),
+          order: {
+            state: 'shipped',
+            grand_total: new Prisma.Decimal(100),
+            remaining_balance: new Prisma.Decimal(0),
+            payments: [
+              {
+                state: payment_state,
+                amount: new Prisma.Decimal(100),
+                withheld_amount: new Prisma.Decimal(0),
+                store_payment_method: { system_payment_method: { type: 'voucher' } },
+              },
+            ],
+          },
+        },
+      });
+
+    it('con recaudo: pide «Registrar pago» en la orden, sin decir que está pagada', async () => {
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(cardStop('pending'));
+
+      const err: any = await service
+        .settleStop(ROUTE_ID, STOP_ID, { result: 'delivered', collected_amount: 100 } as any)
+        .catch((e) => e);
+
+      expect(err.errorCode).toBe('DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE');
+      expect(err.message).toContain('datáfono');
+      expect(err.message).toContain('«Registrar pago»');
+      expect(err.message).not.toContain('ya está pagada');
+      expect(prismaMock.dispatch_route_stops.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('pago ya confirmado: vuelve el mensaje de orden pagada', async () => {
+      prismaMock.dispatch_routes.findFirst.mockResolvedValue(buildRoute());
+      prismaMock.dispatch_route_stops.findFirst.mockResolvedValue(cardStop('succeeded'));
+
+      await expect(
+        service.settleStop(ROUTE_ID, STOP_ID, {
+          result: 'delivered',
+          collected_amount: 100,
+        } as any),
+      ).rejects.toMatchObject({ errorCode: 'DISPATCH_ROUTE_STOP_ALREADY_PAID' });
+    });
+
+    it.each([
+      ['pending', 100],
+      ['succeeded', 0],
+    ])('la planilla leída con el pago %s expone card_due_amount %d y sigue sin recaudo', (state, due) => {
+      const route = (service as any).withDerivedStopPrepaid({ stops: [cardStop(state)] });
+      expect(route.stops[0]).toMatchObject({
+        is_prepaid: true,
+        pending_amount: 0,
+        card_due_amount: due,
+      });
+    });
+  });
   describe('prepagada: nunca se cobra, sea cual sea el resultado', () => {
     // Order already paid → DERIVED prepaid.
     const prepaidStop = () =>

@@ -66,6 +66,47 @@ describe('PdfExportService — parada con entrega parcial', () => {
     expect(texts.some((t) => t.startsWith('Pagada · Parcial'))).toBe(true);
   });
 
+  it('datáfono pendiente: «Por cobrar con datáfono» con el monto, nunca «Pagada»', () => {
+    const texts = drawRow({ status: 'pending', is_prepaid: true, card_due_amount: 120000 });
+    const line = texts.find((t) => t.startsWith('Por cobrar con datáfono'));
+    expect(line).toContain('120.000');
+    expect(texts.some((t) => t.includes('Pagada'))).toBe(false);
+  });
+
+  it('datáfono ya confirmado: vuelve a decir «Pagada»', () => {
+    const texts = drawRow({ status: 'pending', is_prepaid: true, card_due_amount: 0 });
+    expect(texts).toContain('Pagada');
+    expect(texts.some((t) => t.includes('datáfono'))).toBe(false);
+  });
+
+  it('el resumen no suma el datáfono pendiente como prepagado', () => {
+    const text = jest.fn();
+    const doc: any = new Proxy(
+      { y: 0 },
+      {
+        get: (target, property) =>
+          property === 'y'
+            ? target.y
+            : (...args: unknown[]) => {
+                if (property === 'text') text(...args);
+                return doc;
+              },
+      },
+    );
+    const service = new PdfExportService();
+    (service as any).drawTotals(doc, (service as any).resolveLayout(), {
+      total_to_collect: 0,
+      total_prepaid: 200000,
+      stops: [
+        { status: 'pending', is_prepaid: true, card_due_amount: 120000, dispatch_note: { grand_total: 120000 } },
+        { status: 'pending', is_prepaid: true, card_due_amount: 0, dispatch_note: { grand_total: 80000 } },
+      ],
+    });
+    const texts = text.mock.calls.map((c) => c[0] as string);
+    expect(texts[texts.indexOf('Por cobrar con datáfono:') + 1]).toContain('120.000');
+    expect(texts[texts.indexOf('Total prepagado:') + 1]).toContain('80.000');
+  });
+
   it('una parada entregada completa no dice «Parcial» (sin cambios)', () => {
     const texts = drawRow({ status: 'delivered', result: 'delivered', collected_amount: 300000 });
     expect(texts.some((t) => t.includes('Parcial'))).toBe(false);

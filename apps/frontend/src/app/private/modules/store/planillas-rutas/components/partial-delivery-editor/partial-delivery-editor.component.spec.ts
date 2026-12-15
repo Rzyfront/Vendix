@@ -49,6 +49,19 @@ describe('PartialDeliveryEditorComponent', () => {
     component = fixture.componentInstance;
   };
 
+  it('datáfono pendiente: no dice que la orden esté pagada; al confirmarse, sí', () => {
+    create(true, 0);
+    fixture.componentRef.setInput('cardDue', 130000);
+    fixture.detectChanges();
+    const text = () => fixture.nativeElement.textContent as string;
+    expect(text()).toContain('La orden se cobra con datáfono');
+    expect(text()).not.toContain('ya está pagada');
+
+    fixture.componentRef.setInput('cardDue', 0);
+    fixture.detectChanges();
+    expect(text()).toContain('La orden ya está pagada');
+  });
+
   it('sin unidades no entregadas es inválido', () => {
     create();
     expect(component.value().valid).toBeFalse();

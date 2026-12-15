@@ -110,6 +110,12 @@
                   <span class="text-[var(--color-text-primary)]">Total</span>
                   <span class="font-mono text-[var(--color-text-primary)]">{{ formatCurrency(dispatch_note().grand_total) }}</span>
                 </div>
+                @if (cardDue() > 0) {
+                  <div class="flex justify-between text-sm font-semibold text-amber-800">
+                    <span>{{ cardDueLabel }}</span>
+                    <span class="font-mono">{{ formatCurrency(cardDue()) }}</span>
+                  </div>
+                }
               </div>
             </div>
           </div>

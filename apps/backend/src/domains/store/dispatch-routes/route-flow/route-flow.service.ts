@@ -59,6 +59,11 @@ import {
 } from '../utils/carrier-route-guard';
 import { refreshDispatchRouteTotals } from '../utils/release-note-stops';
 import { activeStopWhere, isActiveStop } from '../utils/active-stop';
+import {
+  CARD_TERMINAL_DUE_ORDER_SELECT,
+  CardTerminalDueOrder,
+  resolveNoteCardTerminalDue,
+} from '../utils/card-terminal-due';
 import { isAnnexedReplacementNote } from '../../dispatch-notes/utils/return-replacement.util';
 import { DispatchNoteDeliveredEvent } from '../../dispatch-notes/types/dispatch-note-delivered-event.type';
 
@@ -97,7 +102,8 @@ const SETTLE_STOP_INCLUDE = {
       invoice: { select: { payment_date: true } },
       order: {
         select: {
-          remaining_balance: true,
+          // Datáfono still to be charged: only words the rejection message.
+          ...CARD_TERMINAL_DUE_ORDER_SELECT,
           // Credit rule at settle: only an installments plan may be
           // delivered with less than the total (see `prepareSettle`).
           payment_form: true,
@@ -268,7 +274,7 @@ const ROUTE_INCLUDE = {
           order: {
             select: {
               id: true,
-              remaining_balance: true,
+              ...CARD_TERMINAL_DUE_ORDER_SELECT,
               payment_form: true,
               credit_type: true,
               shipping_address_snapshot: true,
@@ -334,7 +340,7 @@ const ROUTE_PDF_INCLUDE = {
           order: {
             select: {
               id: true,
-              remaining_balance: true,
+              ...CARD_TERMINAL_DUE_ORDER_SELECT,
               payment_form: true,
               credit_type: true,
               shipping_address_snapshot: true,
@@ -505,7 +511,9 @@ export class RouteFlowService {
           } | null;
           needs_collection?: boolean | null;
           invoice?: { payment_date: Date | null } | null;
-          order?: { remaining_balance: Prisma.Decimal | null } | null;
+          order?:
+            | ({ remaining_balance: Prisma.Decimal | null } & CardTerminalDueOrder)
+            | null;
         } | null;
       }>;
     },
@@ -517,6 +525,8 @@ export class RouteFlowService {
         is_prepaid: deriveStopIsPrepaid(stop),
         // Live amount still to collect (see `derivePendingAmount`).
         pending_amount: derivePendingAmount(stop),
+        // «Por cobrar con datáfono»: informative, never collected on the route.
+        card_due_amount: resolveNoteCardTerminalDue(stop.dispatch_note),
         dispatch_note: stop.dispatch_note
           ? {
               ...stop.dispatch_note,
@@ -1052,6 +1062,15 @@ export class RouteFlowService {
     // (entregada, rechazada o liberada). Un recaudo o una retención > 0 se
     // rechaza: nada de pagos extra silenciosos ni de cobrar dos veces.
     if (stopIsPrepaid && toCents(total_paid + withholding) > 0) {
+      // Datáfono pendiente: la orden NO está pagada, pero su cobro se registra
+      // en la orden (confirma el pago pendiente), nunca como recaudo de ruta.
+      const cardDue = resolveNoteCardTerminalDue(stop.dispatch_note);
+      if (cardDue > 0) {
+        throw new VendixHttpException(
+          ErrorCodes.DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE,
+          `Esta orden se cobra con datáfono (faltan ${cardDue}): registra el cobro con «Registrar pago» en la orden y deja el recaudo de la ruta en 0.`,
+        );
+      }
       throw new VendixHttpException(
         ErrorCodes.DISPATCH_ROUTE_STOP_ALREADY_PAID,
         dto.result === 'delivered' || dto.result === 'partial'
