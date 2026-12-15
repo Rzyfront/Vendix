@@ -450,12 +450,14 @@ describe('InvoiceNumberGenerator', () => {
     });
 
     it('orden determinista con 3 candidatas: vence antes → menor rango → id', async () => {
+      // Una sola fecha: dos `at(100)` pueden caer en milisegundos distintos.
+      const mismo_vencimiento = at(100);
       // Cada rango tiene un único número, así se ve el orden de consumo.
       const { service, db } = createService({
         invoice_resolutions: [
           res({ id: 1, prefix: 'FA', range_from: 1, range_to: 1, current_number: 0, valid_to: at(400) }),
-          res({ id: 2, prefix: 'FB', range_from: 100, range_to: 100, current_number: 99, valid_to: at(100) }),
-          res({ id: 3, prefix: 'FC', range_from: 50, range_to: 50, current_number: 49, valid_to: at(100) }),
+          res({ id: 2, prefix: 'FB', range_from: 100, range_to: 100, current_number: 99, valid_to: mismo_vencimiento }),
+          res({ id: 3, prefix: 'FC', range_from: 50, range_to: 50, current_number: 49, valid_to: mismo_vencimiento }),
         ],
       });
 
