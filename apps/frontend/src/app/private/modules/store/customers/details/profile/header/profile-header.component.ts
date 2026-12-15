@@ -8,6 +8,7 @@ import {
   InputComponent,
   SelectorComponent,
   SpinnerComponent,
+  TooltipComponent,
   UserAvatarComponent,
 } from '../../../../../../../shared/components';
 import type { SelectorOption } from '../../../../../../../shared/components';
@@ -52,8 +53,9 @@ const INDICATOR_VALUE = 'whitespace-nowrap text-sm font-bold text-text-primary';
  * - Indicator strip: only what has data.
  *
  * The layout is one wrapping flex row whose items carry `order`: on a phone
- * identity → contact → indicators (swipeable) → actions; on desktop contact
- * and actions share one line under the identity.
+ * identity → contact → indicators (swipeable) → actions. On desktop two row
+ * boxes (`contents` below `lg`) fix the lines: identity + stage on top,
+ * contact + actions under them.
  *
  * Why the avatar sits in a sized circle: `app-user-avatar` fills its parent
  * (100% × 100%). Placed straight in the row it took the whole width and
@@ -74,6 +76,7 @@ const INDICATOR_VALUE = 'whitespace-nowrap text-sm font-bold text-text-primary';
     InputComponent,
     SelectorComponent,
     SpinnerComponent,
+    TooltipComponent,
     UserAvatarComponent,
     CrmTagsManagerModalComponent,
     CustomerModalComponent,
@@ -89,135 +92,145 @@ const INDICATOR_VALUE = 'whitespace-nowrap text-sm font-bold text-text-primary';
         <p class="p-4 text-sm text-error" role="alert">{{ store.customerError() }}</p>
       } @else if (store.customer(); as customer) {
         <div class="flex flex-wrap items-start gap-x-4 gap-y-3 p-3 md:p-4" data-testid="profile-header">
-          <!-- Identity -->
-          <div class="order-1 flex min-w-0 basis-full items-start gap-4 lg:flex-1 lg:basis-0">
-            <div
-              class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary/10 text-base font-bold text-primary"
-              data-testid="customer-avatar"
-            >
-              <app-user-avatar
-                [src]="customer.avatar_url"
-                [initials]="store.initials()"
-                [alt]="'Foto de ' + store.displayName()"
-              ></app-user-avatar>
-            </div>
-            <div class="flex min-w-0 flex-1 flex-col gap-1">
-              <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <h1
-                  class="min-w-0 break-words text-lg font-bold leading-tight text-text-primary md:text-xl"
-                  data-testid="customer-name"
-                >
-                  {{ store.displayName() }}
-                </h1>
-                <app-badge
-                  [variant]="customer.state === 'inactive' ? 'neutral' : 'success'"
-                  size="xs"
-                  data-testid="customer-state"
-                >
-                  {{ customer.state === 'inactive' ? 'Inactivo' : 'Activo' }}
-                </app-badge>
-                <app-badge variant="neutral" size="xs" data-testid="person-type">
-                  {{ customer.person_type === 'JURIDICA' ? 'Persona jurídica' : 'Persona natural' }}
-                </app-badge>
-                @if (rfmSegment(); as segment) {
-                  <app-badge
-                    [variant]="rfmVariant()"
-                    size="xs"
-                    [attr.title]="rfmTitle()"
-                    data-testid="rfm-segment"
-                  >
-                    {{ segment }}
-                  </app-badge>
-                }
+          <!--
+            Desktop rows are real boxes (lg:flex + basis-full): with every block
+            loose in the wrapping row, basis-0 let identity, stage, contact and
+            actions fit in ONE line and squeezed the name. On a phone the row
+            boxes disappear (contents) and the blocks follow their own order.
+          -->
+          <div class="contents lg:flex lg:basis-full lg:items-start lg:gap-x-4" data-testid="identity-row">
+            <!-- Identity -->
+            <div class="order-1 flex min-w-0 basis-full items-start gap-4 lg:flex-1 lg:basis-0" data-testid="identity">
+              <div
+                class="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary/10 text-base font-bold text-primary"
+                data-testid="customer-avatar"
+              >
+                <app-user-avatar
+                  [src]="customer.avatar_url"
+                  [initials]="store.initials()"
+                  [alt]="'Foto de ' + store.displayName()"
+                ></app-user-avatar>
               </div>
+              <div class="flex min-w-0 flex-1 flex-col gap-1">
+                <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
+                  <h1
+                    class="min-w-0 break-words text-lg font-bold leading-tight text-text-primary md:text-xl"
+                    data-testid="customer-name"
+                  >
+                    {{ store.displayName() }}
+                  </h1>
+                  <app-badge
+                    [variant]="customer.state === 'inactive' ? 'neutral' : 'success'"
+                    size="xs"
+                    data-testid="customer-state"
+                  >
+                    {{ customer.state === 'inactive' ? 'Inactivo' : 'Activo' }}
+                  </app-badge>
+                  <app-badge variant="neutral" size="xs" data-testid="person-type">
+                    {{ customer.person_type === 'JURIDICA' ? 'Persona jurídica' : 'Persona natural' }}
+                  </app-badge>
+                  @if (rfmSegment(); as segment) {
+                    <!-- A focusable trigger: the detail also opens by keyboard and by tap -->
+                    <app-tooltip [content]="rfmTitle()" position="bottom" color="default">
+                      <button
+                        type="button"
+                        class="flex rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20"
+                        data-testid="rfm-segment"
+                      >
+                        <app-badge [variant]="rfmVariant()" size="xs">{{ segment }}</app-badge>
+                      </button>
+                    </app-tooltip>
+                  }
+                </div>
 
-              <!-- Document and tags, one line (wraps only when it truly does not fit) -->
-              <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-                @if (documentLine(); as document) {
-                  <span class="inline-flex items-center gap-1 text-sm text-text-secondary" data-testid="document">
-                    <app-icon name="file-text" [size]="14" class="shrink-0"></app-icon>
-                    <span class="whitespace-nowrap">{{ document }}</span>
-                  </span>
-                }
-                @if (tags().length || store.canUpdate()) {
-                  <div class="flex flex-wrap items-center gap-1.5" data-testid="tags">
-                    @for (tag of tags(); track tag.id) {
-                      <span
-                        [class]="tagChip"
-                        [attr.title]="tag.description ? 'Cuándo se pone: ' + tag.description : null"
-                      >
-                        <app-icon name="tag" [size]="12" [style.color]="tag.color"></app-icon>
-                        <span class="truncate">{{ tag.name }}</span>
-                        @if (store.canUpdate()) {
-                          <button
-                            type="button"
-                            class="rounded-full p-0.5 hover:bg-primary/10"
-                            [attr.aria-label]="'Quitar etiqueta ' + tag.name"
-                            [disabled]="store.saving()"
-                            (click)="store.removeTag(tag.id)"
-                          >
-                            <app-icon name="x" [size]="12"></app-icon>
-                          </button>
-                        }
-                      </span>
-                    }
-                    @if (store.canUpdate()) {
-                      <button
-                        type="button"
-                        class="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-border px-2.5 text-xs font-semibold text-text-secondary hover:bg-primary/5 hover:text-primary"
-                        [attr.aria-expanded]="pickerOpen()"
-                        (click)="pickerOpen.set(!pickerOpen())"
-                      >
-                        <app-icon name="plus" [size]="12"></app-icon>
-                        Etiqueta
-                      </button>
-                    }
-                    @if (store.canManageSegments()) {
-                      <button
-                        type="button"
-                        class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-secondary hover:bg-primary/10 hover:text-primary"
-                        aria-label="Gestionar etiquetas"
-                        title="Gestionar etiquetas"
-                        data-testid="manage-tags"
-                        (click)="managerOpen.set(true)"
-                      >
-                        <app-icon name="settings-2" [size]="14"></app-icon>
-                      </button>
-                    }
+                <!-- Document and tags, one line (wraps only when it truly does not fit) -->
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                  @if (documentLine(); as document) {
+                    <span class="inline-flex items-center gap-1 text-sm text-text-secondary" data-testid="document">
+                      <app-icon name="file-text" [size]="14" class="shrink-0"></app-icon>
+                      <span class="whitespace-nowrap">{{ document }}</span>
+                    </span>
+                  }
+                  @if (tags().length || store.canUpdate()) {
+                    <div class="flex flex-wrap items-center gap-1.5" data-testid="tags">
+                      @for (tag of tags(); track tag.id) {
+                        <span
+                          [class]="tagChip"
+                          [attr.title]="tag.description ? 'Cuándo se pone: ' + tag.description : null"
+                        >
+                          <app-icon name="tag" [size]="12" [style.color]="tag.color"></app-icon>
+                          <span class="truncate">{{ tag.name }}</span>
+                          @if (store.canUpdate()) {
+                            <button
+                              type="button"
+                              class="rounded-full p-0.5 hover:bg-primary/10"
+                              [attr.aria-label]="'Quitar etiqueta ' + tag.name"
+                              [disabled]="store.saving()"
+                              (click)="store.removeTag(tag.id)"
+                            >
+                              <app-icon name="x" [size]="12"></app-icon>
+                            </button>
+                          }
+                        </span>
+                      }
+                      @if (store.canUpdate()) {
+                        <button
+                          type="button"
+                          class="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-border px-2.5 text-xs font-semibold text-text-secondary hover:bg-primary/5 hover:text-primary"
+                          [attr.aria-expanded]="pickerOpen()"
+                          (click)="pickerOpen.set(!pickerOpen())"
+                        >
+                          <app-icon name="plus" [size]="12"></app-icon>
+                          Etiqueta
+                        </button>
+                      }
+                      @if (store.canManageSegments()) {
+                        <button
+                          type="button"
+                          class="inline-flex h-7 w-7 items-center justify-center rounded-md text-text-secondary hover:bg-primary/10 hover:text-primary"
+                          aria-label="Gestionar etiquetas"
+                          title="Gestionar etiquetas"
+                          data-testid="manage-tags"
+                          (click)="managerOpen.set(true)"
+                        >
+                          <app-icon name="settings-2" [size]="14"></app-icon>
+                        </button>
+                      }
+                    </div>
+                  }
+                </div>
+              </div>
+            </div>
+
+            <!-- Follow-up stage (editable with customers:update + crm_pipeline:read) and «Editar» -->
+            <div class="order-1 flex basis-full items-end gap-2 lg:basis-auto lg:shrink-0" data-testid="stage-edit">
+              <div class="min-w-0 flex-1 lg:w-56 lg:flex-none">
+                @if (canEditStage()) {
+                  <app-selector
+                    label="Estado de seguimiento"
+                    placeholder="Sin etapa"
+                    size="sm"
+                    [options]="stageSelectOptions()"
+                    [disabled]="store.saving()"
+                    [ngModel]="stageModel()"
+                    (ngModelChange)="onStageChange($event)"
+                  ></app-selector>
+                } @else {
+                  <div class="flex flex-col gap-0.5" data-testid="stage-readonly">
+                    <span class="text-xs font-semibold text-text-secondary">Estado de seguimiento</span>
+                    <span class="text-sm font-semibold text-text-primary">
+                      {{ store.profile()?.stage?.name || 'Sin etapa' }}
+                    </span>
                   </div>
                 }
               </div>
-            </div>
-          </div>
-
-          <!-- Follow-up stage (editable with customers:update + crm_pipeline:read) and «Editar» -->
-          <div class="order-1 flex basis-full items-end gap-2 lg:basis-auto lg:shrink-0">
-            <div class="min-w-0 flex-1 lg:w-56 lg:flex-none">
-              @if (canEditStage()) {
-                <app-selector
-                  label="Estado de seguimiento"
-                  placeholder="Sin etapa"
-                  size="sm"
-                  [options]="stageSelectOptions()"
-                  [disabled]="store.saving()"
-                  [ngModel]="stageModel()"
-                  (ngModelChange)="onStageChange($event)"
-                ></app-selector>
-              } @else {
-                <div class="flex flex-col gap-0.5" data-testid="stage-readonly">
-                  <span class="text-xs font-semibold text-text-secondary">Estado de seguimiento</span>
-                  <span class="text-sm font-semibold text-text-primary">
-                    {{ store.profile()?.stage?.name || 'Sin etapa' }}
-                  </span>
-                </div>
+              @if (store.canUpdate()) {
+                <app-button variant="outline" size="sm" data-testid="edit-customer" (clicked)="openEdit()">
+                  <app-icon slot="icon" name="pencil" [size]="14"></app-icon>
+                  Editar
+                </app-button>
               }
             </div>
-            @if (store.canUpdate()) {
-              <app-button variant="outline" size="sm" data-testid="edit-customer" (clicked)="openEdit()">
-                <app-icon slot="icon" name="pencil" [size]="14"></app-icon>
-                Editar
-              </app-button>
-            }
           </div>
 
           @if (pickerOpen() && store.canUpdate()) {
@@ -271,8 +284,16 @@ const INDICATOR_VALUE = 'whitespace-nowrap text-sm font-bold text-text-primary';
             </div>
           }
 
-          <!-- Contact (order-2) and quick actions (order-4; desktop: same line as contact) -->
-          <app-customer-profile-actions (editRequested)="openEdit()"></app-customer-profile-actions>
+          <!--
+            Contact (order-2) and quick actions (order-4). Desktop: their own row
+            under the identity; the actions drop below only if they do not fit.
+          -->
+          <div
+            class="contents lg:order-2 lg:flex lg:basis-full lg:flex-wrap lg:items-center lg:gap-x-4 lg:gap-y-2"
+            data-testid="contact-row"
+          >
+            <app-customer-profile-actions (editRequested)="openEdit()"></app-customer-profile-actions>
+          </div>
 
           <!-- Indicators: swipeable on a phone, one or two rows from sm; no data, no item -->
           @if (store.indicators(); as ind) {
@@ -466,7 +487,7 @@ export class CustomerProfileHeaderComponent {
   /** Tooltip of the RFM badge: what it means and against what period. */
   protected readonly rfmTitle = computed(() => {
     const rfm = this.store.profile()?.rfm;
-    if (!rfm?.segment) return null;
+    if (!rfm?.segment) return '';
     const scores = rfm.scores ? `R ${rfm.scores.r} · F ${rfm.scores.f} · M ${rfm.scores.m} (de 5). ` : '';
     const description = rfm.description ? `${rfm.description} ` : '';
     return `${description}${scores}Comparado con los clientes que compraron en los últimos ${rfm.period_days} días.`;

@@ -139,7 +139,7 @@ describe('CustomerProfileHeaderComponent', () => {
   }
 
   const host = () => fixture.nativeElement as HTMLElement;
-  const q = (testId: string) => host().querySelector(`[data-testid="${testId}"]`);
+  const q = (testId: string) => host().querySelector<HTMLElement>(`[data-testid="${testId}"]`);
 
   it('builds the document line with type, number and verification digit', async () => {
     await setup();
@@ -277,7 +277,15 @@ describe('CustomerProfileHeaderComponent', () => {
       });
       const badge = q('rfm-segment')!;
       expect(badge.textContent?.trim()).toBe('Leales');
-      expect(badge.getAttribute('title')).toBe(
+      // Reachable by keyboard and tap: a focusable trigger opens the tooltip.
+      expect(badge.tagName).toBe('BUTTON');
+      badge.focus();
+      badge.dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const tooltip = document.getElementById(badge.getAttribute('aria-describedby') ?? '');
+      expect(tooltip?.getAttribute('aria-hidden')).toBeNull();
+      expect(tooltip?.textContent?.trim()).toBe(
         'Compran seguido. R 4 · F 5 · M 3 (de 5). Comparado con los clientes que compraron en los últimos 365 días.',
       );
     });
@@ -324,7 +332,16 @@ describe('CustomerProfileHeaderComponent', () => {
       });
       expect(q('average-ticket')?.textContent).toContain('27000');
       expect(q('customer-since')?.textContent?.trim()).toBe('15/01/2026');
-      expect(q('last-contact')?.textContent?.trim()).not.toBe('');
+      // 15:00 UTC read in the store timezone (America/Bogota, UTC-5), never in the browser's.
+      const expectedLastContact = new Intl.DateTimeFormat('es-CO', {
+        timeZone: 'America/Bogota',
+        day: 'numeric',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      }).format(new Date('2026-12-01T15:00:00Z'));
+      expect(q('last-contact')?.textContent?.trim()).toBe(expectedLastContact);
+      expect(q('last-contact')?.textContent).toContain('10:00');
       expect(q('origin')?.textContent?.trim()).toBe('WhatsApp');
     });
 

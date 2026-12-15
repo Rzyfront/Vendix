@@ -66,7 +66,7 @@ const ACTION_CHIP =
       «Agregar». Desktop: indented under the name (48 px avatar + 16 px gap).
     -->
     <div
-      class="order-2 flex min-w-0 basis-full flex-wrap items-center gap-1.5 lg:flex-1 lg:basis-0 lg:pl-16"
+      class="order-2 flex min-w-0 basis-full flex-wrap items-center gap-1.5 lg:flex-auto lg:pl-16"
       role="group"
       aria-label="Contacto del cliente"
       data-testid="contact-chips"
@@ -138,7 +138,7 @@ const ACTION_CHIP =
       the row its options were cut off (r2 H1).
     -->
     <div
-      class="order-4 flex min-w-0 basis-full items-center gap-1.5 lg:order-2 lg:basis-auto"
+      class="order-4 flex min-w-0 basis-full items-center gap-1.5 lg:order-2 lg:ml-auto lg:basis-auto"
       role="toolbar"
       aria-label="Acciones rápidas"
       data-testid="actions-toolbar"
