@@ -5,6 +5,8 @@ import { MetaWhatsappInboundService } from './meta-whatsapp-inbound.service';
 import { RequestContextService } from '../../../../common/context/request-context.service';
 import { MessagingService } from '../../../../messaging/messaging.service';
 import { S3Service } from '../../../../common/services/s3.service';
+import { defaultAgentState } from '../../../store/customers/crm/agent/crm-agent-state.service';
+import { silenceReason } from '../../../store/workflows/inbound/workflow-whatsapp-trigger.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 
 const TOKEN = 'EAAG-plain-token';
@@ -121,6 +123,7 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
   } as unknown as S3Service;
   const events = { publish: jest.fn().mockResolvedValue(undefined) };
   const eventEmitter = { emit: jest.fn() };
+  const agentState = { humanReplied: jest.fn().mockResolvedValue(undefined) };
   const service = new MetaWhatsappInboundService(
     prisma as never,
     messaging,
@@ -128,8 +131,9 @@ function setup(payloadName: string, overrides: { eventStatus?: string } = {}) {
     new S3PathHelper(),
     events as never,
     eventEmitter as never,
+    agentState as never,
   );
-  return { service, prisma, messaging, s3, events, eventEmitter };
+  return { service, prisma, messaging, s3, events, eventEmitter, agentState };
 }
 
 const defaults = { isLastAttempt: false, allowStatusRetry: true };
@@ -1203,6 +1207,33 @@ describe('MetaWhatsappInboundService', () => {
         });
       });
 
+      it('counts as a person answering, so the AI keeps quiet (release review P1-2)', async () => {
+        const { service, prisma, agentState } = setupWith(fixture('smb-message-echo-text'));
+
+        await service.processEvent(99, defaults);
+
+        expect(agentState.humanReplied).toHaveBeenCalledTimes(1);
+        expect(agentState.humanReplied).toHaveBeenCalledWith(10, 3, new Date(1761900100 * 1000));
+        // Saved before the message, which marks the echo as processed.
+        expect(agentState.humanReplied.mock.invocationCallOrder[0]).toBeLessThan(
+          prisma.crm_messages.create.mock.invocationCallOrder[0],
+        );
+      });
+
+      it('the customer answering after the echo finds the AI silenced by the real rule', async () => {
+        const { service, agentState } = setupWith(fixture('smb-message-echo-text'));
+        await service.processEvent(99, defaults);
+        const human_replied_at = agentState.humanReplied.mock.calls[0][2] as Date;
+        const chat = (minutes: number) => ({
+          agent: { ...defaultAgentState(3), human_replied_at },
+          assigned_user_id: null,
+          now: new Date(human_replied_at.getTime() + minutes * 60_000),
+        });
+        expect(silenceReason({}, chat(5))).toBe('human_replied');
+        expect(silenceReason({}, chat(121))).toBeNull();
+        expect(silenceReason({ silence: { after_human_reply: 'until_resumed' } }, chat(600))).toBe('human_replied');
+      });
+
       it('keeps the newest last_message_at when the echo is older', async () => {
         const { service, prisma } = setupWith(fixture('smb-message-echo-text'));
         const newer = new Date(1761999999 * 1000);
@@ -1223,7 +1254,7 @@ describe('MetaWhatsappInboundService', () => {
       });
 
       it('is idempotent by provider_message_id', async () => {
-        const { service, prisma, events } = setupWith(
+        const { service, prisma, events, agentState } = setupWith(
           fixture('smb-message-echo-text'),
         );
         prisma.crm_messages.findUnique.mockResolvedValue({ id: 1 });
@@ -1239,6 +1270,7 @@ describe('MetaWhatsappInboundService', () => {
             },
           },
         });
+        expect(agentState.humanReplied).not.toHaveBeenCalled();
         expect(prisma.crm_messages.create).not.toHaveBeenCalled();
         expect(prisma.crm_conversations.update).not.toHaveBeenCalled();
         expect(events.publish).not.toHaveBeenCalled();

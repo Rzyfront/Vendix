@@ -10,8 +10,10 @@ type Row = Record<string, any>;
 /** Matches the `where` shapes the service uses (equality, `lt`, `gt`, `in`). */
 function matches(row: Row, where: Row): boolean {
   return Object.entries(where).every(([k, v]) => {
+    if (k === 'OR') return (v as Row[]).some((part) => matches(row, part));
+    if (v === null) return (row[k] ?? null) === null;
     if (v && typeof v === 'object' && !(v instanceof Date)) {
-      if ('lt' in v) return row[k] < v.lt;
+      if ('lt' in v) return row[k] != null && row[k] < v.lt;
       if ('gt' in v) return row[k] > v.gt;
       if ('in' in v) return (v.in as unknown[]).includes(row[k]);
     }
@@ -157,6 +159,14 @@ describe('CrmAgentStateService (QUI-1215)', () => {
       definition_id: 3,
       last_instance_id: 44,
     });
+  });
+
+  it('an answer reported late never moves the silence back (release review P1-2)', async () => {
+    const { service } = setup();
+    const newer = new Date('2026-12-14T10:05:00Z');
+    await service.humanReplied(1, 10, newer);
+    await service.humanReplied(1, 10, new Date('2026-12-14T10:00:00Z'));
+    expect((await service.get(1, 10)).human_replied_at).toEqual(newer);
   });
 
   it('lists only the chats a flow attended or someone stopped: an untouched or human-only chat has no AI (review r2 H1)', async () => {

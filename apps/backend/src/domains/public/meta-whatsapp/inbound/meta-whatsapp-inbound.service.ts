@@ -25,6 +25,7 @@ import {
   OptOutOrigin,
   linkConversationToCustomer,
 } from '../../../store/customers/crm/contact-link/link-conversation';
+import { CrmAgentStateService } from '../../../store/customers/crm/agent/crm-agent-state.service';
 import { S3Service } from '../../../../common/services/s3.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 import { CrmInboxEventsService } from '../../../../messaging/events/crm-inbox-events.service';
@@ -185,6 +186,7 @@ export class MetaWhatsappInboundService {
     private readonly events: CrmInboxEventsService,
     // QUI-1196: flows whose WhatsApp stops working go to «Requiere atención».
     private readonly eventEmitter: EventEmitter2,
+    private readonly agentState: CrmAgentStateService,
   ) {}
 
   async processEvent(
@@ -498,6 +500,8 @@ export class MetaWhatsappInboundService {
    * bumps unread or `last_inbound_at`: only a customer message opens the
    * 24h window (Meta), and the business already knows what it wrote.
    * Without a phone, the customer is known by their user id (QUI-1257).
+   * A person of the store wrote it, so the AI keeps quiet as after an answer
+   * from the inbox.
    */
   private async handleEcho(
     eventId: number,
@@ -524,6 +528,14 @@ export class MetaWhatsappInboundService {
     const sentAt = this.toDate(echo.timestamp);
     const media = await this.collectMedia(channel, echo, options);
     const conversation = await this.findOrCreateConversation(channel, contact);
+
+    // Before the message: its row marks the echo as processed, so a failure
+    // here retries the event instead of losing the silence. Idempotent.
+    await this.agentState.humanReplied(
+      channel.store_id,
+      conversation.id,
+      sentAt,
+    );
 
     let createdId: number;
     try {
