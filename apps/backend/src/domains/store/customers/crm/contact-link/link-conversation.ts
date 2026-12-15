@@ -1,4 +1,5 @@
-import { isOptOutKeyword } from '../../../../../messaging/utils/opt-out-keywords.util';
+import { Prisma } from '@prisma/client';
+import { OPT_OUT_MAX_LENGTH, isOptOutKeyword } from '../../../../../messaging/utils/opt-out-keywords.util';
 import { ConsentDb, recordConsentChanges } from '../../consent/customer-consent';
 
 /**
@@ -9,7 +10,7 @@ import { ConsentDb, recordConsentChanges } from '../../consent/customer-consent'
 export const OPT_OUT_ORIGIN_KEYS = ['whatsapp_keyword', 'whatsapp_button'] as const;
 export type OptOutOrigin = (typeof OPT_OUT_ORIGIN_KEYS)[number];
 
-const OPT_OUT_NOTE = 'Pidió la baja por WhatsApp antes de estar vinculado como cliente';
+const OPT_OUT_NOTE = 'Pidió la baja en un mensaje anterior de WhatsApp';
 
 interface LinkInput {
   store_id: number;
@@ -63,14 +64,87 @@ export function linkConversationToCustomer(db: LinkClient, input: LinkInput): Pr
   });
 }
 
+/** `GlobalPrismaService` fits; every query below names its store. */
+interface PendingOptOutDb
+  extends Pick<LinkTx, 'crm_messages' | 'store_users' | 'crm_consent_events'> {
+  $queryRaw<T = unknown>(query: Prisma.Sql): PromiseLike<T>;
+}
+
+/** Who is about to receive WhatsApp marketing, and at which number (E.164). */
+export interface OptOutCandidate {
+  customer_id: number;
+  address: string;
+}
+
+/** Recipients looked up per query. */
+const OPT_OUT_LOOKUP_CHUNK = 1000;
+
+interface ShortInboundRow {
+  conversation_id: number;
+  customer_id: number | null;
+  contact_address: string;
+  body: string | null;
+  origin_key: string | null;
+}
+
+/**
+ * Right before WhatsApp marketing goes out: records the «BAJA» that stayed
+ * only in the messages, because the chat was linked before opt-outs were
+ * carried over, is still unlinked, or used a phrase nobody recognised then.
+ * Looks at every chat of these customers and of these numbers. Returns the
+ * customers who may not be messaged.
+ *
+ * One query per 1000 recipients; only a chat that did ask costs more.
+ */
+export async function applyPendingOptOuts(
+  db: PendingOptOutDb,
+  store_id: number,
+  candidates: OptOutCandidate[],
+): Promise<Set<number>> {
+  const asked = new Map<number, number>();
+  for (let i = 0; i < candidates.length; i += OPT_OUT_LOOKUP_CHUNK) {
+    const chunk = candidates.slice(i, i + OPT_OUT_LOOKUP_CHUNK);
+    const ownerOf = new Map(chunk.map((row) => [row.address, row.customer_id]));
+    // The SQL only narrows by length; `isOptOutKeyword` decides.
+    const rows = await db.$queryRaw<ShortInboundRow[]>(Prisma.sql`
+      SELECT DISTINCT c."id" AS "conversation_id", c."customer_id", c."contact_address",
+             m."body", m."origin_key"
+      FROM "crm_conversations" c
+      JOIN "crm_messages" m ON m."conversation_id" = c."id"
+      WHERE c."store_id" = ${store_id}::int
+        AND c."channel" = 'whatsapp'
+        AND (c."customer_id" = ANY(${chunk.map((row) => row.customer_id)}::int[])
+          OR c."contact_address" = ANY(${chunk.map((row) => row.address)}::text[]))
+        AND m."store_id" = ${store_id}::int
+        AND m."channel" = 'whatsapp'
+        AND m."direction" = 'inbound'
+        AND (char_length(m."body") <= ${OPT_OUT_MAX_LENGTH}::int
+          OR m."origin_key" = ANY(${[...OPT_OUT_ORIGIN_KEYS]}::text[]))`);
+    for (const row of rows) {
+      if (!optOutOrigin(row) && !isOptOutKeyword(row.body)) continue;
+      // A linked chat speaks for its customer; an unlinked one, for the recipient.
+      const customer = row.customer_id ?? ownerOf.get(row.contact_address);
+      if (customer) asked.set(Number(row.conversation_id), Number(customer));
+    }
+  }
+  const optedOut = new Set<number>();
+  for (const [conversation_id, customer_id] of asked) {
+    if (await applyConversationOptOut(db, { store_id, conversation_id, customer_id })) {
+      optedOut.add(customer_id);
+    }
+  }
+  return optedOut;
+}
+
 /**
  * Opts the customer out of WhatsApp marketing when this chat asked for it.
- * An answer recorded after the «BAJA» (a later «sí») stands.
+ * A «sí» recorded after the «BAJA» stands; going back to «sin dato» is not a
+ * «sí». Returns whether the chat leaves the customer opted out.
  */
 export async function applyConversationOptOut(
   db: Pick<LinkTx, 'crm_messages' | 'store_users' | 'crm_consent_events'>,
   { store_id, conversation_id, customer_id }: LinkInput,
-): Promise<void> {
+): Promise<boolean> {
   const messages = await db.crm_messages.findMany({
     where: {
       store_id,
@@ -83,16 +157,17 @@ export async function applyConversationOptOut(
     orderBy: { created_at: 'desc' },
   });
   const asked = messages.find((row) => optOutOrigin(row) || isOptOutKeyword(row.body));
-  if (!asked) return;
+  if (!asked) return false;
   const at = asked.sent_at ?? asked.created_at;
 
   const current = await db.store_users.findFirst({
     where: { store_id, user_id: customer_id },
     select: { whatsapp_consent: true, consent_updated_at: true },
   });
-  if (!current || current.whatsapp_consent === 'opted_out') return;
+  if (!current) return false;
+  if (current.whatsapp_consent === 'opted_out') return true;
   const last = await db.crm_consent_events.findFirst({
-    where: { store_id, customer_id, consent: 'whatsapp' },
+    where: { store_id, customer_id, consent: 'whatsapp', new_value: 'opted_in' },
     select: { created_at: true },
     orderBy: [{ created_at: 'desc' }, { id: 'desc' }],
   });
@@ -100,7 +175,7 @@ export async function applyConversationOptOut(
   const answeredAt =
     last?.created_at ??
     (current.whatsapp_consent === 'opted_in' ? current.consent_updated_at : null);
-  if (answeredAt && answeredAt > at) return;
+  if (answeredAt && answeredAt > at) return false;
 
   await recordConsentChanges(db as unknown as ConsentDb, {
     store_id,
@@ -111,8 +186,9 @@ export async function applyConversationOptOut(
     note: OPT_OUT_NOTE,
     at,
   });
+  return true;
 }
 
-function optOutOrigin(row: InboundText): OptOutOrigin | undefined {
+function optOutOrigin(row: Pick<InboundText, 'origin_key'>): OptOutOrigin | undefined {
   return OPT_OUT_ORIGIN_KEYS.find((key) => key === row.origin_key);
 }

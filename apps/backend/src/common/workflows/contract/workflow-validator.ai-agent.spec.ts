@@ -81,6 +81,21 @@ describe('QUI-1215 B validator — ai_agent «Responder con IA»', () => {
     ).toEqual([]);
   });
 
+  it.each(['vendix.customer.find', 'vendix.supplier.find'])(
+    'release #1900 P1-4: %s is refused in «Responder con IA» in any mode, and stays a normal node',
+    (capability) => {
+      const toHuman = [{ to: 'humano', on: 'replied' }];
+      for (const mode of ['auto', 'off']) {
+        expect(codes(agentFlow({ ...base, tools: [{ capability, mode }] }, toHuman))).toEqual([
+          'AI_STEP_INVALID stages[0].agent.tools[0].capability',
+        ]);
+      }
+      const asNode = agentFlow(base, toHuman);
+      asNode.stages[1].on_enter = [{ action: capability, map: { search: 'ana' }, output: { texto: 'first.name' } }];
+      expect(codes(asNode)).toEqual([]);
+    },
+  );
+
   it('requires the agent block, the rules and the reply cap', () => {
     expect(codes(agentFlow(undefined))).toContain('AI_STEP_INVALID stages[0].agent');
     expect(codes(agentFlow({ replies_cap: 3 }))).toContain('AI_STEP_INVALID stages[0].agent.rules');

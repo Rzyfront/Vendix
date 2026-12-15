@@ -4815,6 +4815,13 @@ export const ErrorCodes = {
     devMessage:
       'Solo el dueño o un administrador puede cerrar el año. El cierre anual es irreversible (C. Comercio art. 57): hazlo después de que la asamblea apruebe los estados financieros.',
   },
+  /** P1-2 (release #1900) — el cierre anual es irreversible: solo un año ya terminado. */
+  FISCAL_ANNUAL_CLOSE_YEAR_NOT_ENDED: {
+    code: 'FISCAL_ANNUAL_CLOSE_YEAR_NOT_ENDED',
+    httpStatus: 409,
+    devMessage:
+      'El año todavía no ha terminado. El cierre anual es irreversible y solo se puede hacer cuando el año termine (hora de Colombia).',
+  },
   /** C1 (Parte C, r1 H17) — la sesión cambió de estado en paralelo. */
   FISCAL_CLOSE_SESSION_STATE_CHANGED: {
     code: 'FISCAL_CLOSE_SESSION_STATE_CHANGED',

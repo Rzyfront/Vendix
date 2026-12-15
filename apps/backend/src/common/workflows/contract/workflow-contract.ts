@@ -1387,6 +1387,11 @@ export type WorkflowCapabilityScope = (typeof WORKFLOW_CAPABILITY_SCOPES)[number
 export interface WorkflowCapabilityAiSpec {
   /** Default true. False keeps it a canvas node only (never an AI tool). */
   enabled?: boolean;
+  /**
+   * Default true. False keeps it out of «Responder con IA»: whoever writes in
+   * the chat could read data of other customers or suppliers through it.
+   */
+  conversation?: boolean;
   /** What the AI reads about the tool; default the capability description. */
   description?: string;
 }
@@ -1933,9 +1938,9 @@ export const WORKFLOW_ACTION_CATALOG = {
   // Read only: the rows go to the AI as the tool result and, through
   // `output`, to declared fields; nothing is written. Own collections
   // (ODD S5) are out of this stage: decision noted for Rafael (review r1 H5).
-  // `customer.find` returns contact data of any customer of the store: a
-  // conversation agent (QUI-1215) must decide whether to offer it to a
-  // customer-facing chat or limit its columns (review r1 H9). ----
+  // `customer.find` and `supplier.find` return contact data of anyone in the
+  // store, so «Responder con IA» never offers them (`ai.conversation: false`):
+  // the person writing in the chat could ask for another one's data. ----
   "vendix.customer.find": {
     label: "Buscar clientes",
     module: "Clientes",
@@ -1946,6 +1951,7 @@ export const WORKFLOW_ACTION_CATALOG = {
       "Busca clientes por nombre, documento, correo o teléfono y devuelve sus datos para los pasos siguientes.",
     icon: "search",
     kind: "read",
+    ai: { conversation: false },
     output: "records",
     inputs: {
       search: inText("Buscar (nombre, documento, correo o teléfono)"),
@@ -2015,6 +2021,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Busca proveedores por nombre, NIT, correo o teléfono.",
     icon: "search",
     kind: "read",
+    ai: { conversation: false },
     output: "records",
     inputs: {
       search: inText("Buscar (nombre, NIT, correo o teléfono)"),
@@ -2952,7 +2959,8 @@ export interface WorkflowCapability {
   idempotency: WorkflowActionIdempotency;
   plan_feature: string | null;
   inputs: Record<string, WorkflowActionInputSpec>;
-  ai: { enabled: boolean; tool_name: string; description: string };
+  /** `conversation`: also offered in «Responder con IA» (a chat with a customer). */
+  ai: { enabled: boolean; conversation: boolean; tool_name: string; description: string };
   /** QUI-1215: usable as a canvas node (false = AI tool only). */
   node: boolean;
 }
@@ -2998,6 +3006,7 @@ export function workflowCapability(key: string): WorkflowCapability | null {
     inputs,
     ai: {
       enabled: spec.ai?.enabled !== false && !needsAssignee,
+      conversation: spec.ai?.conversation !== false,
       tool_name: capabilityToolName(name),
       description: spec.ai?.description ?? description,
     },
@@ -3080,8 +3089,8 @@ export type WorkflowActionDef =
       map: Record<string, WorkflowActionMapValue>;
       on_error?: WorkflowActionErrorPolicy;
       /**
-       * P3.2: `vendix.http.request` only. Declared field ← response path:
-       * `status`, `body`, `body.<a.b.0.c>` or `headers.<name>`.
+       * P3.2 / QUI-1225 (F3): actions with an output kind only. Declared
+       * field ← path of what the action produced (WORKFLOW_ACTION_OUTPUT_PATHS).
        */
       output?: Record<string, string>;
     };

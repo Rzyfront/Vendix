@@ -104,6 +104,24 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
     });
   });
 
+  describe('release #1900 P1-4 · searches of anyone never in «Responder con IA»', () => {
+    const conversation = { conversation: true };
+
+    for (const key of ['vendix.customer.find', 'vendix.supplier.find']) {
+      it(`${key}: not offered nor added there; the AI step keeps it`, () => {
+        expect(addableToolOptions(BASE, all, conversation).map((o) => o.value)).not.toContain(key);
+        expect(withTool(BASE, key, conversation)).toBe(BASE);
+        expect(addableToolOptions(BASE, all).map((o) => o.value)).toContain(key);
+      });
+
+      it(`${key}: saved there, it warns to remove it`, () => {
+        const ai: WorkflowAiDef = { ...BASE, tools: [{ capability: key, mode: 'auto' }] };
+        expect(aiToolRows(ai, all, conversation)[0].blockedReason).toContain('datos de otras personas: quítala');
+        expect(aiToolRows(ai, all)[0].blockedReason).toBeNull();
+      });
+    }
+  });
+
   describe('H10 r1 · read tools in «Responder con IA» never ask permission', () => {
     const conversation = { conversation: true };
     const read = workflowCapability('vendix.catalog.search_products')!;
