@@ -1164,7 +1164,16 @@
                     @if (method.type === 'cash') {
                       <span class="payment-subtitle">Pagas al retirar en el local</span>
                     }
+                    @if (method.type === 'voucher') {
+                      <span class="payment-subtitle">{{ voucherPaymentHint() }}</span>
+                      @if (selected_payment_method_id() === method.id) {
+                        @for (line of voucherInstructions(method); track $index) {
+                          <span class="payment-subtitle whitespace-pre-line">{{ line }}</span>
+                        }
+                      }
+                    }
                     @if (
+                      method.type === 'bank_transfer' &&
                       selected_payment_method_id() === method.id &&
                       payment_receipt_file()
                     ) {
