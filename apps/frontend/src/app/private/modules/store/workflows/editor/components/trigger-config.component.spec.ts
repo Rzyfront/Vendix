@@ -16,6 +16,7 @@ const TRIGGERS = [
   { id: 'wa', kind: 'event', event: 'whatsapp.message_received', ...PLACE },
   { id: 'correo', kind: 'email', ...PLACE },
   { id: 'fecha', kind: 'record_date', field: '', days_before: 30, ...PLACE },
+  { id: 'mano', kind: 'manual' },
 ] as WorkflowTriggerDef[];
 
 describe('QUI-1258 · TriggerConfigComponent', () => {
@@ -94,6 +95,26 @@ describe('QUI-1258 · TriggerConfigComponent', () => {
     await open('correo');
     config.setMap('asunto', '');
     expect(current('correo')).toEqual(TRIGGERS[2]);
+  });
+
+  it('el inicio manual elige y quita la colección del flujo, sin crear un disparador por fecha', async () => {
+    store.patchDefinition({ triggers: [current('mano')] });
+    const config = await open('mano');
+    const selector = () => (fixture.nativeElement as HTMLElement).querySelector('[data-testid="trigger-collection"]');
+    expect(selector()).not.toBeNull();
+    expect(config.collectionOptions().map((o) => o.label)).toEqual(['Ninguno', 'Contratos']);
+    config.setCollection('contratos');
+    await fixture.whenStable();
+    expect(store.draft()!.subject).toEqual({ type: 'custom_record', collection: 'contratos' });
+    expect(store.draft()!.triggers).toEqual([{ id: 'mano', kind: 'manual' }]);
+    expect(text()).not.toContain('Días antes');
+    config.setCollection('');
+    expect(store.draft()!.subject).toBeUndefined();
+
+    store.patchDefinition({ subject: { type: 'order' } });
+    await fixture.whenStable();
+    expect(selector()).toBeNull();
+    expect(text()).toContain('no se inicia desde un registro personalizado');
   });
 
   it('elegir la colección deja lista su primera fecha sin perder el nodo', async () => {

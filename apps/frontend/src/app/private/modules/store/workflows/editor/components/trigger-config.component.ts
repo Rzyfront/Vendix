@@ -43,7 +43,7 @@ const KIND_NOTE: Partial<Record<WorkflowTriggerDef['kind'], string>> = {
   email: 'Tras publicar, activa el buzón en «Conexiones del flujo».',
 };
 
-/** QUI-1258 · Own configuration of ONE trigger: schedule, chats, record date and the fields it fills. */
+/** QUI-1258 · Own configuration of ONE trigger: schedule, chats, records and the fields it fills. */
 @Component({
   selector: 'app-trigger-config',
   standalone: true,
@@ -84,14 +84,18 @@ const KIND_NOTE: Partial<Record<WorkflowTriggerDef['kind'], string>> = {
           </p>
         }
       }
-      @if (recordDate(); as current) {
+      @if (usesCollection()) {
         @if (otherSubject(); as other) {
-          <p class="text-xs text-text-secondary">Este flujo trabaja sobre «{{ other }}»: la fecha de un registro personalizado es para flujos sin otro sujeto.</p>
+          <p class="text-xs text-text-secondary">
+            Este flujo trabaja sobre «{{ other }}»:
+            {{ recordDate() ? 'la fecha de un registro personalizado es para flujos sin otro sujeto.' : 'no se inicia desde un registro personalizado.' }}
+          </p>
         } @else {
           <app-selector
             label="Colección del registro"
             size="sm"
-            helpText="Los registros de esta colección son el sujeto de cada solicitud."
+            data-testid="trigger-collection"
+            [helpText]="collectionHelp()"
             [options]="collectionOptions()"
             [value]="collectionKey()"
             (valueChange)="setCollection($event)"
@@ -99,7 +103,7 @@ const KIND_NOTE: Partial<Record<WorkflowTriggerDef['kind'], string>> = {
           @if (collectionKey() && collectionsLoaded() && !collection()) {
             <p class="text-xs text-error">La colección «{{ collectionKey() }}» no existe o está archivada.</p>
           }
-          @if (collection(); as c) {
+          @if (recordDate() && collection(); as c) {
             @if (dateFieldOptions().length === 0) {
               <p class="text-xs text-text-secondary">«{{ c.name }}» no tiene campos de tipo fecha.</p>
             } @else {
@@ -109,7 +113,7 @@ const KIND_NOTE: Partial<Record<WorkflowTriggerDef['kind'], string>> = {
                   size="sm"
                   placeholder="Elige la fecha"
                   [options]="dateFieldOptions()"
-                  [value]="current.field"
+                  [value]="recordDate()?.field ?? ''"
                   (valueChange)="setRecordField($event)"
                 />
                 <app-input
@@ -118,7 +122,7 @@ const KIND_NOTE: Partial<Record<WorkflowTriggerDef['kind'], string>> = {
                   min="0"
                   [max]="maxDaysBefore"
                   helperText="0 = el mismo día de la fecha."
-                  [ngModel]="'' + current.days_before"
+                  [ngModel]="'' + (recordDate()?.days_before ?? 0)"
                   (ngModelChange)="setRecordDays($event)"
                 />
               </div>
@@ -186,6 +190,16 @@ export class TriggerConfigComponent {
     const t = this.trigger();
     return t.kind === 'record_date' ? t : null;
   });
+  /**
+   * The collection belongs to the whole flow, and it is chosen where it matters:
+   * a record date, and a manual start («Iniciar flujo» in the record).
+   */
+  readonly usesCollection = computed(() => this.recordDate() !== null || this.trigger().kind === 'manual');
+  readonly collectionHelp = computed(() =>
+    this.recordDate()
+      ? 'Los registros de esta colección son el sujeto de cada solicitud.'
+      : 'Elige una para iniciar este flujo desde sus registros. Vale para todo el flujo.',
+  );
   private readonly subject = computed(() => this.store.draft()?.subject);
   readonly collectionKey = computed(() => {
     const subject = this.subject();
@@ -201,7 +215,7 @@ export class TriggerConfigComponent {
     const key = this.collectionKey();
     const known = this.collections().map((c) => ({ value: c.key, label: c.name }));
     return [
-      { value: '', label: 'Elige la colección' },
+      { value: '', label: this.recordDate() ? 'Elige la colección' : 'Ninguno' },
       ...known,
       ...(key && !known.some((o) => o.value === key) ? [{ value: key, label: key }] : []),
     ];
