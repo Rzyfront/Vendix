@@ -1,7 +1,7 @@
 <div
   class="ecommerce-layout"
-  [class.ecommerce-layout--table-bar]="table_context.isActive()"
-  [class.ecommerce-layout--mini-bar]="show_cart_mini_bar()"
+  [class.ecommerce-layout--bottom-bar]="bottom_bar_height() > 0"
+  [style.--store-bottom-bar-height.px]="bottom_bar_height()"
 >
   <!-- Header -->
   <header class="ecommerce-header">
@@ -227,7 +227,7 @@
 
   <!-- QR Table Banner (dine-in QR flow only) -->
   @if (table_context.isActive()) {
-  <div class="table-banner" [class.table-banner--open-tab]="table_context.isOpenTab()"
+  <div appBottomBarClearance class="table-banner" [class.table-banner--open-tab]="table_context.isOpenTab()"
        [class.table-banner--require-staff]="table_context.isRequireStaff()"
        [attr.data-currency]="currency_code()">
     <div class="table-banner-content">
