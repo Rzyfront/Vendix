@@ -129,6 +129,8 @@ export const ErrorCodes = {
   WORKFLOW_OUTCOME_INVALID: { code: 'WORKFLOW_OUTCOME_INVALID', httpStatus: 422, devMessage: 'El resultado no es válido para esta etapa.' },
   WORKFLOW_NOT_ACTIVE: { code: 'WORKFLOW_NOT_ACTIVE', httpStatus: 409, devMessage: 'El flujo no está publicado y activo.' },
   WORKFLOW_DISABLED: { code: 'WORKFLOW_DISABLED', httpStatus: 409, devMessage: 'El flujo está apagado.' },
+  WORKFLOW_MANUAL_START_DISABLED: { code: 'WORKFLOW_MANUAL_START_DISABLED', httpStatus: 409, devMessage: 'Este flujo no tiene el disparador «Inicio manual»: se inicia solo con sus otros disparadores.' },
+  WORKFLOW_ENTRY_REPEATED: { code: 'WORKFLOW_ENTRY_REPEATED', httpStatus: 409, devMessage: 'El mismo cliente o registro ya entró a este flujo dentro de la ventana «no repetir».' },
   WORKFLOW_GUARD_BLOCKED: { code: 'WORKFLOW_GUARD_BLOCKED', httpStatus: 409, devMessage: 'Una guarda de la etapa impide avanzar.' },
   WORKFLOW_MIGRATION_INVALID: { code: 'WORKFLOW_MIGRATION_INVALID', httpStatus: 422, devMessage: 'El mapa de migración no es válido.' },
   WORKFLOW_ACTION_NOT_RETRYABLE: { code: 'WORKFLOW_ACTION_NOT_RETRYABLE', httpStatus: 409, devMessage: 'La acción no está fallida o ya se reintentó.' },
