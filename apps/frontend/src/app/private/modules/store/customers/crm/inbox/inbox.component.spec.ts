@@ -333,3 +333,136 @@ describe('InboxComponent AI agent state', () => {
     expect(component['selected']()?.agent_state).toBeUndefined();
   });
 });
+
+/** QUI-1256: the chat that was just linked shows its customer without a reload. */
+describe('InboxComponent customer of the conversation', () => {
+  const unknown: CrmConversation = {
+    id: 2,
+    channel: 'whatsapp',
+    contact_address: '+573005551234',
+    status: 'open',
+    customer: null,
+    assigned_user: null,
+    social_channel_id: null,
+    unread_count: 0,
+    last_message_at: null,
+    last_inbound_at: null,
+    snoozed_until: null,
+    closed_at: null,
+    created_at: '2026-12-15T15:00:00.000Z',
+    window_open: true,
+    window_expires_at: null,
+    last_message_preview: { text: 'Hola', direction: 'inbound' } as CrmConversation['last_message_preview'],
+  };
+  const other: CrmConversation = { ...unknown, id: 9, contact_address: '+573009998877' };
+  const linked: CrmConversation = {
+    ...unknown,
+    last_message_preview: undefined,
+    customer: { id: 90, first_name: 'Laura', last_name: 'Gómez' },
+  };
+
+  let fixture: ComponentFixture<InboxComponent>;
+  let component: InboxComponent;
+  let list: jasmine.Spy;
+
+  async function setup(permissions: string[], owner = false): Promise<void> {
+    list = jasmine
+      .createSpy('list')
+      .and.returnValue(of({ data: [unknown, other], total: 2, page: 1, totalPages: 1 }));
+    TestBed.configureTestingModule({
+      imports: [InboxComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        {
+          provide: CrmInboxService,
+          useValue: {
+            list,
+            stats: () => of({ open: 2, unassigned: 0, mine: 0, unread: 0 }),
+            get: () => of(unknown),
+            messages: () => of({ data: [], has_more: false, next_before_id: null }),
+            markRead: () => of({ id: 2, unread_count: 0 }),
+          },
+        },
+        {
+          provide: Router,
+          useValue: { navigate: () => Promise.resolve(true), navigateByUrl: () => Promise.resolve(true) },
+        },
+        { provide: ActivatedRoute, useValue: { snapshot: { queryParamMap: convertToParamMap({ c: '2' }) } } },
+        { provide: ToastService, useValue: { error: () => undefined } },
+        { provide: StoreSettingsFacade, useValue: { timezone: () => 'America/Bogota' } },
+        {
+          provide: AuthFacade,
+          useValue: {
+            hasPermission: (permission: string) => permissions.includes(permission),
+            isOwner: () => owner,
+            userId: () => 1,
+            userStore: () => ({ id: 10 }),
+          },
+        },
+      ],
+    });
+    TestBed.overrideComponent(InboxComponent, {
+      set: {
+        imports: [],
+        schemas: [CUSTOM_ELEMENTS_SCHEMA],
+        providers: [
+          {
+            provide: CrmInboxStreamService,
+            useValue: { state: signal('idle'), signals: new Subject().asObservable(), connect: () => undefined },
+          },
+        ],
+      },
+    });
+    fixture = TestBed.createComponent(InboxComponent);
+    component = fixture.componentInstance;
+    fixture.detectChanges();
+    await fixture.whenStable();
+    await new Promise((resolve) => setTimeout(resolve));
+    fixture.detectChanges();
+  }
+
+  const thread = () =>
+    (fixture.nativeElement as HTMLElement).querySelector('app-crm-conversation-thread') as HTMLElement & {
+      conversation: CrmConversation;
+      canCreateCustomer: boolean;
+    };
+
+  it('«Crear cliente» needs the permissions to create customers and to manage the inbox', async () => {
+    await setup(['store:crm_inbox:manage', 'store:customers:create']);
+    expect(thread().canCreateCustomer).toBeTrue();
+  });
+
+  it('without the permission to create customers the action is not offered', async () => {
+    await setup(['store:crm_inbox:manage']);
+    expect(thread().canCreateCustomer).toBeFalse();
+  });
+
+  it('without managing the inbox the action is not offered either', async () => {
+    await setup(['store:crm_inbox:read', 'store:customers:create']);
+    expect(thread().canCreateCustomer).toBeFalse();
+  });
+
+  it('the owner always has it', async () => {
+    await setup([], true);
+    expect(thread().canCreateCustomer).toBeTrue();
+  });
+
+  it('a linked chat changes in the thread and in its row, and keeps its preview', async () => {
+    await setup([], true);
+    component['onCustomerChanged'](linked);
+    fixture.detectChanges();
+    expect(thread().conversation.customer?.id).toBe(90);
+    const rows = component['conversations']();
+    expect(rows.find((row) => row.id === 2)?.customer?.id).toBe(90);
+    expect(rows.find((row) => row.id === 2)?.last_message_preview?.text).toBe('Hola');
+    expect(rows.find((row) => row.id === 9)?.customer).toBeNull();
+  });
+
+  it('a chat linked after leaving it only changes its row', async () => {
+    await setup([], true);
+    component['onCustomerChanged']({ ...other, customer: linked.customer });
+    expect(component['selected']()?.id).toBe(2);
+    expect(component['selected']()?.customer).toBeNull();
+    expect(component['conversations']().find((row) => row.id === 9)?.customer?.id).toBe(90);
+  });
+});

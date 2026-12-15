@@ -308,6 +308,11 @@ export class CustomersBulkEditService {
             await this.replaceCustomerTags(storeId, id, nextTags, tx);
           }
         });
+        // QUI-1256: con el teléfono nuevo ya confirmado, la Bandeja puede
+        // vincular las conversaciones de ese número.
+        if (payload.phone !== undefined) {
+          this.customersService.announceContactChange(storeId, id);
+        }
 
         results.push({ id, name: this.displayName(row), status: 'ok' });
       } catch (error) {

@@ -8,7 +8,7 @@ describe('CustomersService email identity', () => {
         update: jest.fn().mockImplementation(async ({ data }) => data),
       },
     };
-    const service = new CustomersService(prisma as never, {} as never);
+    const service = new CustomersService(prisma as never, { emit: jest.fn() } as never);
     jest.spyOn(service, 'findOne').mockResolvedValue({
       id: 10,
       organization_id: 3,
@@ -68,7 +68,7 @@ describe('CustomersService email identity', () => {
     };
     const service = new CustomersService(
       prisma as never,
-      {} as never,
+      { emit: jest.fn() } as never,
       { getOperatingScope: jest.fn().mockResolvedValue('STORE') } as never,
     );
     jest.spyOn(service, 'findOne').mockResolvedValue({

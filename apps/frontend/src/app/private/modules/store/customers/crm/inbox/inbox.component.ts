@@ -186,6 +186,7 @@ const REFRESH_DEBOUNCE_MS = 400;
               [error]="messagesError()"
               [canReply]="canReply()"
               [canAssign]="canAssign()"
+              [canCreateCustomer]="canCreateCustomer()"
               [busy]="busy()"
               (back)="deselect()"
               (retry)="openConversation(conversation.id)"
@@ -193,6 +194,7 @@ const REFRESH_DEBOUNCE_MS = 400;
               (action)="onAction($event)"
               (sent)="onSent($event)"
               (agentChanged)="onAgentChanged()"
+              (customerChanged)="onCustomerChanged($event)"
               (openEmail)="openEmail($event)"
             ></app-crm-conversation-thread>
           } @else if (selectedId() !== null && detailError()) {
@@ -313,6 +315,12 @@ export class InboxComponent {
   protected readonly canAssign = computed(
     () =>
       this.auth.hasPermission('store:crm_inbox:assign') || this.auth.isOwner(),
+  );
+  /** QUI-1256 · «Crear cliente» needs both permissions, like the API. */
+  protected readonly canCreateCustomer = computed(
+    () =>
+      this.canReply() &&
+      (this.auth.hasPermission('store:customers:create') || this.auth.isOwner()),
   );
   protected readonly showThread = computed(() => this.selectedId() !== null);
   /** The reply-to-inbox switch is a store setting (D45). */
@@ -720,6 +728,13 @@ export class InboxComponent {
   /** An AI action was approved or rejected: re-read the chat and the list. */
   protected onAgentChanged(): void {
     this.pendingThreadRefresh = true;
+    this.scheduleRefresh();
+  }
+
+  /** QUI-1256 · The chat has a customer now: name and profile link, no reload. */
+  protected onCustomerChanged(conversation: CrmConversation): void {
+    if (this.selectedId() === conversation.id) this.selected.set(conversation);
+    this.patchRow(conversation);
     this.scheduleRefresh();
   }
 

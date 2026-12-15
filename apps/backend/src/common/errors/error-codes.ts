@@ -10213,6 +10213,34 @@ export const ErrorCodes = {
     httpStatus: 400,
     devMessage: 'Escribe un mensaje o elige una plantilla.',
   },
+  // QUI-1256: lo automático nunca cambia el cliente de una conversación y lo
+  // manual tampoco lo reemplaza: primero hay que saber de quién es.
+  CRM_INBOX_006: {
+    code: 'CRM_INBOX_006',
+    httpStatus: 409,
+    devMessage: 'Esta conversación ya está vinculada a otro cliente.',
+  },
+  // `details.matches`: clientes de ESTA tienda con ese número, correo o
+  // documento, para ofrecer vincular en lugar de duplicar.
+  CRM_INBOX_007: {
+    code: 'CRM_INBOX_007',
+    httpStatus: 409,
+    devMessage: 'Ya existe un cliente con estos datos en tu tienda.',
+  },
+  // El correo o el documento son de un cliente de OTRA tienda de la
+  // organización: se avisa sin decir de quién es ni ofrecer vincularlo.
+  CRM_INBOX_008: {
+    code: 'CRM_INBOX_008',
+    httpStatus: 409,
+    devMessage:
+      'El correo o el documento ya está registrado en otra tienda de tu organización. Crea el cliente sin ese dato o agrégalo desde Clientes.',
+  },
+  // Doble clic en «Crear cliente» de la misma conversación.
+  CRM_INBOX_009: {
+    code: 'CRM_INBOX_009',
+    httpStatus: 409,
+    devMessage: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  },
   // QUI-1215: el estado de la IA de los flujos no está conectado en este proceso.
   CRM_AGENT_UNAVAILABLE: {
     code: 'CRM_AGENT_UNAVAILABLE',

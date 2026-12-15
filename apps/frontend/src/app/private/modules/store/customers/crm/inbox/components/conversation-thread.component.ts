@@ -31,6 +31,7 @@ import { MessageComposerComponent } from './message-composer.component';
 import { EmailMessageCardComponent } from './email-message-card.component';
 import { AgentStatusChipComponent } from './agent-status-chip.component';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
+import { ConversationCustomerComponent } from './conversation-customer.component';
 
 export type ThreadAction =
   | 'assign'
@@ -54,6 +55,7 @@ export type ThreadAction =
     EmailMessageCardComponent,
     AgentStatusChipComponent,
     AgentPendingActionsComponent,
+    ConversationCustomerComponent,
   ],
   template: `
     @let c = conversation();
@@ -351,6 +353,14 @@ export type ThreadAction =
         </div>
       </header>
 
+      <!-- QUI-1256: «Crear cliente» while nobody knows who is writing. -->
+      <app-crm-conversation-customer
+        [conversation]="c"
+        [canLink]="canReply()"
+        [canCreate]="canCreateCustomer()"
+        (changed)="customerChanged.emit($event)"
+      ></app-crm-conversation-customer>
+
       @if (showAgent() && (c.pending_actions ?? 0) > 0) {
         <app-crm-agent-pending-actions
           [conversationId]="c.id"
@@ -638,6 +648,8 @@ export class ConversationThreadComponent {
   readonly error = input<string | null>(null);
   readonly canReply = input(false);
   readonly canAssign = input(false);
+  /** QUI-1256 · Answers the inbox and may create customers. */
+  readonly canCreateCustomer = input(false);
   readonly busy = input<ThreadAction | null>(null);
 
   readonly back = output<void>();
@@ -647,6 +659,8 @@ export class ConversationThreadComponent {
   readonly sent = output<CrmMessage>();
   /** QUI-1215 · An AI action was decided: the page re-reads the chat. */
   readonly agentChanged = output<void>();
+  /** QUI-1256 · The conversation was linked to a customer. */
+  readonly customerChanged = output<CrmConversation>();
   /** Opens the detail of a sent email (QUI-1198). */
   readonly openEmail = output<number>();
 

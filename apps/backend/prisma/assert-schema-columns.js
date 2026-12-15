@@ -549,6 +549,9 @@ const REQUIRED_COLUMNS = [
   // escribe: sin ellas, las notas del cliente y la nota del chat dan 500.
   'crm_notes.source_conversation_id',
   'crm_notes.source_message_id',
+  // QUI-1256 (20270405120000): todo SELECT de crm_conversations la nombra
+  // (Bandeja y webhook de WhatsApp) y cada mensaje entrante la escribe.
+  'crm_conversations.contact_name',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */

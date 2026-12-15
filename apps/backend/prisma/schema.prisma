@@ -17642,6 +17642,9 @@ model crm_conversations {
   channel           crm_message_channel_enum
   /// Teléfono E.164 o correo, normalizado.
   contact_address   String                       @db.VarChar(160)
+  /// QUI-1256: nombre de perfil con el que escribe el contacto (WhatsApp). Solo
+  /// precarga «Crear cliente»; nunca identifica ni reemplaza el nombre del cliente.
+  contact_name      String?                      @db.VarChar(160)
   status            crm_conversation_status_enum @default(open)
   assigned_user_id  Int?
   last_message_at   DateTime?                    @db.Timestamp(6)

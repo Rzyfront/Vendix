@@ -34,6 +34,8 @@ import {
   EMAIL_STATUS_TONE_CLASS,
   agentChip,
   clockLabel,
+  contactPrefill,
+  splitProfileName,
 } from './crm-inbox.utils';
 import { CrmAgentStateView, CrmConversation, CrmMessage } from './crm-inbox.interface';
 
@@ -307,6 +309,54 @@ describe('crm-inbox.utils', () => {
           conversation({ customer: { id: 9, first_name: 'Luis', last_name: 'Paz' } }),
         ),
       ).toBe('Luis Paz');
+    });
+
+    it('shows the legal name of a company (QUI-1256)', () => {
+      expect(
+        conversationTitle(
+          conversation({
+            customer: { id: 9, first_name: null, last_name: null, legal_name: 'Óptica Panorama SAS' },
+          }),
+        ),
+      ).toBe('Óptica Panorama SAS');
+    });
+  });
+
+  describe('contactPrefill (QUI-1256)', () => {
+    it('carries the number and the name of the WhatsApp profile', () => {
+      expect(
+        contactPrefill(
+          conversation({ contact_address: '+573005551234', contact_name: 'Laura Gómez' }),
+        ),
+      ).toEqual({ phone: '+573005551234', first_name: 'Laura', last_name: 'Gómez' });
+    });
+
+    it('carries the email in an email conversation', () => {
+      expect(
+        contactPrefill(conversation({ channel: 'email', contact_address: 'ana@correo.co' })),
+      ).toEqual({ email: 'ana@correo.co' });
+    });
+
+    it('splits the profile name the way people are called here', () => {
+      expect(splitProfileName('Laura')).toEqual({ first_name: 'Laura' });
+      expect(splitProfileName('Laura Gómez Ruiz')).toEqual({
+        first_name: 'Laura',
+        last_name: 'Gómez Ruiz',
+      });
+      expect(splitProfileName('Ana María Ruiz Díaz')).toEqual({
+        first_name: 'Ana María',
+        last_name: 'Ruiz Díaz',
+      });
+    });
+
+    it('drops emojis and ignores a profile without letters', () => {
+      expect(splitProfileName('\u{1F338} Laura \u{2764}\u{FE0F} Gómez \u{1F469}\u{1F3FD}\u{200D}\u{1F373}')).toEqual({
+        first_name: 'Laura',
+        last_name: 'Gómez',
+      });
+      expect(splitProfileName('\u{1F1E8}\u{1F1F4}')).toEqual({});
+      expect(splitProfileName('. . 123')).toEqual({});
+      expect(splitProfileName(null)).toEqual({});
     });
   });
 

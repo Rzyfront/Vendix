@@ -39,6 +39,25 @@ export interface CrmPerson {
   last_name: string | null;
 }
 
+/** Customer of a conversation; a company only has `legal_name`. */
+export interface CrmConversationCustomer extends CrmPerson {
+  legal_name?: string | null;
+}
+
+/** QUI-1256 · Customer of the store with the number or email of a conversation. */
+export interface CrmContactMatch extends CrmConversationCustomer {
+  email: string | null;
+  phone: string | null;
+  document_number: string | null;
+}
+
+/** `POST …/conversations/:id/customer/detect`. */
+export interface CrmCustomerDetection {
+  conversation: CrmConversation;
+  /** Candidates to choose from; empty when it was linked or nobody matches. */
+  matches: CrmContactMatch[];
+}
+
 export interface CrmLastMessagePreview {
   text: string;
   direction: CrmMessageDirection;
@@ -57,8 +76,10 @@ export interface CrmConversation {
   id: number;
   channel: CrmChannel;
   contact_address: string;
+  /** Name of the WhatsApp profile, when it arrived with a message (QUI-1256). */
+  contact_name?: string | null;
   status: CrmConversationStatus;
-  customer: CrmPerson | null;
+  customer: CrmConversationCustomer | null;
   assigned_user: CrmPerson | null;
   social_channel_id: number | null;
   unread_count: number;

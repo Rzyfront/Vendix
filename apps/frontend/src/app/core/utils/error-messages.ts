@@ -663,6 +663,11 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_DATA_SHEET_001: 'Ese campo no pertenece a la plantilla de datos del cliente.',
   CRM_DATA_SHEET_002: 'El archivo no pertenece a la ficha de este cliente. Súbelo de nuevo.',
   CRM_DATA_SHEET_003: 'Ese tipo de archivo no se permite. Sube una imagen, un PDF o un documento de Office, texto o CSV.',
+  // QUI-1256: cliente de una conversación de la Bandeja.
+  CRM_INBOX_006: 'Esta conversación ya está vinculada a otro cliente.',
+  CRM_INBOX_007: 'Ya existe un cliente con estos datos en tu tienda.',
+  CRM_INBOX_008: 'El correo o el documento ya está registrado en otra tienda de tu organización. Crea el cliente sin ese dato o agrégalo desde Clientes.',
+  CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
   // Rejections a customer meets when booking a station online.
   STATION_001: 'El servicio, el profesional y la estación elegidos no son compatibles.',
   STATION_002: 'Ese horario de la estación ya fue tomado. Elige otro horario.',

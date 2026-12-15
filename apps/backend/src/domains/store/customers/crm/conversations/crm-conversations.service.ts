@@ -70,9 +70,11 @@ const PROVIDER_BY_CHANNEL: Record<string, string> = {
 };
 
 const PERSON_SELECT = { id: true, first_name: true, last_name: true } as const;
+/** A company only has `legal_name`: without it the inbox would show its number. */
+const CUSTOMER_SELECT = { ...PERSON_SELECT, legal_name: true } as const;
 
 const CONVERSATION_INCLUDE = {
-  customer: { select: PERSON_SELECT },
+  customer: { select: CUSTOMER_SELECT },
   assigned_user: { select: PERSON_SELECT },
   // QUI-1216: badge «Llegó por el anuncio X».
   ad: { select: { id: true, source_id: true, headline: true, source_url: true } },
@@ -981,6 +983,8 @@ export class CrmConversationsService {
       id: row.id,
       channel: row.channel,
       contact_address: row.contact_address,
+      // QUI-1256: WhatsApp profile name, only to prefill «Crear cliente».
+      contact_name: row.contact_name ?? null,
       status: row.status,
       customer: row.customer,
       assigned_user: row.assigned_user,

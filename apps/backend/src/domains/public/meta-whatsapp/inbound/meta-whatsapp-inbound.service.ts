@@ -11,6 +11,7 @@ import {
   toE164,
 } from '../../../../messaging/utils/mask-address.util';
 import { isOptOutKeyword } from '../../../../messaging/utils/opt-out-keywords.util';
+import { findOnlyStoreCustomer } from '../../../../messaging/contacts/contact-customer-resolver';
 import { recordConsentChanges } from '../../../store/customers/consent/customer-consent';
 import { S3Service } from '../../../../common/services/s3.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
@@ -39,6 +40,8 @@ const CAMPAIGN_REPLY_WINDOW_MS = 72 * 60 * 60 * 1000;
 const MEDIA_TYPES = ['image', 'video', 'audio', 'document', 'sticker'] as const;
 const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
 const MEDIA_TIMEOUT_MS = 20_000;
+/** Size of `crm_conversations.contact_name`. */
+const CONTACT_NAME_MAX_LENGTH = 160;
 
 /** Forward-only lifecycle: `queued < sent < delivered < read`; `failed` is terminal. */
 const STATUS_PREDECESSORS: Record<string, string[]> = {
@@ -253,6 +256,7 @@ export class MetaWhatsappInboundService {
               channel,
               message,
               options,
+              this.profileName(value.contacts, message),
             );
             if (created) outcome.messages_created++;
           }
@@ -302,6 +306,7 @@ export class MetaWhatsappInboundService {
     channel: WhatsappChannelRow,
     message: any,
     options: InboundProcessOptions,
+    contactName: string | null,
   ): Promise<boolean> {
     const wamid = typeof message?.id === 'string' ? message.id : null;
     const contact = toE164(message?.from);
@@ -324,6 +329,7 @@ export class MetaWhatsappInboundService {
       channel,
       contact,
       opened,
+      contactName,
     );
 
     // QUI-1216: the ad that opened the chat is saved before the message, so a
@@ -400,6 +406,10 @@ export class MetaWhatsappInboundService {
         status: 'open',
         closed_at: null,
         social_channel_id: channel.id,
+        // QUI-1256: the customer may rename their WhatsApp profile.
+        ...(contactName && contactName !== conversation.contact_name
+          ? { contact_name: contactName }
+          : {}),
       },
     });
 
@@ -767,6 +777,7 @@ export class MetaWhatsappInboundService {
     channel: WhatsappChannelRow,
     contact: string,
     opened?: { created: boolean },
+    contactName: string | null = null,
   ) {
     const where = {
       store_id_channel_contact_address: {
@@ -783,10 +794,17 @@ export class MetaWhatsappInboundService {
         contact,
       );
       if (!customerId) return existing;
-      await this.prisma.crm_conversations.update({
-        where: { id: existing.id },
+      // QUI-1256: only an unlinked conversation is linked, so a customer a
+      // person chose meanwhile is never replaced.
+      const linked = await this.prisma.crm_conversations.updateMany({
+        where: { id: existing.id, customer_id: null },
         data: { customer_id: customerId },
       });
+      if (!linked.count) {
+        return (
+          (await this.prisma.crm_conversations.findUnique({ where })) ?? existing
+        );
+      }
       // QUI-1216: a chat that came from an ad gives its origin to the
       // customer linked later (only when the customer had none).
       if (existing.ad_id) {
@@ -812,6 +830,7 @@ export class MetaWhatsappInboundService {
           social_channel_id: channel.id,
           channel: 'whatsapp',
           contact_address: contact,
+          contact_name: contactName,
           customer_id: customerId,
           status: 'open',
         },
@@ -916,31 +935,50 @@ export class MetaWhatsappInboundService {
   }
 
   /**
-   * Customer of this store whose phone matches the sender. Compares digits
-   * only, and accepts a stored national number (`3001234567`) when the
-   * sender adds a 1-3 digit country code (`57`). Returns null unless exactly
-   * one customer matches: a shared phone is never guessed.
-   *
-   * The expression matches the expression index agreed for `users.phone`
-   * (DECISIONES §2); the scan is bounded by `store_users.store_id`.
+   * Name of the sender's WhatsApp profile (`value.contacts`), or null when
+   * Meta does not send it. Control characters are dropped: Postgres rejects
+   * NUL and the rest would break the line in the inbox.
+   */
+  private profileName(contacts: unknown, message: any): string | null {
+    const from = toE164(message?.from);
+    const contact = this.asArray(contacts).find(
+      (item) => toE164(item?.wa_id) === from,
+    );
+    const name: unknown = contact?.profile?.name;
+    if (!from || typeof name !== 'string') return null;
+    const clean = name
+      .replace(/\p{Cc}/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return [...clean].slice(0, CONTACT_NAME_MAX_LENGTH).join('').trim() || null;
+  }
+
+  /**
+   * Customer of this store whose phone is the sender's. Null unless exactly
+   * one matches: a shared phone is never guessed (QUI-1256: the rule is
+   * shared with the rest of the inbox, `contact-customer-resolver`).
    */
   private async findCustomerByPhone(
     storeId: number,
     contact: string,
   ): Promise<number | null> {
-    const rows = await this.customersByPhone(storeId, contact, 2);
-    if (rows.length !== 1) {
-      if (rows.length > 1) {
-        this.logger.warn(
-          `Several customers of store ${storeId} share ${maskAddress(contact)}; conversation left unlinked`,
-        );
-      }
-      return null;
+    const match = await findOnlyStoreCustomer(this.prisma, storeId, {
+      kind: 'phone',
+      value: contact,
+    });
+    if (match.ambiguous) {
+      this.logger.warn(
+        `Several customers of store ${storeId} share ${maskAddress(contact)}; conversation left unlinked`,
+      );
     }
-    return rows[0];
+    return match.customer_id;
   }
 
-  /** Up to `limit` customers of the store whose phone matches the sender. */
+  /**
+   * Up to `limit` people of the store whose phone matches the sender. Wider
+   * than the customer link on purpose: it only serves the marketing opt-out,
+   * where including somebody else is safe and missing the sender is not.
+   */
   private async customersByPhone(
     storeId: number,
     contact: string,
