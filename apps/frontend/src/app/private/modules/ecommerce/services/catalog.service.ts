@@ -31,6 +31,8 @@ export interface ActiveProductPromotion {
   is_quantity_tiered?: boolean;
   /** Minimum discount preview across the tier ladder (informative only). */
   preview_min_discount?: number;
+  /** Compra mínima para que el carrito aplique la promoción (null = sin mínimo). */
+  min_purchase_amount?: number | null;
   /**
    * Ladder of quantity-tiered discount steps. Emitted by the backend (Phase
    * A.1) when the promotion is quantity-tiered (`is_quantity_tiered=true`).
