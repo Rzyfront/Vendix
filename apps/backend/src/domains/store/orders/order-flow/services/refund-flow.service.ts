@@ -1028,14 +1028,16 @@ export class RefundFlowService {
     //  - a kitchen dish: the cancel core (reuse/waste of what was consumed);
     //  - a retail line whose stock was already deducted (`inventory_committed`,
     //    e.g. a POS sale whose deferred payment committed it) or that the
-    //    person writes off: the refund's own inventory step (restock/write_off),
-    //    the core only releases what is still reserved (nothing, once committed);
+    //    person writes off: the refund's own inventory step (restock/write_off).
+    //    A written-off line that is still reserved releases its reservation
+    //    right before the write-off, and the core skips it;
     //  - any other retail line (still only reserved) with «reabastecer»: the
     //    core releases the reservation and nothing else moves (it never left).
     const undeliveredCancels: Array<{
       orderItemId: number;
       cancellationType?: OrderItemCancellationType;
       refundAmount?: number;
+      reservationReleased?: boolean;
     }> = [];
     const stockByCancelCore = new Set<number>();
     if (preDelivery) {
@@ -1446,6 +1448,26 @@ export class RefundFlowService {
             item.inventory_action === 'write_off' &&
             item.location_id
           ) {
+            // An undelivered line that was never deducted still holds its
+            // reservation. Release it BEFORE the write-off: the write-off
+            // floors «available» at 0, so releasing afterwards would add the
+            // whole quantity back as phantom sellable stock. The cancel core
+            // skips it: a second release would take a sibling line's one.
+            const undelivered = undeliveredCancels.find(
+              (line) => line.orderItemId === orderItem.id,
+            );
+            if (undelivered && orderItem.inventory_committed !== true) {
+              await this.stockLevelManager.releaseReservationQuantity(
+                'order',
+                orderId,
+                orderItem.products.id,
+                orderItem.product_variants?.id,
+                stockUnits,
+                'cancelled',
+                tx,
+              );
+              undelivered.reservationReleased = true;
+            }
             await this.stockLevelManager.updateStock(
               {
                 product_id: orderItem.products.id,

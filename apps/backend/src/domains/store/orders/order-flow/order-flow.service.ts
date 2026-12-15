@@ -6704,6 +6704,9 @@ export class OrderFlowService {
       reason: string;
       cancellationType?: OrderItemCancellationType;
       skipTotalsRecalc?: boolean;
+      /** The caller already released this line's reservation in the same tx
+       * (a second release would take a sibling line's reservation). */
+      reservationReleased?: boolean;
       classification?: OrderItemCancelClassification;
     },
   ): Promise<OrderItemCancelEffects> {
@@ -6862,7 +6865,12 @@ export class OrderFlowService {
     // handled above via `disposeConsumedPreparedLeaves`), and lines whose
     // stock was already consumed/released by the branches above.
     const releaseQty = orderItem.stock_units_consumed ?? orderItem.quantity;
-    if (orderItem.product_id != null && releaseQty > 0 && !orderItem.inventory_consumed_at_fire) {
+    if (
+      !params.reservationReleased &&
+      orderItem.product_id != null &&
+      releaseQty > 0 &&
+      !orderItem.inventory_consumed_at_fire
+    ) {
       await this.stockLevelManager.releaseReservationQuantity(
         'order',
         orderId,
@@ -6935,6 +6943,8 @@ export class OrderFlowService {
       cancellationType?: OrderItemCancellationType;
       /** Money returned for the line (net + tax) by the refund. */
       refundAmount?: number;
+      /** The refund already released the line's reservation (write-off). */
+      reservationReleased?: boolean;
     }>,
     reason: string,
   ): Promise<() => Promise<void>> {
@@ -6949,6 +6959,7 @@ export class OrderFlowService {
           reason,
           cancellationType: line.cancellationType,
           skipTotalsRecalc: true,
+          reservationReleased: line.reservationReleased,
         }),
       );
     }

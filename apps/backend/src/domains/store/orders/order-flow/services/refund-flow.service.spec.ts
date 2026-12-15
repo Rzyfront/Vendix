@@ -79,6 +79,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
   const mockStockLevelManager = {
     updateStock: jest.fn().mockResolvedValue(undefined),
+    releaseReservationQuantity: jest.fn().mockResolvedValue(0),
   };
 
   beforeEach(async () => {
@@ -764,6 +765,31 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         expect.objectContaining({ product_id: 77, quantity_change: -1, movement_type: 'damage' }),
         expect.anything(),
       );
+      // La reserva se libera antes de la baja, una sola vez y en la misma tx; el
+      // núcleo de cancelación recibe que ya se liberó. Aritmética real en
+      // `refund-write-off-reserved-stock.spec.ts`.
+      expect(mockStockLevelManager.releaseReservationQuantity).toHaveBeenCalledTimes(1);
+      expect(mockStockLevelManager.releaseReservationQuantity).toHaveBeenCalledWith(
+        'order', 8101, 77, undefined, 1, 'cancelled', mockPrisma,
+      );
+      expect(
+        mockStockLevelManager.releaseReservationQuantity.mock.invocationCallOrder[0],
+      ).toBeLessThan(mockStockLevelManager.updateStock.mock.invocationCallOrder[0]);
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
+        mockPrisma,
+        expect.anything(),
+        [{ orderItemId: 1, refundAmount: 1000, reservationReleased: true }],
+        'cliente no lo quiso',
+      );
+    });
+
+    it('dar de baja una línea ya descontada o ya entregada no libera ninguna reserva (como antes)', async () => {
+      arrange({ line: { inventory_committed: true }, action: 'write_off' });
+      await refund(1, 'write_off');
+      arrange({ line: { delivered_at: new Date() }, action: 'write_off' });
+      await refund(1, 'write_off');
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledTimes(2);
+      expect(mockStockLevelManager.releaseReservationQuantity).not.toHaveBeenCalled();
     });
 
     it('por la pasarela (reversa diferida) se rechaza antes de escribir: la línea no queda cancelada sin dinero', async () => {
