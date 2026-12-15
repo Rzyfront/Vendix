@@ -715,8 +715,13 @@ span {
   margin-right: 0.25rem;
 }
 
-/* «Motivo» de un ítem cancelado va en la línea del SKU (16px): el margen
-   negativo evita que la píldora la haga crecer. */
+/* «Motivo» de un ítem cancelado: en la tarjeta compacta no cabe junto a los dos
+   estados y va en la línea del SKU (16px; el margen negativo evita que crezca).
+   En la tabla es al revés: cabe con los estados y no junto al SKU. */
+.oi-state--reason .oi-notes {
+  display: none;
+}
+
 .oi-sku-line .oi-notes {
   display: flex;
   flex-wrap: wrap;
@@ -1050,6 +1055,14 @@ app-tooltip.od-action-tip {
 
   .oi-sku-line--notices .oi-sku {
     flex: 0 1 auto;
+  }
+
+  .oi-sku-line .oi-notes {
+    display: none;
+  }
+
+  .oi-state--reason .oi-notes {
+    display: contents;
   }
 
   .oi-name {

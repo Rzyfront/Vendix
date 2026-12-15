@@ -1234,8 +1234,8 @@
                           {{ item.product_name }}
                         </p>
                       </app-tooltip>
-                      <!-- Cancelado con motivo: ya lleva dos estados; «Motivo» cabe
-                           al lado del SKU y no junto a ellos. -->
+                      <!-- Cancelado con motivo: «Motivo» se pinta aquí y con los
+                           estados; el CSS deja ver uno solo según el ancho. -->
                       @let noticesInSkuLine = !!row.cancelReason && row.delivery === 'none' && !row.bookingPills.length;
                       <div
                         class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary"
@@ -1448,7 +1448,7 @@
                        (como develop), en escritorio y en celular. Si no hay
                        ninguno, el chip de respaldo (cita, «Pendiente de
                        cocina» o «Sin estado»). -->
-                  <div class="oi-state" role="cell" data-testid="order-item-states">
+                  <div class="oi-state" [class.oi-state--reason]="!!row.cancelReason" role="cell" data-testid="order-item-states">
                     @for (chip of row.chips; track chip.kind) {
                       <app-tooltip
                         [content]="chip.hint + (chip.at ? (chip.at | date: 'short') : '') + (chip.hintEnd ?? '')"
@@ -1469,7 +1469,7 @@
                     }
                     <!-- Sin ícono de entrega ni reserva (p. ej. venta de
                          mostrador), los avisos van junto a los estados. -->
-                    @if (row.hasNotices && row.delivery === 'none' && !row.bookingPills.length && !row.cancelReason) {
+                    @if (row.hasNotices && row.delivery === 'none' && !row.bookingPills.length) {
                       <ng-container [ngTemplateOutlet]="itemNotices" />
                     }
                   </div>
