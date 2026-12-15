@@ -40,8 +40,9 @@ const ALL: Perms = {
 };
 
 /**
- * QUI-1219 S2 · Quick actions, rendered: what each permission shows, the
- * disabled states without phone or email and what each action opens.
+ * QUI-1219 S2, QUI-1250 S2/S3 · Contact chips and quick actions, rendered:
+ * what each permission shows, what is offered without phone or email and
+ * what each chip or action opens.
  */
 describe('CustomerProfileActionsComponent', () => {
   let fixture: ComponentFixture<CustomerProfileActionsComponent>;
@@ -131,6 +132,44 @@ describe('CustomerProfileActionsComponent', () => {
     }
   });
 
+  describe('QUI-1250 S2 · contact chips', () => {
+    it('shows the phone as a call link and the email address in full (F3: the email was an empty icon)', async () => {
+      await setup({}, { email: 'e2e-envio-nocoords@roku.vendix.local', phone: '+57 300 123-4567' });
+      const phone = q('contact-phone') as HTMLAnchorElement;
+      expect(phone.getAttribute('href')).toBe('tel:+573001234567');
+      expect(phone.textContent).toContain('+57 300 123-4567');
+      expect(q('action-email')!.textContent).toContain('e2e-envio-nocoords@roku.vendix.local');
+      expect(q('action-whatsapp')!.textContent).toContain('WhatsApp');
+    });
+
+    it('without permission to write from the Bandeja the email is a plain mailto link and there is no WhatsApp chip', async () => {
+      await setup({ canMessage: false });
+      expect((q('contact-email') as HTMLAnchorElement).getAttribute('href')).toBe('mailto:a@x.co');
+      expect(q('action-email')).toBeNull();
+      expect(q('action-whatsapp')).toBeNull();
+    });
+
+    it('offers «Agregar teléfono» and «Agregar correo» when they are missing, and they ask for «Editar»', async () => {
+      await setup({}, { email: '', phone: null });
+      const edit = jasmine.createSpy('editRequested');
+      fixture.componentInstance.editRequested.subscribe(edit);
+      expect(q('contact-phone')).toBeNull();
+      expect(q('action-email')).toBeNull();
+      expect(q('action-whatsapp')).toBeNull();
+      expect(q('add-phone')!.textContent).toContain('Agregar teléfono');
+      expect(q('add-email')!.textContent).toContain('Agregar correo');
+      q('add-phone')!.click();
+      q('add-email')!.click();
+      expect(edit).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not offer «Agregar» without permission to edit the customer', async () => {
+      await setup({ canUpdate: false }, { email: '', phone: null });
+      expect(q('add-phone')).toBeNull();
+      expect(q('add-email')).toBeNull();
+    });
+  });
+
   describe('r1 H3 · «Más» respects POS and quotation permissions', () => {
     it('without POS access hides order, quotation and booking', async () => {
       await setup({ canUsePos: false, canQuote: false });
@@ -155,13 +194,22 @@ describe('CustomerProfileActionsComponent', () => {
     });
   });
 
-  it('disables email and WhatsApp (and the payment link) without email or phone', async () => {
-    await setup({}, { email: null, phone: null });
-    expect(btn('action-email')!.disabled).toBeTrue();
-    expect(q('action-email')!.getAttribute('title')).toBe('El cliente no tiene correo registrado');
-    expect(btn('action-whatsapp')!.disabled).toBeTrue();
+  it('without phone the payment link is disabled', async () => {
+    await setup({}, { email: 'a@x.co', phone: null });
     await openMore();
     expect(btn('action-payment-link')!.disabled).toBeTrue();
+    expect(q('action-payment-link')!.getAttribute('title')).toBe('El cliente no tiene teléfono registrado');
+  });
+
+  it('QUI-1250 S3 · renames «Llamada o actividad» to «Registro de actividad» and keeps every action a small chip', async () => {
+    await setup();
+    expect(q('action-activity')!.textContent?.trim()).toBe('Registro de actividad');
+    expect(host().textContent).not.toContain('Llamada o actividad');
+    for (const id of ['action-note', 'action-task', 'action-activity']) {
+      expect(q(id)!.className).withContext(id).toContain('h-8');
+    }
+    // «Más» uses the compact dropdown trigger: same 32 px pill as the chips.
+    expect(q('action-more')!.querySelector('button[aria-haspopup="menu"]')!.className).toContain('h-8');
   });
 
   it('opens the note modal in note or activity mode, and the task and email modals', async () => {
@@ -270,13 +318,22 @@ describe('CustomerProfileActionsComponent', () => {
     expect(state.linkConversation()).toBeNull();
   });
 
-  it('r5 H2 · the toolbar sticks under the header and the modals stay out of the sticky layer', async () => {
+  it('QUI-1250 F6 · the modals sit in an out-of-flow wrapper, so they never add gaps to the header layout', async () => {
     await setup();
-    const toolbar = q('actions-toolbar')!;
-    expect(toolbar.classList).toContain('sticky');
-    expect(toolbar.classList).toContain('top-[var(--profile-actions-top,0px)]');
-    // The host has no box, so the toolbar sticks along the whole profile column.
+    // The host has no box: its rows are items of the header layout.
     expect(host().classList).toContain('contents');
-    expect(toolbar.querySelector('app-customer-profile-note-modal, app-modal')).toBeNull();
+    const modals = q('profile-modals')!;
+    expect(modals.classList).toContain('absolute');
+    expect(modals.querySelector('app-customer-profile-note-modal')).not.toBeNull();
+    expect(q('actions-toolbar')!.querySelector('app-customer-profile-note-modal')).toBeNull();
+    expect(q('contact-chips')!.querySelector('app-customer-profile-note-modal')).toBeNull();
+  });
+
+  it('QUI-1250 S5 · phone order: contact before the indicators (order-3), actions after them', async () => {
+    await setup();
+    expect(q('contact-chips')!.classList).toContain('order-2');
+    expect(q('actions-toolbar')!.classList).toContain('order-4');
+    // Desktop: the actions share the contact line.
+    expect(q('actions-toolbar')!.classList).toContain('lg:order-2');
   });
 });

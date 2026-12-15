@@ -460,4 +460,31 @@ describe('CustomerProfileStore', () => {
       expect(store.indicators()?.next_booking).toBeNull();
     });
   });
+
+  describe('QUI-1250 S4 · header strip indicators', () => {
+    const loadWith = async (customer: Record<string, unknown>, profile: Record<string, unknown>) => {
+      spyOn(TestBed.inject(CustomersService), 'getCustomer').and.returnValue(of(customer) as never);
+      crm.profile.and.returnValue(of({ customer: CARLA, ...profile }) as never);
+      store.load(5);
+      await flush();
+    };
+
+    it('derives the average ticket from the same total and orders, plus since and last contact', async () => {
+      await loadWith(
+        { id: 5, first_name: 'Carla', total_spend: '486000', total_orders: 18, created_at: '2026-01-15T10:00:00Z' },
+        { last_contact_at: '2026-12-01T15:00:00Z' },
+      );
+      const indicators = store.indicators();
+      expect(indicators?.average_ticket).toBe(27000);
+      expect(indicators?.customer_since).toBe('2026-01-15T10:00:00Z');
+      expect(indicators?.last_contact_at).toBe('2026-12-01T15:00:00Z');
+    });
+
+    it('has no average ticket without orders and no last contact when the CRM never logged one', async () => {
+      await loadWith({ id: 5, first_name: 'Carla', total_spend: 0, total_orders: 0 }, { last_contact_at: null });
+      expect(store.indicators()?.average_ticket).toBeNull();
+      expect(store.indicators()?.customer_since).toBeNull();
+      expect(store.indicators()?.last_contact_at).toBeNull();
+    });
+  });
 });

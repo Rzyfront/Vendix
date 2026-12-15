@@ -86,7 +86,7 @@ describe('CustomerProfileSummaryComponent', () => {
     ) as HTMLElement | undefined;
   const links = () => Array.from(section()!.querySelectorAll('a')) as HTMLAnchorElement[];
 
-  async function render(collapsedByDefault = false): Promise<void> {
+  async function render(): Promise<void> {
     await TestBed.configureTestingModule({
       imports: [CustomerProfileSummaryComponent],
       providers: [
@@ -106,7 +106,6 @@ describe('CustomerProfileSummaryComponent', () => {
       })
       .compileComponents();
     fixture = TestBed.createComponent(CustomerProfileSummaryComponent);
-    fixture.componentRef.setInput('collapsedByDefault', collapsedByDefault);
     fixture.detectChanges();
     await fixture.whenStable();
     fixture.detectChanges();
@@ -119,26 +118,28 @@ describe('CustomerProfileSummaryComponent', () => {
     timezone = 'America/Bogota';
   });
 
-  describe('Resumen CRM y RFM', () => {
-    it('shows open tasks with the overdue ones, open opportunities and the RFM segment', async () => {
+  describe('Groups', () => {
+    it('has no «Resumen CRM» or «Valor del cliente» group (moved to the header and the follow-up)', async () => {
       await render();
 
       const content = host().textContent ?? '';
-      expect(content).toContain('Resumen CRM');
-      expect(content).toContain('1 vencida');
-      expect(content).toContain('2 · 500');
-      expect(content).toContain('Campeones');
-      expect(content).toContain('R 5 · F 4 · M 4 (de 5)');
+      expect(content).not.toContain('Resumen CRM');
+      expect(content).not.toContain('Valor del cliente');
+      expect(host().querySelector('[data-testid="summary-crm"]')).toBeNull();
     });
 
-    it('explains when there is no RFM segment yet', async () => {
-      store.profile.set({
-        ...profile(),
-        rfm: { ...profile().rfm, segment: null },
-      });
+    it('«Correos enviados» starts collapsed on desktop and phone, and still lists the emails when expanded', async () => {
+      store.emails.set([email()]);
+      store.emailsTotal.set(1);
       await render();
 
-      expect(host().textContent).toContain('Sin compras finalizadas en los últimos 365 días');
+      const toggle = section()!.querySelector('button')!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      toggle.click();
+      fixture.detectChanges();
+      await fixture.whenStable();
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(links()[0].textContent).toContain('Pedido creado');
     });
   });
 
@@ -235,44 +236,6 @@ describe('CustomerProfileSummaryComponent', () => {
       await render();
 
       expect(section()).toBeUndefined();
-    });
-  });
-
-  describe('r5', () => {
-    it('H7 · on a phone every summary group starts folded and opens on tap', async () => {
-      await render(true);
-      const groups = Array.from(host().querySelectorAll('app-customer-profile-side-group'));
-      expect(groups.length).toBeGreaterThanOrEqual(3);
-      for (const group of groups) {
-        expect(group.querySelector('button')!.getAttribute('aria-expanded')).toBe('false');
-      }
-      groups[0].querySelector('button')!.click();
-      fixture.detectChanges();
-      await fixture.whenStable();
-      expect(groups[0].querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
-    });
-
-    it('H7 · on desktop the groups start open', async () => {
-      await render(false);
-      const groups = Array.from(host().querySelectorAll('app-customer-profile-side-group'));
-      for (const group of groups) {
-        expect(group.querySelector('button')!.getAttribute('aria-expanded')).toBe('true');
-      }
-    });
-
-    it('H6 · the last contact is shown in the store time zone', async () => {
-      timezone = 'Asia/Tokyo';
-      const last = '2026-11-02T20:30:00Z';
-      store.profile.set({ ...store.profile()!, last_contact_at: last });
-      await render();
-      const expected = new Intl.DateTimeFormat('es-CO', {
-        timeZone: 'Asia/Tokyo',
-        day: 'numeric',
-        month: 'short',
-        hour: 'numeric',
-        minute: '2-digit',
-      }).format(new Date(last));
-      expect(host().querySelector('[data-testid="summary-crm"]')!.textContent).toContain(expected);
     });
   });
 });

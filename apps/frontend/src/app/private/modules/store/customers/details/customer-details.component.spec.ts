@@ -1,22 +1,36 @@
-import { WritableSignal, computed, signal } from '@angular/core';
+import {
+  CUSTOM_ELEMENTS_SCHEMA,
+  WritableSignal,
+  computed,
+  provideZonelessChangeDetection,
+  signal,
+} from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { ActivatedRoute, Router, convertToParamMap } from '@angular/router';
 import { of } from 'rxjs';
 
 import { CustomerDetailsComponent } from './customer-details.component';
 import { AuthFacade } from '../../../../../core/store/auth/auth.facade';
+import { StoreSettingsFacade } from '../../../../../core/store/store-settings/store-settings.facade';
+import { StickyHeaderComponent } from '../../../../../shared/components/sticky-header/sticky-header.component';
 import { CustomerProfileStore } from './profile/customer-profile.store';
+import { CustomerProfileHeaderComponent } from './profile/header/profile-header.component';
 
 /**
  * QUI-1219 — the profile shell: one store load per customer, the sticky-header
  * tabs swap only the center zone (legacy `?tab=crm` / `?tab=ubicaciones` land
  * on Seguimiento), tabs follow the module permissions, and the gym deep-link
- * keeps showing only for `gym` stores (H0.6).
+ * keeps showing only for `gym` stores (H0.6). QUI-1250 — the sticky bar never
+ * repeats «Activo» nor the name the header already shows.
  */
 describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
   const industries = signal<string[]>([]);
   const permissions = signal<string[]>([]);
-  let store: { load: jasmine.Spy; customer: WritableSignal<null>; displayName: () => string };
+  let store: {
+    load: jasmine.Spy;
+    customer: WritableSignal<Record<string, unknown> | null>;
+    displayName: () => string;
+  };
   let router: { navigate: jasmine.Spy };
 
   beforeEach(() => {
@@ -89,13 +103,27 @@ describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
     expect(router.navigate).toHaveBeenCalledWith(['/admin/memberships/members/profile', 7]);
   });
 
-  it('the data column folds and unfolds from the header', () => {
-    const component = createWithStoreProvided({ id: '7' });
-    expect(component.sideCollapsed()).toBeFalse();
-    component.onHeaderAction('toggle-side');
-    expect(component.sideCollapsed()).toBeTrue();
-    component.onHeaderAction('toggle-side');
-    expect(component.sideCollapsed()).toBeFalse();
+  describe('QUI-1250 S6 · sticky bar without duplicates', () => {
+    it('reads «Cliente» while the header shows the name, and the name once it scrolls away', () => {
+      const component = createWithStoreProvided({ id: '7' });
+      store.customer.set({ id: 7, state: 'active' });
+      expect(component.barTitle()).toBe('Cliente');
+      component.identityInView.set(false);
+      expect(component.barTitle()).toBe('Ana Gómez');
+      component.identityInView.set(true);
+      expect(component.barTitle()).toBe('Cliente');
+    });
+
+    it('says «Cliente» while the customer is loading, even with the header out of view', () => {
+      const component = createWithStoreProvided({ id: '7' });
+      component.identityInView.set(false);
+      expect(component.barTitle()).toBe('Cliente');
+    });
+
+    it('carries no «Ocultar datos» action (two columns, the data panel stays)', () => {
+      const component = createWithStoreProvided({ id: '7' });
+      expect(component.headerActions()).toEqual([]);
+    });
   });
 
   describe('viewport (H9)', () => {
@@ -121,13 +149,114 @@ describe('CustomerDetailsComponent (QUI-1219 profile shell)', () => {
       expect(component.isDesktop()).toBeTrue();
     });
 
-    it('offers the fold action only on desktop and removes the listener on destroy', () => {
-      const component = createWithStoreProvided({ id: '7' });
-      expect(component.headerActions().some((a) => a.id === 'toggle-side')).toBeTrue();
-      handler!({ matches: false });
-      expect(component.headerActions().some((a) => a.id === 'toggle-side')).toBeFalse();
+    it('removes the listener on destroy', () => {
+      createWithStoreProvided({ id: '7' });
       TestBed.resetTestingModule();
       expect(removed).toHaveBeenCalled();
+    });
+  });
+
+  describe('page in the layout (QUI-1250 r1)', () => {
+    const BANNERS = 48;
+    const HEADER = 300;
+    let layout: HTMLElement | undefined;
+
+    afterEach(() => {
+      layout?.remove();
+      layout = undefined;
+    });
+
+    /** The page inside a scrolling `main` placed under the layout header, as in the store admin. */
+    async function renderInLayout() {
+      TestBed.resetTestingModule();
+      const profileStore = {
+        load: jasmine.createSpy('load'),
+        customerId: signal(7),
+        customer: signal<Record<string, unknown> | null>({ id: 7, state: 'active' }),
+        displayName: () => 'Ana Gómez',
+      };
+      router = { navigate: jasmine.createSpy('navigate') };
+      await TestBed.configureTestingModule({
+        imports: [CustomerDetailsComponent],
+        providers: [
+          provideZonelessChangeDetection(),
+          {
+            provide: ActivatedRoute,
+            useValue: {
+              paramMap: of(convertToParamMap({ id: '7' })),
+              queryParamMap: of(convertToParamMap({})),
+            },
+          },
+          { provide: Router, useValue: router },
+          { provide: StoreSettingsFacade, useValue: { timezone: signal('America/Bogota') } },
+          {
+            provide: AuthFacade,
+            useValue: {
+              storeIndustries: industries,
+              isGym: computed(() => industries().includes('gym')),
+              isHospitality: computed(() => industries().includes('hospitality')),
+              isOwner: () => false,
+              hasPermission: (permission: string) => permissions().includes(permission),
+            },
+          },
+        ],
+      })
+        .overrideComponent(CustomerProfileHeaderComponent, {
+          set: { template: `<div style="height:${HEADER}px"></div>`, imports: [] },
+        })
+        .overrideComponent(CustomerDetailsComponent, {
+          set: {
+            imports: [StickyHeaderComponent, CustomerProfileHeaderComponent],
+            providers: [{ provide: CustomerProfileStore, useValue: profileStore }],
+            schemas: [CUSTOM_ELEMENTS_SCHEMA],
+          },
+        })
+        .compileComponents();
+      const fixture = TestBed.createComponent(CustomerDetailsComponent);
+      layout = document.createElement('div');
+      layout.style.cssText = `position:fixed;left:0;top:0;width:1000px;height:500px;padding-top:${BANNERS}px;box-sizing:border-box`;
+      const main = document.createElement('main');
+      main.style.cssText = 'height:100%;overflow-y:auto';
+      layout.appendChild(main);
+      document.body.appendChild(layout);
+      main.appendChild(fixture.nativeElement);
+      (fixture.nativeElement as HTMLElement).style.cssText = 'display:block;min-height:3000px';
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const host = fixture.nativeElement as HTMLElement;
+      const bar = host.querySelector<HTMLElement>('app-sticky-header')!;
+      const header = host.querySelector<HTMLElement>('app-customer-profile-header')!;
+      /** Scrolls until the header ends `offset` px below the lower edge of the bar. */
+      const scrollHeaderTo = async (offset: number) => {
+        const barBottom = main.getBoundingClientRect().top + bar.offsetHeight;
+        main.scrollTop += header.getBoundingClientRect().bottom - barBottom - offset;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      };
+      return { fixture, host, bar, scrollHeaderTo };
+    }
+
+    it('H8 · swaps the title exactly when the header goes under the bar, also after the bar grows', async () => {
+      const { fixture, bar, scrollHeaderTo } = await renderInLayout();
+      const component = fixture.componentInstance;
+      await scrollHeaderTo(10);
+      expect(component.barTitle()).toBe('Cliente');
+      await scrollHeaderTo(-10);
+      expect(component.barTitle()).toBe('Ana Gómez');
+
+      bar.style.minHeight = `${bar.offsetHeight + 40}px`;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await fixture.whenStable();
+      await scrollHeaderTo(10);
+      expect(component.barTitle()).toBe('Cliente');
+      await scrollHeaderTo(-10);
+      expect(component.barTitle()).toBe('Ana Gómez');
+    });
+
+    it('H3 · the data panel does not clip the «Responsable» results list', async () => {
+      const { host } = await renderInLayout();
+      const panel = host.querySelector<HTMLElement>('[data-testid="profile-side"]')!;
+      expect(getComputedStyle(panel).overflowX).toBe('visible');
+      expect(getComputedStyle(panel).overflowY).toBe('visible');
     });
   });
 
