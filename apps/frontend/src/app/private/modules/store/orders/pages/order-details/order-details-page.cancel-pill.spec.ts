@@ -1,5 +1,5 @@
 import { CdkConnectedOverlay, CdkOverlayOrigin } from '@angular/cdk/overlay';
-import { DatePipe, NgClass } from '@angular/common';
+import { DatePipe, NgClass, NgTemplateOutlet } from '@angular/common';
 import { provideHttpClient } from '@angular/common/http';
 import { provideHttpClientTesting } from '@angular/common/http/testing';
 import { NO_ERRORS_SCHEMA, signal } from '@angular/core';
@@ -98,6 +98,7 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
           DatePipe,
           IconComponent,
           NgClass,
+          NgTemplateOutlet,
           ProviderNamePipe,
           TooltipComponent,
         ],
@@ -208,5 +209,98 @@ describe('OrderDetailsPageComponent — píldora «Cancelar» del ítem', () => 
     const cancel = spyOn(t.page, 'cancelItem');
     t.pill()!.click();
     expect(cancel).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Las píldoras comparten la línea del ícono de entrega: la fila mide lo mismo
+   * con ellas que sin ellas. Se mide en el navegador, con los anchos que tiene
+   * la tarjeta en escritorio (tabla) y en celular (compacta).
+   */
+  describe('posición en la fila', () => {
+    const DELIVER = '[data-testid="order-item-deliver-toggle"]';
+    const NOTICES = '[data-testid="order-item-notices"]';
+    const CARD_WIDTHS = { escritorio: 846, celular: 350, 'celular de 320px': 310 };
+
+    const deliverOnly = { available_actions: can('deliver') };
+    const abono = { payments: [{ state: 'succeeded', amount: 1000 }] };
+    const variants: Record<string, Record<string, unknown>> = {
+      'ítem simple': {},
+      'con nota, promoción y tarifa': {
+        notes: 'Sin hielo',
+        promotion_label: '2x1',
+        applied_price_tier_name_snapshot: 'Mayorista',
+      },
+    };
+
+    function rowAt(el: HTMLElement, width: number): HTMLElement {
+      const table = el.querySelector<HTMLElement>('.oi-table')!;
+      table.style.width = `${width}px`;
+      table.style.minWidth = `${width}px`; // gana al max-width de hojas globales del paquete de pruebas
+      return el.querySelector<HTMLElement>('[data-testid="order-item-row"]')!;
+    }
+    const height = (el: HTMLElement) => el.getBoundingClientRect().height;
+    const middle = (el: Element) => {
+      const box = el.getBoundingClientRect();
+      return box.top + box.height / 2;
+    };
+
+    async function rowHeight(item: Record<string, unknown>, order: Record<string, unknown>, width: number) {
+      const t = await render([line(item)], order);
+      const result = { height: height(rowAt(t.el, width)), notices: t.el.querySelectorAll(`${NOTICES} app-badge`).length };
+      TestBed.resetTestingModule();
+      return result;
+    }
+
+    for (const [device, width] of Object.entries(CARD_WIDTHS)) {
+      for (const [name, over] of Object.entries(variants)) {
+        it(`${device}, ${name}: el alto no cambia al aparecer «Cancelar», «Reembolso» ni las dos`, async () => {
+          const none = await rowHeight({ ...over, ...deliverOnly }, {}, width);
+          const cancel = await rowHeight(over, {}, width);
+          const refund = await rowHeight(
+            { ...over, ...deliverOnly },
+            { ...abono, available_actions: can('refund') },
+            width,
+          );
+          const both = await rowHeight(over, { ...abono, available_actions: can('refund') }, width);
+          expect([none, cancel, refund, both].map((r) => r.notices)).toEqual([0, 1, 1, 2]);
+          expect(cancel.height).toBeCloseTo(none.height, 1);
+          expect(refund.height).toBeCloseTo(none.height, 1);
+          expect(both.height).toBeCloseTo(none.height, 1);
+        });
+      }
+
+      it(`${device}: a la derecha del ícono de entrega, centradas con él y sin tocarlo`, async () => {
+        const t = await render([line()], { ...abono, available_actions: can('refund') });
+        rowAt(t.el, width);
+        const deliver = t.el.querySelector(DELIVER)!;
+        const refund = t.el.querySelector('[data-testid="order-item-paid-notice"]')!;
+        expect(deliver.closest('.oi-desk-lead')!.contains(t.pill())).toBeTrue();
+        for (const pill of [refund, t.pill()!]) {
+          expect(middle(pill)).toBeCloseTo(middle(deliver), 0);
+          expect(pill.getBoundingClientRect().left).toBeGreaterThanOrEqual(deliver.getBoundingClientRect().right + 8);
+        }
+      });
+    }
+
+    it('pantalla de 1280px con el menú lateral abierto: cada píldora sola sigue junto al ícono', async () => {
+      const width = 686;
+      const none = await rowHeight(deliverOnly, {}, width);
+      const cancel = await rowHeight({}, {}, width);
+      const refund = await rowHeight(deliverOnly, { ...abono, available_actions: can('refund') }, width);
+      expect(cancel.height).toBeCloseTo(none.height, 1);
+      expect(refund.height).toBeCloseTo(none.height, 1);
+    });
+
+    it('sin ícono de entrega ni reserva: «Motivo» usa la línea del SKU y la fila no crece', async () => {
+      const gone = { cancelled_at: '2026-12-01T10:00:00Z', available_actions: [] };
+      const none = await rowHeight(gone, {}, CARD_WIDTHS.escritorio);
+      const t = await render([line({ ...gone, cancellation_reason: 'Se fue' })]);
+      const row = rowAt(t.el, CARD_WIDTHS.escritorio);
+      const reason = t.el.querySelector('[data-testid="order-item-cancel-reason"]')!;
+      expect(t.el.querySelector(DELIVER)).toBeNull();
+      expect(reason.closest('.oi-sku-line')).not.toBeNull();
+      expect(middle(reason)).toBeCloseTo(middle(t.el.querySelector('.oi-sku')!), 0);
+      expect(height(row)).toBeCloseTo(none.height, 1);
+    });
   });
 });
