@@ -58,11 +58,6 @@ describe('customer-quick-edit.util (QUI-1255)', () => {
       });
     });
 
-    it('borrar el teléfono lo envía vacío (el backend lo guarda como sin teléfono)', () => {
-      const value = { ...quickEditValueFrom(camila), phone: '' };
-      expect(buildQuickEditPayload(camila, value).phone).toBe('');
-    });
-
     it('un correo vacío no viaja; uno distinto sí', () => {
       expect(buildQuickEditPayload(camila, { ...quickEditValueFrom(camila), email: '' }).email).toBeUndefined();
       expect(
@@ -174,6 +169,34 @@ describe('customer-quick-edit.util (QUI-1255)', () => {
       const errors = quickEditErrors(camila, { ...base, email: 'camila@', phone: '300abc' });
       expect(errors.email).toBeDefined();
       expect(errors.phone).toBeDefined();
+    });
+
+    // Revisión r2 (H5): mismos mínimos que el formulario de Clientes.
+    it('el teléfono no se puede vaciar y exige al menos 7 caracteres', () => {
+      expect(quickEditErrors(camila, { ...base, phone: ' ' }).phone).toContain('no se puede dejar vacío');
+      expect(quickEditErrors(camila, { ...base, phone: '300111' }).phone).toContain('al menos 7');
+      expect(quickEditErrors(camila, { ...base, phone: '3001112' })).toEqual({});
+    });
+
+    it('persona natural: nombre y apellido de al menos 2 letras, y el apellido no se puede vaciar', () => {
+      expect(quickEditErrors(camila, { ...base, first_name: 'C' }).first_name).toContain('al menos 2');
+      expect(quickEditErrors(camila, { ...base, last_name: 'T' }).last_name).toContain('al menos 2');
+      expect(quickEditErrors(camila, { ...base, last_name: '' }).last_name).toContain('Escribe el apellido');
+      expect(quickEditErrors(camila, { ...base, first_name: 'Li', last_name: 'Wu' })).toEqual({});
+    });
+
+    it('pasar de jurídica a natural exige nombre y apellido', () => {
+      const acme: PosCustomer = {
+        ...camila, person_type: 'JURIDICA', first_name: '', last_name: '', legal_name: 'Acme SAS',
+        document_type: 'NIT', document_number: '900123456',
+      };
+      const errors = quickEditErrors(acme, { ...quickEditValueFrom(acme), person_type: 'NATURAL' });
+      expect(Object.keys(errors).sort()).toEqual(['first_name', 'last_name']);
+    });
+
+    it('una ficha antigua sin apellido ni teléfono no impide corregir el correo', () => {
+      const legacy: PosCustomer = { ...camila, last_name: '', phone: undefined };
+      expect(quickEditErrors(legacy, { ...quickEditValueFrom(legacy), email: 'nueva@test.co' })).toEqual({});
     });
 
     it('un documento antiguo fuera de formato no impide corregir el teléfono', () => {

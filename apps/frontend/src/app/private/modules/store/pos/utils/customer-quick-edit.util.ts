@@ -25,6 +25,9 @@ import { customerDocumentRequirement } from './customer-document-requirement.uti
 
 /** Mismo patrón que `CreateCustomerDto.phone` en el backend. */
 export const QUICK_EDIT_PHONE_PATTERN = /^[\d+#*\s()-]*$/;
+/** Mismos mínimos que el formulario de Clientes (`customer-modal`). */
+const NAME_MIN_LENGTH = 2;
+const PHONE_MIN_LENGTH = 7;
 
 /** ¿Es el registro compartido de «Consumidor final»? (no se edita desde la venta). */
 export function isSharedFinalConsumerCustomer(
@@ -100,7 +103,7 @@ export function quickEditVerificationDigit(identity: DocumentIdentityValue): str
  * - Documento: tipo y número viajan juntos; un NIT viaja sin DV pegado y con
  *   su DV recalculado.
  * - Correo: vacío no viaja (el backend lo trata como «sin cambio»).
- * - Teléfono: vacío viaja como `''` y el backend lo guarda como sin teléfono.
+ * - Teléfono: viaja si cambió; `quickEditErrors` no deja vaciar uno guardado.
  */
 export function buildQuickEditPayload(
   original: PosCustomer,
@@ -144,7 +147,7 @@ export function buildQuickEditPayload(
 
 /** Errores por campo del formulario (solo las claves con error). */
 export type CustomerQuickEditErrors = Partial<
-  Record<'first_name' | 'legal_name' | 'document' | 'email' | 'phone', string>
+  Record<'first_name' | 'last_name' | 'legal_name' | 'document' | 'email' | 'phone', string>
 >;
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -152,12 +155,14 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 /**
  * Validación del formulario con las reglas del módulo de Clientes: par
  * tipo↔número obligatorio, formato del catálogo `DOCUMENT_TYPES`, persona
- * jurídica solo con NIT, correo y teléfono bien escritos.
+ * jurídica solo con NIT, nombre y apellido de al menos 2 letras, teléfono de al
+ * menos 7 y correo bien escrito.
  *
- * Documento, correo y teléfono se validan solo si cambiaron: una ficha antigua
- * con un dato fuera de formato no debe impedir corregir otro. Vaciar un correo
- * o un documento ya guardado se avisa, porque el servidor lo toma como «sin
- * cambio» y el cajero creería que lo borró.
+ * Apellido, documento, correo y teléfono se validan solo si cambiaron: una ficha
+ * antigua con un dato vacío o fuera de formato no debe impedir corregir otro.
+ * Vaciar uno ya guardado se avisa: el servidor toma correo y documento vacíos
+ * como «sin cambio», y sin teléfono o apellido la ficha queda inválida para el
+ * módulo de Clientes.
  */
 export function quickEditErrors(
   original: PosCustomer,
@@ -169,8 +174,24 @@ export function quickEditErrors(
 
   if (isJuridica) {
     if (!text(value.legal_name)) errors.legal_name = 'Escribe la razón social.';
-  } else if (!text(value.first_name)) {
-    errors.first_name = 'Escribe el nombre.';
+  } else {
+    const personChanged = value.person_type !== before.person_type;
+    const firstName = text(value.first_name);
+    const lastName = text(value.last_name);
+    if (!firstName) {
+      errors.first_name = 'Escribe el nombre.';
+    } else if (
+      (personChanged || firstName !== before.first_name) &&
+      firstName.length < NAME_MIN_LENGTH
+    ) {
+      errors.first_name = `El nombre debe tener al menos ${NAME_MIN_LENGTH} letras.`;
+    }
+    if (personChanged || lastName !== before.last_name) {
+      if (!lastName) errors.last_name = 'Escribe el apellido.';
+      else if (lastName.length < NAME_MIN_LENGTH) {
+        errors.last_name = `El apellido debe tener al menos ${NAME_MIN_LENGTH} letras.`;
+      }
+    }
   }
 
   const type = text(value.identity.documentType);
@@ -189,8 +210,13 @@ export function quickEditErrors(
   }
 
   const phone = text(value.phone);
-  if (phone !== before.phone && !QUICK_EDIT_PHONE_PATTERN.test(phone)) {
-    errors.phone = 'El teléfono solo admite números, espacios y los signos + # * - ( ).';
+  if (phone !== before.phone) {
+    if (!phone) errors.phone = 'El teléfono no se puede dejar vacío; escribe el nuevo.';
+    else if (!QUICK_EDIT_PHONE_PATTERN.test(phone)) {
+      errors.phone = 'El teléfono solo admite números, espacios y los signos + # * - ( ).';
+    } else if (phone.length < PHONE_MIN_LENGTH) {
+      errors.phone = `El teléfono debe tener al menos ${PHONE_MIN_LENGTH} caracteres.`;
+    }
   }
   return errors;
 }
