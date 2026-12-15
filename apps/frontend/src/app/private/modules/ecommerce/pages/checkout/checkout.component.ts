@@ -1909,6 +1909,7 @@ export class CheckoutComponent implements OnInit {
     this.departments.set(await this.countryService.getDepartments());
     this.loading_departments.set(false);
     if (this.departments().length > 0) ctrl?.enable({ emitEvent: false });
+    this.syncAddressFormState();
   }
 
   private async loadCities(depId: number): Promise<void> {
@@ -1918,6 +1919,17 @@ export class CheckoutComponent implements OnInit {
     this.cities.set(await this.countryService.getCitiesByDepartment(depId));
     this.loading_cities.set(false);
     if (this.cities().length > 0) ctrl?.enable({ emitEvent: false });
+    this.syncAddressFormState();
+  }
+
+  /**
+   * Habilitar un campo con `emitEvent: false` cambia la validez del formulario
+   * sin avisar a las signals: sin esto, al faltar la ciudad el paso quedaba en
+   * «Calculando la tarifa…» en vez de decir qué falta.
+   */
+  private syncAddressFormState(): void {
+    this.addressFormValid.set(this.address_form.valid);
+    this.addressFormRev.update((v) => v + 1);
   }
 
   private normalizeGeoName(value: string | null | undefined): string {
@@ -1967,8 +1979,7 @@ export class CheckoutComponent implements OnInit {
         return;
       }
       cityCtrl?.setValue(city.id, { emitEvent: false });
-      this.addressFormValid.set(this.address_form.valid);
-      this.addressFormRev.update((v) => v + 1);
+      this.syncAddressFormState();
       this.scope_locked.set(true);
       void this.loadScopeFocus(muni);
     } finally {

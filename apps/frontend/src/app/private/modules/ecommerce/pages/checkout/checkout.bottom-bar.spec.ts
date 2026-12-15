@@ -6,6 +6,7 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
 
+import { CountryService } from '../../../../../services/country.service';
 import { AuthFacade, TenantFacade } from '../../../../../core/store';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AccountService } from '../../services/account.service';
@@ -301,6 +302,29 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     const reason = cmp.shippingBlockedReason();
     expect(reason).toBeTruthy();
     expect(text(query('.cart-bar .checkout-block-reason'))).toBe(reason!);
+    expect(cta().disabled).toBe(false);
+  });
+
+  it('falta la ciudad y su lista llega después: dice que falta y «Continuar» guía', async () => {
+    await render();
+    let deliver!: (cities: never[]) => void;
+    spyOn(TestBed.inject(CountryService), 'getCitiesByDepartment').and.returnValue(
+      new Promise((resolve) => (deliver = resolve as never)) as never,
+    );
+    spyOn(cmp, 'hasQuotableLocation' as never).and.returnValue(true as never);
+    spyOn(cmp, 'refreshShippingQuote' as never).and.resolveTo(undefined as never);
+    cmp.use_new_address.set(true);
+    cmp.selected_delivery.set('home');
+    const form = cmp.address_form;
+    form.get('state_province')!.enable();
+    form.patchValue({ address_line1: 'Calle 10 # 20-30', phone_number: '3001234567' });
+    form.get('state_province')!.setValue('5');
+    await settle();
+    deliver([{ id: 1, name: 'Medellín' }] as never[]);
+    await settle();
+
+    expect(form.get('city')!.enabled).toBe(true);
+    expect(cmp.shippingBlockedReason()).toContain('Completa tu dirección');
     expect(cta().disabled).toBe(false);
   });
 
