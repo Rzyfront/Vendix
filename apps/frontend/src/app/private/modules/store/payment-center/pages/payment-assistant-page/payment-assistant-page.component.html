@@ -45,7 +45,9 @@
       />
       <app-setting-toggle
         label="Correo de avisos bancarios"
-        description="Te damos una dirección única para reenviar los avisos de transferencias de tu banco."
+        [description]="emailUnavailable()
+          ? 'Está encendido, pero por ahora no puede recibir avisos. Puedes apagarlo aquí.'
+          : 'Te damos una dirección única para reenviar los avisos de transferencias de tu banco.'"
         [formControl]="emailCtrl"
         (changed)="onToggle('notices_email_enabled', $event)"
       />
@@ -73,7 +75,9 @@
       <app-card [responsive]="true">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-sm font-semibold text-text-primary">Tu dirección de avisos</h3>
-          <app-badge [variant]="connectionVariant()" size="sm">{{ connection() }}</app-badge>
+          @if (!emailUnavailable()) {
+            <app-badge [variant]="connectionVariant()" size="sm">{{ connection() }}</app-badge>
+          }
         </div>
 
         @if (mailboxAddress(); as address) {
@@ -103,7 +107,7 @@
           <p class="mt-2 text-sm text-text-secondary">La recepción de correos no está disponible por ahora, así que no hay una dirección para recibir avisos.</p>
         }
 
-        @if (canEdit()) {
+        @if (canEdit() && !emailUnavailable()) {
           <div class="mt-4 rounded-xl border border-border p-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
               <div class="min-w-0">
@@ -155,18 +159,20 @@
         }
       </app-card>
 
-      <!-- 3 · Guide (S3) -->
-      <app-card [responsive]="true">
-        <h3 class="mb-3 text-sm font-semibold text-text-primary">Guía de configuración</h3>
-        <app-assistant-guide
-          [address]="mailboxAddress()"
-          [gmailCode]="gmailCode()"
-          [loadingCode]="loadingCode()"
-          [canEdit]="canEdit()"
-          [timezone]="timezone()"
-          (refreshCode)="refreshGmailCode()"
-        />
-      </app-card>
+      <!-- 3 · Guide (S3): it asks to paste the address, so it needs one -->
+      @if (!emailUnavailable()) {
+        <app-card [responsive]="true">
+          <h3 class="mb-3 text-sm font-semibold text-text-primary">Guía de configuración</h3>
+          <app-assistant-guide
+            [address]="mailboxAddress()"
+            [gmailCode]="gmailCode()"
+            [loadingCode]="loadingCode()"
+            [canEdit]="canEdit()"
+            [timezone]="timezone()"
+            (refreshCode)="refreshGmailCode()"
+          />
+        </app-card>
+      }
     }
 
     <!-- 4 · Supported banks (S4) -->
