@@ -11,6 +11,8 @@ import {
   WORKFLOW_DATA_CHAT,
   WORKFLOW_DATA_SUBJECT,
   WorkflowTriggerData,
+  sharedOncePer,
+  sharedOnceText,
   triggerLabel,
 } from "./workflow-triggers";
 import { isWaitTime, parseCron, parseExpression } from "./workflow-expression";
@@ -65,6 +67,7 @@ import {
   WORKFLOW_SECRET_INPUTS,
   WORKFLOW_SECRET_NAME_PATTERN,
   WORKFLOW_KEY_PATTERN as RECORD_KEY_PATTERN,
+  WorkflowDefinitionV1,
 } from "./workflow-contract";
 
 export const WORKFLOW_ISSUE_CODES = [
@@ -116,6 +119,7 @@ export const WORKFLOW_ISSUE_CODES = [
   "ERROR_POLICY_INVALID",
   "TRIGGER_INVALID",
   "TRIGGER_DATA_MISSING",
+  "TRIGGER_ONCE_SHARED",
   "HTTP_OUTPUT_INVALID",
   "SECRET_UNKNOWN",
   "FORM_STEPS_INVALID",
@@ -699,6 +703,7 @@ function run(input: unknown, ctx: WorkflowValidationContext, c: Collector) {
   checkExternalTriggers(input, fields, ctx, c);
   checkGoverns(input, fields, c);
   checkTriggerData(input, fields, c);
+  checkSharedOnce(input, c);
 }
 
 /** Keys each trigger kind accepts besides `kind`, `id` and `ui` (QUI-1258). */
@@ -870,6 +875,18 @@ function checkTriggerData(input: Json, fields: FieldMap, c: Collector) {
       `La etapa "${isNonEmptyStr(stage["name"]) ? stage["name"] : gap.stage_key}" usa ${what}, que no llega por ${gap.missing.map(name).join(" ni por ")}: ${chat ? "esas solicitudes no tienen chat" : "en esas solicitudes queda vacío"}.`,
       gap.stage_key,
     );
+  }
+}
+
+/** QUI-1258: warns when «no repetir» makes one event of the flow keep another out. */
+function checkSharedOnce(input: Json, c: Collector) {
+  const triggers = input["triggers"];
+  if (!Array.isArray(triggers) || !triggers.every(isKnownTriggerShape) || !isObj(input["entry"])) return;
+  const stages = Array.isArray(input["stages"]) ? input["stages"].filter(isObj) : [];
+  const def = { ...input, stages } as unknown as WorkflowDefinitionV1;
+  for (const shared of sharedOncePer(def)) {
+    const last = shared.triggers[shared.triggers.length - 1];
+    c.warn("TRIGGER_ONCE_SHARED", `triggers[${last}]`, sharedOnceText(def, shared));
   }
 }
 

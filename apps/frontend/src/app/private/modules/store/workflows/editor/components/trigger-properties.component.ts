@@ -13,6 +13,8 @@ import {
   WorkflowTriggerKey,
 } from '../../../../../../shared/workflows/contract/workflow-contract';
 import {
+  sharedOncePer,
+  sharedOnceText,
   triggerCatalogKey,
   triggerLabel,
   triggerSpec,
@@ -106,6 +108,9 @@ import { TriggerEventPickerComponent } from './trigger-event-picker.component';
             />
           }
           <p class="text-xs text-text-secondary" data-testid="no-repeat-help">{{ ruleText() }}</p>
+          @for (text of sharedRules(); track text) {
+            <p class="rounded-lg border border-warning/25 bg-warning/10 p-2 text-xs text-text-primary" data-testid="no-repeat-shared">{{ text }}</p>
+          }
           <p class="text-xs text-text-secondary">Es una sola regla para todos los disparadores del flujo.</p>
         </div>
 
@@ -161,6 +166,16 @@ export class TriggerPropertiesComponent {
     return this.hours() > 0
       ? `No vuelve a entrar ${who} hasta que pase ese tiempo, aunque llegue por otro disparador.`
       : `Apagada: ${who.replaceAll(' ni ', ' o ')} puede entrar varias veces seguidas.`;
+  });
+
+  /** Other events of the flow that the rule counts as the same record as this one. */
+  readonly sharedRules = computed(() => {
+    const draft = this.store.draft();
+    const index = draft?.triggers?.findIndex((t) => t.id === this.trigger()?.id) ?? -1;
+    if (!draft || index < 0) return [];
+    return sharedOncePer(draft)
+      .filter((s) => s.triggers.includes(index))
+      .map((s) => sharedOnceText(draft, s));
   });
 
   setEvent(key: WorkflowTriggerKey): void {

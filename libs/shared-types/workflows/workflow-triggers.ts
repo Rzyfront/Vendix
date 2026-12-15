@@ -11,6 +11,7 @@ import {
   WORKFLOW_EVENT_CATALOG,
   WorkflowDefinitionV1,
   WorkflowEventSpec,
+  WorkflowOncePerSpec,
   WorkflowStageDef,
   WorkflowTriggerDef,
   WorkflowTriggerKey,
@@ -92,6 +93,53 @@ export interface WorkflowEntryClaim {
   key: string;
 }
 
+/** `once_per` of a trigger in this flow; empty when the rule does not apply. */
+function onceRules(def: WorkflowDefinitionV1, triggerKey: string): readonly WorkflowOncePerSpec[] {
+  if (!def.entry || !(def.entry.no_repeat_hours > 0)) return [];
+  if (
+    triggerKey === "whatsapp.message_received" &&
+    def.stages.some((s) => s.type === "ai_agent")
+  ) {
+    return [];
+  }
+  return triggerSpec(triggerKey)?.once_per ?? [];
+}
+
+/** Different events of a flow that count the same customer or record. */
+export interface WorkflowSharedOnce {
+  /** «la misma venta», «la misma sesión de caja»… */
+  label: string;
+  /** Indexes in `triggers`; at least two. */
+  triggers: number[];
+}
+
+/**
+ * Events that keep each other out while «no repetir» is on: opening and
+ * closing a cash session are the same session, so only the first one enters.
+ */
+export function sharedOncePer(def: WorkflowDefinitionV1): WorkflowSharedOnce[] {
+  const groups = new Map<string, { label: string; keys: Set<string>; triggers: number[] }>();
+  (def.triggers ?? []).forEach((t, index) => {
+    const key = triggerCatalogKey(t);
+    for (const once of onceRules(def, key)) {
+      const group = groups.get(once.entity) ?? { label: once.label, keys: new Set<string>(), triggers: [] };
+      group.keys.add(key);
+      group.triggers.push(index);
+      groups.set(once.entity, group);
+    }
+  });
+  return [...groups.values()]
+    .filter((g) => g.keys.size > 1)
+    .map(({ label, triggers }) => ({ label, triggers }));
+}
+
+/** «Caja abierta» y «Caja cerrada»: why only the first one enters. */
+export function sharedOnceText(def: WorkflowDefinitionV1, shared: WorkflowSharedOnce): string {
+  const names = [...new Set(shared.triggers.map((i) => `«${triggerLabel(def.triggers![i])}»`))];
+  const hours = def.entry?.no_repeat_hours ?? 0;
+  return `${names.slice(0, -1).join(", ")} y ${names[names.length - 1]} cuentan ${shared.label}: con «No repetir» en ${hours} ${hours === 1 ? "hora" : "horas"}, solo entra el primero que llegue. Para que entren todos, apaga la regla o usa un flujo por evento.`;
+}
+
 /**
  * Customers or records a start is about, sorted so two starts always take
  * them in the same order. Empty: the rule does not apply to this start (off,
@@ -106,15 +154,8 @@ export function entryClaims(
   triggerKey: string,
   context: Readonly<Record<string, unknown>>,
 ): WorkflowEntryClaim[] {
-  if (!def.entry || !(def.entry.no_repeat_hours > 0)) return [];
-  if (
-    triggerKey === "whatsapp.message_received" &&
-    def.stages.some((s) => s.type === "ai_agent")
-  ) {
-    return [];
-  }
   const claims: WorkflowEntryClaim[] = [];
-  for (const once of triggerSpec(triggerKey)?.once_per ?? []) {
+  for (const once of onceRules(def, triggerKey)) {
     const values = once.keys.map((k) => {
       const v = context[k];
       return v === null || v === undefined ? "" : String(v).trim().toLowerCase();
@@ -200,6 +241,62 @@ function writesOf(stage: Json): Set<string> {
  */
 function readsOf(stage: Json): Set<string> {
   const out = new Set<string>();
+  for (const key of [
+    "assignee",
+    "due",
+    "transitions",
+    "guards",
+    "wait",
+    "loop",
+    "subflow",
+    "ai",
+    "agent",
+    "parallel",
+    ...HOOKS,
+  ]) {
+    readData(stage[key], out);
+  }
+  if (
+    stage["type"] === "ai_agent" ||
+    hookActions(stage).some((a) => CHAT_ACTIONS.includes(String(a["action"])))
+  ) {
+    out.add(WORKFLOW_DATA_CHAT);
+  }
+  if (isObj(stage["ai"])) {
+    arr(stage["ai"]["inputs"]).forEach((k) => typeof k === "string" && out.add(k));
+  }
+  return out;
+}
+
+/**
+ * Data a stage reads as the request enters, before anybody fills its form:
+ * the `on_enter` actions, the assignees and the due date. Only an earlier
+ * `set_field` of the same list is already there.
+ */
+function entryReadsOf(stage: Json): Set<string> {
+  const out = new Set<string>();
+  const written = new Set<string>();
+  const read = (v: unknown) => {
+    const found = new Set<string>();
+    readData(v, found);
+    for (const data of found) if (!written.has(data)) out.add(data);
+  };
+  for (const a of arr(stage["on_enter"])) {
+    read(a);
+    if (isObj(a) && a["action"] === "set_field" && typeof a["field"] === "string") {
+      written.add(a["field"]);
+    }
+  }
+  read(stage["assignee"]);
+  read(stage["due"]);
+  if (isObj(stage["parallel"])) {
+    for (const b of arr(stage["parallel"]["branches"])) if (isObj(b)) read(b["assignee"]);
+  }
+  return out;
+}
+
+/** Adds to `out` the data read anywhere inside `value`. */
+function readData(value: unknown, out: Set<string>): void {
   const walk = (v: unknown) => {
     if (typeof v === "string") {
       for (const m of v.matchAll(new RegExp(WORKFLOW_TOKEN_PATTERN.source, "g"))) {
@@ -220,31 +317,7 @@ function readsOf(stage: Json): Set<string> {
       for (const [k, child] of Object.entries(v)) if (k !== "output") walk(child);
     }
   };
-  for (const key of [
-    "assignee",
-    "due",
-    "transitions",
-    "guards",
-    "wait",
-    "loop",
-    "subflow",
-    "ai",
-    "agent",
-    "parallel",
-    ...HOOKS,
-  ]) {
-    walk(stage[key]);
-  }
-  if (
-    stage["type"] === "ai_agent" ||
-    hookActions(stage).some((a) => CHAT_ACTIONS.includes(String(a["action"])))
-  ) {
-    out.add(WORKFLOW_DATA_CHAT);
-  }
-  if (isObj(stage["ai"])) {
-    arr(stage["ai"]["inputs"]).forEach((k) => typeof k === "string" && out.add(k));
-  }
-  return out;
+  walk(value);
 }
 
 /** Fields a computed field is made of (computed fields inside included). */
@@ -346,8 +419,10 @@ export class WorkflowTriggerData {
     if (this.triggers.length < 2) return out;
     for (const [stage_key, stage] of this.stages) {
       const own = this.writes.get(stage_key)!;
+      const atEntry = entryReadsOf(stage);
       for (const data of readsOf(stage)) {
-        if (own.has(data)) continue;
+        // What the stage fills by itself arrives too late for its entry.
+        if (own.has(data) && !atEntry.has(data)) continue;
         const missing = this.missingAt(stage_key, data);
         if (missing.length > 0) out.push({ stage_key, data, missing });
       }

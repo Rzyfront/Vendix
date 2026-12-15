@@ -107,4 +107,17 @@ describe('QUI-1258 · TriggerPropertiesComponent', () => {
     await fixture.whenStable();
     expect(q('no-repeat-help')!.textContent).toContain('siempre entra');
   });
+
+  it('avisa junto a «No repetir» cuando otro evento del flujo cuenta el mismo registro', async () => {
+    store.addTrigger('cash_session.opened');
+    store.addTrigger('cash_session.closed');
+    await fixture.whenStable();
+    expect(q('no-repeat-shared')).toBeNull();
+    fixture.componentInstance.setNoRepeat(true);
+    await fixture.whenStable();
+    expect(q('no-repeat-shared')!.textContent).toContain('cuentan la misma sesión de caja');
+    store.selectTrigger(id(1));
+    await fixture.whenStable();
+    expect(q('no-repeat-shared')).toBeNull();
+  });
 });

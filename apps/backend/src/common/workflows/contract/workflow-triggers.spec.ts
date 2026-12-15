@@ -171,6 +171,34 @@ describe('QUI-1258 · a quién cuenta la regla «no repetir»', () => {
   });
 });
 
+describe('QUI-1258 · eventos que cuentan el mismo registro', () => {
+  const opened: WorkflowTriggerDef = { id: 'abre', kind: 'event', event: 'cash_session.opened' };
+  const closed: WorkflowTriggerDef = { id: 'cierra', kind: 'event', event: 'cash_session.closed' };
+  const shared = (d: WorkflowDefinitionV1) =>
+    validateWorkflowDefinition(d).warnings.filter((w) => w.code === 'TRIGGER_ONCE_SHARED');
+
+  it('avisa que con «No repetir» solo entra el primero', () => {
+    const d = flow([opened, paid, closed]);
+    expect(shared(d)).toEqual([
+      expect.objectContaining({
+        path: 'triggers[2]',
+        message: expect.stringMatching(/^«.+» y «.+» cuentan la misma sesión de caja: con «No repetir» en 24 horas/),
+      }),
+    ]);
+    expect(validateWorkflowDefinition(d).valid).toBe(true);
+  });
+
+  it('calla con la regla apagada, en un flujo viejo, con registros distintos o con el mismo evento', () => {
+    expect(shared(flow([opened, closed], { entry: { no_repeat_hours: 0 } }))).toEqual([]);
+    const old = flow([opened, closed]);
+    delete old.entry;
+    expect(shared(old)).toEqual([]);
+    expect(shared(flow([paid, chat]))).toEqual([]);
+    const date = { kind: 'record_date' as const, field: 'vence', days_before: 30 };
+    expect(shared(flow([{ ...date, id: 'a' }, { ...date, id: 'b', days_before: 5 }]))).toEqual([]);
+  });
+});
+
 describe('QUI-1258 · aviso de datos por disparador', () => {
   it('marca el paso que usa el total cuando WhatsApp no lo trae', () => {
     const w = dataWarnings(flow([paid, chat]));
@@ -195,6 +223,23 @@ describe('QUI-1258 · aviso de datos por disparador', () => {
     const d = flow([paid, chat]);
     d.stages[0].form = { fields: ['total'] };
     expect(dataWarnings(d)).toEqual([]);
+  });
+
+  it('lo que la etapa pide en su formulario no sirve al entrar: ahí avisa; después de llenarlo, no', () => {
+    const own = flow([paid, chat]);
+    own.stages[1].form = { fields: ['total'] };
+    expect(dataWarnings(own)).toHaveLength(1);
+    own.stages[1].on_enter = [
+      { action: 'set_field', field: 'total', value: 0 },
+      ...own.stages[1].on_enter!,
+    ];
+    expect(dataWarnings(own)).toEqual([]);
+
+    const late = flow([paid, chat]);
+    late.stages[1].form = { fields: ['total'] };
+    late.stages[1].on_exit = late.stages[1].on_enter;
+    delete late.stages[1].on_enter;
+    expect(dataWarnings(late)).toEqual([]);
   });
 
   it('también mira condiciones, campos calculados y el registro de la solicitud; «está vacío» no cuenta', () => {
