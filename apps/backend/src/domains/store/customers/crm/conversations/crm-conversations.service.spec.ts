@@ -961,6 +961,21 @@ describe('CrmConversationsService', () => {
         expect(events.publish).not.toHaveBeenCalled();
       });
 
+      it('r1 H5 · una nota de solo espacios no se guarda en el chat ni en el perfil', async () => {
+        const { service, prisma, events } = setup();
+        prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+        as('sellerA');
+
+        await expect(service.addNote(1, '  \n\t ')).rejects.toMatchObject({
+          errorCode: 'CRM_INBOX_005',
+        });
+
+        expect(prisma.$transaction).not.toHaveBeenCalled();
+        expect(prisma.crm_messages.rows).toHaveLength(4);
+        expect(prisma.crm_notes.rows).toHaveLength(0);
+        expect(events.publish).not.toHaveBeenCalled();
+      });
+
       it('la tienda B no deja notas en el perfil de un cliente de A', async () => {
         const { service, prisma } = setup();
         prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;

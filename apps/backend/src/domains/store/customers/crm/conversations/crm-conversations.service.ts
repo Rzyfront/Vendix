@@ -463,13 +463,15 @@ export class CrmConversationsService {
    * QUI-1254: when the conversation has a customer, the same transaction also
    * writes the note to the customer's profile (`crm_notes`), linked to this
    * conversation and message. `source_message_id` is unique, so one chat note
-   * is one profile note. Without a customer nothing goes to a profile.
+   * is one profile note. Without a customer nothing goes to a profile. A
+   * note of only spaces is rejected, so neither side stores an empty note.
    */
   async addNote(id: number, body: string) {
     const viewer = this.viewer();
     const conversation = await this.findVisible(viewer, id);
-    const now = new Date();
     const text = body.trim();
+    if (!text) throw new VendixHttpException(ErrorCodes.CRM_INBOX_005);
+    const now = new Date();
     const note: MessageRow = await this.prisma.$transaction(
       async (tx: Prisma.TransactionClient) => {
         const message = await tx.crm_messages.create({

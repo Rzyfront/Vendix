@@ -165,6 +165,8 @@ export class SendCrmMessageDto {
 }
 
 export class CreateCrmNoteDto {
+  /** Trimmed before validating: a note of only spaces is rejected (QUI-1254). */
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
   @MaxLength(4096)
