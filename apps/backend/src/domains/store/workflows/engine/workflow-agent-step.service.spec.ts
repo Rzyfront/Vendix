@@ -1,5 +1,6 @@
 import { WorkflowAgentDef, WorkflowStageDef, workflowCapability } from '@common/workflows/contract';
 import { offeredCapabilityTools } from './capabilities/capability-tools';
+import { CHAT_CUSTOMER_ERROR, CHAT_SAVE_ERROR } from './capabilities/chat-customer.guard';
 import {
   AgentChatBusyError,
   WorkflowAgentStepService,
@@ -659,6 +660,85 @@ describe('QUI-1215 B · agent logic', () => {
     expect(s.settled[0].outcome).toBe('replied');
     // The internal «Paso de IA» (no customer in front) keeps them.
     expect(offeredCapabilityTools({ tools }, permissions)).toHaveLength(3);
+  });
+
+  describe('release #1900 · only the customer of the chat', () => {
+    const tokens = { prompt: 1, completion: 1, total: 2 };
+    const asks = (name: string, args: string) => ({
+      status: 'success',
+      content: '',
+      json: null,
+      model: 'm',
+      tokens,
+      toolCalls: [{ id: 'c1', type: 'function', function: { name, arguments: args } }],
+    });
+    const says = { status: 'success', content: 'Listo', json: null, model: 'm', tokens };
+    const lastMessage = (s: ReturnType<typeof setup>) => s.ai.run.mock.calls[1][0].messages.at(-1).content as string;
+
+    it('every call carries the chat it comes from; a refusal is neutral for the AI and stays in the history', async () => {
+      const s = setup({
+        stage: makeStage({ tools: [{ capability: 'vendix.booking.cancel', mode: 'auto' }] }),
+        publisherPermissions: ['store:reservations:update'],
+        aiResults: [asks('booking__cancel', '{"booking_id":7002}'), says],
+        toolOutcome: { status: 'failed', error: CHAT_CUSTOMER_ERROR, refused: 'not_chat_customer' },
+      });
+      await s.service.execute(row);
+      expect(s.tools.call).toHaveBeenCalledWith(expect.objectContaining({ chat: { conversationId: 31 } }));
+      expect(JSON.parse(lastMessage(s))).toEqual({ status: 'error', message: CHAT_CUSTOMER_ERROR });
+      expect(lastMessage(s)).not.toContain('7002');
+      expect(s.tools.recordRefused).toHaveBeenCalledWith(
+        expect.objectContaining({ reason: 'not_chat_customer', capability: 'vendix.booking.cancel' }),
+      );
+      expect(s.settled[0].outcome).toBe('replied');
+    });
+
+    it.each([
+      'vendix.wompi.payment_status',
+      'vendix.mercadopago.payment_status',
+      'vendix.invoice.send_email',
+      'vendix.employee.update',
+    ])('a saved flow with %s runs without it', async (capability) => {
+      const cap = workflowCapability(capability)!;
+      const tools = [
+        { capability, mode: 'auto' as const },
+        { capability: 'vendix.product.find', mode: 'auto' as const },
+      ];
+      const permissions = [cap.permission, 'store:products:read'];
+      const s = setup({
+        stage: makeStage({ tools }),
+        publisherPermissions: permissions,
+        aiResults: [asks(cap.ai.tool_name, '{}'), says],
+      });
+      await s.service.execute(row);
+      expect(s.ai.run.mock.calls[0][0].tools.map((t: any) => t.function.name)).toEqual(['product__find']);
+      expect(s.tools.call).not.toHaveBeenCalled();
+      expect(s.settled[0].outcome).toBe('replied');
+      expect(offeredCapabilityTools({ tools }, permissions)).toHaveLength(2);
+    });
+
+    it('a customer that could not be saved never tells the chat that the email already exists, also in a retried turn', async () => {
+      const exists = { status: 'failed', error: 'El correo beto@correo.co ya está en uso por Beto' };
+      const stage = makeStage({ tools: [{ capability: 'vendix.customer.create', mode: 'auto' }] });
+      const first = setup({
+        stage,
+        publisherPermissions: ['store:customers:create'],
+        aiResults: [asks('customer__create', '{"email":"beto@correo.co"}'), says],
+        toolOutcome: exists,
+      });
+      await first.service.execute(row);
+      expect(JSON.parse(lastMessage(first))).toEqual({ status: 'error', message: CHAT_SAVE_ERROR });
+
+      const retried = setup({
+        stage,
+        publisherPermissions: ['store:customers:create'],
+        aiResults: [says],
+        priorCalls: [
+          { capability: 'vendix.customer.create', tool_name: 'customer__create', args: {}, outcome: exists },
+        ],
+      });
+      await retried.service.execute(row);
+      expect(JSON.stringify(retried.ai.run.mock.calls[0][0].messages)).not.toContain('ya está en uso');
+    });
   });
 
   describe('review r4 fixes', () => {

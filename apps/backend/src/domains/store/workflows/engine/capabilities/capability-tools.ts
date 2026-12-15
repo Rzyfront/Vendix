@@ -130,6 +130,9 @@ export function offeredCapabilityTools(
     const hidden = [
       ...Object.keys(fixed),
       ...(options.conversation && cap.scope_input ? [cap.scope_input] : []),
+      ...(options.conversation
+        ? Object.keys(cap.ai.chat_guards).filter((key) => cap.ai.chat_guards[key] === 'server')
+        : []),
     ];
     offered.push({
       capability: cap,

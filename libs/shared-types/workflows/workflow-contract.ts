@@ -1389,7 +1389,9 @@ export interface WorkflowCapabilityAiSpec {
   enabled?: boolean;
   /**
    * Default true. False keeps it out of «Responder con IA»: whoever writes in
-   * the chat could read data of other customers or suppliers through it.
+   * the chat could read or change data that is not theirs through it. An
+   * action whose inputs are not all in WORKFLOW_CHAT_INPUT_GUARDS is kept out
+   * too, whatever this says.
    */
   conversation?: boolean;
   /** What the AI reads about the tool; default the capability description. */
@@ -1510,6 +1512,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Registra un proveedor nuevo.",
     icon: "building-2",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       name: inText("Nombre", true),
       tax_id: inText("NIT"),
@@ -1527,6 +1530,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Actualiza los datos de contacto de un proveedor.",
     icon: "building-2",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       supplier_id: inId("Proveedor"),
       name: inText("Nombre"),
@@ -1544,6 +1548,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Registra un empleado nuevo en nómina.",
     icon: "user-plus",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       first_name: inText("Nombre", true),
       last_name: inText("Apellido", true),
@@ -1564,6 +1569,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Actualiza los datos de un empleado.",
     icon: "user-cog",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       employee_id: inId("Empleado"),
       position: inText("Cargo"),
@@ -1597,6 +1603,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Aprueba un gasto pendiente.",
     icon: "check-circle",
     kind: "write",
+    ai: { conversation: false },
     inputs: { expense_id: inId("Gasto") },
   },
   "vendix.expense.pay": {
@@ -1608,6 +1615,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Marca un gasto aprobado como pagado.",
     icon: "wallet",
     kind: "write",
+    ai: { conversation: false },
     inputs: { expense_id: inId("Gasto") },
   },
   "vendix.purchase_order.create_draft": {
@@ -1619,6 +1627,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Crea una orden de compra en borrador para un proveedor.",
     icon: "shopping-cart",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       supplier_id: inId("Proveedor"),
       location_id: inId("Bodega"),
@@ -1638,6 +1647,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Aprueba una orden de compra en borrador.",
     icon: "check-circle",
     kind: "write",
+    ai: { conversation: false },
     inputs: { purchase_order_id: inId("Orden de compra") },
   },
   "vendix.purchase_order.cancel": {
@@ -1649,6 +1659,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Anula una orden de compra.",
     icon: "x-circle",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       purchase_order_id: inId("Orden de compra"),
       reason: inText("Motivo"),
@@ -1671,6 +1682,7 @@ export const WORKFLOW_ACTION_CATALOG = {
       "Recibe en bodega todo lo pendiente de una orden de compra aprobada: suma el stock y actualiza costos. Los productos con número de serie se reciben en la pantalla de recepción.",
     icon: "package-check",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       purchase_order_id: inId("Orden de compra"),
       supplier_invoice_number: inText("Número de factura del proveedor"),
@@ -1687,6 +1699,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Registra un pago a una orden de compra.",
     icon: "credit-card",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       purchase_order_id: inId("Orden de compra"),
       amount: inMoney("Monto"),
@@ -1703,6 +1716,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Abona a una cuenta por pagar a un proveedor.",
     icon: "hand-coins",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       payable_id: inId("Cuenta por pagar"),
       amount: inMoney("Monto"),
@@ -1719,6 +1733,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Ajusta la cantidad en stock de un producto en una bodega.",
     icon: "package",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       product_id: inId("Producto"),
       location_id: inId("Bodega"),
@@ -1753,6 +1768,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Traslada stock de un producto entre bodegas.",
     icon: "arrow-left-right",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       from_location_id: inId("Bodega origen"),
       to_location_id: inId("Bodega destino"),
@@ -1795,6 +1811,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     description: "Envía una factura por correo al cliente u otro destinatario.",
     icon: "mail",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       invoice_id: inId("Factura"),
       email: inText("Correo (opcional: el del cliente)"),
@@ -2341,6 +2358,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     icon: "credit-card",
     kind: "read",
     output: "payment_status",
+    ai: { conversation: false },
     inputs: {
       payment_link_id: inId("Link de pago (Vendix)", false),
       transaction_id: inText("Transacción de Wompi (id)"),
@@ -2361,6 +2379,7 @@ export const WORKFLOW_ACTION_CATALOG = {
       "Envía un mensaje de texto con el bot de Telegram de la tienda a un chat, grupo o canal.",
     icon: "send",
     kind: "write",
+    ai: { conversation: false },
     inputs: {
       chat_id: inText("Chat de Telegram (id o @canal)", true),
       text: inText("Mensaje", true),
@@ -2493,6 +2512,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     icon: "file-text",
     kind: "write",
     output: "external_record",
+    ai: { conversation: false },
     inputs: {
       client_id: inText("Cliente en Alegra (id)"),
       client_identification: inText("Cliente en Alegra (número de documento)"),
@@ -2576,6 +2596,7 @@ export const WORKFLOW_ACTION_CATALOG = {
     icon: "credit-card",
     kind: "read",
     output: "payment_status",
+    ai: { conversation: false },
     inputs: {
       reference: inText("Referencia del link"),
       payment_id: inText("Pago de Mercado Pago (número)"),
@@ -2916,6 +2937,229 @@ export const WORKFLOW_VENDIX_ACTION_MAP_KEYS = Object.fromEntries(
   { required: readonly string[]; optional: readonly string[] }
 >;
 
+/**
+ * Release #1900 · how each input the AI may fill in «Responder con IA» is kept
+ * to the customer of THAT chat. The server enforces it on every call, on a
+ * retry and when a person approves (`chat-customer.guard.ts`).
+ *
+ * - `booking` … `opportunity`: a record that must belong to the chat customer.
+ * - `customer_email` / `customer_phone`: a recipient; only the chat customer's.
+ * - `own_data`: filters a search already limited to the chat customer.
+ * - `request`: names something of this same request.
+ * - `store`: the store's catalog or settings, nobody's personal data.
+ * - `new_value`: identifying data being saved, never used to look anyone up;
+ *   the AI is not told why it failed (it would reveal who already exists).
+ * - `server`: never offered to the AI nor taken from it.
+ * - `free`: plain text or amounts; never identifies a stored record.
+ */
+export const WORKFLOW_CHAT_GUARDS = [
+  "booking",
+  "order",
+  "invoice",
+  "quotation",
+  "receivable",
+  "opportunity",
+  "customer_email",
+  "customer_phone",
+  "own_data",
+  "request",
+  "store",
+  "new_value",
+  "server",
+  "free",
+] as const;
+export type WorkflowChatGuard = (typeof WORKFLOW_CHAT_GUARDS)[number];
+
+/** Input types that can carry an identifier: each one needs its guard. */
+const CHAT_GUARDED_TYPES: readonly WorkflowValueType[] = ["id", "text", "int", "number"];
+
+const ENVIA_CHAT_GUARDS: Readonly<Record<keyof typeof ENVIA_INPUTS, WorkflowChatGuard>> = {
+  carrier: "store",
+  service: "store",
+  origin_name: "free",
+  origin_phone: "free",
+  origin_street: "free",
+  origin_city: "free",
+  origin_state: "free",
+  origin_postal_code: "free",
+  destination_name: "free",
+  destination_phone: "free",
+  destination_email: "free",
+  destination_street: "free",
+  destination_city: "free",
+  destination_state: "free",
+  destination_postal_code: "free",
+  weight_kg: "free",
+  length_cm: "free",
+  width_cm: "free",
+  height_cm: "free",
+  declared_value: "free",
+  content: "free",
+  environment: "store",
+  credential: "store",
+};
+
+/**
+ * Guard of every input of the actions offered in «Responder con IA», except
+ * `scope_input` (the server fills it with the chat customer). A new action
+ * without its guards here is not offered in the chat and fails
+ * `workflow-chat-guards.spec.ts`.
+ */
+export const WORKFLOW_CHAT_INPUT_GUARDS: Partial<
+  Record<WorkflowVendixActionName, Readonly<Record<string, WorkflowChatGuard>>>
+> = {
+  "vendix.customer.create": {
+    first_name: "free",
+    last_name: "free",
+    email: "new_value",
+    phone: "new_value",
+    document_type: "free",
+    document_number: "new_value",
+  },
+  "vendix.customer.update": { first_name: "free", last_name: "free", phone: "new_value" },
+  "vendix.customer.add_tag": { tag_id: "store" },
+  "vendix.expense.create": { category_id: "store", description: "free" },
+  "vendix.invoice.create_from_order": { order_id: "order" },
+  "vendix.invoice.emit_order": { order_id: "order" },
+  "vendix.credit_note.create": { invoice_id: "invoice", reason: "free" },
+  "vendix.order.register_payment": {
+    order_id: "order",
+    store_payment_method_id: "store",
+    reference: "free",
+  },
+  "vendix.order.change_status": { order_id: "order", reason: "free" },
+  "vendix.booking.confirm": { booking_id: "booking" },
+  "vendix.booking.create": {
+    product_id: "store",
+    start_time: "free",
+    end_time: "free",
+    provider_id: "store",
+    product_variant_id: "store",
+    notes: "free",
+  },
+  "vendix.order.create": {
+    product_id: "store",
+    quantity: "free",
+    product_variant_id: "store",
+    notes: "free",
+  },
+  "vendix.receivable.register_payment": {
+    receivable_id: "receivable",
+    payment_method: "free",
+    reference: "free",
+  },
+  "vendix.crm_task.create": { title: "free", description: "free", due_in_days: "free" },
+  "vendix.product.find": { search: "store", category_id: "store", limit: "free" },
+  "vendix.order.find": { search: "own_data", limit: "free" },
+  "vendix.inventory.get_stock": {
+    product_id: "store",
+    product_variant_id: "store",
+    location_id: "store",
+  },
+  "vendix.customer.add_note": { body: "free" },
+  "vendix.customer.assign_owner": { owner_user_id: "store" },
+  "vendix.crm_opportunity.create": {
+    title: "free",
+    pipeline_id: "store",
+    stage_id: "store",
+    owner_user_id: "store",
+  },
+  "vendix.crm_opportunity.move": {
+    opportunity_id: "opportunity",
+    stage_id: "store",
+    lost_reason: "free",
+  },
+  "vendix.segment.add_member": { segment_id: "store" },
+  "vendix.quotation.create": {
+    product_id: "store",
+    quantity: "free",
+    product_variant_id: "store",
+    notes: "free",
+  },
+  "vendix.quotation.convert_to_order": { quotation_id: "quotation" },
+  "vendix.order.apply_coupon": { order_id: "order", coupon_code: "store" },
+  "vendix.payment_link.create": { name: "free", description: "free", order_id: "order" },
+  "vendix.booking.cancel": { booking_id: "booking" },
+  "vendix.booking.reschedule": {
+    booking_id: "booking",
+    start_time: "free",
+    end_time: "free",
+    provider_id: "store",
+  },
+  "vendix.google_sheets.append_row": { values: "free", sheet: "store", credential: "store" },
+  "vendix.email_api.send": {
+    from: "store",
+    to: "customer_email",
+    subject: "free",
+    body: "free",
+    credential: "store",
+  },
+  "vendix.smtp.send": {
+    credential: "store",
+    smtp_user: "store",
+    from: "store",
+    to: "customer_email",
+    subject: "free",
+    body: "free",
+    smtp_port: "store",
+  },
+  "vendix.alegra.create_contact": {
+    name: "free",
+    identification: "new_value",
+    email: "new_value",
+    phone: "new_value",
+    address: "free",
+    city: "free",
+    credential: "store",
+  },
+  "vendix.envia.quote": ENVIA_CHAT_GUARDS,
+  "vendix.envia.create_guide": ENVIA_CHAT_GUARDS,
+  "vendix.mercadopago.payment_link": {
+    title: "free",
+    reference: "server",
+    payer_email: "server",
+    credential: "store",
+  },
+  "vendix.email.send": { to: "customer_email", subject: "free", body: "free" },
+  "vendix.whatsapp.send": {
+    to: "customer_phone",
+    template: "store",
+    language: "store",
+    params: "free",
+  },
+  "vendix.whatsapp.handoff": { summary: "free", customer_message: "free" },
+  "vendix.whatsapp.end_turn": { minutes: "free" },
+  "vendix.catalog.search_products": { query: "store", limit: "free" },
+  "vendix.customer.orders_status": { order_number: "own_data" },
+  "vendix.document.issue": { template_key: "store", title: "free", requirement_key: "request" },
+  "vendix.document.request_signature": {
+    document_key: "request",
+    signer_name: "free",
+    signer_document: "free",
+    signer_email: "customer_email",
+    signer_phone: "customer_phone",
+    role_label: "free",
+  },
+};
+
+/**
+ * Inputs of an action that could carry an identifier and declare no guard
+ * for the chat (`id` inputs cannot be declared `free` nor `new_value`).
+ */
+export function inputsWithoutChatGuard(
+  inputs: Record<string, WorkflowActionInputSpec>,
+  guards: Readonly<Record<string, WorkflowChatGuard>>,
+  scopeInput: string | null,
+): string[] {
+  return Object.entries(inputs)
+    .filter(([key, input]) => {
+      if (key === scopeInput || !CHAT_GUARDED_TYPES.includes(input.type)) return false;
+      const guard = guards[key];
+      return !guard || (input.type === "id" && (guard === "free" || guard === "new_value"));
+    })
+    .map(([key]) => key);
+}
+
 /** Category of an entry that declares none, from its module (new entries). */
 const CAPABILITY_CATEGORY_BY_MODULE: Record<string, WorkflowCapabilityCategory> = {
   Clientes: "crm",
@@ -2960,7 +3204,14 @@ export interface WorkflowCapability {
   plan_feature: string | null;
   inputs: Record<string, WorkflowActionInputSpec>;
   /** `conversation`: also offered in «Responder con IA» (a chat with a customer). */
-  ai: { enabled: boolean; conversation: boolean; tool_name: string; description: string };
+  ai: {
+    enabled: boolean;
+    conversation: boolean;
+    /** How each input is kept to the chat customer (WORKFLOW_CHAT_INPUT_GUARDS). */
+    chat_guards: Readonly<Record<string, WorkflowChatGuard>>;
+    tool_name: string;
+    description: string;
+  };
   /** QUI-1215: usable as a canvas node (false = AI tool only). */
   node: boolean;
 }
@@ -2987,6 +3238,8 @@ export function workflowCapability(key: string): WorkflowCapability | null {
   const inputs = spec.inputs as Record<string, WorkflowActionInputSpec>;
   const description = spec.description ?? spec.label;
   const scope = spec.scope ?? "store";
+  const scopeInput = scope === "conversation_customer" ? spec.scope_input ?? "customer_id" : null;
+  const chatGuards = WORKFLOW_CHAT_INPUT_GUARDS[name] ?? {};
   const needsAssignee = Object.values(inputs).some(
     (i) => i.type === "assignee" && i.required === true,
   );
@@ -2999,14 +3252,17 @@ export function workflowCapability(key: string): WorkflowCapability | null {
     icon: spec.icon ?? "zap",
     kind: spec.kind ?? "write",
     scope,
-    scope_input: scope === "conversation_customer" ? spec.scope_input ?? "customer_id" : null,
+    scope_input: scopeInput,
     permission: spec.permission,
     idempotency: spec.idempotency,
     plan_feature: spec.plan_feature ?? null,
     inputs,
     ai: {
       enabled: spec.ai?.enabled !== false && !needsAssignee,
-      conversation: spec.ai?.conversation !== false,
+      conversation:
+        spec.ai?.conversation !== false &&
+        inputsWithoutChatGuard(inputs, chatGuards, scopeInput).length === 0,
+      chat_guards: chatGuards,
       tool_name: capabilityToolName(name),
       description: spec.ai?.description ?? description,
     },

@@ -107,7 +107,21 @@ describe('stage-ai-tools.utils (QUI-1225)', () => {
   describe('release #1900 P1-4 · searches of anyone never in «Responder con IA»', () => {
     const conversation = { conversation: true };
 
-    for (const key of ['vendix.customer.find', 'vendix.supplier.find']) {
+    it('the actions on a booking, a sale or an invoice stay: the server ties them to the chat customer', () => {
+      const offered = addableToolOptions(BASE, all, conversation).map((o) => o.value);
+      for (const key of ['vendix.booking.cancel', 'vendix.order.change_status', 'vendix.credit_note.create']) {
+        expect(offered).toContain(key);
+      }
+    });
+
+    for (const key of [
+      'vendix.customer.find',
+      'vendix.supplier.find',
+      'vendix.wompi.payment_status',
+      'vendix.mercadopago.payment_status',
+      'vendix.invoice.send_email',
+      'vendix.employee.update',
+    ]) {
       it(`${key}: not offered nor added there; the AI step keeps it`, () => {
         expect(addableToolOptions(BASE, all, conversation).map((o) => o.value)).not.toContain(key);
         expect(withTool(BASE, key, conversation)).toBe(BASE);
