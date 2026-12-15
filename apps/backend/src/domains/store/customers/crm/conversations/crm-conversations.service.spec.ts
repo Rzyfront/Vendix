@@ -61,20 +61,7 @@ function matches(row: Row | null | undefined, where: Row | undefined): boolean {
   });
 }
 
-/**
- * `StorePrismaService.$transaction` runs on the base client (no scope
- * extension, `base-prisma.service.ts`): a write inside it keeps exactly the
- * `store_id` the service passed, none is filled in from the context.
- */
-interface TxSession {
-  inTransaction: boolean;
-}
-
-function scopedTable(
-  rows: Row[],
-  people: Map<number, Row>,
-  session: TxSession = { inTransaction: false },
-) {
+function scopedTable(rows: Row[], people: Map<number, Row>) {
   const store = () => RequestContextService.getContext()?.store_id;
   const visible = (where?: Row) =>
     rows.filter((row) => row.store_id === store() && matches(row, where));
@@ -111,7 +98,7 @@ function scopedTable(
       const row = {
         id: rows.length ? Math.max(...rows.map((r) => r.id)) + 1 : 1,
         ...data,
-        store_id: session.inTransaction ? data.store_id : store(),
+        store_id: store(),
       };
       rows.push(row);
       return hydrate(row);
@@ -193,7 +180,6 @@ function setup(agentState?: Record<string, jest.Mock>) {
     ],
     people,
   );
-  const session: TxSession = { inTransaction: false };
   const messages = scopedTable(
     [
       { id: 100, store_id: STORE_A, conversation_id: 1, direction: 'inbound', channel: 'whatsapp', status: 'received', body: 'Hola', media: null, created_at: new Date() },
@@ -202,7 +188,6 @@ function setup(agentState?: Record<string, jest.Mock>) {
       { id: 900, store_id: STORE_B, conversation_id: 50, direction: 'inbound', channel: 'whatsapp', status: 'received', body: 'secreto de B', media: null, created_at: new Date() },
     ],
     people,
-    session,
   );
   const staffRows = [
     { id: 1, store_id: STORE_A, user_id: OWNER_A },
@@ -217,7 +202,7 @@ function setup(agentState?: Record<string, jest.Mock>) {
     people,
   );
   // QUI-1254: profile notes written from an inbox internal note.
-  const notes = scopedTable([], people, session);
+  const notes = scopedTable([], people);
   const prisma: Record<string, any> = {
     crm_conversations: conversations,
     crm_messages: messages,
@@ -230,19 +215,18 @@ function setup(agentState?: Record<string, jest.Mock>) {
       })),
     },
   };
-  // Interactive transaction on the base client: no store is filled in, and
-  // on error every write inside it is undone.
+  // Interactive transaction. `StorePrismaService` overrides `$transaction`
+  // with its scoped client (`store-prisma.service.ts`), so the store scope
+  // also runs inside it: the same tables serve as `tx`. On error every write
+  // inside it is undone.
   prisma.$transaction = jest.fn(async (fn: (tx: unknown) => Promise<unknown>) => {
     const before = [messages.rows.length, notes.rows.length];
-    session.inTransaction = true;
     try {
       return await fn(prisma);
     } catch (error) {
       messages.rows.splice(before[0]);
       notes.rows.splice(before[1]);
       throw error;
-    } finally {
-      session.inTransaction = false;
     }
   });
 
@@ -910,6 +894,9 @@ describe('CrmConversationsService', () => {
         expect(events.publish).toHaveBeenCalledTimes(1);
       });
 
+      // r1 H3: the scope already imposes the store inside the transaction;
+      // this pins that the service also states it, so the write never
+      // depends on which client runs it.
       it('r1 H3 · dentro de la transacción la tienda viaja explícita en las dos escrituras', async () => {
         const { service, prisma } = setup();
         prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
