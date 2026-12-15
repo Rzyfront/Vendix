@@ -336,7 +336,7 @@ export class MessageComposerComponent {
     try {
       const message =
         this.mode() === 'note'
-          ? await firstValueFrom(this.inbox.addNote(id, body))
+          ? await firstValueFrom(this.inbox.addNote(id, body, this.requestId))
           : await firstValueFrom(
               this.inbox.send(id, { body, client_request_id: this.requestId }),
             );

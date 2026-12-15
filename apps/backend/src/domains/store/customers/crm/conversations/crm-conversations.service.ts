@@ -465,19 +465,60 @@ export class CrmConversationsService {
    * conversation and message. `source_message_id` is unique, so one chat note
    * is one profile note. Without a customer nothing goes to a profile. A
    * note of only spaces is rejected, so neither side stores an empty note.
+   * With a `client_request_id`, a retry of the same note (network error after
+   * the commit) returns the first one instead of saving it twice.
    */
-  async addNote(id: number, body: string) {
+  async addNote(id: number, body: string, clientRequestId?: string) {
     const viewer = this.viewer();
     const conversation = await this.findVisible(viewer, id);
     const text = body.trim();
     if (!text) throw new VendixHttpException(ErrorCodes.CRM_INBOX_005);
+
+    const key = clientRequestId
+      ? `crm:inbox:note:${viewer.store_id}:${id}:${clientRequestId}`
+      : null;
+    if (key) {
+      const duplicate = await this.claimSend(key);
+      if (duplicate) return { ...duplicate, duplicate: true };
+    }
+
+    const note: MessageRow = await this.writeNote(viewer, conversation, text).catch(
+      async (error: unknown) => {
+        // Nothing was saved: the same request may try again.
+        if (key) await this.releaseSend(key);
+        throw error;
+      },
+    );
+    if (key) {
+      // Saved: a retry must find it. If Redis fails here the key stays
+      // «pending» until it expires, so a retry gets CRM_INBOX_003, never a
+      // second note.
+      await this.redis
+        .set(key, String(note.id), 'EX', SEND_IDEMPOTENCY_TTL_SECONDS)
+        .catch((error: Error) =>
+          this.logger.warn(`Could not record the note ${note.id} under ${key}: ${error.message}`),
+        );
+    }
+    await this.publishMessage(conversation, note.id, 'sent');
+    return this.toMessage(note);
+  }
+
+  /**
+   * The chat note and, when the conversation has a customer, its profile
+   * note, in one transaction: if either write fails, neither stays.
+   */
+  private writeNote(
+    viewer: InboxViewer,
+    conversation: ConversationRow,
+    text: string,
+  ): Promise<MessageRow> {
     const now = new Date();
-    const note: MessageRow = await this.prisma.$transaction(
+    return this.prisma.$transaction(
       async (tx: Prisma.TransactionClient) => {
         const message = await tx.crm_messages.create({
           data: {
             store_id: viewer.store_id,
-            conversation_id: id,
+            conversation_id: conversation.id,
             direction: 'outbound',
             channel: 'internal_note',
             status: 'sent',
@@ -508,8 +549,6 @@ export class CrmConversationsService {
         return message;
       },
     );
-    await this.publishMessage(conversation, note.id, 'sent');
-    return this.toMessage(note);
   }
 
   /**

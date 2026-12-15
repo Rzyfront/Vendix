@@ -976,6 +976,53 @@ describe('CrmConversationsService', () => {
         expect(events.publish).not.toHaveBeenCalled();
       });
 
+      describe('r1 H2 · reintento de la misma nota (client_request_id)', () => {
+        it('el mismo client_request_id guarda una sola nota en el chat y en el perfil', async () => {
+          const { service, prisma, events } = setup();
+          prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+          as('sellerA');
+
+          const first = await service.addNote(1, 'Llamar mañana', 'req-note-0001');
+          const retry = await service.addNote(1, 'Llamar mañana', 'req-note-0001');
+
+          expect(retry).toMatchObject({ id: first.id, channel: 'internal_note', duplicate: true });
+          expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+          expect(prisma.crm_messages.rows).toHaveLength(5);
+          expect(prisma.crm_notes.rows).toHaveLength(1);
+          expect(events.publish).toHaveBeenCalledTimes(1);
+        });
+
+        it('si la transacción falla, el reintento con el mismo id sí guarda la nota', async () => {
+          const { service, prisma, redisStore } = setup();
+          prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;
+          prisma.crm_notes.create.mockRejectedValueOnce(new Error('db down'));
+          as('sellerA');
+
+          await expect(service.addNote(1, 'Llamar mañana', 'req-note-0002')).rejects.toThrow('db down');
+          expect(redisStore.size).toBe(0);
+
+          const note = await service.addNote(1, 'Llamar mañana', 'req-note-0002');
+          expect(note).not.toHaveProperty('duplicate');
+          expect(prisma.crm_notes.rows).toHaveLength(1);
+          expect(prisma.crm_notes.rows[0].source_message_id).toBe(note.id);
+        });
+
+        it('la llave es de la conversación y de las notas: no choca con un mensaje ni con otra conversación', async () => {
+          const { service, prisma } = setup();
+          as('ownerA');
+
+          await service.send(2, { body: 'Hola', client_request_id: 'req-note-0003' });
+          const inTwo = await service.addNote(2, 'Nota repetida', 'req-note-0003');
+          const inOne = await service.addNote(1, 'Nota repetida', 'req-note-0003');
+
+          expect(inTwo).not.toHaveProperty('duplicate');
+          expect(inOne).not.toHaveProperty('duplicate');
+          expect(
+            prisma.crm_messages.rows.filter((row: Row) => row.body === 'Nota repetida'),
+          ).toHaveLength(2);
+        });
+      });
+
       it('la tienda B no deja notas en el perfil de un cliente de A', async () => {
         const { service, prisma } = setup();
         prisma.crm_conversations.rows[0].customer_id = CUSTOMER_A;

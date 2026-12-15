@@ -1,7 +1,7 @@
 import { CUSTOM_ELEMENTS_SCHEMA, provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
-import { of } from 'rxjs';
+import { of, throwError } from 'rxjs';
 import { ToastService } from '../../../../../../../shared/components';
 import { CrmInboxService, CrmQuickRepliesService } from '../crm-inbox.service';
 import { CrmConversation, CrmQuickReply } from '../crm-inbox.interface';
@@ -235,9 +235,40 @@ describe('MessageComposerComponent · respuestas rápidas', () => {
     button(host, 'Guardar nota')!.click();
     await settle(fixture);
 
-    expect(inbox.addNote).toHaveBeenCalledOnceWith(5, 'Pidió envío a Medellín');
+    expect(inbox.addNote).toHaveBeenCalledOnceWith(5, 'Pidió envío a Medellín', jasmine.any(String));
     expect(inbox.send).not.toHaveBeenCalled();
     expect(sent).toHaveBeenCalledOnceWith(jasmine.objectContaining({ id: 801 }));
+  });
+
+  it('r1 H2 · retrying a note after a network error reuses its request id; the next note gets a new one', async () => {
+    const { fixture, inbox, host, toast } = setup();
+    inbox.addNote.and.returnValues(
+      throwError(() => new Error('offline')),
+      of({ id: 801, channel: 'internal_note' }),
+      of({ id: 802, channel: 'internal_note' }),
+    );
+    await settle(fixture);
+    (Array.from(host.querySelectorAll<HTMLButtonElement>('[role="tab"]')).find((tab) =>
+      tab.textContent?.includes('Nota interna'),
+    ) as HTMLButtonElement).click();
+    await type(fixture, 'Pidió envío a Medellín');
+
+    button(host, 'Guardar nota')!.click();
+    await settle(fixture);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(textarea(host).value).toBe('Pidió envío a Medellín');
+
+    button(host, 'Guardar nota')!.click();
+    await settle(fixture);
+    await type(fixture, 'Otra nota');
+    button(host, 'Guardar nota')!.click();
+    await settle(fixture);
+
+    const [failed, retried, next] = inbox.addNote.calls.allArgs();
+    expect(failed[2]).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+    expect(retried).toEqual([5, 'Pidió envío a Medellín', failed[2]]);
+    expect(next[1]).toBe('Otra nota');
+    expect(next[2]).not.toBe(failed[2]);
   });
 });
 

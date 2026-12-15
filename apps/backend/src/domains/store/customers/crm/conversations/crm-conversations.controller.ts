@@ -125,7 +125,9 @@ export class CrmConversationsController {
     @Param('id', ParseIntPipe) id: number,
     @Body() dto: CreateCrmNoteDto,
   ) {
-    return this.response.created(await this.service.addNote(id, dto.body));
+    return this.response.created(
+      await this.service.addNote(id, dto.body, dto.client_request_id),
+    );
   }
 
   @Post(':id/read')
