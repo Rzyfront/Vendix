@@ -981,6 +981,8 @@ export class CrmConversationsService {
       id: row.id,
       channel: row.channel,
       contact_address: row.contact_address,
+      // QUI-1256: WhatsApp profile name, only to prefill «Crear cliente».
+      contact_name: row.contact_name ?? null,
       status: row.status,
       customer: row.customer,
       assigned_user: row.assigned_user,

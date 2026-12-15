@@ -175,6 +175,7 @@ describe('MetaWhatsappInboundService', () => {
           social_channel_id: 5,
           channel: 'whatsapp',
           contact_address: FROM,
+          contact_name: 'Sheena Nelson',
           customer_id: 42,
           status: 'open',
         },
@@ -336,6 +337,90 @@ describe('MetaWhatsappInboundService', () => {
         prisma.crm_conversations.create.mock.calls[0][0].data.customer_id,
       ).toBeNull();
       expect(prisma.store_users.updateMany).not.toHaveBeenCalled();
+    });
+
+    describe('QUI-1256: an existing conversation without a customer', () => {
+      const waiting = {
+        id: 3,
+        store_id: 10,
+        customer_id: null,
+        contact_name: 'Sheena Nelson',
+        status: 'open',
+        last_inbound_at: null,
+        last_message_at: null,
+      };
+
+      it('is linked with the next message once its number is a customer', async () => {
+        const { service, prisma } = setup('message-text');
+        prisma.crm_conversations.findUnique.mockResolvedValue(waiting);
+
+        await service.processEvent(99, defaults);
+
+        expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
+          where: { id: 3, customer_id: null },
+          data: { customer_id: 42 },
+        });
+        expect(prisma.store_users.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { store_id: 10, user_id: 42 } }),
+        );
+      });
+
+      it('keeps the customer a person chose while the message was arriving', async () => {
+        const { service, prisma } = setup('message-text');
+        prisma.crm_conversations.findUnique
+          .mockResolvedValueOnce(waiting)
+          .mockResolvedValueOnce({ ...waiting, customer_id: 77 });
+        prisma.crm_conversations.updateMany.mockResolvedValue({ count: 0 });
+
+        await service.processEvent(99, defaults);
+
+        // The message counts for the chosen customer, not for the matched one.
+        expect(prisma.store_users.updateMany).toHaveBeenCalledWith(
+          expect.objectContaining({ where: { store_id: 10, user_id: 77 } }),
+        );
+      });
+
+      it('saves the profile name only when it changed', async () => {
+        const same = setup('message-text');
+        same.prisma.crm_conversations.findUnique.mockResolvedValue(waiting);
+        await same.service.processEvent(99, defaults);
+        expect(
+          same.prisma.crm_conversations.update.mock.calls[0][0].data,
+        ).not.toHaveProperty('contact_name');
+
+        const renamed = setup('message-text');
+        renamed.prisma.crm_conversations.findUnique.mockResolvedValue({
+          ...waiting,
+          contact_name: null,
+        });
+        await renamed.service.processEvent(99, defaults);
+        expect(
+          renamed.prisma.crm_conversations.update.mock.calls[0][0].data,
+        ).toMatchObject({ contact_name: 'Sheena Nelson' });
+      });
+    });
+
+    it.each([
+      ['a name with control characters', { profile: { name: ' Laura\u0000\n Gómez ' } }, 'Laura Gómez'],
+      ['a very long name', { profile: { name: 'ñ'.repeat(300) } }, 'ñ'.repeat(160)],
+      ['no name', { profile: {} }, null],
+      ['the name of another contact', { profile: { name: 'Otro' }, wa_id: '573009999999' }, null],
+    ])('QUI-1256: profile with %s', async (_name, contact, expected) => {
+      const { service, prisma } = setup('message-text');
+      const payload = fixture('message-text') as any;
+      payload.entry[0].changes[0].value.contacts = [{ wa_id: '573001234567', ...contact }];
+      prisma.social_webhook_events.findUnique.mockResolvedValue({
+        id: 99,
+        provider: 'meta_cloud',
+        processing_status: 'received',
+        payload,
+      });
+
+      await service.processEvent(99, defaults);
+
+      expect(
+        prisma.crm_conversations.create.mock.calls[0][0].data.contact_name,
+      ).toBe(expected);
     });
 
     it('is idempotent by provider_message_id when Meta re-delivers', async () => {
@@ -1018,6 +1103,7 @@ describe('MetaWhatsappInboundService', () => {
             social_channel_id: 5,
             channel: 'whatsapp',
             contact_address: '+15550000002',
+            contact_name: null,
             customer_id: 42,
             status: 'open',
           },

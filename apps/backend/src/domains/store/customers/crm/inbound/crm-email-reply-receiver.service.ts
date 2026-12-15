@@ -178,7 +178,7 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
     const receivedAt = new Date();
     // DMARC vouches for the From domain; the spam verdict for the content.
     const authenticated = facts.dmarc_status === 'PASS' && facts.spam_status === 'PASS';
-    const conversation =
+    let conversation =
       (await this.answeredConversation(storeId, mail.thread_message_ids)) ??
       (await this.senderConversation(storeId, sender, receivedAt, authenticated));
     const senderVerified =
@@ -187,6 +187,8 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
       this.logger.warn(
         `Inbox mailbox ${box.id}: reply from ${maskEmail(sender)} kept as an unverified sender.`,
       );
+    } else if (!conversation.customer_id) {
+      conversation = await this.linkToCustomer(storeId, conversation, sender);
     }
 
     let messageId: number;
@@ -345,6 +347,32 @@ export class CrmEmailReplyReceiverService implements CrmEmailReplyReceiver {
         if (winner) return winner;
       }
       throw error;
+    }
+  }
+
+  /**
+   * QUI-1256: an existing conversation whose sender became a customer
+   * meanwhile is linked now. Only while it has no customer, so one chosen by
+   * a person stays. Best effort: the reply is kept either way.
+   */
+  private async linkToCustomer(
+    storeId: number,
+    conversation: ConversationRow,
+    address: string,
+  ): Promise<ConversationRow> {
+    try {
+      const customerId = await findStoreCustomerIdByEmail(this.prisma, storeId, address);
+      if (!customerId) return conversation;
+      const linked = await this.prisma.crm_conversations.updateMany({
+        where: { id: conversation.id, store_id: storeId, customer_id: null },
+        data: { customer_id: customerId },
+      });
+      return linked.count ? { ...conversation, customer_id: customerId } : conversation;
+    } catch (error) {
+      this.logger.warn(
+        `Inbox conversation ${conversation.id} (store ${storeId}): customer lookup failed: ${errorMessage(error)}`,
+      );
+      return conversation;
     }
   }
 
