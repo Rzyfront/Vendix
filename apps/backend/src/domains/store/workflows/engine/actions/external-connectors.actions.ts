@@ -12,6 +12,7 @@ import {
 } from '../../connectors/external-connectors.client';
 import { localDateString, resolveStoreTimezone } from '@common/utils/store-timezone.util';
 import { buildEmailHtml } from '../../connectors/connector-delivery';
+import { WorkflowUnconfirmedEffectError } from '../workflow-engine.types';
 import { HttpCallError } from './http.actions';
 import {
   WorkflowActionContext,
@@ -32,7 +33,8 @@ const EMAIL_BODY_MAX = 50_000;
  * is a node and an AI tool of the unique catalog. The external call lives in
  * {@link ExternalConnectorsClient} (shared with the connectors' «Probar»):
  * a temporary failure (network, 429, 5xx) is retried, anything else fails
- * the step with the service's reason.
+ * the step with the service's reason. When the service cannot drop a repeat,
+ * a failure after sending is not retried: it ends «no se pudo confirmar».
  */
 @Injectable()
 export class WorkflowExternalConnectorActions implements WorkflowActionGroup {
@@ -72,6 +74,7 @@ export class WorkflowExternalConnectorActions implements WorkflowActionGroup {
       return await fn();
     } catch (e) {
       if (e instanceof HttpCallError) {
+        if (e.unconfirmed) throw new WorkflowUnconfirmedEffectError(e.message);
         if (e.retryable) throw new Error(e.message);
         throw new WorkflowActionInputError(e.message);
       }

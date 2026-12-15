@@ -1,5 +1,5 @@
 import { ResolvedCredential } from '../secrets/workflow-secrets.service';
-import { OutboundHttpRequest, OutboundHttpResponse } from '../webhooks/webhook-transport';
+import { OutboundHttpRequest, OutboundHttpResponse, OutboundTimeoutError } from '../webhooks/webhook-transport';
 import { HttpCallError } from '../engine/actions/http.actions';
 import { EnviaShipment, ExternalConnectorsClient } from './external-connectors.client';
 
@@ -163,7 +163,7 @@ describe('ExternalConnectorsClient — batch 2 (QUI-1225 F6)', () => {
       });
     });
 
-    it('an unknown client document is a permanent error; Alegra 5xx is retryable', async () => {
+    it('an unknown client document is a permanent error; a 5xx creating the invoice is unconfirmed, 429 is retried', async () => {
       const k = build([key('ALEGRA', ALEGRA, 'api.alegra.com')], [res(200, [])]);
       const inv = {
         clientIdentification: '999',
@@ -177,9 +177,27 @@ describe('ExternalConnectorsClient — batch 2 (QUI-1225 F6)', () => {
       expect(e).toBeInstanceOf(HttpCallError);
       expect(e.retryable).toBe(false);
       expect(e.message).toMatch(/No hay un tercero en Alegra con el documento 999/);
-      const k2 = build([key('ALEGRA', ALEGRA, 'api.alegra.com')], [res(503, { message: 'down' })]);
+      const k2 = build([key('ALEGRA', ALEGRA, 'api.alegra.com')], [res(503, { message: 'down' }), res(429, {})]);
       const e2 = await k2.client.alegraCreateInvoice(3, undefined, { ...inv, clientIdentification: undefined, clientId: 4 }).catch((x) => x);
-      expect(e2.retryable).toBe(true);
+      expect(e2).toMatchObject({ retryable: false, unconfirmed: true });
+      expect(e2.message).toContain('no se pudo confirmar; revisa antes de repetir');
+      await expect(
+        k2.client.alegraCreateInvoice(3, undefined, { ...inv, clientIdentification: undefined, clientId: 4 }),
+      ).rejects.toMatchObject({ retryable: true });
+    });
+
+    it('a failed client lookup creates nothing, so it is retried', async () => {
+      const k = build([key('ALEGRA', ALEGRA, 'api.alegra.com')], [res(503, {})]);
+      await expect(
+        k.client.alegraCreateInvoice(3, undefined, {
+          clientIdentification: '999',
+          items: [{ id: 5, quantity: 1, price: 1 }],
+          status: 'open',
+          date: '2026-12-14',
+          dueDate: '2026-12-29',
+          dueDays: 15,
+        }),
+      ).rejects.toMatchObject({ retryable: true, unconfirmed: false });
     });
 
     it('«Probar» reads the company and masks the token in errors', async () => {
@@ -278,6 +296,23 @@ describe('ExternalConnectorsClient — batch 2 (QUI-1225 F6)', () => {
       });
     });
 
+    it('a label whose answer never came is not created again; a failed quote is retried', async () => {
+      const stored = [key('ENVIA', 'tok-envia-123', 'envia.com')];
+      const k = build(stored, [res(503, {}), res(200, rates), res(200, '{"meta":"gen')]);
+      const unconfirmed = {
+        retryable: false,
+        unconfirmed: true,
+        message: expect.stringContaining('no se pudo confirmar; revisa antes de repetir'),
+      };
+      await expect(k.client.enviaCreateGuide(3, undefined, shipment())).rejects.toMatchObject({ retryable: true });
+      // The answer was cut: the label exists.
+      await expect(k.client.enviaCreateGuide(3, undefined, shipment())).rejects.toMatchObject(unconfirmed);
+      k.client.transport = jest.fn().mockRejectedValueOnce(new OutboundTimeoutError(10));
+      await expect(k.client.enviaCreateGuide(3, undefined, shipment({ service: 'ground' }))).rejects.toMatchObject(
+        unconfirmed,
+      );
+    });
+
     it('«Probar» lists the carriers at queries.envia.com', async () => {
       const k = build([key('ENVIA', 'tok-envia-123', 'envia.com')], [res(200, { data: [{}, {}, {}] })]);
       await expect(k.client.enviaCheck(3, undefined, 'production')).resolves.toContain('3 transportadora(s)');
@@ -306,6 +341,17 @@ describe('ExternalConnectorsClient — batch 2 (QUI-1225 F6)', () => {
         items: [{ title: 'Pedido 12', quantity: 1, unit_price: 45000 }],
         external_reference: 'vendix-42',
         payer: { email: 'ana@correo.co' },
+      });
+    });
+
+    it('a timeout is retried with the idempotency key and unconfirmed without it', async () => {
+      const k = build([key('MP', 'APP_USR-1234567890-abcdef', 'api.mercadopago.com')]);
+      const link = { title: 'Pedido', amount: 1000, reference: 'SOL-1' };
+      k.client.transport = jest.fn().mockRejectedValue(new OutboundTimeoutError(10));
+      await expect(k.client.mercadoPagoCreateLink(3, 'MP', link, 'wf-9')).rejects.toMatchObject({ retryable: true });
+      await expect(k.client.mercadoPagoCreateLink(3, 'MP', link)).rejects.toMatchObject({
+        retryable: false,
+        unconfirmed: true,
       });
     });
 

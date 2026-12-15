@@ -8,7 +8,7 @@ import {
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import { WORKFLOW_ACTION_CATALOG, WORKFLOW_VENDIX_ACTIONS } from '@common/workflows/contract';
 import { ActionOutboxRow, WorkflowActionsExecutor } from './workflow-actions.executor';
-import { WorkflowNonRetryableError } from './workflow-engine.types';
+import { WorkflowNonRetryableError, WorkflowUnconfirmedEffectError } from './workflow-engine.types';
 import { WorkflowActionInputError } from './actions/workflow-action.types';
 import { WorkflowPeopleActions } from './actions/people.actions';
 import { WorkflowPurchasingActions } from './actions/purchasing.actions';
@@ -415,6 +415,19 @@ describe('WorkflowActionsExecutor (registry P1.2)', () => {
     await inStore(() => executor.execute(stored() as ActionOutboxRow));
     expect(createExpense).toHaveBeenCalledTimes(2);
     expect(actionEvents('action_executed')).toHaveLength(1);
+  });
+
+  it('an external effect nobody could confirm keeps the mark and is never run again alone (release review P1-3)', async () => {
+    const row = outboxRow('vendix.expense.create', {});
+    const stored = () => kit.db.table('workflow_outbox').find((o) => o.id === row.id)!;
+    const error = new WorkflowUnconfirmedEffectError('no se pudo confirmar; revisa antes de repetir.');
+    createExpense.mockRejectedValueOnce(error);
+    // Non-retryable: the dispatcher leaves the row dead at once.
+    await expect(inStore(() => executor.execute(row))).rejects.toBe(error);
+    expect(error).toBeInstanceOf(WorkflowNonRetryableError);
+    expect(stored().payload.effect_started_at).toEqual(expect.any(String));
+    await expect(inStore(() => executor.execute(stored() as ActionOutboxRow))).rejects.toThrow(/no se pudo confirmar/);
+    expect(createExpense).toHaveBeenCalledTimes(1);
   });
 
   it('P1.2 idempotency: the registry declares it; only field updates, tags, memberships and reads may be replayed', () => {

@@ -16,6 +16,7 @@ import {
   WorkflowInstanceRow,
   WorkflowNonRetryableError,
   WorkflowTx,
+  WorkflowUnconfirmedEffectError,
 } from './workflow-engine.types';
 import { storeAllowsFlows } from './workflow-industry';
 import {
@@ -174,8 +175,9 @@ export class WorkflowActionsExecutor {
         outputValues = result.fields;
       } catch (e) {
         // The domain transaction rolled back: the effect did not happen, so a
-        // retry may run it.
-        if (claimed) await this.releaseEffect(row);
+        // retry may run it. Not so when an external service may have done it:
+        // the mark stays until a person asks to retry (`retryFailedAction`).
+        if (claimed && !(e instanceof WorkflowUnconfirmedEffectError)) await this.releaseEffect(row);
         if (isPermanent(e)) {
           throw new WorkflowNonRetryableError(
             (e as Error)?.message ?? String(e),

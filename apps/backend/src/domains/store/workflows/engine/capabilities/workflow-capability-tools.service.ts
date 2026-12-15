@@ -9,6 +9,7 @@ import {
   WorkflowIdempotencyConflict,
   WorkflowInstanceRow,
   WorkflowTx,
+  WorkflowUnconfirmedEffectError,
 } from '../workflow-engine.types';
 import { WorkflowEventsService } from '../workflow-events.service';
 import { systemIdempotencyKey } from '../workflow-idempotency';
@@ -472,6 +473,10 @@ export class WorkflowCapabilityToolsService {
     const once = cap.idempotency === 'at_most_once';
     const attempt = this.count(ledger, callKey, 'started');
     const running = attempt > this.count(ledger, callKey, 'failed');
+    // The service may have done it: the AI never repeats it alone. In `ask` a
+    // person decides again, after reading why it failed.
+    const unconfirmed = mode === 'auto' ? this.unconfirmedError(ledger) : null;
+    if (unconfirmed) return { status: 'failed', error: unconfirmed };
     if (once && running) return { status: 'failed', error: INTERRUPTED_ERROR };
     if (mode === 'ask' && running) return { status: 'failed', error: RUNNING_ERROR };
     // An approval (mode `ask`) always claims the call, even for replay-safe
@@ -523,6 +528,7 @@ export class WorkflowCapabilityToolsService {
         mode,
         args: map,
         error,
+        ...(e instanceof WorkflowUnconfirmedEffectError ? { unconfirmed: true } : {}),
       });
       this.logger.warn(`AI tool ${cap.key} failed on instance ${instance.id}: ${error}`);
       return { status: 'failed', error };
@@ -609,6 +615,14 @@ export class WorkflowCapabilityToolsService {
   private find(ledger: LedgerRow[], callKey: string, suffix: 'done' | 'pending' | 'rejected') {
     const key = systemIdempotencyKey(`${callKey}:${suffix}`);
     return ledger.find((r) => r.idempotency_key === key);
+  }
+
+  /** Error of the attempt whose effect could not be confirmed, if any. */
+  private unconfirmedError(ledger: LedgerRow[]): string | null {
+    const row = ledger.find(
+      (r) => r.type === AI_TOOL_EVENT.failed && isObj(r.payload) && r.payload.unconfirmed === true,
+    );
+    return row && isObj(row.payload) ? String(row.payload.error ?? INTERRUPTED_ERROR) : null;
   }
 
   private count(ledger: LedgerRow[], callKey: string, suffix: 'started' | 'failed'): number {

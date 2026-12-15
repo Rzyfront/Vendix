@@ -1,7 +1,7 @@
 jest.mock('../../../payment-links/payment-links.service', () => ({ PaymentLinksService: class {} }));
 
 import { BadRequestException } from '@nestjs/common';
-import { WorkflowInstanceRow } from '../workflow-engine.types';
+import { WorkflowInstanceRow, WorkflowUnconfirmedEffectError } from '../workflow-engine.types';
 import { HttpCallError } from './http.actions';
 import { WorkflowExternalConnectorActions } from './external-connectors.actions';
 import { WorkflowActionContext, WorkflowActionInputError } from './workflow-action.types';
@@ -96,6 +96,14 @@ describe('External connector actions (QUI-1225 F6)', () => {
     k.client.telegramSend.mockRejectedValueOnce(new HttpCallError('invalid', 'chat not found', false));
     await expect(k.run('vendix.telegram.send_message', { chat_id: '-100', text: 'x' })).rejects.toBeInstanceOf(
       WorkflowActionInputError,
+    );
+  });
+
+  it('an effect the service could not confirm is never retried (release review P1-3)', async () => {
+    const k = build();
+    k.client.telegramSend.mockRejectedValueOnce(new HttpCallError('timeout', 'no se pudo confirmar', false, true));
+    await expect(k.run('vendix.telegram.send_message', { chat_id: '-100', text: 'x' })).rejects.toBeInstanceOf(
+      WorkflowUnconfirmedEffectError,
     );
   });
 
