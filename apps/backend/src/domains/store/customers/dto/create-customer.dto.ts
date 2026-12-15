@@ -28,6 +28,10 @@ import {
 import { DOCUMENT_TYPE_CODES } from '../../../../common/constants/document-types';
 import { DocumentNumberMatchesType } from '../../../../common/validators/document-number.validator';
 import { JuridicaNameRule } from '../../../../common/validators/juridica-name.validator';
+import {
+  IsWhatsappUsername,
+  normalizeWhatsappUsernameInput,
+} from '../../../../common/utils/whatsapp-username.util';
 import { NitDvMatches } from '../../../../common/validators/nit-dv.validator';
 import { FiscalResponsibilityInCatalogRule } from '../../../../common/validators/fiscal-responsibility.validator';
 
@@ -116,6 +120,16 @@ export class CreateCustomerDto {
       'El teléfono solo puede contener números y los símbolos + # * ( ) -',
   })
   phone?: string | null;
+
+  @ApiPropertyOptional({
+    example: 'juan.perez',
+    description:
+      'QUI-1257 · Usuario de WhatsApp, con o sin «@». Único por tienda; `null` o vacío lo quita. Permite registrar al cliente sin teléfono.',
+  })
+  @Transform(normalizeWhatsappUsernameInput)
+  @IsOptional()
+  @IsWhatsappUsername()
+  whatsapp_username?: string | null;
 
   @ApiPropertyOptional({
     description: 'Tax regime (fiscal classification)',

@@ -552,6 +552,11 @@ const REQUIRED_COLUMNS = [
   // QUI-1256 (20270405120000): todo SELECT de crm_conversations la nombra
   // (Bandeja y webhook de WhatsApp) y cada mensaje entrante la escribe.
   'crm_conversations.contact_name',
+  // QUI-1257 (20270406120000): mismo motivo; `store_users` la leen el login y
+  // toda lista de clientes o usuarios.
+  'crm_conversations.wa_user_id',
+  'crm_conversations.contact_username',
+  'store_users.whatsapp_username',
 ];
 
 /** Tablas cuya ausencia completa es igual de fatal. */
@@ -727,6 +732,9 @@ const REQUIRED_VALID_INDEXES = [
   // r6 H5: búsqueda por asunto y destinatario (GIN trigram, 090500 y 090510).
   'crm_messages_email_subject_trgm_idx',
   'crm_messages_email_to_address_trgm_idx',
+  // QUI-1257: sin él, dos clientes de la tienda podrían repetir el usuario.
+  'store_users_store_id_whatsapp_username_key',
+  'crm_conversations_store_id_wa_user_id_idx',
 ];
 
 /**

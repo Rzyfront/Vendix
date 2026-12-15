@@ -416,6 +416,10 @@ model store_users {
   /// escribe si el cliente no tenía origen; `crm_source` pasa a `meta_ad`).
   crm_ad_id            Int?
   crm_ad_at            DateTime?                  @db.Timestamp(6)
+  /// QUI-1257: usuario de WhatsApp (sin «@», en minúsculas) de la persona en esta
+  /// tienda. Único por tienda en un índice parcial que vive solo en la migración
+  /// 20270406120100 (`store_users_store_id_whatsapp_username_key`).
+  whatsapp_username    String?                    @db.VarChar(35)
   crm_ad               crm_ads?                   @relation("store_users_crm_ad", fields: [crm_ad_id], references: [id], onDelete: SetNull, onUpdate: NoAction)
 
   @@unique([store_id, user_id])
@@ -17640,11 +17644,17 @@ model crm_conversations {
   customer_id       Int?
   social_channel_id Int?
   channel           crm_message_channel_enum
-  /// Teléfono E.164 o correo, normalizado.
+  /// Teléfono E.164 o correo, normalizado. En WhatsApp, el `wa_user_id` cuando
+  /// Meta no entrega el número del contacto (QUI-1257).
   contact_address   String                       @db.VarChar(160)
   /// QUI-1256: nombre de perfil con el que escribe el contacto (WhatsApp). Solo
   /// precarga «Crear cliente»; nunca identifica ni reemplaza el nombre del cliente.
   contact_name      String?                      @db.VarChar(160)
+  /// QUI-1257: «business-scoped user ID» de Meta (p. ej. `CO.1349…`). Reconoce al
+  /// contacto que oculta su número y recibe las respuestas.
+  wa_user_id        String?                      @db.VarChar(160)
+  /// QUI-1257: usuario de WhatsApp con el que escribe, sin «@» y en minúsculas.
+  contact_username  String?                      @db.VarChar(35)
   status            crm_conversation_status_enum @default(open)
   assigned_user_id  Int?
   last_message_at   DateTime?                    @db.Timestamp(6)
@@ -17673,6 +17683,7 @@ model crm_conversations {
   profile_notes  crm_notes[]      @relation("crm_notes_source_conversation")
 
   @@unique([store_id, channel, contact_address])
+  @@index([store_id, wa_user_id])
   @@index([store_id, status, last_message_at(sort: Desc)])
   @@index([store_id, assigned_user_id, status])
   @@index([customer_id])

@@ -10,6 +10,10 @@ import {
   Matches,
 } from 'class-validator';
 import { ASSIGNABLE_SYSTEM_ROLES } from '@common/utils/role-scope.util';
+import {
+  IsWhatsappUsername,
+  normalizeWhatsappUsernameInput,
+} from '@common/utils/whatsapp-username.util';
 import { IsStrongPassword } from '../../../../common/validators/password-policy';
 
 /**
@@ -60,6 +64,12 @@ export class CreateStoreUserDto {
       'El teléfono solo puede contener números y los símbolos + # * ( ) -',
   })
   phone?: string | null;
+
+  /** QUI-1257 · Usuario de WhatsApp, con o sin «@». Único por tienda. */
+  @Transform(normalizeWhatsappUsernameInput)
+  @IsOptional()
+  @IsWhatsappUsername()
+  whatsapp_username?: string | null;
 
   /**
    * Rol operativo a asignar. Por defecto `employee` (preserva el
