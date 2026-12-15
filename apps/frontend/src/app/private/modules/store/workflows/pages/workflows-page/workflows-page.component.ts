@@ -454,7 +454,7 @@ export class WorkflowsPageComponent implements OnInit {
       label: 'Iniciar solicitud',
       icon: 'play',
       variant: 'success',
-      show: (row: WorkflowDefinitionRow) => row.status === 'active',
+      show: (row: WorkflowDefinitionRow) => row.status === 'active' && row.manual_start !== false,
       action: (row: WorkflowDefinitionRow) => this.openStart(row),
     },
     {

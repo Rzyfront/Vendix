@@ -40,6 +40,7 @@ const SCOPED = new Set([
   'document_purge_items',
   'workflow_audit_log',
   'workflow_usage_counters',
+  'workflow_entry_claims',
   'workflow_exports',
 ]);
 
@@ -54,6 +55,7 @@ const UNIQUES: Record<string, string[][]> = {
   signature_signers: [['token_hash']],
   signature_evidence_events: [['request_id', 'seq']],
   workflow_audit_log: [['store_id', 'seq']],
+  workflow_entry_claims: [['store_id', 'definition_id', 'entity', 'entity_key']],
   workflow_usage_counters: [['store_id', 'period', 'metric']],
   document_file_profiles: [['file_id']],
   document_retention_policies: [['store_id', 'key']],
@@ -518,6 +520,36 @@ export class FakeWorkflowDb {
           t.splice(t.indexOf(row), 1);
         });
         return project(row, args);
+      },
+      /** One transaction's `INSERT … ON CONFLICT DO NOTHING` (`skipDuplicates`). */
+      createMany: async (args: Row) => {
+        await tick();
+        let count = 0;
+        for (const item of args.data as Row[]) {
+          const data = { ...item };
+          if (scoped && SCOPED.has(name)) data.store_id = db.scopeStore();
+          const clash = () =>
+            db.table(name).find((o) =>
+              (UNIQUES[name] ?? []).some((cols) => cols.every((c) => eq(o[c], data[c]))),
+            );
+          if (args.skipDuplicates) {
+            // PostgreSQL waits for the transaction that holds the clashing row.
+            for (let o = clash(); o && undo; o = clash()) {
+              const owner = db.locks.get(o);
+              if (owner === undefined || owner === undo) break;
+              await tick();
+            }
+            if (clash()) continue;
+          }
+          const row = db.insert(name, data);
+          count++;
+          if (undo) db.locks.set(row, undo);
+          undo?.push(() => {
+            const t = db.table(name);
+            t.splice(t.indexOf(row), 1);
+          });
+        }
+        return { count };
       },
       updateMany: async (args: Row) => {
         await tick();

@@ -11,6 +11,7 @@ import {
 import { WorkflowEngineService } from './workflow-engine.service';
 import { storeAllowsFlows } from './workflow-industry';
 import { DEFAULT_STORE_TIMEZONE } from './workflow-stage.service';
+import { isRepeatedEntry } from './workflow-entry-claims';
 
 /** Records read per page for one flow and trigger. */
 export const RECORD_DATE_PAGE = 200;
@@ -157,6 +158,8 @@ export class WorkflowRecordDateCron {
           });
           if (result && !result.replayed) started++;
         } catch (e) {
+          // QUI-1258: the record already entered; not a failure to report.
+          if (isRepeatedEntry(e)) continue;
           this.logger.warn(
             `Record-date start of record ${record.id} (definition ${row.id}) failed: ${(e as Error)?.message}`,
           );

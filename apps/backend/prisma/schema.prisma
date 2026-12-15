@@ -1125,6 +1125,7 @@ model stores {
   workflow_ai_usage          workflow_ai_usage[]
   workflow_ai_summaries      workflow_ai_summaries[]
   workflow_usage_counters    workflow_usage_counters[]
+  workflow_entry_claims      workflow_entry_claims[]
   workflow_audit_log         workflow_audit_log[]
   workflow_ops_alerts        workflow_ops_alerts[]
   workflow_exports           workflow_exports[]
@@ -18600,6 +18601,7 @@ model workflow_definitions {
   inbound_hook      workflow_inbound_hooks?
   mailbox           workflow_mailboxes?
   ai_usage          workflow_ai_usage[]
+  entry_claims      workflow_entry_claims[]
 
   @@unique([store_id, key])
   @@index([store_id, status])
@@ -20254,6 +20256,23 @@ model workflow_usage_counters {
   store stores @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
 
   @@unique([store_id, period, metric])
+}
+
+/// QUI-1258: last time a customer or record entered a flow («no repetir en X
+/// horas»). Written inside the start transaction; the unique index decides.
+model workflow_entry_claims {
+  id            Int      @id @default(autoincrement())
+  store_id      Int
+  definition_id Int
+  /// `once_per.entity` of the trigger registry (order, customer…).
+  entity        String   @db.VarChar(40)
+  entity_key    String   @db.VarChar(80)
+  entered_at    DateTime @default(now()) @db.Timestamp(6)
+
+  store      stores               @relation(fields: [store_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+  definition workflow_definitions @relation(fields: [definition_id], references: [id], onDelete: Restrict, onUpdate: NoAction)
+
+  @@unique([store_id, definition_id, entity, entity_key], map: "workflow_entry_claims_store_id_definition_id_entity_entity_key")
 }
 
 /// P7.2: immutable audit trail (append-only by trigger, hash-chained per store).

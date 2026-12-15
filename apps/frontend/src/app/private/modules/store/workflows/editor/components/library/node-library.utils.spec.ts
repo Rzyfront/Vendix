@@ -21,7 +21,6 @@ import {
   toggleFavorite,
   writeLibraryPrefs,
 } from './node-library.utils';
-import { TRIGGER_ENTRIES } from './trigger-library.utils';
 
 const library = buildNodeLibrary();
 
@@ -62,37 +61,26 @@ describe('node-library.utils · catalog (QUI-1225)', () => {
     expect(findLibraryItem(library, LOGIC_SWITCH_ID)?.source).toBe('switch');
   });
 
-  it('QUI-1252: «Disparadores» is the first category and lists real trigger nodes (no note), grouped by area', () => {
+  it('QUI-1258: «Disparadores» is the first category and has one single node', () => {
     expect(library.categories[0].key).toBe('triggers');
-    expect(library.categories[0].note).toBeUndefined();
-    const triggers = library.items.filter((i) => i.category === 'triggers');
-    expect(triggers.length).toBe(TRIGGER_ENTRIES.length);
-    expect(triggers.every((i) => i.source === 'trigger' && i.id === `trigger:${i.ref}` && !!i.group)).toBeTrue();
-    expect(findLibraryItem(library, 'trigger:event:whatsapp.message_received')).toEqual(
-      jasmine.objectContaining({ label: 'Mensaje de WhatsApp recibido', group: 'WhatsApp', permission: null, planFeature: null }),
-    );
-    expect(findLibraryItem(library, 'trigger:manual')?.group).toBe('Generales');
-    expect(libraryItemState(findLibraryItem(library, 'trigger:event:order.created')!, {
+    const triggers = library.items.filter((i) => i.source === 'trigger' || i.category === 'triggers');
+    expect(triggers.map((i) => [i.id, i.label])).toEqual([['trigger', 'Disparador']]);
+    expect(libraryItemState(triggers[0], {
       hasPermission: () => false,
       aiNodesEnabled: false,
       planLocked: () => true,
     })).toEqual({ disabled: false, locked: false, reason: null });
   });
 
-  it('QUI-1252: search finds the triggers by name, description or area', () => {
+  it('QUI-1258: a search for any event or module finds «Disparador»', () => {
     const triggerIds = (query: string) =>
       buildLibrarySections(library, query, EMPTY_LIBRARY_PREFS)
         .find((s) => s.key === 'triggers')
         ?.items.map((i) => i.id) ?? [];
-    expect(triggerIds('whatsapp')).toEqual(['trigger:event:whatsapp.message_received']);
-    expect(triggerIds('venta pagada')).toEqual(['trigger:event:order.paid']);
-    expect(triggerIds('ventas')).toEqual([
-      'trigger:event:order.created',
-      'trigger:event:order.paid',
-      'trigger:event:order.status_changed',
-    ]);
-    expect(triggerIds('correo')).toContain('trigger:email');
-    expect(triggerIds('stock bajo')).toEqual(['trigger:event:stock.low']);
+    for (const query of ['whatsapp', 'venta pagada', 'correo', 'stock bajo', 'reservas']) {
+      expect(triggerIds(query)).withContext(query).toEqual(['trigger']);
+    }
+    expect(triggerIds('astronauta')).toEqual([]);
   });
 });
 

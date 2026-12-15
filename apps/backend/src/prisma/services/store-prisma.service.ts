@@ -344,6 +344,8 @@ export class StorePrismaService extends BasePrismaService {
     'workflow_ai_summaries',
     // Operación de producción (flujos-adm P7): store_id propio NOT NULL.
     'workflow_usage_counters',
+    // QUI-1258: regla «no repetir» de los flujos; `store_id` NOT NULL.
+    'workflow_entry_claims',
     'workflow_audit_log',
     'workflow_exports',
     // ===== CRM (PLAN-CRM §2.3) =====
@@ -2498,6 +2500,10 @@ export class StorePrismaService extends BasePrismaService {
 
   get workflow_ai_summaries() {
     return this.scoped_client.workflow_ai_summaries;
+  }
+
+  get workflow_entry_claims() {
+    return this.scoped_client.workflow_entry_claims;
   }
 
   get workflow_usage_counters() {

@@ -100,6 +100,8 @@ describe('WorkflowsPageComponent', () => {
     expect(view.status_badge).toBe('active');
     const start = c.definitionActions.find((a) => a.label === 'Iniciar solicitud');
     expect((start?.show as (r: unknown) => boolean)(view)).toBeTrue();
+    // QUI-1258: sin el disparador «Inicio manual» no se ofrece.
+    expect((start?.show as (r: unknown) => boolean)({ ...view, manual_start: false })).toBeFalse();
   });
 
   it('las métricas piden los estados que el backend acepta (active, nunca published)', async () => {

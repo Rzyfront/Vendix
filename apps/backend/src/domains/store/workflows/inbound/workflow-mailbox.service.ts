@@ -85,7 +85,7 @@ export class WorkflowMailboxService {
     const published = version?.definition as WorkflowDefinitionV1 | undefined;
     if (!published || !declaresTrigger(published, 'email')) {
       throw unavailable(
-        'La versión publicada no tiene el disparador "Correo entrante". Agrégalo en Disparadores y publica de nuevo.',
+        'La versión publicada no tiene el disparador "Correo entrante". Agrega un «Disparador» con ese evento en el editor y publica de nuevo.',
       );
     }
   }

@@ -58,6 +58,8 @@ const WORKFLOW_MODELS = [
   'workflow_ai_summaries',
   // Operación de producción (flujos-adm P7)
   'workflow_usage_counters',
+  // Regla «no repetir» (QUI-1258)
+  'workflow_entry_claims',
   'workflow_audit_log',
   'workflow_exports',
 ] as const;

@@ -49,6 +49,8 @@ export const WORKFLOW_LIMITS = {
   defaultAiToolCalls: 5,
   /** P3.6: how many days before a record date a flow may start. */
   maxRecordDateDaysBefore: 365,
+  /** QUI-1258: longest anti-duplicates window (one year). */
+  maxNoRepeatHours: 8760,
 } as const;
 
 /** Keys of fields, stages, requirements and the definition itself. */
@@ -640,14 +642,74 @@ export interface WorkflowCatalogToken {
   type: WorkflowValueType;
 }
 
-/** Declarative entry of the business event registry (P1.1). */
+/**
+ * QUI-1258: modules that group the triggers in the event list of the editor
+ * (this order), with the registered Lucide icon of the frontend.
+ */
+export const WORKFLOW_EVENT_MODULES = [
+  { label: "Generales", icon: "zap" },
+  { label: "WhatsApp", icon: "message-circle" },
+  { label: "Ventas", icon: "shopping-cart" },
+  { label: "Clientes", icon: "users" },
+  { label: "Inventario", icon: "package" },
+  { label: "Reservas", icon: "calendar-days" },
+  { label: "Facturación", icon: "receipt" },
+  { label: "Compras y proveedores", icon: "truck" },
+  { label: "Caja", icon: "wallet" },
+  { label: "Gastos", icon: "banknote" },
+  { label: "Contabilidad", icon: "calculator" },
+  { label: "Personas y nómina", icon: "briefcase" },
+  { label: "Documentos", icon: "file-stack" },
+] as const;
+
+export type WorkflowEventModule = (typeof WORKFLOW_EVENT_MODULES)[number]["label"];
+
+/**
+ * QUI-1258: who or what may not enter the same flow twice inside its window
+ * (`entry.no_repeat_hours`). The same `entity` in two events is the same
+ * record: a customer just created who then writes by WhatsApp enters once.
+ */
+export interface WorkflowOncePerSpec {
+  entity: string;
+  /** Tokens of the event that identify it (the first one is required). */
+  keys: readonly string[];
+  /** For the editor: «la misma venta», «el mismo cliente». */
+  label: string;
+}
+
+/**
+ * Declarative entry of the trigger registry (P1.1, QUI-1258). It is the only
+ * place that describes a trigger: name, module, description and icon (editor),
+ * data it brings, record it is about, idempotency and anti-duplicates.
+ */
 export interface WorkflowEventSpec {
   label: string;
   /** Vendix module that emits it (groups the editor list). */
-  module: string;
+  module: WorkflowEventModule;
+  /** One line for the event list. */
+  description: string;
+  /** Registered Lucide icon; absent = the icon of its module. */
+  icon?: string;
+  /**
+   * Trigger kind that is not a business event (manual start, schedule…).
+   * Absent = business event, saved as `{ kind: "event", event: <key> }`.
+   */
+  kind?: "manual" | "public_form" | "schedule" | "webhook" | "email" | "record_date";
   /** Record the instance is about when the definition's subject matches. */
   subject?: { type: WorkflowSubjectType; key: string };
+  /** Data it brings: `{{event.<key>}}`, `{{email.<key>}}` or `{{record.<key>}}`. */
   tokens: readonly WorkflowCatalogToken[];
+  /**
+   * Business events only (a spec enforces it): payload keys that identify the
+   * fact, part of the idempotency key (the same fact never starts twice).
+   */
+  business_id?: readonly string[];
+  /**
+   * Anti-duplicates: any of them already inside the window keeps the new one
+   * out. Absent = the rule does not apply (a person starts it on purpose, or
+   * it does not say whom it is about).
+   */
+  once_per?: readonly WorkflowOncePerSpec[];
 }
 
 const tok = (
@@ -657,15 +719,78 @@ const tok = (
 ): WorkflowCatalogToken => ({ key, label, type });
 
 /**
- * Business event registry (P1.1). Adding an event is declaring it here and
- * emitting it with `recordTriggerEvent(tx, '<name>', payload)` inside the
- * domain transaction; the editor lists it with its variables on its own.
- * Every event carries a store id; the payload is read through `tokens` only.
+ * Trigger registry (P1.1, QUI-1258): every way a flow may start. Adding an
+ * event is declaring it here and emitting it with
+ * `recordTriggerEvent(tx, '<name>', payload)` inside the domain transaction;
+ * the editor lists it with its icon and variables, and the engine applies its
+ * idempotency and anti-duplicates on its own. Every event carries a store id;
+ * the payload is read through `tokens` only.
  */
 export const WORKFLOW_EVENT_CATALOG = {
+  manual: {
+    kind: "manual",
+    label: "Inicio manual",
+    module: "Generales",
+    description: "Una persona inicia la solicitud desde Flujos.",
+    icon: "mouse-pointer-click",
+    tokens: [],
+  },
+  public_form: {
+    kind: "public_form",
+    label: "Formulario público",
+    module: "Generales",
+    description: "Quien tenga el enlace llena el formulario de inicio, sin entrar a Vendix.",
+    icon: "globe",
+    tokens: [],
+  },
+  schedule: {
+    kind: "schedule",
+    label: "Horario programado",
+    module: "Generales",
+    description: "La solicitud se crea sola en los días y horas que elijas.",
+    icon: "clock",
+    tokens: [],
+  },
+  webhook: {
+    kind: "webhook",
+    label: "Webhook de entrada",
+    module: "Generales",
+    description: "Otro sistema (tu web, un CRM) inicia la solicitud con una llamada firmada.",
+    icon: "webhook",
+    tokens: [],
+  },
+  email: {
+    kind: "email",
+    label: "Correo entrante",
+    module: "Generales",
+    description: "Un correo al buzón del flujo inicia la solicitud; los adjuntos van al expediente.",
+    icon: "mail",
+    tokens: [
+      tok("subject", "Asunto"),
+      tok("from", "Correo del remitente"),
+      tok("from_name", "Nombre del remitente"),
+      tok("text", "Texto del mensaje"),
+    ],
+    once_per: [
+      { entity: "email", keys: ["from", "subject"], label: "el mismo remitente con el mismo asunto" },
+    ],
+  },
+  record_date: {
+    kind: "record_date",
+    label: "Fecha de un registro",
+    module: "Generales",
+    description: "Unos días antes de una fecha de un registro personalizado.",
+    icon: "calendar-clock",
+    tokens: [
+      tok("title", "Nombre del registro"),
+      tok("reference", "Referencia del registro"),
+    ],
+    once_per: [{ entity: "custom_record", keys: ["record_id"], label: "el mismo registro" }],
+  },
   "order.created": {
     label: "Venta creada",
     module: "Ventas",
+    description: "Se registra una venta: POS, tienda en línea o pedido del panel.",
     subject: { type: "order", key: "order_id" },
     tokens: [
       tok("order_id", "Id de la venta", "id"),
@@ -674,10 +799,15 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("currency", "Moneda"),
       tok("channel", "Canal"),
     ],
+    business_id: ["order_id"],
+    once_per: [{ entity: "order", keys: ["order_id"], label: "la misma venta" }],
   },
   "order.paid": {
     label: "Venta pagada",
     module: "Ventas",
+    // Only `processPosPayment` emits it: the description says so.
+    description: "Una venta se cobra completa en el POS.",
+    icon: "hand-coins",
     subject: { type: "order", key: "order_id" },
     tokens: [
       tok("order_id", "Id de la venta", "id"),
@@ -685,10 +815,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("grand_total", "Total", "money"),
       tok("currency", "Moneda"),
     ],
+    business_id: ["order_id"],
+    once_per: [{ entity: "order", keys: ["order_id"], label: "la misma venta" }],
   },
   "order.status_changed": {
     label: "Venta cambió de estado",
     module: "Ventas",
+    description: "Una venta pasa a otro estado (en proceso, enviada, entregada…).",
     subject: { type: "order", key: "order_id" },
     tokens: [
       tok("order_id", "Id de la venta", "id"),
@@ -697,10 +830,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("to_state", "Estado nuevo"),
       tok("grand_total", "Total", "money"),
     ],
+    business_id: ["order_id", "to_state", "transition_id"],
+    once_per: [{ entity: "order_state", keys: ["order_id", "to_state"], label: "la misma venta en el mismo estado" }],
   },
   "invoice.created": {
     label: "Factura creada",
     module: "Facturación",
+    description: "Se crea una factura.",
     subject: { type: "invoice", key: "invoice_id" },
     tokens: [
       tok("invoice_id", "Id de la factura", "id"),
@@ -709,10 +845,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("customer_name", "Cliente"),
       tok("total_amount", "Total", "money"),
     ],
+    business_id: ["invoice_id"],
+    once_per: [{ entity: "invoice", keys: ["invoice_id"], label: "la misma factura" }],
   },
   "invoice.voided": {
     label: "Factura anulada",
     module: "Facturación",
+    description: "Se anula una factura.",
     subject: { type: "invoice", key: "invoice_id" },
     tokens: [
       tok("invoice_id", "Id de la factura", "id"),
@@ -720,10 +859,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("total_amount", "Total", "money"),
       tok("reason", "Motivo"),
     ],
+    business_id: ["invoice_id"],
+    once_per: [{ entity: "invoice", keys: ["invoice_id"], label: "la misma factura" }],
   },
   "credit_note.created": {
     label: "Nota crédito creada",
     module: "Facturación",
+    description: "Se crea una nota crédito.",
     subject: { type: "invoice", key: "credit_note_id" },
     tokens: [
       tok("credit_note_id", "Id de la nota crédito", "id"),
@@ -732,10 +874,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("total_amount", "Total", "money"),
       tok("reason", "Motivo"),
     ],
+    business_id: ["credit_note_id"],
+    once_per: [{ entity: "credit_note", keys: ["credit_note_id"], label: "la misma nota crédito" }],
   },
   "supplier_payment.registered": {
     label: "Pago a proveedor registrado",
-    module: "Pagos",
+    module: "Compras y proveedores",
+    description: "Se registra un pago a un proveedor.",
     subject: { type: "purchase_order", key: "purchase_order_id" },
     tokens: [
       tok("payment_id", "Id del pago", "id"),
@@ -744,10 +889,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("amount", "Monto", "money"),
       tok("payment_method", "Medio de pago"),
     ],
+    business_id: ["payment_id"],
+    once_per: [{ entity: "supplier_payment", keys: ["payment_id"], label: "el mismo pago" }],
   },
   "payable.payment_registered": {
     label: "Abono a cuenta por pagar",
-    module: "Pagos",
+    module: "Compras y proveedores",
+    description: "Se abona a una cuenta por pagar.",
     tokens: [
       tok("payable_id", "Id de la cuenta por pagar", "id"),
       tok("payment_id", "Id del abono", "id"),
@@ -755,10 +903,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("amount", "Monto", "money"),
       tok("status", "Estado de la cuenta"),
     ],
+    business_id: ["payment_id"],
+    once_per: [{ entity: "payable_payment", keys: ["payment_id"], label: "el mismo abono" }],
   },
   "purchase_order.created": {
     label: "Orden de compra creada",
-    module: "Compras",
+    module: "Compras y proveedores",
+    description: "Se crea una orden de compra.",
     subject: { type: "purchase_order", key: "purchase_order_id" },
     tokens: [
       tok("purchase_order_id", "Id de la orden de compra", "id"),
@@ -766,10 +917,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("supplier_id", "Id del proveedor", "id"),
       tok("total_amount", "Total", "money"),
     ],
+    business_id: ["purchase_order_id"],
+    once_per: [{ entity: "purchase_order", keys: ["purchase_order_id"], label: "la misma orden de compra" }],
   },
   "purchase_order.approved": {
     label: "Orden de compra aprobada",
-    module: "Compras",
+    module: "Compras y proveedores",
+    description: "Se aprueba una orden de compra.",
     subject: { type: "purchase_order", key: "purchase_order_id" },
     tokens: [
       tok("purchase_order_id", "Id de la orden de compra", "id"),
@@ -777,20 +931,27 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("supplier_id", "Id del proveedor", "id"),
       tok("total_amount", "Total", "money"),
     ],
+    business_id: ["purchase_order_id"],
+    once_per: [{ entity: "purchase_order", keys: ["purchase_order_id"], label: "la misma orden de compra" }],
   },
   "purchase_order.received": {
     label: "Orden de compra recibida",
-    module: "Recepciones",
+    module: "Compras y proveedores",
+    description: "Se recibe mercancía de una orden de compra.",
     subject: { type: "purchase_order", key: "purchase_order_id" },
     tokens: [
       tok("purchase_order_id", "Id de la orden de compra", "id"),
+      tok("reception_id", "Id de la recepción", "id"),
       tok("supplier_id", "Id del proveedor", "id"),
       tok("total_amount", "Valor recibido", "money"),
     ],
+    business_id: ["purchase_order_id", "reception_id"],
+    once_per: [{ entity: "purchase_reception", keys: ["reception_id"], label: "la misma recepción" }],
   },
   "expense.created": {
     label: "Gasto registrado",
     module: "Gastos",
+    description: "Se registra un gasto.",
     subject: { type: "expense", key: "expense_id" },
     tokens: [
       tok("expense_id", "Id del gasto", "id"),
@@ -798,30 +959,39 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("category_id", "Id de la categoría", "id"),
       tok("description", "Descripción"),
     ],
+    business_id: ["expense_id"],
+    once_per: [{ entity: "expense", keys: ["expense_id"], label: "el mismo gasto" }],
   },
   "expense.approved": {
     label: "Gasto aprobado",
     module: "Gastos",
+    description: "Se aprueba un gasto.",
     subject: { type: "expense", key: "expense_id" },
     tokens: [
       tok("expense_id", "Id del gasto", "id"),
       tok("amount", "Monto", "money"),
       tok("category_id", "Id de la categoría", "id"),
     ],
+    business_id: ["expense_id"],
+    once_per: [{ entity: "expense", keys: ["expense_id"], label: "el mismo gasto" }],
   },
   "expense.paid": {
     label: "Gasto pagado",
     module: "Gastos",
+    description: "Se paga un gasto.",
     subject: { type: "expense", key: "expense_id" },
     tokens: [
       tok("expense_id", "Id del gasto", "id"),
       tok("amount", "Monto", "money"),
       tok("category_id", "Id de la categoría", "id"),
     ],
+    business_id: ["expense_id"],
+    once_per: [{ entity: "expense", keys: ["expense_id"], label: "el mismo gasto" }],
   },
   "payroll_run.approved": {
     label: "Nómina aprobada",
-    module: "Nómina",
+    module: "Personas y nómina",
+    description: "Se aprueba una nómina.",
     subject: { type: "payroll_run", key: "payroll_run_id" },
     tokens: [
       tok("payroll_run_id", "Id de la nómina", "id"),
@@ -830,20 +1000,26 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("period_start", "Inicio del periodo", "date"),
       tok("period_end", "Fin del periodo", "date"),
     ],
+    business_id: ["payroll_run_id"],
+    once_per: [{ entity: "payroll_run", keys: ["payroll_run_id"], label: "la misma nómina" }],
   },
   "payroll_run.paid": {
     label: "Nómina pagada",
-    module: "Nómina",
+    module: "Personas y nómina",
+    description: "Se paga una nómina.",
     subject: { type: "payroll_run", key: "payroll_run_id" },
     tokens: [
       tok("payroll_run_id", "Id de la nómina", "id"),
       tok("payroll_number", "Número de la nómina"),
       tok("total_net", "Neto pagado", "money"),
     ],
+    business_id: ["payroll_run_id"],
+    once_per: [{ entity: "payroll_run", keys: ["payroll_run_id"], label: "la misma nómina" }],
   },
   "inventory.adjusted": {
     label: "Ajuste de inventario",
     module: "Inventario",
+    description: "Se registra un ajuste de inventario.",
     tokens: [
       tok("adjustment_id", "Id del ajuste", "id"),
       tok("product_id", "Id del producto", "id"),
@@ -851,20 +1027,26 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("quantity_change", "Cambio de cantidad", "number"),
       tok("adjustment_type", "Tipo de ajuste"),
     ],
+    business_id: ["adjustment_id"],
+    once_per: [{ entity: "inventory_adjustment", keys: ["adjustment_id"], label: "el mismo ajuste" }],
   },
   "inventory.transferred": {
     label: "Traslado de inventario completado",
     module: "Inventario",
+    description: "Se completa un traslado de inventario entre bodegas.",
     tokens: [
       tok("transfer_id", "Id del traslado", "id"),
       tok("transfer_number", "Número del traslado"),
       tok("from_location_id", "Id de la bodega origen", "id"),
       tok("to_location_id", "Id de la bodega destino", "id"),
     ],
+    business_id: ["transfer_id"],
+    once_per: [{ entity: "inventory_transfer", keys: ["transfer_id"], label: "el mismo traslado" }],
   },
   "stock.low": {
     label: "Stock bajo",
     module: "Inventario",
+    description: "Un producto llega a su punto de reorden o queda por debajo.",
     tokens: [
       tok("product_id", "Id del producto", "id"),
       tok("product_name", "Producto"),
@@ -872,39 +1054,51 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("quantity_available", "Disponible", "number"),
       tok("reorder_point", "Punto de reorden", "number"),
     ],
+    business_id: ["product_id", "location_id", "occurred_on"],
+    once_per: [{ entity: "stock", keys: ["product_id", "location_id"], label: "el mismo producto en la misma bodega" }],
   },
   "journal_entry.posted": {
     label: "Asiento contable contabilizado",
     module: "Contabilidad",
+    description: "Se contabiliza un asiento contable.",
     tokens: [
       tok("journal_entry_id", "Id del asiento", "id"),
       tok("entry_number", "Número del asiento"),
       tok("entry_type", "Tipo de asiento"),
       tok("total_debit", "Total débito", "money"),
     ],
+    business_id: ["journal_entry_id"],
+    once_per: [{ entity: "journal_entry", keys: ["journal_entry_id"], label: "el mismo asiento" }],
   },
   "fiscal_period.closed": {
     label: "Periodo contable cerrado",
     module: "Contabilidad",
+    description: "Se cierra un periodo contable.",
     tokens: [
       tok("fiscal_period_id", "Id del periodo", "id"),
       tok("name", "Periodo"),
       tok("end_date", "Fecha de cierre", "date"),
     ],
+    business_id: ["fiscal_period_id"],
+    once_per: [{ entity: "fiscal_period", keys: ["fiscal_period_id"], label: "el mismo periodo" }],
   },
   "cash_session.opened": {
     label: "Caja abierta",
     module: "Caja",
+    description: "Se abre una caja.",
     tokens: [
       tok("session_id", "Id de la sesión", "id"),
       tok("register_id", "Id de la caja", "id"),
       tok("user_id", "Id del cajero", "id"),
       tok("opening_amount", "Base de apertura", "money"),
     ],
+    business_id: ["session_id"],
+    once_per: [{ entity: "cash_session", keys: ["session_id"], label: "la misma sesión de caja" }],
   },
   "cash_session.closed": {
     label: "Caja cerrada",
     module: "Caja",
+    description: "Se cierra una caja.",
     tokens: [
       tok("session_id", "Id de la sesión", "id"),
       tok("register_id", "Id de la caja", "id"),
@@ -912,10 +1106,14 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("closing_amount", "Monto contado", "money"),
       tok("difference", "Diferencia", "money"),
     ],
+    business_id: ["session_id"],
+    once_per: [{ entity: "cash_session", keys: ["session_id"], label: "la misma sesión de caja" }],
   },
   "customer.created": {
     label: "Cliente creado",
     module: "Clientes",
+    description: "Se registra un cliente nuevo.",
+    icon: "user-plus",
     subject: { type: "customer", key: "customer_id" },
     tokens: [
       tok("customer_id", "Id del cliente", "id"),
@@ -923,10 +1121,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("last_name", "Apellido"),
       tok("email", "Correo"),
     ],
+    business_id: ["customer_id"],
+    once_per: [{ entity: "customer", keys: ["customer_id"], label: "el mismo cliente" }],
   },
   "supplier.created": {
     label: "Proveedor creado",
-    module: "Proveedores",
+    module: "Compras y proveedores",
+    description: "Se registra un proveedor nuevo.",
     subject: { type: "supplier", key: "supplier_id" },
     tokens: [
       tok("supplier_id", "Id del proveedor", "id"),
@@ -934,10 +1135,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("tax_id", "NIT"),
       tok("email", "Correo"),
     ],
+    business_id: ["supplier_id"],
+    once_per: [{ entity: "supplier", keys: ["supplier_id"], label: "el mismo proveedor" }],
   },
   "employee.created": {
     label: "Empleado creado",
-    module: "Empleados",
+    module: "Personas y nómina",
+    description: "Se registra un empleado.",
     subject: { type: "employee", key: "employee_id" },
     tokens: [
       tok("employee_id", "Id del empleado", "id"),
@@ -946,10 +1150,13 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("document_number", "Documento"),
       tok("position", "Cargo"),
     ],
+    business_id: ["employee_id"],
+    once_per: [{ entity: "employee", keys: ["employee_id"], label: "el mismo empleado" }],
   },
   "booking.created": {
     label: "Reserva creada",
     module: "Reservas",
+    description: "Se crea una reserva.",
     tokens: [
       tok("booking_id", "Id de la reserva", "id"),
       tok("booking_number", "Número de la reserva"),
@@ -957,10 +1164,14 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("date", "Fecha", "date"),
       tok("start_time", "Hora de inicio"),
     ],
+    business_id: ["booking_id"],
+    once_per: [{ entity: "booking", keys: ["booking_id"], label: "la misma reserva" }],
   },
   "pqr.created": {
     label: "PQR recibida",
-    module: "PQR",
+    module: "Clientes",
+    description: "Llega una petición, queja o reclamo de un cliente.",
+    icon: "inbox",
     tokens: [
       tok("ticket_id", "Id del ticket", "id"),
       tok("ticket_number", "Número del ticket"),
@@ -970,6 +1181,8 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("contact_name", "Nombre del contacto"),
       tok("contact_email", "Correo del contacto"),
     ],
+    business_id: ["ticket_id"],
+    once_per: [{ entity: "ticket", keys: ["ticket_id"], label: "el mismo caso" }],
   },
   /**
    * P4.6: a dossier file reaches its expiry window (30 days before
@@ -978,6 +1191,7 @@ export const WORKFLOW_EVENT_CATALOG = {
   "document.expiring": {
     label: "Documento por vencer",
     module: "Documentos",
+    description: "Un documento del expediente está por vencer.",
     tokens: [
       tok("file_id", "Id del archivo", "id"),
       tok("file_name", "Nombre del archivo"),
@@ -988,6 +1202,9 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("subject_type", "Tipo de sujeto"),
       tok("subject_id", "Id del sujeto", "id"),
     ],
+    // Once per file and expiry date (a renewed date alerts again).
+    business_id: ["file_id", "valid_until"],
+    once_per: [{ entity: "document_file", keys: ["file_id"], label: "el mismo archivo" }],
   },
   /**
    * QUI-1225 (for QUI-1215): a customer message reaches the store's WhatsApp
@@ -996,7 +1213,8 @@ export const WORKFLOW_EVENT_CATALOG = {
    */
   "whatsapp.message_received": {
     label: "Mensaje de WhatsApp recibido",
-    module: "Comunicación",
+    module: "WhatsApp",
+    description: "Un cliente escribe al WhatsApp de la tienda.",
     subject: { type: "customer", key: "customer_id" },
     tokens: [
       tok("message_id", "Id del mensaje", "id"),
@@ -1008,14 +1226,32 @@ export const WORKFLOW_EVENT_CATALOG = {
       tok("is_opt_out", "Pide darse de baja (STOP)", "boolean"),
       tok("received_at", "Recibido el"),
     ],
+    business_id: ["message_id"],
+    once_per: [
+      { entity: "customer", keys: ["customer_id"], label: "el mismo cliente" },
+      { entity: "conversation", keys: ["conversation_id"], label: "el mismo chat" },
+    ],
   },
 } as const satisfies Record<string, WorkflowEventSpec>;
 
-export type WorkflowTriggerEvent = keyof typeof WORKFLOW_EVENT_CATALOG;
+type WorkflowEventCatalog = typeof WORKFLOW_EVENT_CATALOG;
+
+/** Key of any registered trigger (business events and the other kinds). */
+export type WorkflowTriggerKey = keyof WorkflowEventCatalog;
+
+/** A registered business event (the entries without `kind`). */
+export type WorkflowTriggerEvent = {
+  [K in WorkflowTriggerKey]: WorkflowEventCatalog[K] extends { kind: string } ? never : K;
+}[WorkflowTriggerKey];
+
+/** Every registered trigger (order of the registry). */
+export const WORKFLOW_TRIGGER_KEYS = Object.keys(
+  WORKFLOW_EVENT_CATALOG,
+) as readonly WorkflowTriggerKey[];
 
 /** Every registered business event (order of the registry). */
-export const WORKFLOW_TRIGGER_EVENTS = Object.keys(
-  WORKFLOW_EVENT_CATALOG,
+export const WORKFLOW_TRIGGER_EVENTS = WORKFLOW_TRIGGER_KEYS.filter(
+  (k) => !("kind" in WORKFLOW_EVENT_CATALOG[k]),
 ) as readonly WorkflowTriggerEvent[];
 
 /**
@@ -3328,7 +3564,42 @@ export interface WorkflowStageDef {
   agent?: WorkflowAgentDef;
 }
 
-export type WorkflowTriggerDef =
+/**
+ * QUI-1258: what every trigger has as a node of the canvas. All optional: a
+ * flow saved before them reads the same (`to` absent = the start stage).
+ */
+export interface WorkflowTriggerNodeDef {
+  /** Identity of the node in the editor, unique in the flow. */
+  id?: string;
+  /** Position on the canvas (pixels, 0..20000). The engine ignores it. */
+  ui?: { x: number; y: number };
+  /**
+   * Stage where the requests of this trigger enter; absent = the start stage.
+   * Never on `public_form` (its form is the one of the start stage).
+   */
+  to?: string;
+}
+
+/** QUI-1258: default window of the anti-duplicates rule in a new flow. */
+export const WORKFLOW_DEFAULT_NO_REPEAT_HOURS = 24;
+
+/**
+ * QUI-1258: how requests enter the flow. Its presence also says that
+ * `triggers` is the complete list of ways in: a person can only start the
+ * flow when it has the `manual` trigger. A flow saved before it has no
+ * `entry`: it keeps its manual start and no anti-duplicates rule.
+ */
+export interface WorkflowEntryDef {
+  /**
+   * The same customer or record (`once_per` of each trigger) does not enter
+   * again within these hours, whatever the trigger. 0 = off.
+   */
+  no_repeat_hours: number;
+}
+
+export type WorkflowTriggerDef = WorkflowTriggerNodeDef & WorkflowTriggerKindDef;
+
+export type WorkflowTriggerKindDef =
   | { kind: "manual" }
   /** Public form by link: `stage`, when present, must be the start stage. */
   | { kind: "public_form"; stage?: string }
@@ -3441,18 +3712,12 @@ export interface WorkflowWhatsappTriggerDef {
 }
 
 /** P3.3: variables of an inbound email (`{{email.<key>}}`). */
-export const WORKFLOW_EMAIL_TOKENS: readonly WorkflowCatalogToken[] = [
-  { key: "subject", label: "Asunto", type: "text" },
-  { key: "from", label: "Correo del remitente", type: "text" },
-  { key: "from_name", label: "Nombre del remitente", type: "text" },
-  { key: "text", label: "Texto del mensaje", type: "text" },
-];
+export const WORKFLOW_EMAIL_TOKENS: readonly WorkflowCatalogToken[] =
+  WORKFLOW_EVENT_CATALOG.email.tokens;
 
 /** P3.6: fixed variables of a record besides `{{record.<field>}}`. */
-export const WORKFLOW_RECORD_TOKENS: readonly string[] = [
-  "record.title",
-  "record.reference",
-];
+export const WORKFLOW_RECORD_TOKENS: readonly string[] =
+  WORKFLOW_EVENT_CATALOG.record_date.tokens.map((t) => `record.${t.key}`);
 
 /** P3.6: field types a custom collection may declare. */
 export const WORKFLOW_RECORD_FIELD_TYPES = [
@@ -3514,10 +3779,29 @@ export interface WorkflowDefinitionV1 {
   fields: WorkflowFieldDef[];
   stages: WorkflowStageDef[];
   triggers?: WorkflowTriggerDef[];
+  /** QUI-1258: entry rules; absent in flows saved before them. */
+  entry?: WorkflowEntryDef;
   /** Approval gate (P1.3): the operation this flow governs. */
   governs?: WorkflowGovernsDef;
   start_roles?: string[];
 }
+
+const CANVAS_POSITION_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["x", "y"],
+  properties: {
+    x: { type: "number", minimum: 0, maximum: 20000 },
+    y: { type: "number", minimum: 0, maximum: 20000 },
+  },
+} as const;
+
+/** QUI-1258: node properties every trigger kind accepts. */
+const TRIGGER_NODE_SCHEMA = {
+  id: { $ref: "#/$defs/key" },
+  ui: CANVAS_POSITION_SCHEMA,
+} as const;
+const TRIGGER_TO_SCHEMA = { to: { $ref: "#/$defs/key" } } as const;
 
 /** JSON Schema (draft 2020-12). Documents the structure; the validator is the authority. */
 export const WORKFLOW_V1_JSON_SCHEMA = {
@@ -3562,13 +3846,18 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
           {
             additionalProperties: false,
             required: ["kind"],
-            properties: { kind: { const: "manual" } },
+            properties: {
+              kind: { const: "manual" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
+            },
           },
           {
             additionalProperties: false,
             required: ["kind"],
             properties: {
               kind: { const: "public_form" },
+              ...TRIGGER_NODE_SCHEMA,
               stage: { $ref: "#/$defs/key" },
             },
           },
@@ -3577,6 +3866,8 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             required: ["kind", "event"],
             properties: {
               kind: { const: "event" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
               event: { enum: [...WORKFLOW_TRIGGER_EVENTS] },
               map: {
                 type: "object",
@@ -3626,19 +3917,27 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             required: ["kind", "cron"],
             properties: {
               kind: { const: "schedule" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
               cron: { type: "string", minLength: 9, maxLength: 120 },
             },
           },
           {
             additionalProperties: false,
             required: ["kind"],
-            properties: { kind: { const: "webhook" } },
+            properties: {
+              kind: { const: "webhook" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
+            },
           },
           {
             additionalProperties: false,
             required: ["kind"],
             properties: {
               kind: { const: "email" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
               map: {
                 type: "object",
                 additionalProperties: { type: "string", maxLength: 500 },
@@ -3650,6 +3949,8 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             required: ["kind", "field", "days_before"],
             properties: {
               kind: { const: "record_date" },
+              ...TRIGGER_NODE_SCHEMA,
+              ...TRIGGER_TO_SCHEMA,
               field: { $ref: "#/$defs/key" },
               days_before: {
                 type: "integer",
@@ -3663,6 +3964,18 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
             },
           },
         ],
+      },
+    },
+    entry: {
+      type: "object",
+      additionalProperties: false,
+      required: ["no_repeat_hours"],
+      properties: {
+        no_repeat_hours: {
+          type: "integer",
+          minimum: 0,
+          maximum: WORKFLOW_LIMITS.maxNoRepeatHours,
+        },
       },
     },
     governs: {
@@ -3973,15 +4286,7 @@ export const WORKFLOW_V1_JSON_SCHEMA = {
         type: { enum: [...WORKFLOW_STAGE_TYPES] },
         description: { type: "string", maxLength: 2000 },
         start: { type: "boolean" },
-        ui: {
-          type: "object",
-          additionalProperties: false,
-          required: ["x", "y"],
-          properties: {
-            x: { type: "number", minimum: 0, maximum: 20000 },
-            y: { type: "number", minimum: 0, maximum: 20000 },
-          },
-        },
+        ui: CANVAS_POSITION_SCHEMA,
         outcome: { enum: [...WORKFLOW_END_OUTCOMES] },
         assignee: { $ref: "#/$defs/assignee" },
         quorum: {

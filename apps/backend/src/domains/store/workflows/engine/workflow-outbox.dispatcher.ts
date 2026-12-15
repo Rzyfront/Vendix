@@ -448,6 +448,8 @@ export class WorkflowOutboxDispatcher {
           'WORKFLOW_DEFINITION_NOT_FOUND',
           'WORKFLOW_DISABLED',
           'WORKFLOW_PLAN_LIMIT_REACHED',
+          // QUI-1258: «no repetir»: that customer or record already entered.
+          'WORKFLOW_ENTRY_REPEATED',
         ].includes(e.errorCode)
       ) {
         this.logger.warn(

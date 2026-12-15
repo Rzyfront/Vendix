@@ -7,6 +7,14 @@
  * workflow-contract.parity.spec.ts (backend). Messages are user-facing Spanish.
  */
 import { WORKFLOW_TOKEN_PATTERN } from "./workflow-runtime";
+import {
+  WORKFLOW_DATA_CHAT,
+  WORKFLOW_DATA_SUBJECT,
+  WorkflowTriggerData,
+  sharedOncePer,
+  sharedOnceText,
+  triggerLabel,
+} from "./workflow-triggers";
 import { isWaitTime, parseCron, parseExpression } from "./workflow-expression";
 import {
   HUMAN_STAGE_TYPES,
@@ -59,6 +67,7 @@ import {
   WORKFLOW_SECRET_INPUTS,
   WORKFLOW_SECRET_NAME_PATTERN,
   WORKFLOW_KEY_PATTERN as RECORD_KEY_PATTERN,
+  WorkflowDefinitionV1,
 } from "./workflow-contract";
 
 export const WORKFLOW_ISSUE_CODES = [
@@ -109,6 +118,8 @@ export const WORKFLOW_ISSUE_CODES = [
   "SCHEDULE_INVALID",
   "ERROR_POLICY_INVALID",
   "TRIGGER_INVALID",
+  "TRIGGER_DATA_MISSING",
+  "TRIGGER_ONCE_SHARED",
   "HTTP_OUTPUT_INVALID",
   "SECRET_UNKNOWN",
   "FORM_STEPS_INVALID",
@@ -575,6 +586,7 @@ function run(input: unknown, ctx: WorkflowValidationContext, c: Collector) {
       "fields",
       "stages",
       "triggers",
+      "entry",
       "governs",
       "start_roles",
     ],
@@ -630,37 +642,7 @@ function run(input: unknown, ctx: WorkflowValidationContext, c: Collector) {
   if (input["triggers"] !== undefined) {
     if (
       !Array.isArray(input["triggers"]) ||
-      !input["triggers"].every(
-        (t) =>
-          isObj(t) &&
-          (t["kind"] === "manual"
-            ? Object.keys(t).length === 1
-            : t["kind"] === "event"
-              ? Object.keys(t).every(
-                  (k) =>
-                    k === "kind" || k === "event" || k === "map" || k === "whatsapp",
-                )
-              : t["kind"] === "schedule"
-                ? Object.keys(t).every((k) => k === "kind" || k === "cron") &&
-                  isStr(t["cron"])
-                : t["kind"] === "webhook"
-                  ? Object.keys(t).length === 1
-                  : t["kind"] === "email"
-                    ? Object.keys(t).every((k) => k === "kind" || k === "map")
-                    : t["kind"] === "record_date"
-                      ? Object.keys(t).every(
-                          (k) =>
-                            k === "kind" ||
-                            k === "field" ||
-                            k === "days_before" ||
-                            k === "map",
-                        )
-                      : t["kind"] === "public_form" &&
-                        Object.keys(t).every(
-                          (k) => k === "kind" || k === "stage",
-                        ) &&
-                        (t["stage"] === undefined || isStr(t["stage"]))),
-      )
+      !input["triggers"].every(isKnownTriggerShape)
     ) {
       c.err(
         "SHAPE_INVALID",
@@ -668,21 +650,24 @@ function run(input: unknown, ctx: WorkflowValidationContext, c: Collector) {
         'Los disparadores permitidos son {"kind":"manual"}, {"kind":"public_form"}, {"kind":"event"}, {"kind":"schedule","cron":"…"}, {"kind":"webhook"}, {"kind":"email"} y {"kind":"record_date","field":"…","days_before":N}.',
       );
     } else {
-      for (const kind of ["public_form", "webhook", "email"]) {
+      for (const kind of ["manual", "public_form", "webhook", "email"]) {
         if (input["triggers"].filter((t) => t["kind"] === kind).length > 1) {
           c.err(
             "SHAPE_INVALID",
             "triggers",
-            kind === "public_form"
-              ? "Solo puede haber un disparador de formulario público."
-              : kind === "webhook"
-                ? "Solo puede haber un disparador de webhook de entrada."
-                : "Solo puede haber un disparador de correo entrante.",
+            kind === "manual"
+              ? "Solo puede haber un disparador de inicio manual."
+              : kind === "public_form"
+                ? "Solo puede haber un disparador de formulario público."
+                : kind === "webhook"
+                  ? "Solo puede haber un disparador de webhook de entrada."
+                  : "Solo puede haber un disparador de correo entrante.",
           );
         }
       }
     }
   }
+  checkEntry(input, c);
   if (input["start_roles"] !== undefined) {
     if (
       !Array.isArray(input["start_roles"]) ||
@@ -709,13 +694,200 @@ function run(input: unknown, ctx: WorkflowValidationContext, c: Collector) {
   c.flowKey = isStr(input["key"]) ? input["key"] : "";
   const fields = checkFields(input["fields"], c);
   const stages = checkStages(input["stages"], fields, ctx, c);
-  checkGraph(stages, c);
+  checkTriggerNodes(input, stages, c);
+  checkGraph(stages, triggerEntries(input), c);
   checkPublicFormTrigger(input, c);
   checkAgentTrigger(input, c);
   checkEventTriggers(input, fields, c);
   checkScheduleTriggers(input, c);
   checkExternalTriggers(input, fields, ctx, c);
   checkGoverns(input, fields, c);
+  checkTriggerData(input, fields, c);
+  checkSharedOnce(input, c);
+}
+
+/** Keys each trigger kind accepts besides `kind`, `id` and `ui` (QUI-1258). */
+const TRIGGER_KEYS: Record<string, readonly string[]> = {
+  manual: ["to"],
+  public_form: ["stage"],
+  event: ["to", "event", "map", "whatsapp"],
+  schedule: ["to", "cron"],
+  webhook: ["to"],
+  email: ["to", "map"],
+  record_date: ["to", "field", "days_before", "map"],
+};
+
+function isKnownTriggerShape(t: unknown): boolean {
+  if (!isObj(t) || !isStr(t["kind"])) return false;
+  const kind = t["kind"];
+  if (!Object.prototype.hasOwnProperty.call(TRIGGER_KEYS, kind)) return false;
+  const allowed = ["kind", "id", "ui", ...TRIGGER_KEYS[kind]];
+  if (!Object.keys(t).every((k) => allowed.includes(k))) return false;
+  if (kind === "schedule") return isStr(t["cron"]);
+  return t["stage"] === undefined || isStr(t["stage"]);
+}
+
+/** A position on the canvas: `x` and `y`, 0..20000. */
+function isCanvasPosition(ui: unknown): ui is Json {
+  const inRange = (v: unknown) =>
+    typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 20000;
+  return isObj(ui) && inRange(ui["x"]) && inRange(ui["y"]);
+}
+
+/** QUI-1258: anti-duplicates window, and a flow nobody can start. */
+function checkEntry(input: Json, c: Collector) {
+  const entry = input["entry"];
+  if (entry === undefined) return;
+  if (!isObj(entry)) {
+    c.err("SHAPE_INVALID", "entry", "Las reglas de entrada deben ser un objeto.");
+    return;
+  }
+  checkKeys(c, entry, ["no_repeat_hours"], "entry");
+  const hours = entry["no_repeat_hours"];
+  if (!isInt(hours) || hours < 0 || hours > WORKFLOW_LIMITS.maxNoRepeatHours) {
+    c.err(
+      "SHAPE_INVALID",
+      "entry.no_repeat_hours",
+      `«No repetir» debe ser un número entero de horas entre 0 (apagado) y ${WORKFLOW_LIMITS.maxNoRepeatHours}.`,
+    );
+  }
+  if (
+    Array.isArray(input["triggers"]) &&
+    input["triggers"].length === 0 &&
+    input["governs"] === undefined
+  ) {
+    c.warn(
+      "TRIGGER_INVALID",
+      "triggers",
+      "Este flujo no tiene disparadores: solo lo puede iniciar otro flujo. Agrega un «Disparador» desde la biblioteca de nodos.",
+    );
+  }
+}
+
+/** Keys of the stages where the triggers enter (besides the start stage). */
+function triggerEntries(input: Json): string[] {
+  return (Array.isArray(input["triggers"]) ? input["triggers"] : [])
+    .map((t) => (isObj(t) ? t["to"] : undefined))
+    .filter(isStr);
+}
+
+/** Stage where a trigger enters: `to`, else the start stage. */
+function entryStageOf(input: Json, trigger: Json): Json | undefined {
+  const stages = Array.isArray(input["stages"])
+    ? (input["stages"] as unknown[]).filter(isObj)
+    : [];
+  return trigger["to"] === undefined
+    ? stages.find((s) => s["start"] === true)
+    : stages.find((s) => s["key"] === trigger["to"]);
+}
+
+/** Nobody "initiates" a system start: its first stage needs someone else. */
+function checkSystemEntry(
+  input: Json,
+  trigger: Json,
+  path: string,
+  who: string,
+  c: Collector,
+) {
+  const stage = entryStageOf(input, trigger);
+  const assignee = stage?.["assignee"];
+  if (!stage || !isObj(assignee) || assignee["kind"] !== "initiator") return;
+  const where = trigger["to"] === undefined ? "la etapa inicial" : "la etapa donde entra";
+  c.err(
+    "ASSIGNEE_NOT_ALLOWED",
+    path,
+    `${who} no tiene a nadie que inicie la solicitud: ${where} no puede estar asignada a quien inicia (usa un rol, un grupo, un usuario o un campo).`,
+    isStr(stage["key"]) ? stage["key"] : undefined,
+  );
+}
+
+/** QUI-1258: identity, position and entry stage of every trigger node. */
+function checkTriggerNodes(input: Json, stages: StageInfo[], c: Collector) {
+  const triggers = input["triggers"];
+  if (!Array.isArray(triggers)) return;
+  const ids = new Set<string>();
+  triggers.forEach((t, index) => {
+    if (!isObj(t)) return;
+    const path = `triggers[${index}]`;
+    const id = t["id"];
+    if (id !== undefined) {
+      if (!isStr(id) || !WORKFLOW_KEY_PATTERN.test(id)) {
+        c.err("KEY_INVALID", `${path}.id`, "El identificador del disparador no es válido.");
+      } else if (ids.has(id)) {
+        c.err("DUPLICATE_KEY", `${path}.id`, `El identificador "${id}" está repetido en los disparadores.`);
+      } else ids.add(id);
+    }
+    if (
+      t["ui"] !== undefined &&
+      (!isCanvasPosition(t["ui"]) || Object.keys(t["ui"]).length !== 2)
+    ) {
+      c.err(
+        "SHAPE_INVALID",
+        `${path}.ui`,
+        'La posición del disparador en el lienzo debe tener "x" e "y" numéricos entre 0 y 20000.',
+      );
+    }
+    if (t["to"] === undefined) return;
+    const target = stages.find((s) => s.key === t["to"]);
+    if (!target) {
+      c.err(
+        "TRANSITION_TARGET_UNKNOWN",
+        `${path}.to`,
+        `El disparador entra en la etapa "${String(t["to"])}", que no existe.`,
+      );
+    } else if (target.type === "end") {
+      c.err(
+        "TRIGGER_INVALID",
+        `${path}.to`,
+        `El disparador no puede entrar en "${target.name}": es una etapa final.`,
+        target.key,
+      );
+    }
+  });
+}
+
+/**
+ * QUI-1258: warns about the steps that use data some of the triggers that
+ * reach them do not bring (a sale brings the total, a WhatsApp message does
+ * not). Only a warning: the request still runs, with that data empty.
+ */
+function checkTriggerData(input: Json, fields: FieldMap, c: Collector) {
+  const triggers = input["triggers"];
+  if (!Array.isArray(triggers) || !triggers.every(isKnownTriggerShape)) return;
+  const stages = input["stages"] as Json[];
+  const raw = Array.isArray(input["fields"]) ? input["fields"].filter(isObj) : [];
+  const name = (i: number) => `«${triggerLabel(triggers[i])}»`;
+  for (const gap of new WorkflowTriggerData(input).gaps()) {
+    const chat = gap.data === WORKFLOW_DATA_CHAT;
+    const subject = gap.data === WORKFLOW_DATA_SUBJECT;
+    if (!chat && !subject && !fields.has(gap.data)) continue;
+    const index = stages.findIndex((s) => isObj(s) && s["key"] === gap.stage_key);
+    const stage = stages[index];
+    const label = raw.find((f) => f["key"] === gap.data)?.["label"];
+    const what = chat
+      ? "el chat de WhatsApp"
+      : subject
+        ? "el registro de la solicitud"
+        : `«${isNonEmptyStr(label) ? label : gap.data}»`;
+    c.warn(
+      "TRIGGER_DATA_MISSING",
+      `stages[${index}]`,
+      `La etapa "${isNonEmptyStr(stage["name"]) ? stage["name"] : gap.stage_key}" usa ${what}, que no llega por ${gap.missing.map(name).join(" ni por ")}: ${chat ? "esas solicitudes no tienen chat" : "en esas solicitudes queda vacío"}.`,
+      gap.stage_key,
+    );
+  }
+}
+
+/** QUI-1258: warns when «no repetir» makes one event of the flow keep another out. */
+function checkSharedOnce(input: Json, c: Collector) {
+  const triggers = input["triggers"];
+  if (!Array.isArray(triggers) || !triggers.every(isKnownTriggerShape) || !isObj(input["entry"])) return;
+  const stages = Array.isArray(input["stages"]) ? input["stages"].filter(isObj) : [];
+  const def = { ...input, stages } as unknown as WorkflowDefinitionV1;
+  for (const shared of sharedOncePer(def)) {
+    const last = shared.triggers[shared.triggers.length - 1];
+    c.warn("TRIGGER_ONCE_SHARED", `triggers[${last}]`, sharedOnceText(def, shared));
+  }
 }
 
 /** P3.6: `subject.collection` names a collection, only for `custom_record`. */
@@ -766,10 +938,6 @@ function checkExternalTriggers(
 ) {
   const triggers = input["triggers"];
   if (!Array.isArray(triggers)) return;
-  const stages = Array.isArray(input["stages"])
-    ? (input["stages"] as unknown[]).filter(isObj)
-    : [];
-  const start = stages.find((st) => st["start"] === true);
   const subject = isObj(input["subject"]) ? input["subject"] : undefined;
   const recordDateFields = new Set<string>();
   triggers.forEach((t, index) => {
@@ -779,15 +947,7 @@ function checkExternalTriggers(
       return;
     }
     const path = `triggers[${index}]`;
-    const assignee = start?.["assignee"];
-    if (start && isObj(assignee) && assignee["kind"] === "initiator") {
-      c.err(
-        "ASSIGNEE_NOT_ALLOWED",
-        path,
-        "Este disparador no tiene a nadie que inicie la solicitud: la etapa inicial no puede estar asignada a quien inicia (usa un rol, un grupo, un usuario o un campo).",
-        isStr(start["key"]) ? start["key"] : undefined,
-      );
-    }
+    checkSystemEntry(input, t, path, "Este disparador", c);
     if (kind === "email") {
       checkTokenMap(
         t["map"],
@@ -899,19 +1059,7 @@ function checkScheduleTriggers(input: Json, c: Collector) {
         `La programación no es válida: ${parsed.error}`,
       );
     }
-    const stages = Array.isArray(input["stages"])
-      ? (input["stages"] as unknown[]).filter(isObj)
-      : [];
-    const start = stages.find((s) => s["start"] === true);
-    const assignee = start?.["assignee"];
-    if (start && isObj(assignee) && assignee["kind"] === "initiator") {
-      c.err(
-        "ASSIGNEE_NOT_ALLOWED",
-        `triggers[${index}]`,
-        "Un disparador programado no tiene a nadie que inicie la solicitud: la etapa inicial no puede estar asignada a quien inicia (usa un rol, un grupo, un usuario o un campo).",
-        isStr(start["key"]) ? start["key"] : undefined,
-      );
-    }
+    checkSystemEntry(input, t, `triggers[${index}]`, "Un disparador programado", c);
   });
 }
 
@@ -976,19 +1124,7 @@ function checkEventTriggers(input: Json, fields: FieldMap, c: Collector) {
         checkWhatsappTrigger(t["whatsapp"], `${path}.whatsapp`, c);
       }
     }
-    const stages = Array.isArray(input["stages"])
-      ? (input["stages"] as unknown[]).filter(isObj)
-      : [];
-    const start = stages.find((s) => s["start"] === true);
-    const assignee = start?.["assignee"];
-    if (start && isObj(assignee) && assignee["kind"] === "initiator") {
-      c.err(
-        "ASSIGNEE_NOT_ALLOWED",
-        path,
-        "Un disparador por evento no tiene a nadie que inicie la solicitud: la etapa inicial no puede estar asignada a quien inicia (usa un rol, un grupo, un usuario o un campo).",
-        isStr(start["key"]) ? start["key"] : undefined,
-      );
-    }
+    checkSystemEntry(input, t, path, "Un disparador por evento", c);
   });
 }
 
@@ -1306,7 +1442,7 @@ function checkAgentTrigger(input: Json, c: Collector) {
     c.err(
       "AI_STEP_INVALID",
       `stages[${index}]`,
-      `La etapa «${name}» solo contesta chats de WhatsApp: agrega el disparador «Mensaje de WhatsApp recibido» en Disparadores.`,
+      `La etapa «${name}» solo contesta chats de WhatsApp: agrega el disparador «Mensaje de WhatsApp recibido» desde la biblioteca de nodos.`,
       isStr(s["key"]) ? s["key"] : undefined,
     );
   });
@@ -1713,9 +1849,7 @@ function checkStages(
       );
     if (s["ui"] !== undefined) {
       const ui = s["ui"];
-      const inRange = (v: unknown) =>
-        typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= 20000;
-      if (!isObj(ui) || !inRange(ui["x"]) || !inRange(ui["y"])) {
+      if (!isCanvasPosition(ui)) {
         c.err(
           "SHAPE_INVALID",
           `${p}.ui`,
@@ -2883,7 +3017,7 @@ function checkTransitions(
 /* Graph                                                               */
 /* ------------------------------------------------------------------ */
 
-function checkGraph(stages: StageInfo[], c: Collector) {
+function checkGraph(stages: StageInfo[], entries: readonly string[], c: Collector) {
   const byKey = new Map(stages.map((s) => [s.key, s]));
   const starts = stages.filter((s) => s.start);
   const ends = stages.filter((s) => s.type === "end");
@@ -2912,8 +3046,12 @@ function checkGraph(stages: StageInfo[], c: Collector) {
     );
 
   if (starts.length === 1) {
-    const seen = new Set<string>([starts[0].key]);
-    const queue = [starts[0].key];
+    // QUI-1258: a trigger may enter straight in another stage.
+    const seen = new Set<string>([
+      starts[0].key,
+      ...entries.filter((k) => byKey.has(k)),
+    ]);
+    const queue = [...seen];
     while (queue.length) {
       const cur = byKey.get(queue.shift()!)!;
       for (const t of cur.targets) {
@@ -2928,7 +3066,7 @@ function checkGraph(stages: StageInfo[], c: Collector) {
         c.err(
           "UNREACHABLE_STAGE",
           `stages[${s.index}]`,
-          `La etapa "${s.name}" no es alcanzable desde la etapa inicial.`,
+          `La etapa "${s.name}" no es alcanzable desde la etapa inicial ni desde un disparador.`,
           s.key,
         );
     }

@@ -3,14 +3,17 @@ import { Injectable, Optional } from '@nestjs/common';
 import { RequestContextService } from '@common/context/request-context.service';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
+  WORKFLOW_DEFAULT_NO_REPEAT_HOURS,
   WORKFLOW_KEY_PATTERN,
   WORKFLOW_SCHEMA_V1,
   WorkflowDefinitionV1,
   WorkflowValidationContext,
   WorkflowValidationResult,
+  allowsManualStart,
   canonicalJson,
   normalizeDefinition,
   validateWorkflowDefinition,
+  withEntryRules,
 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import { WorkflowAccessPolicy } from '../access/workflow-access.policy';
@@ -212,11 +215,17 @@ export class WorkflowDefinitionsService {
           r.published_version_id ? published.get(r.published_version_id) : null,
         ),
         can_design: designable.has(r.id),
+        // QUI-1258: without the «Inicio manual» trigger nobody starts it by hand.
+        manual_start: this.startsByHand(published.get(r.published_version_id)),
       })),
       total,
       page,
       limit,
     };
+  }
+
+  private startsByHand(published: WorkflowDefinitionV1 | undefined): boolean {
+    return !published || allowsManualStart(published);
   }
 
   async get(id: number) {
@@ -325,7 +334,11 @@ export class WorkflowDefinitionsService {
     }
     if (input.definition !== undefined) this.assertDraftShape(input.definition);
     key = explicit ? key : await this.freeKey(store_id, key);
-    const draft = this.forceKey(input.definition ?? this.skeleton(key, name), key);
+    // QUI-1258: new flows are born with the «no repetir» window on.
+    const draft = withEntryRules(
+      this.forceKey(input.definition ?? this.skeleton(key, name), key) as unknown as WorkflowDefinitionV1,
+      WORKFLOW_DEFAULT_NO_REPEAT_HOURS,
+    ) as unknown as Json;
     this.assertDraftShape(draft);
     const row = await this.prisma.$transaction(async (tx: WorkflowTx) => {
       const created = await this.insertDraft(tx, {

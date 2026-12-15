@@ -59,6 +59,13 @@ import { StageTransitionsTabComponent } from './tabs/stage-transitions-tab.compo
             }
           </ul>
         }
+        @if (dataWarnings().length > 0) {
+          <ul class="flex flex-col gap-1 rounded-xl border border-warning/25 bg-warning/10 p-2" aria-label="Datos que no llegan por todos los disparadores" data-testid="stage-data-warnings">
+            @for (issue of dataWarnings(); track $index) {
+              <li class="text-xs text-text-primary">{{ issue.message }}</li>
+            }
+          </ul>
+        }
         @for (item of [stage]; track item.key) {
           @switch (activeTab()) {
             @case ('general') { <app-stage-general-tab [stage]="item" /> }
@@ -101,6 +108,10 @@ export class StagePropertiesComponent {
   });
   readonly stageIssues = computed(
     () => this.store.issuesByStage().get(this.store.selectedKey() ?? '') ?? [],
+  );
+
+  readonly dataWarnings = computed(
+    () => this.store.dataWarningsByStage().get(this.store.selectedKey() ?? '') ?? [],
   );
 
   typeLabel(type: keyof typeof STAGE_TYPE_LABEL): string {

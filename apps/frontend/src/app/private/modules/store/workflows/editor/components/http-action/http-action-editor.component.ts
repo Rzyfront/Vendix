@@ -17,7 +17,7 @@ import {
   WorkflowFieldDef,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import { WorkflowSecretsApiService } from '../../../secrets/workflow-secrets-api.service';
-import { actionTokenOptions } from '../../workflow-editor-triggers.utils';
+import { DataWarning, actionTokenOptions } from '../../workflow-editor-triggers.utils';
 import { ActionOutputMapComponent } from '../action-output/action-output-map.component';
 import { NO_CREDENTIAL, storedCredentialOptions } from '../credential-picker/stored-credential-picker.component';
 import { HttpActionTestComponent } from './http-action-test.component';
@@ -158,6 +158,8 @@ export class HttpActionEditorComponent implements OnInit {
   readonly map = input<Record<string, WorkflowActionMapValue>>({});
   readonly outputMap = input<Record<string, string> | undefined>(undefined);
   readonly fields = input<WorkflowFieldDef[]>([]);
+  /** QUI-1258: marks the data some trigger leaves empty at this step. */
+  readonly dataWarning = input<DataWarning>(() => null);
   readonly mapChange = output<Record<string, WorkflowActionMapValue>>();
   readonly outputMapChange = output<Record<string, string> | undefined>();
 
@@ -176,7 +178,7 @@ export class HttpActionEditorComponent implements OnInit {
   readonly secretsLoaded = signal(false);
   readonly apiKeyNames = signal<string[]>([]);
 
-  readonly tokens = computed(() => actionTokenOptions(this.fields()));
+  readonly tokens = computed(() => actionTokenOptions(this.fields(), this.dataWarning()));
   readonly credential = computed(() => {
     const value = this.map()['credential'];
     return typeof value === 'string' && value !== '' ? value : NONE;

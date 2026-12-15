@@ -2,7 +2,7 @@ import { Component, input } from '@angular/core';
 import { IconComponent } from '../../../../../../shared/components/index';
 
 /**
- * QUI-1252 · Visual card of a trigger node in the canvas: same shape and
+ * Visual card of a trigger node in the canvas: same shape and
  * tokens as `app-stage-node-card`, with the primary tone and a «zap» badge
  * that marks where the flow starts. Purely presentational.
  */
@@ -56,13 +56,13 @@ import { IconComponent } from '../../../../../../shared/components/index';
       background: color-mix(in srgb, var(--color-primary) 10%, transparent);
     }
     .name {
-      display: block;
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
       overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
       font-size: 0.8125rem;
       font-weight: 600;
-      line-height: 1.125rem;
+      line-height: 1rem;
       color: var(--color-text-primary);
     }
     .meta {

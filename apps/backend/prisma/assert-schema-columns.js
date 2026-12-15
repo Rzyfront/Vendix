@@ -609,6 +609,9 @@ const REQUIRED_TABLES = [
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).
   'cost_centers',
+  // QUI-1258 — regla «no repetir» de los flujos (20270406120000): el motor
+  // escribe aquí al iniciar solicitudes por eventos.
+  'workflow_entry_claims',
   // QUI-1113 FQ8 — gestiones de cobro de cartera (20270228090000).
   'ar_collection_activities',
 ];
@@ -662,7 +665,11 @@ const REQUIRED_ENUM_VALUES = {
 };
 
 /** La identidad única de un abono CxC manual evita refund duplicado por retry. */
-const REQUIRED_INDEXES = ['refunds_ar_payment_id_key'];
+const REQUIRED_INDEXES = [
+  'refunds_ar_payment_id_key',
+  // QUI-1258: sin el índice único, dos eventos simultáneos entran dos veces.
+  'workflow_entry_claims_store_id_definition_id_entity_entity_key',
+];
 const REQUIRED_FOREIGN_KEYS = [
   'refunds_ar_payment_id_fkey',
   'fiscal_transmissions_related_transmission_id_fkey',

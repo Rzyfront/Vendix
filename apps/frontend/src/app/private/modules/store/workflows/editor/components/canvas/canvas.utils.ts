@@ -7,8 +7,15 @@ import {
   WorkflowAiTask,
   WorkflowStageType,
   WorkflowTransitionDef,
+  WorkflowTriggerDef,
 } from '../../../../../../../shared/workflows/contract/workflow-contract';
 import { stageOutcomes } from '../../../../../../../shared/workflows/contract/workflow-runtime';
+import {
+  triggerCatalogKey,
+  triggerLabel,
+  triggerStage,
+} from '../../../../../../../shared/workflows/contract/workflow-triggers';
+import { triggerDetail, triggerIcon } from '../library/trigger-library.utils';
 import {
   STAGE_TYPE_ICON,
   STAGE_TYPE_LABEL,
@@ -64,7 +71,7 @@ const PALETTE_HINT: Record<WorkflowStageType, string> = {
 /**
  * MIME type of a library item being dragged onto the canvas. The payload is
  * the item id: a palette id (`wait`, `ai:draft`), `cap:<capability key>`,
- * `logic:switch` or `ext:<extension node id>`.
+ * `logic:switch`, `trigger` or `ext:<extension node id>`.
  */
 export const PALETTE_DRAG_TYPE = 'application/x-vendix-stage-type';
 
@@ -164,8 +171,27 @@ export interface CanvasEdge {
   text: string;
 }
 
+/** QUI-1258: a trigger on the canvas. */
+export interface CanvasTrigger extends CanvasPoint {
+  /** Canvas key (see `triggerNodeKey`): never equal to a stage key. */
+  key: string;
+  id: string;
+  label: string;
+  detail: string;
+  icon: string;
+  /** Stage where its requests enter, or null (the flow has no start stage). */
+  entryKey: string | null;
+  entryName: string;
+  /** Arrow to that stage, or null without one. */
+  path: string | null;
+  /** A public form always starts in the start stage: it has no output port. */
+  connectable: boolean;
+  placed: boolean;
+}
+
 export interface CanvasModel {
   nodes: CanvasNode[];
+  triggers: CanvasTrigger[];
   edges: CanvasEdge[];
   width: number;
   height: number;
@@ -180,10 +206,95 @@ export function clampPoint(point: CanvasPoint): CanvasPoint {
   return { x: clampCoordinate(point.x), y: clampCoordinate(point.y) };
 }
 
+// ─── Triggers (QUI-1258) ──────────────────────────────────────────────
+
+export const TRIGGER_NODE_W = 184;
+export const TRIGGER_NODE_H = 56;
+const TRIGGER_GAP_X = 64;
+const TRIGGER_GAP_Y = 16;
+const TRIGGER_PREFIX = 'trigger:';
+
+/** Canvas key of a trigger; a stage key never has «:». */
+export function triggerNodeKey(id: string): string {
+  return `${TRIGGER_PREFIX}${id}`;
+}
+
+/** Id of the trigger behind a canvas key, or null for a stage. */
+export function triggerIdOf(key: string): string | null {
+  return key.startsWith(TRIGGER_PREFIX) ? key.slice(TRIGGER_PREFIX.length) : null;
+}
+
+/** Triggers with the saved canvas positions (keys of `triggerNodeKey`) applied. */
+export function withTriggerPositions(
+  triggers: readonly WorkflowTriggerDef[] | undefined,
+  positions: Readonly<Record<string, CanvasPoint>>,
+): WorkflowTriggerDef[] | undefined {
+  return triggers?.map((t) => {
+    const p = t.id ? positions[triggerNodeKey(t.id)] : undefined;
+    return p ? { ...t, ui: { x: p.x, y: p.y } } : t;
+  });
+}
+
+interface Box extends CanvasPoint {
+  w: number;
+  h: number;
+}
+
+const touches = (a: Box, b: Box, gap: number): boolean =>
+  a.x < b.x + b.w + gap && b.x < a.x + a.w + gap && a.y < b.y + b.h + gap && b.y < a.y + a.h + gap;
+
 /**
- * Nodes and edges of the canvas. A stage with `ui` keeps its position; the
- * others get the BFS level layout of the route map. `drag` overrides one node
- * while it is being moved.
+ * Places of the triggers without a saved one: stacked at the left of the step
+ * where each enters, centered on it and off the other nodes. `x` may come out
+ * negative: the canvas then moves everything right (see `computeCanvas`).
+ */
+function autoTriggerPlaces(def: WorkflowDefinitionV1, nodes: readonly CanvasNode[]): Map<number, CanvasPoint> {
+  const triggers = def.triggers ?? [];
+  const taken: Box[] = [
+    ...nodes.map((n) => ({ x: n.x, y: n.y, w: CANVAS_NODE_W, h: CANVAS_NODE_H })),
+    ...triggers.flatMap((t) => (t.ui ? [{ ...t.ui, w: TRIGGER_NODE_W, h: TRIGGER_NODE_H }] : [])),
+  ];
+  const groups = new Map<string, number[]>();
+  triggers.forEach((t, index) => {
+    if (t.ui) return;
+    const entry = triggerStage(def, t)?.key ?? '';
+    groups.set(entry, [...(groups.get(entry) ?? []), index]);
+  });
+  const places = new Map<number, CanvasPoint>();
+  for (const [entry, members] of groups) {
+    const node = nodes.find((n) => n.key === entry);
+    const step = TRIGGER_NODE_H + TRIGGER_GAP_Y;
+    const center = (node?.y ?? SLOT_START) + CANVAS_NODE_H / 2;
+    const x = node ? node.x - TRIGGER_GAP_X - TRIGGER_NODE_W : SLOT_START;
+    let y = Math.max(SLOT_START, Math.round(center - (members.length * step - TRIGGER_GAP_Y) / 2));
+    for (const index of members) {
+      const box = () => ({ x, y, w: TRIGGER_NODE_W, h: TRIGGER_NODE_H });
+      while (taken.some((b) => touches(box(), b, TRIGGER_GAP_Y / 2))) y += TRIGGER_GAP_Y;
+      taken.push(box());
+      places.set(index, { x, y });
+      y += step;
+    }
+  }
+  return places;
+}
+
+/** Arrow from the output port of a trigger to the input port of a step. */
+function triggerPath(trigger: CanvasPoint, stage: CanvasPoint): string {
+  const x1 = trigger.x + TRIGGER_NODE_W;
+  const y1 = trigger.y + TRIGGER_NODE_H / 2;
+  const x2 = stage.x;
+  const y2 = stage.y + CANVAS_NODE_H / 2;
+  const reach = x2 >= x1 ? Math.max(24, (x2 - x1) / 2) : Math.max(64, (x1 - x2) / 2);
+  return `M ${x1} ${y1} C ${x1 + reach} ${y1}, ${x2 - reach} ${y2}, ${x2} ${y2}`;
+}
+
+/**
+ * Nodes and edges of the canvas. A stage or trigger with `ui` keeps its
+ * position; the other stages get the BFS level layout of the route map and the
+ * other triggers go left of the step where they enter. When there is no room
+ * there (flows saved before QUI-1258 start at the left edge) everything moves
+ * right together, so the drawing of the steps stays the same. `drag` overrides
+ * one node while it is being moved.
  */
 export function computeCanvas(
   def: WorkflowDefinitionV1,
@@ -193,12 +304,9 @@ export function computeCanvas(
   const nodes: CanvasNode[] = def.stages.map((s) => {
     const base = auto.get(s.key);
     const saved = s.ui;
-    const point =
-      drag && drag.key === s.key
-        ? { x: drag.x, y: drag.y }
-        : saved
-          ? { x: saved.x, y: saved.y }
-          : { x: base?.x ?? SLOT_START, y: base?.y ?? SLOT_START };
+    const point = saved
+      ? { x: saved.x, y: saved.y }
+      : { x: base?.x ?? SLOT_START, y: base?.y ?? SLOT_START };
     return {
       key: s.key,
       name: s.name,
@@ -209,7 +317,37 @@ export function computeCanvas(
       ...point,
     };
   });
+  const places = autoTriggerPlaces(def, nodes);
+  const shift = Math.max(0, ...[...places.values()].map((p) => SLOT_START - p.x));
+  if (shift > 0) {
+    for (const n of nodes) {
+      n.x += shift;
+      n.placed = false;
+    }
+  }
+  const moving = drag ? nodes.find((n) => n.key === drag.key) : undefined;
+  if (drag && moving) Object.assign(moving, { x: drag.x, y: drag.y });
   const byKey = new Map(nodes.map((n) => [n.key, n]));
+  const triggers = (def.triggers ?? []).map((t, index): CanvasTrigger => {
+    const id = t.id ?? String(index);
+    const key = triggerNodeKey(id);
+    const own = t.ui ?? places.get(index) ?? { x: SLOT_START, y: SLOT_START };
+    const point = drag?.key === key ? { x: drag.x, y: drag.y } : { x: own.x + shift, y: own.y };
+    const entry = byKey.get(triggerStage(def, t)?.key ?? '');
+    return {
+      key,
+      id,
+      label: triggerLabel(t),
+      detail: triggerDetail(t),
+      icon: triggerIcon(triggerCatalogKey(t)),
+      entryKey: entry?.key ?? null,
+      entryName: entry?.name ?? '',
+      path: entry ? triggerPath(point, entry) : null,
+      connectable: t.kind !== 'public_form',
+      placed: !!t.ui && shift === 0,
+      ...point,
+    };
+  });
   const edges: CanvasEdge[] = [];
   for (const s of def.stages) {
     const from = byKey.get(s.key);
@@ -231,66 +369,14 @@ export function computeCanvas(
       });
     });
   }
-  const right = Math.max(0, ...nodes.map((n) => n.x + CANVAS_NODE_W));
-  const bottom = Math.max(0, ...nodes.map((n) => n.y + CANVAS_NODE_H));
+  const right = Math.max(0, ...nodes.map((n) => n.x + CANVAS_NODE_W), ...triggers.map((t) => t.x + TRIGGER_NODE_W));
+  const bottom = Math.max(0, ...nodes.map((n) => n.y + CANVAS_NODE_H), ...triggers.map((t) => t.y + TRIGGER_NODE_H));
   return {
     nodes,
+    triggers,
     edges,
     width: Math.max(CANVAS_MIN_W, right + CANVAS_MARGIN),
     height: Math.max(CANVAS_MIN_H, bottom + CANVAS_MARGIN),
-  };
-}
-
-// ─── QUI-1252: trigger column ─────────────────────────────────────────
-
-export const TRIGGER_NODE_W = 184;
-export const TRIGGER_NODE_H = 56;
-const TRIGGER_GAP_Y = 16;
-const TRIGGER_PAD_X = 24;
-/**
- * Width of the column of trigger nodes drawn left of the stages: the node,
- * its margin and room for the arrow. Stage positions (`ui`) are not shifted:
- * the stages surface simply starts after this column.
- */
-export const TRIGGER_GUTTER = TRIGGER_NODE_W + TRIGGER_PAD_X + 64;
-
-export interface TriggerSlot extends CanvasPoint {
-  key: string;
-}
-
-export interface TriggerColumn {
-  /** Top-left of each trigger node, in column coordinates. */
-  slots: TriggerSlot[];
-  /** One arrow per trigger to the start stage, in board coordinates (column + stages). */
-  edges: { key: string; path: string }[];
-  /** Height the board needs to show the column and the stages. */
-  height: number;
-}
-
-/** Arrow from a trigger node to the input port of the start stage (stages start at TRIGGER_GUTTER). */
-export function triggerEdgePath(slot: CanvasPoint, start: CanvasPoint): string {
-  const x1 = slot.x + TRIGGER_NODE_W;
-  const y1 = slot.y + TRIGGER_NODE_H / 2;
-  const x2 = TRIGGER_GUTTER + start.x;
-  const y2 = start.y + CANVAS_NODE_H / 2;
-  const reach = Math.max(24, (x2 - x1) / 2);
-  return `M ${x1} ${y1} C ${x1 + reach} ${y1}, ${x2 - reach} ${y2}, ${x2} ${y2}`;
-}
-
-/**
- * Trigger nodes stacked and centered on the start stage, each with an arrow to
- * it (no arrows while the flow has no start stage). Triggers have no saved
- * position (`triggers[]` has no `ui`): the column is always derived.
- */
-export function triggerColumn(keys: readonly string[], start: CanvasPoint | null, minHeight: number): TriggerColumn {
-  const total = keys.length * TRIGGER_NODE_H + Math.max(0, keys.length - 1) * TRIGGER_GAP_Y;
-  const center = (start?.y ?? SLOT_START) + CANVAS_NODE_H / 2;
-  const top = Math.max(SLOT_START, Math.round(center - total / 2));
-  const slots = keys.map((key, i) => ({ key, x: TRIGGER_PAD_X, y: top + i * (TRIGGER_NODE_H + TRIGGER_GAP_Y) }));
-  return {
-    slots,
-    edges: start ? slots.map((slot) => ({ key: slot.key, path: triggerEdgePath(slot, start) })) : [],
-    height: Math.max(minHeight, top + total + CANVAS_MARGIN / 2),
   };
 }
 
@@ -335,10 +421,10 @@ export function edgeGeometry(
   };
 }
 
-/** Positions to save for the nodes that still use the automatic layout. */
+/** Positions to save for the nodes that still use the automatic layout (or moved to make room for the triggers). */
 export function missingPositions(model: CanvasModel): Record<string, CanvasPoint> {
   const out: Record<string, CanvasPoint> = {};
-  for (const n of model.nodes) if (!n.placed) out[n.key] = clampPoint(n);
+  for (const n of [...model.nodes, ...model.triggers]) if (!n.placed) out[n.key] = clampPoint(n);
   return out;
 }
 
