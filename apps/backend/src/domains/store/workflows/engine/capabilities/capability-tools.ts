@@ -123,6 +123,8 @@ export function offeredCapabilityTools(
     if (tool.mode === 'off' || seen.has(tool.capability)) continue;
     const cap = workflowCapability(tool.capability);
     if (!cap || !cap.ai.enabled || !publisherPermissions.includes(cap.permission)) continue;
+    // A flow saved with a tool that reads other people's data keeps working without it.
+    if (options.conversation && !cap.ai.conversation) continue;
     seen.add(tool.capability);
     const fixed = fixedInputs(cap, tool.fixed);
     const hidden = [

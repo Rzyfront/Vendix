@@ -3415,6 +3415,11 @@ function checkAiTools(
       bad(`${p}.capability`, `la herramienta "${key}" no existe en el catálogo.`);
     } else if (!cap.ai.enabled) {
       bad(`${p}.capability`, `"${cap.label}" no se puede usar como herramienta de la IA.`);
+    } else if (agent && !cap.ai.conversation) {
+      bad(
+        `${p}.capability`,
+        `"${cap.label}" no se puede usar en «Responder con IA»: quien escribe en el chat podría ver datos de otras personas.`,
+      );
     } else if (cap.kind === "read" && cap.scope_input && !agent) {
       // QUI-1215 r1 H2: the reads of the chat customer take the customer from
       // the server, which only «Responder con IA» has; elsewhere the AI would
