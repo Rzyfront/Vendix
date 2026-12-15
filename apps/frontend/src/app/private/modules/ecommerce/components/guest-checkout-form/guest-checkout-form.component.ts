@@ -103,7 +103,7 @@ type GuestField = (typeof GUEST_FIELDS)[number];
         </div>
       </header>
 
-      <form [formGroup]="form" class="guest-form__grid" (submit)="$event.preventDefault()">
+      <form [formGroup]="form" class="guest-form__grid guest-form__grid--buyer" (submit)="$event.preventDefault()">
         <app-input
           label="Nombre"
           formControlName="first_name"
@@ -259,6 +259,15 @@ type GuestField = (typeof GUEST_FIELDS)[number];
         gap: 0.75rem;
       }
 
+      /* Celular: nombre y apellido comparten fila 50/50; lo demás, fila completa. */
+      .guest-form__grid--buyer {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .guest-form__grid--buyer > :nth-child(n + 3) {
+        grid-column: 1 / -1;
+      }
+
       .guest-form__billing-link {
         align-self: flex-start;
         display: inline-flex;
@@ -296,6 +305,10 @@ type GuestField = (typeof GUEST_FIELDS)[number];
       @media (min-width: 640px) {
         .guest-form__grid {
           grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+
+        .guest-form__grid--buyer > :nth-child(n + 3) {
+          grid-column: auto;
         }
       }
     `,
