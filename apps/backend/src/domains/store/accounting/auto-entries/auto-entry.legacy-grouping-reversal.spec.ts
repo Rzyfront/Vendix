@@ -2,7 +2,9 @@ import { matchesWhere } from '../../../../testing/prisma-where-matcher';
 import { getColombiaPucAccounts } from '../../../../common/services/data/colombia-puc.data';
 import { DEFAULT_ACCOUNT_MAPPINGS } from '../../../../common/services/data/default-account-mappings.data';
 import { AccountMappingService } from '../account-mappings/account-mapping.service';
+import { AccountingEntryFailureService } from './accounting-entry-failure.service';
 import { AutoEntryService } from './auto-entry.service';
+import { AccountingEntryRetryProcessor } from './processors/accounting-entry-retry.processor';
 
 /**
  * Revisión pre-release #1900 · P1-1.
@@ -352,5 +354,146 @@ describe('Reversos de asientos viejos en cuentas agrupadoras (release 1900, P1-1
     });
     expect(t.balances()).toEqual({ [SUSPENSE]: 40, '413505': -40 });
     expect(t.suspenseNotices()).toHaveLength(2);
+  });
+});
+
+/**
+ * Segunda revisión del release #1900 · P2-1.
+ *
+ * Como contador, quiero que «Reintentar» sobre un asiento que falló antes del
+ * release lo registre en las cuentas que tenía guardadas (1105, 4135, 2408),
+ * no entero en «Partidas por Clasificar».
+ */
+describe('Reintento de asientos fallidos guardados antes del release 1900 (P2-1)', () => {
+  const sale = (lines: Row[], extra: Row = {}) => ({
+    ...base,
+    source_type: 'payment.received',
+    source_id: 70,
+    description: 'Venta que falló',
+    entry_date: '2026-12-01T05:00:00.000Z',
+    lines,
+    ...extra,
+  });
+  const legacyLines = (): Row[] => [
+    { account_code: '1105', description: 'Caja', debit_amount: 119000, credit_amount: 0 },
+    { account_code: '4135', description: 'Ingreso', debit_amount: 0, credit_amount: 100000 },
+    { account_code: '2408', description: 'IVA', debit_amount: 0, credit_amount: 19000 },
+  ];
+
+  /** The retry worker over the real engine and the real failure store. */
+  function retryable(t: ReturnType<typeof build>) {
+    const rows: Row[] = [];
+    const table = {
+      findFirst: async ({ where }: Row) => rows.find((r) => matchesWhere(r, where)) ?? null,
+      findUnique: async ({ where }: Row) => rows.find((r) => r.id === where.id) ?? null,
+      // JSON column: the payload loses `undefined` and turns dates into text.
+      create: async ({ data }: Row) => {
+        const row = { id: rows.length + 1, resolved_at: null, ...JSON.parse(JSON.stringify(data)) };
+        rows.push(row);
+        return row;
+      },
+      update: async ({ where, data }: Row) =>
+        Object.assign(rows.find((r) => r.id === where.id)!, JSON.parse(JSON.stringify(data))),
+    };
+    const store = new AccountingEntryFailureService(
+      { withoutScope: () => ({ accounting_entry_failures: table }) } as any,
+      { add: jest.fn() } as any,
+    );
+    const processor = new AccountingEntryRetryProcessor(t.service, store, {} as any, {} as any);
+    return {
+      rows,
+      store,
+      /** A row exactly as main wrote it: the raw payload, without marks. */
+      stored: (event_payload: Row) =>
+        table.create({
+          data: { ...base, handler_key: event_payload.source_type, source_type: event_payload.source_type, source_id: event_payload.source_id, event_payload },
+        }),
+      retry: (failure_id: number) => processor.process({ data: { failure_id } } as any),
+    };
+  }
+  const SALE_BALANCES = { '1105': 119000, '4135': -100000, '2408': -19000 };
+
+  it('registra caja, ingreso e IVA en las cuentas guardadas, cuadrado y sin avisos', async () => {
+    const t = build();
+    const r = retryable(t);
+    const failure = await r.stored(sale(legacyLines()));
+    await r.retry(failure.id);
+    expect(t.balances()).toEqual(SALE_BALANCES);
+    expect(Object.values(t.balances()).reduce((a, b) => a + b, 0)).toBe(0);
+    expect(t.suspenseNotices()).toHaveLength(0);
+    expect(r.rows[0].resolved_at).toBeTruthy();
+  });
+
+  it('reintentar otra vez no contabiliza dos veces, aunque el aviso siga abierto', async () => {
+    const t = build();
+    const r = retryable(t);
+    const failure = await r.stored(sale(legacyLines()));
+    await r.retry(failure.id);
+    await r.retry(failure.id);
+    r.rows[0].resolved_at = null;
+    await r.retry(failure.id);
+    expect(t.tables.accounting_entries).toHaveLength(1);
+    expect(t.balances()).toEqual(SALE_BALANCES);
+  });
+
+  it('una cuenta guardada que hoy está inactiva sí va a «Partidas por Clasificar»', async () => {
+    const t = build();
+    const r = retryable(t);
+    t.tables.chart_of_accounts.find((a) => a.code === '4135')!.is_active = false;
+    const failure = await r.stored(sale(legacyLines()));
+    await r.retry(failure.id);
+    expect(t.balances()).toEqual({ '1105': 119000, [SUSPENSE]: -100000, '2408': -19000 });
+    expect(t.suspenseNotices()).toHaveLength(1);
+  });
+
+  it('una cuenta guardada que no existe en el plan sigue fallando y deja el aviso abierto', async () => {
+    const t = build();
+    const r = retryable(t);
+    const lines = legacyLines();
+    lines[1].account_code = '9999';
+    const failure = await r.stored(sale(lines));
+    await expect(r.retry(failure.id)).rejects.toThrow("Account code '9999' not found");
+    expect(t.tables.accounting_entries).toHaveLength(0);
+    expect(r.rows[0].resolved_at).toBeNull();
+  });
+
+  it('un asiento guardado por el motor nuevo conserva su regla: agrupadora → transitoria', async () => {
+    const t = build();
+    const r = retryable(t);
+    const event = sale(legacyLines());
+    await r.store.recordFailure(event as any, new Error('falló la base de datos'));
+    await r.retry(1);
+    expect(t.tables.accounting_entry_lines).toHaveLength(3);
+    expect(t.balances()).toEqual({});
+    expect(t.suspenseNotices()).toHaveLength(1);
+  });
+
+  it('con alguna línea marcada por el motor nuevo, las demás tampoco se tratan como viejas', async () => {
+    const t = build();
+    const r = retryable(t);
+    const lines = legacyLines();
+    lines[0] = {
+      ...lines[0],
+      account_code: DEFAULT_ACCOUNT_MAPPINGS['payment.received.cash'].code,
+      mapping: { key: 'payment.received.cash', origin: 'system' },
+    };
+    const failure = await r.stored(sale(lines));
+    await r.retry(failure.id);
+    expect(t.balances()).toEqual({ [lines[0].account_code]: 119000, [SUSPENSE]: -119000 });
+  });
+
+  it('si el reintento se omite con el área apagada, el siguiente aún respeta las cuentas', async () => {
+    const t = build();
+    const r = retryable(t);
+    const failure = await r.stored(sale(legacyLines()));
+    (t.service as any).fiscal_gate.isAreaEnabled.mockResolvedValueOnce(false);
+    (t.service as any).entry_failure_service.recordSkip.mockImplementationOnce((s: any) =>
+      r.store.recordSkip(s),
+    );
+    await r.retry(failure.id);
+    expect(r.rows).toHaveLength(1);
+    expect(r.rows[0].resolved_at).toBeNull();
+    await r.retry(failure.id);
+    expect(t.balances()).toEqual(SALE_BALANCES);
   });
 });
