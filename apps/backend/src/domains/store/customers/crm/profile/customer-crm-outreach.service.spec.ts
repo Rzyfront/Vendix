@@ -26,6 +26,7 @@ function setup(
     customer?: { phone: string | null; email: string | null } | null;
     conversation?: { id: number; customer_id: number | null } | null;
     username?: string;
+    inbound?: string[];
     visible?: boolean;
     sent?: boolean;
   } = {},
@@ -34,11 +35,36 @@ function setup(
     options.customer === undefined
       ? { phone: '300 123 4567', email: 'laura@correo.co' }
       : options.customer;
-  const prisma = {
-    store_users: {
-      findFirst: jest.fn(async () => 
-        customer ? { user: customer, whatsapp_username: options.username ?? null } : null,
+  const asked = new Date('2026-12-01T10:00:00Z');
+  const prisma: Record<string, any> = {
+    $transaction: jest.fn(async (work: (tx: unknown) => Promise<unknown>) => work(prisma)),
+    crm_messages: {
+      findMany: jest.fn(async () =>
+        (options.inbound ?? []).map((body) => ({
+          body,
+          origin_key: null,
+          sent_at: asked,
+          created_at: asked,
+        })),
       ),
+    },
+    crm_consent_events: {
+      findFirst: jest.fn(async () => null),
+      createMany: jest.fn(async () => ({ count: 1 })),
+    },
+    store_users: {
+      findFirst: jest.fn(async () =>
+        customer
+          ? {
+              id: 400,
+              user: customer,
+              whatsapp_username: options.username ?? null,
+              whatsapp_consent: 'unknown',
+              consent_updated_at: null,
+            }
+          : null,
+      ),
+      update: jest.fn(async () => ({})),
     },
     crm_conversations: {
       findFirst: jest.fn(async () => options.conversation ?? null),
@@ -107,8 +133,22 @@ describe('CustomerCrmOutreachService (QUI-1219)', () => {
       await expect(service.openWhatsapp(CUSTOMER)).resolves.toEqual({ id: 7, created: false });
       expect(prisma.crm_conversations.create).not.toHaveBeenCalled();
       expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
-        where: { id: 7, customer_id: null },
+        where: { id: 7, store_id: STORE, customer_id: null },
         data: { customer_id: CUSTOMER },
+      });
+      expect(prisma.store_users.update).not.toHaveBeenCalled();
+    });
+
+    it('linking a chat that asked for «BAJA» opts the customer out (release review P1-1)', async () => {
+      as('owner');
+      const { service, prisma } = setup({
+        conversation: { id: 7, customer_id: null },
+        inbound: ['Hola', 'BAJA'],
+      });
+      await service.openWhatsapp(CUSTOMER);
+      expect(prisma.store_users.update).toHaveBeenCalledWith({
+        where: { id: 400 },
+        data: expect.objectContaining({ whatsapp_consent: 'opted_out' }),
       });
     });
 

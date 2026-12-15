@@ -26,6 +26,7 @@ import {
 // los providers del gateway de impresión para las superficies `@OptionalAuth`.
 import { resolvePrintsVatBreakdownForPrint } from '../../print-formats/services/print-vat-breakdown.resolver';
 import { resolveAcquirerRail } from '../validators/acquirer-rail.resolver';
+import { assertNoRefundedOrderLines } from '../utils/order-refunded-lines.util';
 import { normalizeAcquirerDocumentType } from '../utils/acquirer-identity.resolver';
 import { normalizeNit } from '@common/utils/nit.util';
 import { normalizeEmail } from '@common/utils/email.util';
@@ -550,6 +551,10 @@ export class InvoiceDataRequestsService {
             payment.store_payment_method?.system_payment_method?.display_name ||
             payment.store_payment_method?.system_payment_method?.type ||
             null,
+          // Tipo canónico (paridad con la cuenta): la vista solo ofrece subir
+          // comprobante cuando es `bank_transfer`.
+          method_type:
+            payment.store_payment_method?.system_payment_method?.type ?? null,
           has_receipt: hasReceipt,
           receipt_content_type: head?.contentType ?? null,
         };
@@ -767,7 +772,7 @@ export class InvoiceDataRequestsService {
 
   /**
    * Paso 4 — subida tardía del comprobante desde la vista guest. Mismo
-   * contrato que el checkout: solo métodos `bank_transfer`/`voucher`
+   * contrato que el checkout: solo el método `bank_transfer`
    * (el tipo ya es visible en el summary, así que el 400 no filtra nada
    * nuevo), MIME imagen/PDF, 5MB (el `FileInterceptor` del controller
    * corta con 413; la guarda de acá es defensa si la config deriva).
@@ -820,10 +825,10 @@ export class InvoiceDataRequestsService {
 
     const methodType =
       payment.store_payment_method?.system_payment_method?.type ?? null;
-    if (methodType !== 'bank_transfer' && methodType !== 'voucher') {
+    if (methodType !== 'bank_transfer') {
       throw new VendixHttpException(
         ErrorCodes.PAY_VALIDATE_001,
-        'Este medio de pago no recibe comprobante. Solo transferencia y datáfono lo permiten.',
+        'Este medio de pago no recibe comprobante. Solo la transferencia bancaria lo permite.',
       );
     }
 
@@ -1557,6 +1562,11 @@ export class InvoiceDataRequestsService {
           person_type: newAcquirer?.person_type,
           customer_id: newAcquirer?.id,
         });
+
+        // QUI-1261 — same reason: the new invoice bills only what the customer
+        // keeps, but the mirror note reverses the original in full, and the
+        // refund may already have its own credit note.
+        await assertNoRefundedOrderLines(this.prisma, order.id);
 
         // Accepted by DIAN (has CUFE): immutable. Issue a full mirror credit
         // note and a new nominative invoice.

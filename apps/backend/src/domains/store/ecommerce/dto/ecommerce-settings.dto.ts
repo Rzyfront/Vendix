@@ -540,7 +540,7 @@ export class EcommerceCheckoutDto {
   @ApiPropertyOptional({
     example: false,
     description:
-      'Hace obligatorio el soporte/comprobante de pago en checkout bank_transfer (en voucher sigue opcional). Ausente ⇒ opcional (default false).',
+      'Hace obligatorio el soporte/comprobante de pago en checkout bank_transfer (voucher/datáfono no recibe comprobante). Ausente ⇒ opcional (default false).',
   })
   @IsOptional()
   @IsBoolean()

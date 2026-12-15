@@ -233,6 +233,7 @@ import {
   type RefundItemSourceCandidate,
   type RefundNoteState,
 } from './refund-note-mapping.util';
+import { orderNetTotal } from '../../utils/order-net-total.util';
 import { isActiveRouteStop } from '../../../dispatch-notes/utils/active-route-stop.util';
 
 /** The finish guard returns its current KDS snapshot, which may be newer than this page's order. */
@@ -555,6 +556,8 @@ interface OrderItemRowView {
   missingRecipe: boolean;
   /** Motivo de la cancelación (va en el tooltip de su píldora) o null. */
   cancelReason: string | null;
+  /** Píldora roja «Cancelar»: el menú «…» ofrece cancelar y la cuenta no está dividida. */
+  cancelShortcut: boolean;
   /** Hay alguna píldora de aviso en la línea. */
   hasNotices: boolean;
   /** Botón de icono de entrega del ítem (paquete / caja con check). */
@@ -1712,8 +1715,8 @@ export class OrderDetailsPageComponent {
 
   /**
    * Dinero efectivamente devuelto: solo refunds `completed` (los pendientes
-   * aún no movieron dinero, así que no restan del Neto). `grand_total` jamás
-   * se muta: el neto es derivado, no persistido.
+   * aún no movieron dinero, así que no restan del Neto). El neto es derivado,
+   * no persistido.
    */
   readonly totalRefunded = computed(() => {
     const sum = this.orderRefunds()
@@ -1725,7 +1728,7 @@ export class OrderDetailsPageComponent {
   /** Neto derivado: lo facturado menos lo devuelto. Nunca negativo. */
   readonly netTotal = computed(() => {
     const gross = Number(this.order()?.grand_total) || 0;
-    return Math.max(Math.round((gross - this.totalRefunded()) * 100) / 100, 0);
+    return orderNetTotal(gross, this.orderRefunds());
   });
 
   /** ¿Queda al menos una línea con saldo reembolsable? Guarda del wizard. */
@@ -7692,6 +7695,15 @@ export class OrderDetailsPageComponent {
     );
   }
 
+  /** Píldora «Cancelar» en pausa: este ítem ocupado u otra cancelación/reversa en vuelo. */
+  cancelShortcutPaused(item: OrderItem): boolean {
+    return (
+      this.itemBusy(item) ||
+      this.cancellingItemId() !== null ||
+      this.reversingItemId() !== null
+    );
+  }
+
   itemQuantityBadge(item: OrderItem): string {
     return orderItemQuantityBadge(this.lineQuantityLabel(item));
   }
@@ -7789,6 +7801,9 @@ export class OrderDetailsPageComponent {
     const refundHint = this.itemRefundHint(item);
     const cancelReason =
       item.cancelled_at && item.cancellation_reason ? item.cancellation_reason : null;
+    const menu = this.itemMenu(item);
+    const cancelShortcut =
+      !this.splitLocked() && menu.some((action) => action.code === 'cancel');
     const delivery = itemDeliveryControl({
       cancelled: !!item.cancelled_at,
       delivered: !!item.delivered_at,
@@ -7823,7 +7838,7 @@ export class OrderDetailsPageComponent {
     });
     const bookingPills = this.itemBookingPills(item, chips);
     return {
-      menu: this.itemMenu(item),
+      menu,
       busy: this.itemBusy(item),
       quantityLabel: this.lineQuantityLabel(item),
       quantityBadge: this.itemQuantityBadge(item),
@@ -7846,7 +7861,8 @@ export class OrderDetailsPageComponent {
       refundHint,
       missingRecipe,
       cancelReason,
-      hasNotices: refundHint || missingRecipe || !!cancelReason,
+      cancelShortcut,
+      hasNotices: refundHint || missingRecipe || !!cancelReason || cancelShortcut,
       delivery,
       deliveryHint:
         delivery === 'delivered'

@@ -712,8 +712,8 @@ export class AccountService {
       throw new VendixHttpException(ErrorCodes.PAY_VALIDATE_001, 'Este pago ya quedó resuelto y no necesita comprobante.');
     }
     const method = payment.store_payment_method?.system_payment_method?.type;
-    if (method !== 'bank_transfer' && method !== 'voucher') {
-      throw new VendixHttpException(ErrorCodes.PAY_VALIDATE_001, 'Este medio de pago no recibe comprobante. Solo transferencia y datáfono lo permiten.');
+    if (method !== 'bank_transfer') {
+      throw new VendixHttpException(ErrorCodes.PAY_VALIDATE_001, 'Este medio de pago no recibe comprobante. Solo la transferencia bancaria lo permite.');
     }
   }
 
@@ -744,7 +744,7 @@ export class AccountService {
 
   /**
    * Subida tardía del comprobante desde el detalle logueado. Mismo
-   * contrato que el guest: solo `bank_transfer`/`voucher`, MIME
+   * contrato que el guest: solo `bank_transfer`, MIME
    * imagen/PDF, 5MB, sin terminales. Re-subir REEMPLAZA la key.
    */
   async uploadPaymentReceipt(

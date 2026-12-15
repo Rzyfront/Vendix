@@ -12,6 +12,7 @@ import {
   OutboundHttpTransport,
   OutboundTimeoutError,
   outboundHttpTransport,
+  requestNeverSent,
 } from '../webhooks/webhook-transport';
 import {
   ResolvedCredential,
@@ -189,6 +190,35 @@ type ApiKeyCredential = ResolvedCredential & { meta: WorkflowApiKeyMeta };
 
 const invalid = (message: string) => new HttpCallError('invalid', message, false);
 
+/**
+ * The service may have done it and cannot drop a repeat (no idempotency key):
+ * definitive, a person checks in the service before repeating.
+ */
+const unconfirmed = (kind: 'timeout' | 'network', label: string, why: string) =>
+  new HttpCallError(
+    kind,
+    `${label} ${why}: no se pudo confirmar; revisa antes de repetir.`,
+    false,
+    true,
+  );
+
+/** A 2xx whose body was cut: the service did it, its data is lost. */
+const unreadable = (label: string) =>
+  unconfirmed('network', label, 'aceptó la llamada pero su respuesta llegó incompleta');
+
+/** nodemailer failures that happen before the message is handed to the server. */
+const SMTP_SETUP_TIMEOUTS = ['CONNECT_TIMEOUT', 'GREETING_TIMEOUT', 'UPGRADE_TIMEOUT'];
+const SMTP_CONNECT_CODES = [
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EDNS',
+  'ETLS',
+];
+const SMTP_SETUP_COMMANDS = ['EHLO', 'HELO', 'STARTTLS', 'MAIL FROM', 'RCPT TO'];
+
 /** Validates one email address (`a@b.co` or `Nombre <a@b.co>`). */
 export function assertEmailAddress(value: string, label: string): string {
   const v = value.trim();
@@ -325,10 +355,15 @@ export class ExternalConnectorsClient {
 
   // ---- https ----
 
-  /** One https request to a vetted host; network failures are retryable, masked. */
+  /**
+   * One https request to a vetted host; network failures are retryable, masked.
+   * `once` names the service of a call that creates something and cannot be
+   * repeated safely: there, a failure after sending is unconfirmed.
+   */
   private async send(
     cred: ApiKeyCredential,
     req: { method: string; url: string; headers?: Record<string, string>; body?: string },
+    once?: string,
   ): Promise<OutboundHttpResponse> {
     const masked = [cred.value];
     let target: URL;
@@ -350,6 +385,11 @@ export class ExternalConnectorsClient {
       });
     } catch (e) {
       if (e instanceof WebhookUrlError) throw blockedError(e);
+      if (once && !requestNeverSent(e)) {
+        throw e instanceof OutboundTimeoutError
+          ? unconfirmed('timeout', once, `no respondió en ${TIMEOUT_MS / 1000} segundos`)
+          : unconfirmed('network', once, 'cortó la conexión antes de responder');
+      }
       if (e instanceof OutboundTimeoutError) {
         throw new HttpCallError('timeout', `El servicio no respondió en ${TIMEOUT_MS / 1000} segundos.`, true);
       }
@@ -362,9 +402,21 @@ export class ExternalConnectorsClient {
     }
   }
 
-  /** 429/5xx/408: try again later; any other non-2xx: permanent, with the service's reason. */
-  private failure(status: number, label: string, reason: string | null, cred: ApiKeyCredential): HttpCallError {
+  /**
+   * 429/5xx/408: try again later; any other non-2xx: permanent, with the service's
+   * reason. With `once`, a 5xx/408 may come after the effect: unconfirmed.
+   */
+  private failure(
+    status: number,
+    label: string,
+    reason: string | null,
+    cred: ApiKeyCredential,
+    once = false,
+  ): HttpCallError {
     const detail = reason ? `: ${maskSecrets(reason, [cred.value]).slice(0, 300)}` : '';
+    if (once && (status >= 500 || status === 408)) {
+      return unconfirmed('network', label, `respondió con error ${status}${detail.slice(0, 180)}`);
+    }
     if (status >= 500 || status === 429 || status === 408) {
       return new HttpCallError('network', `${label} respondió con error ${status}${detail}.`, true);
     }
@@ -403,15 +455,20 @@ export class ExternalConnectorsClient {
     const cred = await this.credential(storeId, credentialName, 'telegram');
     const url = this.telegramUrl(cred, 'sendMessage');
     await this.account(storeId, cred, 'telegram', CONNECTOR_HOSTS.telegram);
-    const res = await this.send(cred, {
-      method: 'POST',
-      url,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chat, text }),
-    });
+    const res = await this.send(
+      cred,
+      {
+        method: 'POST',
+        url,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chat_id: chat, text }),
+      },
+      'Telegram',
+    );
     const json = parseJson(res.body);
+    if (res.status >= 200 && res.status < 300 && !json) throw unreadable('Telegram');
     if (res.status < 200 || res.status >= 300 || json?.ok !== true) {
-      throw this.failure(res.status >= 300 ? res.status : 400, 'Telegram', str(json?.description), cred);
+      throw this.failure(res.status >= 300 ? res.status : 400, 'Telegram', str(json?.description), cred, true);
     }
     const id = (json.result as { message_id?: unknown } | undefined)?.message_id;
     return { message_id: typeof id === 'number' ? id : null };
@@ -469,12 +526,19 @@ export class ExternalConnectorsClient {
     const cred = await this.credential(storeId, credentialName, 'google_sheets');
     const url = this.sheetsUrl(cred);
     await this.account(storeId, cred, 'google_sheets', CONNECTOR_HOSTS.google_sheets);
-    let res = await this.send(cred, {
-      method: 'POST',
-      url,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
+    const label = 'Google Sheets';
+    // A ping writes nothing.
+    const once = payload.action !== 'ping';
+    let res = await this.send(
+      cred,
+      {
+        method: 'POST',
+        url,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      once ? label : undefined,
+    );
     if (res.status === 302 || res.status === 303) {
       let next: URL | null = null;
       try {
@@ -487,10 +551,19 @@ export class ExternalConnectorsClient {
           'El Apps Script redirigió a otro sitio: publícalo como aplicación web con acceso «Cualquier persona».',
         );
       }
-      res = await this.send(cred, { method: 'GET', url: next.toString() });
+      // The script already ran: whatever fails from here, the row may be there.
+      const output = { method: 'GET', url: next.toString() };
+      res = once
+        ? await this.send(cred, output).catch(() => {
+            throw unconfirmed('network', label, 'no entregó su respuesta');
+          })
+        : await this.send(cred, output);
+      if (once && (res.status < 200 || res.status >= 300)) {
+        throw unconfirmed('network', label, `respondió con error ${res.status}`);
+      }
     }
     if (res.status < 200 || res.status >= 300) {
-      throw this.failure(res.status, 'Google Sheets', null, cred);
+      throw this.failure(res.status, label, null, cred, once);
     }
     const json = parseJson(res.body);
     if (!json) {
@@ -549,41 +622,51 @@ export class ExternalConnectorsClient {
     const host = CONNECTOR_HOSTS[provider];
     await this.account(storeId, cred, provider, host);
     if (provider === 'resend') {
-      const res = await this.send(cred, {
-        method: 'POST',
-        url: `https://${host}/emails`,
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${cred.value}`,
-          ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+      // With the key Resend drops the repeat, so it may be retried; an AI tool has none.
+      const once = !idempotencyKey;
+      const res = await this.send(
+        cred,
+        {
+          method: 'POST',
+          url: `https://${host}/emails`,
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${cred.value}`,
+            ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+          },
+          body: JSON.stringify({ from, to: [to], subject: email.subject, html: email.html, text: email.text }),
         },
-        body: JSON.stringify({ from, to: [to], subject: email.subject, html: email.html, text: email.text }),
-      });
+        once ? 'Resend' : undefined,
+      );
       const json = parseJson(res.body);
       if (res.status < 200 || res.status >= 300) {
-        throw this.failure(res.status, 'Resend', str(json?.message), cred);
+        throw this.failure(res.status, 'Resend', str(json?.message), cred, once);
       }
       return { id: str(json?.id) };
     }
     const named = NAMED_ADDRESS.exec(from);
-    const res = await this.send(cred, {
-      method: 'POST',
-      url: `https://${host}/v3/mail/send`,
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.value}` },
-      body: JSON.stringify({
-        personalizations: [{ to: [{ email: NAMED_ADDRESS.exec(to)?.[2] ?? to }] }],
-        from: named ? { email: named[2], name: named[1].trim() } : { email: from },
-        subject: email.subject,
-        content: [
-          { type: 'text/plain', value: email.text },
-          { type: 'text/html', value: email.html },
-        ],
-      }),
-    });
+    const res = await this.send(
+      cred,
+      {
+        method: 'POST',
+        url: `https://${host}/v3/mail/send`,
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cred.value}` },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: NAMED_ADDRESS.exec(to)?.[2] ?? to }] }],
+          from: named ? { email: named[2], name: named[1].trim() } : { email: from },
+          subject: email.subject,
+          content: [
+            { type: 'text/plain', value: email.text },
+            { type: 'text/html', value: email.html },
+          ],
+        }),
+      },
+      'SendGrid',
+    );
     if (res.status < 200 || res.status >= 300) {
       const errors = parseJson(res.body)?.errors;
       const reason = Array.isArray(errors) ? str((errors[0] as { message?: unknown })?.message) : null;
-      throw this.failure(res.status, 'SendGrid', reason, cred);
+      throw this.failure(res.status, 'SendGrid', reason, cred, true);
     }
     return { id: str(res.headers['x-message-id']) };
   }
@@ -673,15 +756,36 @@ export class ExternalConnectorsClient {
     return { transport, cred, host, user: u };
   }
 
-  /** Maps a nodemailer failure: auth and 5xx are permanent, the rest retryable. */
-  private smtpFailure(e: unknown, cred: ApiKeyCredential, host: string): HttpCallError {
-    const err = e as { code?: string; responseCode?: number; response?: string; message?: string };
+  /**
+   * Maps a nodemailer failure: auth and 5xx are permanent, the rest retryable.
+   * Sending, only a failure known to be before the message, or the server's own
+   * «try later» (4xx), is retryable: the rest may have delivered the email.
+   */
+  private smtpFailure(e: unknown, cred: ApiKeyCredential, host: string, sending = false): HttpCallError {
+    const err = e as {
+      code?: string;
+      originalCode?: string;
+      timeoutType?: string;
+      command?: string;
+      responseCode?: number;
+      response?: string;
+      message?: string;
+    };
     const detail = maskSecrets(String(err?.response ?? err?.message ?? ''), [cred.value]).slice(0, 200);
     if (err?.code === 'EAUTH' || err?.responseCode === 535) {
       return invalid(`El servidor SMTP ${host} rechazó el usuario o la contraseña de "${cred.name}".`);
     }
     if (typeof err?.responseCode === 'number' && err.responseCode >= 500) {
       return invalid(`El servidor SMTP ${host} rechazó el correo (${err.responseCode}): ${detail}`);
+    }
+    const notDelivered =
+      (typeof err?.responseCode === 'number' && err.responseCode >= 400) ||
+      SMTP_SETUP_TIMEOUTS.includes(err?.timeoutType ?? '') ||
+      SMTP_CONNECT_CODES.includes(err?.originalCode ?? '') ||
+      SMTP_CONNECT_CODES.includes(err?.code ?? '') ||
+      SMTP_SETUP_COMMANDS.includes(err?.command ?? '');
+    if (sending && !notDelivered) {
+      return unconfirmed('network', `El servidor SMTP ${host}`, 'cortó o no respondió durante el envío');
     }
     return new HttpCallError(
       'network',
@@ -711,7 +815,7 @@ export class ExternalConnectorsClient {
       })) as { messageId?: unknown };
       return { message_id: str(info?.messageId) };
     } catch (e) {
-      throw this.smtpFailure(e, cred, host);
+      throw this.smtpFailure(e, cred, host, true);
     } finally {
       transport.close();
     }
@@ -754,7 +858,7 @@ export class ExternalConnectorsClient {
     return `Basic ${Buffer.from(v).toString('base64')}`;
   }
 
-  /** One Alegra call; a non-2xx answer fails with Alegra's message. */
+  /** One Alegra call (a POST creates a record); a non-2xx answer fails with Alegra's message. */
   private async alegraCall(
     storeId: number,
     cred: ApiKeyCredential,
@@ -764,12 +868,17 @@ export class ExternalConnectorsClient {
   ): Promise<unknown> {
     const auth = this.alegraAuth(cred);
     await this.account(storeId, cred, 'alegra', CONNECTOR_HOSTS.alegra);
-    const res = await this.send(cred, {
-      method,
-      url: `${ALEGRA_BASE}${path}`,
-      headers: { Authorization: auth, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+    const once = method === 'POST';
+    const res = await this.send(
+      cred,
+      {
+        method,
+        url: `${ALEGRA_BASE}${path}`,
+        headers: { Authorization: auth, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+        body: body ? JSON.stringify(body) : undefined,
+      },
+      once ? 'Alegra' : undefined,
+    );
     let json: unknown = null;
     try {
       json = JSON.parse(res.body);
@@ -778,7 +887,7 @@ export class ExternalConnectorsClient {
     }
     if (res.status < 200 || res.status >= 300) {
       const reason = json && typeof json === 'object' ? str((json as { message?: unknown }).message) : null;
-      throw this.failure(res.status, 'Alegra', reason, cred);
+      throw this.failure(res.status, 'Alegra', reason, cred, once);
     }
     return json;
   }
@@ -948,31 +1057,37 @@ export class ExternalConnectorsClient {
     };
   }
 
-  /** One Envía call; Envía may answer 200 with `meta: "error"`. */
+  /** One Envía call (`once`: it creates the label); Envía may answer 200 with `meta: "error"`. */
   private async enviaCall(
     storeId: number,
     cred: ApiKeyCredential,
     url: string,
     body?: Record<string, unknown>,
+    once = false,
   ): Promise<Record<string, unknown>> {
     const token = cred.value.trim();
     if (!ENVIA_TOKEN.test(token)) {
       throw invalid(`La credencial "${cred.name}" no parece un token de la API de Envía (letras, números, punto o guion).`);
     }
     await this.account(storeId, cred, 'envia', CONNECTOR_HOSTS.envia);
-    const res = await this.send(cred, {
-      method: body ? 'POST' : 'GET',
-      url,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
+    const res = await this.send(
+      cred,
+      {
+        method: body ? 'POST' : 'GET',
+        url,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
       },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+      once ? 'Envía' : undefined,
+    );
     const json = parseJson(res.body);
     const error = json?.error as { message?: unknown; description?: unknown } | undefined;
     const reason = str(error?.message) ?? str(error?.description) ?? str(json?.message);
-    if (res.status < 200 || res.status >= 300) throw this.failure(res.status, 'Envía', reason, cred);
+    if (res.status < 200 || res.status >= 300) throw this.failure(res.status, 'Envía', reason, cred, once);
+    if (once && !json) throw unreadable('Envía');
     if (!json || json.meta === 'error') throw this.failure(400, 'Envía', reason, cred);
     return json;
   }
@@ -1036,7 +1151,7 @@ export class ExternalConnectorsClient {
       shipment.service?.trim().toLowerCase() || (await this.enviaRatesWith(storeId, cred, shipment))[0].service;
     const body = this.enviaBody(shipment, service);
     const host = ENVIA_HOSTS[shipment.environment].api;
-    const json = await this.enviaCall(storeId, cred, `https://${host}/ship/generate/`, body);
+    const json = await this.enviaCall(storeId, cred, `https://${host}/ship/generate/`, body, true);
     const first = (Array.isArray(json.data) ? json.data[0] : undefined) as Record<string, unknown> | undefined;
     if (!first) throw invalid('Envía no devolvió la guía creada.');
     return {
@@ -1085,19 +1200,25 @@ export class ExternalConnectorsClient {
   ): Promise<Record<string, unknown>> {
     const auth = this.mpAuth(cred);
     await this.account(storeId, cred, 'mercadopago', CONNECTOR_HOSTS.mercadopago);
-    const res = await this.send(cred, {
-      method,
-      url: `${MP_BASE}${path}`,
-      headers: {
-        ...auth,
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
-        ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {}),
+    // With the key Mercado Pago drops the repeat, so it may be retried; an AI tool has none.
+    const once = method === 'POST' && !idempotencyKey;
+    const res = await this.send(
+      cred,
+      {
+        method,
+        url: `${MP_BASE}${path}`,
+        headers: {
+          ...auth,
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...(idempotencyKey ? { 'X-Idempotency-Key': idempotencyKey } : {}),
+        },
+        body: body ? JSON.stringify(body) : undefined,
       },
-      body: body ? JSON.stringify(body) : undefined,
-    });
+      once ? 'Mercado Pago' : undefined,
+    );
     const json = parseJson(res.body);
     if (res.status < 200 || res.status >= 300) {
-      throw this.failure(res.status, 'Mercado Pago', str(json?.message) ?? str(json?.error), cred);
+      throw this.failure(res.status, 'Mercado Pago', str(json?.message) ?? str(json?.error), cred, once);
     }
     if (!json) throw invalid('Mercado Pago no respondió JSON.');
     return json;

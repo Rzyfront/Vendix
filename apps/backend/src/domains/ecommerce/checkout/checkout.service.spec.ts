@@ -3909,13 +3909,24 @@ describe('CheckoutService - promotions and coupons', () => {
       });
     }
 
+    const receiptFile = {
+      buffer: Buffer.from('%PDF'),
+      mimetype: 'application/pdf',
+      size: 4,
+      originalname: 'pago.pdf',
+    } as any;
+
+    function checkoutDto() {
+      return {
+        payment_method_id: 7,
+        items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
+        guest_customer: { first_name: 'Invitado', phone: '3001234567' },
+      } as any;
+    }
+
     function runCheckoutWithoutFile() {
       return service
-        .checkout({
-          payment_method_id: 7,
-          items: [{ product_id: PRODUCT_BASE.id, quantity: 1 }],
-          guest_customer: { first_name: 'Invitado', phone: '3001234567' },
-        } as any)
+        .checkout(checkoutDto())
         .then(
           () => null,
           (e) => e,
@@ -3950,6 +3961,37 @@ describe('CheckoutService - promotions and coupons', () => {
       expect(prisma.orders.create).toHaveBeenCalledTimes(1);
       expect(prisma.payments.create).toHaveBeenCalledTimes(1);
       expect(prisma.payments.create.mock.calls[0][0].data.receipt_s3_key).toBeFalsy();
+    });
+
+    it('datáfono con archivo adjunto: lo ignora, no lo sube y crea la orden pendiente', async () => {
+      mockRequirePaymentReceipt(true);
+      mockMethod('voucher');
+      const upload = jest
+        .spyOn(service as any, 'uploadCheckoutReceipt')
+        .mockResolvedValue('receipts/pago.pdf');
+
+      await service.checkout(checkoutDto(), receiptFile);
+
+      expect(upload).not.toHaveBeenCalled();
+      expect(prisma.orders.create.mock.calls[0][0].data.state).toBe('pending_payment');
+      expect(prisma.payments.create.mock.calls[0][0].data).toMatchObject({
+        state: 'pending',
+        receipt_s3_key: null,
+        receipt_uploaded_at: null,
+      });
+    });
+
+    it('transferencia con archivo adjunto: lo sube y lo guarda en el pago (sin cambios)', async () => {
+      mockRequirePaymentReceipt(true);
+      mockMethod('bank_transfer');
+      const upload = jest
+        .spyOn(service as any, 'uploadCheckoutReceipt')
+        .mockResolvedValue('receipts/pago.pdf');
+
+      await service.checkout(checkoutDto(), receiptFile);
+
+      expect(upload).toHaveBeenCalledWith(receiptFile);
+      expect(prisma.payments.create.mock.calls[0][0].data.receipt_s3_key).toBe('receipts/pago.pdf');
     });
 
     it('flag apagado: transferencia sin comprobante crea la orden (sin cambios)', async () => {

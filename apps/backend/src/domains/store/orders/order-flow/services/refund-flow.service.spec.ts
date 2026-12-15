@@ -80,6 +80,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
   const mockStockLevelManager = {
     updateStock: jest.fn().mockResolvedValue(undefined),
     releaseReservationQuantity: jest.fn().mockResolvedValue(0),
+    recordDamagedReturn: jest.fn().mockResolvedValue(undefined),
   };
 
   beforeEach(async () => {
@@ -784,12 +785,19 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       );
     });
 
-    it('dar de baja una línea ya descontada o ya entregada no libera ninguna reserva (como antes)', async () => {
+    it('dar de baja una línea ya descontada solo registra el daño; entregada sin descontar, sale una vez. Ninguna libera reservas', async () => {
       arrange({ line: { inventory_committed: true }, action: 'write_off' });
+      mockPrisma.order_items.findMany.mockResolvedValue([{ id: 1 }]);
       await refund(1, 'write_off');
+      expect(mockStockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(mockStockLevelManager.recordDamagedReturn).toHaveBeenCalledWith(
+        expect.objectContaining({ product_id: 77, location_id: 5, quantity: 1 }),
+        mockPrisma,
+      );
       arrange({ line: { delivered_at: new Date() }, action: 'write_off' });
       await refund(1, 'write_off');
-      expect(mockStockLevelManager.updateStock).toHaveBeenCalledTimes(2);
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledTimes(1);
+      expect(mockStockLevelManager.recordDamagedReturn).toHaveBeenCalledTimes(1);
       expect(mockStockLevelManager.releaseReservationQuantity).not.toHaveBeenCalled();
     });
 

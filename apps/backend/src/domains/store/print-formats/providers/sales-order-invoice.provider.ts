@@ -17,6 +17,7 @@ import {
   formatStoreDate,
   resolveStoreTimezone,
 } from '../../../../common/utils/store-timezone.util';
+import { refundedOnCancelledLines } from '../../orders/shared/refund-cancelled-lines.util';
 
 @Injectable()
 export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
@@ -222,7 +223,7 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
               order_item_id: true,
               quantity: true,
               refund_amount: true,
-              order_items: { select: { product_name: true } },
+              order_items: { select: { product_name: true, cancelled_at: true } },
             },
           },
         },
@@ -342,12 +343,17 @@ export class SalesOrderInvoiceDataProvider implements IDocumentDataProvider {
         (sum, line) => sum + line.nc_covered_amount,
         0,
       );
+      // Ya salió de `grand_total`: el neto impreso no lo resta otra vez.
+      const onCancelledLines = refundedOnCancelledLines(refunds).amount.toNumber();
       model.custom_variables = {
         ...(model.custom_variables ?? {}),
         refunds: {
           lines: sectionLines,
           totals: {
             refunded_amount: refundedAmount,
+            ...(onCancelledLines > 0
+              ? { refunded_on_cancelled_amount: onCancelledLines }
+              : {}),
             refunded_amount_formatted: formatMoney(refundedAmount),
             nc_covered_amount: ncCoveredAmount,
             nc_covered_amount_formatted: formatMoney(ncCoveredAmount),

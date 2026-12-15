@@ -2415,7 +2415,7 @@ export class CheckoutService {
       // Soporte obligatorio por tienda: con
       // `ecommerce.checkout.require_payment_receipt` activo, bank_transfer
       // sin `file` se rechaza aquí (fail-fast, antes de crear orden y pago).
-      // Voucher (datáfono) admite soporte pero nunca lo exige. Con el flag
+      // Voucher (datáfono) se paga al recibir: nunca exige soporte. Con el flag
       // apagado el flujo queda idéntico al actual.
       if (
         payment_method.system_payment_method.type === 'bank_transfer' &&
@@ -3384,8 +3384,8 @@ export class CheckoutService {
     );
 
     // Upload payment receipt to S3 if the selected method is bank_transfer
-    // or voucher and the customer attached a file. For any other method we
-    // ignore the file silently (don't upload, don't fail) so generic
+    // and the customer attached a file. For any other method (voucher included:
+    // the datáfono is charged on delivery or pickup) we ignore the file silently (don't upload, don't fail) so generic
     // checkout requests don't break if the frontend keeps sending one.
     //
     // NOTE: If `payments.create` (below) fails AFTER a successful upload,
@@ -3396,9 +3396,7 @@ export class CheckoutService {
     let receipt_s3_key: string | null = null;
     let receipt_uploaded_at: Date | null = null;
     const receiptEligibleMethodType =
-      payment_method != null &&
-      (payment_method.system_payment_method.type === 'bank_transfer' ||
-        payment_method.system_payment_method.type === 'voucher');
+      payment_method?.system_payment_method.type === 'bank_transfer';
 
     if (file && receiptEligibleMethodType) {
       receipt_s3_key = await this.uploadCheckoutReceipt(file);

@@ -14,7 +14,10 @@ import { PaymentsService } from '../payments/payments.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 import { OrderFlowService } from '../orders/order-flow/order-flow.service';
 import { AccountsReceivableService } from '../accounts-receivable/accounts-receivable.service';
-import { computeOrderUnpaidBalance } from './invoice-flow/invoice-flow.service';
+import {
+  UNITLESS_REFUNDS,
+  computeOrderUnpaidBalance,
+} from './invoice-flow/invoice-flow.service';
 import { InvoiceFlowService } from './invoice-flow/invoice-flow.service';
 import { InvoicingService, type CreateFromOrderOptions } from './invoicing.service';
 import { EmitOrderCreditDto } from './dto/emit-order.dto';
@@ -255,6 +258,7 @@ export class OneShotEmissionService {
             id: true,
             state: true,
             amount: true,
+            refunds: UNITLESS_REFUNDS,
             store_payment_method: {
               select: { system_payment_method: { select: { processing_mode: true } } },
             },
@@ -553,7 +557,11 @@ export class OneShotEmissionService {
       grand_total: Prisma.Decimal | number | string | null;
       active_financial_split_id: number | null;
       payments?: ReadonlyArray<
-        { state: string | null; amount: Prisma.Decimal | number | string } & CodPromiseProbe
+        {
+          state: string | null;
+          amount: Prisma.Decimal | number | string;
+          refunds?: ReadonlyArray<{ amount: Prisma.Decimal | number | string }> | null;
+        } & CodPromiseProbe
       > | null;
     },
     has_rejected_document = false,
@@ -572,7 +580,11 @@ export class OneShotEmissionService {
     }
     const { settled, remaining } = computeOrderUnpaidBalance({
       grand_total: order.grand_total,
-      payments: (order.payments ?? []).map((p) => ({ state: p.state, amount: p.amount })),
+      payments: (order.payments ?? []).map((p) => ({
+        state: p.state,
+        amount: p.amount,
+        refunds: p.refunds,
+      })),
     });
     // Un documento numerado rechazado se reintenta tal cual (ver `emitOrder`).
     if (remaining.lessThan(0.01) || has_rejected_document) {

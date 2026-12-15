@@ -312,3 +312,27 @@ describe('OrderTicketService — unidad del precio en la reimpresión (QUI-1096)
     expect('priceUnitCode' in ticket.items[0]).toBe(false);
   });
 });
+
+describe('OrderTicketService — neto con reembolsos', () => {
+  const service = new OrderTicketService();
+  const netOf = (grand_total: number, items: Partial<OrderItem>[]) =>
+    service.toTicketData({
+      id: 7,
+      order_number: 'POS-0007',
+      state: 'finished',
+      grand_total,
+      created_at: '2026-08-27T14:15:00.000Z',
+      order_items: items,
+      payments: [],
+    } as unknown as Order).refunds?.net_total;
+  const line = (id: number, refunded_amount: number, cancelled_at: string | null) =>
+    ({ id, product_name: 'Café', quantity: 1, unit_price: refunded_amount, refunded_qty: 1, refunded_amount, cancelled_at }) as any;
+
+  it('no resta otra vez lo reembolsado antes de entregar', () => {
+    expect(netOf(70, [line(1, 30, '2026-08-27T15:00:00.000Z')])).toBe(70);
+  });
+
+  it('resta lo reembolsado tras la entrega', () => {
+    expect(netOf(100, [line(1, 30, null)])).toBe(70);
+  });
+});

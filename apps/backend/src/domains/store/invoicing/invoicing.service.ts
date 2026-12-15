@@ -156,6 +156,11 @@ import {
   projectOrderInvoiceLines,
   selectBillableOrderInvoiceLines,
 } from './utils/order-invoice-lines.util';
+import {
+  KEPT_LINE_REFUNDS,
+  KEPT_SHIPPING_REFUNDS,
+  keepUnrefundedOrderUnits,
+} from './utils/order-kept-lines.util';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
 // F-090 remediación (Agente E, 2026-09-27) — resuelve la tarifa real de una
 // línea huérfana (población 3 de `aggregateOrderTaxes`) contra el catálogo
@@ -177,6 +182,26 @@ import {
  */
 export const REJECTED_INVOICE_CORRECTION_SCOPE_MESSAGE =
   'La DIAN rechazó esta factura: antes de reenviarla con el mismo número solo puedes corregir el cliente, los códigos y las descripciones. Si necesitas cambiar cantidades, precios, descuentos o impuestos, anula la factura y vuelve a facturar.';
+
+/**
+ * QUI-1261 — un reembolso parcial deja el pago en `partially_refunded` (o en
+ * `refunded` si agotó esa pierna), pero la venta sí se cobró con ese medio. El
+ * contrato compartido solo mira `succeeded`: sin esto, una venta de contado con
+ * un reembolso se declararía a crédito.
+ */
+const COLLECTED_PAYMENT_MEANS_INCLUDE = {
+  ...ORDER_PAYMENT_MEANS_INCLUDE,
+  where: { state: { in: ['succeeded', 'partially_refunded', 'refunded'] } },
+} satisfies Prisma.orders$paymentsArgs;
+
+const asCollected = <T extends { state?: string | null }>(
+  payments: readonly T[] | null | undefined,
+) =>
+  (payments ?? []).map((payment) =>
+    ['partially_refunded', 'refunded'].includes(String(payment.state))
+      ? { ...payment, state: 'succeeded' }
+      : payment,
+  );
 
 const RETRY_ELIGIBLE_SEND_STATUSES = ['pending', 'sending', 'sent_error'];
 const RETRY_ELIGIBLE_TRANSMISSION_STATUSES = [
@@ -1179,22 +1204,26 @@ export class InvoicingService {
       select: {
         discount_amount: true,
         shipping_cost: true,
+        shipping_tax_amount: true,
+        refunds: KEPT_SHIPPING_REFUNDS,
         order_items: {
           where: { cancelled_at: null },
           select: {
             quantity: true,
+            unit_price: true,
             total_price: true,
             discount_amount: true,
             tax_amount_item: true,
             weight: true,
             price_unit_quantity: true,
             order_item_taxes: true,
+            refund_items: KEPT_LINE_REFUNDS,
           },
         },
       },
     });
     if (!order) return true;
-    return orderHasBillableInvoiceLines(order);
+    return orderHasBillableInvoiceLines(keepUnrefundedOrderUnits(order));
   }
 
   /**
@@ -3324,6 +3353,7 @@ export class InvoicingService {
    */
   private buildOrderAcquirerSnapshot(
     order: {
+      customer_id?: number | null;
       users?: any;
       is_guest_checkout?: boolean | null;
       invoice_data_requests?: any[] | null;
@@ -3351,6 +3381,12 @@ export class InvoicingService {
     const fromRequest =
       declared?.source === 'guest_request' ? invoiceDataRequest : null;
     return {
+      // Titular = lo que escribió el invitado: el cliente de la orden (vinculado
+      // por correo o teléfono) puede ser otra persona, y su ficha viva le gana
+      // al snapshot en `resolveAcquirerIdentity` (validar, enviar, PDF). Sin
+      // vínculo, mandan los datos guardados, como en una factura manual.
+      customer_id:
+        declared?.source === 'guest_request' ? null : (order.customer_id ?? null),
       customer_name: acquirerRail.identity.name,
       // Nunca `undefined`: el carril consumidor final persiste el número oficial
       // `222222222222` (ver `resolveAcquirerRail`).
@@ -3391,6 +3427,7 @@ export class InvoicingService {
         id: true,
         payment_form: true,
         payment_means_code: true,
+        customer_id: true,
         customer_name: true,
         customer_tax_id: true,
         customer_document_type: true,
@@ -3416,6 +3453,7 @@ export class InvoicingService {
             fiscal_responsibilities: true,
           },
         },
+        customer_id: true,
         is_guest_checkout: true,
         invoice_data_requests: { orderBy: { created_at: 'desc' }, take: 1 },
       },
@@ -3426,6 +3464,7 @@ export class InvoicingService {
     // Consumidor final de contado, su forma y medio de pago también se alinean.
     const mutual = isMutualAgreementCash(opts);
     const changed =
+      (invoice.customer_id ?? null) !== snapshot.customer_id ||
       invoice.customer_name !== snapshot.customer_name ||
       invoice.customer_tax_id !== snapshot.customer_tax_id ||
       invoice.customer_document_type !== snapshot.customer_document_type ||
@@ -3435,11 +3474,19 @@ export class InvoicingService {
         (invoice.payment_form !== MUTUAL_AGREEMENT_CASH_MEANS.payment_form ||
           invoice.payment_means_code !== MUTUAL_AGREEMENT_CASH_MEANS.payment_means_code));
     if (!changed) return false;
+    // `undefined` leaves the column untouched: what the new holder does not
+    // declare must be cleared, or the draft keeps the previous customer's.
+    const holder = {
+      ...snapshot,
+      customer_fiscal_responsibilities:
+        snapshot.customer_fiscal_responsibilities ?? Prisma.DbNull,
+      customer_person_type: snapshot.customer_person_type ?? null,
+    };
     await this.prisma.invoices.updateMany({
       where: { id: invoice_id, status: 'draft' },
       data: mutual
-        ? { ...snapshot, ...MUTUAL_AGREEMENT_CASH_MEANS, due_date: null }
-        : snapshot,
+        ? { ...holder, ...MUTUAL_AGREEMENT_CASH_MEANS, due_date: null }
+        : holder,
     });
     this.logger.log(`Invoice #${invoice_id} draft holder refreshed from order #${order_id}`);
     return true;
@@ -3525,7 +3572,7 @@ export class InvoicingService {
     const accounting_entity_id =
       await this.resolveAccountingEntityIdForContext(context);
 
-    const order = await this.prisma.orders.findFirst({
+    const order_row = await this.prisma.orders.findFirst({
       where: { id: order_id },
       include: {
         // [print-fiscal-gate / resid-fiscal] — Filtramos líneas canceladas
@@ -3546,8 +3593,10 @@ export class InvoicingService {
             products: true,
             product_variants: true,
             order_item_taxes: true,
+            refund_items: KEPT_LINE_REFUNDS,
           },
         },
+        refunds: KEPT_SHIPPING_REFUNDS,
         // Step 8 — invoice-flow wiring. `legal_name`, `verification_digit`,
         // `tax_regime`, `person_type`, `fiscal_responsibilities`, `ciiu_code`
         // and `is_withholding_agent` were added to `users` by Steps 1-2;
@@ -3584,13 +3633,16 @@ export class InvoicingService {
         // superficie que olvide anidar `system_payment_method` no rompe la
         // compilación: se queda sin `dian_code` y declara silenciosamente el
         // default, que es exactamente el defecto que esto cierra.
-        payments: ORDER_PAYMENT_MEANS_INCLUDE,
+        payments: COLLECTED_PAYMENT_MEANS_INCLUDE,
       },
     });
 
-    if (!order) {
+    if (!order_row) {
       throw new VendixHttpException(ErrorCodes.INVOICING_FIND_003);
     }
+    // QUI-1261 — de aquí en adelante la orden es lo que el cliente CONSERVA.
+    // Sin reembolsos es la misma fila, sin tocar.
+    const order = keepUnrefundedOrderUnits(order_row);
 
     assertNoActiveFinancialSplit(order);
     await this.assertNotAlreadyInvoiced({ order_id: order.id });
@@ -3662,7 +3714,9 @@ export class InvoicingService {
     if (orderItems.length === 0 && Number(order.shipping_cost || 0) <= 0) {
       throw new VendixHttpException(
         ErrorCodes.INVOICING_CREATE_004,
-        `La orden #${order.id} no tiene valor a facturar: todas sus líneas están en $0 y sin impuesto. No se creó la factura electrónica ni se usó ningún número.`,
+        order !== order_row
+          ? `La orden #${order.id} no tiene nada que facturar: todo lo que se cobró ya fue reembolsado. No se creó la factura electrónica ni se usó ningún número.`
+          : `La orden #${order.id} no tiene valor a facturar: todas sus líneas están en $0 y sin impuesto. No se creó la factura electrónica ni se usó ningún número.`,
         { order_id: order.id, excluded_lines: billable.excluded },
       );
     }
@@ -4164,7 +4218,7 @@ export class InvoicingService {
     // Consumidor final sin cobrar: contado «Acuerdo mutuo» (ver la opción).
     const resolved_means = isMutualAgreementCash(opts)
       ? MUTUAL_AGREEMENT_CASH_MEANS
-      : resolveOrderDianPaymentMeans(order, order.payments);
+      : resolveOrderDianPaymentMeans(order, asCollected(order.payments));
     const payment_form = resolved_means.payment_form;
     // Crédito: el medio lo puede declarar quien factura (modal «Facturar a
     // crédito»); con contado se queda el que salió de los pagos cobrados.
@@ -4188,7 +4242,6 @@ export class InvoicingService {
         fiscal_document_type: 'sales_invoice',
         invoice_type: 'sales_invoice',
         status: 'draft',
-        customer_id: order.customer_id,
         ...acquirerSnapshot,
         order_id: order.id,
         invoice_number: null,
@@ -4292,11 +4345,11 @@ export class InvoicingService {
 
     const order = await this.prisma.orders.findFirst({
       where: { id: order_id },
-      select: { id: true, payment_form: true, payments: ORDER_PAYMENT_MEANS_INCLUDE },
+      select: { id: true, payment_form: true, payments: COLLECTED_PAYMENT_MEANS_INCLUDE },
     });
     if (!order) return;
 
-    const means = resolveOrderDianPaymentMeans(order, order.payments);
+    const means = resolveOrderDianPaymentMeans(order, asCollected(order.payments));
     const due_date =
       means.payment_form === '2'
         ? (invoice.due_date ?? (await this.resolveCreditDueDate(order.id)))

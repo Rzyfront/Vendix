@@ -199,7 +199,7 @@ export interface EcommerceSettings {
     // Pitch que encabeza el mensaje de pedido. Acepta {tienda} y {web}.
     whatsapp_pitch?: string;
     // Opt-in: comprobante obligatorio para bank_transfer en el checkout
-    // ecommerce (voucher siempre opcional). Ausente ⇒ opcional (default `false`).
+    // ecommerce (voucher no recibe comprobante). Ausente ⇒ opcional (default `false`).
     require_payment_receipt?: boolean;
     // Opt-in (QUI-1227): «Mostrar impuestos en el detalle del carrito».
     // Ausente ⇒ oculto (precios con impuesto incluido).

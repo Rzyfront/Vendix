@@ -1426,7 +1426,11 @@ private searchSubject$ = new Subject<string>(); // LEGÍTIMO — debounceTime+di
       // regla backend JuridicaNameRule (exige legal_name, prohíbe
       // first/last_name). Ver apps/backend/.../juridica-name.validator.ts.
       first_name: isJuridica ? '' : formData.firstName,
-      last_name: isJuridica ? undefined : (formData.lastName || undefined),
+      // QUI-1262: al editar, un apellido vaciado viaja como '' (lo borra); si
+      // no viajara, el backend conservaría el anterior.
+      last_name: isJuridica
+        ? undefined
+        : formData.lastName || (this.customer() ? '' : undefined),
       legal_name: isJuridica ? formData.legalName || undefined : undefined,
       phone: formData.phone || undefined,
       document_type: documentType,

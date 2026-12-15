@@ -560,6 +560,17 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(emitted).toEqual([updated]);
   });
 
+  it('QUI-1262: en edición, vaciar el apellido lo envía vacío para que se borre', () => {
+    service.updateCustomer.and.returnValue(of(existingAna));
+    fixture.componentRef.setInput('customer', existingAna);
+    openCreateStep();
+    component.customerForm.patchValue({ lastName: '' });
+
+    component.onSave();
+
+    expect(service.updateCustomer.calls.mostRecent().args[1].last_name).toBe('');
+  });
+
   it('en edición un cliente sin correo, teléfono ni apellido se puede guardar', () => {
     service.updateCustomer.and.returnValue(of(existingAna));
     fixture.componentRef.setInput('customer', {

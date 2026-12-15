@@ -53,6 +53,10 @@ import {
   consumeApproval,
 } from '../../workflows/gates/approval-gate';
 import { enforceCreditNoteApproval } from '../invoice-approval-gate';
+import {
+  assertRefundBilledInInvoice,
+  billsOrderLines,
+} from '../utils/order-refunded-lines.util';
 
 /**
  * Este servicio NO necesita la ClTec: no calcula CUDE ni arma XML — eso lo hace
@@ -636,6 +640,10 @@ export class CreditNotesService {
       refund_link = await this.resolveRefundLink(dto, type, {
         id: related_invoice.id,
         order_id: related_invoice.order_id,
+        invoice_type: related_invoice.invoice_type,
+        financial_account_id: related_invoice.financial_account_id,
+        created_at: related_invoice.created_at,
+        invoice_items: related_invoice.invoice_items,
       });
       if (!refund_link) {
         throw new VendixHttpException(ErrorCodes.INVOICING_NOTE_SOURCE_001, undefined, {
@@ -918,7 +926,14 @@ export class CreditNotesService {
   private async resolveRefundLink(
     dto: CreateCreditNoteDto | CreateDebitNoteDto,
     type: 'credit_note' | 'debit_note',
-    related_invoice: { id: number; order_id: number | null },
+    related_invoice: {
+      id: number;
+      order_id: number | null;
+      invoice_type?: string | null;
+      financial_account_id?: number | null;
+      created_at?: Date | null;
+      invoice_items?: Parameters<typeof assertRefundBilledInInvoice>[1]['invoice_items'];
+    },
   ): Promise<ResolvedRefundLink | null> {
     const refund_id = (dto as CreateCreditNoteDto).refund_id;
     if (refund_id == null) return null;
@@ -968,6 +983,14 @@ export class CreditNotesService {
         credit_note_id: live_link.id,
         credit_note_status: live_link.status,
       });
+    }
+
+    if (billsOrderLines(related_invoice)) {
+      await assertRefundBilledInInvoice(
+        this.prisma,
+        { ...related_invoice, order_id: refund.order_id },
+        refund,
+      );
     }
 
     // Identity/lineage snapshot only. Prices and fiscal values are never read

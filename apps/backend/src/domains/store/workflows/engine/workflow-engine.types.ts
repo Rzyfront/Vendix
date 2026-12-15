@@ -151,6 +151,12 @@ export class WorkflowIdempotencyConflict extends Error {
 export class WorkflowNonRetryableError extends Error {}
 
 /**
+ * The external service got the request and its answer never came: the effect may
+ * have happened and the service cannot drop a repeat. Never repeated alone.
+ */
+export class WorkflowUnconfirmedEffectError extends WorkflowNonRetryableError {}
+
+/**
  * Review r4 H10 (QUI-1215): another worker holds what this row needs (a
  * WhatsApp chat in the middle of an AI turn). Not a failure: the outbox
  * retries it shortly without spending one of its attempts, a bounded number
