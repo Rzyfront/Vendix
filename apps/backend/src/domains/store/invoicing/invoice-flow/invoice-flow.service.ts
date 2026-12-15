@@ -59,6 +59,10 @@ import type {
 } from '../profiles/invoice-profile-config.contract';
 import { InvoiceProviderResolver } from '../providers/invoice-provider-resolver.service';
 import { InvoiceNumberGenerator } from '../utils/invoice-number-generator';
+import {
+  assertDraftLinesStillSold,
+  billsOrderLines,
+} from '../utils/order-refunded-lines.util';
 import { InvoiceRetryQueueService } from '../services/invoice-retry-queue.service';
 import { FiscalTransmissionLedgerService } from '../services/fiscal-transmission-ledger.service';
 import {
@@ -1999,8 +2003,38 @@ export class InvoiceFlowService {
   }
 
   async validate(id: number) {
-    let invoice = await this.getInvoice(id);
-    this.validateTransition(invoice.status, 'validated');
+    const target = await this.getInvoice(id);
+    this.validateTransition(target.status, 'validated');
+    if (!billsOrderLines(target)) return this.validateDraft(id, target);
+
+    // QUI-1261 — the refund locks the order row first, and so does this: the
+    // second to arrive re-reads the state the first one left. Held until the
+    // invoice is `validated`, the status that makes the refund refuse
+    // (`assertOrderNotInvoiceLocked`). The generator takes its own locks on its
+    // own connection and never touches `orders`, so the order is always
+    // order → numbering and cannot deadlock with a refund.
+    return this.prisma.withoutScope().$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${target.order_id} AND store_id = ${target.store_id} FOR UPDATE`;
+        const fresh = await this.getInvoice(id);
+        this.validateTransition(fresh.status, 'validated');
+        return this.validateDraft(id, fresh, tx);
+      },
+      { maxWait: 10_000, timeout: 30_000 },
+    );
+  }
+
+  /**
+   * Gates, numbering and `validated` for a draft already read. `order_tx` is
+   * the transaction holding the order row lock, present only when the document
+   * bills the lines of an order.
+   */
+  private async validateDraft(
+    id: number,
+    draft: Awaited<ReturnType<InvoiceFlowService['getInvoice']>>,
+    order_tx?: Prisma.TransactionClient,
+  ) {
+    let invoice = draft;
     // QUI-680: `validate()` puede numerar un borrador sin número (más abajo),
     // y un consecutivo gastado no se devuelve. Un borrador creado antes de
     // bajar a un plan sin FE no puede gastarlo: el plan se juzga antes.
@@ -2083,6 +2117,15 @@ export class InvoiceFlowService {
       await this.creditNoteBalance.assertNoteBeforeNumbering(id);
     }
 
+    // QUI-1261 — last gate before a consecutive is spent.
+    if (order_tx) {
+      await assertDraftLinesStillSold(order_tx, {
+        id,
+        order_id: Number(invoice.order_id),
+        invoice_items: invoice.invoice_items,
+      });
+    }
+
     // A.1 CP-facturacion-fixes — THE numbering point. Numberless drafts (automatic
     // order-driven creation) get their consecutive HERE: after the cheap gates
     // (period, lines, identity) and before fiscal prevalidation, which measures the
@@ -2147,7 +2190,7 @@ export class InvoiceFlowService {
 
     const updated = invoice.invoice_type === 'credit_note' || invoice.invoice_type === 'debit_note'
       ? await this.creditNoteBalance.reserveValidation(id, INVOICE_INCLUDE)
-      : await this.prisma.invoices.update({
+      : await (order_tx ?? this.prisma).invoices.update({
           where: { id },
           data: { status: 'validated' },
           include: INVOICE_INCLUDE,

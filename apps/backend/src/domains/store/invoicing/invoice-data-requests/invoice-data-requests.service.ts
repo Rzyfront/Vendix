@@ -26,6 +26,7 @@ import {
 // los providers del gateway de impresión para las superficies `@OptionalAuth`.
 import { resolvePrintsVatBreakdownForPrint } from '../../print-formats/services/print-vat-breakdown.resolver';
 import { resolveAcquirerRail } from '../validators/acquirer-rail.resolver';
+import { assertNoRefundedOrderLines } from '../utils/order-refunded-lines.util';
 import { normalizeAcquirerDocumentType } from '../utils/acquirer-identity.resolver';
 import { normalizeNit } from '@common/utils/nit.util';
 import { normalizeEmail } from '@common/utils/email.util';
@@ -1557,6 +1558,10 @@ export class InvoiceDataRequestsService {
           person_type: newAcquirer?.person_type,
           customer_id: newAcquirer?.id,
         });
+
+        // QUI-1261 — same reason: the new invoice would refuse refunded units,
+        // and by then the original would already be reversed.
+        await assertNoRefundedOrderLines(this.prisma, order.id);
 
         // Accepted by DIAN (has CUFE): immutable. Issue a full mirror credit
         // note and a new nominative invoice.

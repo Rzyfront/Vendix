@@ -3334,6 +3334,14 @@ export const ErrorCodes = {
     devMessage:
       'La orden tiene saldo pendiente; registra el pago antes de emitir la factura, o márcala como venta a crédito.',
   },
+  // QUI-1261: el borrador trae unidades que la orden ya reembolsó o canceló. Se
+  // juzga antes de numerar.
+  INVOICING_ORDER_REFUNDED_LINES_001: {
+    code: 'INVOICING_ORDER_REFUNDED_LINES_001',
+    httpStatus: 409,
+    devMessage:
+      'La orden tiene productos reembolsados o cancelados que siguen en la factura. Edita el borrador para dejar solo lo que el cliente conserva y vuelve a validarla. No se usó ningún número.',
+  },
   // Facturar a crédito una orden sin cobrar: el `credit` del cuerpo del emit
   // no se puede honrar. 409 (estado de la orden) salvo la fecha, que es 400.
   INVOICING_CREDIT_CUSTOMER_REQUIRED_001: {
