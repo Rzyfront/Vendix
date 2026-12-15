@@ -14,6 +14,7 @@ export const SECTOR_GUIDE_KEYS: readonly string[] = [
   'elegir-software-pos',
   'pasar-productos-excel-a-pos',
   'evitar-robos-en-tu-negocio',
+  'del-cuaderno-al-sistema',
 ];
 
 /**
@@ -34,6 +35,8 @@ export const PUBLISHED_SECTOR_GUIDES: readonly string[] = [
   'elegir-software-pos',
   // Aprobada por Adel el 9-dic-2026 (frases de clientes de OPS-08 y búsquedas de OPS-09).
   'evitar-robos-en-tu-negocio',
+  // Aprobada por Adel el 11-dic-2026 (objeciones «prefiero seguir apuntando» y «muy complejas», OPS-08).
+  'del-cuaderno-al-sistema',
 ];
 
 /** Guías con ruta: todas en vista previa; solo las publicadas en producción. */

@@ -62,6 +62,7 @@ const KNOWN = [
   { path: '/guias/control-de-inventario', index: true },
   { path: '/guias/elegir-software-pos', index: true },
   { path: '/guias/evitar-robos-en-tu-negocio', index: true },
+  { path: '/guias/del-cuaderno-al-sistema', index: true },
   { path: '/pqr', index: false },
   { path: '/auth/login', index: false },
   { path: '/auth/register', index: false },

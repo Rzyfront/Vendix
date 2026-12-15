@@ -18,7 +18,7 @@ test('preview gate is off in production and on in local development', () => {
   assert.match(prod, /sectorGuidesEnabled:\s*false/);
   assert.match(dev, /sectorGuidesEnabled:\s*true/);
 });
-const GUIDE_KEYS = ['comandas-restaurantes', 'ventas-mayoristas-al-detal', 'preparar-demostracion', 'cierre-de-caja', 'control-de-inventario', 'elegir-software-pos', 'pasar-productos-excel-a-pos', 'evitar-robos-en-tu-negocio'];
+const GUIDE_KEYS = ['comandas-restaurantes', 'ventas-mayoristas-al-detal', 'preparar-demostracion', 'cierre-de-caja', 'control-de-inventario', 'elegir-software-pos', 'pasar-productos-excel-a-pos', 'evitar-robos-en-tu-negocio', 'del-cuaderno-al-sistema'];
 test('every route fixture resolves to complete editorial content', () => {
   const guides = load();
   assert.deepEqual(Object.keys(guides).sort(), [...GUIDE_KEYS].sort());
@@ -62,7 +62,7 @@ test('production routes only the published pilot guides (SEO-OPS-36)', () => {
   const src = configSrc();
   assert.match(src, /ROUTED_SECTOR_GUIDES[^=]*=\s*SECTOR_GUIDES_ENABLED\s*\?\s*SECTOR_GUIDE_KEYS\s*:\s*PUBLISHED_SECTOR_GUIDES/);
   const published = listIn(src, 'PUBLISHED_SECTOR_GUIDES');
-  assert.deepEqual(published, ['comandas-restaurantes', 'ventas-mayoristas-al-detal', 'pasar-productos-excel-a-pos', 'preparar-demostracion', 'cierre-de-caja', 'control-de-inventario', 'elegir-software-pos', 'evitar-robos-en-tu-negocio']);
+  assert.deepEqual(published, ['comandas-restaurantes', 'ventas-mayoristas-al-detal', 'pasar-productos-excel-a-pos', 'preparar-demostracion', 'cierre-de-caja', 'control-de-inventario', 'elegir-software-pos', 'evitar-robos-en-tu-negocio', 'del-cuaderno-al-sistema']);
   for (const key of published) assert.ok(GUIDE_KEYS.includes(key));
   const repo = path.resolve(front, '../../..');
   const sitemap = fs.readFileSync(path.join(repo, 'apps/backend/src/domains/public/seo/marketing-sitemap.registry.ts'), 'utf8');
@@ -80,9 +80,9 @@ test('published guides carry a dated proof and no draft label', () => {
   assert.match(html, /@if \(!published\(\)\)\s*\{\s*<p class="preview-label">/);
   assert.doesNotMatch(html, /routerLink="\/guias\/[a-z-]+"/, 'related links must come from routed guides');
 });
-test('all eight guides exist and avoid unverified or forbidden claims', () => {
+test('all nine guides exist and avoid unverified or forbidden claims', () => {
   const guides = load();
-  assert.equal(Object.keys(guides).length, 8);
+  assert.equal(Object.keys(guides).length, 9);
   const forbidden = [/sin tarjeta/i, /gratuita/i, /siigo/i, /alegra/i, /offline/i, /sin conexi[oó]n/i];
   const forbiddenNew = [/sin perder/i, /n[oó]mina/i, /empleados/i, /POR CONFIRMAR/i, /\/contacto/, /\/recursos\//];
   for (const key of GUIDE_KEYS) {
@@ -90,7 +90,7 @@ test('all eight guides exist and avoid unverified or forbidden claims', () => {
     assert.ok(g.description.length <= 155, key + ' description too long');
     const text = JSON.stringify(g);
     for (const re of forbidden) assert.doesNotMatch(text, re, key + ' ' + re);
-    if (['elegir-software-pos', 'pasar-productos-excel-a-pos', 'evitar-robos-en-tu-negocio'].includes(key)) for (const re of forbiddenNew) assert.doesNotMatch(text, re, key + ' ' + re);
+    if (['elegir-software-pos', 'pasar-productos-excel-a-pos', 'evitar-robos-en-tu-negocio', 'del-cuaderno-al-sistema'].includes(key)) for (const re of forbiddenNew) assert.doesNotMatch(text, re, key + ' ' + re);
     if (/Empresarial Pro/.test(text)) assert.match(text, /IA Business/, key);
     for (const m of text.matchAll(/\/guias\/[a-z-]+/g)) assert.ok(guides[m[0].slice(7)], 'broken link ' + m[0]);
   }
@@ -99,5 +99,11 @@ test('all eight guides exist and avoid unverified or forbidden claims', () => {
 test('la guía de robos no promete evitar ni eliminar robos (registro de claims)', () => {
   const text = JSON.stringify(load()['evitar-robos-en-tu-negocio']);
   for (const re of [/evita(r)? (los )?robos con/i, /elimina/i, /garantiza/i, /\d+\s?%/, /reposici[oó]n autom[aá]tica/i, /antirrobo/i, /PRUEBA_AJUSTE_PENDIENTE/])
+    assert.doesNotMatch(text, re, String(re));
+});
+
+test('la guía del cuaderno no promete tiempos, facilidad absoluta ni modo sin internet (registro de claims)', () => {
+  const text = JSON.stringify(load()['del-cuaderno-al-sistema']);
+  for (const re of [/\d+\s?minutos/i, /sin capacitaci[oó]n/i, /el m[aá]s f[aá]cil/i, /gratis/i, /sin internet/i, /ahorr/i, /\d+\s?%/])
     assert.doesNotMatch(text, re, String(re));
 });
