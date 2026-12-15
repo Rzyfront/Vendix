@@ -4514,6 +4514,32 @@ export class OrderFlowService {
   }
 
   /**
+   * Abonos registered from Cuentas por Cobrar for this order that still hold.
+   * They live only in `ar_payments` (`payment_id` null), never in `payments`.
+   */
+  private async sumReceivableAbonosInTx(
+    tx: Prisma.TransactionClient,
+    order: { id: number; store_id: number },
+  ): Promise<Prisma.Decimal> {
+    const abonos = await tx.ar_payments.findMany({
+      where: {
+        payment_id: null,
+        accounts_receivable: {
+          store_id: order.store_id,
+          source_type: { in: ['credit_sale', 'order'] },
+          source_id: order.id,
+        },
+        OR: [
+          { refunds: { is: null } },
+          { refunds: { is: { state: { in: ['failed', 'cancelled'] } } } },
+        ],
+      },
+      select: { amount: true },
+    });
+    return abonos.reduce((sum, row) => sum.plus(row.amount), new Prisma.Decimal(0));
+  }
+
+  /**
    * Cancel payment of an order.
    * - `pending_payment`/`processing` -> `created`. Owner rule: «cancelar el
    *   pago» corrects a wrongly registered payment method so it can be
@@ -4702,6 +4728,18 @@ export class OrderFlowService {
         orphanScanOrderId: orderId,
       });
 
+      // A Cuentas por Cobrar abono is not one of the payments voided here: the
+      // customer still paid it, so it stays in the order totals. Wiping it
+      // would also reopen the order for item edits (QUI-1259).
+      const receivableAbonos = await this.sumReceivableAbonosInTx(tx, freshOrder);
+      const unpaidTotals = {
+        total_paid: receivableAbonos,
+        remaining_balance: Prisma.Decimal.max(
+          new Prisma.Decimal(freshOrder.grand_total).minus(receivableAbonos),
+          0,
+        ),
+      };
+
       if (freshIsFulfilledCancel) {
         // B4/B1b — NOT `created`, and NOT collapsed to `delivered` either:
         // the goods already left (stock stays exactly as committed), so the
@@ -4713,8 +4751,7 @@ export class OrderFlowService {
           data: {
             state: freshOrder.state,
             completed_at: null,
-            total_paid: 0,
-            remaining_balance: freshOrder.grand_total,
+            ...unpaidTotals,
             updated_at: new Date(),
           },
         });
@@ -4729,8 +4766,7 @@ export class OrderFlowService {
           data: {
             state: 'created',
             completed_at: null,
-            total_paid: 0,
-            remaining_balance: freshOrder.grand_total,
+            ...unpaidTotals,
             updated_at: new Date(),
           },
         });

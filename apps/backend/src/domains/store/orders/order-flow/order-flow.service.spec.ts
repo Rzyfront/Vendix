@@ -15,6 +15,7 @@ import { StorePrismaService } from '../../../../prisma/services/store-prisma.ser
 import { VendixHttpException, ErrorCodes } from 'src/common/errors';
 import { PaymentError, PaymentErrorCodes } from '../../payments/utils/payment-errors';
 import { PaymentType } from './dto';
+import { isCreditSaleWithAbono } from './order-action-policy.util';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import {
@@ -5882,6 +5883,7 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
     prismaMock = createPrismaMock({
       orders: ['update', 'findFirst'],
       payments: ['update'],
+      ar_payments: ['findMany'],
       invoices: ['findFirst'],
       cash_register_movements: ['findMany'],
     });
@@ -5893,6 +5895,7 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
       .mockResolvedValueOnce([{ id: ORDER_ID, state: 'delivered' }])
       .mockResolvedValue([]);
     prismaMock.invoices.findFirst.mockResolvedValue(null);
+    prismaMock.ar_payments.findMany.mockResolvedValue([]);
     prismaMock.cash_register_movements.findMany.mockResolvedValue([]);
     prismaMock.orders.update.mockResolvedValue({ id: ORDER_ID, state: 'delivered' });
     prismaMock.orders.findFirst.mockResolvedValue({ id: ORDER_ID, state: 'delivered', payments: [] });
@@ -5925,7 +5928,7 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
       data: expect.objectContaining({
         state: 'delivered',
         completed_at: null,
-        total_paid: 0,
+        total_paid: new Prisma.Decimal(0),
         remaining_balance: order.grand_total,
       }),
     });
@@ -5957,7 +5960,7 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
       data: expect.objectContaining({
         state: 'shipped',
         completed_at: null,
-        total_paid: 0,
+        total_paid: new Prisma.Decimal(0),
         remaining_balance: order.grand_total,
       }),
     });
@@ -5980,6 +5983,44 @@ describe('OrderFlowService.cancelPayment — B4 (release-855) delivered/finished
       expect.objectContaining({ where: { id: 5002 } }),
     );
   });
+
+  it.each(['delivered', 'processing'])(
+    'conserva el abono de Cuentas por Cobrar al anular el cobro (%s), y la edición sigue bloqueada',
+    async (state) => {
+      // Venta de 59,50 con 20 abonados en Cuentas por Cobrar y 10 en efectivo.
+      const order = deliveredOrder(
+        [directCashPayment({ amount: new Prisma.Decimal('10') })],
+        { state, payment_form: '2', total_paid: new Prisma.Decimal('30') },
+      );
+      jest.spyOn(service as any, 'getOrder').mockResolvedValue(order);
+      prismaMock.$queryRaw = jest
+        .fn()
+        .mockResolvedValueOnce([{ id: ORDER_ID, state }])
+        .mockResolvedValue([]);
+      prismaMock.ar_payments.findMany.mockResolvedValue([
+        { amount: new Prisma.Decimal('15') },
+        { amount: new Prisma.Decimal('5') },
+      ]);
+
+      await service.cancelPayment(ORDER_ID, { reason: 'QA' } as any, 'admin');
+
+      const { data } = prismaMock.orders.update.mock.calls[0][0];
+      expect(Number(data.total_paid)).toBe(20);
+      expect(Number(data.remaining_balance)).toBe(39.5);
+      expect(
+        isCreditSaleWithAbono({
+          ...order,
+          ...data,
+          payments: [{ ...order.payments[0], state: 'cancelled' }],
+        } as any),
+      ).toBe(true);
+      const { where } = prismaMock.ar_payments.findMany.mock.calls[0][0];
+      expect(where).toMatchObject({
+        payment_id: null,
+        accounts_receivable: { store_id: 100, source_id: ORDER_ID },
+      });
+    },
+  );
 
   it('rejects when an issued sales invoice blocks the reversal', async () => {
     const order = deliveredOrder([directCashPayment()]);
