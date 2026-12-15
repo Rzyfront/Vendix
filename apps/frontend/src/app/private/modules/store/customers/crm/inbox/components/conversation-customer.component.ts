@@ -99,7 +99,7 @@ export class ConversationCustomerComponent {
 
   private readonly conversationId = computed(() => this.conversation().id);
   private readonly linkedId = computed(() => this.conversation().customer?.id ?? null);
-  protected readonly noun = computed(() => contactNoun(this.conversation().channel));
+  protected readonly noun = computed(() => contactNoun(this.conversation()));
   /** Only the candidates of the conversation on screen; null while looking. */
   private readonly detected = computed(() => {
     const found = this.found();

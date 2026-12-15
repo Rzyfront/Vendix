@@ -37,6 +37,10 @@ import {
   SelectorComponent,
   ToastService,
 } from '../../../../../../shared/components/index';
+import {
+  whatsappUsernameValidator,
+  WHATSAPP_USERNAME_MESSAGE,
+} from '../../../../../../shared/utils/whatsapp-username.util';
 import type { BadgeVariant, SelectorOption } from '../../../../../../shared/components/index';
 import { passwordPolicyValidator } from '../../../../../../core/utils/password-policy';
 import {
@@ -255,6 +259,14 @@ interface RoleScopeGroup {
                         label="Teléfono"
                         placeholder="+57 300 123 4567"
                         [control]="infoForm.get('phone')"
+                      />
+                      <app-input
+                        formControlName="whatsapp_username"
+                        label="Usuario de WhatsApp"
+                        placeholder="@usuario"
+                        [control]="infoForm.get('whatsapp_username')"
+                        [error]="whatsappUsernameError()"
+                        data-testid="user-whatsapp-username"
                       />
                     </div>
                   </form>
@@ -912,6 +924,7 @@ export class StoreUserEditModalComponent implements OnChanges {
         ],
       ],
       phone: [''],
+      whatsapp_username: ['', [whatsappUsernameValidator]],
     });
 
     this.usernameState = createUsernameFieldState(
@@ -958,6 +971,7 @@ export class StoreUserEditModalComponent implements OnChanges {
           email: detail.email,
           username: detail.username || '',
           phone: detail.phone || '',
+          whatsapp_username: detail.whatsapp_username || '',
         });
         // Sólo las asignaciones PROPIAS de esta tienda son editables. Las
         // heredadas (`assignment_store_id === null`) viven en
@@ -1030,6 +1044,11 @@ export class StoreUserEditModalComponent implements OnChanges {
   }
 
   // ── Info ────────────────────────────────────────────────────────
+
+  protected whatsappUsernameError(): string | undefined {
+    const control = this.infoForm.controls['whatsapp_username'];
+    return control.touched && control.invalid ? WHATSAPP_USERNAME_MESSAGE : undefined;
+  }
 
   saveInfo(): void {
     const currentUser = this.user();

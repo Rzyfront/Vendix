@@ -46,6 +46,9 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
     'El cliente «Consumidor final» es compartido por todas las ventas y no se edita desde el POS. Usa «Cambiar» para elegir o crear el cliente real.',
   CUST_GENERIC_DOCUMENT_001:
     'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
+  // QUI-1257 — sin esta entrada, el 409 caería en «ya existe un cliente con este documento».
+  CUST_WHATSAPP_USER_001:
+    'Ese usuario de WhatsApp ya lo tiene otro cliente o usuario de esta tienda.',
   CUST_BULK_001: 'El archivo excede el límite de filas permitido',
   CUST_BULK_002: 'Algunas filas del archivo no son válidas',
   CUST_BULK_003: 'Hay correos duplicados en el archivo',

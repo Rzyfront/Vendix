@@ -49,3 +49,13 @@ describe('translateCustomerError — caja requerida (QUI-893)', () => {
     );
   });
 });
+
+describe('translateCustomerError — usuario de WhatsApp repetido (QUI-1257)', () => {
+  it('dice que el usuario está tomado, no que el documento existe', () => {
+    const message = translateCustomerError({
+      status: 409,
+      error: { error_code: 'CUST_WHATSAPP_USER_001', message: 'x' },
+    });
+    expect(message).toBe('Ese usuario de WhatsApp ya lo tiene otro cliente o usuario de esta tienda.');
+  });
+});

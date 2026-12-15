@@ -222,4 +222,51 @@ describe('CrmContactLinkListener (QUI-1256)', () => {
       listenerOf(link).handle({ store_id: STORE_A, customer_id: 4 }),
     ).resolves.toBeUndefined();
   });
+
+  describe('WhatsApp user (QUI-1257)', () => {
+    const BY_USER: PersonInput = { id: 8, stores: [STORE_A], whatsapp_username: 'laura.g' };
+    const hidden = (id: number, store_id = STORE_A, extra: Row = {}) =>
+      whatsapp(id, store_id, {
+        contact_address: `CO.${id}`,
+        contact_username: 'laura.g',
+        ...extra,
+      });
+
+    it('registering the user name links the chat that was waiting, never the one of another store', async () => {
+      const t = build([BY_USER], [hidden(1), hidden(2, STORE_B)]);
+      await expect(t.service.linkCustomerConversations(STORE_A, 8)).resolves.toBe(1);
+      expect(t.customerOf(1)).toBe(8);
+      expect(t.customerOf(2)).toBeNull();
+    });
+
+    it('a customer of another store with the same user name is not linked', async () => {
+      const t = build([{ ...BY_USER, stores: [STORE_B] }], [hidden(1)]);
+      await expect(t.service.linkByContact(STORE_A, 1)).resolves.toEqual({
+        linked: false,
+        matches: [],
+      });
+      expect(t.customerOf(1)).toBeNull();
+    });
+
+    it('opening the chat links its only customer', async () => {
+      const t = build([BY_USER], [hidden(1)]);
+      await expect(t.service.linkByContact(STORE_A, 1)).resolves.toMatchObject({ linked: true });
+      expect(t.customerOf(1)).toBe(8);
+    });
+
+    it('never replaces the customer somebody linked by hand', async () => {
+      const t = build([BY_USER], [hidden(1, STORE_A, { customer_id: 99 })]);
+      await expect(t.service.linkCustomerConversations(STORE_A, 8)).resolves.toBe(0);
+      expect(t.customerOf(1)).toBe(99);
+    });
+
+    it('a chat whose phone belongs to somebody else stays with the owner of the phone', async () => {
+      const t = build([LAURA, BY_USER], [
+        whatsapp(1, STORE_A, { contact_username: 'laura.g' }),
+      ]);
+      await expect(t.service.linkCustomerConversations(STORE_A, 8)).resolves.toBe(0);
+      await expect(t.service.linkByContact(STORE_A, 1)).resolves.toMatchObject({ linked: true });
+      expect(t.customerOf(1)).toBe(4);
+    });
+  });
 });

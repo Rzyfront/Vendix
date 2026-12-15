@@ -1,7 +1,9 @@
 import { Component, computed, effect, input, model, output, signal, untracked } from '@angular/core';
 import { ButtonComponent, ModalComponent } from '../../../../../../../shared/components';
 import { customerDisplayName } from '../../../../../../../shared/utils/customer-display-name.util';
+import { whatsappUsernameLabel } from '../../../../../../../shared/utils/whatsapp-username.util';
 import { CrmContactMatch } from '../crm-inbox.interface';
+import type { ContactNoun } from '../crm-inbox.utils';
 
 /**
  * QUI-1256 · Says which customer of the store a conversation belongs to: when
@@ -77,8 +79,8 @@ export class ContactMatchModalComponent {
   readonly isOpen = model(false);
   readonly matches = input<CrmContactMatch[]>([]);
   readonly mode = input<'choose' | 'duplicate'>('choose');
-  /** «número» or «correo», by the channel of the conversation. */
-  readonly noun = input<'número' | 'correo'>('número');
+  /** What the conversation and the customers have in common. */
+  readonly noun = input<ContactNoun>('número');
   readonly saving = input(false);
   /** The customer the person chose. */
   readonly link = output<CrmContactMatch>();
@@ -119,7 +121,14 @@ export class ContactMatchModalComponent {
   }
 
   protected details(match: CrmContactMatch): string {
-    return [match.document_number, match.phone, match.email].filter(Boolean).join(' · ');
+    return [
+      match.document_number,
+      match.phone,
+      whatsappUsernameLabel(match.whatsapp_username),
+      match.email,
+    ]
+      .filter(Boolean)
+      .join(' · ');
   }
 
   protected confirm(): void {

@@ -6,6 +6,10 @@ import {
   ToastService,
 } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
+import {
+  WHATSAPP_USERNAME_UNREACHABLE,
+  whatsappUsernameLabel,
+} from '../../../../../../../shared/utils/whatsapp-username.util';
 import { CrmService } from '../../../crm/shared/crm.service';
 import { CrmInboxService } from '../../../crm/inbox/crm-inbox.service';
 import type { CrmConversation } from '../../../crm/inbox/crm-inbox.interface';
@@ -27,6 +31,10 @@ const MENU_ITEM =
 /** Contact chip (phone, email, WhatsApp): 32 px pill, same family as the CRM tag chips. */
 const CONTACT_CHIP =
   'inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-sm text-text-primary hover:border-primary/25 hover:bg-primary/5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/20';
+
+/** Same pill without an action: the user name of somebody who cannot be reached yet. */
+const STATIC_CHIP =
+  'inline-flex h-8 min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border bg-surface px-3 text-sm text-text-secondary';
 
 /** «Agregar teléfono / correo»: dashed pill, like «+ Etiqueta». */
 const ADD_CHIP =
@@ -118,7 +126,7 @@ const ACTION_CHIP =
         </button>
       }
 
-      @if (phone() && store.canMessage()) {
+      @if (canWrite() && store.canMessage()) {
         <button
           type="button"
           [class]="contactChip"
@@ -127,8 +135,18 @@ const ACTION_CHIP =
           (click)="whatsappOpen.set(true)"
         >
           <app-icon name="message-circle" [size]="14" class="shrink-0 text-primary"></app-icon>
-          WhatsApp
+          <span class="truncate">{{ whatsappUser() ? 'WhatsApp · ' + whatsappUser() : 'WhatsApp' }}</span>
         </button>
+      } @else if (whatsappUser(); as user) {
+        <span [class]="staticChip" title="Usuario de WhatsApp" data-testid="contact-whatsapp-user">
+          <app-icon name="message-circle" [size]="14" class="shrink-0 text-text-secondary"></app-icon>
+          <span class="truncate">{{ user }}</span>
+        </span>
+        @if (unreachable()) {
+          <p class="basis-full text-xs text-text-secondary" data-testid="whatsapp-user-reason">
+            {{ unreachableReason }}
+          </p>
+        }
       }
     </div>
 
@@ -197,8 +215,8 @@ const ACTION_CHIP =
               role="menuitem"
               [class]="menuItem"
               data-testid="action-payment-link"
-              [disabled]="!hasPhone() || openingLink()"
-              [attr.title]="hasPhone() ? null : 'El cliente no tiene teléfono registrado'"
+              [disabled]="!canWrite() || openingLink()"
+              [attr.title]="canWrite() ? null : 'El cliente no tiene teléfono registrado'"
               (click)="openPaymentLink()"
             >
               <app-icon name="link" [size]="16"></app-icon>
@@ -248,6 +266,7 @@ export class CustomerProfileActionsComponent {
 
   protected readonly menuItem = MENU_ITEM;
   protected readonly contactChip = CONTACT_CHIP;
+  protected readonly staticChip = STATIC_CHIP;
   protected readonly addChip = ADD_CHIP;
   protected readonly actionChip = ACTION_CHIP;
 
@@ -265,7 +284,19 @@ export class CustomerProfileActionsComponent {
 
   protected readonly phone = computed(() => this.store.customer()?.phone?.trim() || '');
   protected readonly email = computed(() => this.store.customer()?.email?.trim() || '');
-  protected readonly hasPhone = computed(() => !!this.phone());
+  /** «@laura.g», or '' without a WhatsApp user name (QUI-1257). */
+  protected readonly whatsappUser = computed(() =>
+    whatsappUsernameLabel(this.store.customer()?.whatsapp_username),
+  );
+  /** By the phone, or in the chat the customer already started. */
+  protected readonly canWrite = computed(
+    () => !!this.phone() || !!this.store.profile()?.has_whatsapp_chat,
+  );
+  /** Only once the profile answered: before that nobody knows if there is a chat. */
+  protected readonly unreachable = computed(
+    () => this.store.canMessage() && !!this.store.profile() && !this.canWrite(),
+  );
+  protected readonly unreachableReason = WHATSAPP_USERNAME_UNREACHABLE;
   /** `tel:` keeps only digits and the leading plus (spaces and dashes break some dialers). */
   protected readonly phoneHref = computed(() => this.phone().replace(/[^\d+]/g, ''));
   /** «Más» only shows when the person can use at least one of its options. */

@@ -25,6 +25,7 @@ function setup(
   options: {
     customer?: { phone: string | null; email: string | null } | null;
     conversation?: { id: number; customer_id: number | null } | null;
+    username?: string;
     visible?: boolean;
     sent?: boolean;
   } = {},
@@ -35,7 +36,9 @@ function setup(
       : options.customer;
   const prisma = {
     store_users: {
-      findFirst: jest.fn(async () => (customer ? { user: customer } : null)),
+      findFirst: jest.fn(async () => 
+        customer ? { user: customer, whatsapp_username: options.username ?? null } : null,
+      ),
     },
     crm_conversations: {
       findFirst: jest.fn(async () => options.conversation ?? null),
@@ -165,6 +168,53 @@ describe('CustomerCrmOutreachService (QUI-1219)', () => {
       as('owner');
       const { service } = setup({ customer: null });
       await rejectsWith(service.openWhatsapp(CUSTOMER), 'CRM_CUSTOMER_001');
+    });
+  });
+
+  describe('openWhatsapp without a phone (QUI-1257)', () => {
+    const noPhone = { phone: null, email: null };
+
+    it('reuses the chat the customer already has', async () => {
+      as('owner');
+      const { service, prisma } = setup({
+        customer: noPhone,
+        username: 'laura.g',
+        conversation: { id: 7, customer_id: CUSTOMER },
+      });
+      await expect(service.openWhatsapp(CUSTOMER)).resolves.toEqual({ id: 7, created: false });
+      expect(prisma.crm_conversations.findFirst).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { channel: 'whatsapp', customer_id: CUSTOMER } }),
+      );
+      expect(prisma.crm_conversations.create).not.toHaveBeenCalled();
+    });
+
+    it('only with the user name and no chat, it explains why and creates nothing', async () => {
+      as('owner');
+      const { service, prisma } = setup({ customer: noPhone, username: 'laura.g' });
+      await rejectsWith(service.openWhatsapp(CUSTOMER), 'CRM_PROFILE_007');
+      expect(prisma.crm_conversations.create).not.toHaveBeenCalled();
+    });
+
+    it('with a phone and a user name, the phone is used as always', async () => {
+      as('owner');
+      const { service, prisma } = setup({ username: 'laura.g' });
+      await expect(service.openWhatsapp(CUSTOMER)).resolves.toEqual({ id: 77, created: true });
+      expect(prisma.crm_conversations.create).toHaveBeenCalledWith(
+        expect.objectContaining({
+          data: expect.objectContaining({ contact_address: '+573001234567' }),
+        }),
+      );
+    });
+
+    it('a seller does not open a chat assigned to somebody else', async () => {
+      as('seller');
+      const { service } = setup({
+        customer: noPhone,
+        username: 'laura.g',
+        conversation: { id: 7, customer_id: CUSTOMER },
+        visible: false,
+      });
+      await rejectsWith(service.openWhatsapp(CUSTOMER), 'CRM_PROFILE_004');
     });
   });
 

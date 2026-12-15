@@ -1326,6 +1326,13 @@ export const ErrorCodes = {
   },
   // `users.username` is globally @unique. Surfaced explicitly (pre-check and
   // P2002 safety net) so panels never leak a Prisma P2002 as a 500.
+  // QUI-1257: único por tienda, entre clientes y usuarios.
+  CUST_WHATSAPP_USER_001: {
+    code: 'CUST_WHATSAPP_USER_001',
+    httpStatus: 409,
+    devMessage:
+      'Ese usuario de WhatsApp ya lo tiene otro cliente o usuario de esta tienda.',
+  },
   USER_USERNAME_TAKEN: {
     code: 'USER_USERNAME_TAKEN',
     httpStatus: 409,
@@ -10403,6 +10410,14 @@ export const ErrorCodes = {
     code: 'CRM_PROFILE_006',
     httpStatus: 409,
     devMessage: 'Este teléfono ya tiene una conversación de WhatsApp ligada a otro cliente. Ábrela desde la Bandeja o corrige el teléfono.',
+  },
+  // QUI-1257: Meta solo entrega a quien escribir (BSUID) cuando la persona escribe
+  // primero; el usuario («@») no sirve como destinatario.
+  CRM_PROFILE_007: {
+    code: 'CRM_PROFILE_007',
+    httpStatus: 422,
+    devMessage:
+      'WhatsApp aún no permite iniciar una conversación solo con el usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   },
   CRM_TAG_001: {
     code: 'CRM_TAG_001',

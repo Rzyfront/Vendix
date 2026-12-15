@@ -121,6 +121,39 @@ describe('CrmConversationCustomerService (QUI-1256)', () => {
       );
     });
 
+    it('a chat without a phone creates the customer only with the WhatsApp user (QUI-1257)', async () => {
+      const t = build([], [
+        whatsapp(1, STORE_A, { contact_address: 'CO.1349', contact_username: 'laura.g' }),
+      ]);
+      const view = await as(() =>
+        t.service.create(1, { first_name: 'Laura', last_name: 'Gómez' }),
+      );
+      expect(t.customers.create).toHaveBeenCalledWith(STORE_A, {
+        first_name: 'Laura',
+        last_name: 'Gómez',
+        whatsapp_username: 'laura.g',
+      });
+      expect(view.customer).toEqual({ id: 500 });
+    });
+
+    it('a WhatsApp user that already has a customer offers to link instead of duplicating (QUI-1257)', async () => {
+      const t = build([{ id: 8, stores: [STORE_A], whatsapp_username: 'laura.g' }], [whatsapp(1)]);
+      const { code, details } = await failure(
+        as(() =>
+          t.service.create(1, {
+            first_name: 'Laura',
+            last_name: 'Gómez',
+            whatsapp_username: 'laura.g',
+          }),
+        ),
+      );
+      expect(code).toBe('CRM_INBOX_007');
+      expect(details.matches).toEqual([
+        expect.objectContaining({ id: 8, whatsapp_username: 'laura.g' }),
+      ]);
+      expect(t.customers.create).not.toHaveBeenCalled();
+    });
+
     it('an email conversation keeps its address as the email of the customer', async () => {
       const t = build([], [
         { id: 1, store_id: STORE_A, channel: 'email', contact_address: 'laura@correo.co' },

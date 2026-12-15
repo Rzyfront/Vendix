@@ -99,6 +99,7 @@ export class CustomerCrmService {
       rfm,
       receivables,
       nextBooking,
+      whatsappChats,
     ] = await Promise.all([
         this.prisma.users.findUnique({
           where: { id: customerId },
@@ -152,6 +153,9 @@ export class CustomerCrmService {
             product: { select: { name: true } },
           },
         }),
+        this.prisma.crm_conversations.count({
+          where: { customer_id: customerId, channel: 'whatsapp' },
+        }),
       ]);
 
     return {
@@ -199,6 +203,9 @@ export class CustomerCrmService {
             product_name: nextBooking.product?.name ?? null,
           }
         : null,
+      // QUI-1257: without a phone, the customer can only be written through a
+      // WhatsApp chat they already have (Meta does not accept the user name).
+      has_whatsapp_chat: whatsappChats > 0,
     };
   }
 

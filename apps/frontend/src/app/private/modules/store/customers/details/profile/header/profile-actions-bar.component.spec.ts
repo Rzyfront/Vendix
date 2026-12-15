@@ -50,6 +50,7 @@ describe('CustomerProfileActionsComponent', () => {
   async function setup(
     perms: Partial<Perms> = {},
     customer: Record<string, unknown> = { email: 'a@x.co', phone: '3001112233' },
+    profile: { has_whatsapp_chat?: boolean } | null = { has_whatsapp_chat: false },
   ) {
     const p = { ...ALL, ...perms };
     const router = { navigate: jasmine.createSpy('navigate').and.resolveTo(true) };
@@ -63,6 +64,7 @@ describe('CustomerProfileActionsComponent', () => {
     const store = {
       customerId: signal(5),
       customer: signal(customer),
+      profile: signal(profile),
       canUpdate: signal(p.canUpdate),
       canMessage: signal(p.canMessage),
       canManageTasks: signal(p.canManageTasks),
@@ -167,6 +169,44 @@ describe('CustomerProfileActionsComponent', () => {
       await setup({ canUpdate: false }, { email: '', phone: null });
       expect(q('add-phone')).toBeNull();
       expect(q('add-email')).toBeNull();
+    });
+  });
+
+  describe('QUI-1257 · customer with WhatsApp user and no phone', () => {
+    const onlyUser = { email: '', phone: null, whatsapp_username: 'laura.g' };
+
+    it('who never wrote cannot be written: the reason is on screen, not a button that fails', async () => {
+      await setup({}, onlyUser);
+      expect(q('contact-whatsapp-user')!.textContent).toContain('@laura.g');
+      expect(q('action-whatsapp')).toBeNull();
+      expect(q('whatsapp-user-reason')!.textContent).toContain('WhatsApp aún no permite escribir por usuario');
+      await openMore();
+      expect(btn('action-payment-link')!.disabled).toBeTrue();
+    });
+
+    it('who already wrote is answered from the profile', async () => {
+      const { state } = await setup({}, onlyUser, { has_whatsapp_chat: true });
+      expect(q('action-whatsapp')!.textContent).toContain('WhatsApp · @laura.g');
+      expect(q('whatsapp-user-reason')).toBeNull();
+      q('action-whatsapp')!.click();
+      expect(state.whatsappOpen()).toBeTrue();
+      await openMore();
+      expect(btn('action-payment-link')!.disabled).toBeFalse();
+    });
+
+    it('with phone the button writes to the number and shows the user', async () => {
+      await setup({}, { ...onlyUser, phone: '3001112233' });
+      expect(q('action-whatsapp')!.textContent).toContain('@laura.g');
+      expect(q('whatsapp-user-reason')).toBeNull();
+    });
+
+    it('gives no reason until the profile answers, nor to who cannot write', async () => {
+      await setup({}, onlyUser, null);
+      expect(q('whatsapp-user-reason')).toBeNull();
+      TestBed.resetTestingModule();
+      await setup({ canMessage: false }, onlyUser);
+      expect(q('contact-whatsapp-user')).not.toBeNull();
+      expect(q('whatsapp-user-reason')).toBeNull();
     });
   });
 

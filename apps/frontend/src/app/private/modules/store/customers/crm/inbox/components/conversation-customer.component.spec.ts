@@ -215,6 +215,24 @@ describe('ConversationCustomerComponent', () => {
     });
   });
 
+  it('QUI-1257: who hides the number is offered by the WhatsApp user', async () => {
+    await render({
+      conversation: {
+        ...base,
+        contact_address: 'CO.13491208655302741918',
+        contact_hidden_phone: true,
+        contact_username: 'laura.g',
+      },
+    });
+    expect(host.textContent).toContain('Este usuario de WhatsApp no está en tus clientes.');
+    const modal = await openForm();
+    expect(modal.initialValues()).toEqual({
+      whatsapp_username: 'laura.g',
+      first_name: 'Laura',
+      last_name: 'Gómez',
+    });
+  });
+
   it('in an email conversation the form carries the email', async () => {
     await render({
       conversation: { ...base, channel: 'email', contact_address: 'ana@correo.co', contact_name: null },

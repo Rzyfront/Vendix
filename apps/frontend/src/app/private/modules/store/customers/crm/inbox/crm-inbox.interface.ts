@@ -49,6 +49,7 @@ export interface CrmContactMatch extends CrmConversationCustomer {
   email: string | null;
   phone: string | null;
   document_number: string | null;
+  whatsapp_username?: string | null;
 }
 
 /** `POST …/conversations/:id/customer/detect`. */
@@ -78,6 +79,10 @@ export interface CrmConversation {
   contact_address: string;
   /** Name of the WhatsApp profile, when it arrived with a message (QUI-1256). */
   contact_name?: string | null;
+  /** WhatsApp user name, without «@» (QUI-1257). */
+  contact_username?: string | null;
+  /** The person hides the number: `contact_address` is an internal id, never shown. */
+  contact_hidden_phone?: boolean;
   status: CrmConversationStatus;
   customer: CrmConversationCustomer | null;
   assigned_user: CrmPerson | null;

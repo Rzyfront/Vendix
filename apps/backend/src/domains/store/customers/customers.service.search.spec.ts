@@ -65,10 +65,15 @@ describe('CustomersService.findAll — búsqueda por nombre completo', () => {
     expect(where.OR).toContainEqual(wordsCondition(['torres', 'sebastián']));
   });
 
-  it('con una sola palabra el where queda igual que antes (sin condición nueva)', async () => {
+  it('con una sola palabra busca también el usuario de WhatsApp en ESTA tienda, sin el AND de palabras', async () => {
     const where = await whereFor('Torres');
 
-    expect(where.OR).toHaveLength(7);
+    expect(where.OR).toHaveLength(8);
+    expect(where.OR).toContainEqual({
+      store_users: {
+        some: { store_id: STORE, whatsapp_username: { contains: 'torres' } },
+      },
+    });
     expect(where.OR.some((c: any) => 'AND' in c)).toBe(false);
     expect(where.OR[0]).toEqual({
       first_name: { contains: 'Torres', mode: 'insensitive' },

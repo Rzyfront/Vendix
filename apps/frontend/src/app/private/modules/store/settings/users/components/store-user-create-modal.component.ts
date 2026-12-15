@@ -25,6 +25,10 @@ import * as StoreUsersActions from '../state/actions/store-users.actions';
 import { selectUserSaving } from '../state/selectors/store-users.selectors';
 import { CreateStoreUserDto } from '../interfaces/store-user.interface';
 import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
+import {
+  whatsappUsernameValidator,
+  WHATSAPP_USERNAME_MESSAGE,
+} from '../../../../../../shared/utils/whatsapp-username.util';
 import { StoreUsersManagementService } from '../services/store-users-management.service';
 import {
   createUsernameFieldState,
@@ -123,6 +127,17 @@ const HOSPITALITY_ROLE_OPTIONS: readonly SelectorOption[] = [
             [required]="true"
             [control]="userForm.get('email')"
             [disabled]="isCreating()"
+          ></app-input>
+
+          <app-input
+            formControlName="whatsapp_username"
+            label="Usuario de WhatsApp"
+            placeholder="@usuario"
+            helperText="Opcional. No se repite entre clientes y usuarios de la tienda."
+            [control]="userForm.get('whatsapp_username')"
+            [error]="whatsappUsernameError()"
+            [disabled]="isCreating()"
+            data-testid="user-whatsapp-username"
           ></app-input>
 
           <app-input
@@ -237,6 +252,7 @@ export class StoreUserCreateModalComponent {
         '',
         [Validators.required, Validators.email, Validators.maxLength(255)],
       ],
+      whatsapp_username: ['', [whatsappUsernameValidator]],
       // Política única: `core/utils/password-policy`. El regex anterior exigía
       // uno de `@$!%*?&`, así que rechazaba símbolos legítimos como el punto y
       // divergía del resto de la app.
@@ -283,6 +299,11 @@ export class StoreUserCreateModalComponent {
       });
   }
 
+  protected whatsappUsernameError(): string | undefined {
+    const control = this.userForm.controls['whatsapp_username'];
+    return control.touched && control.invalid ? WHATSAPP_USERNAME_MESSAGE : undefined;
+  }
+
   onSubmit(): void {
     if (
       this.userForm.invalid ||
@@ -301,6 +322,9 @@ export class StoreUserCreateModalComponent {
     if (!userData.username) {
       delete userData.username;
     }
+    if (!userData.whatsapp_username?.trim()) {
+      delete userData.whatsapp_username;
+    }
 
     this.store.dispatch(StoreUsersActions.createUser({ user: userData }));
   }
@@ -316,6 +340,7 @@ export class StoreUserCreateModalComponent {
       last_name: '',
       username: '',
       email: '',
+      whatsapp_username: '',
       password: '',
       role: 'employee'});
   }

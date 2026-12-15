@@ -11,6 +11,11 @@ import {
 // Local alias mirroring `create-customer.dto.ts`'s own PascalCase alias for
 // `persona_type_enum` — the DTO does not export it, so it is redeclared here.
 type PersonaType = (typeof persona_type_enum)[keyof typeof persona_type_enum];
+import { normalizeWhatsappUsername } from '../../../common/utils/whatsapp-username.util';
+import {
+  assertStoreWhatsappUsernameFree,
+  saveStoreWhatsappUsername,
+} from './store-whatsapp-username';
 import { StorePrismaService } from '../../../prisma/services/store-prisma.service';
 import { OperatingScopeService } from '@common/services/operating-scope.service';
 import { recordTriggerEvent } from '../workflows/engine/workflow-trigger.outbox';
@@ -194,7 +199,12 @@ const CUSTOMER_PRICE_TIER_SELECT = {
  */
 const customerTierInclude = (storeId: number) => ({
   where: { store_id: storeId },
-  select: { price_tier_id: true, whatsapp_consent: true, ai_ads_consent: true },
+  select: {
+    price_tier_id: true,
+    whatsapp_consent: true,
+    ai_ads_consent: true,
+    whatsapp_username: true,
+  },
 });
 
 /**
@@ -208,6 +218,7 @@ function withPriceTierId<
       price_tier_id: number | null;
       whatsapp_consent?: string;
       ai_ads_consent?: string;
+      whatsapp_username?: string | null;
     }[];
   },
 >(
@@ -216,12 +227,17 @@ function withPriceTierId<
   price_tier_id: number | null;
   contact_consent?: boolean;
   smart_ads_consent?: boolean;
+  whatsapp_username?: string | null;
 } {
   const { store_users, ...rest } = user;
   const link = store_users?.[0];
   return {
     ...rest,
     price_tier_id: link?.price_tier_id ?? null,
+    // QUI-1257: usuario de WhatsApp del cliente en esta tienda.
+    ...(link?.whatsapp_username !== undefined
+      ? { whatsapp_username: link.whatsapp_username }
+      : {}),
     ...(link?.whatsapp_consent !== undefined && link?.ai_ads_consent !== undefined
       ? permissionsFromRow({
           whatsapp_consent: link.whatsapp_consent,
@@ -1993,6 +2009,10 @@ export class CustomersService {
         dto.consent_source ?? 'customer_form',
         tx,
       );
+      // QUI-1257: misma transacción: si otro lo tiene, el cliente no se crea.
+      if (dto.whatsapp_username) {
+        await saveStoreWhatsappUsername(tx, store.id, created.id, dto.whatsapp_username);
+      }
       return created;
     });
 
@@ -2163,6 +2183,9 @@ export class CustomersService {
       // (jurídica) y teléfono. El scope tenant lo aportan los filtros base de
       // arriba (`store_users.some.store_id` + rol customer): el OR sólo puede
       // matchear clientes de esta tienda.
+      const whatsappUsername = /^\s*@?[\w.]+\s*$/.test(search)
+        ? normalizeWhatsappUsername(search)
+        : null;
       where.OR = [
         { first_name: { contains: search, mode: 'insensitive' } },
         { last_name: { contains: search, mode: 'insensitive' } },
@@ -2170,6 +2193,19 @@ export class CustomersService {
         { document_number: { contains: search, mode: 'insensitive' } },
         { legal_name: { contains: search, mode: 'insensitive' } },
         { phone: { contains: search, mode: 'insensitive' } },
+        // QUI-1257: usuario de WhatsApp en esta tienda, con o sin «@».
+        ...(whatsappUsername
+          ? [
+              {
+                store_users: {
+                  some: {
+                    store_id: storeId,
+                    whatsapp_username: { contains: whatsappUsername },
+                  },
+                },
+              },
+            ]
+          : []),
         // Nombre de la sede/establecimiento ("Sede Norte"): el buscador de
         // venta muestra una línea por establecimiento y debe encontrarlo por
         // su nombre. Subconsulta EXISTS sobre la relación del propio cliente,
@@ -2893,6 +2929,11 @@ export class CustomersService {
       lastNameUpdate = '';
     }
 
+    // QUI-1257: se valida antes de escribir para no dejar la edición a medias.
+    if (dto.whatsapp_username !== undefined) {
+      await assertStoreWhatsappUsernameFree(db, storeId, user.id, dto.whatsapp_username);
+    }
+
     const updated = await db.users.update({
       where: { id: user.id },
       data: {
@@ -2954,6 +2995,9 @@ export class CustomersService {
         data: { price_tier_id: priceTierId },
       });
     }
+    if (dto.whatsapp_username !== undefined) {
+      await saveStoreWhatsappUsername(db, storeId, user.id, dto.whatsapp_username);
+    }
 
     await this.recordCustomerConsent(
       storeId,
@@ -2965,7 +3009,12 @@ export class CustomersService {
 
     // QUI-1256: dentro de la transacción del llamador (`tx`) la fila aún no es
     // visible; ahí avisa quien la confirma (edición masiva).
-    if (!tx && (dto.phone !== undefined || dto.email !== undefined)) {
+    if (
+      !tx &&
+      (dto.phone !== undefined ||
+        dto.email !== undefined ||
+        dto.whatsapp_username !== undefined)
+    ) {
       this.announceContactChange(storeId, user.id);
     }
 
@@ -2979,6 +3028,9 @@ export class CustomersService {
       ...updated,
       price_tier_id:
         priceTierId !== undefined ? priceTierId : previousPriceTierId,
+      ...(dto.whatsapp_username !== undefined
+        ? { whatsapp_username: dto.whatsapp_username }
+        : {}),
     };
   }
 

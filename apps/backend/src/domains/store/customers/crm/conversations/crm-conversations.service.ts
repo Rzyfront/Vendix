@@ -6,6 +6,7 @@ import { StorePrismaService } from '../../../../../prisma/services/store-prisma.
 import { REDIS_CLIENT } from '../../../../../common/redis/redis.module';
 import { S3Service } from '../../../../../common/services/s3.service';
 import { AuditService } from '../../../../../common/audit/audit.service';
+import { isWhatsappUserId } from '../../../../../common/utils/whatsapp-username.util';
 import { ErrorCodes, VendixHttpException } from '../../../../../common/errors';
 import { escapeLikePattern, literalSearchLength } from '../../../../../common/utils/email.util';
 import { MessagingService } from '../../../../../messaging/messaging.service';
@@ -795,6 +796,7 @@ export class CrmConversationsService {
         literalSearchLength(text) >= EMAIL_SEARCH_MIN_LENGTH;
       const anyOf: Prisma.crm_conversationsWhereInput[] = [
         { contact_address: { contains: q, mode: 'insensitive' } },
+        { contact_username: { contains: q.replace(/^@/, ''), mode: 'insensitive' } },
         { customer: { first_name: { contains: q, mode: 'insensitive' } } },
         { customer: { last_name: { contains: q, mode: 'insensitive' } } },
       ];
@@ -985,6 +987,10 @@ export class CrmConversationsService {
       contact_address: row.contact_address,
       // QUI-1256: WhatsApp profile name, only to prefill «Crear cliente».
       contact_name: row.contact_name ?? null,
+      // QUI-1257: WhatsApp user name. `contact_hidden_phone`: Meta did not give
+      // the number, so `contact_address` is an internal id nobody should read.
+      contact_username: row.contact_username ?? null,
+      contact_hidden_phone: isWhatsappUserId(row.contact_address),
       status: row.status,
       customer: row.customer,
       assigned_user: row.assigned_user,

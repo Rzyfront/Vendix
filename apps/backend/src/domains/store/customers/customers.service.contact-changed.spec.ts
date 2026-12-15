@@ -20,7 +20,7 @@ describe('CustomersService — aviso customer.contact_changed (QUI-1256)', () =>
   const emit = jest.fn();
   const prisma = {
     users: { findFirst: jest.fn(), update: jest.fn() },
-    store_users: { findFirst: jest.fn(), create: jest.fn() },
+    store_users: { findFirst: jest.fn(), create: jest.fn(), update: jest.fn() },
   };
   let service: CustomersService;
 
@@ -51,6 +51,7 @@ describe('CustomersService — aviso customer.contact_changed (QUI-1256)', () =>
   it.each([
     ['teléfono', { phone: '300 999 8877' }],
     ['correo', { email: 'ana@correo.co' }],
+    ['usuario de WhatsApp', { whatsapp_username: 'ana.d' }],
   ])('editar el %s avisa después de guardar, y nunca con customer.updated', async (_campo, dto) => {
     await edit(dto);
     expect(emit.mock.calls).toEqual([
@@ -59,6 +60,15 @@ describe('CustomersService — aviso customer.contact_changed (QUI-1256)', () =>
     expect(emit.mock.invocationCallOrder[0]).toBeGreaterThan(
       prisma.users.update.mock.invocationCallOrder[0],
     );
+  });
+
+  it('un usuario de WhatsApp repetido en la tienda no guarda nada del cliente (QUI-1257)', async () => {
+    prisma.store_users.findFirst.mockResolvedValueOnce({ id: 9, user: { state: 'active' } });
+    await expect(edit({ whatsapp_username: 'ana.d' })).rejects.toMatchObject({
+      errorCode: 'CUST_WHATSAPP_USER_001',
+    });
+    expect(prisma.users.update).not.toHaveBeenCalled();
+    expect(emit).not.toHaveBeenCalled();
   });
 
   it('editar otro dato no avisa', async () => {

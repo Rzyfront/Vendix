@@ -1,18 +1,22 @@
 import { Prisma, user_state_enum } from '@prisma/client';
 import type { GlobalPrismaService } from '../../prisma/services/global-prisma.service';
 import { normalizeEmail } from '../../common/utils/email.util';
+import {
+  isWhatsappUserId,
+  normalizeWhatsappUsername,
+} from '../../common/utils/whatsapp-username.util';
 import { normalizeE164 } from '../utils/sms.util';
 
 /**
  * QUI-1256: the one rule that decides which customers of a store own a contact
- * of the inbox (a phone or an email). Used by the inbound channels, by the
+ * of the inbox (a phone, an email or a WhatsApp user name, QUI-1257). Used by the inbound channels, by the
  * link that runs when a customer is created or edited and by the inbox itself,
  * so the three always agree.
  *
- * Another identifier (e.g. a WhatsApp user name) is a new `kind` here plus its
+ * Another identifier is a new `kind` here plus its
  * branch in `findStoreCustomersByContact`; the callers do not change.
  */
-export type ContactIdentifierKind = 'phone' | 'email';
+export type ContactIdentifierKind = 'phone' | 'email' | 'whatsapp_username';
 
 export interface ContactIdentifier {
   kind: ContactIdentifierKind;
@@ -22,7 +26,10 @@ export interface ContactIdentifier {
 /** Global client: every query below carries the store explicitly. */
 export type ContactCustomerDb = Pick<GlobalPrismaService, '$queryRaw' | 'users'>;
 
-/** Channels whose `contact_address` is a phone in E.164. */
+/**
+ * Channels whose `contact_address` is a phone in E.164. On WhatsApp it may also
+ * be the user id of a person who hides their phone (`isWhatsappUserId`).
+ */
 export const PHONE_CONTACT_CHANNELS = ['whatsapp', 'sms'] as const;
 
 /** Enough to say «one» or «several»; the inbox never lists more than these. */
@@ -42,11 +49,30 @@ export function contactIdentifier(
   address: string | null | undefined,
 ): ContactIdentifier | null {
   const value = address?.trim();
-  if (!value) return null;
+  // A WhatsApp user id identifies the chat, never a customer.
+  if (!value || isWhatsappUserId(value)) return null;
   if ((PHONE_CONTACT_CHANNELS as readonly string[]).includes(channel)) {
     return { kind: 'phone', value };
   }
   return channel === 'email' ? { kind: 'email', value } : null;
+}
+
+/**
+ * Everything that says who a conversation is with, strongest first: its phone
+ * (or email) and then the WhatsApp user name they write with.
+ */
+export function conversationContacts(conversation: {
+  channel: string;
+  contact_address: string | null;
+  contact_username?: string | null;
+}): ContactIdentifier[] {
+  const contacts: ContactIdentifier[] = [];
+  const address = contactIdentifier(conversation.channel, conversation.contact_address);
+  if (address) contacts.push(address);
+  if (conversation.channel === 'whatsapp' && conversation.contact_username) {
+    contacts.push({ kind: 'whatsapp_username', value: conversation.contact_username });
+  }
+  return contacts;
 }
 
 /**
@@ -129,6 +155,22 @@ export async function findStoreCustomersByContact(
     return rows.map((row) => row.id);
   }
 
+  if (contact.kind === 'whatsapp_username') {
+    const username = normalizeWhatsappUsername(contact.value);
+    if (!username) return [];
+    const rows = await prisma.users.findMany({
+      where: {
+        state: { not: user_state_enum.archived },
+        store_users: { some: { store_id: storeId, whatsapp_username: username } },
+        user_roles: { some: { roles: { name: 'customer' } } },
+      },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: limit,
+    });
+    return rows.map((row) => row.id);
+  }
+
   const variants = phoneDigitVariants(contact.value);
   if (!variants.length) return [];
   // The scan is bounded by `store_users.store_id`.
@@ -154,6 +196,23 @@ export async function findStoreCustomersByContact(
   return rows.map((row) => Number(row.user_id));
 }
 
+/**
+ * Customers of the store who own the first contact that belongs to anybody. The
+ * phone decides; the user name only answers when nobody has that phone.
+ */
+export async function findStoreCustomersByContacts(
+  prisma: ContactCustomerDb,
+  storeId: number,
+  contacts: ContactIdentifier[],
+  limit = MAX_CONTACT_MATCHES,
+): Promise<number[]> {
+  for (const contact of contacts) {
+    const ids = await findStoreCustomersByContact(prisma, storeId, contact, limit);
+    if (ids.length) return ids;
+  }
+  return [];
+}
+
 export interface SingleContactMatch {
   customer_id: number | null;
   /** Two or more customers share the contact: nobody is chosen. */
@@ -164,9 +223,14 @@ export interface SingleContactMatch {
 export async function findOnlyStoreCustomer(
   prisma: ContactCustomerDb,
   storeId: number,
-  contact: ContactIdentifier,
+  contacts: ContactIdentifier | ContactIdentifier[],
 ): Promise<SingleContactMatch> {
-  const ids = await findStoreCustomersByContact(prisma, storeId, contact, 2);
+  const ids = await findStoreCustomersByContacts(
+    prisma,
+    storeId,
+    Array.isArray(contacts) ? contacts : [contacts],
+    2,
+  );
   return {
     customer_id: ids.length === 1 ? ids[0] : null,
     ambiguous: ids.length > 1,

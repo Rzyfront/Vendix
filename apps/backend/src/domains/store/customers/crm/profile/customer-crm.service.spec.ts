@@ -111,6 +111,7 @@ function setup(
       })),
     },
     bookings: { findFirst: jest.fn(async () => options.booking ?? null) },
+    crm_conversations: { count: jest.fn(async () => 0) },
     // H12: the store timezone (column first, then settings JSON).
     store_settings: {
       findFirst: jest.fn(async () => ({

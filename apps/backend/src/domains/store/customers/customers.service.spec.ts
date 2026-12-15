@@ -52,6 +52,7 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
     store_users: {
       upsert: jest.fn(),
       findFirst: jest.fn(),
+      update: jest.fn(),
     },
     // `$transaction([...ops])` runs the ops in order; each is awaited.
     // For tests we want the underlying `users.update` and `store_users.upsert`
@@ -182,6 +183,26 @@ describe('CustomersService — QUI-728 customer fiscal data', () => {
     it('a failure recording the permissions fails the creation (rolled back) and announces nothing', async () => {
       jest.spyOn(service, 'recordCustomerConsent').mockRejectedValue(new Error('db down'));
       await expect(service.create(1, dto)).rejects.toThrow('db down');
+      expect(mockEventEmitter.emit).not.toHaveBeenCalledWith('customer.created', expect.anything());
+    });
+  });
+
+  describe('create() — QUI-1257 solo con usuario de WhatsApp', () => {
+    const dto = { first_name: 'Laura', last_name: 'Gómez', phone: '', whatsapp_username: 'laura.g' } as any;
+
+    it('crea el cliente sin teléfono y guarda el usuario en esta tienda', async () => {
+      mockPrismaService.store_users.findFirst.mockResolvedValue(null);
+      await service.create(1, dto);
+      expect(mockPrismaService.users.create.mock.calls[0][0].data.phone).toBeNull();
+      expect(mockPrismaService.store_users.update).toHaveBeenCalledWith({
+        where: { store_id_user_id: { store_id: 1, user_id: 42 } },
+        data: { whatsapp_username: 'laura.g' },
+      });
+    });
+
+    it('si otro de la tienda ya lo tiene, falla dentro de la transacción y no anuncia nada', async () => {
+      mockPrismaService.store_users.findFirst.mockResolvedValue({ id: 7, user: { state: 'active' } });
+      await expect(service.create(1, dto)).rejects.toMatchObject({ errorCode: 'CUST_WHATSAPP_USER_001' });
       expect(mockEventEmitter.emit).not.toHaveBeenCalledWith('customer.created', expect.anything());
     });
   });
