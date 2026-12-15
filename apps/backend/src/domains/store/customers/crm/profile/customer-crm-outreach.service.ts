@@ -21,7 +21,8 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
  *   file, same E.164 key as inbound and template sends), reused when it
  *   exists, created otherwise. The profile then writes with the inbox
  *   composer, which keeps the 24 h rule (free text inside, approved template
- *   outside; the send endpoint enforces it too).
+ *   outside; the send endpoint enforces it too). Without a phone it reuses the
+ *   chat the customer opened with their WhatsApp user (QUI-1257).
  * - `sendTemplateEmail`: a library email template sent to the customer's
  *   email through `EmailTemplateSender`, recorded as a direct email of the
  *   staff member.
@@ -46,7 +47,7 @@ export class CustomerCrmOutreachService {
       customer.phone,
       this.config.get<string>('SNS_SMS_DEFAULT_COUNTRY_CODE') || '57',
     );
-    if (!phone) throw new VendixHttpException(ErrorCodes.CRM_PROFILE_002);
+    if (!phone) return this.openWithoutPhone(customerId, customer.whatsapp_username, viewer);
 
     const existing = await this.findConversation(phone);
     if (existing) return this.reuse(existing, customerId, viewer);
@@ -80,6 +81,27 @@ export class CustomerCrmOutreachService {
     }
   }
 
+  /**
+   * QUI-1257: without a phone, the customer is reached through the WhatsApp
+   * conversation they already have: Meta gives the id to answer to only when
+   * the person writes, and does not accept the user name as a recipient.
+   */
+  private async openWithoutPhone(
+    customerId: number,
+    username: string | null,
+    viewer: ReturnType<typeof resolveInboxViewer>,
+  ): Promise<{ id: number; created: boolean }> {
+    const existing = await this.prisma.crm_conversations.findFirst({
+      where: { channel: 'whatsapp', customer_id: customerId },
+      select: { id: true, customer_id: true },
+      orderBy: [{ last_inbound_at: { sort: 'desc', nulls: 'last' } }, { id: 'desc' }],
+    });
+    if (existing) return this.reuse(existing, customerId, viewer);
+    throw new VendixHttpException(
+      username ? ErrorCodes.CRM_PROFILE_007 : ErrorCodes.CRM_PROFILE_002,
+    );
+  }
+
   async sendTemplateEmail(
     customerId: number,
     emailTemplateId: number,
@@ -111,10 +133,13 @@ export class CustomerCrmOutreachService {
   private async customer(customerId: number) {
     const row = await this.prisma.store_users.findFirst({
       where: { user_id: customerId },
-      select: { user: { select: { phone: true, email: true } } },
+      select: {
+        whatsapp_username: true,
+        user: { select: { phone: true, email: true } },
+      },
     });
     if (!row) throw new VendixHttpException(ErrorCodes.CRM_CUSTOMER_001);
-    return row.user;
+    return { ...row.user, whatsapp_username: row.whatsapp_username ?? null };
   }
 
   private findConversation(phone: string) {
