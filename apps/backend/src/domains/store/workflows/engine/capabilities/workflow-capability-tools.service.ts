@@ -415,7 +415,7 @@ export class WorkflowCapabilityToolsService {
         error: CHAT_APPROVAL_ERROR,
         capability: cap.key,
       });
-      return { status: 'failed', error: CHAT_APPROVAL_ERROR, refused: 'not_chat_customer' };
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_TASK_FORBIDDEN, CHAT_APPROVAL_ERROR);
     }
     const map = check.map;
     try {

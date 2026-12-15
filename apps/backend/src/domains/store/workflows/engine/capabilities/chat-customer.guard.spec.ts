@@ -1,3 +1,4 @@
+import { ErrorCodes } from '@common/errors';
 import {
   WORKFLOW_AI_TOOL_CAPABILITIES,
   WorkflowChatGuard,
@@ -87,6 +88,11 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
   const approve = (callKey: string) =>
     kit.capabilityTools.confirmPending(instance().id, callKey, { userId: 3, permissions: [], isOwner: true });
 
+  // An error, so no screen says «Acción aprobada».
+  const approvalRefused = {
+    errorCode: ErrorCodes.WORKFLOW_TASK_FORBIDDEN.code,
+    message: CHAT_APPROVAL_ERROR,
+  };
   const refused = { status: 'failed', error: CHAT_CUSTOMER_ERROR, refused: 'not_chat_customer' };
 
   beforeEach(async () => {
@@ -167,11 +173,7 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
       const pending = (await ask(key, { [input]: OWN }, 'ask')) as { call_key: string };
       // The chat is now with somebody else (relinked, or the record moved on a merge).
       chat().customer_id = BETO;
-      await expect(approve(pending.call_key)).resolves.toEqual({
-        status: 'failed',
-        error: CHAT_APPROVAL_ERROR,
-        refused: 'not_chat_customer',
-      });
+      await expect(approve(pending.call_key)).rejects.toMatchObject(approvalRefused);
       await expect(ask(key, { [input]: OWN }, 'ask')).resolves.toEqual(refused);
       expect(ran()).not.toHaveBeenCalled();
       expect(events().at(-1)).toMatchObject({
@@ -211,7 +213,7 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
     const booking = await pendingOf('vendix.booking.cancel', { booking_id: OTHER });
     const invoice = await pendingOf('vendix.invoice.send_email', { invoice_id: OWN, email: 'x@y.co' });
     for (const key of [booking, invoice]) {
-      await expect(approve(key)).resolves.toMatchObject({ refused: 'not_chat_customer' });
+      await expect(approve(key)).rejects.toMatchObject(approvalRefused);
     }
     expect(ran()).not.toHaveBeenCalled();
     // The person can still reject them.
@@ -225,7 +227,7 @@ describe('release #1900 · «Responder con IA» only acts on the customer of its
     await expect(ask('vendix.customer.add_note', { body: 'y' }, 'auto', BETO)).resolves.toEqual(refused);
     const pending = (await ask('vendix.order.create', { product_id: 1, quantity: 1 }, 'ask')) as { call_key: string };
     chat().customer_id = BETO;
-    await expect(approve(pending.call_key)).resolves.toMatchObject({ refused: 'not_chat_customer' });
+    await expect(approve(pending.call_key)).rejects.toMatchObject(approvalRefused);
     expect(ran()).toHaveBeenCalledTimes(1);
   });
 
