@@ -43,16 +43,20 @@ export async function claimEntry(
       entity: claim.entity,
       entity_key: storedKey(claim.key),
     };
-    const first = await tx.workflow_entry_claims.createMany({
-      data: [{ ...key, entered_at: now }],
-      skipDuplicates: true,
-    });
-    if (first.count > 0) continue;
+    const insert = async () =>
+      (
+        await tx.workflow_entry_claims.createMany({
+          data: [{ ...key, entered_at: now }],
+          skipDuplicates: true,
+        })
+      ).count > 0;
+    if (await insert()) continue;
     const again = await tx.workflow_entry_claims.updateMany({
       where: { ...key, entered_at: { lte: since } },
       data: { entered_at: now },
     });
-    if (again.count === 0) {
+    // The second insert only wins if the daily cleanup took the old row meanwhile.
+    if (again.count === 0 && !(await insert())) {
       throw new VendixHttpException(ErrorCodes.WORKFLOW_ENTRY_REPEATED);
     }
   }

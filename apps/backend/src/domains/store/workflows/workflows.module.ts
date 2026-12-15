@@ -42,6 +42,7 @@ import { WorkflowStageService } from './engine/workflow-stage.service';
 import { WorkflowStartService } from './engine/workflow-start.service';
 import { WorkflowTickService } from './engine/workflow-tick.service';
 import { WorkflowTimersCron } from './engine/workflow-timers.cron';
+import { WorkflowEntryClaimsCron } from './engine/workflow-entry-claims.cron';
 import { WorkflowScheduleCron } from './engine/workflow-schedule.cron';
 import { WorkflowRecordDateCron } from './engine/workflow-record-date.cron';
 import { WorkflowCollectionsController } from './records/workflow-collections.controller';
@@ -299,6 +300,7 @@ import { WorkflowExportCron } from './export/workflow-export.cron';
     WorkflowAiMediaService,
     WorkflowCapabilityToolsService,
     WorkflowTimersCron,
+    WorkflowEntryClaimsCron,
     WorkflowScheduleCron,
     // P3.6: registros personalizados y su disparador por fecha.
     WorkflowCollectionsService,
