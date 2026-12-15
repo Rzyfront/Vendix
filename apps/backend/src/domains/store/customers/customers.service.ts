@@ -2922,12 +2922,12 @@ export class CustomersService {
     // Persona switches NATURAL → JURIDICA on update: caller must include
     // `legal_name` (DTO enforces this). We also null first/last so the
     // existing natural name doesn't leak into the jurídica record.
-    let firstNameUpdate: string | undefined = undefined;
-    let lastNameUpdate: string | undefined = undefined;
-    if (shouldWritePersonType && nextIsJuridica) {
-      firstNameUpdate = '';
-      lastNameUpdate = '';
-    }
+    //
+    // QUI-1262: un nombre que no viaja (`undefined`) conserva el guardado; uno
+    // vacío o `null` sí lo borra.
+    const clearsNames = shouldWritePersonType && nextIsJuridica;
+    const nameUpdate = (value: string | null | undefined) =>
+      clearsNames ? '' : value === undefined ? undefined : (value ?? '');
 
     // QUI-1257: se valida antes de escribir para no dejar la edición a medias.
     if (dto.whatsapp_username !== undefined) {
@@ -2937,12 +2937,8 @@ export class CustomersService {
     const updated = await db.users.update({
       where: { id: user.id },
       data: {
-        first_name:
-          firstNameUpdate !== undefined
-            ? firstNameUpdate
-            : (dto.first_name ?? ''),
-        last_name:
-          lastNameUpdate !== undefined ? lastNameUpdate : (dto.last_name ?? ''),
+        first_name: nameUpdate(dto.first_name),
+        last_name: nameUpdate(dto.last_name),
         legal_name:
           dto.legal_name !== undefined
             ? dto.legal_name?.trim() || null

@@ -123,12 +123,10 @@ interface ClassifiedRow {
  *
  * ## El payload SIEMPRE lleva nombre y apellido
  *
- * `update()` escribe `first_name: dto.first_name ?? ''` (igual con
- * `last_name`), porque el modal individual reenvía el formulario completo. Si
- * este servicio mandara solo el campo que el operador activó (p. ej. `phone`),
- * el PATCH borraría nombre y apellido de TODOS los clientes del lote. Por eso
- * el payload se completa con el valor EFECTIVO de la fila
- * (`changes.first_name ?? row.first_name`).
+ * El payload se completa con el valor EFECTIVO de la fila
+ * (`changes.first_name ?? row.first_name`). Desde QUI-1262 `update()` conserva
+ * un nombre que no viaja, así que reenviarlo ya no es necesario para no
+ * borrarlo: es redundante, no dañino.
  *
  * ## Sin N+1
  *
