@@ -7,6 +7,11 @@ import { InvoiceFlowService } from './invoice-flow.service';
  * la semántica que importa: la segunda transacción espera a que la primera
  * termine. El reembolso toma el mismo candado y la MISMA guarda real
  * (`assertOrderNotInvoiceLocked`) que `RefundFlowService`.
+ *
+ * El trigger `financial_invoice_source_guard` vuelve a bloquear la orden en cada
+ * escritura de `invoices`: por fuera de la transacción que tiene el candado, esa
+ * escritura se esperaría a sí misma para siempre. Aquí falla de inmediato. El
+ * trigger de verdad se prueba en `invoice-order-lock.postgres.integration.spec.ts`.
  */
 class FakeDb {
   invoice: any = {
@@ -43,28 +48,42 @@ class FakeDb {
     };
   }
 
-  readonly invoices = {
-    findFirst: jest.fn(async ({ where }: any) => {
-      if (where.status?.in && !where.status.in.includes(this.invoice.status)) return null;
-      return { ...this.invoice };
-    }),
-    update: jest.fn(async ({ data }: any) => {
-      this.invoice = { ...this.invoice, ...data };
-      return { ...this.invoice };
-    }),
-  };
+  private lock_holder: object | null = null;
+  /** `invoices` visto desde `tx`, o desde otra conexión si no se pasa. */
+  private invoicesFrom(tx: { pending: any } | null) {
+    return {
+      findFirst: jest.fn(async ({ where }: any) => {
+        const row = { ...this.invoice, ...tx?.pending };
+        if (where.status?.in && !where.status.in.includes(row.status)) return null;
+        return row;
+      }),
+      update: jest.fn(async ({ data }: any) => {
+        if (this.lock_holder && this.lock_holder !== tx) {
+          throw new Error('DEADLOCK: invoices escrita por otra conexión con la orden bloqueada');
+        }
+        if (tx) tx.pending = { ...tx.pending, ...data };
+        else this.invoice = { ...this.invoice, ...data };
+        return { ...this.invoice, ...tx?.pending };
+      }),
+    };
+  }
+
+  readonly invoices = this.invoicesFrom(null);
+  failCommit: Error | null = null;
 
   async $transaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
     let release: () => void = () => undefined;
+    const own = { pending: {} as any };
     const tx = {
       $queryRaw: async (sql: TemplateStringsArray) => {
         expect(sql.join('?')).toMatch(/FROM orders .*FOR UPDATE/);
         const previous = this.tail;
         this.tail = new Promise<void>((resolve) => (release = resolve));
         await previous;
+        this.lock_holder = own;
         return [];
       },
-      invoices: this.invoices,
+      invoices: this.invoicesFrom(own),
       order_items: {
         findMany: async ({ select }: any) =>
           this.lines.map((line) => ({
@@ -77,11 +96,20 @@ class FakeDb {
           })),
       },
     };
+    let result: T;
     try {
-      return await fn(tx);
+      result = await fn(tx);
+      if (this.failCommit) throw this.failCommit;
+      this.invoice = { ...this.invoice, ...own.pending };
     } finally {
+      if (this.lock_holder === own) this.lock_holder = null;
       release();
     }
+    return result;
+  }
+
+  assertOrderFree() {
+    expect(this.lock_holder).toBeNull();
   }
 
   /** Lo que hace el reembolso con una línea sin entregar, en su mismo orden. */
@@ -103,8 +131,11 @@ describe('InvoiceFlowService.validate — borrador contra la orden vigente (QUI-
     const generator = {
       generateNextNumber: jest.fn(async () => {
         await new Promise((resolve) => setTimeout(resolve, 5));
-        return { invoice_number: 'FV-1', resolution_id: 5 };
+        return { invoice_number: 'FV-1', resolution_id: 5, recycle_id: 8 };
       }),
+      // Como el de verdad, escribe por su propia conexión.
+      releaseAfterFailedCreation: jest.fn(async () => db.assertOrderFree()),
+      linkRecycled: jest.fn(),
     };
     const service = new InvoiceFlowService(
       { invoices: db.invoices, withoutScope: () => db } as any,
@@ -210,10 +241,15 @@ describe('InvoiceFlowService.validate — borrador contra la orden vigente (QUI-
 
   it('a la vez, llega primero la validación: factura completa y el reembolso se rechaza', async () => {
     const { db, service } = setup();
+    // El reembolso llega con la segunda pasada en marcha: ya tiene el candado.
+    let refund: Promise<void> = Promise.resolve();
+    const gate = (service as any).assertFiscalDocumentEmittable as jest.Mock;
+    gate.mockImplementationOnce(async () => {
+      refund = db.refundUndelivered(12);
+      refund.catch(() => undefined);
+    });
     const validation = service.validate(100);
-    // La validación ya tiene el candado y está pidiendo el número.
-    await new Promise((resolve) => setTimeout(resolve, 2));
-    const refund = db.refundUndelivered(12);
+    await validation;
     const [validated, refunded] = await Promise.allSettled([validation, refund]);
 
     expect(validated.status).toBe('fulfilled');
@@ -242,5 +278,52 @@ describe('InvoiceFlowService.validate — borrador contra la orden vigente (QUI-
     const results = await Promise.allSettled([service.validate(100), service.validate(100)]);
     expect(results.map((r) => r.status).sort()).toEqual(['fulfilled', 'rejected']);
     expect(generator.generateNextNumber).toHaveBeenCalledTimes(1);
+  });
+
+  it('el doble de la base rechaza escribir la factura por fuera con la orden bloqueada', async () => {
+    const { db } = setup();
+    await expect(
+      db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM orders WHERE id = ${9} FOR UPDATE`;
+        return db.invoices.update({ data: { invoice_number: 'X' } });
+      }),
+    ).rejects.toThrow('DEADLOCK');
+  });
+
+  it('si el borrador no se guarda después de numerar, el número se devuelve', async () => {
+    const { db, service, generator } = setup();
+    db.failCommit = new Error('P2028');
+    await expect(service.validate(100)).rejects.toThrow('P2028');
+    expect(db.invoice).toMatchObject({ status: 'draft', invoice_number: null });
+    expect(generator.releaseAfterFailedCreation).toHaveBeenCalledWith(
+      expect.objectContaining({ invoice_number: 'FV-1' }),
+      { organization_id: 1, accounting_entity_id: 77, store_id: 2, document_type: 'sales_invoice' },
+    );
+    expect(generator.linkRecycled).not.toHaveBeenCalled();
+  });
+
+  it('si la prevalidación fiscal lo frena, el borrador conserva su número y el reintento no gasta otro', async () => {
+    const { db, service, generator } = setup();
+    const gate = (service as any).assertFiscalDocumentEmittable as jest.Mock;
+    gate.mockRejectedValueOnce(new Error('FAU14'));
+    await expect(service.validate(100)).rejects.toThrow('FAU14');
+    expect(db.invoice).toMatchObject({ status: 'draft', invoice_number: 'FV-1' });
+    expect(generator.releaseAfterFailedCreation).not.toHaveBeenCalled();
+
+    await expect(service.validate(100)).resolves.toMatchObject({ status: 'validated' });
+    expect(generator.generateNextNumber).toHaveBeenCalledTimes(1);
+  });
+
+  it('un reembolso que espera mientras se numera entra antes de validar: frena la factura, que conserva su número', async () => {
+    const { db, service, generator } = setup();
+    const validation = service.validate(100);
+    await new Promise((resolve) => setTimeout(resolve, 2));
+    const refund = db.refundUndelivered(12);
+    const [validated, refunded] = await Promise.allSettled([validation, refund]);
+
+    expect(refunded.status).toBe('fulfilled');
+    expect(validated).toMatchObject({ status: 'rejected', reason: REFUSED });
+    expect(db.invoice).toMatchObject({ status: 'draft', invoice_number: 'FV-1' });
+    expect(generator.releaseAfterFailedCreation).not.toHaveBeenCalled();
   });
 });
