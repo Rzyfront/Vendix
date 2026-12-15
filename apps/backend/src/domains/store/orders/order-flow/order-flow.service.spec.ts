@@ -3774,7 +3774,7 @@ describe('OrderFlowService.cancelDeliveredOrderItem — reversa (1060 paso 2)', 
 
       await expect(reverse(service)).rejects.toMatchObject({
         errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
-        message: expect.stringContaining('Cuentas por Cobrar, la salida es cancelar la orden'),
+        message: expect.stringContaining('Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso'),
       });
       expect(prismaMock.$transaction).not.toHaveBeenCalled();
       expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
