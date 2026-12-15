@@ -3324,6 +3324,7 @@ export class InvoicingService {
    */
   private buildOrderAcquirerSnapshot(
     order: {
+      customer_id?: number | null;
       users?: any;
       is_guest_checkout?: boolean | null;
       invoice_data_requests?: any[] | null;
@@ -3351,6 +3352,12 @@ export class InvoicingService {
     const fromRequest =
       declared?.source === 'guest_request' ? invoiceDataRequest : null;
     return {
+      // Titular = lo que escribió el invitado: el cliente de la orden (vinculado
+      // por correo o teléfono) puede ser otra persona, y su ficha viva le gana
+      // al snapshot en `resolveAcquirerIdentity` (validar, enviar, PDF). Sin
+      // vínculo, mandan los datos guardados, como en una factura manual.
+      customer_id:
+        declared?.source === 'guest_request' ? null : (order.customer_id ?? null),
       customer_name: acquirerRail.identity.name,
       // Nunca `undefined`: el carril consumidor final persiste el número oficial
       // `222222222222` (ver `resolveAcquirerRail`).
@@ -3391,6 +3398,7 @@ export class InvoicingService {
         id: true,
         payment_form: true,
         payment_means_code: true,
+        customer_id: true,
         customer_name: true,
         customer_tax_id: true,
         customer_document_type: true,
@@ -3416,6 +3424,7 @@ export class InvoicingService {
             fiscal_responsibilities: true,
           },
         },
+        customer_id: true,
         is_guest_checkout: true,
         invoice_data_requests: { orderBy: { created_at: 'desc' }, take: 1 },
       },
@@ -3426,6 +3435,7 @@ export class InvoicingService {
     // Consumidor final de contado, su forma y medio de pago también se alinean.
     const mutual = isMutualAgreementCash(opts);
     const changed =
+      (invoice.customer_id ?? null) !== snapshot.customer_id ||
       invoice.customer_name !== snapshot.customer_name ||
       invoice.customer_tax_id !== snapshot.customer_tax_id ||
       invoice.customer_document_type !== snapshot.customer_document_type ||
@@ -4188,7 +4198,6 @@ export class InvoicingService {
         fiscal_document_type: 'sales_invoice',
         invoice_type: 'sales_invoice',
         status: 'draft',
-        customer_id: order.customer_id,
         ...acquirerSnapshot,
         order_id: order.id,
         invoice_number: null,

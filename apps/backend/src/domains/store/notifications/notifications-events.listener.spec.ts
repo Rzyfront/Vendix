@@ -419,6 +419,24 @@ describe('NotificationsEventsListener.handleInvoicePdfGenerated (E.10)', () => {
     });
   });
 
+  // Release 1900 · P0-1: the guest's invoice has no linked customer.
+  it('factura de invitado sin ficha vinculada: se entrega al correo que escribió el comprador', async () => {
+    const { listener, invoiceDeliveryService } = buildListenerWithMocks(
+      buildInvoiceRow({ customer: null, customer_id: null, order_id: 90, customer_email: 'compras@acme.co' }),
+    );
+    invoiceDeliveryService.deliver.mockResolvedValue({ zip_name: 'f.zip' });
+    await listener.handleInvoicePdfGenerated({ invoice_id: 501, pdf_key: 'k' });
+    expect(invoiceDeliveryService.deliver).toHaveBeenCalledWith(501, { email: 'compras@acme.co' });
+  });
+
+  it('factura manual sin ficha vinculada (sin orden): sigue sin envío automático', async () => {
+    const { listener, invoiceDeliveryService } = buildListenerWithMocks(
+      buildInvoiceRow({ customer: null, customer_id: null, order_id: null, customer_email: 'compras@acme.co' }),
+    );
+    await listener.handleInvoicePdfGenerated({ invoice_id: 501, pdf_key: 'k' });
+    expect(invoiceDeliveryService.deliver).not.toHaveBeenCalled();
+  });
+
   it('deliver() lanza (proveedor de correo falló): NO estampa y el error no escapa del handler', async () => {
     const invoiceRow = buildInvoiceRow();
     const { listener, invoicesUpdate, invoiceDeliveryService } =

@@ -1104,7 +1104,13 @@ export class NotificationsEventsListener {
 
       // 3. Determine customer email
       const customer = invoice.customer as any;
-      const customer_email = customer?.email;
+      // A guest's invoice carries the buyer's own data and no linked customer
+      // (`customer_id: null`): it goes to the address they typed.
+      const customer_email =
+        customer?.email ??
+        (invoice.customer_id == null && invoice.order_id != null
+          ? invoice.customer_email?.trim()
+          : undefined);
 
       if (!customer_email) {
         this.logger.log(
