@@ -283,7 +283,7 @@ function withoutPermission(
   for (const tool of agent.tools ?? []) {
     if (tool.mode === 'off') continue;
     const cap = workflowCapability(tool.capability);
-    if (!cap || !cap.ai.enabled || permissions.includes(cap.permission)) continue;
+    if (!cap || !cap.ai.enabled || !cap.ai.conversation || permissions.includes(cap.permission)) continue;
     if (out.some((t) => t.name === cap.ai.tool_name)) continue;
     out.push({ name: cap.ai.tool_name, label: cap.label });
   }
