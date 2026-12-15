@@ -585,6 +585,38 @@ describe('PosCustomerModalComponent — error al crear cliente (QUI-461)', () =>
     expect(component.customerForm.controls['email'].hasError('required')).toBeTrue();
     expect(component.customerForm.controls['phone'].hasError('required')).toBeTrue();
   });
+
+  // QUI-1255 (adenda Rafael 18:30) — el pie distingue crear de editar: editar
+  // diciendo «Crear Cliente» hacía dudar al cajero de si duplicaba la ficha.
+  const modalText = () =>
+    ((fixture.nativeElement as HTMLElement).textContent ?? '').replace(/\s+/g, ' ');
+  const submitLabel = () =>
+    (
+      (fixture.nativeElement as HTMLElement).querySelector(
+        '[data-testid="pos-customer-modal-submit"]',
+      )?.textContent ?? ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+  it('al crear, el botón dice «Crear cliente» y el título y el subtítulo son de alta', () => {
+    openCreateStep();
+
+    expect(submitLabel()).toBe('Crear cliente');
+    expect(modalText()).toContain('Crear Cliente Rápido');
+    expect(modalText()).toContain('Agrega un nuevo cliente para la venta actual');
+    expect(modalText()).not.toContain('Guardar cambios');
+  });
+
+  it('al editar, el botón dice «Guardar cambios» y el título y el subtítulo hablan de editar', () => {
+    fixture.componentRef.setInput('customer', existingAna);
+    openCreateStep();
+
+    expect(submitLabel()).toBe('Guardar cambios');
+    expect(modalText()).toContain('Editar Cliente');
+    expect(modalText()).toContain('Edita la información del cliente seleccionado');
+    expect(modalText()).not.toContain('Crear Cliente Rápido');
+  });
 });
 
 /**

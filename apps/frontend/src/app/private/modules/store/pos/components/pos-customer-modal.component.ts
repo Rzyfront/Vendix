@@ -692,9 +692,11 @@ const CONSUMIDOR_FINAL_DOCUMENT = '222222222222';
             (clicked)="onSave()"
             [loading]="loading()"
             [disabled]="loading()"
+            data-testid="pos-customer-modal-submit"
             >
             <app-icon name="save" [size]="16" slot="icon" ></app-icon>
-            Crear Cliente
+            <!-- QUI-1255 (adenda 18:30): editar no puede decir «Crear»: el cajero duda si duplica la ficha. -->
+            {{ customer() ? 'Guardar cambios' : 'Crear cliente' }}
           </app-button>
         </div>
       }
