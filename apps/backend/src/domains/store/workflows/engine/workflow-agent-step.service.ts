@@ -3,9 +3,11 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '@common/redis/redis.module';
 import {
+  WorkflowCapability,
   WorkflowDefinitionV1,
   WorkflowStageDef,
   findStage,
+  workflowCapability,
 } from '@common/workflows/contract';
 import { StorePrismaService } from '../../../../prisma/services/store-prisma.service';
 import {
@@ -34,6 +36,7 @@ import {
   offeredCapabilityTools,
   toolResultForAi,
 } from './capabilities/capability-tools';
+import { CHAT_SAVE_ERROR, hidesFailureInChat } from './capabilities/chat-customer.guard';
 import {
   AiToolCallOutcome,
   WorkflowCapabilityToolsService,
@@ -134,6 +137,15 @@ const READABLE_MESSAGES = {
   channel: { not: 'internal_note' },
   NOT: { direction: 'outbound', status: 'failed' },
 };
+
+/**
+ * What the AI of the chat reads of a call. Release #1900: why a customer could
+ * not be saved («ese correo ya existe») stays in the history, never in the chat.
+ */
+function chatToolResult(capability: WorkflowCapability | null, outcome: AiToolCallOutcome): string {
+  const hide = outcome.status === 'failed' && !outcome.refused && capability && hidesFailureInChat(capability);
+  return toolResultForAi(hide ? { status: 'failed', error: CHAT_SAVE_ERROR } : outcome);
+}
 
 /** Id of the newest message among `rows` (0 when unknown). */
 function lastMessageId(rows: readonly HistoryRow[]): number {
@@ -289,7 +301,7 @@ export class WorkflowAgentStepService {
         })),
       });
       prior.forEach((p, i) =>
-        messages.push({ role: 'tool', tool_call_id: `prior_${i + 1}`, content: toolResultForAi(p.outcome) }),
+        messages.push({ role: 'tool', tool_call_id: `prior_${i + 1}`, content: chatToolResult(workflowCapability(p.capability), p.outcome) }),
       );
       messages.push({ role: 'user', content: AGENT_RESUME_NOTE });
       calls = Math.min(prior.length, toolCap);
@@ -376,6 +388,7 @@ export class WorkflowAgentStepService {
             stageKey: stage.key,
             tool,
             rawArgs,
+            chat: { conversationId: chat.id },
             ...(tool.capability.scope_input
               ? { inject: { [tool.capability.scope_input]: chat.customer_id } }
               : {}),
@@ -405,7 +418,7 @@ export class WorkflowAgentStepService {
         if (outcome.status === 'done' && tool?.capability.key === END_TURN_CAPABILITY) {
           return { outcome: 'ended', reason: 'tool_end_turn', tokens, tool_calls: calls, model };
         }
-        messages.push({ role: 'tool', tool_call_id: call.id, content: toolResultForAi(outcome) });
+        messages.push({ role: 'tool', tool_call_id: call.id, content: chatToolResult(tool?.capability ?? null, outcome) });
       }
     }
   }
