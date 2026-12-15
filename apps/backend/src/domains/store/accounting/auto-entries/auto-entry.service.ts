@@ -289,6 +289,11 @@ export interface AutoEntryEventData {
    * context. The entry links back to that transmission instead of `invoices`.
    */
   platform_transmission_id?: number;
+  /**
+   * Only in payloads stored by `AccountingEntryFailureService`: the lines come
+   * from the engine that validates accounts (#1836). Absent = older payload.
+   */
+  accounts_validated?: true;
 }
 
 /**
@@ -357,6 +362,14 @@ export interface AutoEntryLine {
    * code comes from a mapping or an entity.
    */
   posted_account?: true;
+  /**
+   * Retry of a payload stored by the engine before #1836: its lines only keep
+   * the account code, never the mapping key, so the auxiliary cannot be worked
+   * out. `postAutoEntry` accepts a grouping account as that engine did; an
+   * inactive account still goes to the suspense account. Set only by
+   * `AccountingEntryRetryProcessor`.
+   */
+  legacy_account?: true;
 }
 
 /**
@@ -2803,6 +2816,7 @@ export class AutoEntryService {
       } else if (account && !line.posted_account) {
         const reason = structuralMismatch(account);
         if (!reason) continue;
+        if (reason === 'not_postable' && line.legacy_account) continue;
         reason_text = meaningMismatchText(reason, line.account_code, account);
       } else {
         // Reversal of a posted line (same account, as is), or a missing

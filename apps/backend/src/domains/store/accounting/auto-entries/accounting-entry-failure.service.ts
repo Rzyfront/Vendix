@@ -229,7 +229,10 @@ export class AccountingEntryFailureService {
           handler_key: event_data.source_type,
           source_type: event_data.source_type,
           source_id: event_data.source_id ?? null,
-          event_payload: event_data as unknown as Prisma.InputJsonValue,
+          event_payload: {
+            ...event_data,
+            accounts_validated: true,
+          } as unknown as Prisma.InputJsonValue,
           error_message: error.message ?? String(error),
         },
       });
@@ -292,6 +295,9 @@ export class AccountingEntryFailureService {
         ...(typeof skip.event_payload === 'object' && skip.event_payload
           ? (skip.event_payload as Record<string, unknown>)
           : { event_payload: skip.event_payload ?? null }),
+        ...(Array.isArray((skip.event_payload as { lines?: unknown } | null)?.lines)
+          ? { accounts_validated: true }
+          : {}),
         skip_cause: skip.cause,
         // El log del contenedor se borra en cada despliegue (`docker rm`), así
         // que el identificador de correlación tiene que vivir en la fila.
