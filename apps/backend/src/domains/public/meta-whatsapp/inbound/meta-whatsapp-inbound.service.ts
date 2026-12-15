@@ -21,6 +21,10 @@ import {
   findOnlyStoreCustomer,
 } from '../../../../messaging/contacts/contact-customer-resolver';
 import { recordConsentChanges } from '../../../store/customers/consent/customer-consent';
+import {
+  OptOutOrigin,
+  linkConversationToCustomer,
+} from '../../../store/customers/crm/contact-link/link-conversation';
 import { S3Service } from '../../../../common/services/s3.service';
 import { S3PathHelper } from '../../../../common/helpers/s3-path.helper';
 import { CrmInboxEventsService } from '../../../../messaging/events/crm-inbox-events.service';
@@ -387,6 +391,7 @@ export class MetaWhatsappInboundService {
     // QUI-1225: whether the customer writes for the first time in this chat.
     const isFirstMessage = !conversation.last_inbound_at;
     const body = this.extractBody(message);
+    const optOut = this.optOutSource(message);
     let createdId: number;
     try {
       createdId = await this.prisma.$transaction(
@@ -407,6 +412,8 @@ export class MetaWhatsappInboundService {
               webhook_event_id: eventId,
               sent_at: sentAt,
               created_at: sentAt,
+              // Kept for the customer this chat is linked to later.
+              ...(optOut ? { origin_key: optOut } : {}),
             },
           });
           // QUI-1225: the flows trigger commits with the message (a re-delivery
@@ -433,7 +440,7 @@ export class MetaWhatsappInboundService {
 
     const latest = (current: Date | null | undefined) =>
       current && current > sentAt ? current : sentAt;
-    await this.prisma.crm_conversations.update({
+    const saved = await this.prisma.crm_conversations.update({
       where: { id: conversation.id },
       data: {
         last_message_at: latest(conversation.last_message_at),
@@ -462,12 +469,12 @@ export class MetaWhatsappInboundService {
 
     await this.markCampaignReply(conversation.id, message, sentAt);
 
-    const optOut = this.optOutSource(message);
     if (optOut) {
       await this.optOutOfWhatsappMarketing(
         channel.store_id,
         contact.phone,
-        conversation.customer_id ?? null,
+        // Read again: somebody may have linked the chat while this arrived.
+        saved.customer_id ?? conversation.customer_id ?? null,
         sentAt,
         optOut,
       );
@@ -824,11 +831,12 @@ export class MetaWhatsappInboundService {
       if (!customerId) return existing;
       // QUI-1256: only an unlinked conversation is linked, so a customer a
       // person chose meanwhile is never replaced.
-      const linked = await this.prisma.crm_conversations.updateMany({
-        where: { id: existing.id, customer_id: null },
-        data: { customer_id: customerId },
+      const linked = await linkConversationToCustomer(this.prisma, {
+        store_id: channel.store_id,
+        conversation_id: existing.id,
+        customer_id: customerId,
       });
-      if (!linked.count) {
+      if (!linked) {
         return (
           (await this.prisma.crm_conversations.findUnique({
             where: { id: existing.id },
@@ -983,7 +991,8 @@ export class MetaWhatsappInboundService {
   /**
    * "BAJA"/"STOP" stops WhatsApp marketing from this store (PLAN-CRM §6). An
    * unlinked conversation opts out every customer of the store with that
-   * phone: opting out too many is safe, messaging the wrong one is not.
+   * phone: opting out too many is safe, messaging the wrong one is not. Who is
+   * not a customer yet is opted out when linked (`linkConversationToCustomer`).
    * Conversational replies from the inbox are not affected.
    */
   private async optOutOfWhatsappMarketing(
@@ -991,7 +1000,7 @@ export class MetaWhatsappInboundService {
     phone: string | null,
     customerId: number | null,
     at: Date,
-    source: 'whatsapp_keyword' | 'whatsapp_button',
+    source: OptOutOrigin,
   ): Promise<void> {
     const ids = customerId
       ? [customerId]
@@ -1024,7 +1033,7 @@ export class MetaWhatsappInboundService {
    * an opt-out keyword («BAJA», «STOP», «No más»…) or it is the template's
    * opt-out button (its text or payload).
    */
-  private optOutSource(message: any): 'whatsapp_keyword' | 'whatsapp_button' | null {
+  private optOutSource(message: any): OptOutOrigin | null {
     const isButton =
       message?.type === 'button' ||
       (message?.type === 'interactive' && !!message.interactive?.button_reply);

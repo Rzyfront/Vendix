@@ -48,6 +48,15 @@ function setup(options: {
   let nextConversation = 50;
   const created: number[] = [];
   const prisma = {
+    $transaction: jest.fn(),
+    store_users: {
+      findFirst: jest.fn().mockResolvedValue({ id: 900, whatsapp_consent: 'unknown', consent_updated_at: null }),
+      update: jest.fn().mockResolvedValue({}),
+    },
+    crm_consent_events: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      createMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     // Email (QUI-1131) and WhatsApp (QUI-1132) campaign assignments, by channel.
     template_assignments: {
       findFirst: jest.fn().mockImplementation((args: { where?: { channel?: string } }) =>
@@ -93,6 +102,7 @@ function setup(options: {
       findFirst: jest.fn().mockResolvedValue(null),
     },
   };
+  prisma.$transaction.mockImplementation((work: (tx: unknown) => Promise<unknown>) => work(prisma));
   const assignments = {
     resolve: jest.fn().mockResolvedValue(options.active ?? null),
   };
@@ -717,9 +727,28 @@ describe('CrmCampaignDispatcher', () => {
     prisma.crm_conversations.upsert.mockResolvedValue({ id: 50, customer_id: null });
     await dispatcher.dispatch(30, NOW);
     expect(prisma.crm_conversations.updateMany).toHaveBeenCalledWith({
-      where: { id: 50, customer_id: null },
+      where: { id: 50, store_id: 1, customer_id: null },
       data: { customer_id: 1 },
     });
+    expect(prisma.store_users.update).not.toHaveBeenCalled();
+  });
+
+  it('linking a chat that asked for «BAJA» opts the recipient out before the message is sent (release review P1-1)', async () => {
+    const { dispatcher, prisma, outbound } = setup({ recipients: [eligible[0]] });
+    prisma.crm_conversations.upsert.mockResolvedValue({ id: 50, customer_id: null });
+    const asked = new Date('2026-10-01T10:00:00Z');
+    prisma.crm_messages.findMany.mockResolvedValueOnce([
+      { body: 'BAJA', origin_key: null, sent_at: asked, created_at: asked } as never,
+    ]);
+    await dispatcher.dispatch(30, NOW);
+    expect(prisma.store_users.update).toHaveBeenCalledWith({
+      where: { id: 900 },
+      data: expect.objectContaining({ whatsapp_consent: 'opted_out', consent_updated_at: asked }),
+    });
+    // The worker reads the consent again when it sends (`MessagingService`).
+    expect(prisma.store_users.update.mock.invocationCallOrder[0]).toBeLessThan(
+      outbound.enqueue.mock.invocationCallOrder[0],
+    );
   });
 
   it('does nothing when another worker holds the lock or the campaign is not sending', async () => {
