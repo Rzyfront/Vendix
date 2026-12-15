@@ -1573,6 +1573,30 @@ describe('SessionsService — cierre de caja y resumen autoritativo (QUI-572)', 
       expect(report.net.net_taxes).toBe(report.sales.taxes - 4000);
     });
 
+    it('net no resta otra vez lo reembolsado antes de entregar, y sí lo demás', async () => {
+      // ORDER_B (54.000 con 4.000 de impuesto) se reembolsó completa antes de
+      // entregar: su total ya es 0. ORDER_A devolvió 2.700 tras la entrega.
+      const orders = [rows.orders[0], { ...rows.orders[1], subtotal_amount: 0, tax_amount: 0, grand_total: 0 }];
+      prismaMock.orders.findMany.mockImplementation(async (args: any) =>
+        args?.where?.remaining_balance ? [] : orders,
+      );
+      prismaMock.refunds.findMany.mockResolvedValue([
+        { id: 9, amount: 54000, tax_refund: 4000, refund_method: 'bank_transfer',
+          refund_items: [{ refund_amount: 54000, tax_amount: 4000, order_items: { cancelled_at: new Date() } }] },
+        { id: 10, amount: 2700, tax_refund: 200, refund_method: 'cash',
+          refund_items: [{ refund_amount: 2700, tax_amount: 200, order_items: { cancelled_at: null } }] },
+      ]);
+
+      const report = await service.getCloseReport(SESSION_ID);
+
+      expect(report.net).toEqual({
+        net_sales: 110000 - 2700 - 1000,
+        net_taxes: 8000 - 200,
+      });
+      // Lo devuelto se sigue informando completo.
+      expect(report.returns).toMatchObject({ refunds_total: 56700, refunds_tax: 4200 });
+    });
+
     it('pending_collection cuenta órdenes shipped/delivered con saldo', async () => {
       const report = await service.getCloseReport(SESSION_ID);
 

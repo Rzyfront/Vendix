@@ -48,6 +48,10 @@ import {
 } from '../../orders/order-flow/order-action-policy.util';
 import { recordTriggerEvent } from '../../workflows/engine/workflow-trigger.outbox';
 import { computeSalesByMethod } from './sales-by-method.util';
+import {
+  REFUND_ITEMS_NET_SELECT,
+  refundedOnCancelledLines,
+} from '../../orders/shared/refund-cancelled-lines.util';
 
 /** Dinero en céntimos enteros: evita acumular floats. */
 const toCents = (v: unknown): number => Math.round(Number(v ?? 0) * 100);
@@ -1540,6 +1544,7 @@ export class SessionsService {
         amount: true,
         tax_refund: true,
         refund_method: true,
+        refund_items: REFUND_ITEMS_NET_SELECT,
       },
     });
     const refund_map = new Map<string, { count: number; total: number }>();
@@ -1554,6 +1559,10 @@ export class SessionsService {
       refunds_total += Number(rf.amount);
       refunds_tax += Number((rf as any).tax_refund ?? 0);
     }
+    // Lo devuelto de líneas canceladas ya salió del total de la orden.
+    const already_out = refundedOnCancelledLines(refunds_rows as any[]);
+    const refunds_to_net = refunds_total - already_out.amount.toNumber();
+    const refunds_tax_to_net = refunds_tax - already_out.tax.toNumber();
 
     const closed = session.status === 'closed';
     // Sesión cerrada: el reporte reproduce la decisión y el saldo congelados al
@@ -1739,8 +1748,8 @@ export class SessionsService {
         payments_cancelled_total: r2(cancellations.total),
       },
       net: {
-        net_sales: r2(grand_total - refunds_total - cancellations.total),
-        net_taxes: r2(taxes - refunds_tax),
+        net_sales: r2(grand_total - refunds_to_net - cancellations.total),
+        net_taxes: r2(taxes - refunds_tax_to_net),
       },
       pending_collection: {
         count: pending_orders.length,
