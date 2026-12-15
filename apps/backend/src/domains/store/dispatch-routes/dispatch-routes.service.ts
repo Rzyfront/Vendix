@@ -53,6 +53,10 @@ import {
   RouteStopSequenceInput,
 } from './utils/route-stop-calc';
 import {
+  CARD_TERMINAL_DUE_ORDER_SELECT,
+  resolveNoteCardTerminalDue,
+} from './utils/card-terminal-due';
+import {
   STOP_NOTE_ITEMS_SELECT,
   STOP_RETURN_NOTE_SELECT,
 } from './utils/route-stop-includes';
@@ -105,7 +109,7 @@ const DISPATCH_ROUTE_INCLUDE = {
           order: {
             select: {
               id: true,
-              remaining_balance: true,
+              ...CARD_TERMINAL_DUE_ORDER_SELECT,
               payment_form: true,
               credit_type: true,
               shipping_address_snapshot: true,
@@ -791,11 +795,14 @@ export class DispatchRoutesService {
       // Live amount still to collect on this stop (planilla UI reads this, not
       // dispatch_note.grand_total): 0 when the order is already paid.
       const pending_amount = derivePendingAmount(stop);
-      if (!dn) return { ...stop, is_prepaid, pending_amount };
+      // «Por cobrar con datáfono»: informative, never collected on the route.
+      const card_due_amount = resolveNoteCardTerminalDue(dn);
+      if (!dn) return { ...stop, is_prepaid, pending_amount, card_due_amount };
       return {
         ...stop,
         is_prepaid,
         pending_amount,
+        card_due_amount,
         dispatch_note: {
           ...dn,
           customer_name: resolveCustomerSnapshotName(

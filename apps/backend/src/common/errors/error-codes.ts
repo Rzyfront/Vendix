@@ -6386,6 +6386,12 @@ export const ErrorCodes = {
     devMessage:
       'The stop order has no pending balance; it must be settled with collected 0',
   },
+  DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE: {
+    code: 'DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE',
+    httpStatus: 400,
+    devMessage:
+      'The stop order has a pending card-terminal (voucher) payment; it is registered on the order, not collected on the route',
+  },
   DISPATCH_ROUTE_STOP_ALREADY_SETTLED: {
     code: 'DISPATCH_ROUTE_STOP_ALREADY_SETTLED',
     httpStatus: 409,
