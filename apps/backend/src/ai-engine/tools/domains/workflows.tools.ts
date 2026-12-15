@@ -255,10 +255,12 @@ export function schemaReference(ctx: WorkflowValidationContext) {
     schema: WORKFLOW_SCHEMA_V1,
     top_level: {
       required: ['schema', 'key', 'name', 'fields', 'stages'],
-      optional: ['description', 'subject', 'triggers', 'start_roles'],
+      optional: ['description', 'subject', 'triggers', 'entry', 'start_roles'],
       schema_value: WORKFLOW_SCHEMA_V1,
       subject_types: WORKFLOW_SUBJECT_TYPES,
       triggers: ['{ "kind": "manual" }', '{ "kind": "public_form" }'],
+      entry:
+        '{ "no_repeat_hours": 0..8760 }: el mismo cliente o registro no entra dos veces al flujo en esas horas (0 = apagado). Con `entry`, el flujo solo se inicia a mano si `triggers` incluye `manual`. Consérvalo al editar un borrador.',
       start_roles:
         'Lista opcional de role_key que pueden iniciar el flujo (vacía = cualquiera con permiso).',
     },

@@ -3,16 +3,15 @@ import {
   WORKFLOW_EVENT_TOKENS,
   WORKFLOW_TRIGGER_EVENTS,
   WorkflowTriggerEvent,
+  triggerSpec,
 } from '@common/workflows/contract';
-import {
-  EVENT_BUSINESS_ID_KEYS,
-  extractTriggerEvent,
-} from './workflow-trigger.events';
+import { extractTriggerEvent } from './workflow-trigger.events';
+
+const businessKeys = (event: WorkflowTriggerEvent) => triggerSpec(event)?.business_id ?? [];
 
 /** Business-id keys that identify the fact but are not exposed as tokens. */
 const KEYS_OUTSIDE_TOKENS: Partial<Record<WorkflowTriggerEvent, string[]>> = {
   'order.status_changed': ['transition_id'],
-  'purchase_order.received': ['reception_id'],
   'stock.low': ['occurred_on'],
 };
 
@@ -21,7 +20,7 @@ function fullPayload(event: WorkflowTriggerEvent): Record<string, unknown> {
   const payload: Record<string, unknown> = { store_id: 11 };
   const keys = [
     ...WORKFLOW_EVENT_TOKENS[event],
-    ...EVENT_BUSINESS_ID_KEYS[event],
+    ...businessKeys(event),
   ];
   keys.forEach((key, index) => {
     payload[key] = key.endsWith('_id') || key === 'occurred_on' ? index + 1 : `v${index}`;
@@ -32,19 +31,15 @@ function fullPayload(event: WorkflowTriggerEvent): Record<string, unknown> {
 describe('workflow trigger events: registry and payload reader', () => {
   it('every event of the registry has its business-id keys', () => {
     for (const event of WORKFLOW_TRIGGER_EVENTS) {
-      expect(EVENT_BUSINESS_ID_KEYS[event]).toBeDefined();
-      expect(EVENT_BUSINESS_ID_KEYS[event].length).toBeGreaterThan(0);
+      expect(businessKeys(event).length).toBeGreaterThan(0);
     }
-    expect(Object.keys(EVENT_BUSINESS_ID_KEYS).sort()).toEqual(
-      [...WORKFLOW_TRIGGER_EVENTS].sort(),
-    );
   });
 
   it('every business-id key is a token, except the declared extras', () => {
     for (const event of WORKFLOW_TRIGGER_EVENTS) {
       const tokens = WORKFLOW_EVENT_TOKENS[event];
       const extras = KEYS_OUTSIDE_TOKENS[event] ?? [];
-      for (const key of EVENT_BUSINESS_ID_KEYS[event]) {
+      for (const key of businessKeys(event)) {
         expect(tokens.includes(key) || extras.includes(key)).toBe(true);
       }
     }

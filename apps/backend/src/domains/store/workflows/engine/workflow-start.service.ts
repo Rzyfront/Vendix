@@ -1,11 +1,10 @@
 import { Injectable, Optional } from '@nestjs/common';
 import { ErrorCodes, VendixHttpException } from '@common/errors';
 import {
-  WORKFLOW_EVENT_CATALOG,
+  allowsManualStart,
   WORKFLOW_EVENT_TOKENS,
   WORKFLOW_GATE_OPERATIONS,
   WorkflowDefinitionV1,
-  WorkflowEventSpec,
   WorkflowGateOperation,
   WorkflowStageDef,
   gateOperationTokens,
@@ -14,6 +13,8 @@ import {
   resolveTokens,
   resolveTransition,
   startStage,
+  triggerSpec,
+  triggerStage,
   validateFormValues,
   WORKFLOW_INSTANCE_TOKENS,
   WORKFLOW_LIMITS,
@@ -30,6 +31,7 @@ import {
   WorkflowTx,
 } from './workflow-engine.types';
 import { WorkflowAdvanceService } from './workflow-advance.service';
+import { claimEntry } from './workflow-entry-claims';
 import { START_EVENT_TYPES, systemIdempotencyKey } from './workflow-idempotency';
 import { firedGuard } from './workflow-guards';
 import { WorkflowEventsService } from './workflow-events.service';
@@ -43,12 +45,6 @@ import { WorkflowLimitsService } from '../limits/workflow-limits.service';
 import { WorkflowAiPlanService } from '../ai/workflow-ai-plan.service';
 import { WorkflowReferenceService } from './workflow-reference.service';
 import { WorkflowStageService } from './workflow-stage.service';
-
-/** Record an event is about, from the registry (P1.1). */
-function eventSubject(event: string): { type: string; key: string } | undefined {
-  const spec = (WORKFLOW_EVENT_CATALOG as Record<string, WorkflowEventSpec>)[event];
-  return spec?.subject;
-}
 
 /** Event values arrive as strings; coerce to the declared field type or drop. */
 function coerceMapped(type: WorkflowFieldType, raw: string): unknown {
@@ -184,7 +180,14 @@ export class WorkflowStartService {
     if (def.is_enabled === false) throw new VendixHttpException(ErrorCodes.WORKFLOW_DISABLED);
     await this.assertAiPlan(ctx, definition);
     await this.assertMayStart(tx, ctx, definition);
-    const stage = startStage(definition);
+    // QUI-1258: «Inicio manual» is one more trigger of the flow.
+    if (!allowsManualStart(definition)) {
+      throw new VendixHttpException(ErrorCodes.WORKFLOW_MANUAL_START_DISABLED);
+    }
+    const stage = triggerStage(
+      definition,
+      definition.triggers?.find((t) => t.kind === 'manual'),
+    );
     if (!stage) throw new VendixHttpException(ErrorCodes.WORKFLOW_STAGE_NOT_FOUND);
 
     const declared = new Set(definition.fields.map((f) => f.key));
@@ -471,7 +474,7 @@ export class WorkflowStartService {
     const trigger = (definition.triggers ?? []).find(
       (t) => t.kind === 'event' && t.event === input.event,
     );
-    const stage = startStage(definition);
+    const stage = triggerStage(definition, trigger);
     if (
       !trigger ||
       trigger.kind !== 'event' ||
@@ -484,7 +487,7 @@ export class WorkflowStartService {
     const allowed = (WORKFLOW_EVENT_TOKENS[trigger.event as WorkflowTriggerEvent] ?? []).map(
       (k) => `event.${k}`,
     );
-    const subjectSpec = eventSubject(input.event);
+    const subjectSpec = triggerSpec(input.event)?.subject;
     const subjectId = subjectSpec ? Number(input.eventContext[subjectSpec.key]) : NaN;
     const subject =
       subjectSpec &&
@@ -493,6 +496,13 @@ export class WorkflowStartService {
       subjectId > 0
         ? { type: subjectSpec.type, id: subjectId }
         : null;
+    await claimEntry(tx, {
+      storeId: ctx.store_id,
+      definitionId: def.id,
+      definition,
+      trigger: input.event,
+      context: input.eventContext,
+    });
     return this.createSystemInstance(tx, ctx, {
       def,
       definition,
@@ -561,7 +571,7 @@ export class WorkflowStartService {
         t.kind === input.kind &&
         (t.kind !== 'record_date' || t.field === input.recordField),
     );
-    const stage = startStage(definition);
+    const stage = triggerStage(definition, trigger);
     if (!trigger || !stage || stage.assignee?.kind === 'initiator') {
       throw new VendixHttpException(ErrorCodes.WORKFLOW_NOT_ACTIVE);
     }
@@ -606,6 +616,13 @@ export class WorkflowStartService {
     if (subject) {
       await this.assertSubjectInStore(tx, ctx, subject, definition.subject?.collection);
     }
+    await claimEntry(tx, {
+      storeId: ctx.store_id,
+      definitionId: def.id,
+      definition,
+      trigger: input.kind,
+      context: { ...(input.context ?? {}), record_id: input.subject?.id },
+    });
     return this.createSystemInstance(tx, ctx, {
       def,
       definition,
@@ -716,10 +733,10 @@ export class WorkflowStartService {
     }
     const definition = await this.loader.loadDefinition(tx, def.published_version_id);
     if (await this.aiLocked(ctx, definition)) return null;
-    const stage = startStage(definition);
-    const declared = (definition.triggers ?? []).some(
+    const declared = (definition.triggers ?? []).find(
       (t) => t.kind === 'schedule' && t.cron === input.cron,
     );
+    const stage = triggerStage(definition, declared);
     if (!declared || !stage || stage.assignee?.kind === 'initiator') return null;
     try {
       return await this.createSystemInstance(tx, ctx, {

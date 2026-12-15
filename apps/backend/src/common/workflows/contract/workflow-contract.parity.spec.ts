@@ -8,6 +8,7 @@ const FILES = [
   'workflow-validator.ts',
   'workflow-runtime.ts',
   'workflow-expression.ts',
+  'workflow-triggers.ts',
   'index.ts',
 ];
 const FOLDERS = [
