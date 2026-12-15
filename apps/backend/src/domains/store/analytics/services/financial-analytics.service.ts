@@ -485,6 +485,13 @@ export class FinancialAnalyticsService {
       },
     });
     const totalTaxRefunded = this.round2(Number(taxRefunds._sum.tax_refund ?? 0));
+    // `taxRows` already leaves cancelled lines out, so their refunded tax must
+    // not be subtracted again from `net_tax`.
+    const cancelledLineRefunds = await this.aggregateCancelledLineRefunds(
+      storeId,
+      startDate,
+      endDate,
+    );
 
     // DATA-CELL-2: round each breakdown row FIRST, then derive the collected
     // total from the SUM of those rounded rows. Previously the total accumulated
@@ -602,7 +609,9 @@ export class FinancialAnalyticsService {
        * period's refunds. The label carries the legacy name to avoid
        * breaking the export consumers.
        */
-      net_tax: this.round2(totalTaxCollected - totalTaxRefunded),
+      net_tax: this.round2(
+        totalTaxCollected - (totalTaxRefunded - cancelledLineRefunds.tax),
+      ),
       /**
        * Effective rate as a percentage of taxable revenue. `null` (NOT `0`)
        * when the period has no taxable revenue — matches the contract's
@@ -861,7 +870,9 @@ export class FinancialAnalyticsService {
     // calculation logic changes.
     // `v6` (QUI-1056): COGS is now net of restocked refunds — same shape plus
     // `restocked_cogs`; bumped so cached v5 figures stop serving the old COGS.
-    const cacheKey = `analytics:financial:profit-loss:v6:${storeId}:${query.date_preset ?? '_'}:${query.date_from ?? '_'}:${query.date_to ?? '_'}`;
+    // `v7`: refunds of lines cancelled before delivery are no longer
+    // subtracted twice — same shape, different figures.
+    const cacheKey = `analytics:financial:profit-loss:v7:${storeId}:${query.date_preset ?? '_'}:${query.date_from ?? '_'}:${query.date_to ?? '_'}`;
     const cached =
       await this.cache.get<
         Awaited<ReturnType<FinancialAnalyticsService['computeProfitLossSummary']>>
@@ -874,7 +885,7 @@ export class FinancialAnalyticsService {
   }
 
   /**
-   * Bug 5/11 — Invalida todas las entradas del cache `profit-loss:v6:*` para
+   * Bug 5/11 — Invalida todas las entradas del cache `profit-loss:v7:*` para
    * un store. Usado por `FinancialAnalyticsCacheInvalidationListener` cuando
    * llega `expense.state_changed`, `payment.received` o `refund.completed`.
    *
@@ -885,7 +896,7 @@ export class FinancialAnalyticsService {
    * `reset()` (cache-manager v5). El catch final evita bloquear el flujo.
    */
   async invalidateCache(storeId: number, prefix = 'profit-loss'): Promise<void> {
-    const keyPrefix = `analytics:financial:${prefix}:v6:${storeId}:`;
+    const keyPrefix = `analytics:financial:${prefix}:v7:${storeId}:`;
     const pattern = `${keyPrefix}*`;
     try {
       const store: any = (this.cache as any).store;
@@ -1045,6 +1056,7 @@ export class FinancialAnalyticsService {
   }> {
     const paymentStates = sqlStateList([...CASH_INCOME_PAYMENT_STATES]);
     const taxTypes = sqlStateList([...PASSTHROUGH_TAX_TYPES]);
+    const refundStates = sqlStateList([...REFUND_CASH_OUT_STATES]);
     const lowerBound = startDate
       ? Prisma.sql`AND COALESCE(p.paid_at, p.created_at) >= ${startDate}`
       : Prisma.empty;
@@ -1089,6 +1101,23 @@ export class FinancialAnalyticsService {
           AND oi.cancelled_at IS NULL
         GROUP BY oi.order_id
       ),
+      cancelled_refund AS (
+        -- Refunded before delivery: the line left grand_total and order_tax,
+        -- but the customer did pay it (it is in paid_in_window) and the refund
+        -- is netted apart. Both come back here, so the ratio and the tax
+        -- describe the sale as it was paid.
+        SELECT r.order_id,
+          SUM(ri.refund_amount) AS amount,
+          -- ri.tax_amount is per refunded item, not an order column: no fan-out.
+          SUM(ri.tax_amount) AS tax -- tz-audit:ignore
+        FROM refund_items ri
+        INNER JOIN refunds r ON r.id = ri.refund_id
+        INNER JOIN order_items oi ON oi.id = ri.order_item_id
+        WHERE r.order_id IN (SELECT order_id FROM paid_per_order)
+          AND r.state IN (${refundStates})
+          AND oi.cancelled_at IS NOT NULL
+        GROUP BY r.order_id
+      ),
       order_cost AS (
         SELECT
           oi.order_id,
@@ -1104,10 +1133,11 @@ export class FinancialAnalyticsService {
       recognized AS (
         SELECT
           ppo.paid_in_window,
-          COALESCE(LEAST(ppo.paid_in_window / NULLIF(o.grand_total, 0), 1), 0) AS pay_ratio,
+          COALESCE(LEAST(ppo.paid_in_window / NULLIF(o.grand_total + COALESCE(cr.amount, 0), 0), 1), 0) AS pay_ratio,
           -- The freight tax (IVA/INC of a taxed shipping rate) lives on the
           -- order, not in order_item_taxes: it is passthrough money too.
           COALESCE(ot.passthrough_tax, 0)
+            + COALESCE(cr.tax, 0)
             + CASE WHEN o.shipping_tax_type::text IN (${taxTypes})
                 THEN COALESCE(o.shipping_tax_amount, 0) ELSE 0 END AS passthrough_tax,
           COALESCE(oc.cogs, 0) AS cogs,
@@ -1116,6 +1146,7 @@ export class FinancialAnalyticsService {
         FROM paid_per_order ppo
         INNER JOIN orders o ON o.id = ppo.order_id
         LEFT JOIN order_tax ot ON ot.order_id = ppo.order_id
+        LEFT JOIN cancelled_refund cr ON cr.order_id = ppo.order_id
         LEFT JOIN order_cost oc ON oc.order_id = ppo.order_id
       )
       SELECT
@@ -1332,6 +1363,43 @@ export class FinancialAnalyticsService {
   }
 
   /**
+   * Refunded money of CANCELLED lines (refund before delivery) for one window.
+   *
+   * Such a refund cancels its line and lowers the order's subtotal, tax and
+   * `grand_total`, while `refunds` keeps the full amount: subtracting it from
+   * order totals again would count it twice. SQL twin of
+   * `refundedOnCancelledLines`. Same states and instant as the P&L refund
+   * aggregate. Refunded freight is not here: `shipping_cost` is never lowered.
+   */
+  private async aggregateCancelledLineRefunds(
+    storeId: number,
+    startDate: Date,
+    endDate: Date,
+  ): Promise<{ amount: number; subtotal: number; tax: number }> {
+    const states = sqlStateList([...REFUND_RECOGNIZED_STATES]);
+    const rows = await (this.prisma.withoutScope() as any).$queryRaw<
+      Array<{ cancelled_amount: unknown; cancelled_tax: unknown }>
+    >`
+      SELECT
+        COALESCE(SUM(ri.refund_amount), 0) AS cancelled_amount,
+        -- ri.tax_amount is per refunded item, not an order column: no fan-out.
+        COALESCE(SUM(ri.tax_amount), 0) AS cancelled_tax -- tz-audit:ignore
+      FROM refund_items ri
+      INNER JOIN refunds r ON r.id = ri.refund_id
+      INNER JOIN order_items oi ON oi.id = ri.order_item_id
+      INNER JOIN orders o ON o.id = r.order_id
+      WHERE o.store_id = ${storeId}
+        AND r.state IN (${states})
+        AND r.created_at >= ${startDate}
+        AND r.created_at <= ${endDate}
+        AND oi.cancelled_at IS NOT NULL
+    `;
+    const amount = Number(rows?.[0]?.cancelled_amount ?? 0);
+    const tax = Number(rows?.[0]?.cancelled_tax ?? 0);
+    return { amount, subtotal: amount - tax, tax };
+  }
+
+  /**
    * Freight TAX contained in the period's refunded shipping.
    *
    * `refunds.shipping_refund` is GROSS (the shipping rate's tax is always
@@ -1399,6 +1467,8 @@ export class FinancialAnalyticsService {
       refundShippingTax,
       previousRefundShippingTax,
       restockedCogs,
+      cancelledLineRefunds,
+      previousCancelledLineRefunds,
     ] = await Promise.all([
       this.aggregateRevenueOrders(startDate, endDate),
       this.aggregateCogs(storeId, startDate, endDate),
@@ -1444,6 +1514,12 @@ export class FinancialAnalyticsService {
         previousEndDate,
       ),
       this.aggregateRestockedCogs(storeId, startDate, endDate, 'accrual'),
+      this.aggregateCancelledLineRefunds(storeId, startDate, endDate),
+      this.aggregateCancelledLineRefunds(
+        storeId,
+        previousStartDate,
+        previousEndDate,
+      ),
     ]);
 
     // ── CASH BASIS ────────────────────────────────────────────────────────────
@@ -1576,7 +1652,9 @@ export class FinancialAnalyticsService {
     // `tax_refund` is intentionally NOT subtracted: revenue already excludes tax.
     const refundShippingBase = refundShipping - refundShippingTax;
     const operatingRevenueNetRefunds =
-      operatingRevenue - refundSubtotal - refundShippingBase;
+      operatingRevenue -
+      (refundSubtotal - cancelledLineRefunds.subtotal) -
+      refundShippingBase;
     const grossProfit = operatingRevenueNetRefunds - totalCOGS;
     const grossMargin =
       operatingRevenueNetRefunds > 0
@@ -1599,7 +1677,11 @@ export class FinancialAnalyticsService {
     // went back as refunds − operating expenses. COGS is intentionally
     // excluded because it is an asset-consumption charge, not a cash outflow
     // ("salidas de dinero que no signifiquen ingreso de un activo").
-    const balance = totalInvoiced - refundAmount - operatingExpenses;
+    // Refunds of cancelled lines are already out of `grand_total`.
+    const balance =
+      totalInvoiced -
+      (refundAmount - cancelledLineRefunds.amount) -
+      operatingExpenses;
 
     // Previous period, on the SAME definitions, so the panel's growth badge is
     // not computed off a different metric than the value it sits under.
@@ -1626,7 +1708,9 @@ export class FinancialAnalyticsService {
       previousRefundAggregates._sum.amount || 0,
     );
     const previousBalance =
-      previousTotalInvoiced - previousRefundAmount - previousExpenseAggregates;
+      previousTotalInvoiced -
+      (previousRefundAmount - previousCancelledLineRefunds.amount) -
+      previousExpenseAggregates;
     // Same refund-netting on the previous period so revenue_growth is on
     // identical bases (current `operatingRevenueNetRefunds` vs previous
     // `previousOperatingRevenueNetRefunds`).
@@ -1638,7 +1722,7 @@ export class FinancialAnalyticsService {
     );
     const previousOperatingRevenueNetRefunds =
       previousOperatingRevenue -
-      previousRefundSubtotal -
+      (previousRefundSubtotal - previousCancelledLineRefunds.subtotal) -
       (previousRefundShipping - previousRefundShippingTax);
 
     // DATA-CELL-1: apply the SINGLE rounding policy (`round2`) to every emitted
@@ -1752,7 +1836,8 @@ export class FinancialAnalyticsService {
         net_margin: this.round2(netMargin),
         /**
          * Operational cash position (QUI-662): total_invoiced − refunds −
-         * operating_expenses. COGS is excluded because it is an
+         * operating_expenses. Refunds of lines cancelled before delivery are
+         * not subtracted: `total_invoiced` no longer carries them. COGS is excluded because it is an
          * asset-consumption charge, not a cash outflow.
          */
         balance: this.round2(balance),

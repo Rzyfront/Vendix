@@ -70,6 +70,8 @@ export class HttpCallError extends Error {
     message: string,
     /** True when running it again may succeed (network, timeout). */
     readonly retryable: boolean,
+    /** True when the effect may have happened: a person checks before repeating. */
+    readonly unconfirmed = false,
   ) {
     super(message);
   }

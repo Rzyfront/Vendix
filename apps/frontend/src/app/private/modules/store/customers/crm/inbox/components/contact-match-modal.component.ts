@@ -19,9 +19,9 @@ import type { ContactNoun } from '../crm-inbox.utils';
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
       [title]="copy().title"
-      [subtitle]="copy().subtitle"
-      size="sm"
+      size="md"
     >
+      <p class="mb-3 text-sm text-[var(--color-text-secondary)]">{{ copy().description }}</p>
       <div
         class="flex flex-col gap-2"
         role="radiogroup"
@@ -45,7 +45,7 @@ import type { ContactNoun } from '../crm-inbox.utils';
               (change)="selected.set(match.id)"
             />
             <span class="min-w-0 flex-1">
-              <span class="block truncate text-sm font-semibold text-[var(--color-text-primary)]">
+              <span class="block break-words text-sm font-semibold text-[var(--color-text-primary)]">
                 {{ name(match) }}
               </span>
               @if (details(match); as text) {
@@ -91,14 +91,14 @@ export class ContactMatchModalComponent {
     if (this.mode() === 'duplicate') {
       return {
         title: 'Este cliente ya existe',
-        subtitle: 'Ya está en tu tienda y no se creará otra vez. Puedes vincularle esta conversación.',
+        description: 'Ya está en tu tienda y no se creará otra vez. Puedes vincularle esta conversación.',
         dismiss: 'Volver al formulario',
         confirm: 'Vincular al existente',
       };
     }
     return {
       title: 'Elegir cliente',
-      subtitle:
+      description:
         this.matches().length > 1
           ? `Varios clientes tienen este ${this.noun()}. Elige quién escribe.`
           : `Este cliente tiene el mismo ${this.noun()}. Confirma si es quien escribe.`,

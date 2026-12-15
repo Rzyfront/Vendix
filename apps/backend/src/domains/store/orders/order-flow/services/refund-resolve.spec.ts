@@ -191,6 +191,28 @@ describe('RefundFlowService — gate de resolve canónico (paso 5, CP-REFUND-FLO
       expect(completedEmit()).toMatchObject({ is_full_refund: false });
     });
 
+    it('lo devuelto antes de entregar no cuenta como cobertura del total que ya bajó', async () => {
+      // Orden de 100: 30 devueltos antes de entregar (total 70) y 40 después.
+      // Quedan 30 sin devolver: sigue siendo un reembolso parcial.
+      const prior = {
+        id: 54,
+        amount: new Prisma.Decimal(30),
+        refund_items: [
+          { refund_amount: new Prisma.Decimal(30), order_items: { cancelled_at: new Date() } },
+        ],
+      };
+      mockPrisma.orders.findFirst.mockResolvedValue(
+        orderRow({ grand_total: new Prisma.Decimal(70), refunds: [prior] }),
+      );
+      mockPrisma.refunds.findMany.mockResolvedValue([prior]);
+      mockPrisma.refunds.findFirst.mockResolvedValue(refundRow({ amount: new Prisma.Decimal(40) }));
+
+      await service.manuallyResolveRefund(1, 55, 'completed', 'verificado', 7, 'MAN-004', RefundPayoutChannel.CASH);
+
+      expect(mockPrisma.orders.update).not.toHaveBeenCalled();
+      expect(completedEmit()).toMatchObject({ is_full_refund: false });
+    });
+
     it('orden cancelled conserva su estado (el refunded nunca pisa una cancelación)', async () => {
       mockPrisma.orders.findFirst.mockResolvedValue(orderRow({ state: 'cancelled' }));
 

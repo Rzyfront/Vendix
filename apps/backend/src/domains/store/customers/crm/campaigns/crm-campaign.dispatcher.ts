@@ -33,6 +33,7 @@ import {
 import { campaignCustomerTokens, campaignStoreTokens } from './campaign-recipient-tokens';
 import { CrmUnsubscribeService } from './crm-unsubscribe.service';
 import { pickCampaignTemplate } from './campaign-template-pick';
+import { linkConversationToCustomer } from '../contact-link/link-conversation';
 
 /** Messages per second one store's campaign hands to the outbound queue. */
 export const DEFAULT_CAMPAIGN_RATE_PER_STORE = 10;
@@ -431,10 +432,12 @@ export class CrmCampaignDispatcher {
     });
     if (!conversation.customer_id) {
       // A contact that wrote before being a customer: link it, so the consent
-      // checked at send time is this recipient's.
-      await this.prisma.crm_conversations.updateMany({
-        where: { id: conversation.id, customer_id: null },
-        data: { customer_id: recipient.customer_id },
+      // checked at send time is this recipient's (with the «BAJA» they may
+      // have asked for in that chat).
+      await linkConversationToCustomer(this.prisma, {
+        store_id: campaign.store_id,
+        conversation_id: conversation.id,
+        customer_id: recipient.customer_id,
       });
     }
 

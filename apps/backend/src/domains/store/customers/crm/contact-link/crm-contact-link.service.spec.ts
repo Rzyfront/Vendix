@@ -191,6 +191,102 @@ describe('CrmContactLinkService (QUI-1256)', () => {
   });
 });
 
+describe('a «BAJA» asked before being a customer (release review P1-1)', () => {
+  const ASKED = new Date('2027-01-05T10:00:00Z');
+  const message = (conversation_id: number, body: string | null, extra: Row = {}): Row => ({
+    store_id: STORE_A,
+    conversation_id,
+    channel: 'whatsapp',
+    direction: 'inbound',
+    body,
+    origin_key: null,
+    sent_at: ASKED,
+    created_at: ASKED,
+    ...extra,
+  });
+  const consentEvent = (created_at: Date, new_value: string): Row => ({
+    store_id: STORE_A,
+    customer_id: 4,
+    consent: 'whatsapp',
+    new_value,
+    created_at,
+  });
+
+  it('registering the customer (POS, form, checkout) keeps them opted out, with history', async () => {
+    const t = build([LAURA], [whatsapp(1)], [
+      message(1, 'Hola', { created_at: new Date('2027-01-06T10:00:00Z') }),
+      message(1, '¡Baja!'),
+    ]);
+    await expect(t.service.linkCustomerConversations(STORE_A, 4)).resolves.toBe(1);
+    expect(t.consentOf(4)).toBe('opted_out');
+    expect(t.consentEvents).toEqual([
+      expect.objectContaining({
+        store_id: STORE_A,
+        customer_id: 4,
+        consent: 'whatsapp',
+        previous_value: 'unknown',
+        new_value: 'opted_out',
+        source: 'whatsapp_keyword',
+        actor_user_id: null,
+        created_at: ASKED,
+      }),
+    ]);
+  });
+
+  it('linking by hand somebody who hides their number does it too, also for a button', async () => {
+    const t = build(
+      [{ id: 8, stores: [STORE_A] }],
+      [whatsapp(1, STORE_A, { contact_address: 'CO.1' })],
+      [message(1, 'No me interesa', { origin_key: 'whatsapp_button' })],
+    );
+    await expect(t.service.linkTo(STORE_A, 1, 8)).resolves.toBe(true);
+    expect(t.consentOf(8)).toBe('opted_out');
+    expect(t.consentEvents[0]).toMatchObject({ source: 'whatsapp_button' });
+  });
+
+  it('a chat without a «BAJA» of the customer leaves the permission as it was', async () => {
+    const t = build([LAURA], [whatsapp(1), whatsapp(2, STORE_B)], [
+      message(1, 'no quiero que me den de baja el pedido'),
+      message(1, 'BAJA', { direction: 'outbound' }),
+      message(2, 'BAJA', { store_id: STORE_B }),
+    ]);
+    await t.service.linkCustomerConversations(STORE_A, 4);
+    expect(t.customerOf(1)).toBe(4);
+    expect(t.consentOf(4)).toBe('unknown');
+    expect(t.consentEvents).toEqual([]);
+  });
+
+  it('a «sí» recorded after the «BAJA» stands; an older one does not', async () => {
+    const people = [{ ...LAURA, whatsapp_consent: 'opted_in' }];
+    const later = build(people, [whatsapp(1)], [message(1, 'BAJA')]);
+    later.consentEvents.push(consentEvent(new Date('2027-01-06T00:00:00Z'), 'opted_in'));
+    await later.service.linkCustomerConversations(STORE_A, 4);
+    expect(later.customerOf(1)).toBe(4);
+    expect(later.consentOf(4)).toBe('opted_in');
+
+    const older = build(people, [whatsapp(1)], [message(1, 'BAJA')]);
+    older.consentEvents.push(consentEvent(new Date('2027-01-04T00:00:00Z'), 'opted_in'));
+    await older.service.linkCustomerConversations(STORE_A, 4);
+    expect(older.consentOf(4)).toBe('opted_out');
+  });
+
+  it('a shared phone is not linked, but its «BAJA» counts for the new customer', async () => {
+    const t = build([LAURA, { ...LAURA, id: 5, phone: PHONE, email: null }], [whatsapp(1)], [
+      message(1, 'STOP'),
+    ]);
+    await expect(t.service.linkCustomerConversations(STORE_A, 4)).resolves.toBe(0);
+    expect(t.customerOf(1)).toBeNull();
+    expect(t.consentOf(4)).toBe('opted_out');
+  });
+
+  it('somebody else linking the chat first changes nobody', async () => {
+    const t = build([LAURA], [whatsapp(1)], [message(1, 'BAJA')]);
+    t.prisma.crm_conversations.updateMany.mockResolvedValue({ count: 0 });
+    await expect(t.service.linkTo(STORE_A, 1, 4)).resolves.toBe(false);
+    expect(t.consentOf(4)).toBe('unknown');
+  });
+});
+
 describe('CrmContactLinkListener (QUI-1256)', () => {
   const listenerOf = (link: jest.Mock) =>
     new CrmContactLinkListener({ linkCustomerConversations: link } as never);

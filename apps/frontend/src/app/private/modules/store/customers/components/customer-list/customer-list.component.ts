@@ -173,7 +173,7 @@ const SEGMENT_BULK_MAX = 500;
       @if (!loading() && customers().length > 0) {
         <div class="px-2 pb-2 pt-1 md:p-4">
           <app-responsive-data-view
-            [data]="customers()"
+            [data]="rows()"
             [columns]="columns()"
             [cardConfig]="cardConfig"
             [actions]="actions"
@@ -398,6 +398,17 @@ export class CustomerListComponent {
 
   private readonly membershipCell = viewChild<TemplateRef<unknown>>('membershipCell');
 
+  /**
+   * QUI-1263: the shared table and cards print their own dash without running
+   * `transform` when the value is empty, so the contact is already resolved here.
+   */
+  protected readonly rows = computed(() =>
+    this.customers().map((customer) => ({
+      ...customer,
+      contact: customer.phone || whatsappUsernameLabel(customer.whatsapp_username) || '—',
+    })),
+  );
+
   // Nothing here sorts: the list does not pass [sortable] and the API has no
   // sort, so no column is marked sortable.
   readonly columns = computed<TableColumn[]>(() => [
@@ -428,11 +439,9 @@ export class CustomerListComponent {
       transform: (val: any) => val || 'Sin correo',
     },
     {
-      key: 'phone',
+      key: 'contact',
       label: 'Teléfono',
       priority: 3,
-      transform: (val: any, row?: any) =>
-        val || whatsappUsernameLabel(row?.whatsapp_username) || 'Sin teléfono',
     },
     {
       key: 'crm_memberships',
@@ -452,11 +461,9 @@ export class CustomerListComponent {
     avatarShape: 'circle',
     detailKeys: [
       {
-        key: 'phone',
+        key: 'contact',
         label: 'Teléfono',
         icon: 'phone',
-        transform: (v: any, item?: any) =>
-          v || whatsappUsernameLabel(item?.whatsapp_username) || 'Sin teléfono',
       },
       {
         key: 'document_number',

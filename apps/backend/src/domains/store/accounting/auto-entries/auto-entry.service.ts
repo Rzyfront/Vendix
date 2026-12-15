@@ -205,6 +205,7 @@ function mirrorPostedLines(
       description,
       debit_amount: value < 0 ? amount : 0,
       credit_amount: value > 0 ? amount : 0,
+      posted_account: true,
     });
   }
   return lines;
@@ -348,6 +349,14 @@ export interface AutoEntryLine {
    * that carries `reason_text`. Never posted on another concept's account.
    */
   unresolved?: { key: string; reason_text: string };
+  /**
+   * The code was copied from an already POSTED line (reversals): it must hit
+   * that same account so the balance goes back to zero. Entries posted before
+   * the grouping-account check sit in grouping accounts (1105, 4135, 5195…),
+   * so `postAutoEntry` accepts the account as is. Never set it on a line whose
+   * code comes from a mapping or an entity.
+   */
+  posted_account?: true;
 }
 
 /**
@@ -627,6 +636,7 @@ export class AutoEntryService {
       description: params.description,
       debit_amount: params.side === 'debit' ? a.amount : 0,
       credit_amount: params.side === 'credit' ? a.amount : 0,
+      posted_account: true,
     }));
     if (remainder > 0) lines.push(await params.fallback(remainder));
     return lines;
@@ -1454,12 +1464,14 @@ export class AutoEntryService {
             description: 'Reversa autorretención (pasivo)',
             debit_amount: row.cents / 100,
             credit_amount: 0,
+            posted_account: true as const,
           })),
           ...live(credits).map((row) => ({
             account_code: row.code,
             description: 'Reversa autorretención (anticipo)',
             debit_amount: 0,
             credit_amount: row.cents / 100,
+            posted_account: true as const,
           })),
         ],
         user_id: params.user_id,
@@ -2788,12 +2800,14 @@ export class AutoEntryService {
           continue;
         }
         reason_text = decision.reason_text ?? 'la cuenta configurada no es válida';
-      } else if (account) {
+      } else if (account && !line.posted_account) {
         const reason = structuralMismatch(account);
         if (!reason) continue;
         reason_text = meaningMismatchText(reason, line.account_code, account);
       } else {
-        continue; // Missing non-mapping account: the error path below.
+        // Reversal of a posted line (same account, as is), or a missing
+        // non-mapping account (the error path below).
+        continue;
       }
 
       const suspense = await this.account_mapping_service.ensureSuspenseAccount(
@@ -4510,7 +4524,13 @@ export class AutoEntryService {
     order_id: number,
     organization_id: number,
     transaction?: Prisma.TransactionClient,
-  ): Promise<{ cents: bigint; entry_ids: number[]; cash_account_code: string } | null> {
+  ): Promise<{
+    cents: bigint;
+    entry_ids: number[];
+    cash_account_code: string;
+    /** Posted before the grouping-account check (e.g. 1105): not postable today. */
+    cash_account_is_grouping: boolean;
+  } | null> {
     const db = transaction ?? this.prisma.withoutScope();
     const notes = await db.invoices.findMany({
       where: {
@@ -4532,7 +4552,10 @@ export class AutoEntryService {
         id: true,
         total_credit: true,
         accounting_entry_lines: {
-          select: { credit_amount: true, account: { select: { code: true } } },
+          select: {
+            credit_amount: true,
+            account: { select: { code: true, accepts_entries: true } },
+          },
         },
       },
       orderBy: { id: 'asc' },
@@ -4552,6 +4575,7 @@ export class AutoEntryService {
       ),
       entry_ids: (entries as any[]).map((e) => e.id),
       cash_account_code: String(credit_line.account.code),
+      cash_account_is_grouping: credit_line.account.accepts_entries === false,
     };
   }
 
@@ -5472,6 +5496,7 @@ export class AutoEntryService {
       // Reversa: invierte débito↔crédito de la línea original 1:1.
       debit_amount: Number(line.credit_amount),
       credit_amount: Number(line.debit_amount),
+      posted_account: true,
       third_party: line.third_party_id
         ? {
             id: line.third_party_id,
@@ -7436,7 +7461,7 @@ export class AutoEntryService {
           ? 0n
           : getCents(gross_amount - Number(data.tip_amount ?? 0)));
       if (credit_note_lane.cents + 1n >= refunded_cents) {
-        const channel_line = await this.resolveAccountLine(
+        let channel_line = await this.resolveAccountLine(
           data.organization_id,
           this.resolveRefundCreditKey({
             effective_channel: data.effective_channel,
@@ -7448,6 +7473,22 @@ export class AutoEntryService {
           data.store_id,
         );
         if (!channel_line) throw new Error('Refund payout channel account is not configured');
+        // A note posted before the grouping-account check credited the parent
+        // (1105) of the auxiliary the channel uses today (110505): it is the
+        // same cash, so the payout leaves from where the sale and the note
+        // posted, never a second time from the auxiliary.
+        if (
+          credit_note_lane.cash_account_is_grouping &&
+          channel_line.account_code.startsWith(credit_note_lane.cash_account_code)
+        ) {
+          channel_line = {
+            account_code: credit_note_lane.cash_account_code,
+            description: channel_line.description,
+            debit_amount: channel_line.debit_amount,
+            credit_amount: channel_line.credit_amount,
+            posted_account: true,
+          };
+        }
         // QUI-576 (P0-2): con retención reversada la NC reversó el BRUTO
         // contra la cuenta del cobro; aquí sale el neto por el canal y la
         // retención vuelve a 1355xx.
@@ -7489,6 +7530,7 @@ export class AutoEntryService {
               description: 'Reverso ya contabilizado por nota crédito',
               debit_amount: saleAmount,
               credit_amount: 0,
+              posted_account: true as const,
             }] : []),
             ...(tipLine ? [tipLine] : []),
             ...(withholding_reversal_cents > 0

@@ -1,5 +1,10 @@
 import { ResolvedCredential } from '../secrets/workflow-secrets.service';
-import { OutboundHttpRequest, OutboundHttpResponse } from '../webhooks/webhook-transport';
+import {
+  OutboundHttpRequest,
+  OutboundHttpResponse,
+  OutboundTimeoutError,
+  markRequestNotSent,
+} from '../webhooks/webhook-transport';
 import { HttpCallError } from '../engine/actions/http.actions';
 import { ExternalConnectorsClient } from './external-connectors.client';
 
@@ -47,6 +52,12 @@ function build(stored: ResolvedCredential[], replies: OutboundHttpResponse[] = [
   };
   return { client, secrets, limits, audit, sent, smtp, smtpOptions };
 }
+
+const UNCONFIRMED = {
+  retryable: false,
+  unconfirmed: true,
+  message: expect.stringContaining('no se pudo confirmar; revisa antes de repetir'),
+};
 
 const email = {
   from: 'Mi Tienda <ventas@tienda.co>',
@@ -136,7 +147,7 @@ describe('ExternalConnectorsClient (QUI-1225 F6)', () => {
       expect(k.sent).toHaveLength(0);
     });
 
-    it('a refusal is permanent with the reason, masked; 429/5xx are retryable', async () => {
+    it('a refusal is permanent with the reason, masked; 429 is retryable', async () => {
       const k = build(
         [key('TG', TOKEN, 'api.telegram.org')],
         [
@@ -155,7 +166,7 @@ describe('ExternalConnectorsClient (QUI-1225 F6)', () => {
       const k = build([key('TG', TOKEN, 'api.telegram.org')]);
       k.client.transport = jest.fn().mockRejectedValue(Object.assign(new Error(`connect ${TOKEN}`), { code: 'ECONNRESET' }));
       const e = await k.client.telegramSend(1, 'TG', '123', 'x').catch((x) => x);
-      expect(e).toMatchObject({ kind: 'network', retryable: true });
+      expect(e).toMatchObject({ kind: 'network', retryable: false, unconfirmed: true });
       expect(e.message).not.toContain(TOKEN);
     });
 
@@ -266,7 +277,7 @@ describe('ExternalConnectorsClient (QUI-1225 F6)', () => {
     it('rejects invalid addresses before calling and maps provider refusals', async () => {
       const k = build(
         [key('RESEND', 're_0123456789abcdef', 'api.resend.com')],
-        [res(422, { message: 'The ventas@tienda.co domain is not verified' }), res(500, {})],
+        [res(422, { message: 'The ventas@tienda.co domain is not verified' }), res(500, {}), res(500, {})],
       );
       await expect(k.client.emailApiSend(1, 'resend', 'RESEND', { ...email, to: 'no es correo' })).rejects.toMatchObject({
         kind: 'invalid',
@@ -276,7 +287,9 @@ describe('ExternalConnectorsClient (QUI-1225 F6)', () => {
         retryable: false,
         message: expect.stringContaining('domain is not verified'),
       });
-      await expect(k.client.emailApiSend(1, 'resend', 'RESEND', email)).rejects.toMatchObject({ retryable: true });
+      // A node sends its key and Resend drops the repeat; an AI tool has no key.
+      await expect(k.client.emailApiSend(1, 'resend', 'RESEND', email, 'wf-1')).rejects.toMatchObject({ retryable: true });
+      await expect(k.client.emailApiSend(1, 'resend', 'RESEND', email)).rejects.toMatchObject(UNCONFIRMED);
     });
 
     it('Probar: a send-only Resend key is valid; SendGrid needs the mail.send scope', async () => {
@@ -328,14 +341,74 @@ describe('ExternalConnectorsClient (QUI-1225 F6)', () => {
       expect(k.smtpOptions).toHaveLength(0);
     });
 
-    it('a wrong password is permanent and masked; a connection drop is retryable', async () => {
+    it('a wrong password is permanent and masked; a failure before the message is retryable, one during it is not', async () => {
       const k = build([key('SMTP_PASS', 'clave-super-secreta', 'smtp.tienda.co')]);
       k.smtp.sendMail.mockRejectedValueOnce(Object.assign(new Error('Invalid login'), { code: 'EAUTH', responseCode: 535 }));
       const e = await k.client.smtpSend(1, 'SMTP_PASS', 'ventas@tienda.co', 587, email).catch((x) => x);
       expect(e).toMatchObject({ retryable: false, message: expect.stringContaining('rechazó el usuario o la contraseña') });
       expect(e.message).not.toContain('clave-super-secreta');
-      k.smtp.sendMail.mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' }));
-      await expect(k.client.smtpSend(1, 'SMTP_PASS', 'ventas@tienda.co', 587, email)).rejects.toMatchObject({ retryable: true });
+      const fail = (props: Record<string, unknown>) => {
+        k.smtp.sendMail.mockRejectedValueOnce(Object.assign(new Error('x'), props));
+        return expect(k.client.smtpSend(1, 'SMTP_PASS', 'ventas@tienda.co', 587, email)).rejects;
+      };
+      // The shapes nodemailer 10 gives each failure.
+      await fail({ code: 'ESOCKET', originalCode: 'ECONNREFUSED', command: 'CONN' }).toMatchObject({ retryable: true });
+      await fail({ code: 'ETIMEDOUT', timeoutType: 'CONNECT_TIMEOUT', command: 'CONN' }).toMatchObject({ retryable: true });
+      await fail({ code: 'EENVELOPE', responseCode: 450, command: 'RCPT TO' }).toMatchObject({ retryable: true });
+      await fail({ code: 'EMESSAGE', responseCode: 451, command: 'DATA' }).toMatchObject({ retryable: true });
+      await fail({ code: 'ETIMEDOUT', timeoutType: 'SOCKET_TIMEOUT', command: 'CONN' }).toMatchObject(UNCONFIRMED);
+      await fail({ code: 'ECONNECTION', command: 'CONN' }).toMatchObject(UNCONFIRMED);
+    });
+  });
+
+  describe('a service that cannot drop a repeat (release review P1-3)', () => {
+    const stored = () => [
+      key('TG', TOKEN, 'api.telegram.org'),
+      key('HOJA', SCRIPT_URL, 'script.google.com'),
+      key('SENDGRID', 'SG.0123456789abcdef', 'api.sendgrid.com'),
+    ];
+    type Kit = ReturnType<typeof build>;
+    const calls: [string, (k: Kit) => Promise<unknown>][] = [
+      ['Telegram', (k) => k.client.telegramSend(1, 'TG', '123', 'x')],
+      ['Google Sheets', (k) => k.client.sheetsAppendRow(1, 'HOJA', ['a'])],
+      ['SendGrid', (k) => k.client.emailApiSend(1, 'sendgrid', 'SENDGRID', email, 'wf-1')],
+    ];
+
+    it.each(calls)('%s: a timeout, a cut or a 5xx after sending is definitive', async (_name, run) => {
+      const k = build(stored(), [res(503, {}), res(408, {})]);
+      await expect(run(k)).rejects.toMatchObject(UNCONFIRMED);
+      await expect(run(k)).rejects.toMatchObject(UNCONFIRMED);
+      k.client.transport = jest.fn().mockRejectedValueOnce(new OutboundTimeoutError(10));
+      await expect(run(k)).rejects.toMatchObject({ ...UNCONFIRMED, kind: 'timeout' });
+      k.client.transport = jest.fn().mockRejectedValueOnce(Object.assign(new Error('x'), { code: 'ECONNRESET' }));
+      await expect(run(k)).rejects.toMatchObject(UNCONFIRMED);
+    });
+
+    it.each(calls)('%s: a failure before sending and a 429 are retried', async (_name, run) => {
+      const k = build(stored(), [res(429, {})]);
+      await expect(run(k)).rejects.toMatchObject({ retryable: true, unconfirmed: false });
+      for (const error of [Object.assign(new Error('x'), { code: 'ECONNREFUSED' }), new OutboundTimeoutError(10)]) {
+        k.client.transport = jest.fn().mockRejectedValueOnce(markRequestNotSent(error));
+        await expect(run(k)).rejects.toMatchObject({ retryable: true, unconfirmed: false });
+      }
+      k.client.resolver = jest.fn().mockRejectedValue(Object.assign(new Error('x'), { code: 'EAI_AGAIN' }));
+      await expect(run(k)).rejects.toMatchObject({ retryable: expect.any(Boolean), unconfirmed: false });
+    });
+
+    it('Sheets: once the script ran, failing to read its output never repeats the row', async () => {
+      const k = build(stored(), [res(302, '', { location: ECHO_URL }), res(429, {})]);
+      await expect(k.client.sheetsAppendRow(1, 'HOJA', ['a'])).rejects.toMatchObject(UNCONFIRMED);
+      k.client.transport = jest
+        .fn()
+        .mockResolvedValueOnce(res(302, '', { location: ECHO_URL }))
+        .mockRejectedValueOnce(markRequestNotSent(new Error('refused')));
+      await expect(k.client.sheetsAppendRow(1, 'HOJA', ['a'])).rejects.toMatchObject(UNCONFIRMED);
+    });
+
+    it('«Probar» creates nothing, so its failures stay temporary', async () => {
+      const k = build(stored(), [res(503, {}), res(503, {})]);
+      await expect(k.client.telegramCheck(1, 'TG')).rejects.toMatchObject({ retryable: true });
+      await expect(k.client.sheetsCheck(1, 'HOJA')).rejects.toMatchObject({ retryable: true });
     });
   });
 });

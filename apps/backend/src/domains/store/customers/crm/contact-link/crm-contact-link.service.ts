@@ -14,6 +14,7 @@ import {
   isSamePhone,
   phoneDigits,
 } from '../../../../../messaging/contacts/contact-customer-resolver';
+import { applyConversationOptOut, linkConversationToCustomer } from './link-conversation';
 import { assignCustomerAdOrigin } from '../../../../public/meta-whatsapp/inbound/meta-ad-referral';
 
 /** Digits every way of saving the same number shares (no calling code). */
@@ -119,7 +120,21 @@ export class CrmContactLinkService {
       );
       if (!owned) continue;
       const match = await findOnlyStoreCustomer(this.prisma, storeId, identifiers);
-      if (match.customer_id !== customerId) continue;
+      if (match.customer_id !== customerId) {
+        // The number is theirs too, but shared: nobody is linked. A «BAJA» from
+        // it still counts for each of them, as when it arrives.
+        const samePhone = identifiers.some(
+          (contact) => contact.kind === 'phone' && isSamePhone(contact.value, customer.phone),
+        );
+        if (samePhone) {
+          await applyConversationOptOut(this.prisma, {
+            store_id: storeId,
+            conversation_id: conversation.id,
+            customer_id: customerId,
+          });
+        }
+        continue;
+      }
       if (await this.write(conversation, customerId)) linked += 1;
     }
     return linked;
@@ -241,15 +256,12 @@ export class CrmContactLinkService {
     conversation: LinkableConversation,
     customerId: number,
   ): Promise<boolean> {
-    const { count } = await this.prisma.crm_conversations.updateMany({
-      where: {
-        id: conversation.id,
-        store_id: conversation.store_id,
-        customer_id: null,
-      },
-      data: { customer_id: customerId },
+    const linked = await linkConversationToCustomer(this.prisma, {
+      store_id: conversation.store_id,
+      conversation_id: conversation.id,
+      customer_id: customerId,
     });
-    if (!count) return false;
+    if (!linked) return false;
     // QUI-1216: a chat that came from an ad gives its origin to the customer
     // linked later. The link already happened: a failure here only logs.
     if (conversation.ad_id) {
