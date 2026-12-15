@@ -727,22 +727,16 @@ export class PosShippingStepComponent {
           lastCustomerStamp = customerStamp;
           this.applyPreferredAddress();
         } else if (customerStamp !== lastCustomerStamp) {
-          // QUI-1255 — el mismo cliente fue editado inline desde el checkout:
-          // refresca la dirección en uso si coincide el id o el teléfono inicial
-          // del formulario vacío, sin borrar ni reiniciar la selección de envío.
+          // QUI-1255 — el mismo cliente fue editado inline desde el checkout.
+          // Esa edición nunca cambia direcciones de envío, así que la dirección
+          // activa no se toca: volver a poner la fila guardada borraría la calle
+          // o el punto que el cajero ya corrigió en «Envío» (solo se guardan al
+          // cobrar) y dejaría el costo cotizado para otra dirección. Lo único
+          // derivado es el teléfono precargado de un formulario aún sin llenar.
           lastCustomerStamp = customerStamp;
           const customer = cart?.customer;
-          const activeId = this.addressId();
-          if (activeId != null && customer) {
-            const updatedAddr =
-              customer.billing_address?.id === activeId
-                ? customer.billing_address
-                : customer.addresses?.find((a) => a.id === activeId);
-            if (updatedAddr) {
-              this.setAddress(this.toAddressPayload(updatedAddr), activeId);
-            }
-          } else if (
-            !activeId &&
+          if (
+            !this.addressId() &&
             !this.freeAddressEdited() &&
             !this.address()?.address_line1 &&
             customer?.phone
