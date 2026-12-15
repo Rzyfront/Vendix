@@ -74,6 +74,10 @@ import { OrderHistoryService } from '../../order-history/order-history.service';
 import { lineConsumesOwnStock } from '../../utils/resolve-line-destination.util';
 import { assertOrderNotInvoiceLocked } from '../../utils/invoice-lock.util';
 import { assertNoActiveFinancialSplit } from '../../shared/financial-split-policy';
+import {
+  REFUND_ITEMS_NET_SELECT,
+  refundedOnCancelledLines,
+} from '../../shared/refund-cancelled-lines.util';
 
 // order-truth-and-invoice-tz plan (B1b) — was a hand-synced local copy of
 // `['delivered', 'finished']`; now reuses the single source of truth in
@@ -2987,7 +2991,12 @@ export class RefundFlowService {
         },
         refunds: {
           where: { state: 'completed' },
-          select: { id: true, amount: true, shipping_refund: true },
+          select: {
+            id: true,
+            amount: true,
+            shipping_refund: true,
+            refund_items: REFUND_ITEMS_NET_SELECT,
+          },
         },
       },
     });
@@ -2999,9 +3008,11 @@ export class RefundFlowService {
       include: {
         refund_items: {
           select: {
+            refund_amount: true,
             tax_amount: true,
             order_items: {
               select: {
+                cancelled_at: true,
                 order_item_taxes: { select: { tax_type: true, tax_amount: true } },
               },
             },
@@ -3052,6 +3063,8 @@ export class RefundFlowService {
     // completar otro parcial entre ambas lecturas y dejarlo viejo.
     let isFullRefund = priorCompletedTotal
       .plus(new Prisma.Decimal(refund.amount as any))
+      // Lo devuelto antes de entregar ya bajó `grand_total`: no cubre el resto.
+      .minus(refundedOnCancelledLines([...(order.refunds ?? []), refund]).amount)
       .greaterThanOrEqualTo(orderGrandTotal.minus(0.01));
     // La orden sólo se promueve desde estados reembolsables: una orden
     // `cancelled` (cancelación ADR-12/efectivo) conserva su estado — el
@@ -3096,7 +3109,7 @@ export class RefundFlowService {
         await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} AND store_id = ${order.store_id} FOR UPDATE`;
         const prior = await tx.refunds.findMany({
           where: { order_id: orderId, state: 'completed' },
-          select: { id: true, amount: true },
+          select: { id: true, amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
         });
         // Release-853 (paso 7) — `is_full_refund` bajo el lock: la lectura
         // pre-tx pudo quedar vieja si otro resolve concurrente completó un
@@ -3108,6 +3121,7 @@ export class RefundFlowService {
             new Prisma.Decimal(0),
           )
           .plus(new Prisma.Decimal(refund.amount as any))
+          .minus(refundedOnCancelledLines([...prior, refund]).amount)
           .greaterThanOrEqualTo(orderGrandTotal.minus(0.01));
         willPromoteOrder =
           targetState === 'completed' &&
