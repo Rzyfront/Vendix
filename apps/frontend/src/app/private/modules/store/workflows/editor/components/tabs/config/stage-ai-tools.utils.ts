@@ -57,8 +57,8 @@ export interface AiToolsContext {
  * H2 (review r1): whether a catalog capability can be added in this context.
  * The reads «del cliente del chat» (`kind: 'read'` with `scope_input`) only
  * exist in «Responder con IA»; writes with a customer scope stay everywhere.
- * The searches of any customer or supplier (`ai.conversation` false) are the
- * opposite: never in «Responder con IA».
+ * The actions that cannot be kept to the chat customer (`ai.conversation`
+ * false) are the opposite: never in «Responder con IA».
  */
 export function offersTool(capability: WorkflowCapability, context: AiToolsContext = {}): boolean {
   if (context.conversation && !capability.ai.conversation) return false;
@@ -108,7 +108,7 @@ export function toolBlockedReason(
   // warns here instead of only at publish time.
   if (!capability.ai.enabled) return 'Ya no se puede usar como herramienta de la IA: quítala.';
   if (context.conversation && !capability.ai.conversation) {
-    return 'No se puede usar en «Responder con IA» porque mostraría datos de otras personas: quítala.';
+    return 'No se puede usar en «Responder con IA» porque mostraría o cambiaría datos de otras personas: quítala.';
   }
   if (!offersTool(capability, context)) return 'Solo se puede usar en «Responder con IA»: quítala.';
   return hasPermission(capability.permission)
