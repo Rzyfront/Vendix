@@ -91,10 +91,8 @@ export function quickEditVerificationDigit(identity: DocumentIdentityValue): str
 }
 
 /**
- * Payload del PATCH. Nombre y apellido viajan SIEMPRE: `update()` del backend
- * escribe `first_name: dto.first_name ?? ''` (igual el apellido), así que
- * omitirlos borraría el nombre del cliente (mismo contrato que documenta
- * `customers-bulk-edit.service.ts`). El resto viaja solo si cambió: un PATCH
+ * Payload del PATCH. Nombre y apellido viajan SIEMPRE, vacíos si se borraron
+ * (uno omitido conserva el guardado, QUI-1262). El resto viaja solo si cambió: un PATCH
  * con datos sin tocar re-dispara validaciones sobre fichas antiguas que nadie
  * está corrigiendo ahora (coherencia persona/documento, unicidad).
  *

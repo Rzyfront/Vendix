@@ -402,6 +402,29 @@ describe('CustomerModalComponent', () => {
       expect(submit()[0].whatsapp_username).toBeNull();
     });
 
+    it('QUI-1263: al editar, «Más datos» dice que ahí está el usuario de WhatsApp', async () => {
+      await open({ customer: LAURA });
+      const toggle = (fixture.nativeElement as HTMLElement).querySelector(
+        '[aria-controls="customer-modal-more-data"]',
+      );
+      expect(toggle?.textContent).toContain('usuario de WhatsApp');
+    });
+
+    it('QUI-1263: cambiar el usuario viaja y se ve al reabrir la ficha', async () => {
+      await open({ customer: LAURA });
+      component.addressValid.set(true);
+      component.form.patchValue({ whatsapp_username: '@Laura.Nueva' });
+      const saved = submit()[0];
+      expect(saved.whatsapp_username).toBe('laura.nueva');
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.componentRef.setInput('customer', null);
+      await settle();
+      fixture.componentRef.setInput('customer', { ...LAURA, whatsapp_username: saved.whatsapp_username });
+      fixture.componentRef.setInput('isOpen', true);
+      await settle();
+      expect(component.form.controls['whatsapp_username'].value).toBe('laura.nueva');
+    });
+
     it('una ficha que no trae el dato no lo borra al guardar', async () => {
       const { whatsapp_username: _omit, ...partial } = LAURA;
       await open({ customer: partial as Customer });
