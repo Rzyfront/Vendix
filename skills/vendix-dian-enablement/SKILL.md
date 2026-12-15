@@ -66,7 +66,7 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 
 - DIAN numbers by (issuer NIT, prefix, document type). Two accounts that declare the same NIT (demo stores using the platform software) with overlapping ranges would emit duplicate consecutives, which DIAN rejects irreversibly (D11).
 - `assertNoCrossTenantNumberingOverlap` in `BE/utils/cross-tenant-numbering-guard.util.ts` is the single implementation. Call it from create/update/apply-range paths (`resolutions.service.ts`, `dian-numbering-range.service.ts`, organization service).
-- The issuer NIT set of an entity is the union of `accounting_entities.tax_id` and `dian_configurations.nit`, normalized by `normalizeIssuerNit` (digits only, DV dropped).
+- The issuer NIT of an entity is resolved only by `issuerNitsOf` (shared by 017, 018, taken numbers and the advisory lock): the `dian_configurations.nit` values when at least one is readable, otherwise `accounting_entities.tax_id`. Never add `tax_id` on top: a store entity may carry the NIT inherited from the organization, which made stores with their own NIT look like one issuer. Several configs that disagree all count (any shared NIT = same issuer). Normalized by `normalizeIssuerNit` (digits only, DV dropped).
 - Counts ARCHIVED rows too (they still occupy numbers). Inside a transaction pass `lock_in_transaction: true` to take the advisory lock by (NIT, prefix, type) so two accounts cannot pass the guard simultaneously.
 - **D10 exception:** types with an internal series (`internalSeriesPrefixFor !== null`) are skipped: that numbering is ours, not DIAN's.
 - The error exposes only the requested range and the occupied ranges, never ids, names or accounts of the other party.
@@ -74,7 +74,7 @@ Paths below are under `apps/backend/src/domains/store/invoicing/` (`BE`) unless 
 ### Rule 4b - Shared prefix, independent numbering (`INVOICING_RESOLUTION_018`, Rafael 2026-12-11)
 
 - "It does not matter that different stores share a prefix as long as numbering is independent." NEVER block by prefix alone.
-- `assertNoSameIssuerRangeOverlap` (`BE/utils/same-issuer-numbering.util.ts`) rejects only a same prefix + type whose range overlaps another series of the SAME issuer in the organization (same `accounting_entity_id`, or sibling entity with the same normalized `tax_id`). Covers internal series and archived-but-consumed rows; `SETP` exempt. Called by store/org create, edit/reactivate and archive-with-replacement.
+- `assertNoSameIssuerRangeOverlap` (`BE/utils/same-issuer-numbering.util.ts`) rejects only a same prefix + type whose range overlaps another series of the SAME issuer in the organization (same `accounting_entity_id`, or sibling entity with the same issuer NIT, Rule 4). Covers internal series and archived-but-consumed rows; `SETP` exempt. Called by store/org create, edit/reactivate and archive-with-replacement.
 - Different NIT + same prefix + overlapping ranges is valid. Taken numbers, recycling and `invoice_number_reservations` are scoped by issuer (`accounting_entity_id` + prefix, unique `invoice_number_reservations_entity_prefix_number_key`), never by organization: store B must not skip store A's numbers.
 - Internal-series auto-provisioning (`pickInternalSeriesPrefix`) derives a store prefix only when the default prefix is taken under the same issuer.
 

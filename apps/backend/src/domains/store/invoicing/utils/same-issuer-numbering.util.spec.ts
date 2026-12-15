@@ -148,6 +148,36 @@ describe('same-issuer-numbering.util', () => {
     ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_018' });
   });
 
+  it('tax_id heredado igual pero NIT DIAN distinto: NO son mismo emisor, el cruce pasa', async () => {
+    const client = createClient(
+      [ncvsDeKK()],
+      { 122: '900999999-1', 138: '900999999-1' },
+      { 122: [{ nit: '901111111-1' }], 138: [{ nit: '902.222.222' }] },
+    );
+    await expect(
+      sameIssuerEntityIds(client, { organization_id: ORG, accounting_entity_id: 122 }),
+    ).resolves.toEqual([122]);
+    await expect(
+      sameIssuerEntityIds(client, { organization_id: ORG, accounting_entity_id: 138 }),
+    ).resolves.toEqual([138]);
+    await expect(
+      assertNoSameIssuerRangeOverlap(client, input({ lock_in_transaction: true })),
+    ).resolves.toBeUndefined();
+    const keys = (client.$executeRaw as jest.Mock).mock.calls.map((c) => c[1]);
+    expect(keys).toEqual(['numbering:901111111:ncvs:credit_note']);
+  });
+
+  it('NIT DIAN igual con tax_id distinto: mismo emisor, el cruce se rechaza con 018', async () => {
+    const client = createClient(
+      [ncvsDeKK()],
+      { 122: '900999999', 138: '800555444-2' },
+      { 122: [{ nit: '901.111.111-1' }], 138: [{ nit: '901111111' }] },
+    );
+    await expect(
+      assertNoSameIssuerRangeOverlap(client, input()),
+    ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_018' });
+  });
+
   it('dentro de una transacción toma el candado (NIT, prefijo, tipo) de la 017 antes de leer', async () => {
     const client = createClient([], { 122: '901111111-1', 138: '902222222' });
     await assertNoSameIssuerRangeOverlap(
@@ -184,7 +214,8 @@ describe('same-issuer-numbering.util', () => {
     it('toma cada llave (NIT, prefijo, tipo) una vez, en orden total NIT → prefijo, y devuelve los prefijos bajo candado', async () => {
       const db = new FakeDb({
         accounting_entities: [
-          { id: 5, organization_id: 1, tax_id: '902.222.222-2', dian_configurations: [{ nit: '901111111' }] },
+          // Dos configs DIAN que discrepan: una llave por NIT; el tax_id no aporta.
+          { id: 5, organization_id: 1, tax_id: '900999999', dian_configurations: [{ nit: '902.222.222-2' }, { nit: '901111111' }] },
         ],
       });
       const held = await lockSameIssuerNumberingPrefixes(db.tx(), {

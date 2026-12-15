@@ -1395,23 +1395,46 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
     /**
      * Prefijo compartido (Rafael, 11-dic): la organización tiene la entidad
      * propia y la de Tienda Sur (77). `mismoNit` decide si facturan con el
-     * mismo NIT; la fila FE 1–5000 de Sur está vigente.
+     * mismo NIT; la fila FE 1–5000 de Sur está vigente. Con `nitDian` las dos
+     * heredan el `tax_id` de la organización y su NIT real —el de la entidad
+     * propia y el de Sur— está en la configuración DIAN.
      */
     const ENTIDAD_SUR = 77;
-    const conFeDeSur = (prisma: any, opts: { mismoNit: boolean }) => {
+    const conFeDeSur = (
+      prisma: any,
+      opts: { mismoNit: boolean } | { nitDian: [string, string] },
+    ) => {
       const unscoped = prisma.__unscoped;
-      const tax: Record<number, string> = {
-        [ACCOUNTING_ENTITY_ID]: '900123456-1',
-        [ENTIDAD_SUR]: opts.mismoNit ? '900123456' : '811222333-4',
-      };
+      const nit_dian = 'nitDian' in opts ? opts.nitDian : null;
+      const tax: Record<number, string> =
+        'nitDian' in opts
+          ? {
+              [ACCOUNTING_ENTITY_ID]: '900999999-1',
+              [ENTIDAD_SUR]: '900999999-1',
+            }
+          : {
+              [ACCOUNTING_ENTITY_ID]: '900123456-1',
+              [ENTIDAD_SUR]: opts.mismoNit ? '900123456' : '811222333-4',
+            };
+      const dianOf = (id: number) =>
+        nit_dian
+          ? [{ nit: nit_dian[id === ACCOUNTING_ENTITY_ID ? 0 : 1] }]
+          : [];
       unscoped.accounting_entities.findFirst.mockImplementation(async (args: any) =>
         tax[args?.where?.id] !== undefined
-          ? { tax_id: tax[args.where.id], dian_configurations: [] }
+          ? {
+              tax_id: tax[args.where.id],
+              dian_configurations: dianOf(args.where.id),
+            }
           : null,
       );
       unscoped.accounting_entities.findMany.mockImplementation(async (args: any) =>
         args?.where?.organization_id === ORGANIZATION_ID
-          ? Object.entries(tax).map(([id, tax_id]) => ({ id: Number(id), tax_id }))
+          ? Object.entries(tax).map(([id, tax_id]) => ({
+              id: Number(id),
+              tax_id,
+              dian_configurations: dianOf(Number(id)),
+            }))
           : [],
       );
       unscoped.invoice_resolutions.findMany.mockImplementation(async (args: any) =>
@@ -1448,6 +1471,36 @@ describe('OrgInvoiceResolutionsService (paridad de validación con el carril de 
       await service.update(60, { is_active: true } as any);
 
       expect(prisma.__unscoped.invoice_resolutions.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('tax_id heredado igual y NIT DIAN distinto: alta y reactivación pasan, las dos con el candado del NIT DIAN', async () => {
+      const llaves = (prisma: any) =>
+        new Set(
+          (prisma.__unscoped.$executeRaw as jest.Mock).mock.calls.map(
+            (c: any[]) => c[1],
+          ),
+        );
+      const nitDian: [string, string] = ['901111111-1', '902222222-2'];
+
+      const alta = createOrgService({ fiscal_scope: 'STORE' });
+      conFeDeSur(alta.prisma, { nitDian });
+      await alta.service.create(facturaVentaValida() as any);
+      expect(
+        alta.prisma.__unscoped.invoice_resolutions.create,
+      ).toHaveBeenCalledTimes(1);
+
+      const edicion = createOrgService({
+        resolution: { ...consumidaDeNorte, current_number: 0, is_active: false },
+      });
+      conFeDeSur(edicion.prisma, { nitDian });
+      await edicion.service.update(60, { is_active: true } as any);
+      expect(
+        edicion.prisma.__unscoped.invoice_resolutions.update,
+      ).toHaveBeenCalledTimes(1);
+
+      const esperada = new Set(['numbering:901111111:fe:sales_invoice']);
+      expect(llaves(alta.prisma)).toEqual(esperada);
+      expect(llaves(edicion.prisma)).toEqual(esperada);
     });
 
     it('reactivar una fila SIN consumir cuyo rango cruza otra serie del mismo NIT se rechaza con 018', async () => {

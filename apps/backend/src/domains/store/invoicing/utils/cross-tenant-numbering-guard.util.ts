@@ -12,11 +12,11 @@ import {
  * con el software de la plataforma); si registran el mismo prefijo + tipo con
  * rangos solapados emitirían consecutivos duplicados, y ese rechazo es definitivo.
  *
- * El «conjunto de NIT emisores» de una entidad contable es la unión de
- * `accounting_entities.tax_id` (puede ser un valor de semilla) y de
- * `dian_configurations.nit` (el que viaja en el XML). La consulta es de SOLO
- * LECTURA y cruza tenants a propósito: por eso recibe un cliente sin scope y
- * selecciona lo mínimo (rangos), nunca ids ni nombres ajenos.
+ * El NIT emisor de una entidad contable es el de su configuración DIAN
+ * (`dian_configurations.nit`, el que viaja en el XML);
+ * `accounting_entities.tax_id` es solo respaldo (ver `issuerNitsOf`). La
+ * consulta es de SOLO LECTURA y cruza tenants a propósito: por eso recibe un
+ * cliente sin scope y selecciona lo mínimo (rangos), nunca ids ni nombres ajenos.
  */
 
 export interface CrossTenantNumberingParams {
@@ -64,28 +64,39 @@ export function rangesOverlap(
 const normalizePrefix = (value: string | null | undefined): string =>
   (value ?? '').trim().toLowerCase();
 
-/** Lo que identifica a un emisor: su `tax_id` y el NIT de sus configs DIAN. */
+/** Lo que identifica a un emisor: el NIT de sus configs DIAN y su `tax_id` de respaldo. */
 export interface IssuerNitSource {
   tax_id?: string | null;
   dian_configurations?: Array<{ nit: string | null }> | null;
 }
 
 /**
- * Definición ÚNICA de «mismo emisor» (guardas 017 y 018): NITs normalizados de
- * `accounting_entities.tax_id` y de `dian_configurations.nit`. Vacío si no hay
- * ninguno legible.
+ * Definición ÚNICA de «mismo emisor»: guardas 017 y 018, números tomados y
+ * candado (NIT, prefijo, tipo) al emitir, editar y archivar.
+ *
+ * - Con configuración DIAN de NIT legible manda ese NIT y `tax_id` NO cuenta:
+ *   el `tax_id` de una entidad de tienda puede ser el heredado de la
+ *   organización, y contarlo volvía «mismo emisor» a tiendas con NIT propio.
+ * - Sin configuración DIAN, o con el NIT vacío, se usa `tax_id`.
+ * - Varias configuraciones (una por tipo: facturación, documento soporte,
+ *   nómina…) que discrepan: cuentan TODOS sus NIT. La entidad puede emitir con
+ *   cualquiera, así que basta compartir uno para ser el mismo emisor: de más se
+ *   salta un número, de menos se repite un consecutivo ante la DIAN.
+ *
+ * NITs normalizados; vacío si no hay ninguno legible.
  */
 export function issuerNitsOf(
   entity: IssuerNitSource | null | undefined,
 ): Set<string> {
   const nits = new Set<string>();
   if (!entity) return nits;
-  const own_tax = normalizeIssuerNit(entity.tax_id);
-  if (own_tax) nits.add(own_tax);
   for (const dc of entity.dian_configurations ?? []) {
     const n = normalizeIssuerNit(dc.nit);
     if (n) nits.add(n);
   }
+  if (nits.size > 0) return nits;
+  const own_tax = normalizeIssuerNit(entity.tax_id);
+  if (own_tax) nits.add(own_tax);
   return nits;
 }
 
@@ -98,7 +109,7 @@ export function sharesIssuerNit(
   return false;
 }
 
-/** NITs emisores de una entidad contable (lee `tax_id` y sus configs DIAN). */
+/** NITs emisores de una entidad contable, resueltos con {@link issuerNitsOf}. */
 export async function loadIssuerNits(
   client: any,
   accounting_entity_id: number,
