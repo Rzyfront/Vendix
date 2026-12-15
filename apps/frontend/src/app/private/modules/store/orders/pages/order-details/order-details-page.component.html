@@ -1234,7 +1234,13 @@
                           {{ item.product_name }}
                         </p>
                       </app-tooltip>
-                      <div class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary">
+                      <!-- Cancelado con motivo: ya lleva dos estados; «Motivo» cabe
+                           al lado del SKU y no junto a ellos. -->
+                      @let noticesInSkuLine = !!row.cancelReason && row.delivery === 'none' && !row.bookingPills.length;
+                      <div
+                        class="oi-sku-line mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-text-secondary"
+                        [class.oi-sku-line--notices]="noticesInSkuLine"
+                      >
                         <span class="oi-sku font-mono break-all">SKU: {{ item.variant_sku || "N/A" }}</span>
                         @if (row.canEditNote) {
                           <span aria-hidden="true">·</span>
@@ -1258,6 +1264,9 @@
                               }
                             </button>
                           </app-tooltip>
+                        }
+                        @if (noticesInSkuLine) {
+                          <ng-container [ngTemplateOutlet]="itemNotices" />
                         }
                       </div>
                       <!-- Detalle visible en todos los tamaños (como develop):
@@ -1371,7 +1380,7 @@
                     <!-- Avisos de la línea: solo píldoras cortas; el motivo va
                          en el tooltip y la acción en el menú «…» (sin párrafos).
                          Se pintan en una línea que ya existe, para no dar más
-                         alto a la fila: la del ícono de entrega o la de los estados. -->
+                         alto a la fila: la del ícono de entrega, la de los estados o la del SKU. -->
                     <ng-template #itemNotices>
                       <div class="oi-notes" data-testid="order-item-notices">
                         @if (row.missingRecipe) {
@@ -1460,7 +1469,7 @@
                     }
                     <!-- Sin ícono de entrega ni reserva (p. ej. venta de
                          mostrador), los avisos van junto a los estados. -->
-                    @if (row.hasNotices && row.delivery === 'none' && !row.bookingPills.length) {
+                    @if (row.hasNotices && row.delivery === 'none' && !row.bookingPills.length && !row.cancelReason) {
                       <ng-container [ngTemplateOutlet]="itemNotices" />
                     }
                   </div>
