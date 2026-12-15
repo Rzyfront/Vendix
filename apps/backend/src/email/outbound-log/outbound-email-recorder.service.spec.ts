@@ -29,8 +29,18 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
   };
 
   function prismaMock() {
+    const findFirst = jest.fn().mockResolvedValue(null);
     return {
-      users: { findFirst: jest.fn().mockResolvedValue(null), count: jest.fn().mockResolvedValue(0) },
+      users: {
+        findFirst,
+        // QUI-1256: the customer lookup reads a list to refuse a shared email;
+        // `findFirst` keeps saying who the only match is.
+        findMany: jest.fn(async (args: unknown) => {
+          const row = await findFirst(args);
+          return row ? [row] : [];
+        }),
+        count: jest.fn().mockResolvedValue(0),
+      },
       organizations: { count: jest.fn().mockResolvedValue(0) },
       crm_conversations: {
         upsert: jest.fn().mockResolvedValue({ id: 11, customer_id: null, status: 'closed' }),
@@ -304,6 +314,7 @@ describe('OutboundEmailRecorderService (QUI-1198)', () => {
       // `users.email` is stored lower-cased: equality uses users_email_idx, and
       // `_` / `%` can never act as ILIKE wildcards.
       email: 'cliente@x.co',
+      state: { not: 'archived' },
       store_users: { some: { store_id: 7 } },
       user_roles: { some: { roles: { name: 'customer' } } },
     });
