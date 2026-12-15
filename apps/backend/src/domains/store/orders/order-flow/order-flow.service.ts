@@ -6646,13 +6646,15 @@ export class OrderFlowService {
     client: Prisma.TransactionClient | StorePrismaService,
     orderId: number,
     storeId: number,
+    /** QUI-1259 — the order editors reject with their own message. */
+    error: (typeof ErrorCodes)[keyof typeof ErrorCodes] = ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001,
   ): Promise<void> {
     const fresh = await client.orders.findFirst({
       where: { id: orderId, store_id: storeId },
       select: { payment_form: true, total_paid: true, payments: { select: { state: true } } },
     });
     if (fresh && isCreditSaleWithAbono(fresh)) {
-      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
+      throw new VendixHttpException(error);
     }
   }
 

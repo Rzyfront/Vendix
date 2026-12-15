@@ -9564,6 +9564,13 @@ export const ErrorCodes = {
     devMessage:
       'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
   },
+  // QUI-1259 — misma regla al editar los productos de una orden creada o en borrador.
+  ORD_EDIT_CREDIT_PAID_001: {
+    code: 'ORD_EDIT_CREDIT_PAID_001',
+    httpStatus: 409,
+    devMessage:
+      'No se pueden editar los productos de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el cliente lleva algo más, regístralo en una venta nueva.',
+  },
   // QUI-1210 — reembolso de una orden todavía no entregada.
   REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001: {
     code: 'REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001',

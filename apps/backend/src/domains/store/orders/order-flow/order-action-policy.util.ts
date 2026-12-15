@@ -59,6 +59,8 @@ export interface OrderActionSnapshot extends OrderCancellationSnapshot {
    * {@link getUnpaidBalanceForFinish}. Absent means "not loaded" (permissive). */
   remaining_balance?: Prisma.Decimal | number | string | null;
   payment_form?: string | null;
+  /** Persisted `orders.total_paid`; read by {@link isCreditSaleWithAbono}. */
+  total_paid?: Prisma.Decimal | number | string | null;
   payments?: ReadonlyArray<
     NonNullable<OrderCancellationSnapshot['payments']>[number] & {
       amount?: Prisma.Decimal | number | string;
@@ -490,6 +492,10 @@ export function canEditOrder(
   if (!isOwnerOrAdmin(ctx)) return { enabled: false, reason: 'FORBIDDEN' };
   if (isFinancialSplitLocked(order)) {
     return { enabled: false, reason: FinancialSplitErrors.SPLIT_ACCOUNT_LOCKED.code };
+  }
+  // QUI-1259 — mirrors the guard of both order editors (`PUT /items`, `PUT /editor`).
+  if (isCreditSaleWithAbono(order)) {
+    return { enabled: false, reason: ErrorCodes.ORD_EDIT_CREDIT_PAID_001.code };
   }
   return { enabled: true };
 }
