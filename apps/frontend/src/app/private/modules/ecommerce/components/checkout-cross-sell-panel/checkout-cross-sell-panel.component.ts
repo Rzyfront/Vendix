@@ -37,11 +37,11 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
       (isOpenChange)="isOpen.set($event)"
       [size]="products().length > 3 ? 'lg' : 'md'"
       [title]="title()"
-      subtitle="Súmalo a tu pedido con un toque"
+      subtitle="Súmalo con un toque"
     >
       <span slot="header" class="cs-mark" aria-hidden="true">
         <app-icon name="shopping-bag" [size]="20" />
-        <app-icon class="cs-mark__spark" name="sparkles" [size]="14" />
+        <app-icon class="cs-mark__spark" name="sparkles" [size]="12" />
       </span>
 
       <p class="cs-cheer" role="status" [class.cs-cheer--on]="addedCount() > 0">
@@ -215,9 +215,9 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
 
       .cs-mark__spark {
         position: absolute;
-        top: -6px;
-        right: -6px;
-        color: var(--color-warning);
+        top: 3px;
+        right: 3px;
+        color: currentColor;
         animation: cs-twinkle 2.4s ease-in-out infinite;
       }
 
