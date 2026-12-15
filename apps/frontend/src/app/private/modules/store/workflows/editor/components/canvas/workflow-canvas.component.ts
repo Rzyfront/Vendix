@@ -481,7 +481,6 @@ export class WorkflowCanvasComponent {
     return text.length > max ? `${text.slice(0, max - 1)}…` : text;
   }
 
-
   nodeLabel(node: CanvasNode): string {
     return `${node.name} (${STAGE_TYPE_LABEL[node.type]})${node.start ? ', paso inicial' : ''}${node.unreachable ? ', inalcanzable' : ''}`;
   }
