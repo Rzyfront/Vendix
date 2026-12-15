@@ -79,6 +79,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
   const mockStockLevelManager = {
     updateStock: jest.fn().mockResolvedValue(undefined),
+    releaseReservationQuantity: jest.fn().mockResolvedValue(0),
   };
 
   beforeEach(async () => {
@@ -764,6 +765,32 @@ describe('RefundFlowService — refund overhaul invariants', () => {
         expect.objectContaining({ product_id: 77, quantity_change: -1, movement_type: 'damage' }),
         expect.anything(),
       );
+      // La reserva se libera antes de la baja, una sola vez y en la misma tx; el
+      // núcleo de cancelación recibe que ya se liberó. Aritmética real en
+      // `refund-write-off-reserved-stock.spec.ts`.
+      expect(mockStockLevelManager.releaseReservationQuantity).toHaveBeenCalledTimes(1);
+      expect(mockStockLevelManager.releaseReservationQuantity).toHaveBeenCalledWith(
+        'order', 8101, 77, undefined, 1, 'cancelled', mockPrisma,
+        { releasedByLocation: expect.any(Map) },
+      );
+      expect(
+        mockStockLevelManager.releaseReservationQuantity.mock.invocationCallOrder[0],
+      ).toBeLessThan(mockStockLevelManager.updateStock.mock.invocationCallOrder[0]);
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).toHaveBeenCalledWith(
+        mockPrisma,
+        expect.anything(),
+        [{ orderItemId: 1, refundAmount: 1000, reservationReleased: true }],
+        'cliente no lo quiso',
+      );
+    });
+
+    it('dar de baja una línea ya descontada o ya entregada no libera ninguna reserva (como antes)', async () => {
+      arrange({ line: { inventory_committed: true }, action: 'write_off' });
+      await refund(1, 'write_off');
+      arrange({ line: { delivered_at: new Date() }, action: 'write_off' });
+      await refund(1, 'write_off');
+      expect(mockStockLevelManager.updateStock).toHaveBeenCalledTimes(2);
+      expect(mockStockLevelManager.releaseReservationQuantity).not.toHaveBeenCalled();
     });
 
     it('por la pasarela (reversa diferida) se rechaza antes de escribir: la línea no queda cancelada sin dinero', async () => {
@@ -817,6 +844,38 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       };
       await expect(refund()).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
       expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+    });
+
+    it('factura emitida entre la validación previa y la transacción: se rechaza bajo el candado sin escribir', async () => {
+      arrange({});
+      // `tx` con su propio cliente de facturas: fuera de la transacción nunca
+      // aparece la factura, así que releer con `prisma` no la vería.
+      const outside = jest.fn().mockResolvedValue(null);
+      const inside = jest.fn().mockResolvedValue({ id: 5, status: 'accepted' });
+      (mockPrisma as any).invoices = { findFirst: outside };
+      const tx = { ...mockPrisma, $queryRaw: jest.fn().mockResolvedValue([]), invoices: { findFirst: inside } };
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
+
+      await expect(refund()).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
+
+      expect(outside).toHaveBeenCalledTimes(1);
+      expect(inside).toHaveBeenCalledTimes(1);
+      // La segunda lectura corre después del candado `FOR UPDATE` de la orden.
+      expect(inside.mock.invocationCallOrder[0]).toBeGreaterThan(
+        tx.$queryRaw.mock.invocationCallOrder[0],
+      );
+      expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
+      expect(mockStockLevelManager.updateStock).not.toHaveBeenCalled();
+      expect(orderFlowMock.cancelRefundedUndeliveredLinesInTx).not.toHaveBeenCalled();
+    });
+
+    it('una línea ya entregada de una orden facturada se reembolsa como antes (no sale de la orden)', async () => {
+      arrange({ line: { delivered_at: new Date() } });
+      const findInvoice = jest.fn().mockResolvedValue({ id: 5, status: 'accepted' });
+      (mockPrisma as any).invoices = { findFirst: findInvoice };
+      await refund();
+      expect(findInvoice).not.toHaveBeenCalled();
+      expect(mockPrisma.refunds.create).toHaveBeenCalled();
     });
 
     it('con un abono (orden no pagada por completo) se rechaza y no escribe nada', async () => {

@@ -9556,18 +9556,33 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
   },
+  // QUI-1210 — el saldo, las cuotas y la CxC de un crédito no siguen al total
+  // recalculado: con un abono, el ítem no se cancela.
+  ORD_ITEM_CANCEL_CREDIT_PAID_001: {
+    code: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
+    httpStatus: 409,
+    devMessage:
+      'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
+  },
   // QUI-1210 — reembolso de una orden todavía no entregada.
   REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001: {
     code: 'REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001',
     httpStatus: 409,
     devMessage:
-      'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si lo abonado cabe en lo que queda, también puedes cancelarlo).',
+      'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si no es una venta a crédito y lo abonado cabe en lo que queda, también puedes cancelarlo).',
   },
   REFUND_PRE_DELIVERY_GATEWAY_001: {
     code: 'REFUND_PRE_DELIVERY_GATEWAY_001',
     httpStatus: 409,
     devMessage:
       'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
+  },
+  // QUI-1210 — la baja de un ítem sin entregar nunca se recorta a 0.
+  REFUND_WRITE_OFF_STOCK_001: {
+    code: 'REFUND_WRITE_OFF_STOCK_001',
+    httpStatus: 409,
+    devMessage:
+      'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
   },
   REFUND_PRE_DELIVERY_PARTIAL_LINE_001: {
     code: 'REFUND_PRE_DELIVERY_PARTIAL_LINE_001',

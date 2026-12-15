@@ -33,6 +33,7 @@ import {
   canRefund,
   REFUNDABLE_ORDER_STATES,
   isPreDeliveryRefundState,
+  isCreditSaleWithAbono,
   orderOverpaidAfterRemoving,
   canCancel,
   canAssignShipping,
@@ -6541,6 +6542,9 @@ export class OrderFlowService {
     if (orderBlock) {
       throw new VendixHttpException(orderBlock.code, orderBlock.message);
     }
+    if (isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
+    }
     // Con factura electrónica vigente la línea queda congelada: nota crédito.
     await assertOrderNotInvoiceLocked(this.prisma, orderId);
 
@@ -6577,6 +6581,7 @@ export class OrderFlowService {
       await this.assertOrderItemsCancellableInTx(tx, orderId, order.store_id, {
         ignorePaid: allowPartialPayment,
       });
+      await this.assertNoCreditAbono(tx, orderId, order.store_id);
       if (opts.rejectSentOrDeliveredMessage) {
         const line = await tx.order_items.findFirst({
           where: { id: orderItemId, order_id: orderId },
@@ -6632,6 +6637,26 @@ export class OrderFlowService {
   }
 
   /**
+   * QUI-1210 — a line of a credit sale with an abono does not leave the order
+   * (`isCreditSaleWithAbono`). Call it with the `tx` that holds the order lock
+   * (every abono takes it), so an abono registered since the pre-read blocks
+   * too. Public: the kitchen checks it before writing its ticket.
+   */
+  async assertNoCreditAbono(
+    client: Prisma.TransactionClient | StorePrismaService,
+    orderId: number,
+    storeId: number,
+  ): Promise<void> {
+    const fresh = await client.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { payment_form: true, total_paid: true, payments: { select: { state: true } } },
+    });
+    if (fresh && isCreditSaleWithAbono(fresh)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
+    }
+  }
+
+  /**
    * QUI-1210 S3.3 — after the line left the order (totals recalculated in the
    * same tx), what was paid net of completed refunds must still fit in the new
    * total: the deposit stays applied and no money has to go back. Otherwise
@@ -6681,6 +6706,9 @@ export class OrderFlowService {
       reason: string;
       cancellationType?: OrderItemCancellationType;
       skipTotalsRecalc?: boolean;
+      /** The caller already released this line's reservation in the same tx
+       * (a second release would take a sibling line's reservation). */
+      reservationReleased?: boolean;
       classification?: OrderItemCancelClassification;
     },
   ): Promise<OrderItemCancelEffects> {
@@ -6839,7 +6867,12 @@ export class OrderFlowService {
     // handled above via `disposeConsumedPreparedLeaves`), and lines whose
     // stock was already consumed/released by the branches above.
     const releaseQty = orderItem.stock_units_consumed ?? orderItem.quantity;
-    if (orderItem.product_id != null && releaseQty > 0 && !orderItem.inventory_consumed_at_fire) {
+    if (
+      !params.reservationReleased &&
+      orderItem.product_id != null &&
+      releaseQty > 0 &&
+      !orderItem.inventory_consumed_at_fire
+    ) {
       await this.stockLevelManager.releaseReservationQuantity(
         'order',
         orderId,
@@ -6912,6 +6945,8 @@ export class OrderFlowService {
       cancellationType?: OrderItemCancellationType;
       /** Money returned for the line (net + tax) by the refund. */
       refundAmount?: number;
+      /** The refund already released the line's reservation (write-off). */
+      reservationReleased?: boolean;
     }>,
     reason: string,
   ): Promise<() => Promise<void>> {
@@ -6926,6 +6961,7 @@ export class OrderFlowService {
           reason,
           cancellationType: line.cancellationType,
           skipTotalsRecalc: true,
+          reservationReleased: line.reservationReleased,
         }),
       );
     }
@@ -7268,6 +7304,9 @@ export class OrderFlowService {
         `No se puede cancelar un ítem en estado '${order.state}'`,
       );
     }
+    if (isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
+    }
     if (await this.isOrderPaidForKitchenCancel(orderId, tx)) {
       throw new VendixHttpException(
         ErrorCodes.TABLE_SESSION_ITEM_NOT_REMOVABLE,
@@ -7316,8 +7355,9 @@ export class OrderFlowService {
    * con `ITEM_ALREADY_DELIVERED`).
    *
    * Reglas:
-   *   1. GUARDS — espejo del seam: bloquea si la orden está cobrada o en
-   *      estado terminal (`finished`/`cancelled`/`refunded`).
+   *   1. GUARDS — espejo del seam: bloquea si la orden está cobrada, si es una
+   *      venta a crédito con abonos (QUI-1210) o si está en estado terminal
+   *      (`finished`/`cancelled`/`refunded`).
    *   2. MOTIVO obligatorio (mín 3) + DESTINO obligatorio (`restock` |
    *      `waste`): el DTO lo exige (400/422 sin ellos); la validación acá
    *      queda como defensa en profundidad para callers directos.
@@ -7356,6 +7396,11 @@ export class OrderFlowService {
         `No se puede cancelar un plato de una orden en estado '${order.state}'.`,
         { state: order.state },
       );
+    }
+    // Antes que «ya fue cobrada»: un crédito con abono todavía debe saldo. Una
+    // orden finalizada conserva su propio rechazo, más abajo.
+    if (order.state !== 'finished' && isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
     }
     if (order.payments?.some((payment) =>
       SETTLED_PAYMENT_STATES.has(payment.state),
@@ -7473,6 +7518,7 @@ export class OrderFlowService {
           { state: lockedOrder.state },
         );
       }
+      await this.assertNoCreditAbono(tx, orderId, order.store_id);
       const settledPayment = await tx.payments.findFirst({
         where: {
           order_id: orderId,

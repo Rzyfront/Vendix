@@ -2063,6 +2063,57 @@ describe('OrdersService', () => {
       );
     });
 
+    // QUI-1210 — el detalle oculta «Cancelar ítem» con la misma regla del servidor.
+    it.each([
+      ['crédito con abono en caja', '2', 20, [{ state: 'succeeded', amount: 20, withheld_amount: 0 }], false],
+      ['crédito con abono de Cuentas por Cobrar', '2', 20, [], false],
+      ['crédito sin abono', '2', 0, [], true],
+      ['contado con pago que cabe', '1', 20, [{ state: 'succeeded', amount: 20, withheld_amount: 0 }], true],
+    ])('cancelar ítem en %s', async (_label, payment_form, total_paid, payments, enabled) => {
+      mockPrismaService.orders.findFirst.mockResolvedValue({
+        id: 57, state: 'processing', delivery_type: 'direct_delivery', grand_total: 100,
+        payment_form, total_paid, payments, refunds: [], order_promotions: [], coupon_uses: [],
+        order_items: [{
+          id: 571, item_type: 'physical', quantity: 1, total_price: 30, delivered_at: null,
+          products: { product_type: 'physical' }, kitchen_ticket_items: [],
+        }],
+      });
+
+      const order = await service.findOne(57);
+      const cancel = (order as any).order_items[0].available_actions.find((a: any) => a.code === 'cancel');
+      expect(cancel).toEqual(
+        enabled
+          ? { code: 'cancel', enabled: true }
+          : { code: 'cancel', enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' },
+      );
+    });
+
+    // QUI-1210 — «Reversar entrega» sigue la misma regla (un abono de CxC no deja fila de pago).
+    it.each([
+      ['crédito con abono de Cuentas por Cobrar', '2', 20, false],
+      ['crédito sin abono', '2', 0, true],
+      ['contado sin cobrar', '1', 0, true],
+    ])('reversar entrega en %s', async (_label, payment_form, total_paid, enabled) => {
+      mockPrismaService.orders.findFirst.mockResolvedValue({
+        id: 58, state: 'processing', delivery_type: 'direct_delivery', grand_total: 100,
+        payment_form, total_paid, payments: [], refunds: [], order_promotions: [], coupon_uses: [],
+        order_items: [{
+          id: 581, item_type: 'physical', quantity: 1, total_price: 30, delivered_at: new Date(),
+          products: { product_type: 'physical' }, kitchen_ticket_items: [],
+        }],
+      });
+
+      const order = await service.findOne(58);
+      const reverse = (order as any).order_items[0].available_actions.find(
+        (a: any) => a.code === 'reverse_delivered',
+      );
+      expect(reverse).toEqual(
+        enabled
+          ? { code: 'reverse_delivered', enabled: true }
+          : { code: 'reverse_delivered', enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' },
+      );
+    });
+
     it('does not advertise item delivery for a physical line with a prepared product pending in KDS', async () => {
       mockPrismaService.orders.findFirst.mockResolvedValue({
         id: 55, state: 'pending_payment', delivery_type: 'home_delivery',

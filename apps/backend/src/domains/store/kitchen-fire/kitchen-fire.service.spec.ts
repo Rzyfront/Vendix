@@ -74,6 +74,7 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     const accounting = { onPreparedDishDisposition: jest.fn().mockResolvedValue({ id: 7 }) };
     const orderSync = {
       isOrderPaidForKitchenCancel: jest.fn().mockResolvedValue(false),
+      assertNoCreditAbono: jest.fn().mockResolvedValue(undefined),
       cancelItemsFromKitchenInTx: jest.fn().mockResolvedValue(undefined),
     };
     const moduleRef = { get: jest.fn().mockReturnValue(orderSync) };
@@ -186,6 +187,27 @@ describe('KitchenFireService.cancelTicket — stock disposition by KDS stage', (
     expect(orderSync.isOrderPaidForKitchenCancel).toHaveBeenLastCalledWith(100, tx);
     expect(tx.kitchen_tickets.updateMany).not.toHaveBeenCalled();
     expect(stock.updateStock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['ya registrado', 0],
+    ['que entra antes del candado', 1],
+  ])('QUI-1210 — crédito con abono %s: rechaza sin tocar ticket, inventario ni orden', async (_label, passes) => {
+    const { service, tx, stock, orderSync } = harness('pending');
+    for (let i = 0; i < passes; i++) orderSync.assertNoCreditAbono.mockResolvedValueOnce(undefined);
+    orderSync.assertNoCreditAbono.mockRejectedValueOnce(
+      new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001),
+    );
+    await expect(service.cancelTicket(55)).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+    if (passes) {
+      expect(orderSync.assertNoCreditAbono).toHaveBeenLastCalledWith(tx, 100, 1);
+      expect(tx.$queryRaw.mock.invocationCallOrder[0]).toBeLessThan(
+        orderSync.assertNoCreditAbono.mock.invocationCallOrder[1],
+      );
+    }
+    expect(tx.kitchen_tickets.updateMany).not.toHaveBeenCalled();
+    expect(stock.updateStock).not.toHaveBeenCalled();
+    expect(orderSync.cancelItemsFromKitchenInTx).not.toHaveBeenCalled();
   });
 
   it('R1 — OrderFlowService no resoluble: falla cerrado sin abrir transacción', async () => {
@@ -794,6 +816,7 @@ describe('KitchenFireService — fireOrderItems() (Fase D smoke)', () => {
       {
         get: jest.fn().mockReturnValue({
           isOrderPaidForKitchenCancel: jest.fn().mockResolvedValue(false),
+          assertNoCreditAbono: jest.fn().mockResolvedValue(undefined),
           cancelItemsFromKitchenInTx: jest.fn().mockResolvedValue(undefined),
         }),
       } as any,

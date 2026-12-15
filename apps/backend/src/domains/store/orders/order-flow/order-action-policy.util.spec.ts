@@ -25,6 +25,7 @@ import {
   describeKitchenHandoffBlocker,
   canDeliverItem,
   canCancelItem,
+  isCreditSaleWithAbono,
   canReverseDeliveredItem,
   canResendItem,
   computeItemActions,
@@ -542,6 +543,18 @@ describe('order-action-policy — canCancelItem', () => {
     expect(canCancelItem(item({ cancelLeavesOrderOverpaid: true }))).toEqual({ enabled: true });
   });
 
+  it('QUI-1210: a credit sale with an abono never offers cancel, even if the abono fits', () => {
+    expect(
+      canCancelItem(
+        item({
+          creditSaleWithAbono: true,
+          orderHasSettledPayment: true,
+          cancelLeavesOrderOverpaid: false,
+        }),
+      ),
+    ).toEqual({ enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+  });
+
   it('rejects an already-delivered item', () => {
     expect(canCancelItem(item({ delivered_at: new Date() }))).toEqual({
       enabled: false,
@@ -561,7 +574,30 @@ describe('order-action-policy — canCancelItem', () => {
   });
 });
 
+describe('order-action-policy — isCreditSaleWithAbono (QUI-1210)', () => {
+  it.each([
+    ['crédito con abono cobrado en caja', { payment_form: '2', total_paid: 20, payments: [directPayment(20)] }, true],
+    ['crédito con abono de Cuentas por Cobrar (sin fila de pago)', { payment_form: '2', total_paid: '20.00', payments: [] }, true],
+    ['crédito sin abono', { payment_form: '2', total_paid: 0, payments: [] }, false],
+    ['crédito con un cobro que no se concretó', { payment_form: '2', total_paid: 0, payments: [{ state: 'failed', amount: 20 }] }, false],
+    ['contado con abono', { payment_form: '1', total_paid: 20, payments: [directPayment(20)] }, false],
+    ['orden sin forma de pago', { payment_form: null, total_paid: 20, payments: [directPayment(20)] }, false],
+  ])('%s → %s', (_label, snapshot, expected) => {
+    expect(isCreditSaleWithAbono(snapshot as any)).toBe(expected);
+  });
+});
+
 describe('order-action-policy — canReverseDeliveredItem', () => {
+  it('QUI-1210: a credit sale with an abono never offers the reversal, even without a payment row', () => {
+    expect(
+      canReverseDeliveredItem(item({ delivered_at: new Date(), creditSaleWithAbono: true })),
+    ).toEqual({ enabled: false, reason: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+    // Credit without abono keeps offering it.
+    expect(
+      canReverseDeliveredItem(item({ delivered_at: new Date(), creditSaleWithAbono: false })),
+    ).toEqual({ enabled: true });
+  });
+
   it('does not offer a second reversal after a delivered item was cancelled', () => {
     expect(canReverseDeliveredItem(item({
       delivered_at: new Date(), cancelled_at: new Date(),

@@ -923,6 +923,50 @@ describe('OrderItemChangesService (QUI-650)', () => {
     expect(p2.lines[0].blocked_reason).toBe("No se pueden modificar los productos de una orden en estado 'draft'");
   });
 
+  describe('QUI-1210 — venta a crédito con abono de Cuentas por Cobrar (sin fila de pago)', () => {
+    const changes: Array<[string, any]> = [
+      ['quitar', { remove: [{ order_item_id: 1 }], reason: 'motivo ok' }],
+      ['bajar cantidad', { update: [{ order_item_id: 1, quantity: 1 }] }],
+      ['subir cantidad', { update: [{ order_item_id: 1, quantity: 5 }] }],
+    ];
+    it.each(changes)('%s: se bloquea en la vista previa y al aplicar, sin escribir', async (_label, dto) => {
+      const ctx = build([mkLine(1), mkLine(2)], { payment_form: '2', total_paid: 20 });
+      const preview = await ctx.service.preview(ORDER_ID, dto);
+      expect(preview.can_apply).toBe(false);
+      expect(preview.lines[0].blocked_reason).toContain('venta a crédito que ya tiene abonos');
+
+      await expect(applyV(ctx, dto)).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
+        message: expect.stringContaining('venta a crédito que ya tiene abonos'),
+      });
+      expect(ctx.orderFlow.cancelOrderItemInTx).not.toHaveBeenCalled();
+      expect(ctx.db.order_items.update).not.toHaveBeenCalled();
+      expect(ctx.orderFlow.recalcOrderTotalsFromActiveLinesInTx).not.toHaveBeenCalled();
+    });
+
+    it('un abono que entra después de la vista previa se detecta bajo el candado', async () => {
+      const ctx = build([mkLine(1), mkLine(2)], { payment_form: '2', total_paid: 0 });
+      const dto: any = { remove: [{ order_item_id: 1 }], reason: 'motivo ok' };
+      const { version } = await ctx.service.preview(ORDER_ID, dto);
+      ctx.orderFlow.assertOrderItemsCancellableInTx.mockImplementation(async () => {
+        Object.assign(ctx.order, { total_paid: 20 });
+      });
+      await expect(
+        ctx.service.apply(ORDER_ID, { ...dto, expected_version: version }),
+      ).rejects.toMatchObject({ errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001' });
+      expect(ctx.orderFlow.cancelOrderItemInTx).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['crédito sin abono', { payment_form: '2', total_paid: 0 }],
+      ['contado', { payment_form: '1', total_paid: 0 }],
+    ])('%s: aplica como antes', async (_label, order) => {
+      const ctx = build([mkLine(1), mkLine(2)], order);
+      await applyV(ctx, { remove: [{ order_item_id: 1 }], reason: 'motivo ok' });
+      expect(ctx.orderFlow.cancelOrderItemInTx).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('R3-7b) apply: la guarda transaccional de cancelación se reescribe usando details.reason', async () => {
     const ctx = build([mkLine(1)]);
     ctx.orderFlow.assertOrderItemsCancellableInTx.mockRejectedValue(

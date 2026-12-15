@@ -386,7 +386,8 @@ export class OrderFlowController {
     @Body() dto: CancelOrderItemDto,
   ) {
     // QUI-1210 S3.3 — the order detail is the one place that cancels a line
-    // of an order with a partial payment (table/station never do).
+    // of an order with a partial payment (table/station never do). A credit
+    // sale with an abono is refused (ORD_ITEM_CANCEL_CREDIT_PAID_001).
     const order = await this.orderFlowService.cancelOrderItem(
       orderId,
       orderItemId,
