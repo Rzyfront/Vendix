@@ -1281,7 +1281,13 @@ export class StockLevelManager {
     quantity: number,
     status: 'consumed' | 'cancelled',
     tx?: Prisma.TransactionClient,
-    options: { decrementOnHand?: boolean; newestFirst?: boolean } = {},
+    options: {
+      decrementOnHand?: boolean;
+      newestFirst?: boolean;
+      /** Collector: units released per location (a reference may hold its
+       * reservation in several). Only filled, never read. */
+      releasedByLocation?: Map<number, number>;
+    } = {},
   ): Promise<number> {
     const execute = async (prisma: any): Promise<number> => {
       if (!(quantity > 0)) return 0;
@@ -1356,6 +1362,10 @@ export class StockLevelManager {
       if (released === 0) return 0;
 
       for (const [location_id, released_at_location] of perLocation) {
+        options.releasedByLocation?.set(
+          location_id,
+          (options.releasedByLocation.get(location_id) ?? 0) + released_at_location,
+        );
         const stock_level = await prisma.stock_levels.findFirst({
           where: {
             product_id,

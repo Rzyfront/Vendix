@@ -9568,6 +9568,13 @@ export const ErrorCodes = {
     devMessage:
       'Un ítem que todavía no se ha entregado se reembolsa por un método directo (efectivo, transferencia o saldo a favor): la reversa por la pasarela puede fallar y el ítem quedaría cancelado sin devolver el dinero.',
   },
+  // QUI-1210 — la baja de un ítem sin entregar nunca se recorta a 0.
+  REFUND_WRITE_OFF_STOCK_001: {
+    code: 'REFUND_WRITE_OFF_STOCK_001',
+    httpStatus: 409,
+    devMessage:
+      'No hay existencias suficientes para dar de baja este ítem en la bodega donde está apartado. Revisa el inventario de esa bodega o reembólsalo con «Reabastecer».',
+  },
   REFUND_PRE_DELIVERY_PARTIAL_LINE_001: {
     code: 'REFUND_PRE_DELIVERY_PARTIAL_LINE_001',
     httpStatus: 400,

@@ -771,6 +771,7 @@ describe('RefundFlowService — refund overhaul invariants', () => {
       expect(mockStockLevelManager.releaseReservationQuantity).toHaveBeenCalledTimes(1);
       expect(mockStockLevelManager.releaseReservationQuantity).toHaveBeenCalledWith(
         'order', 8101, 77, undefined, 1, 'cancelled', mockPrisma,
+        { releasedByLocation: expect.any(Map) },
       );
       expect(
         mockStockLevelManager.releaseReservationQuantity.mock.invocationCallOrder[0],
@@ -847,18 +848,21 @@ describe('RefundFlowService — refund overhaul invariants', () => {
 
     it('factura emitida entre la validación previa y la transacción: se rechaza bajo el candado sin escribir', async () => {
       arrange({});
-      const findInvoice = jest
-        .fn()
-        .mockResolvedValueOnce(null) // validación previa: aún no hay factura
-        .mockResolvedValue({ id: 5, status: 'accepted' });
-      (mockPrisma as any).invoices = { findFirst: findInvoice };
+      // `tx` con su propio cliente de facturas: fuera de la transacción nunca
+      // aparece la factura, así que releer con `prisma` no la vería.
+      const outside = jest.fn().mockResolvedValue(null);
+      const inside = jest.fn().mockResolvedValue({ id: 5, status: 'accepted' });
+      (mockPrisma as any).invoices = { findFirst: outside };
+      const tx = { ...mockPrisma, $queryRaw: jest.fn().mockResolvedValue([]), invoices: { findFirst: inside } };
+      mockPrisma.$transaction.mockImplementation(async (cb: any) => cb(tx));
 
       await expect(refund()).rejects.toMatchObject({ errorCode: 'ORD_INVOICED_LOCKED_001' });
 
-      expect(findInvoice).toHaveBeenCalledTimes(2);
+      expect(outside).toHaveBeenCalledTimes(1);
+      expect(inside).toHaveBeenCalledTimes(1);
       // La segunda lectura corre después del candado `FOR UPDATE` de la orden.
-      expect(findInvoice.mock.invocationCallOrder[1]).toBeGreaterThan(
-        mockPrisma.$queryRaw.mock.invocationCallOrder[0],
+      expect(inside.mock.invocationCallOrder[0]).toBeGreaterThan(
+        tx.$queryRaw.mock.invocationCallOrder[0],
       );
       expect(mockPrisma.refunds.create).not.toHaveBeenCalled();
       expect(mockStockLevelManager.updateStock).not.toHaveBeenCalled();

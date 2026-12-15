@@ -6,6 +6,7 @@ import {
   forwardRef,
   NotFoundException,
   BadRequestException,
+  ConflictException,
   InternalServerErrorException,
   Optional,
   Logger,
@@ -346,6 +347,62 @@ export class RefundFlowService {
     if (!paid) {
       throw new VendixHttpException(ErrorCodes.REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001);
     }
+  }
+
+  /**
+   * QUI-1210 — writes off an undelivered line that was never deducted. The sale
+   * may hold its reservation in any sellable warehouse, even split over
+   * several, so the units leave from the warehouses that held them; only what
+   * had no reservation leaves from the chosen one. Writing off elsewhere would
+   * leave the damaged units sellable where they are.
+   *
+   * The release runs BEFORE the write-off (afterwards it would add the units
+   * back as available), and the write-off is never floored at 0: without enough
+   * stock the whole refund is refused. Returns the warehouses that moved.
+   */
+  private async writeOffReservedLine(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    writeOff: Parameters<StockLevelManager['updateStock']>[0],
+  ): Promise<number[]> {
+    const units = -writeOff.quantity_change;
+    const unitsByLocation = new Map<number, number>();
+    await this.stockLevelManager.releaseReservationQuantity(
+      'order',
+      orderId,
+      writeOff.product_id,
+      writeOff.variant_id,
+      units,
+      'cancelled',
+      tx,
+      { releasedByLocation: unitsByLocation },
+    );
+    const released = [...unitsByLocation.values()].reduce((sum, n) => sum + n, 0);
+    if (units > released) {
+      unitsByLocation.set(
+        writeOff.location_id,
+        (unitsByLocation.get(writeOff.location_id) ?? 0) + units - released,
+      );
+    }
+    for (const [location_id, quantity] of unitsByLocation) {
+      try {
+        await this.stockLevelManager.updateStock(
+          { ...writeOff, location_id, quantity_change: -quantity, validate_availability: true },
+          tx,
+        );
+      } catch (error) {
+        // `validate_availability` refuses with a plain ConflictException.
+        if (error instanceof ConflictException) {
+          throw new VendixHttpException(ErrorCodes.REFUND_WRITE_OFF_STOCK_001, undefined, {
+            product_id: writeOff.product_id,
+            location_id,
+            quantity,
+          });
+        }
+        throw error;
+      }
+    }
+    return [...unitsByLocation.keys()];
   }
 
   /** Cash cancellation uses the same refund document and ceiling as returns,
@@ -1029,8 +1086,9 @@ export class RefundFlowService {
     //  - a retail line whose stock was already deducted (`inventory_committed`,
     //    e.g. a POS sale whose deferred payment committed it) or that the
     //    person writes off: the refund's own inventory step (restock/write_off).
-    //    A written-off line that is still reserved releases its reservation
-    //    right before the write-off, and the core skips it;
+    //    A written-off line that is still reserved releases its reservation and
+    //    leaves from the warehouses that held it (`writeOffReservedLine`), and
+    //    the core skips it;
     //  - any other retail line (still only reserved) with «reabastecer»: the
     //    core releases the reservation and nothing else moves (it never left).
     const undeliveredCancels: Array<{
@@ -1448,40 +1506,36 @@ export class RefundFlowService {
             item.inventory_action === 'write_off' &&
             item.location_id
           ) {
-            // An undelivered line that was never deducted still holds its
-            // reservation. Release it BEFORE the write-off: the write-off
-            // floors «available» at 0, so releasing afterwards would add the
-            // whole quantity back as phantom sellable stock. The cancel core
-            // skips it: a second release would take a sibling line's one.
+            const writeOff = {
+              product_id: orderItem.products.id,
+              variant_id: orderItem.product_variants?.id,
+              location_id: item.location_id,
+              quantity_change: -stockUnits,
+              movement_type: 'damage' as const,
+              reason: `Refund write-off #${refund.id}: ${dto.reason}`,
+              user_id: userId,
+              order_item_id: orderItem.id,
+              create_movement: true,
+            };
             const undelivered = undeliveredCancels.find(
               (line) => line.orderItemId === orderItem.id,
             );
             if (undelivered && orderItem.inventory_committed !== true) {
-              await this.stockLevelManager.releaseReservationQuantity(
-                'order',
-                orderId,
-                orderItem.products.id,
-                orderItem.product_variants?.id,
-                stockUnits,
-                'cancelled',
-                tx,
-              );
+              const locationIds = await this.writeOffReservedLine(tx, orderId, writeOff);
+              // The cancel core skips it: a second release would take a
+              // sibling line's reservation.
               undelivered.reservationReleased = true;
+              // The document names the warehouse the units left from; with
+              // several, the detail lives in the inventory movements.
+              if (locationIds.length !== 1 || locationIds[0] !== item.location_id) {
+                await tx.refund_items.update({
+                  where: { id: refundItemIdByOrderItem.get(item.order_item_id) },
+                  data: { location_id: locationIds.length === 1 ? locationIds[0] : null },
+                });
+              }
+            } else {
+              await this.stockLevelManager.updateStock(writeOff, tx);
             }
-            await this.stockLevelManager.updateStock(
-              {
-                product_id: orderItem.products.id,
-                variant_id: orderItem.product_variants?.id,
-                location_id: item.location_id,
-                quantity_change: -stockUnits,
-                movement_type: 'damage',
-                reason: `Refund write-off #${refund.id}: ${dto.reason}`,
-                user_id: userId,
-                order_item_id: orderItem.id,
-                create_movement: true,
-              },
-              tx,
-            );
 
             // QUI-431 — write-off of a serialized unit: the customer returned
             // it but it does NOT re-enter sellable stock (it was written off as

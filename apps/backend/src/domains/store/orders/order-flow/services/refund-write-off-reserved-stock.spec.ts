@@ -50,11 +50,19 @@ function matches(row: Row | null | undefined, where: Row = {}): boolean {
 class MemoryTable {
   constructor(public rows: Row[] = []) {}
 
-  findMany = async ({ where }: Row = {}) =>
-    this.rows
+  findMany = async ({ where, orderBy }: Row = {}) => {
+    const keys = [orderBy ?? []].flat().flatMap((entry: Row) => Object.entries(entry));
+    return this.rows
       .filter((row) => matches(row, where))
-      .sort((a, b) => a.id - b.id)
+      .sort((a, b) => {
+        for (const [key, direction] of keys) {
+          const diff = Number(a[key] ?? 0) - Number(b[key] ?? 0);
+          if (diff !== 0) return direction === 'desc' ? -diff : diff;
+        }
+        return a.id - b.id;
+      })
       .map((row) => ({ ...row }));
+  };
   findFirst = async (args: Row = {}) => (await this.findMany(args))[0] ?? null;
   findUnique = this.findFirst;
   count = async (args: Row = {}) => (await this.findMany(args)).length;
@@ -86,6 +94,8 @@ const STORE_ID = 10;
 const ORG_ID = 1;
 const PRODUCT_ID = 77;
 const LOCATION_ID = 5;
+/** Segunda bodega vendible de la misma tienda. */
+const LOCAL_ID = 6;
 
 interface LineSeed {
   id: number;
@@ -94,15 +104,31 @@ interface LineSeed {
   stock_units_consumed?: number;
 }
 
+/** Existencia y reservas de la orden por bodega (`reserved`: una fila por trozo). */
+interface LocationSeed {
+  id: number;
+  onHand: number;
+  reserved: number[];
+}
+
 describe('Reembolso antes de entrega — dar de baja una línea solo reservada (stock real)', () => {
   let tables: Record<string, MemoryTable>;
   let refunds: RefundFlowService;
 
-  const arrange = (opts: { onHand: number; lines: LineSeed[]; variantId?: number }) => {
+  const arrange = (opts: {
+    onHand: number;
+    lines: LineSeed[];
+    variantId?: number;
+    /** Reparto por bodega; sin él, todo en `LOCATION_ID`. */
+    locations?: LocationSeed[];
+  }) => {
     const variantId = opts.variantId ?? null;
     const unitsOf = (line: LineSeed) => line.stock_units_consumed ?? line.quantity;
-    const reserved = opts.lines.reduce((sum, line) => sum + unitsOf(line), 0);
-    const available = opts.onHand - reserved;
+    const locations = opts.locations ?? [
+      { id: LOCATION_ID, onHand: opts.onHand, reserved: opts.lines.map(unitsOf) },
+    ];
+    const reservedAt = (location: LocationSeed) => location.reserved.reduce((sum, n) => sum + n, 0);
+    const available = locations.reduce((sum, l) => sum + l.onHand - reservedAt(l), 0);
     const total = opts.lines.reduce((sum, line) => sum + line.quantity * 1000, 0);
 
     tables = {
@@ -119,21 +145,23 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
           : [{ id: variantId, product_id: PRODUCT_ID, track_inventory_override: null, cost_price: 500, stock_quantity: available }],
       ),
       stores: new MemoryTable([{ id: STORE_ID, default_location_id: LOCATION_ID, organization_id: ORG_ID }]),
-      inventory_locations: new MemoryTable([
-        { id: LOCATION_ID, organization_id: ORG_ID, store_id: STORE_ID, is_active: true },
-      ]),
-      stock_levels: new MemoryTable([
-        {
-          id: 1, product_id: PRODUCT_ID, product_variant_id: variantId, location_id: LOCATION_ID,
-          quantity_on_hand: opts.onHand, quantity_reserved: reserved, quantity_available: available,
-          cost_per_unit: 500,
-        },
-      ]),
-      stock_reservations: new MemoryTable(
-        opts.lines.map((line, index) => ({
-          id: index + 1, reserved_for_type: 'order', reserved_for_id: ORDER_ID, product_id: PRODUCT_ID,
-          product_variant_id: variantId, location_id: LOCATION_ID, quantity: unitsOf(line), status: 'active',
+      inventory_locations: new MemoryTable(
+        locations.map(({ id }) => ({ id, organization_id: ORG_ID, store_id: STORE_ID, is_active: true })),
+      ),
+      stock_levels: new MemoryTable(
+        locations.map((location, index) => ({
+          id: index + 1, product_id: PRODUCT_ID, product_variant_id: variantId, location_id: location.id,
+          quantity_on_hand: location.onHand, quantity_reserved: reservedAt(location),
+          quantity_available: location.onHand - reservedAt(location), cost_per_unit: 500,
         })),
+      ),
+      stock_reservations: new MemoryTable(
+        locations
+          .flatMap((location) => location.reserved.map((quantity) => ({ location_id: location.id, quantity })))
+          .map((slice, index) => ({
+            id: index + 1, reserved_for_type: 'order', reserved_for_id: ORDER_ID, product_id: PRODUCT_ID,
+            product_variant_id: variantId, ...slice, status: 'active',
+          })),
       ),
       order_items: new MemoryTable(
         opts.lines.map((line) => ({
@@ -259,10 +287,15 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
       include_shipping: false, refund_method: 'cash', reason: 'llegó dañada a la bodega',
     } as any);
 
-  const level = () => {
-    const { quantity_on_hand, quantity_reserved, quantity_available } = tables.stock_levels.rows[0];
+  const level = (locationId = LOCATION_ID) => {
+    const { quantity_on_hand, quantity_reserved, quantity_available } =
+      tables.stock_levels.rows.find((row) => row.location_id === locationId)!;
     return { quantity_on_hand, quantity_reserved, quantity_available };
   };
+  const EMPTY = { quantity_on_hand: 0, quantity_reserved: 0, quantity_available: 0 };
+  /** [bodega de salida, unidades] de cada movimiento de inventario. */
+  const damageMoves = () =>
+    tables.inventory_movements.rows.map((row) => [row.from_location_id, row.quantity, row.movement_type]);
   const stockMoves = () => tables.inventory_transactions.rows.map((row) => row.quantity_change);
 
   beforeEach(() => {
@@ -344,6 +377,101 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
     expect(level()).toEqual({ quantity_on_hand: 2, quantity_reserved: 0, quantity_available: 2 });
     expect(tables.products.rows[0].stock_quantity).toBe(2);
     expect(stockMoves()).toEqual([]);
+  });
+
+  describe('varias bodegas (la persona deja la preseleccionada: Principal)', () => {
+    it('reserva completa en otra bodega: la baja sale de donde estaba apartada, no queda stock fantasma', async () => {
+      const line = { id: 1, quantity: 2 };
+      arrange({
+        onHand: 2, lines: [line],
+        locations: [
+          { id: LOCATION_ID, onHand: 0, reserved: [] },
+          { id: LOCAL_ID, onHand: 2, reserved: [2] },
+        ],
+      });
+
+      await refund(line, 'write_off');
+
+      expect(level(LOCATION_ID)).toEqual(EMPTY);
+      expect(level(LOCAL_ID)).toEqual(EMPTY);
+      expect(tables.products.rows[0].stock_quantity).toBe(0);
+      expect(damageMoves()).toEqual([[LOCAL_ID, 2, 'damage']]);
+      expect(tables.refund_items.rows[0].location_id).toBe(LOCAL_ID);
+    });
+
+    it('Principal con existencia libre: no se descuenta de ella lo apartado en Local', async () => {
+      const line = { id: 1, quantity: 2 };
+      arrange({
+        onHand: 5, lines: [line],
+        locations: [
+          { id: LOCATION_ID, onHand: 3, reserved: [] },
+          { id: LOCAL_ID, onHand: 2, reserved: [2] },
+        ],
+      });
+
+      await refund(line, 'write_off');
+
+      expect(level(LOCATION_ID)).toEqual({ quantity_on_hand: 3, quantity_reserved: 0, quantity_available: 3 });
+      expect(level(LOCAL_ID)).toEqual(EMPTY);
+      expect(tables.products.rows[0].stock_quantity).toBe(3);
+    });
+
+    it('reserva repartida: cada bodega da de baja su parte y se libera una sola vez', async () => {
+      const line = { id: 1, quantity: 5 };
+      arrange({
+        onHand: 6, lines: [line],
+        locations: [
+          { id: LOCATION_ID, onHand: 2, reserved: [2] },
+          { id: LOCAL_ID, onHand: 4, reserved: [3] },
+        ],
+      });
+
+      await refund(line, 'write_off');
+
+      expect(level(LOCATION_ID)).toEqual(EMPTY);
+      expect(level(LOCAL_ID)).toEqual({ quantity_on_hand: 1, quantity_reserved: 0, quantity_available: 1 });
+      expect(tables.products.rows[0].stock_quantity).toBe(1);
+      expect(damageMoves()).toEqual([[LOCATION_ID, 2, 'damage'], [LOCAL_ID, 3, 'damage']]);
+      expect(tables.stock_reservations.rows.map((row) => row.status)).toEqual(['cancelled', 'cancelled']);
+      // Con varias bodegas el detalle vive en los movimientos.
+      expect(tables.refund_items.rows[0].location_id).toBeNull();
+    });
+
+    it('otra línea del mismo producto conserva su reserva en la otra bodega', async () => {
+      const line = { id: 1, quantity: 2 };
+      arrange({
+        onHand: 3, lines: [line, { id: 2, quantity: 1 }],
+        locations: [
+          { id: LOCATION_ID, onHand: 2, reserved: [2] },
+          { id: LOCAL_ID, onHand: 1, reserved: [1] },
+        ],
+      });
+
+      await refund(line, 'write_off');
+
+      expect(level(LOCATION_ID)).toEqual(EMPTY);
+      expect(level(LOCAL_ID)).toEqual({ quantity_on_hand: 1, quantity_reserved: 1, quantity_available: 0 });
+      expect(tables.stock_reservations.rows.map((row) => row.status)).toEqual(['cancelled', 'active']);
+    });
+  });
+
+  it.each([
+    ['sobreventa: hay menos existencia que lo apartado', { id: LOCATION_ID, onHand: 1, reserved: [2] }],
+    ['sin reserva y sin existencia en la bodega elegida', { id: LOCATION_ID, onHand: 0, reserved: [] }],
+  ])('%s → rechaza sin recortar a 0 y revierte todo', async (_label, location) => {
+    const line = { id: 1, quantity: 2 };
+    arrange({ onHand: location.onHand, lines: [line], locations: [location] });
+    const before = level();
+
+    await expect(refund(line, 'write_off')).rejects.toMatchObject({
+      errorCode: 'REFUND_WRITE_OFF_STOCK_001',
+    });
+
+    expect(level()).toEqual(before);
+    expect(tables.stock_reservations.rows.every((row) => row.status === 'active')).toBe(true);
+    expect(tables.refunds.rows).toEqual([]);
+    expect(stockMoves()).toEqual([]);
+    expect(tables.order_items.rows[0].cancelled_at).toBeNull();
   });
 
   it('si la cancelación de la línea falla, la liberación y la baja se revierten juntas', async () => {
