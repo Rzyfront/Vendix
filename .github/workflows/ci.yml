@@ -101,7 +101,7 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: 'npm'
-      # Las siete auditorías sólo requieren bash/grep/node, no npm ci ni build.
+      # Las ocho auditorías sólo requieren bash/grep/node, no npm ci ni build.
       # !cancelled() ejecuta las siguientes aunque otra falle; sin
       # continue-on-error, cualquier fallo conserva el job rojo.
       - name: Zoneless Audit
@@ -122,6 +122,11 @@ jobs:
       - name: Tools No-Prisma Gate
         if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && steps.filter.outputs.backend == 'true' }}
         run: bash scripts/check-tools-no-prisma.sh
+      # #1864: el deploy corre prisma/seed-production.ts dentro de la imagen; todo
+      # archivo de src/ que importe necesita su COPY en el stage final.
+      - name: Seed Docker Copies Gate
+        if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && steps.filter.outputs.backend == 'true' }}
+        run: node apps/backend/scripts/assert-seed-docker-copies.js
       - name: Industry Parity Audit
         if: ${{ !cancelled() && steps.ci_gate.outputs.run_ci == 'true' && (steps.filter.outputs.backend == 'true' || steps.filter.outputs.frontend == 'true') }}
         run: bash scripts/industry-parity-audit.sh
