@@ -6,6 +6,15 @@ jest.mock('../../store/workflows/engine/workflow-trigger.outbox', () => ({
   recordTriggerEvent: jest.fn(),
 }));
 
+// Reloj fijo: el cierre anual solo se permite con el año terminado (P1-2).
+beforeAll(() => {
+  jest.useFakeTimers({
+    now: new Date('2027-01-15T15:00:00.000Z'),
+    doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'setTimeout'],
+  });
+});
+afterAll(() => jest.useRealTimers());
+
 /**
  * r5 H1/H2 — con el ciclo de vida REAL: reabrir una sesión sigue funcionando
  * (la sesión propia queda excluida de la cascada) y el cierre anual es solo
@@ -182,5 +191,50 @@ describe('FiscalCloseService · r5 (reabrir sin chocar, cierre anual)', () => {
     );
     expect(result.status).toBe('closed');
     expect(period.status).toBe('closed');
+  });
+
+  describe('P1-2: el año tiene que haber terminado en Colombia', () => {
+    afterEach(() => jest.setSystemTime(new Date('2027-01-15T15:00:00.000Z')));
+
+    it.each([
+      ['el 15 de diciembre', '2026-12-15T15:00:00.000Z', ctxFor(['admin'])],
+      // Ya es 1 de enero en UTC, pero en Colombia son las 23:59 del 31.
+      ['el 31 de diciembre a las 23:59', '2027-01-01T04:59:00.000Z', ctxFor(['admin'])],
+      ['como superadmin', '2026-12-15T15:00:00.000Z', { ...ctxFor([]), is_super_admin: true }],
+    ])('rechaza cerrar 2026 %s, sin evaluar ni escribir', async (_when, now, ctx) => {
+      jest.setSystemTime(new Date(now));
+      const { service, session, tx } = build({ sessionStatus: 'ready', closeType: 'annual' });
+      const runChecks = jest.spyOn(service, 'runChecks');
+      const error: any = await RequestContextService.run(ctx, () =>
+        service.close([context], 10),
+      ).catch((e) => e);
+      expect(error.errorCode).toBe('FISCAL_ANNUAL_CLOSE_YEAR_NOT_ENDED');
+      expect(error.getStatus()).toBe(409);
+      expect(error.getResponse().message).toBe(
+        'El año 2026 todavía no ha terminado. El cierre anual es irreversible: podrás hacerlo desde el 1 de enero de 2027 (hora de Colombia).',
+      );
+      expect(runChecks).not.toHaveBeenCalled();
+      expect(tx.fiscal_close_sessions.updateMany).not.toHaveBeenCalled();
+      expect(session.status).toBe('ready');
+    });
+
+    it('lo permite desde el 1 de enero a las 00:00 de Colombia', async () => {
+      jest.setSystemTime(new Date('2027-01-01T05:00:00.000Z'));
+      const { service } = build({ sessionStatus: 'ready', closeType: 'annual' });
+      const result = await RequestContextService.run(ctxFor(['admin']), () =>
+        service.close([context], 10),
+      );
+      expect(result.status).toBe('closed');
+    });
+
+    it('el cierre mensual queda igual: el mes en curso se puede cerrar', async () => {
+      jest.setSystemTime(new Date('2026-11-15T15:00:00.000Z'));
+      const { service, period } = build({ sessionStatus: 'approved' });
+      const result = await RequestContextService.run(ctxFor(['admin']), () =>
+        service.close([context], 10),
+      );
+      expect(result.status).toBe('closed');
+      expect(period.status).toBe('closed');
+    });
   });
 });

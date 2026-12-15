@@ -4,6 +4,15 @@ import { join } from 'path';
 import { FiscalCloseService } from './fiscal-close.service';
 import { RequestContextService } from '../../../common/context/request-context.service';
 
+// Reloj fijo: el cierre anual solo se permite con el año terminado (P1-2).
+beforeAll(() => {
+  jest.useFakeTimers({
+    now: new Date('2027-01-15T15:00:00.000Z'),
+    doNotFake: ['nextTick', 'queueMicrotask', 'setImmediate', 'setTimeout'],
+  });
+});
+afterAll(() => jest.useRealTimers());
+
 // Mes como lo crea el motor (auto-entry.service.ts): fin a las 23:59:59.999.
 const engineMonthRow = (id: number, year: number, month: number, status = 'open') => ({
   id,

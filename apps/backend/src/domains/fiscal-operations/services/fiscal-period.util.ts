@@ -1,3 +1,8 @@
+import {
+  dateOnlyString,
+  localDateString,
+} from '@common/utils/store-timezone.util';
+
 /**
  * Periodicidades de cierre contable soportadas (conjunto cerrado).
  *
@@ -323,4 +328,20 @@ export function monthsNotClosed(
       return !covered || anyOpen;
     })
     .map((month) => `${month.year}-${String(month.month).padStart(2, '0')}`);
+}
+
+/**
+ * ¿Ya pasó `periodEnd` (último día del periodo, 00:00 UTC) en la fecha civil
+ * de Colombia? El último día todavía cuenta como no terminado.
+ */
+export function periodHasEnded(
+  periodEnd: Date,
+  now: Date = new Date(),
+): boolean {
+  return localDateString(now, 'America/Bogota') > dateOnlyString(periodEnd);
+}
+
+/** Mensaje para la persona cuando intenta cerrar un año sin terminar. */
+export function yearNotEndedMessage(year: number): string {
+  return `El año ${year} todavía no ha terminado. El cierre anual es irreversible: podrás hacerlo desde el 1 de enero de ${year + 1} (hora de Colombia).`;
 }
