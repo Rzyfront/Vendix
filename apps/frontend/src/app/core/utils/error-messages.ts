@@ -361,6 +361,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'Al cliente le faltan datos para una factura electrónica nominativa. Complétalos o emite como Consumidor final.',
   DISPATCH_ROUTE_STOP_ALREADY_PAID:
     'Esta orden ya está pagada: no hay nada que recaudar. Entrégala con recaudo 0.',
+  DISPATCH_ROUTE_STOP_CARD_TERMINAL_DUE:
+    'Esta orden se cobra con datáfono: registra el cobro con «Registrar pago» en la orden y deja el recaudo de la ruta en 0.',
   DISPATCH_ROUTE_STOP_ALREADY_SETTLED:
     'Esta parada ya fue liquidada con otro resultado.',
   DISPATCH_ROUTE_COLLECTION_MISMATCH:

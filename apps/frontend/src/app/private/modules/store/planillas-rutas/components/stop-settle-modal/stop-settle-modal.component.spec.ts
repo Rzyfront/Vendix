@@ -77,6 +77,23 @@ describe('StopSettleModalComponent — parada prepagada', () => {
     expect(text).not.toContain('Recaudado (efectivo)');
   });
 
+  it('datáfono pendiente: dice «Por cobrar con datáfono», no «Pagada», y entrega con recaudo 0', async () => {
+    create(true, 0);
+    fixture.componentRef.setInput('stop', { ...stop, card_due_amount: 200 });
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const text = (document.body.textContent || '') + (fixture.nativeElement.textContent || '');
+    expect(text).toContain('Por cobrar con datáfono');
+    expect(text).toContain('$200');
+    expect(text).toContain('«Registrar pago»');
+    expect(text).not.toContain('Pagada');
+    expect(text).not.toContain('Recaudado (efectivo)');
+    expect(submitAndCapture()).toEqual(
+      jasmine.objectContaining({ result: 'delivered', collected_amount: 0 }),
+    );
+  });
+
   it('contra entrega: sí pide el cobro (control)', () => {
     create(false, 200);
 

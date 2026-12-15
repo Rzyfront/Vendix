@@ -34,6 +34,10 @@ import { ActiveRouteStore } from '../state/active-route.store';
 import { ToastService } from '../../../../shared/components/toast/toast.service';
 import { CurrencyFormatService } from '../../../../shared/pipes/currency';
 import type { PoolItem } from '../interfaces/repartos.interface';
+import {
+  CARD_TERMINAL_DUE_LABEL,
+  cardTerminalDue,
+} from '../../store/planillas-rutas/utils/card-terminal-due.util';
 
 /**
  * Pool de reparto (`/repartos/pool`) — Fase F3.
@@ -212,6 +216,14 @@ export class PoolPageComponent implements OnInit {
       transform: (value: any) => this.formatCurrency(value),
     },
     {
+      key: 'card_due_amount',
+      label: CARD_TERMINAL_DUE_LABEL,
+      align: 'right',
+      priority: 1,
+      transform: (_: any, row?: PoolItem) =>
+        cardTerminalDue(row) > 0 ? this.formatCurrency(cardTerminalDue(row)) : '—',
+    },
+    {
       key: 'pooled_at',
       label: 'Ingresó',
       sortable: true,
@@ -237,6 +249,10 @@ export class PoolPageComponent implements OnInit {
     titleTransform: (item: PoolItem) => `#${item.order_number}`,
     subtitleTransform: (item: PoolItem) =>
       item.customer_name || 'Cliente sin nombre',
+    noteTransform: (item: PoolItem) =>
+      cardTerminalDue(item) > 0
+        ? `${CARD_TERMINAL_DUE_LABEL}: ${this.formatCurrency(cardTerminalDue(item))}`
+        : null,
     avatarFallbackIcon: 'package',
     avatarShape: 'square',
     footerKey: 'total_to_collect',

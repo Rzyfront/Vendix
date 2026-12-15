@@ -17,12 +17,15 @@ import {
   DispatchRouteStopResult,
   SettleStopDto,
 } from '../../interfaces/planilla.interface';
+import { CARD_TERMINAL_DUE_LABEL, cardTerminalDue } from '../../utils/card-terminal-due.util';
 
 /**
  * Settle modal. Asks only for what is really owed (`pending_amount`), once.
  *
  *   - Paid stop (prepaid / pending 0): no amount input; shows the remisión value
  *     with a «Pagada» badge; "Entregada" sends collected 0.
+ *   - Datáfono pending: not paid, but nothing is collected on the route either;
+ *     shows «Por cobrar con datáfono» with the missing amount.
  *   - COD / free credit: collected + withholding must EQUAL the pending amount
  *     (prefilled with it).
  *   - Installments credit: any collection from 0 up to the pending amount; the
@@ -94,17 +97,34 @@ import {
                   {{ grandTotal() | currency }}
                 </span>
               </div>
-              <span
-                class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800"
-              >
-                <app-icon name="check" [size]="12"></app-icon>
-                Pagada
-              </span>
+              @if (cardDue() > 0) {
+                <span
+                  class="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-900"
+                >
+                  <app-icon name="credit-card" [size]="12"></app-icon>
+                  {{ cardDueLabel }}
+                </span>
+              } @else {
+                <span
+                  class="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800"
+                >
+                  <app-icon name="check" [size]="12"></app-icon>
+                  Pagada
+                </span>
+              }
             </div>
-            <p class="mt-2 text-xs text-text-secondary">
-              Esta orden ya está pagada: no hay nada que recaudar. Solo confirma
-              la entrega.
-            </p>
+            @if (cardDue() > 0) {
+              <p class="mt-2 text-xs text-amber-900">
+                Esta orden no está pagada: cobra
+                <strong>{{ cardDue() | currency }}</strong> con datáfono. El cobro
+                se registra con «Registrar pago» en la orden, no en la ruta.
+              </p>
+            } @else {
+              <p class="mt-2 text-xs text-text-secondary">
+                Esta orden ya está pagada: no hay nada que recaudar. Solo confirma
+                la entrega.
+              </p>
+            }
           } @else {
             <span
               class="mb-0.5 block text-[11px] font-bold uppercase tracking-wide text-text-secondary"
@@ -281,20 +301,30 @@ export class StopSettleModalComponent implements OnInit {
   /** Parent request in flight: locks the confirm button (no double submit). */
   readonly busy = input<boolean>(false);
 
+  readonly cardDueLabel = CARD_TERMINAL_DUE_LABEL;
+
+  /** Datáfono payment still pending on the order (0 when it does not apply). */
+  readonly cardDue = computed(() => cardTerminalDue(this.stop()));
+
+  /** Nothing is collected on the route: paid before, or charged by datáfono. */
+  private readonly noRouteCollection = computed(
+    () => this.isPrepaid() || this.cardDue() > 0,
+  );
+
   readonly grandTotalNum = computed(() => Number(this.grandTotal()) || 0);
 
   /** What is still owed, in currency units, rounded to cents. */
   readonly pending = computed(() => {
     const p = this.pendingAmount();
-    const base = p == null ? (this.isPrepaid() ? 0 : this.grandTotalNum()) : Number(p) || 0;
+    const base = p == null ? (this.noRouteCollection() ? 0 : this.grandTotalNum()) : Number(p) || 0;
     return Math.max(Math.round(base * 100) / 100, 0);
   });
 
-  /** The order itself is already paid (prepaid or zero pending). */
-  readonly alreadyPaid = computed(() => this.isPrepaid() || this.pending() <= 0);
+  /** Nothing pending for the route (prepaid, datáfono or zero pending). */
+  readonly alreadyPaid = computed(() => this.noRouteCollection() || this.pending() <= 0);
 
   /** Nothing left to collect now: paid, or a partial delivery that owes 0. */
-  readonly isPaid = computed(() => this.isPrepaid() || this.owed() <= 0);
+  readonly isPaid = computed(() => this.noRouteCollection() || this.owed() <= 0);
 
   /** Dispatch-note lines handed to the partial-delivery editor. */
   readonly noteItems = computed(() => this.stop()?.dispatch_note?.dispatch_note_items ?? []);
