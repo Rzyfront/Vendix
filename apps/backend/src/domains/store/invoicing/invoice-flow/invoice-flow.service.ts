@@ -59,6 +59,11 @@ import type {
 } from '../profiles/invoice-profile-config.contract';
 import { InvoiceProviderResolver } from '../providers/invoice-provider-resolver.service';
 import { InvoiceNumberGenerator } from '../utils/invoice-number-generator';
+import {
+  assertDraftLinesStillSold,
+  billsOrderLines,
+} from '../utils/order-refunded-lines.util';
+import { VOID_REFUND_STATES } from '../utils/order-kept-lines.util';
 import { InvoiceRetryQueueService } from '../services/invoice-retry-queue.service';
 import { FiscalTransmissionLedgerService } from '../services/fiscal-transmission-ledger.service';
 import {
@@ -1266,7 +1271,14 @@ export class InvoiceFlowService {
       select: {
         grand_total: true,
         payment_form: true,
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        payments: {
+          select: {
+            state: true,
+            amount: true,
+            withheld_amount: true,
+            refunds: UNITLESS_REFUNDS,
+          },
+        },
       },
     });
     if (!order || order.payment_form === '2') return null;
@@ -1999,8 +2011,119 @@ export class InvoiceFlowService {
   }
 
   async validate(id: number) {
-    let invoice = await this.getInvoice(id);
-    this.validateTransition(invoice.status, 'validated');
+    const target = await this.getInvoice(id);
+    this.validateTransition(target.status, 'validated');
+    if (!billsOrderLines(target)) return this.validateDraft(id, target);
+
+    // QUI-1261 — the refund locks the order row first, and so does this: the
+    // second to arrive re-reads the state the first one left. A draft without a
+    // number takes two passes, each with its own lock: the first numbers it and
+    // commits, the second judges it again and leaves it `validated`, the status
+    // that makes the refund refuse (`assertOrderNotInvoiceLocked`). A refund
+    // that lands in between is caught by the second pass, and the draft keeps
+    // its number.
+    const validated =
+      (await this.validateOrderDraftPass(id, target)) ??
+      (await this.validateOrderDraftPass(id, target));
+    if (!validated) {
+      throw new VendixHttpException(
+        ErrorCodes.INVOICING_VALIDATE_001,
+        'La factura cambió mientras se validaba. Inténtalo de nuevo.',
+      );
+    }
+    return validated;
+  }
+
+  /**
+   * One pass of `validate()` over a draft that bills an order, under the order
+   * row lock. Returns `null` when the pass was spent on numbering.
+   *
+   * The trigger `financial_invoice_source_guard` locks the order again on every
+   * write to `invoices`, so while `tx` lives those writes must go through `tx`:
+   * from any other connection they would wait for this very transaction.
+   */
+  private async validateOrderDraftPass(
+    id: number,
+    target: { order_id: number | null; store_id: number | null },
+  ) {
+    const numbering: {
+      spent?: Awaited<ReturnType<InvoiceFlowService['takeDraftNumber']>>;
+    } = {};
+    let validated: Awaited<ReturnType<InvoiceFlowService['markDraftValidated']>> | null;
+    try {
+      validated = await this.prisma.withoutScope().$transaction(
+        async (tx: Prisma.TransactionClient) => {
+          await tx.$queryRaw`SELECT id FROM orders WHERE id = ${target.order_id} AND store_id = ${target.store_id} FOR UPDATE`;
+          const invoice = await this.getInvoice(id);
+          this.validateTransition(invoice.status, 'validated');
+          await this.assertDraftNumberable(id, invoice);
+          // Last gate before a consecutive is spent.
+          await assertDraftLinesStillSold(tx, {
+            id,
+            order_id: Number(invoice.order_id),
+            invoice_items: invoice.invoice_items,
+          });
+          if (invoice.invoice_number) {
+            return this.markDraftValidated(id, invoice, tx);
+          }
+          // The generator commits the consecutive on its own connection and
+          // never writes `orders` nor `invoices`.
+          const { assigned } = (numbering.spent =
+            await this.takeDraftNumber(invoice));
+          await tx.invoices.update({
+            where: { id },
+            data: {
+              invoice_number: assigned.invoice_number,
+              resolution_id: assigned.resolution_id,
+            },
+          });
+          return null;
+        },
+        { maxWait: 10_000, timeout: 30_000 },
+      );
+    } catch (error) {
+      // R5 · Number confirmed, draft not saved (the commit included). Released
+      // only now, with the order lock gone.
+      if (numbering.spent) await this.releaseDraftNumber(numbering.spent);
+      throw error;
+    }
+    if (numbering.spent) await this.linkDraftNumber(id, numbering.spent);
+    return validated;
+  }
+
+  /** Gates, numbering and `validated` for a draft that bills no order lines. */
+  private async validateDraft(
+    id: number,
+    draft: Awaited<ReturnType<InvoiceFlowService['getInvoice']>>,
+  ) {
+    let invoice = draft;
+    await this.assertDraftNumberable(id, invoice);
+    if (!invoice.invoice_number) {
+      const spent = await this.takeDraftNumber(invoice);
+      try {
+        invoice = await this.prisma.invoices.update({
+          where: { id },
+          data: {
+            invoice_number: spent.assigned.invoice_number,
+            resolution_id: spent.assigned.resolution_id,
+          },
+          include: INVOICE_INCLUDE,
+        });
+      } catch (error) {
+        // R5 · El número quedó confirmado pero el borrador no lo recibió.
+        await this.releaseDraftNumber(spent);
+        throw error;
+      }
+      await this.linkDraftNumber(id, spent);
+    }
+    return this.markDraftValidated(id, invoice);
+  }
+
+  /** Every gate that must pass before a consecutive is spent. Read-only. */
+  private async assertDraftNumberable(
+    id: number,
+    invoice: Awaited<ReturnType<InvoiceFlowService['getInvoice']>>,
+  ): Promise<void> {
     // QUI-680: `validate()` puede numerar un borrador sin número (más abajo),
     // y un consecutivo gastado no se devuelve. Un borrador creado antes de
     // bajar a un plan sin FE no puede gastarlo: el plan se juzga antes.
@@ -2082,56 +2205,68 @@ export class InvoiceFlowService {
     ) {
       await this.creditNoteBalance.assertNoteBeforeNumbering(id);
     }
+  }
 
-    // A.1 CP-facturacion-fixes — THE numbering point. Numberless drafts (automatic
-    // order-driven creation) get their consecutive HERE: after the cheap gates
-    // (period, lines, identity) and before fiscal prevalidation, which measures the
-    // range against the number. Already-numbered documents (manual create, re-validate)
-    // keep theirs. Abandoned drafts never reach this line, so they burn nothing.
-    if (!invoice.invoice_number) {
-      // Same mapping as `InvoicingService.toFiscalDocumentType` (kept local to
-      // avoid a service cycle): numberless drafts are order-driven sales invoices,
-      // but the line must stay correct if another type ever arrives numberless.
-      const document_type =
-        invoice.invoice_type === 'purchase_invoice'
-          ? 'support_document'
-          : invoice.invoice_type === 'export_invoice'
-            ? 'sales_invoice'
-            : invoice.invoice_type;
-      const assigned_number =
-        await this.invoice_number_generator.generateNextNumber({
-          document_type,
-          accounting_entity_id: invoice.accounting_entity_id,
-          // F8 · la tienda de la FACTURA, no la de la petición: en modo
-          // organización la resolución se elige por la tienda que emite.
-          store_id: invoice.store_id,
-        });
-      const { invoice_number, resolution_id } = assigned_number;
-      try {
-        invoice = await this.prisma.invoices.update({
-          where: { id },
-          data: { invoice_number, resolution_id },
-          include: INVOICE_INCLUDE,
-        });
-      } catch (error) {
-        // R5 · El número quedó confirmado pero el borrador no lo recibió.
-        await this.invoice_number_generator.releaseAfterFailedCreation?.(
-          assigned_number,
-          {
-            organization_id: invoice.organization_id,
-            accounting_entity_id: invoice.accounting_entity_id,
-            store_id: invoice.store_id ?? null,
-            document_type,
-          },
-        );
-        throw error;
-      }
-      await this.invoice_number_generator.linkRecycled?.(assigned_number, id);
-      this.logger.log(
-        `Invoice #${id} numbered ${invoice_number} at validate (A.1 deferred numbering)`,
-      );
-    }
+  // A.1 CP-facturacion-fixes — THE numbering point. Numberless drafts (automatic
+  // order-driven creation) get their consecutive HERE: after the cheap gates
+  // (period, lines, identity) and before fiscal prevalidation, which measures the
+  // range against the number. Already-numbered documents (manual create, re-validate)
+  // keep theirs. Abandoned drafts never reach this line, so they burn nothing.
+  private async takeDraftNumber(
+    invoice: Awaited<ReturnType<InvoiceFlowService['getInvoice']>>,
+  ) {
+    // Same mapping as `InvoicingService.toFiscalDocumentType` (kept local to
+    // avoid a service cycle): numberless drafts are order-driven sales invoices,
+    // but the line must stay correct if another type ever arrives numberless.
+    const document_type =
+      invoice.invoice_type === 'purchase_invoice'
+        ? 'support_document'
+        : invoice.invoice_type === 'export_invoice'
+          ? 'sales_invoice'
+          : invoice.invoice_type;
+    const assigned = await this.invoice_number_generator.generateNextNumber({
+      document_type,
+      accounting_entity_id: invoice.accounting_entity_id,
+      // F8 · la tienda de la FACTURA, no la de la petición: en modo
+      // organización la resolución se elige por la tienda que emite.
+      store_id: invoice.store_id,
+    });
+    return {
+      assigned,
+      owner: {
+        organization_id: invoice.organization_id,
+        accounting_entity_id: invoice.accounting_entity_id,
+        store_id: invoice.store_id ?? null,
+        document_type,
+      },
+    };
+  }
 
+  private async releaseDraftNumber(
+    spent: Awaited<ReturnType<InvoiceFlowService['takeDraftNumber']>>,
+  ): Promise<void> {
+    await this.invoice_number_generator.releaseAfterFailedCreation?.(
+      spent.assigned,
+      spent.owner,
+    );
+  }
+
+  private async linkDraftNumber(
+    id: number,
+    spent: Awaited<ReturnType<InvoiceFlowService['takeDraftNumber']>>,
+  ): Promise<void> {
+    await this.invoice_number_generator.linkRecycled?.(spent.assigned, id);
+    this.logger.log(
+      `Invoice #${id} numbered ${spent.assigned.invoice_number} at validate (A.1 deferred numbering)`,
+    );
+  }
+
+  /** Fiscal prevalidation of a numbered draft and its step to `validated`. */
+  private async markDraftValidated(
+    id: number,
+    invoice: Awaited<ReturnType<InvoiceFlowService['getInvoice']>>,
+    order_tx?: Prisma.TransactionClient,
+  ) {
     // PREVALIDACIÓN FISCAL — la segunda mitad de la misma puerta.
     //
     // La identidad juzga a QUIÉN se le factura; esto juzga QUÉ se declara: que
@@ -2147,7 +2282,7 @@ export class InvoiceFlowService {
 
     const updated = invoice.invoice_type === 'credit_note' || invoice.invoice_type === 'debit_note'
       ? await this.creditNoteBalance.reserveValidation(id, INVOICE_INCLUDE)
-      : await this.prisma.invoices.update({
+      : await (order_tx ?? this.prisma).invoices.update({
           where: { id },
           data: { status: 'validated' },
           include: INVOICE_INCLUDE,
@@ -6172,24 +6307,45 @@ export class InvoiceFlowService {
   }
 }
 
+/** Reembolsos vigentes de un pago que no dicen qué unidades se devolvieron. */
+export const UNITLESS_REFUNDS = {
+  where: {
+    state: { notIn: [...VOID_REFUND_STATES] },
+    refund_items: { none: {} },
+  },
+  select: { amount: true },
+} satisfies Prisma.payments$refundsArgs;
+
 /**
  * Saldo de una orden: `grand_total` menos los pagos cobrados (`succeeded` /
  * `captured`). Una sola definición para la puerta de pago de `validate()`/
  * `send()` y para la decisión de facturar a crédito en el emit de un paso:
  * si divergieran, la orden pasaría una puerta y toparía con la otra.
+ *
+ * QUI-1261 — un pago `partially_refunded`/`refunded` también se cobró: lo
+ * devuelto por unidades ya no se factura (`keepUnrefundedOrderUnits`). Lo
+ * devuelto sin decir qué unidades (pasarela) sí es saldo, porque la orden sigue
+ * completa. Solo cuenta si el llamador cargó `refunds: UNITLESS_REFUNDS`.
  */
 export function computeOrderUnpaidBalance(order: {
   grand_total?: Prisma.Decimal | number | string | null;
   payments?: ReadonlyArray<{
     state: unknown;
     amount: Prisma.Decimal | number | string;
+    refunds?: ReadonlyArray<{ amount: Prisma.Decimal | number | string }> | null;
   }> | null;
 }): { settled: Prisma.Decimal; remaining: Prisma.Decimal } {
   const settled = (order.payments ?? []).reduce(
     (sum, payment) =>
       ['succeeded', 'captured'].includes(String(payment.state))
         ? sum.plus(payment.amount)
-        : sum,
+        : payment.refunds &&
+            ['partially_refunded', 'refunded'].includes(String(payment.state))
+          ? payment.refunds.reduce(
+              (left, refund) => left.minus(refund.amount),
+              sum.plus(payment.amount),
+            )
+          : sum,
     new Prisma.Decimal(0),
   );
   const remaining = new Prisma.Decimal(order.grand_total ?? 0).minus(settled);

@@ -3334,6 +3334,14 @@ export const ErrorCodes = {
     devMessage:
       'La orden tiene saldo pendiente; registra el pago antes de emitir la factura, o márcala como venta a crédito.',
   },
+  // QUI-1261: el borrador trae unidades que la orden ya reembolsó o canceló. Se
+  // juzga antes de numerar.
+  INVOICING_ORDER_REFUNDED_LINES_001: {
+    code: 'INVOICING_ORDER_REFUNDED_LINES_001',
+    httpStatus: 409,
+    devMessage:
+      'La factura en borrador todavía incluye productos que ya se reembolsaron o cancelaron. Abre la factura, pulsa «Cancelar» y vuelve a facturar desde la orden: saldrá solo con lo que el cliente conserva. No se usó ningún número nuevo.',
+  },
   // Facturar a crédito una orden sin cobrar: el `credit` del cuerpo del emit
   // no se puede honrar. 409 (estado de la orden) salvo la fecha, que es 400.
   INVOICING_CREDIT_CUSTOMER_REQUIRED_001: {
@@ -9563,6 +9571,13 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage:
       'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el ítem ya se entregó, termina la entrega de la orden y usa Reembolso. Si no, y algún abono se recibió en Cuentas por Cobrar, cancela la orden; si todos se cobraron en la orden, cobra el saldo y reembolsa el ítem.',
+  },
+  // QUI-1259 — misma regla al editar los productos de una orden creada o en borrador.
+  ORD_EDIT_CREDIT_PAID_001: {
+    code: 'ORD_EDIT_CREDIT_PAID_001',
+    httpStatus: 409,
+    devMessage:
+      'No se pueden editar los productos de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Si el cliente lleva algo más, regístralo en una venta nueva.',
   },
   // QUI-1210 — reembolso de una orden todavía no entregada.
   REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001: {

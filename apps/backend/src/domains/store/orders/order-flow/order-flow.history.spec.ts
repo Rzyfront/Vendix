@@ -588,9 +588,11 @@ describe('OrderFlowService.cancelPayment — payment_cancelled + state_changed',
       orders: ['update', 'findFirst'],
       payments: ['update'],
       invoices: ['findFirst'],
+      ar_payments: ['findMany'],
     });
     // B16: la reversa de caja corre en la tx de cancelPayment; sin `sale` no hay nada que compensar.
     prismaMock.cash_register_movements = { findMany: jest.fn().mockResolvedValue([]) } as any;
+    prismaMock.ar_payments?.findMany.mockResolvedValue([]);
     prismaMock.invoices.findFirst.mockResolvedValue(null);
     prismaMock.orders.update.mockResolvedValue({ id: ORDER_ID });
     prismaMock.orders.findFirst.mockResolvedValue({ id: ORDER_ID, payments: [] });
@@ -710,10 +712,12 @@ describe('OrderFlowService.cancelPayment — D: el stock comprometido no bloquea
       orders: ['update', 'findFirst'],
       payments: ['update'],
       invoices: ['findFirst'],
+      ar_payments: ['findMany'],
       order_items: ['updateMany', 'update'],
     });
     // B16: la reversa de caja corre en la tx de cancelPayment; sin `sale` no hay nada que compensar.
     prismaMock.cash_register_movements = { findMany: jest.fn().mockResolvedValue([]) } as any;
+    prismaMock.ar_payments?.findMany.mockResolvedValue([]);
     prismaMock.invoices.findFirst.mockResolvedValue(null);
     prismaMock.orders.update.mockResolvedValue({ id: ORDER_ID });
     prismaMock.orders.findFirst.mockResolvedValue({ id: ORDER_ID, payments: [] });
@@ -768,7 +772,7 @@ describe('OrderFlowService.cancelPayment — D: el stock comprometido no bloquea
       data: expect.objectContaining({
         state: 'created',
         completed_at: null,
-        total_paid: 0,
+        total_paid: new Prisma.Decimal(0),
         remaining_balance: new Prisma.Decimal('59.50'),
       }),
     });
