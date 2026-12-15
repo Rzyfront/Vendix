@@ -1918,6 +1918,10 @@ export class CheckoutComponent implements OnInit {
     this.loading_cities.set(true);
     this.cities.set(await this.countryService.getCitiesByDepartment(depId));
     this.loading_cities.set(false);
+    // Al cambiar de departamento, la ciudad anterior ya no está en la lista.
+    if (ctrl?.value && !this.cities().some((c) => c.id === Number(ctrl.value))) {
+      ctrl.setValue('', { emitEvent: false });
+    }
     if (this.cities().length > 0) ctrl?.enable({ emitEvent: false });
     this.syncAddressFormState();
   }
