@@ -3,6 +3,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { CrmAgentStateView, CrmConversation, CrmMessage } from '../crm-inbox.interface';
 import { AgentPendingActionsComponent } from './agent-pending-actions.component';
+import { ConversationCustomerComponent } from './conversation-customer.component';
 import { ConversationThreadComponent, ThreadAction } from './conversation-thread.component';
 import { EmailMessageCardComponent } from './email-message-card.component';
 import { MessageComposerComponent } from './message-composer.component';
@@ -61,7 +62,9 @@ describe('ConversationThreadComponent email card', () => {
     });
     // The card and the composer are stubs: the thread only decides which to draw.
     TestBed.overrideComponent(ConversationThreadComponent, {
-      remove: { imports: [EmailMessageCardComponent, MessageComposerComponent] },
+      remove: {
+        imports: [EmailMessageCardComponent, MessageComposerComponent, ConversationCustomerComponent],
+      },
       add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
     });
     fixture = TestBed.createComponent(ConversationThreadComponent);
@@ -197,6 +200,7 @@ describe('ConversationThreadComponent AI agent', () => {
           EmailMessageCardComponent,
           MessageComposerComponent,
           AgentPendingActionsComponent,
+          ConversationCustomerComponent,
         ],
       },
       add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
@@ -367,7 +371,12 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     });
     TestBed.overrideComponent(ConversationThreadComponent, {
       remove: {
-        imports: [EmailMessageCardComponent, MessageComposerComponent, AgentPendingActionsComponent],
+        imports: [
+          EmailMessageCardComponent,
+          MessageComposerComponent,
+          AgentPendingActionsComponent,
+          ConversationCustomerComponent,
+        ],
       },
       add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
     });
@@ -550,5 +559,69 @@ describe('ConversationThreadComponent header layout (QUI-1251)', () => {
     expect(el('thread-actions-menu')).toBeNull();
     expect(el('thread-actions')).toBeNull();
     expect(box('thread-name').width).toBeGreaterThanOrEqual(180);
+  });
+});
+
+/** QUI-1256: who is writing, under the header. */
+describe('ConversationThreadComponent customer', () => {
+  it('hands the permissions down and tells the page when the chat was linked', async () => {
+    TestBed.configureTestingModule({
+      imports: [ConversationThreadComponent],
+      providers: [provideZonelessChangeDetection(), provideRouter([])],
+    });
+    TestBed.overrideComponent(ConversationThreadComponent, {
+      remove: { imports: [MessageComposerComponent, ConversationCustomerComponent] },
+      add: { schemas: [CUSTOM_ELEMENTS_SCHEMA] },
+    });
+    const conversation: CrmConversation = {
+      id: 2,
+      channel: 'whatsapp',
+      contact_address: '+573005551234',
+      status: 'open',
+      customer: null,
+      assigned_user: null,
+      social_channel_id: null,
+      unread_count: 0,
+      last_message_at: null,
+      last_inbound_at: null,
+      snoozed_until: null,
+      closed_at: null,
+      created_at: '2026-12-15T15:00:00.000Z',
+      window_open: true,
+      window_expires_at: null,
+    };
+    const fixture = TestBed.createComponent(ConversationThreadComponent);
+    const host = fixture.nativeElement as HTMLElement;
+    const changed: CrmConversation[] = [];
+    fixture.componentInstance.customerChanged.subscribe((value) => changed.push(value));
+    fixture.componentRef.setInput('conversation', conversation);
+    fixture.componentRef.setInput('messages', []);
+    fixture.componentRef.setInput('canReply', true);
+    fixture.componentRef.setInput('canCreateCustomer', true);
+    fixture.detectChanges();
+    await fixture.whenStable();
+
+    const child = host.querySelector('app-crm-conversation-customer') as HTMLElement & {
+      conversation: CrmConversation;
+      canLink: boolean;
+      canCreate: boolean;
+    };
+    expect(child.conversation).toBe(conversation);
+    expect(child.canLink).toBeTrue();
+    expect(child.canCreate).toBeTrue();
+    expect(host.querySelector('[data-testid="thread-name"]')?.textContent?.trim()).toBe('+573005551234');
+
+    // A company only has its legal name.
+    const linked: CrmConversation = {
+      ...conversation,
+      customer: { id: 8, first_name: null, last_name: null, legal_name: 'Óptica Panorama SAS' },
+    };
+    child.dispatchEvent(Object.assign(new Event('changed'), { linked }));
+    expect(changed.length).toBe(1);
+    fixture.componentRef.setInput('conversation', linked);
+    fixture.detectChanges();
+    const name = host.querySelector('[data-testid="thread-name"] a');
+    expect(name?.textContent?.trim()).toBe('Óptica Panorama SAS');
+    expect(name?.getAttribute('href')).toBe('/admin/customers/8');
   });
 });

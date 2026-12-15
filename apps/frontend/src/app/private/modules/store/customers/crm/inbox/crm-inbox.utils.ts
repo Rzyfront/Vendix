@@ -6,6 +6,8 @@ import type {
   FilterConfig,
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
+import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
+import type { CreateCustomerRequest } from '../../models/customer.model';
 import {
   CrmAgentStateView,
   CrmAiFilter,
@@ -265,7 +267,44 @@ export function personName(person: CrmPerson | null | undefined): string {
 
 /** Customer name, or the contact address when the sender is not linked yet. */
 export function conversationTitle(conversation: CrmConversation): string {
-  return personName(conversation.customer) || conversation.contact_address;
+  return customerDisplayName(conversation.customer, '') || conversation.contact_address;
+}
+
+/** How the contact of a conversation is called in the copy: «número» or «correo». */
+export function contactNoun(channel: CrmChannel): 'número' | 'correo' {
+  return channel === 'email' ? 'correo' : 'número';
+}
+
+/** Emojis and their joiners, which WhatsApp profile names often carry. */
+const EMOJI = /[\p{Extended_Pictographic}\p{Emoji_Modifier}\u{1F1E6}-\u{1F1FF}\u{200D}\u{20E3}\u{FE0F}]/gu;
+
+/**
+ * Name of the WhatsApp profile → first and last name. One word is only the
+ * first name; with four or more, two are names («Ana María Ruiz Díaz»).
+ */
+export function splitProfileName(
+  profile: string | null | undefined,
+): { first_name?: string; last_name?: string } {
+  const words = (profile ?? '').replace(EMOJI, ' ').trim().split(/\s+/).filter(Boolean);
+  if (!words.some((word) => /\p{L}/u.test(word))) return {};
+  const names = words.length > 3 ? 2 : 1;
+  const last = words.slice(names).join(' ');
+  return {
+    first_name: words.slice(0, names).join(' '),
+    ...(last ? { last_name: last } : {}),
+  };
+}
+
+/** QUI-1256 · What «Crear cliente» already knows about who is writing. */
+export function contactPrefill(
+  conversation: CrmConversation,
+): Partial<CreateCustomerRequest> {
+  return {
+    ...(conversation.channel === 'email'
+      ? { email: conversation.contact_address }
+      : { phone: conversation.contact_address }),
+    ...splitProfileName(conversation.contact_name),
+  };
 }
 
 export function initials(text: string): string {

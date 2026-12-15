@@ -33,3 +33,42 @@ describe('CrmInboxService · nota interna (QUI-1254 r1 H2)', () => {
     expect(await saved).toEqual(jasmine.objectContaining({ id: 801 }));
   });
 });
+
+describe('CrmInboxService · cliente de la conversación (QUI-1256)', () => {
+  let service: CrmInboxService;
+  let http: HttpTestingController;
+  const conversation = { id: 2, customer: { id: 90, first_name: 'Laura', last_name: 'Gómez' } };
+
+  beforeEach(() => {
+    TestBed.configureTestingModule({
+      providers: [provideZonelessChangeDetection(), provideHttpClient(), provideHttpClientTesting()],
+    });
+    service = TestBed.inject(CrmInboxService);
+    http = TestBed.inject(HttpTestingController);
+  });
+
+  afterEach(() => http.verify());
+
+  it('detects, links and creates through the endpoints of the conversation', async () => {
+    const detected = firstValueFrom(service.detectCustomer(2));
+    const detect = http.expectOne(`${service.baseUrl}/2/customer/detect`);
+    expect(detect.request.method).toBe('POST');
+    detect.flush({ success: true, data: { conversation, matches: [] } });
+    expect((await detected).matches).toEqual([]);
+
+    const linked = firstValueFrom(service.linkCustomer(2, 90));
+    const link = http.expectOne(`${service.baseUrl}/2/customer/link`);
+    expect(link.request.method).toBe('POST');
+    expect(link.request.body).toEqual({ customer_id: 90 });
+    link.flush({ success: true, data: conversation });
+    expect((await linked).customer?.id).toBe(90);
+
+    const data = { first_name: 'Laura', last_name: 'Gómez', phone: '+573005551234', email: '' };
+    const created = firstValueFrom(service.createCustomer(2, data));
+    const create = http.expectOne(`${service.baseUrl}/2/customer`);
+    expect(create.request.method).toBe('POST');
+    expect(create.request.body).toEqual(data);
+    create.flush({ success: true, data: conversation });
+    expect((await created).customer?.id).toBe(90);
+  });
+});

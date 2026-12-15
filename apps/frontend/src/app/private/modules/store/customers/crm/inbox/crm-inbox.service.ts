@@ -2,6 +2,7 @@ import { Injectable, inject, signal } from '@angular/core';
 import { HttpClient, HttpParams } from '@angular/common/http';
 import { Observable, map, tap } from 'rxjs';
 import { environment } from '../../../../../../../environments/environment';
+import type { CreateCustomerRequest } from '../../models/customer.model';
 import {
   CrmAgentPendingAction,
   CrmAgentStateView,
@@ -9,6 +10,7 @@ import {
   CrmConversationStats,
   CrmConversationsPage,
   CrmConversationsQuery,
+  CrmCustomerDetection,
   CrmMessage,
   CrmMessagesPage,
   CrmPayableOrder,
@@ -131,6 +133,30 @@ export class CrmInboxService {
   reopen(id: number): Observable<CrmConversation> {
     return this.http
       .post<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/reopen`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  // ---- QUI-1256 · Customer of the conversation ----
+
+  /** Links the only customer with this contact, or returns the candidates. */
+  detectCustomer(id: number): Observable<CrmCustomerDetection> {
+    return this.http
+      .post<ApiResponse<CrmCustomerDetection>>(`${this.baseUrl}/${id}/customer/detect`, {})
+      .pipe(map((response) => response.data));
+  }
+
+  linkCustomer(id: number, customerId: number): Observable<CrmConversation> {
+    return this.http
+      .post<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/customer/link`, {
+        customer_id: customerId,
+      })
+      .pipe(map((response) => response.data));
+  }
+
+  /** Creates the customer and links it; 409 `CRM_INBOX_007` when it exists. */
+  createCustomer(id: number, data: CreateCustomerRequest): Observable<CrmConversation> {
+    return this.http
+      .post<ApiResponse<CrmConversation>>(`${this.baseUrl}/${id}/customer`, data)
       .pipe(map((response) => response.data));
   }
 

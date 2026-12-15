@@ -1169,6 +1169,8 @@ jobs:
           --include='**/customers/crm/inbox/components/agent-status-chip.component.spec.ts'
           --include='**/customers/crm/inbox/components/conversation-list.component.spec.ts'
           --include='**/customers/crm/inbox/components/conversation-thread.component.spec.ts'
+          --include='**/customers/crm/inbox/components/conversation-customer.component.spec.ts'
+          --include='**/customers/crm/inbox/crm-inbox.service.spec.ts'
           --include='**/customers/details/customer-details.component.spec.ts'
           --include='**/customers/details/profile/customer-profile.store.spec.ts'
           --include='**/customers/details/profile/header/profile-header.component.spec.ts'
