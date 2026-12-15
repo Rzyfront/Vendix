@@ -87,7 +87,7 @@
                   type="button"
                   class="cs-edit"
                   [attr.aria-label]="'Editar reserva de ' + row.name"
-                  [disabled]="footerProcessing()"
+                  [disabled]="checkoutActionsLocked()"
                   (click)="onEditReservation(row.item)"
                 >
                   <app-icon name="pencil" [size]="14"></app-icon>
@@ -160,7 +160,7 @@
                         type="button"
                         class="cs-edit"
                         [attr.aria-label]="'Editar ' + sec.label"
-                        [disabled]="footerProcessing()"
+                        [disabled]="checkoutActionsLocked()"
                         (click)="editSection(sec.index)"
                       >Editar</button>
                     }
@@ -812,7 +812,7 @@
           <button
             type="button"
             class="btn-draft"
-            [disabled]="footerSaveLocked() || draftDeliveryBlocked()"
+            [disabled]="checkoutActionsLocked() || draftDeliveryBlocked()"
             (click)="onSaveDraft()"
           >
             <app-icon name="save" [size]="16"></app-icon>
@@ -823,7 +823,7 @@
           <button
             type="button"
             class="btn-draft"
-            [disabled]="footerSaveLocked()"
+            [disabled]="checkoutActionsLocked()"
             (click)="openRoomCharge()"
             data-testid="pos-room-charge"
           >
@@ -903,7 +903,7 @@
           <button
             type="button"
             class="footer-link"
-            [disabled]="footerSaveLocked() || draftDeliveryBlocked()"
+            [disabled]="checkoutActionsLocked() || draftDeliveryBlocked()"
             (click)="onSaveDraft()"
           >Borrador</button>
         }
@@ -911,7 +911,7 @@
           <button
             type="button"
             class="footer-link"
-            [disabled]="footerSaveLocked()"
+            [disabled]="checkoutActionsLocked()"
             (click)="openRoomCharge()"
             data-testid="pos-room-charge-mobile"
           >Habitación</button>

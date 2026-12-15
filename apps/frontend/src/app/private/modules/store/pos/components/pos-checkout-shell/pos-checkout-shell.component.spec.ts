@@ -1,4 +1,4 @@
-import { Component, Directive, Pipe, PipeTransform, TemplateRef, WritableSignal, computed, input, model, output, runInInjectionContext, signal, viewChild } from '@angular/core';
+import { Component, Directive, Pipe, PipeTransform, TemplateRef, Type, WritableSignal, computed, input, model, output, runInInjectionContext, signal, viewChild } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
 import { ReactiveFormsModule } from '@angular/forms';
@@ -15,6 +15,7 @@ import { PosCartService } from '../../services/pos-cart.service';
 import { PosPaymentService } from '../../services/pos-payment.service';
 import { PosRestaurantIntegrationService } from '../../services/pos-restaurant-integration.service';
 import { StoreOrdersService } from '../../../orders/services/store-orders.service';
+import { ModalComponent } from '../../../../../../shared/components/modal/modal.component';
 import { ToastService } from '../../../../../../shared/components/toast/toast.service';
 import { PosWithholdingCertificateService } from '../../services/pos-withholding-certificate.service';
 import { CurrencyFormatService } from '../../../../../../shared/pipes/currency';
@@ -488,7 +489,8 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     closest: () => null,
   };
 
-  beforeEach(async () => {
+  /** Monta el shell; el `app-modal` real solo donde se prueban sus propios listeners. */
+  const mountShell = async (modal: Type<unknown> = ModalStub): Promise<void> => {
     // El mock lee una señal: los computed del shell que hacen short-circuit
     // antes de leer señales solo se invalidan por deps reactivas.
     restaurantMode = signal(false);
@@ -567,7 +569,7 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     TestBed.overrideComponent(PosCheckoutShellComponent, {
       set: {
         imports: [
-          ModalStub,
+          modal,
           StepsLineStub,
           IconStub,
           SpinnerStub,
@@ -594,7 +596,9 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
     fixture.detectChanges();
     wireStubs();
     fixture.detectChanges();
-  });
+  };
+
+  beforeEach(() => mountShell());
 
   it('offers alias for delivery while leaving anonymous delivery disabled', () => {
     posSettings.set({ allow_alias_sales: true });
@@ -1759,14 +1763,12 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(meta?.textContent).toContain('3009998877');
       });
 
-      it('Escape cierra la edición rápida inline sin cerrar el checkout ni avanzar pasos', () => {
+      // Que no se cierre el checkout se prueba con el `app-modal` real, abajo.
+      it('Escape cierra la edición rápida inline sin avanzar pasos', () => {
         authPermissions.set(['store:customers:update']);
         open({ customer: camila });
         component.openCustomerQuickEdit();
         fixture.detectChanges();
-
-        const closedSpy = jasmine.createSpy('closed');
-        component.closed.subscribe(closedSpy);
 
         const quickEditEl = fixture.nativeElement.querySelector(
           'app-pos-customer-quick-edit',
@@ -1775,8 +1777,37 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         fixture.detectChanges();
 
         expect(component.customerQuickEditOpen()).toBeFalse();
-        expect(closedSpy).not.toHaveBeenCalled();
         expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      // Revisión r2 (H2): `app-modal` escucha Escape en `document`, igual que el
+      // shell. Con el modal de mentira esta prueba pasaba aunque la misma tecla
+      // cerrara «Finalizar venta» con la edición a medias.
+      it('con el app-modal real, Escape cierra solo la edición; el siguiente Escape sí cierra el checkout', async () => {
+        TestBed.resetTestingModule();
+        await mountShell(ModalComponent);
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        const closedSpy = jasmine.createSpy('closed');
+        component.closed.subscribe(closedSpy);
+        const escapeFrom = (target: HTMLElement): void => {
+          target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+          fixture.detectChanges();
+        };
+
+        // Con el foco dentro del formulario y con el foco perdido en `body`
+        // (el botón «Editar» desaparece al abrirlo).
+        for (const origin of ['app-pos-customer-quick-edit', 'body']) {
+          component.openCustomerQuickEdit();
+          fixture.detectChanges();
+          escapeFrom(document.querySelector(origin) as HTMLElement);
+          expect(component.customerQuickEditOpen()).withContext(origin).toBeFalse();
+          expect(closedSpy).withContext(origin).not.toHaveBeenCalled();
+          expect(document.querySelector('[data-vendix-modal-wrapper]')).withContext(origin).not.toBeNull();
+        }
+
+        escapeFrom(document.body);
+        expect(closedSpy).toHaveBeenCalledTimes(1);
       });
 
       // Revisión r1 (H3): con la edición abierta, «Cobrar» cobraba (y
@@ -1816,6 +1847,32 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(cta.disabled).toBeFalse();
       });
 
+      // Revisión r2 (H4): el «Editar» de Pedido descartaba lo escrito sin avisar.
+      it('con «Editar» abierto el «Editar» de las otras secciones queda bloqueado y no descarta la edición', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        const pedidoBtn = fixture.nativeElement.querySelector(
+          'section.cs--done[data-section="entrega"] .cs-edit',
+        ) as HTMLButtonElement;
+        expect(pedidoBtn.disabled).toBeFalse();
+
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+        expect(pedidoBtn.disabled).toBeTrue();
+        pedidoBtn.click();
+        component.editSection(component.stepKeys().indexOf('entrega'));
+        fixture.detectChanges();
+        expect(component.customerQuickEditOpen()).toBeTrue();
+        expect(component.currentStepKey()).toBe('cobro');
+
+        component.closeCustomerQuickEdit();
+        fixture.detectChanges();
+        expect(pedidoBtn.disabled).toBeFalse();
+        pedidoBtn.click();
+        fixture.detectChanges();
+        expect(component.currentStepKey()).toBe('entrega');
+      });
+
       // Revisión r1 (H2): la dirección exige store:addresses:create/update y un
       // fallo solo de la dirección no puede dejar la venta con datos viejos.
       it('el desplegable de dirección depende de store:addresses:create/update y un guardado parcial refresca la venta sin cerrar la edición', () => {
@@ -1834,11 +1891,15 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         fixture.detectChanges();
         expect(quickEditStub.canEditBillingAddress()).toBeTrue();
 
+        const partialSpy = jasmine.createSpy('customerPartiallyUpdated');
+        component.customerPartiallyUpdated.subscribe(partialSpy);
         const edited: PosCustomer = { ...camila, phone: '3009998877', updated_at: new Date('2026-12-14T18:00:00Z') };
         quickEditStub.partiallySaved.emit(edited);
         fixture.detectChanges();
 
-        expect(updatedSpy).toHaveBeenCalledOnceWith(edited);
+        // Revisión r2 (H6): sin `customerUpdated`, que muestra el aviso de éxito.
+        expect(partialSpy).toHaveBeenCalledOnceWith(edited);
+        expect(updatedSpy).not.toHaveBeenCalled();
         expect(component.customerQuickEditOpen()).toBeTrue();
         expect(component.currentStepKey()).toBe('cobro');
       });
@@ -1968,6 +2029,17 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
         expect(emitted.length).toBe(1);
         expect((emitted[0] as { id: string }).id).toBe('line-1');
+      });
+
+      // QUI-1255 (revisión r2, H4): «Editar reserva» cierra el checkout.
+      it('con la edición del cliente abierta «Editar reserva» queda bloqueado', () => {
+        withBooking();
+        const button = fixture.nativeElement.querySelector('.cs--reserva .cs-edit') as HTMLButtonElement;
+        expect(button.disabled).toBeFalse();
+
+        component.customerQuickEditOpen.set(true);
+        fixture.detectChanges();
+        expect(button.disabled).toBeTrue();
       });
 
       it('el CTA viene del paso de pago («Reservar y cobrar») y «Guardar reserva sin cobro» usa el borrador', () => {

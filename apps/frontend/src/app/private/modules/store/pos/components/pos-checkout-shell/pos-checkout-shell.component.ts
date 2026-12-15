@@ -220,6 +220,12 @@ export class PosCheckoutShellComponent {
    * cliente del carrito sin reiniciar el checkout ni cambiar el paso actual.
    */
   readonly customerUpdated = output<PosCustomer>();
+  /**
+   * QUI-1255 — guardado parcial: los datos principales quedaron en la base y la
+   * dirección de facturación no. El padre refresca la venta igual, pero sin el
+   * aviso de éxito: el formulario sigue abierto explicando qué faltó.
+   */
+  readonly customerPartiallyUpdated = output<PosCustomer>();
   /** CP-pos-customer-stale (F-006) — el cajero quitó el cliente: el padre debe desvincular el carro. */
   readonly customerCleared = output<void>();
   readonly tableSessionOpened = output<OpenTableSessionResult>();
@@ -1586,9 +1592,14 @@ export class PosCheckoutShellComponent {
     return Math.max(0, keys.length - 1);
   }
 
-  /** «Editar» on a collapsed row: reopen it; completing it collapses it again. */
+  /**
+   * «Editar» on a collapsed row: reopen it; completing it collapses it again.
+   *
+   * QUI-1255 — con «Editar datos del cliente» abierto no se cambia de sección:
+   * descartaría lo escrito sin avisar (mismo criterio que el pie bloqueado).
+   */
   editSection(index: number): void {
-    this.customerQuickEditOpen.set(false);
+    if (this.customerQuickEditOpen()) return;
     this.goToStep(index);
     if (this.stepKeys()[index] === 'cobro') this.cobroExpanded.set(true);
     if (this.stepKeys()[index] === 'cliente') this.openClienteForEdit();
@@ -1617,7 +1628,7 @@ export class PosCheckoutShellComponent {
    * sigue abierta para reintentar la dirección.
    */
   onCustomerQuickEditPartiallySaved(customer: PosCustomer): void {
-    this.customerUpdated.emit(customer);
+    this.customerPartiallyUpdated.emit(customer);
   }
 
   /**
@@ -1811,9 +1822,11 @@ export class PosCheckoutShellComponent {
   );
   /**
    * QUI-1255 — «Guardar borrador» y «Cargo a habitación» guardan la venta con
-   * el cliente del carrito: también esperan a que se cierre la edición.
+   * el cliente del carrito; el «Editar» de las otras secciones descartaría lo
+   * escrito y «Editar reserva» cierra el checkout: todos esperan a que se guarde
+   * o se cancele la edición.
    */
-  readonly footerSaveLocked = computed<boolean>(
+  readonly checkoutActionsLocked = computed<boolean>(
     () => this.footerProcessing() || this.customerQuickEditOpen(),
   );
   readonly draftDeliveryBlocked = computed<boolean>(() =>
@@ -3254,10 +3267,13 @@ export class PosCheckoutShellComponent {
     }
     // QUI-1255 — con la edición rápida abierta, Escape la cierra y el resto de
     // teclas (Enter/flechas) se quedan dentro del formulario sin avanzar ni cobrar.
+    // `stopImmediatePropagation`: el Escape de `app-modal` también escucha en
+    // `document` (se registra después que este) y `stopPropagation` no lo frena;
+    // sin esto la misma tecla cerraba «Finalizar venta» con la edición a medias.
     if (this.customerQuickEditOpen()) {
       if (event.key === 'Escape') {
         event.preventDefault();
-        event.stopPropagation();
+        event.stopImmediatePropagation();
         this.closeCustomerQuickEdit();
       }
       return;
@@ -4316,7 +4332,7 @@ export class PosCheckoutShellComponent {
   );
 
   openRoomCharge(): void {
-    if (!this.canChargeToRoom() || this.footerSaveLocked()) return;
+    if (!this.canChargeToRoom() || this.checkoutActionsLocked()) return;
     this.roomChargeOpen.set(true);
   }
 
