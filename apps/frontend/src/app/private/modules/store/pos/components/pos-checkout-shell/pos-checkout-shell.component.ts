@@ -532,8 +532,25 @@ export class PosCheckoutShellComponent {
     return this.canEditCustomers();
   });
 
-  /** QUI-1255 — formulario inline «Editar datos del cliente» abierto en la fila Cliente. */
-  readonly customerQuickEditOpen = signal(false);
+  /** QUI-1255 — cliente cuya edición pidió el cajero con «Editar»; `null` = ninguna. */
+  private readonly quickEditCustomerId = signal<number | null>(null);
+
+  /**
+   * QUI-1255 — «Editar datos del cliente» está EN PANTALLA. La plantilla y todos
+   * los candados (cobro, borrador, «Editar» de otras secciones, teclado) leen
+   * esto y no la petición: cerrar el checkout conserva el estado (QUI-482), y al
+   * volver la venta puede no tener cliente, tener otro o abrir en otra sección.
+   * Un candado sin formulario a la vista dejaría la venta sin poder cobrarse.
+   */
+  readonly customerQuickEditOpen = computed<boolean>(() => {
+    const id = this.quickEditCustomerId();
+    return (
+      id != null &&
+      this.cartState()?.customer?.id === id &&
+      this.canQuickEditCurrentCustomer() &&
+      this.panelSections().some((sec) => sec.key === 'cliente' && sec.state === 'done')
+    );
+  });
 
   /**
    * QUI-1255 — detalle compacto en la fila Cliente hecha (documento, teléfono,
@@ -1609,16 +1626,16 @@ export class PosCheckoutShellComponent {
   /** QUI-1255 — abre la edición inline sin cambiar el paso activo ni perder el carrito. */
   openCustomerQuickEdit(): void {
     if (!this.canQuickEditCurrentCustomer() || this.footerProcessing()) return;
-    this.customerQuickEditOpen.set(true);
+    this.quickEditCustomerId.set(this.cartState()?.customer?.id ?? null);
   }
 
   closeCustomerQuickEdit(): void {
-    this.customerQuickEditOpen.set(false);
+    this.quickEditCustomerId.set(null);
   }
 
   /** QUI-1255 — el cliente se guardó en DB: refresca la venta en curso y contrae la edición. */
   onCustomerQuickEdited(customer: PosCustomer): void {
-    this.customerQuickEditOpen.set(false);
+    this.closeCustomerQuickEdit();
     this.customerUpdated.emit(customer);
   }
 
@@ -2285,6 +2302,13 @@ export class PosCheckoutShellComponent {
       });
     });
 
+    // QUI-1255 — si el formulario dejó de mostrarse, la petición se olvida: no
+    // reaparece abierto más tarde sin que el cajero pulse «Editar» otra vez.
+    effect(() => {
+      if (this.quickEditCustomerId() == null || this.customerQuickEditOpen()) return;
+      untracked(() => this.closeCustomerQuickEdit());
+    });
+
     // Credit sales cannot be anonymous (or alias): when the collector enters
     // credito mode, clear both flags so the customer selector is shown. Fiarse
     // a "Mesa 5" en crédito no tiene sentido — el plan a crédito se ata a una
@@ -2397,7 +2421,7 @@ export class PosCheckoutShellComponent {
     this.entregaTouched.set(false);
     this.entregaPicked.set(false);
     this.clientePicked.set(false);
-    this.customerQuickEditOpen.set(false);
+    this.closeCustomerQuickEdit();
     this.deliveryIdentityPending.set(false);
     this.pendingDeliveryCustomerId.set(null);
     this.userOverrideAnonymous.set(null);
@@ -3725,7 +3749,7 @@ export class PosCheckoutShellComponent {
 
   /** Cliente elegido/creado en el selector inline. */
   selectCustomer(customer: PosCustomer): void {
-    this.customerQuickEditOpen.set(false);
+    this.closeCustomerQuickEdit();
     this.clientePicked.set(true);
     this.userOverrideAnonymous.set(false);
     this.saleMode.set('customer');
@@ -3752,7 +3776,7 @@ export class PosCheckoutShellComponent {
 
   /** "Quitar cliente / venta anónima" desde el selector inline. */
   onCustomerCleared(): void {
-    this.customerQuickEditOpen.set(false);
+    this.closeCustomerQuickEdit();
     this.customerPickerOpen.set(false);
     this.toggleAnonymousSale(true);
     this.customerCleared.emit();

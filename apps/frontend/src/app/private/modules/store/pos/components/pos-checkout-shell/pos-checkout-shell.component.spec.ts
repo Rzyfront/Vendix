@@ -1903,6 +1903,113 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(component.customerQuickEditOpen()).toBeTrue();
         expect(component.currentStepKey()).toBe('cobro');
       });
+
+      // Revisión r3 (H1): cerrar «Finalizar venta» conserva el estado (QUI-482).
+      // Si al volver el formulario ya no se muestra, nada puede seguir
+      // esperando a que el cajero lo guarde o lo cancele.
+      describe('cerrar y reabrir el checkout con «Editar» abierto', () => {
+        const quickEditForm = (): CustomerQuickEditStub | null =>
+          (fixture.debugElement.query(By.directive(CustomerQuickEditStub))?.componentInstance as
+            | CustomerQuickEditStub
+            | undefined) ?? null;
+        const changeBtn = (): HTMLButtonElement =>
+          fixture.nativeElement.querySelector('[data-testid="cliente-change-btn"]') as HTMLButtonElement;
+        const pedidoEditBtn = (): HTMLButtonElement =>
+          fixture.nativeElement.querySelector(
+            'section.cs--done[data-section="entrega"] .cs-edit',
+          ) as HTMLButtonElement;
+        const primaryBtn = (): HTMLButtonElement =>
+          fixture.nativeElement.querySelector('[data-testid="pos-primary-cta"]') as HTMLButtonElement;
+        const setCustomer = (customer: PosCustomer | null): void => {
+          fixture.componentRef.setInput(
+            'cartState',
+            checkoutCart(new Date('2026-12-08T12:00:00.000Z'), { customer }),
+          );
+          fixture.detectChanges();
+        };
+        const setOpen = (isOpen: boolean): void => {
+          fixture.componentRef.setInput('isOpen', isOpen);
+          fixture.detectChanges();
+        };
+        /** Cobro listo, «Editar» abierto y el cajero cierra con «Cancelar» del pie. */
+        const editThenClose = (): void => {
+          authPermissions.set(['store:customers:update']);
+          open({ customer: camila });
+          emitCta({ label: 'Cobrar $1000', disabled: false, hint: null, kind: 'pay' });
+          payStub().canSubmit.set(true);
+          fixture.detectChanges();
+          (
+            fixture.nativeElement.querySelector('[data-testid="cliente-quick-edit-btn"]') as HTMLButtonElement
+          ).click();
+          fixture.detectChanges();
+          expect(quickEditForm()).not.toBeNull();
+          expect(primaryBtn().disabled).toBeTrue();
+          (fixture.nativeElement.querySelector('.footer-desktop .btn-cancel') as HTMLButtonElement).click();
+          setOpen(false);
+        };
+
+        it('A) sin cliente al volver: «Cobrar» y los «Editar» quedan libres y «Cambiar» abre Cliente', () => {
+          editThenClose();
+          setCustomer(null);
+          setOpen(true);
+
+          expect(quickEditForm()).toBeNull();
+          expect(component.currentStepKey()).toBe('cobro');
+          expect(primaryBtn().disabled).toBeFalse();
+          expect(component.footerHint()).not.toBe(CUSTOMER_QUICK_EDIT_PENDING_HINT);
+          expect(pedidoEditBtn().disabled).toBeFalse();
+
+          changeBtn().click();
+          fixture.detectChanges();
+          expect(component.currentStepKey()).toBe('cliente');
+          expect(sectionState('cliente')).toBe('cs--open');
+        });
+
+        it('B) reabierto como borrador: «Guardar» y el «Editar» visible no esperan una edición que no está', () => {
+          editThenClose();
+          fixture.componentRef.setInput('mode', 'create-draft');
+          setOpen(true);
+
+          expect(quickEditForm()).toBeNull();
+          expect(component.checkoutActionsLocked()).toBeFalse();
+          expect(component.primaryCta().disabled).toBeFalse();
+          expect(component.footerHint()).not.toBe(CUSTOMER_QUICK_EDIT_PENDING_HINT);
+
+          const step = component.currentStepKey();
+          component.editSection(component.stepKeys().indexOf('entrega'));
+          fixture.detectChanges();
+          expect(step).not.toBe('entrega');
+          expect(component.currentStepKey()).toBe('entrega');
+        });
+
+        it('con el mismo cliente conserva el formulario a la vista, y «Cancelar» libera el cobro', () => {
+          editThenClose();
+          const before = quickEditForm();
+          setOpen(true);
+
+          // La misma instancia: lo que el cajero llevaba escrito sigue ahí.
+          expect(quickEditForm()).toBe(before);
+          expect(primaryBtn().disabled).toBeTrue();
+          expect(component.footerHint()).toBe(CUSTOMER_QUICK_EDIT_PENDING_HINT);
+
+          quickEditForm()!.cancelled.emit();
+          fixture.detectChanges();
+          expect(quickEditForm()).toBeNull();
+          expect(primaryBtn().disabled).toBeFalse();
+        });
+
+        it('la edición no reaparece sola: ni con otro cliente ni al volver a poner el mismo', () => {
+          editThenClose();
+          setCustomer({ ...camila, id: 8, first_name: 'Rosa' });
+          setOpen(true);
+          expect(quickEditForm()).toBeNull();
+          expect(primaryBtn().disabled).toBeFalse();
+
+          setCustomer(camila);
+          expect(quickEditForm()).toBeNull();
+          expect(primaryBtn().disabled).toBeFalse();
+        });
+      });
     });
 
     it('con un cliente por elegir se detiene en Cliente (no salta lo que falta)', () => {
@@ -2033,12 +2140,16 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
 
       // QUI-1255 (revisión r2, H4): «Editar reserva» cierra el checkout.
       it('con la edición del cliente abierta «Editar reserva» queda bloqueado', () => {
+        authPermissions.set(['store:customers:update']);
         withBooking();
+        component.currentStep.set(component.stepKeys().length - 1);
+        fixture.detectChanges();
         const button = fixture.nativeElement.querySelector('.cs--reserva .cs-edit') as HTMLButtonElement;
         expect(button.disabled).toBeFalse();
 
-        component.customerQuickEditOpen.set(true);
+        component.openCustomerQuickEdit();
         fixture.detectChanges();
+        expect(fixture.debugElement.query(By.directive(CustomerQuickEditStub))).not.toBeNull();
         expect(button.disabled).toBeTrue();
       });
 

@@ -104,7 +104,7 @@
               [hidden]="isReservation() && sec.key === 'entrega'"
               [class.cs--open]="sec.state === 'open'"
               [class.cs--done]="sec.state === 'done'"
-              [class.cs--quick-edit]="sec.key === 'cliente' && sec.state === 'done' && customerQuickEditOpen()"
+              [class.cs--quick-edit]="sec.key === 'cliente' && customerQuickEditOpen()"
               [class.cs--todo]="sec.state === 'todo'"
               [class.cs--optional]="sec.state === 'optional'"
               [attr.data-section]="sec.key"
