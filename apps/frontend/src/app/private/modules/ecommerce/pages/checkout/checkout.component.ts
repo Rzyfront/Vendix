@@ -103,6 +103,7 @@ import {
   FulfillmentSlotPickerComponent,
   FulfillmentSlotValue,
 } from '../../components/fulfillment-slot-picker/fulfillment-slot-picker.component';
+import { StoreBottomBarComponent } from '../../components/store-bottom-bar/store-bottom-bar.component';
 import { CartPromotionsComponent } from '../../components/cart-promotions/cart-promotions.component';
 import { InputComponent } from '../../../../../shared/components/input/input.component';
 import {
@@ -188,6 +189,7 @@ type QuoteOutcome = [string, number] | { key: string; error: string } | null;
     PaymentInstructionsModalComponent,
     CustomerAddressPickerComponent,
     CartPromotionsComponent,
+    StoreBottomBarComponent,
     LocationPermissionModalComponent,
     WhatsappFallbackModalComponent,
     AddressMapPickerComponent,
@@ -2513,6 +2515,21 @@ export class CheckoutComponent implements OnInit {
   );
 
   /**
+   * «Total estimado»: promociones, alquiler, envío y cupón. Único valor para la
+   * tarjeta «Resumen», la barra fija y su cajón.
+   */
+  readonly checkoutTotal = computed<number>(() => {
+    const cart = this.cart();
+    if (!cart) return 0;
+    return (
+      (cart.promotional_subtotal ?? cart.subtotal) +
+      this.rental_quote_delta() +
+      this.shippingCostForTotal() -
+      this.couponDiscount()
+    );
+  });
+
+  /**
    * Cupón actual del carrito: prioriza el que el cliente tipeó en el input
    * (signal local). Como el backend lo aplica al confirmar (no en el
    * summary), aquí sólo reflejamos la INTENCIÓN del cliente.
@@ -3464,6 +3481,62 @@ export class CheckoutComponent implements OnInit {
   /** The step number that corresponds to Confirm in the current flow */
   get confirmStep(): number {
     return this.paymentStep + 1;
+  }
+
+  /**
+   * Botón principal del paso actual. Lo leen la botonera de escritorio y la
+   * barra fija, para que rótulo, carga y bloqueo nunca difieran. Es método y no
+   * `computed`: parte de la selección de envío vive en propiedades planas.
+   */
+  primaryAction(): {
+    label: string;
+    shortLabel: string | null;
+    icon: string;
+    loading: boolean;
+    disabled: boolean;
+  } {
+    if (this.step() < this.confirmStep) {
+      const missingShipping =
+        this.step() === this.paymentStep &&
+        !this.cartHasOnlyServices &&
+        (this.shipping_options().length === 0 ||
+          (this.selected_delivery() === 'home' &&
+            this.selected_shipping_option_id == null));
+      return {
+        label: 'Continuar',
+        shortLabel: null,
+        icon: 'arrow-right',
+        loading: this.crossSellChecking(),
+        disabled:
+          (this.bookingStep !== null &&
+            this.step() === this.bookingStep &&
+            !this.allBookingSlotsSelected) ||
+          missingShipping ||
+          (this.step() === 1 &&
+            !this.cartHasOnlyServices &&
+            !this.canProceedFromAddressStep()),
+      };
+    }
+
+    const busy = this.is_submitting() || this.wompiWidgetLoading();
+    const wompi = this.isWompiPayment();
+    const confirmLabel =
+      this.cartHasOnlyServices && this.cartHasBookableServices
+        ? 'Confirmar Reserva'
+        : 'Confirmar Pedido';
+    return {
+      label: busy ? 'Procesando...' : wompi ? 'Pagar con Wompi' : confirmLabel,
+      shortLabel: busy ? null : wompi ? 'Pagar' : 'Confirmar',
+      icon: wompi ? 'shield-check' : 'check',
+      loading: busy,
+      disabled: busy || !this.canConfirmOrder(),
+    };
+  }
+
+  /** Lo mismo que hacen «Continuar» y «Confirmar» en escritorio. */
+  runPrimaryAction(): void {
+    if (this.step() < this.confirmStep) void this.nextStep();
+    else this.placeOrder();
   }
 
   // Override nextStep to load shipping if moving from Step 1

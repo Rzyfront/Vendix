@@ -29,6 +29,7 @@ import {
   cartItemToLineView,
 } from '../../modules/ecommerce/components/order-line-item/order-line-item.component';
 import { CartBarComponent } from '../../modules/ecommerce/components/cart-bar/cart-bar.component';
+import { BottomBarClearanceDirective } from '../../modules/ecommerce/components/store-bottom-bar/bottom-bar-clearance.directive';
 import { CartPromotionsComponent } from '../../modules/ecommerce/components/cart-promotions/cart-promotions.component';
 import { WishlistService } from '../../modules/ecommerce/services/wishlist.service';
 import { StoreUiService } from '../../modules/ecommerce/services/store-ui.service';
@@ -116,6 +117,7 @@ interface FooterSettings {
     CurrencyPipe,
     CartPromotionsComponent,
     CartBarComponent,
+    BottomBarClearanceDirective,
     OrderLineItemComponent,
     // Appointment redesign phase 2 — in-app notifications bell for the
     // customer (reagenda aprobada/rechazada, etc.). Auth-gated in template.
@@ -246,6 +248,9 @@ export class StoreEcommerceLayoutComponent {
       (excluded) => path === excluded || path.startsWith(excluded + '/'),
     );
   });
+
+  /** Alto de la barra fija inferior; reserva ese espacio bajo el pie. */
+  readonly bottom_bar_height = this.store_ui_service.bottom_bar_height;
 
   // Wishlist badge observable
   wishlist_badge$ = this.wishlist_service.wishlist$.pipe(

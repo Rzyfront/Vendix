@@ -1,0 +1,333 @@
+import { provideZonelessChangeDetection, signal } from '@angular/core';
+import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClientTesting } from '@angular/common/http/testing';
+import { ComponentFixture, TestBed } from '@angular/core/testing';
+import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/router';
+import { provideMockStore } from '@ngrx/store/testing';
+import { of } from 'rxjs';
+
+import { AuthFacade, TenantFacade } from '../../../../../core/store';
+import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
+import { AccountService } from '../../services/account.service';
+import { Cart, CartItem, CartService } from '../../services/cart.service';
+import { CheckoutService } from '../../services/checkout.service';
+import { CheckoutComponent } from './checkout.component';
+
+const line = (over: Record<string, unknown> = {}): CartItem =>
+  ({
+    id: 1,
+    line_key: '10:0:0',
+    product_id: 10,
+    product_variant_id: null,
+    quantity: 2,
+    unit_price: 1549500,
+    total_price: 3099000,
+    tax_rate: 0.19,
+    product: {
+      name: 'Xbox Series X 1TB',
+      slug: 'xbox',
+      sku: 'X1',
+      image_url: null,
+      final_price: 1549500,
+      product_type: 'physical',
+    },
+    ...over,
+  }) as unknown as CartItem;
+
+const service = (requires_booking = false) =>
+  line({
+    product: {
+      name: 'Corte de cabello',
+      slug: 'corte',
+      sku: 'S1',
+      image_url: null,
+      final_price: 1549500,
+      product_type: 'service',
+      requires_booking,
+    },
+  });
+
+/**
+ * Barra fija del checkout en celular y tablet: cantidad, total del checkout,
+ * «Ver detalle» y las mismas acciones de la botonera de escritorio.
+ */
+describe('CheckoutComponent — barra inferior con total y detalle', () => {
+  let fixture: ComponentFixture<CheckoutComponent>;
+  let cmp: CheckoutComponent;
+  let el: HTMLElement;
+
+  const render = async (
+    items: CartItem[] = [line()],
+    opts: { authenticated?: boolean; showTaxes?: boolean; cart?: Partial<Cart>; atConfirm?: boolean } = {},
+  ) => {
+    const cart = {
+      id: 1,
+      currency: 'COP',
+      subtotal: 3099000,
+      item_count: 2,
+      items,
+      ...opts.cart,
+    } as Cart;
+    const authenticated = opts.authenticated ?? false;
+    TestBed.configureTestingModule({
+      imports: [CheckoutComponent],
+      providers: [
+        provideZonelessChangeDetection(),
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideRouter([]),
+        provideMockStore({ initialState: {} }),
+        {
+          provide: ActivatedRoute,
+          useValue: { queryParamMap: of(convertToParamMap({})) },
+        },
+        {
+          provide: CartService,
+          useValue: {
+            cart$: of(cart),
+            cart: signal(cart),
+            getCart: () => of(cart),
+            getShippingEstimates: () => of(null),
+            hasOnlyServices: () =>
+              items.every((i) => i.product.product_type === 'service'),
+            hasPhysicalItems: () =>
+              items.some((i) => i.product.product_type !== 'service'),
+            hasBookableServices: () =>
+              items.some((i) => i.product.requires_booking === true),
+            getBookableItems: () =>
+              items.filter((i) => i.product.requires_booking === true),
+          },
+        },
+        {
+          provide: CheckoutService,
+          useValue: {
+            getInvoicingEligibility: () => of({ invoicing_enabled: false }),
+            getPaymentMethods: () => of({ success: true, data: [] }),
+            getDeliveryOptions: () => of({ success: true, data: [] }),
+            getAddressScope: () => of({ success: true, data: null }),
+            requiresPaymentReceiptFor: () => false,
+            previewCouponDiscount: () =>
+              of({ data: { valid: true, discount_amount: 99000 } }),
+          },
+        },
+        {
+          provide: AccountService,
+          useValue: {
+            getAddresses: () => of({ success: true, data: [] }),
+            getProfile: () => of({ success: true, data: null }),
+          },
+        },
+        {
+          provide: AuthFacade,
+          useValue: {
+            isAuthenticated$: of(authenticated),
+            isAuthenticated: () => authenticated,
+            user$: of(null),
+          },
+        },
+        {
+          provide: TenantFacade,
+          useValue: {
+            domainConfig$: of(null),
+            getCurrentDomainConfig: () => ({
+              customConfig: {
+                ecommerce: {
+                  checkout: { show_tax_breakdown: opts.showTaxes === true },
+                },
+              },
+            }),
+            getCurrentStore: () => null,
+            getCurrentTenantConfig: () => null,
+          },
+        },
+        {
+          provide: CurrencyFormatService,
+          useValue: {
+            currencyCode: signal('COP'),
+            currencySymbol: signal('$'),
+            currencyDecimals: signal(0),
+            format: (v: number) => `$${v}`,
+            loadCurrency: () => undefined,
+          },
+        },
+      ],
+    });
+    fixture = TestBed.createComponent(CheckoutComponent);
+    cmp = fixture.componentInstance;
+    el = fixture.nativeElement as HTMLElement;
+    if (opts.atConfirm) cmp.step.set(cmp.confirmStep);
+    await settle();
+  };
+
+  const settle = async () => {
+    fixture.detectChanges();
+    await fixture.whenStable();
+  };
+  const text = (node: Element | null) =>
+    node?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+  const query = <T extends HTMLElement = HTMLElement>(selector: string) =>
+    el.querySelector<T>(selector);
+  const bar = () => query('app-store-bottom-bar .cart-bar')!;
+  const cta = () => query<HTMLButtonElement>('.cart-bar .cart-bar__cta')!;
+  const amount = (node: Element | null) => text(node?.lastElementChild ?? null);
+
+  /** Envío resuelto: lo que deja `selectShippingMethod` tras cotizar. */
+  const withShipping = (cost: number) => {
+    cmp.selected_delivery.set('pickup');
+    cmp.selected_shipping_method_id = 1;
+    cmp.selected_shipping_option_id = 1;
+    cmp.shipping_options.set([{ id: 1, method_type: 'pickup' }]);
+    cmp.shipping_cost.set(cost);
+  };
+
+  beforeEach(() => spyOn(window, 'scrollTo'));
+
+  it('plegada muestra cantidad, total, «Ver detalle», la acción y la flecha de volver', async () => {
+    await render();
+    expect(text(query('.cart-bar__count'))).toBe('2');
+    expect(text(query('.cart-bar__total'))).toBe('$3099000');
+    expect(text(bar())).toContain('Ver detalle');
+    expect(text(cta())).toContain('Continuar');
+    expect(query('.cart-bar__back')?.getAttribute('aria-label')).toBe(
+      'Volver al carrito',
+    );
+    expect(el.querySelectorAll('.cart-bar').length).toBe(1);
+  });
+
+  it('con promoción, cupón y envío, la barra, el cajón y el resumen muestran el mismo total', async () => {
+    await render([line()], {
+      showTaxes: true,
+      cart: { promotion_discount: 100000, promotional_subtotal: 2999000 },
+    });
+    withShipping(15000);
+    cmp.coupon_code.set('AHORRA');
+    cmp.couponPreviewAmount.set(99000);
+    await settle();
+
+    expect(cmp.shippingCostForTotal()).toBe(15000);
+    const card = query('[data-testid="checkout-total"]');
+    expect(amount(card)).toBe('$2915000');
+    expect(text(query('.cart-bar__total'))).toBe('$2915000');
+
+    query('.cart-bar__summary')!.click();
+    await settle();
+    const drawer = query('.sheet-drawer')!;
+    expect(amount(drawer.querySelector('[data-testid="checkout-detail-total"]'))).toBe(
+      '$2915000',
+    );
+    const breakdown = text(drawer.querySelector('.sheet-breakdown'));
+    for (const row of [
+      'Subtotal$2999000',
+      'Descuento por promociones-$100000',
+      'Cupón AHORRA-$99000',
+      'Envío$15000',
+      'Impuestos incluidos',
+    ]) {
+      expect(breakdown).toContain(row);
+    }
+  });
+
+  it('el cajón lista los productos en solo lectura y dice «Pendiente» mientras no hay tarifa', async () => {
+    await render();
+    cmp.selected_delivery.set('home');
+    await settle();
+    query('.cart-bar__summary')!.click();
+    await settle();
+    const drawer = query('.sheet-drawer')!;
+    expect(text(drawer)).toContain('Xbox Series X 1TB');
+    expect(text(drawer)).toContain('EnvíoPendiente');
+    expect(drawer.querySelector('[aria-label="Aumentar cantidad"]')).toBeNull();
+    expect(drawer.querySelector('[title="Agregar nota"]')).toBeNull();
+    // Cupón y notas por producto siguen en la tarjeta «Resumen».
+    expect(query('.summary-card .summary-coupon')).not.toBeNull();
+    expect(query('.summary-card [title="Agregar nota"]')).not.toBeNull();
+  });
+
+  it('el cajón se cierra con la X, con Escape y al tocar fuera', async () => {
+    await render();
+    const closers: Array<() => void> = [
+      () => query('.sheet-close')!.click(),
+      () =>
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })),
+      () => query('.sheet-overlay')!.click(),
+    ];
+    for (const close of closers) {
+      query('.cart-bar__summary')!.click();
+      await settle();
+      expect(query('.sheet-drawer')).not.toBeNull();
+      close();
+      await settle();
+      expect(query('.sheet-drawer')).toBeNull();
+    }
+  });
+
+  it('en cada paso la acción y el volver llaman a lo mismo que la botonera de escritorio', async () => {
+    await render();
+    const next = spyOn(cmp, 'nextStep').and.resolveTo();
+    const place = spyOn(cmp, 'placeOrder');
+    const prev = spyOn(cmp, 'prevStep');
+    const toCart = spyOn(cmp, 'goToCart');
+    withShipping(0);
+
+    for (const step of [1, cmp.paymentStep, cmp.confirmStep]) {
+      cmp.step.set(step);
+      await settle();
+      for (const spy of [next, place, prev, toCart]) spy.calls.reset();
+
+      const desktop = Array.from(
+        el.querySelectorAll<HTMLButtonElement>('.checkout-actions button'),
+      );
+      const calls = () =>
+        [next, place, prev, toCart].map((spy) => spy.calls.count());
+      expect(cta().disabled).toBe(desktop[1].disabled);
+      expect(cta().disabled).toBe(false);
+
+      desktop.forEach((button) => button.click());
+      const expected = calls();
+      cta().click();
+      query('.cart-bar__back')!.click();
+      expect(calls()).toEqual(expected.map((n) => n * 2));
+      expect(text(query('.cart-bar__total'))).toBe('$3099000');
+      expect(text(bar())).toContain('Ver detalle');
+    }
+    expect(query('.cart-bar__back')?.getAttribute('aria-label')).toBe('Anterior');
+  });
+
+  it('muestra el aviso de bloqueo encima de la barra y deja «Continuar» deshabilitado', async () => {
+    await render();
+    cmp.selected_delivery.set('home');
+    cmp.map_failed.set(true);
+    await settle();
+    const reason = cmp.shippingBlockedReason();
+    expect(reason).toBeTruthy();
+    expect(text(query('.cart-bar .checkout-block-reason'))).toBe(reason!);
+    expect(cta().disabled).toBe(true);
+  });
+
+  it('mientras confirma: botón en carga y deshabilitado', async () => {
+    await render();
+    cmp.step.set(cmp.confirmStep);
+    cmp.is_submitting.set(true);
+    await settle();
+    expect(cta().disabled).toBe(true);
+    expect(cta().querySelector('.cart-bar__spinner')).not.toBeNull();
+    expect(text(cta())).toBe('Procesando...');
+  });
+
+  it('carrito solo de servicios: sin envío en el cajón y con su acción de reserva', async () => {
+    await render([service(true)], { atConfirm: true });
+    expect(cta().getAttribute('aria-label')).toBe('Confirmar Reserva');
+    query('.cart-bar__summary')!.click();
+    await settle();
+    expect(text(query('.sheet-breakdown'))).not.toContain('Envío');
+    expect(text(query('.cart-bar__total'))).toBe('$3099000');
+  });
+
+  it('con Wompi la acción es pagar', async () => {
+    await render([line()], { authenticated: true });
+    cmp.isWompiPayment.set(true);
+    cmp.step.set(cmp.confirmStep);
+    await settle();
+    expect(cta().getAttribute('aria-label')).toBe('Pagar con Wompi');
+  });
+});
