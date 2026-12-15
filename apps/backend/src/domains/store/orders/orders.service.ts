@@ -197,6 +197,11 @@ import {
  * de flows — checkout y payments POS — ya reciben el desglose resuelto desde
  * el llamador).
  */
+import {
+  REFUND_ITEMS_NET_SELECT,
+  refundedOnCancelledLines,
+} from './shared/refund-cancelled-lines.util';
+
 type ResolvedLineTax = {
   id: number;
   name: string;
@@ -1645,7 +1650,7 @@ export class OrdersService {
           },
           refunds: {
             where: { state: 'completed' },
-            select: { amount: true },
+            select: { amount: true, refund_items: REFUND_ITEMS_NET_SELECT },
           },
           // Cliente para la columna "Cliente" de los listados (wizard de
           // remisiones, lista de órdenes). findAll ya FILTRA por users en la
@@ -1708,7 +1713,9 @@ export class OrdersService {
         );
         const netTotal = Prisma.Decimal.max(
           new Prisma.Decimal(0),
-          new Prisma.Decimal(order.grand_total ?? 0).minus(completedRefundTotal),
+          new Prisma.Decimal(order.grand_total ?? 0)
+            .minus(completedRefundTotal)
+            .plus(refundedOnCancelledLines(order.refunds ?? []).amount),
         );
         // Neither the policy-only payments nor raw refund rows are part of
         // the list contract. Project only the aggregate read model.
