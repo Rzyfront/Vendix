@@ -102,6 +102,9 @@ interface LineSeed {
   quantity: number;
   /** Unidades mínimas cuando la línea vende una presentación. */
   stock_units_consumed?: number;
+  /** QUI-1260 — la línea ya salió del inventario / ya se entregó. */
+  committed?: boolean;
+  delivered?: boolean;
 }
 
 /** Existencia y reservas de la orden por bodega (`reserved`: una fila por trozo). */
@@ -114,6 +117,9 @@ interface LocationSeed {
 describe('Reembolso antes de entrega — dar de baja una línea solo reservada (stock real)', () => {
   let tables: Record<string, MemoryTable>;
   let refunds: RefundFlowService;
+  let returnSerials: jest.SpyInstance;
+  /** Corre al abrir la transacción del reembolso, antes de sus lecturas. */
+  let onTransaction: (() => void) | undefined;
 
   const arrange = (opts: {
     onHand: number;
@@ -121,7 +127,9 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
     variantId?: number;
     /** Reparto por bodega; sin él, todo en `LOCATION_ID`. */
     locations?: LocationSeed[];
+    orderState?: string;
   }) => {
+    onTransaction = undefined;
     const variantId = opts.variantId ?? null;
     const unitsOf = (line: LineSeed) => line.stock_units_consumed ?? line.quantity;
     const locations = opts.locations ?? [
@@ -169,14 +177,15 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
           product_name: 'Gaseosa', quantity: line.quantity,
           stock_units_consumed: line.stock_units_consumed ?? null,
           total_price: line.quantity * 1000, tax_amount_item: 0, order_item_taxes: [],
-          delivered_at: null, cancelled_at: null, inventory_committed: false,
+          delivered_at: line.delivered ? new Date() : null, cancelled_at: null,
+          inventory_committed: line.committed ?? false,
           inventory_consumed_at_fire: false, skip_kds: true, fulfillment_destination: 'stock',
           kitchen_ticket_items: [],
         })),
       ),
       orders: new MemoryTable([
         {
-          id: ORDER_ID, store_id: STORE_ID, order_number: 'V-8101', state: 'processing', payment_form: '1',
+          id: ORDER_ID, store_id: STORE_ID, order_number: 'V-8101', state: opts.orderState ?? 'processing', payment_form: '1',
           grand_total: total, discount_amount: 0, shipping_cost: 0, tip_amount: 0, active_financial_split_id: null,
         },
       ]),
@@ -232,6 +241,7 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
           ([name, table]) => [name, table.rows.map((row) => ({ ...row }))] as const,
         );
         try {
+          onTransaction?.();
           return await work(prisma);
         } catch (error) {
           for (const [name, rows] of before) tables[name].rows = rows;
@@ -279,6 +289,7 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
       {} as any, {} as any, {} as any, {} as any, {} as any,
     );
     jest.spyOn(refunds as any, 'resolveOrderFlowService').mockResolvedValue(orderFlow);
+    returnSerials = jest.spyOn(refunds as any, 'returnSerialsForRefund').mockResolvedValue(undefined);
   };
 
   const refund = (line: LineSeed, inventory_action: 'write_off' | 'restock') =>
@@ -472,6 +483,111 @@ describe('Reembolso antes de entrega — dar de baja una línea solo reservada (
     expect(tables.refunds.rows).toEqual([]);
     expect(stockMoves()).toEqual([]);
     expect(tables.order_items.rows[0].cancelled_at).toBeNull();
+  });
+
+  // QUI-1260 — lo que ya salió del inventario no se vuelve a restar.
+  describe('línea ya descontada', () => {
+    const sold = { id: 1, quantity: 2, committed: true, delivered: true };
+    const movements = () =>
+      tables.inventory_movements.rows.map((row) => [
+        row.movement_type, row.from_location_id, row.to_location_id, row.quantity,
+      ]);
+
+    it('de 10 se entregaron 2 (quedan 8): «Dar de baja» deja 8 y registra el daño con su motivo', async () => {
+      arrange({ onHand: 8, lines: [sold], locations: [{ id: LOCATION_ID, onHand: 8, reserved: [] }], orderState: 'delivered' });
+
+      await refund(sold, 'write_off');
+
+      expect(level()).toEqual({ quantity_on_hand: 8, quantity_reserved: 0, quantity_available: 8 });
+      expect(tables.products.rows[0].stock_quantity).toBe(8);
+      expect(stockMoves()).toEqual([]);
+      // Vuelve del cliente y se daña: el saldo de los movimientos queda en cero.
+      expect(movements()).toEqual([
+        ['return', null, LOCATION_ID, 2],
+        ['damage', LOCATION_ID, null, 2],
+      ]);
+      expect(tables.inventory_movements.rows[1].reason).toContain('llegó dañada a la bodega');
+      expect(tables.refund_items.rows[0]).toMatchObject({ inventory_action: 'write_off', location_id: LOCATION_ID });
+    });
+
+    it('con variante y otra bodega con existencia: ninguna bodega cambia', async () => {
+      arrange({
+        onHand: 8, lines: [sold], variantId: 901, orderState: 'finished',
+        locations: [
+          { id: LOCATION_ID, onHand: 5, reserved: [] },
+          { id: LOCAL_ID, onHand: 3, reserved: [] },
+        ],
+      });
+
+      await refund(sold, 'write_off');
+
+      expect(level(LOCATION_ID).quantity_on_hand).toBe(5);
+      expect(level(LOCAL_ID).quantity_on_hand).toBe(3);
+      expect(tables.product_variants.rows[0].stock_quantity).toBe(8);
+      expect(tables.inventory_movements.rows.every((row) => row.product_variant_id === 901)).toBe(true);
+    });
+
+    it('con serial: la unidad vendida sale del vendible (reenterStock=false) y la existencia no cambia', async () => {
+      const unit = { ...sold, quantity: 1 };
+      arrange({ onHand: 4, lines: [unit], locations: [{ id: LOCATION_ID, onHand: 4, reserved: [] }], orderState: 'delivered' });
+
+      await refund(unit, 'write_off');
+
+      expect(level().quantity_on_hand).toBe(4);
+      expect(returnSerials).toHaveBeenCalledTimes(1);
+      expect(returnSerials.mock.calls[0].slice(1)).toEqual([PRODUCT_ID, 1, 1, 1, false]);
+    });
+
+    it('descontada y sin entregar (venta POS): tampoco se vuelve a restar', async () => {
+      const line = { id: 1, quantity: 2, committed: true };
+      arrange({ onHand: 8, lines: [line], locations: [{ id: LOCATION_ID, onHand: 8, reserved: [] }] });
+
+      await refund(line, 'write_off');
+
+      expect(level()).toEqual({ quantity_on_hand: 8, quantity_reserved: 0, quantity_available: 8 });
+      expect(tables.order_items.rows[0].cancelled_at).toBeInstanceOf(Date);
+    });
+
+    it('se descuenta entre la lectura previa y el candado: manda el estado bajo el candado', async () => {
+      const line = { id: 1, quantity: 2, delivered: true };
+      arrange({ onHand: 10, lines: [line], locations: [{ id: LOCATION_ID, onHand: 10, reserved: [] }], orderState: 'delivered' });
+      onTransaction = () => {
+        tables.order_items.rows[0].inventory_committed = true;
+        Object.assign(tables.stock_levels.rows[0], { quantity_on_hand: 8, quantity_available: 8 });
+      };
+
+      await refund(line, 'write_off');
+
+      expect(level().quantity_on_hand).toBe(8);
+    });
+
+    it('entregada pero nunca descontada: sale una sola vez (como antes)', async () => {
+      const line = { id: 1, quantity: 2, delivered: true };
+      arrange({ onHand: 10, lines: [line], locations: [{ id: LOCATION_ID, onHand: 10, reserved: [] }], orderState: 'delivered' });
+
+      await refund(line, 'write_off');
+
+      expect(level().quantity_on_hand).toBe(8);
+      expect(stockMoves()).toEqual([-2]);
+    });
+
+    it('producto sin control de inventario: no se registra ningún movimiento (como antes)', async () => {
+      arrange({ onHand: 8, lines: [sold], locations: [{ id: LOCATION_ID, onHand: 8, reserved: [] }], orderState: 'delivered' });
+      tables.products.rows[0].track_inventory = false;
+
+      await refund(sold, 'write_off');
+
+      expect(movements()).toEqual([]);
+    });
+
+    it('«Devolver al inventario» suma las unidades una sola vez', async () => {
+      arrange({ onHand: 8, lines: [sold], locations: [{ id: LOCATION_ID, onHand: 8, reserved: [] }], orderState: 'delivered' });
+
+      await refund(sold, 'restock');
+
+      expect(level()).toEqual({ quantity_on_hand: 10, quantity_reserved: 0, quantity_available: 10 });
+      expect(stockMoves()).toEqual([2]);
+    });
   });
 
   it('si la cancelación de la línea falla, la liberación y la baja se revierten juntas', async () => {

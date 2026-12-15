@@ -1085,7 +1085,8 @@ export class RefundFlowService {
     //  - a kitchen dish: the cancel core (reuse/waste of what was consumed);
     //  - a retail line whose stock was already deducted (`inventory_committed`,
     //    e.g. a POS sale whose deferred payment committed it) or that the
-    //    person writes off: the refund's own inventory step (restock/write_off).
+    //    person writes off: the refund's own inventory step (restock/write_off;
+    //    writing off what was already deducted only records the damage, QUI-1260).
     //    A written-off line that is still reserved releases its reservation and
     //    leaves from the warehouses that held it (`writeOffReservedLine`), and
     //    the core skips it;
@@ -1425,6 +1426,21 @@ export class RefundFlowService {
             );
           }
         }
+        // QUI-1260 — whether a written-off line was already deducted is read
+        // under the order lock: a delivery may have committed it since.
+        const writeOffIds = calculation.items
+          .filter((item) => item.inventory_action === 'write_off')
+          .map((item) => item.order_item_id);
+        const alreadyDeducted = new Set<number>(
+          writeOffIds.length === 0
+            ? []
+            : (
+                await tx.order_items.findMany({
+                  where: { id: { in: writeOffIds }, order_id: orderId, inventory_committed: true },
+                  select: { id: true },
+                })
+              ).map((row) => row.id),
+        );
         for (const item of calculation.items) {
           // QUI-1210 S4 — the cancel core below owns this line's stock.
           if (stockByCancelCore.has(item.order_item_id)) continue;
@@ -1520,7 +1536,20 @@ export class RefundFlowService {
             const undelivered = undeliveredCancels.find(
               (line) => line.orderItemId === orderItem.id,
             );
-            if (undelivered && orderItem.inventory_committed !== true) {
+            if (alreadyDeducted.has(orderItem.id)) {
+              // QUI-1260 — the sale already took these units out.
+              await this.stockLevelManager.recordDamagedReturn(
+                {
+                  product_id: writeOff.product_id,
+                  variant_id: writeOff.variant_id,
+                  location_id: writeOff.location_id,
+                  quantity: stockUnits,
+                  reason: writeOff.reason,
+                  user_id: userId,
+                },
+                tx,
+              );
+            } else if (undelivered) {
               const locationIds = await this.writeOffReservedLine(tx, orderId, writeOff);
               // The cancel core skips it: a second release would take a
               // sibling line's reservation.
