@@ -1,13 +1,13 @@
 import {
   ChangeDetectionStrategy,
   Component,
+  computed,
   inject,
   input,
   model,
   output,
 } from '@angular/core';
 import { ModalComponent } from '../../../../../shared/components/modal/modal.component';
-import { ButtonComponent } from '../../../../../shared/components/button/button.component';
 import { IconComponent } from '../../../../../shared/components/icon/icon.component';
 import {
   CurrencyFormatService,
@@ -20,101 +20,663 @@ import { crossSellNeedsSelector } from '../../../../../shared/utils/checkout-cro
  * Paso «¿Se te olvidó algo?» antes de pagar (QUI-1138).
  *
  * Solo pinta: el checkout decide qué productos sugerir y hace la adición.
- * Cerrar con la X deja al cliente en el paso donde estaba; «No, gracias» y
- * «Continuar al pago» emiten `continue`.
+ * «Volver» y la X dejan al cliente en el paso donde estaba; «Ir a pagar»
+ * emite `continue`.
+ *
+ * Los colores salen del tema de la tienda (`--color-primary` y compañía) y
+ * las animaciones se apagan con «reducir movimiento».
  */
 @Component({
   selector: 'app-checkout-cross-sell-panel',
   standalone: true,
   changeDetection: ChangeDetectionStrategy.OnPush,
-  imports: [ModalComponent, ButtonComponent, IconComponent, CurrencyPipe],
+  imports: [ModalComponent, IconComponent, CurrencyPipe],
   template: `
     <app-modal
       [isOpen]="isOpen()"
       (isOpenChange)="isOpen.set($event)"
-      size="lg"
+      [size]="products().length > 3 ? 'lg' : 'md'"
       [title]="title()"
-      subtitle="Agrégalo con un toque antes de pagar"
-      [fullScreenOnMobile]="true"
+      subtitle="Súmalo con un toque"
     >
-      <div
-        class="grid grid-cols-2 sm:grid-cols-3 gap-3"
+      <span slot="header" class="cs-mark" aria-hidden="true">
+        <app-icon name="shopping-bag" [size]="20" />
+        <app-icon class="cs-mark__spark" name="sparkles" [size]="12" />
+      </span>
+
+      <p class="cs-cheer" role="status" [class.cs-cheer--on]="addedCount() > 0">
+        @if (addedCount() > 0) {
+          <app-icon name="heart" [size]="16" class="cs-cheer__heart" />
+          <span>
+            ¡Buena elección!
+            {{
+              addedCount() === 1
+                ? 'Ya va en tu pedido.'
+                : 'Ya van ' + addedCount() + ' en tu pedido.'
+            }}
+          </span>
+        }
+      </p>
+
+      <ul
+        class="cs-grid"
+        [class.cs-grid--one]="products().length === 1"
+        [class.cs-grid--two]="products().length === 2"
         [attr.data-currency]="currencyCode()"
       >
-        @for (product of products(); track product.id) {
+        @for (product of products(); track product.id; let i = $index) {
           @let added = addedIds().includes(product.id);
-          <div
-            class="flex flex-col rounded-xl border border-gray-200 bg-surface overflow-hidden"
+          @let adding = addingId() === product.id;
+          @let off = discount(product);
+          <li
+            class="cs-card"
+            [class.cs-card--added]="added"
+            [style.--cs-delay]="(i < 8 ? i : 8) * 50 + 'ms'"
           >
-            <div class="aspect-square bg-gray-50 flex items-center justify-center">
+            <div class="cs-media" [attr.data-tint]="i % 4">
               @if (product.image_url) {
                 <img
                   [src]="product.image_url"
                   [alt]="product.name"
                   loading="lazy"
-                  class="w-full h-full object-cover"
+                  class="cs-media__img"
                 />
               } @else {
-                <app-icon name="image" [size]="28" class="text-gray-300" />
+                <span class="cs-media__empty" aria-hidden="true">
+                  <app-icon name="shopping-bag" [size]="30" />
+                </span>
+              }
+              @if (off > 0) {
+                <span class="cs-off">-{{ off }}%</span>
+              }
+              @if (added) {
+                <span class="cs-check" aria-hidden="true">
+                  <app-icon name="check" [size]="16" />
+                </span>
+                <app-icon
+                  name="heart"
+                  [size]="26"
+                  class="cs-heart"
+                  aria-hidden="true"
+                />
               }
             </div>
-            <div class="flex flex-col gap-2 p-2.5 flex-1">
-              <p
-                class="text-sm font-medium text-gray-900 line-clamp-2"
-                [title]="product.name"
-              >
-                {{ product.name }}
+
+            <div class="cs-info">
+              <p class="cs-name" [title]="product.name">{{ product.name }}</p>
+              <p class="cs-price">
+                <span class="cs-price__now">{{
+                  product.final_price | currency
+                }}</span>
+                @if (product.price_unit?.label; as unit) {
+                  <span class="cs-price__unit">{{ unit }}</span>
+                }
+                @if (off > 0) {
+                  <s class="cs-price__before">{{
+                    product.regular_final_price ?? 0 | currency
+                  }}</s>
+                }
               </p>
-              <p class="text-sm font-semibold text-primary-600 mt-auto">
-                {{ product.final_price | currency }}
-              </p>
-              <app-button
-                [variant]="added ? 'outline' : 'secondary'"
-                size="sm"
-                [fullWidth]="true"
-                [disabled]="added || addingId() === product.id"
-                [loading]="addingId() === product.id"
-                (clicked)="add.emit(product)"
+              <button
+                type="button"
+                class="cs-add"
+                [class.cs-add--added]="added"
+                [disabled]="added || adding"
+                [attr.aria-busy]="adding"
+                [attr.aria-label]="
+                  (added
+                    ? 'Agregado: '
+                    : needsSelector(product)
+                      ? 'Elegir opción de '
+                      : 'Agregar ') + product.name
+                "
+                (click)="add.emit(product)"
               >
                 <app-icon
-                  slot="icon"
-                  [name]="added ? 'check' : needsSelector(product) ? 'eye' : 'plus'"
+                  [name]="
+                    adding
+                      ? 'loader-2'
+                      : added
+                        ? 'check'
+                        : needsSelector(product)
+                          ? 'eye'
+                          : 'plus'
+                  "
                   [size]="16"
+                  [spin]="adding"
                 />
-                {{ added ? 'Agregado' : 'Agregar' }}
-              </app-button>
+                {{ added ? 'Agregado' : needsSelector(product) ? 'Elegir' : 'Agregar' }}
+              </button>
             </div>
-          </div>
+          </li>
         }
-      </div>
+      </ul>
 
-      <div
-        slot="footer"
-        class="flex flex-col-reverse sm:flex-row sm:items-center sm:justify-between gap-3 w-full"
-      >
-        <p class="text-sm text-gray-600" [attr.data-currency]="currencyCode()">
-          Subtotal:
-          <span class="font-semibold text-gray-900">{{
-            subtotal() | currency
-          }}</span>
+      <div slot="footer" class="cs-foot" [attr.data-currency]="currencyCode()">
+        <p class="cs-total">
+          <span class="cs-total__label">Subtotal</span>
+          <!-- Se vuelve a crear al cambiar el valor: así late al agregar. -->
+          @for (amount of [subtotal()]; track amount) {
+            <span class="cs-total__value">{{ amount | currency }}</span>
+          }
         </p>
-        <app-button
-          variant="primary"
-          size="md"
-          [loading]="continuing()"
-          [disabled]="continuing()"
-          (clicked)="continue.emit()"
+        <button
+          type="button"
+          class="cs-btn cs-btn--ghost"
+          (click)="isOpen.set(false)"
         >
-          <app-icon slot="icon" name="arrow-right" [size]="18" />
-          {{
-            addedIds().length > 0
-              ? 'Continuar al pago'
-              : 'No, gracias, continuar al pago'
-          }}
-        </app-button>
+          Volver
+        </button>
+        <button
+          type="button"
+          class="cs-btn cs-btn--pay"
+          [disabled]="continuing()"
+          [attr.aria-busy]="continuing()"
+          (click)="continue.emit()"
+        >
+          @if (continuing()) {
+            <app-icon name="loader-2" [size]="18" [spin]="true" />
+            <span class="sr-only">Calculando tu envío</span>
+          } @else {
+            Ir a pagar
+            <app-icon class="cs-btn__arrow" name="arrow-right" [size]="16" />
+          }
+        </button>
       </div>
     </app-modal>
   `,
+  styles: [
+    `
+      :host {
+        --cs-ink: var(--color-text-primary);
+        --cs-soft: color-mix(in srgb, var(--color-text-primary) 68%, transparent);
+        --cs-ease: cubic-bezier(0.34, 1.56, 0.64, 1);
+      }
+
+      /* ---------- Cabecera ---------- */
+      .cs-mark {
+        position: relative;
+        flex: 0 0 auto;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 40px;
+        height: 40px;
+        border-radius: 14px;
+        background: linear-gradient(
+          135deg,
+          var(--color-primary),
+          color-mix(in srgb, var(--color-primary) 62%, var(--color-accent))
+        );
+        color: var(--color-text-on-primary, #fff);
+        box-shadow: 0 6px 14px
+          color-mix(in srgb, var(--color-primary) 32%, transparent);
+      }
+
+      .cs-mark__spark {
+        position: absolute;
+        top: 3px;
+        right: 3px;
+        color: currentColor;
+        animation: cs-twinkle 2.4s ease-in-out infinite;
+      }
+
+      /* ---------- Mensaje al agregar ---------- */
+      .cs-cheer {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        margin: 0;
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--cs-ink);
+      }
+
+      .cs-cheer--on {
+        margin-bottom: 12px;
+        padding: 8px 14px;
+        border-radius: 999px;
+        background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
+        animation: cs-pop 0.35s var(--cs-ease);
+      }
+
+      .cs-cheer__heart,
+      .cs-heart {
+        color: #f43f5e;
+      }
+
+      /* ---------- Productos ---------- */
+      .cs-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+        margin: 0;
+        padding: 2px;
+        list-style: none;
+      }
+
+      .cs-grid--one {
+        grid-template-columns: minmax(0, 260px);
+        justify-content: center;
+      }
+
+      .cs-card {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        overflow: hidden;
+        border: 1.5px solid var(--color-border);
+        border-radius: 20px;
+        background: var(--color-surface);
+        box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+        transition:
+          transform 0.25s ease,
+          box-shadow 0.25s ease,
+          border-color 0.25s ease;
+        animation: cs-rise 0.4s ease-out both;
+        animation-delay: var(--cs-delay, 0ms);
+      }
+
+      .cs-card--added {
+        border-color: var(--color-primary);
+        box-shadow: 0 8px 22px
+          color-mix(in srgb, var(--color-primary) 20%, transparent);
+      }
+
+      .cs-media {
+        --cs-tint: var(--color-primary);
+        position: relative;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        aspect-ratio: 5 / 4;
+        overflow: hidden;
+        background:
+          radial-gradient(
+            circle at 82% 14%,
+            color-mix(in srgb, var(--cs-tint) 26%, transparent) 0 14%,
+            transparent 15%
+          ),
+          radial-gradient(
+            circle at 10% 92%,
+            color-mix(in srgb, var(--cs-tint) 20%, transparent) 0 20%,
+            transparent 21%
+          ),
+          color-mix(in srgb, var(--cs-tint) 13%, var(--color-surface));
+      }
+
+      .cs-media[data-tint='1'] {
+        --cs-tint: var(--color-warning);
+      }
+
+      .cs-media[data-tint='2'] {
+        --cs-tint: #f472b6;
+      }
+
+      .cs-media[data-tint='3'] {
+        --cs-tint: var(--color-accent);
+      }
+
+      .cs-media__img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        transition: transform 0.4s ease;
+      }
+
+      .cs-media__empty {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 68px;
+        height: 68px;
+        border-radius: 50%;
+        background: var(--color-surface);
+        color: color-mix(in srgb, var(--cs-tint) 80%, var(--color-text-primary));
+        box-shadow: 0 8px 18px
+          color-mix(in srgb, var(--cs-tint) 28%, transparent);
+        transition: transform 0.3s var(--cs-ease);
+      }
+
+      .cs-off {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: #be123c;
+        color: #fff;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1.3;
+      }
+
+      .cs-check {
+        position: absolute;
+        top: 10px;
+        right: 10px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        border-radius: 50%;
+        background: var(--color-primary);
+        color: var(--color-text-on-primary, #fff);
+        box-shadow: 0 0 0 3px var(--color-surface);
+        animation: cs-pop 0.4s var(--cs-ease);
+      }
+
+      .cs-heart {
+        position: absolute;
+        left: calc(50% - 13px);
+        bottom: 8px;
+        opacity: 0;
+        pointer-events: none;
+        animation: cs-float 0.9s ease-out;
+      }
+
+      .cs-info {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        gap: 6px;
+        padding: 12px;
+      }
+
+      .cs-name {
+        display: -webkit-box;
+        margin: 0;
+        overflow: hidden;
+        color: var(--cs-ink);
+        font-size: 14px;
+        font-weight: 600;
+        line-height: 1.3;
+        overflow-wrap: anywhere;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+      }
+
+      .cs-price {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 2px 6px;
+        margin: auto 0 2px;
+      }
+
+      .cs-price__now {
+        color: var(--cs-ink);
+        font-size: 18px;
+        font-weight: 800;
+        letter-spacing: -0.01em;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .cs-price__unit,
+      .cs-price__before {
+        color: var(--cs-soft);
+        font-size: 12px;
+      }
+
+      .cs-add {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        width: 100%;
+        min-height: 44px;
+        padding: 0 12px;
+        border: 1.5px solid transparent;
+        border-radius: 999px;
+        background: var(--color-primary);
+        color: var(--color-text-on-primary, #fff);
+        font: inherit;
+        font-size: 14px;
+        font-weight: 700;
+        cursor: pointer;
+        box-shadow: 0 6px 14px
+          color-mix(in srgb, var(--color-primary) 28%, transparent);
+        transition:
+          transform 0.15s ease,
+          filter 0.2s ease;
+      }
+
+      .cs-add:active:not(:disabled),
+      .cs-btn:active:not(:disabled) {
+        transform: scale(0.97);
+      }
+
+      .cs-add:disabled {
+        cursor: default;
+      }
+
+      .cs-add--added {
+        border-color: color-mix(in srgb, var(--color-primary) 45%, transparent);
+        background: color-mix(in srgb, var(--color-primary) 12%, var(--color-surface));
+        color: var(--cs-ink);
+        box-shadow: none;
+      }
+
+      /* ---------- Pie: resumen y dos botones iguales en una línea ---------- */
+      .cs-foot {
+        display: grid;
+        grid-template-columns: auto minmax(0, 1fr) minmax(0, 1fr);
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+      }
+
+      .cs-total {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+        margin: 0;
+        padding-right: 4px;
+        line-height: 1.2;
+        white-space: nowrap;
+      }
+
+      .cs-total__label {
+        color: var(--cs-soft);
+        font-size: 12px;
+      }
+
+      .cs-total__value {
+        display: inline-block;
+        color: var(--cs-ink);
+        font-size: 15px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+        transform-origin: left center;
+        animation: cs-beat 0.4s ease-out;
+      }
+
+      .cs-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 6px;
+        min-width: 0;
+        min-height: 48px;
+        padding: 0 8px;
+        border: 1.5px solid transparent;
+        border-radius: 999px;
+        font: inherit;
+        font-size: 14px;
+        font-weight: 700;
+        white-space: nowrap;
+        cursor: pointer;
+        transition:
+          transform 0.15s ease,
+          filter 0.2s ease,
+          background 0.2s ease;
+      }
+
+      .cs-btn--ghost {
+        border-color: var(--color-border);
+        background: var(--color-surface);
+        color: var(--cs-ink);
+      }
+
+      .cs-btn--pay {
+        background: var(--color-primary);
+        color: var(--color-text-on-primary, #fff);
+        box-shadow: 0 8px 18px
+          color-mix(in srgb, var(--color-primary) 32%, transparent);
+      }
+
+      .cs-btn--pay:disabled {
+        cursor: progress;
+      }
+
+      .cs-btn__arrow {
+        transition: transform 0.2s ease;
+      }
+
+      .cs-add:focus-visible,
+      .cs-btn:focus-visible {
+        outline: 3px solid
+          color-mix(in srgb, var(--color-primary) 45%, transparent);
+        outline-offset: 2px;
+      }
+
+      @media (max-width: 359px) {
+        .cs-btn {
+          padding: 0 4px;
+          font-size: 13px;
+        }
+
+        .cs-btn__arrow {
+          display: none;
+        }
+      }
+
+      @media (min-width: 640px) {
+        .cs-grid {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+          gap: 16px;
+        }
+
+        .cs-grid--two {
+          grid-template-columns: repeat(2, minmax(0, 240px));
+          justify-content: center;
+        }
+
+        .cs-grid--one {
+          grid-template-columns: minmax(0, 280px);
+        }
+
+        .cs-foot {
+          grid-template-columns: minmax(0, 1fr) 168px 168px;
+          gap: 12px;
+        }
+
+        .cs-total__value {
+          font-size: 20px;
+        }
+
+        .cs-btn {
+          font-size: 15px;
+        }
+      }
+
+      @media (min-width: 960px) {
+        .cs-grid:not(.cs-grid--one, .cs-grid--two) {
+          grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+        }
+      }
+
+      @media (hover: hover) {
+        .cs-card:hover {
+          transform: translateY(-4px);
+          border-color: color-mix(in srgb, var(--color-primary) 45%, var(--color-border));
+          box-shadow: 0 14px 28px rgba(15, 23, 42, 0.1);
+        }
+
+        .cs-card:hover .cs-media__img {
+          transform: scale(1.05);
+        }
+
+        .cs-card:hover .cs-media__empty {
+          transform: scale(1.08) rotate(-6deg);
+        }
+
+        .cs-add:hover:not(:disabled),
+        .cs-btn--pay:hover:not(:disabled) {
+          filter: brightness(1.06);
+        }
+
+        .cs-btn--ghost:hover {
+          background: color-mix(in srgb, var(--color-primary) 8%, var(--color-surface));
+        }
+
+        .cs-btn--pay:hover .cs-btn__arrow {
+          transform: translateX(3px);
+        }
+      }
+
+      @keyframes cs-rise {
+        from {
+          opacity: 0;
+          transform: translateY(14px);
+        }
+      }
+
+      @keyframes cs-pop {
+        from {
+          opacity: 0;
+          transform: scale(0.7);
+        }
+      }
+
+      @keyframes cs-beat {
+        40% {
+          transform: scale(1.1);
+        }
+      }
+
+      @keyframes cs-float {
+        15% {
+          opacity: 1;
+        }
+
+        to {
+          opacity: 0;
+          transform: translateY(-70px) scale(1.5);
+        }
+      }
+
+      @keyframes cs-twinkle {
+        50% {
+          opacity: 0.45;
+          transform: scale(0.8) rotate(18deg);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .cs-card,
+        .cs-cheer--on,
+        .cs-check,
+        .cs-heart,
+        .cs-mark__spark,
+        .cs-total__value {
+          animation: none;
+        }
+
+        .cs-card,
+        .cs-add,
+        .cs-btn,
+        .cs-btn__arrow,
+        .cs-media__img,
+        .cs-media__empty {
+          transition: none;
+        }
+      }
+    `,
+  ],
 })
 export class CheckoutCrossSellPanelComponent {
   private readonly currencyService = inject(CurrencyFormatService);
@@ -134,7 +696,20 @@ export class CheckoutCrossSellPanelComponent {
   readonly add = output<EcommerceProduct>();
   readonly continue = output<void>();
 
+  /** Sugerencias de este paso que ya van en el pedido. */
+  protected readonly addedCount = computed(() => {
+    const ids = new Set(this.addedIds());
+    return this.products().filter((product) => ids.has(product.id)).length;
+  });
+
   protected needsSelector(product: EcommerceProduct): boolean {
     return crossSellNeedsSelector(product);
+  }
+
+  /** Porcentaje de rebaja real (0 = sin rebaja), con los precios del servidor. */
+  protected discount(product: EcommerceProduct): number {
+    const now = Number(product.final_price);
+    const before = Number(product.regular_final_price ?? 0);
+    return before > now && now > 0 ? Math.round((1 - now / before) * 100) : 0;
   }
 }
