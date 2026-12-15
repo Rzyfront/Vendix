@@ -283,6 +283,7 @@ export class OrdersBulkInvoicingService {
           take: 1,
           select: {
             status: true,
+            new_invoice_id: true,
             legal_name: true,
             document_type: true,
             document_number: true,

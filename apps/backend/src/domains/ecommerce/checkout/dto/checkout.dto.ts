@@ -91,6 +91,14 @@ export class GuestCheckoutCustomerDto {
   document_number?: string;
 
   /**
+   * Tipo de persona elegido en «Agregar datos de facturación». Ausente = cliente
+   * anterior: el servidor lo deduce del documento, como antes.
+   */
+  @IsOptional()
+  @IsIn(['NATURAL', 'JURIDICA'])
+  person_type?: 'NATURAL' | 'JURIDICA';
+
+  /**
    * QUI-1227: razón social para la factura electrónica de una empresa que
    * compra sin cuenta. Solo se guarda en un cliente NUEVO.
    */

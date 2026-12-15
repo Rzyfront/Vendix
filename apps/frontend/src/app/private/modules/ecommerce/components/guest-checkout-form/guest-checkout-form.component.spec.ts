@@ -60,18 +60,101 @@ describe('GuestCheckoutFormComponent', () => {
     expect(text(on.nativeElement)).toContain('Agregar datos de facturación');
   });
 
-  it('el despliegue muestra tipo y número de documento, razón social y correo (14A)', async () => {
+  const button = (root: HTMLElement, label: string) =>
+    Array.from(root.querySelectorAll('button')).find((b) => text(b).trim() === label) as HTMLButtonElement;
+
+  it('el despliegue empieza por el tipo de persona, natural por defecto y sin razón social (14A)', async () => {
     const fixture = await render({ invoicingEnabled: true });
     (fixture.nativeElement.querySelector('.guest-form__billing-link') as HTMLButtonElement).click();
     await fixture.whenStable();
     const billing = text(fixture.nativeElement.querySelector('#guest-billing-fields'));
     expect(billing).toContain('Tipo de documento');
     expect(billing).toContain('Número de documento');
-    expect(billing).toContain('Razón social');
+    expect(billing).not.toContain('Razón social');
     expect(billing).toContain('Correo para la factura');
+    expect(billing.trim().startsWith('Tipo de persona')).toBeTrue();
+    expect(button(fixture.nativeElement, 'Persona natural').getAttribute('aria-pressed')).toBe('true');
+    expect(button(fixture.nativeElement, 'Persona jurídica').getAttribute('aria-pressed')).toBe('false');
   });
 
-  it('con documento pide tipo y correo, y entrega la razón social', async () => {
+  it('persona jurídica despliega razón social y NIT, obligatorios, sin selector de documento', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({ first_name: 'Ana', phone: '3001234567' });
+    await fixture.whenStable();
+    button(fixture.nativeElement, 'Persona jurídica').click();
+    expect(cmp.validate()).toBeFalse();
+    await fixture.whenStable();
+    const billing = text(fixture.nativeElement.querySelector('#guest-billing-fields'));
+    expect(billing).toContain('NIT de la empresa');
+    expect(billing).not.toContain('Tipo de documento');
+    expect(billing).toContain('Escribe la razón social de la empresa');
+    expect(billing).toContain('Escribe el NIT de la empresa');
+    expect(billing).toContain('Escribe el correo donde te llega la factura');
+  });
+
+  it('volver a persona natural no envía la razón social ni el NIT que ya no se ven', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({ first_name: 'Ana', phone: '3001234567' });
+    cmp.form.controls.person_type.setValue('JURIDICA');
+    cmp.form.patchValue({ document_number: '900123456', legal_name: 'ACME SAS' });
+    // Elegir la opción ya marcada no borra lo escrito.
+    cmp.form.controls.person_type.setValue('JURIDICA');
+    expect(cmp.value().legal_name).toBe('ACME SAS');
+    cmp.form.controls.person_type.setValue('NATURAL');
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value()).toEqual({ first_name: 'Ana', phone: '3001234567' });
+  });
+
+  it('quitar los datos de facturación vuelve a persona natural y no envía nada de la empresa', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({ first_name: 'Ana', phone: '3001234567' });
+    cmp.form.controls.person_type.setValue('JURIDICA');
+    cmp.form.patchValue({ document_number: '900123456', legal_name: 'ACME SAS', email: 'compras@acme.co' });
+    cmp.toggleBilling();
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value()).toEqual({ first_name: 'Ana', phone: '3001234567' });
+    cmp.toggleBilling();
+    expect(cmp.isCompany()).toBeFalse();
+    expect(cmp.form.controls.document_number.value).toBe('');
+  });
+
+  it('persona natural con NIT pide apellido, no razón social, y viaja como NATURAL', async () => {
+    const fixture = await render({ invoicingEnabled: true });
+    const cmp = fixture.componentInstance;
+    cmp.toggleBilling();
+    cmp.form.patchValue({
+      first_name: 'Ana', phone: '3001234567', email: 'ana@example.com',
+      document_type: 'NIT', document_number: '1020304050',
+    });
+    expect(cmp.validate()).toBeFalse();
+    expect(cmp.errorFor('last_name')).toBe('Escribe tu apellido para la factura');
+    expect(cmp.errorFor('legal_name')).toBeUndefined();
+    cmp.form.patchValue({ last_name: 'Gil' });
+    expect(cmp.validate()).toBeTrue();
+    expect(cmp.value()).toEqual({
+      first_name: 'Ana', last_name: 'Gil', phone: '3001234567', email: 'ana@example.com',
+      document_type: 'NIT', document_number: '1020304050', person_type: 'NATURAL',
+    });
+  });
+
+  it('sin celular lleva al campo «Número de celular»', async () => {
+    const fixture = await render();
+    document.body.appendChild(fixture.nativeElement);
+    const cmp = fixture.componentInstance;
+    cmp.form.patchValue({ first_name: 'Ana' });
+    expect(cmp.validate()).toBeFalse();
+    cmp.focusFirstError();
+    expect(document.activeElement?.closest('[formcontrolname]')?.getAttribute('formcontrolname')).toBe('phone');
+    fixture.nativeElement.remove();
+  });
+
+  it('con documento pide tipo y correo; la empresa entrega la razón social', async () => {
     const fixture = await render({ invoicingEnabled: true });
     const cmp = fixture.componentInstance;
     cmp.toggleBilling();
@@ -79,7 +162,8 @@ describe('GuestCheckoutFormComponent', () => {
     expect(cmp.validate()).toBeFalse();
     expect(cmp.errorFor('document_type')).toBe('Elige el tipo de documento');
     expect(cmp.errorFor('email')).toBe('Escribe el correo donde te llega la factura');
-    cmp.form.patchValue({ document_type: 'NIT', email: 'compras@andina.co', legal_name: 'Comercial Andina SAS' });
+    cmp.form.controls.person_type.setValue('JURIDICA');
+    cmp.form.patchValue({ document_number: '900123456', email: 'compras@andina.co', legal_name: 'Comercial Andina SAS' });
     expect(cmp.validate()).toBeTrue();
     expect(cmp.value()).toEqual({
       first_name: 'Ana',
@@ -88,16 +172,18 @@ describe('GuestCheckoutFormComponent', () => {
       document_type: 'NIT',
       document_number: '900123456',
       legal_name: 'Comercial Andina SAS',
+      person_type: 'JURIDICA',
     });
   });
 
-  it('NIT sin razón social no deja seguir (la factura saldría a Consumidor Final)', async () => {
+  it('empresa sin razón social no deja seguir (la factura saldría a Consumidor Final)', async () => {
     const fixture = await render({ invoicingEnabled: true });
     const cmp = fixture.componentInstance;
     cmp.toggleBilling();
+    cmp.form.controls.person_type.setValue('JURIDICA');
     cmp.form.patchValue({
       first_name: 'Ana', phone: '3001234567', email: 'compras@andina.co',
-      document_type: 'NIT', document_number: '900123456',
+      document_number: '900123456',
     });
     expect(cmp.validate()).toBeFalse();
     await fixture.whenStable();
@@ -123,6 +209,7 @@ describe('GuestCheckoutFormComponent', () => {
       email: 'ana@example.com',
       document_type: 'CC',
       document_number: '1020304050',
+      person_type: 'NATURAL',
     });
   });
 
@@ -174,6 +261,7 @@ describe('GuestCheckoutFormComponent', () => {
     const fixture = await render({ invoicingEnabled: true });
     const cmp = fixture.componentInstance;
     cmp.toggleBilling();
+    cmp.form.controls.person_type.setValue('JURIDICA');
     cmp.form.patchValue({
       first_name: 'Ana', phone: '3001234567', email: 'compras@acme.co',
       document_type: 'NIT', document_number: '900.123.456-8', legal_name: 'ACME SAS',
@@ -182,7 +270,7 @@ describe('GuestCheckoutFormComponent', () => {
     expect(cmp.value().document_number).toBe('900123456-8');
   });
 
-  it('avisa el número escrito para prellenar el teléfono de la entrega', async () => {
+  it('avisa el número escrito, que es el teléfono de la entrega', async () => {
     const fixture = await render();
     const seen: string[] = [];
     fixture.componentInstance.phoneChange.subscribe((p) => seen.push(p));
