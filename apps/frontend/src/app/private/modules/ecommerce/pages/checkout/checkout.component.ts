@@ -604,7 +604,7 @@ export class CheckoutComponent implements OnInit {
    */
   readonly showOrderSuccessOverlay = signal(false);
 
-  // Payment instructions modal + receipt file (bank_transfer / voucher)
+  // Payment instructions modal + receipt file (bank_transfer)
   readonly show_payment_instructions_modal = signal(false);
   readonly payment_receipt_file = signal<File | null>(null);
   /** Bumped to ask the payment modal to scroll to and focus the receipt upload. */
@@ -616,14 +616,14 @@ export class CheckoutComponent implements OnInit {
         (m) => m.id === this.selected_payment_method_id(),
       ) ?? null,
   );
-  readonly requiresPaymentInstructions = computed(() => {
-    const t = this.selectedPaymentMethodObj()?.type;
-    return t === 'bank_transfer' || t === 'voucher';
-  });
+  /** Solo la transferencia abre el modal: el datáfono se paga al recibir o recoger. */
+  readonly requiresPaymentInstructions = computed(
+    () => this.selectedPaymentMethodObj()?.type === 'bank_transfer',
+  );
   /**
    * True cuando el método actual es transferencia Y la tienda marcó el
    * soporte como obligatorio (`ecommerce.checkout.require_payment_receipt`).
-   * Datáfono (voucher) admite soporte pero nunca lo exige.
+   * Datáfono (voucher) no pide ni ofrece soporte.
    * Ausente/false ⇒ comprobante opcional (flujo actual sin cambios).
    */
   readonly requiresPaymentReceipt = computed(() =>
@@ -632,7 +632,7 @@ export class CheckoutComponent implements OnInit {
     ),
   );
 
-  // ====== Cuentas bancarias (bank_transfer / voucher) ======
+  // ====== Cuentas bancarias (bank_transfer) ======
   /**
    * Cuenta bancaria destino seleccionada por el cliente. Se inicializa al
    * cargar el catálogo del método y se persiste en el `CheckoutRequest` para
@@ -2313,15 +2313,12 @@ export class CheckoutComponent implements OnInit {
     );
 
     const t = selectedMethod?.type;
-    if (t === 'bank_transfer' || t === 'voucher') {
+    if (t === 'bank_transfer') {
       if (isSameMethod) {
         // Mismo método: re-abrimos el modal y salimos. Estado preservado.
         // QUI-849: si es bank_transfer y las cuentas aún no están cacheadas
         // (ej. preselección automática inicial), aseguramos su carga antes de abrir el modal.
-        if (
-          t === 'bank_transfer' &&
-          !this.bankAccountsByMethod().has(method_id)
-        ) {
+        if (!this.bankAccountsByMethod().has(method_id)) {
           this.loadBankAccountsForMethod(method_id);
         }
         this.show_payment_instructions_modal.set(true);
@@ -2337,22 +2334,20 @@ export class CheckoutComponent implements OnInit {
       this.payment_receipt_file.set(null);
       this.payment_instructions_acknowledged.set(false);
 
-      // Carga lazy de cuentas. Solo aplica a `bank_transfer` (vouchers son cupones).
+      // Carga lazy de cuentas.
       // Si ya están cacheadas, no refetch — el modal las resuelve instantáneamente.
-      if (t === 'bank_transfer') {
-        if (!this.bankAccountsByMethod().has(method_id)) {
-          this.loadBankAccountsForMethod(method_id);
-        } else {
-          // Cache hit: default a la primera cuenta SOLO si la elección actual
-          // no es válida para este método (cuenta borrada, método nuevo que
-          // nunca tuvo elección previa, etc.). Misma guarda que
-          // `loadBankAccountsForMethod` (líneas 1126-1131): respeta elecciones
-          // previas válidas y solo rellena el hueco. El predicado vive en
-          // `isBankAccountStillValid` para no divergir entre los dos sitios.
-          const cached = this.bankAccountsByMethod().get(method_id) ?? [];
-          if (!this.isBankAccountStillValid(cached)) {
-            this.selected_bank_account_id.set(cached[0]?.id ?? null);
-          }
+      if (!this.bankAccountsByMethod().has(method_id)) {
+        this.loadBankAccountsForMethod(method_id);
+      } else {
+        // Cache hit: default a la primera cuenta SOLO si la elección actual
+        // no es válida para este método (cuenta borrada, método nuevo que
+        // nunca tuvo elección previa, etc.). Misma guarda que
+        // `loadBankAccountsForMethod` (líneas 1126-1131): respeta elecciones
+        // previas válidas y solo rellena el hueco. El predicado vive en
+        // `isBankAccountStillValid` para no divergir entre los dos sitios.
+        const cached = this.bankAccountsByMethod().get(method_id) ?? [];
+        if (!this.isBankAccountStillValid(cached)) {
+          this.selected_bank_account_id.set(cached[0]?.id ?? null);
         }
       }
 
@@ -2360,13 +2355,34 @@ export class CheckoutComponent implements OnInit {
     } else {
       // Cambio a un método no-transferencia: descartar comprobante y acuse
       // del método anterior. La cuenta seleccionada NO se descarta — si el
-      // usuario vuelve a Transferencia/Voucher, la preservamos mientras siga
+      // usuario vuelve a Transferencia, la preservamos mientras siga
       // siendo válida (la guarda del cache hit de arriba se encarga). Esto
       // es lo que faltaba para que el round trip del repro original no
       // re-pise la elección.
       this.payment_receipt_file.set(null);
       this.payment_instructions_acknowledged.set(false);
     }
+  }
+
+  /** Cuándo se paga con datáfono, según la entrega elegida. */
+  voucherPaymentHint(): string {
+    if (this.selected_delivery() === 'pickup') {
+      return 'Pagas con datáfono al recoger en la tienda';
+    }
+    return this.cartHasOnlyServices
+      ? 'Pagas con datáfono al recibir el servicio'
+      : 'Pagas con datáfono al recibir tu pedido';
+  }
+
+  /** Instrucciones que el comerciante escribió para el datáfono (solo informativas). */
+  voucherInstructions(method: PaymentMethod): string[] {
+    const info = method.payment_instructions;
+    const phone = info?.redemption_phone?.trim();
+    return [
+      info?.voucher_instructions?.trim(),
+      phone ? `Teléfono: ${phone}` : '',
+      info?.notes?.trim(),
+    ].filter((line): line is string => !!line);
   }
 
   /**
@@ -3589,7 +3605,7 @@ export class CheckoutComponent implements OnInit {
         return;
       }
 
-      // bank_transfer / voucher require the customer to see the
+      // bank_transfer requires the customer to see the
       // payment-instructions modal at least once before advancing. Catches
       // the case where the method is pre-selected (default) and the user
       // never clicked the card to trigger selectPaymentMethod.
@@ -4357,7 +4373,7 @@ export class CheckoutComponent implements OnInit {
       // Send coupon code as raw string; backend validates and recomputes
       // the total. Frontend never sends a precomputed grand_total.
       coupon_code: this.coupon_code().trim() || undefined,
-      // bank_transfer / voucher: backend resuelve y valida la cuenta con
+      // bank_transfer: backend resuelve y valida la cuenta con
       // `resolveAndValidateBankAccount`. Solo viajamos el id cuando el
       // método actual lo soporta y el cliente eligió una cuenta. Para el
       // resto de métodos omitimos el campo (undefined) para que el backend
@@ -4385,6 +4401,10 @@ export class CheckoutComponent implements OnInit {
 
     const idempotencyKey = this.newIdempotencyKey();
 
+    const receiptFile = this.requiresPaymentInstructions()
+      ? this.payment_receipt_file()
+      : null;
+
     // Wompi payment flow: create order first, then open widget.
     // En canal WhatsApp NO se abre wa.me antes del pago: el mensaje de
     // confirmación saldría con una orden aún impaga. La consulta post-pago
@@ -4397,7 +4417,7 @@ export class CheckoutComponent implements OnInit {
       const cartLines = this.cart()?.items ?? [];
 
       this.checkout_service
-        .checkout(request, this.payment_receipt_file(), idempotencyKey)
+        .checkout(request, receiptFile, idempotencyKey)
         .subscribe({
           next: (response) => {
             if (response.success) {
@@ -4455,7 +4475,7 @@ export class CheckoutComponent implements OnInit {
     }
 
     this.checkout_service
-      .checkout(request, this.payment_receipt_file(), idempotencyKey)
+      .checkout(request, receiptFile, idempotencyKey)
       .subscribe({
         next: (response) => {
           if (response.success) {

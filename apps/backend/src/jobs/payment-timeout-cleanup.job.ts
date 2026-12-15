@@ -79,6 +79,21 @@ export class PaymentTimeoutCleanupJob {
                 },
               },
             },
+            // Datáfono (`voucher`): se paga al recibir o recoger, así que el
+            // pago pendiente no es un checkout abandonado. Sin esto la orden
+            // se cancelaba a las 2 h, antes de que la tienda la entregara.
+            {
+              NOT: {
+                payments: {
+                  some: {
+                    state: 'pending',
+                    store_payment_method: {
+                      system_payment_method: { type: 'voucher' },
+                    },
+                  },
+                },
+              },
+            },
           ],
           // checkout-whatsapp-location-fallback (Paso 1): órdenes con envío
           // por asignar (`pending_shipping_assignment`) se crean SIN fila de
