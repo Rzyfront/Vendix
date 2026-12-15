@@ -106,8 +106,28 @@ function isOwnerOrAdmin(ctx: OrderActionRoleContext): boolean {
   return hasRole(ctx.roles, 'owner', 'admin');
 }
 
-function hasSettledPayment(order: OrderActionSnapshot): boolean {
+function hasSettledPayment(order: { payments?: ReadonlyArray<{ state: string }> | null }): boolean {
   return (order.payments ?? []).some((p) => SETTLED_PAYMENT_STATES.has(p.state));
+}
+
+/**
+ * QUI-1210 — credit sale (`payment_form === '2'`) that already received an
+ * abono. Cancelling a line recalculates the order total, but the balance, the
+ * installments and the receivable of a credit belong to the payment plan and
+ * do not follow it: the customer would keep owing the cancelled line.
+ *
+ * An abono taken in Cuentas por Cobrar leaves no `payments` row, only
+ * `orders.total_paid` (QUI-979), so both facts count.
+ */
+export function isCreditSaleWithAbono(
+  order: {
+    payment_form?: string | null;
+    payments?: ReadonlyArray<{ state: string }> | null;
+    total_paid?: Prisma.Decimal | number | string | null;
+  },
+): boolean {
+  if (order.payment_form !== '2') return false;
+  return hasSettledPayment(order) || Number(order.total_paid ?? 0) > 0;
 }
 
 function isFinancialSplitLocked(order: OrderActionSnapshot): boolean {
@@ -866,6 +886,9 @@ export interface OrderItemActionSnapshot {
    * cancel tolerates a partial payment, and only while this is `false`.
    * Unresolved means `true` (historic behavior: any payment blocks). */
   cancelLeavesOrderOverpaid?: boolean;
+  /** QUI-1210 — resolved with `isCreditSaleWithAbono`: the line of a credit
+   * sale with an abono is not cancelled (`ORD_ITEM_CANCEL_CREDIT_PAID_001`). */
+  creditSaleWithAbono?: boolean;
   /** H3 fix — same restaurant gate as `kitchenHandoffBlocker`: only required
    * when the caller resolves it AND the line has no kitchen ticket yet.
    * Defaults to `true` (historic behavior) when unresolved. */
@@ -943,6 +966,9 @@ export function canDeliverItem(item: OrderItemActionSnapshot): OrderActionResult
 export function canCancelItem(item: OrderItemActionSnapshot): OrderActionResult {
   if (['finished', 'cancelled', 'refunded'].includes(item.order_state)) {
     return { enabled: false, reason: 'ORD_ITEM_CANCEL_STATE_001' };
+  }
+  if (item.creditSaleWithAbono) {
+    return { enabled: false, reason: ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001.code };
   }
   if (item.orderHasSettledPayment && (item.cancelLeavesOrderOverpaid ?? true)) {
     return { enabled: false, reason: 'TABLE_SESSION_ITEM_NOT_REMOVABLE' };

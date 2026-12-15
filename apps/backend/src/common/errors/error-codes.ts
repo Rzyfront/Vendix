@@ -9547,12 +9547,20 @@ export const ErrorCodes = {
     httpStatus: 409,
     devMessage: 'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
   },
+  // QUI-1210 — el saldo, las cuotas y la CxC de un crédito no siguen al total
+  // recalculado: con un abono, el ítem no se cancela.
+  ORD_ITEM_CANCEL_CREDIT_PAID_001: {
+    code: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
+    httpStatus: 409,
+    devMessage:
+      'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos: el saldo y las cuotas no se ajustarían. Cobra el saldo pendiente y reembolsa el ítem, o cancela la orden.',
+  },
   // QUI-1210 — reembolso de una orden todavía no entregada.
   REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001: {
     code: 'REFUND_PRE_DELIVERY_NOT_FULLY_PAID_001',
     httpStatus: 409,
     devMessage:
-      'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si lo abonado cabe en lo que queda, también puedes cancelarlo).',
+      'La orden todavía no está pagada por completo: cobra el saldo pendiente y luego reembolsa el ítem (si no es una venta a crédito y lo abonado cabe en lo que queda, también puedes cancelarlo).',
   },
   REFUND_PRE_DELIVERY_GATEWAY_001: {
     code: 'REFUND_PRE_DELIVERY_GATEWAY_001',

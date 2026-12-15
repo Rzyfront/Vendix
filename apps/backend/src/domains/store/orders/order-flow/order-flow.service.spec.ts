@@ -2702,6 +2702,115 @@ describe('OrderFlowService.cancelOrderItem — seam compartido', () => {
     });
   });
 
+  describe('QUI-1210 — venta a crédito (payment_form 2)', () => {
+    const creditOrder = (overrides: Record<string, unknown> = {}) => ({
+      id: ORDER_ID, store_id: 4, state: 'processing', payment_form: '2',
+      grand_total: new Prisma.Decimal(100000), remaining_balance: new Prisma.Decimal(100000),
+      total_paid: new Prisma.Decimal(0), payments: [], ...overrides,
+    });
+    const cancelFromDetail = (service: OrderFlowService) =>
+      service.cancelOrderItem(ORDER_ID, ITEM_ID, 'cliente se arrepintió', undefined, {
+        allowPartialPayment: true,
+      });
+    const expectNothingWritten = (
+      txMock: any,
+      stockLevelManager: { releaseReservationQuantity?: jest.Mock; updateStock: jest.Mock },
+    ) => {
+      expect(txMock.order_items.update).not.toHaveBeenCalled();
+      expect(txMock.orders.update).not.toHaveBeenCalled();
+      expect(txMock.payments.updateMany).not.toHaveBeenCalled();
+      expect(stockLevelManager.updateStock).not.toHaveBeenCalled();
+    };
+
+    it.each([
+      [
+        'cobrado en caja',
+        { total_paid: new Prisma.Decimal(20000), payments: [{ state: 'succeeded', amount: new Prisma.Decimal(20000) }] },
+      ],
+      ['recibido en Cuentas por Cobrar (sin fila de pago)', { total_paid: new Prisma.Decimal(20000) }],
+    ])('con abono %s: rechaza con la salida y no cambia nada', async (_label, abono) => {
+      const { service, prismaMock, txMock, stockLevelManager } = buildService({
+        order: creditOrder({ remaining_balance: new Prisma.Decimal(80000), ...abono }),
+      });
+
+      await expect(cancelFromDetail(service)).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
+        message: expect.stringContaining(
+          'No se puede cancelar un ítem de una venta a crédito que ya tiene abonos',
+        ),
+      });
+      expect(prismaMock.$transaction).not.toHaveBeenCalled();
+      expectNothingWritten(txMock, stockLevelManager);
+    });
+
+    it('un abono que entra después de la prelectura se detecta bajo el candado y no cambia nada', async () => {
+      const { service, txMock, stockLevelManager } = buildService({ order: creditOrder() });
+      txMock.orders.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.select?.payment_form
+            ? { payment_form: '2', total_paid: new Prisma.Decimal(20000), payments: [{ state: 'succeeded' }] }
+            : { active_financial_split_id: null },
+        ),
+      );
+
+      await expect(cancelFromDetail(service)).rejects.toMatchObject({
+        errorCode: 'ORD_ITEM_CANCEL_CREDIT_PAID_001',
+      });
+      expectNothingWritten(txMock, stockLevelManager);
+    });
+
+    it('sin abono: cancela y recalcula el total como antes', async () => {
+      const { service, txMock } = buildService({
+        order: creditOrder(),
+        activeItems: [{ total_price: 70000, order_item_taxes: [] }],
+      });
+      txMock.orders.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.select?.payment_form
+            ? { payment_form: '2', total_paid: new Prisma.Decimal(0), payments: [] }
+            : args?.select?.grand_total
+              ? { grand_total: new Prisma.Decimal(70000), payments: [], refunds: [] }
+              : { active_financial_split_id: null },
+        ),
+      );
+
+      await cancelFromDetail(service);
+
+      expect(txMock.order_items.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id: ITEM_ID },
+          data: expect.objectContaining({ cancelled_at: expect.any(Date) }),
+        }),
+      );
+      expect(txMock.orders.update.mock.calls[0][0].data.grand_total).toEqual(new Prisma.Decimal(70000));
+      expect(txMock.orders.update.mock.calls[0][0].data).not.toHaveProperty('remaining_balance');
+    });
+
+    it('contado con un pago que cabe en lo que queda: cancela y ajusta el saldo, sin cambios', async () => {
+      const paid = { state: 'succeeded', amount: new Prisma.Decimal(20000), withheld_amount: 0 };
+      const { service, txMock } = buildService({
+        order: creditOrder({ payment_form: '1', total_paid: new Prisma.Decimal(20000), payments: [paid] }),
+        activeItems: [{ total_price: 70000, order_item_taxes: [] }],
+      });
+      txMock.orders.findFirst.mockImplementation((args: any) =>
+        Promise.resolve(
+          args?.select?.payment_form
+            ? { payment_form: '1', total_paid: new Prisma.Decimal(20000), payments: [paid] }
+            : args?.select?.grand_total
+              ? { grand_total: new Prisma.Decimal(70000), payments: [paid], refunds: [] }
+              : { active_financial_split_id: null },
+        ),
+      );
+
+      await cancelFromDetail(service);
+
+      expect(txMock.orders.update.mock.calls[0][0].data).toMatchObject({
+        grand_total: new Prisma.Decimal(70000),
+        remaining_balance: new Prisma.Decimal(50000),
+      });
+    });
+  });
+
   it('QUI-1210 S2.4: con rejectSentOrDeliveredMessage (mesa), una línea disparada bajo el lock se rechaza y no se escribe', async () => {
     const { service, txMock } = buildService({
       order: { id: ORDER_ID, store_id: 4, state: 'created', payments: [] },

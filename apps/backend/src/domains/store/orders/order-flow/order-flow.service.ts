@@ -33,6 +33,7 @@ import {
   canRefund,
   REFUNDABLE_ORDER_STATES,
   isPreDeliveryRefundState,
+  isCreditSaleWithAbono,
   orderOverpaidAfterRemoving,
   canCancel,
   canAssignShipping,
@@ -6541,6 +6542,9 @@ export class OrderFlowService {
     if (orderBlock) {
       throw new VendixHttpException(orderBlock.code, orderBlock.message);
     }
+    if (isCreditSaleWithAbono(order)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
+    }
     // Con factura electrónica vigente la línea queda congelada: nota crédito.
     await assertOrderNotInvoiceLocked(this.prisma, orderId);
 
@@ -6577,6 +6581,7 @@ export class OrderFlowService {
       await this.assertOrderItemsCancellableInTx(tx, orderId, order.store_id, {
         ignorePaid: allowPartialPayment,
       });
+      await this.assertNoCreditAbonoInTx(tx, orderId, order.store_id);
       if (opts.rejectSentOrDeliveredMessage) {
         const line = await tx.order_items.findFirst({
           where: { id: orderItemId, order_id: orderId },
@@ -6629,6 +6634,24 @@ export class OrderFlowService {
     // 6. Devolver la vista de la orden actualizada (forma `getOrder`,
     //    igual que `deliverOrderItem`).
     return this.getOrder(orderId);
+  }
+
+  /**
+   * QUI-1210 — under the order lock (every abono takes it): an abono
+   * registered since the pre-read also blocks the cancel of a credit line.
+   */
+  private async assertNoCreditAbonoInTx(
+    tx: Prisma.TransactionClient,
+    orderId: number,
+    storeId: number,
+  ): Promise<void> {
+    const fresh = await tx.orders.findFirst({
+      where: { id: orderId, store_id: storeId },
+      select: { payment_form: true, total_paid: true, payments: { select: { state: true } } },
+    });
+    if (fresh && isCreditSaleWithAbono(fresh)) {
+      throw new VendixHttpException(ErrorCodes.ORD_ITEM_CANCEL_CREDIT_PAID_001);
+    }
   }
 
   /**
