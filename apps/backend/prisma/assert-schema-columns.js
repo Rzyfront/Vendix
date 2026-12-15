@@ -606,7 +606,7 @@ const REQUIRED_TABLES = [
   'subscription_terms_acceptances',
   // Centros de costo por tienda (20270210090000).
   'cost_centers',
-  // QUI-1258 — regla «no repetir» de los flujos (20270405120000): el motor
+  // QUI-1258 — regla «no repetir» de los flujos (20270406120000): el motor
   // escribe aquí al iniciar solicitudes por eventos.
   'workflow_entry_claims',
   // QUI-1113 FQ8 — gestiones de cobro de cartera (20270228090000).
