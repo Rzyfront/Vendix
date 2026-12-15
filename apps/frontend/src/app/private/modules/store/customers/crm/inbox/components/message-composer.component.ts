@@ -14,7 +14,6 @@ import { FormsModule } from '@angular/forms';
 import { firstValueFrom } from 'rxjs';
 import { IconComponent, ToastService } from '../../../../../../../shared/components';
 import { parseApiError } from '../../../../../../../core/utils/parse-api-error';
-import { AuthFacade } from '../../../../../../../core/store/auth/auth.facade';
 import { CrmInboxService, CrmQuickRepliesService } from '../crm-inbox.service';
 import {
   CrmConversation,
@@ -29,13 +28,6 @@ import {
   slashToken,
 } from '../crm-quick-replies.utils';
 import { TemplatePickerModalComponent } from './template-picker-modal.component';
-import { PaymentLinkModalComponent } from './payment-link-modal.component';
-import { QuotationsService } from '../../../../quotations/services/quotations.service';
-import { QuotationFormModalComponent } from '../../../../quotations/components/quotation-form-modal/quotation-form-modal.component';
-import type {
-  CreateQuotationDto,
-  QuotationFormSaveDto,
-} from '../../../../quotations/interfaces/quotation.interface';
 
 type ComposerMode = 'message' | 'note';
 
@@ -43,7 +35,10 @@ const MAX_LENGTH = 4096;
 /** Rows of the «/» list; typing narrows it. */
 const MAX_SUGGESTIONS = 8;
 
-/** Shared with the customer profile «Link de pago» (QUI-1219 r2 H4). */
+/**
+ * Used by the customer profile «Link de pago» (QUI-1219 r2 H4). The composer
+ * no longer offers the payment link or the quotation (QUI-1254).
+ */
 export const WINDOW_CLOSED_LINK_HINT =
   'Fuera de la ventana de 24 h el link de pago y la cotización no se envían como texto libre: usa una plantilla aprobada.';
 
@@ -59,6 +54,8 @@ export function isWhatsappWindowClosed(
 
 /**
  * Reply box of a conversation: free text, WhatsApp template or internal note.
+ * The payment link and the quotation live in their modules and in the
+ * customer profile, not here (QUI-1254).
  *
  * Each draft keeps one `client_request_id` until it is accepted, so a double
  * click or a retry after a network error never sends twice.
@@ -70,8 +67,6 @@ export function isWhatsappWindowClosed(
     FormsModule,
     IconComponent,
     TemplatePickerModalComponent,
-    PaymentLinkModalComponent,
-    QuotationFormModalComponent,
   ],
   template: `
     <div class="border-t border-[var(--color-border)] bg-surface p-3">
@@ -177,32 +172,6 @@ export function isWhatsappWindowClosed(
           (ngModelChange)="onDraft($event)"
           (keydown)="onKeydown($event)"
         ></textarea>
-        @if (mode() === 'message' && canReply()) {
-          <button
-            type="button"
-            class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-primary hover:bg-primary/10 disabled:opacity-50"
-            aria-label="Enviar link de pago"
-            [title]="windowClosed() ? windowClosedHint : 'Enviar link de pago'"
-            data-testid="payment-link-button"
-            [disabled]="sending()"
-            (click)="openPaymentLink()"
-          >
-            <app-icon name="credit-card" [size]="16"></app-icon>
-          </button>
-          @if (canQuote()) {
-            <button
-              type="button"
-              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-primary hover:bg-primary/10 disabled:opacity-50"
-              aria-label="Enviar cotización"
-              [title]="quoteHint()"
-              data-testid="quotation-button"
-              [disabled]="sending() || (!windowClosed() && !conversation().customer)"
-              (click)="openQuotation()"
-            >
-              <app-icon name="file-plus" [size]="16"></app-icon>
-            </button>
-          }
-        }
         @if (mode() === 'message' && canUseTemplates()) {
           <button
             type="button"
@@ -237,7 +206,7 @@ export function isWhatsappWindowClosed(
         } @else if (mode() === 'note') {
           Solo la ve tu equipo; el cliente no la recibe.
         } @else if (windowClosed()) {
-          {{ windowClosedHint }}
+          Usa «Enviar plantilla» para escribirle.
         } @else {
           Ctrl + Enter para enviar · escribe «/» para usar una respuesta rápida.
         }
@@ -249,29 +218,11 @@ export function isWhatsappWindowClosed(
       [sending]="sending()"
       (picked)="sendTemplate($event)"
     ></app-crm-template-picker-modal>
-
-    <app-crm-payment-link-modal
-      [(isOpen)]="paymentOpen"
-      [conversation]="conversation()"
-      (sent)="sent.emit($event)"
-    ></app-crm-payment-link-modal>
-
-    @if (quotationOpen()) {
-      <app-quotation-form-modal
-        [initialCustomer]="conversation().customer"
-        [customerLocked]="true"
-        [saving]="quoting()"
-        (save)="createAndShareQuotation($event)"
-        (close)="quotationOpen.set(false)"
-      ></app-quotation-form-modal>
-    }
   `,
 })
 export class MessageComposerComponent {
   private readonly inbox = inject(CrmInboxService);
   private readonly quickRepliesApi = inject(CrmQuickRepliesService);
-  private readonly quotations = inject(QuotationsService);
-  private readonly auth = inject(AuthFacade);
   private readonly toast = inject(ToastService);
   private readonly templatePicker = viewChild(TemplatePickerModalComponent);
   private readonly textarea = viewChild<ElementRef<HTMLTextAreaElement>>('textarea');
@@ -286,10 +237,6 @@ export class MessageComposerComponent {
   protected readonly draft = signal('');
   protected readonly sending = signal(false);
   protected readonly templateOpen = signal(false);
-  protected readonly paymentOpen = signal(false);
-  protected readonly quotationOpen = signal(false);
-  protected readonly quoting = signal(false);
-  protected readonly windowClosedHint = WINDOW_CLOSED_LINK_HINT;
 
   /** QUI-1218 · Active quick replies, loaded the first time «/» is typed. */
   protected readonly quickReplies = signal<CrmQuickReply[] | null>(null);
@@ -320,25 +267,6 @@ export class MessageComposerComponent {
   protected readonly canSubmit = computed(
     () => !this.textDisabled() && this.draft().trim().length > 0,
   );
-
-  /**
-   * Creating a quotation and sending it (status `sent`) are the quotations
-   * module's `create` and `update`; the backend checks `update` on share.
-   */
-  protected readonly canQuote = computed(
-    () =>
-      this.auth.isOwner() ||
-      (this.auth.hasPermission('store:quotations:create') &&
-        this.auth.hasPermission('store:quotations:update')),
-  );
-
-  protected readonly quoteHint = computed(() => {
-    if (this.windowClosed()) return this.windowClosedHint;
-    if (!this.conversation().customer) {
-      return 'Vincula un cliente a la conversación para enviarle una cotización';
-    }
-    return 'Enviar cotización';
-  });
 
   protected readonly slash = computed(() =>
     this.textDisabled() ? null : slashToken(this.draft()),
@@ -408,7 +336,7 @@ export class MessageComposerComponent {
     try {
       const message =
         this.mode() === 'note'
-          ? await firstValueFrom(this.inbox.addNote(id, body))
+          ? await firstValueFrom(this.inbox.addNote(id, body, this.requestId))
           : await firstValueFrom(
               this.inbox.send(id, { body, client_request_id: this.requestId }),
             );
@@ -460,65 +388,6 @@ export class MessageComposerComponent {
       this.textarea()?.nativeElement.focus();
     } catch (error) {
       this.toast.error(parseApiError(error).userMessage);
-    }
-  }
-
-  /**
-   * QUI-1218 · Outside the WhatsApp 24 h window the link and the quotation
-   * cannot go as free text: the approved-template picker opens instead.
-   */
-  protected openPaymentLink(): void {
-    if (this.windowClosed()) return this.offerTemplate();
-    this.paymentOpen.set(true);
-  }
-
-  protected openQuotation(): void {
-    if (this.windowClosed()) return this.offerTemplate();
-    if (!this.conversation().customer) return;
-    this.quotationOpen.set(true);
-  }
-
-  private offerTemplate(): void {
-    this.toast.info(this.windowClosedHint, undefined, 5000);
-    this.templateOpen.set(true);
-  }
-
-  /** QUI-1218 · Creates the quotation with the quotations module and sends it to the chat. */
-  protected async createAndShareQuotation(dto: QuotationFormSaveDto): Promise<void> {
-    if (this.quoting()) return;
-    if (!dto.items?.length) {
-      this.toast.error('La cotización necesita al menos un producto.');
-      return;
-    }
-    const conversationId = this.conversation().id;
-    const createDto: CreateQuotationDto = { ...(dto as CreateQuotationDto), items: dto.items };
-    this.quoting.set(true);
-    try {
-      const quotation = await firstValueFrom(this.quotations.createQuotation(createDto));
-      try {
-        const result = await firstValueFrom(
-          this.inbox.shareQuotation(conversationId, quotation.id, newClientRequestId()),
-        );
-        if (result.quotation_sent === false) {
-          this.toast.warning(
-            `La cotización ${quotation.quotation_number} llegó al chat, pero sigue en borrador: márcala como enviada en Cotizaciones.`,
-          );
-        } else {
-          this.toast.success(`Cotización ${quotation.quotation_number} enviada`);
-        }
-        this.quotationOpen.set(false);
-        this.sent.emit(result.message);
-      } catch (error) {
-        // The quotation exists: say so, it can be sent from Cotizaciones.
-        this.quotationOpen.set(false);
-        this.toast.error(
-          `La cotización ${quotation.quotation_number} se creó, pero no se pudo enviar: ${parseApiError(error).userMessage}`,
-        );
-      }
-    } catch (error) {
-      this.toast.error(parseApiError(error).userMessage);
-    } finally {
-      this.quoting.set(false);
     }
   }
 

@@ -38,3 +38,20 @@ describe('CrmConversationsController · permisos', () => {
     ).toBe(202);
   });
 });
+
+describe('CrmConversationsController · nota interna (QUI-1254 r1 H2)', () => {
+  it('pasa el client_request_id de la nota al servicio para no guardarla dos veces', async () => {
+    const service = { addNote: jest.fn().mockResolvedValue({ id: 801 }) };
+    const response = { created: jest.fn((data: unknown) => ({ data })) };
+    const controller = new CrmConversationsController(service as never, response as never);
+
+    await controller.addNote(1, { body: 'nota', client_request_id: 'req-note-0001' });
+    await controller.addNote(1, { body: 'nota sin id' });
+
+    expect(service.addNote.mock.calls).toEqual([
+      [1, 'nota', 'req-note-0001'],
+      [1, 'nota sin id', undefined],
+    ]);
+    expect(response.created).toHaveBeenCalledWith({ id: 801 });
+  });
+});

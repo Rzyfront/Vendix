@@ -165,10 +165,24 @@ export class SendCrmMessageDto {
 }
 
 export class CreateCrmNoteDto {
+  /** Trimmed before validating: a note of only spaces is rejected (QUI-1254). */
+  @Transform(({ value }) => (typeof value === 'string' ? value.trim() : value))
   @IsString()
   @IsNotEmpty()
   @MaxLength(4096)
   body!: string;
+
+  /**
+   * QUI-1254 · Client-generated id of this note. Repeating it (network retry)
+   * returns the first note instead of saving it twice, in the chat and in the
+   * customer profile. Optional so older clients keep working.
+   */
+  @IsOptional()
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{8,64}$/, {
+    message: 'client_request_id must be 8-64 letters, digits, - or _',
+  })
+  client_request_id?: string;
 }
 
 export class AssignCrmConversationDto {

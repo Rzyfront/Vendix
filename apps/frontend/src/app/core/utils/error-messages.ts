@@ -1598,6 +1598,10 @@ export const ERROR_MESSAGES: Record<string, string> = {
   PLATFORM_CRM_007: 'Esa tienda ya está enlazada a otro cliente del CRM.',
   PLATFORM_CRM_008: 'Una tienda de esa organización ya está enlazada a otro cliente del CRM.',
 
+  // QUI-1254 · Nota del perfil escrita en la Bandeja: el chat es su registro.
+  CRM_NOTE_002:
+    'Esta nota se escribió en la Bandeja y su texto no se edita desde el perfil. Puedes fijarla o desfijarla.',
+
   // FQ2 (RQ2.4) · Códigos financieros (facturación, DIAN, impuestos,
   // contabilidad, documento soporte, asistente fiscal). Cada texto dice qué
   // pasó y qué hacer, sin identificadores internos (R4).

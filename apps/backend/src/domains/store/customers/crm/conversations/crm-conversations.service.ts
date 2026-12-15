@@ -457,28 +457,100 @@ export class CrmConversationsService {
       );
   }
 
-  /** Internal note: stored in the thread, never sent to the customer. */
-  async addNote(id: number, body: string) {
+  /**
+   * Internal note: stored in the thread, never sent to the customer.
+   *
+   * QUI-1254: when the conversation has a customer, the same transaction also
+   * writes the note to the customer's profile (`crm_notes`), linked to this
+   * conversation and message. `source_message_id` is unique, so one chat note
+   * is one profile note. Without a customer nothing goes to a profile. A
+   * note of only spaces is rejected, so neither side stores an empty note.
+   * With a `client_request_id`, a retry of the same note (network error after
+   * the commit) returns the first one instead of saving it twice. If Redis is
+   * down the note is still saved, only without that guard.
+   */
+  async addNote(id: number, body: string, clientRequestId?: string) {
     const viewer = this.viewer();
     const conversation = await this.findVisible(viewer, id);
-    const now = new Date();
-    const note = await this.prisma.crm_messages.create({
-      data: {
-        store_id: viewer.store_id,
-        conversation_id: id,
-        direction: 'outbound',
-        channel: 'internal_note',
-        status: 'sent',
-        body: body.trim(),
-        provider: 'internal',
-        sent_by_user_id: viewer.user_id,
-        sent_at: now,
-        created_at: now,
+    const text = body.trim();
+    if (!text) throw new VendixHttpException(ErrorCodes.CRM_INBOX_005);
+
+    let key = clientRequestId
+      ? `crm:inbox:note:${viewer.store_id}:${id}:${clientRequestId}`
+      : null;
+    if (key) {
+      const claim = await this.claimNote(key);
+      if (claim.duplicate) return { ...claim.duplicate, duplicate: true };
+      if (!claim.reserved) key = null;
+    }
+
+    const note: MessageRow = await this.writeNote(viewer, conversation, text).catch(
+      async (error: unknown) => {
+        // Nothing was saved: the same request may try again.
+        if (key) await this.releaseSend(key);
+        throw error;
       },
-      include: MESSAGE_INCLUDE,
-    });
+    );
+    if (key) {
+      // Saved: a retry must find it. If Redis fails here the key stays
+      // «pending» until it expires, so a retry gets CRM_INBOX_003, never a
+      // second note.
+      await this.redis
+        .set(key, String(note.id), 'EX', SEND_IDEMPOTENCY_TTL_SECONDS)
+        .catch((error: Error) =>
+          this.logger.warn(`Could not record the note ${note.id} under ${key}: ${error.message}`),
+        );
+    }
     await this.publishMessage(conversation, note.id, 'sent');
     return this.toMessage(note);
+  }
+
+  /**
+   * The chat note and, when the conversation has a customer, its profile
+   * note, in one transaction: if either write fails, neither stays.
+   */
+  private writeNote(
+    viewer: InboxViewer,
+    conversation: ConversationRow,
+    text: string,
+  ): Promise<MessageRow> {
+    const now = new Date();
+    return this.prisma.$transaction(
+      async (tx: Prisma.TransactionClient) => {
+        const message = await tx.crm_messages.create({
+          data: {
+            store_id: viewer.store_id,
+            conversation_id: conversation.id,
+            direction: 'outbound',
+            channel: 'internal_note',
+            status: 'sent',
+            body: text,
+            provider: 'internal',
+            sent_by_user_id: viewer.user_id,
+            sent_at: now,
+            created_at: now,
+          },
+          include: MESSAGE_INCLUDE,
+        });
+        if (conversation.customer_id) {
+          await tx.crm_notes.create({
+            data: {
+              store_id: viewer.store_id,
+              customer_id: conversation.customer_id,
+              body: text,
+              kind: 'note',
+              created_by_user_id: viewer.user_id,
+              source_conversation_id: conversation.id,
+              source_message_id: message.id,
+              created_at: now,
+              updated_at: now,
+            },
+            select: { id: true },
+          });
+        }
+        return message;
+      },
+    );
   }
 
   /**
@@ -834,6 +906,26 @@ export class CrmConversationsService {
     });
     if (!existing) throw new VendixHttpException(ErrorCodes.CRM_INBOX_003);
     return this.toMessage(existing);
+  }
+
+  /**
+   * `claimSend` for an internal note. A note needs no queue, so Redis down
+   * never blocks it: the note is saved without the retry guard
+   * (`reserved: false`) instead of failing with CRM_INBOX_004.
+   */
+  private async claimNote(key: string) {
+    try {
+      return { duplicate: await this.claimSend(key), reserved: true };
+    } catch (error) {
+      if (
+        error instanceof VendixHttpException &&
+        error.errorCode === ErrorCodes.CRM_INBOX_004.code
+      ) {
+        this.logger.warn(`Saving the note without its retry guard: could not reserve ${key}`);
+        return { duplicate: null, reserved: false };
+      }
+      throw error;
+    }
   }
 
   private async releaseSend(key: string): Promise<void> {

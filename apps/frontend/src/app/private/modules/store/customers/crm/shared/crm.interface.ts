@@ -202,6 +202,8 @@ export interface CrmTimelineItem {
   channel?: string | null;
   /** QUI-1219 · Activities: what was logged (call, meeting, visit, other). */
   activity_kind?: CrmNoteKind | null;
+  /** QUI-1254 · Notes written in the inbox: the conversation they came from. */
+  source_conversation_id?: number | null;
 }
 
 export interface CrmTimelinePage {
@@ -217,6 +219,11 @@ export interface CrmNote {
   kind?: CrmNoteKind;
   created_at: string;
   created_by: CrmPerson | null;
+  /**
+   * QUI-1254 · Written as an internal note in the inbox: the conversation it
+   * came from. Its text is the chat's and is not edited from the profile.
+   */
+  source_conversation_id?: number | null;
 }
 
 export type CrmTaskStatus = 'pending' | 'done' | 'cancelled';

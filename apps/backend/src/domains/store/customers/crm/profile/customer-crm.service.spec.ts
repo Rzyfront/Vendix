@@ -122,6 +122,8 @@ function setup(
       create: jest.fn(async ({ data }: any) => ({ id: 1, ...data })),
       findFirst: jest.fn(async () => null),
       updateMany: jest.fn(),
+      count: jest.fn(async () => 0),
+      findMany: jest.fn(async () => []),
     },
   };
   // Five buyers: the customer bought yesterday, often and the most.
@@ -444,9 +446,154 @@ describe('CustomerCrmService', () => {
     );
     expect(prisma.crm_notes.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { id: 5, customer_id: CUSTOMER, created_by_user_id: SELLER },
+        where: {
+          id: 5,
+          customer_id: CUSTOMER,
+          created_by_user_id: SELLER,
+          OR: [
+            { source_conversation_id: null },
+            { source_conversation: { assigned_user_id: SELLER } },
+          ],
+        },
       }),
     );
+  });
+
+  describe('QUI-1254 · notas escritas en la Bandeja', () => {
+    it('a seller lists the profile notes and only the inbox notes of their conversations', async () => {
+      as('seller');
+      const { service, prisma } = setup();
+      await service.listNotes(CUSTOMER, {});
+      const where = {
+        customer_id: CUSTOMER,
+        OR: [
+          { source_conversation_id: null },
+          { source_conversation: { assigned_user_id: SELLER } },
+        ],
+      };
+      expect(prisma.crm_notes.count).toHaveBeenCalledWith({ where });
+      expect(prisma.crm_notes.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where }),
+      );
+    });
+
+    it('the owner lists every note of the customer', async () => {
+      as('owner');
+      const { service, prisma } = setup();
+      await service.listNotes(CUSTOMER, {});
+      expect(prisma.crm_notes.count).toHaveBeenCalledWith({
+        where: { customer_id: CUSTOMER },
+      });
+    });
+
+    it('the text of a note written in the inbox is not edited from the profile', async () => {
+      as('owner');
+      const { service, prisma } = setup();
+      prisma.crm_notes.findFirst.mockResolvedValueOnce({ id: 5, source_message_id: 300 } as never);
+      await rejectsWith(
+        service.updateNote(CUSTOMER, 5, { body: 'Otro texto' }),
+        'CRM_NOTE_002',
+      );
+      expect(prisma.crm_notes.updateMany).not.toHaveBeenCalled();
+    });
+
+    it('a note written in the inbox can still be pinned', async () => {
+      as('owner');
+      const { service, prisma } = setup();
+      prisma.crm_notes.findFirst
+        .mockResolvedValueOnce({ id: 5, source_message_id: 300 } as never)
+        .mockResolvedValueOnce({ id: 5, is_pinned: true } as never);
+      await service.updateNote(CUSTOMER, 5, { is_pinned: true });
+      expect(prisma.crm_notes.updateMany).toHaveBeenCalledWith({
+        where: { id: 5, customer_id: CUSTOMER },
+        data: { is_pinned: true },
+      });
+    });
+
+    describe('r1 H1 · fijar por id respeta la visibilidad de la conversación', () => {
+      /** Evaluates a `crm_notes` where like the database would, relations included. */
+      function matches(row: Record<string, any>, where: Record<string, any>): boolean {
+        return Object.entries(where).every(([key, value]) => {
+          if (key === 'OR') {
+            return (value as Record<string, any>[]).some((branch) => matches(row, branch));
+          }
+          if (value !== null && typeof value === 'object') {
+            return row[key] != null && matches(row[key], value);
+          }
+          return row[key] === value;
+        });
+      }
+
+      /** An inbox note the seller wrote in conversation 1, now assigned to `assignee`. */
+      function inboxNoteOf(assignee: number | null) {
+        const row = {
+          id: 5,
+          customer_id: CUSTOMER,
+          created_by_user_id: SELLER,
+          body: 'Pidió envío a Medellín',
+          is_pinned: false,
+          source_message_id: 300,
+          source_conversation_id: 1,
+          source_conversation: { assigned_user_id: assignee },
+        };
+        const context = setup();
+        context.prisma.crm_notes.findFirst.mockImplementation((async ({ where }: any) =>
+          matches(row, where) ? row : null) as never);
+        return context;
+      }
+
+      it('a seller whose conversation was reassigned cannot pin the note nor read it back', async () => {
+        as('seller');
+        const { service, prisma } = inboxNoteOf(STAFF);
+        await rejectsWith(
+          service.updateNote(CUSTOMER, 5, { is_pinned: true }),
+          'CRM_NOTE_001',
+        );
+        expect(prisma.crm_notes.updateMany).not.toHaveBeenCalled();
+        expect(prisma.crm_notes.findFirst).toHaveBeenCalledTimes(1);
+      });
+
+      it('nor when the conversation was left unassigned', async () => {
+        as('seller');
+        const { service, prisma } = inboxNoteOf(null);
+        await rejectsWith(
+          service.updateNote(CUSTOMER, 5, { is_pinned: true }),
+          'CRM_NOTE_001',
+        );
+        expect(prisma.crm_notes.updateMany).not.toHaveBeenCalled();
+      });
+
+      it('the seller still pins it while the conversation is theirs', async () => {
+        as('seller');
+        const { service, prisma } = inboxNoteOf(SELLER);
+        const saved = await service.updateNote(CUSTOMER, 5, { is_pinned: true });
+        expect(prisma.crm_notes.updateMany).toHaveBeenCalledWith({
+          where: { id: 5, customer_id: CUSTOMER },
+          data: { is_pinned: true },
+        });
+        expect(saved).toMatchObject({ id: 5, source_conversation_id: 1 });
+      });
+
+      it('the owner pins it whoever has the conversation', async () => {
+        as('owner');
+        const { service, prisma } = inboxNoteOf(STAFF);
+        await service.updateNote(CUSTOMER, 5, { is_pinned: true });
+        expect(prisma.crm_notes.updateMany).toHaveBeenCalledTimes(1);
+      });
+    });
+
+    it('a note written in the profile keeps its text editable', async () => {
+      as('owner');
+      const { service, prisma } = setup();
+      prisma.crm_notes.findFirst
+        .mockResolvedValueOnce({ id: 6, source_message_id: null } as never)
+        .mockResolvedValueOnce({ id: 6 } as never);
+      await service.updateNote(CUSTOMER, 6, { body: '  Nuevo texto ' });
+      expect(prisma.crm_notes.updateMany).toHaveBeenCalledWith({
+        where: { id: 6, customer_id: CUSTOMER },
+        data: { body: 'Nuevo texto' },
+      });
+    });
   });
 
   it('timeline passes the viewer so a seller sees only their own', async () => {

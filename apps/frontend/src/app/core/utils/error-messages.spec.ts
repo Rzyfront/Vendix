@@ -49,6 +49,18 @@ describe('ERROR_MESSAGES — rechazos de cocina C.3', () => {
   });
 });
 
+describe('ERROR_MESSAGES — nota del perfil escrita en la Bandeja (QUI-1254 r1 H6)', () => {
+  it('CRM_NOTE_002 dice que el texto no se edita y que se puede fijar, sin el genérico', () => {
+    const copy = ERROR_MESSAGES['CRM_NOTE_002'];
+    expect(copy).toContain('Bandeja');
+    expect(copy).toContain('fijarla');
+    expect(
+      parseApiError({ error: { statusCode: 409, error_code: 'CRM_NOTE_002', message: 'Conflict' } })
+        .userMessage,
+    ).toBe(copy);
+  });
+});
+
 describe('ERROR_MESSAGES — POS draft payment guards', () => {
   for (const errorCode of ['POS_DRAFT_DUPLICATE_ORDER_001', 'POS_DRAFT_REQUIRES_PAYMENT_001'] as const) {
     it(`maps ${errorCode} to an actionable Spanish message`, () => {

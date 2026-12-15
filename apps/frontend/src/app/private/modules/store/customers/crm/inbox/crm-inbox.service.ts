@@ -101,9 +101,16 @@ export class CrmInboxService {
       .pipe(map((response) => response.data));
   }
 
-  addNote(id: number, body: string): Observable<CrmMessage> {
+  /**
+   * Internal note. The same `clientRequestId` on a retry returns the first
+   * note instead of saving it twice (QUI-1254).
+   */
+  addNote(id: number, body: string, clientRequestId: string): Observable<CrmMessage> {
     return this.http
-      .post<ApiResponse<CrmMessage>>(`${this.baseUrl}/${id}/notes`, { body })
+      .post<ApiResponse<CrmMessage>>(`${this.baseUrl}/${id}/notes`, {
+        body,
+        client_request_id: clientRequestId,
+      })
       .pipe(map((response) => response.data));
   }
 

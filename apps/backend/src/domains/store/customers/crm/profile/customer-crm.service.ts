@@ -20,6 +20,7 @@ import {
 } from '../shared/crm-rfm';
 import {
   CrmViewer,
+  crmNoteVisibility,
   isActiveStoreStaff,
   isStoreCustomer,
   opportunityVisibility,
@@ -375,10 +376,12 @@ export class CustomerCrmService {
   }
 
   async listNotes(customerId: number, query: CrmNotesQueryDto) {
+    const viewer = this.viewer();
     await this.membership(customerId);
     const page = query.page ?? 1;
     const limit = query.limit ?? 20;
-    const where = { customer_id: customerId };
+    // QUI-1254: a note written in the inbox keeps its conversation's visibility.
+    const where = { customer_id: customerId, ...crmNoteVisibility(viewer) };
     const [total, data] = await Promise.all([
       this.prisma.crm_notes.count({ where }),
       this.prisma.crm_notes.findMany({
@@ -408,7 +411,13 @@ export class CustomerCrmService {
     });
   }
 
-  /** Only the author, or whoever sees the whole store, edits a note. */
+  /**
+   * Only the author, or whoever sees the whole store, edits a note. QUI-1254:
+   * a note written in the inbox keeps the text of the chat (its record), so
+   * only its pin changes here; and it stays behind its conversation's
+   * visibility, the same rule as `listNotes` (a seller whose conversation was
+   * reassigned no longer reaches it, not even by id).
+   */
   async updateNote(
     customerId: number,
     noteId: number,
@@ -420,19 +429,23 @@ export class CustomerCrmService {
         id: noteId,
         customer_id: customerId,
         ...(viewer.can_see_all ? {} : { created_by_user_id: viewer.user_id }),
+        ...crmNoteVisibility(viewer),
       },
-      select: { id: true },
+      select: { id: true, source_message_id: true },
     });
     if (!note) throw new VendixHttpException(ErrorCodes.CRM_NOTE_001);
+    if (dto.body !== undefined && note.source_message_id !== null) {
+      throw new VendixHttpException(ErrorCodes.CRM_NOTE_002);
+    }
     await this.prisma.crm_notes.updateMany({
-      where: { id: noteId },
+      where: { id: noteId, customer_id: customerId },
       data: {
         ...(dto.body !== undefined ? { body: dto.body.trim() } : {}),
         ...(dto.is_pinned !== undefined ? { is_pinned: dto.is_pinned } : {}),
       },
     });
     return this.prisma.crm_notes.findFirst({
-      where: { id: noteId },
+      where: { id: noteId, customer_id: customerId },
       include: { created_by: { select: PERSON_SELECT } },
     });
   }

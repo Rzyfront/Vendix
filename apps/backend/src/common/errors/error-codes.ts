@@ -10435,6 +10435,12 @@ export const ErrorCodes = {
     httpStatus: 404,
     devMessage: 'La nota no existe.',
   },
+  CRM_NOTE_002: {
+    code: 'CRM_NOTE_002',
+    httpStatus: 409,
+    devMessage:
+      'Esta nota se escribió en la Bandeja y su texto no se edita desde el perfil. Puedes fijarla o desfijarla.',
+  },
   REMINDER_001: {
     code: 'REMINDER_001',
     httpStatus: 404,
