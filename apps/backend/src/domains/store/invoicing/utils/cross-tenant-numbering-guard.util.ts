@@ -1,4 +1,5 @@
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { computeNitDv } from '@common/utils/nit.util';
 import {
   internalSeriesPrefixFor,
   type FiscalDocumentType,
@@ -39,7 +40,20 @@ function withThousandsDots(digits: string): string {
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
 }
 
-/** Solo dígitos; si hay guion se descarta el DV (lo que sigue al último guion). */
+/**
+ * NIT de empresa con el DV pegado sin guion (`9001234568` = `900123456-8`), una
+ * de las formas que guarda `dian_configurations.nit`. Estricto a propósito: 10
+ * dígitos, empieza por 8 o 9 (las cédulas de 10 dígitos empiezan por 1) y el
+ * último es el DV (módulo 11) de los 9 primeros.
+ */
+const hasGluedDv = (digits: string): boolean =>
+  /^[89]\d{9}$/.test(digits) &&
+  computeNitDv(digits.slice(0, 9)) === digits.slice(9);
+
+/**
+ * Solo dígitos y sin DV: se descarta lo que sigue al último guion y, en un NIT
+ * de empresa, también el DV pegado sin guion.
+ */
 export function normalizeIssuerNit(
   raw: string | null | undefined,
 ): string | null {
@@ -48,7 +62,8 @@ export function normalizeIssuerNit(
   const dash = value.lastIndexOf('-');
   if (dash >= 0) value = value.slice(0, dash);
   const digits = value.replace(/\D/g, '');
-  return digits.length > 0 ? digits : null;
+  if (digits.length === 0) return null;
+  return hasGluedDv(digits) ? digits.slice(0, 9) : digits;
 }
 
 /** Solape inclusivo de [aFrom, aTo] con [bFrom, bTo]. */

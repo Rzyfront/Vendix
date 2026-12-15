@@ -1,4 +1,5 @@
 import { VendixHttpException } from 'src/common/errors';
+import { computeNitDv } from '@common/utils/nit.util';
 import {
   assertNoCrossTenantNumberingOverlap,
   issuerNitsOf,
@@ -130,6 +131,17 @@ describe('normalizeIssuerNit', () => {
   });
   it('keeps digits only without DV', () => {
     expect(normalizeIssuerNit(' 900.123.456 ')).toBe('900123456');
+  });
+  it('quita el DV pegado sin guion cuando es el DV válido de un NIT de empresa', () => {
+    expect(normalizeIssuerNit('9001234568')).toBe('900123456');
+    expect(normalizeIssuerNit('900.123.4568')).toBe('900123456');
+  });
+  it('no recorta 10 dígitos cuyo último no es el DV, ni una cédula', () => {
+    expect(normalizeIssuerNit('9001234567')).toBe('9001234567');
+    // Cédula de 10 dígitos que termina, por azar, en el DV de los 9 primeros.
+    const cedula = `102030405${computeNitDv('102030405')}`;
+    expect(normalizeIssuerNit(cedula)).toBe(cedula);
+    expect(normalizeIssuerNit(`${cedula}-3`)).toBe(cedula);
   });
   it('returns null for empty values', () => {
     expect(normalizeIssuerNit(null)).toBeNull();

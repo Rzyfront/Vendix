@@ -178,6 +178,25 @@ describe('same-issuer-numbering.util', () => {
     ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_018' });
   });
 
+  it.each([
+    ['tax_id propio', '900123456-8'],
+    ['tax_id heredado de la organización', '900999999-1'],
+  ])(
+    'mismo NIT DIAN con el DV pegado en una tienda (%s): sigue siendo el mismo emisor',
+    async (_caso, tax_id) => {
+      const client = createClient(
+        [ncvsDeKK()],
+        { 122: tax_id, 138: tax_id },
+        { 122: [{ nit: '9001234568' }], 138: [{ nit: '900123456' }] },
+      );
+      await expect(
+        assertNoSameIssuerRangeOverlap(client, input({ lock_in_transaction: true })),
+      ).rejects.toMatchObject({ errorCode: 'INVOICING_RESOLUTION_018' });
+      const keys = (client.$executeRaw as jest.Mock).mock.calls.map((c) => c[1]);
+      expect(keys).toEqual(['numbering:900123456:ncvs:credit_note']);
+    },
+  );
+
   it('dentro de una transacción toma el candado (NIT, prefijo, tipo) de la 017 antes de leer', async () => {
     const client = createClient([], { 122: '901111111-1', 138: '902222222' });
     await assertNoSameIssuerRangeOverlap(
