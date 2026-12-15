@@ -484,7 +484,7 @@ interface AddressDtoPayload {
               ></app-icon>
               Más datos
               <span class="font-normal">
-                (teléfono, régimen, responsabilidades, CIIU y retención)
+                (teléfono, usuario de WhatsApp, régimen, responsabilidades, CIIU y retención)
               </span>
             </button>
 
