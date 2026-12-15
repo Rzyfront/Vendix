@@ -8,6 +8,11 @@ on:
   schedule:
     # UTC, cada 6 h. Minuto 23 y no 00: GitHub retrasa los cron de la hora en punto.
     - cron: '23 */6 * * *'
+  # SEO-TECH-15: también tras cada deploy del frontend que termine bien, para que cada release deje
+  # su artefacto (URL/status/meta/hash) con el SHA desplegado en el nombre.
+  workflow_run:
+    workflows: ['Deploy Frontend to AWS']
+    types: [completed]
   workflow_dispatch:
     inputs:
       mode:
@@ -27,8 +32,10 @@ concurrency:
 jobs:
   smoke:
     name: Smoke SEO (${{ matrix.name }})
+    # Tras un deploy, solo si terminó bien (uno fallido ya quedó en rojo y no se publicó).
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -58,6 +65,11 @@ jobs:
       - name: Auditar registro de redirecciones
         if: matrix.name == 'landing'
         run: node scripts/seo/redirects-audit.cjs docs/seo/redirects-registry.csv
+
+      # Tras un deploy: margen para que termine la invalidación de CloudFront antes de medir.
+      - name: Esperar la invalidación del deploy
+        if: github.event_name == 'workflow_run'
+        run: sleep 180
 
       # La salida va a archivo y no a pantalla: solo se imprime tras la guardia de tokens.
       - name: Smoke SEO
@@ -98,6 +110,10 @@ jobs:
             echo "## SEO smoke: ${{ matrix.url }}"
             echo ""
             echo "Modo: \`$SEO_SMOKE_MODE\`"
+            if [ "${{ github.event_name }}" = "workflow_run" ]; then
+              echo ""
+              echo "Tras el deploy \`${{ github.event.workflow_run.head_sha }}\` (run ${{ github.event.workflow_run.id }})."
+            fi
             echo '```'
             grep -h '^FALLA' "$f" 2>/dev/null || echo "(ninguna)"
             echo '```'
@@ -107,7 +123,8 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: seo-smoke-${{ matrix.name }}-${{ github.run_id }}
+          # Tras un deploy el nombre lleva el SHA desplegado: así se compara una release con la anterior.
+          name: seo-smoke-${{ matrix.name }}-${{ github.event_name == 'workflow_run' && format('deploy-{0}', github.event.workflow_run.head_sha) || github.run_id }}
           path: out/
           retention-days: 30
           if-no-files-found: ignore
