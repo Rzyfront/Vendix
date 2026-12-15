@@ -26,6 +26,8 @@ class AddressFormFieldsStubComponent {
   readonly showErrors = input<boolean>(false);
   readonly addressChange = output<AddressPayload>();
   readonly validChange = output<boolean>();
+  /** Espejo del `form` real: `dirty` distingue la edición del cajero de la hidratación. */
+  readonly form = { dirty: true };
 }
 
 /**
@@ -77,6 +79,19 @@ describe('PosCustomerQuickEditComponent (QUI-1255)', () => {
       type: 'billing',
       is_primary: false,
     },
+  };
+
+  const editedBillingAddress: AddressPayload = {
+    address_line1: 'Calle 99 # 1-2',
+    address_line2: null,
+    city: 'Bogotá',
+    state_province: 'Cundinamarca',
+    country_code: 'CO',
+    postal_code: null,
+    phone_number: null,
+    latitude: null,
+    longitude: null,
+    municipality_code: '11001',
   };
 
   function setup(serverProfile: PosCustomer | null = fullFromServer): void {
@@ -365,13 +380,16 @@ describe('PosCustomerQuickEditComponent (QUI-1255)', () => {
     expect(posCustomerService.quickEditCustomer).not.toHaveBeenCalled();
   });
 
-  it('si persisten los datos principales pero falla la dirección de facturación, informa el error y deja el desplegable abierto', () => {
+  it('si persisten los datos principales pero falla la dirección de facturación, informa el error, deja el desplegable abierto y refresca la venta', () => {
     setup();
     const saved = jasmine.createSpy('saved');
+    const partiallySaved = jasmine.createSpy('partiallySaved');
     component.saved.subscribe(saved);
+    component.partiallySaved.subscribe(partiallySaved);
     customersService.updateCustomerAddress.and.returnValue(
       throwError(() => ({ status: 500 })),
     );
+    component.form.controls.phone.setValue('3009998877');
 
     component.toggleBillingAddress();
     fixture.detectChanges();
@@ -402,5 +420,119 @@ describe('PosCustomerQuickEditComponent (QUI-1255)', () => {
     expect(alert?.textContent).toContain('dirección de facturación');
     expect(component.billingAddressOpen()).toBeTrue();
     expect(saved).not.toHaveBeenCalled();
+    // Revisión r1 (H2): la base ya tiene el teléfono nuevo; la venta también.
+    expect(partiallySaved).toHaveBeenCalledOnceWith(
+      jasmine.objectContaining({ id: 7, phone: '3009998877' }),
+    );
+  });
+
+  // Revisión r1 (H2): un 403 de /store/addresses decía «Revisa la dirección».
+  it('el fallo parcial por falta de permiso dice la causa real, no «revisa la dirección»', () => {
+    setup();
+    customersService.updateCustomerAddress.and.returnValue(
+      throwError(() => ({
+        status: 403,
+        error: { statusCode: 403, error_code: 'AUTH_PERM_001', message: 'Insufficient permissions' },
+      })),
+    );
+    component.toggleBillingAddress();
+    fixture.detectChanges();
+    const stub = fixture.debugElement.query(
+      By.directive(AddressFormFieldsStubComponent),
+    ).componentInstance as AddressFormFieldsStubComponent;
+    stub.addressChange.emit({ ...editedBillingAddress });
+    stub.validChange.emit(true);
+
+    component.onSubmit();
+    fixture.detectChanges();
+
+    const alert = fixture.nativeElement.querySelector(
+      '[data-testid="quick-edit-error"]',
+    ) as HTMLElement | null;
+    expect(alert?.textContent).toContain('No tienes permisos para realizar esta acción');
+    expect(alert?.textContent).not.toContain('Revisa la dirección');
+  });
+
+  it('sin permiso de direcciones no ofrece el desplegable «Dirección de facturación» ni llama a /store/addresses', () => {
+    setup();
+    fixture.componentRef.setInput('canEditBillingAddress', false);
+    fixture.detectChanges();
+
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="quick-edit-billing-address-toggle"]'),
+    ).toBeNull();
+    expect(
+      fixture.nativeElement.querySelector('[data-testid="quick-edit-fiscal-toggle"]'),
+    ).not.toBeNull();
+
+    component.form.controls.phone.setValue('3009998877');
+    component.onSubmit();
+
+    expect(posCustomerService.quickEditCustomer).toHaveBeenCalled();
+    expect(customersService.createCustomerAddress).not.toHaveBeenCalled();
+    expect(customersService.updateCustomerAddress).not.toHaveBeenCalled();
+  });
+
+  // Revisión r1 (H6): abrir el desplegable normaliza por DANE una dirección
+  // antigua (código, ciudad y departamento oficiales) con el formulario
+  // pristine; eso no es una edición del cajero y no debe hacer PATCH.
+  it('abrir la dirección sin tocarla no la guarda aunque la hidratación la normalice', () => {
+    setup({
+      ...fullFromServer,
+      billing_address: { ...fullFromServer.billing_address!, municipality_code: null },
+    });
+    const saved = jasmine.createSpy('saved');
+    component.saved.subscribe(saved);
+    component.toggleBillingAddress();
+    fixture.detectChanges();
+    const stub = fixture.debugElement.query(
+      By.directive(AddressFormFieldsStubComponent),
+    ).componentInstance as AddressFormFieldsStubComponent;
+    stub.form.dirty = false;
+    stub.addressChange.emit({
+      address_line1: 'Calle 12 # 4-10',
+      address_line2: null,
+      city: 'Riohacha',
+      state_province: 'La Guajira',
+      country_code: 'CO',
+      postal_code: null,
+      phone_number: null,
+      latitude: null,
+      longitude: null,
+      municipality_code: '44001',
+    });
+    stub.validChange.emit(true);
+
+    component.form.controls.phone.setValue('3009998877');
+    component.onSubmit();
+
+    expect(component.billingAddressChanged()).toBeFalse();
+    expect(customersService.updateCustomerAddress).not.toHaveBeenCalled();
+    expect(saved).toHaveBeenCalledWith(jasmine.objectContaining({ phone: '3009998877' }));
+  });
+
+  // QUI-1255 (adenda Rafael 18:30): editar no dice «Guardar» a secas ni «Crear».
+  it('el botón principal dice «Guardar cambios» y el título y el subtítulo hablan de editar', () => {
+    setup();
+
+    const text = (sel: string) =>
+      ((fixture.nativeElement as HTMLElement).querySelector(sel)?.textContent ?? '')
+        .replace(/\s+/g, ' ')
+        .trim();
+    const form = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="pos-customer-quick-edit"]',
+    ) as HTMLElement;
+    const subtitle = (fixture.nativeElement as HTMLElement).querySelector(
+      '[data-testid="quick-edit-subtitle"]',
+    ) as HTMLElement;
+
+    expect(text('[data-testid="quick-edit-submit"]')).toBe('Guardar cambios');
+    expect(text('.quick-edit__title')).toBe('Editar datos del cliente');
+    expect(subtitle.textContent?.trim()).toBe('Actualiza los datos de este cliente sin salir de la venta');
+    expect(form.getAttribute('aria-describedby')).toBe(subtitle.id);
+    expect(form.getAttribute('aria-labelledby')).toBe(
+      (fixture.nativeElement as HTMLElement).querySelector('.quick-edit__title')?.id ?? 'sin-id',
+    );
+    expect((fixture.nativeElement as HTMLElement).textContent).not.toContain('Crear cliente');
   });
 });

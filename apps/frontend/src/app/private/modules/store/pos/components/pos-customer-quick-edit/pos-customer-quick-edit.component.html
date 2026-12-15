@@ -4,13 +4,20 @@
   (ngSubmit)="onSubmit()"
   novalidate
   data-testid="pos-customer-quick-edit"
+  [attr.aria-labelledby]="titleId"
+  [attr.aria-describedby]="subtitleId"
 >
   <div class="quick-edit__header">
     <div class="quick-edit__title-group">
       <span class="quick-edit__icon">
         <app-icon name="pencil" [size]="15"></app-icon>
       </span>
-      <h3 class="quick-edit__title">Editar datos del cliente</h3>
+      <div class="quick-edit__heading">
+        <h3 [id]="titleId" class="quick-edit__title">Editar datos del cliente</h3>
+        <p [id]="subtitleId" class="quick-edit__subtitle" data-testid="quick-edit-subtitle">
+          Actualiza los datos de este cliente sin salir de la venta
+        </p>
+      </div>
     </div>
     <button
       type="button"
@@ -149,53 +156,56 @@
     </div>
   </div>
 
-  <!-- Desplegable opcional 2: Dirección de facturación -->
-  <div class="quick-edit__accordion">
-    <button
-      type="button"
-      class="quick-edit__accordion-trigger"
-      [attr.aria-expanded]="billingAddressOpen()"
-      aria-controls="quick-edit-billing-address-panel"
-      data-testid="quick-edit-billing-address-toggle"
-      (click)="toggleBillingAddress()"
-    >
-      <span class="quick-edit__accordion-lead">
-        <app-icon name="map-pin" [size]="14"></app-icon>
-        <span class="quick-edit__accordion-label">Dirección de facturación</span>
-      </span>
-      <span class="quick-edit__accordion-summary">{{ billingAddressSummary() }}</span>
-      <app-icon
-        [name]="billingAddressOpen() ? 'chevron-up' : 'chevron-down'"
-        [size]="15"
-        class="quick-edit__accordion-chevron"
-      ></app-icon>
-    </button>
+  <!-- Desplegable opcional 2: Dirección de facturación (solo con permiso de direcciones) -->
+  @if (canEditBillingAddress()) {
+    <div class="quick-edit__accordion">
+      <button
+        type="button"
+        class="quick-edit__accordion-trigger"
+        [attr.aria-expanded]="billingAddressOpen()"
+        aria-controls="quick-edit-billing-address-panel"
+        data-testid="quick-edit-billing-address-toggle"
+        (click)="toggleBillingAddress()"
+      >
+        <span class="quick-edit__accordion-lead">
+          <app-icon name="map-pin" [size]="14"></app-icon>
+          <span class="quick-edit__accordion-label">Dirección de facturación</span>
+        </span>
+        <span class="quick-edit__accordion-summary">{{ billingAddressSummary() }}</span>
+        <app-icon
+          [name]="billingAddressOpen() ? 'chevron-up' : 'chevron-down'"
+          [size]="15"
+          class="quick-edit__accordion-chevron"
+        ></app-icon>
+      </button>
 
-    <div
-      id="quick-edit-billing-address-panel"
-      class="quick-edit__accordion-body"
-      [hidden]="!billingAddressOpen()"
-      data-testid="quick-edit-billing-address-panel"
-    >
-      @if (loadingFullProfile() && !existingBillingAddress()) {
-        <div class="quick-edit__loading-note" role="status">
-          <app-spinner size="sm"></app-spinner>
-          <span>Cargando dirección de facturación…</span>
-        </div>
-      }
-      @if (billingAddressMounted()) {
-        <app-address-form-fields
-          [initialAddress]="initialBillingAddress()"
-          [compact]="true"
-          [showPhone]="false"
-          [geocodeAddress]="false"
-          [showErrors]="addressShowErrors()"
-          (addressChange)="onBillingAddressChange($event)"
-          (validChange)="onBillingAddressValid($event)"
-        ></app-address-form-fields>
-      }
+      <div
+        id="quick-edit-billing-address-panel"
+        class="quick-edit__accordion-body"
+        [hidden]="!billingAddressOpen()"
+        data-testid="quick-edit-billing-address-panel"
+      >
+        @if (loadingFullProfile() && !existingBillingAddress()) {
+          <div class="quick-edit__loading-note" role="status">
+            <app-spinner size="sm"></app-spinner>
+            <span>Cargando dirección de facturación…</span>
+          </div>
+        }
+        @if (billingAddressMounted()) {
+          <app-address-form-fields
+            #billingAddressFields
+            [initialAddress]="initialBillingAddress()"
+            [compact]="true"
+            [showPhone]="false"
+            [geocodeAddress]="false"
+            [showErrors]="addressShowErrors()"
+            (addressChange)="onBillingAddressChange($event)"
+            (validChange)="onBillingAddressValid($event)"
+          ></app-address-form-fields>
+        }
+      </div>
     </div>
-  </div>
+  }
 
   @if (submitError(); as err) {
     <div class="quick-edit__error" role="alert" data-testid="quick-edit-error">
@@ -220,8 +230,9 @@
       size="sm"
       [loading]="saving()"
       [disabled]="saving()"
+      data-testid="quick-edit-submit"
     >
-      Guardar
+      Guardar cambios
     </app-button>
   </div>
 </form>

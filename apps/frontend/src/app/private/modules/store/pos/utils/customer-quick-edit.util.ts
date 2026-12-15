@@ -4,6 +4,7 @@ import { findDocumentType } from '../../../../../shared/constants/document-types
 import { computeNitDv } from '../../../../../shared/utils/nit.util';
 import type { CustomerAddressPayload } from '../../customers/services/customers.service';
 import { translateCustomerError } from '../../customers/utils/customer-error.translator';
+import { FINAL_CONSUMER_DOCUMENT } from '../../invoicing/utils/invoice-draft-mapping';
 import type {
   CreatePosCustomerRequest,
   PersonType,
@@ -22,13 +23,6 @@ import { customerDocumentRequirement } from './customer-document-requirement.uti
  * NIT, DV calculado con módulo 11).
  */
 
-/**
- * Documento DIAN del adquiriente no identificado. Espejo del backend
- * `DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER` (único por organización: es el
- * registro compartido de «Consumidor final»).
- */
-export const SHARED_FINAL_CONSUMER_DOCUMENT = '222222222222';
-
 /** Mismo patrón que `CreateCustomerDto.phone` en el backend. */
 export const QUICK_EDIT_PHONE_PATTERN = /^[\d+#*\s()-]*$/;
 
@@ -37,7 +31,9 @@ export function isSharedFinalConsumerCustomer(
   customer: Pick<PosCustomer, 'document_number'> | null | undefined,
 ): boolean {
   const digits = (customer?.document_number ?? '').replace(/\D/g, '');
-  return digits === SHARED_FINAL_CONSUMER_DOCUMENT;
+  // Documento DIAN del adquiriente no identificado: espejo del backend
+  // `DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER`, único por organización.
+  return digits === FINAL_CONSUMER_DOCUMENT;
 }
 
 /** Valor crudo del formulario de edición rápida. */
@@ -238,6 +234,20 @@ export function quickEditErrorMessage(error: unknown): string {
   );
 }
 
+/**
+ * Mensaje del fallo parcial: los datos principales quedaron guardados y la
+ * dirección de facturación no. Dice la causa real (p. ej. un 403 por falta de
+ * permiso) en vez de mandar a revisar una dirección que puede estar bien.
+ */
+export function quickEditAddressErrorMessage(error: unknown): string {
+  const reason = translateCustomerError(
+    error,
+    'Revisa la dirección e intenta de nuevo.',
+  ).trim();
+  const sentence = /[.!?]$/.test(reason) ? reason : `${reason}.`;
+  return `Se guardaron los datos del cliente, pero no la dirección de facturación. ${sentence}`;
+}
+
 /** Dirección guardada → valor inicial de `app-address-form-fields`. */
 export function addressPayloadFrom(address: PosCustomerAddress | null | undefined): AddressPayload | null {
   if (!address) return null;
@@ -281,8 +291,14 @@ export function quickEditBillingAddressDto(
   if (isNew) {
     dto.type = 'billing';
     dto.customer_id = customerId;
+    if (payload.address_line2) dto.address_line_2 = payload.address_line2;
+  } else {
+    // Al editar, una segunda línea borrada viaja como '' para que
+    // `AddressesService.update` la deje en NULL; omitirla conservaba la vieja.
+    dto.address_line_2 = payload.address_line2 ?? '';
   }
-  if (payload.address_line2) dto.address_line_2 = payload.address_line2;
+  // `postal_code` vacío no se envía: `AddressesService.update` solo escribe un
+  // valor no vacío, así que borrarlo desde aquí no tiene efecto en servidor.
   if (payload.postal_code) dto.postal_code = payload.postal_code;
   if (payload.municipality_code) dto.municipality_code = payload.municipality_code;
   return dto;

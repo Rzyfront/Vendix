@@ -37,11 +37,25 @@
   flex: none;
 }
 
+.quick-edit__heading {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 .quick-edit__title {
   margin: 0;
   font-size: 14px;
   font-weight: 700;
   color: var(--color-text-primary);
+}
+
+.quick-edit__subtitle {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--color-text-secondary);
 }
 
 .quick-edit__close {

@@ -9,6 +9,7 @@ import {
   output,
   signal,
   untracked,
+  viewChild,
 } from '@angular/core';
 import { FormControl, FormGroup, ReactiveFormsModule } from '@angular/forms';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
@@ -44,6 +45,7 @@ import {
   addressPayloadFrom,
   billingAddressFromSaved,
   buildQuickEditPayload,
+  quickEditAddressErrorMessage,
   quickEditBillingAddressDto,
   quickEditErrorMessage,
   quickEditErrors,
@@ -94,12 +96,31 @@ interface QuickEditFormControls {
   styleUrls: ['./pos-customer-quick-edit.component.scss'],
 })
 export class PosCustomerQuickEditComponent {
+  private static nextId = 0;
+  private readonly instanceId = ++PosCustomerQuickEditComponent.nextId;
+  /** Ids para `aria-labelledby`/`aria-describedby` del formulario (únicos por instancia). */
+  readonly titleId = `pos-quick-edit-title-${this.instanceId}`;
+  readonly subtitleId = `pos-quick-edit-subtitle-${this.instanceId}`;
+
   private readonly posCustomerService = inject(PosCustomerService);
   private readonly customersService = inject(CustomersService);
   private readonly destroyRef = inject(DestroyRef);
 
   readonly customer = input.required<PosCustomer>();
+  /**
+   * Sin `store:addresses:create`/`update` el desplegable «Dirección de
+   * facturación» no se muestra: guardar fallaría con 403 después de haber
+   * escrito ya los datos principales.
+   */
+  readonly canEditBillingAddress = input<boolean>(true);
+  /** Todo quedó guardado: el padre refresca la venta y cierra la edición. */
   readonly saved = output<PosCustomer>();
+  /**
+   * Los datos principales ya están en la base pero la dirección falló: el
+   * padre refresca la venta (retención, titular, envío) sin cerrar la edición,
+   * para que el carrito nunca quede con datos que la base ya no tiene.
+   */
+  readonly partiallySaved = output<PosCustomer>();
   readonly cancelled = output<void>();
 
   readonly personTypeOptions: SelectorOption[] = [
@@ -153,6 +174,17 @@ export class PosCustomerQuickEditComponent {
     addressPayloadFrom(this.existingBillingAddress()),
   );
   readonly currentBillingAddress = signal<AddressPayload | null>(null);
+  /**
+   * La dirección cuenta como editada solo si el cajero tocó sus campos. Al
+   * montarse, `app-address-form-fields` emite la dirección hidratada y, en una
+   * dirección antigua sin `municipality_code`, la normalizada por DANE (código,
+   * ciudad y departamento oficiales): eso llega con su formulario `pristine` y
+   * no debe disparar un PATCH de `/store/addresses` que nadie pidió (mismo
+   * criterio que `pos-shipping-step.onAddressChange`).
+   */
+  readonly billingAddressEdited = signal(false);
+  private readonly billingAddressFields =
+    viewChild<AddressFormFieldsComponent>('billingAddressFields');
   readonly billingAddressValid = signal(false);
   readonly addressShowErrors = signal(false);
 
@@ -196,7 +228,13 @@ export class PosCustomerQuickEditComponent {
   });
 
   readonly billingAddressChanged = computed<boolean>(() => {
-    if (!this.billingAddressMounted()) return false;
+    if (
+      !this.canEditBillingAddress() ||
+      !this.billingAddressMounted() ||
+      !this.billingAddressEdited()
+    ) {
+      return false;
+    }
     return !this.billingAddressesEqual(
       this.initialBillingAddress(),
       this.currentBillingAddress(),
@@ -228,6 +266,10 @@ export class PosCustomerQuickEditComponent {
 
   onBillingAddressChange(payload: AddressPayload): void {
     this.currentBillingAddress.set(payload);
+    // Sin la vista resuelta todavía solo puede ser la emisión de la hidratación.
+    this.billingAddressEdited.set(
+      this.billingAddressFields()?.form.dirty === true,
+    );
   }
 
   onBillingAddressValid(valid: boolean): void {
@@ -314,12 +356,12 @@ export class PosCustomerQuickEditComponent {
         },
         error: (err) => {
           if (savedCustomer) {
-            // Los datos principales sí persistieron; actualizamos la base para
-            // que reintentar solo guarde la dirección de facturación.
+            // Los datos principales sí persistieron: la base local pasa a ser
+            // lo guardado (reintentar solo guarda la dirección) y la venta en
+            // curso se refresca ya, aunque el cajero cancele después.
             this.baselineCustomer.set(savedCustomer);
-            this.submitError.set(
-              'Se guardaron los datos del cliente, pero no se pudo guardar la dirección de facturación. Revisa la dirección e intenta de nuevo.',
-            );
+            this.partiallySaved.emit(savedCustomer);
+            this.submitError.set(quickEditAddressErrorMessage(err));
             this.billingAddressOpen.set(true);
             return;
           }
@@ -347,6 +389,7 @@ export class PosCustomerQuickEditComponent {
     this.baselineCustomer.set(c);
     this.existingBillingAddress.set(c.billing_address ?? null);
     this.currentBillingAddress.set(null);
+    this.billingAddressEdited.set(false);
     this.billingAddressValid.set(false);
     this.addressShowErrors.set(false);
     this.fiscalOpen.set(false);

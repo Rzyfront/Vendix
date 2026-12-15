@@ -4,6 +4,7 @@ import {
   billingAddressFromSaved,
   buildQuickEditPayload,
   isSharedFinalConsumerCustomer,
+  quickEditAddressErrorMessage,
   quickEditBillingAddressDto,
   quickEditErrorMessage,
   quickEditErrors,
@@ -198,6 +199,26 @@ describe('customer-quick-edit.util (QUI-1255)', () => {
     });
   });
 
+  // Revisión r1 (H2): el fallo de la dirección tras guardar los datos dice la
+  // causa real; un 403 no manda a «revisar la dirección».
+  describe('quickEditAddressErrorMessage', () => {
+    it('un 403 dice que faltan permisos y que los datos sí se guardaron', () => {
+      const msg = quickEditAddressErrorMessage({
+        status: 403,
+        error: { statusCode: 403, error_code: 'AUTH_PERM_001', message: 'Insufficient permissions' },
+      });
+      expect(msg).toContain('Se guardaron los datos del cliente, pero no la dirección de facturación.');
+      expect(msg).toContain('No tienes permisos para realizar esta acción.');
+      expect(msg).not.toContain('Revisa la dirección');
+    });
+
+    it('sin causa conocida pide revisar la dirección', () => {
+      expect(quickEditAddressErrorMessage(null)).toBe(
+        'Se guardaron los datos del cliente, pero no la dirección de facturación. Revisa la dirección e intenta de nuevo.',
+      );
+    });
+  });
+
   describe('dirección de facturación', () => {
     const typed = {
       address_line1: 'Calle 10 # 5-20',
@@ -230,6 +251,19 @@ describe('customer-quick-edit.util (QUI-1255)', () => {
       const dto = quickEditBillingAddressDto(typed, 7, false);
       expect(dto.type).toBeUndefined();
       expect(dto.customer_id).toBeUndefined();
+    });
+
+    // Revisión r1 (H7): borrar la segunda línea de una dirección existente
+    // dejaba el valor viejo en la base porque el campo vacío no viajaba.
+    it('editar una existente con la segunda línea borrada la envía vacía para limpiarla', () => {
+      expect(quickEditBillingAddressDto(typed, 7, false).address_line_2).toBe('');
+      expect(
+        quickEditBillingAddressDto({ ...typed, address_line2: 'Apto 301' }, 7, false).address_line_2,
+      ).toBe('Apto 301');
+    });
+
+    it('una nueva sin segunda línea no la envía', () => {
+      expect(quickEditBillingAddressDto(typed, 7, true).address_line_2).toBeUndefined();
     });
 
     it('la fila guardada vuelve como billing_address del cliente de la venta', () => {
