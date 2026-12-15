@@ -40,7 +40,7 @@ const KIND_NOTE: Partial<Record<WorkflowTriggerDef['kind'], string>> = {
   public_form: 'El enlace público se crea y se administra desde la lista de flujos (acción «Enlace público»).',
   webhook:
     'Los datos llegan en los campos del formulario. Tras publicar, activa la URL y el secreto en «Conexiones del flujo».',
-  email: 'Tras publicar, activa el buzón en «Conexiones del flujo».',
+  email: 'El buzón de este flujo se administra en «Conexiones del flujo», si la recepción de correos está disponible.',
 };
 
 /** QUI-1258 · Own configuration of ONE trigger: schedule, chats, records and the fields it fills. */
