@@ -2643,9 +2643,22 @@ export class CustomersService {
    * y la ficha del módulo de Clientes sí deben poder tocarlo.
    *
    * La tienda sale SIEMPRE del contexto (`storeId` del JWT): un cliente que no
-   * pertenece a ella responde 404 antes de cualquier escritura.
+   * pertenece a ella responde 404 antes de cualquier escritura. Y un cliente
+   * real no puede tomar el documento 222222222222 (400
+   * `CUST_GENERIC_DOCUMENT_001`).
    */
   async quickEdit(storeId: number, id: number, dto: UpdateCustomerDto) {
+    // Tampoco al revés: un cliente real no toma el documento compartido. Sin
+    // esto, en una organización sin el registro aún, la venta crearía un
+    // segundo «Consumidor final»; con él, el 409 genérico de unicidad no dice
+    // la regla. Se valida antes de leer: no depende del cliente.
+    if (onlyDigits(dto.document_number) === DIAN_FINAL_CONSUMER_DOCUMENT_NUMBER) {
+      throw new VendixHttpException(
+        ErrorCodes.CUST_GENERIC_DOCUMENT_001,
+        'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
+      );
+    }
+
     const customer = await this.prisma.users.findFirst({
       where: {
         id,

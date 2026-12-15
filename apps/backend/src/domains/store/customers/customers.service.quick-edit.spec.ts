@@ -90,6 +90,37 @@ describe('CustomersService.quickEdit — edición rápida del POS (QUI-1255)', (
     });
   }
 
+  // Revisión r1 (H4): la regla «no convertir a un cliente en el Consumidor
+  // final» solo vivía en el frontend; un PATCH directo llegaba a update().
+  for (const documentNumber of ['222222222222', '222.222.222.222', '2222-2222-2222']) {
+    it(`un cliente real que pide el documento compartido (${documentNumber}) responde CUST_GENERIC_DOCUMENT_001 (400) sin escribir`, async () => {
+      prisma.users.findFirst.mockResolvedValue({ id: 5, document_number: '52123456' });
+      const update = jest.spyOn(service, 'update');
+
+      await expect(
+        service.quickEdit(STORE_ID, 5, {
+          document_type: 'CC',
+          document_number: documentNumber,
+        } as UpdateCustomerDto),
+      ).rejects.toMatchObject({
+        errorCode: 'CUST_GENERIC_DOCUMENT_001',
+        status: 400,
+      });
+      expect(update).not.toHaveBeenCalled();
+      expect(prisma.users.update).not.toHaveBeenCalled();
+    });
+  }
+
+  it('cambiar a otro documento real sí llega a update()', async () => {
+    prisma.users.findFirst.mockResolvedValue({ id: 5, document_number: '52123456' });
+    const body = { document_type: 'CC', document_number: '1020304050' } as UpdateCustomerDto;
+    const update = jest.spyOn(service, 'update').mockResolvedValue({ id: 5 } as never);
+
+    await service.quickEdit(STORE_ID, 5, body);
+
+    expect(update).toHaveBeenCalledWith(STORE_ID, 5, body);
+  });
+
   it('un cliente sin documento sí se edita (no es el registro compartido)', async () => {
     prisma.users.findFirst.mockResolvedValue({ id: 6, document_number: null });
     const update = jest.spyOn(service, 'update').mockResolvedValue({ id: 6, phone: '3001112233' } as never);
