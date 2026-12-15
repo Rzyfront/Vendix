@@ -49,6 +49,8 @@ function setup(options: {
   const created: number[] = [];
   const prisma = {
     $transaction: jest.fn(),
+    // Short inbound messages of the recipients' chats (pending «BAJA»).
+    $queryRaw: jest.fn().mockResolvedValue([]),
     store_users: {
       findFirst: jest.fn().mockResolvedValue({ id: 900, whatsapp_consent: 'unknown', consent_updated_at: null }),
       update: jest.fn().mockResolvedValue({}),
@@ -749,6 +751,59 @@ describe('CrmCampaignDispatcher', () => {
     expect(prisma.store_users.update.mock.invocationCallOrder[0]).toBeLessThan(
       outbound.enqueue.mock.invocationCallOrder[0],
     );
+  });
+
+  describe('a «BAJA» in a chat that was already linked (second review P1-1)', () => {
+    const asked = new Date('2026-10-01T10:00:00Z');
+    const bajaOf = (customer_id: number) => ({
+      conversation_id: 70,
+      customer_id,
+      contact_address: '+573001234502',
+      body: 'BAJA',
+      origin_key: null,
+    });
+    const whatsappCampaign = (recipients = eligible) => {
+      const t = setup({ row: campaign({ channel: 'whatsapp' }), recipients });
+      t.prisma.$queryRaw.mockResolvedValue([bajaOf(2)]);
+      t.prisma.crm_messages.findMany.mockResolvedValueOnce([
+        { body: 'BAJA', origin_key: null, sent_at: asked, created_at: asked } as never,
+      ]);
+      return t;
+    };
+
+    it('leaves that customer out, records the opt-out and sends to the rest', async () => {
+      const { dispatcher, prisma, audit } = whatsappCampaign();
+      await expect(dispatcher.dispatch(30, NOW)).resolves.toBe(2);
+      expect(
+        prisma.crm_conversations.upsert.mock.calls.map(([args]) => args.create.customer_id),
+      ).toEqual([1, 5]);
+      expect(prisma.store_users.update).toHaveBeenCalledWith({
+        where: { id: 900 },
+        data: expect.objectContaining({ whatsapp_consent: 'opted_out', consent_updated_at: asked }),
+      });
+      expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
+      expect(audit.log).toHaveBeenCalledWith(
+        expect.objectContaining({
+          metadata: expect.objectContaining({ recipients: 2, excluded_no_consent: 2 }),
+        }),
+      );
+    });
+
+    it('closes the campaign when nobody else is left', async () => {
+      const { dispatcher, prisma, outbound } = whatsappCampaign([eligible[1]]);
+      await expect(dispatcher.dispatch(30, NOW)).resolves.toBe(0);
+      expect(outbound.enqueue).not.toHaveBeenCalled();
+      expect(prisma.crm_campaigns.updateMany).toHaveBeenCalledWith({
+        where: { id: 30, status: 'sending' },
+        data: { status: 'sent', finished_at: NOW },
+      });
+    });
+
+    it('an SMS or email campaign does not look at the WhatsApp chats', async () => {
+      const { dispatcher, prisma } = setup();
+      await dispatcher.dispatch(30, NOW);
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    });
   });
 
   it('does nothing when another worker holds the lock or the campaign is not sending', async () => {

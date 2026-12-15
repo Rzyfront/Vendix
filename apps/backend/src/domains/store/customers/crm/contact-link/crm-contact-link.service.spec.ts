@@ -1,5 +1,6 @@
 import { CrmContactLinkListener } from './crm-contact-link.listener';
 import { CrmContactLinkService } from './crm-contact-link.service';
+import { applyPendingOptOuts } from './link-conversation';
 import { PersonInput, Row, STORE_A, STORE_B, testDb } from '../../../../../testing/crm-contact-link.test-db';
 
 const PHONE = '+573001234567';
@@ -277,6 +278,85 @@ describe('a «BAJA» asked before being a customer (release review P1-1)', () =>
     await expect(t.service.linkCustomerConversations(STORE_A, 4)).resolves.toBe(0);
     expect(t.customerOf(1)).toBeNull();
     expect(t.consentOf(4)).toBe('opted_out');
+  });
+
+  it('a «sí» stands even if the permission went back to «sin dato»; «sin dato» alone is not a «sí»', async () => {
+    const reset = build([LAURA], [whatsapp(1)], [message(1, 'BAJA')]);
+    reset.consentEvents.push(consentEvent(new Date('2027-01-07T00:00:00Z'), 'unknown'));
+    await reset.service.linkCustomerConversations(STORE_A, 4);
+    expect(reset.consentOf(4)).toBe('opted_out');
+
+    const said = build([LAURA], [whatsapp(1)], [message(1, 'BAJA')]);
+    said.consentEvents.push(
+      consentEvent(new Date('2027-01-06T00:00:00Z'), 'opted_in'),
+      consentEvent(new Date('2027-01-07T00:00:00Z'), 'unknown'),
+    );
+    await said.service.linkCustomerConversations(STORE_A, 4);
+    expect(said.consentOf(4)).toBe('unknown');
+  });
+
+  describe('applyPendingOptOuts: right before marketing goes out (second review)', () => {
+    const to = (customer_id: number, address = PHONE) => ({ customer_id, address });
+    const linked = (id: number, extra: Row = {}) => whatsapp(id, STORE_A, { customer_id: 4, ...extra });
+    const pending = (t: ReturnType<typeof build>, recipients = [to(4)]) =>
+      applyPendingOptOuts(t.prisma as never, STORE_A, recipients);
+
+    it('opts out a customer «sin dato» whose chat was already linked, once', async () => {
+      const t = build([LAURA], [linked(1)], [message(1, 'Hola'), message(1, 'BAJA')]);
+      await expect(pending(t)).resolves.toEqual(new Set([4]));
+      expect(t.consentOf(4)).toBe('opted_out');
+      expect(t.consentEvents).toHaveLength(1);
+      expect(t.consentEvents[0]).toMatchObject({ source: 'whatsapp_keyword', created_at: ASKED });
+      await pending(t);
+      expect(t.consentEvents).toHaveLength(1);
+    });
+
+    it('finds the «BAJA» in any chat of the customer, with a phrase or button unknown back then', async () => {
+      const other = { contact_address: '+573009990000' };
+      const phrase = build([LAURA], [linked(1), linked(2, other)], [
+        message(1, 'Hola'),
+        message(2, 'No más promociones'),
+      ]);
+      await expect(pending(phrase)).resolves.toEqual(new Set([4]));
+      const button = build([LAURA], [linked(1), linked(2, other)], [
+        message(2, 'No me interesa', { origin_key: 'whatsapp_button' }),
+      ]);
+      await expect(pending(button)).resolves.toEqual(new Set([4]));
+    });
+
+    it('a chat still unlinked counts for who gets the message at that number', async () => {
+      const t = build([LAURA], [whatsapp(1)], [message(1, 'BAJA')]);
+      await expect(pending(t)).resolves.toEqual(new Set([4]));
+      expect(t.customerOf(1)).toBeNull();
+    });
+
+    it('a chat linked to somebody else with the same number opts out that customer, not this one', async () => {
+      const t = build([LAURA, { ...LAURA, id: 5 }], [whatsapp(1, STORE_A, { customer_id: 5 })], [
+        message(1, 'BAJA'),
+      ]);
+      await expect(pending(t)).resolves.toEqual(new Set([5]));
+      expect(t.consentOf(4)).toBe('unknown');
+    });
+
+    it('keeps a later «sí», another store and a message that only mentions the word', async () => {
+      const t = build([LAURA], [linked(1), whatsapp(2, STORE_B)], [
+        message(1, 'BAJA'),
+        message(2, 'BAJA', { store_id: STORE_B }),
+      ]);
+      t.consentEvents.push(consentEvent(new Date('2027-01-06T00:00:00Z'), 'opted_in'));
+      await expect(pending(t)).resolves.toEqual(new Set());
+      const mention = build([LAURA], [linked(1)], [message(1, 'la marea está baja')]);
+      await expect(pending(mention)).resolves.toEqual(new Set());
+      expect(mention.prisma.store_users.findFirst).not.toHaveBeenCalled();
+    });
+
+    it('asks once per 1000 recipients, not once per customer', async () => {
+      const t = build([LAURA], [linked(1)], [message(1, 'Hola')]);
+      const many = Array.from({ length: 2500 }, (_, i) => to(i + 1, `+57300${i}`));
+      await pending(t, many);
+      expect(t.prisma.$queryRaw).toHaveBeenCalledTimes(3);
+      expect(t.prisma.crm_messages.findMany).not.toHaveBeenCalled();
+    });
   });
 
   it('somebody else linking the chat first changes nobody', async () => {

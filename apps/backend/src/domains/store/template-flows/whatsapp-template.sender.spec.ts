@@ -28,9 +28,22 @@ function setup(options: {
   consent?: string | null;
   phone?: string;
   redisSet?: string | null;
+  /** An earlier chat of that number with a «BAJA»; `customer_id` null = not linked. */
+  baja?: { customer_id: number | null };
 } = {}) {
   const created: any[] = [];
+  const asked = new Date('2026-10-01T10:00:00Z');
+  const baja = { body: 'BAJA', origin_key: null, sent_at: asked, created_at: asked };
   const prisma = {
+    $queryRaw: jest.fn().mockResolvedValue(
+      options.baja
+        ? [{ ...baja, ...options.baja, conversation_id: 30, contact_address: '+573001234567' }]
+        : [],
+    ),
+    crm_consent_events: {
+      findFirst: jest.fn().mockResolvedValue(null),
+      createMany: jest.fn().mockResolvedValue({ count: 1 }),
+    },
     crm_message_templates: {
       findFirst: jest.fn().mockResolvedValue(options.row === undefined ? template() : options.row),
     },
@@ -38,10 +51,14 @@ function setup(options: {
     store_users: {
       findFirst: jest
         .fn()
-        .mockResolvedValue(options.consent === null ? null : { whatsapp_consent: options.consent ?? 'unknown' }),
+        .mockResolvedValue(
+          options.consent === null ? null : { id: 900, whatsapp_consent: options.consent ?? 'unknown' },
+        ),
+      update: jest.fn().mockResolvedValue({}),
     },
     crm_conversations: { upsert: jest.fn().mockResolvedValue({ id: 30 }) },
     crm_messages: {
+      findMany: jest.fn().mockResolvedValue(options.baja ? [baja] : []),
       create: jest.fn().mockImplementation(({ data }) => {
         created.push(data);
         return Promise.resolve({ id: 99 });
@@ -142,6 +159,38 @@ describe('WhatsappTemplateSender', () => {
 
     const optedIn = setup({ row: template({ category: 'MARKETING' }), consent: 'opted_in' });
     expect(await optedIn.sender.send(request())).toMatchObject({ sent: true });
+  });
+
+  it.each([
+    ['still unlinked', null],
+    ['already linked', 7],
+  ])('MARKETING respects the «BAJA» of an earlier chat %s (second review P2-1)', async (_name, customer_id) => {
+    const { sender, prisma, created, redis } = setup({
+      row: template({ category: 'MARKETING' }),
+      baja: { customer_id },
+    });
+    expect(await sender.send(request())).toMatchObject({ sent: false, reason: 'opted_out' });
+    expect(created).toHaveLength(0);
+    expect(redis.set).not.toHaveBeenCalled();
+    expect(prisma.store_users.update).toHaveBeenCalledWith({
+      where: { id: 900 },
+      data: expect.objectContaining({ whatsapp_consent: 'opted_out' }),
+    });
+  });
+
+  it('a service template or a test never looks for that «BAJA»', async () => {
+    const service = setup({ baja: { customer_id: null } });
+    expect(await service.sender.send(request())).toMatchObject({ sent: true });
+    const test = setup({
+      row: template({ category: 'MARKETING' }),
+      consent: 'opted_in',
+      baja: { customer_id: null },
+    });
+    expect(await test.sender.send(request({ test: true }))).toMatchObject({ sent: true });
+    for (const { prisma } of [service, test]) {
+      expect(prisma.$queryRaw).not.toHaveBeenCalled();
+      expect(prisma.store_users.update).not.toHaveBeenCalled();
+    }
   });
 
   it('a flow test of a MARKETING template still needs the explicit opt-in', async () => {
