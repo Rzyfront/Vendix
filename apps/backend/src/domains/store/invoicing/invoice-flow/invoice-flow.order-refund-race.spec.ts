@@ -225,6 +225,26 @@ describe('InvoiceFlowService.validate — borrador contra la orden vigente (QUI-
     await expectRefused(ctx);
   });
 
+  describe('línea de factura sin variante (P3-2)', () => {
+    const withVariants = (draft_quantity: number) => {
+      const ctx = setup();
+      ctx.db.lines = [
+        ctx.db.line({ id: 11, product_id: 1, product_variant_id: 71, product_name: 'Camisa', quantity: 2 }),
+        ctx.db.line({ id: 12, product_id: 1, product_variant_id: 72, product_name: 'Camisa', quantity: 1, refunds: [{ state: 'completed', quantity: 1 }] }),
+      ];
+      ctx.db.invoice.invoice_items = [
+        { product_id: 1, product_variant_id: null, description: 'Camisa', quantity: draft_quantity },
+      ];
+      return ctx;
+    };
+    it('se compara el producto completo: la variante reembolsada no pasa', async () => {
+      await expectRefused(withVariants(3));
+    });
+    it('con lo que queda del producto, se numera', async () => {
+      await expect(withVariants(2).service.validate(100)).resolves.toMatchObject({ status: 'validated' });
+    });
+  });
+
   it('una línea en $0 del mismo producto no tapa la pagada que se reembolsó', async () => {
     const ctx = setup();
     ctx.db.lines.push(ctx.db.line({ id: 13, product_id: 2, product_name: 'Gorra', quantity: 1, total_price: 0 }));

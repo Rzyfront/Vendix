@@ -446,6 +446,50 @@ describe('CreditNotesService — refund provenance/lifecycle and source-backed s
     expect(duplicateWhere.OR).toEqual(LIVE_REFUND_CREDIT_NOTE_WHERE.OR);
   });
 
+  describe('QUI-1261 — reembolso anterior a la factura', () => {
+    // Orden de 3 cafés; el reembolso #55 devolvió 1 antes de facturar.
+    const before = new Date('2026-12-10T10:00:00Z');
+    const invoiced_at = new Date('2026-12-10T12:00:00Z');
+    const run = (billed: number, refunded_at = before) => {
+      const { service } = createService({
+        prisma: {
+          refunds: {
+            findFirst: jest.fn().mockResolvedValue(
+              refundRow({ created_at: refunded_at, refund_items: [refundItem({ quantity: decimal(1) })] }),
+            ),
+          },
+          order_items: {
+            findMany: jest.fn().mockResolvedValue([
+              orderLine({ quantity: 3, total_price: 7500, refund_items: [{ quantity: 1, refund_id: 55 }] }),
+            ]),
+          },
+        },
+      });
+      return resolve(service, guidedDto(), 'credit_note', {
+        ...invoiceOf(1),
+        invoice_type: 'sales_invoice',
+        financial_account_id: null,
+        created_at: invoiced_at,
+        invoice_items: [
+          { product_id: 3, product_variant_id: null, description: 'Café', quantity: decimal(billed) },
+        ],
+      });
+    };
+
+    it('la factura ya salió sin esa unidad: no se descuenta otra vez', async () => {
+      await expect(run(2)).rejects.toMatchObject({
+        errorCode: 'INVOICING_CREDIT_NOTE_001',
+        message: expect.stringContaining('No necesita nota crédito'),
+      });
+    });
+    it('la factura sí la cobró (facturada completa): la nota crédito procede', async () => {
+      await expect(run(3)).resolves.toMatchObject({ refund: { id: 55 } });
+    });
+    it('reembolso posterior a la factura: como siempre', async () => {
+      await expect(run(2, new Date('2026-12-11T10:00:00Z'))).resolves.toMatchObject({ refund: { id: 55 } });
+    });
+  });
+
   it('empty refund cannot fall back to total note; the source mapper rejects it', () => {
     const source = sourceInvoice([sourceLine(71, { financial_source_line: { source_order_item_id: 11, kind: 'order_item' } })]);
     expect(() => deriveRefundNoteSelection(

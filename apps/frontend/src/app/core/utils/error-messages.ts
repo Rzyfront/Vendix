@@ -372,7 +372,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
   INVOICING_ORDER_UNPAID_001:
     'La orden tiene saldo pendiente; registra el pago antes de emitir la factura, o márcala como venta a crédito.',
   INVOICING_ORDER_REFUNDED_LINES_001:
-    'La orden tiene productos reembolsados o cancelados que siguen en la factura. Edita el borrador para dejar solo lo que el cliente conserva y vuelve a validarla. No se usó ningún número.',
+    'La factura en borrador todavía incluye productos que ya se reembolsaron o cancelaron. Abre la factura, pulsa «Cancelar» y vuelve a facturar desde la orden: saldrá solo con lo que el cliente conserva. No se usó ningún número nuevo.',
   ORD_ITEM_CANCEL_PAID_001:
     'Esta orden ya fue cobrada. Usa Reembolso para devolver un plato.',
   ORD_ITEM_CANCEL_CREDIT_PAID_001:

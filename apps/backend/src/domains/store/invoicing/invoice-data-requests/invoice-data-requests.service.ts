@@ -1559,8 +1559,9 @@ export class InvoiceDataRequestsService {
           customer_id: newAcquirer?.id,
         });
 
-        // QUI-1261 — same reason: the new invoice would refuse refunded units,
-        // and by then the original would already be reversed.
+        // QUI-1261 — same reason: the new invoice bills only what the customer
+        // keeps, but the mirror note reverses the original in full, and the
+        // refund may already have its own credit note.
         await assertNoRefundedOrderLines(this.prisma, order.id);
 
         // Accepted by DIAN (has CUFE): immutable. Issue a full mirror credit

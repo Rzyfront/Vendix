@@ -63,6 +63,7 @@ import {
   assertDraftLinesStillSold,
   billsOrderLines,
 } from '../utils/order-refunded-lines.util';
+import { VOID_REFUND_STATES } from '../utils/order-kept-lines.util';
 import { InvoiceRetryQueueService } from '../services/invoice-retry-queue.service';
 import { FiscalTransmissionLedgerService } from '../services/fiscal-transmission-ledger.service';
 import {
@@ -1270,7 +1271,14 @@ export class InvoiceFlowService {
       select: {
         grand_total: true,
         payment_form: true,
-        payments: { select: { state: true, amount: true, withheld_amount: true } },
+        payments: {
+          select: {
+            state: true,
+            amount: true,
+            withheld_amount: true,
+            refunds: UNITLESS_REFUNDS,
+          },
+        },
       },
     });
     if (!order || order.payment_form === '2') return null;
@@ -6299,24 +6307,45 @@ export class InvoiceFlowService {
   }
 }
 
+/** Reembolsos vigentes de un pago que no dicen qué unidades se devolvieron. */
+export const UNITLESS_REFUNDS = {
+  where: {
+    state: { notIn: [...VOID_REFUND_STATES] },
+    refund_items: { none: {} },
+  },
+  select: { amount: true },
+} satisfies Prisma.payments$refundsArgs;
+
 /**
  * Saldo de una orden: `grand_total` menos los pagos cobrados (`succeeded` /
  * `captured`). Una sola definición para la puerta de pago de `validate()`/
  * `send()` y para la decisión de facturar a crédito en el emit de un paso:
  * si divergieran, la orden pasaría una puerta y toparía con la otra.
+ *
+ * QUI-1261 — un pago `partially_refunded`/`refunded` también se cobró: lo
+ * devuelto por unidades ya no se factura (`keepUnrefundedOrderUnits`). Lo
+ * devuelto sin decir qué unidades (pasarela) sí es saldo, porque la orden sigue
+ * completa. Solo cuenta si el llamador cargó `refunds: UNITLESS_REFUNDS`.
  */
 export function computeOrderUnpaidBalance(order: {
   grand_total?: Prisma.Decimal | number | string | null;
   payments?: ReadonlyArray<{
     state: unknown;
     amount: Prisma.Decimal | number | string;
+    refunds?: ReadonlyArray<{ amount: Prisma.Decimal | number | string }> | null;
   }> | null;
 }): { settled: Prisma.Decimal; remaining: Prisma.Decimal } {
   const settled = (order.payments ?? []).reduce(
     (sum, payment) =>
       ['succeeded', 'captured'].includes(String(payment.state))
         ? sum.plus(payment.amount)
-        : sum,
+        : payment.refunds &&
+            ['partially_refunded', 'refunded'].includes(String(payment.state))
+          ? payment.refunds.reduce(
+              (left, refund) => left.minus(refund.amount),
+              sum.plus(payment.amount),
+            )
+          : sum,
     new Prisma.Decimal(0),
   );
   const remaining = new Prisma.Decimal(order.grand_total ?? 0).minus(settled);

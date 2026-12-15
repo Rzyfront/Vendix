@@ -1,8 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { ErrorCodes, VendixHttpException } from 'src/common/errors';
+import { VOID_REFUND_STATES } from './order-kept-lines.util';
 
-/** Refund states that no longer hold: their units are still sold. */
-const VOID_REFUND_STATES = ['failed', 'cancelled'] as const;
 
 /** Sale documents whose lines mirror an order (same set as `invoice-lock.util`). */
 const ORDER_SALE_DOCUMENTS = [
@@ -18,13 +17,14 @@ type OrderLinesReader = {
 };
 
 interface OrderLineRow {
+  id: number;
   product_id: number | null;
   product_variant_id: number | null;
   product_name: string | null;
   quantity: number;
   total_price: unknown;
   cancelled_at: Date | null;
-  refund_items: Array<{ quantity: number }>;
+  refund_items: Array<{ quantity: number; refund_id?: number }>;
 }
 
 interface InvoiceLine {
@@ -54,6 +54,7 @@ function readOrderLines(client: OrderLinesReader, order_id: number) {
   return client.order_items.findMany({
     where: { order_id },
     select: {
+      id: true,
       product_id: true,
       product_variant_id: true,
       product_name: true,
@@ -62,7 +63,7 @@ function readOrderLines(client: OrderLinesReader, order_id: number) {
       cancelled_at: true,
       refund_items: {
         where: { refunds: { state: { notIn: [...VOID_REFUND_STATES] } } },
-        select: { quantity: true },
+        select: { quantity: true, refund_id: true },
       },
     },
   }) as Promise<OrderLineRow[]>;
@@ -83,6 +84,28 @@ const lineKey = (
     : `name:${(name ?? '').trim()}`;
 
 /**
+ * Same key for both sides. A hand-edited invoice line may lose its variant:
+ * when the order sold variants of that product, the whole product is compared
+ * together, or the refunded variant would go unnoticed.
+ */
+function keyResolver(
+  lines: ReadonlyArray<OrderLineRow>,
+  invoice_items: ReadonlyArray<InvoiceLine>,
+): typeof lineKey {
+  const sold_by_variant = new Set(
+    lines.filter((l) => l.product_variant_id != null).map((l) => l.product_id),
+  );
+  const whole_product = new Set(
+    invoice_items
+      .filter((i) => i.product_id != null && i.product_variant_id == null)
+      .map((i) => i.product_id)
+      .filter((id) => sold_by_variant.has(id!)),
+  );
+  return (product_id, variant_id, name) =>
+    lineKey(product_id, whole_product.has(product_id) ? null : variant_id, name);
+}
+
+/**
  * QUI-1261 — a draft must not be numbered with units the order no longer
  * holds. Only products with a cancelled line or a live refund are judged, so a
  * draft of an order without refunds behaves exactly as before.
@@ -98,10 +121,11 @@ export async function assertDraftLinesStillSold(
   },
 ): Promise<void> {
   const lines = await readOrderLines(client, invoice.order_id);
+  const keyOf = keyResolver(lines, invoice.invoice_items);
   const sold = new Map<string, number>();
   const touched = new Set<string>();
   for (const line of lines) {
-    const key = lineKey(line.product_id, line.product_variant_id, line.product_name);
+    const key = keyOf(line.product_id, line.product_variant_id, line.product_name);
     const refunded = refundedUnits(line);
     if (line.cancelled_at != null || refunded > 0) touched.add(key);
     // A $0 line never reaches the invoice: it must not cover for a paid one.
@@ -115,7 +139,7 @@ export async function assertDraftLinesStillSold(
 
   const drafted = new Map<string, { name: string; quantity: Prisma.Decimal }>();
   for (const item of invoice.invoice_items) {
-    const key = lineKey(item.product_id, item.product_variant_id, item.description);
+    const key = keyOf(item.product_id, item.product_variant_id, item.description);
     if (!touched.has(key)) continue;
     const quantity = new Prisma.Decimal(String(item.quantity ?? 0));
     const current = drafted.get(key);
@@ -165,4 +189,54 @@ export async function assertNoRefundedOrderLines(
     'La orden tiene productos reembolsados: no se puede reemitir completa a otro cliente. No se emitió la nota crédito ni la factura nueva.',
     { order_id, items },
   );
+}
+
+/**
+ * QUI-1261 — an invoice created after a refund already leaves those units out
+ * (`keepUnrefundedOrderUnits`). A credit note for that refund would discount
+ * them a second time. An older invoice that did bill them keeps its credit note.
+ */
+export async function assertRefundBilledInInvoice(
+  client: OrderLinesReader,
+  invoice: {
+    id: number;
+    order_id: number;
+    created_at?: Date | null;
+    invoice_items?: ReadonlyArray<InvoiceLine> | null;
+  },
+  refund: {
+    id: number;
+    created_at?: Date | null;
+    refund_items: ReadonlyArray<{ order_item_id: number }>;
+  },
+): Promise<void> {
+  if (!invoice.created_at || !refund.created_at) return;
+  if (refund.created_at >= invoice.created_at) return;
+
+  const items = invoice.invoice_items ?? [];
+  const lines = await readOrderLines(client, invoice.order_id);
+  const keyOf = keyResolver(lines, items);
+  const keyOfLine = (line: OrderLineRow) =>
+    keyOf(line.product_id, line.product_variant_id, line.product_name);
+  const line_ids = new Set(refund.refund_items.map((row) => row.order_item_id));
+  for (const key of new Set(lines.filter((l) => line_ids.has(l.id)).map(keyOfLine))) {
+    const billed = items
+      .filter((i) => keyOf(i.product_id, i.product_variant_id, i.description) === key)
+      .reduce((sum, i) => sum + Number(i.quantity ?? 0), 0);
+    // Units left once this refund and the earlier ones are out.
+    const left = lines
+      .filter((line) => keyOfLine(line) === key && Number(line.total_price) > 0)
+      .reduce((sum, line) => {
+        const out = line.refund_items
+          .filter((row) => row.refund_id == null || row.refund_id <= refund.id)
+          .reduce((units, row) => units + Number(row.quantity), 0);
+        return sum + Math.max(0, Number(line.quantity) - out);
+      }, 0);
+    if (billed > left) continue;
+    throw new VendixHttpException(
+      ErrorCodes.INVOICING_CREDIT_NOTE_001,
+      'Este reembolso se hizo antes de la factura, que ya salió sin esos productos. No necesita nota crédito.',
+      { refund_id: refund.id, related_invoice_id: invoice.id, reason: 'refund_already_out_of_invoice' },
+    );
+  }
 }
