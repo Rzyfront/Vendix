@@ -318,6 +318,7 @@ class CustomerSelectorStub {
 class CustomerQuickEditStub {
   readonly customer = input<PosCustomer | null>(null);
   readonly canEditBillingAddress = input<boolean>(true);
+  readonly saving = signal(false);
   readonly saved = output<PosCustomer>();
   readonly partiallySaved = output<PosCustomer>();
   readonly cancelled = output<void>();
@@ -1902,6 +1903,29 @@ describe('PosCheckoutShellComponent — matriz de teclado (CP-POS-CHECKOUT-KEYBO
         expect(updatedSpy).not.toHaveBeenCalled();
         expect(component.customerQuickEditOpen()).toBeTrue();
         expect(component.currentStepKey()).toBe('cobro');
+      });
+
+      it('Escape mientras se guarda no descarta la edición: la respuesta aún debe refrescar la venta', () => {
+        authPermissions.set(['store:customers:update']);
+        open({ customer: camila });
+        component.openCustomerQuickEdit();
+        fixture.detectChanges();
+        const stub = fixture.debugElement.query(By.directive(CustomerQuickEditStub))
+          .componentInstance as CustomerQuickEditStub;
+        const escape = (): void => {
+          (fixture.nativeElement.querySelector('app-pos-customer-quick-edit') as HTMLElement).dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }),
+          );
+          fixture.detectChanges();
+        };
+
+        stub.saving.set(true);
+        escape();
+        expect(component.customerQuickEditOpen()).toBeTrue();
+
+        stub.saving.set(false);
+        escape();
+        expect(component.customerQuickEditOpen()).toBeFalse();
       });
 
       // Revisión r3 (H1): cerrar «Finalizar venta» conserva el estado (QUI-482).

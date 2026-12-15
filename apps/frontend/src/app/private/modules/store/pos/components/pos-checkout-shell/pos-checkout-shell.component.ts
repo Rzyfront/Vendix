@@ -276,6 +276,8 @@ export class PosCheckoutShellComponent {
    * attemptNextStep delegates to resolveIfNeeded() which works from either tab via unified find-or-create.
    */
   private readonly customerSelector = viewChild(PosCustomerSelectorComponent);
+  private readonly customerQuickEditForm =
+    viewChild<PosCustomerQuickEditComponent>('customerQuickEditForm');
 
   // ── Entrega / Intent state (owned by shell) ──────────────────────────────
   /**
@@ -3298,7 +3300,9 @@ export class PosCheckoutShellComponent {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopImmediatePropagation();
-        this.closeCustomerQuickEdit();
+        // Con el guardado en vuelo, igual que su «Cancelar»: cerrar destruiría
+        // el formulario y la venta no recibiría lo que ya quedó en la base.
+        if (!this.customerQuickEditForm()?.saving()) this.closeCustomerQuickEdit();
       }
       return;
     }

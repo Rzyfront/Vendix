@@ -113,6 +113,7 @@
               @if (sec.state === 'done') {
                 @if (sec.key === 'cliente' && customerQuickEditOpen() && cartState()?.customer; as editingCustomer) {
                   <app-pos-customer-quick-edit
+                    #customerQuickEditForm
                     [customer]="editingCustomer"
                     [canEditBillingAddress]="canEditCustomerBillingAddress()"
                     (saved)="onCustomerQuickEdited($event)"
