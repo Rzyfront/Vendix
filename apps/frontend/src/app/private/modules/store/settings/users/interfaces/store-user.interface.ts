@@ -5,6 +5,8 @@ export interface StoreUser {
   last_name: string;
   username?: string;
   phone?: string;
+  /** Usuario de WhatsApp en esta tienda, sin «@» (QUI-1257). */
+  whatsapp_username?: string | null;
   state: StoreUserState;
   last_login?: string;
   created_at: string;
@@ -77,6 +79,7 @@ export interface CreateStoreUserDto {
    * usuario nacía `employee` y sólo podía corregirse en el modal de edición.
    */
   role?: string;
+  whatsapp_username?: string | null;
 }
 
 export interface UpdateStoreUserDto {
@@ -85,6 +88,8 @@ export interface UpdateStoreUserDto {
   email?: string;
   username?: string;
   phone?: string;
+  /** Vacío = quitarlo. */
+  whatsapp_username?: string | null;
 }
 
 export interface UpdateUserRolesDto {

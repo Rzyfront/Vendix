@@ -21,6 +21,7 @@ import {
   CHANNEL_META,
   CONVERSATION_STATUS_META,
   MESSAGE_STATUS_META,
+  contactLabel,
   conversationTitle,
   groupByDay,
   initials,
@@ -125,7 +126,7 @@ export type ThreadAction =
             >
               <span class="inline-flex items-center gap-1">
                 <app-icon [name]="channel().icon" [size]="12"></app-icon>
-                {{ channel().label }} · {{ c.contact_address }}
+                {{ channel().label }} · {{ contact() }}
               </span>
               <span class="inline-flex items-center gap-1">
                 <app-icon name="user" [size]="12"></app-icon>
@@ -667,6 +668,7 @@ export class ConversationThreadComponent {
   private readonly scroller = viewChild<ElementRef<HTMLElement>>('scroller');
 
   protected readonly title = computed(() => conversationTitle(this.conversation()));
+  protected readonly contact = computed(() => contactLabel(this.conversation()));
   protected readonly avatar = computed(() => initials(this.title()));
   protected readonly assignee = computed(() =>
     personName(this.conversation().assigned_user),

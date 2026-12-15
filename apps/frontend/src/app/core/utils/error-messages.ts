@@ -474,6 +474,7 @@ export const ERROR_MESSAGES: Record<string, string> = {
     'El cliente «Consumidor final» es compartido por todas las ventas y no se edita desde el POS. Usa «Cambiar» para elegir o crear el cliente real.',
   CUST_GENERIC_DOCUMENT_001:
     'Ese número es el del «Consumidor final» compartido; usa el documento real del cliente.',
+  CUST_WHATSAPP_USER_001: 'Ese usuario de WhatsApp ya lo tiene otro cliente o usuario de esta tienda.',
   CUST_BULK_001: 'El archivo excede el límite de 10.000 clientes.',
   CUST_BULK_002: 'Error de validación en los datos del cliente.',
   CUST_BULK_003: 'Email duplicado en el archivo.',
@@ -668,6 +669,8 @@ export const ERROR_MESSAGES: Record<string, string> = {
   CRM_INBOX_007: 'Ya existe un cliente con estos datos en tu tienda.',
   CRM_INBOX_008: 'El correo o el documento ya está registrado en otra tienda de tu organización. Crea el cliente sin ese dato o agrégalo desde Clientes.',
   CRM_INBOX_009: 'El cliente de esta conversación ya se está creando. Espera un momento.',
+  CRM_PROFILE_007:
+    'WhatsApp aún no permite escribir por usuario. Podrás escribirle cuando te escriba primero o si agregas su teléfono.',
   // Rejections a customer meets when booking a station online.
   STATION_001: 'El servicio, el profesional y la estación elegidos no son compatibles.',
   STATION_002: 'Ese horario de la estación ya fue tomado. Elige otro horario.',

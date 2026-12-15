@@ -297,7 +297,12 @@ describe('CustomerModalComponent', () => {
         Object.keys(component.form.getRawValue())
           .filter(
             (key) =>
-              !['price_tier_id', 'contact_consent', 'smart_ads_consent'].includes(key),
+              ![
+                'price_tier_id',
+                'contact_consent',
+                'smart_ads_consent',
+                'whatsapp_username',
+              ].includes(key),
           )
           .sort(),
       );
@@ -319,6 +324,89 @@ describe('CustomerModalComponent', () => {
         ].sort(),
       );
       expect(saved.email).toBe('maria@ejemplo.com');
+    });
+  });
+
+  describe('QUI-1257 · usuario de WhatsApp', () => {
+    const submit = (): CreateCustomerRequest[] => {
+      const saves: CreateCustomerRequest[] = [];
+      component.save.subscribe((data) => saves.push(data));
+      component.onSubmit();
+      return saves;
+    };
+    const LAURA = {
+      id: 9,
+      email: 'laura@correo.co',
+      first_name: 'Laura',
+      last_name: 'Gómez',
+      phone: '3001234567',
+      person_type: 'NATURAL',
+      document_type: 'CC',
+      document_number: '1020304050',
+      whatsapp_username: 'laura.g',
+    } as unknown as Customer;
+
+    it('crea el cliente solo con el usuario, sin teléfono', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: '@Laura.G' });
+      await settle();
+      expect(component.quickFormInvalid()).toBeFalse();
+      expect(submit()[0].whatsapp_username).toBe('laura.g');
+    });
+
+    it('sin usuario el teléfono sigue siendo obligatorio y se dice qué falta', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: 'laura.g' });
+      component.form.patchValue({ whatsapp_username: ' @ ' });
+      await settle();
+      expect(component.quickFormInvalid()).toBeTrue();
+      expect(submit()).toEqual([]);
+      expect(component.getFieldError('phone')).toBe('Escribe el teléfono o el usuario de WhatsApp');
+    });
+
+    it('un teléfono a medias no pasa aunque haya usuario', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ whatsapp_username: 'laura.g', phone: '300' });
+      expect(component.quickFormInvalid()).toBeTrue();
+    });
+
+    it('un usuario inválido se explica y no se guarda', async () => {
+      await open();
+      fillNaturalBasics();
+      component.form.patchValue({ phone: '3001234567', whatsapp_username: 'ab' });
+      expect(submit()).toEqual([]);
+      expect(component.getFieldError('whatsapp_username')).toContain('entre 3 y 35 caracteres');
+    });
+
+    it('al reabrir el alta el teléfono vuelve a ser obligatorio', async () => {
+      await open({ initialValues: { whatsapp_username: 'laura.g' } });
+      await settle();
+      expect(component.form.controls['phone'].hasError('required')).toBeFalse();
+      fixture.componentRef.setInput('isOpen', false);
+      fixture.componentRef.setInput('initialValues', null);
+      await settle();
+      fixture.componentRef.setInput('isOpen', true);
+      await settle();
+      expect(component.form.controls['phone'].hasError('required')).toBeTrue();
+    });
+
+    it('al editar sin tocarlo no viaja; vaciarlo lo quita', async () => {
+      await open({ customer: LAURA });
+      component.addressValid.set(true);
+      expect(component.form.controls['whatsapp_username'].value).toBe('laura.g');
+      expect('whatsapp_username' in submit()[0]).toBeFalse();
+      component.form.patchValue({ whatsapp_username: '' });
+      expect(submit()[0].whatsapp_username).toBeNull();
+    });
+
+    it('una ficha que no trae el dato no lo borra al guardar', async () => {
+      const { whatsapp_username: _omit, ...partial } = LAURA;
+      await open({ customer: partial as Customer });
+      component.addressValid.set(true);
+      expect('whatsapp_username' in submit()[0]).toBeFalse();
     });
   });
 

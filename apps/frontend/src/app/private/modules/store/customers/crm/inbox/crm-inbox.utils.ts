@@ -7,6 +7,7 @@ import type {
   FilterValues,
 } from '../../../../../../shared/components/options-dropdown/options-dropdown.interfaces';
 import { customerDisplayName } from '../../../../../../shared/utils/customer-display-name.util';
+import { whatsappUsernameLabel } from '../../../../../../shared/utils/whatsapp-username.util';
 import type { CreateCustomerRequest } from '../../models/customer.model';
 import {
   CrmAgentStateView,
@@ -267,12 +268,27 @@ export function personName(person: CrmPerson | null | undefined): string {
 
 /** Customer name, or the contact address when the sender is not linked yet. */
 export function conversationTitle(conversation: CrmConversation): string {
-  return customerDisplayName(conversation.customer, '') || conversation.contact_address;
+  return customerDisplayName(conversation.customer, '') || contactLabel(conversation);
 }
 
-/** How the contact of a conversation is called in the copy: «número» or «correo». */
-export function contactNoun(channel: CrmChannel): 'número' | 'correo' {
-  return channel === 'email' ? 'correo' : 'número';
+/** Number, email or, when WhatsApp hides the number, «@usuario» (QUI-1257). */
+export function contactLabel(conversation: CrmConversation): string {
+  if (!conversation.contact_hidden_phone) return conversation.contact_address;
+  return (
+    whatsappUsernameLabel(conversation.contact_username) ||
+    conversation.contact_name?.trim() ||
+    'Contacto de WhatsApp'
+  );
+}
+
+export type ContactNoun = 'número' | 'correo' | 'usuario de WhatsApp';
+
+/** How the contact of a conversation is called in the copy. */
+export function contactNoun(
+  conversation: Pick<CrmConversation, 'channel' | 'contact_hidden_phone'>,
+): ContactNoun {
+  if (conversation.channel === 'email') return 'correo';
+  return conversation.contact_hidden_phone ? 'usuario de WhatsApp' : 'número';
 }
 
 /** Emojis and their joiners, which WhatsApp profile names often carry. */
@@ -299,10 +315,14 @@ export function splitProfileName(
 export function contactPrefill(
   conversation: CrmConversation,
 ): Partial<CreateCustomerRequest> {
+  const username = conversation.contact_username;
   return {
     ...(conversation.channel === 'email'
       ? { email: conversation.contact_address }
-      : { phone: conversation.contact_address }),
+      : conversation.contact_hidden_phone
+        ? {}
+        : { phone: conversation.contact_address }),
+    ...(username ? { whatsapp_username: username } : {}),
     ...splitProfileName(conversation.contact_name),
   };
 }

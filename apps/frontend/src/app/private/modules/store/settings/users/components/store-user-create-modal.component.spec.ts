@@ -34,6 +34,7 @@ describe('StoreUserCreateModalComponent (QUI-554)', () => {
     first_name: 'Qui554',
     last_name: 'Spec',
     username: '',
+    whatsapp_username: '',
     email: 'qui554.spec@roku.test',
     password: 'Repro554@x',
     role: 'employee',
@@ -65,6 +66,20 @@ describe('StoreUserCreateModalComponent (QUI-554)', () => {
   afterEach(() => {
     // Ninguna prueba de este spec debe generar tráfico HTTP desde el componente.
     httpMock.verify();
+  });
+
+  it('QUI-1257: envía el usuario de WhatsApp si lo hay y frena uno inválido', () => {
+    const dispatch = spyOn(store, 'dispatch');
+    component.userForm.setValue({ ...validUser, whatsapp_username: 'ab' });
+    component.onSubmit();
+    expect(dispatch).not.toHaveBeenCalled();
+
+    component.userForm.patchValue({ whatsapp_username: '@Laura.G' });
+    component.onSubmit();
+    const dispatched = dispatch.calls.mostRecent().args[0] as unknown as {
+      user: { whatsapp_username?: string };
+    };
+    expect(dispatched.user.whatsapp_username).toBe('@Laura.G');
   });
 
   it('despacha createUser en un submit válido y no hace ninguna petición HTTP', () => {

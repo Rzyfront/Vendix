@@ -47,6 +47,7 @@ import { AuthFacade } from '../../../../../../core/store/auth/auth.facade';
 import { CrmService } from '../../crm/shared/crm.service';
 import { CustomerCrmMemberships } from '../../crm/shared/crm.interface';
 import { CrmMembershipChipsComponent } from '../../crm/shared/crm-membership-chips.component';
+import { whatsappUsernameLabel } from '../../../../../../shared/utils/whatsapp-username.util';
 
 export interface CustomerLocationFilter {
   state_province?: string;
@@ -430,7 +431,8 @@ export class CustomerListComponent {
       key: 'phone',
       label: 'Teléfono',
       priority: 3,
-      transform: (val: any) => val || 'Sin teléfono',
+      transform: (val: any, row?: any) =>
+        val || whatsappUsernameLabel(row?.whatsapp_username) || 'Sin teléfono',
     },
     {
       key: 'crm_memberships',
@@ -453,7 +455,8 @@ export class CustomerListComponent {
         key: 'phone',
         label: 'Teléfono',
         icon: 'phone',
-        transform: (v: any) => v || 'Sin teléfono',
+        transform: (v: any, item?: any) =>
+          v || whatsappUsernameLabel(item?.whatsapp_username) || 'Sin teléfono',
       },
       {
         key: 'document_number',

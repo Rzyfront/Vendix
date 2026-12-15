@@ -19,6 +19,8 @@ export interface Customer {
     last_name: string;
     legal_name?: string | null;
     phone?: string | null;
+    /** Usuario de WhatsApp en esta tienda, sin «@» (QUI-1257). */
+    whatsapp_username?: string | null;
     document_type?: string | null;
     document_number?: string | null;
     verification_digit?: string | null;
@@ -121,6 +123,8 @@ export interface CreateCustomerRequest {
     last_name: string;
     legal_name?: string | null;
     phone?: string | null;
+    /** Usuario de WhatsApp. Ausente = sin cambio; `null` = quitarlo (QUI-1257). */
+    whatsapp_username?: string | null;
     document_type?: string | null;
     document_number?: string | null;
     verification_digit?: string | null;

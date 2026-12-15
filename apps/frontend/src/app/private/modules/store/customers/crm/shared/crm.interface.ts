@@ -136,6 +136,8 @@ export interface CustomerCrmProfile {
   pending_balance?: string | null;
   /** QUI-1219 · Next `pending|confirmed` booking from today, or null. */
   next_booking?: CrmNextBooking | null;
+  /** QUI-1257 · The customer already wrote on WhatsApp: the chat can be answered without a phone. */
+  has_whatsapp_chat?: boolean;
 }
 
 /** QUI-1219 · Next booking shown in the profile header. */

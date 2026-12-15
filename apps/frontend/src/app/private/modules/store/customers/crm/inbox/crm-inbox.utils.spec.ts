@@ -34,6 +34,8 @@ import {
   EMAIL_STATUS_TONE_CLASS,
   agentChip,
   clockLabel,
+  contactLabel,
+  contactNoun,
   contactPrefill,
   splitProfileName,
 } from './crm-inbox.utils';
@@ -319,6 +321,41 @@ describe('crm-inbox.utils', () => {
           }),
         ),
       ).toBe('Óptica Panorama SAS');
+    });
+  });
+
+  describe('contact that hides the number (QUI-1257)', () => {
+    const hidden = (over: Partial<CrmConversation> = {}) =>
+      conversation({
+        contact_address: 'CO.13491208655302741918',
+        contact_hidden_phone: true,
+        contact_username: 'laura.g',
+        contact_name: 'Laura Gómez',
+        customer: null,
+        ...over,
+      });
+
+    it('is shown by the user name, never by the internal id', () => {
+      expect(conversationTitle(hidden())).toBe('@laura.g');
+      expect(contactLabel(hidden({ contact_username: null }))).toBe('Laura Gómez');
+      expect(contactLabel(hidden({ contact_username: null, contact_name: null }))).toBe('Contacto de WhatsApp');
+      expect(contactNoun(hidden())).toBe('usuario de WhatsApp');
+    });
+
+    it('«Crear cliente» carries the user and leaves the phone empty', () => {
+      expect(contactPrefill(hidden())).toEqual({
+        whatsapp_username: 'laura.g',
+        first_name: 'Laura',
+        last_name: 'Gómez',
+      });
+    });
+
+    it('with number and user it carries both', () => {
+      const both = conversation({ contact_address: '+573005551234', contact_username: 'laura.g' });
+      expect(contactPrefill(both)).toEqual(
+        jasmine.objectContaining({ phone: '+573005551234', whatsapp_username: 'laura.g' }),
+      );
+      expect(contactNoun(both)).toBe('número');
     });
   });
 
