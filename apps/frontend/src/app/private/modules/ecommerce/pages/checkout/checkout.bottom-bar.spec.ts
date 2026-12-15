@@ -6,6 +6,7 @@ import { ActivatedRoute, convertToParamMap, provideRouter } from '@angular/route
 import { provideMockStore } from '@ngrx/store/testing';
 import { of } from 'rxjs';
 
+import { CountryService } from '../../../../../services/country.service';
 import { AuthFacade, TenantFacade } from '../../../../../core/store';
 import { CurrencyFormatService } from '../../../../../shared/pipes/currency';
 import { AccountService } from '../../services/account.service';
@@ -293,7 +294,7 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     expect(query('.cart-bar__back')?.getAttribute('aria-label')).toBe('Anterior');
   });
 
-  it('muestra el aviso de bloqueo encima de la barra y deja «Continuar» deshabilitado', async () => {
+  it('sin dirección: muestra el aviso encima de la barra y «Continuar» guía en vez de apagarse', async () => {
     await render();
     cmp.selected_delivery.set('home');
     cmp.map_failed.set(true);
@@ -301,7 +302,73 @@ describe('CheckoutComponent — barra inferior con total y detalle', () => {
     const reason = cmp.shippingBlockedReason();
     expect(reason).toBeTruthy();
     expect(text(query('.cart-bar .checkout-block-reason'))).toBe(reason!);
-    expect(cta().disabled).toBe(true);
+    expect(cta().disabled).toBe(false);
+  });
+
+  it('falta la ciudad y su lista llega después: dice que falta y «Continuar» guía', async () => {
+    await render();
+    let deliver!: (cities: never[]) => void;
+    spyOn(TestBed.inject(CountryService), 'getCitiesByDepartment').and.returnValue(
+      new Promise((resolve) => (deliver = resolve as never)) as never,
+    );
+    spyOn(cmp, 'hasQuotableLocation' as never).and.returnValue(true as never);
+    spyOn(cmp, 'refreshShippingQuote' as never).and.resolveTo(undefined as never);
+    cmp.use_new_address.set(true);
+    cmp.selected_delivery.set('home');
+    const form = cmp.address_form;
+    form.get('state_province')!.enable();
+    form.patchValue({ address_line1: 'Calle 10 # 20-30', phone_number: '3001234567' });
+    form.get('state_province')!.setValue('5');
+    await settle();
+    deliver([{ id: 1, name: 'Medellín' }] as never[]);
+    await settle();
+    // La lista entra en la primera espera; la segunda repinta el botón.
+    await settle();
+
+    expect(form.get('city')!.enabled).toBe(true);
+    expect(cmp.shippingBlockedReason()).toContain('Completa tu dirección');
+    expect(cta().disabled).toBe(false);
+  });
+
+  it('cambiar de departamento borra la ciudad anterior y «Continuar» vuelve a guiar', async () => {
+    await render();
+    spyOn(TestBed.inject(CountryService), 'getCitiesByDepartment').and.callFake(
+      ((dep: number) =>
+        Promise.resolve(dep === 5 ? [{ id: 1, name: 'Medellín' }] : [{ id: 2, name: 'Chía' }])) as never,
+    );
+    spyOn(cmp, 'hasQuotableLocation' as never).and.returnValue(true as never);
+    spyOn(cmp, 'refreshShippingQuote' as never).and.resolveTo(undefined as never);
+    spyOn(cmp, 'loadShippingOptions');
+    cmp.use_new_address.set(true);
+    cmp.selected_delivery.set('home');
+    const form = cmp.address_form;
+    form.get('state_province')!.enable();
+    form.patchValue({ address_line1: 'Calle 10 # 20-30', phone_number: '3001234567' });
+    form.get('state_province')!.setValue('5');
+    await settle();
+    form.get('city')!.setValue('1');
+    form.get('state_province')!.setValue('5');
+    await settle();
+    expect(form.get('city')!.value).toBe('1');
+
+    form.get('state_province')!.setValue('25');
+    await settle();
+    await settle();
+
+    expect(form.get('city')!.value).toBe('');
+    expect(cmp.shippingBlockedReason()).toContain('Completa tu dirección');
+    expect(cta().disabled).toBe(false);
+  });
+
+  it('con la dirección completa, mientras calcula el envío sigue deshabilitado', async () => {
+    await render();
+    cmp.use_new_address.set(false);
+    cmp.selected_address_id.set(7);
+    cmp.selected_delivery.set('home');
+    spyOn(cmp, 'hasQuotableLocation' as never).and.returnValue(true as never);
+    spyOn(cmp, 'refreshShippingQuote' as never).and.resolveTo(undefined as never);
+    await settle();
+    expect(cmp.primaryAction().disabled).toBe(true);
   });
 
   it('mientras confirma: botón en carga y deshabilitado', async () => {

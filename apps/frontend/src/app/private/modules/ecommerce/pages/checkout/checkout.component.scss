@@ -1621,6 +1621,11 @@
 
 .delivery-subhead {
     margin-top: 1.5rem;
+
+    // Recibe el foco por código al elegir domicilio: no es un control.
+    &:focus {
+        outline: none;
+    }
 }
 
 // C.3: mapa cuadrado (1:1, ver `.map-phone-frame` mas abajo) + formulario.

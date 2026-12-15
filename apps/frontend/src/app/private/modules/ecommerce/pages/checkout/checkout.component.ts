@@ -872,8 +872,10 @@ export class CheckoutComponent implements OnInit {
    * el paso 1 del checkout (`app-guest-checkout-form`), sin ventana. Se leen
    * al avanzar del paso 1 y otra vez al confirmar.
    */
-  private static readonly GUEST_DATA_MISSING = 'Completa tus datos para continuar.';
   readonly guestForm = viewChild(GuestCheckoutFormComponent);
+  /** Título de la dirección: destino al elegir «Envío a domicilio». */
+  private readonly deliveryAddressTitle =
+    viewChild<ElementRef<HTMLElement>>('deliveryAddressTitle');
 
   /** QUI-1227 · 13A: impuestos en el resumen (ajuste de tienda, oculto por defecto). */
   showTaxBreakdown(): boolean {
@@ -1907,6 +1909,7 @@ export class CheckoutComponent implements OnInit {
     this.departments.set(await this.countryService.getDepartments());
     this.loading_departments.set(false);
     if (this.departments().length > 0) ctrl?.enable({ emitEvent: false });
+    this.syncAddressFormState();
   }
 
   private async loadCities(depId: number): Promise<void> {
@@ -1915,7 +1918,26 @@ export class CheckoutComponent implements OnInit {
     this.loading_cities.set(true);
     this.cities.set(await this.countryService.getCitiesByDepartment(depId));
     this.loading_cities.set(false);
-    if (this.cities().length > 0) ctrl?.enable({ emitEvent: false });
+    // Al cambiar de departamento, la ciudad anterior ya no está en la lista.
+    // Si la lista no llegó, se conserva: el campo queda deshabilitado y sin
+    // ciudad el formulario contaría como completo.
+    if (this.cities().length > 0) {
+      if (!this.cities().some((c) => c.id === Number(ctrl?.value))) {
+        ctrl?.setValue('', { emitEvent: false });
+      }
+      ctrl?.enable({ emitEvent: false });
+    }
+    this.syncAddressFormState();
+  }
+
+  /**
+   * Habilitar un campo con `emitEvent: false` cambia la validez del formulario
+   * sin avisar a las signals: sin esto, al faltar la ciudad el paso quedaba en
+   * «Calculando la tarifa…» en vez de decir qué falta.
+   */
+  private syncAddressFormState(): void {
+    this.addressFormValid.set(this.address_form.valid);
+    this.addressFormRev.update((v) => v + 1);
   }
 
   private normalizeGeoName(value: string | null | undefined): string {
@@ -1965,8 +1987,7 @@ export class CheckoutComponent implements OnInit {
         return;
       }
       cityCtrl?.setValue(city.id, { emitEvent: false });
-      this.addressFormValid.set(this.address_form.valid);
-      this.addressFormRev.update((v) => v + 1);
+      this.syncAddressFormState();
       this.scope_locked.set(true);
       void this.loadScopeFocus(muni);
     } finally {
@@ -2799,6 +2820,11 @@ export class CheckoutComponent implements OnInit {
         ? 'Activa tu ubicación para calcular el envío.'
         : 'Marca tu ubicación en el mapa para calcular el envío.';
     }
+    // Con el punto ya marcado pero la dirección incompleta no hay nada que
+    // calcular: antes decía «Calculando…» sin terminar nunca.
+    if (this.homeAddressIncomplete()) {
+      return 'Completa tu dirección para calcular el envío.';
+    }
     const key = this.currentAddressKey();
     const quoteFresh = !!key && key === this.shipping_quote_key();
     if (!quoteFresh || this.loading_shipping()) {
@@ -2808,6 +2834,35 @@ export class CheckoutComponent implements OnInit {
       return 'No hay tarifa de envío para esta ubicación.';
     }
     return null;
+  }
+
+  /** Domicilio con la dirección nueva incompleta o sin dirección guardada elegida. */
+  private readonly homeAddressIncomplete = computed<boolean>(() => {
+    this.addressFormRev();
+    if (this.selected_delivery() !== 'home') return false;
+    return this.use_new_address()
+      ? !this.address_form.valid
+      : this.selected_address_id() == null;
+  });
+
+  /**
+   * El paso está detenido por algo que el comprador puede completar (dirección
+   * o punto en el mapa). «Continuar» queda activo: no avanza, pero le dice qué
+   * falta y lo lleva ahí. Calculando o sin tarifa sigue deshabilitado.
+   */
+  private buyerCanFixAddressStep(): boolean {
+    return (
+      this.selected_delivery() === 'home' &&
+      (this.homeAddressIncomplete() || !this.hasQuotableLocation())
+    );
+  }
+
+  /** Domicilio con varias tarifas y ninguna elegida todavía. */
+  private missingShippingChoice(): boolean {
+    return (
+      this.selected_delivery() === 'home' &&
+      this.selected_shipping_option_id == null
+    );
   }
 
   /** True when the address/shipping step may advance (Continuar enabled). */
@@ -2958,6 +3013,37 @@ export class CheckoutComponent implements OnInit {
       }
       this.loadPaymentMethods('home');
     }
+  }
+
+  /**
+   * El comprador tocó «Envío a domicilio»: elige el modo y sube la dirección
+   * al inicio de la pantalla. La preselección automática usa
+   * `selectDelivery` y no mueve la página.
+   */
+  chooseHomeDelivery(): void {
+    this.selectDelivery('home');
+    this.scrollToDeliveryAddress();
+  }
+
+  /**
+   * Deja «Dirección de Envío» arriba, justo debajo de la cabecera fija. El
+   * foco va al título y no a un campo, para no abrir el teclado del celular.
+   */
+  private scrollToDeliveryAddress(): void {
+    setTimeout(() => {
+      const title = this.deliveryAddressTitle()?.nativeElement;
+      if (!title) return;
+      const header = document.querySelector<HTMLElement>('.ecommerce-header');
+      const reduceMotion = window.matchMedia(
+        '(prefers-reduced-motion: reduce)',
+      ).matches;
+      title.style.scrollMarginTop = `${(header?.offsetHeight ?? 0) + 12}px`;
+      title.focus({ preventScroll: true });
+      title.scrollIntoView({
+        behavior: reduceMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    }, 0);
   }
 
   /** Carga los tipos de entrega de la tienda y preselecciona si hay uno solo. */
@@ -3510,22 +3596,20 @@ export class CheckoutComponent implements OnInit {
       const missingShipping =
         this.step() === this.paymentStep &&
         !this.cartHasOnlyServices &&
-        (this.shipping_options().length === 0 ||
-          (this.selected_delivery() === 'home' &&
-            this.selected_shipping_option_id == null));
+        this.shipping_options().length === 0;
       return {
         label: 'Continuar',
         shortLabel: null,
         icon: 'arrow-right',
         loading: this.crossSellChecking(),
+        // Si al comprador le falta algo, el botón sigue activo: `nextStep` le
+        // dice qué es y lo lleva ahí.
         disabled:
-          (this.bookingStep !== null &&
-            this.step() === this.bookingStep &&
-            !this.allBookingSlotsSelected) ||
           missingShipping ||
           (this.step() === 1 &&
             !this.cartHasOnlyServices &&
-            !this.canProceedFromAddressStep()),
+            !this.canProceedFromAddressStep() &&
+            !this.buyerCanFixAddressStep()),
       };
     }
 
@@ -3550,6 +3634,28 @@ export class CheckoutComponent implements OnInit {
     else this.placeOrder();
   }
 
+  /** Dice qué falta (aviso fijo y flotante) y sube suave hasta ese punto. */
+  private guideTo(message: string, selector: string): void {
+    this.error_message.set(message);
+    this.toast.warning(message, 'Falta un dato');
+    setTimeout(() =>
+      this.host.nativeElement
+        .querySelector(selector)
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' }),
+    );
+  }
+
+  /** Marca la dirección nueva incompleta, dice qué corregir y lleva al campo. */
+  private guideToAddress(): void {
+    this.address_form.markAllAsTouched();
+    const message =
+      this.missingAddressFieldsMessage() ||
+      ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_REQUIRED_001'];
+    this.error_message.set(message);
+    this.toast.warning(message, 'Revisa tu dirección');
+    focusFirstInvalid(this.host, { scroll: true });
+  }
+
   // Override nextStep to load shipping if moving from Step 1
   async nextStep(): Promise<void> {
     // QUI-1227: el invitado deja nombre y número en el paso 1 (sin ventana).
@@ -3560,7 +3666,7 @@ export class CheckoutComponent implements OnInit {
     if (this.step() === 1 && !this.cartHasOnlyServices) {
       const mode = this.selected_delivery();
       if (!mode) {
-        this.error_message.set('Elige cómo quieres recibir tu pedido');
+        this.guideTo('Elige cómo quieres recibir tu pedido.', '.delivery-cards');
         return;
       }
 
@@ -3582,17 +3688,14 @@ export class CheckoutComponent implements OnInit {
       }
 
       if (this.use_new_address() && !this.address_form.valid) {
-        this.address_form.markAllAsTouched();
-        const missing = this.missingAddressFieldsMessage();
-        this.error_message.set(
-          missing || ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_REQUIRED_001'],
-        );
-        focusFirstInvalid(this.host, { scroll: true });
+        this.guideToAddress();
         return;
       }
       if (!this.use_new_address() && !this.selected_address_id()) {
-        this.error_message.set(ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_SAVED_001']);
-        focusFirstInvalid(this.host, { scroll: true });
+        this.guideTo(
+          ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_SAVED_001'],
+          'app-customer-address-picker',
+        );
         return;
       }
 
@@ -3604,6 +3707,7 @@ export class CheckoutComponent implements OnInit {
         this.error_message.set(
           'Necesitamos tu ubicación exacta para calcular el envío. Marca el punto en el mapa o usa tu ubicación automática.',
         );
+        this.toast.warning('Marca tu ubicación en el mapa.', 'Falta un dato');
         this.focusMapHint('user');
         return;
       }
@@ -3650,10 +3754,11 @@ export class CheckoutComponent implements OnInit {
     // Booking step validation
     if (this.bookingStep !== null && this.step() === this.bookingStep) {
       if (!this.allBookingSlotsSelected) {
-        this.error_message.set(
+        this.guideTo(
           this.plan_items_needing_booking().length > 0
             ? PLAN_NEEDS_BOOKING_MESSAGE
-            : 'Por favor selecciona un horario para todos los servicios',
+            : 'Elige un horario para todos los servicios.',
+          '[data-guide="booking"]',
         );
         return;
       }
@@ -3674,18 +3779,17 @@ export class CheckoutComponent implements OnInit {
         return;
       }
 
-      if (!this.selected_payment_method_id()) {
-        this.error_message.set('Por favor selecciona un método de pago');
+      // Envío primero: en la pantalla va antes que el método de pago.
+      if (
+        !this.cartHasOnlyServices &&
+        (!this.selected_shipping_method_id || this.missingShippingChoice())
+      ) {
+        this.guideTo('Elige el envío para continuar.', '[data-guide="shipping"]');
         return;
       }
 
-      // Check shipping selection (only for physical items)
-      if (
-        !this.cartHasOnlyServices &&
-        this.shipping_options().length > 0 &&
-        !this.selected_shipping_method_id
-      ) {
-        this.error_message.set('Por favor selecciona un método de envío');
+      if (!this.selected_payment_method_id()) {
+        this.guideTo('Elige el método de pago para continuar.', '[data-guide="payment"]');
         return;
       }
 
@@ -4637,20 +4741,16 @@ export class CheckoutComponent implements OnInit {
     const form = this.guestForm();
     if (!form) return true;
     if (!form.validate()) {
-      const message = CheckoutComponent.GUEST_DATA_MISSING;
-      if (this.step() !== 1) {
-        this.step.set(1);
-        this.toast.warning(message, 'Faltan datos');
-      }
+      const message = form.pendingMessage();
+      if (this.step() !== 1) this.step.set(1);
       this.error_message.set(message);
+      this.toast.warning(message, 'Revisa tus datos');
       setTimeout(() => form.focusFirstError());
       return false;
     }
     this.guest_checkout_data = form.value();
     this.onGuestPhoneChange(this.guest_checkout_data.phone ?? '');
-    if (this.error_message() === CheckoutComponent.GUEST_DATA_MISSING) {
-      this.error_message.set('');
-    }
+    this.error_message.set('');
     return true;
   }
 
@@ -4680,12 +4780,13 @@ export class CheckoutComponent implements OnInit {
     if (!addressValid) {
       this.show_whatsapp_fallback_modal.set(false);
       if (this.use_new_address()) {
-        this.address_form.markAllAsTouched();
+        this.guideToAddress();
+      } else {
+        this.guideTo(
+          ERROR_MESSAGES['ECOM_CHECKOUT_ADDR_SAVED_001'],
+          'app-customer-address-picker',
+        );
       }
-      this.toast.warning(
-        'Completa tu dirección y datos de contacto para enviar el pedido.',
-        'Datos incompletos',
-      );
       return;
     }
 
@@ -5287,16 +5388,23 @@ export class CheckoutComponent implements OnInit {
   };
 
   /**
-   * Builds a "Completa: X, Y" summary from the currently invalid, enabled
-   * controls of `address_form`, so the customer sees exactly what is missing
-   * in addition to the per-field errors already shown via `getFieldError`.
+   * Un solo campo mal: su mensaje propio. Varios: "Completa: X, Y" with the
+   * currently invalid, enabled controls of `address_form`, so the customer
+   * sees exactly what is missing in addition to the per-field errors already
+   * shown via `getFieldError`.
    * Returns '' if nothing maps to a known label (falls back to the generic
    * coded message at the call site).
    */
   private missingAddressFieldsMessage(): string {
-    const missing = Object.entries(this.address_form.controls)
+    const invalid = Object.entries(this.address_form.controls)
       .filter(([, control]) => control.enabled && control.invalid)
-      .map(([name]) => CheckoutComponent.ADDRESS_FIELD_LABELS[name])
+      .map(([name]) => name);
+    if (invalid.length === 1) {
+      const message = this.getFieldError(invalid[0]);
+      if (message) return message;
+    }
+    const missing = invalid
+      .map((name) => CheckoutComponent.ADDRESS_FIELD_LABELS[name])
       .filter((label): label is string => Boolean(label));
     return missing.length > 0 ? `Completa: ${missing.join(', ')}` : '';
   }

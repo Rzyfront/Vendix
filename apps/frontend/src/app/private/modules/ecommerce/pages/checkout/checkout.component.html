@@ -103,6 +103,7 @@
               [requireEmail]="guestRequiresEmail()"
               [invoicingEnabled]="invoicingEnabled()"
               (phoneChange)="onGuestPhoneChange($event)"
+              (edited)="error_message.set('')"
             />
           </div>
         }
@@ -191,10 +192,10 @@
                   <div
                     class="payment-card"
                     [class.selected]="selected_delivery() === 'home'"
-                    (click)="selectDelivery('home')"
-                    (keydown.enter)="selectDelivery('home')"
+                    (click)="chooseHomeDelivery()"
+                    (keydown.enter)="chooseHomeDelivery()"
                     (keydown.space)="
-                      $event.preventDefault(); selectDelivery('home')
+                      $event.preventDefault(); chooseHomeDelivery()
                     "
                     tabindex="0"
                     role="radio"
@@ -249,7 +250,7 @@
             }
 
             @if (selected_delivery() === 'home') {
-            <h2 class="delivery-subhead">Dirección de Envío</h2>
+            <h2 #deliveryAddressTitle class="delivery-subhead" tabindex="-1">Dirección de Envío</h2>
 
             <app-customer-address-picker
               [addresses]="addresses()"
@@ -653,7 +654,7 @@
         <!-- Booking Step: shown only when cart has bookable services -->
         @if (bookingStep !== null && step() === bookingStep) {
           <div class="checkout-section">
-            <h2>Reserva de Horario</h2>
+            <h2 data-guide="booking">Reserva de Horario</h2>
 
             <!-- Inline address picker — replica el step "Dirección" del
                  checkout de productos. La MODALIDAD (A domicilio / En el
@@ -1024,7 +1025,7 @@
               @if (
                 selected_delivery() === 'home' && shippableOptions().length > 1
               ) {
-                <h2 class="delivery-subhead">Elige el envío</h2>
+                <h2 class="delivery-subhead" data-guide="shipping">Elige el envío</h2>
                 <div class="payment-list">
                   @for (option of shippableOptions(); track option.id) {
                     <div
@@ -1132,7 +1133,7 @@
               }
             }
 
-            <h2>Método de Pago</h2>
+            <h2 data-guide="payment">Método de Pago</h2>
 
             <div class="payment-list">
               @for (method of payment_methods(); track method.id) {
