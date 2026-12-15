@@ -1,5 +1,5 @@
 import { signal } from '@angular/core';
-import { FormControl, FormGroup } from '@angular/forms';
+import { FormBuilder, FormControl, FormGroup } from '@angular/forms';
 import { CheckoutComponent } from './checkout.component';
 import { GuestCheckoutDataModalComponent } from '../../components/guest-checkout-data-modal/guest-checkout-data-modal.component';
 import { GuestCheckoutFormComponent } from '../../components/guest-checkout-form/guest-checkout-form.component';
@@ -13,6 +13,7 @@ describe('CheckoutComponent — invitado sin ventana (QUI-1227)', () => {
   const host = (opts: { authenticated?: boolean; valid?: boolean; step?: number }) => {
     const form = {
       validate: jasmine.createSpy('validate').and.returnValue(opts.valid ?? true),
+      focusFirstError: jasmine.createSpy('focusFirstError'),
       value: jasmine.createSpy('value').and.returnValue({ first_name: 'Ana', phone: '3001234567' }),
     };
     const h: any = Object.create(CheckoutComponent.prototype);
@@ -24,7 +25,6 @@ describe('CheckoutComponent — invitado sin ventana (QUI-1227)', () => {
       toast: { warning: jasmine.createSpy('warning') },
       host: { nativeElement: document.createElement('div') },
       guest_checkout_data: null,
-      last_guest_phone: '',
       address_form: new FormGroup({ phone_number: new FormControl('') }),
     });
     return { h, form };
@@ -79,14 +79,50 @@ describe('CheckoutComponent — invitado sin ventana (QUI-1227)', () => {
     );
   });
 
-  it('prellena el teléfono de la entrega con el número del invitado sin pisar uno escrito', () => {
-    const { h } = host({});
-    h.onGuestPhoneChange('300');
+  it('el teléfono de la entrega es siempre el celular del invitado, también al corregirlo', () => {
+    const { h, form } = host({});
+    const phone = h.address_form.get('phone_number');
     h.onGuestPhoneChange('3001234567');
-    expect(h.address_form.get('phone_number').value).toBe('3001234567');
-    h.address_form.get('phone_number').setValue('3110000000');
+    expect(phone.value).toBe('3001234567');
+    // Dirección con otro número: manda el de «Tus datos».
+    phone.setValue('3110000000');
     h.onGuestPhoneChange('3009999999');
-    expect(h.address_form.get('phone_number').value).toBe('3110000000');
+    expect(phone.value).toBe('3009999999');
+    // Al volver de otro paso y continuar se iguala con lo que se envía.
+    phone.setValue('3110000000');
+    form.value.and.returnValue({ first_name: 'Ana', phone: '3205556677' });
+    expect(h.collectGuestData()).toBeTrue();
+    expect(phone.value).toBe('3205556677');
+  });
+
+  it('sin sesión el teléfono de la dirección no bloquea; con sesión sigue siendo obligatorio', () => {
+    const { h } = host({});
+    h.fb = new FormBuilder();
+    h.initForm();
+    const phone = h.address_form.get('phone_number');
+    expect(phone.valid).toBeTrue();
+    h.is_authenticated.set(true);
+    phone.updateValueAndValidity();
+    expect(phone.hasError('required')).toBeTrue();
+    phone.setValue('12');
+    expect(phone.hasError('phoneDigits')).toBeTrue();
+  });
+
+  it('si faltan datos lleva al campo de «Tus datos», no a la dirección', () => {
+    jasmine.clock().install();
+    try {
+      const { h, form } = host({ valid: false, step: 1 });
+      expect(h.collectGuestData()).toBeFalse();
+      jasmine.clock().tick(1);
+      expect(form.focusFirstError).toHaveBeenCalled();
+    } finally {
+      jasmine.clock().uninstall();
+    }
+  });
+
+  it('el tipo de persona viaja en guest_customer', () => {
+    const { h } = host({});
+    expect(h.toGuestCustomer({ first_name: 'Ana', person_type: 'NATURAL' }).person_type).toBe('NATURAL');
   });
 
   it('el correo solo es obligatorio si el invitado agenda un horario, no por tener un servicio en el carrito', () => {

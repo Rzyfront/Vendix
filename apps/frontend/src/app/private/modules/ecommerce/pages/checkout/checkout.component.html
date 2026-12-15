@@ -419,6 +419,8 @@
                   [required]="true"
                 ></app-input>
 
+                <!-- Invitado: la entrega usa el «Número de celular» de «Tus datos». -->
+                @if (is_authenticated()) {
                 <app-input
                   label="Teléfono"
                   formControlName="phone_number"
@@ -428,6 +430,7 @@
                   [error]="getFieldError('phone_number')"
                   [required]="true"
                 ></app-input>
+                }
 
                 <app-input
                   label="Apartamento, oficina, etc. (opcional)"

@@ -36,6 +36,7 @@ import {
   ReactiveFormsModule,
   FormBuilder,
   FormGroup,
+  ValidatorFn,
   Validators,
 } from '@angular/forms';
 import { parseApiError } from '../../../../../core/utils/parse-api-error';
@@ -890,8 +891,6 @@ export class CheckoutComponent implements OnInit {
     cartTaxIncluded(this.cart(), this.couponDiscount()),
   );
   private guest_checkout_data: GuestCheckoutData | null = null;
-  /** Último número del invitado copiado al teléfono de la entrega. */
-  private last_guest_phone = '';
 
   /**
    * Pending timer for an AUTOMATIC map-scroll request (owner decision
@@ -1000,6 +999,14 @@ export class CheckoutComponent implements OnInit {
       if (badge?.tone === 'warning' && !pinned) {
         untracked(() => this.scheduleAutoLocate());
       }
+    });
+
+    // El teléfono de la dirección solo se valida con sesión (sin ella no se ve).
+    effect(() => {
+      this.is_authenticated();
+      untracked(() =>
+        this.address_form.get('phone_number')?.updateValueAndValidity(),
+      );
     });
 
     // Cobertura de municipio único: re-aplica la precarga al activar la
@@ -1276,11 +1283,15 @@ export class CheckoutComponent implements OnInit {
       postal_code: ['', [Validators.maxLength(20)]],
       phone_number: [
         '',
+        // Invitado: el campo no se ve; su número se valida en «Tus datos».
         [
           Validators.required,
           Validators.pattern(/^[\d+#*\s()-]*$/),
           phoneDigitsValidator(),
-        ],
+        ].map(
+          (validator): ValidatorFn =>
+            (control) => (this.is_authenticated() ? validator(control) : null),
+        ),
       ],
       // Hidden coordinates captured via the opt-in map picker. No validators so
       // they never affect address_form.valid nor canProceedFromAddress.
@@ -4632,10 +4643,11 @@ export class CheckoutComponent implements OnInit {
         this.toast.warning(message, 'Faltan datos');
       }
       this.error_message.set(message);
-      setTimeout(() => focusFirstInvalid(this.host, { scroll: true }));
+      setTimeout(() => form.focusFirstError());
       return false;
     }
     this.guest_checkout_data = form.value();
+    this.onGuestPhoneChange(this.guest_checkout_data.phone ?? '');
     if (this.error_message() === CheckoutComponent.GUEST_DATA_MISSING) {
       this.error_message.set('');
     }
@@ -4643,17 +4655,13 @@ export class CheckoutComponent implements OnInit {
   }
 
   /**
-   * Prellena el teléfono de la entrega con el número del invitado mientras
-   * el comprador no haya escrito otro ahí (no se le pide dos veces).
+   * El teléfono de la entrega del invitado ES el «Número de celular» de «Tus
+   * datos» (el campo no se muestra en la dirección): siempre se iguala.
    */
   onGuestPhoneChange(phone: string): void {
     const control = this.address_form?.get('phone_number');
-    if (!control) return;
-    const current = String(control.value ?? '');
-    if (!current || current === this.last_guest_phone) {
-      control.setValue(phone);
-    }
-    this.last_guest_phone = phone;
+    if (!control || control.value === phone) return;
+    control.setValue(phone);
   }
 
   // ========== WHATSAPP LOCATION FALLBACK HANDLERS ===
@@ -5063,6 +5071,7 @@ export class CheckoutComponent implements OnInit {
       document_type: data.document_type,
       document_number: data.document_number,
       legal_name: data.legal_name,
+      person_type: data.person_type,
     };
   }
 
